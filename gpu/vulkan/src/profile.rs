@@ -98,6 +98,12 @@ impl Profile {
     }
 
     pub(super) fn extensions(self) -> Vec<*const std::ffi::c_char> {
+        let names = self.extension_names();
+        names.into_iter().map(CStr::as_ptr).collect()
+    }
+
+    /// The device extensions this profile enables.
+    pub(super) fn extension_names(self) -> Vec<&'static CStr> {
         let mut names = Vec::new();
         for (enabled, name) in [
             (
@@ -129,7 +135,7 @@ impl Profile {
             (self.robustness2, ext::robustness2::NAME),
         ] {
             if enabled {
-                names.push(name.as_ptr());
+                names.push(name);
             }
         }
         names

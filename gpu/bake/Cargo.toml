@@ -18,3 +18,7 @@ naga-types = "=30.0.2"
 exact-gpu-web-fixture = { path = "../web/fixture" }
 exact-gpu-wgpu = { path = "../wgpu" }
 pollster = "0.4"
+
+[[example]]
+name = "bake_vulkan_reading"
+required-features = ["vulkan"]

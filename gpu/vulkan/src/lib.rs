@@ -2,9 +2,11 @@
 #![cfg(any(target_os = "linux", target_os = "android", target_os = "windows"))]
 #![deny(unsafe_code, unsafe_op_in_unsafe_fn)]
 
+mod cache;
 mod convert;
 mod encode;
 mod ffi;
+pub use cache::{PIPELINE_CACHE_LIMIT, PipelineCacheReport, read_saved_pipeline_cache};
 pub use ffi::VulkanAdapter;
 mod generation;
 mod hazards;
@@ -17,6 +19,7 @@ pub use present::SurfacePlatform;
 mod profile;
 mod render;
 mod resources;
+mod slots;
 mod transfer;
 
 use ash::vk;
@@ -108,6 +111,7 @@ pub struct VulkanDevice {
     timeline: bool,
     loss: Option<String>,
     counters: Counters,
+    cache: PipelineCacheReport,
 }
 
 impl VulkanDevice {
@@ -171,7 +175,48 @@ impl VulkanDevice {
             timeline,
             loss: None,
             counters: Counters::default(),
+            cache: Default::default(),
         }
+    }
+
+    /// Opens the device with saved cache bytes, which reach the driver once the envelope
+    /// admits them. Its caller answers for the precondition of
+    /// [`Self::with_trusted_pipeline_cache`], the one way in from outside the crate.
+    fn open_cached(
+        requested: Capabilities,
+        validation: bool,
+        saved: Option<&[u8]>,
+    ) -> Result<Self, String> {
+        let adapter = VulkanAdapter::configured(validation, true, requested, None)?;
+        let opened = saved.map(|bytes| cache::open(bytes, adapter.properties()));
+        let native = opened.as_ref().and_then(|o| o.as_ref().ok());
+        let (mut device, refused) = adapter.open_with(native.copied().unwrap_or_default())?;
+        device.cache.loaded = native.is_some() && refused.is_none();
+        device.cache.refusal = match refused {
+            Some(result) => Some(cache::refused_by_driver(result)),
+            None => opened.and_then(Result::err),
+        };
+        Ok(device)
+    }
+
+    /// The device's pipeline cache in its envelope, for a later launch. An envelope that
+    /// would pass [`PIPELINE_CACHE_LIMIT`] is refused by name before the driver's bytes are
+    /// copied. Saving is not part of a launch.
+    pub fn save_pipeline_cache(&self) -> Result<Vec<u8>, String> {
+        self.export_cache(PIPELINE_CACHE_LIMIT)
+    }
+
+    fn export_cache(&self, limit: usize) -> Result<Vec<u8>, String> {
+        let native = self
+            .cx
+            .cache_data(cache::room(limit))
+            .map_err(|e| format!("read the Vulkan pipeline cache: {e:?}; fix: save it again"))?
+            .map_err(|size| cache::too_long_to_save(size, limit))?;
+        Ok(cache::seal(&native, &self.cx.properties))
+    }
+
+    pub fn pipeline_cache(&self) -> &PipelineCacheReport {
+        &self.cache
     }
 
     /// Registers the call's records together, or none of them. A record is checked for
@@ -216,6 +261,11 @@ impl VulkanDevice {
                 .iter()
                 .map(|words| {
                     let info = vk::ShaderModuleCreateInfo::default().code(words);
+                    #[cfg(test)]
+                    model::matched().log(|| {
+                        let words = words.len();
+                        format!("shader module: {words} words, flags none, nothing chained")
+                    });
                     self.cx.shader(&info).map_err(|e| match e {
                         vk::Result::ERROR_DEVICE_LOST => self.stopped(0, e.into()).reason,
                         e => format!(
@@ -486,6 +536,8 @@ impl VulkanDevice {
         Ok(batch)
     }
 
+    /// Runs one frame. `Err` is the refusal its caller enqueues; `Ok` is a frame whose every
+    /// reply is already enqueued.
     fn run(&mut self, id: SubmissionId, frame: &Frame) -> Result<(), Refusal> {
         let changes = self.check(frame)?;
         #[cfg(debug_assertions)]
@@ -495,7 +547,22 @@ impl VulkanDevice {
         let mut pass_delta = legacy::Cache::default();
         let staged = match self.stage(frame, &mut pass_delta) {
             Ok(staged) => staged,
-            Err((index, e)) => return Err(self.stopped(index, e)),
+            Err(failed) => {
+                // The earliest failure is the frame's answer. Where that failure is itself
+                // the loss, `stopped` takes the loss path, once. Where a pipeline beside it
+                // lost the device, the refusal is enqueued here, ahead of the loss it did
+                // not meet, and the loss is then taken, once.
+                let behind = failed.lost && !failed.error.lost();
+                let refusal = self.stopped(failed.command, failed.error);
+                if !behind {
+                    return Err(refusal);
+                }
+                self.reply(id, ReplyBody::Refused(refusal));
+                let lost = vk::Result::ERROR_DEVICE_LOST;
+                self.cx.observe(lost);
+                self.lose(ffi::Error::from(lost).reason());
+                return Ok(());
+            }
         };
         let mut batch = present::Presentation::default();
         if encode::has_work(frame, true) {
@@ -580,7 +647,8 @@ fn inspection(e: vk::Result) -> String {
 
 fn identity(cx: &ffi::Context) -> AdapterIdentity {
     AdapterIdentity {
-        backend: 3,
+        // The interface's tag for Vulkan, which the reference reports on the same adapter.
+        backend: 1,
         vendor: cx.properties.vendor_id,
         device: cx.properties.device_id,
     }

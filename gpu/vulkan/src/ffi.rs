@@ -6,6 +6,10 @@ mod copies;
 #[cfg(test)]
 mod layer_fault;
 mod legacy_barriers;
+mod pipelines;
+#[cfg(all(test, feature = "corpus"))]
+pub(crate) use pipelines::Turn;
+pub(crate) use pipelines::{Compiler, Dealt, Made};
 #[cfg(test)]
 pub(crate) mod model;
 mod render_pass;
@@ -159,6 +163,21 @@ impl Instance {
             .user_data(Arc::as_ptr(&diagnostics).cast_mut().cast());
         let mut creation_messenger = messenger;
         let app = vk::ApplicationInfo::default().api_version(api);
+        #[cfg(test)]
+        let app = if crate::model::matched().engine {
+            app.application_name(c"wgpu")
+                .application_version(1)
+                .engine_name(c"wgpu-hal")
+                .engine_version(2)
+                .api_version(vk::API_VERSION_1_3.min(api))
+        } else {
+            app
+        };
+        #[cfg(test)]
+        crate::model::matched().log(|| {
+            let named = !app.p_engine_name.is_null();
+            format!("instance: names an application and engine {named}, {app:?}")
+        });
         let mut info = vk::InstanceCreateInfo::default()
             .application_info(&app)
             .enabled_extension_names(&extensions);
@@ -234,6 +253,13 @@ pub(super) struct Context {
     pub driver: vk::PhysicalDeviceDriverProperties<'static>,
     #[cfg(any(test, feature = "surface-tests"))]
     pub trace: Rc<RefCell<crate::trace::Trace>>,
+    /// Pipelines the driver has made and nothing has destroyed, counted on every thread.
+    #[cfg(test)]
+    live_pipelines: std::sync::atomic::AtomicI64,
+    #[cfg(test)]
+    first_returned: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    pipeline_nanos: std::sync::atomic::AtomicU64,
 }
 
 impl Drop for Context {
@@ -308,13 +334,22 @@ impl VulkanAdapter {
     }
 
     pub fn open(self) -> std::result::Result<crate::VulkanDevice, String> {
-        let cx = Context::on_adapter(self.instance, self.adapter, self.requested)?;
-        Ok(crate::VulkanDevice::from_context(
-            cx,
-            self.requested,
-            self.validation,
-            self.timeline,
-        ))
+        self.open_with(&[]).map(|(device, _)| device)
+    }
+
+    /// Opens the device with a pipeline cache that begins with these bytes: none, or bytes
+    /// the caller has checked against this adapter and that this driver exported (the
+    /// precondition of [`crate::VulkanDevice::with_trusted_pipeline_cache`]). Beside the
+    /// device is the driver's refusal of them, after which the cache began empty.
+    pub(crate) fn open_with(
+        self,
+        cache: &[u8],
+    ) -> std::result::Result<(crate::VulkanDevice, Option<vk::Result>), String> {
+        let (cx, refused) =
+            Context::on_adapter(self.instance, self.adapter, self.requested, cache)?;
+        let device =
+            crate::VulkanDevice::from_context(cx, self.requested, self.validation, self.timeline);
+        Ok((device, refused))
     }
 }
 
@@ -348,14 +383,15 @@ impl Context {
         requested: Capabilities,
     ) -> std::result::Result<Rc<Self>, String> {
         let a = Adapter::select(&instance, timeline, requested)?;
-        Self::on_adapter(instance, a, requested)
+        Self::on_adapter(instance, a, requested, &[]).map(|(cx, _)| cx)
     }
 
     fn on_adapter(
         instance: Rc<Instance>,
         a: Adapter,
         requested: Capabilities,
-    ) -> std::result::Result<Rc<Self>, String> {
+        cache: &[u8],
+    ) -> std::result::Result<(Rc<Self>, Option<vk::Result>), String> {
         let platform = instance.platform;
         let (raw, queue) = a.create(&instance, requested)?;
         let extensions = Extensions::load(a.profile, &instance.raw, &raw);
@@ -376,14 +412,20 @@ impl Context {
             driver: a.driver,
             #[cfg(any(test, feature = "surface-tests"))]
             trace: Default::default(),
+            #[cfg(test)]
+            live_pipelines: Default::default(),
+            #[cfg(test)]
+            first_returned: Default::default(),
+            #[cfg(test)]
+            pipeline_nanos: Default::default(),
             pool: vk::CommandPool::null(),
             cache: vk::PipelineCache::null(),
             semaphore: vk::Semaphore::null(),
             fences: [vk::Fence::null(); 3],
             memory: RefCell::new(None),
         };
-        device
-            .prepare(a.family)
+        let refused = device
+            .prepare(a.family, cache)
             .map_err(|e| format!("initialize Vulkan queue: {e:?}"))?;
         let allocator = || {
             Allocator::new(&AllocatorCreateDesc {
@@ -401,19 +443,40 @@ impl Context {
             device: allocator()?,
             staging: allocator()?,
         });
-        Ok(Rc::new(device))
+        Ok((Rc::new(device), refused))
     }
 
-    fn prepare(&mut self, family: u32) -> Result<()> {
+    /// Makes the queue's command pool, pipeline cache and completion objects. The cache begins
+    /// with `saved`; where the driver refuses those bytes it begins empty, and the driver's
+    /// result is returned.
+    fn prepare(&mut self, family: u32, saved: &[u8]) -> Result<Option<vk::Result>> {
+        #[cfg(test)]
+        let dealt = (!saved.is_empty())
+            .then(crate::model::refused_saved_cache)
+            .flatten();
+        #[cfg(not(test))]
+        let dealt = None;
+        let mut refused = None;
         // SAFETY: This queue family owns all command buffers and the initial queue has no work.
+        // The cache's first bytes are none, or bytes this driver exported, which the caller of
+        // `with_trusted_pipeline_cache` vouched for.
         unsafe {
             self.pool = self.raw.create_command_pool(
                 &vk::CommandPoolCreateInfo::default().queue_family_index(family),
                 None,
             )?;
-            self.cache = self
-                .raw
-                .create_pipeline_cache(&vk::PipelineCacheCreateInfo::default(), None)?;
+            let begin = |bytes: &[u8]| {
+                let info = vk::PipelineCacheCreateInfo::default().initial_data(bytes);
+                self.raw.create_pipeline_cache(&info, None)
+            };
+            let made = dealt.map_or_else(|| begin(saved), Err);
+            self.cache = match made {
+                Err(e) if !saved.is_empty() => {
+                    refused = Some(e);
+                    begin(&[])?
+                }
+                made => made?,
+            };
             if self.profile.completion != Path::Legacy {
                 let mut ty = vk::SemaphoreTypeCreateInfo::default()
                     .semaphore_type(vk::SemaphoreType::TIMELINE);
@@ -429,7 +492,7 @@ impl Context {
                 }
             }
         }
-        Ok(())
+        Ok(refused)
     }
 
     #[cfg(all(test, any(feature = "corpus", feature = "surface-tests")))]
@@ -596,6 +659,7 @@ impl Context {
         self.inject(Point::Wait)?;
         #[cfg(test)]
         if self.trace.borrow_mut().pending(serial, Some(timeout)) {
+            crate::trace::injected();
             return Err(vk::Result::TIMEOUT);
         }
         self.wait_completion(serial, timeout)
@@ -865,6 +929,27 @@ impl crate::VulkanDevice {
     ) -> std::result::Result<(), String> {
         self.register(artifacts)
     }
+
+    /// Opens the device with the pipeline cache [`Self::save_pipeline_cache`] saved (LLP 1187
+    /// D3). Bytes that are too long, corrupted, of another version, or saved on another
+    /// device or driver are refused by name in [`Self::pipeline_cache`] and ignored, as are
+    /// bytes the driver itself refuses: the device begins with an empty cache, as it does
+    /// with none.
+    ///
+    /// # Safety
+    ///
+    /// `saved` is, unaltered, an envelope that [`Self::save_pipeline_cache`] returned to this
+    /// application on this device, and since then it has been kept only where no other
+    /// party can write: the application's private storage, not shared or external storage,
+    /// and not anything received from elsewhere. The driver requires a cache's first bytes
+    /// to be bytes it exported, and nothing here can establish that: the envelope's digest
+    /// is unkeyed, so it finds damage, not a payload rewritten on purpose and sealed again.
+    pub unsafe fn with_trusted_pipeline_cache(
+        requested: Capabilities,
+        saved: &[u8],
+    ) -> std::result::Result<Self, String> {
+        Self::open_cached(requested, false, Some(saved))
+    }
 }
 
 /// The fence of a serial, from the full 64-bit serial on every target.
@@ -881,9 +966,15 @@ pub(crate) use crate::native_result::failure;
 pub(crate) use crate::native_result::{Error, Point, SubmitError};
 
 impl Context {
+    /// A generation is lost once: the result that first loses it is its one terminal
+    /// observation, and a loss met again, as by a read of an older frame's completion on the
+    /// loss path, records nothing more.
     pub fn observe(&self, result: vk::Result) {
-        if result == vk::Result::ERROR_DEVICE_LOST {
-            self.native_loss.set(true);
+        if result == vk::Result::ERROR_DEVICE_LOST && !self.native_loss.replace(true) {
+            #[cfg(test)]
+            {
+                self.trace.borrow_mut().losses_observed += 1;
+            }
             #[cfg(all(test, feature = "surface-tests"))]
             if let Some(b) = &mut self.trace.borrow_mut().boundary {
                 b.events.push(crate::surface_boundary::Event::TerminalLoss);
@@ -896,6 +987,8 @@ impl Context {
         {
             let scripted = self.trace.borrow_mut().fire(_point);
             if let Some(e) = scripted {
+                #[cfg(test)]
+                crate::trace::injected();
                 #[cfg(test)]
                 if e == vk::Result::ERROR_DEVICE_LOST {
                     // The physical driver under the boundary remains live.
@@ -930,7 +1023,7 @@ macro_rules! owned {
     ($($ty:ident : $destroy:ident),+ $(,)?) => {$(
         impl Destroy for vk::$ty {
             fn destroy(self, d: &ash::Device) {
-                // SAFETY: Owned keeps the allocating device alive and is dropped after pending use.
+                // SAFETY: The owner keeps the allocating device alive and drops after pending use.
                 unsafe { d.$destroy(self, None) };
             }
         }
@@ -979,6 +1072,11 @@ impl<T: Destroy> Drop for Owned<T> {
             });
         }
         self.raw.destroy(&self.cx.raw);
+        #[cfg(test)]
+        if T::TYPE == vk::ObjectType::PIPELINE {
+            let live = &self.cx.live_pipelines;
+            live.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }
         self.cx.count(false);
     }
 }
@@ -1131,28 +1229,6 @@ impl Context {
                 .collect();
             self.raw.update_descriptor_sets(&writes, &[]);
             Ok(set)
-        }
-    }
-
-    pub fn pipeline(
-        self: &Rc<Self>,
-        info: vk::GraphicsPipelineCreateInfo<'_>,
-    ) -> Result<Owned<vk::Pipeline>> {
-        self.inject(Point::Pipeline)?;
-        // SAFETY: Checked pipeline layout, formats and shader entries belong to this device.
-        unsafe {
-            match self
-                .raw
-                .create_graphics_pipelines(self.cache, &[info], None)
-            {
-                Ok(p) => Ok(Owned::new(p[0], self)),
-                Err((partial, error)) => {
-                    for p in partial {
-                        self.raw.destroy_pipeline(p, None);
-                    }
-                    Err(error)
-                }
-            }
         }
     }
 }

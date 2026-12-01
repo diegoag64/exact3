@@ -50,6 +50,17 @@ pub(crate) fn restrict(profile: &mut crate::Profile) {
         Some("sample_count_two") => profile.sample_count_two = false,
         Some(profile) => panic!("unknown Vulkan test profile {profile:?}"),
     }
+    // What a probe matches of the reference, over whatever the variable narrowed.
+    let matched = crate::model::matched();
+    if matched.rendering {
+        profile.rendering = Path::Legacy;
+    }
+    if matched.barriers {
+        profile.barriers = Path::Legacy;
+    }
+    if matched.maintenance5 {
+        profile.maintenance5 = false;
+    }
 }
 
 #[test]

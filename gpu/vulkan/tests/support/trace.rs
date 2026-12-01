@@ -35,6 +35,12 @@ pub(super) enum Seed {
     AliasedViews,
     /// Drops the barrier a recycled staging chunk records before its first copy.
     ChunkUnprepared,
+    /// Stages a batch of pipelines though one of them failed.
+    DropPipelineFailure,
+    /// Keeps what a draw checked across another pipeline, group, or vertex slice.
+    StalePipeline,
+    StaleGroup,
+    StaleVertices,
     #[cfg(feature = "surface-tests")]
     RetainTexture,
     #[cfg(feature = "surface-tests")]
@@ -143,6 +149,27 @@ impl Late {
     }
 }
 
+/// Holds the test that is dealt a loss, a failure or a refusal in place of the driver's own
+/// answer to `injected-tests`, the list of the tests `android-reading` runs on no phone: a
+/// phone runs only tests that drive its real driver unmodified. A test the list does not name
+/// fails here, on any host, before it is dealt anything. The harness names each test's thread
+/// for it. An executable built with `surface-tests` is not one a phone runs, and nothing in it
+/// is held.
+#[cfg(test)]
+pub(super) fn injected() {
+    if cfg!(feature = "surface-tests") {
+        return;
+    }
+    let thread = std::thread::current();
+    let test = thread.name().unwrap_or_default();
+    assert!(
+        include_str!("../../injected-tests")
+            .lines()
+            .any(|name| name == test),
+        "{test} is dealt a loss, a failure or a refusal in place of the driver's answer and is not named in gpu/vulkan/injected-tests, the tests no phone runs; fix: add its name there"
+    );
+}
+
 pub(super) struct Trace {
     pub seed: Seed,
     #[cfg(feature = "surface-tests")]
@@ -151,6 +178,16 @@ pub(super) struct Trace {
     pub boundary: Option<crate::surface_boundary::Boundary>,
     /// Calls at a point fail with a result, the given number of times.
     pub faults: Vec<(crate::ffi::Point, vk::Result, u32)>,
+    /// What pipeline creations are dealt, counted from one over the device's life.
+    pub pipelines: Vec<(u64, crate::ffi::Dealt)>,
+    pub pipelines_asked: u64,
+    /// Compilation threads that cannot start, counted from one over the device's life.
+    pub failed_spawns: Vec<u64>,
+    pub spawns_asked: u64,
+    /// Device losses the executor took from a native result.
+    pub losses_observed: u64,
+    /// Pipelines are created with no pipeline cache.
+    pub no_cache: bool,
     /// A test double of the signalled value: serials above it read as pending, and each wait
     /// for one times out, until the given number of waits has passed.
     pub held: Option<(u64, u32)>,
@@ -174,6 +211,12 @@ impl Default for Trace {
             #[cfg(all(test, feature = "surface-tests"))]
             boundary: None,
             faults: vec![],
+            pipelines: vec![],
+            pipelines_asked: 0,
+            failed_spawns: vec![],
+            spawns_asked: 0,
+            losses_observed: 0,
+            no_cache: false,
             held: None,
             hold: false,
             late: Late {
@@ -211,6 +254,19 @@ impl Trace {
         } else {
             self.destroyed += 1;
         }
+    }
+
+    /// What the next pipeline creation is dealt.
+    pub fn pipeline(&mut self) -> Option<crate::ffi::Dealt> {
+        self.pipelines_asked += 1;
+        let asked = self.pipelines_asked;
+        self.pipelines.iter().find(|f| f.0 == asked).map(|f| f.1)
+    }
+
+    /// Whether the next compilation thread cannot start.
+    pub fn spawn(&mut self) -> bool {
+        self.spawns_asked += 1;
+        self.failed_spawns.contains(&self.spawns_asked)
     }
 
     pub fn fire(&mut self, point: crate::ffi::Point) -> Option<vk::Result> {

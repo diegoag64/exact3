@@ -69,6 +69,9 @@ fn within_ceiling(blocks: usize) -> bool {
 
 #[test]
 fn unsafe_code_stays_in_the_ffi_module() {
+    #[cfg(target_os = "android")]
+    let root = Path::new(".");
+    #[cfg(not(target_os = "android"))]
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let total = ["src", "tests", "build.rs"]
         .iter()

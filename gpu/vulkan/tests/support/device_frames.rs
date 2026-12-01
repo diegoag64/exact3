@@ -392,6 +392,16 @@ pub fn frames() -> Vec<Generated> {
             });
         }
     }
+    // The same indirect draws with a bound instance-step slot, which bounds the instance count
+    // a validator can compute where the cases above leave it unbounded.
+    for how in [
+        "indirect, instance slot",
+        "indexed indirect u32, instance slot",
+    ] {
+        add(format!("vertex Float32 {how}"), false, &|b| {
+            vertex(b, VertexFormat::Float32, how, 0, 0)
+        });
+    }
     // A slice after a sentinel vertex, fetched by the GPU from index zero and base vertex -1.
     add("vertex slice prefix sentinel".into(), false, &|b| {
         vertex(b, VertexFormat::Float32x4, "indexed u16", 16, -1)
@@ -609,16 +619,30 @@ fn vertex(b: &mut B, format: VertexFormat, how: &str, offset: u64, base_vertex: 
             location: 0,
         }],
     };
+    let mut layouts = vec![layout];
+    let slice = if offset.is_multiple_of(4) { offset } else { 0 };
+    let mut draws = vec![Command::SetVertexBuffer(0, b.h(1), slice, size - slice)];
+    let (how, instance_slot) = match how.strip_suffix(", instance slot") {
+        Some(how) => (how, true),
+        None => (how, false),
+    };
+    if instance_slot {
+        // No attribute reads the slot; its stride alone bounds the instances it can serve.
+        layouts.push(VertexLayout {
+            stride: 4,
+            step: VertexStep::Instance,
+            attributes: vec![],
+        });
+        draws.push(Command::SetVertexBuffer(1, b.h(1), 0, size));
+    }
     b.pipeline(
         entry,
         fragment,
         vec![target(Format::Rgba8Unorm)],
         None,
-        vec![layout],
+        layouts,
         SampleCount::One,
     );
-    let slice = if offset.is_multiple_of(4) { offset } else { 0 };
-    let mut draws = vec![Command::SetVertexBuffer(0, b.h(1), slice, size - slice)];
     let wide = how.ends_with("u32");
     if how.starts_with("indexed") {
         let indices: Vec<u8> = if wide {

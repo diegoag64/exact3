@@ -94,7 +94,26 @@ def reading(package, dest):
           "live bytes from oracle objects", linked_bytes)
 
 
+def elf_text(tool, executable):
+    """Count each defined instruction range once, including when several symbols alias it."""
+    symbols = subprocess.check_output([tool, "--defined-only", "--print-size", "--demangle", executable], text=True)
+    owners = {}
+    for address, size, name in re.findall(r"^([a-f0-9]+) ([a-f0-9]+) [tT] (.+)$", symbols, re.M):
+        path = re.match(r"<?(\w+)::", name)
+        owners.setdefault((address, int(size, 16)), set()).add(path[1] if path else None)
+    counts = Counter()
+    for (_, size), paths in owners.items():
+        if len(paths) == 1:
+            counts[next(iter(paths))] += size
+    print(executable, {crate: counts[crate] for crate in ("exact_gpu_vulkan", *ORACLE)})
+    if Path(executable).name == "matched_vulkan":
+        assert not re.search(r"\b(?:wgpu(?:_\w+)?|naga(?:_\w+)?|exact_gpu_bake|spirv_tools)::", symbols), "reference or translator symbol in Vulkan ELF"
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--elf"]:
+        elf_text(*sys.argv[2:])
+        sys.exit(0)
     parent = GPU / "target/admission"
     parent.mkdir(parents=True, exist_ok=True)
     destination = Path(tempfile.mkdtemp(dir=parent))

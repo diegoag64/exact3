@@ -1,5 +1,135 @@
-//! The size and limit rules, on limits written here.
+//! The size and limit rules, on limits written here, and every draw of every test checked
+//! whole beside the checks the preflight keeps.
 use super::*;
+use crate::trace::Seed;
+
+/// Whether a seed keeps what was checked across this binding.
+pub(super) fn keeps(cx: &ffi::Context, what: Rebound) -> bool {
+    let stale = match what {
+        Rebound::Pipeline => Seed::StalePipeline,
+        Rebound::Group => Seed::StaleGroup,
+        Rebound::Vertices => Seed::StaleVertices,
+    };
+    cx.trace.borrow().seed == stale
+}
+
+/// Every check of a draw, from what is bound, with nothing kept from an earlier draw.
+fn whole_check(
+    p: &Preflight<'_>,
+    c: &Command,
+    view: &ValidationView<'_, '_>,
+) -> Result<(), String> {
+    use Command::*;
+    let (_, pipeline) = view.drawing();
+    if p.pass.samples != Some(pipeline.samples) {
+        return Err("Vulkan pass sample count mismatch; fix: match samples to the pipeline".into());
+    }
+    let index = p.pass.pipeline.ok_or("validated pipeline")?;
+    for (&(group, slot), &minimum) in p.pipeline_minimums(index).into_iter().flatten() {
+        let size = view.group(group)?.iter().find_map(|b| match b.resource {
+            BindingResource::Buffer(_, _, size) if b.binding == slot => Some(size),
+            _ => None,
+        });
+        if size.is_none_or(|size| size < minimum) {
+            return Err(
+                "Vulkan shader buffer binding too small; fix: bind the reflected minimum bytes"
+                    .into(),
+            );
+        }
+    }
+    p.sampling(pipeline, view)?;
+    let bound = |slot: usize| p.pass.vertices.get(slot as u32);
+    for (slot, vertex) in pipeline.vertices.iter().enumerate() {
+        for a in &vertex.attributes {
+            if bound(slot).is_some_and(|b| b.offset % vertex_alignment(a.format) != 0) {
+                return Err("Vulkan vertex buffer offset unaligned for its attribute; fix: align the offset to the component size".into());
+            }
+        }
+    }
+    let strict = p.cx.profile.vertex_binding != Path::Legacy && p.cx.profile.robustness2;
+    let check_vertex_slices = |indirect: bool| {
+        pipeline.vertices.iter().enumerate().try_for_each(|(slot, vertex)| {
+            if (indirect || vertex.step == VertexStep::Vertex)
+                && !vertex.attributes.is_empty()
+                && !strict
+                && !bound(slot).unwrap().whole
+            {
+                return Err("Vulkan GPU-selected vertices need the whole buffer bound without a sized binding and robustBufferAccess2; fix: bind the whole buffer or use direct spans".into());
+            }
+            Ok(())
+        })
+    };
+    let (span, instances, indexed) = match c {
+        Draw(s, i) => (s, i, false),
+        DrawIndexed(s, _, i) => (s, i, true),
+        DrawIndexedIndirect(..) if !(p.cx.profile.maintenance5 && p.cx.profile.robustness2) => {
+            return Err("Vulkan indexed indirect requires sized robust index fetch (maintenance5 and robustness2); fix: use DrawIndexed".into());
+        }
+        DrawIndexedIndirect(..) => {
+            p.index_values()?;
+            return check_vertex_slices(true);
+        }
+        DrawIndirect(..) => return check_vertex_slices(true),
+        _ => unreachable!("draw commands only"),
+    };
+    if instances.start != 0 && !p.caps.contains(Capabilities::BASE_INSTANCE) {
+        return Err("ungranted BaseInstance; fix: use first instance zero".into());
+    }
+    if indexed {
+        p.index_values()?;
+        let (format, size) = p.pass.index.ok_or("validated index buffer")?;
+        let width = match format {
+            IndexFormat::Uint16 => 2,
+            IndexFormat::Uint32 => 4,
+        };
+        if u64::from(span.end) * width > size {
+            return Err(
+                "Vulkan index count exceeds the bound slice; fix: use a smaller span".into(),
+            );
+        }
+    }
+    if span.start < span.end && instances.start < instances.end {
+        if indexed {
+            check_vertex_slices(false)?;
+        }
+        for (slot, vertex) in pipeline.vertices.iter().enumerate() {
+            let end = match vertex.step {
+                VertexStep::Instance => instances.end,
+                VertexStep::Vertex if indexed => continue,
+                VertexStep::Vertex => span.end,
+            };
+            let size = bound(slot).map_or(0, |bound| bound.size);
+            for attr in &vertex.attributes {
+                let used = u64::from(end - 1)
+                    .checked_mul(vertex.stride)
+                    .and_then(|n| n.checked_add(attr.offset + vertex_width(attr.format)));
+                if used.is_none_or(|used| used > size) {
+                    return Err(
+                        "Vulkan draw exceeds a bound vertex slice; fix: use a smaller span".into(),
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A draw's answer is the whole check's, at every draw the tests make. A seed that keeps a
+/// stale check is left to the test that seeds it.
+pub(super) fn compare_with_the_whole_check(
+    p: &Preflight<'_>,
+    c: &Command,
+    view: &ValidationView<'_, '_>,
+    answer: &Result<(), String>,
+) {
+    let seed = p.cx.trace.borrow().seed;
+    if !matches!(
+        seed,
+        Seed::StalePipeline | Seed::StaleGroup | Seed::StaleVertices
+    ) {
+        assert_eq!(answer, &whole_check(p, c, view), "{c:?}");
+    }
+}
 
 fn limits() -> vk::PhysicalDeviceLimits {
     vk::PhysicalDeviceLimits {

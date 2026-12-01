@@ -14,6 +14,10 @@ pub(super) struct Adapter {
     pub max_buffer_size: u64,
     #[cfg(all(test, feature = "corpus"))]
     pub driver: vk::PhysicalDeviceDriverProperties<'static>,
+    /// The core features and `robustImageAccess2` as reported, which a probe that matches the
+    /// reference's device enables from.
+    #[cfg(test)]
+    reported: (vk::PhysicalDeviceFeatures, vk::Bool32),
 }
 
 impl Adapter {
@@ -177,6 +181,8 @@ impl Adapter {
                     p_next: std::ptr::null_mut(),
                     ..about
                 },
+                #[cfg(test)]
+                reported: (features.core, features.robustness.robust_image_access2),
             })
         }
     }
@@ -218,11 +224,40 @@ impl Adapter {
             .draw_indirect_first_instance(p.indirect_first_instance)
             .full_draw_index_uint32(p.full_draw_index);
         #[cfg(test)]
+        let matched = crate::model::matched();
+        #[cfg(test)]
+        let features = matched.features(features, &self.reported.0);
+        #[cfg(test)]
+        let mut images =
+            vk::PhysicalDeviceImageRobustnessFeatures::default().robust_image_access(true);
+        #[cfg(test)]
+        if matched.features {
+            robustness = robustness.robust_image_access2(self.reported.1 != vk::FALSE);
+        }
+        #[cfg(test)]
         crate::model::device(&features);
         let mut info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queues)
             .enabled_extension_names(&extensions)
             .enabled_features(&features);
+        // Vulkan 1.3 requires every device to support `robustImageAccess`.
+        #[cfg(test)]
+        if matched.features && p.api_version >= vk::API_VERSION_1_3 {
+            info = info.push_next(&mut images);
+        }
+        #[cfg(test)]
+        matched.log(|| {
+            let names = p.extension_names();
+            format!(
+                "device: extensions {names:?}; {features:?}; chained: image robustness {}, dynamic rendering {}, synchronization2 {}, timeline semaphore {}, extended dynamic state {}, maintenance5 {}, {robustness:?}",
+                matched.features && p.api_version >= vk::API_VERSION_1_3,
+                p.rendering != Path::Legacy,
+                p.barriers != Path::Legacy,
+                p.completion != Path::Legacy,
+                p.vertex_binding == Path::Extension,
+                p.maintenance5,
+            )
+        });
         if self.present_fences {
             info = info.push_next(&mut maintenance1);
         }

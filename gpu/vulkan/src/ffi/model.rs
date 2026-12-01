@@ -44,6 +44,92 @@ thread_local! {
     static VIOLATIONS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static FIRST_RENDER_PASSES: RefCell<u64> = const { RefCell::new(0) };
     static TRUNCATED_FENCES: RefCell<bool> = const { RefCell::new(false) };
+    static REFUSED_CACHE: RefCell<Option<vk::Result>> = const { RefCell::new(None) };
+    static MATCHED: RefCell<Matched> = const { RefCell::new(Matched::NONE) };
+}
+
+/// Respects in which `corpus::probe` makes what this executor hands the driver match what the
+/// reference executor hands it, on the devices this thread opens and the pipelines it
+/// prepares. Each is one difference the crate's README tabulates. Nothing else sets one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Matched {
+    /// The instance names the reference's application and engine, at Vulkan 1.3.0.
+    pub engine: bool,
+    /// No `VK_KHR_maintenance5`.
+    pub maintenance5: bool,
+    /// Render passes, with the dynamic rendering feature off.
+    pub rendering: bool,
+    /// First-generation barriers, with the second synchronization feature off.
+    pub barriers: bool,
+    /// The reference's further device features where the driver reports them, and no full
+    /// 32-bit index range.
+    pub features: bool,
+    /// No creation feedback is asked of a pipeline.
+    pub feedback: bool,
+    /// The reference's four dynamic states and its explicit sample mask.
+    pub states: bool,
+    /// What the driver is handed is printed.
+    pub log: bool,
+}
+
+impl Matched {
+    const NONE: Self = Self {
+        engine: false,
+        maintenance5: false,
+        rendering: false,
+        barriers: false,
+        features: false,
+        feedback: false,
+        states: false,
+        log: false,
+    };
+
+    /// Prints one structure the driver is handed, where the probe asked for them.
+    pub fn log(self, structure: impl FnOnce() -> String) {
+        if self.log {
+            eprintln!("handed: {}", structure());
+        }
+    }
+
+    /// The device features the reference enables beyond this executor's, as reported.
+    pub fn features(
+        self,
+        enabled: vk::PhysicalDeviceFeatures,
+        reported: &vk::PhysicalDeviceFeatures,
+    ) -> vk::PhysicalDeviceFeatures {
+        if !self.features {
+            return enabled;
+        }
+        vk::PhysicalDeviceFeatures {
+            sample_rate_shading: reported.sample_rate_shading,
+            image_cube_array: reported.image_cube_array,
+            multi_draw_indirect: reported.multi_draw_indirect,
+            sampler_anisotropy: reported.sampler_anisotropy,
+            fragment_stores_and_atomics: reported.fragment_stores_and_atomics,
+            full_draw_index_uint32: vk::FALSE,
+            ..enabled
+        }
+    }
+}
+
+/// Sets what the devices and pipelines this thread makes next match of the reference.
+pub fn match_reference(matched: Matched) {
+    MATCHED.with(|m| *m.borrow_mut() = matched);
+}
+
+pub fn matched() -> Matched {
+    MATCHED.with(|m| *m.borrow())
+}
+
+/// The next device this thread opens with saved pipeline cache bytes has them refused with
+/// this result, as a driver that rejects a blob answers.
+pub fn refuse_saved_cache(result: vk::Result) {
+    crate::trace::injected();
+    REFUSED_CACHE.with(|r| *r.borrow_mut() = Some(result));
+}
+
+pub fn refused_saved_cache() -> Option<vk::Result> {
+    REFUSED_CACHE.with(|r| r.borrow_mut().take())
 }
 
 /// Selects a model for the devices this thread opens; `EXACT_VULKAN_PROFILE` names one too.

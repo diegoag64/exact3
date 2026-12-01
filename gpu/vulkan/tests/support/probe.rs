@@ -6,7 +6,15 @@
 //! one file serves every entry, or there is one for each reflected entry, in order;
 //! `EXACT_VULKAN_PROBE_ENTRIES=<vertex>,<fragment>` renames its entries to match a variant (an
 //! empty fragment name leaves the fragment stage out). Unset, each probe test makes every probe
-//! in turn on a device of its own.
+//! in turn on a device of its own. Each prints the time its pipeline-creating submission took,
+//! and the Vulkan executor's also the time inside its native pipeline calls, summed over the
+//! threads that made them.
+//! `EXACT_VULKAN_PROBE_NO_CACHE` makes the Vulkan executor's pipelines with no pipeline cache.
+//!
+//! `EXACT_VULKAN_PROBE_MATCH=<knob>[,<knob>...]` makes what the Vulkan executor's probes hand
+//! the driver match what the reference hands it, one respect a knob (`KNOBS`), or in every one
+//! with `all`; `EXACT_VULKAN_PROBE_LOG` prints each structure handed. Both are read here and
+//! nowhere else, and reach the device through `model::match_reference` on this thread.
 use super::{generated_frames::sequence, *};
 use std::collections::BTreeSet;
 
@@ -189,7 +197,13 @@ fn probe_names() {
         let entries: Vec<_> = s.reflection.entries.iter().map(|e| &e.name).collect();
         let first = wgsl.trim().lines().next().unwrap_or_default();
         let words: Vec<_> = s.modules.iter().map(Vec::len).collect();
-        eprintln!("shader s{i}: words {words:?}, entries {entries:?}, {first}");
+        let seal = s.manifest_sha256.map(|b| format!("{b:02x}")).concat();
+        let game_record = include_str!("../../baked-shaders.txt")
+            .lines()
+            .any(|line| line == seal);
+        eprintln!(
+            "shader s{i}: seal {seal}, game record {game_record}, words {words:?}, entries {entries:?}, {first}"
+        );
     }
     for p in probes() {
         let Some(Command::CreateRenderPipeline(_, desc)) = p.frame.commands.last() else {
@@ -204,14 +218,126 @@ fn probe_names() {
     }
 }
 
-fn open(probe: &Probe) -> VulkanDevice {
+/// Each respect in which a probe can match the reference, by the name
+/// `EXACT_VULKAN_PROBE_MATCH` takes: what the instance calls itself, the device without
+/// `VK_KHR_maintenance5`, render passes with the dynamic rendering feature off,
+/// first-generation barriers with the second synchronization feature off, the reference's
+/// further device features, no creation feedback, the reference's dynamic states and sample
+/// mask, and no pipeline cache.
+const KNOBS: [&str; 8] = [
+    "engine",
+    "maintenance5",
+    "rendering",
+    "barriers",
+    "features",
+    "feedback",
+    "states",
+    "cache",
+];
+
+/// What the variables ask the Vulkan executor's probes to match, whether they also make
+/// pipelines with no cache, and the name the readings are printed under.
+fn matched() -> (crate::model::Matched, bool, String) {
+    let asked = std::env::var("EXACT_VULKAN_PROBE_MATCH").unwrap_or_default();
+    let mut names: Vec<&str> = asked.split(',').filter(|name| !name.is_empty()).collect();
+    if names == ["all"] {
+        names = KNOBS.to_vec();
+    }
+    let has = |knob: &str| names.contains(&knob);
+    for name in &names {
+        assert!(KNOBS.contains(name), "no knob {name}: {KNOBS:?} or all");
+    }
+    let matched = crate::model::Matched {
+        engine: has("engine"),
+        maintenance5: has("maintenance5"),
+        rendering: has("rendering"),
+        barriers: has("barriers"),
+        features: has("features"),
+        feedback: has("feedback"),
+        states: has("states"),
+        log: std::env::var_os("EXACT_VULKAN_PROBE_LOG").is_some(),
+    };
+    let no_cache = has("cache") || std::env::var_os("EXACT_VULKAN_PROBE_NO_CACHE").is_some();
+    let label = if asked.is_empty() {
+        "shipped".into()
+    } else {
+        asked
+    };
+    (matched, no_cache, label)
+}
+
+/// Opens a device as the variables ask. The match stays on this thread for the pipelines the
+/// device prepares, and `unmatched` ends it.
+fn open_matched(capabilities: Capabilities) -> Result<VulkanDevice, String> {
+    let (matched, no_cache, _) = matched();
+    crate::model::match_reference(matched);
     let validation = std::env::var_os("EXACT_VULKAN_VALIDATION").is_some();
-    VulkanDevice::open(probe.capabilities, validation, true)
+    let d = VulkanDevice::open(capabilities, validation, true)?;
+    d.cx.trace.borrow_mut().no_cache = no_cache;
+    matched.log(|| format!("pipeline cache argument: none {no_cache}"));
+    Ok(d)
+}
+
+fn unmatched() {
+    crate::model::match_reference(Default::default());
+}
+
+fn open(probe: &Probe) -> VulkanDevice {
+    open_matched(probe.capabilities)
         .or_else(|e| {
             eprintln!("{}: {e}; opening with the default capabilities", probe.name);
-            VulkanDevice::open(Capabilities::default(), validation, true)
+            open_matched(Capabilities::default())
         })
         .unwrap()
+}
+
+/// Replays a pipeline-creating frame and prints how long its submission took to commit.
+fn timed(d: &mut impl Device, name: &str, frame: &Frame) {
+    let start = Instant::now();
+    replay(d, SubmissionId(1), frame);
+    let ms = start.elapsed().as_secs_f64() * 1000.;
+    eprintln!("{name}: pipeline made in {ms:.3} ms");
+}
+
+/// The same on the Vulkan executor, under the name of what it matched of the reference, with
+/// the time the native pipeline calls took, summed over the threads that made them.
+fn timed_matched(d: &mut VulkanDevice, name: &str, frame: &Frame) {
+    let label = format!("{name} {}", matched().2);
+    timed(d, &label, frame);
+    let native = d.cx.pipeline_call_ms();
+    eprintln!("{label}: {native:.3} ms in the native pipeline calls, summed over their threads");
+}
+
+/// Times the first frame of a baked launch fixture on the Vulkan executor.
+/// `EXACT_VULKAN_LAUNCH` names the fixture without an extension, as the reading's `cold0`
+/// beside `cold0.exm` and `cold0.vulkan`; unset, there is nothing to time. The device is
+/// restricted by `EXACT_VULKAN_PROFILE` as in every test, and `EXACT_VULKAN_PROBE_NO_CACHE`
+/// makes its pipelines with no pipeline cache.
+#[test]
+fn probe_launch_on_this_executor() {
+    let Some(fixture) = std::env::var_os("EXACT_VULKAN_LAUNCH") else {
+        eprintln!("EXACT_VULKAN_LAUNCH names no launch fixture; nothing timed");
+        return;
+    };
+    let read = |extension: &str| {
+        let path = std::path::Path::new(&fixture).with_extension(extension);
+        std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    };
+    let shaders = exact_gpu_manifest::decode_vulkan_manifest(&read("exm")).unwrap();
+    let frame = decode(&read("vulkan")).unwrap();
+    let mut d = open_matched(Capabilities::default()).unwrap();
+    let no_cache = d.cx.trace.borrow().no_cache;
+    let start = Instant::now();
+    d.register(shaders).unwrap();
+    let registered = start.elapsed().as_secs_f64() * 1000.;
+    eprintln!(
+        "launch on {:?}, no cache {no_cache}: modules registered in {registered:.3} ms",
+        d.profile()
+    );
+    timed_matched(&mut d, "launch", &frame);
+    unmatched();
+    eprintln!("launch: {:?}", d.pipeline_cache());
+    assert_clean(d, "launch probe");
 }
 
 /// Renames a probe's entries, in its frame and its shader's reflection.
@@ -294,8 +420,8 @@ fn probe_pipelines_on_this_executor() {
             d.register(vec![shader]).unwrap();
             eprintln!("{}: modules made", probe.name);
         }
-        replay(&mut d, SubmissionId(1), &probe.frame);
-        eprintln!("{}: pipeline made", probe.name);
+        timed_matched(&mut d, &probe.name, &probe.frame);
+        unmatched();
         assert_clean(d, &probe.name);
     }
 }
@@ -312,7 +438,10 @@ fn probe_pipelines_on_the_reference() {
             .register_shaders(vec![source(wgsl, shader)])
             .unwrap();
         eprintln!("{}: shader s{} registered", probe.name, probe.shader);
-        replay(&mut reference, SubmissionId(1), &probe.frame);
-        eprintln!("{}: pipeline made", probe.name);
+        timed(
+            &mut reference,
+            &format!("{} reference", probe.name),
+            &probe.frame,
+        );
     }
 }

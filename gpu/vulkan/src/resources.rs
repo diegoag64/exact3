@@ -4,6 +4,7 @@ use crate::{
     *,
 };
 use ash::vk;
+use ash::vk::PipelineCreationFeedbackFlags as FeedbackFlags;
 use std::ffi::CString;
 
 pub(super) type Objects = BTreeMap<(u32, u32), Object>;
@@ -217,6 +218,9 @@ impl GroupLayout {
                     .stage_flags(cv::stages(e.visibility))
             })
             .collect();
+        #[cfg(test)]
+        crate::model::matched()
+            .log(|| format!("set layout: flags none, nothing chained, {slots:?}"));
         let raw = cx.set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&slots))?;
         Ok(Self {
             raw,
@@ -348,6 +352,11 @@ pub(super) struct PipelineLayout {
 impl PipelineLayout {
     fn new(cx: &Rc<ffi::Context>, groups: Vec<Rc<GroupLayout>>) -> Result<Self, ffi::Error> {
         let handles: Vec<_> = groups.iter().map(|g| g.raw.raw).collect();
+        #[cfg(test)]
+        crate::model::matched().log(|| {
+            let sets = handles.len();
+            format!("pipeline layout: {sets} set layouts, no push constant range")
+        });
         let raw =
             cx.pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&handles))?;
         Ok(Self { raw, groups })
@@ -363,17 +372,48 @@ pub(super) struct Pipeline {
 }
 
 impl Pipeline {
+    pub fn groups(&self) -> usize {
+        self.layout.groups.len()
+    }
+}
+
+/// LLP 1187 §3: independent pipelines compile together, at most this many at once.
+const PIPELINE_BATCH: usize = 8;
+
+/// A pipeline's create record as plain data, which any thread assembles and compiles.
+struct Prepared<'a> {
+    desc: &'a PipelineDesc,
+    stages: Vec<(vk::ShaderStageFlags, vk::ShaderModule, CString)>,
+    layout: vk::PipelineLayout,
+    pass: Option<vk::RenderPass>,
+    /// Whether the device reports how it made each pipeline.
+    feedback: bool,
+    /// What a probe makes this pipeline's record match of the reference's.
+    #[cfg(test)]
+    matched: crate::model::Matched,
+}
+
+/// A prepared pipeline that waits for the pipelines beside it.
+struct Pending<'a> {
+    command: u32,
+    id: u32,
+    job: Prepared<'a>,
+    layout: Rc<PipelineLayout>,
+    minimums: BTreeMap<(u32, u32), u64>,
+}
+
+impl<'a> Prepared<'a> {
+    /// The record, and the least binding sizes its entries reflect.
     fn new(
-        cx: &Rc<ffi::Context>,
         frame: &Frame,
-        desc: &PipelineDesc,
+        desc: &'a PipelineDesc,
         shader: &Shader,
-        layout: Rc<PipelineLayout>,
+        layout: vk::PipelineLayout,
         pass: Option<vk::RenderPass>,
-    ) -> Result<Self, ffi::Error> {
+        feedback: bool,
+    ) -> Result<(Self, crate::preflight::Minimums), ffi::Error> {
         let mut entries = Vec::new();
-        let mut modules = Vec::new();
-        let mut names = Vec::new();
+        let mut stages = Vec::new();
         for (stage, range) in [
             (Stages::Vertex, Some(desc.vertex_entry)),
             (Stages::Fragment, desc.fragment_entry),
@@ -386,17 +426,67 @@ impl Pipeline {
                 .position(|e| e.stage == stage && e.name.as_bytes() == name)
                 .expect("preflight matched the entry");
             entries.push(&reflected[index]);
-            modules.push(shader.modules[index].raw);
-            names.push(CString::new(name).expect("preflight refused a null byte"));
+            stages.push((
+                cv::stages(stage),
+                shader.modules[index].raw,
+                CString::new(name).expect("preflight refused a null byte"),
+            ));
         }
         let minimums = crate::preflight::minimums(&entries);
-        let stages: Vec<_> = entries
+        let prepared = Self {
+            desc,
+            stages,
+            layout,
+            pass,
+            feedback,
+            #[cfg(test)]
+            matched: crate::model::matched(),
+        };
+        #[cfg(test)]
+        prepared.with_record(|info, formats| {
+            let depth = desc.depth.as_ref().map(|d| cv::format(d.format));
+            crate::model::pipeline(&info, formats, depth)
+        });
+        Ok((prepared, minimums))
+    }
+
+    /// The pipeline, and what the driver reported of its creation.
+    fn compile<'d>(&self, compiler: ffi::Compiler<'d>, dealt: ffi::Dealt) -> Compiled<'d> {
+        #[cfg(test)]
+        let _returned = compiler.turn(dealt.turn);
+        #[cfg(test)]
+        if dealt.panics {
+            panic!("seeded pipeline compilation panic");
+        }
+        if let Some(e) = dealt.fault {
+            return (Err(e.into()), Feedback::default());
+        }
+        let (made, read) = self.with_record(|info, _| compiler.create(info));
+        #[cfg(test)]
+        let read = match dealt.feedback {
+            Some((whole, stage)) if self.feedback => {
+                Feedback::read(whole, &vec![stage; self.stages.len()])
+            }
+            _ => read,
+        };
+        (made.map_err(Into::into), read)
+    }
+
+    /// Assembles the create record on the calling thread's stack and gives it, with its
+    /// target formats, to `create`. Beside the answer is what the driver reported of the
+    /// creation.
+    fn with_record<T>(
+        &self,
+        create: impl FnOnce(vk::GraphicsPipelineCreateInfo<'_>, &[vk::Format]) -> T,
+    ) -> (T, Feedback) {
+        let desc = self.desc;
+        let stages: Vec<_> = self
+            .stages
             .iter()
-            .zip(modules.into_iter().zip(&names))
-            .map(|(entry, (module, name))| {
+            .map(|(stage, module, name)| {
                 vk::PipelineShaderStageCreateInfo::default()
-                    .stage(cv::stages(entry.stage))
-                    .module(module)
+                    .stage(*stage)
+                    .module(*module)
                     .name(name)
             })
             .collect();
@@ -443,6 +533,14 @@ impl Pipeline {
         }
         let sample = vk::PipelineMultisampleStateCreateInfo::default()
             .rasterization_samples(cv::samples(desc.samples));
+        #[cfg(test)]
+        let every_sample = [u32::MAX; 2];
+        #[cfg(test)]
+        let sample = if self.matched.states {
+            sample.sample_mask(&every_sample)
+        } else {
+            sample
+        };
         let blends: Vec<_> = desc
             .targets
             .iter()
@@ -464,17 +562,19 @@ impl Pipeline {
             .collect();
         let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&blends);
         // Only a pipeline that reads the blend constant takes it as dynamic state.
-        let constant = desc
-            .targets
-            .iter()
-            .any(|t| t.blend.as_ref().is_some_and(BlendState::reads_constant));
+        let constant = reads_constant(desc);
         let states = [
             vk::DynamicState::VIEWPORT,
             vk::DynamicState::SCISSOR,
             vk::DynamicState::BLEND_CONSTANTS,
+            #[cfg(test)]
+            vk::DynamicState::STENCIL_REFERENCE,
         ];
-        let dynamic = vk::PipelineDynamicStateCreateInfo::default()
-            .dynamic_states(&states[..2 + usize::from(constant)]);
+        let count = 2 + usize::from(constant);
+        #[cfg(test)]
+        let count = if self.matched.states { 4 } else { count };
+        let dynamic =
+            vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&states[..count]);
         let formats: Vec<_> = desc.targets.iter().map(|t| cv::format(t.format)).collect();
         let mut rendering = vk::PipelineRenderingCreateInfo::default()
             .color_attachment_formats(&formats)
@@ -493,29 +593,72 @@ impl Pipeline {
             .depth_stencil_state(&depth)
             .color_blend_state(&blend)
             .dynamic_state(&dynamic)
-            .layout(layout.raw.raw);
-        #[cfg(test)]
-        crate::model::pipeline(
-            &info,
-            &formats,
-            desc.depth.as_ref().map(|d| cv::format(d.format)),
-        );
-        let info = if let Some(pass) = pass {
+            .layout(self.layout);
+        let info = if let Some(pass) = self.pass {
             info.render_pass(pass)
         } else {
             info.push_next(&mut rendering)
         };
-        Ok(Self {
-            raw: cx.pipeline(info)?,
-            layout,
-            minimums,
-            constant,
-        })
+        let mut whole = vk::PipelineCreationFeedback::default();
+        let mut parts = vec![vk::PipelineCreationFeedback::default(); stages.len()];
+        let mut feedback = vk::PipelineCreationFeedbackCreateInfo::default()
+            .pipeline_creation_feedback(&mut whole)
+            .pipeline_stage_creation_feedbacks(&mut parts);
+        let info = if self.feedback {
+            info.push_next(&mut feedback)
+        } else {
+            info
+        };
+        #[cfg(test)]
+        self.matched.log(|| {
+            let entries: Vec<_> = self.stages.iter().map(|(stage, _, name)| (stage, name)).collect();
+            format!(
+                "pipeline: flags {:?}, stages {entries:?} with no specialization, vertex bindings {bindings:?}, attributes {attributes:?}, {assembly:?}, {viewport:?}, {raster:?}, {sample:?}, {depth:?}, blend attachments {blends:?}, dynamic states {:?}, render pass {:?}, rendering formats {formats:?}, creation feedback chained {}",
+                info.flags,
+                &states[..count],
+                self.pass,
+                self.feedback,
+            )
+        });
+        let answer = create(info, &formats);
+        if !self.feedback {
+            return (answer, Feedback::default());
+        }
+        let stages: Vec<_> = parts.iter().map(|part| part.flags).collect();
+        (answer, Feedback::read(whole.flags, &stages))
     }
+}
 
-    pub fn groups(&self) -> usize {
-        self.layout.groups.len()
+/// A pipeline or the failure of its creation, and what the driver reported of it.
+type Compiled<'d> = (Result<ffi::Made<'d>, ffi::Error>, Feedback);
+
+/// What the driver reported of one pipeline's creation. A driver reports from Vulkan 1.3.
+#[derive(Clone, Copy, Default)]
+struct Feedback {
+    reported: bool,
+    /// The pipeline's own record says the pipeline cache served it.
+    whole: bool,
+    /// Every stage's record says the pipeline cache served that stage.
+    stages: bool,
+}
+
+impl Feedback {
+    fn read(whole: FeedbackFlags, stages: &[FeedbackFlags]) -> Self {
+        let served = |f: &FeedbackFlags| {
+            f.contains(FeedbackFlags::VALID | FeedbackFlags::APPLICATION_PIPELINE_CACHE_HIT)
+        };
+        Self {
+            reported: whole.contains(FeedbackFlags::VALID),
+            whole: served(&whole),
+            stages: !stages.is_empty() && stages.iter().all(served),
+        }
     }
+}
+
+fn reads_constant(desc: &PipelineDesc) -> bool {
+    desc.targets
+        .iter()
+        .any(|t| t.blend.as_ref().is_some_and(BlendState::reads_constant))
 }
 
 impl VulkanDevice {
@@ -524,23 +667,43 @@ impl VulkanDevice {
         &mut self,
         frame: &Frame,
         pass_delta: &mut legacy::Cache,
-    ) -> Result<Objects, (u32, ffi::Error)> {
+    ) -> Result<Objects, Unstaged> {
         let mut passes = legacy::Passes {
             live: &self.passes,
             pending: pass_delta,
         };
         use Command::*;
         let mut staged = Objects::new();
+        let mut pending = Vec::new();
+        let feedback = self.cx.profile.api_version >= vk::API_VERSION_1_3;
+        #[cfg(test)]
+        let feedback = feedback && !crate::model::matched().feedback;
         for (i, c) in frame.commands.iter().enumerate() {
             let Some((kind, id)) = create_key(c) else {
                 continue;
             };
-            let fail = |e: ffi::Error| (i as u32, e);
+            let fail = |error: ffi::Error| Unstaged {
+                command: i as u32,
+                lost: error.lost(),
+                error,
+            };
+            let cx = &self.cx;
+            // Pipelines wait for those beside them. Any other object but a shader module
+            // follows them, so the earliest failure is the one reported.
+            let waits = matches!(c, CreateRenderPipeline(..));
+            if !(waits || matches!(c, CreateBakedShaderModule(..))) {
+                finish_pipelines(
+                    cx,
+                    &mut self.counters,
+                    &mut self.cache,
+                    &mut pending,
+                    &mut staged,
+                )?;
+            }
             let r = Resources {
                 live: &self.objects,
                 staged: &staged,
             };
-            let cx = &self.cx;
             let object = match c {
                 CreateBuffer(_, d) => {
                     let size = d.size.next_multiple_of(4);
@@ -585,27 +748,163 @@ impl VulkanDevice {
                     .map_err(fail)?,
                 )),
                 CreateRenderPipeline(_, d) => {
+                    let layout = r.pipeline_layout(d.layout.index).clone();
                     let pass = (cx.profile.rendering == Path::Legacy)
                         .then(|| passes.pass(cx, legacy::PassKey::pipeline(d), &mut self.counters))
                         .transpose()
-                        .map_err(|e| fail(e.into()))?;
-                    let pipeline = Pipeline::new(
-                        cx,
-                        frame,
-                        d,
-                        r.shader(d.shader.index),
-                        r.pipeline_layout(d.layout.index).clone(),
-                        pass,
-                    )
-                    .map_err(fail)?;
-                    self.counters.pipelines(1);
-                    Object::RenderPipeline(Rc::new(pipeline))
+                        .map_err(ffi::Error::from);
+                    let prepared = pass.and_then(|pass| {
+                        let shader = r.shader(d.shader.index);
+                        Prepared::new(frame, d, shader, layout.raw.raw, pass, feedback)
+                    });
+                    match prepared {
+                        Ok((job, minimums)) => pending.push(Pending {
+                            command: i as u32,
+                            id,
+                            job,
+                            layout,
+                            minimums,
+                        }),
+                        // The pipelines already asked for are finished before this one fails,
+                        // and a device this one lost is lost behind an earlier failure too.
+                        Err(e) => {
+                            let lost = e.lost();
+                            finish_pipelines(
+                                cx,
+                                &mut self.counters,
+                                &mut self.cache,
+                                &mut pending,
+                                &mut staged,
+                            )
+                            .map_err(|earlier| Unstaged {
+                                lost: earlier.lost || lost,
+                                ..earlier
+                            })?;
+                            return Err(fail(e));
+                        }
+                    }
+                    if pending.len() == PIPELINE_BATCH {
+                        finish_pipelines(
+                            cx,
+                            &mut self.counters,
+                            &mut self.cache,
+                            &mut pending,
+                            &mut staged,
+                        )?;
+                    }
+                    continue;
                 }
                 _ => unreachable!("only creation commands have a key"),
             };
             self.counters.resources(1);
             staged.insert((kind as u32, id), object);
         }
+        finish_pipelines(
+            &self.cx,
+            &mut self.counters,
+            &mut self.cache,
+            &mut pending,
+            &mut staged,
+        )?;
         Ok(staged)
+    }
+}
+
+/// Why a frame's objects were not made.
+pub(super) struct Unstaged {
+    /// The earliest command that failed, and its failure.
+    pub command: u32,
+    pub error: ffi::Error,
+    /// Whether any failure of the frame, this one or a pipeline's beside it, lost the device.
+    pub lost: bool,
+}
+
+/// The refusal of a pipeline whose compilation panicked.
+fn panicked() -> ffi::Error {
+    let reason = "Vulkan pipeline compilation panicked; fix: submit the frame again, and report the panic if it repeats";
+    ffi::Error::Refused(reason.into())
+}
+
+/// Compiles the waiting pipelines together and stages them in command order: the first on the
+/// calling thread and each other on a thread of its own, or on the calling thread when its
+/// thread cannot start. Every pipeline is finished whatever its neighbours do. Each comes back
+/// as a pipeline the device owns, released if the batch fails, or as a failure at its command,
+/// which a panic is too. The earliest failure is the one reported, and a lost device is
+/// reported beside it.
+fn finish_pipelines(
+    cx: &Rc<ffi::Context>,
+    counters: &mut Counters,
+    report: &mut PipelineCacheReport,
+    pending: &mut Vec<Pending<'_>>,
+    staged: &mut Objects,
+) -> Result<(), Unstaged> {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let jobs = std::mem::take(pending);
+    // What a test deals a pipeline's creation is dealt in command order here.
+    let dealt: Vec<_> = jobs.iter().map(|_| cx.deal_pipeline()).collect();
+    let compiler = cx.compiler();
+    let here = |job: &Prepared<'_>, dealt| {
+        let made = catch_unwind(AssertUnwindSafe(|| job.compile(compiler, dealt)));
+        made.unwrap_or_else(|_| (Err(panicked()), Feedback::default()))
+    };
+    let made: Vec<Compiled<'_>> = std::thread::scope(|scope| {
+        let mut work = jobs.iter().map(|p| &p.job).zip(dealt);
+        let first = work.next();
+        let rest: Vec<_> = work
+            .map(|(job, dealt)| {
+                let thread = std::thread::Builder::new().name("exact-gpu-pipeline".into());
+                let started = cx.spawn_fault().and_then(|()| {
+                    thread.spawn_scoped(scope, move || job.compile(compiler, dealt))
+                });
+                started.map_err(|_| (job, dealt))
+            })
+            .collect();
+        let first = first.map(|(job, dealt)| here(job, dealt));
+        let rest = rest.into_iter().map(|started| match started {
+            Ok(thread) => {
+                let made = thread.join();
+                made.unwrap_or_else(|_| (Err(panicked()), Feedback::default()))
+            }
+            Err((job, dealt)) => here(job, dealt),
+        });
+        first.into_iter().chain(rest).collect()
+    });
+    let mut failure: Option<Unstaged> = None;
+    let mut lost = false;
+    for (p, (made, read)) in jobs.into_iter().zip(made) {
+        match made {
+            Ok(made) => {
+                let pipeline = Pipeline {
+                    raw: cx.own_pipeline(made),
+                    layout: p.layout,
+                    minimums: p.minimums,
+                    constant: reads_constant(p.job.desc),
+                };
+                counters.pipelines(1);
+                counters.resources(1);
+                report.created += 1;
+                report.reported += u64::from(read.reported);
+                report.hits += u64::from(read.whole);
+                report.stage_hits += u64::from(read.stages);
+                let key = (Kind::RenderPipeline as u32, p.id);
+                staged.insert(key, Object::RenderPipeline(Rc::new(pipeline)));
+            }
+            Err(error) => {
+                lost |= error.lost();
+                failure.get_or_insert(Unstaged {
+                    command: p.command,
+                    error,
+                    lost: false,
+                });
+            }
+        }
+    }
+    #[cfg(test)]
+    if cx.trace.borrow().seed == crate::trace::Seed::DropPipelineFailure {
+        failure = None;
+    }
+    match failure {
+        Some(failed) => Err(Unstaged { lost, ..failed }),
+        None => Ok(()),
     }
 }

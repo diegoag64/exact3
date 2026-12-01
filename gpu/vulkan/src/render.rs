@@ -1,16 +1,17 @@
-use crate::{convert as cv, ffi, hazards::*, resources::Resources, *};
+use crate::{convert as cv, ffi, hazards::*, resources::Resources, slots::Slots, *};
 use ash::vk;
 use std::collections::BTreeSet;
 
+/// Encodes the pass whose commands begin `rest`, and returns how many precede its end.
 pub(super) fn pass(
     encoder: &ffi::Encoder,
     access: &mut Accesses<'_>,
     r: &Resources<'_>,
     desc: &PassDesc,
-    commands: &[Command],
+    rest: &[Command],
     passes: &mut legacy::Passes<'_>,
     count: &mut Counters,
-) -> Result<(), ffi::Error> {
+) -> Result<usize, ffi::Error> {
     let view = desc
         .colors
         .first()
@@ -113,11 +114,18 @@ pub(super) fn pass(
         (info, format)
     });
 
-    // Rendering has only reads of buffers. Collect their scopes before beginning the pass.
+    // Rendering has only reads of buffers. Collect their scopes before beginning the pass,
+    // in the walk that finds its end.
     let mut buffers = BTreeSet::new();
     let mut groups = BTreeMap::new();
-    for c in commands {
+    let mut last_group = None;
+    let mut end = None;
+    for (i, c) in rest.iter().enumerate() {
         let (h, stages, flags) = match c {
+            Command::EndRenderPass => {
+                end = Some(i);
+                break;
+            }
             Command::SetVertexBuffer(_, h, ..) => (
                 h,
                 Stage::VERTEX_ATTRIBUTE_INPUT,
@@ -128,6 +136,9 @@ pub(super) fn pass(
                 (h, Stage::DRAW_INDIRECT, Access::INDIRECT_COMMAND_READ)
             }
             Command::SetBindGroup(_, h) => {
+                if last_group.replace(h.index) == Some(h.index) {
+                    continue;
+                }
                 let std::collections::btree_map::Entry::Vacant(entry) = groups.entry(h.index)
                 else {
                     continue;
@@ -156,6 +167,7 @@ pub(super) fn pass(
             access.buffer(h.index, r.buffer(h.index), Scope(stages, flags), false);
         }
     }
+    let commands = &rest[..end.expect("validated closed pass")];
     for (id, stages) in declared_reads {
         let image = r.texture(id);
         let stages = if stages.is_empty() {
@@ -230,7 +242,7 @@ pub(super) fn pass(
             depth.store == Store::Store,
         );
     }
-    Ok(())
+    Ok(commands.len())
 }
 
 fn rect(x: u32, y: u32, width: u32, height: u32) -> vk::Rect2D {
@@ -261,14 +273,24 @@ fn viewport(
     }
 }
 
+/// What a draw reads of its pipeline.
+#[derive(Clone, Copy)]
+struct Bound {
+    index: u32,
+    layout: vk::PipelineLayout,
+    groups: u32,
+    constant: bool,
+}
+
 /// Binds only what changed; the preflight has checked every command.
 #[derive(Default)]
 struct RenderState {
-    pipeline: Option<u32>,
-    groups: BTreeMap<u32, u32>,
-    dirty_groups: BTreeSet<u32>,
+    pipeline: Option<Bound>,
+    /// Each slot's group and descriptor set, and whether the command buffer lacks it.
+    groups: Slots<(u32, vk::DescriptorSet, bool)>,
+    unbound_groups: bool,
     layout: Option<vk::PipelineLayout>,
-    vertices: BTreeMap<u32, (u32, u64, u64)>,
+    vertices: Slots<(u32, u64, u64)>,
     index: Option<(u32, IndexFormat, u64, u64)>,
     /// The pass's blend constant, zero at its start, and whether the command buffer holds it.
     constant: [f32; 4],
@@ -286,22 +308,28 @@ impl RenderState {
     ) {
         use Command::*;
         match c {
-            SetPipeline(h) if self.pipeline != Some(h.index) => {
+            SetPipeline(h) if self.pipeline.is_none_or(|p| p.index != h.index) => {
                 let p = r.pipeline(h.index);
                 encoder.bind_pipeline(p.raw.raw);
                 count.pipeline_binds(1);
-                self.pipeline = Some(h.index);
+                self.pipeline = Some(Bound {
+                    index: h.index,
+                    layout: p.layout.raw.raw,
+                    groups: p.groups() as u32,
+                    constant: p.constant,
+                });
                 // A pipeline with a static blend constant leaves the dynamic one undefined.
                 self.constant_set &= p.constant;
             }
             SetBindGroup(slot, h) => {
-                if self.groups.insert(*slot, h.index) != Some(h.index) {
-                    self.dirty_groups.insert(*slot);
+                if self.groups.get(*slot).is_none_or(|g| g.0 != h.index) {
+                    self.groups
+                        .set(*slot, (h.index, groups[&h.index].set, true));
+                    self.unbound_groups = true;
                 }
             }
             SetVertexBuffer(slot, h, offset, size) => {
-                let value = (h.index, *offset, *size);
-                if self.vertices.insert(*slot, value) != Some(value) {
+                if self.vertices.set(*slot, (h.index, *offset, *size)) {
                     encoder.bind_vertex(*slot, r.buffer(h.index), *offset, *size);
                     count.vertex_binds(1);
                 }
@@ -327,25 +355,30 @@ impl RenderState {
                 v.max_depth.value(),
             )),
             Draw(..) | DrawIndexed(..) | DrawIndirect(..) | DrawIndexedIndirect(..) => {
-                let pipeline = r.pipeline(self.pipeline.expect("validated pipeline"));
+                let pipeline = self.pipeline.expect("validated pipeline");
                 if pipeline.constant && !self.constant_set {
                     encoder.blend_constants(self.constant);
                     self.constant_set = true;
                 }
-                let layout = pipeline.layout.raw.raw;
-                if self.layout.replace(layout) != Some(layout) {
-                    self.dirty_groups.extend(0..pipeline.groups() as u32);
-                }
+                let layout = pipeline.layout;
+                // Another layout unbinds every set. A set beyond this layout's groups stays
+                // marked, and is read only under a layout that marks them all.
+                let all = self.layout.replace(layout) != Some(layout);
                 #[cfg(test)]
-                crate::model::sampling(
-                    (0..pipeline.groups() as u32).map(|s| groups[&self.groups[&s]].as_ref()),
-                );
-                for slot in std::mem::take(&mut self.dirty_groups) {
-                    if (slot as usize) < pipeline.groups() {
-                        let group = groups[&self.groups[&slot]];
-                        encoder.bind_set(layout, slot, group.set);
-                        count.descriptor_binds(1);
+                crate::model::sampling((0..pipeline.groups).map(|slot| {
+                    let (group, ..) = self.groups.get(slot).expect("validated group");
+                    groups[&group].as_ref()
+                }));
+                if all || self.unbound_groups {
+                    for slot in 0..pipeline.groups {
+                        let (group, set, unbound) = self.groups.get(slot).expect("validated group");
+                        if all || unbound {
+                            encoder.bind_set(layout, slot, set);
+                            count.descriptor_binds(1);
+                            self.groups.set(slot, (group, set, false));
+                        }
                     }
+                    self.unbound_groups = false;
                 }
                 match c {
                     Draw(s, instances) => {

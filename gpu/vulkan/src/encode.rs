@@ -204,20 +204,8 @@ impl<'a> Recording<'a> {
                 }
                 BeginRenderPass(desc) => {
                     let rest = &frame.commands[i + 1..];
-                    let n = rest
-                        .iter()
-                        .position(|c| matches!(c, EndRenderPass))
-                        .expect("validated closed pass");
-                    render::pass(
-                        encoder,
-                        &mut self.access,
-                        r,
-                        desc,
-                        &rest[..n],
-                        passes,
-                        count,
-                    )
-                    .map_err(fail)?;
+                    let n = render::pass(encoder, &mut self.access, r, desc, rest, passes, count)
+                        .map_err(fail)?;
                     i += n + 1;
                 }
                 Present {

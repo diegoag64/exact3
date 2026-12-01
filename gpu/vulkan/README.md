@@ -73,7 +73,10 @@ The surface sweep runs six WSI profiles for each API profile. On hardware, selec
 
 ```sh
 for profile in full vulkan11; do
-  EXACT_VULKAN_PROFILE=$profile EXACT_VULKAN_VALIDATION=1 cargo test --offline --release --manifest-path gpu/vulkan/Cargo.toml --features corpus --lib -- --include-ignored --nocapture --test-threads=1 || exit 1
+  # The Vulkan 1.1 profile cannot draw the indirect fixture, which says so by failing.
+  skip=
+  [ "$profile" = vulkan11 ] && skip='--skip indirect_arguments_match_the_equivalent_direct_draw'
+  EXACT_VULKAN_PROFILE=$profile EXACT_VULKAN_VALIDATION=1 cargo test --offline --release --manifest-path gpu/vulkan/Cargo.toml --features corpus --lib -- --include-ignored $skip --nocapture --test-threads=1 || exit 1
   for wsi in immediate persistent held-front suboptimal unchanged-extent fenced; do
     LP_NUM_THREADS=2 EXACT_VULKAN_WSI=$wsi EXACT_VULKAN_PROFILE=$profile cargo test --offline --release --manifest-path gpu/vulkan/Cargo.toml --features corpus,surface-tests --lib -- --include-ignored surfaces:: surface_boundary:: --skip whole_presentation_walk --skip presentation_subtree --skip continuing_native_results_in_one_host_call --nocapture --test-threads=1 || exit 1
   done
@@ -113,11 +116,11 @@ cargo test --locked --offline --release --manifest-path gpu/Cargo.toml -p exact-
 cargo test --locked --offline --manifest-path gpu/Cargo.toml -p exact-gpu-vulkan --features corpus --lib --no-run
 ```
 
-The commands below distinguish runnable checks from the measurements that still need a Linux fixture. The proposed carried executables are named here to specify what a hardware run needs. The current tree builds `corpus-release`, `corpus-dev` and `matched_wgpu`. It has no Vulkan matched-quad executable, ELF byte-accounting command, paired frame timer, 600-frame counter driver, cold/warm launch driver or transient-commitment driver.
+The commands below distinguish runnable checks from the measurements that still need a Linux fixture. The proposed carried executables are named here to specify what a hardware run needs. The matched quad examples and ELF byte attribution are shared with the Android reading below. Linux still needs a paired frame timer, window command-buffer counts, cold and warm launch timings, and a transient-commitment fixture where that capability is granted.
 
 | Bar | Reading on the declared GPU | Carried inputs and command |
 |---|---|---|
-| Bytes | In matched release builds, attribute text to the crate of the symbol's own path. Vulkan ≤350 KiB (358,400 B), zero translator or wgpu symbols. Including shader libraries, the Vulkan fixture must save at least the reference build's wgpu and translator text bytes minus 358,400 B. | Build the existing reference with `cargo build --offline --release --manifest-path gpu/Cargo.toml -p exact-gpu-wgpu --example matched_wgpu`. Carry both stripped and unstripped 100-quad executables, their ELF maps, equivalent frame inputs and the baked Vulkan manifest. Run `./matched_wgpu fixtures` and the proposed `./matched_vulkan fixtures`. Read each unstripped executable with `nm --defined-only --print-size --demangle` and count the ELF and shipped shader files with `wc -c`. The outstanding attribution step must total the text symbols by their own crate paths and check the forbidden symbols and saving. The game's two-screen link map answers a different byte question. |
+| Bytes | In matched release builds, attribute text to the crate of the symbol's own path. Vulkan ≤350 KiB (358,400 B), zero translator or wgpu symbols. Including shader libraries, the Vulkan fixture must save at least the reference build's wgpu and translator text bytes minus 358,400 B. | Bake the quad with `bake_vulkan_reading`, pin the SHA-256 of `quad.exm` with `EXACT_VULKAN_MANIFEST_SHA256`, and build the `matched_wgpu` and `matched_vulkan` release examples. Carry both stripped and unstripped executables and the fixture directory. Run each example with that directory as its argument. Use `python3 gpu/measurements/bytes.py --elf llvm-nm <unstripped-executable>` for each example, and `wc -c` on the stripped binaries and `quad.exm`. |
 | Frame CPU | Steady is one 4 KiB write, one pass and four draws. Heavy is one pass and 2,000 draws. In each of three fresh processes discard 200 warmups per executor and workload, then alternate 24 pairs of drained 100-submission blocks on one user-initiated thread. Measure thread CPU inside submit and poll, with waits separate. Report median and range, paired ratio, and load before and after each workload. Above one-minute load 40, recheck after five minutes and do not start if still high. Discard a reading ending above 40. In **each** process, steady Vulkan CPU ≤105% of wgpu and elapsed ≤100%, heavy CPU ≤85%. | Proposed release `linux-bars` with both executors and baked ring fixtures. Run `./linux-bars frame-cpu` three times, each as a new process. The game cube benchmark measures other workloads. |
 | Command buffers | Count 600 frames **of each kind** on the window device. Each drawn, upload-only, readback-only and present-only frame uses one command buffer. Each empty frame uses zero. | Proposed development `linux-counts` with a display surface and the D6.3 counters. Run `./linux-counts command-buffers`. Partial checks available now are `./corpus-dev --exact qualification::upload_cost_depends_on_changed_bytes_and_empty_frames_do_no_gpu_work` and `./corpus-dev --exact qualification::render_readback_and_shared_presentation_use_one_submission_each`. |
 | First frame | Bake 24 pipelines with a fresh constant folded into every function for each cold reading, with the same unseen source on wgpu. Time first pipeline-creating submit through all 24 ready replies and commit, excluding bake and cache export. Cold Vulkan ≤50% of wgpu. Export the committed descriptors, then launch the same variant in a fresh process with its saved cache, require all descriptors to hit and measure warm ≤50% of Vulkan cold. | Proposed release `linux-bars`, fresh variant sets prepared by the build-side bake, matching WGSL, validated SPIR-V and a writable cache directory. Run `./linux-bars first-frame fixtures cache` to launch the cold pair and the warm child. Pipeline-cache import, export and hit evidence are prerequisites. |
@@ -126,27 +129,160 @@ The commands below distinguish runnable checks from the measurements that still 
 
 For the display leg, carry the release libtest executable reported by `cargo test --offline --release --manifest-path gpu/vulkan/Cargo.toml --features xlib-test --lib --no-run` as `xlib`. With a live display, run `./xlib --ignored --exact surfaces::validated_xlib_window_and_resize --nocapture` and, with present fences, `./xlib --ignored --exact surfaces::validated_xlib_present_fences_and_resize --nocapture`. The window and loss readings alone grant no population row.
 
-## Android development executable
+## Launch
 
-From the repository root on a Linux x86-64 build host, set `ANDROID_NDK_HOME` to an installed NDK. Install the Rust `aarch64-linux-android` target and make the pinned host `spirv-val` available before running Cargo.
+Pipelines that follow one another in a frame compile in batches of at most eight, each in a native call of its own, and their replies keep command order (LLP 1187 §9). A thread that cannot start leaves its pipeline to the calling thread, a compilation that panics is the frame's refusal at its command, and a device lost behind an earlier failure, in a compilation or in the preparation that ended the batch, still ends the generation: the frame's refusal is enqueued first and the loss is taken once, whichever compilation returns first.
+
+`save_pipeline_cache` exports the device's cache in an envelope of at most `PIPELINE_CACHE_LIMIT` bytes (64 MiB), and `read_saved_pipeline_cache(file)` reads one back from a file its caller opened, under the same limit: a file longer than the limit is refused by its length, and one that grows past the limit while it is read is refused by a read of one more byte from the same handle. `VulkanDevice::with_trusted_pipeline_cache(requested, saved)` opens a device with it. That function is unsafe: its caller vouches that the bytes are, unaltered, what `save_pipeline_cache` returned to this application on this device, kept since then only where no other party can write (LLP 1187 D3). The envelope's digest finds damage, not a deliberate rewrite. `pipeline_cache()` reports whether the saved bytes loaded or the refusal that named them (the envelope's, or the driver's own, after which the cache began empty), how many pipelines were made, how many the driver reported on, how many it reported as served from the cache whole (`hits`, which alone make a launch `warm()`), and how many it reported as served in every stage (`stage_hits`, a diagnostic).
+
+`corpus::launch_tests` holds the order of replies and the first frame's pixels against the reference, a failing pipeline among others, a thread that cannot start, a compilation that panics on each kind of thread, a device lost behind an earlier failure in a compilation and in a preparation, the whole sequence of replies to a loss beside a failure in each order the two compilations can return, the whole-pipeline rule for a warm launch, a saved cache the driver refuses, the limit on what is saved, and each refused form of a saved cache. Each of the first five counts the pipelines the driver still holds.
+
+`examples/reading` takes the §3 launch rows, one executor in each process: `reading cold 0`, `reading wgpu 0` and `reading warm 0`, in the directory `bake_vulkan_reading` wrote, with the runner built against that process's manifest. Every launch checks the fixture manifest before anything else. A cold launch keeps its saved cache in `saved-caches`, a directory the reading makes there for itself with owner-only permissions, and the warm launch opens the cache through that directory: a directory that belongs to another user or is open to others is refused by name, and no symbolic link is followed for the directory or the file (`tests/reading.rs`). On the Linux software driver twelve cold launches of the 24 pipelines took a median 4.878 ms (4.652 to 5.937) and the reference 9.133 ms (8.932 to 11.506), with 0.68 ms of shader registration before the interval. That driver leaves a pipeline's code to its first draw, keeps only a header in its cache (a 104-byte envelope) and reports no pipeline as served from it, so these times are the executor's own work and say nothing of a phone's compiler, and the warm launch exits 78 unread. The warm row and both bars are read on a phone.
+
+## Android offscreen reading
+
+Two phones have been read, each from its shell, offscreen, at head `595a46795`, with both executors on the same adapter:
+
+- The A069P (Android 16): Adreno 722, Qualcomm's driver 0x80320038 (compiler E031.47.18.42), Vulkan 1.3.284. The profile selected all six core paths (rendering, render_pass2, barriers, copies, completion, vertex_binding) and reported maintenance5, robustness2, independent blend, indirect first instance, two samples and full 32-bit indices: the unrestricted Linux qualification's profile, with no phone fallback. This is the phone's second reading. Its first, at an earlier head, is replaced.
+- The Pixel 5 (Android 14): Adreno 620, Vulkan 1.1.128. The profile is the legacy one: render passes (render_pass2 by extension), first-generation barriers and copies, fences, and neither maintenance5 nor robustness2.
+
+[admission.tsv](admission.tsv) and [admission-pixel-5.tsv](admission-pixel-5.tsv) hold the two readings' `frame` and `launch` rows in the form of the Metal record, each launch one executor alone in a process. `cargo test --manifest-path gpu/vulkan/Cargo.toml --test admission` judges them with the judge of the Metal record (`gpu/measurements/admission.rs`), which holds one executor's median to the other's, and states each record's findings whole:
+
+| §3 bar | A069P, Adreno 722 | Pixel 5, Adreno 620 |
+| --- | --- | --- |
+| Steady frame: CPU within 5 % of the reference's or lower, elapsed time no greater | met: CPU medians 128.9 to 314.6 µs against 302.5 to 654.0 µs (paired ratio 0.429 to 0.497), elapsed 132.9 to 339.0 µs against 307.8 to 681.6 µs | met: CPU medians 70.0 to 72.0 µs against 257.0 to 257.6 µs (paired ratio 0.276 to 0.278), elapsed 71.3 to 73.3 µs against 259.5 to 260.2 µs |
+| 2,000-draw frame: CPU at least 15 % lower than the reference's | met pair by pair in each process (paired ratio 0.780, 0.789, 0.794). By the judge's medians met in two processes (551.4 against 700.6 µs, 550.9 against 695.7 µs) and missed in the first (694.1 against 715.5 µs, where the bar is 608.1), whose blocks ran from 534 to 1,205 µs | missed: CPU medians 1,049.6 to 1,068.7 µs against 1,178.8 to 1,195.6 µs (paired ratio 0.903 to 0.917) |
+| Cold launch of 24 pipelines: at most half the reference's time | missed: 82.4 to 121.6 ms against 70.6 to 70.9 ms | missed: 70.9 to 94.5 ms against 84.6 to 86.2 ms |
+| Warm launch: at most half the cold launch's time | met: 11.8 to 17.3 ms, with 24 of 24 pipelines reported as served from the cache whole | unread: below Vulkan 1.3 the driver reports nothing of how it made a pipeline, so no launch could be held to the cache. The three took 11.3 to 15.3 ms |
+| Indirect fixture | the reference's indirect draws are wrong (below) | not run: no sized robust index fetch on this profile |
+
+The first reading of the A069P gave a 2,000-draw paired ratio of 1.074 to 1.085 and a cold launch of 82.4 to 84.9 ms against 75.2 to 76.8 ms. Those cold rows came from a harness that ran both executors in one process, so they stand beside no row above.
+
+**Where the cold launch goes.** On the A069P one pipeline of the launch fixture, `p0`, takes 12.4 to 13.1 ms on this executor from its baked modules, 12.7 to 15.7 ms on this executor from the modules the reference generated for the same source, and 5.1 to 5.5 ms on the reference. The baked shaders are not the cost: the same pipeline costs that driver about 2.5 times as much through this executor, and a batch of eight threads recovers about a factor of three. [What the driver is handed](#what-the-driver-is-handed) lists every difference between the two executors for `p0` and the knob that removes each; no knob has been read on a phone.
+
+**The Pixel 5's wait.** On the Pixel 5 the 2,000-draw frame is off the processor 335 to 355 µs of every frame, with an elapsed time of 1,404 µs whose minimum is 1,400.7, where the A069P shows 31 to 49 µs and the reference 8 µs on both. Neither completion path waits for a frame: `poll` asks the oldest submission's fence or the timeline's counter with no timeout. The one wait is the rule of §9, in `submit`, on both paths: a fourth frame waits for the oldest of three in flight, by its fence on the legacy path and by the timeline on the core path. On the Pixel 5 the GPU takes 1,404 µs for the frame and recording it takes 1,050 µs, so three frames are always in flight and every submission waits the difference. On the A069P the GPU keeps ahead of the recording (599 µs elapsed against 551 µs of CPU). The reference does not wait because it queues without bound inside a block of 100 submissions (its `poll` never waits and its `submit` only queues): if its frame costs the GPU the same 1,404 µs, at 1,190 µs of CPU it ends a block about 21 ms behind the GPU, and the block's drain, which is outside the timed interval, takes that up. The wait is the back-pressure §9 asks for, the same on both completion paths, and is not repaired. A phone pass confirms it on the Pixel 5 by two readings: the drain after each of the reference's blocks (it should take about 100 times the difference between the GPU's frame time and the reference's CPU time, some 21 ms), and this executor's elapsed time with half the draws (it should follow the GPU's time down, with the time off the processor still the difference).
+
+The A069P's other readings. Rows the second reading took are marked; the others are the first reading's:
+
+| Subject | Reading |
+| --- | --- |
+| Matched 100-quad release executables (second) | this executor: 140,176 B of its own text, 1,143,848 B stripped, no reference or translator symbol. The reference: 5,141,976 B stripped |
+| Exact corpus | 36 of 37 recordings (41 of 42 frames) equal in 6,697,430 bytes; the indexed indirect strip differs in 64 of 64 pixels |
+| Matched 100 quads | the same 52,736 black, 9,600 red and 3,200 green pixels from each |
+| Painter gallery | 114 frames, 622,630 equal bytes |
+| Generated sequences, 24 seeds | 87 frames, 7,296 equal bytes on each completion path |
+| Generated device frames (second) | 100 of 103 served; the reference's bytes differ on 13 indirect vertex frames, the set `corpus::model_tests` holds by name |
+| Shader registration, 48 modules (second) | 1.23 to 1.63 ms, outside the launch interval |
+| Saved pipeline cache (second) | 132,052 to 132,204 B |
+| Isolated pipeline probes | 36 of 36 made on each executor |
+| Submissions, 600 frames of each kind | this executor: 600 drawn, 0 empty, 600 upload, 600 readback. The reference: 600 commits of each kind |
+| The reference's native command buffers, 600 frames (second) | 1,800 for draws, 1,200 for uploads, 1,200 for readbacks |
+| Thermal status | light (38.0 to 40.0 °C) through the paired readings, severe (47.0 °C) after them |
+
+In the first reading each test ran in a process of its own, in the development and the release build. They passed, with these exceptions. Eleven tests need the validation layer, and instance creation returned `ERROR_LAYER_NOT_PRESENT`, also with the arm64 Khronos 1.4.328.1 layer in the shell directory. The adapter identity test failed: this executor reported backend tag 3 on Android where the reference reports 1. The corpus parity test and the model sweep failed on the reference's indirect readback, and so did the indirect fixture, which found where: this executor's indirect draws equal its direct draws and the reference's direct draws, and the reference's indirect draws differ from the reference's own direct draws, in every pixel of the strip and of the twelve vertex cases. Three fresh runs gave the same differences, and so did the second reading. The 23 records baked from the corpus share no seal with the 15 game records in `baked-shaders.txt`, so no game shader has reached this driver.
+
+Not read on either phone, and so given no outcome here: the adapter identity test since the tag became 1 on every platform; the knobs of the next section; attachment memory, which these profiles' ungranted transient attachments leave undefined; any surface. On the Pixel 5 only the bars, the launch probe, the generated frames (103 frames, 90 served, each served frame's bytes the reference's) and the command-buffer count were read.
+
+### The reference's indirect draws
+
+The reference passes each indirect draw's arguments through a compute pass of its own, which copies them to another buffer or writes zeros when they exceed what the bound vertex slices hold, and draws from the copy. On the Linux driver every fixture draws. On the phone the corpus's instanced indirect quads draw and the strip and the twelve vertex cases do not. The quads bind an instance-step slot, which bounds the instance count that pass computes. The others bind none, so the pass is given an unbounded limit, which it carries as `0xFFFFFFFE` with a flag in bit 31 of the destination offset.
+
+The second reading separated the limit from the arguments (`indirect_arguments_match_the_equivalent_direct_draw`, in which this executor's indirect draw differs from its direct draw in 0 pixels of every case):
+
+| The reference's indirect draw | Pixels unlike its own direct draw |
+| --- | --- |
+| The indexed strip, and its one-pixel reduction | 64 of 64, 1 of 1 |
+| The twelve vertex frames, no instance slot | 16 of 16 each |
+| `vertex Float32 indexed indirect u32, instance slot` | 16 of 16 |
+| `vertex Float32 indirect, instance slot` | 0 |
+| The instanced quads with one instance from zero | 0 |
+
+So on this driver the reference draws nothing for an unbounded limit, and nothing for an indexed indirect draw even under a bounded one. `every_generated_frame_is_served_or_refused_before_the_driver_on_every_model` therefore holds each indirect frame to the same draw with its arguments inline, on every driver, and holds the reference's bytes to differ on exactly the thirteen generated frames above on this driver (by device name and driver version): a frame that differs outside that set fails, and so does a frame of the set that matches. The corpus's strip still fails `exact_corpus_on_the_same_adapter` there, and is left failing. The fixture fails with `NOT RUN:` on a device that cannot draw it. The `vulkan11`, `render_pass1` and `robustness2` profiles are such devices, and so is the Pixel 5.
+
+### Commands
+
+From the repository root on macOS, with Android SDK platform tools, NDK 27.1 and the host SPIRV-Tools 2025.1 validator installed:
 
 ```sh
-export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
-cargo test --locked --manifest-path gpu/Cargo.toml -p exact-gpu-vulkan --features corpus --target aarch64-linux-android --lib --no-run
+rustup target add aarch64-linux-android
+export EXACT_SPIRV_VAL=/path/to/spirv-val
+gpu/vulkan/android-reading corpus
+gpu/vulkan/android-reading bars
+gpu/vulkan/android-reading launch
+gpu/vulkan/android-reading buffers
 ```
 
-Set `binary` to the executable Cargo prints under `gpu/target/aarch64-linux-android/debug/deps/`. Use a device with a system Vulkan 1.1 driver.
+NDK 27.1 bundles a 2022.4 validator. To build the required host validator from the release and its pinned headers:
 
 ```sh
-adb shell 'mkdir -p /data/local/tmp/exact-vulkan'
-adb push "$binary" /data/local/tmp/exact-vulkan/corpus
-adb shell 'cd /data/local/tmp/exact-vulkan && chmod 755 corpus && ./corpus --include-ignored --skip validated_ --nocapture --test-threads=1'
+tools="$PWD/gpu/target/spirv-tools-2025.1"
+mkdir -p "$tools"
+curl -fsSL https://codeload.github.com/KhronosGroup/SPIRV-Tools/tar.gz/refs/tags/v2025.1 | tar -xz -C "$tools" --strip-components=1
+mkdir -p "$tools/external/spirv-headers"
+curl -fsSL https://codeload.github.com/KhronosGroup/SPIRV-Headers/tar.gz/09913f088a1197aba4aefd300a876b2ebbaa3391 | tar -xz -C "$tools/external/spirv-headers" --strip-components=1
+cmake -G Ninja -S "$tools" -B "$tools/build" -DCMAKE_BUILD_TYPE=Release -DSPIRV_SKIP_TESTS=ON
+cmake --build "$tools/build" --target spirv-val -j4
+export EXACT_SPIRV_VAL="$tools/build/tools/spirv-val"
 ```
 
-The development row uses the device’s loader, driver and Android runtime. It needs no files beside the executable because the shader artifacts and fixture data are embedded. The validated and late-completion rows require a device-visible Khronos validation layer. Leave the profile variable unset on hardware so the adapter line records the API, driver and profile the phone actually selects. The `--nocapture` switch prints that line and the parity counts over `adb`.
+Each command reads the one connected phone, or the one `ANDROID_SERIAL` names, and prints its model, Android release and GPU library. It builds with the NDK API 26 compiler and four jobs, and creates and removes its own directory on the phone. Set `ANDROID_NDK_HOME` for a different NDK installation.
 
-A driver that fails while compiling a pipeline can take the process with it. The probe tests make each distinct corpus pipeline alone, so each can run in a process of its own: `corpus::probe::probe_names` prints the probe names, and `EXACT_VULKAN_PROBE=<name>` selects one for `corpus::probe::probe_pipelines_on_this_executor` or `corpus::probe::probe_pipelines_on_the_reference`. Their source file names the variables that substitute variant SPIR-V and entry names.
+`corpus` runs each test in its own process, including the source confinement check, and returns failure if any test fails. A second word keeps only the tests whose names contain it. A phone runs only tests that drive its real driver unmodified: [injected-tests](injected-tests) names each library test that is dealt a loss, a failure or a refusal in place of the driver's own answer, and `corpus` drops those from each executable's tests before the name filter. The seams that deal such results refuse a test the list does not name, so a new one fails on any host until it is listed. `gpu/vulkan/android-reading list [test]` prints, on any host, what `corpus [test]` would run from an executable's `--list` on standard input, and the admission test fails if that gives a phone a test of the list. The `launch`, `bars` and `buffers` modes run none of them. A build with only the executable can run every embedded fixture. Confinement also needs the crate’s `src`, `tests` and `build.rs` in its working directory.
+
+`bars` bakes fresh 24-pipeline variants and pins each manifest into its matching executable, `examples/reading`. It checks the recorded quad counts on both executors, reads unstripped ELF symbols with the NDK tools, and then takes each reading in a process of its own: `cold`, `wgpu` and `warm` launches, the submission counts, and the paired frames. Which executor launches first alternates. A launch row is the load before and after and the time to 24 `PipelineReady` replies and the commit. The time this executor spends registering its shader modules, which is outside that interval, is printed beside it. A cold launch saves the pipeline cache, and the warm launch after it loads that file. A warm launch whose pipelines did not all come from the cache whole is no reading: the process says so and exits 78, and the row stays unread. Frame times use the submitting thread’s CPU clock and elapsed clock. Load and thermal-service checks run outside the timed blocks. A sample reaching moderate thermal status is discarded with exit 77 and taken again after the phone cools. A launch's load is read before the driver is given any of the fixture's shaders, so a launch that is not started is taken again as it is. A cold or reference launch discarded after its pipelines compiled exits 79: the system's shader cache has seen that variant. The script therefore holds a variant's launch rows until its three launches have all been taken and prints them only then; on 79 it drops the rows the variant gave, bakes the variant afresh (a bake folds the nanosecond it starts and the pipeline's number into the function every entry calls), carries it with its pinned executable and takes its three launches again, so the record has one row for each launch. A warm launch that exits 78 is no discard: its variant's other rows are printed and the script returns failure. Both repeats are bounded, and the script stops by the limit's name: a launch discarded for load or temperature more than five times is `its retake limit` (exit 75), and a variant baked afresh three times and discarded again is `its rebake limit` (exit 76). A fresh bake removes no saved cache: the variant's cold launch writes it whole, through the directory the reading checks, before its warm launch reads it. Before each reading the script waits for the phone to cool to thermal status 0 or 1, 30 seconds at a time and for at most ten minutes; a phone still hot then is `its cooling limit` (exit 74), met between readings, with nothing of the run left on the phone. `gpu/vulkan/android-reading dry [status...] [thermal status...]` walks the launches on any host with nothing built or run, each reading exiting with the next status given, and each thermal check reading the next status given after the word `thermal`: `dry 0 79` shows the dropped rows, `dry 79 79 79 79` the rebake limit, `dry 77 77 77 77 77 77` the retake limit, and `dry thermal` with 21 words `2` the cooling limit.
+
+`launch` is the cold launch's probe, and needs nothing but the script: with one phone connected, `gpu/vulkan/android-reading launch` takes under two minutes of the phone. It makes the pipeline `EXACT_VULKAN_PROBE` names (`p0` unless set) once in a process of its own for each knob below and once on the reference, three rounds of each, and prints `p0 <knob>: pipeline made in … ms` and the time inside the native pipeline calls, which for a batch is summed over its threads (`p0 shipped` is this executor as it ships, `p0 reference` the reference). It then times the launch fixture's first frame, three processes each, as it ships and under the knobs `cache`, `rendering` and `all`. With `EXACT_VULKAN_REFERENCE_WORDS` set it also makes the probe pipeline from the modules the reference generated for the same source:
 
 ```sh
-adb shell 'cd /data/local/tmp/exact-vulkan && EXACT_VULKAN_PROBE=p0 timeout 120 ./corpus --exact corpus::probe::probe_pipelines_on_this_executor --nocapture'
+# On Linux with the pinned driver, which writes each module it is handed:
+mkdir -p "$TMPDIR/reference-words"
+MESA_SPIRV_DUMP_PATH="$TMPDIR/reference-words" EXACT_VULKAN_PROBE=p0 cargo test --manifest-path gpu/Cargo.toml -p exact-gpu-vulkan --features corpus --lib -- --exact corpus::probe::probe_pipelines_on_the_reference --nocapture
+# The last two files are the probe's vertex and fragment modules. On macOS, with them copied:
+EXACT_VULKAN_PROBE=p0 EXACT_VULKAN_REFERENCE_WORDS=spirv-2.spirv,spirv-3.spirv gpu/vulkan/android-reading launch
 ```
+
+#### What the driver is handed
+
+Every difference between the two executors in what the driver is handed for `p0` on a Vulkan 1.3 device. This executor's side is its own structures as `EXACT_VULKAN_PROBE_LOG=1` prints them on the Linux software driver; the reference's is its source (wgpu-hal 30.0.2). A knob is a word of `EXACT_VULKAN_PROBE_MATCH` (comma-separated, or `all`), which only `corpus::probe` reads: it makes this executor match the reference in that one respect, on a device the probe opens for itself. No product path reads it.
+
+| Field | This executor | The reference | Knob |
+| --- | --- | --- | --- |
+| `VkApplicationInfo` | no application or engine name; the loader's version, at most 1.3 | application `wgpu` 1, engine `wgpu-hal` 2, version 1.3.0 | `engine` |
+| Device extensions | `VK_KHR_maintenance5`, `VK_EXT_robustness2` | `VK_EXT_robustness2` and, where present, the swapchain, memory and other extensions its features need; never maintenance5 or dynamic rendering | `maintenance5` |
+| Core features | `robustBufferAccess`, `independentBlend`, `drawIndirectFirstInstance`, `fullDrawIndexUint32` | `robustBufferAccess`, `independentBlend`, `drawIndirectFirstInstance`, and `sampleRateShading`, `imageCubeArray`, `multiDrawIndirect`, `samplerAnisotropy`, `fragmentStoresAndAtomics`; not `fullDrawIndexUint32` | `features` |
+| Chained features | `dynamicRendering`, `synchronization2`, `timelineSemaphore`, `maintenance5`, `robustBufferAccess2` | `timelineSemaphore`, `robustBufferAccess2`, `robustImageAccess`, `robustImageAccess2`, `subgroupSizeControl`, `shaderZeroInitializeWorkgroupMemory`, `shaderIntegerDotProduct`; neither executor asks for `nullDescriptor` or pipeline robustness | `rendering`, `barriers`, `maintenance5`, `features` |
+| Shader modules | one for each baked entry, made at registration and kept (318 and 130 words) | one for each stage of each pipeline, generated and made at pipeline creation and destroyed after it; flags and chain empty in both | none: the probe's reference-words reading |
+| Set layout | the shader's binding numbers, nothing chained, after `vkGetDescriptorSetLayoutSupport` | bindings renumbered densely, binding flags chained and all zero | none |
+| Pipeline layout | one set layout, no push-constant range | the same | |
+| Pipeline `pNext` and pass | `VkPipelineRenderingCreateInfo`, no render pass; `VkPipelineCreationFeedbackCreateInfo` | nothing chained; a compatible render pass | `rendering`, `feedback` |
+| Dynamic state | viewport and scissor, and the blend constants only when a target reads them | viewport, scissor, blend constants and stencil reference, always | `states` |
+| Sample mask | null | all ones | `states` |
+| Pipeline cache argument | the device's cache | none | `cache` |
+| Flags, stages, vertex input, assembly, raster, depth, blend | flags zero; equal for `p0` | the same; one pipeline for each native call in both | |
+
+Nothing in the table is work requested that nothing uses: creation feedback is how a warm launch is read, `fullDrawIndexUint32` is what serves 32-bit indices over their whole range, `maintenance5` with robustness2 is the sized robust index fetch an indexed indirect draw needs, and the cache argument is the launch's cache. On the software driver `p0` reads 0.6 to 1.3 ms under every knob and 1.7 to 3.2 ms on the reference, and the launch fixture 5.9 to 7.3 ms under each of its four, which says only that each knob runs; the phone decides which matters, and the product's pipeline creation changes after it.
+
+`buffers` requires the pinned Rust toolchain’s LLVM tools. It uses a separate coverage build to count calls to the Vulkan command encoder in wgpu-hal. Each of three fresh pairs runs the same setup, one frame of the chosen kind and the same drains, first with zero extra frames and then with 600. Subtracting the control removes the setup, drain and teardown calls. This build supplies no timing samples. On both phones and on the Linux software driver the build and subtraction give the reference three native command buffers for each draw frame, two for each upload or readback frame and none for an empty or shared-presentation frame, where this executor records one for each frame of every kind but the empty one:
+
+```sh
+cd "$fixtures"  # the directory `bake_vulkan_reading` wrote, with the runner built against quad.exm
+LLVM_PROFILE_FILE=calls.profraw "$runner" counts 0 draw 600
+llvm-profdata merge -sparse calls.profraw -o calls.profdata
+llvm-cov export "$runner" -instr-profile=calls.profdata
+```
+
+For an individual pipeline, `corpus::probe::probe_names` lists the descriptors and `EXACT_VULKAN_PROBE=p0` selects one for `corpus::probe::probe_pipelines_on_this_executor` or `corpus::probe::probe_pipelines_on_the_reference`. Each can run alone with `--exact --nocapture`.
+
+A Linux x86-64 build host can still prepare the carried corpus with a 27.x NDK and the pinned host validator. Set `TMPDIR` to a directory on a volume with room for the build, and use a target directory of its own under it. Carry the two executables Cargo names for this command and the confinement sources listed above.
+
+```sh
+export CARGO_TARGET_DIR=$(mktemp -d "$TMPDIR/vulkan-android.XXXXXXXX")
+export CARGO_BUILD_JOBS=4
+ndk_bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ndk_bin/aarch64-linux-android26-clang"
+export CC_aarch64_linux_android="$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"
+export AR_aarch64_linux_android="$ndk_bin/llvm-ar"
+cargo test --locked --manifest-path gpu/Cargo.toml -p exact-gpu-vulkan --features corpus --target aarch64-linux-android --lib --test confinement --no-run
+```
+
+Remove that target directory after copying the executables.

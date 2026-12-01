@@ -806,3 +806,137 @@ fn restricted_draws_are_refused_before_recording() {
     }
     assert_clean(d, "restricted draws");
 }
+
+#[path = "indirect_readback.rs"]
+mod indirect_readback;
+
+#[test]
+#[ignore = "requires the qualification Vulkan driver"]
+fn both_vulkan_executors_report_the_same_adapter_identity() {
+    let vk = native(Capabilities::default());
+    let wgpu = oracle(Capabilities::default());
+    same_adapter(&vk, &wgpu);
+    assert_eq!(vk.adapter_identity(), wgpu.adapter_identity());
+}
+
+#[path = "draw_states.rs"]
+mod draw_states;
+#[path = "launch_tests.rs"]
+mod launch_tests;
+
+fn draw_state_shader() -> (&'static str, BakedVulkanShader) {
+    let found = baked()
+        .into_iter()
+        .find(|(wgsl, _)| *wgsl == draw_states::SHADER);
+    found.expect("the build bakes the draw-state shader")
+}
+
+/// A draw after each change of pipeline, group, vertex slice and index slice paints what the
+/// reference paints, each into its own column.
+#[test]
+fn draws_after_each_change_of_bound_state_match_the_reference() {
+    let mut vk = native(Capabilities::default());
+    let mut wgpu = oracle(Capabilities::default());
+    same_adapter(&vk, &wgpu);
+    let (wgsl, shader) = draw_state_shader();
+    let frame = draw_states::changes(vk.profile().full_draw_index);
+    wgpu.register_shaders(vec![source(wgsl, &shader)]).unwrap();
+    let baked = [(wgsl, shader.clone())];
+    vk.register(vec![shader]).unwrap();
+    let actual = replay(&mut vk, SubmissionId(1), &rewrite(&frame, &baked));
+    let expected = replay(&mut wgpu, SubmissionId(1), &frame);
+    let width = draw_states::WIDTH as usize;
+    assert_eq!(pixels("draw states", &actual, &expected), width * 4 * 4);
+    let image = actual
+        .iter()
+        .find_map(|r| match &r.body {
+            ReplyBody::Readback { bytes, .. } => Some(bytes),
+            _ => None,
+        })
+        .unwrap();
+    let draws = frame
+        .commands
+        .iter()
+        .filter(|c| matches!(c, Command::Draw(..) | Command::DrawIndexed(..)))
+        .count();
+    // Each change shows: a column differs from the one before it, except that the 32-bit
+    // indices select the vertices the 16-bit ones did, and the last differs from the clear.
+    let column = |x: usize| &image[x * 4..x * 4 + 4];
+    for x in 1..draws.min(7) {
+        assert_ne!(column(x), column(x - 1), "columns {} and {x}", x - 1);
+    }
+    if draws == 8 {
+        assert_eq!(column(7), column(6));
+    }
+    assert_ne!(column(draws - 1), [0, 0, 0, 255]);
+    assert_clean(vk, "draw states");
+}
+
+/// Each invalid pass's last command, and what the preflight answers to its frame.
+fn draw_state_answers(
+    seed: crate::trace::Seed,
+) -> Vec<(draw_states::Invalid, u32, Result<(), Refusal>)> {
+    let p = native(Capabilities::default()).profile();
+    let caps = if p.indirect_first_instance {
+        Capabilities::INDIRECT_FIRST_INSTANCE
+    } else {
+        Capabilities::default()
+    };
+    let mut d = native(caps);
+    let (wgsl, shader) = draw_state_shader();
+    let baked = [(wgsl, shader.clone())];
+    d.register(vec![shader]).unwrap();
+    d.cx.trace.borrow_mut().seed = seed;
+    let strict = p.vertex_binding != Path::Legacy && p.robustness2;
+    let cases = draw_states::invalid(strict, p.full_draw_index, p.indirect_first_instance);
+    let answer = |case: draw_states::Invalid| {
+        let frame = rewrite(&draw_states::frame(case.pass.clone()), &baked);
+        let end = frame
+            .commands
+            .iter()
+            .position(|c| matches!(c, Command::EndRenderPass));
+        let answer = d.check(&frame).map(|_| ());
+        (case, end.unwrap() as u32 - 1, answer)
+    };
+    cases.into_iter().map(answer).collect()
+}
+
+#[test]
+fn a_draw_made_invalid_after_a_valid_one_is_refused_at_its_command() {
+    for (case, index, answer) in draw_state_answers(crate::trace::Seed::None) {
+        assert!(
+            matches!(&answer, Err(r) if r.command_index == index && r.reason.contains(case.refusal)),
+            "{}: {answer:?}, not command {index}: {}",
+            case.name,
+            case.refusal
+        );
+        eprintln!("{}: command {index}: {}", case.name, case.refusal);
+    }
+}
+
+/// A check kept across a pipeline, group or vertex slice bound anew accepts the invalid draw
+/// that follows it, and every other invalid draw is still refused.
+#[test]
+fn seeded_stale_draw_checks_are_refused() {
+    use crate::trace::Seed;
+    use draw_states::Change;
+    for (seed, kept) in [
+        (Seed::StalePipeline, Change::Pipeline),
+        (Seed::StaleGroup, Change::Group),
+        (Seed::StaleVertices, Change::Vertices),
+    ] {
+        let answers = draw_state_answers(seed);
+        assert!(answers.iter().any(|(case, ..)| case.change == kept));
+        for (case, index, answer) in answers {
+            if case.change == kept {
+                assert!(answer.is_ok(), "{seed:?} {}: {answer:?}", case.name);
+            } else {
+                assert!(
+                    matches!(&answer, Err(r) if r.command_index == index && r.reason.contains(case.refusal)),
+                    "{seed:?} {}: {answer:?}",
+                    case.name
+                );
+            }
+        }
+    }
+}

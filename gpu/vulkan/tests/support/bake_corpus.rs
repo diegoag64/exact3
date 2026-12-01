@@ -1,6 +1,8 @@
 //! Bakes the parity fixtures' shaders when the test executable is compiled.
 #[path = "device_frames.rs"]
 mod device_frames;
+#[path = "draw_states.rs"]
+mod draw_states;
 #[path = "fixtures.rs"]
 mod fixtures;
 #[path = "generated_frames.rs"]
@@ -17,6 +19,7 @@ pub fn main() {
         "tests/support/generated_frames.rs",
         "tests/support/bake_corpus.rs",
         "tests/support/device_frames.rs",
+        "tests/support/draw_states.rs",
         "../wgpu/tests/fixtures/arrays.rs",
         "../wgpu/tests/fixtures/render_modes.rs",
         "../wgpu/tests/fixtures/packed_upload.rs",
@@ -56,7 +59,25 @@ pub fn main() {
             .map(|g| g.frame)
             .collect(),
     };
-    for fixture in fixtures::cases().into_iter().chain([generated, device]) {
+    let draws = fixtures::Case {
+        name: "draw states",
+        bytes: 0,
+        direct: None,
+        capabilities: Capabilities::default(),
+        frames: vec![draw_states::changes(true)],
+    };
+    // The build reads the valid frame alone; the tests read the invalid passes.
+    let _ = (
+        draw_states::invalid,
+        draw_states::indirect,
+        draw_states::WIDTH,
+        draw_states::SMALL,
+        draw_states::launch,
+    );
+    for fixture in fixtures::cases()
+        .into_iter()
+        .chain([generated, device, draws])
+    {
         // Build and replay use the same fixtures. The runtime opens only this baked index.
         let _ = (
             fixture.name,

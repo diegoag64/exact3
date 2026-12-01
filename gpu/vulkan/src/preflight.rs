@@ -3,6 +3,7 @@
 use crate::{
     convert as cv,
     resources::{Object, Objects, Shader},
+    slots::Slots,
     *,
 };
 use ash::vk;
@@ -82,16 +83,31 @@ struct Pass {
     size: (u32, u32),
     samples: Option<SampleCount>,
     pipeline: Option<u32>,
-    vertices: BTreeMap<u32, Bound>,
+    /// Each bound group's handle, as index and generation.
+    groups: Slots<(u32, u32)>,
+    vertices: Slots<Bound>,
     index: Option<(IndexFormat, u64)>,
+    /// What the bound pipeline, groups and vertex slices passed together. Nothing in a pass
+    /// creates, destroys or writes, so it holds until one of the three is bound anew.
+    checked: Option<Checked>,
 }
 
-/// A vertex slice: its size and offset, and whether it is its whole buffer.
-#[derive(Clone, Copy)]
+/// A vertex slice: its buffer, size and offset, and whether it is the whole buffer.
+#[derive(Clone, Copy, PartialEq)]
 struct Bound {
+    buffer: u32,
     size: u64,
     offset: u64,
     whole: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Checked {
+    /// Whether GPU-selected fetches were found inside every slice a direct indexed draw
+    /// reads, and every slice an indirect draw reads.
+    slices: [bool; 2],
+    /// The greatest vertex count and instance count every bound slice holds.
+    held: [u64; 2],
 }
 
 pub(super) struct Preflight<'a> {
@@ -295,7 +311,7 @@ impl<'a> Preflight<'a> {
 
     pub fn command(&mut self, c: &Command, view: ValidationView<'_, '_>) -> Result<(), String> {
         use Command::*;
-        let limits = self.cx.properties.limits;
+        let limits = &self.cx.properties.limits;
         match c {
             CreateShaderModule(..) => {
                 return Err("Vulkan source shader refused; fix: run the Vulkan shader bake".into());
@@ -353,7 +369,7 @@ impl<'a> Preflight<'a> {
                         .kind;
                     match entry.resource {
                         BindingResource::Buffer(_, offset, size) => {
-                            binding(kind, offset, size, &limits)?
+                            binding(kind, offset, size, limits)?
                         }
                         BindingResource::Texture(v) => {
                             let desc = view.attachment(&v)?;
@@ -377,7 +393,7 @@ impl<'a> Preflight<'a> {
                     .iter()
                     .map(|g| view.bindings(g))
                     .collect::<Result<Vec<_>, _>>()?;
-                layout_totals(&sets, &limits)?
+                layout_totals(&sets, limits)?
             }
             CreateRenderPipeline(h, d) => {
                 let minimums = self.pipeline(d, &view)?;
@@ -407,11 +423,21 @@ impl<'a> Preflight<'a> {
                     ..Pass::default()
                 };
             }
-            SetPipeline(h) => self.pass.pipeline = Some(h.index),
-            SetBindGroup(slot, _) if *slot >= limits.max_bound_descriptor_sets => {
-                return Err(
-                    "Vulkan bind group slot limit; fix: use a slot inside the device limit".into(),
-                );
+            SetPipeline(h) => {
+                if self.pass.pipeline.replace(h.index) != Some(h.index) {
+                    self.rebound(Rebound::Pipeline);
+                }
+            }
+            SetBindGroup(slot, h) => {
+                if *slot >= limits.max_bound_descriptor_sets {
+                    return Err(
+                        "Vulkan bind group slot limit; fix: use a slot inside the device limit"
+                            .into(),
+                    );
+                }
+                if self.pass.groups.set(*slot, (h.index, h.generation)) {
+                    self.rebound(Rebound::Group);
+                }
             }
             SetVertexBuffer(slot, h, offset, size) => {
                 if *slot >= limits.max_vertex_input_bindings {
@@ -420,13 +446,22 @@ impl<'a> Preflight<'a> {
                             .into(),
                     );
                 }
-                let whole = *offset == 0 && self.buffer_size(h.index) == Some(*size);
-                let bound = Bound {
-                    size: *size,
-                    offset: *offset,
-                    whole,
-                };
-                self.pass.vertices.insert(*slot, bound);
+                let same = self
+                    .pass
+                    .vertices
+                    .get(*slot)
+                    .is_some_and(|b| (b.buffer, b.offset, b.size) == (h.index, *offset, *size));
+                if !same {
+                    let whole = *offset == 0 && self.buffer_size(h.index) == Some(*size);
+                    let bound = Bound {
+                        buffer: h.index,
+                        size: *size,
+                        offset: *offset,
+                        whole,
+                    };
+                    self.pass.vertices.set(*slot, bound);
+                    self.rebound(Rebound::Vertices);
+                }
             }
             SetIndexBuffer(_, format, _, size) => self.pass.index = Some((*format, *size)),
             SetScissor(s) => {
@@ -453,7 +488,10 @@ impl<'a> Preflight<'a> {
                 }
             }
             Draw(..) | DrawIndexed(..) | DrawIndirect(..) | DrawIndexedIndirect(..) => {
-                self.draw(c, &view)?
+                let result = self.draw(c, &view);
+                #[cfg(test)]
+                tests::compare_with_the_whole_check(self, c, &view, &result);
+                result?
             }
             WriteTexture(h, area, ..) | WriteTextureMip(h, area, ..) => {
                 let format = view.texture(h)?.format;
@@ -679,9 +717,13 @@ impl<'a> Preflight<'a> {
         Ok(minimums(&entries))
     }
 
-    fn draw(&self, c: &Command, view: &ValidationView<'_, '_>) -> Result<(), String> {
-        use Command::*;
-        let (_, pipeline) = view.drawing();
+    /// The checks a draw shares with every other draw of the same pipeline, groups and vertex
+    /// slices, and the counts those slices hold.
+    fn bound(
+        &self,
+        pipeline: &PipelineDesc,
+        view: &ValidationView<'_, '_>,
+    ) -> Result<Checked, String> {
         if self.pass.samples != Some(pipeline.samples) {
             return Err(
                 "Vulkan pass sample count mismatch; fix: match samples to the pipeline".into(),
@@ -701,28 +743,83 @@ impl<'a> Preflight<'a> {
             }
         }
         self.sampling(pipeline, view)?;
+        let mut held = [u64::MAX; 2];
         for (slot, vertex) in pipeline.vertices.iter().enumerate() {
-            let bound = self.pass.vertices.get(&(slot as u32));
+            let bound = self.pass.vertices.get(slot as u32);
             for a in &vertex.attributes {
                 if bound.is_some_and(|b| b.offset % vertex_alignment(a.format) != 0) {
                     return Err("Vulkan vertex buffer offset unaligned for its attribute; fix: align the offset to the component size".into());
                 }
             }
+            // An element's attribute ends at its index times the stride, plus the
+            // attribute's offset and width, which the slice must reach.
+            let size = bound.map_or(0, |b| b.size);
+            let held = &mut held[usize::from(vertex.step == VertexStep::Instance)];
+            for a in &vertex.attributes {
+                let count = match size.checked_sub(a.offset + vertex_width(a.format)) {
+                    None => 0,
+                    Some(_) if vertex.stride == 0 => u64::MAX,
+                    Some(room) => (room / vertex.stride).saturating_add(1),
+                };
+                *held = (*held).min(count);
+            }
         }
-        // Only a sized binding with robustBufferAccess2 keeps a GPU-selected fetch inside a
-        // partial slice: robustBufferAccess may return any bytes of the buffer.
+        Ok(Checked {
+            slices: [false; 2],
+            held,
+        })
+    }
+
+    /// Only a sized binding with robustBufferAccess2 keeps a GPU-selected fetch inside a
+    /// partial slice: robustBufferAccess may return any bytes of the buffer.
+    fn slices(&mut self, pipeline: &PipelineDesc, indirect: bool) -> Result<(), String> {
+        let checked = self
+            .pass
+            .checked
+            .expect("a draw checks what is bound first");
+        if checked.slices[usize::from(indirect)] {
+            return Ok(());
+        }
         let strict = self.cx.profile.vertex_binding != Path::Legacy && self.cx.profile.robustness2;
-        let check_vertex_slices = |indirect: bool| {
-            pipeline.vertices.iter().enumerate().try_for_each(|(slot, vertex)| {
-                if (indirect || vertex.step == VertexStep::Vertex)
-                    && !vertex.attributes.is_empty()
-                    && !strict
-                    && !self.pass.vertices[&(slot as u32)].whole
-                {
-                    return Err("Vulkan GPU-selected vertices need the whole buffer bound without a sized binding and robustBufferAccess2; fix: bind the whole buffer or use direct spans".into());
-                }
-                Ok(())
-            })
+        for (slot, vertex) in pipeline.vertices.iter().enumerate() {
+            if (indirect || vertex.step == VertexStep::Vertex)
+                && !vertex.attributes.is_empty()
+                && !strict
+                && !self
+                    .pass
+                    .vertices
+                    .get(slot as u32)
+                    .expect("validated vertex buffer")
+                    .whole
+            {
+                return Err("Vulkan GPU-selected vertices need the whole buffer bound without a sized binding and robustBufferAccess2; fix: bind the whole buffer or use direct spans".into());
+            }
+        }
+        if let Some(checked) = &mut self.pass.checked {
+            checked.slices[usize::from(indirect)] = true;
+        }
+        Ok(())
+    }
+
+    /// Forgets what was checked when a pipeline, group or vertex slice is bound anew.
+    fn rebound(&mut self, _what: Rebound) {
+        #[cfg(test)]
+        if tests::keeps(self.cx, _what) {
+            return;
+        }
+        self.pass.checked = None;
+    }
+
+    fn draw(&mut self, c: &Command, view: &ValidationView<'_, '_>) -> Result<(), String> {
+        use Command::*;
+        let (_, pipeline) = view.drawing();
+        let checked = match self.pass.checked {
+            Some(checked) => checked,
+            None => {
+                let checked = self.bound(pipeline, view)?;
+                self.pass.checked = Some(checked);
+                checked
+            }
         };
         let (span, instances, indexed) = match c {
             Draw(s, i) => (s, i, false),
@@ -734,9 +831,9 @@ impl<'a> Preflight<'a> {
             }
             DrawIndexedIndirect(..) => {
                 self.index_values()?;
-                return check_vertex_slices(true);
+                return self.slices(pipeline, true);
             }
-            DrawIndirect(..) => return check_vertex_slices(true),
+            DrawIndirect(..) => return self.slices(pipeline, true),
             _ => unreachable!("draw commands only"),
         };
         if instances.start != 0 && !self.caps.contains(Capabilities::BASE_INSTANCE) {
@@ -757,34 +854,26 @@ impl<'a> Preflight<'a> {
         }
         if span.start < span.end && instances.start < instances.end {
             if indexed {
-                check_vertex_slices(false)?;
+                self.slices(pipeline, false)?;
             }
-            for (slot, vertex) in pipeline.vertices.iter().enumerate() {
-                let end = match vertex.step {
-                    VertexStep::Instance => instances.end,
-                    VertexStep::Vertex if indexed => continue,
-                    VertexStep::Vertex => span.end,
-                };
-                let size = self
-                    .pass
-                    .vertices
-                    .get(&(slot as u32))
-                    .map_or(0, |bound| bound.size);
-                for attr in &vertex.attributes {
-                    let used = u64::from(end - 1)
-                        .checked_mul(vertex.stride)
-                        .and_then(|n| n.checked_add(attr.offset + vertex_width(attr.format)));
-                    if used.is_none_or(|used| used > size) {
-                        return Err(
-                            "Vulkan draw exceeds a bound vertex slice; fix: use a smaller span"
-                                .into(),
-                        );
-                    }
-                }
+            // An indexed draw's vertices are GPU data, which the slices check covers.
+            let [vertices, held] = checked.held;
+            if (!indexed && u64::from(span.end) > vertices) || u64::from(instances.end) > held {
+                return Err(
+                    "Vulkan draw exceeds a bound vertex slice; fix: use a smaller span".into(),
+                );
             }
         }
         Ok(())
     }
+}
+
+/// What a pass command bound anew.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Rebound {
+    Pipeline,
+    Group,
+    Vertices,
 }
 
 impl Preflight<'_> {

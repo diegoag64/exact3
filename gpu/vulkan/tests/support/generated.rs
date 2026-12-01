@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const UPLOAD_RUN: u64 = 2 << 20;
 
-type Output = BTreeMap<(u64, u64), (u32, u32, Format, Vec<u8>)>;
+pub(super) type Output = BTreeMap<(u64, u64), (u32, u32, Format, Vec<u8>)>;
 
 /// Submits every frame before polling, so up to all of them are in flight together.
 pub(super) fn collect(
