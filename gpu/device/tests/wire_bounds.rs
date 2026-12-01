@@ -44,7 +44,19 @@ fn check_cases(prefix: &str) {
             device.attach(SurfaceId(0));
             device.submit(id, &frame);
             let replies = device.poll();
-            assert_eq!(replies.len(), 1, "{name}");
+            let picture = expected == "accept" && frame.picture().is_some();
+            assert_eq!(replies.len(), 1 + usize::from(picture), "{name}");
+            if picture {
+                assert_eq!(
+                    replies[1],
+                    Reply {
+                        submission: id,
+                        generation: 1,
+                        body: ReplyBody::Presentation(Presentation::NotReported)
+                    },
+                    "{name}"
+                );
+            }
             assert_eq!(replies[0].submission, id, "{name}");
             match &replies[0].body {
                 ReplyBody::Committed => {

@@ -60,11 +60,15 @@ impl WgpuDevice {
         Ok(())
     }
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn present_surface(&mut self, surface: SurfaceId, texture: Handle<Texture>) {
+    pub(crate) fn present_surface(
+        &mut self,
+        surface: SurfaceId,
+        texture: Handle<Texture>,
+    ) -> Presentation {
         self.surfaces
             .get_mut(&surface)
             .expect("validated surface")
             .0 = texture;
-        self.present_window(surface, texture);
+        self.present_window(surface, texture)
     }
 }

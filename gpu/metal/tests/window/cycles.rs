@@ -278,8 +278,16 @@ pub(super) fn events(w: &Window) -> Vec<String> {
             "seeded resize that skips every present",
             4,
             |d, w, i| {
-                d.resize_metal_layer(SURFACE, side(i), side(i)).unwrap();
-                d.resize_metal_layer(SURFACE, SIDE, SIDE).unwrap();
+                // From the second cycle the executor refuses its own resize by name:
+                // the cycle before changed the layer's size behind it.
+                for s in [side(i), SIDE] {
+                    if let Err(e) = d.resize_metal_layer(SURFACE, s, s) {
+                        assert!(
+                            e.contains("drawableSize changed outside the executor"),
+                            "{e}"
+                        );
+                    }
+                }
                 let behind = f64::from(side(i) + 8);
                 w.layer.setDrawableSize(CGSize::new(behind, behind));
             },

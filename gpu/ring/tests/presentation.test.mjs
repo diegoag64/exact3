@@ -45,7 +45,10 @@ async function acceptance(seed = false) {
       access.encoded.set(token, { bytes, arenaLength: 0, staging: false });
       device.submit_encoded(BigInt(i), token);
       await Promise.resolve(); await Promise.resolve();
-      assert(decodeReplies(device.poll()).some(r => r.body.name === 'Committed'));
+      const replies = decodeReplies(device.poll());
+      assert(replies.some(r => r.body.name === 'Committed'));
+      assert.deepEqual(replies.filter(r => r.body.name === 'Presentation')
+        .map(r => [r.submission, r.body.outcome.name]), [[BigInt(i), 'NotReported']]);
     }
     device.free();
     assert.equal(copied, n, 'every frame presents');

@@ -10,7 +10,7 @@ use objc2_quartz_core::{
     CAMetalDisplayLinkUpdate, CAMetalDrawable, CAMetalLayer,
 };
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A drawable handed from the pacing thread to the GPU thread.
 pub(crate) struct SendDrawable(pub Obj<dyn CAMetalDrawable>);
@@ -18,16 +18,9 @@ pub(crate) struct SendDrawable(pub Obj<dyn CAMetalDrawable>);
 // holds this reference at a time: the slot's mutex orders the handoff.
 unsafe impl Send for SendDrawable {}
 
-/// The layer, handed to the pacing thread, which makes the link on it and
-/// clears the layer's claim once the link has let go of it.
-pub(crate) struct SendLayer(pub Retained<CAMetalLayer>);
-// SAFETY: the pacing thread only creates a display link on the layer and sets
-// one key of it, which Core Animation allows from any thread.
-unsafe impl Send for SendLayer {}
-
 /// The pacing thread's run loop, which the GPU thread only stops and wakes.
 struct SendRunLoop(CFRetained<CFRunLoop>);
-// SAFETY: CFRunLoopStop and CFRunLoopWakeUp may be called from any thread.
+// SAFETY: A block may be scheduled on a run loop and the loop woken from another thread.
 unsafe impl Send for SendRunLoop {}
 
 /// A weak reference to the link, which the GPU thread only loads.
@@ -149,6 +142,8 @@ fn schedule(
     rate: Option<f32>,
 ) -> Result<(Retained<CAMetalDisplayLink>, Retained<LinkDelegate>), String> {
     let link = native("create display link", || {
+        #[cfg(debug_assertions)]
+        let _ = shared.link_created_on.set(std::thread::current().id());
         CAMetalDisplayLink::initWithMetalLayer(CAMetalDisplayLink::alloc(), layer)
     })?;
     let scheduled = native("schedule display link", || {
@@ -179,19 +174,17 @@ fn schedule(
 }
 
 /// The pacing thread: it makes the link, runs it until asked to stop, then
-/// invalidates it once it has delivered an update (a link invalidated before
-/// its first update has left system threads behind) and ends.
+/// gives its first update a bounded chance to arrive, invalidates the link and ends.
 fn pacing_thread(
-    layer: SendLayer,
+    layer: super::Layer,
     shared: Arc<Shared>,
     rate: Option<f32>,
     jobs: mpsc::Receiver<Job>,
     started: mpsc::SyncSender<Result<Started, String>>,
 ) {
-    let layer = layer.0;
     let made = native("pacing thread run loop", CFRunLoop::current)
         .and_then(|r| r.ok_or_else(|| "no run loop for the pacing thread".to_string()))
-        .and_then(|run_loop| Ok((run_loop, schedule(&layer, &shared, rate)?)));
+        .and_then(|run_loop| Ok((run_loop, schedule(layer.native(), &shared, rate)?)));
     let (link, delegate) = match made {
         Ok((run_loop, (link, delegate))) => {
             let report = Started {
@@ -245,8 +238,15 @@ fn pacing_thread(
         shared.hold.between_runs(shared.seed);
         run_once(&shared, 60.0);
     }
+    // A first update lets Core Animation finish starting the link before invalidation.
+    // An offscreen layer may never deliver one.
+    let deadline = Instant::now() + Duration::from_millis(250);
     while !shared.updated() {
-        run_once(&shared, 60.0);
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        run_once(&shared, left.as_secs_f64());
     }
     #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
     if shared.seed == crate::pacing_tests::PacingSeed::JoinFails {
@@ -266,19 +266,21 @@ fn pacing_thread(
     }
     if let Some(claim) = shared.detached(invalidated) {
         // The surface is gone: the layer is free for another attachment.
-        let _ = native("release layer", || super::release_layer(&layer, &claim));
+        let _ = native("release layer", || {
+            super::release_layer(layer.native(), &claim)
+        });
     }
 }
 
 impl LinkThread {
     pub fn start(
-        layer: Retained<CAMetalLayer>,
+        layer: super::Layer,
         shared: Arc<Shared>,
         rate: Option<f32>,
     ) -> Result<Self, String> {
         let (started, receive) = mpsc::sync_channel(1);
         let (jobs, take) = mpsc::channel();
-        let layer = SendLayer(layer);
+
         let thread = std::thread::Builder::new()
             .name("exact-gpu-pacing".into())
             .spawn(move || pacing_thread(layer, shared, rate, take, started))
@@ -305,7 +307,17 @@ impl LinkThread {
         self.jobs
             .send(job)
             .map_err(|_| "Metal pacing thread has ended".to_string())?;
-        self.run_loop.stop();
+        // A queued block also runs if the job arrived between runs, when there was no run to stop.
+        let stop = block2::RcBlock::new(|| {
+            if let Some(current) = CFRunLoop::current() {
+                current.stop();
+            }
+        });
+        // SAFETY: The default mode is permanent and the run loop copies the capture-free block.
+        unsafe {
+            self.run_loop
+                .perform_block(kCFRunLoopDefaultMode.map(AsRef::as_ref), Some(&stop))
+        };
         self.run_loop.wake_up();
         Ok(())
     }
@@ -321,7 +333,7 @@ impl LinkThread {
             .recv_timeout(Duration::from_secs(1))
             .map_err(|_| "Metal pacing thread did not set the frame rate".to_string())?
     }
-    /// Asks the thread to invalidate the link after its first update and end.
+    /// Asks the thread to invalidate the link and end, even without an update.
     pub fn stop(&self) {
         let _ = self.send(Job::Stop);
     }
@@ -336,6 +348,10 @@ impl LinkThread {
             }
             _ => Ok(()),
         }
+    }
+    #[cfg(debug_assertions)]
+    pub fn thread_id(&self) -> Option<std::thread::ThreadId> {
+        self.thread.as_ref().map(|handle| handle.thread().id())
     }
     #[cfg(debug_assertions)]
     pub fn probe(&self) -> objc2::rc::Weak<CAMetalDisplayLink> {

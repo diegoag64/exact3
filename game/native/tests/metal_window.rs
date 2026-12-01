@@ -176,6 +176,9 @@ mod window {
         fn ready(&mut self) -> Result<bool, String> {
             self.0.borrow_mut().ready()
         }
+        fn set_visible(&mut self, visible: bool) -> Result<(), String> {
+            self.0.borrow_mut().set_visible(visible)
+        }
         fn resize(&mut self, pixels: [u32; 2]) -> Result<(), String> {
             self.0.borrow_mut().resize(pixels)
         }

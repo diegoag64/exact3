@@ -170,6 +170,10 @@ pub trait Display {
     fn ready(&mut self) -> Result<bool, String> {
         Ok(true)
     }
+    /// States visibility to displays that manage a view's drawables.
+    fn set_visible(&mut self, _visible: bool) -> Result<(), String> {
+        Ok(())
+    }
     fn resize(&mut self, pixels: [u32; 2]) -> Result<(), String>;
     /// Whether the display's acquire paces the world, handing out at most one
     /// texture a refresh. Otherwise a timer at the display's period does, and
@@ -252,6 +256,12 @@ struct On {
     /// the display came to, and on the surface as configured when.
     start: Option<Duration>,
     acquired: Option<(Presented, u64)>,
+}
+
+impl On {
+    fn visible(&self) -> bool {
+        !(self.covered || self.minimised || self.suspended)
+    }
 }
 
 /// What a window's loop hands what left the world, once a turn, after the ticks
@@ -574,6 +584,7 @@ impl World {
     /// Takes one event. Sizes are coalesced: the last before a turn or a pointer
     /// event applies, so a pointer is read at the scale that came before it.
     pub fn apply(&mut self, event: Event) -> Result<(), String> {
+        let was_visible = self.on.visible();
         match event {
             Event::Size(pixels, scale) => {
                 self.on.minimised = pixels.contains(&0);
@@ -606,6 +617,9 @@ impl World {
                     self.admit(event)?;
                 }
             }
+        }
+        if self.on.visible() != was_visible {
+            self.display.set_visible(self.on.visible())?;
         }
         Ok(())
     }

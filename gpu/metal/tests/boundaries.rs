@@ -184,8 +184,36 @@ fn native_drawable_exception_refuses_then_nil_skips_on_the_same_handles() {
                 body: ReplyBody::Committed,
                 ..
             },
+            Reply {
+                submission: SubmissionId(2),
+                body: ReplyBody::Presentation(Presentation::PresentSkipped),
+                ..
+            },
         ]
     ));
+}
+
+#[test]
+fn a_second_drawable_size_writer_refuses_the_frame_before_commit() {
+    let mut d = MetalDevice::new(Default::default()).unwrap();
+    let layer = CAMetalLayer::new();
+    d.attach_metal_layer(SURFACE, layer.clone(), config())
+        .unwrap();
+    layer.setDrawableSize(CGSize::new(9., 10.));
+    d.submit(SubmissionId(1), &texture_to_present());
+    assert!(
+        matches!(&d.poll()[..], [Reply { body: ReplyBody::Refused(reason), .. }]
+        if reason.command_index == 1 && reason.reason.contains("drawableSize changed outside the executor"))
+    );
+    assert!(
+        d.acquire_drawable(SURFACE, std::time::Duration::ZERO)
+            .unwrap_err()
+            .contains("drawableSize")
+    );
+    d.detach_surface(SURFACE);
+    d.attach_metal_layer(SURFACE, layer, config()).unwrap();
+    d.submit(SubmissionId(2), &texture_to_present());
+    assert!(d.poll().iter().any(|r| r.body == ReplyBody::Committed));
 }
 
 #[test]
@@ -239,6 +267,11 @@ fn exception_on_second_surface_does_not_consume_a_supplied_drawable() {
             },
             Reply {
                 body: ReplyBody::Committed,
+                ..
+            },
+            Reply {
+                submission: SubmissionId(2),
+                body: ReplyBody::Presentation(Presentation::PresentSkipped),
                 ..
             },
         ]

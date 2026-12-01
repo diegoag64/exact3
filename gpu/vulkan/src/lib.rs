@@ -557,6 +557,15 @@ impl VulkanDevice {
             });
         }
         self.reply(id, ReplyBody::Committed);
+        if let Some(picture) = frame.picture() {
+            let answer = match picture {
+                PresentTarget::Surface { surface, .. } if batch.skipped.contains(&surface.0) => {
+                    Presentation::PresentSkipped
+                }
+                _ => Presentation::NotReported,
+            };
+            self.reply(id, ReplyBody::Presentation(answer));
+        }
         self.answer_presents(id, batch);
         Ok(())
     }

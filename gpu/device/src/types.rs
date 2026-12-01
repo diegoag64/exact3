@@ -295,6 +295,14 @@ impl Wire for SurfaceId {
         u32::examples_for(_browser).into_iter().map(Self).collect()
     }
 }
+variants!(
+    /// One answer for a committed picture, identified by its reply's submission and generation.
+    /// `Presented { at }` gives the observed display time in nanoseconds. `PresentSkipped`
+    /// means no drawable was shown (including an observed zero time), or its pending receipt was retired on timeout,
+    /// eviction or device loss. `NotReported` means there is no display observation,
+    /// including when a presented drawable has no presented handler.
+    Presentation { Presented { at: u64 } = 0, PresentSkipped = 1, NotReported = 2 }
+);
 variants!(PresentTarget { Surface {surface:SurfaceId, texture:Handle<Texture>}=0, SharedTexture(texture:Handle<Texture>)=1, CompletedImage(image:CompletedImage)=2 });
 pub type ReadbackId = u64;
 variants!(Command {
@@ -351,3 +359,17 @@ copies!(
     Store,
     Capability
 );
+
+impl Frame {
+    /// The last present names the picture for the submission receipt. Earlier
+    /// targets in a multi-output frame retain their individual surface notices.
+    pub fn picture(&self) -> Option<&PresentTarget> {
+        self.commands
+            .iter()
+            .rev()
+            .find_map(|command| match command {
+                Command::Present { target } => Some(target),
+                _ => None,
+            })
+    }
+}

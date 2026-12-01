@@ -555,6 +555,7 @@ impl D3d12Device {
         };
         let mut skipped = BTreeSet::new();
         let mut faults = vec![];
+        let mut unqueued = BTreeSet::new();
         if encode::has_work(frame) {
             self.settle();
             if !self.lost && self.flight.len() == 3 {
@@ -602,7 +603,7 @@ impl D3d12Device {
                 }
             };
             let mut statuses = submitted.statuses.into_iter();
-            let mut unqueued = BTreeSet::new();
+
             for &surface in &acquired {
                 self.surfaces
                     .get_mut(&surface)
@@ -683,6 +684,17 @@ impl D3d12Device {
             }
         }
         self.reply(id, ReplyBody::Committed);
+        if let Some(picture) = frame.picture() {
+            let answer = match picture {
+                PresentTarget::Surface { surface, .. }
+                    if skipped.contains(&surface.0) || unqueued.contains(&surface.0) =>
+                {
+                    Presentation::PresentSkipped
+                }
+                _ => Presentation::NotReported,
+            };
+            self.reply(id, ReplyBody::Presentation(answer));
+        }
         for surface in skipped {
             self.reply(
                 id,

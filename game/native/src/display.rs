@@ -124,6 +124,10 @@ pub trait Screen: Device {
     fn take_window(&mut self) -> Option<Self::Surface>;
     /// Recovers a lost device: one a check lost, or (`physical`) one a driver lost.
     fn restore(&mut self, physical: bool) -> Result<(), String>;
+    /// States visibility when the screen owns a view's drawable acquisition.
+    fn set_visible(&mut self, _visible: bool) -> Result<(), String> {
+        Ok(())
+    }
     fn resize(&mut self, pixels: [u32; 2]) -> Result<(), String>;
     fn describe(&self) -> String;
     /// Registers a shader bundle's executor manifest, for a device that compiles
@@ -521,6 +525,10 @@ impl<D: Screen> Display for Gpu<D> {
             }
         }
         Ok(true)
+    }
+
+    fn set_visible(&mut self, visible: bool) -> Result<(), String> {
+        self.device.set_visible(visible)
     }
 
     fn resize(&mut self, pixels: [u32; 2]) -> Result<(), String> {

@@ -148,6 +148,10 @@ fn covered(seed: Option<Seed>) -> Check {
         count.frames() - submitted
     );
     world.apply(Event::Visible(true))?;
+    ensure!(
+        *count.visibility.lock().unwrap() == [false, true],
+        "display did not receive Hide and Show"
+    );
     settle(&mut world, &mut now)?;
     ensure!(
         count.frames() == submitted + 1,

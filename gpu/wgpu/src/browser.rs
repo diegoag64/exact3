@@ -68,7 +68,11 @@ impl WgpuDevice {
         }
         Ok(())
     }
-    pub(crate) fn present_surface(&mut self, id: SurfaceId, handle: Handle<Texture>) {
+    pub(crate) fn present_surface(
+        &mut self,
+        id: SurfaceId,
+        handle: Handle<Texture>,
+    ) -> Presentation {
         let (surface, _) = &self.surfaces[&id];
         let current = match surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
@@ -78,7 +82,7 @@ impl WgpuDevice {
                     command_index: None,
                     reason: format!("canvas acquire: {error:?}; fix: recover or resize the canvas"),
                 });
-                return;
+                return Presentation::PresentSkipped;
             }
         };
         let texture = &self.resources.textures[&handle.index].0;
@@ -92,5 +96,6 @@ impl WgpuDevice {
         );
         self.queue.submit([encoder.finish()]);
         self.queue.present(current);
+        Presentation::NotReported
     }
 }

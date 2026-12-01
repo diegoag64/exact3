@@ -121,6 +121,9 @@ impl Screen for Watched {
     fn restore(&mut self, physical: bool) -> Result<(), String> {
         self.metal.restore(physical)
     }
+    fn set_visible(&mut self, visible: bool) -> Result<(), String> {
+        self.metal.set_visible(visible)
+    }
     fn resize(&mut self, pixels: [u32; 2]) -> Result<(), String> {
         if self.double == Some(Double::ResizeOwesRepaint) {
             self.owing = 3;

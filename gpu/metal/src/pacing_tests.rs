@@ -368,10 +368,10 @@ fn seeded_exception_outside_the_boundary_aborts_the_process() {
 /// A link that fails to start leaves the layer on `nextDrawable`, presenting.
 #[test]
 fn a_link_that_fails_to_start_leaves_the_layer_on_next_drawable() {
-    let Some(mut d) = paced(PacingSeed::None) else {
+    if !pacing::link_class_available() {
         return;
-    };
-    d.pacing_seed = PacingSeed::ThrowOnStart;
+    }
+    let mut d = attached(PacingSeed::ThrowOnStart);
     let refused = d.pace_metal_layer(SURFACE, None).unwrap_err();
     assert!(refused.contains("Objective-C exception"), "{refused}");
     assert_eq!(
@@ -414,7 +414,7 @@ fn an_abandoned_handoff_is_released_before_the_next_wait() {
         .unwrap()
         .expect("an update");
     let handed = match &d.layers[&SURFACE].source {
-        surface::NextDrawable::DisplayLink(Some(drawable)) => ffi::WatchDrawable::new(drawable),
+        surface::NextDrawable::Paced(pending) => ffi::WatchDrawable::new(&pending.drawable.0),
         _ => panic!("no drawable handed"),
     };
     let shared = d.pacer(SURFACE).unwrap().shared.clone();

@@ -3,7 +3,8 @@ mod interim;
 mod stamps;
 use exact_game_host::*;
 use exact_gpu_device::{
-    Capabilities, Command, Device, PresentTarget, Recorder, ReplyBody, SubmissionId, SurfaceId,
+    Capabilities, Command, Device, PresentTarget, Presentation, Recorder, ReplyBody, SubmissionId,
+    SurfaceId,
 };
 use interim::{DeviceEvent as E, ROW};
 const P: u64 = interim::PERIOD;
@@ -207,14 +208,21 @@ impl Host {
             self.serial += 1;
             self.device.submit(SubmissionId(self.serial), &frame);
             let replies = self.device.poll();
+            // A device with no display to observe says so after the commit of a
+            // submission that presents.
             let [Reply {
                 submission,
                 generation,
                 body: ReplyBody::Committed,
-            }] = replies.as_slice()
+            }, unobserved @ ..] = replies.as_slice()
             else {
                 panic!("rebuild resources before use: {replies:?}");
             };
+            assert!(
+                unobserved.iter().all(|r| r.submission == *submission
+                    && matches!(r.body, ReplyBody::Presentation(Presentation::NotReported))),
+                "{replies:?}"
+            );
             assert_eq!(*submission, SubmissionId(self.serial));
             if answer.picture.is_some() {
                 self.stamps.picture(*submission, *generation);

@@ -464,9 +464,13 @@ impl WgpuDevice {
 
     /// Draws `handle` into the window's texture, held or acquired now, and records
     /// what became of it; reads the texture back first when asked.
-    pub(crate) fn present_window(&mut self, id: SurfaceId, handle: Handle<Texture>) {
+    pub(crate) fn present_window(
+        &mut self,
+        id: SurfaceId,
+        handle: Handle<Texture>,
+    ) -> Presentation {
         let Some(window) = self.windows.get_mut(&id) else {
-            return;
+            return Presentation::NotReported;
         };
         let current = match window.held.take() {
             Some(texture) => Ok(texture),
@@ -484,7 +488,7 @@ impl WgpuDevice {
                         reason: format!("window acquire: {error}; fix: recover the device"),
                     });
                 }
-                return;
+                return Presentation::PresentSkipped;
             }
         };
         let window = &self.windows[&id];
@@ -529,6 +533,7 @@ impl WgpuDevice {
             self.copy_out(&current.texture, &desc, into, 0);
         }
         self.queue.present(current);
+        Presentation::NotReported
     }
 }
 

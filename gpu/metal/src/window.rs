@@ -1,11 +1,9 @@
 //! A window's layer, and the calls a screen makes on it (LLP 1187 D4.2, D7).
 //!
-//! Three threads touch a window's layer, each with its own part. The main thread
-//! makes it in the window's view and drops it there (`WindowLayer`), as AppKit
-//! requires of what reaches a view. The GPU thread, which owns the device,
-//! attaches it, sets its drawable size, acquires its drawables, presents them and
-//! reads them back: Core Animation's layers take these from any thread. The
-//! executor's pacing thread runs the layer's display link.
+//! Main installs the window layer and writes its device, size and view properties.
+//! The game's world thread posts the requested extent to main, acquires and
+//! presents drawables of that extent, and owns the device's command queue.
+//! The executor's pacing thread runs the display link.
 use super::*;
 use std::time::Duration;
 
@@ -18,8 +16,8 @@ pub const WINDOW_FORMAT: Format = Format::Bgra8Unorm;
 /// It crosses from the main thread to the GPU thread and back; dropped on the
 /// main thread, it takes the layer it made out of the view.
 pub struct WindowLayer {
-    /// None only once dropped.
-    layer: Option<raw_window_metal::Layer>,
+    host: HostLayer,
+    installed: bool,
 }
 
 impl WindowLayer {
@@ -36,8 +34,18 @@ impl WindowLayer {
                     ffi::layer_in_view(view.ns_view)
                 })??;
                 let metal = ffi::metal_layer(&layer);
+                let installed = !layer.pre_existing();
+                let main = objc2::MainThreadMarker::new().expect("layer made on main");
+                let host = HostLayer::new(&metal, main).inspect_err(|_| {
+                    if installed {
+                        let _ = ffi::native("remove the window's layer", || {
+                            ffi::remove_from_view(&metal)
+                        });
+                    }
+                })?;
+                let window = WindowLayer { host, installed };
                 ffi::native("pin the layer's contents", || ffi::pin_contents(&metal))?;
-                Ok(WindowLayer { layer: Some(layer) })
+                Ok(window)
             }
             other => Err(format!(
                 "a window of {other:?} has no Metal layer here; fix: open an AppKit window"
@@ -47,15 +55,14 @@ impl WindowLayer {
 
     /// Whether `other` holds the same layer.
     pub fn same(&self, other: &WindowLayer) -> bool {
-        self.layer.is_some() && self.layer == other.layer
+        self.host.layer.pointer() == other.host.layer.pointer()
     }
 
     /// How many Metal layers the window's view holds: one while a layer made
     /// again has replaced the one before it. Refuses another thread than the main.
     pub fn layers_in_view(&self) -> Result<usize, String> {
-        let metal = self.metal();
         ffi::native("count the view's layers", || {
-            ffi::metal_layers_beside(&metal)
+            ffi::metal_layers_beside(&self.host.layer)
         })?
     }
 
@@ -63,12 +70,7 @@ impl WindowLayer {
     /// on the main thread. A check compares a screen's settings with another's.
     #[cfg(target_os = "macos")]
     pub fn shown_as(&self) -> Result<Vec<ShownAs>, String> {
-        let metal = self.metal();
-        ffi::native("read the view's layers", || ffi::shown_as(&metal))?
-    }
-
-    fn metal(&self) -> Retained<objc2_quartz_core::CAMetalLayer> {
-        ffi::metal_layer(self.layer.as_ref().expect("a live window layer"))
+        ffi::native("read the view's layers", || ffi::shown_as(&self.host.layer))?
     }
 }
 
@@ -90,14 +92,44 @@ impl Drop for WindowLayer {
     /// touches the view: a layer dropped on another (a start refused on the
     /// world's thread) is sent to the main queue and taken out there.
     fn drop(&mut self) {
-        let Some(layer) = self.layer.take().filter(|l| !l.pre_existing()) else {
-            return;
-        };
-        ffi::on_main(move || {
-            let _ = ffi::native("remove the window's layer", || {
-                ffi::remove_from_view(&ffi::metal_layer(&layer))
+        if self.installed {
+            let layer = self.host.layer.clone();
+            ffi::on_main(move |main| {
+                let _ = ffi::native("remove the window's layer", || {
+                    ffi::remove_from_view(layer.on_main(main))
+                });
             });
-        });
+        }
+    }
+}
+
+/// A game's requested render extent can come from its world thread, including a
+/// scripted resize. Main applies it without either thread waiting. Dropping a
+/// superseded request, or detaching its surface, cancels a still-queued write.
+pub(super) struct WindowSize(std::sync::Arc<std::sync::OnceLock<Result<(), String>>>);
+
+impl WindowSize {
+    pub(super) fn request(layer: &ffi::Layer, pixels: [u32; 2]) -> Result<Self, String> {
+        let request = Self(Default::default());
+        if let Some(main) = objc2::MainThreadMarker::new() {
+            surface::size_view_layer(layer, pixels, main)?;
+        } else {
+            let pending = std::sync::Arc::downgrade(&request.0);
+            let layer = layer.clone();
+            ffi::on_main(move |main| {
+                if let Some(result) = pending.upgrade() {
+                    let _ = result.set(surface::size_view_layer(&layer, pixels, main));
+                }
+            });
+        }
+        Ok(request)
+    }
+
+    pub(super) fn check(&self) -> Result<(), String> {
+        match self.0.get() {
+            Some(Err(reason)) => Err(reason.clone()),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -152,23 +184,18 @@ impl MetalDevice {
         surface: SurfaceId,
         window: &WindowLayer,
         [width, height]: [u32; 2],
+        visible: bool,
     ) -> Result<Pacing, String> {
-        let config = MetalSurfaceConfig {
-            width,
-            height,
-            format: WINDOW_FORMAT,
-            allows_next_drawable_timeout: true,
-        };
         self.convert_presents()?;
-        let layer = window.metal();
-        self.attach_metal_layer(surface, layer.clone(), config)?;
-        if let Err(reason) = ffi::native("set the layer's colour space", || {
-            ffi::display_as_srgb(&layer)
-        })
-        .and_then(|set| set.map_err(String::from))
-        {
-            self.detach_surface(surface);
-            return Err(reason);
+        self.check_extent(width, height, false)?;
+        self.attach_view(surface, &window.host, [width, height], visible)?;
+        let s = self.layers.get_mut(&surface).expect("just attached");
+        match WindowSize::request(&s.layer, [width, height]) {
+            Ok(request) => s.window_size = Some(request),
+            Err(reason) => {
+                self.detach_surface(surface);
+                return Err(reason);
+            }
         }
         match self.pace_metal_layer(surface, None) {
             Ok(pacing) => Ok(pacing),
@@ -196,6 +223,10 @@ impl MetalDevice {
         let pacing = self
             .metal_pacing(surface)
             .ok_or("Metal layer is not attached")?;
+        self.layers[&surface].check_size()?;
+        if !self.layers[&surface].visible() {
+            return Ok(false);
+        }
         match pacing {
             Pacing::DisplayLink => Ok(self.next_display_update(surface, timeout)?.is_some()),
             Pacing::NextDrawable(_) => {
@@ -214,7 +245,7 @@ impl MetalDevice {
                 }
                 let s = &self.layers[&surface];
                 let drawable =
-                    ffi::native("acquire the layer's drawable", || s.layer.nextDrawable())?;
+                    ffi::native("acquire the layer's drawable", || s.layer.next_drawable())?;
                 let held = drawable.is_some();
                 self.supply_next_drawable(surface, drawable)?;
                 Ok(held)
@@ -236,9 +267,12 @@ impl MetalDevice {
 
     /// Whether a drawable is held for the surface's next present.
     pub fn holds_drawable(&self, surface: SurfaceId) -> bool {
-        self.layers
-            .get(&surface)
-            .is_some_and(|s| matches!(s.source, surface::NextDrawable::DisplayLink(Some(_))))
+        self.layers.get(&surface).is_some_and(|s| {
+            matches!(
+                s.source,
+                surface::NextDrawable::DisplayLink(Some(_)) | surface::NextDrawable::Paced(_)
+            )
+        })
     }
 
     /// Lets go of a drawable acquired and not presented.

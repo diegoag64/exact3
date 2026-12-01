@@ -39,7 +39,8 @@ variants!(ReplyBody {
     DeviceLost { generation: u32 } = 5,
     Refused(refusal: Refusal) = 6,
     #[native_only = "wasm32"]
-    PresentSkipped { surface: SurfaceId } = 7
+    PresentSkipped { surface: SurfaceId } = 7,
+    Presentation(outcome: Presentation) = 8
 });
 /// One session's executor. Poll drains replies without waiting for GPU completion.
 /// On wasm32, poll drives staged creation scopes and the frames queued behind them.
@@ -55,6 +56,17 @@ pub trait Device {
     fn compiles_source(&self) -> bool;
     fn submit(&mut self, submission: SubmissionId, frame: &Frame);
     fn poll(&mut self) -> Vec<Reply>;
+}
+/// A session's sequence for callers that want the ID returned by submit.
+#[derive(Default)]
+pub struct Submissions(u64);
+impl Submissions {
+    pub fn submit(&mut self, device: &mut (impl Device + ?Sized), frame: &Frame) -> SubmissionId {
+        self.0 = self.0.checked_add(1).expect("submission ids exhausted");
+        let id = SubmissionId(self.0);
+        device.submit(id, frame);
+        id
+    }
 }
 /// Validated frames retained verbatim; invalid submissions produce a refusal and no recording.
 pub struct Recorder {
@@ -103,6 +115,13 @@ impl Device for Recorder {
                     generation: self.generation(),
                     body: ReplyBody::Committed,
                 });
+                if frame.picture().is_some() {
+                    self.replies.push(Reply {
+                        submission,
+                        generation: self.generation(),
+                        body: ReplyBody::Presentation(Presentation::NotReported),
+                    });
+                }
             }
             Err(e) => self.replies.push(Reply {
                 submission,

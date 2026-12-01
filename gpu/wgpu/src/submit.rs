@@ -227,6 +227,7 @@ impl WgpuDevice {
                 self.reply(ReplyBody::PipelineReady(*h));
             }
         }
+        let mut picture = None;
         let mut i = 0;
         while i < frame.commands.len() {
             if create_key(&frame.commands[i]).is_some() {
@@ -271,7 +272,7 @@ impl WgpuDevice {
                     .flush(&self.raw, &self.queue, &self.resources.buffers);
                 i = end - 1;
             } else {
-                self.command(frame, i);
+                picture = self.command(frame, i).or(picture);
             }
             self.errors
                 .push((self.current, start as u32, Box::pin(scope.pop())));
@@ -279,6 +280,9 @@ impl WgpuDevice {
         }
         self.table.commit(changes);
         self.reply(ReplyBody::Committed);
+        if let Some(answer) = picture {
+            self.reply(ReplyBody::Presentation(answer));
+        }
     }
     pub(crate) fn advance(&mut self) {
         #[cfg(test)]

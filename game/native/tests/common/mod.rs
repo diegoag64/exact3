@@ -106,6 +106,7 @@ pub struct Count {
     pub frames: Arc<AtomicU64>,
     pub presented: Arc<AtomicU64>,
     pub resized: Arc<Mutex<Vec<[u32; 2]>>>,
+    pub visibility: Arc<Mutex<Vec<bool>>>,
     pub made: Arc<Mutex<Vec<u32>>>,
     pub missed: Arc<AtomicU64>,
     /// The simulated time, at which each present is recorded.
@@ -153,6 +154,10 @@ impl Count {
 }
 
 impl Display for Count {
+    fn set_visible(&mut self, visible: bool) -> Result<(), String> {
+        self.visibility.lock().unwrap().push(visible);
+        Ok(())
+    }
     fn compiles_source(&self) -> bool {
         true
     }

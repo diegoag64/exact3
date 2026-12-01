@@ -15,6 +15,72 @@ pub(super) fn native<T>(operation: &str, run: impl FnOnce() -> T) -> Result<T, S
 mod link;
 pub(super) use link::{LinkThread, SendDrawable};
 
+#[derive(Clone)]
+struct SendLayer(Retained<CAMetalLayer>);
+// SAFETY: Main owns hosted layer properties and releases. Other threads only acquire
+// drawables, create a display link and manage the monitored association. A raw layer’s
+// properties belong to its exclusive owner. Objective-C retains are thread-safe.
+unsafe impl Send for SendLayer {}
+
+/// A hosted layer exposes its properties only with proof of the main thread.
+/// The frame thread can request a drawable, compare identity and manage the claim.
+#[derive(Clone)]
+pub(super) struct Layer {
+    retain: Option<SendLayer>,
+    hosted: bool,
+}
+
+impl Layer {
+    pub fn new(layer: Retained<CAMetalLayer>, hosted: bool) -> Self {
+        Self {
+            retain: Some(SendLayer(layer)),
+            hosted,
+        }
+    }
+
+    fn native(&self) -> &Retained<CAMetalLayer> {
+        &self.retain.as_ref().expect("live layer").0
+    }
+
+    pub fn hosted(&self) -> bool {
+        self.hosted
+    }
+
+    pub fn raw(&self) -> Option<&Retained<CAMetalLayer>> {
+        (!self.hosted).then(|| self.native())
+    }
+
+    pub fn on_main(&self, _: objc2::MainThreadMarker) -> &CAMetalLayer {
+        self.native()
+    }
+
+    pub fn pointer(&self) -> NonNull<CAMetalLayer> {
+        NonNull::from(&**self.native())
+    }
+
+    pub fn next_drawable(&self) -> Option<Obj<dyn CAMetalDrawable>> {
+        self.native().nextDrawable()
+    }
+
+    pub fn claim(&self) -> Result<Claim, String> {
+        native("claim layer", || claim_layer(self.native()))?
+    }
+
+    pub fn release_claim(&self, claim: &Claim) -> Result<(), String> {
+        native("release layer", || release_layer(self.native(), claim))
+    }
+}
+
+impl Drop for Layer {
+    fn drop(&mut self) {
+        if self.hosted
+            && let Some(layer) = self.retain.take()
+        {
+            on_main(move |_| drop(layer));
+        }
+    }
+}
+
 unsafe extern "C" {
     /// The shim's weak import of `CAMetalDisplayLink` (`availability.c`).
     safe fn exact_gpu_metal_display_link_class() -> bool;
@@ -25,20 +91,10 @@ pub(super) fn display_link_class_available() -> bool {
     exact_gpu_metal_display_link_class()
 }
 
-/// The key a surface's token sits under on the layer it holds. A layer
-/// stores a value for any key (CALayer is a key-value coding container).
-fn claim_key() -> &'static NSString {
-    objc2_foundation::ns_string!("exact.gpu.metal.surface")
-}
-pub(super) fn layer_claimed(layer: &CAMetalLayer) -> bool {
-    use objc2_foundation::NSObjectNSKeyValueCoding;
-    layer.valueForKey(claim_key()).is_some()
-}
-fn set_claim(layer: &CAMetalLayer, claim: Option<&objc2::runtime::NSObject>) {
-    use objc2_foundation::NSObjectNSKeyValueCoding;
-    // SAFETY: CALayer stores an object, or nil, for an arbitrary key; the token is an NSObject.
-    unsafe { layer.setValue_forKey(claim.map(|c| c.as_ref()), claim_key()) }
-}
+/// A private address identifies the association. It bypasses layer setters, so
+/// claiming a layer cannot run actions, observers or the view's delegate.
+static CLAIM_KEY: u8 = 0;
+
 /// A weak reference to a drawable, which a test's callback on the pacing thread loads.
 #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
 pub(super) struct WatchDrawable(objc2::rc::Weak<ProtocolObject<dyn CAMetalDrawable>>);
@@ -61,21 +117,50 @@ pub(super) struct Claim(Retained<objc2::runtime::NSObject>);
 // retain and release are atomic.
 unsafe impl Send for Claim {}
 
-/// Sets a fresh token on the layer, which its surface holds.
-pub(super) fn claim_layer(layer: &CAMetalLayer) -> Claim {
-    let claim = objc2::runtime::NSObject::new();
-    set_claim(layer, Some(&claim));
-    Claim(claim)
-}
-/// Clears the layer's token if it is still `claim`.
-pub(super) fn release_layer(layer: &CAMetalLayer, claim: &Claim) {
-    use objc2_foundation::NSObjectNSKeyValueCoding;
-    let current = layer.valueForKey(claim_key());
-    let ours = current
-        .is_some_and(|c| std::ptr::addr_eq(Retained::as_ptr(&c), Retained::as_ptr(&claim.0)));
-    if ours {
-        set_claim(layer, None);
+/// Replace the association only if its value is the one the caller expects.
+fn swap_claim(layer: &CAMetalLayer, expected: Option<&Claim>, replacement: Option<&Claim>) -> bool {
+    struct Lock<'a>(&'a CAMetalLayer);
+    impl Drop for Lock<'_> {
+        fn drop(&mut self) {
+            // SAFETY: this thread entered the same live object's monitor before constructing the guard.
+            unsafe { objc2::ffi::objc_sync_exit(NonNull::from(self.0).cast().as_ptr()) };
+        }
     }
+    let object = NonNull::from(layer).cast().as_ptr();
+    let key = std::ptr::addr_of!(CLAIM_KEY).cast();
+    let pointer = |claim: Option<&Claim>| {
+        claim.map_or(std::ptr::null_mut(), |c| {
+            NonNull::from(&*c.0).cast().as_ptr()
+        })
+    };
+    // SAFETY: the borrowed layer lives until the guard exits its recursive Objective-C monitor.
+    unsafe { objc2::ffi::objc_sync_enter(object) };
+    let _guard = Lock(layer);
+    // SAFETY: the layer is live, the key is unique and permanent, and all accesses hold this monitor.
+    unsafe {
+        if objc2::ffi::objc_getAssociatedObject(object, key) != pointer(expected) {
+            return false;
+        }
+        // Both tokens are plain NSObjects held by their callers throughout the swap.
+        objc2::ffi::objc_setAssociatedObject(
+            object,
+            key,
+            pointer(replacement),
+            objc2::ffi::OBJC_ASSOCIATION_RETAIN_NONATOMIC,
+        );
+    }
+    true
+}
+pub(super) fn claim_layer(layer: &CAMetalLayer) -> Result<Claim, String> {
+    let claim = Claim(objc2::runtime::NSObject::new());
+    if swap_claim(layer, None, Some(&claim)) {
+        Ok(claim)
+    } else {
+        Err("Metal layer already attached to a device, or its display link has not let go; fix: detach it there or retry after the link stops".into())
+    }
+}
+pub(super) fn release_layer(layer: &CAMetalLayer, claim: &Claim) {
+    swap_claim(layer, Some(claim), None);
 }
 use objc2::{AnyThread, ClassType, msg_send};
 use objc2_foundation::{NSError, NSString};
@@ -133,8 +218,8 @@ pub(super) fn drawable_texture(
 }
 pub(super) fn drawable_layer(
     drawable: &ProtocolObject<dyn CAMetalDrawable>,
-) -> Option<Retained<CAMetalLayer>> {
-    // SAFETY: The SDK selector returns a layer; receive it as nullable.
+) -> Option<NonNull<CAMetalLayer>> {
+    // SAFETY: only the identity of the drawable's borrowed layer is compared while the drawable is live.
     unsafe { msg_send![drawable, layer] }
 }
 pub(super) fn texture_device(
@@ -664,33 +749,31 @@ pub(super) fn on_presented(
     // whose only capture is an owned, thread-safe first-picture flag.
     unsafe { drawable.addPresentedHandler(block2::RcBlock::as_ptr(&block)) }
 }
-/// Append the drawable's id and presented time to `log` once it leaves the screen queue.
+/// Read the drawable once it leaves the screen queue.
 pub(super) fn record_presented(
     drawable: &ProtocolObject<dyn MTLDrawable>,
-    log: super::surface::Presentations,
-    submission: SubmissionId,
+    finish: impl Fn(Result<(usize, f64), String>) + Send + Sync + 'static,
 ) {
     if !objc2::runtime::NSObjectProtocol::respondsToSelector(
         drawable,
         objc2::sel!(addPresentedHandler:),
     ) {
+        finish(Err("drawable has no presented handler".into()));
         return;
     }
     let block = presented_handler(
-        log,
-        submission,
+        finish,
         #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
         false,
     );
-    // SAFETY: Metal copies the live block, whose only capture is the shared log.
+    // SAFETY: Metal copies the live block. Its owned callback and captures are thread-safe.
     unsafe { drawable.addPresentedHandler(block2::RcBlock::as_ptr(&block)) }
 }
 pub(super) type PresentedHandler =
     block2::RcBlock<dyn Fn(NonNull<ProtocolObject<dyn MTLDrawable>>)>;
-/// A presented handler that records `submission`'s drawable in `log`.
+/// A callback with its own exception boundary on the delivery thread.
 pub(super) fn presented_handler(
-    log: super::surface::Presentations,
-    submission: SubmissionId,
+    finish: impl Fn(Result<(usize, f64), String>) + Send + Sync + 'static,
     #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))] throw: bool,
 ) -> PresentedHandler {
     block2::RcBlock::new(move |shown: NonNull<ProtocolObject<dyn MTLDrawable>>| {
@@ -708,9 +791,7 @@ pub(super) fn presented_handler(
             })
         }));
         let shown = read.unwrap_or_else(|_| Err("Metal presented handler panicked".into()));
-        if let Ok(mut log) = log.lock() {
-            log.push(crate::Presented { submission, shown });
-        }
+        finish(shown);
     })
 }
 /// A command buffer's completed handler.
@@ -803,14 +884,15 @@ pub(super) fn layer_in_view(
 }
 
 /// The `CAMetalLayer` a window's layer holds, retained once more.
+#[cfg(target_os = "macos")]
 pub(super) fn metal_layer(layer: &raw_window_metal::Layer) -> Retained<CAMetalLayer> {
     // SAFETY: `Layer::as_ptr` is the live `CAMetalLayer` the layer retains.
     unsafe { Retained::retain(layer.as_ptr().cast::<CAMetalLayer>().as_ptr()) }
         .expect("a window's layer is never null")
 }
 
-/// Keeps a stale drawable at its size when the layer's bounds change, never
-/// stretched to the new ones.
+/// Main owns the window layer's contents gravity and opacity. Pinning the old
+/// picture to its corner keeps a bounds change from stretching it.
 #[cfg(target_os = "macos")]
 pub(super) fn pin_contents(layer: &CAMetalLayer) {
     // SAFETY: the gravity constant is an immutable NSString Core Animation exports.
@@ -858,10 +940,11 @@ pub(super) fn convert_image(
 
 /// Runs `work` on the main thread: now when this is it, else on the main queue,
 /// which the window's event loop drains.
-pub(super) fn on_main(work: impl FnOnce() + Send + 'static) {
+pub(super) fn on_main(work: impl FnOnce(objc2::MainThreadMarker) + Send + 'static) {
     match objc2::MainThreadMarker::new() {
-        Some(_) => work(),
-        None => dispatch2::DispatchQueue::main().exec_async(work),
+        Some(main) => work(main),
+        None => dispatch2::DispatchQueue::main()
+            .exec_async(move || work(objc2::MainThreadMarker::new().expect("main queue"))),
     }
 }
 
@@ -875,12 +958,10 @@ pub(super) fn remove_from_view(layer: &CAMetalLayer) {
 }
 
 /// How many `CAMetalLayer`s the layer's superlayer holds, on the main thread.
-pub(super) fn metal_layers_beside(layer: &CAMetalLayer) -> Result<usize, String> {
-    if objc2::MainThreadMarker::new().is_none() {
-        return Err(
-            "a window's view is read on the main thread; fix: count its layers there".into(),
-        );
-    }
+pub(super) fn metal_layers_beside(layer: &Layer) -> Result<usize, String> {
+    let main = objc2::MainThreadMarker::new()
+        .ok_or("a window's view is read on the main thread; fix: count its layers there")?;
+    let layer = layer.on_main(main);
     let Some(superlayer) = layer.superlayer() else {
         return Ok(0);
     };
@@ -900,10 +981,10 @@ pub(super) fn metal_layers_beside(layer: &CAMetalLayer) -> Result<usize, String>
 /// format, its colour space's name (none: the display's own, unmatched) and
 /// whether it is opaque. On the main thread.
 #[cfg(target_os = "macos")]
-pub(super) fn shown_as(layer: &CAMetalLayer) -> Result<Vec<crate::window::ShownAs>, String> {
-    if objc2::MainThreadMarker::new().is_none() {
-        return Err("a window's view is read on the main thread; fix: read it there".into());
-    }
+pub(super) fn shown_as(layer: &Layer) -> Result<Vec<crate::window::ShownAs>, String> {
+    let main = objc2::MainThreadMarker::new()
+        .ok_or("a window's view is read on the main thread; fix: read it there")?;
+    let layer = layer.on_main(main);
     let Some(superlayer) = layer.superlayer() else {
         return Ok(vec![]);
     };
@@ -960,11 +1041,5 @@ pub(super) fn session_state() -> Result<crate::window::Session, String> {
     })
 }
 
-/// Sets a window's layer to interpret its values as sRGB, as the display's
-/// colour matching then does: the colour space wgpu gives a window's 8-bit
-/// surface.
-pub(super) fn display_as_srgb(layer: &CAMetalLayer) -> Result<(), &'static str> {
-    let srgb = srgb_space().ok_or("the sRGB colour space is unavailable")?;
-    layer.setColorspace(Some(&srgb));
-    Ok(())
-}
+#[cfg(test)]
+mod presentation_tests;

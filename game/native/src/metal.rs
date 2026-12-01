@@ -4,12 +4,10 @@
 //! executor and no wgpu. A binary that holds the wgpu screen too reaches it
 //! through the host's default entry (`crate::run`), which chooses at start.
 //!
-//! Threads. The main thread makes a window's layer from the window's view and
-//! drops every layer the screen gives back ([`WindowLayer`]): it alone touches
-//! the view. The world thread makes the device and owns it and the surface it
-//! presents to: it acquires, presents, resizes and releases there, as the
-//! executor's GPU thread (D7). The executor's own pacing thread runs the layer's
-//! display link; the world thread reaches it only through the device.
+//! Main installs the window layer, assigns its device, applies requested render
+//! sizes and removes the installed sublayer. The world thread owns the device's
+//! command queue, acquires drawables and presents them. The executor's pacing
+//! thread runs the display link (D7).
 use crate::display::Presented;
 use crate::display::{Executor, Gpu, Screen};
 use crate::world::VIEW;
@@ -204,6 +202,7 @@ pub struct MetalScreen {
     window: Option<WindowLayer>,
     /// The window's layer is attached to the device as the view's surface.
     attached: bool,
+    visible: bool,
     /// The view's extent, which a layer attached later takes.
     pixels: [u32; 2],
     /// The last submission that presented to the window, and what its acquire
@@ -242,6 +241,7 @@ impl MetalScreen {
             device,
             window,
             attached: false,
+            visible: true,
             pixels,
             presenting: None,
             presented: None,
@@ -282,7 +282,10 @@ impl MetalScreen {
         let Some(window) = self.window.as_ref().filter(|_| !self.attached) else {
             return Ok(self.attached);
         };
-        match self.device.attach_window(SURFACE, window, self.pixels) {
+        match self
+            .device
+            .attach_window(SURFACE, window, self.pixels, self.visible)
+        {
             Ok(_) => {
                 (self.attached, self.claimed) = (true, None);
                 Ok(true)
@@ -496,8 +499,15 @@ impl Screen for MetalScreen {
         self.device.attach_surface(SURFACE);
         self.attach().map(drop)
     }
-    /// Resizes the layer's drawables; while the device is lost or the layer
-    /// waits to be attached, the extent is kept for the attachment.
+    fn set_visible(&mut self, visible: bool) -> Result<(), String> {
+        self.visible = visible;
+        if self.attached && !self.device.is_lost() {
+            self.device.set_surface_visible(SURFACE, visible)?;
+        }
+        Ok(())
+    }
+    /// Keep the render extent through loss. An attached window applies this size
+    /// on main and skips mismatching drawables until main has caught up.
     fn resize(&mut self, [width, height]: [u32; 2]) -> Result<(), String> {
         self.pixels = [width, height];
         match self.attached && !self.device.is_lost() {

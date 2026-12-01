@@ -2,7 +2,7 @@ use crate::{WgpuDevice, convert as cv};
 use exact_gpu_device::*;
 use std::num::NonZeroU64;
 impl WgpuDevice {
-    pub(crate) fn command(&mut self, frame: &Frame, index: usize) {
+    pub(crate) fn command(&mut self, frame: &Frame, index: usize) -> Option<Presentation> {
         use Command::*;
         match &frame.commands[index] {
             CreateBuffer(h, d) => {
@@ -228,13 +228,16 @@ impl WgpuDevice {
                 );
                 self.queue.submit([encoder.finish()]);
             }
-            Present { target } => match target {
-                PresentTarget::Surface { surface, texture } => {
-                    self.present_surface(*surface, *texture);
-                    self.presented = Some(*texture);
-                }
-                PresentTarget::SharedTexture(_) | PresentTarget::CompletedImage(_) => {}
-            },
+            Present { target } => {
+                return Some(match target {
+                    PresentTarget::Surface { surface, texture } => {
+                        let answer = self.present_surface(*surface, *texture);
+                        self.presented = Some(*texture);
+                        answer
+                    }
+                    _ => Presentation::NotReported,
+                });
+            }
             BeginRenderPass(_)
             | SetPipeline(_)
             | SetBindGroup(..)
@@ -249,6 +252,7 @@ impl WgpuDevice {
             | DrawIndexedIndirect(..)
             | EndRenderPass => unreachable!("pass commands are executed together"),
         }
+        None
     }
     fn pipeline(&mut self, frame: &Frame, h: Handle<RenderPipeline>, d: &PipelineDesc) {
         let attributes: Vec<Vec<_>> = d

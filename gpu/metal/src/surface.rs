@@ -21,10 +21,14 @@ pub(super) enum NextDrawable {
     #[default]
     NextFromLayer,
     DisplayLink(Option<Obj<dyn CAMetalDrawable>>),
+    Paced(pacing::Pending),
 }
 pub struct MetalSurface {
-    pub(super) layer: Retained<CAMetalLayer>,
     config: MetalSurfaceConfig,
+    mismatches: u8,
+    visible: bool,
+    pub(super) window_size: Option<window::WindowSize>,
+    pub(super) last_present: Option<u64>,
     pub(super) source: NextDrawable,
     pub(super) snapshot: Option<Obj<dyn MTLTexture>>,
     first_picture_presented: Arc<AtomicBool>,
@@ -37,8 +41,10 @@ pub struct MetalSurface {
     /// A drawable held across a resize is presented, whatever its extent.
     #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
     pub(super) stale: bool,
+    // Dropped last: a supplied drawable and the pacing slot each retain their layer.
+    pub(super) layer: ffi::Layer,
 }
-pub(super) type Presentations = Arc<std::sync::Mutex<Vec<pacing::Presented>>>;
+pub(super) type Presentations = Arc<std::sync::Mutex<VecDeque<pacing::Presented>>>;
 
 type SurfaceDrawable = (Obj<dyn CAMetalDrawable>, Obj<dyn MTLTexture>);
 
@@ -46,16 +52,34 @@ impl MetalSurface {
     /// The layer's own `nextDrawable` is called only when no link holds the layer.
     fn next_drawable(&self) -> Option<Obj<dyn CAMetalDrawable>> {
         match &self.source {
-            NextDrawable::NextFromLayer if self.pacing.layer_free() => self.layer.nextDrawable(),
+            NextDrawable::NextFromLayer if self.pacing.layer_free() => self.layer.next_drawable(),
             NextDrawable::NextFromLayer => None,
             NextDrawable::DisplayLink(update) => update.clone(),
+            NextDrawable::Paced(pending) => Some(pending.drawable.0.clone()),
         }
     }
+    pub(super) fn visible(&self) -> bool {
+        self.visible && self.config.width.min(self.config.height) != 0
+    }
     pub(super) fn drawable_known_missing(&self) -> bool {
-        match self.source {
-            NextDrawable::NextFromLayer => !self.pacing.layer_free(),
-            NextDrawable::DisplayLink(ref update) => update.is_none(),
+        !self.visible()
+            || match self.source {
+                NextDrawable::NextFromLayer => !self.pacing.layer_free(),
+                NextDrawable::DisplayLink(ref update) => update.is_none(),
+                NextDrawable::Paced(_) => false,
+            }
+    }
+    pub(super) fn check_size(&self) -> Result<(), String> {
+        if let Some(request) = &self.window_size {
+            return request.check();
         }
+        if let Some(raw) = self.layer.raw()
+            && ffi::native("read drawable size", || raw.drawableSize())?
+                != CGSize::new(self.config.width.into(), self.config.height.into())
+        {
+            return Err("drawableSize changed outside the executor; fix: disable automatic drawable resizing and reattach the layer".into());
+        }
+        Ok(())
     }
     /// After a frame: the next one takes the layer's `nextDrawable` only once
     /// no link holds the layer.
@@ -70,9 +94,21 @@ impl MetalSurface {
     /// Presents through `nextDrawable`, waiting at most the layer's timeout.
     pub(super) fn fall_back(&mut self, reason: &'static str) -> Result<(), String> {
         self.pacing = pacing::Paced::Off(reason);
-        ffi::native("enable the layer's timeout", || {
-            self.layer.setAllowsNextDrawableTimeout(true)
-        })
+        self.enable_timeout()
+    }
+    fn enable_timeout(&mut self) -> Result<(), String> {
+        // Only an unhosted layer can have a frame-thread-owned, disabled timeout.
+        if let Some(raw) = self.layer.raw()
+            && !self.config.allows_next_drawable_timeout
+        {
+            layer_change(
+                "enable the layer's timeout",
+                || raw.setAllowsNextDrawableTimeout(true),
+                || raw.setAllowsNextDrawableTimeout(false),
+            )?;
+            self.config.allows_next_drawable_timeout = true;
+        }
+        Ok(())
     }
     /// A stopped link that has let go of the layer leaves it on `nextDrawable`;
     /// one that could not is reported, and the layer acquires nothing more.
@@ -103,9 +139,7 @@ impl MetalSurface {
             self.pacing = pacing::Paced::Stopping(pacer, reason);
             self.source = NextDrawable::DisplayLink(None);
             // Once the link lets go, the layer's nextDrawable waits at most its timeout.
-            ffi::native("enable the layer's timeout", || {
-                self.layer.setAllowsNextDrawableTimeout(true)
-            })?;
+            self.enable_timeout()?;
         }
         if let pacing::Paced::Stopping(pacer, _) = &mut self.pacing {
             #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
@@ -122,7 +156,7 @@ impl MetalSurface {
     pub fn first_picture_presented(&self) -> bool {
         self.first_picture_presented.load(Ordering::Acquire)
     }
-    pub(super) fn acquire(&self) -> Result<Option<SurfaceDrawable>, &'static str> {
+    pub(super) fn acquire(&mut self) -> Result<Option<SurfaceDrawable>, String> {
         let Some(drawable) = self.next_drawable() else {
             return Ok(None);
         };
@@ -134,11 +168,34 @@ impl MetalSurface {
         #[cfg(not(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions)))]
         let any_extent = false;
         // A host update may still carry a drawable from before a resize or reattachment.
-        if !std::ptr::eq(&*layer, &*self.layer)
-            || (!any_extent
-                && (texture.width() != self.config.width as usize
-                    || texture.height() != self.config.height as usize))
-            || texture.pixelFormat() != pixel_format(self.config.format)
+        if layer != self.layer.pointer() {
+            return Ok(None);
+        }
+        let (width, height) = (texture.width(), texture.height());
+        if !any_extent
+            && (width, height) != (self.config.width as usize, self.config.height as usize)
+        {
+            if self.layer.hosted() {
+                if let pacing::Paced::Link(pacer) = &self.pacing
+                    && let NextDrawable::Paced(pending) =
+                        std::mem::replace(&mut self.source, NextDrawable::DisplayLink(None))
+                {
+                    pacer.shared.put_back(pending, true);
+                }
+                self.mismatches = self.mismatches.saturating_add(1);
+                // Allow the three-drawable pool and one handoff to catch up.
+                if self.mismatches > 4 {
+                    self.submitted();
+                    return Err(format!(
+                        "the layer's drawables are {width}×{height} and the frame is {}×{}; fix: call HostLayer::set_pixel_size on the main thread with the pixels you send, and turn off a view's automatic drawable resizing",
+                        self.config.width, self.config.height
+                    ));
+                }
+            }
+            return Ok(None);
+        }
+        self.mismatches = 0;
+        if texture.pixelFormat() != pixel_format(self.config.format)
             || texture.textureType() != MTLTextureType::Type2D
             || texture.sampleCount() != 1
             || texture.isFramebufferOnly()
@@ -152,20 +209,32 @@ impl MetalSurface {
         cmd: &ProtocolObject<dyn MTLCommandBuffer>,
         drawable: &ProtocolObject<dyn CAMetalDrawable>,
         submission: SubmissionId,
+        ticket: Option<impl Fn(Option<f64>) + Send + Sync + 'static>,
     ) {
         let drawable = ProtocolObject::from_ref(drawable);
         if !self.first_picture_presented() {
             ffi::on_presented(cmd, drawable, self.first_picture_presented.clone());
         }
-        if let Some(log) = &self.presentations {
-            ffi::record_presented(drawable, log.clone(), submission);
+        if ticket.is_some() || self.presentations.is_some() {
+            let log = self.presentations.clone();
+            ffi::record_presented(drawable, move |shown| {
+                if let Some(ticket) = &ticket {
+                    ticket(shown.as_ref().ok().map(|(_, at)| *at));
+                }
+                if let Some(log) = &log {
+                    let mut log = log.lock().unwrap_or_else(|e| e.into_inner());
+                    if log.len() == pacing::INSTRUMENT_FRAMES {
+                        log.pop_front();
+                    }
+                    log.push_back(pacing::Presented { submission, shown });
+                }
+            });
         }
         cmd.presentDrawable(drawable);
     }
 }
 /// How long a stop waits for the link to report that it let go of the layer.
-/// A link that has delivered an update lets go within it; one that has not
-/// lets go after its first update, and its layer meanwhile acquires nothing.
+/// A link still waiting for its first update finishes its bounded grace period asynchronously.
 const STOP_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
 
 impl Drop for MetalSurface {
@@ -173,6 +242,7 @@ impl Drop for MetalSurface {
     /// link holds it: here, or on the pacing thread after its link lets go.
     /// A layer whose link could not be detached stays claimed.
     fn drop(&mut self) {
+        self.window_size.take();
         let _ = self.stop_link("the layer was detached");
         let Some(claim) = self.claim.take() else {
             return;
@@ -186,39 +256,85 @@ impl Drop for MetalSurface {
             _ => None,
         };
         if let Some(claim) = free {
-            let _ = ffi::native("release layer", || ffi::release_layer(&self.layer, &claim));
+            let _ = self.layer.release_claim(&claim);
         }
     }
 }
 
-struct LayerSettings {
-    device: Option<Obj<dyn MTLDevice>>,
+struct DrawableSettings {
     format: MTLPixelFormat,
     colorspace: Option<Retained<CGColorSpace>>,
     framebuffer_only: bool,
     timeout: bool,
-    extent: CGSize,
 }
 
-impl LayerSettings {
+impl DrawableSettings {
+    fn new(format: Format, srgb: bool, timeout: bool) -> Result<Self, String> {
+        let colorspace = if srgb {
+            Some(
+                ffi::srgb_space()
+                    .ok_or("sRGB color space unavailable")?
+                    .into(),
+            )
+        } else {
+            None
+        };
+        Ok(Self {
+            format: pixel_format(format),
+            colorspace,
+            framebuffer_only: false,
+            timeout,
+        })
+    }
     fn read(layer: &CAMetalLayer) -> Self {
         Self {
-            device: layer.device(),
             format: layer.pixelFormat(),
             colorspace: layer.colorspace(),
             framebuffer_only: layer.framebufferOnly(),
             timeout: layer.allowsNextDrawableTimeout(),
-            extent: layer.drawableSize(),
         }
     }
+    // Main owns these settings on a view's layer. The frame thread owns them on a raw layer.
     fn apply(&self, layer: &CAMetalLayer) {
-        layer.setDrawableSize(self.extent);
         layer.setPixelFormat(self.format);
         layer.setColorspace(self.colorspace.as_deref());
         layer.setFramebufferOnly(self.framebuffer_only);
         layer.setAllowsNextDrawableTimeout(self.timeout);
-        layer.setDevice(self.device.as_deref());
     }
+}
+
+pub(super) fn configure_view_layer(
+    layer: &CAMetalLayer,
+    _: objc2::MainThreadMarker,
+    device: &ProtocolObject<dyn MTLDevice>,
+) -> Result<(), String> {
+    let settings = DrawableSettings::new(WINDOW_FORMAT, true, true)?;
+    let claim = ffi::native("claim layer for configuration", || ffi::claim_layer(layer))??;
+    let result = ffi::native("read layer settings", || {
+        (
+            DrawableSettings::read(layer),
+            layer.maximumDrawableCount(),
+            layer.device(),
+        )
+    })
+    .and_then(|(before, count, previous_device)| {
+        layer_change(
+            "configure view layer",
+            || {
+                // Main sets the three-drawable pool before handing the layer to the frame thread.
+                layer.setMaximumDrawableCount(3);
+                settings.apply(layer);
+                layer.setDevice(Some(device));
+            },
+            || {
+                layer.setDevice(previous_device.as_deref());
+                before.apply(layer);
+                layer.setMaximumDrawableCount(count);
+            },
+        )
+    });
+    ffi::native("release layer", || ffi::release_layer(layer, &claim))?;
+    result
 }
 
 fn layer_change(
@@ -226,34 +342,93 @@ fn layer_change(
     apply: impl FnOnce(),
     rollback: impl FnOnce(),
 ) -> Result<(), String> {
-    match ffi::native(operation, apply) {
-        Ok(()) => Ok(()),
-        Err(reason) => match ffi::native("restore layer", rollback) {
-            Ok(()) => Err(reason),
-            Err(restore) => Err(format!("{reason}; {restore}; fix: replace the layer")),
-        },
+    ffi::native(operation, apply).or_else(|reason| match ffi::native("restore layer", rollback) {
+        Ok(()) => Err(reason),
+        Err(restore) => Err(format!("{reason}; {restore}; fix: replace the layer")),
+    })
+}
+
+pub(super) fn size_view_layer(
+    layer: &ffi::Layer,
+    pixels: [u32; 2],
+    main: objc2::MainThreadMarker,
+) -> Result<(), String> {
+    if pixels.contains(&0) {
+        return Ok(());
     }
+    set_pixel_size(layer.on_main(main), pixels)
+}
+
+fn set_pixel_size(layer: &CAMetalLayer, [width, height]: [u32; 2]) -> Result<(), String> {
+    let before = ffi::native("read drawable size", || layer.drawableSize())?;
+    let size = CGSize::new(width.into(), height.into());
+    if before == size {
+        return Ok(());
+    }
+    layer_change(
+        "resize layer",
+        || layer.setDrawableSize(size),
+        || layer.setDrawableSize(before),
+    )
+}
+
+fn configure_raw_layer(
+    layer: &CAMetalLayer,
+    device: &ProtocolObject<dyn MTLDevice>,
+    config: MetalSurfaceConfig,
+) -> Result<(), String> {
+    let settings = DrawableSettings::new(
+        config.format,
+        config.format == Format::Bgra8UnormSrgb,
+        config.allows_next_drawable_timeout,
+    )?;
+    let (previous, extent, before) = ffi::native("prepare layer", || {
+        (
+            layer.device(),
+            layer.drawableSize(),
+            DrawableSettings::read(layer),
+        )
+    })?;
+    layer_change(
+        "attach layer",
+        || {
+            layer.setDevice(Some(device));
+            layer.setDrawableSize(CGSize::new(config.width.into(), config.height.into()));
+            settings.apply(layer);
+        },
+        || {
+            before.apply(layer);
+            layer.setDrawableSize(extent);
+            layer.setDevice(previous.as_deref());
+        },
+    )
 }
 
 impl MetalDevice {
     pub fn metal_surface(&self, surface: SurfaceId) -> Option<&MetalSurface> {
         self.layers.get(&surface)
     }
-    /// Configures the layer from the host's extent and format.
-    /// The producer must render the matching format.
+    /// Configures a raw layer whose drawable settings belong exclusively to this thread.
+    /// Use `attach_host_layer` for a view's backing layer.
     pub fn attach_metal_layer(
         &mut self,
         surface: SurfaceId,
         layer: Retained<CAMetalLayer>,
         config: MetalSurfaceConfig,
     ) -> Result<(), String> {
+        self.attach_layer(surface, ffi::Layer::new(layer, false), config, true)
+    }
+    pub(super) fn attach_layer(
+        &mut self,
+        surface: SurfaceId,
+        layer: ffi::Layer,
+        config: MetalSurfaceConfig,
+        visible: bool,
+    ) -> Result<(), String> {
         if self.layers.contains_key(&surface) {
             return Err("Metal layer already attached; fix: detach before attaching".into());
         }
-        if ffi::native("read the layer's claim", || ffi::layer_claimed(&layer))? {
-            return Err("Metal layer already attached to a device, or its display link has not let go; fix: detach it there, or retry after its link's first update".into());
-        }
-        self.check_extent(config.width, config.height)?;
+        self.check_extent(config.width, config.height, layer.hosted())?;
         if !matches!(
             config.format,
             Format::Bgra8Unorm | Format::Bgra8UnormSrgb | Format::Rgba16Float
@@ -262,36 +437,21 @@ impl MetalDevice {
                 "unsupported layer format; fix: render into a BGRA8 or RGBA16Float target".into(),
             );
         }
-        let (previous, colorspace) = ffi::native("prepare layer", || -> Result<_, String> {
-            let colorspace = if config.format == Format::Bgra8UnormSrgb {
-                Some(ffi::srgb_space().ok_or("sRGB color space unavailable")?)
-            } else {
-                None
-            };
-            Ok((LayerSettings::read(&layer), colorspace))
-        })??;
-        let claim = ffi::native("claim layer", || ffi::claim_layer(&layer))?;
-        let release = || {
-            let _ = ffi::native("release layer", || ffi::release_layer(&layer, &claim));
-        };
-        layer_change(
-            "attach layer",
-            || {
-                layer.setDevice(Some(&self.raw));
-                layer.setDrawableSize(CGSize::new(config.width.into(), config.height.into()));
-                layer.setPixelFormat(pixel_format(config.format));
-                layer.setColorspace(colorspace.as_deref());
-                layer.setFramebufferOnly(false);
-                layer.setAllowsNextDrawableTimeout(config.allows_next_drawable_timeout);
-            },
-            || previous.apply(&layer),
-        )
-        .inspect_err(|_| release())?;
+        let claim = layer.claim()?;
+        if let Some(raw) = layer.raw() {
+            configure_raw_layer(raw, &self.raw, config).inspect_err(|_| {
+                let _ = layer.release_claim(&claim);
+            })?;
+        }
         self.layers.insert(
             surface,
             MetalSurface {
                 layer,
                 config,
+                visible,
+                mismatches: 0,
+                window_size: None,
+                last_present: None,
                 source: Default::default(),
                 snapshot: None,
                 first_picture_presented: Default::default(),
@@ -306,46 +466,68 @@ impl MetalDevice {
         self.table.attach(surface);
         Ok(())
     }
-    fn check_extent(&self, width: u32, height: u32) -> Result<(), String> {
-        if width.min(height) == 0 || width.max(height) > self.max_dimension {
+    pub(super) fn check_extent(&self, width: u32, height: u32, hosted: bool) -> Result<(), String> {
+        if (!hosted && width.min(height) == 0) || width.max(height) > self.max_dimension {
             Err("invalid drawable extent; fix: supply supported nonzero dimensions".into())
         } else {
             Ok(())
         }
     }
+    /// Applies the host's Hide or Show value on the frame thread before taking its next frame.
+    pub fn set_surface_visible(&mut self, surface: SurfaceId, visible: bool) -> Result<(), String> {
+        let s = self.layers.get_mut(&surface).ok_or(
+            "Metal layer is not attached; fix: supply current visibility when attaching the layer",
+        )?;
+        s.visible = visible;
+        Ok(())
+    }
+    /// Set the expected texture extent in pixels. A zero side suspends acquisition.
     pub fn resize_metal_layer(
         &mut self,
         surface: SurfaceId,
         width: u32,
         height: u32,
     ) -> Result<(), String> {
-        self.check_extent(width, height)?;
+        self.check_extent(
+            width,
+            height,
+            self.layers.get(&surface).is_some_and(|s| s.layer.hosted()),
+        )?;
         #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
         let keeps = self.seed == tests::Seed::PresentsStale;
         let s = self
             .layers
             .get_mut(&surface)
             .ok_or("Metal layer is not attached")?;
-        let before = ffi::native("read drawable size", || s.layer.drawableSize())?;
-        layer_change(
-            "resize layer",
-            || {
-                s.layer
-                    .setDrawableSize(CGSize::new(width.into(), height.into()))
-            },
-            || s.layer.setDrawableSize(before),
-        )?;
+        let hosted_extent = s.layer.hosted().then_some([width, height]);
+        let keep_held = match (&s.source, hosted_extent) {
+            (NextDrawable::Paced(pending), Some(pixels)) => pending.matches(pixels)?,
+            _ => false,
+        };
+        if let Some(raw) = s.layer.raw() {
+            s.check_size()?;
+            set_pixel_size(raw, [width, height])?;
+        }
+        if let Some(pacer) = s.pacing.pacer() {
+            pacer.shared.retire(hosted_extent)?;
+        }
+        if s.window_size.is_some() {
+            s.window_size = Some(window::WindowSize::request(&s.layer, [width, height])?);
+        }
+        if (s.config.width, s.config.height) != (width, height) {
+            s.mismatches = 0;
+        }
         s.config.width = width;
         s.config.height = height;
-        #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
         let held = std::mem::take(&mut s.source);
         s.submitted();
         #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
-        if keeps {
-            (s.source, s.stale) = (held, true);
-        }
-        if let Some(pacer) = s.pacing.pacer() {
-            pacer.shared.retire();
+        let keep_held = {
+            s.stale = keeps;
+            keep_held || keeps
+        };
+        if keep_held {
+            s.source = held;
         }
         s.snapshot = None;
         Ok(())
@@ -373,10 +555,11 @@ impl MetalDevice {
         surface: SurfaceId,
         texture: Handle<Texture>,
         created: &BTreeMap<u32, &TextureDesc>,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), String> {
         let Some(layer) = self.layers.get(&surface) else {
             return Ok(());
         };
+        layer.check_size()?;
         let desc = created
             .get(&texture.index)
             .copied()
@@ -391,12 +574,15 @@ impl MetalDevice {
         let converted = desc.format == Format::Rgba8Unorm
             && layer.config.format == Format::Bgra8Unorm
             && self.conversion.is_some();
+        if layer.layer.hosted() && layer.config.width.min(layer.config.height) == 0 {
+            return Ok(());
+        }
         if desc.size.width != layer.config.width
             || desc.size.height != layer.config.height
             || (desc.format != layer.config.format && !converted)
         {
             return Err(
-                "present texture differs from layer; fix: match drawable extent and format",
+                "present texture differs from layer; fix: match drawable extent and format".into(),
             );
         }
         Ok(())

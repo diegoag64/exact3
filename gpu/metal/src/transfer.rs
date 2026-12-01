@@ -91,7 +91,8 @@ pub(super) struct Transfers {
     borrowed: BTreeMap<usize, usize>,
     pub reads: Vec<Readback>,
     pub skipped: Vec<SurfaceId>,
-    pub acquired: Vec<SurfaceId>,
+    pub acquired: Vec<(SurfaceId, bool)>,
+    pub ticket: Option<feedback::Ticket>,
     pub snapshots: Vec<(SurfaceId, Obj<dyn MTLTexture>)>,
 }
 
@@ -182,6 +183,7 @@ impl Transfers {
         let mut discarded = device.discarded.clone();
         let zeros = device.zeros.clone();
         let mut surfaces = Vec::new();
+        let mut picture = None;
         let mut iter = frame.commands.iter();
         while let Some(c) = iter.next() {
             let r = Resources {
@@ -349,12 +351,14 @@ impl Transfers {
                 Command::Present {
                     target: PresentTarget::Surface { surface, texture },
                 } if device.layers.contains_key(surface) => {
+                    picture = Some(*surface);
                     let source = r.texture(texture.index);
                     let at = frame.commands.len() - iter.len();
                     // A picture converted into the layer's format is read by a
                     // kernel, so from the surface's snapshot, which it may read.
                     let converts = device.layers[surface].format() != source.desc.format;
-                    let image = if !device.layers[surface].drawable_known_missing()
+                    let missing = device.layers[surface].drawable_known_missing();
+                    let image = if !missing
                         && (converts
                             || last_texture_writes
                                 .get_or_insert_with(|| {
@@ -407,8 +411,9 @@ impl Transfers {
                     } else {
                         source.raw.clone()
                     };
-                    surfaces.push((*surface, image));
+                    surfaces.push((*surface, image, missing));
                 }
+                Command::Present { .. } => picture = None,
                 Command::CopyTexture {
                     source,
                     region,
@@ -479,19 +484,18 @@ impl Transfers {
                 _ => {}
             }
         }
-        device.discarded = discarded;
         // Drawable acquisition follows every offscreen encoder, even for interleaved presents.
         blit.end();
         let mut drawables = Vec::new();
-        for (id, src) in surfaces {
-            let surface = &device.layers[&id];
-            self.acquired.push(id);
+        for (id, src, missing) in surfaces {
+            let surface = device.layers.get_mut(&id).expect("attached surface");
             #[cfg(debug_assertions)]
             device
                 .frame_record
                 .encoders_before_first_drawable
                 .get_or_insert(device.count.encoders_opened - initial_encoders);
-            if let Some((drawable, dst)) = surface.acquire()?
+            if !missing
+                && let Some((drawable, dst)) = surface.acquire()?
                 && std::ptr::eq(
                     &*ffi::texture_device(&dst)
                         .ok_or("Metal drawable texture device unavailable")?,
@@ -549,16 +553,24 @@ impl Transfers {
                         into,
                     )?;
                 }
+                self.acquired.push((id, true));
                 drawables.push((id, drawable));
             } else {
+                self.acquired.push((id, false));
                 self.skipped.push(id);
             }
         }
         blit.end();
         for (id, drawable) in drawables {
-            device.layers[&id].present(scope.cmd, &drawable, device.submitting);
+            let ticket = if picture == Some(id) {
+                Some(self.ticket.insert(device.feedback.ticket()).callback())
+            } else {
+                None
+            };
+            device.layers[&id].present(scope.cmd, &drawable, device.submitting, ticket);
             device.count.presents(1);
         }
+        device.discarded = discarded;
         Ok(())
     }
 }

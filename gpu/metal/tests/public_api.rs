@@ -18,16 +18,31 @@ fn forbidden(src: &str, ffi: bool) -> Option<&'static str> {
             "&*colors.ok_or(\"Metalcolorattachmentarrayunavailable\")?,objectAtIndexedSubscript:i]",
             "d,depthAttachment]",
             "super(delegate),init]",
+            "super(layer),init]",
+            "super(self),setOpaque:value]",
+            "super(self),setContentsGravity:value]",
+            "super(self),setMaximumDrawableCount:value]",
+            "super(self),setColorspace:value]",
+            "super(self),setFramebufferOnly:value]",
+            "super(self),setPixelFormat:value]",
+            "super(self),setAllowsNextDrawableTimeout:value]",
+            "super(self),setDevice:value]",
+            "super(self),setDrawableSize:value]",
+            "super(self),pixelFormat]",
+            "super(self),colorspace]",
+            "super(self),framebufferOnly]",
+            "super(self),allowsNextDrawableTimeout]",
+            "super(self),maximumDrawableCount]",
+            "super(self),superlayer]",
+            "super(self),isOpaque]",
+            "super(self),removeFromSuperlayer]",
+            "super(self),device]",
+            "super(self),drawableSize]",
+            "super(self),layoutSublayers]",
+            "super(self),nextDrawable]",
+            "super(self),release]",
         ] {
             compact = compact.replace(&format!("msg_send![{sdk_call}"), "");
-        }
-        // The layer's claim: one key of the executor's own, in CALayer's
-        // documented storage for arbitrary keys, read and set only here.
-        for claim in [
-            "layer.valueForKey(claim_key())",
-            "layer.setValue_forKey(claim.map(|c|c.as_ref()),claim_key())",
-        ] {
-            compact = compact.replace(claim, "");
         }
     }
     [
@@ -194,4 +209,23 @@ fn seeded_an_undocumented_session_key_is_caught() {
     assert_eq!(undeclared(read, &headers), ["CGSSessionScreenIsLocked"]);
     let documented = r#"let key = CFString::from_static_str("kCGSSessionOnConsoleKey");"#;
     assert!(undeclared(documented, &headers).is_empty());
+}
+
+#[test]
+fn host_layer_documents_its_monitor() {
+    let source = include_str!("../src/host.rs");
+    let docs = source
+        .split("pub struct HostLayer")
+        .next()
+        .unwrap()
+        .lines()
+        .filter_map(|line| line.strip_prefix("/// "))
+        .collect::<Vec<_>>()
+        .join(" ");
+    for warning in [
+        "never hold the layer's Objective-C monitor while waiting for the frame thread",
+        "Resizing needs no lock",
+    ] {
+        assert!(docs.contains(warning), "missing host guidance: {warning}");
+    }
 }

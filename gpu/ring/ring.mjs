@@ -182,6 +182,7 @@ export class RingDevice {
     work.owned=false;work.ready=false;work.committed=false;work.done=false;
     work.frame=work.resume=work.previous=work.refusal=null;
     work.written=work.submitted=work.readers=0;
+    work.hasPicture=false;
     if(this.#staged){
       if(encoded){work.bytes=work.bytes.slice();work.owned=true;}
       this.#waiting.push(work);
@@ -400,6 +401,7 @@ export class RingDevice {
         if(kind==='RenderPipeline')this.#reply(work.id,{name:'PipelineReady',handle:{index,generation:entry.generation}});
       }
       this.#validator?.finish(true);work.committed=true;this.#reply(work.id,{name:'Committed'});
+      if(work.hasPicture)this.#reply(work.id,{name:'Presentation',outcome:{name:'NotReported'}});
       work.done=true;
       const frame=work.frame;
       // Only an uninterrupted local stream retains resolved handles. A byte-for-byte
@@ -574,6 +576,7 @@ export class RingDevice {
         case 'ReadTexture':flush();this.#readback(c,id,staged);work.submitted=(work.submitted??0)+1;break;
         case 'CopyTexture':commandEncoder().copyTextureToTexture({texture:get('Texture',c.source),origin:{x:c.region.x,y:c.region.y}},{texture:get('Texture',c.target),origin:{x:c.x,y:c.y}},{width:c.region.width,height:c.region.height});break;
         case 'Present':{
+          work.hasPicture=true;
           if(c.target.name==='Surface') {
             const p=c.presentation??=(()=>{
               const s=this.#surfaces.get(c.target.surface),t=this.#lookup('Texture',c.target.texture,staged);

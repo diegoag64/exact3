@@ -63,7 +63,13 @@ fn a_layer_paced_by_one_device_is_refused_by_another() {
     let Some(mut first) = paced(PacingSeed::None) else {
         return;
     };
-    let layer = first.metal_surface(SURFACE).unwrap().layer.clone();
+    let layer = first
+        .metal_surface(SURFACE)
+        .unwrap()
+        .layer
+        .raw()
+        .unwrap()
+        .clone();
     first
         .next_display_update(SURFACE, Duration::from_secs(1))
         .unwrap();
@@ -200,13 +206,51 @@ fn a_throwing_presented_handler_is_recorded() {
     }
     let d = attached(PacingSeed::None);
     let layer = &d.metal_surface(SURFACE).unwrap().layer;
-    let drawable = layer.nextDrawable().unwrap();
-    let log = surface::Presentations::default();
-    let handler = ffi::presented_handler(log.clone(), SubmissionId(9), true);
+    let drawable = layer.next_drawable().unwrap();
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let capture = log.clone();
+    let handler = ffi::presented_handler(move |r| capture.lock().unwrap().push(r), true);
     let shown: &ProtocolObject<dyn MTLDrawable> = ProtocolObject::from_ref(&*drawable);
     handler.call((std::ptr::NonNull::from(shown),));
     let log = log.lock().unwrap();
     assert_eq!(log.len(), 1);
-    assert_eq!(log[0].submission, SubmissionId(9));
-    assert!(log[0].shown.is_err(), "{:?}", log[0].shown);
+    assert!(log[0].is_err(), "{:?}", log[0]);
+}
+
+#[test]
+fn a_link_without_updates_releases_its_claim_on_detach_loss_and_drop() {
+    for end in ["detach", "loss", "drop"] {
+        let Some(mut d) = paced(PacingSeed::HoldBetweenRuns) else {
+            return;
+        };
+        let layer = d
+            .metal_surface(SURFACE)
+            .unwrap()
+            .layer
+            .raw()
+            .unwrap()
+            .clone();
+        let probe = d.pacing_probe(SURFACE).unwrap();
+        let shared = d.pacer(SURFACE).unwrap().shared.clone();
+        shared.hold.held();
+        assert!(!shared.updated());
+        shared.hold.open();
+        drop(shared);
+        match end {
+            "detach" => d.detach_surface(SURFACE),
+            "loss" => d.lose_device(),
+            _ => drop(d),
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while probe.alive() != 0 {
+            assert!(
+                Instant::now() < deadline,
+                "{end} retained a link that never fired"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut next = MetalDevice::new(Default::default()).unwrap();
+        next.attach_metal_layer(SURFACE, layer, config(true))
+            .unwrap();
+    }
 }

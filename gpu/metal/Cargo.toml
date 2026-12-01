@@ -13,15 +13,15 @@ exact-gpu-manifest = { path = "../manifest" }
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2 = { version = "0.6.5", features = ["exception"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSString", "NSError", "NSURL", "NSRunLoop", "NSKeyValueCoding", "std"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSString", "NSError", "NSURL", "NSRunLoop", "std"] }
 objc2-metal = { version = "0.3.2", default-features = false, features = [
     "std", "block2", "objc2-core-foundation", "MTLDrawable", "dispatch2", "MTLDevice", "MTLCommandQueue", "MTLCommandBuffer", "MTLCommandEncoder",
     "MTLBlitCommandEncoder", "MTLRenderCommandEncoder", "MTLRenderPass", "MTLRenderPipeline",
     "MTLAllocation", "MTLResource", "MTLBuffer", "MTLTexture", "MTLSampler", "MTLDepthStencil",
     "MTLBinaryArchive", "MTLLibrary", "MTLEvent", "MTLPixelFormat", "MTLTypes", "MTLArgument",
 ] }
-objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["CABase", "CALayer", "CAMetalLayer", "CAMetalDisplayLink", "CAFrameRateRange", "objc2-core-foundation", "objc2-core-graphics", "objc2-metal"] }
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFCGTypes", "CFRunLoop", "CFDate"] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["CABase", "CALayer", "CATransaction", "CAMetalLayer", "CAMetalDisplayLink", "CAFrameRateRange", "objc2-core-foundation", "objc2-core-graphics", "objc2-metal"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFCGTypes", "CFRunLoop", "CFDate", "block2"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGColorSpace"] }
 dispatch2 = "0.3.1"
 block2 = "0.6.2"
@@ -49,7 +49,6 @@ objc2-metal = { version = "0.3.2", default-features = false, features = ["MTLCap
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication", "NSWindow", "NSView", "NSGraphics", "NSScreen", "objc2-core-foundation", "objc2-quartz-core"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGSession"] }
-objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["CATransaction"] }
 
 [[test]]
 name = "pacing"

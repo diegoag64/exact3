@@ -256,8 +256,17 @@ fn assert_refused(d: &mut MetalDevice, f: Frame, reason: &str) {
     #[cfg(debug_assertions)]
     d.reset_counters();
     d.submit(SubmissionId(9), &f);
+    let replies = d.poll();
+    let (current, earlier): (Vec<_>, Vec<_>) = replies
+        .into_iter()
+        .partition(|r| r.submission == SubmissionId(9));
     assert!(
-        matches!(&d.poll()[..], [Reply { body: ReplyBody::Refused(r), .. }] if r.reason.contains(reason))
+        matches!(&current[..], [Reply { body: ReplyBody::Refused(r), .. }] if r.reason.contains(reason))
+    );
+    assert!(
+        earlier
+            .iter()
+            .all(|r| matches!(r.body, ReplyBody::Presentation(_)))
     );
     #[cfg(debug_assertions)]
     assert_eq!(d.counters(), Default::default());

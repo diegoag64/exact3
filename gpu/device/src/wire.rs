@@ -191,7 +191,8 @@ macro_rules! variants {
     (@web [$target:literal] $entry:expr) => { None };
     (@include [] $browser:ident) => { true };
     (@include [$target:literal] $browser:ident) => { !$browser };
-    ($name:ident { $($(#[native_only = $target:literal])? $variant:ident $(($($field:ident : $ty:ty),*))? $({$($key:ident : $kind:ty),*})? = $tag:literal),* $(,)? }) => {
+    ($(#[doc = $doc:literal])* $name:ident { $($(#[native_only = $target:literal])? $variant:ident $(($($field:ident : $ty:ty),*))? $({$($key:ident : $kind:ty),*})? = $tag:literal),* $(,)? }) => {
+        $(#[doc = $doc])*
         #[doc = concat!(stringify!($name), " is a closed wire choice; unknown tags are refused by decode.")]
         #[derive(Clone, Debug, PartialEq, Eq)]
         pub enum $name { $($(#[cfg(not(target_arch = $target))])? $variant $(($($ty),*))? $({$($key:$kind),*})?),* }

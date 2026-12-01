@@ -1,6 +1,6 @@
 //! Presentation paced by `CAMetalDisplayLink` on a thread the executor owns (LLP 1187 D4.2, D7).
 use super::*;
-use objc2_quartz_core::CAMetalLayer;
+
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -25,6 +25,8 @@ pub struct DisplayUpdate {
     pub target_presentation: f64,
     pub drawable_id: usize,
 }
+
+pub(super) const INSTRUMENT_FRAMES: usize = 600;
 
 /// One presented handler's record: the submission that presented the drawable,
 /// and the drawable's id and presented time, or why they could not be read.
@@ -53,11 +55,22 @@ pub(super) struct Pending {
     pub update: DisplayUpdate,
 }
 
+impl Pending {
+    pub(super) fn matches(&self, [w, h]: [u32; 2]) -> Result<bool, String> {
+        ffi::native("read the pending drawable extent", || {
+            ffi::drawable_texture(&self.drawable.0)
+                .is_some_and(|t| (t.width(), t.height()) == (w as usize, h as usize))
+        })
+    }
+}
+
 pub(super) use ffi::Claim;
 
 #[derive(Default)]
 pub(super) struct Slot {
     pub pending: Option<Pending>,
+    /// The frame returned this update because its extent is still ahead of layout.
+    awaiting_resize: bool,
     pub idle: u32,
     pub paused: bool,
     pub delivered: u64,
@@ -76,6 +89,8 @@ pub(super) struct Slot {
 
 #[derive(Default)]
 pub(super) struct Shared {
+    #[cfg(debug_assertions)]
+    pub(super) link_created_on: std::sync::OnceLock<std::thread::ThreadId>,
     slot: Mutex<Slot>,
     arrived: Condvar,
     #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
@@ -115,6 +130,7 @@ impl Shared {
         if slot.stopping || slot.generation != generation {
             released.push(fresh);
         } else {
+            slot.awaiting_resize = false;
             slot.delivered += 1;
             update.serial = slot.delivered;
             slot.idle = if slot.pending.is_some() {
@@ -143,13 +159,29 @@ impl Shared {
         self.slot().fault.get_or_insert(reason);
         self.arrived.notify_all();
     }
-    /// On a resize: retires the pending update and every callback already begun.
-    pub fn retire(&self) {
+    /// Only return the update if no newer callback has replaced it, even if
+    /// the link has since discarded that callback's drawable to go idle.
+    pub fn put_back(&self, pending: Pending, awaiting_resize: bool) {
         let mut slot = self.slot();
-        slot.generation += 1;
-        let pending = slot.pending.take();
-        drop(slot);
-        drop(pending);
+        if !slot.stopping && !slot.paused && slot.delivered == pending.update.serial {
+            slot.awaiting_resize = awaiting_resize;
+            slot.pending = Some(pending);
+        }
+    }
+    /// Retire callbacks already begun. Main may have resized a hosted layer
+    /// before the pending callback arrived, so inspect its texture off the lock.
+    pub fn retire(&self, hosted_extent: Option<[u32; 2]>) -> Result<(), String> {
+        let pending = {
+            let mut slot = self.slot();
+            slot.generation += 1;
+            slot.pending.take()
+        };
+        if let (Some(pending), Some(pixels)) = (pending, hosted_extent)
+            && pending.matches(pixels)?
+        {
+            self.put_back(pending, false);
+        }
+        Ok(())
     }
     /// On the pacing thread, last: records whether the link let go, and
     /// returns the claim of a surface already dropped, to release.
@@ -171,9 +203,9 @@ pub(super) struct Pacer {
 }
 
 impl Pacer {
-    fn start(layer: &CAMetalLayer, rate: Option<f32>, shared: Shared) -> Result<Self, String> {
+    fn start(layer: &ffi::Layer, rate: Option<f32>, shared: Shared) -> Result<Self, String> {
         let shared = Arc::new(shared);
-        let link = ffi::LinkThread::start(objc2::Message::retain(layer), shared.clone(), rate)?;
+        let link = ffi::LinkThread::start(layer.clone(), shared.clone(), rate)?;
         Ok(Self {
             shared,
             link,
@@ -192,7 +224,9 @@ impl Pacer {
             if let Some(reason) = &slot.fault {
                 return Err(reason.clone());
             }
-            if let Some(pending) = slot.pending.take() {
+            if !slot.awaiting_resize
+                && let Some(pending) = slot.pending.take()
+            {
                 return Ok(Some(pending));
             }
             let left = deadline.saturating_duration_since(Instant::now());
@@ -207,7 +241,7 @@ impl Pacer {
                 .0;
         }
     }
-    /// Asks the link to let go of the layer; it does once it has delivered an update.
+    /// Retires the pending drawable and asks the pacing thread to invalidate its link.
     pub fn stop(&self) {
         let mut slot = self.shared.slot();
         slot.stopping = true;
@@ -265,6 +299,7 @@ impl Pacer {
         PacingProbe {
             shared: Arc::downgrade(&self.shared),
             link: self.link.probe(),
+            pacing_thread: self.link.thread_id(),
         }
     }
     #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
@@ -332,7 +367,7 @@ impl MetalDevice {
         match &s.pacing {
             Paced::Stopping(..) => {
                 return Err(
-                    "the layer's display link has not let go of it; fix: retry after its first update"
+                    "the layer's display link has not let go of it; fix: retry after the link stops"
                         .into(),
                 );
             }
@@ -399,10 +434,12 @@ impl MetalDevice {
     }
     /// Waits on the GPU thread for the paced layer's next update and hands its
     /// drawable to the next frame that presents the surface. The drawable an
-    /// earlier update handed and no frame presented is released first. A link
-    /// that delivers nothing within `timeout` (a layer on no display, occluded
-    /// or suspended) is stopped; the next frame presents nothing, and once the
-    /// link has let go the layer returns to `nextDrawable` with its timeout enabled.
+    /// earlier update handed and no frame presented is released first. A hosted
+    /// frame that skipped an update for its size can take that same update
+    /// after applying its matching resize. A link that delivers nothing within
+    /// `timeout` (a layer on no display, occluded or suspended) is stopped.
+    /// The next frame presents nothing, and once the link has let go the layer
+    /// returns to `nextDrawable` with its timeout enabled.
     pub fn next_display_update(
         &mut self,
         surface: SurfaceId,
@@ -410,13 +447,18 @@ impl MetalDevice {
     ) -> Result<Option<DisplayUpdate>, String> {
         self.pacer(surface)?;
         let s = self.layers.get_mut(&surface).expect("paced surface");
+        s.check_size()?;
         s.source = surface::NextDrawable::DisplayLink(None);
+        if !s.visible() {
+            return Ok(None);
+        }
         let Paced::Link(pacer) = &s.pacing else {
             unreachable!("checked above")
         };
         match pacer.next(timeout) {
-            Ok(Some(Pending { drawable, update })) => {
-                s.source = surface::NextDrawable::DisplayLink(Some(drawable.0));
+            Ok(Some(pending)) => {
+                let update = pending.update;
+                s.source = surface::NextDrawable::Paced(pending);
                 Ok(Some(update))
             }
             Ok(None) => {
@@ -435,21 +477,28 @@ impl MetalDevice {
         let slot = self.pacer(surface)?.shared.slot();
         Ok((slot.delivered, slot.paused))
     }
-    /// Records each later present's submission, drawable id and presented
-    /// time, for the pacing instrument.
+    /// Keeps the most recent 600 drawable ids and times for the pacing instrument.
     pub fn record_presentations(&mut self, surface: SurfaceId) -> Result<(), String> {
         self.layers
             .get_mut(&surface)
             .ok_or("Metal layer is not attached")?
             .presentations
-            .get_or_insert_default();
+            .get_or_insert_with(|| {
+                Arc::new(Mutex::new(VecDeque::with_capacity(INSTRUMENT_FRAMES)))
+            });
         Ok(())
     }
     pub fn presentations(&self, surface: SurfaceId) -> Vec<Presented> {
         self.layers
             .get(&surface)
             .and_then(|s| s.presentations.as_ref())
-            .map(|p| p.lock().unwrap_or_else(|e| e.into_inner()).clone())
+            .map(|p| {
+                p.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .cloned()
+                    .collect()
+            })
             .unwrap_or_default()
     }
     /// The paced layer's pacing state and link, observed without retaining them.
@@ -468,12 +517,22 @@ impl MetalDevice {
 /// Weak references to what a pacer owns; both are gone once it has stopped.
 #[cfg(debug_assertions)]
 pub struct PacingProbe {
+    pacing_thread: Option<std::thread::ThreadId>,
     shared: std::sync::Weak<Shared>,
     link: objc2::rc::Weak<objc2_quartz_core::CAMetalDisplayLink>,
 }
 
 #[cfg(debug_assertions)]
 impl PacingProbe {
+    /// Whether the pacing thread itself initialized the display link.
+    pub fn created_on_pacing_thread(&self) -> bool {
+        self.shared.upgrade().is_some_and(|s| {
+            s.link_created_on
+                .get()
+                .is_some_and(|id| Some(*id) == self.pacing_thread)
+        })
+    }
+
     /// How many of the pacing state, its pending drawable and the link are alive.
     pub fn alive(&self) -> usize {
         let shared = self.shared.upgrade();

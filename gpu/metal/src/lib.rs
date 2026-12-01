@@ -3,7 +3,10 @@
 #![deny(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 mod archive;
+mod feedback;
 mod ffi;
+mod host;
+pub use host::HostLayer;
 #[cfg(debug_assertions)]
 mod memory;
 #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
@@ -120,18 +123,22 @@ pub struct MetalDevice {
     resources: Map,
     shaders: Libraries,
     archive: Option<archive::Archive>,
-    layers: BTreeMap<SurfaceId, MetalSurface>,
     /// What converts a presented RGBA8 picture into a BGRA8 window layer, made
     /// when a window is attached.
     conversion: Option<Retained<objc2_metal_performance_shaders::MPSImageConversion>>,
     /// The submission being encoded, which a presented handler records.
     submitting: SubmissionId,
+    feedback: feedback::Feedback,
     serial: u64,
     flight: VecDeque<InFlight>,
+    // Drop all command buffers before posting the retains of detached layers to main.
+    detached_layers: VecDeque<(u64, ffi::Layer)>,
     retired: VecDeque<(u64, Object)>,
     belt: transfer::Belt,
     lost: bool,
     failed_encoding: Option<ffi::FailedEncoding>,
+    // Drop command buffers and encoders before posting the surfaces' layer retains to main.
+    layers: BTreeMap<SurfaceId, MetalSurface>,
     replies: Vec<Reply>,
     count: MetalCounters,
     /// Textures, by object, whose contents a discarding store left
@@ -156,17 +163,26 @@ pub struct MetalDevice {
     #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
     pacing_seed: pacing_tests::PacingSeed,
     // Encoding and release belong to the session's GPU thread.
-    _thread: std::marker::PhantomData<std::rc::Rc<()>>,
+    thread: std::rc::Rc<host::DeviceThread>,
 }
 impl MetalDevice {
     pub fn new(requested: Capabilities) -> Result<Self, String> {
+        Self::make(requested, host::DeviceThread::claim(false)?, None)
+    }
+    fn make(
+        requested: Capabilities,
+        thread: std::rc::Rc<host::DeviceThread>,
+        device: Option<Obj<dyn MTLDevice>>,
+    ) -> Result<Self, String> {
         ffi::native("create device", || {
             // Every symbol the executor calls is in these releases but
             // CAMetalDisplayLink, which pacing checks for itself.
             if !objc2::available!(macos = 13.0, ios = 16.0, tvos = 16.0, visionos = 1.0, ..) {
                 return Err("Metal executor requires macOS 13, iOS 16 or tvOS 16".into());
             }
-            let raw = MTLCreateSystemDefaultDevice().ok_or("no default Metal device")?;
+            let raw = device
+                .or_else(|| MTLCreateSystemDefaultDevice())
+                .ok_or("no default Metal device")?;
             if !raw.supportsTextureSampleCount(4) {
                 return Err("Metal device lacks baseline four-sample textures".into());
             }
@@ -233,8 +249,10 @@ impl MetalDevice {
                 layers: BTreeMap::new(),
                 conversion: None,
                 submitting: SubmissionId(0),
+                feedback: Default::default(),
                 serial: 0,
                 flight: VecDeque::new(),
+                detached_layers: VecDeque::new(),
                 retired: VecDeque::new(),
                 belt: Default::default(),
                 lost: false,
@@ -256,7 +274,7 @@ impl MetalDevice {
                 seed: tests::Seed::None,
                 #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
                 pacing_seed: Default::default(),
-                _thread: Default::default(),
+                thread,
             })
         })?
     }
@@ -312,11 +330,26 @@ impl MetalDevice {
         }
         Ok(())
     }
+    /// Unanswered presentations displaced by the four-ticket limit.
+    pub fn presentation_evictions(&self) -> u64 {
+        self.feedback.evicted()
+    }
     pub fn attach_surface(&mut self, surface: SurfaceId) {
         self.table.attach(surface);
     }
     pub fn detach_surface(&mut self, surface: SurfaceId) {
-        self.layers.remove(&surface);
+        if let Some(s) = self.layers.remove(&surface)
+            && s.layer.hosted()
+            && let Some(serial) = s.last_present
+            && self
+                .flight
+                .front()
+                .is_some_and(|first| first.serial <= serial)
+        {
+            // The current serial retires these retains in detach order, including across surfaces.
+            self.detached_layers
+                .push_back((self.serial, s.layer.clone()));
+        }
         self.table.detach(surface);
     }
     /// The two identity words preserve Metal's complete 64-bit registry ID.
@@ -389,12 +422,14 @@ impl MetalDevice {
         if self.lost {
             return;
         }
+        self.feedback.collect(&mut self.replies, true);
         self.lost = true;
+        self.flight.clear();
+        self.detached_layers.clear();
         for surface in std::mem::take(&mut self.layers).into_keys() {
             self.table.detach(surface);
         }
         self.resources.clear();
-        self.flight.clear();
         self.retired.clear();
         self.belt = Default::default();
         self.table.reset(self.generation());
@@ -417,7 +452,11 @@ impl MetalDevice {
                 .generation()
                 .checked_add(1)
                 .ok_or("generation exhausted")?;
-            let mut next = Self::new(self.capabilities())?;
+            let mut next = Self::make(
+                self.capabilities(),
+                self.thread.clone(),
+                self.thread.host.then(|| self.raw.clone()),
+            )?;
             next.register_shaders(self.shaders.values().map(|(v, _)| v.clone()).collect())?;
             self.table.reset(generation);
             let identity = next.adapter_identity();
@@ -521,7 +560,7 @@ impl MetalDevice {
                     } else if let Err(reason) =
                         self.check_present_texture(*surface, *texture, &textures)
                     {
-                        reason
+                        return Err(Refusal { command_index: i as u32, reason });
                     } else {
                         continue;
                     }
@@ -556,6 +595,7 @@ impl MetalDevice {
             archive: descriptors,
         } = self.stage(frame, minimums)?;
         self.submitting = id;
+        let mut ticket = None;
         let work = frame.commands.iter().any(|c| match c {
             Command::CreateTexture(_, d) | Command::CreateMipTexture(_, d, _) => {
                 !d.usage.contains(TextureUsage::TRANSIENT)
@@ -643,15 +683,17 @@ impl MetalDevice {
             cmd.encodeSignalEvent_value(ProtocolObject::from_ref(&*self.event), serial);
             self.count.events_signaled(1);
             cmd.commit();
+            ticket = transfers.ticket.take();
             self.count.command_buffers_committed(1);
             for (id, snapshot) in transfers.snapshots.drain(..) {
                 self.layers.get_mut(&id).expect("attached surface").snapshot = Some(snapshot);
             }
-            for surface in transfers.acquired.drain(..) {
-                self.layers
-                    .get_mut(&surface)
-                    .expect("attached surface")
-                    .submitted();
+            for (id, presented) in transfers.acquired.drain(..) {
+                let surface = self.layers.get_mut(&id).expect("attached surface");
+                if presented {
+                    surface.last_present = Some(serial);
+                }
+                surface.submitted();
             }
             for surface in transfers.skipped.drain(..) {
                 self.reply(id, ReplyBody::PresentSkipped { surface });
@@ -679,8 +721,10 @@ impl MetalDevice {
                 self.reply(id, ReplyBody::PipelineReady(*h));
             }
         }
+        let mut picture = None;
         for c in &frame.commands {
             match c {
+                Command::Present { target } => picture = Some(target),
                 Command::Destroy(k, h) => {
                     if let Some(obj) = self.resources.remove(&(*k as u32, h.index)) {
                         self.retired.push_back((self.serial, obj));
@@ -698,6 +742,19 @@ impl MetalDevice {
         }
         self.table.commit(changes);
         self.reply(id, ReplyBody::Committed);
+        if let Some(ticket) = ticket {
+            self.feedback
+                .commit(id, self.generation(), ticket, &mut self.replies);
+        } else if let Some(picture) = picture {
+            self.feedback.collect(&mut self.replies, false);
+            let answer = match picture {
+                PresentTarget::Surface { surface, .. } if self.layers.contains_key(surface) => {
+                    Presentation::PresentSkipped
+                }
+                _ => Presentation::NotReported,
+            };
+            self.reply(id, ReplyBody::Presentation(answer));
+        }
         Ok(())
     }
     fn submit_outcome(
@@ -775,6 +832,13 @@ impl MetalDevice {
                 .recycle(self.flight.pop_front().unwrap().transfers.chunks);
         }
         *inspection = None;
+        while self
+            .detached_layers
+            .front()
+            .is_some_and(|(s, _)| *s <= completed)
+        {
+            self.detached_layers.pop_front();
+        }
         while self.retired.front().is_some_and(|(s, _)| *s <= completed) {
             self.retired.pop_front();
             self.count.objects_retired(1);
@@ -833,6 +897,7 @@ impl Device for MetalDevice {
         if let Err(reason) = ffi::native("poll", || self.reap(&mut inspection)).and_then(|r| r) {
             self.fault(inspection.unwrap_or(SubmissionId(0)), reason);
         }
+        self.feedback.collect(&mut self.replies, false);
         std::mem::take(&mut self.replies)
     }
 }

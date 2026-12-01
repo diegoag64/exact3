@@ -20,6 +20,9 @@ mod window {
     use super::support::replay;
     use exact_gpu_device::*;
     mod cycles;
+    mod host;
+    #[path = "../../src/ffi/host_tests.rs"]
+    mod observed;
     use exact_gpu_metal::{MetalDevice, MetalSurfaceConfig, Pacing, Presented};
     use objc2::{MainThreadMarker, MainThreadOnly, Message, rc::Retained};
     use objc2_app_kit::{
@@ -94,6 +97,10 @@ mod window {
         };
         d.attach_metal_layer(SURFACE, layer.retain(), config)
             .unwrap();
+        setup_texture(d);
+    }
+
+    fn setup_texture(d: &mut MetalDevice) {
         replay(
             d,
             &[Frame {
@@ -454,6 +461,12 @@ mod window {
             }
         };
         let one = |r: Result<(), String>| r.err().into_iter().collect::<Vec<_>>();
+        if selected("host") {
+            check("host", one(host::cross_thread(&w, mtm)));
+        }
+        if selected("resize") {
+            check("resize", one(host::paced_live_resize(&w, mtm)));
+        }
         if selected("pacing") {
             check("pacing", one(instrument(&w, rate, Cadence::Full)));
             check("pacing", one(instrument(&w, rate, Cadence::Half)));
@@ -485,6 +498,8 @@ mod window {
     const UNSEEN: i32 = 77;
 
     pub fn main() {
+        host::lifecycle(MainThreadMarker::new().expect("the test's main thread"));
+        println!("host layer lifecycle: passed");
         let args: Vec<String> = std::env::args().collect();
         if !args
             .iter()

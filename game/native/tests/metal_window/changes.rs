@@ -58,7 +58,7 @@ pub fn lost(main: &mut Main, three: &mut Three) -> Check {
 fn hold(other: &mut MetalDevice, layer: &WindowLayer, pixels: [u32; 2]) -> Check {
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
-        match other.attach_window(SurfaceId(9), layer, pixels) {
+        match other.attach_window(SurfaceId(9), layer, pixels, true) {
             Ok(_) => return Ok(()),
             Err(e) if e.contains("has not let go") && Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(5))
