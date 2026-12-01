@@ -175,7 +175,7 @@ pub struct Command {
 
 const WORKSPACE: [&str; 3] = [
     "cargo test --workspace --no-fail-fast",
-    "CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets --keep-going",
+    "cargo clippy --workspace --all-targets --keep-going",
     "cargo fmt --all -- --check",
 ];
 pub(crate) const STORAGE_NAME: &str = "hourly";

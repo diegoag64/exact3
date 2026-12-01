@@ -1181,3 +1181,4 @@
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-compare-browser --test instructions","seconds":0.163,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"python3 -B store/file-host/powercut/run.py --daily --store sqlite","seconds":240.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"python3 -B store/file-host/powercut/run.py --daily --native","seconds":240.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo clippy --workspace --all-targets --keep-going","seconds":6.49,"build_seconds":0.0,"evidence":"measured"}

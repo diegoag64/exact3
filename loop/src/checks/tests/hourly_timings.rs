@@ -20,7 +20,7 @@ fn fixture() -> Repo {
         "cargo test -p app",
         "cargo test -p spare",
         "cargo test --workspace --no-fail-fast",
-        "CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets --keep-going",
+        "cargo clippy --workspace --all-targets --keep-going",
         FMT,
     ] {
         records.push_str(&format!(r#"{{"command":{command:?},"seconds":1,"build_seconds":0}}"#));

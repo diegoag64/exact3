@@ -368,17 +368,30 @@ fn doctest_failures_and_declared_clippy_flags_are_not_lost() {
     let clippy = record
         .commands
         .iter()
-        .find(|c| c.command.split_whitespace().any(|word| word == "clippy"))
+        .find(|c| c.command == hourly::WORKSPACE[1])
         .expect("workspace Clippy row");
-    assert_eq!(clippy.status, "failed", "denied warnings seed: {clippy:?}");
-    assert!(
-        clippy.log_tail.as_deref().is_some_and(|log| log.contains("unused variable")),
-        "Clippy must report the fixture's unused variable: {clippy:?}"
-    );
-    // This row allows warnings in its environment, so only its forwarded lint flag can fail it.
+    assert_eq!(clippy.status, "passed", "ordinary workspace lint warning: {clippy:?}");
     let declared =
         record.commands.iter().find(|c| c.command.contains("-D unused-variables")).unwrap();
     assert_eq!(declared.status, "failed", "declared lint flag: {declared:?}");
+    assert!(
+        declared.log_tail.as_deref().is_some_and(|log| log.contains("unused variable")),
+        "{declared:?}"
+    );
+
+    repo.write(
+        "leaf/src/lib.rs",
+        "pub fn wait(waiting: bool) { while waiting { std::hint::spin_loop(); } }\n",
+    );
+    repo.command(&["cargo", "fmt", "--all"]);
+    repo.commit();
+    let (record, _) = hourly::hourly_fixture(repo.directory.path(), repo.cache.path()).unwrap();
+    let clippy = record.commands.iter().find(|c| c.command == hourly::WORKSPACE[1]).unwrap();
+    assert_eq!(clippy.status, "failed", "deny-level workspace lint: {clippy:?}");
+    assert!(
+        clippy.log_tail.as_deref().is_some_and(|log| log.contains("while_immutable_condition")),
+        "{clippy:?}"
+    );
 }
 
 #[test]

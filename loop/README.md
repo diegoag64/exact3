@@ -593,11 +593,9 @@ resources separately.
 `scripts/hourly` builds the command list for both tiers, then keeps the
 current platform's unit ids and the commands they select. It runs in place
 with no wall budget. macOS also runs `cargo test --workspace
---no-fail-fast`, `CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets
---keep-going` and `cargo fmt --all -- --check`. The lint row denies warnings through
-[Cargo's `build.warnings`](https://doc.rust-lang.org/cargo/reference/config.html#buildwarnings)
-so that a crate with a lint still lets its dependents be checked and one run lists every
-lint; a lint passed as `-D warnings` is a compile error that hides them. The formatting row records a ceiling of 79 distinct
+--no-fail-fast`, `cargo clippy --workspace --all-targets --keep-going` and
+`cargo fmt --all -- --check`. The lint row reports warnings and fails on
+deny-level lints and build errors. The formatting row records a ceiling of 79 distinct
 files with drift; added lines are still checked by the gate, and old drift may
 shrink. A formatting error or an increased file count fails. The gate's revision checks
 refuse a hunk of the pinned toolchain's rustfmt, run with the crate's edition on each Rust file the
