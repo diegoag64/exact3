@@ -4,9 +4,6 @@ diagonal_pile_bar = "On x86-64 Linux, eleven interleaved pairs pinned to one pro
 planar_tick_bar = "On x86-64 Linux the same eleven pairs read the planar 100-by-20 tick's p95 at 4.47 ms (3.72 to 6.15) and its p50 at 3.75 ms (3.42 to 5.01) against the bar of 4.0 ms (LLP 1188 D8); the build before the step owned its arrays reads 5.22 and 4.80. One pair of eleven read under the bar. Close when the pinned, interleaved p95 reads under 4.0 ms on that host at the median of eleven pairs."
 cold_rebuild_first_listing = "At quota one, the tick that enters a low collider lists every candidate its bounds admit: a floor under 512 sleepers lists all 512 in that tick, and a block under one sleeper lists at most three (the cold-visit law in each tier's tests/unit/corpus/scenes.rs counts both). Close when a collider's candidates are listed across ticks within the quota and the law bounds the floor row by the quota."
 
-[support]
-planar_heavy_top_default_cap = "At the default max_push_out_speed of 3, the top-heavy planar 100:1 stack under gravity 9 settles 0.670 units deep at its deepest contact against the 8% bar of 0.08; it sleeps and holds for 600 ticks. Close when the default configuration keeps per-contact penetration at rest at most 8% of width, with zero loss of support and the full 600-tick sleep witness after at most 1,200 settling ticks."
-
 [island_order]
 events_and_refusals = "Reversing the creation order of two spatial stacks is compared on sampled pose, velocity and manifold impulse only; flags, counters, events and refusal payloads are not compared. Close when the reverse-order check also compares those four for an impacting and a refused step."
 
@@ -41,16 +38,26 @@ early_corner_redirection = "The PointHull/Mesh and Mesh/PointHull corner shots i
 spatial_unswept = "After sixty ticks a radius-0.004 ball rolling down a 0.2 radian incline should have centre height 0.004, displacement -0.712490 and tangent speed -1.419067. The unswept spatial ball reaches height -0.001809, displacement -0.713474 and tangent speed -1.418801. The swept control and both planar modes meet 0.0001 on height, discrete travel, speed and rolling slip. Close when the unswept spatial ball meets the same bounds."
 
 [loaded_slide]
-free_drift = "A frictionless guided stack starting at 0.02 should travel 0.02 in sixty ticks. With sweeping, 81 of 126 planar and 79 of 126 spatial sliding cells lose more than 0.0001 of tangent travel. The largest misses are 0.019937 in the plane and 0.019934 in space, with four bodies, bottom masses 2 and 1, and a press of 100 unit weights. Unswept controls stay within 0.0001. Close when the loaded columns preserve tangential drift as well as their support."
+free_drift = "A frictionless guided stack starting at 0.02 should travel 0.02 in sixty ticks. With sweeping, 60 of 126 sliding cells in each tier lose more than 0.0001 of tangent travel. The largest miss in both tiers is 0.019833, with four bodies, equal bottom masses and a force of 100 unit weights. Unswept controls stay within 0.0001. Close when the loaded columns preserve tangential drift as well as their support."
+
+[resting_stacks]
+# The same six swept draws per tier retain kinetic energy and clamp on static
+# or stopped supports through tick 14400. Close when each meets the sleep law.
+awake_on_stopped_support = "1 6 11 16 21 27"
+# A single-file draw keeps its original order and each centre within half a
+# width of its line. Mixed columns can topple and sleep as piles.
+fallen_planar = "6 9 12 15 18 21 25 27 30"
+fallen_spatial = "6 9 12 15 18 21 25 27 30"
+heavy_column = "In the discrete planar 1000:1 column the whole-bias cap gives depth 0.956153 and no sleep by tick 1200. The balanced cap gives depth 0.005262 and sleep at 386. End/worst offsets are 5.65257/5.65405 and 50.48219/50.48237 widths. Both lose height order. The spatial discrete and swept 1000:1 columns also lose support. Close when the standing column stays within 0.08 and holds sleep for 600 ticks."
 
 [loaded_support]
-unswept_depth = "Across the guided columns over sixty ticks the monitored contact reaches depth 0.618129 in the plane and 0.061633 in space. The soft normal supports a sustained load by compression beyond its bias depth. Close when both tiers hold the loaded columns within the 0.005 resting allowance."
+released_column = "Deleting the 100:1 crown of ten settled boxes sends the next light box to peak speeds 5.11871 planar and 3.48727 spatial over ten ticks. Clearing held normals still gives 4.97353 and 3.33490. Close when removing_the_load_from_a_compressed_column keeps each gap within slop and the light body's speed within the push-out cap."
+unswept_depth = "Across the guided columns over sixty ticks the monitored contact reaches depth 0.137726 in the plane and 0.055755 in space. A resting normal supports the load by compression beyond its bias depth. A normal above the resting speed threshold still uses the bare push-out cap. Close when both tiers hold the loaded columns within the 0.005 resting allowance."
 
 decision = """
 The swept spatial normal tests the difference of inverse masses. The planar normal has no load condition.
 Among equal-mass cells with predicted pre-sweep depth above 0.00501, the monitored contact stays soft in
 31 planar and 32 spatial controls. Even the tick-travel candidate leaves six planar and four spatial cells soft.
-The worst unswept depths are 0.6181285 and 0.061632514 against the resting depth of 0.005.
 Each triple counts better/equal/worse against the control over all 504 cells in a tier, with exact comparisons.
 The columns give clamps, impacts and largest absolute error from free tangent travel, in that order.
 Rule                 Planar                                    Spatial

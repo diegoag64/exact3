@@ -490,14 +490,22 @@ pub(crate) fn solve(pack: &mut Pack, vels: &mut [BodyVel], c: PhysicsConfig, h: 
 }
 
 #[inline(always)]
-fn soft_2d(pack: &Pack, gap: F, fh: F, neg_cap: F, relax: bool) -> (F, F, F) {
+fn soft_2d(pack: &Pack, gap: F, held: F, vn: F, fh: F, c: PhysicsConfig, relax: bool) -> (F, F, F) {
     if relax {
         return (ONE, ZERO, ZERO);
     }
     let open = gap.gt(ZERO);
     let mass = select(open, ONE, pack.mass_scale);
     let decay = select(open, ZERO, pack.impulse_scale);
-    let push = up(pack.bias_rate * low(gap + pack.depth, ZERO), neg_cap);
+    let raw = pack.bias_rate * low(gap + pack.depth, ZERO);
+    let push = raw.contact_bias(
+        F::splat(c.max_push_out_speed),
+        held,
+        mass,
+        decay,
+        vn,
+        (F::splat(c.restitution_threshold), pack.swept),
+    );
     let bias = select(open, gap / fh, push);
     (mass, decay, bias)
 }
@@ -526,13 +534,17 @@ fn kernel<const SEED: bool>(
 
     let (xx, xy, yy) = (pack.n_diag[0], pack.n_off, pack.n_diag[1]);
     let (old_j0, old_j1) = (pack.j[0], pack.j[1]);
-    let seed0 = xx * old_j0 + old_j1 * xy;
-    let seed1 = yy * old_j1 + old_j0 * xy;
+    let spec_ok = if relax { ALL_OFF } else { not(pack.swept) };
+    let on0 = and(act, or(pack.gap[0].le(ZERO), spec_ok));
+    let on1 = and(act, and(pack.two, or(pack.gap[1].le(ZERO), spec_ok)));
+    let single0 = xx * old_j0;
+    let single1 = yy * old_j1;
+    let seed0 = select(on1, single0 + old_j1 * xy, single0);
+    let seed1 = select(on0, single1 + old_j0 * xy, single1);
 
     let fh = F::splat(h);
-    let neg_cap = F::splat(-c.max_push_out_speed);
-    let (m0, d0, b0) = soft_2d(pack, pack.gap[0], fh, neg_cap, relax);
-    let (m1, d1, b1) = soft_2d(pack, pack.gap[1], fh, neg_cap, relax);
+    let (m0, d0, b0) = soft_2d(pack, pack.gap[0], seed0, vn0, fh, c, relax);
+    let (m1, d1, b1) = soft_2d(pack, pack.gap[1], seed1, vn1, fh, c, relax);
     let rhs = |seed: F, v: F, mass: F, decay: F, bias: F| -> F {
         if SEED {
             (seed - decay * seed) - mass * (v + bias)
@@ -543,9 +555,6 @@ fn kernel<const SEED: bool>(
     let rhs0 = rhs(seed0, vn0, m0, d0, b0);
     let rhs1 = rhs(seed1, vn1, m1, d1, b1);
 
-    let spec_ok = if relax { ALL_OFF } else { not(pack.swept) };
-    let on0 = and(act, or(pack.gap[0].le(ZERO), spec_ok));
-    let on1 = and(act, and(pack.two, or(pack.gap[1].le(ZERO), spec_ok)));
     let det = xx * yy - xy * xy;
     let block = and(and(on0, on1), det.gt(F::splat(1e-6) * xx * yy));
     let u0 = (yy * rhs0 - xy * rhs1).div_on(block, det);

@@ -700,15 +700,24 @@ fn speeds(
     pack: &Pack,
     p: &Held,
     gap: F,
+    held: F,
     relax: bool,
-    (slop, cap, fh): (F, F, F),
+    (c, fh): (PhysicsConfig, F),
 ) -> (F, F, F, F) {
     let vn = ends.relative(p.arms).dot(pack.normal);
     if relax {
         return (vn, ONE, ZERO, ZERO);
     }
     let open = gap.gt(ZERO);
-    let mut bias = up(pack.bias_rate * low(gap + slop, ZERO), -cap);
+    let raw = pack.bias_rate * low(gap + pack.depth, ZERO);
+    let mut bias = raw.contact_bias(
+        F::splat(c.max_push_out_speed),
+        held,
+        pack.mass_scale,
+        pack.impulse_scale,
+        vn,
+        (F::splat(c.restitution_threshold), pack.swept),
+    );
     let mut mass = pack.mass_scale;
     let mut decay = pack.impulse_scale;
     if open != ALL_OFF {
@@ -731,7 +740,6 @@ fn kernel<const SEED: bool>(
     let mut ends = Ends::load(&pack.ends, vels);
     let len = pack.len as usize;
     let mut visits = 0u64;
-    let (slop, cap) = (pack.depth, F::splat(c.max_push_out_speed));
     let normal = pack.normal;
     let fh = F::splat(h);
 
@@ -744,20 +752,7 @@ fn kernel<const SEED: bool>(
         let cross = select(same, ZERO, pack.coupling[stage]);
         let (pi, pj) = (&pack.slots[i], &pack.slots[jj]);
         let (gi, gj) = (pack.gap[i], pack.gap[jj]);
-        let si = speeds(&ends, pack, pi, gi, relax, (slop, cap, fh));
-        let sj = speeds(&ends, pack, pj, gj, relax, (slop, cap, fh));
         let (ji, jj_old) = (pack.j[i], pack.j[jj]);
-        let rhs = |k: F, own: F, other: F, (vn, mass, decay, bias): (F, F, F, F)| {
-            let seed = k * own + cross * other;
-            if SEED {
-                return seed - (mass * (vn + bias) + decay * seed);
-            }
-            seed - mass * (vn + bias) - decay * seed
-        };
-        let x = rhs(pi.kn, ji, jj_old, si);
-        let y = rhs(pj.kn, jj_old, ji, sj);
-        let (aa, bb) = (pi.kn, pj.kn);
-        let det = aa * bb - cross * cross;
         let enabled = |p: &Held, gap: F| {
             let free = if relax { ALL_OFF } else { not(pack.swept) };
             let closed = gap.le(ZERO);
@@ -767,6 +762,22 @@ fn kernel<const SEED: bool>(
         let on0 = and(act, enabled(pi, gi));
         let second = and(act, not(same));
         let on1 = and(second, enabled(pj, gj));
+        let single_i = pi.kn * ji;
+        let single_j = pj.kn * jj_old;
+        let seed_i = select(on1, single_i + cross * jj_old, single_i);
+        let seed_j = select(on0, single_j + cross * ji, single_j);
+        let si = speeds(&ends, pack, pi, gi, seed_i, relax, (c, fh));
+        let sj = speeds(&ends, pack, pj, gj, seed_j, relax, (c, fh));
+        let rhs = |seed: F, (vn, mass, decay, bias): (F, F, F, F)| {
+            if SEED {
+                return seed - (mass * (vn + bias) + decay * seed);
+            }
+            seed - mass * (vn + bias) - decay * seed
+        };
+        let x = rhs(seed_i, si);
+        let y = rhs(seed_j, sj);
+        let (aa, bb) = (pi.kn, pj.kn);
+        let det = aa * bb - cross * cross;
         for k in 0..len {
             visits += u64::from(on0[k] & 1) + u64::from(on1[k] & 1);
         }
