@@ -4212,3 +4212,21 @@ seeded = "cargo test --manifest-path game/physics/3d/Cargo.toml --lib --test sou
 interface = "game/physics/sources/src/lib.rs"
 ceiling = 2200
 grow = []
+
+[[piece]]
+path = "store/operation"
+check = "cargo test -p exact-operation"
+seeded = "cargo test -p exact-operation seeded_"
+interface = "store/operation/INTERFACE.md"
+# The closed form of a declared operation and its interpreter (LLP 1203.002 §3).
+ceiling = 1800
+grow = []
+
+[[piece]]
+path = "store/operation-web"
+check = "cargo test -p exact-operation-web"
+seeded = "cargo test -p exact-operation-web seeded_"
+interface = "store/operation/INTERFACE.md"
+# The interpreter's web module (LLP 1203.002 §3).
+ceiling = 400
+grow = []

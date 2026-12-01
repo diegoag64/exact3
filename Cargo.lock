@@ -2359,6 +2359,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-operation"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "exact-operation-web"
+version = "0.1.0"
+dependencies = [
+ "exact-operation",
+]
+
+[[package]]
 name = "exact-painted"
 version = "0.1.0"
 dependencies = [

@@ -136,6 +136,12 @@ const SESSIONS: &[&str] = &[
 
 const FAMILIES: &[Family] = &[
     Family {
+        path: &["exact_operation"],
+        named: &[],
+        users: &[],
+        bound: None,
+    },
+    Family {
         path: &["exact_core_plan", "translate", "first_word"],
         named: &[],
         users: &["link"],

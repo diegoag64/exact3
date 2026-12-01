@@ -232,6 +232,7 @@ grow = [
   [6, "The starter's tests in both profiles, the scaffold's laws in their two units and its two rows that build copies each build in a shared or temporary build directory."],
   [1, "The close's real ten-second wait row, an origin app closed through the built exact, adds one shared writer."],
   [1, "Grey box's tests build in the shared build directory."],
+  [1, "The operation module's web row builds the module it checks in the shared build directory."],
 ]
 
 [measured_seconds]
@@ -306,4 +307,5 @@ grow = [
   [1, "The measured two-window presentation sample extends the cold replay."],
   [110, "The row that ships a copy of the starter builds the engine for its tests, its proof and both deliveries."],
   [28, "The close's real ten-second wait row and the build it prepares extend the measured cold replay to 11247.534 seconds."],
+  [2, "The operation package's generated checks and its web module's row extend the measured cold replay."],
 ]
