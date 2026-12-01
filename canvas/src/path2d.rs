@@ -33,6 +33,8 @@ pub(crate) enum PathSeg {
 #[derive(Debug, Clone, Default)]
 struct PathData {
     segs: Vec<PathSeg>,
+    #[cfg(test)]
+    copied_segments: usize,
     /// The current subpath's start and last point.
     subpath: Option<((f64, f64), (f64, f64))>,
     /// The path as its author wrote it, for a dashed stroke's one question.
@@ -153,7 +155,12 @@ impl Path2d {
     }
 
     pub(crate) fn segs(&self) -> Vec<PathSeg> {
-        self.d().segs.clone()
+        let segments = self.d().segs.clone();
+        #[cfg(test)]
+        {
+            self.d().copied_segments += segments.len();
+        }
+        segments
     }
 
     /// `addPath(path)`.
@@ -388,7 +395,8 @@ impl Context2d {
             return;
         }
         let m = g.state.transform;
-        for s in path.segs() {
+        let data = path.d();
+        for &s in &data.segs {
             match transform(s, m) {
                 PathSeg::Move(x, y) => g.op(Op::PathMoveTo, &[x, y]),
                 PathSeg::Line(x, y) => g.op(Op::PathLineTo, &[x, y]),
@@ -397,8 +405,7 @@ impl Context2d {
                 PathSeg::Close => g.op(Op::PathClose, &[]),
             }
         }
-        if matches!(op, Op::StrokePath) && !g.state.dash.is_empty() && path.d().outline.rectangle()
-        {
+        if matches!(op, Op::StrokePath) && !g.state.dash.is_empty() && data.outline.rectangle() {
             g.op(Op::AxisRectangle, &[1.0]);
         }
         g.op(op, operands);
@@ -685,6 +692,16 @@ fn svg(text: &str, d: &mut PathData) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_draws_borrow_the_recorded_segments() {
+        let path = Path2d::new_with_path_string("M1 2 L3 4 Q3 5 6 8 Z");
+        let ctx = Context2d::new();
+        ctx.fill_with_path_2d(&path);
+        ctx.stroke_with_path(&path);
+        ctx.clip_with_path_2d(&path);
+        assert_eq!(path.d().copied_segments, 0);
+    }
 
     #[test]
     fn svg_data_reads_every_command_and_stops_at_an_error() {

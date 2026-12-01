@@ -105,12 +105,19 @@ struct StrokeKey {
     rectangle: bool,
 }
 
+#[cfg(not(test))]
+type Verbs = Vec<Verb>;
+#[cfg(test)]
+use path_budget_tests::Verbs;
+
 /// A recorded path in canvas coordinates, with the device geometry of its
 /// last fill and stroke shared by every draw until the path changes.
 #[derive(Default)]
 struct Geometry {
-    verbs: Vec<Verb>,
+    verbs: Verbs,
     points: usize,
+    /// A segment or a closed subpath paints; a closed point draws its cap.
+    painted: bool,
     revision: u64,
     fill: Option<(u64, Arc<Path>)>,
     stroke: Option<(StrokeKey, Held, Arc<Path>)>,
@@ -125,9 +132,8 @@ struct Geometry {
 type Held = Option<(Weak<dyn DashPattern>, [f64; 2])>;
 
 impl Geometry {
-    /// A segment or a closed subpath paints; a closed point draws its cap.
-    fn painted(&self) -> bool {
-        self.verbs.iter().any(|v| !matches!(v, Verb::Move(_)))
+    fn mark(&self) -> Mark {
+        Mark::Length(self.verbs.len(), self.points, self.painted)
     }
 }
 
@@ -199,8 +205,8 @@ impl Default for State {
 /// only grow or are cleared within a callback, so a length or the moved-out
 /// original restores each.
 enum Mark {
-    Length(usize, usize),
-    Cleared(Vec<Verb>, usize),
+    Length(usize, usize, bool),
+    Cleared(Verbs, usize, bool),
 }
 
 enum Undo {
@@ -345,8 +351,8 @@ impl Context {
                 state: self.state.clone(),
                 floor: self.stack.len(),
                 popped: vec![],
-                current: Mark::Length(self.current.verbs.len(), self.current.points),
-                temporary: Mark::Length(self.temporary.verbs.len(), self.temporary.points),
+                current: self.current.mark(),
+                temporary: self.temporary.mark(),
                 gradients: vec![],
                 retained: self.retained,
             },
@@ -379,14 +385,14 @@ impl Context {
             (&mut self.current, j.current),
             (&mut self.temporary, j.temporary),
         ] {
-            geometry.points = match mark {
-                Mark::Length(n, points) => {
+            (geometry.points, geometry.painted) = match mark {
+                Mark::Length(n, points, painted) => {
                     geometry.verbs.truncate(n);
-                    points
+                    (points, painted)
                 }
-                Mark::Cleared(verbs, points) => {
+                Mark::Cleared(verbs, points, painted) => {
                     geometry.verbs = verbs;
-                    points
+                    (points, painted)
                 }
             };
             geometry.revision += 1;
@@ -457,12 +463,14 @@ impl Context {
             (&mut self.current, &mut pass.journal.current)
         };
         self.retained -= geometry.points;
-        if let Mark::Length(..) = mark {
-            *mark = Mark::Cleared(std::mem::take(&mut geometry.verbs), geometry.points);
+        if let Mark::Length(n, points, painted) = *mark {
+            geometry.verbs.truncate(n);
+            *mark = Mark::Cleared(std::mem::take(&mut geometry.verbs), points, painted);
         } else {
             geometry.verbs.clear();
         }
         geometry.points = 0;
+        geometry.painted = false;
         geometry.revision += 1;
     }
 
@@ -481,6 +489,7 @@ impl Context {
             &mut self.current
         };
         geometry.verbs.push(verb);
+        geometry.painted |= !matches!(verb, Verb::Move(_));
         geometry.points += verb.points();
         geometry.revision += 1;
         self.retained += verb.points();
@@ -697,10 +706,26 @@ impl Context {
         }
     }
 
-    /// The recorded path as a painter path, each point mapped by `m`.
-    fn materialize(&mut self, temporary: bool, m: Matrix, op: Op) -> Result<Path, CanvasError> {
+    /// Reserve the mapped input before reading it. The flatten or cut can
+    /// spend that reservation on the same points; any surplus stays spent.
+    fn with_materialized<T>(
+        &mut self,
+        pass: &mut Pass,
+        temporary: bool,
+        m: Matrix,
+        op: Op,
+        what: &'static str,
+        draw: impl FnOnce(&Path, &mut Allowance) -> Result<T, CanvasError>,
+    ) -> Result<T, CanvasError> {
+        let mut left = pass.left;
+        pass.left
+            .take(self.geometry(temporary).points)
+            .map_err(spent(what))?;
         count!(self, path_verbs, self.geometry(temporary).verbs.len());
-        materialized(self.geometry(temporary), m, op)
+        let path = materialized(self.geometry(temporary), m, op)?;
+        let result = draw(&path, &mut left)?;
+        pass.left.0 = pass.left.0.min(left.0);
+        Ok(result)
     }
 
     /// The recorded path's device-space fill, shared until the path changes.
@@ -716,11 +741,7 @@ impl Context {
         {
             return Ok(Arc::clone(path));
         }
-        let path = self.materialize(temporary, Matrix::IDENTITY, op)?;
-        let contours = path
-            .flatten_within(Transform::identity(), &mut pass.left)
-            .map_err(spent("a flattened path"))?;
-        let device = Arc::new(polyline(&contours));
+        let device = self.fill_at(pass, temporary, op, [0.; 2], "a flattened path")?;
         self.geometry_mut(temporary).fill = Some((revision, Arc::clone(&device)));
         Ok(device)
     }
@@ -774,23 +795,35 @@ impl Context {
         let t = at([0.; 2])?;
         let inverse = linear(state.matrix).invert().expect("an invertible matrix");
         let cut = match self.state.dash.clone() {
-            None => {
-                let path = self.materialize(temporary, inverse, op)?;
-                undashed(&path, t, &mut pass.left)?
-            }
+            None => self.with_materialized(
+                pass,
+                temporary,
+                inverse,
+                op,
+                "a stroke centerline",
+                |path, left| undashed(path, t, left),
+            )?,
             Some(dash) => {
                 let whole = self.state.matrix.invert().expect("an invertible matrix");
-                let user = self.materialize(temporary, whole, op)?;
                 let (x, y) = inverse.apply(e, f);
-                let stroke = Stroke {
-                    path: &user,
-                    shift: [x, y],
-                    rectangle,
-                    caps: self.state.style.cap != LineCap::Butt,
-                    matrix: t,
-                    offset: self.state.dash_offset,
-                };
-                dashed(&*dash, &stroke, &mut pass.left)?
+                self.with_materialized(
+                    pass,
+                    temporary,
+                    whole,
+                    op,
+                    "a dashed stroke outline",
+                    |path, left| {
+                        let stroke = Stroke {
+                            path,
+                            shift: [x, y],
+                            rectangle,
+                            caps: key.cap != LineCap::Butt,
+                            matrix: t,
+                            offset: key.offset,
+                        };
+                        dashed(&*dash, &stroke, left)
+                    },
+                )?
             }
         };
         let shadow = match shadow {
@@ -820,19 +853,22 @@ impl Context {
     }
 
     /// The fill moved by `offset` device pixels before it is clipped to the
-    /// device, uncached: a shadow's.
+    /// device.
     fn fill_at(
         &mut self,
         pass: &mut Pass,
         temporary: bool,
         op: Op,
         [ox, oy]: [f64; 2],
+        what: &'static str,
     ) -> Result<Arc<Path>, CanvasError> {
-        let path = self.materialize(temporary, Matrix::new(1., 0., 0., 1., ox, oy), op)?;
-        let contours = path
-            .flatten_within(Transform::identity(), &mut pass.left)
-            .map_err(spent("a shadow outline"))?;
-        Ok(Arc::new(polyline(&contours)))
+        let m = Matrix::new(1., 0., 0., 1., ox, oy);
+        self.with_materialized(pass, temporary, m, op, what, |path, left| {
+            let contours = path
+                .flatten_within(Transform::identity(), left)
+                .map_err(spent(what))?;
+            Ok(Arc::new(polyline(&contours)))
+        })
     }
 
     /// Where the current state casts a shadow, its device offset.
@@ -881,12 +917,12 @@ impl Context {
                 self.state.clip = Some(node);
                 Ok(())
             }
-            _ if !self.geometry(temporary).painted() => Ok(()),
+            _ if !self.geometry(temporary).painted => Ok(()),
             Op::Fill | Op::FillPath => {
                 let rule = fill_rule(r)?;
                 let path = self.filled(pass, temporary, r.op)?;
                 let shadow = match self.shadow_offset()? {
-                    Some(o) => Some(self.fill_at(pass, temporary, r.op, o)?),
+                    Some(o) => Some(self.fill_at(pass, temporary, r.op, o, "a shadow outline")?),
                     None => None,
                 };
                 self.draw(pass, path, shadow, rule, r.op)
@@ -1393,7 +1429,7 @@ fn materialized(geometry: &Geometry, m: Matrix, op: Op) -> Result<Path, CanvasEr
         let (x, y) = m.apply(x, y);
         Ok::<_, CanvasError>((finite(op, x)?, finite(op, y)?))
     };
-    for &v in &geometry.verbs {
+    for &v in geometry.verbs.iter() {
         match v {
             Verb::Move([x, y]) => {
                 let (x, y) = at(x, y)?;
@@ -1425,3 +1461,7 @@ const NO_DASH_UNIT: &str = "setLineDash without the dash unit";
 #[cfg(test)]
 #[path = "dash_budget_tests.rs"]
 mod dash_budget_tests;
+
+#[cfg(test)]
+#[path = "path_budget_tests.rs"]
+mod path_budget_tests;
