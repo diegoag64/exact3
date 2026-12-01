@@ -91,6 +91,7 @@ paths = [
     "apps/forma-workload/Cargo.toml",
     "apps/hello/data/Cargo.toml",
     "canvas-painter/Cargo.toml",
+    "canvas-painter/dash/Cargo.toml",
     "cli/Cargo.toml",
     "cli/governs/Cargo.toml",
     "cli/op/Cargo.toml",

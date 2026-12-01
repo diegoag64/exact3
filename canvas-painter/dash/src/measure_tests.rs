@@ -1,5 +1,28 @@
 use super::*;
 
+impl Measured {
+    /// One straight subpath through `points`.
+    pub(crate) fn polyline(points: &[Point], closed: bool) -> Self {
+        let meter = &mut Meter::unlimited();
+        let mut m = Self::default();
+        for w in points.windows(2) {
+            m.push(
+                [w[0], w[1], w[1], w[1]],
+                Piece::Line([w[0], w[1]]),
+                FLAT,
+                meter,
+            )
+            .unwrap();
+        }
+        if closed && let (Some(&a), Some(&b)) = (points.last(), points.first()) {
+            m.push([a, b, b, b], Piece::Line([a, b]), FLAT, meter)
+                .unwrap();
+            m.closed = true;
+        }
+        m
+    }
+}
+
 /// A cubic's arc length from `a` to `b` in binary64: five-point
 /// Gauss–Legendre on the speed, halved until the halves agree.
 fn reference_length(c: [[f64; 2]; 4], a: f64, b: f64) -> f64 {
@@ -66,28 +89,42 @@ const CURVES: [[[f32; 2]; 4]; 3] = [
 ];
 
 fn measured(c: [[f32; 2]; 4], scale: f32) -> Measured {
-    let mut m = Measured::contours(
-        &cubic(c),
-        Transform::scale(scale, scale),
-        &mut Allowance::unlimited(),
-    )
-    .unwrap();
-    assert_eq!(m.len(), 1);
-    m.pop().unwrap()
+    let (path, t) = (cubic(c), Transform::scale(scale, scale));
+    let mut m = Measured::default();
+    let [a, b, c, d] = c;
+    let stored = Piece::Cubic([a, b, c, d]);
+    assert_eq!(
+        Measured::contours(Cursor::over(&path), t, &mut Meter::unlimited())
+            .unwrap()
+            .len(),
+        1
+    );
+    m.push([a, b, c, d], stored, FLAT / scale, &mut Meter::unlimited())
+        .unwrap();
+    m
+}
+
+/// The point at distance `d`, by a walk from the start.
+fn point(m: &Measured, d: f64) -> [f64; 2] {
+    let meter = &mut Meter::unlimited();
+    let mut walk = m.walk([0.; 2]);
+    let (chord, t) = walk.locate(d as f32, meter).unwrap().expect("a chord");
+    walk.piece(chord.piece, meter).unwrap().at(t)
 }
 
 #[test]
 fn dash_lengths_are_chords_short_of_the_true_length_and_converge_to_it() {
     for c in CURVES.into_iter().chain([quarter(20.), quarter(3.)]) {
         let exact = reference_length(c.map(|p| p.map(f64::from)), 0., 1.);
-        let browser = measured(c, 1.).length();
+        let browser = f64::from(measured(c, 1.).length());
         // Chords flat to half a pixel: never longer, and within 3 % (a
         // quarter circle of radius 3 is two chords, 2.6 % short).
         assert!(browser <= exact * (1. + 1e-12), "{browser} > {exact}");
         assert!(browser >= exact * 0.97, "{browser} ≪ {exact}");
-        // At a large scale the chords converge on the curve.
-        let fine = measured(c, 65536.).length();
-        assert!((fine - exact).abs() <= exact * 1e-6, "{fine} vs {exact}");
+        // At a large scale the chords converge on the curve, as nearly as
+        // a sum in single precision does.
+        let fine = f64::from(measured(c, 65536.).length());
+        assert!((fine - exact).abs() <= exact * 1e-5, "{fine} vs {exact}");
     }
 }
 
@@ -99,7 +136,7 @@ fn seeded_a_dash_measured_along_the_fine_flattening_is_refused() {
     // 20 by more than a thousandth; the painter's flattening, at a
     // sixty-fourth of a pixel, by much less.
     let short = |length: f64| length < exact * (1. - 1e-3);
-    assert!(short(measured(c, 1.).length()));
+    assert!(short(f64::from(measured(c, 1.).length())));
     let flat = cubic(c).flatten(Transform::identity());
     let polyline: f64 = flat[0]
         .points
@@ -133,8 +170,8 @@ fn a_dash_end_lies_on_the_curve_near_its_distance() {
                 .unwrap()
         };
         for step in 1..20 {
-            let d = m.length() * f64::from(step) / 20.;
-            let p = m.point(d).map(f64::from);
+            let d = f64::from(m.length()) * f64::from(step) / 20.;
+            let p = point(&m, d);
             let (t, _) = nearest(p, 0., 1., 400);
             let (t, gap) = nearest(p, (t - 0.0025).max(0.), (t + 0.0025).min(1.), 400);
             assert!(gap < 1e-2, "{gap} off the curve at {d}");
@@ -142,14 +179,15 @@ fn a_dash_end_lies_on_the_curve_near_its_distance() {
             // it: an end moves along the curve by at most its chord and the
             // chords' shortfall.
             let along = reference_length(control, 0., t);
-            let slack = reference_length(control, 0., 1.) - m.length();
+            let slack = reference_length(control, 0., 1.) - f64::from(m.length());
             let chord = m
                 .chords
+                .all()
                 .iter()
                 .scan(0., |at, c| {
                     let length = c.distance - *at;
                     *at = c.distance;
-                    Some(length)
+                    Some(f64::from(length))
                 })
                 .fold(0., f64::max);
             assert!((along - d).abs() <= slack + chord, "{along} vs {d}");
@@ -202,16 +240,15 @@ fn browser_distance(matrix: impl Fn(&str) -> Transform) -> (usize, f64) {
         let f: Vec<&str> = line.split('\t').collect();
         let (curve, frame) = (f[0], f[1]);
         let (l, browser): (f64, f64) = (f[2].parse().unwrap(), f[3].parse().unwrap());
-        let m = &Measured::contours(
-            &browser_curve(curve),
-            matrix(frame),
-            &mut Allowance::unlimited(),
-        )
-        .unwrap()[0];
-        let (piece, t) = m.locate(l);
-        let whole = |i: usize| reference_length(m.pieces[i].between(0., 1.), 0., 1.);
+        let meter = &mut Meter::unlimited();
+        let curve = browser_curve(curve);
+        let contours = Measured::contours(Cursor::over(&curve), matrix(frame), meter).unwrap();
+        let m = &contours.all()[0];
+        let (chord, t) = m.walk([0.; 2]).locate(l as f32, meter).unwrap().unwrap();
+        let (piece, pieces) = (chord.piece as usize, m.pieces.all());
+        let whole = |i: usize| reference_length(pieces[i].between(0., 1.), 0., 1.);
         let along = (0..piece).map(whole).sum::<f64>()
-            + reference_length(m.pieces[piece].between(0., 1.), 0., t);
+            + reference_length(pieces[piece].between(0., 1.), 0., f64::from(t));
         worst.0 += 1;
         worst.1 = worst.1.max((along - l - browser).abs());
     }
@@ -232,4 +269,36 @@ fn seeded_a_tolerance_fixed_in_user_space_misses_the_browser() {
     let (_, worst) = browser_distance(|_| Transform::identity());
     eprintln!("with a user-space tolerance, worst {worst:.4}");
     assert!(worst > 0.05, "{worst}");
+}
+
+/// A corner the matrix's round trip leaves two millionths past a dash's
+/// start, as a rotated path's is: the browser's stroker takes no segment
+/// within 1/4096 of a unit over four times the scale, so the dash starts at
+/// the corner with neither a turn nor its join. Twice the scale halves it.
+#[test]
+fn seeded_a_dash_within_rounding_of_a_corner_takes_no_join() {
+    let corner = 31.000_002;
+    let path = Measured::polyline(&[[0., 8.], [corner, 8.], [34., -2.]], false);
+    let between = |path: &Measured, t: Transform| {
+        let mut run = path
+            .walk([0.; 2])
+            .segment(31., 31.25, t, &mut Meter::unlimited())
+            .unwrap();
+        tidy(&mut run, t);
+        run
+    };
+    let dash = |scale: f32| between(&path, Transform([scale, 0., 0., scale, 0., 0.]));
+    let check = |run: &[Point]| run.len() == 2 && run[0] == [31., 8.];
+    assert!(check(&dash(1.)), "{:?}", dash(1.));
+    // The leg kept, as an exact comparison keeps it: a turn of 1e-6 units
+    // and a miter of the stroke's width.
+    assert!(!check(&[[31., 8.], [corner, 8.], [31.07, 7.76]]));
+    // A leg the browser does stroke stays: 1/4096 of a unit at scale 1.
+    let long = Measured::polyline(&[[0., 8.], [31.000_244, 8.], [34., -2.]], false);
+    let kept = between(&long, Transform::identity());
+    assert_eq!(kept.len(), 3, "{kept:?}");
+    // And the same leg is no segment at a quarter of the scale.
+    let quarter = Transform([0.25, 0., 0., 0.25, 0., 0.]);
+    let dropped = between(&long, quarter);
+    assert_eq!(dropped.len(), 2, "{dropped:?}");
 }

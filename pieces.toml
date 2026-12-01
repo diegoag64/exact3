@@ -4130,3 +4130,11 @@ interface = "store/operation/INTERFACE.md"
 # The interpreter's web module (LLP 1203.002 §3).
 ceiling = 400
 grow = []
+
+[[piece]]
+path = "canvas-painter/dash"
+check = "cargo test -p exact-canvas-painter-dash --lib"
+seeded = "cargo test -p exact-canvas-painter-dash --lib seeded_"
+interface = "canvas-painter/src/dashes.rs"
+ceiling = 658
+grow = []

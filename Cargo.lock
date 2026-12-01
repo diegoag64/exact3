@@ -966,7 +966,17 @@ name = "exact-canvas-painter"
 version = "0.1.0"
 dependencies = [
  "exact-canvas",
+ "exact-canvas-painter-dash",
  "exact-gpu-device",
+ "exact-gpu-painter",
+]
+
+[[package]]
+name = "exact-canvas-painter-dash"
+version = "0.1.0"
+dependencies = [
+ "exact-canvas",
+ "exact-canvas-painter",
  "exact-gpu-painter",
 ]
 
