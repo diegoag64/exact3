@@ -1173,3 +1173,7 @@
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-greybox","seconds":0.493,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-operation -p exact-operation-web","seconds":3.62,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"prepare: cargo build -p exact-operation-web --profile web --target wasm32-unknown-unknown\ncheck: bun test store/operation-web/tests/operation.test.mjs","seconds":0.975,"build_seconds":0.76,"evidence":"measured"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-3d --test suite material_maps::each_material_fault_is_refused_by_the_processor -- --ignored --exact","seconds":1.66,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-3d --test suite -- --ignored --nocapture sockets:: socket_changes:: socket_fallbacks:: socket_blended:: socket_work:: socket_bounds:: socket_mirrors::","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-3d -- --skip turned_primitives_close_at_every_segment_count --skip glossy:: --skip lobe:: --skip cluster_reference:: --skip material_maps:: --skip cover:: --skip cluster_pixels::","seconds":7.814,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-compare-browser --test instructions","seconds":0.163,"build_seconds":0.0,"evidence":"apportioned"}

@@ -464,11 +464,12 @@ const CROP = "the look index in bands and the crop's fused scope (LLP 1183.008.0
 const SWEEP = "the rigid tiers' continuous sweep and a held kinematic root's sleepers (LLP 1188 D4)";
 const POSE = "the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2)";
 const PICTURES = "a model's material draws five pictures from one text (LLP 1183.007 L6)";
+const DENSE_TURNS = "packed pose runs and exact near-unit quaternion normalization";
 const ALLOWANCES = {
   'lantern-isle-stable': [43008, `${"Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern include stable sorting and panic code."}, and ${POSE}`],
   'lantern-isle-nightly': [10240, `${"Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern exceed the whole-game tier."}, and ${POSE}`],
   'stable': [21504, `${STABLE}, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}, and ${CROP}, and ${POSE}`],
-  'lantern-field': [12288, `${LF}, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}, and ${ADMITTED}, and ${CROP}, and ${POSE}`],
+  'lantern-field': [13312, `${LF}, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}, and ${ADMITTED}, and ${CROP}, and ${POSE}, and ${DENSE_TURNS}`],
   'lantern-field-stable': [55296, `${STABLE}, over Lantern Field's own excess on nightly, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}, and ${ADMITTED}, and ${CROP}, and ${POSE}`],
   'sounding-stable': [29696, `${STABLE}, and ${JOINED}, and ${ARRIVAL}, and ${ADMITTED}, and ${CROP}, and ${POSE}`],
   'belfry-stable': [23552, `${STABLE}, and ${JOINED}, and ${ARRIVAL}, and ${ADMITTED}, and ${CROP}, and ${POSE}`],
@@ -479,7 +480,7 @@ const ALLOWANCES = {
   'plant-life-stable': [59392, `${STABLE}, and the bloom and the garden's glow this game registers, and ${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}, and ${CROP}`],
   'look-rows-stable': [5120, `${JOINED}, and ${ARRIVAL}, and ${ADMITTED}, and ${CROP}, and ${POSE}`],
   'look-rows-plain-stable': [5120, `${JOINED}, and ${ARRIVAL}, and ${STORE_REFUSALS}, and ${CROP}, and ${POSE}`],
-  'cairn-stable': [29696, `${STABLE}, the spatial physics' free tumble and its sweep, and ${JOINED}, and ${ARRIVAL}, and ${SWEEP}, and ${POSE}`],
+  'cairn-stable': [30720, `${STABLE}, the spatial physics' free tumble and its sweep, and ${JOINED}, and ${ARRIVAL}, and ${SWEEP}, and ${POSE}, and ${DENSE_TURNS}`],
   'host-count-nightly': [1024, `${ARRIVAL}, and ${ADMITTED}, and ${CROP}, and ${POSE}`],
   'starter-2d-stable': [9216, STABLE],
   'greybox-stable': [12288, `${STABLE}, and ${POSE}`],
