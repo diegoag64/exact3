@@ -128,7 +128,9 @@
   },
   "cairn-nightly": {
     "total": 303664,
-    "grow": []
+    "grow": [
+      {"bytes": 1165, "for": "the rigid-body solver's whole-pack contact paths: planar axes, gaps and arm bounds refreshed in four lanes, and a spatial contact's face chosen from three projections and clipped from four signed distances"}
+    ]
   },
   "wharf-stable": {
     "total": 303924,
@@ -137,22 +139,26 @@
   "cairn-stable": {
     "total": 336859,
     "grow": [
-      {"bytes": 463, "for": "packed pose runs and exact near-unit quaternion normalization"}
+      {"bytes": 463, "for": "packed pose runs and exact near-unit quaternion normalization"},
+      {"bytes": 1115, "for": "the rigid-body solver's whole-pack contact paths: planar axes, gaps and arm bounds refreshed in four lanes, and a spatial contact's face chosen from three projections and clipped from four signed distances"}
     ],
-    "tierAllowance": {"bytes": 30720, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, the spatial physics' free tumble and its sweep, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the rigid tiers' continuous sweep and a held kinematic root's sleepers (LLP 1188 D4), and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and packed pose runs and exact near-unit quaternion normalization"}
+    "tierAllowance": {"bytes": 31744, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, the spatial physics' free tumble and its sweep, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the rigid tiers' continuous sweep and a held kinematic root's sleepers (LLP 1188 D4), and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and packed pose runs and exact near-unit quaternion normalization, and the rigid-body solver's whole-pack contact paths"}
   },
   "lantern-isle-nightly": {
     "total": 316742,
     "grow": [
       {"bytes": 230, "for": "the glow's hooks in the lit producer, which a game that draws lit solids links"},
-      {"bytes": 337, "for": "packed pose runs and exact near-unit quaternion normalization"}
+      {"bytes": 337, "for": "packed pose runs and exact near-unit quaternion normalization"},
+      {"bytes": 1320, "for": "the rigid-body solver's whole-pack contact paths: planar axes, gaps and arm bounds refreshed in four lanes, and a spatial contact's face chosen from three projections and clipped from four signed distances"}
     ],
-    "tierAllowance": {"bytes": 10240, "for": "Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern exceed the whole-game tier., and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2)"}
+    "tierAllowance": {"bytes": 12288, "for": "Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern exceed the whole-game tier., and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the rigid-body solver's whole-pack contact paths"}
   },
   "lantern-isle-stable": {
     "total": 349410,
-    "grow": [],
-    "tierAllowance": {"bytes": 43008, "for": "Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern include stable sorting and panic code., and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2)"}
+    "grow": [
+      {"bytes": 1147, "for": "the rigid-body solver's whole-pack contact paths: planar axes, gaps and arm bounds refreshed in four lanes, and a spatial contact's face chosen from three projections and clipped from four signed distances"}
+    ],
+    "tierAllowance": {"bytes": 44032, "for": "Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern include stable sorting and panic code., and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the rigid-body solver's whole-pack contact paths"}
   },
   "starter-2d-stable": {
     "total": 172598,
