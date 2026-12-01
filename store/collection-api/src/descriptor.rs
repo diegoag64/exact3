@@ -5,7 +5,7 @@ use exact_store_api::MAX_KEY_BYTES;
 /// Collection prefix, family, order ID and generation or coverage version.
 #[doc(hidden)]
 pub const ORDER_KEY_OVERHEAD: usize = 6 + 1 + 4 + 8;
-const ORDER_BODY_BYTES: usize = MAX_KEY_BYTES - ORDER_KEY_OVERHEAD;
+pub(super) const ORDER_BODY_BYTES: usize = MAX_KEY_BYTES - ORDER_KEY_OVERHEAD;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Holding {
@@ -80,7 +80,7 @@ impl Descriptor<'_> {
 }
 
 impl Collection<'_> {
-    fn slot(&self, number: u32) -> Result<usize, Invalid> {
+    pub(super) fn slot(&self, number: u32) -> Result<usize, Invalid> {
         self.fields
             .iter()
             .position(|field| field.number == number)
@@ -347,7 +347,8 @@ fn escape_tight(bytes: &[u8], limit: usize) -> Result<Vec<u8>, Invalid> {
     Ok(scratch[..written].to_vec())
 }
 
-fn escape(bytes: &[u8], mut push: impl FnMut(u8) -> Option<()>) -> Option<()> {
+#[inline]
+pub(super) fn escape(bytes: &[u8], mut push: impl FnMut(u8) -> Option<()>) -> Option<()> {
     for &byte in bytes {
         push(byte)?;
         if byte == 0 {
