@@ -369,7 +369,7 @@ fn origin_store_refusals_give_the_next_action() {
             panic!("{error:?} must refuse definitively: {delivery:?}");
         };
         assert_eq!(
-            (op, why),
+            (op, why.clone()),
             (edit.op, OriginRefusal::Store(action)),
             "{error:?}"
         );

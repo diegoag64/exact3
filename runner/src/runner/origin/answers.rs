@@ -111,22 +111,13 @@ impl OriginState {
                         old.insert(key, row.clone());
                     }
                 }
-                Step::Set(key, fields, _) => {
+                Step::Set(key, fields, made) => {
                     if let Some(row) = old.get_mut(key) {
                         copied.set(copied.get() + 1);
-                        let set = merged(row, fields);
-                        // The fold made its own merged row: the one shown, kept if equal.
-                        let shown = &self.presented.rows;
-                        let at = shown.binary_search_by(|r| {
-                            visited.set(visited.get() + 1);
-                            self.key_of(r).cmp(&Some(key.as_str()))
-                        });
-                        *row = match at {
-                            Ok(at) if crate::compare::equivalent(&shown[at], &set) => {
-                                shown[at].clone()
-                            }
-                            _ => set,
-                        };
+                        // The fold applied this step to this same row object and kept
+                        // the row it made: the one shown, or the one a later pending
+                        // step was folded over, so that step keeps the row it made too.
+                        *row = made.merged(row, fields);
                     }
                 }
                 Step::Remove(key) => {

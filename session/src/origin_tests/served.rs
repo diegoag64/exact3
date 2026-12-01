@@ -2,9 +2,9 @@
 //! begins one, served by `serve`, its writer behind a door that counts what reaches it
 //! (given to `launch`), and driven through its client. Per kind of turn, at 200 and 1,600
 //! notes (W10): an add posts one edit and the read its answer demands, and pumps the
-//! writer once at each answer's wake (2 posts, 2 pumps). Two adds admitted in one run
-//! before any answer post four: the first edit; at its answer the second edit and the read
-//! the first demands, together; at the second's answer its read. Answers ready together
+//! writer once at each answer's wake (2 posts, 2 pumps). Two adds queued and admitted by
+//! one drain before any answer post four: the first edit; at its answer the second edit and
+//! the read the first demands, together; at the second's answer its read. Answers ready together
 //! may share one wake, so they pump three or four times. The door is held over that run,
 //! so both adds are shown admitted while their first edit waits unanswered. Two adds one
 //! after the other, each answered first, are a row of their own (4 posts, 4 pumps). A turn
@@ -107,15 +107,25 @@ impl Door for Tallied {
     }
 }
 
-fn press(client: &Client, test_id: &str) {
+/// The node `test_id` names. A synchronous question: it drains every queued event first.
+fn found(client: &Client, test_id: &str) -> Node {
     let find = Op::Sync(Question::Find {
         test_id: test_id.into(),
     });
     let Ok(Answer::Answered(Answered::Node(Some(node)))) = client.call(find) else {
         panic!("find {test_id}");
     };
-    let posted = client.call(Op::Post(Event::Press { node }));
+    node
+}
+
+/// Queue a press on `node`.
+fn queue_press(client: &Client, node: &Node) {
+    let posted = client.call(Op::Post(Event::Press { node: node.clone() }));
     assert!(matches!(posted, Ok(Answer::Verdict(Verdict::Queued))));
+}
+
+fn press(client: &Client, test_id: &str) {
+    queue_press(client, &found(client, test_id));
 }
 
 fn typed(client: &Client, title: &str) {
@@ -190,9 +200,15 @@ fn served(rows: usize, excess: bool) -> [[u64; 2]; 5] {
     let two = turn(&|client| {
         tally.hold();
         typed(client, "two");
-        press(client, "add");
-        press(client, "add");
-        run(client);
+        // Both presses wait in the queue for the one drain that runs them: a question
+        // between them would drain the first, and `Op::Run` runs one event.
+        let add = found(client, "add");
+        let posts = tally.read()[0];
+        queue_press(client, &add);
+        queue_press(client, &add);
+        let queued = (tally.holding(), tally.read()[0] - posts);
+        assert_eq!(queued, (0, 0), "an add was admitted before the drain");
+        found(client, "draft");
         // Both adds are admitted and shown, the draft's and two rows, while the first
         // edit waits at the door: neither is answered.
         let Ok(Answer::Screen(Ok(screen))) = client.call(Op::Screen) else {

@@ -52,7 +52,7 @@ pub(super) struct Made(RefCell<Option<(Value, Value)>>);
 
 impl Made {
     #[inline]
-    fn merged(&self, row: &Value, fields: &[(u32, Value)]) -> Value {
+    pub(super) fn merged(&self, row: &Value, fields: &[(u32, Value)]) -> Value {
         let mut made = self.0.borrow_mut();
         if let Some((_, set)) = made.as_ref().filter(|(from, _)| same(from, row)) {
             return set.clone();

@@ -77,13 +77,39 @@ pub(super) fn check_catalog(origin: &Origin<'_>, installed: &[u8]) -> Result<(),
     let app_id = String::read(&mut bytes).map_err(|_| Damaged)?;
     let name = String::read(&mut bytes).map_err(|_| Damaged)?;
     let id = u32::read(&mut bytes).map_err(|_| Damaged)?;
-    if collection_id(&app_id, &name) != Ok(id) {
+    if collection_id(&app_id, &name) != Ok(id) || !shape_reads_whole(bytes) {
         return Err(Damaged);
     }
-    if id == origin.collection.id && origin.names != (&app_id, &name) {
+    // Ownership first: two apps' ids can give one collection id.
+    if app_id != origin.names.0 {
+        let (app, name) = (app_id.into(), name.into());
+        return Err(OtherApp { app, name });
+    }
+    if id == origin.collection.id && origin.names.1 != name {
         return Err(IdCollision);
     }
     Err(Descriptor)
+}
+
+/// Whether a catalog's shape record, after its names and id, reads whole: the shape,
+/// version, a known holding, the primary field, then each six-byte field with a known
+/// scalar, and nothing after. A count the bytes left cannot hold is refused before any
+/// field is read.
+fn shape_reads_whole(mut bytes: &[u8]) -> bool {
+    let known = |bytes: &mut &[u8], most: u8| matches!(u8::read(bytes), Ok(b) if b <= most);
+    let head = u32::read(&mut bytes).is_ok() && u32::read(&mut bytes).is_ok();
+    if !head || !known(&mut bytes, 2) || u32::read(&mut bytes).is_err() {
+        return false;
+    }
+    let Ok(count) = u32::read(&mut bytes) else {
+        return false;
+    };
+    if usize::try_from(count).ok().and_then(|n| n.checked_mul(6)) != Some(bytes.len()) {
+        return false;
+    }
+    (0..count).all(|_| {
+        u32::read(&mut bytes).is_ok() && known(&mut bytes, 5) && bool::read(&mut bytes).is_ok()
+    })
 }
 
 /// What a point does to its key's row: a put's or an add's encoded record, a set's named

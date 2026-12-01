@@ -470,29 +470,28 @@ impl Lowerer<'_> {
                 values.push((number as u32, value, ty.clone()));
             }
         }
-        // Fields before the key are held in locals until the key is loaded.
+        // Values run in field order. Those before the key are held in locals
+        // and loaded after it, so only they take locals.
         let ahead = values
             .iter()
             .position(|(n, ..)| *n as usize == key)
             .unwrap();
         let base = locals;
         let mut asm = Asm::new();
-        for (_, value, ty) in &values {
+        for (at, (_, value, ty)) in values.iter().enumerate() {
             let have = expr::compile(self, &mut asm, value, scope, &mut locals)?;
             crate::tagged_enums::coerce_id(&mut asm, &have, ty);
-            if ahead > 0 {
+            if at < ahead {
                 asm.bind_local();
-                locals += 1;
+                crate::next_local(&mut locals, value.span())?;
+            } else if at == ahead {
+                for held in base..locals {
+                    asm.load_local(held);
+                }
             }
         }
-        if ahead > 0 {
-            asm.load_local(base + ahead as u16);
-            for at in (0..values.len()).filter(|&at| at != ahead) {
-                asm.load_local(base + at as u16);
-            }
-            for _ in &values {
-                asm.drop_local();
-            }
+        for _ in 0..ahead {
+            asm.drop_local();
         }
         let mut numbers = vec![key as u32];
         numbers.extend(

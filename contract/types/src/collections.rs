@@ -128,6 +128,17 @@ pub(super) fn declare(file: &File, shapes: &Shapes) -> Result<Option<Box<Collect
                 decl.shape_span,
             );
         }
+        let width = shapes.map.get(&decl.shape).map_or(0, Vec::len);
+        if width > exact_plan::collection::ROW_FIELDS {
+            return err(
+                "type-collection-width",
+                format!(
+                    "shape `{}` has {width} fields; a row of `{}` holds at most {}, the fields one instruction addresses: move the rest into another shape",
+                    decl.shape, decl.name, exact_plan::collection::ROW_FIELDS
+                ),
+                decl.shape_span,
+            );
+        }
         if !matches!(shapes.field(&decl.shape, &decl.key), Some((_, Ty::String))) {
             return err(
                 "type-collection-key",
@@ -531,4 +542,26 @@ fn check_set(
     }
     let mode = records::Fields::Set(&decl.key);
     records::infer_fields(&decl.shape, fields, call, scope, shapes, mode).map(|_| ())
+}
+
+/// The width check at its boundary, on a small source whose shape the test
+/// widens to `ROW_FIELDS` and one more (the full-width source is
+/// `contract/lower/tests/operand_limits.rs`, ignored by default).
+#[cfg(test)]
+#[test]
+fn a_row_past_what_a_field_read_addresses_is_refused_at_its_declaration() {
+    use exact_plan::collection::ROW_FIELDS;
+    let source = "shape Wide\n  id: string\ncollection wides: Wide key id origin\n  order (id)\ncomponent Wides\n  view\n    column\n      list virtualized=true height=384 estimated-item-height=48\n        for w in wides\n          row height=48\n            text w.id\n";
+    let file = contract_syntax::parse(source).unwrap();
+    let mut shapes = crate::check(&file, |_| false).unwrap().types.shapes;
+    let widen = |shapes: &mut Shapes, count: usize| {
+        let row = shapes.map.get_mut("Wide").unwrap();
+        row.extend((row.len()..count).map(|at| (format!("f{at}"), Ty::String)));
+    };
+    widen(&mut shapes, ROW_FIELDS);
+    assert!(declare(&file, &shapes).is_ok());
+    widen(&mut shapes, ROW_FIELDS + 1);
+    let refused = declare(&file, &shapes).unwrap_err();
+    assert_eq!(refused.id, "type-collection-width");
+    assert_eq!(refused.span, file.collections()[0].shape_span);
 }

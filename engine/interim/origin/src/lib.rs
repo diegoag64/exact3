@@ -51,6 +51,28 @@ mod development;
 mod development_tests;
 #[cfg(test)]
 mod measure_tests;
+#[cfg(test)]
+mod set_places_tests;
+
+/// Each set site's field places, by site: `read` once for each distinct argument however
+/// many set sites share it, as admission reads it. A plan with no set allocates none.
+fn set_places(
+    sites: &[exact_plan::collection::WriteSite],
+    mut read: impl FnMut(&exact_plan::collection::WriteSite) -> Option<Vec<u32>>,
+) -> BTreeMap<usize, Vec<u32>> {
+    let set = exact_plan::collection::Operation::Set;
+    let mut read_at = BTreeMap::new();
+    let mut places = BTreeMap::new();
+    for (at, site) in sites.iter().enumerate().filter(|(_, s)| s.operation == set) {
+        let read = read_at
+            .entry(site.argument.offset)
+            .or_insert_with(|| read(site));
+        if let Some(read) = read {
+            places.insert(at, read.clone());
+        }
+    }
+    places
+}
 
 /// The data source of a runner whose plan has an origin collection. It answers no source
 /// call; it holds the collection's state once the session opens.
@@ -226,10 +248,7 @@ impl Collecting {
         let fields = row_fields(&plan, &declaration)?;
         let shape = shape_id(&opened)?;
         let key_index = (declaration.key.0 - plan.type_(declaration.shape).fields.start) as usize;
-        // Each set site's field places, read once here; a plan with no set allocates none.
-        let sets = (declaration.sites.iter().enumerate())
-            .filter_map(|(at, site)| opened.set_fields(site).map(|places| (at, places)))
-            .collect();
+        let sets = set_places(&declaration.sites, |site| opened.set_fields(site));
         let window = feed_window(&mut plan, &declaration)?;
         let collection = collection_id(&origin.app_id, &declaration.name)
             .map_err(|e| format!("collection {:?}: {e:?}", declaration.name))?;

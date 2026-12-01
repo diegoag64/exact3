@@ -1,3 +1,4 @@
+use super::super::{Head, OriginState};
 use super::*;
 
 fn row(key: &str, title: &str) -> Value {
@@ -455,12 +456,10 @@ fn seeded_set_folded_as_a_put_with_defaults_is_refused() {
     println!("{error}");
 }
 
-/// A committed window that holds a row a set showed keeps the object the list shows
-/// (LLP 1203.001 §3): the fold and the reconciliation each merge, and the reconciliation
-/// takes the shown row when the committed one equals it.
-#[test]
-fn a_window_that_holds_a_shown_set_keeps_the_shown_row() {
-    use super::super::{Admitted, Draws, Head, Op, OriginState};
+/// An origin state over `base`, its edits admitted in order with the head each was posted
+/// at (none: not posted yet), presenting their fold.
+fn admitted_over(s: Shape, base: Vec<Value>, edits: &[(Vec<Step>, Option<u64>)]) -> OriginState {
+    use super::super::{Admitted, Draws, Op};
     use exact_plan::collection::Declaration;
     use exact_plan::{FieldsId, RegionsId, SlotsId, TypesId};
     let declaration = Declaration {
@@ -487,34 +486,64 @@ fn a_window_that_holds_a_shown_set_keeps_the_shown_row() {
         1,
         replay,
     );
+    state.base = s.base(base, 8);
+    let steps = edits.iter().map(|(steps, _)| steps.as_slice());
+    state.presented = s.fold(&state.base, steps).0;
+    for (counter, (steps, posted)) in (1..).zip(edits) {
+        state.admitted.push(Admitted {
+            op: Op { epoch: 1, counter },
+            points: vec![],
+            steps: steps.clone(),
+            named: vec![],
+            posted: posted.map(|seq| Head { seq, last_op: None }),
+            committed: posted.is_some(),
+            covered: false,
+        });
+    }
+    state
+}
+
+/// A committed window that holds a row a set showed keeps the object the list shows
+/// (LLP 1203.001 §3): the fold and the reconciliation each merge, and the reconciliation
+/// takes the row the set made when the committed one equals it.
+#[test]
+fn a_window_that_holds_a_shown_set_keeps_the_shown_row() {
     let s = shape(8);
-    state.base = s.base(vec![note("a", "title", "body"), note("b", "b", "b")], 8);
+    let rows = vec![note("a", "title", "body"), note("b", "b", "b")];
     let steps = vec![set("a", &[(1, "renamed")]), set("b", &[(2, "b")])];
-    state.presented = s.fold(&state.base, [steps.as_slice()]).0;
-    let posted = Some(Head::default());
-    state.admitted.push(Admitted {
-        op: Op {
-            epoch: 1,
-            counter: 1,
-        },
-        points: vec![],
-        steps,
-        named: vec![],
-        posted,
-        committed: true,
-        covered: false,
-    });
+    let state = admitted_over(s, rows, &[(steps, Some(0))]);
     let committed = vec![note("a", "renamed", "body"), note("b", "b", "b")];
-    let window = state.based(
-        Head {
-            seq: 1,
-            last_op: None,
-        },
-        &committed,
-    );
+    let window = state.based(head(1), &committed);
     let held = |at: usize| same(&window.rows[at], &state.presented.rows[at]);
     assert!(held(0), "the set's row is replaced by an equal one");
     assert!(held(1) && same(&window.rows[1], &state.base.rows[1]));
+}
+
+fn head(seq: u64) -> Head {
+    Head { seq, last_op: None }
+}
+
+/// Two sets pending on one key, the first of its title and the second of its body; a
+/// window that holds only the first. The list shows the same row objects after the read:
+/// none is made again, and the read probes the shown rows no more than one without sets.
+#[test]
+fn a_window_that_holds_the_first_of_two_sets_keeps_the_shown_row() {
+    let s = shape(8);
+    let rows = || vec![note("a", "title", "body"), note("b", "b", "b")];
+    let (first, second) = (set("a", &[(1, "T")]), set("a", &[(2, "B")]));
+    let edits = [(vec![first], Some(0)), (vec![second], None)];
+    let state = admitted_over(s, rows(), &edits);
+    assert_eq!(state.presented.rows[0], note("a", "T", "B"));
+    let committed = vec![note("a", "T", "body"), note("b", "b", "b")];
+    let window = state.based(head(1), &committed);
+    // The runner folds its own admitted steps again over the window.
+    let (shown, _) = s.fold(&window, [state.admitted[1].steps.as_slice()]);
+    let made = (0..2).filter(|&at| !same(&shown.rows[at], &state.presented.rows[at]));
+    assert_eq!(made.count(), 0, "rows the list shows as new objects");
+    // A window over the same rows that holds no pending set probes as many rows.
+    let plain = admitted_over(s, rows(), &[]);
+    plain.based(head(1), &rows());
+    assert_eq!(state.counts().diffed, plain.counts().diffed, "probes");
 }
 
 /// The sets the worker's check posts through the port (`worker_tests`,

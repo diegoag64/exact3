@@ -219,8 +219,10 @@ fn ninth(action: &str) -> (String, bool, bool) {
     let mut r = opened(BOTH, vec![note("a", "old")], drawing());
     // The window slot is named after the row's shape.
     let before = r.slot("Note").cloned().expect("the window");
-    for _ in 0..MAX_POINTS {
-        r.act(action, vec![note("a", "old")]).unwrap();
+    // The limit, written out: eight presses admitted, whatever the constant says.
+    for press in 1..=8 {
+        let pressed = r.act(action, vec![note("a", "old")]);
+        assert!(pressed.is_ok(), "press {press} of eight: {pressed:?}");
     }
     let refused = r.act(action, vec![note("a", "old")]).unwrap_err();
     let refused = format!("{refused:?}");
@@ -415,4 +417,79 @@ fn a_set_whose_key_is_not_a_string_is_refused_at_capture() {
     let ranked = Value::record(vec![Value::Number(1.0), Value::str("r"), Value::str("t")]);
     let refused = hand_made(RANKED, &[1, 2], "replace", ranked);
     assert!(refused.contains("key is a string"), "{refused}");
+}
+
+/// A row of the most fields a row holds (`ROW_FIELDS`), its key second and its last
+/// field `last`; `pick` reads the last field into what the view shows, `saveLast` sets
+/// the last field, `saveAll` every field.
+fn widest() -> String {
+    let count = exact_plan::collection::ROW_FIELDS;
+    let mut source = String::from("shape Wide\n  f0: string\n  id: string\n");
+    for at in 2..count - 1 {
+        source.push_str(&format!("  f{at}: string\n"));
+    }
+    source.push_str("  last: string\ncollection wides: Wide key id origin\n  order (id)\n");
+    source.push_str("component Wides\n  state picked = \"\"\n  action pick(w: Wide)\n");
+    source.push_str("    picked = w.last\n  action saveLast(w: Wide)\n");
+    source.push_str("    write wides.set(w.id, last=\"new\")\n  action saveAll(w: Wide)\n");
+    source.push_str("    write wides.set(w.id, f0=\"v0\"");
+    for at in 2..count - 1 {
+        source.push_str(&format!(", f{at}=\"v{at}\""));
+    }
+    source.push_str(", last=\"new\")\n  view\n    column\n      text picked testId=\"last\"\n");
+    source.push_str("      list virtualized=true height=384 estimated-item-height=48\n");
+    source.push_str("        for w in wides\n          row height=48\n");
+    source.push_str("            text w.last\n");
+    source
+}
+
+/// Full width (about a minute in a debug build): `cargo test -p exact-runner --lib
+/// set_capture_tests::a_row_of_the_most -- --ignored`.
+#[test]
+#[ignore]
+fn a_row_of_the_most_fields_a_row_holds_shows_and_sets_its_last_field() {
+    let count = exact_plan::collection::ROW_FIELDS;
+    let fields = (0..count).map(|at| match at {
+        1 => Value::str("key"),
+        at if at == count - 1 => Value::str("old last"),
+        at => Value::str(&format!("old {at}")),
+    });
+    let row = Value::record(fields.collect());
+    let mut r = opened(&widest(), vec![row.clone()], drawing());
+    r.act("pick", vec![row.clone()]).unwrap();
+    let label = r.kernel.find_first_by_test_id("last").unwrap();
+    let text = r.kernel.node_by_key(label).unwrap().props;
+    assert_eq!(text.str(exact_kernel::PropId::Text), Some("old last"));
+    // One turn, so one edit of both points.
+    r.act("saveLast", vec![row.clone()]).unwrap();
+    r.act("saveAll", vec![row]).unwrap();
+    let mut points = posted(&mut r).into_iter();
+    let last = format!(r#"set "key" [{}: "new"]"#, count - 1);
+    assert_eq!(points.next(), Some(last));
+    let want = (0..count).filter(|&at| at != 1).map(|at| match at {
+        at if at == count - 1 => format!(r#"{at}: "new""#),
+        at => format!(r#"{at}: "v{at}""#),
+    });
+    let all = format!(r#"set "key" [{}]"#, want.collect::<Vec<_>>().join(", "));
+    assert_eq!(points.collect::<Vec<_>>(), [all]);
+}
+
+/// Exactly eight saves in one public turn, by `set` or by `put`: the turn ends accepted and
+/// its edit posts all eight points.
+#[test]
+fn eight_writes_in_one_turn_post_all_eight_points() {
+    for (action, point) in [
+        ("save", r#"set "a" [1: "set"]"#),
+        ("replace", r#"put ["a", "put"]"#),
+    ] {
+        let mut r = opened(BOTH, vec![note("a", "old")], drawing());
+        for press in 1..=8 {
+            let pressed = r.act(action, vec![note("a", "old")]);
+            assert!(
+                pressed.is_ok(),
+                "{action}: press {press} of eight: {pressed:?}"
+            );
+        }
+        assert_eq!(posted(&mut r), vec![point; 8], "{action}");
+    }
 }

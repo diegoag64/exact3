@@ -50,7 +50,7 @@ use std::collections::{BTreeMap, VecDeque};
 mod answers;
 mod capture;
 mod fold;
-use fold::{merged, Run, Shape, Step};
+use fold::{Run, Shape, Step};
 
 type ActionEntry<D> = fn(&Runner<D>, ActionsId, &[u8], &Env<'_>, &[u32]) -> Result<Outcome, Trap>;
 

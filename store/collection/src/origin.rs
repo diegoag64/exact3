@@ -163,8 +163,8 @@ impl<S: Store> OriginPort for Engine<'_, S> {
         if origin.names != (app_id, name) {
             return Err(Descriptor);
         }
-        let recovered = origin.recover(&self.store).inspect_err(|&why| {
-            origin.blocked.set(Some(why));
+        let recovered = origin.recover(&self.store).inspect_err(|why| {
+            origin.blocked.set(Some(why.clone()));
         })?;
         let head = recovered.unwrap_or_default();
         if recovered.is_none() {
@@ -186,7 +186,8 @@ impl<S: Store> OriginPort for Engine<'_, S> {
         if self.uncertain.get() {
             return Err(OriginRefusal::RecoveryRequired);
         }
-        if let Some(why) = origin.blocked.get() {
+        if let Some(why) = origin.blocked.take() {
+            origin.blocked.set(Some(why.clone()));
             return Err(why);
         }
         let bytes = self.store.get(&origin.head_key).map_err(store_reason)?;

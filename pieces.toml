@@ -802,6 +802,8 @@ grow = [
   [397, "An app with one origin collection runs through the partition's writer over a data directory its caller gives (LLP 1172.026.006 §9): the start parameter and the origin branch (lib.rs, +23), the engine over its writer with the wake rule, the post after every turn, the draws, the catalog, the remake refused by name and an end that waits for what it posted (origin.rs, 370), and the loop's delivery of the writer's answers (state.rs, +4)."],
   [69, "The origin session builds its catalog with the engine's builder and opens the collection once at start, refusing another declaration of its shape and an app with no stated id by name; forwards ordinary replies; refuses every edit and rebuild by name before anything moves; answers a post given back with a refusal; starts behind a given door for its counted law (origin.rs +64, lib.rs +5)."],
   [326, "exact open keeps an origin app's rows in <app>/.exact/data; the posting pass repeats until it releases nothing; the start uses the compile's identity and the authored manifest; one guard refuses every source-writing edit, a host's included (lib.rs +7, origin.rs 422 to 463); the origin checks under src/origin_tests count 278 of it (declared.rs 141, manifest.rs 62, served.rs +44, given_back.rs +26, shape.rs +5)."],
+  [184, "An origin start names the app whose rows a data directory holds, and refuses an authored app id the compile did not read, naming both and the file it read (origin.rs); their checks, a plain app's start and two queued adds drained at once (src/origin_tests: shape.rs, manifest.rs, served.rs) (14,660 to 14,844 counted)."],
+  [50, "Opened under another app id, the start names the stored collection and each file that states the app's id (origin.rs +7); the check that follows that remedy, and the refused-start check naming each file a refused launch writes, with its seed (manifest.rs +42, shape.rs +11) (14,844 to 14,894 counted)."],
 ]
 # +4 buys `scroll --to <px>` (session/src/cli.rs).
 ceiling = 5202 # 3897: +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.
@@ -2333,6 +2335,8 @@ grow = [
   [-7, "Use one field apart and stage every layout change for a single commit after validation."],
   [38, "An origin write sets named fields of a row that exists: the write, its refusal when the key is absent, the shared check and merge of named fields, and the reference model's rule (2,151 to 2,189 counted)."],
   [34, "An id made by digest from named parts, as a collection's id is made, by which an origin catalog knows a shape (digest.rs, 32; lib.rs, +2)."],
+  [2, "An origin open refused under another app's id carries that id (OriginRefusal::OtherApp), so the refusal is Clone, not Copy (2,224 to 2,226 counted)."],
+  [5, "OtherApp carries the stored collection name beside the stored app id (2,226 to 2,231 counted)."],
 ]
 
 [[piece]]
@@ -2349,6 +2353,8 @@ grow = [
   [-120, "The open check's comparison of sets, the whole-row read and the validation of marks move to what APART carries."],
   [24, "An origin set merges its named fields into the stored row the edit's one gather read, or the row an earlier point staged (3,433 to 3,457 counted)."],
   [8, "An edit with no set holds what it held before sets: a put stays its encoded bytes, a set decodes a row an earlier point staged when it meets it, and the gather keeps a stored row decoded only for a key a set names (3,457 to 3,465 counted)."],
+  [4, "The catalog check names the app id it holds when it is not the opener's, and the origin's blocked refusal is cloned where it was copied (3,465 to 3,469 counted)."],
+  [17, "A catalog whose shape record does not read whole is damaged, and the stored app id is compared before a shared collection id (records.rs) (3,469 to 3,486 counted)."],
 ]
 
 [[piece]]
@@ -4148,6 +4154,7 @@ ceiling = 602
 grow = [
   [21, "A kept refusal dismissed through the door, with its answers at retirement (28), less the order check the writer now makes (7)"],
   [13, "An origin set of the title alone is the door's replace; any other set is refused as a write the binding cannot hold (623 to 636 counted)."],
+  [3, "The door makes each Damaged refusal where it gives it, as an origin refusal that carries an app id is not Copy (636 to 639 counted)."],
 ]
 
 [[piece]]

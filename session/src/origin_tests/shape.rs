@@ -184,3 +184,140 @@ fn a_catalog_that_knows_the_shape_by_its_type_id_is_refused() {
         "and refuses an unrelated shape"
     );
 }
+
+/// Each file under `dir`, by its path there, and its bytes.
+pub(super) fn files(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    let mut dirs = vec![dir.to_owned()];
+    while let Some(at) = dirs.pop() {
+        for entry in std::fs::read_dir(&at).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                let bytes = std::fs::read(&path).unwrap();
+                files.insert(path.strip_prefix(dir).unwrap().to_owned(), bytes);
+            }
+        }
+    }
+    files
+}
+
+/// The files that differ between `before` and `after`, each with its length in each (none
+/// where it is absent).
+pub(super) fn changed<'a>(
+    before: &'a std::collections::BTreeMap<PathBuf, Vec<u8>>,
+    after: &'a std::collections::BTreeMap<PathBuf, Vec<u8>>,
+) -> Vec<(&'a str, Option<usize>, Option<usize>)> {
+    let paths: std::collections::BTreeSet<_> = before.keys().chain(after.keys()).collect();
+    let length =
+        |files: &std::collections::BTreeMap<PathBuf, Vec<u8>>, path| files.get(path).map(Vec::len);
+    (paths.into_iter())
+        .filter(|path| before.get(*path) != after.get(*path))
+        .map(|path| {
+            let name = path.to_str().expect("a UTF-8 file name");
+            (name, length(before, path), length(after, path))
+        })
+        .collect()
+}
+
+/// Whether `changes`, from `before` to `after`, keep the committed rows and the catalog,
+/// naming each file a launch the catalog then refuses may write: one manifest slot (`0` or
+/// `1`) rewritten at its length (the epoch raised), empty numbered files made or removed,
+/// and the log (`2`) grown by zeros alone. Rows and catalog are in the log's bytes, which
+/// stay. A log with a torn tail is cut by recovery before the catalog is compared, which
+/// this check would refuse: the claim is the rows and the catalog, not every byte.
+fn rows_and_catalog_kept(
+    changes: &[(&str, Option<usize>, Option<usize>)],
+    before: &std::collections::BTreeMap<PathBuf, Vec<u8>>,
+    after: &std::collections::BTreeMap<PathBuf, Vec<u8>>,
+) -> Result<(), String> {
+    let mut heads = 0;
+    for &(name, was, is) in changes {
+        let (old, new) = (before.get(Path::new(name)), after.get(Path::new(name)));
+        let numbered = !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit());
+        match (was, is) {
+            (Some(0), None) | (None, Some(0)) if numbered => {}
+            (Some(a), Some(b)) if a == b && heads == 0 && matches!(name, "0" | "1") => heads += 1,
+            (Some(a), Some(b)) if a < b && name == "2" => {
+                let (old, new) = (old.unwrap(), new.unwrap());
+                let zeros = new[a..].iter().all(|byte| *byte == 0);
+                if new[..a] != old[..] || !zeros {
+                    return Err(format!("{name}: its bytes changed"));
+                }
+            }
+            _ => return Err(format!("{name}: {was:?} bytes became {is:?}")),
+        }
+    }
+    Ok(())
+}
+
+/// Rows written under `dev.exact.notes`, then a start under `dev.exact.notes2` with the
+/// same source: refused naming both ids and the directory, saying whose rows they are, with
+/// no advice to delete them. Then a start under the first id with another shape: the
+/// shape's sentence. Neither refused start changes the rows or the catalog, and the rows
+/// are shown under the first id again.
+#[test]
+fn a_changed_app_id_is_not_called_a_changed_shape() {
+    let data = tempfile::tempdir().unwrap();
+    let data = data.path().canonicalize().unwrap();
+    let base = app_with(BASE);
+    let manifest = base.path().join("app.json");
+    let first_id = std::fs::read_to_string(&manifest).unwrap();
+    assert_eq!(first_id.matches("\"dev.exact.notes\"").count(), 1);
+    let mut first = launched_at(base.path(), &data, Counting).unwrap();
+    first.add("kept");
+    first.settle();
+    drop(first);
+    let before = files(&data);
+    let second_id = first_id.replace("\"dev.exact.notes\"", "\"dev.exact.notes2\"");
+    std::fs::write(&manifest, second_id).unwrap();
+    let other_app = launched_at(base.path(), &data, Counting).map(drop);
+    let after = files(&data);
+    let after_other_app = changed(&before, &after);
+    std::fs::write(&manifest, &first_id).unwrap();
+    let shape = app_with(&edited(EDITS[2].1));
+    let other_shape = launched_at(shape.path(), &data, Counting).map(drop);
+    let last = files(&data);
+    let after_other_shape = changed(&after, &last);
+    let at = data.display();
+    let whose = format!(
+        "the rows in `{at}` are the collection `notes` of the app with id `dev.exact.notes`, \
+         and this app's id is `dev.exact.notes2`: to open them, state `dev.exact.notes` as \
+         `app.id` in `{}`",
+        manifest.display()
+    );
+    assert_eq!(other_app, Err(whose), "another app's id");
+    assert!(
+        !other_app.unwrap_err().contains("delete"),
+        "no advice to delete"
+    );
+    assert_eq!(
+        other_shape,
+        Err(refused(&data)),
+        "another shape, the same id"
+    );
+    assert_eq!(
+        rows_and_catalog_kept(&after_other_app, &before, &after),
+        Ok(()),
+        "another app"
+    );
+    assert_eq!(
+        rows_and_catalog_kept(&after_other_shape, &after, &last),
+        Ok(()),
+        "another shape"
+    );
+    // The seed: zeros appended to a file that is not the log are refused by name.
+    let mut padded = last.clone();
+    let writer = padded
+        .keys()
+        .find(|name| name.to_str() != Some("2"))
+        .cloned();
+    let writer = writer.expect("a file beside the log");
+    padded.get_mut(&writer).unwrap().extend([0; 8]);
+    let seeded = rows_and_catalog_kept(&changed(&last, &padded), &last, &padded);
+    assert!(seeded.is_err(), "{writer:?} padded: {seeded:?}");
+    let restored = launched_at(base.path(), &data, Counting).unwrap();
+    let titles: Vec<_> = restored.window().into_iter().map(|(_, t)| t).collect();
+    assert_eq!(titles, ["kept"], "the rows, under the first id");
+}

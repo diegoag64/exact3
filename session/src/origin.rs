@@ -153,10 +153,25 @@ pub(crate) fn launch_compiled<D: Door>(
     };
     // The identity the compile read; the authored manifest must state it.
     let app_id = compiled.plan.plan().app_id.clone();
-    if app_id.is_empty() || !states_id(app)? {
-        return Err(format!(
-            "the collection `{name}` is kept under the app's id; state `id` in app.json"
-        ));
+    match authored_id(app)? {
+        Some(id) if id == app_id => {}
+        Some(id) if !app_id.is_empty() => {
+            let generated = app.join(".shells/app.json");
+            let read = match generated.is_file() {
+                true => generated,
+                false => app.join("app.json"),
+            };
+            return Err(format!(
+                "the collection `{name}` is kept under the app's id, and app.json states \
+                 `{id}` where the compile read `{app_id}` from `{}`: make both state one id",
+                read.display()
+            ));
+        }
+        _ => {
+            return Err(format!(
+                "the collection `{name}` is kept under the app's id; state `id` in app.json"
+            ))
+        }
     }
     let refused = |why: exact_partition_writer::Refused| {
         format!(
@@ -191,7 +206,7 @@ pub(crate) fn launch_compiled<D: Door>(
         Report::Answered(_) => unreachable!("an answer before the launch"),
     };
     let origin = Origin {
-        app_id,
+        app_id: app_id.clone(),
         epoch,
         draws: Draws::Live(Box::new(draw)),
     };
@@ -219,6 +234,24 @@ pub(crate) fn launch_compiled<D: Door>(
             ))
         }
         Report::Answered(Answer::Origin {
+            reply: CollectionReply::Opened(Err(OriginRefusal::OtherApp { app: stored, name })),
+            ..
+        }) => {
+            // Each file that states the app's id: the authored one, and the generated one
+            // the compile reads in its place when it is there.
+            let generated = app.join(".shells/app.json");
+            let mut files = format!("`{}`", app.join("app.json").display());
+            if generated.is_file() {
+                files += &format!(" and `{}`", generated.display());
+            }
+            return Err(format!(
+                "the rows in `{}` are the collection `{name}` of the app with id `{stored}`, \
+                 and this app's id is `{app_id}`: to open them, state `{stored}` as `app.id` \
+                 in {files}",
+                path.display()
+            ));
+        }
+        Report::Answered(Answer::Origin {
             reply: CollectionReply::Opened(Err(why)),
             ..
         }) => return Err(refused(exact_partition_writer::Refused::Origin(why))),
@@ -234,19 +267,19 @@ pub(crate) fn launch_compiled<D: Door>(
     Ok(engine)
 }
 
-/// Whether the app's authored `app.json` states `app.id`. A generated `.shells/app.json`,
-/// which the compile reads in its place, does not count.
-fn states_id(app: &Path) -> Result<bool, String> {
+/// The `app.id` the app's authored `app.json` states, if it states one. A generated
+/// `.shells/app.json`, which the compile reads in its place, does not count.
+fn authored_id(app: &Path) -> Result<Option<String>, String> {
     let path = app.join("app.json");
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
     let json: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     let id = json.pointer("/app/id").and_then(serde_json::Value::as_str);
-    Ok(id.is_some_and(|id| !id.is_empty()))
+    Ok(id.filter(|id| !id.is_empty()).map(str::to_owned))
 }
 
 /// 16 bytes from the platform's secure source. The draw has no way to refuse, so a failure

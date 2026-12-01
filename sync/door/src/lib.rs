@@ -583,14 +583,17 @@ impl<'a, D: StoreDirectory, C> Door<'a, D, C> {
     }
 
     fn present(&self, view: ViewRow) -> Result<Presented, OriginRefusal> {
-        let damaged = OriginRefusal::Damaged;
-        let row = self.table.note_row(&view.key, &view.row).ok_or(damaged)?;
-        let position = self.notes.position(&row).map_err(|_| damaged)?;
+        let damaged = || OriginRefusal::Damaged;
+        let row = self
+            .table
+            .note_row(&view.key, &view.row)
+            .ok_or_else(damaged)?;
+        let position = self.notes.position(&row).map_err(|_| damaged())?;
         let identity = Identity {
             collection: self.table.collection,
             key: position.key.clone(),
         };
-        let [key, title, _body] = <[_; 3]>::try_from(row.fields).map_err(|_| damaged)?;
+        let [key, title, _body] = <[_; 3]>::try_from(row.fields).map_err(|_| damaged())?;
         Ok(Presented {
             at: Located { identity, position },
             row: Row {

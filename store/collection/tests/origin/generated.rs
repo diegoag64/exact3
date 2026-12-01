@@ -171,7 +171,7 @@ fn origin_generated_edits_match_interim_before_and_after_each_reopen() {
         assert_eq!(actual, expected, "case {case}");
         let set = |write: &Write| matches!(write, Write::Set { .. });
         let why = |delivery: &EditDelivery| match delivery {
-            EditDelivery::Answer(EditReply::Refused { why, .. }) => Some(*why),
+            EditDelivery::Answer(EditReply::Refused { why, .. }) => Some(why.clone()),
             _ => None,
         };
         missing += usize::from(matches!(

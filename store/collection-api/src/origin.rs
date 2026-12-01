@@ -57,12 +57,15 @@ pub enum EditDelivery {
     Reconcile { op: OperationId },
 }
 
-/// A reason and remedy for a refused origin operation (§3–6).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A reason and remedy for a refused origin operation (§3–6). `OtherApp` is the app id and
+/// collection name the store's catalog holds where the app id is not the opener's: the rows
+/// are that app's.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OriginRefusal {
     SourceAssigned,
     IdCollision,
     Descriptor,
+    OtherApp { app: Box<str>, name: Box<str> },
     NotOpen,
     Damaged,
     RecoveryRequired,
@@ -80,6 +83,12 @@ impl fmt::Display for OriginRefusal {
             Self::SourceAssigned => f.write_str("remove the source binding from the origin"),
             Self::IdCollision => f.write_str("choose a collection name with a distinct ID"),
             Self::Descriptor => f.write_str("open with the installed origin declaration"),
+            Self::OtherApp { app, name } => {
+                write!(
+                    f,
+                    "open as the app `{app}`, whose collection `{name}` these rows are"
+                )
+            }
             Self::NotOpen => f.write_str("open the origin before editing or reading"),
             Self::Damaged => f.write_str("preserve the rows and reopen from an intact head"),
             Self::RecoveryRequired => f.write_str("reopen and reconcile the pending operation"),
@@ -356,7 +365,7 @@ impl OriginPort for OriginInterim<'_> {
     }
 
     fn head(&self) -> Result<OriginHead, OriginRefusal> {
-        self.blocked.map_or_else(|| self.recovered(), Err)
+        self.blocked.clone().map_or_else(|| self.recovered(), Err)
     }
 
     fn edit(&mut self, edit: Edit) -> EditDelivery {

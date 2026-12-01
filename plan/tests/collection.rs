@@ -4,7 +4,7 @@ use exact_plan::{
     bytes::{Reader, Writer},
     collection::{
         Admission, CollectionPlan, Declaration, Error, Operation, Refusal, WriteSite, DIGEST,
-        KEY_ASCENDING, MAGIC, ORIGIN,
+        KEY_ASCENDING, MAGIC, ORIGIN, ROW_FIELDS,
     },
     ActionsId, ArmsId, BindingKind, BindingsRow, Code, FieldsId, FieldsRange, FieldsRow,
     ListMaximaRow, Opcode, Plan, PlanError, RegionKind, RegionsId, SlotsId, StrId, TypeKind,
@@ -186,7 +186,7 @@ fn declaration_block(declarations: &[Declaration]) -> Vec<u8> {
             w.u32(result.map_or(u32::MAX, |id| id.0));
             w.u32(pending.map_or(u32::MAX, |id| id.0));
         }
-        w.u8(entities.len().try_into().unwrap());
+        w.u32(entities.len().try_into().unwrap());
         for entity in entities {
             w.string(entity);
         }
@@ -583,8 +583,8 @@ fn collection_envelope_roundtrips_the_notes_declaration() {
         );
         let (block, body) = split(&bytes);
         assert_eq!(block, declaration_block(&[decl]));
-        assert_eq!(block.len(), 133);
-        assert_eq!(bytes.len() - body.len(), 153);
+        assert_eq!(block.len(), 136);
+        assert_eq!(bytes.len() - body.len(), 156);
         let original = plan.encode();
         assert_eq!(body.len(), original.len());
         let differences: Vec<_> = original
@@ -1057,4 +1057,205 @@ fn a_set_argument_must_build_its_draft_last() {
         asm.place(end);
         decl.sites[1].argument = append_code(plan, asm);
     });
+}
+
+/// The most fields the store's catalog holds, which is more than a row holds
+/// (`ROW_FIELDS`, what a `Field` instruction addresses). The store writes the catalog in one batch with the new head (`store/collection/src/
+/// origin.rs`, `open`): a batch holds 4,194,304 bytes (`MAX_BATCH_BYTES`,
+/// `store/api/src/lib.rs`), each entry charged a 6-byte header with its key and value
+/// (`ENTRY_HEADER_BYTES`, `Batch::new`). The catalog's key is 3 bytes, the head's key 7
+/// and its value 8 (`store/collection/src/origin/records.rs`). The catalog's value is 30
+/// bytes, the app id and the collection name (each at least one byte) and 6 bytes a field
+/// (a u32 number, a scalar byte, a nullable byte; `records::catalog`). So
+/// 6 + 3 + 32 + 6n + 6 + 7 + 8 <= 4,194,304, and n <= 699,040.
+const MOST_CATALOG_FIELDS: usize = 699_040;
+
+/// A declaration of `count` fields, encoded.
+fn row_of(count: usize) -> Result<Vec<u8>, Error> {
+    let (mut plan, mut decl) = notes(false);
+    let names: Vec<String> = (0..count).map(|n| format!("f{n}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let shape = push_record(&mut plan, "Row", &names);
+    decl.shape = shape;
+    decl.key = FieldsId(plan.type_(shape).fields.start);
+    decl.entities = vec![String::new(); count];
+    CollectionPlan::encode(&plan, std::slice::from_ref(&decl))
+}
+
+#[test]
+fn a_row_holds_what_a_field_read_addresses_and_one_more_is_refused() {
+    assert!(ROW_FIELDS < MOST_CATALOG_FIELDS);
+    assert_eq!(
+        ROW_FIELDS - 1,
+        usize::from(u16::MAX),
+        "the last index a `Field` holds"
+    );
+    let refused = row_of(ROW_FIELDS + 1).unwrap_err();
+    assert!(format!("{refused:?}").contains("TooLarge"), "{refused:?}");
+}
+
+#[test]
+fn a_row_of_the_most_fields_a_row_holds_encodes() {
+    for count in [256, ROW_FIELDS] {
+        let (mut plan, mut decl) = notes(false);
+        let names: Vec<String> = (0..count).map(|n| format!("f{n}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let shape = push_record(&mut plan, "Row", &names);
+        decl.shape = shape;
+        decl.key = FieldsId(plan.type_(shape).fields.start);
+        decl.entities = vec![String::new(); count];
+        let bytes = CollectionPlan::encode(&plan, std::slice::from_ref(&decl));
+        let bytes = bytes.unwrap_or_else(|e| panic!("{count} fields: {e:?}"));
+        let decoded = CollectionPlan::decode(&bytes, Admission::Open).unwrap();
+        assert_eq!(decoded.declaration(), &decl, "{count} fields");
+    }
+}
+
+/// The notes plan with `sites` set sites on a row `(id, title, body)`, each in its own
+/// action, whose arguments each build the row itself from 255 strings: one argument all
+/// share, or one each. Each argument is 256 instructions and its unit's `Return`.
+fn sharing(sites: usize, shared: bool) -> CollectionPlan {
+    let (mut plan, mut decl) = notes(false);
+    let row: &'static [&'static str] = &["id", "title", "body"];
+    set_in(row, 0, None)(&mut plan, &mut decl);
+    let set = decl.sites[1].clone();
+    decl.sites.retain(|site| site.operation != Operation::Set);
+    let argument = |plan: &mut Plan| {
+        let mut asm = Asm::new();
+        for _ in 0..255 {
+            asm.str(StrId(0));
+        }
+        asm.record(decl.shape);
+        append_code(plan, asm)
+    };
+    let shared_argument = argument(&mut plan);
+    for _ in 0..sites {
+        let action = plan.action(set.action).clone();
+        let mut site = set.clone();
+        site.action = ActionsId(plan.actions.len() as u32);
+        plan.actions.push(action);
+        site.argument = match shared {
+            true => shared_argument,
+            false => argument(&mut plan),
+        };
+        decl.sites.push(site);
+    }
+    let bytes = CollectionPlan::encode(&plan, std::slice::from_ref(&decl)).unwrap();
+    CollectionPlan::decode(&bytes, Admission::Open).unwrap()
+}
+
+/// The law of admission's pass over the arguments: it reads at most three times the code
+/// pool's instructions, one byte or more each, whatever the sharing: the pool once, each
+/// argument's framing check once more, and each set's argument once more however many
+/// sites share it.
+fn within_instruction_bound(visits: u32, plan: &CollectionPlan) -> bool {
+    visits as usize <= 3 * plan.plan().code.len()
+}
+
+/// Each case: its name, its sites and whether they share one argument.
+const CASES: [(&str, usize, bool); 4] = [
+    ("32 sharing", 32, true),
+    ("64 sharing", 64, true),
+    ("256 sharing", 256, true),
+    ("256 distinct", 256, false),
+];
+
+#[test]
+fn admission_reads_a_shared_set_argument_once() {
+    for (name, sites, shared) in CASES {
+        let plan = sharing(sites, shared);
+        let started = std::time::Instant::now();
+        let visits = plan.argument_instruction_visits();
+        let pool = plan.plan().code.len();
+        println!(
+            "{name}: {visits} instruction visits, pool {pool} B, {:?}",
+            started.elapsed()
+        );
+        assert!(within_instruction_bound(visits, &plan), "{name}: {visits}");
+        assert_eq!(plan.argument_site_visits() as usize, 3 * (sites + 2));
+    }
+}
+
+/// The seed: admission that checks each set site's argument, as it did, read through the
+/// same counted walk: the pool once, and each set site's argument once.
+#[test]
+fn a_set_check_for_each_site_that_shares_its_argument_exceeds_the_bound() {
+    for (name, sites, shared) in CASES {
+        let plan = sharing(sites, shared);
+        let unshared = plan.argument_instruction_visits();
+        let set_sites = plan.declaration().sites.iter();
+        let set_sites = set_sites.filter(|site| site.operation == Operation::Set);
+        let per_site: u32 = set_sites
+            .map(|site| plan.set_check_instruction_visits(site))
+            .sum();
+        let pool_walk = unshared - unique_set_visits(&plan);
+        let seeded = pool_walk + per_site;
+        println!("{name}: seeded {seeded} instruction visits");
+        assert_eq!(within_instruction_bound(seeded, &plan), !shared, "{name}");
+    }
+}
+
+/// The instructions the set checks of `plan`'s distinct set arguments read.
+fn unique_set_visits(plan: &CollectionPlan) -> u32 {
+    let mut seen = std::collections::HashSet::new();
+    let sites = plan.declaration().sites.iter();
+    sites
+        .filter(|site| site.operation == Operation::Set && seen.insert(site.argument.offset))
+        .map(|site| plan.set_check_instruction_visits(site))
+        .sum()
+}
+
+#[test]
+fn an_entity_name_the_reader_refuses_is_refused_by_validate() {
+    let (plan, mut decl) = notes(false);
+    decl.entities[1] = "e".repeat(exact_plan::bytes::MAX_COUNT + 1);
+    let encoded = CollectionPlan::encode(&plan, std::slice::from_ref(&decl));
+    assert_eq!(encoded.err(), Some(named(Refusal::TooLarge)));
+}
+
+#[test]
+fn an_entity_count_the_bytes_left_cannot_hold_is_refused_before_a_name_is_read() {
+    let (plan, decl) = notes(false);
+    let control = CollectionPlan::encode(&plan, std::slice::from_ref(&decl)).unwrap();
+    let (_, body) = split(&control);
+    let mut block = declaration_block(std::slice::from_ref(&decl));
+    // The block ends with the entities: a u32 count, then a u32 length a name.
+    let at = block.len() - 4 - 4 * decl.entities.len();
+    // More entries than four-byte entries fit, fewer than one-byte ones.
+    let count = (block.len() - at - 4) / 4 + 1;
+    assert!(count <= block.len() - at - 4);
+    block[at..at + 4].copy_from_slice(&u32::try_from(count).unwrap().to_le_bytes());
+    let refused = CollectionPlan::decode(&envelope(&block, body), Admission::Open);
+    let count = u32::try_from(count).unwrap();
+    let count = Refusal::Declaration(PlanError::BadCount(count));
+    assert_eq!(refused.err(), Some(named(count)));
+}
+
+/// A set argument of one-byte instructions (4,096 `Unit`, `Pop` pairs before the row)
+/// reads near three visits a byte: past twice the pool, within the law's three.
+#[test]
+fn a_set_argument_of_one_byte_instructions_reads_near_three_visits_a_byte() {
+    let (mut plan, mut decl) = notes(false);
+    let row: &'static [&'static str] = &["id", "title", "body"];
+    set_in(row, 0, None)(&mut plan, &mut decl);
+    let mut asm = Asm::new();
+    for _ in 0..4096 {
+        asm.simple(Opcode::Unit).simple(Opcode::Pop);
+    }
+    for _ in 0..255 {
+        asm.str(StrId(0));
+    }
+    asm.record(decl.shape);
+    let set = decl
+        .sites
+        .iter()
+        .position(|s| s.operation == Operation::Set);
+    decl.sites[set.unwrap()].argument = append_code(&mut plan, asm);
+    let bytes = CollectionPlan::encode(&plan, std::slice::from_ref(&decl)).unwrap();
+    let opened = CollectionPlan::decode(&bytes, Admission::Open).unwrap();
+    let visits = opened.argument_instruction_visits();
+    let pool = opened.plan().code.len();
+    println!("{visits} instruction visits, pool {pool} B");
+    assert!(visits as usize > 2 * pool, "{visits} visits, pool {pool} B");
+    assert!(within_instruction_bound(visits, &opened));
 }
