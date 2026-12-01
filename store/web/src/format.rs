@@ -148,9 +148,12 @@ impl Checksum {
     }
 
     pub(crate) fn extend(&mut self, out: &mut Vec<u8>, bytes: &[u8]) {
+        #[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
+        if bytes.len() >= 128 && native::extend(self, out, bytes) {
+            return;
+        }
         #[cfg(feature = "observe")]
-        let _span =
-            crate::observe::write::span(crate::observe::write::Cause::Checksum, bytes.len() as u64);
+        let _span = scalar_span(bytes.len());
         out.extend(bytes.iter().map(|&byte| {
             self.0 = crc_byte(self.0, byte);
             byte

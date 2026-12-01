@@ -106,6 +106,15 @@ fn update_selected(sum: &mut Checksum, selected: Option<&Instructions>, bytes: &
     }
 }
 
+pub(super) fn extend(sum: &mut Checksum, out: &mut Vec<u8>, bytes: &[u8]) -> bool {
+    let Some(instructions) = available() else {
+        return false;
+    };
+    update_selected(sum, Some(&instructions), bytes);
+    out.extend_from_slice(bytes);
+    true
+}
+
 pub(crate) fn checksum(parts: &[&[u8]]) -> u32 {
     let selected = available();
     let mut sum = Checksum::default();

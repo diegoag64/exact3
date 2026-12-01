@@ -110,3 +110,34 @@ fn seeded_byte_at_a_time_read_exceeds_the_checksum_law() {
         );
     }
 }
+
+#[cfg(all(
+    unix,
+    feature = "observe",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn writing_log_record_spans_uses_the_processor_checksum() {
+    let instructions = matches!(format::Wide::for_reads(), format::Wide::Instructions(_));
+    let bytes: Vec<u8> = (0..4096u32).map(|i| (i ^ (i >> 3)) as u8).collect();
+    for length in [512, 4096] {
+        let prefix = b"previous span";
+        let record = &bytes[..length];
+        let mut scalar = format::Checksum::default();
+        scalar.update(prefix);
+        scalar.update(record);
+        crate::native::runs::take_read_work();
+
+        let mut encoded = Vec::new();
+        let mut sum = format::Checksum::default();
+        sum.extend(&mut encoded, prefix);
+        sum.extend(&mut encoded, record);
+        assert_eq!(encoded, [prefix.as_slice(), record].concat());
+        assert_eq!(sum.finish(), scalar.finish());
+        let (_, work) = crate::native::runs::take_read_work();
+        if instructions {
+            assert_eq!(work[2], length, "record bytes using CRC instructions");
+            assert_eq!(work[0], prefix.len(), "record bytes using the byte table");
+        }
+    }
+}
