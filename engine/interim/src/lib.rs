@@ -1278,27 +1278,29 @@ macro_rules! engine {
         let verdict = self.turn(Cause::Open(url.into()), |me| match me.runner.as_mut() {
             Some(runner) => committed(&mut me.at.refusal, runner.host_go(url)),
             None => {
-                #[cfg(exact_canvas_draw)]
-                let booted = me.boot_runner(url);
-                #[cfg(not(exact_canvas_draw))]
-                let kernel = Kernel::new((me.measure)());
-                #[cfg(all(not(exact_canvas_draw), exact_native))]
-                let kernel = me.boot_with_insets(kernel);
-                // Fresh boot keeps deadline restoration out of this link.
-                #[cfg(not(exact_canvas_draw))]
-                let booted = Runner::boot_fresh_with_delivery_linked(
-                    me.runner_links(),
-                    me.plan.clone(),
-                    Answering::fresh(),
-                    kernel,
-                    vec![],
-                    Default::default(),
-                    exact_runner::Viewport::sized(
-                        me.viewport.width as f64,
-                        me.viewport.height as f64,
-                    ),
-                    url,
-                );
+                let booted = me.boot_with_lent_clock(|me| {
+                    #[cfg(exact_canvas_draw)]
+                    return me.boot_runner(url);
+                    #[cfg(not(exact_canvas_draw))]
+                    let kernel = Kernel::new((me.measure)());
+                    #[cfg(all(not(exact_canvas_draw), exact_native))]
+                    let kernel = me.boot_with_insets(kernel);
+                    // Fresh boot keeps deadline restoration out of this link.
+                    #[cfg(not(exact_canvas_draw))]
+                    Runner::boot_fresh_with_delivery_linked(
+                        me.runner_links(),
+                        me.plan.clone(),
+                        Answering::fresh(),
+                        kernel,
+                        vec![],
+                        Default::default(),
+                        exact_runner::Viewport::sized(
+                            me.viewport.width as f64,
+                            me.viewport.height as f64,
+                        ),
+                        url,
+                    )
+                });
                 // A session whose first tree is refused does not open, and says why.
                 if let Err(e) = &booted {
                     me.at.refusal = Some(format!("{e:?}"));

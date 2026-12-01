@@ -503,7 +503,16 @@ void exact_carrier_debug_free(uint8_t *b, size_t n) { (void)n; free(b); }
 import ExactTransport
 
 func argument(_ name: String) -> String? { nil }
-func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: Float, _ h: Float, _ font: Float) -> UnsafeMutableRawPointer? {
+final class LaunchObservation { var opened: Double? }
+func sinceProcessStart() -> Double { 0 }
+func observeLaunchTransport(_ owner: TransportOwner) {}
+func observeLaunchCommit(_ view: SessionView, _ revision: UInt64) {}
+final class ScreenController {
+    let count = 1
+    var launchTransports: [TransportOwner] = []
+    func shouldAttachTransport() -> Bool { false }
+}
+func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: Float, _ h: Float, _ font: Float, _ openAtCreation: Bool = true) -> UnsafeMutableRawPointer? {
     probe_create_session(b, n, id, w, h, font)
 }
 func installAppInputs(_ session: UnsafeMutableRawPointer) -> Bool { probe_install_inputs(session) }

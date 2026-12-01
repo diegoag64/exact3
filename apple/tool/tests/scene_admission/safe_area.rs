@@ -399,28 +399,31 @@ fn refused_cold_url_still_presents_the_booted_scene() -> Result<()> {
         )?;
         device.install(&product)?;
         let documents = device.documents(&product)?;
-        for seed in ["", "skip-refused-cold-frame"]
-            .into_iter()
-            .take(1 + usize::from(development))
-        {
+        for (embed, seed) in [false, true].into_iter().flat_map(|embed| {
+            ["", "skip-refused-cold-frame"]
+                .into_iter()
+                .take(1 + usize::from(development))
+                .map(move |seed| (embed, seed))
+        }) {
             let name = "refused-cold-url";
             let path = documents.join(name);
             if path.exists() {
                 fs::remove_file(path).map_err(|e| e.to_string())?;
             }
-            let pid = device.start(
-                &product,
-                &[
-                    "--tree",
-                    name,
-                    "--scene-admission",
-                    "--viewport-frames",
-                    "--url",
-                    "exact3:///missing",
-                    "--applier-seed",
-                    seed,
-                ],
-            )?;
+            let mut args = vec![
+                "--tree",
+                name,
+                "--scene-admission",
+                "--viewport-frames",
+                "--url",
+                "exact3:///missing",
+                "--applier-seed",
+                seed,
+            ];
+            if embed {
+                args.push("--refused-embed");
+            }
+            let pid = device.start(&product, &args)?;
             let reading = capture(&documents, name);
             device.stop(pid)?;
             let reading = reading?;
@@ -436,16 +439,16 @@ fn refused_cold_url_still_presents_the_booted_scene() -> Result<()> {
                 || !diagnostic.contains("open exact3:///")
             {
                 failures.push(format!(
-                    "development={development} {seed}: missing URL diagnostic: {session}"
+                    "development={development} embed={embed} {seed}: missing URL diagnostic: {session}"
                 ));
             }
             if seed.is_empty() && !booted || !seed.is_empty() && !frames.is_empty() {
                 failures.push(format!(
-                    "development={development} {seed}: unexpected boot frames {frames:?}"
+                    "development={development} embed={embed} {seed}: unexpected boot frames {frames:?}"
                 ));
             } else {
                 eprintln!(
-                    "development={development} {seed}: {} boot frames; {diagnostic}",
+                    "development={development} embed={embed} {seed}: {} boot frames; {diagnostic}",
                     frames.len()
                 );
             }

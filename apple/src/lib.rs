@@ -4,6 +4,25 @@ use exact_engine_selected::Interim;
 use exact_loader::{faults::Faults, Exchange, Loaded};
 use exact_scene::{Array, Header, Metrics, Revision, Target};
 use std::{collections::BTreeMap, ffi::c_void, ptr, slice};
+// The plain and styled constructors use the same archive selection.
+macro_rules! boot_selected {
+    ($links:ident, $inputs:path, $selected:path, ($($arg:ident),+)) => {{
+        #[cfg(exact_apple_canvas)]
+        {
+            let _ = ($links, $($arg),+);
+            Err("create this product with its selected canvas constructor".into())
+        }
+        #[cfg(not(exact_apple_canvas))]
+        {
+            let open = $links.open_at_creation;
+            #[cfg(exact_app_calls)]
+            let engine = $inputs($($arg),+, $links.linked)?;
+            #[cfg(not(exact_app_calls))]
+            let engine = $selected($($arg),+, $links.selected())?;
+            Self::prepare(engine, open)
+        }
+    }};
+}
 mod text;
 pub use text::*;
 pub mod accessibility;
@@ -113,34 +132,24 @@ impl Session {
         measure: Box<dyn Platform>,
         links: crate::links::Registry,
     ) -> Result<Self, String> {
-        #[cfg(any(exact_apple_canvas, exact_app_calls))]
-        {
-            return Self::boot_inputs::<true, INPUTS>(
-                bytes,
-                id,
-                viewport.width,
-                viewport.height,
-                viewport.font,
-                measure,
-                links.linked,
-            );
-        }
-        #[cfg(not(any(exact_apple_canvas, exact_app_calls)))]
-        Self::prepared::<true>(Interim::from_plan_selected::<INPUTS>(
-            bytes,
-            id,
-            measure,
-            viewport,
-            links.selected(),
-        )?)
+        boot_selected!(
+            links,
+            Interim::from_plan_inputs::<INPUTS>,
+            Interim::from_plan_selected::<INPUTS>,
+            (bytes, id, measure, viewport)
+        )
     }
     #[doc(hidden)]
     pub fn prepared<const OPEN: bool>(engine: Interim) -> Result<Self, String> {
+        Self::prepare(engine, OPEN)
+    }
+
+    fn prepare(engine: Interim, open: bool) -> Result<Self, String> {
         let mut engine: SessionLoader<Interim> =
             Loaded::with_turn_count(engine, Faults::default(), BODY_CEILING, |engine| {
                 engine.next_turn_index() as usize
             });
-        if OPEN {
+        if open {
             engine.open("/").map_err(|e| format!("{e:?}"))?;
         }
         Ok(Self {

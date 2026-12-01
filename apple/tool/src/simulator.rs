@@ -13,7 +13,7 @@ use std::{
 };
 
 /// The app's entry events, its refusal line, and the system's request to confirm an open.
-const EVENTS: &str = "subsystem == \"org.exact.skeleton\" OR eventMessage BEGINSWITH \"Exact refused\" OR (process == \"SpringBoard\" AND eventMessage CONTAINS \"Received request to activate alertItem\")";
+const EVENTS: &str = "(subsystem == \"org.exact.skeleton\" OR subsystem == \"org.exact.launch\") OR eventMessage BEGINSWITH \"Exact refused\" OR (process == \"SpringBoard\" AND eventMessage CONTAINS \"Received request to activate alertItem\")";
 
 /// One event observed while a URL was opened.
 #[derive(Debug)]
@@ -45,7 +45,10 @@ impl Events {
                 continue;
             };
             let message = event["eventMessage"].as_str().unwrap_or_default();
-            if event["subsystem"] == "org.exact.skeleton" {
+            if matches!(
+                event["subsystem"].as_str(),
+                Some("org.exact.skeleton" | "org.exact.launch")
+            ) {
                 let pid = event["processID"].as_i64().unwrap_or(0) as i32;
                 let value = serde_json::from_str(message)
                     .map_err(|e| format!("app event is not JSON ({e}): {message}"))?;

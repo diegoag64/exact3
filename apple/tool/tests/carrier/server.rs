@@ -20,16 +20,19 @@ impl Server {
             received: vec![],
         }
     }
-    fn next(&mut self) -> (String, TcpStream) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    pub(super) fn next(&mut self) -> (String, TcpStream) {
+        self.next_within(Duration::from_secs(10))
+            .expect("server received no request")
+    }
+    pub(super) fn next_within(&mut self, timeout: Duration) -> Option<(String, TcpStream)> {
+        let deadline = std::time::Instant::now() + timeout;
         let mut socket = loop {
             match self.listener.accept() {
                 Ok((s, _)) => break s,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    assert!(
-                        std::time::Instant::now() < deadline,
-                        "server received no request"
-                    );
+                    if std::time::Instant::now() >= deadline {
+                        return None;
+                    }
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 Err(e) => panic!("{e}"),
@@ -64,7 +67,7 @@ impl Server {
         let mut body = vec![0; length];
         socket.read_exact(&mut body).unwrap();
         self.received.push(json!({"method":method,"url":format!("https://notes.example{url}"),"headers":headers,"body":body}));
-        (url.into(), socket)
+        Some((url.into(), socket))
     }
     pub fn contacted(&self) -> bool {
         let until = std::time::Instant::now() + Duration::from_millis(300);

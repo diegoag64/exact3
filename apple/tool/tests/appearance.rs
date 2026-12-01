@@ -285,6 +285,11 @@ final class DialogStub {
     func hostController() -> UIViewController? { nil }
 }
 
+typealias LaunchAppDelegate = UIResponder
+typealias LaunchScreen = UIViewController
+func prepareAppTransport(_ screen: ScreenController) {}
+func installAppTransport(_ screen: ScreenController, _ view: SessionView) {}
+
 final class SessionView: UIView {
     let identity: UInt64
     var snapshot: Snapshot? = Snapshot()
@@ -294,7 +299,7 @@ final class SessionView: UIView {
     let dialogues = DialogStub()
     var started = false
 
-    init(frame: CGRect, identity: UInt64) {
+    init(frame: CGRect, identity: UInt64, openAtCreation: Bool = true) {
         self.identity = identity
         super.init(frame: frame)
     }
@@ -311,7 +316,7 @@ final class SessionView: UIView {
     func packedControlColour(_ light: UInt32, _ dark: UInt32) -> UIColor { packedColour(light, dark) }
     @discardableResult func nativeInput(_ target: NativeTarget, _ event: SceneNativeEvent, value: String = "") -> Bool { true }
 
-    func open(_ location: String) {
+    func open(_ location: String, launching: Bool = false) {
         guard !started else { return }
         started = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { self.runHitChecks() }

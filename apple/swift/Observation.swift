@@ -39,16 +39,11 @@ func rect(_ r: CGRect) -> [Double] { [r.minX, r.minY, r.width, r.height].map(Dou
       if let commit = commit { CFRunLoopObserverInvalidate(commit) }
     }
     func start() {
-      // Core Animation commits in a before-waiting observer; one ordered last runs after it.
-      commit = CFRunLoopObserverCreateWithHandler(
-        nil, CFRunLoopActivity.beforeWaiting.rawValue,
-        false, CFIndex.max
-      ) { [weak self] _, _ in
+      commit = afterFrameCommit { [weak self] in
         guard let self = self else { return }
         self.link = CADisplayLink(target: self, selector: #selector(self.frame(_:)))
         self.link?.add(to: .main, forMode: .common)
       }
-      CFRunLoopAddObserver(CFRunLoopGetMain(), commit, .commonModes)
     }
     func document(_ name: String) -> URL {
       FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]

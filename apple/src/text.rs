@@ -158,26 +158,12 @@ impl Session {
         measure: Box<dyn StyledPlatform>,
         links: crate::links::Registry,
     ) -> Result<Self, String> {
-        #[cfg(any(exact_apple_canvas, exact_app_calls))]
-        {
-            return Self::boot_styled_inputs::<true, INPUTS>(
-                bytes,
-                id,
-                viewport.width,
-                viewport.height,
-                viewport.font,
-                measure,
-                links.linked,
-            );
-        }
-        #[cfg(not(any(exact_apple_canvas, exact_app_calls)))]
-        Self::prepared::<true>(Interim::from_styled_plan_selected::<INPUTS>(
-            bytes,
-            id,
-            measure,
-            viewport,
-            links.selected(),
-        )?)
+        boot_selected!(
+            links,
+            Interim::from_styled_plan_inputs::<INPUTS>,
+            Interim::from_styled_plan_selected::<INPUTS>,
+            (bytes, id, measure, viewport)
+        )
     }
 }
 /// # Safety

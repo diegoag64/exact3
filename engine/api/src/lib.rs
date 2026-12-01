@@ -654,7 +654,9 @@ pub trait ShownInputs: Engine {
 pub trait Deadlines: Engine {
     /// Make the session clock the host's monotonic clock, in milliseconds: every turn reads it
     /// as it starts. Without one (development, where the agent's `clock` moves time) the
-    /// session clock is a seek clock that moves only on `Clock`. Refused before `open`.
+    /// session clock is a seek clock that moves only on `Clock`. A session with the captured
+    /// clock receiver selected holds a clock lent before `open` and uses it from the first
+    /// turn. Other sessions refuse a lend before `open`.
     fn live_clock(&mut self, now_ms: Box<dyn FnMut() -> f64>) -> Verdict;
     /// Timing query for display and tooling. A callback carries [`ArmedDeadline`].
     fn deadline(&self) -> Option<Deadline>;

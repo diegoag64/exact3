@@ -72,11 +72,11 @@ bundle_bytes = 94208
 "system-imports" = 2048
 
 [notes]
-executable_bytes = 4423680
-bundle_bytes = 4423680
+executable_bytes = 4440064
+bundle_bytes = 4444160
 "build-source-paths" = 1024
 "headers-alignment-and-linkedit" = 102400
-"linker-synthesized" = 40960
+"linker-synthesized" = 45056
 "resource:Info.plist" = 2048
 "resource:fixtures.json" = 1024
 "resource:hello.plan" = 5120
@@ -132,15 +132,15 @@ bundle_bytes = 4423680
 "rust:utf8_iter" = 1024
 "rust:zerovec" = 1024
 "rust:zmij" = 2048
-"swift" = 184320
+"swift" = 188416
 "system-imports" = 7168
 
 [list]
-executable_bytes = 4538368
-bundle_bytes = 4530176
+executable_bytes = 4554752
+bundle_bytes = 4550656
 "build-source-paths" = 1024
-"headers-alignment-and-linkedit" = 86016 # The live groups leave 81,939 bytes at the same executable size.
-"linker-synthesized" = 36864
+"headers-alignment-and-linkedit" = 94208
+"linker-synthesized" = 40960
 "resource:Info.plist" = 2048
 "resource:hello.plan" = 4096
 "rust-unnamed-data" = 548864
@@ -157,7 +157,7 @@ bundle_bytes = 4530176
 "rust:exact_color" = 10240
 "rust:exact_engine_api" = 2048
 "rust:exact_engine_host" = 6144
-"rust:exact_engine_interim" = 36864
+"rust:exact_engine_interim" = 40960
 "rust:exact_grants" = 14336
 "rust:exact_js_value" = 6144
 "rust:exact_kernel" = 950272
@@ -195,14 +195,14 @@ bundle_bytes = 4530176
 "rust:utf8_iter" = 1024
 "rust:zerovec" = 1024
 "rust:zmij" = 2048
-"swift" = 122880
+"swift" = 131072
 "system-imports" = 6144
 
 [images]
-executable_bytes = 4325376
-bundle_bytes = 4325376
+executable_bytes = 4341760
+bundle_bytes = 4341760
 "build-source-paths" = 1024
-"headers-alignment-and-linkedit" = 81920
+"headers-alignment-and-linkedit" = 90112
 "linker-synthesized" = 40960
 "resource:Info.plist" = 2048
 "resource:assets/sample.png" = 1024
@@ -262,7 +262,7 @@ bundle_bytes = 4325376
 "rust:utf8_iter" = 1024
 "rust:zerovec" = 1024
 "rust:zmij" = 2048
-"swift" = 155648
+"swift" = 163840
 "system-imports" = 7168
 
 [images-control]

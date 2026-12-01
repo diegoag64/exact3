@@ -28,14 +28,23 @@ impl Host {
         Ok(host)
     }
     fn spawn(seed: &str, origin: &str, device: &Simulator) -> Self {
+        Self::spawn_fixture(seed, origin, device, "compare", "notes.plan")
+    }
+    fn spawn_fixture(
+        seed: &str,
+        origin: &str,
+        device: &Simulator,
+        executable: &str,
+        plan: &str,
+    ) -> Self {
         let errors = root().join(format!("target/carrier/stderr-{seed}.log"));
         let mut child = Command::new("xcrun")
             .args(["simctl", "spawn", &device.id])
-            .arg(root().join("target/carrier/compare"))
+            .arg(root().join("target/carrier").join(executable))
             .current_dir(root())
             .stderr(fs::File::create(&errors).unwrap())
             .args([seed, origin])
-            .arg(root().join("target/carrier/notes.plan"))
+            .arg(root().join("target/carrier").join(plan))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -95,6 +104,11 @@ fn build() {
         .unwrap()
         .0;
     fs::write(root().join("target/carrier/notes.plan"), plan.encode()).unwrap();
+    build_archive();
+    link_comparison("apple/transport/Carrier.swift", "compare");
+}
+fn build_archive() {
+    fs::create_dir_all(root().join("target/carrier")).unwrap();
     fs::write(root().join("target/carrier/Scene.h"), exact_scene::C_HEADER).unwrap();
     run(
         "cargo",
@@ -113,6 +127,8 @@ fn build() {
         ]),
     )
     .unwrap();
+}
+fn link_comparison(carrier_source: &str, executable: &str) {
     let sdk = exact_apple_tool::sdk_tool(
         "xcrun",
         &strings(&["--sdk", "iphonesimulator", "--show-sdk-path"]),
@@ -135,14 +151,14 @@ fn build() {
             "target/carrier",
             "-I",
             "apple/include",
-            "apple/transport/Carrier.swift",
+            carrier_source,
             "apple/tests/swift/CarrierComparison.swift",
             "target/carrier/host/aarch64-apple-ios-sim/release/libexact_apple_transport.a",
             "-framework",
             "Security",
             "-liconv",
             "-o",
-            "target/carrier/compare",
+            &format!("target/carrier/{executable}"),
         ]),
         &root().join("target/carrier"),
     )
@@ -338,8 +354,9 @@ fn carrier_device_bytes() {
     let sizes =
         |p: &build::Product| json!({"executable":p.executable_bytes,"bundle":p.bundle_bytes});
     use exact_apple_tool::ledger::product_link_map;
+    let hello_map = product_link_map(&hello).unwrap();
     assert!(
-        !has_carrier_symbols(&product_link_map(&hello).unwrap(), false).unwrap(),
+        !has_carrier_symbols(&hello_map, false).unwrap(),
         "hello retains unused transport symbols"
     );
     assert!(
@@ -360,6 +377,11 @@ fn carrier_device_bytes() {
     )
     .unwrap();
     eprintln!("device bytes {reading}");
+    let hello_map = String::from_utf8_lossy(&hello_map);
+    assert!(
+        !hello_map.contains("LaunchAppDelegate") && !hello_map.contains("recordLaunchMark"),
+        "hello retains development launch marks"
+    );
 }
 
 #[path = "carrier/launch_link.rs"]
@@ -698,3 +720,6 @@ fn byte_build_lock() -> fs::File {
     assert_eq!(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) }, 0);
     file
 }
+
+#[path = "carrier/launch.rs"]
+mod launch;

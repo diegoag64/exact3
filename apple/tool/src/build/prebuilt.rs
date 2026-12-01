@@ -13,8 +13,8 @@ include!("../../../link_table.rs");
 pub(super) fn links() -> (String, String) {
     macro_rules! emit {
         ($($name:ident => $field:ident [$catalogue:ident $($selection:tt)*]),*) => {{
-            let mut header = "void *exact_links_create(void);\n".to_string();
-            let mut swift = "import UIKit\nfunc appLinks() -> UnsafeMutableRawPointer {\n let links = exact_links_create()!\n".to_string();
+            let mut header = "void *exact_links_create(void);\nvoid *exact_links_create_deferred(void);\n".to_string();
+            let mut swift = "import UIKit\nfunc appLinks(_ openAtCreation: Bool = true) -> UnsafeMutableRawPointer {\n let links = (openAtCreation ? exact_links_create() : exact_links_create_deferred())!\n".to_string();
             $(header += concat!("void exact_links_", stringify!($name), "(void *);\n");
               swift += concat!(" exact_links_", stringify!($name), "(links)\n");)*
             // The resident host reads accessibility through scene receipts.

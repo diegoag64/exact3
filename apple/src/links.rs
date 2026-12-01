@@ -12,6 +12,7 @@ include!("../link_table.rs");
 #[repr(C)]
 pub struct Registry<S: Answering = RegistrySource> {
     pub linked: Linked,
+    pub open_at_creation: bool,
     reply: Option<ReplyEntry<S>>,
     seek: Option<SeekDriver<S>>,
     lists: Option<ListFeedbackEntry<S>>,
@@ -23,6 +24,7 @@ impl<S: Answering> Registry<S> {
     pub fn new(linked: Linked) -> Self {
         Self {
             linked,
+            open_at_creation: true,
             reply: None,
             seek: None,
             lists: None,
@@ -82,6 +84,15 @@ impl<S: Answering> Registry<S> {
 #[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
 pub unsafe extern "C" fn exact_links_create() -> *mut c_void {
     FixedRegistry::core().into_raw()
+}
+
+/// # Safety
+/// Transfer the returned registry once to the session constructor and open its URL.
+#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
+pub unsafe extern "C" fn exact_links_create_deferred() -> *mut c_void {
+    let mut links = FixedRegistry::core();
+    links.open_at_creation = false;
+    links.into_raw()
 }
 /// What each optional link selects: the runner's, except the router, which is the engine's
 /// checked router (a URL the location table refuses is a refused turn).
@@ -150,6 +161,13 @@ apple_links!(exports);
 #[cfg(all(test, not(exact_apple_canvas)))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_c_constructor_opens_root_by_default() {
+        let create: unsafe extern "C" fn() -> *mut c_void = exact_links_create;
+        let links = unsafe { FixedRegistry::take(create()) };
+        assert!(links.open_at_creation);
+    }
 
     #[test]
     fn the_final_list_row_selects_the_seek_entry() {

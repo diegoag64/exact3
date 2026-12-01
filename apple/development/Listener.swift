@@ -17,11 +17,8 @@ final class OpenPresentation {
 /// Sizes the opening scene before `exact_session_open`: routed plans probe a navigation controller's
 /// safe area so the first layout matches the mounted navigation bar, while flat plans use bounds.
 func sizeOpeningScene(_ host: SessionView) throws {
-  guard let url = Bundle.main.url(forResource: "hello", withExtension: "plan") else {
-    throw NSError(domain: "embed a compiled plan; rebuild the bundle", code: 1)
-  }
   var size = host.bounds.size
-  if try Data(contentsOf: url).withUnsafeBytes({
+  if try loadBundledPlan().withUnsafeBytes({
     exact_host_routes($0.bindMemory(to: UInt8.self).baseAddress, $0.count)
   }) {
     let probe = UINavigationController(rootViewController: UIViewController())

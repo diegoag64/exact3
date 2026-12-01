@@ -22,11 +22,16 @@ pub struct Session<E: Engine> {
 
 impl<S: Answering> Session<Calling<S>> {
     pub fn prepared<const OPEN: bool>(engine: Calling<S>) -> Result<Self, String> {
+        Self::prepare(engine, OPEN)
+    }
+
+    #[doc(hidden)]
+    pub fn prepare(engine: Calling<S>, open: bool) -> Result<Self, String> {
         let mut engine: SessionLoader<Calling<S>> =
             Loaded::with_turn_count(engine, Faults::default(), BODY_CEILING, |engine| {
                 engine.next_turn_index() as usize
             });
-        if OPEN {
+        if open {
             engine.open("/").map_err(|e| format!("{e:?}"))?;
         }
         Ok(Self {

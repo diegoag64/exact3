@@ -1155,7 +1155,10 @@ fn scroll_observation_uses_active_dialog_generation() {
 
     // 1. Captured shown+dialog constructor + exact_clock_shown_scrolled
     let links = Interim::required_links(&plan).unwrap();
-    let links_raw = Box::into_raw(Box::new(exact_engine_interim::Linked::from(links))).cast();
+    let mut registry =
+        exact_apple_session::links::Registry::<captured::both::Source>::new(links.into());
+    registry.select_lists();
+    let links_raw = registry.into_raw();
     let raw = unsafe {
         captured::dialogs::exact_clock_shown_create_inputs_dialogs(
             plan.as_ptr(),
@@ -1169,7 +1172,12 @@ fn scroll_observation_uses_active_dialog_generation() {
         )
     };
     let session = unsafe { &mut *raw.cast::<SelectedSession>() };
-    let revision = session.take().expect("initial revision");
+    let revision = session.take().unwrap_or_else(|| {
+        panic!(
+            "initial revision: {}",
+            String::from_utf8_lossy(session.error_output())
+        )
+    });
     let header = revision.header;
     assert!(
         header.generation >= 2,
@@ -1196,14 +1204,15 @@ fn scroll_observation_uses_active_dialog_generation() {
         node,
         snapshot.item(node).unwrap().node.generation,
     );
-    let turns_before = session.engine().unwrap().turns(0).len();
+    let turns_before = session.engine().unwrap().next_turn_index();
     assert!(
         unsafe { captured::both::scrolled(raw, header.session, header.generation, &target, 50.0) },
         "scroll failed: {}",
         std::str::from_utf8(session.error_output()).unwrap()
     );
-    let turns = session.engine().unwrap().turns(0);
-    assert_eq!(turns.len(), turns_before + 1);
+    let engine = session.engine().unwrap();
+    let turns = engine.turns(0);
+    assert_eq!(engine.next_turn_index(), turns_before + 1);
     assert_eq!(turns.last().unwrap().verdict, Verdict::Accepted);
     unsafe { exact_session_free(raw) };
 
@@ -1248,7 +1257,7 @@ fn scroll_observation_uses_active_dialog_generation() {
             node,
             snapshot.item(node).unwrap().node.generation,
         );
-        let turns_before = plain.engine().unwrap().turns(0).len();
+        let turns_before = plain.engine().unwrap().next_turn_index();
         let raw = (&mut plain as *mut exact_apple_session::Session).cast();
         assert!(
             unsafe {
@@ -1262,8 +1271,9 @@ fn scroll_observation_uses_active_dialog_generation() {
             },
             "plain scroll failed"
         );
-        let turns = plain.engine().unwrap().turns(0);
-        assert_eq!(turns.len(), turns_before + 1);
+        let engine = plain.engine().unwrap();
+        let turns = engine.turns(0);
+        assert_eq!(engine.next_turn_index(), turns_before + 1);
         assert_eq!(turns.last().unwrap().verdict, Verdict::Accepted);
     }
 }

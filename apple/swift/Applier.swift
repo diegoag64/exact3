@@ -1,5 +1,13 @@
 import UIKit
 
+@inline(never)
+func loadBundledPlan() throws -> Data {
+  guard let url = Bundle.main.url(forResource: "hello", withExtension: "plan") else {
+    throw NSError(domain: "embed a compiled plan; rebuild the bundle", code: 1)
+  }
+  return try Data(contentsOf: url)
+}
+
 func measureText(
   _ bytes: UnsafePointer<UInt8>?,
   _ count: Int,
@@ -211,7 +219,7 @@ final class SessionView: UIView {
     #endif
   }
 
-  init(frame: CGRect, identity: UInt64) {
+  init(frame: CGRect, identity: UInt64, openAtCreation: Bool = true) {
     self.identity = identity
     super.init(frame: frame)
     backgroundColor = .systemBackground
@@ -238,10 +246,7 @@ final class SessionView: UIView {
           }
           dialogFeatures = seeded("runs-unselected-dialog-features") ? features | 3 : features
         #endif
-        guard let url = Bundle.main.url(forResource: "hello", withExtension: "plan") else {
-          throw NSError(domain: "embed a compiled plan; rebuild the bundle", code: 1)
-        }
-        let bytes = try Data(contentsOf: url)
+        let bytes = try loadBundledPlan()
         #if RESIDENT
           let identity = UInt64.random(in: 1...UInt64.max)
         #endif
@@ -253,7 +258,8 @@ final class SessionView: UIView {
               identity,
               Float(viewport.width),
               Float(viewport.height),
-              font
+              font,
+              openAtCreation
             )
           })
         else {
@@ -300,15 +306,17 @@ final class SessionView: UIView {
           guard installAppInputs(raw) else { throw NSError(domain: rawError(), code: 1) }
         #endif
         #if CLOCK && !RESIDENT && !CANVAS
-          if !exact_session_live_clock(raw, { hostNow() }) {
-            throw NSError(domain: rawError(), code: 1)
+          if openAtCreation {
+            guard exact_session_live_clock(raw, { hostNow() }) else {
+              throw NSError(domain: rawError(), code: 1)
+            }
+            wake.live = true
           }
-          wake.live = true
         #endif
         session = raw
         committed = true
         #if !VIEWPORT
-          take()
+          if openAtCreation { take() }
         #endif
       } catch { refuse(String(describing: error)) }
     #endif
@@ -494,40 +502,43 @@ final class SessionView: UIView {
     }
   #endif
 
-  func open(_ location: String) {
-    guard let session = session else { return }
+  func open(_ location: String, launching: Bool = false) {
+    guard let session else { return }
+    #if CLOCK && !RESIDENT
+      if !wake.live {
+        guard exact_session_live_clock(session, { hostNow() }) else {
+          return refuse(sessionError())
+        }
+        wake.live = true
+      }
+    #endif
     let bytes = Array(location.utf8)
-    if bytes.withUnsafeBufferPointer({ exact_session_open(session, $0.baseAddress, $0.count) }) {
-      #if CANVAS && CLOCK && !RESIDENT
-        if !wake.live {
-          guard exact_session_live_clock(session, { hostNow() }) else {
-            return refuse(sessionError())
-          }
-          wake.live = true
-        }
-      #endif
-      #if VIEWPORT
-        if let error = prepareOpeningViewport() {
-          refuse(error)
-          return
-        }
-      #endif
-      failure?.removeFromSuperview()
-      failure = nil
-      take()
-    } else {
-      #if VIEWPORT
-        let error = sessionError()
-        if snapshot?.header.revision == 0, !seeded("skip-refused-cold-frame"),
-          prepareOpeningViewport() == nil
-        {
-          take()
-        }
-        refuse(error)
-      #else
-        refuse(sessionError())
-      #endif
+    let opened = bytes.withUnsafeBufferPointer {
+      exact_session_open(session, $0.baseAddress, $0.count)
     }
+    let refusal = opened ? nil : sessionError()
+    if let refusal {
+      if launching {
+        let root: StaticString = "/"
+        guard exact_session_open(session, root.utf8Start, root.utf8CodeUnitCount)
+        else { return refuse(refusal) }
+      } else {
+        #if VIEWPORT
+          if snapshot?.header.revision != 0 { return refuse(refusal) }
+        #else
+          return refuse(refusal)
+        #endif
+      }
+    }
+    if launching { pumpAppTransport(self) }
+    #if VIEWPORT
+      if let error = prepareOpeningViewport() { return refuse(refusal ?? error) }
+      if let refusal, seeded("skip-refused-cold-frame") { return refuse(refusal) }
+    #endif
+    failure?.removeFromSuperview()
+    failure = nil
+    take()
+    if let refusal { refuse(refusal) }
   }
 
   func refuse(_ message: String) {

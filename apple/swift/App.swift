@@ -1,5 +1,15 @@
 import UIKit
 
+// Core Animation commits in a before-waiting observer. This observer runs after it.
+@discardableResult
+func afterFrameCommit(_ action: @escaping () -> Void) -> CFRunLoopObserver? {
+  let observer = CFRunLoopObserverCreateWithHandler(
+    nil, CFRunLoopActivity.beforeWaiting.rawValue, false, CFIndex.max
+  ) { _, _ in action() }
+  CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+  return observer
+}
+
 #if OBSERVATION
   import os
   // Simulator checks wait for these events; a fixed checkpoint can read the screen before delivery.
@@ -14,7 +24,7 @@ import UIKit
 #endif
 // With a scene manifest, UIKit sends URLs only to the scene delegate.
 @main
-final class AppDelegate: UIResponder, UIApplicationDelegate {
+final class AppDelegate: LaunchAppDelegate, UIApplicationDelegate {
   func application(
     _ application: UIApplication, configurationForConnecting session: UISceneSession,
     options: UIScene.ConnectionOptions
@@ -37,6 +47,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     guard let scene = scene as? UIWindowScene else { return }
     let controller = ScreenController()
     controller.location = url ?? argument("--url") ?? "exact3:///"
+    prepareAppTransport(controller)
     #if FIELD_KEYS
       let window = KeyWindow(windowScene: scene)
     #else
@@ -93,7 +104,7 @@ func argument(_ name: String) -> String? {
   else { return nil }
   return CommandLine.arguments[index + 1]
 }
-final class ScreenController: UIViewController {
+final class ScreenController: LaunchScreen {
   var location = "exact3:///"
   var sessions: [SessionView] = []
   #if RESIDENT
@@ -133,19 +144,16 @@ final class ScreenController: UIViewController {
     }
     count = CommandLine.arguments.contains("--two") ? 2 : 1
     for i in 0..<count {
-      let session = SessionView(frame: slot(i, of: area), identity: UInt64(i + 1))
+      let session = SessionView(
+        frame: slot(i, of: area), identity: UInt64(i + 1), openAtCreation: false)
       sessions.append(session)
       #if ACCEPTANCE
         session.prepareAcceptanceTraitsOnMount()
       #endif
       view.addSubview(session)
+      installAppTransport(self, session)
       #if !RESIDENT
-        session.open(location)
-      #endif
-      #if TRANSPORT
-        if shouldAttachTransport() {
-          session.installTransport()
-        }
+        session.open(location, launching: true)
       #endif
     }
     #if RESIDENT

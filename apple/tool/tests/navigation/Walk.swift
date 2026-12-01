@@ -715,7 +715,8 @@ extension FrameObserver {
       if let name = step["native-capture"] {
         let fixture = try NativeCallbackFixture.named(name)
         let previous = try fixture.target(h)
-        let retired = SessionView(frame: h.frame, identity: h.identity)
+        let retired = SessionView(
+          frame: h.frame, identity: h.identity, openAtCreation: name != "back")
         defer { retired.dispose() }
         if name == "back" { retired.open("/detail") } else { retired.take() }
         nativeCallbackCapture = (previous, try fixture.target(retired))

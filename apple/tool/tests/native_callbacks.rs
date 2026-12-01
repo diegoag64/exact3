@@ -738,13 +738,26 @@ fn findings(case: &str, record: &Value) -> Vec<String> {
 #[test]
 #[ignore = "runs captured native callbacks through development and release UIKit products"]
 fn native_callbacks_match_their_publication() -> Result<()> {
+    let only = match std::env::var("EXACT_TEST_NATIVE_CALLBACK_CASE") {
+        Ok(case) if case == "tab" || case == "back" => Some(case),
+        Err(std::env::VarError::NotPresent) => None,
+        _ => {
+            return Err(
+                "set EXACT_TEST_NATIVE_CALLBACK_CASE to tab or back, or omit it for every case"
+                    .into(),
+            )
+        }
+    };
     build::prebuild(true)?;
     let run = invocation("native-callbacks");
     let mut device = Simulator::named(&run)?;
     let result = (|| -> Result<()> {
         let mut failures = Vec::new();
         for rows in [8, 64] {
-            for images in [false, true] {
+            for images in [false, true]
+                .into_iter()
+                .filter(|images| only.as_deref() != Some("tab") || !images)
+            {
                 let source = fixture(&run, rows, images)?;
                 for development in [true, false] {
                     eprintln!("{rows} retained, images={images}, development={development}");
@@ -757,11 +770,23 @@ fn native_callbacks_match_their_publication() -> Result<()> {
                         &format!("native-callbacks-{run}"),
                         &source,
                     )?;
-                    for case in ["tab", "back", "activate", "close", "request"] {
-                        failures.extend(findings(
-                            case,
-                            &read(&mut device, &product, case, "control")?,
-                        ));
+                    let single = [only.as_deref().unwrap_or_default()];
+                    let cases: &[&str] = if only.is_some() {
+                        &single
+                    } else {
+                        &["tab", "back", "activate", "close", "request"]
+                    };
+                    for &case in cases {
+                        let observed =
+                            findings(case, &read(&mut device, &product, case, "control")?);
+                        eprintln!(
+                            "{case}: {} native callback comparison failures",
+                            observed.len()
+                        );
+                        failures.extend(observed);
+                    }
+                    if only.is_some() {
+                        continue;
                     }
                     for case in ["request-drop", "request-abort"] {
                         let request = read(&mut device, &product, case, "control")?;

@@ -5,6 +5,7 @@ use std::{cell::RefCell, rc::Rc};
 
 #[doc(hidden)]
 pub type ScrollRouterValue = exact_plan::Items;
+type ClockSample = Box<dyn FnMut() -> f64>;
 type Samples = Rc<RefCell<Option<Vec<f64>>>>;
 
 #[derive(Clone, Copy, Default)]
@@ -696,6 +697,7 @@ pub struct ClockArm {
     selected: bool,
     wakes: Option<Box<WakeSlots>>,
     live: Option<Samples>,
+    before_open: Option<ClockSample>,
     pub(super) arrival: Option<Arrival>,
 }
 
@@ -935,6 +937,20 @@ impl ClockArm {
         self.active = true;
     }
 
+    fn capture_sample(&mut self, mut host: ClockSample) -> ClockSample {
+        let capture = Samples::default();
+        self.live = Some(capture.clone());
+        self.retire();
+        Box::new(move || {
+            let read = host();
+            if let Some(samples) = capture.borrow_mut().as_mut() {
+                // The runner ignores an invalid sample and cannot move backwards.
+                samples.push(clock_sample_or_zero(read));
+            }
+            read
+        })
+    }
+
     fn owner(&self) -> Option<u64> {
         self.active.then_some(self.serial)
     }
@@ -948,6 +964,14 @@ impl ClockArm {
             self.active = true;
         }
         self.serial
+    }
+}
+
+fn clock_sample_or_zero(read: f64) -> f64 {
+    if (0. ..=MAX_CLOCK_MS).contains(&read) {
+        read
+    } else {
+        0.
     }
 }
 
@@ -984,38 +1008,61 @@ impl<S: Answering> Interim<S> {
     }
 
     #[inline]
-    fn lend_clock(&mut self, mut sample: Box<dyn FnMut() -> f64>) -> Verdict {
+    fn lend_clock(&mut self, mut sample: ClockSample) -> Verdict {
         if !S::Clock::SELECTED && !S::LEGACY_CLOCK {
             return Verdict::AppRefused;
         }
         let Some(runner) = self.runner.as_mut() else {
-            return Verdict::Ended;
+            if !S::Clock::SELECTED {
+                return Verdict::Ended;
+            }
+            let book = self.replies.get_or_insert_with(Default::default);
+            book.clock.arm_mut().expect("selected clock").before_open = Some(sample);
+            return Verdict::Accepted;
         };
         if S::Clock::SELECTED {
             let book = self.replies.get_or_insert_with(Default::default);
             let clock = book.clock.arm_mut().expect("selected deadline receiver");
-            let capture = Samples::default();
-            clock.live = Some(capture.clone());
-            let mut host = sample;
-            sample = Box::new(move || {
-                let read = host();
-                if let Some(samples) = capture.borrow_mut().as_mut() {
-                    // The runner ignores an invalid sample and cannot move backwards.
-                    samples.push(if read <= MAX_CLOCK_MS {
-                        read.max(0.)
-                    } else {
-                        0.
-                    });
-                }
-                read
-            });
-            clock.retire();
+            sample = clock.capture_sample(sample);
         } else {
             self.input = Self::live_input;
             runner.select_wake_replies();
         }
         runner.set_live_clock(Some(sample));
         Verdict::Accepted
+    }
+
+    #[inline(always)]
+    pub(super) fn boot_with_lent_clock(
+        &mut self,
+        boot: impl FnOnce(&Self) -> Result<Runner<S>, RunnerError>,
+    ) -> Result<Runner<S>, RunnerError> {
+        if !S::Clock::SELECTED {
+            return boot(self);
+        }
+        let Some(sample) = self
+            .launch_clock()
+            .and_then(|clock| clock.before_open.as_mut())
+        else {
+            return boot(self);
+        };
+        // The first settle reads the launch instant. Transfer the live closure only after boot.
+        use exact_runner::time::{launching_with, Launch};
+        let launch = Launch {
+            clock: Some(clock_sample_or_zero(sample())),
+            ..Launch::NONE
+        };
+        let mut runner = launching_with(launch, || boot(self))?;
+        let clock = self.launch_clock().expect("selected boot clock");
+        let sample = clock.before_open.take().expect("retained boot clock");
+        // The host leases the deadline after Open, so capture retires no boot arm.
+        runner.set_live_clock(Some(clock.capture_sample(sample)));
+        Ok(runner)
+    }
+
+    #[inline(always)]
+    fn launch_clock(&mut self) -> Option<&mut ClockArm> {
+        self.replies.as_mut()?.clock.arm_mut()
     }
 
     #[inline]

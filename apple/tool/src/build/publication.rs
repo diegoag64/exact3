@@ -2,6 +2,50 @@
 use super::*;
 use exact_session_host::{BuildInput, BuildRecord};
 
+pub(super) fn add_launch_sources(
+    sources: &mut Vec<PathBuf>,
+    out: &Path,
+    options: Options,
+    launch_marks: bool,
+    audit_launch: Option<&Path>,
+) -> Result<()> {
+    if options.reference {
+        let hooks = swift_hooks::launch_hooks(false, false, false);
+        fs::write(out.join("Links.swift"), hooks).map_err(|e| e.to_string())?;
+        sources.push(out.join("Links.swift"));
+    }
+    if launch_marks {
+        sources.push(root().join("apple/development/LaunchObservation.swift"));
+    }
+    if let Some(audit) = audit_launch {
+        if !options.simulator || !launch_marks {
+            return Err(
+                "a launch audit requires a simulator development app with transport".into(),
+            );
+        }
+        sources.push(audit.to_path_buf());
+    }
+    Ok(())
+}
+
+#[doc(hidden)]
+pub fn build_app_with_launch_audit(
+    options: Options,
+    app: &str,
+    source: &Path,
+    audit: &Path,
+) -> Result<Product> {
+    app_product_at(
+        options,
+        (app, source),
+        true,
+        false,
+        None,
+        BuildAction::LinkWithLaunchAudit(audit),
+        None,
+    )
+}
+
 #[derive(Serialize)]
 #[serde(transparent)]
 pub struct Publication {
@@ -156,4 +200,36 @@ pub(super) fn launch_link(manifest: &serde_json::Value) -> Result<bool> {
             .as_bool()
             .ok_or_else(|| "apple.launchLink must be true or false; use false to opt out".into())
     })
+}
+
+pub fn outcome(product: &Product) -> Result<Outcome> {
+    let mut outcome = Outcome::new(
+        serde_json::to_value(product).unwrap(),
+        "The Apple bundle is linked.",
+    );
+    for path in [
+        product.executable.clone(),
+        product.bundle.join("Info.plist"),
+        product.bundle.parent().unwrap().join("link.map"),
+    ] {
+        outcome.artifacts.push(artifact(&path)?);
+    }
+    let plan = product.bundle.join("hello.plan");
+    if plan.exists() {
+        outcome.artifacts.push(artifact(&plan)?);
+    }
+    Ok(outcome)
+}
+
+pub(super) fn directory_bytes(path: &Path) -> Result<u64> {
+    let mut bytes = 0;
+    for entry in fs::read_dir(path).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        bytes += if entry.path().is_dir() {
+            directory_bytes(&entry.path())?
+        } else {
+            entry.metadata().map_err(|e| e.to_string())?.len()
+        };
+    }
+    Ok(bytes)
 }

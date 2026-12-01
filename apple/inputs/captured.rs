@@ -38,6 +38,16 @@ pub unsafe extern "C" fn exact_links_create() -> *mut c_void {
 }
 
 /// # Safety
+/// Transfer the returned registry once to the session constructor and open its URL.
+#[cfg(not(exact_apple_canvas))]
+#[no_mangle]
+pub unsafe extern "C" fn exact_links_create_deferred() -> *mut c_void {
+    let mut links = ArchiveRegistry::core();
+    links.open_at_creation = false;
+    links.into_raw()
+}
+
+/// # Safety
 /// Selection belongs to this captured archive and is live and exclusive.
 #[cfg(not(exact_apple_canvas))]
 #[no_mangle]
@@ -54,9 +64,9 @@ pub unsafe extern "C" fn exact_links_list_seek(raw: *mut c_void) {
 }
 
 #[cfg(not(exact_apple_canvas))]
-fn create<S: Answering>(engine: Result<Calling<S>, String>) -> *mut c_void {
+fn create<S: Answering>(engine: Result<Calling<S>, String>, open: bool) -> *mut c_void {
     let session = engine
-        .and_then(Session::prepared::<true>)
+        .and_then(|engine| Session::prepare(engine, open))
         .unwrap_or_else(Session::failed);
     Box::into_raw(Box::new(session)).cast()
 }
@@ -154,7 +164,7 @@ pub fn lend<E: Deadlines>(session: &mut Session<E>, now: Now) -> bool {
         match e.engine.live_clock(Box::new(move || unsafe { now() })) {
             Verdict::Accepted => Ok(()),
             v => Err(format!(
-                "live clock {v:?}; lend the clock after the session opens"
+                "live clock {v:?}; select a live clock when building the session"
             )),
         }
     });
@@ -323,9 +333,10 @@ macro_rules! constructors {
                 measure: $measure,
                 links: *mut c_void,
             ) -> *mut c_void {
+                let open = (*links.cast::<Registry<Source>>()).open_at_creation;
                 create($factory::<Source, $scroll>(
                     (bytes, len), id, Viewport { width, height, font }, measure, links,
-                )$(.and_then($select))?)
+                )$(.and_then($select))?, open)
             }
         )+
     };
@@ -630,6 +641,7 @@ pub(crate) mod dialogs {
                 measure: $measure,
                 links: *mut c_void,
             ) -> *mut c_void {
+                let open = (*links.cast::<ArchiveRegistry>()).open_at_creation;
                 create(
                     $factory::<SelectedSource<{ !cfg!(feature = "shown-archive") }, true>, $scroll>(
                         (bytes, len),
@@ -639,6 +651,7 @@ pub(crate) mod dialogs {
                         links,
                     )
                     .and_then(select_dialog_carrier),
+                    open,
                 )
             }
         };

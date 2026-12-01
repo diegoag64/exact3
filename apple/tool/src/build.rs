@@ -160,9 +160,11 @@ mod paths;
 use paths::{list_fixtures, source_paths};
 pub mod prebuilt;
 mod publication;
+pub use publication::build_app_with_launch_audit;
 mod swift_hooks;
 pub use paths::build_scroll_only_automation_seed;
-use publication::{launch_link, plist};
+pub use publication::outcome;
+use publication::{directory_bytes, launch_link, plist};
 pub mod resident;
 mod vectors;
 pub fn build_resident(session: &str, out: &Path) -> Result<resident::Publication> {
@@ -240,6 +242,7 @@ const FIELD_SUBMIT_KEY: &str = "ExactFieldSubmit";
 enum BuildAction<'a> {
     Compile,
     Link,
+    LinkWithLaunchAudit(&'a Path),
     LinkImageFieldProbe,
     LinkScrollOnlyAutomationSeed,
     RecordSwift(&'a mut String),
@@ -507,6 +510,11 @@ fn build_at(
         .map_err(|error| error.to_string())?;
     }
     let mut sources = vec![root().join("apple/swift/App.swift")];
+    let mut launch_marks = false;
+    let audit_launch = match action {
+        BuildAction::LinkWithLaunchAudit(source) => Some(source),
+        _ => None,
+    };
     if let Some(((plan, map), bytes, vector_data)) = compiled {
         vectors = vector_data.is_some();
         if let Some(bytes) = vector_data {
@@ -901,6 +909,10 @@ fn build_at(
         };
         has_acceptance = hooks.has_acceptance();
         hooks.emit(&mut registry);
+        let launch_transport = transport && resident.is_none() && !plan.fetches.is_empty();
+        launch_marks = development && launch_transport;
+        registry +=
+            &swift_hooks::launch_hooks(launch_marks, audit_launch.is_some(), launch_transport);
         fs::write(out.join("Links.h"), header).map_err(|e| e.to_string())?;
         fs::write(out.join("Links.swift"), registry).map_err(|e| e.to_string())?;
         sources.push(out.join("Links.swift"));
@@ -990,6 +1002,7 @@ fn build_at(
     } else {
         sources.push(root().join("apple/swift/Reference.swift"));
     }
+    publication::add_launch_sources(&mut sources, &out, options, launch_marks, audit_launch)?;
     let bridge = if reference {
         "#include \"Clock.h\"\n"
     } else {
@@ -1198,6 +1211,8 @@ fn build_at(
             sources.push(root().join("apple/swift/AppliedTree.swift"));
         }
         args.extend(strings(SWIFT_OBSERVATION));
+    }
+    if simulator || notes_checks || launch_marks {
         let mut clock = strings(&[
             "--sdk",
             sdk_name,
@@ -1312,6 +1327,12 @@ fn build_at(
             );
         }
     }
+    // The deferred registry entry is private to standalone app construction.
+    if !reference && resident.is_none() {
+        for argument in ["-unexported_symbol", "_exact_links_create_deferred"] {
+            args.extend(strings(&["-Xlinker", argument]));
+        }
+    }
     args.extend(strings(SWIFT_FRAMEWORKS));
     args.push("-liconv".into());
     // LLP 1177.013: re-read on a new OS/device; withdraw below 15 ms paired saving,
@@ -1376,6 +1397,7 @@ fn build_at(
         ),
         ("--open-own-url", holds("--open-own-url"), development),
         ("ownURL", holds("ownURL"), development),
+        ("org.exact.launch", holds("org.exact.launch"), launch_marks),
         (
             sites_symbol.as_str(),
             sites_linked,
@@ -1457,38 +1479,6 @@ fn build_at(
     )
     .map_err(|e| e.to_string())?;
     Ok(Some(product))
-}
-
-pub fn outcome(product: &Product) -> Result<Outcome> {
-    let mut outcome = Outcome::new(
-        serde_json::to_value(product).unwrap(),
-        "The Apple bundle is linked.",
-    );
-    for path in [
-        product.executable.clone(),
-        product.bundle.join("Info.plist"),
-        product.bundle.parent().unwrap().join("link.map"),
-    ] {
-        outcome.artifacts.push(artifact(&path)?);
-    }
-    let plan = product.bundle.join("hello.plan");
-    if plan.exists() {
-        outcome.artifacts.push(artifact(&plan)?);
-    }
-    Ok(outcome)
-}
-
-fn directory_bytes(path: &Path) -> Result<u64> {
-    let mut bytes = 0;
-    for entry in fs::read_dir(path).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        bytes += if entry.path().is_dir() {
-            directory_bytes(&entry.path())?
-        } else {
-            entry.metadata().map_err(|e| e.to_string())?.len()
-        };
-    }
-    Ok(bytes)
 }
 
 #[path = "../../transport/build.rs"]

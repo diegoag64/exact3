@@ -8,16 +8,18 @@ final class WireNotes {
   let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
   init(_ host: SessionView, _ origin: String) {
     self.host = host
-    guard let session = host.session else {
-      preconditionFailure("wire notes requires a booted session")
-    }
-    carrier = URLCarrier(session: session, queue: .main, changed: { [weak host] in host?.take() })
-    carrier.origin = origin
-    carrier.install()
     #if TRANSPORT
-      host.transport?.close()
-      host.transport = TransportOwner(carrier)
+      let owner = TransportOwner()
+      host.installTransport(owner)
+      carrier = owner.carrier
+    #else
+      guard let session = host.session else {
+        preconditionFailure("wire notes requires a booted session")
+      }
+      carrier = URLCarrier(session: session, queue: .main, changed: { [weak host] in host?.take() })
+      carrier.install()
     #endif
+    carrier.origin = origin
   }
   deinit { carrier.close() }
   func drive(_ step: [String: Any], _ index: Int, _ done: @escaping ([String: Any]) -> Void) {

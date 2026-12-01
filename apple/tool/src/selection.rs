@@ -280,9 +280,10 @@ fn required_rows(required: &exact_engine_interim::Links) -> Vec<&'static str> {
     apple_links!(select).into_iter().flatten().collect()
 }
 fn emit(selected: &[&str], accessible: bool) -> Result<(String, String)> {
-    let mut header = "void *exact_links_create(void);\n".to_string();
+    let mut header =
+        "void *exact_links_create(void);\nvoid *exact_links_create_deferred(void);\n".to_string();
     let mut swift =
-        "import UIKit\nfunc appLinks() -> UnsafeMutableRawPointer {\n    let links = exact_links_create()!\n"
+        "import UIKit\nfunc appLinks(_ openAtCreation: Bool = true) -> UnsafeMutableRawPointer {\n    let links = (openAtCreation ? exact_links_create() : exact_links_create_deferred())!\n"
             .to_string();
     let mut receipts = false;
     for name in selected {

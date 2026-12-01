@@ -4,7 +4,7 @@ final class SessionView: UIView {
   let identity: UInt64
   let label = UILabel()
   private var laidOut: CGFloat = 0
-  init(frame: CGRect, identity: UInt64) {
+  init(frame: CGRect, identity: UInt64, openAtCreation: Bool = true) {
     self.identity = identity
     super.init(frame: frame)
     backgroundColor = .systemBackground
@@ -17,7 +17,7 @@ final class SessionView: UIView {
     addSubview(label)
   }
   required init?(coder: NSCoder) { fatalError("create a reference view with a viewport") }
-  func open(_ location: String) {}
+  func open(_ location: String, launching: Bool = false) {}
   func dispose() { label.removeFromSuperview() }
   // A hand-built screen lays its label out again when its size or text size changes.
   func resize(_ frame: CGRect) -> Bool {

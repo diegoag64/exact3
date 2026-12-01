@@ -102,36 +102,101 @@ fn resident_names_app_owned_swift_before_building() {
 #[test]
 #[ignore = "stamps and launches the resident iOS host in interactive mode on an available simulator"]
 fn resident_interactive_launches_and_presents() {
-    use exact_apple_tool::{build, interactive, simulator};
+    use exact_apple_tool::{
+        build, interactive,
+        simulator::{self, Seen, Simulator},
+    };
+    use std::time::{Duration, Instant};
+
     build::prebuild_resident().unwrap();
     let out = root().join(format!(
         "target/prebuilt-interactive-{}",
         std::process::id()
     ));
-    let _ = std::fs::remove_dir_all(&out);
     let publication =
         Resident::launch("dev-interactive", &out, &root().join("apps/hello")).unwrap();
-    let sims = interactive::list_available().unwrap();
-    let empty = std::collections::BTreeSet::new();
-    let sim = match interactive::select_simulator(&sims, None, &empty, None) {
-        interactive::Selection::Chosen { device, .. } => device,
-        interactive::Selection::Ambiguous(mut list) => list.remove(0),
-        interactive::Selection::NotFound(msg) => panic!("no simulator available: {msg}"),
+    let mut device = Simulator::named(&format!("interactive-{}", std::process::id())).unwrap();
+    let pin = simulator::pin();
+    let sim = interactive::HumanSimulator {
+        udid: device.id.clone(),
+        name: "Interactive fixture".into(),
+        runtime: pin.runtime.into(),
+        state: "Booted".into(),
+        device_type: pin.device_type.into(),
     };
-    std::env::set_var("EXACT_SHOW_SIMULATOR", "0");
-    interactive::boot_and_raise(&sim).unwrap();
+    let events = device.events().unwrap();
     let pid = interactive::launch_interactive(&sim, &publication, "exact3:///")
         .unwrap()
-        .expect("simctl launch returned a PID");
-    std::thread::sleep(std::time::Duration::from_millis(800));
-    let alive = std::process::Command::new("/bin/kill")
-        .args(["-0", &pid.to_string()])
-        .status()
-        .is_ok_and(|s| s.success());
-    let _ = simulator::simctl(&["terminate", &sim.udid, &publication.identifier]);
+        .expect("interactive launch returned a PID");
+    let until = Instant::now() + Duration::from_secs(15);
+    let presented = loop {
+        match events.next(until, "resident interactive frame") {
+            Ok(Seen::App(row, source)) if source as u32 == pid && row["event"] == "handled" => {
+                break Ok(row);
+            }
+            Ok(_) => {}
+            Err(error) => break Err(error),
+        }
+    };
+    simulator::simctl(&["terminate", &sim.udid, &publication.identifier]).unwrap();
+    device.delete().unwrap();
     drop(publication);
-    let _ = std::fs::remove_dir_all(&out);
-    assert!(alive, "interactive resident process {pid} exited early");
+    std::fs::remove_dir_all(&out).unwrap();
+    let presented = presented.unwrap();
+    let session = &presented["sessions"][0];
+    assert!(
+        session["revision"].as_u64().unwrap_or_default() > 0,
+        "{session}"
+    );
+    assert_eq!(session["refusal"], "", "{session}");
+}
+
+#[test]
+#[ignore = "reads the development resident launch without standalone transport marks"]
+fn resident_launch_omits_the_standalone_record() {
+    use exact_apple_tool::{
+        build,
+        simulator::{Seen, Simulator},
+    };
+    use std::time::{Duration, Instant};
+
+    build::prebuild_resident().unwrap();
+    let out = root().join(format!(
+        "target/prebuilt-launch-record-{}",
+        std::process::id()
+    ));
+    let publication =
+        Resident::launch("dev-interactive", &out, &root().join("apps/notes")).unwrap();
+    let mut device = Simulator::named(&format!("interactive-{}", std::process::id())).unwrap();
+    device.install(&publication).unwrap();
+    let events = device.events().unwrap();
+    let (tree, pid) = device
+        .launch(
+            &publication,
+            "resident-launch.json",
+            &["--interactive", "--url", "exact3:///"],
+        )
+        .unwrap();
+    let session = &tree["sessions"][0];
+    assert!(
+        session["revision"].as_u64().unwrap_or_default() > 0,
+        "{session}"
+    );
+    assert_eq!(session["refusal"], "", "{session}");
+    let until = Instant::now() + Duration::from_millis(400);
+    while let Ok(seen) = events.next(until, "unexpected launch record") {
+        if let Seen::App(row, source) = seen {
+            assert!(source != pid || row["event"] != "launch", "{row}");
+        }
+    }
+    eprintln!(
+        "resident interactive published revision {} with no launch record",
+        session["revision"]
+    );
+    device.stop(pid).unwrap();
+    device.delete().unwrap();
+    drop(publication);
+    std::fs::remove_dir_all(&out).unwrap();
 }
 
 #[path = "resident/stages.rs"]

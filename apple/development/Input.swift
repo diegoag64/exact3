@@ -12,13 +12,19 @@ func pointHits(_ view: UIView, in window: UIWindow?) -> Bool {
     return hit === view || hit.isDescendant(of: view)
 }
 #if RESIDENT
-final class HostWitness {
+  final class HostWitness {
+    private let path = argument("--host-witness")
     var count: UInt64 = 0
     init() { write() }
-    func delivered() { count += 1; write() }
-    private func write() {
-        guard let path = argument("--host-witness") else { fatalError("pass --host-witness") }
-        do { try String(count).write(toFile: path, atomically: true, encoding: .utf8) } catch { fatalError("write UIKit witness: \(error)") }
+    func delivered() {
+      count += 1
+      write()
     }
-}
+    private func write() {
+      guard let path else { return }
+      do { try String(count).write(toFile: path, atomically: true, encoding: .utf8) } catch {
+        fatalError("write UIKit witness: \(error)")
+      }
+    }
+  }
 #endif

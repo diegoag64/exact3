@@ -57,14 +57,41 @@ pub(super) struct SwiftHooks {
 /// The Swift function a host calls to create its session. A session keeps its turn
 /// records when `keepTurnRecords` says so; a resident's constructor does that itself.
 pub(super) fn create_app_session(create: &str, measure: &str, resident: bool) -> String {
-    let keep = if resident {
-        ""
+    let (links, keep) = if resident {
+        ("appLinks()", "")
     } else {
-        "if let made { keepTurnRecords(made) }; "
+        (
+            "appLinks(openAtCreation)",
+            "if let made { keepTurnRecords(made) }; ",
+        )
     };
     format!(
-        "func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: Float, _ h: Float, _ font: Float) -> UnsafeMutableRawPointer? {{ let made = {create}(b,n,id,w,h,font,{measure},appLinks()); {keep}return made }}\n"
+        "func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: Float, _ h: Float, _ font: Float, _ openAtCreation: Bool = true) -> UnsafeMutableRawPointer? {{ let made = {create}(b,n,id,w,h,font,{measure},{links}); {keep}return made }}\n"
     )
+}
+
+pub(super) fn launch_hooks(marks: bool, audit: bool, transport: bool) -> String {
+    let mut out = String::from("import UIKit\n");
+    if !marks {
+        let screen = if transport {
+            "TransportScreen"
+        } else {
+            "UIViewController"
+        };
+        let _ = writeln!(out, "typealias LaunchScreen = {screen}");
+        out += r#"typealias LaunchAppDelegate = UIResponder
+@inline(__always) func observeLaunchCommit(_ view: SessionView, _ revision: UInt64) {}
+"#;
+    } else if !audit {
+        out += "@inline(__always) func readLaunchAudit(_ view: SessionView) {}\n";
+    }
+    if !transport {
+        out += r#"@inline(__always) func prepareAppTransport(_ screen: ScreenController) {}
+@inline(__always) func installAppTransport(_ screen: ScreenController, _ view: SessionView) {}
+@inline(__always) func pumpAppTransport(_ view: SessionView) {}
+"#;
+    }
+    out
 }
 
 impl SwiftHooks {
@@ -419,7 +446,12 @@ impl SwiftHooks {
             if self.captured_input_acceptance {
                 out.push_str("    if CommandLine.arguments.contains(\"--captured-inputs-suite\") { return false }\n");
             }
-            out.push_str("    return !CommandLine.arguments.contains(\"--notes-suite\")\n");
+            let attach = if self.notes_acceptance {
+                "!CommandLine.arguments.contains(\"--notes-suite\")"
+            } else {
+                "true"
+            };
+            let _ = writeln!(out, "    return {attach}");
             out.push_str("  }\n");
         }
         if self.has_acceptance() {

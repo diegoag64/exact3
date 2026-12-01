@@ -54,8 +54,16 @@ impl<S: Answering> ImageSession<S> {
         id: u64,
         engine: impl FnOnce() -> Result<Calling<S>, String>,
     ) -> Result<Self, String> {
-        let base = match engine().and_then(Session::prepared::<OPEN>) {
-            Err(error) if OPEN => Session::failed(error),
+        Self::build_with_open(id, engine, OPEN.then_some(true))
+    }
+
+    fn build_with_open(
+        id: u64,
+        engine: impl FnOnce() -> Result<Calling<S>, String>,
+        open: Option<bool>,
+    ) -> Result<Self, String> {
+        let base = match engine().and_then(|engine| Session::prepare(engine, open == Some(true))) {
+            Err(error) if open.is_some() => Session::failed(error),
             result => result?,
         };
         Ok(Self {

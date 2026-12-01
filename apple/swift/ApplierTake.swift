@@ -192,6 +192,7 @@ extension SessionView {
       #endif
       return
     }
+    observeLaunchCommit(self, revision.header.revision)
     syncTestIdentifiers(session)
     captureViewportFrame(revision.header.revision)
     #if DIALOG_COMMANDS && DEVELOPMENT

@@ -18,7 +18,8 @@ macro_rules! constructor {
             measure: $measure,
             links: *mut c_void,
         ) -> *mut c_void {
-            SelectedSession::build::<true>(id, || {
+            let open = (*links.cast::<exact_apple_session::links::Registry<Source>>()).open_at_creation;
+            SelectedSession::build_with_open(id, || {
                 captured::$factory::<Source, $scroll>(
                     (bytes, len),
                     id,
@@ -30,7 +31,7 @@ macro_rules! constructor {
                     measure,
                     links,
                 )$(.and_then($select))?
-            })
+            }, Some(open))
             .map_or(ptr::null_mut(), ImageSession::into_raw)
         }
     };

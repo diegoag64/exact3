@@ -219,7 +219,7 @@ pub fn run(seed: &str, device: &Simulator) -> Result<(usize, Duration), String> 
         let mut redirect = server.accept("/notes");
         write!(redirect,"HTTP/1.1 302 Found\r\nLocation: {}/stolen\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",destination.origin).unwrap();
         drop(redirect);
-        let unadmitted=destination.contacted();
+        let unadmitted = destination.contacted();
         step(
             &mut host,
             json!({"await":true,"unadmitted":unadmitted,"reply":{"to":0,"failed":"redirect"}}),

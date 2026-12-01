@@ -16,6 +16,9 @@ final class SceneAdmissionObserver {
     private var restoringPortrait = false
     private var scrolled = false
     private var reopened = false
+  #if VIEWPORT
+    private var embedded = false
+  #endif
     private weak var presentation: UIViewController?
 #if DEVELOPMENT
     private var scopeReads = 0
@@ -30,6 +33,22 @@ final class SceneAdmissionObserver {
     func read(_ observer: FrameObserver, _ controller: ScreenController, _ name: String) -> Bool {
         guard CommandLine.arguments.contains("--scene-admission") else { return false }
         guard let window = controller.view.window else { return true }
+    #if VIEWPORT
+      if CommandLine.arguments.contains("--refused-embed"), !embedded,
+        let current = controller.sessions.first
+      {
+        embedded = true
+        controller.sessions.removeFirst()
+        current.dispose()
+        current.removeFromSuperview()
+        let session = SessionView(frame: current.frame, identity: current.identity)
+        controller.sessions.append(session)
+        controller.view.addSubview(session)
+        session.open("exact3:///missing")
+        observer.ticks = 0
+        return true
+      }
+    #endif
 #if DEVELOPMENT && COLOUR_SCOPES
         if controller.sessions.first?.seeded("scheme-window") == true {
             window.overrideUserInterfaceStyle = .dark
