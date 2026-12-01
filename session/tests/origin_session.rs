@@ -111,6 +111,126 @@ fn a_note_added_in_one_session_is_there_in_the_next() {
     second.call(Op::Close).expect("the second session ends");
 }
 
+struct Resident(std::process::Child);
+
+impl Resident {
+    fn start(app: &Path, dir: &Path) -> (Self, Client) {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+
+        let mut resident = Self(
+            Command::new(support::exact_binary())
+                .arg("--session")
+                .args([app, dir])
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let mut ready = String::new();
+        BufReader::new(resident.0.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        assert_eq!(ready.trim(), "ready");
+        let client = Client::connect(dir).unwrap();
+        assert!(matches!(
+            client.call(Op::Open("/".into())),
+            Ok(Answer::Opened(_))
+        ));
+        shown(&client, "ready", "Ready");
+        println!("resident {} started", resident.0.id());
+        (resident, client)
+    }
+
+    fn close(&mut self, client: &Client) {
+        assert!(matches!(client.call(Op::Close), Ok(Answer::Closed(_))));
+        assert!(self.0.wait().unwrap().success());
+    }
+}
+
+impl Drop for Resident {
+    fn drop(&mut self) {
+        if matches!(self.0.try_wait(), Ok(None)) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+fn data_files(data: &Path, label: &str) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    let mut dirs = vec![data.to_owned()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                files.insert(
+                    path.strip_prefix(data).unwrap().to_owned(),
+                    std::fs::read(path).unwrap(),
+                );
+            }
+        }
+    }
+    let listing: Vec<_> = files
+        .iter()
+        .map(|(path, bytes)| (path, bytes.len()))
+        .collect();
+    println!("{label}: {listing:?}");
+    files
+}
+
+#[test]
+fn origin_notes_rows_survive_process_death_and_orderly_close() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let scratch = Scratch::new("origin-process");
+    for stop in ["killed", "closed"] {
+        let app = scratch.0.join(stop);
+        exact_session::copy_app(&fixture(), &app).unwrap();
+        let contract = app.join("app.contract");
+        let source = std::fs::read_to_string(&contract).unwrap();
+        let source = source
+            .replace("  state draft", "  state submitted = false\n  state draft")
+            .replace(
+                "    write notes.add",
+                "    submitted = true\n    write added = notes.add",
+            )
+            .replace(
+                "      if current(notes)",
+                "      if submitted and not pending(added) and not failed(added)\n        text \"Saved\" testId=\"saved\"\n      if current(notes)",
+            );
+        std::fs::write(contract, source).unwrap();
+        let data = app.join(".exact/data");
+        let dir = exact_session::default_dir(&app).unwrap();
+        let (mut first, client) = Resident::start(&app, &dir);
+        data_files(&data, &format!("{stop}: first start"));
+        add(&client, "kept across restart");
+        shown(&client, "saved", "Saved");
+        if stop == "killed" {
+            first.0.kill().unwrap();
+            assert_eq!(first.0.wait().unwrap().signal(), Some(9));
+        } else {
+            first.close(&client);
+        }
+        let before = data_files(&data, &format!("{stop}: before restart"));
+        let (mut second, client) = Resident::start(&app, &dir);
+        shows(&client, "kept across restart");
+        let after = data_files(&data, &format!("{stop}: second start"));
+        assert_eq!(
+            before.get(Path::new("selector")),
+            after.get(Path::new("selector"))
+        );
+        let changed: std::collections::BTreeSet<_> = before
+            .keys()
+            .chain(after.keys())
+            .filter(|path| before.get(*path) != after.get(*path))
+            .collect();
+        println!("{stop}: changed across restart: {changed:?}");
+        second.close(&client);
+    }
+}
+
 /// The session's start for `app` in `<scratch>/<name>` with `data`, refused or not.
 fn started(scratch: &Scratch, name: &str, app: &Path, data: Option<PathBuf>) -> Result<(), String> {
     let hosts = exact_session::Hosts::default();

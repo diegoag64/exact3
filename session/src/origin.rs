@@ -44,6 +44,8 @@ use exact_engine_origin_development::Development;
 use exact_partition_writer::{Answer, NotPosted, Posted, Report, Start, Worker};
 use exact_plan::collection::CollectionPlan;
 use exact_runner::runner::Draws;
+use exact_store_api::Refusal as ByteRefusal;
+use exact_store_file_host::{collection_partition, NativeDirectory};
 
 /// What a remake of an origin session, and every journal replay on one, answers.
 pub(crate) const NO_REMAKE: &str =
@@ -167,6 +169,11 @@ pub(crate) fn launch<D: Door>(
     launch_compiled(inbox, tell, app, compiled, data, door)
 }
 
+pub(super) fn collection_directory(app_id: &str, name: &str) -> impl FnOnce() -> NativeDirectory {
+    let partition = collection_partition(app_id, name);
+    move || NativeDirectory::new(partition, Default::default())
+}
+
 /// [`launch`] of the app as `compiled`.
 pub(crate) fn launch_compiled<D: Door>(
     inbox: &mpsc::Receiver<Msg>,
@@ -203,19 +210,46 @@ pub(crate) fn launch_compiled<D: Door>(
             ))
         }
     }
-    let refused = |why: exact_partition_writer::Refused| {
+    let cannot_open = |reason: &str| {
         format!(
-            "the collection `{name}` cannot open {}: {why}",
+            "the collection `{name}` cannot open {}: {reason}",
             path.display()
         )
     };
+    let refused = |why: exact_partition_writer::Refused| {
+        let reason = match why {
+            exact_partition_writer::Refused::Store(ByteRefusal::DifferentStoreKind { found }) => {
+                format!(
+                    "the directory holds {found}. This build keeps collections in Exact's store. \
+                     Move or remove the directory to start with no development rows."
+                )
+            }
+            exact_partition_writer::Refused::Store(ByteRefusal::DifferentPartition) => format!(
+                "its rows were written under another app id or collection name than \
+                 `{app_id}` / `{name}`. To open them, restore the id and name they were written \
+                 under. To start with no development rows, move the directory aside."
+            ),
+            exact_partition_writer::Refused::Store(ByteRefusal::Busy) => {
+                "another session holds the directory open. End that session before opening it here."
+                    .to_owned()
+            }
+            _ => why.to_string(),
+        };
+        cannot_open(&reason)
+    };
     let start = Start {
-        directory: || exact_store_sqlite::SqliteDirectory,
+        directory: collection_directory(&app_id, &name),
         path: path.clone(),
         schema: D::schema(&compiled.plan, &app_id)?,
         app_id: app_id.clone(),
         name: name.clone(),
     };
+    if path.is_file() {
+        return Err(cannot_open("the data path is a file. Provide a directory."));
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| cannot_open(&error.to_string()))?;
+    }
     let (send, reports) = mpsc::channel();
     #[cfg(test)]
     let answers = (send.clone(), tell.clone());

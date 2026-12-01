@@ -8,6 +8,8 @@
 //! The seeds: a relaunch over another directory, whose window is empty, and an engine
 //! opened on the envelope's plan alone, refused by name.
 
+#![cfg(unix)]
+
 use exact_collection_door::{CollectionKind, Collections};
 use exact_engine_api::{
     Acknowledgement, Answered, Engine, Event, Metrics, Node, Platform, Question, Verdict,
@@ -18,6 +20,7 @@ use exact_partition_writer::{Answer, Posted, Report, Start, Worker};
 use exact_plan::collection::{Admission, CollectionPlan};
 use exact_plan::Value;
 use exact_runner::runner::Draws;
+use exact_store_file_host::{collection_partition, NativeDirectory};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Condvar, Mutex};
@@ -102,12 +105,14 @@ impl Host {
     fn launch(envelope: &[u8], path: &Path, open: Open, draws: Draws) -> Result<Self, String> {
         let opened = CollectionPlan::decode(envelope, Admission::Open).unwrap();
         let app_id = opened.plan().app_id.clone();
+        let name = opened.declaration().name.clone();
+        let partition = collection_partition(&app_id, &name);
         let start = Start {
-            directory: || exact_store_sqlite::SqliteDirectory,
+            directory: move || NativeDirectory::new(partition, Default::default()),
             path: path.to_owned(),
             schema: exact_engine_origin::descriptor(&opened, &app_id)?,
             app_id: app_id.clone(),
-            name: opened.declaration().name.clone(),
+            name,
         };
         let (send, reports) = mpsc::channel();
         let signal = Arc::new(Signal::default());

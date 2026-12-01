@@ -185,22 +185,51 @@ fn a_catalog_that_knows_the_shape_by_its_type_id_is_refused() {
     );
 }
 
-/// Each file under `dir`, by its path there, and its bytes.
-pub(super) fn files(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+#[derive(Debug, Eq, PartialEq)]
+pub(super) enum Entry {
+    Directory,
+    File(Vec<u8>),
+    Symlink(PathBuf),
+    Other(std::fs::FileType),
+}
+
+pub(super) type Files = std::collections::BTreeMap<PathBuf, Entry>;
+
+/// Every entry under a scratch parent, with names relative to that parent.
+pub(super) fn files(dir: &Path) -> Files {
     let mut files = std::collections::BTreeMap::new();
     let mut dirs = vec![dir.to_owned()];
     while let Some(at) = dirs.pop() {
         for entry in std::fs::read_dir(&at).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                dirs.push(path);
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let kind = entry.file_type().unwrap();
+            let contents = if kind.is_dir() {
+                dirs.push(path.clone());
+                Entry::Directory
+            } else if kind.is_file() {
+                Entry::File(std::fs::read(&path).unwrap())
+            } else if kind.is_symlink() {
+                Entry::Symlink(std::fs::read_link(&path).unwrap())
             } else {
-                let bytes = std::fs::read(&path).unwrap();
-                files.insert(path.strip_prefix(dir).unwrap().to_owned(), bytes);
-            }
+                Entry::Other(kind)
+            };
+            files.insert(path.strip_prefix(dir).unwrap().to_owned(), contents);
         }
     }
     files
+}
+
+pub(super) fn assert_files(dir: &Path, before: &Files) {
+    let after = files(dir);
+    assert_eq!(
+        after.keys().collect::<Vec<_>>(),
+        before.keys().collect::<Vec<_>>(),
+        "directory entries changed"
+    );
+    for (name, entry) in &after {
+        assert!(entry == &before[name], "{} changed", name.display());
+    }
 }
 
 /// Whether a later start reads `rows` from `files`, a data directory as [`files`] took it:
@@ -208,16 +237,19 @@ pub(super) fn files(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> 
 /// still admits the declaration that wrote them. A copy, because a start may write.
 fn rows_and_catalog_kept(
     app: &Path,
-    files: &std::collections::BTreeMap<PathBuf, Vec<u8>>,
+    leaf: &std::ffi::OsStr,
+    files: &Files,
     rows: &[&str],
 ) -> Result<(), String> {
     let copy = tempfile::tempdir().unwrap();
-    let data = copy.path().canonicalize().unwrap();
-    for (name, bytes) in files {
-        let path = data.join(name);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, bytes).unwrap();
+    for (name, entry) in files {
+        if let Entry::File(bytes) = entry {
+            let path = copy.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
     }
+    let data = copy.path().join(leaf);
     let started = launched_at(app, &data, Counting)?;
     let titles: Vec<_> = started.window().into_iter().map(|(_, t)| t).collect();
     if titles == rows {
@@ -228,14 +260,14 @@ fn rows_and_catalog_kept(
 }
 
 /// Rows written under `dev.exact.notes`, then a start under `dev.exact.notes2` with the
-/// same source: refused naming both ids and the directory, saying whose rows they are, with
-/// no advice to delete them. Then a start under the first id with another shape: the
+/// same source: refused with the requested identity and how to open the rows.
+/// Then a start under the first id with another shape: the
 /// shape's sentence. Neither refused start changes the rows or the catalog, and the rows
 /// are shown under the first id again.
 #[test]
 fn a_changed_app_id_is_not_called_a_changed_shape() {
-    let data = tempfile::tempdir().unwrap();
-    let data = data.path().canonicalize().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let data = scratch.path().join("data");
     let base = app_with(BASE);
     let manifest = base.path().join("app.json");
     let first_id = std::fs::read_to_string(&manifest).unwrap();
@@ -244,33 +276,30 @@ fn a_changed_app_id_is_not_called_a_changed_shape() {
     first.add("kept");
     first.settle();
     drop(first);
+    let before = files(scratch.path());
     let second_id = first_id.replace("\"dev.exact.notes\"", "\"dev.exact.notes2\"");
     std::fs::write(&manifest, second_id).unwrap();
     let other_app = launched_at(base.path(), &data, Counting).map(drop);
-    let after = files(&data);
+    assert_files(scratch.path(), &before);
     std::fs::write(&manifest, &first_id).unwrap();
     let shape = app_with(&edited(EDITS[2].1));
     let other_shape = launched_at(shape.path(), &data, Counting).map(drop);
-    let last = files(&data);
+    let last = files(scratch.path());
     let at = data.display();
     let whose = format!(
-        "the rows in `{at}` are the collection `notes` of the app with id `dev.exact.notes`, \
-         and this app's id is `dev.exact.notes2`: to open them, state `dev.exact.notes` as \
-         `app.id` in `{}`",
-        manifest.display()
+        "the collection `notes` cannot open {at}: its rows were written under another app id \
+         or collection name than `dev.exact.notes2` / `notes`. To open them, restore the id and \
+         name they were written under. To start with no development rows, move the directory aside."
     );
     assert_eq!(other_app, Err(whose), "another app's id");
-    assert!(
-        !other_app.unwrap_err().contains("delete"),
-        "no advice to delete"
-    );
     assert_eq!(
         other_shape,
         Err(refused(&data)),
         "another shape, the same id"
     );
-    let kept = |files| rows_and_catalog_kept(base.path(), files, &["kept"]);
-    assert_eq!(kept(&after), Ok(()), "another app");
+    let kept =
+        |files| rows_and_catalog_kept(base.path(), data.file_name().unwrap(), files, &["kept"]);
+    assert_eq!(kept(&before), Ok(()), "another app");
     assert_eq!(kept(&last), Ok(()), "another shape");
     // The seed: a directory that holds no rows starts, and is told from one that kept them.
     let empty = kept(&Default::default());

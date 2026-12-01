@@ -269,6 +269,8 @@ pub fn store_refusal(error: StoreRefusal) -> Refusal {
         }
         #[cfg(not(target_arch = "wasm32"))]
         StoreRefusal::DifferentStoreKind { .. } => Refusal::IncompatibleStore,
+        #[cfg(not(target_arch = "wasm32"))]
+        StoreRefusal::DifferentPartition => Refusal::IncompatibleStore,
         StoreRefusal::HostFailure(_) => Refusal::HostFailure,
         StoreRefusal::BatchOutOfBounds | StoreRefusal::CannotRecover(_) => {
             Refusal::IncompatibleStore

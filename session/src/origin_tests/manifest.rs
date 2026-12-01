@@ -81,14 +81,14 @@ fn a_generated_manifest_that_names_another_id_is_refused() {
     std::fs::create_dir(app.join(".shells")).unwrap();
     std::fs::write(app.join(".shells/app.json"), manifest("dev.exact.a")).unwrap();
     std::fs::write(app.join("app.json"), manifest("dev.exact.a")).unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let data = data.path().canonicalize().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let data = scratch.path().join("data");
     let mut first = launched_at(app, &data, Counting).unwrap();
     first.add("under a");
     first.settle();
     drop(first);
     std::fs::write(app.join("app.json"), manifest("dev.exact.b")).unwrap();
-    let before = super::shape::files(&data);
+    let before = super::shape::files(scratch.path());
     let started = launched_at(app, &data, Counting).map(drop);
     let generated = app.join(".shells/app.json");
     let refusal = format!(
@@ -98,7 +98,7 @@ fn a_generated_manifest_that_names_another_id_is_refused() {
         generated.display()
     );
     assert_eq!(started, Err(refusal));
-    assert_eq!(super::shape::files(&data), before, "nothing is opened");
+    super::shape::assert_files(scratch.path(), &before);
 }
 
 /// A plain app, its authored and generated manifests naming two ids, starts as on `main`:
@@ -128,11 +128,10 @@ fn a_plain_app_starts_whatever_its_generated_manifest_names() {
 }
 
 /// Rows under `dev.exact.a`, its authored and generated manifests both then changed to
-/// `dev.exact.b`: the refusal names the stored collection and both files. Following it,
-/// `dev.exact.a` stated in both, the start opens the rows; stated in the authored file
-/// alone, it is the generated file's refusal instead.
+/// `dev.exact.b`: the partition refuses the other id. Restoring `dev.exact.a` in both
+/// opens the rows. Restoring it in the authored file alone leaves the manifests in conflict.
 #[test]
-fn the_other_apps_remedy_names_each_file_that_states_the_id_and_following_it_opens_the_rows() {
+fn restoring_the_app_id_in_both_manifests_opens_its_rows() {
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path();
     exact_session_copy(app);
@@ -143,23 +142,23 @@ fn the_other_apps_remedy_names_each_file_that_states_the_id_and_following_it_ope
         std::fs::write(&generated, manifest(id)).unwrap();
     };
     state("dev.exact.a");
-    let data = tempfile::tempdir().unwrap();
-    let data = data.path().canonicalize().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let data = scratch.path().join("data");
     let mut first = launched_at(app, &data, Counting).unwrap();
     first.add("under a");
     first.settle();
     drop(first);
     state("dev.exact.b");
+    let before = super::shape::files(scratch.path());
     let refused = launched_at(app, &data, Counting).map(drop);
     let whose = format!(
-        "the rows in `{}` are the collection `notes` of the app with id `dev.exact.a`, and \
-         this app's id is `dev.exact.b`: to open them, state `dev.exact.a` as `app.id` in \
-         `{}` and `{}`",
-        data.display(),
-        authored.display(),
-        generated.display()
+        "the collection `notes` cannot open {}: its rows were written under another app id \
+         or collection name than `dev.exact.b` / `notes`. To open them, restore the id and \
+         name they were written under. To start with no development rows, move the directory aside.",
+        data.display()
     );
     assert_eq!(refused, Err(whose));
+    super::shape::assert_files(scratch.path(), &before);
     std::fs::write(&authored, manifest("dev.exact.a")).unwrap();
     let half = launched_at(app, &data, Counting).map(drop).unwrap_err();
     assert!(half.contains("make both state one id"), "{half}");

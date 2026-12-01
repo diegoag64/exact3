@@ -52,6 +52,8 @@ pub enum Refusal {
     DifferentStoreKind {
         found: StoreKind,
     },
+    #[cfg(not(target_arch = "wasm32"))]
+    DifferentPartition,
     CannotRecover(String),
 }
 
@@ -108,6 +110,8 @@ impl fmt::Display for Refusal {
                     "Directory holds {found}. Open it with that kind of store."
                 )
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::DifferentPartition => f.write_str("the directory holds another partition"),
             Self::CannotRecover(reason) => write!(f, "store cannot recover: {reason}"),
         }
     }

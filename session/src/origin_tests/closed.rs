@@ -409,7 +409,7 @@ impl Served {
     }
 
     /// Close; the reply's count, how long the close took, and what the door saw of its end.
-    fn close(self) -> (Option<u64>, Duration, Option<Waited>) {
+    fn close(&self) -> (Option<u64>, Duration, Option<Waited>) {
         self.gate.arm(|_| {});
         let began = Instant::now();
         let closed = self.client.call(Op::Close);

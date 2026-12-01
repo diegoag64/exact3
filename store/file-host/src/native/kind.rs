@@ -10,21 +10,13 @@ use std::{
 
 const DATABASE: &str = "store.sqlite";
 const STAGED_DATABASE: &str = "store.sqlite-new";
+const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
 
 fn absent(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
     )
-}
-
-fn present(path: &Path) -> Result<bool, Refusal> {
-    names::tally(path, names::Op::Length);
-    match fs::symlink_metadata(path) {
-        Ok(_) => Ok(true),
-        Err(error) if absent(&error) => Ok(false),
-        Err(error) => Err(host_error(error)),
-    }
 }
 
 fn prefix<const N: usize>(path: &Path, exact: bool) -> Result<Option<[u8; N]>, Refusal> {
@@ -50,9 +42,13 @@ fn prefix<const N: usize>(path: &Path, exact: bool) -> Result<Option<[u8; N]>, R
     }
 }
 
+fn database(path: &Path) -> Result<bool, Refusal> {
+    Ok(prefix::<16>(path, false)?.as_ref() == Some(SQLITE_HEADER))
+}
+
 fn staged_database(path: &Path) -> Result<bool, Refusal> {
     Ok(prefix::<72>(path, false)?
-        .is_some_and(|bytes| bytes.starts_with(b"SQLite format 3\0") && &bytes[68..72] == b"EXST"))
+        .is_some_and(|bytes| bytes.starts_with(SQLITE_HEADER) && &bytes[68..72] == b"EXST"))
 }
 
 fn checked_header(
@@ -101,7 +97,7 @@ pub(super) fn before_native(dir: &Path, names: &mut Names) -> Result<(), Refusal
             }
         });
     }
-    if present(&dir.join(DATABASE))? || staged_database(&dir.join(STAGED_DATABASE))? {
+    if database(&dir.join(DATABASE))? || staged_database(&dir.join(STAGED_DATABASE))? {
         return Err(Refusal::DifferentStoreKind {
             found: StoreKind::Sqlite,
         });
@@ -141,7 +137,11 @@ fn incarnation(path: &Path) -> Result<bool, Refusal> {
     Ok(false)
 }
 
-fn evidence(dir: &Path, native_names: bool, database: bool) -> Result<Option<StoreKind>, Refusal> {
+fn evidence(
+    dir: &Path,
+    native_names: bool,
+    check_database: bool,
+) -> Result<Option<StoreKind>, Refusal> {
     names::tally(dir, names::Op::Listing);
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -152,8 +152,9 @@ fn evidence(dir: &Path, native_names: bool, database: bool) -> Result<Option<Sto
         let entry = entry.map_err(host_error)?;
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        if database
-            && (name == DATABASE || (name == STAGED_DATABASE && staged_database(&entry.path())?))
+        if check_database
+            && ((name == DATABASE && database(&entry.path())?)
+                || (name == STAGED_DATABASE && staged_database(&entry.path())?))
         {
             return Ok(Some(StoreKind::Sqlite));
         }

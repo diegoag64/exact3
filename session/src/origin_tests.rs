@@ -4,7 +4,7 @@
 //! an end that does not wait for its posts. The counted law runs through the product's own
 //! loop (`served`).
 
-use super::origin::{launch, Collected, Door};
+use super::origin::{collection_directory, launch, Collected, Door};
 use super::*;
 use exact_collection_api::{Row, Value as Field};
 use exact_collection_door::{
@@ -21,6 +21,7 @@ pub(super) mod closed;
 mod declared;
 mod given_back;
 mod manifest;
+mod native;
 mod served;
 mod shape;
 
@@ -209,7 +210,7 @@ fn seeded(rows: usize) -> tempfile::TempDir {
         name: "notes",
     };
     let path = dir.path().canonicalize().unwrap();
-    let directory = exact_store_sqlite::SqliteDirectory;
+    let directory = collection_directory(APP, "notes")();
     let mut writer = Writer::launch(directory, &path, partition).unwrap();
     let writer_epoch = writer.epoch();
     let mut run = |op| {

@@ -172,6 +172,48 @@ fn partition_creation_refuses_reserved_names_before_file_operations() {
 }
 
 #[test]
+fn a_failed_partition_rename_removes_only_its_own_empty_stage() {
+    for (next, present) in [(true, false), (false, false), (true, true), (false, true)] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("p");
+        let staged = root.path().join("p.stage");
+        let missing = Path::new("missing");
+        std::os::unix::fs::symlink(missing, &path).unwrap();
+        if present {
+            fs::create_dir(&staged).unwrap();
+        }
+        let entries = || {
+            let mut entries: Vec<_> = fs::read_dir(root.path())
+                .unwrap()
+                .map(|entry| {
+                    let entry = entry.unwrap();
+                    (entry.file_name(), entry.file_type().unwrap())
+                })
+                .collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            entries
+        };
+        let before = entries();
+        let host = NativeDirectory::new(7, Default::default());
+        let result = if next {
+            host.open_next(&path).map(drop)
+        } else {
+            host.create(&path, 0, 1).map(drop)
+        };
+        assert!(matches!(result, Err(Refusal::HostFailure(_))), "{result:?}");
+        assert_eq!(
+            entries(),
+            before,
+            "open_next: {next}, stage present: {present}"
+        );
+        assert_eq!(fs::read_link(&path).unwrap(), missing);
+        if present {
+            assert!(listing(&staged).is_empty());
+        }
+    }
+}
+
+#[test]
 fn partition_creation_preserves_a_finished_store_at_the_staged_name() {
     for (next, present) in [(true, false), (false, false), (true, true), (false, true)] {
         let root = tempfile::tempdir().unwrap();

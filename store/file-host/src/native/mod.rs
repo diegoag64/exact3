@@ -111,6 +111,41 @@ fn staging(path: &Path) -> Result<PathBuf, Refusal> {
     name.push(".stage");
     Ok(path.with_file_name(name))
 }
+/// The format 2 partition number for an app's declared collection (LLP 1172.026.004.002.001 §2).
+pub fn collection_partition(app_id: &str, name: &str) -> u128 {
+    const OFFSET: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
+    (app_id.len() as u64)
+        .to_le_bytes()
+        .into_iter()
+        .chain(app_id.bytes())
+        .chain(name.bytes())
+        .fold(OFFSET, |hash, byte| {
+            (hash ^ u128::from(byte)).wrapping_mul(PRIME)
+        })
+}
+
+#[cfg(test)]
+#[test]
+fn collection_partition_numbers_are_stable() {
+    for (app_id, name, partition) in [
+        ("ab", "c", 0x9d02_0e9e_1102_7818_fb18_412f_eec0_e229),
+        ("a", "bc", 0x6d3e_75ca_aaa3_db56_85a0_7607_0ad3_b8a4),
+        (
+            "com.exact.notes",
+            "notes",
+            0x66fc_01dd_a574_f972_67b9_54e9_4598_5aba,
+        ),
+        ("é", "筆記", 0xf4a8_4990_1326_d6ec_0214_4ce0_9437_98c9),
+    ] {
+        assert_eq!(
+            collection_partition(app_id, name),
+            partition,
+            "changing collection_partition makes every existing store refuse to open ({app_id:?}, {name:?})"
+        );
+    }
+}
+
 pub struct NativeDirectory {
     partition: u128,
     options: Options,
@@ -316,7 +351,7 @@ impl NativeDirectory {
         };
         let s = read_selector(&bytes)?;
         if s.partition != self.partition {
-            return Err(damage("selector names a different partition"));
+            return Err(Refusal::DifferentPartition);
         }
         Ok(Some(s))
     }
@@ -393,8 +428,14 @@ impl NativeDirectory {
             kind::before_native(&staged, &mut names)?;
             self.resumable(&staged, &mut names)?;
         }
-        exact_store_files::NativeNames::rename(&mut names, &staged, &path.to_owned())
-            .map_err(host_error)?;
+        if let Err(error) =
+            exact_store_files::NativeNames::rename(&mut names, &staged, &path.to_owned())
+        {
+            if !present {
+                let _ = names.rmdir(&staged);
+            }
+            return Err(host_error(error));
+        }
         Ok((lease, true))
     }
 
