@@ -3221,7 +3221,7 @@ dependencies = [
  "exact-session-host",
  "exact-session-host-interim",
  "exact-session-web",
- "exact-store-file-host",
+ "exact-store-sqlite",
  "exact-studio",
  "exact-style",
  "exact-style-api",

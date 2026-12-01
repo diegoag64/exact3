@@ -207,7 +207,7 @@ pub(crate) fn launch_compiled<D: Door>(
         )
     };
     let start = Start {
-        directory: exact_store_file_host::Directory::default,
+        directory: || exact_store_sqlite::SqliteDirectory,
         path: path.clone(),
         schema: D::schema(&compiled.plan, &app_id)?,
         app_id: app_id.clone(),

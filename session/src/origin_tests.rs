@@ -209,7 +209,7 @@ fn seeded(rows: usize) -> tempfile::TempDir {
         name: "notes",
     };
     let path = dir.path().canonicalize().unwrap();
-    let directory = exact_store_file_host::Directory::default();
+    let directory = exact_store_sqlite::SqliteDirectory;
     let mut writer = Writer::launch(directory, &path, partition).unwrap();
     let writer_epoch = writer.epoch();
     let mut run = |op| {

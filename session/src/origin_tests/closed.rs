@@ -970,7 +970,8 @@ fn a_close_during_a_start_that_never_finished_is_refused_as_closed() {
     let data = tempfile::tempdir().unwrap();
     let path = data.path().canonicalize().unwrap();
     let scratch = tempfile::tempdir().unwrap();
-    let dir = scratch.path().join("s");
+    // Canonical before the start makes it: the socket's name is a digest of the path.
+    let dir = scratch.path().canonicalize().unwrap().join("s");
     let (go, wait) = mpsc::channel::<()>();
     let starting = {
         let dir = dir.clone();
