@@ -1167,3 +1167,4 @@
 {"command":"prepare: bun game/scripts/optimizer.mjs --install\ncheck: env GAME_COPIES=ship CARGO_BUILD_JOBS=4 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 bun test game/starter/ship.test.mjs","seconds":401.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"bun test game/dev/tests/line.test.mjs","seconds":5.504,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"bun test game/dev/tests/new.test.mjs game/dev/tests/place.test.mjs","seconds":4.848,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-greybox","seconds":0.493,"build_seconds":0.0,"evidence":"apportioned"}

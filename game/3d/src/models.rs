@@ -522,6 +522,7 @@ impl Solids {
     pub(crate) fn moving_models<M: Moving>(self, assets: ModelAssets<M>) -> Solids<M> {
         let Self {
             lamps,
+            glows,
             models,
             shapes,
             materials,
@@ -540,6 +541,7 @@ impl Solids {
         assert!(models.is_none(), "M-pool: attach one model catalogue");
         let mut solids = Solids::<M> {
             lamps,
+            glows,
             models: None,
             shapes,
             materials,

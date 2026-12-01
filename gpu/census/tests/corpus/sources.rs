@@ -95,6 +95,9 @@ pub fn paths(m: &Module) -> String {
                         "3d/src/model_sampling.wgsl",
                     ]);
                 }
+                if v.get(3) == Some(&1) {
+                    paths.extend(["3d/src/glow.rs", "core/src/sampling.rs"]);
+                }
             }
             other => panic!("identify shader sources for {other}"),
         }

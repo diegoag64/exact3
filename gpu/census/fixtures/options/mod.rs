@@ -46,27 +46,34 @@ pub fn enumerate(census: &mut Census) {
         );
     }
     // Solids alone, panes, or an attached model catalogue.
+    // Glows join every other choice; a glowing case's name adds `-1`.
     for cascades in 0..=cascades {
         for clustered in [false, true] {
             for mode in 0..3 {
-                let mut solids = Solids::new();
-                solids.shape(Shape::plane(1., 1.));
-                if cascades > 0 {
-                    solids.shadows(Shadows::new().cascades(cascades).size(16));
+                for glowing in [false, true] {
+                    let mut solids = Solids::new();
+                    solids.shape(Shape::plane(1., 1.));
+                    if cascades > 0 {
+                        solids.shadows(Shadows::new().cascades(cascades).size(16));
+                    }
+                    if clustered {
+                        solids.lamps();
+                    }
+                    if glowing {
+                        solids.glows();
+                    }
+                    if mode == 1 {
+                        solids.panes();
+                    }
+                    if mode == 2 {
+                        solids.models(model_assets_of(&[]).unwrap());
+                    }
+                    let glow = if glowing { "-1" } else { "" };
+                    census.producer(
+                        &format!("solids-{cascades}-{}-{mode}{glow}", u8::from(clustered)),
+                        solids,
+                    );
                 }
-                if clustered {
-                    solids.lamps();
-                }
-                if mode == 1 {
-                    solids.panes();
-                }
-                if mode == 2 {
-                    solids.models(model_assets_of(&[]).unwrap());
-                }
-                census.producer(
-                    &format!("solids-{cascades}-{}-{mode}", u8::from(clustered)),
-                    solids,
-                );
             }
         }
     }

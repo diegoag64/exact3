@@ -482,6 +482,7 @@ const ALLOWANCES = {
   'cairn-stable': [29696, `${STABLE}, the spatial physics' free tumble and its sweep, and ${JOINED}, and ${ARRIVAL}, and ${SWEEP}, and ${POSE}`],
   'host-count-nightly': [1024, `${ARRIVAL}, and ${ADMITTED}, and ${CROP}, and ${POSE}`],
   'starter-2d-stable': [9216, STABLE],
+  'greybox-stable': [12288, `${STABLE}, and ${POSE}`],
 };
 const recordOf = row => row.total + row.grow.reduce((n, g) => n + g.bytes, 0);
 async function recordedPages() {
@@ -842,7 +843,7 @@ describe('delivery JavaScript bundling and minification', () => {
       'package.json',
       'game/web/build.mjs', 'game/web/bun-pin.mjs', 'game/web/bundler-pin.mjs', 'game/web/store.mjs', 'game/web/plain.mjs',
       'game/web/build-ledger.mjs', 'game/web/development-scan.mjs',
-      'game/web/pages.mjs',
+      'game/web/pages.mjs', 'game/web/device-seams.mjs',
       'game/dev/place.mjs',
       'game/web/head.mjs',
       'game/post/tests/linked.mjs',

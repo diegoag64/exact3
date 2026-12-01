@@ -25,7 +25,7 @@ export const sourcePathFlags = sysroot => [[homedir(), '/home'], [resolve('.'), 
 import { pageWasm } from '../scripts/artifact.mjs';
 import { optimizeWasm, OPTIMIZER_VERSION, resolveOptimizer } from '../scripts/optimizer.mjs';
 export { optimizeWasm, OPTIMIZER_VERSION, assertOptimizerVersion } from '../scripts/optimizer.mjs';
-import { assertNoDeviceRules } from './tests/devices.mjs';
+import { assertDeviceExports, assertNoDeviceRules } from './tests/devices.mjs';
 const named = 'fix: pass --toolchain stable or --toolchain nightly-YYYY-MM-DD, or set EXACT_GAME_WEB_TOOLCHAIN to one';
 export function selectToolchain(argv, env) {
   const at = argv.indexOf('--toolchain');
@@ -140,7 +140,7 @@ export const refusalSources = game => [
   ['game/store/src/lending.rs', 1], ['game/store/src/refusal.rs', 6], ['game/core/src/scratch.rs', 1], ['game/core/src/present/scopes.rs', 5], ['game/core/src/content.rs', 10], ['game/scene/src/refusal.rs', 18], ['game/input/src/refusal.rs', 3], ['game/input/src/errors.rs', 8], ['game/mesh/src/refusal.rs', 1],
   ['game/core/src/save/migration.rs', 1], ['game/render-core/src/lit.rs', 2],
   ['game/core/src/development.rs', 2],
-  ...(game.store ? [['game/durable/src/refusal.rs', 4]] : []),
+  ...(game.store ? [['game/durable/src/refusal.rs', 4]] : []), ...(game.devices ? [['game/session/src/devices.rs', 9]] : []),
   ...(game.refusals ? [[join(game.dir, game.refusals.file), game.refusals.count]] : []), ['game/audio/src/refusal.rs', 33],
 ];
 export const refusalCheckSources = game => refusalSources({ ...game, store: game.store ?? {} });
@@ -355,8 +355,9 @@ export function assertCompilerLinks(bytes, { game, kind, sidecar = {}, heard = f
   assertKindCeilings(kinds, mixer ? {} : game.allowances?.[kind]);
   assertNothingDescriptive(names, bytes);
   assertNoDevelopmentLooks(bytes);
-  assertNoDeviceRules(game.name, names);
+  if (!game.devices || mixer) assertNoDeviceRules(game.name, names);
   if (mixer) return;
+  assertDeviceExports(game, WebAssembly.Module.exports(new WebAssembly.Module(bytes)).map(e => e.name));
   assertOneCallDriver(names);
   if (!WebAssembly.Module.exports(new WebAssembly.Module(bytes)).some(e => e.name === 'bridge_new')) assertNoPublicationCode(names);
   if (!Object.values(sidecar).some(name => name.startsWith(POST_LISTS))) assertNoPost(names, bytes);
@@ -426,7 +427,7 @@ export async function build(argv = process.argv) {
     const lines = (await readFile(`game/web/${file}`, 'utf8')).trimEnd().split('\n').length;
     if (file.endsWith('.rs')) rustLines += lines;
     else if (file === 'build-ledger.mjs') assert(lines <= 90, 'ledger source ceiling: 90 lines');
-    else if (file === 'pages.mjs') assert(lines <= 118, `page description reader ceiling with the Bun pin and the refusal of two pages of one name: ${lines}/118 lines`);
+    else if (file === 'pages.mjs') assert(lines <= 118 + 4, `page description reader ceiling with the Bun pin and the refusal of two pages of one name, and 4 lines for a page played by its bindings: ${lines}/${118 + 4} lines`);
     else if (file === 'plain.mjs') { assert(lines <= 50, `plain conversion ceiling: ${lines}/50`); shippedJsLines += lines; }
     else if (file === 'head.mjs') assert(lines <= 100, `the head's reader ceiling: ${lines}/${100} lines`);
     else if (file === 'bun-pin.mjs' || file === 'bundler-pin.mjs') assert(lines <= 15, `a pin guard's ceiling: ${file} ${lines}/15 lines`);
@@ -436,7 +437,8 @@ export async function build(argv = process.argv) {
   }
   const count = async file => (await readFile(`game/web/${file}`, 'utf8')).trimEnd().split('\n').length;
   // The host's suspension union, its gesture gate's retries and sound's closing of a context whose worklet fails add 2 host lines and 6 shipped lines; this explanation is 1 build line.
-  assert(await count('embed.mjs') <= 150 && await count('host.mjs') + await count('worker.mjs') <= 488 + 2, 'embedding source ceiling');
+  // A page played by its game's own bindings adds 5 host and worker lines: the seams its device events and rebinding fill.
+  assert(await count('embed.mjs') <= 150 && await count('host.mjs') + await count('worker.mjs') <= 488 + 2 + 5, 'embedding source ceiling');
   const publicationRust = await Promise.all(['core/src/publish.rs', 'session/src/publications.rs', 'web/src/bridge.rs'].map(async path => (await readFile(`game/${path}`, 'utf8')).split(/\n#\[cfg\((?:test|all\(test, debug_assertions\))\)\]\nmod /)[0].split('\n').length));
   assert(publicationRust.reduce((a, b) => a + b, 0) <= 711, 'publication production Rust ceiling: 590 + 90 lines, and 31 for names in a sorted list so a page links no hash table');
   const jsLines = shippedJsLines + buildJsLines;
@@ -448,7 +450,10 @@ export async function build(argv = process.argv) {
   // The maker runs with this Bun when the baker would find no inputs. The asset walk and the baker’s refusal report add 14 build lines.
   // The store's refusals of a hold through a fallback add 3 build lines: a marker for each piece of each of its rows, its note, and this explanation.
   // A game's own directory as the place a build reads and writes (LLP 1183.009 O4) adds 2 build lines: its import and this explanation; the place is game/dev/place.mjs. The proof's hooks, which `export!` expands in the proof's build alone (O1), add 29 Rust lines, 14 of them past the ceiling: a macro for each build with its statement, the scenario crate's name there, and the call, each after everything a delivery links so that no line a delivery names moves. The refusal of the proof's exports where a module's exports are first read adds 1 build line.
-  const ceilings = [946 + 685 + 120 + 120 + 14, 402 + 175 + 45 + 236 + 21 + 35 + 3 + 86 + 215 + 1 + 6 + 1 + 28 + 27 + 14 + 9 + 7 + 3 + 6 + 2, 511 + 9 + 5 + 4 + 5 + 6 + 45 + 1 + 1 + 8 - 1 + 1 + 6 + 6 + 2 + 6 + 40 + 1 + 10 + 4 + 16 + 3 + 1 + 6 + 14 + 3 + 2 + 1];
+  // A page played by its game's own bindings adds Rust 118 (the shell's device half), 49 shipped script lines (its seams and their module) and 3 build lines (its exports' check and this explanation).
+  // Its controls' actions held by the device rules and its rebinding's refusals with their fix add Rust 13; its pointer's buttons read from each event, one pointer admitted at a time, key ups owed and kept for a page's controls, and its key target kept from the worker add 24 shipped script lines; this explanation is 1 build line.
+  // A page with no device rules gives up each device seam's whole line, so its scripts are byte for byte what they were without the seams: 2 shipped script lines; this explanation is 1 build line.
+  const ceilings = [946 + 685 + 120 + 120 + 14 + 118 + 13, 402 + 175 + 45 + 236 + 21 + 35 + 3 + 86 + 215 + 1 + 6 + 1 + 28 + 27 + 14 + 9 + 7 + 3 + 6 + 2 + 49 + 24 + 2, 511 + 9 + 5 + 4 + 5 + 6 + 45 + 1 + 1 + 8 - 1 + 1 + 6 + 6 + 2 + 6 + 40 + 1 + 10 + 4 + 16 + 3 + 1 + 6 + 14 + 3 + 2 + 1 + 3 + 1 + 1];
   assert(rustLines <= ceilings[0] && shippedJsLines <= ceilings[1] && buildJsLines <= ceilings[2], `source ceiling: Rust ${rustLines}/${ceilings[0]}, shipped JS ${shippedJsLines}/${ceilings[1]}, build.mjs ${buildJsLines}/${ceilings[2]}`);
   assertToolchainsAgree(await readFile('loop/tables/units/engine-game-miri.toml', 'utf8'), await readFile('tools/browser/cargo-check.mjs', 'utf8'));
   const markers = [...deliveryRefusalMarkers, ...storeRefusalMarkers(await readFile('game/store/src/refusal.rs', 'utf8')), ...(game.refusals?.marker ? [[`${game.name} refusal`, game.refusals.marker]] : [])];
@@ -483,7 +488,7 @@ export async function build(argv = process.argv) {
   const flags = [...sourcePathFlags(sysroot), ...place.remap, ...(toolchain.nightly ? NIGHTLY_RUSTC : [])];
   const env = { ...base, CARGO_ENCODED_RUSTFLAGS: flags.join('\x1f'), CARGO_TARGET_DIR: resolve(target), CARGO_PROFILE_RELEASE_STRIP: 'debuginfo', CARGO_PROFILE_RELEASE_OPT_LEVEL: 'z' };
   const { soundCfg } = await import('./tests/heard.mjs');
-  const cfg = { 'one-session': 'web_seed_sessions', 'raise-unwritten': 'exact_render_seed_unwritten', 'cap-unwritten': 'exact_cap_seed_unwritten', 'hook-drops-payload': 'web_seed_drop_payload', 'delivery-linked': 'web_seed_linked', 'proof-exported': 'exact_architecture', 'post-picture': 'exact_post_seed', 'bloom-linked': 'exact_post_seed_bloom', 'digest-unchecked': 'web_seed_digest_unchecked', 'rebuild-gate-open': 'web_seed_rebuild_gate_open', 'unlit-post': 'plant_life_seed_unlit', 'crop-late': 'plant_life_seed_crop_late' }[seed] ?? (soundCfg[seed] && `exact_sound_seed="${soundCfg[seed]}"`);
+  const cfg = { 'one-session': 'web_seed_sessions', 'raise-unwritten': 'exact_render_seed_unwritten', 'cap-unwritten': 'exact_cap_seed_unwritten', 'hook-drops-payload': 'web_seed_drop_payload', 'delivery-linked': 'web_seed_linked', 'proof-exported': 'exact_architecture', 'post-picture': 'exact_post_seed', 'bloom-linked': 'exact_post_seed_bloom', 'digest-unchecked': 'web_seed_digest_unchecked', 'rebuild-gate-open': 'web_seed_rebuild_gate_open', 'unlit-post': 'plant_life_seed_unlit', 'crop-late': 'plant_life_seed_crop_late', 'glow-dropped': 'greybox_seed_glow_dropped' }[seed] ?? (soundCfg[seed] && `exact_sound_seed="${soundCfg[seed]}"`);
   if (cfg) env.CARGO_ENCODED_RUSTFLAGS += `\x1f--cfg=${cfg}`;
   const schemaEnv = cfg ? { ...native, CARGO_ENCODED_RUSTFLAGS: `--cfg=${cfg}`, CARGO_TARGET_DIR: resolve(place.scratch, 'web-seeded-native') } : native;
   const speed = (process.env.EXACT_GAME_WEB_SPEED ?? '').split(',').filter(Boolean).map(p => p.split(':'));
@@ -548,7 +553,7 @@ export async function build(argv = process.argv) {
     for (const name of await runtimeAssets(cache, '')) if (name !== 'memo' && name !== '.lock') await copyFile(join(cache, name), join(dist, 'assets', name));
   }
   if (!development) assertNoNames(wasm, sidecar, game.namesHeld?.[toolchain.kind] ?? []);
-  const messages = protocolOf(JSON.parse(await readFile('game/web/messages.json', 'utf8')), [...(heard ? ['sound'] : []), ...(bridge ? ['bridge'] : []), ...(game.away ? ['away'] : []), ...(development && game.looks ? ['looks'] : []), ...(development ? ['development'] : [])]);
+  const messages = protocolOf(JSON.parse(await readFile('game/web/messages.json', 'utf8')), [...(heard ? ['sound'] : []), ...(bridge ? ['bridge'] : []), ...(game.away ? ['away'] : []), ...(game.devices ? ['devices'] : []), ...(development && game.looks ? ['looks'] : []), ...(development ? ['development'] : [])]);
   const protocol = rows => `// Generated from messages.json.\nexport const messages = ${JSON.stringify(rows)};\n`;
   const tables = await Promise.all(refusalSources(game).map(async ([path, n]) => refusalTable(await readFile(path, 'utf8'), n)));
   const refusals = Object.assign({}, ...tables);

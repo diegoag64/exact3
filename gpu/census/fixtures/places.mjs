@@ -27,6 +27,9 @@ export const places = {
   // one-texel atlas.
   'fixtures/wharf cdylib': { wharf: 'bridge' },
   'fixtures/cairn cdylib': { cairn: 'bridge' },
+  // Grey box: lit solids that glow, under the lit post.
+  'fixtures/greybox cdylib': { greybox: 'greybox' },
+  'fixtures/greybox bin:exact-game-greybox': { 'native-greybox': 'greybox' },
   'guide lib': { guide: 'guide', 'native-guide': 'guide' },
   'native example:default-entry': { 'native-default-entry': 'bridge' },
   'native example:drift': { 'native-drift': 'drift' },
@@ -67,6 +70,8 @@ export const notGames = ['fixtures/arena-shooter example:arena_pins', 'fixtures/
   'fixtures/wharf example:schema', 'fixtures/wharf example:wharf_hashes',
   'fixtures/wharf example:wharf_hashes_wasm', 'fixtures/cairn example:cairn_hashes',
   'fixtures/cairn example:cairn_hashes_wasm', 'fixtures/cairn example:schema',
+  'fixtures/greybox example:architecture_hash', 'fixtures/greybox example:schema',
+  'fixtures/greybox example:sounds',
   'starter/2d example:drive', 'starter/2d example:schema',
   'web cdylib', 'web/fixture example:kept', 'web/fixture example:refusal_probes',
   'web/fixture example:schema', 'web/sounding example:kept', 'web/sounding example:rollback',

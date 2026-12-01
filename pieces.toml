@@ -4131,6 +4131,15 @@ interface = "sync/device/src/lib.rs"
 ceiling = 415
 grow = [[1, "An apply the engine refuses as busy is the port's busy answer"]]
 
+# Grey box: a capsule on a grey field lights a beacon; the predecessor's first game, ported.
+
+[[piece]]
+path = "game/fixtures/greybox"
+check = "cargo test --manifest-path game/fixtures/greybox/Cargo.toml"
+seeded = "cargo test --manifest-path game/fixtures/greybox/Cargo.toml seeded_"
+interface = "game/fixtures/greybox/src/lib.rs"
+ceiling = 1300
+grow = []
 [[piece]]
 path = "sync/writer"
 check = "cargo test -p exact-sync-writer"

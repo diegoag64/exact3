@@ -3,6 +3,8 @@
 //! The world, its renderer, its views and its clock are the session's.
 #![deny(unsafe_code)]
 mod bridge;
+#[doc(hidden)]
+pub mod devices;
 mod exports;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod schema;

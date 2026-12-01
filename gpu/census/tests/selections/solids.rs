@@ -8,7 +8,7 @@ use exact_game_3d::{ModelAssets, Shadows, Shape, Solids, SolidsFault};
 use exact_game_asset::model_picture::CLASSES;
 use exact_game_asset::{Cells, Entry, Kind, Place, Sampling, Shelf, catalogue};
 
-pub const FAULTS: [SolidsFault; 45] = {
+pub const FAULTS: [SolidsFault; 47] = {
     use SolidsFault::*;
     [
         RewriteEachSync,
@@ -56,6 +56,8 @@ pub const FAULTS: [SolidsFault; 45] = {
         MetalUnread,
         StandInOnSpot,
         EmptyBatches,
+        GlowPhaseIgnored,
+        GlowTickLow,
     ]
 };
 
@@ -109,7 +111,9 @@ fn every_fault(f: SolidsFault) -> bool {
             | SolidsFault::StoodWithoutStandIn
             | SolidsFault::MetalUnread
             | SolidsFault::StandInOnSpot
-            | SolidsFault::EmptyBatches => false,
+            | SolidsFault::EmptyBatches
+            | SolidsFault::GlowPhaseIgnored
+            | SolidsFault::GlowTickLow => false,
         }
 }
 
@@ -233,9 +237,9 @@ fn a_catalogue_of_any_pools_records_one_selection_and_text() {
 
 /// The axes: cascades, lamps, panes, models (with or without a catalogue),
 /// animation (none, palettes, or palettes with sockets), the shadows' side, the
-/// fault and the lamp seed.
-fn axes() -> [usize; 8] {
-    [5, 2, 2, 2, 3, 2, 1 + 45, 1 + LAMP_SEED_COUNT]
+/// fault, the lamp seed, and glows.
+fn axes() -> [usize; 9] {
+    [5, 2, 2, 2, 3, 2, 1 + FAULTS.len(), 1 + LAMP_SEED_COUNT, 2]
 }
 
 pub fn family(groups: &mut Groups) {
@@ -256,6 +260,9 @@ pub fn family(groups: &mut Groups) {
             }
             if p[2] == 1 {
                 s.panes();
+            }
+            if p[8] == 1 {
+                s.glows();
             }
             #[cfg(debug_assertions)]
             if p[6] > 0 {
