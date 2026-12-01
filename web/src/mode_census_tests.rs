@@ -56,8 +56,18 @@ fn mode_binding_shape_census() {
             mut pins,
         ) = (0, 0, 0, 0, 0, 0, 0, 0);
         for path in &paths {
-            let Ok((raw, map)) = contract::compile_path_mapped_with_omissions(path, true) else {
-                continue;
+            // An origin collection source is read as its ported envelope's plan.
+            let (raw, map) = match contract::compile_path_mapped_with_omissions(path, true) {
+                Ok(compiled) => compiled,
+                Err(e) if e.id == "lower-collection-port" => {
+                    match contract::compile_path_ported(path) {
+                        Ok(contract::PortCompiled::Collection(app)) => {
+                            (app.plan.plan().clone(), app.map)
+                        }
+                        other => panic!("{}: {:?}", path.display(), other.map(|_| "ordinary")),
+                    }
+                }
+                Err(_) => continue,
             };
             accepted += 1;
             omitted += map.omitted_style_record_count();

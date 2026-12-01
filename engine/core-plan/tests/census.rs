@@ -51,12 +51,38 @@ fn write_row(ledger: &mut String, label: &str, counts: &Counts) {
     ledger.push('\n');
 }
 
+/// The apps this census does not read, each with why: an app with an origin collection,
+/// which the ordinary compile refuses for want of the collection port, runs on the origin
+/// engine, not the core. Each must still refuse by that id.
+const NAMED: &[(&str, &str)] = &[(
+    "notebook",
+    "an origin collection: the ordinary compile has no collection port and the core no origin engine",
+)];
+
+/// Leave out each app [`NAMED`] names, having seen its compile refuse by the port's id.
+fn named(root: &Path, dirs: &mut Vec<PathBuf>) {
+    for (app, why) in NAMED {
+        let at = dirs
+            .iter()
+            .position(|dir| dir.strip_prefix(root) == Ok(Path::new(app)));
+        let dir = dirs.remove(at.unwrap_or_else(|| panic!("{app}: named, and no such app")));
+        match contract::compile_path(&dir.join("app.contract")) {
+            Err(e) if e.id == "lower-collection-port" => println!("{app}: not read, {why}"),
+            other => panic!(
+                "{app}: named for the collection port, compiled {:?}",
+                other.err()
+            ),
+        }
+    }
+}
+
 fn census() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps");
     let schema = serde_json::from_str(include_str!("../../../plan/tables/format.json")).unwrap();
     let mut dirs = Vec::new();
     app_dirs(&root, &mut dirs);
     dirs.sort();
+    named(&root, &mut dirs);
     let mut corpus = BTreeMap::new();
     let mut expected = BTreeSet::new();
     let mut failures = Vec::new();

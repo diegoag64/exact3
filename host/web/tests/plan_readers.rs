@@ -1,4 +1,6 @@
-//! The generated decoder and the copied route reader read the same emitted plans.
+//! The generated decoder and the copied route reader read the same emitted plans. An app
+//! with an origin collection, which the ordinary compile refuses for want of the
+//! collection port, is read as the plan its ported envelope carries.
 
 use exact_plan::{builder::PlanBuilder, Plan, TypeKind};
 use std::{
@@ -61,13 +63,27 @@ fn every_public_app_plan_decodes_in_both_readers() {
     sources.sort();
     assert!(sources.len() >= 65, "retain the public app census");
 
-    let mut rust = 0;
+    let (mut rust, mut ported) = (0, 0);
     let mut plans = Vec::new();
     let mut failures = Vec::new();
     for source in &sources {
         let name = source.strip_prefix(&root).unwrap().display();
-        let (plan, _) = match contract::compile_path_all(source, false) {
-            Ok(compiled) => compiled,
+        let bytes = match contract::compile_path_all(source, false) {
+            Ok((plan, _)) => plan.encode(),
+            // An app with an origin collection: the plan its envelope carries.
+            Err(errors) if errors.len() == 1 && errors[0].id == "lower-collection-port" => {
+                match contract::compile_path_ported(source) {
+                    Ok(contract::PortCompiled::Collection(app)) => {
+                        ported += 1;
+                        app.plan.plan().encode()
+                    }
+                    other => {
+                        let other = other.map(|_| "an ordinary plan");
+                        failures.push(format!("{name}: the ported compile gives {other:?}"));
+                        continue;
+                    }
+                }
+            }
             Err(errors) => {
                 failures.extend(
                     errors
@@ -77,7 +93,6 @@ fn every_public_app_plan_decodes_in_both_readers() {
                 continue;
             }
         };
-        let bytes = plan.encode();
         match Plan::decode(&bytes) {
             Ok(_) => rust += 1,
             Err(error) => failures.push(format!("{name}: generated decoder: {error}")),
@@ -85,7 +100,7 @@ fn every_public_app_plan_decodes_in_both_readers() {
         plans.push((name.to_string(), bytes));
     }
     println!(
-        "{} public apps: {} emitted plans, {rust} decoded in Rust",
+        "{} public apps: {} emitted plans ({ported} from a ported envelope), {rust} decoded in Rust",
         sources.len(),
         plans.len()
     );

@@ -81,11 +81,27 @@ fn corpus_plans_admit_their_links() {
     let (mut compiled, mut refused, mut removals, mut completed, mut runtime_refused) =
         (0, 0, 0, 0, 0);
     let mut failures = vec![];
-    let mut interactions = 0;
+    let (mut interactions, mut ported) = (0, 0);
     let mut causes = std::collections::BTreeMap::new();
     for path in &files {
         let plan = match contract::compile_path(path) {
             Ok(p) => p,
+            // An origin collection's links are its envelope's plan's: the inner engine the
+            // origin engine runs is built over that plan.
+            Err(e) if e.id == "lower-collection-port" => {
+                match contract::compile_path_ported(path) {
+                    Ok(contract::PortCompiled::Collection(app)) => {
+                        ported += 1;
+                        app.plan.plan().clone()
+                    }
+                    other => {
+                        let other = other.map(|_| "an ordinary plan");
+                        failures.push(format!("{}: ported: {other:?}", path.display()));
+                        refused += 1;
+                        continue;
+                    }
+                }
+            }
             Err(_) => {
                 refused += 1;
                 continue;
@@ -144,7 +160,7 @@ fn corpus_plans_admit_their_links() {
             runtime_refused += 1;
         }
     }
-    println!("inputs {}, compiled {compiled}, compile refusals {refused}, removals {removals}, completed {completed}, runtime refusals {runtime_refused}, interactions {interactions}, causes {causes:?}", files.len());
+    println!("inputs {}, compiled {compiled} ({ported} ported), compile refusals {refused}, removals {removals}, completed {completed}, runtime refusals {runtime_refused}, interactions {interactions}, causes {causes:?}", files.len());
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert_eq!(compiled + refused, files.len());
     assert!(compiled > 0 && removals > 0);

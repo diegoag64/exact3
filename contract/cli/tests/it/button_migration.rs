@@ -162,6 +162,23 @@ fn every_app_and_corpus_compiles_and_the_button_migration_is_complete() {
             {
                 super::fmt::origin_collections::assert_port_refusal(&e);
             }
+            // An app with an origin collection: the ported compile's map.
+            Err(e) if e.id == "lower-collection-port" => {
+                match contract::compile_path_ported(path) {
+                    Ok(contract::PortCompiled::Collection(app)) => {
+                        compiled += 1;
+                        for (file, span) in app.map.button_migrations() {
+                            failures.push(format!(
+                                "{}:{}:{}: styled default button needs appearance=\"none\"",
+                                file.display(),
+                                span.line,
+                                span.col
+                            ));
+                        }
+                    }
+                    other => failures.push(format!("{}: {:?}", path.display(), other.map(|_| ()))),
+                }
+            }
             Err(e) => failures.push(e.to_string()),
         }
     }

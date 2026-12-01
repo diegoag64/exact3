@@ -177,6 +177,18 @@ pub fn apps(root: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(found)
 }
 
+/// The app's plan; for an app with an origin collection, which the ordinary compile
+/// refuses for want of the collection port, the plan its ported envelope carries.
+fn plan(path: &Path) -> Result<Plan, String> {
+    match contract::compile_path(path) {
+        Err(e) if e.id == "lower-collection-port" => match contract::compile_path_ported(path) {
+            Ok(contract::PortCompiled::Collection(app)) => Ok(app.plan.plan().clone()),
+            other => Err(format!("ported: {:?}", other.map(|_| "an ordinary plan"))),
+        },
+        other => other.map_err(|e| format!("{e:?}")),
+    }
+}
+
 pub fn reading(root: &Path) -> Result<Json, String> {
     let mut rows = Vec::new();
     let (mut boxes, mut before, mut after, mut refused) = (0, 0, 0, 0);
@@ -186,29 +198,26 @@ pub fn reading(root: &Path) -> Result<Json, String> {
             .map_err(|e| e.to_string())?
             .to_string_lossy()
             .to_string();
-        let measured = contract::compile_path(&app.join("app.contract"))
-            .map_err(|e| format!("{e:?}"))
-            .and_then(|p| {
-                let mut urls = Vec::new();
-                for r in p.routes.iter().filter(|r| !r.notfound) {
-                    let pattern = p.str(r.pattern);
-                    // Parameterized routes need real fixture data; never invent an id.
-                    if !pattern.contains(':') && !pattern.contains('*') {
-                        urls.push(pattern.to_string());
-                    }
+        let measured = plan(&app.join("app.contract")).and_then(|p| {
+            let mut urls = Vec::new();
+            for r in p.routes.iter().filter(|r| !r.notfound) {
+                let pattern = p.str(r.pattern);
+                // Parameterized routes need real fixture data; never invent an id.
+                if !pattern.contains(':') && !pattern.contains('*') {
+                    urls.push(pattern.to_string());
                 }
-                if urls.is_empty() {
-                    urls.push("/".into());
-                }
-                let mut reading = measure(p.clone(), &urls)?;
-                if reading["moved"].as_u64().unwrap() > 0 {
-                    reading["source_rewrite"] = crate::rewrite::source(&app, &p, &reading, false)?;
-                } else {
-                    reading["source_rewrite"] =
-                        json!({"boxes":reading["boxes"],"moved":0,"edits":[]});
-                }
-                Ok(reading)
-            });
+            }
+            if urls.is_empty() {
+                urls.push("/".into());
+            }
+            let mut reading = measure(p.clone(), &urls)?;
+            if reading["moved"].as_u64().unwrap() > 0 {
+                reading["source_rewrite"] = crate::rewrite::source(&app, &p, &reading, false)?;
+            } else {
+                reading["source_rewrite"] = json!({"boxes":reading["boxes"],"moved":0,"edits":[]});
+            }
+            Ok(reading)
+        });
         match measured {
             Ok(mut row) => {
                 boxes += row["boxes"].as_u64().unwrap();

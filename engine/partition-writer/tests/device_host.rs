@@ -5,8 +5,11 @@
 //! `Collecting` on the envelope through `Collecting::new` (no source map, no compiler), and
 //! pumps. Commit 0 shows the screen with an empty window and releases the collection's
 //! open; a row added through the screen is in the window in place and after both relaunch.
-//! The seeds: a relaunch over another directory, whose window is empty, and an engine
-//! opened on the envelope's plan alone, refused by name.
+//! Notebook (`apps/notebook`), baked the same way, lists the rows a test host seeded through
+//! the writer before any engine ran.
+//! The seeds: a relaunch over another directory, whose window is empty, an engine opened on
+//! the envelope's plan alone, refused by name, and Notebook launched over another directory
+//! than the one seeded, which lists none of the rows.
 
 #![cfg(unix)]
 
@@ -31,11 +34,18 @@ const BOUND: Duration = Duration::from_secs(120);
 
 /// The envelope a device build bakes for the fixture.
 fn baked() -> Vec<u8> {
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../session/tests/fixtures/origin-notes/app.contract");
-    match contract::compile_path_ported(&fixture).unwrap() {
+    ported("session/tests/fixtures/origin-notes")
+}
+
+/// The envelope a device build bakes for the app at `app`, from the repository's root.
+fn ported(app: &str) -> Vec<u8> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(app)
+        .join("app.contract");
+    match contract::compile_path_ported(&path).unwrap() {
         contract::PortCompiled::Collection(app) => app.envelope,
-        contract::PortCompiled::Ordinary(..) => panic!("the fixture declares a collection"),
+        contract::PortCompiled::Ordinary(..) => panic!("{app} declares a collection"),
     }
 }
 
@@ -300,4 +310,101 @@ fn an_engine_opened_on_the_plan_alone_is_refused() {
         Some("BadMagic"),
         "the plan is not an envelope"
     );
+}
+
+/// A test host's rows, written through the partition's writer over the store a device host
+/// opens, before any engine runs: each `(key, title)` put in one strict commit.
+fn seeded(envelope: &[u8], path: &Path, rows: &[(&str, &str)]) {
+    use exact_collection_api::{Row, Value as Field};
+    use exact_collection_door::{
+        collection_id, CollectionOp, CollectionReply, CollectionWork, Edit, EditDelivery,
+        EditReply, OperationId, Write,
+    };
+    use exact_partition_writer::{Partition, Step, Writer};
+    let opened = CollectionPlan::decode(envelope, Admission::Open).unwrap();
+    let (app_id, name) = (
+        opened.plan().app_id.as_str(),
+        opened.declaration().name.clone(),
+    );
+    let schema = exact_engine_origin::descriptor(&opened, app_id).unwrap();
+    let partition = Partition {
+        schema: &schema,
+        app_id,
+        name: &name,
+    };
+    let directory = NativeDirectory::new(collection_partition(app_id, &name), Default::default());
+    let mut writer = Writer::launch(directory, path, partition).unwrap();
+    let epoch = writer.epoch();
+    let mut run = |op| {
+        let posted = writer.post(Posted::Origin(CollectionWork { capability: (), op }));
+        if let Some(Answer::Origin { reply, .. }) = posted.unwrap() {
+            return reply;
+        }
+        loop {
+            if let Step::Answered(Answer::Origin { reply, .. }) = writer.step() {
+                return reply;
+            }
+        }
+    };
+    let open = CollectionOp::Open {
+        app_id: app_id.into(),
+        name: name.clone(),
+    };
+    let CollectionReply::Opened(Ok(head)) = run(open) else {
+        panic!("the seeding writer opens the collection");
+    };
+    let shape = exact_engine_origin::shape_id(&opened).unwrap();
+    let row = |(key, title): &(&str, &str)| Row {
+        shape,
+        version: 1,
+        fields: vec![Field::Text(key.to_string()), Field::Text(title.to_string())],
+    };
+    let edit = Edit {
+        collection: collection_id(app_id, &name).unwrap(),
+        op: OperationId { epoch, counter: 1 },
+        expected_head: head,
+        writes: rows.iter().map(|r| Write::Put(row(r))).collect(),
+    };
+    let committed = run(CollectionOp::Edit(edit));
+    let CollectionReply::Edited(EditDelivery::Answer(EditReply::Committed { .. })) = committed
+    else {
+        panic!("seeding: {committed:?}");
+    };
+}
+
+/// Rows a test host seeded over `path`, then Notebook launched on a device over `again`:
+/// the texts its list shows, or why its collection did not open.
+fn notebook_over_seeded_rows(path: &Path, again: &Path) -> Result<Vec<String>, String> {
+    let envelope = ported("apps/notebook");
+    seeded(&envelope, path, &[("a", "seeded one"), ("b", "seeded two")]);
+    let mut host = Host::launch(&envelope, again, on_envelope, draws(0))?;
+    host.engine.open("/").map_err(|e| format!("{e:?}"))?;
+    host.present();
+    host.serve();
+    if let Some(node) = host.node("unavailable") {
+        let texts = host.engine.sync(Question::Text { node });
+        return Err(format!("the collection did not open: {texts:?}"));
+    }
+    let node = host.node("notes").expect("the list");
+    match host.engine.sync(Question::Text { node }) {
+        Ok(Answered::Texts(texts)) => Ok(texts),
+        other => Err(format!("the list's texts: {other:?}")),
+    }
+}
+
+/// Notebook, compiled as a device build compiles it and opened through `Collecting::new`
+/// with a fixed measure, lists the rows a test host seeded, in the collection's order.
+#[test]
+fn notebook_on_a_device_lists_the_rows_a_host_seeded() {
+    let (_root, path) = directory();
+    let listed = notebook_over_seeded_rows(&path, &path);
+    assert_eq!(listed, Ok(vec!["seeded one".into(), "seeded two".into()]));
+}
+
+/// The seed: a device host launched over another directory than the one seeded lists none
+/// of the rows.
+#[test]
+fn rows_seeded_in_another_directory_are_not_listed() {
+    let ((_one, path), (_two, other)) = (directory(), directory());
+    assert_eq!(notebook_over_seeded_rows(&path, &other), Ok(vec![]));
 }

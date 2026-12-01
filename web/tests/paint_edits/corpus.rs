@@ -529,6 +529,14 @@ fn a_length_change_before_selection_programs_matches_full_preparation() {
     );
 }
 
+/// The apps this corpus cannot publish, each with why. The web build refuses an app with an
+/// origin collection for want of the collection port: each named app must be refused so,
+/// and an app refused so must be named.
+const UNPUBLISHED: &[(&str, &str)] = &[(
+    "notebook",
+    "an origin collection: the web build carries no collection port",
+)];
+
 #[test]
 #[ignore = "hourly: compare all paint edit kinds on the publishing app corpus"]
 fn publishing_corpus() {
@@ -547,8 +555,20 @@ fn publishing_corpus() {
     for (id, path) in offered.iter().enumerate() {
         let name = path.strip_prefix(&root).unwrap().to_string_lossy();
         let original = scratch.path().join(format!("original-{id}"));
-        if build(&mut Census::default(), path, &original, false).is_err() {
-            continue;
+        let named = UNPUBLISHED.iter().find(|(app, _)| **app == *name);
+        match (build(&mut Census::default(), path, &original, false), named) {
+            (Ok(_), None) => {}
+            (Ok(_), Some(_)) => declined.push(format!("{name}: named unpublished, published")),
+            (Err(why), named) => {
+                let port = why.starts_with("no target carries the collection port yet");
+                match (named, port) {
+                    (Some((_, reason)), true) => eprintln!("{name}: not published, {reason}"),
+                    (Some(_), false) => declined.push(format!("{name}: refused, not by the port")),
+                    (None, true) => declined.push(format!("{name}: name it in UNPUBLISHED")),
+                    (None, false) => {}
+                }
+                continue;
+            }
         }
         published += 1;
         fs::remove_dir_all(original).unwrap();

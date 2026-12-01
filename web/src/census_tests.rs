@@ -32,6 +32,23 @@ fn options(app: &Path, out: &Path) -> Build {
         fragment: None,
     }
 }
+/// The sources this census cannot publish, each with why. The web build refuses an origin
+/// collection for want of the collection port: each named source must be refused so, and a
+/// source refused so must be named.
+const UNPUBLISHED: &[(&str, &str)] = &[
+    ("apps/notebook/app.contract", COLLECTION),
+    ("contract/corpus/origin-collection-set.contract", COLLECTION),
+    ("contract/corpus/origin-collection.contract", COLLECTION),
+];
+
+const COLLECTION: &str = "an origin collection: the web build carries no collection port";
+
+/// Whether `d` is the web build's refusal for want of the collection port.
+fn port(d: &exact_diag::Diagnostic) -> bool {
+    let port = "no target carries the collection port yet";
+    d.id == "web.input-invalid" && d.message.starts_with(port)
+}
+
 #[test]
 #[ignore = "hourly: every admitted plan accounts for every item"]
 fn every_admitted_plan_accounts_for_every_item() {
@@ -69,6 +86,18 @@ fn every_admitted_plan_accounts_for_every_item() {
                 }
             }
             Err(ds) => {
+                let name = path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .to_string();
+                let named = UNPUBLISHED.iter().find(|(source, _)| *source == name);
+                match (named, ds.iter().any(port)) {
+                    (Some((_, why)), true) => println!("not published: {name}, {why}"),
+                    (Some(_), false) => missing.push(format!("{name}: refused, not by the port")),
+                    (None, true) => missing.push(format!("{name}: name it in UNPUBLISHED")),
+                    (None, false) => {}
+                }
                 for d in ds {
                     if d.message.contains("Unaccounted") {
                         missing.push(format!(

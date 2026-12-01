@@ -145,6 +145,31 @@ fn round_trip(path: &Path, ahead: &super::ahead::Ahead) -> String {
             assert_eq!(error, after, "{name}: the collection refusal changed");
             format!("{name}: collection refusal, tree and idempotence unchanged")
         }
+        // An app with an origin collection compiles through the ported entry, to the same
+        // envelope after formatting.
+        Err(e) if e.id == "lower-collection-port" && name.starts_with("apps/") => {
+            let copy = std::env::temp_dir().join(format!(
+                "exact-fmt-ported-{}-{}",
+                std::process::id(),
+                path.parent()
+                    .unwrap()
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+            ));
+            std::fs::create_dir_all(&copy).unwrap();
+            for entry in std::fs::read_dir(path.parent().unwrap()).unwrap() {
+                let from = entry.unwrap().path();
+                if from.is_file() {
+                    std::fs::copy(&from, copy.join(from.file_name().unwrap())).unwrap();
+                }
+            }
+            std::fs::write(copy.join("app.contract"), &formatted).unwrap();
+            let (before, after) = (envelope(path), envelope(&copy.join("app.contract")));
+            std::fs::remove_dir_all(&copy).unwrap();
+            assert_eq!(before, after, "{name}: the envelope changed");
+            format!("{name}: byte-identical ported envelope; {over} line(s) over 100 columns")
+        }
         Err(e) => {
             assert!(
                 e.id == "analyze-root-props" && name.contains("use/"),
@@ -152,6 +177,14 @@ fn round_trip(path: &Path, ahead: &super::ahead::Ahead) -> String {
             );
             format!("{name}: a used file, tree and idempotence only")
         }
+    }
+}
+
+/// The envelope the ported compile gives the app at `path`.
+fn envelope(path: &Path) -> Vec<u8> {
+    match contract::compile_path_ported(path) {
+        Ok(contract::PortCompiled::Collection(app)) => app.envelope,
+        other => panic!("{}: {:?}", path.display(), other.map(|_| "ordinary")),
     }
 }
 

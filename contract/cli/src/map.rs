@@ -824,11 +824,25 @@ mod portable_tests {
             inputs(&root.join(dir), &mut files);
         }
         files.sort();
-        let (mut compiled, mut constructed, mut style_writes) = (0, 0, 0);
+        let (mut compiled, mut constructed, mut style_writes, mut ported) = (0, 0, 0, 0);
         let mut failures = vec![];
         for path in &files {
-            let Ok((plan, map)) = crate::compile_path_mapped(path) else {
-                continue;
+            // An app with an origin collection is read as its ported envelope's plan.
+            let (plan, map) = match crate::compile_path_mapped(path) {
+                Ok(compiled) => compiled,
+                Err(e) if e.id == "lower-collection-port" => match crate::compile_path_ported(path)
+                {
+                    Ok(crate::PortCompiled::Collection(app)) => {
+                        ported += 1;
+                        (app.plan.plan().clone(), app.map)
+                    }
+                    other => {
+                        let other = other.map(|_| "an ordinary plan");
+                        failures.push(format!("{}: ported: {other:?}", path.display()));
+                        continue;
+                    }
+                },
+                Err(_) => continue,
             };
             compiled += 1;
             let bytes = plan.encode();
@@ -852,7 +866,7 @@ mod portable_tests {
             }
         }
         println!(
-            "portable inputs {}, compiled {compiled}, constructed {constructed}",
+            "portable inputs {}, compiled {compiled} ({ported} ported), constructed {constructed}",
             files.len()
         );
         println!(
