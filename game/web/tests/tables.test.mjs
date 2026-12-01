@@ -50,12 +50,13 @@ describe('the protocol and its owners', () => {
     const all = JSON.parse(await readFile('game/web/messages.json', 'utf8'));
     assertMessagesCovered(all);
     const base = Object.keys(all).filter(name => !all[name]['@capability']);
-    assertMessagesRun(all, { '': base, sound: ['sound'], bridge: ['published', 'publishedAck', 'inputTaken'], looks: ['looks'], development: ['development'], devices: ['device', 'rebind'] });
-    // Seeds: a second message sound owns that no page ran; the sound message run on the silent page alone.
+    const ran = { '': base, sound: ['sound'], bridge: ['published', 'publishedAck', 'inputTaken'], looks: ['looks'], development: ['development'], devices: ['device', 'rebind'], pointerLock: ['pointerWanted'] };
+    assertMessagesRun(all, ran);
     const chime = { ...all, chime: { id: 'integer', '@capability': 'sound' } };
-    assert.throws(() => assertMessagesRun(chime, { '': base, sound: ['sound'], bridge: ['published', 'publishedAck', 'inputTaken'], looks: ['looks'], development: ['development'], devices: ['device', 'rebind'] }), /messages no page ran: chime/);
-    assert.throws(() => assertMessagesRun(all, { '': [...base, 'sound'], bridge: ['published', 'publishedAck', 'inputTaken'], looks: ['looks'], development: ['development'], devices: ['device', 'rebind'] }), /messages no page ran: sound/);
-    assert.throws(() => assertMessagesRun(all, { '': base, sound: ['sound'], bridge: ['published', 'publishedAck', 'inputTaken'], looks: ['looks'], devices: ['device', 'rebind'] }), /messages no page ran: development/);
+    assert.throws(() => assertMessagesRun(chime, ran), /messages no page ran: chime/);
+    assert.throws(() => assertMessagesRun(all, { ...ran, '': [...base, 'sound'], sound: [] }), /messages no page ran: sound/);
+    assert.throws(() => assertMessagesRun(all, { ...ran, development: [] }), /messages no page ran: development/);
+    assert.throws(() => assertMessagesRun(all, { ...ran, pointerLock: [] }), /messages no page ran: pointerWanted/);
     // And one with no driver at all.
     assert.throws(() => assertMessagesCovered(chime, messageDrivers), /every message in messages.json must have a round-trip check/);
   });
@@ -65,7 +66,7 @@ describe('the protocol and its owners', () => {
     const fixtures = { '': base, sound: ['sound'], bridge: ['published', 'publishedAck', 'inputTaken'], looks: ['looks'], development: ['development'] };
     assertMessagesRun(all, fixtures, Object.keys(RUN_BY_A_GAME));
     // Seed: the fixture check without the names of what a game's check runs.
-    assert.throws(() => assertMessagesRun(all, fixtures), /messages no page ran: device, rebind/);
+    assert.throws(() => assertMessagesRun(all, fixtures), /messages no page ran: device, pointerWanted, rebind/);
     const owners = new Set(Object.values(all).map(m => m['@capability']).filter(Boolean));
     for (const [capability, check] of Object.entries(RUN_BY_A_GAME)) {
       assert(owners.has(capability), `${capability} owns no message of messages.json; fix: remove it from RUN_BY_A_GAME`);

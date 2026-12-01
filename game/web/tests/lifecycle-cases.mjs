@@ -44,7 +44,7 @@ export function gameWorker(source, options = {}) {
   let length = 0, errorBytes = new Uint8Array(), submits = 0, uploads = 0, recovered = 0, lostDraws = 0;
   const out = value => { const bytes = value instanceof Uint8Array ? value : new TextEncoder().encode(JSON.stringify(value)); new Uint8Array(memory.buffer, 64, bytes.length).set(bytes); length = bytes.length; };
   const access = name => { calls.push([name, freed]); if (freed) throw Error('access after session_free: ' + name); };
-  const wasm = new Proxy({ memory, output: () => 64, output_len: () => length, output_arena_len: () => 0,
+  const wasm = new Proxy({ ...options.wasm?.(memory, out), memory, output: () => 64, output_len: () => length, output_arena_len: () => 0,
     panic_len: () => 0, panicked: () => false,
     message: () => { new Uint8Array(memory.buffer, 4096, errorBytes.length).set(errorBytes); return 4096; }, message_len: () => errorBytes.length,
     session_free: () => { freed = true; }, allocate: () => 8192, next_tick: () => 1n,
@@ -79,7 +79,7 @@ export function gameWorker(source, options = {}) {
   raw = { destroy() { options.events?.push('destroy'); dead = true; loss.resolve(); waiting?.resolve(); operations = operations.filter(o => o !== waiting); waiting = null; }, limits: {}, lost: loss.promise };
   const asked = options.asked ?? Promise.resolve(raw);
   const env = { ...flags, ...options.flags, ...options.env, record, onmessage: null, self: {}, WorkerGlobalScope: undefined,
-    postMessage: data => { if (data.type === 'reply') options.events?.push('reply:' + data.id); messages.push(data); },
+    postMessage: data => { options.receive?.(data); if (data.type === 'reply') options.events?.push('reply:' + data.id); messages.push(data); },
     navigator: { gpu: { requestAdapter: async () => {
       if (options.adapter) return options.adapter.promise;
       const outcome = delayed ? await begin('recover').promise : 'ok';

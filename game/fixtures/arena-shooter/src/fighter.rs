@@ -23,7 +23,7 @@ pub struct Intent {
     pub switch: Option<Weapon>,
 }
 impl Intent {
-    pub(crate) fn player(input: &Input, dt: f32) -> Self {
+    pub(crate) fn player(input: &Input, dt: f32, current: Weapon) -> Self {
         let p = input.player(Player(0));
         let [x, y] = p.axis("look");
         Self {
@@ -42,7 +42,12 @@ impl Intent {
                 ("knife", Weapon::Knife),
             ]
             .into_iter()
-            .find_map(|(a, g)| p.pressed(a).then_some(g)),
+            .find_map(|(a, g)| p.pressed(a).then_some(g))
+            .or_else(|| {
+                let order = [Weapon::Rifle, Weapon::Rocket, Weapon::Knife];
+                let step = i32::from(p.pressed("next")) - i32::from(p.pressed("previous"));
+                (step != 0).then(|| order[(current as i32 + step).rem_euclid(3) as usize])
+            }),
         }
     }
 }

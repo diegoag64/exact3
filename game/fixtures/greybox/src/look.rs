@@ -79,10 +79,21 @@ pub fn view(read: &Read, view: &mut ViewTick) {
     read.query::<&Walker>()
         .for_each_entity(|e, _| player = Some(e));
     if let Some(player) = player {
-        view.rig(|| {
-            Follow::new(player, Lens::perspective(core::f32::consts::FRAC_PI_3, 0.1))
-                .look_from(Vec3::new(0.0, 5.0, 8.0), Vec3::Y)
-        });
+        let place = read
+            .get::<Transform>(player)
+            .expect("the player has a pose")
+            .0;
+        let offset = Vec3::new(0.0, 5.0, 8.0);
+        let lens = Lens::perspective(core::f32::consts::FRAC_PI_3, 0.1);
+        if place.rotation != exact_game_core::math::Quat::IDENTITY {
+            let pose = Pose {
+                scale: Vec3::splat(1.0),
+                translation: place.translation + place.rotation.rotate(offset),
+                rotation: place.rotation * exact_game_camera::look_rotation(-offset, Vec3::Y),
+            };
+            view.camera(Camera::new(pose, lens));
+        }
+        view.rig(|| Follow::new(player, lens).look_from(offset, Vec3::Y));
     }
     view.post(Grade {
         exposure: -15.0,

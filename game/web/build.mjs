@@ -140,7 +140,7 @@ export const refusalSources = game => [
   ['game/store/src/lending.rs', 1], ['game/store/src/refusal.rs', 6], ['game/core/src/scratch.rs', 1], ['game/core/src/present/scopes.rs', 5], ['game/core/src/content.rs', 10], ['game/scene/src/refusal.rs', 18], ['game/input/src/refusal.rs', 3], ['game/input/src/errors.rs', 8], ['game/mesh/src/refusal.rs', 1],
   ['game/core/src/save/migration.rs', 1], ['game/render-core/src/lit.rs', 2],
   ['game/core/src/development.rs', 2],
-  ...(game.store ? [['game/durable/src/refusal.rs', 4]] : []), ...(game.devices ? [['game/session/src/devices.rs', 9]] : []),
+  ...(game.store ? [['game/durable/src/refusal.rs', 4]] : []), ...(game.devices ? [['game/session/src/devices.rs', 11]] : []),
   ...(game.refusals ? [[join(game.dir, game.refusals.file), game.refusals.count]] : []), ['game/audio/src/refusal.rs', 34],
 ];
 export const refusalCheckSources = game => refusalSources({ ...game, store: game.store ?? {} });
@@ -427,7 +427,7 @@ export async function build(argv = process.argv) {
     const lines = (await readFile(`game/web/${file}`, 'utf8')).trimEnd().split('\n').length;
     if (file.endsWith('.rs')) rustLines += lines;
     else if (file === 'build-ledger.mjs') assert(lines <= 90, 'ledger source ceiling: 90 lines');
-    else if (file === 'pages.mjs') assert(lines <= 118 + 4, `page description reader ceiling with the Bun pin and the refusal of two pages of one name, and 4 lines for a page played by its bindings: ${lines}/${118 + 4} lines`);
+    else if (file === 'pages.mjs') assert(lines <= 118 + 4 + 1, `page description reader ceiling with the Bun pin and the refusal of two pages of one name, and 4 lines for a page played by its bindings: ${lines}/${118 + 4 + 1} lines`);
     else if (file === 'plain.mjs') { assert(lines <= 50, `plain conversion ceiling: ${lines}/50`); shippedJsLines += lines; }
     else if (file === 'head.mjs') assert(lines <= 100, `the head's reader ceiling: ${lines}/${100} lines`);
     else if (file === 'bun-pin.mjs' || file === 'bundler-pin.mjs') assert(lines <= 15, `a pin guard's ceiling: ${file} ${lines}/15 lines`);
@@ -453,8 +453,11 @@ export async function build(argv = process.argv) {
   // A page played by its game's own bindings adds Rust 118 (the shell's device half), 49 shipped script lines (its seams and their module) and 3 build lines (its exports' check and this explanation).
   // Its controls' actions held by the device rules and its rebinding's refusals with their fix add Rust 13; its pointer's buttons read from each event, one pointer admitted at a time, key ups owed and kept for a page's controls, and its key target kept from the worker add 24 shipped script lines; this explanation is 1 build line.
   // A page with no device rules gives up each device seam's whole line, so its scripts are byte for byte what they were without the seams: 2 shipped script lines; this explanation is 1 build line.
+  // Pointer capture, relative travel, wheel steps and device resume records add 76 Rust lines and 68 seam lines, including release of a grant delivered after close.
+  // Scaled page rebindings and wheel-specific exports add 20 Rust lines. Capture cleanup and notifications add 20 seam lines, and export selection adds 2 build lines.
+  // Reapplying physical controls in the worker and following a released mouse outside the canvas use 30 seam lines.
   // A page whose game links no `Heard::set` (the one function that makes a sound heard through a filter or by a distance model, registered or decoded) loads `mixer_plain`, which links no filter and no distance model: 2 build lines, the choice and the check of what it links, and this explanation.
-  const ceilings = [946 + 685 + 120 + 120 + 14 + 118 + 13, 402 + 175 + 45 + 236 + 21 + 35 + 3 + 86 + 215 + 1 + 6 + 1 + 28 + 27 + 14 + 9 + 7 + 3 + 6 + 2 + 49 + 24 + 2, 511 + 9 + 5 + 4 + 5 + 6 + 45 + 1 + 1 + 8 - 1 + 1 + 6 + 6 + 2 + 6 + 40 + 1 + 10 + 4 + 16 + 3 + 1 + 6 + 14 + 3 + 2 + 1 + 3 + 1 + 1 + 3];
+  const ceilings = [946 + 685 + 120 + 120 + 14 + 118 + 13 + 76 + 20, 402 + 175 + 45 + 236 + 21 + 35 + 3 + 86 + 215 + 1 + 6 + 1 + 28 + 27 + 14 + 9 + 7 + 3 + 6 + 2 + 49 + 24 + 2 + 68 + 20 + 30, 511 + 9 + 5 + 4 + 5 + 6 + 45 + 1 + 1 + 8 - 1 + 1 + 6 + 6 + 2 + 6 + 40 + 1 + 10 + 4 + 16 + 3 + 1 + 6 + 14 + 3 + 2 + 1 + 3 + 1 + 1 + 1 + 3 + 1 + 3];
   assert(rustLines <= ceilings[0] && shippedJsLines <= ceilings[1] && buildJsLines <= ceilings[2], `source ceiling: Rust ${rustLines}/${ceilings[0]}, shipped JS ${shippedJsLines}/${ceilings[1]}, build.mjs ${buildJsLines}/${ceilings[2]}`);
   assertToolchainsAgree(await readFile('loop/tables/units/engine-game-miri.toml', 'utf8'), await readFile('tools/browser/cargo-check.mjs', 'utf8'));
   const markers = [...deliveryRefusalMarkers, ...storeRefusalMarkers(await readFile('game/store/src/refusal.rs', 'utf8')), ...(game.refusals?.marker ? [[`${game.name} refusal`, game.refusals.marker]] : [])];
@@ -521,6 +524,8 @@ export async function build(argv = process.argv) {
   const sidecar = JSON.parse(namesLine.replace(/;$/, ''));
   await writeFile(`${dist}/names.json`, JSON.stringify(sidecar));
   const exports = WebAssembly.Module.exports(compilerModule).map(e => e.name);
+  game.pointerLock = exports.includes('devices_lock');
+  game.wheel = exports.includes('devices_wheel');
   assertBridgeExports(exports);
   if (!development) assertNoCheckOnly(exports, ''); // Where the exports are first read: a proof's build taken for a delivery is named as one, before any other scan refuses what else it holds.
   assertStoreLinks(game, exports, functionsOf(inspectWasm(compiler)).names);
@@ -554,7 +559,7 @@ export async function build(argv = process.argv) {
     for (const name of await runtimeAssets(cache, '')) if (name !== 'memo' && name !== '.lock') await copyFile(join(cache, name), join(dist, 'assets', name));
   }
   if (!development) assertNoNames(wasm, sidecar, game.namesHeld?.[toolchain.kind] ?? []);
-  const messages = protocolOf(JSON.parse(await readFile('game/web/messages.json', 'utf8')), [...(heard ? ['sound'] : []), ...(bridge ? ['bridge'] : []), ...(game.away ? ['away'] : []), ...(game.devices ? ['devices'] : []), ...(development && game.looks ? ['looks'] : []), ...(development ? ['development'] : [])]);
+  const messages = protocolOf(JSON.parse(await readFile('game/web/messages.json', 'utf8')), [...(heard ? ['sound'] : []), ...(bridge ? ['bridge'] : []), ...(game.away ? ['away'] : []), ...(game.devices ? ['devices'] : []), ...(game.pointerLock ? ['pointerLock'] : []), ...(development && game.looks ? ['looks'] : []), ...(development ? ['development'] : [])]);
   const protocol = rows => `// Generated from messages.json.\nexport const messages = ${JSON.stringify(rows)};\n`;
   const tables = await Promise.all(refusalSources(game).map(async ([path, n]) => refusalTable(await readFile(path, 'utf8'), n)));
   const refusals = Object.assign({}, ...tables);

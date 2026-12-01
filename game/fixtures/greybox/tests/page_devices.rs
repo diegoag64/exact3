@@ -69,7 +69,7 @@ fn the_pages_keys_reach_the_world_as_the_windows_do() {
 
 /// Rows that bind act to F alone, and the walk and jump as they were.
 const REBOUND: &str =
-    "act KeyF\njump Space\nmove KeyW KeyS KeyA KeyD\nmove ArrowUp ArrowDown ArrowLeft ArrowRight";
+    "act KeyF\njump Space\nmove KeyW KeyS KeyA KeyD\nmove ArrowUp ArrowDown ArrowLeft ArrowRight\nlook KeyI KeyK KeyJ KeyL\nlook PointerMotion";
 
 fn rebound(rows: &str) -> (Option<u64>, Option<u64>) {
     let mut s = page();
@@ -275,4 +275,282 @@ fn a_loss_of_focus_releases_the_pages_controls_too() {
         let held = after_a_tick(&mut s).0;
         assert_eq!(held, vec!["act".to_string()], "the control pressed again");
     }
+}
+
+#[test]
+fn the_page_delivers_the_window_callback_table_to_the_tick() {
+    let cases = include_str!("../../../session/tests/fixtures/pointer-travel.txt");
+    for row in cases.lines().filter(|s| !s.starts_with('#')) {
+        let mut values = row.split('|').map(|parts| {
+            let mut words = parts.split_whitespace().map(|w| w.parse::<f64>().unwrap());
+            [words.next().unwrap(), words.next().unwrap()]
+        });
+        let [x, y] = values.next().unwrap();
+        let mut s = page();
+        assert_eq!(devices::lock(&mut s, true), 0);
+        for v in values {
+            assert_eq!(devices::motion(&mut s, v), 0);
+        }
+        run(&mut s, 1);
+        let axis = s
+            .shared()
+            .read(|sim| {
+                sim.holding()
+                    .into_iter()
+                    .find_map(|e| match e.kind {
+                        exact_game_core::InputKind::Axis(name, v) if name == "look" => Some(v),
+                        _ => None,
+                    })
+                    .unwrap_or_default()
+            })
+            .unwrap();
+        assert_eq!(
+            axis,
+            [x as f32, -(y as f32)].map(|v| v / 64.0 * 0.0025),
+            "{row}"
+        );
+    }
+}
+
+#[test]
+fn split_wheel_pixels_reach_both_hosts_across_ticks_load_and_rewind() {
+    use exact_game_core::{InputKind, Player};
+    use exact_game_native::{Event, World};
+    let cases = include_str!("../../../session/tests/fixtures/wheel-travel.txt");
+    for row in cases.lines().filter(|s| !s.starts_with('#')) {
+        let mut fields = row.split('|').map(str::trim);
+        let expected: i32 = fields.next().unwrap().parse().unwrap();
+        let parts: Vec<Vec<f64>> = fields
+            .map(|s| s.split_whitespace().map(|p| p.parse().unwrap()).collect())
+            .collect();
+        for history in ["live", "load", "rewind"] {
+            let mut p = page();
+            let mut b = bindings();
+            for (name, button) in [("next", "WheelDown"), ("previous", "WheelUp")] {
+                b.bind_action(Player(0), name, button).unwrap();
+            }
+            assert_eq!(devices::install(&mut p, b.clone()), 0);
+            let mut window = World::new(
+                support::session(Args::default()),
+                Some(b.clone()),
+                Box::new(()),
+            )
+            .unwrap();
+            window.apply(Event::Rebind(b)).unwrap();
+            assert_eq!(devices::lock(&mut p, true), 0);
+            window.apply(Event::PointerLock(true)).unwrap();
+            for (i, pixels) in parts.iter().enumerate() {
+                for px in pixels {
+                    let lines = [0.0, px / 16.0];
+                    assert_eq!(devices::wheel(&mut p, lines), 0);
+                    window.apply(Event::Wheel(lines)).unwrap();
+                }
+                if i == 0 {
+                    run(&mut p, 1);
+                    window.session.advance(1).unwrap();
+                    match history {
+                        "load" => {
+                            assert_eq!(p.save(), 0);
+                            let bytes = p.output.clone();
+                            p.bytes = bytes;
+                            assert_eq!(p.load(), 0);
+                            let world = window.session.save().unwrap();
+                            window.session.load(&world).unwrap();
+                        }
+                        "rewind" => {
+                            for s in [p.shared(), &mut window.session] {
+                                s.hold().unwrap();
+                                s.device(exact_game_session::DeviceEvent::Wheel([0.0, 9.0]))
+                                    .unwrap();
+                                s.rewind().unwrap();
+                            }
+                        }
+                        _ => {}
+                    }
+                    assert_eq!(devices::lock(&mut p, true), 0);
+                    window.apply(Event::PointerLock(true)).unwrap();
+                }
+            }
+            for s in [p.shared(), &mut window.session] {
+                let _record = s.read(|sim| sim.record_inputs()).unwrap();
+                s.advance(1).unwrap();
+                let actual = s
+                    .read(|sim| {
+                        sim.inputs_queued(0)
+                            .unwrap()
+                            .into_iter()
+                            .filter_map(|(_, e)| match e.kind {
+                                InputKind::Pressed(n) if n == "next" => Some(1),
+                                InputKind::Pressed(n) if n == "previous" => Some(-1),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap();
+                assert_eq!(
+                    actual,
+                    if expected == 0 || (history != "live" && parts[0].iter().any(|n| *n != 0.0)) {
+                        vec![]
+                    } else {
+                        vec![expected]
+                    },
+                    "{history}: {row}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn rebound_look_keeps_both_sensitivities() {
+    let mut p = page();
+    p.bytes = REBOUND.as_bytes().to_vec();
+    assert_eq!(devices::rebind(&mut p), 0);
+    assert_eq!(devices::lock(&mut p, true), 0);
+    assert_eq!(key(&mut p, "KeyL", true), 0);
+    assert_eq!(devices::motion(&mut p, [100.0, 0.0]), 0);
+    run(&mut p, 1);
+    assert!(p
+        .shared()
+        .read(|sim| sim.holding().iter().any(|e| matches!(&e.kind,
+        exact_game_core::InputKind::Axis(n, v) if n == "look" && *v == [0.28125, 0.0])))
+        .unwrap());
+}
+
+#[test]
+fn a_released_w_stays_released_when_loading_its_save() {
+    let mut p = page();
+    assert_eq!(key(&mut p, "KeyW", true), 0);
+    run(&mut p, 2);
+    assert_eq!(p.save(), 0);
+    let save = p.output.clone();
+    assert_eq!(key(&mut p, "KeyW", false), 0);
+    p.bytes = save;
+    assert_eq!(p.load(), 0);
+    run(&mut p, 4);
+    assert!(!p.shared().sim().unwrap().holding().iter().any(
+        |e| matches!(&e.kind,exact_game_core::InputKind::Axis(n,v) if n=="move" && *v!=[0.;2])
+    ));
+}
+
+fn restored_contact(revive: bool) -> bool {
+    let mut p = page();
+    let point = |p: &mut exact_game_web::Session, phase| {
+        assert_eq!(devices::pointer(p, [10., 20.], [0., 0.], phase), 0);
+    };
+    point(&mut p, 0);
+    run(&mut p, 1);
+    assert_eq!(p.save(), 0);
+    let saved = p.output.clone();
+    point(&mut p, 2);
+    p.bytes = saved;
+    assert_eq!(p.load(), 0);
+    if revive {
+        point(&mut p, 0);
+    }
+    point(&mut p, 1);
+    run(&mut p, 1);
+    p.shared()
+        .sim()
+        .unwrap()
+        .holding()
+        .iter()
+        .any(|e| matches!(e.kind, exact_game_core::InputKind::Pointer(_)))
+}
+
+#[test]
+fn hovering_after_loading_a_released_contact_cannot_drag() {
+    assert!(!restored_contact(false));
+}
+#[cfg(debug_assertions)]
+#[test]
+fn restoring_the_saved_down_creates_a_phantom_drag() {
+    assert!(restored_contact(true));
+}
+
+#[test]
+fn pending_travel_does_not_change_a_pages_save() {
+    let mut p = page();
+    let world = p.shared().save().unwrap();
+    assert_eq!(devices::lock(&mut p, true), 0);
+    assert_eq!(devices::motion(&mut p, [100.0, 0.0]), 0);
+    assert_eq!(p.save(), 0);
+    assert!(world == p.output, "save differs from the world's bytes");
+}
+
+fn wheel_steps(send: impl FnOnce(&mut exact_game_web::Session)) -> usize {
+    use exact_game_core::{InputKind, Player};
+    let mut p = page();
+    let mut b = bindings();
+    b.bind_action(Player(0), "cycle", "WheelDown").unwrap();
+    p.shared().rebind(b).unwrap();
+    assert_eq!(devices::lock(&mut p, true), 0);
+    let _record = p.shared().sim().unwrap().record_inputs();
+    send(&mut p);
+    run(&mut p, 1);
+    p.shared()
+        .sim()
+        .unwrap()
+        .inputs_queued(0)
+        .unwrap()
+        .iter()
+        .filter(|(_, e)| matches!(&e.kind,InputKind::Pressed(n) if n=="cycle"))
+        .count()
+}
+
+#[test]
+fn mixed_wheel_partitions_at_one_and_a_half_scale() {
+    for parts in [
+        vec![(12., 24.), (0.5, 1.)],
+        vec![(2., 24.), (0.5, 1.), (10., 24.)],
+    ] {
+        assert_eq!(
+            wheel_steps(|p| {
+                for &(v, distance) in &parts {
+                    p.shared().wheel_pixels([0., v], distance).unwrap();
+                }
+            }),
+            1,
+            "{parts:?}"
+        );
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn rounding_the_retained_balance_at_each_unit_change_loses_the_mixed_step() {
+    let first = 2.0 / 24.0;
+    let lines = 0.5 + first;
+    let remainder = first - (lines - 0.5);
+    // Both parts of the balance make a round trip to pixels before the last callback.
+    let steps = wheel_steps(|page| {
+        for pixels in [lines * 24.0, remainder * 24.0, 10.0] {
+            page.shared().wheel_pixels([0.0, pixels], 24.0).unwrap();
+        }
+    });
+    assert_eq!(steps, 0);
+}
+
+fn page_steps(pages: &[f64], round_products: bool) -> usize {
+    wheel_steps(|p| {
+        for (y, factor) in pages.iter().map(|&v| (v, 37.5)).chain([(6.625, 1. / 16.)]) {
+            let status = if round_products {
+                devices::wheel(p, [0., y * factor])
+            } else {
+                devices::wheel_scaled(p, [0., y], [50., factor])
+            };
+            assert_eq!(status, 0);
+        }
+    })
+}
+#[test]
+fn split_page_callbacks_reach_one_step_on_a_six_hundred_pixel_canvas() {
+    for pages in [&[0.015625][..], &[0.004, 0.011625]] {
+        assert_eq!(page_steps(pages, false), 1);
+    }
+}
+#[cfg(debug_assertions)]
+#[test]
+fn rounding_each_page_product_loses_a_step() {
+    assert_eq!(page_steps(&[0.004, 0.011625], true), 0);
 }

@@ -56,21 +56,28 @@ fn contact_script(phase: PointerPhase, rewind: bool, seed: Option<Seed>) {
         s.load(&save).unwrap();
         s.resume(held).unwrap();
     }
-    assert_eq!(s.hash().unwrap(), hash, "resume queued a cancellation");
+    if !rewind {
+        assert_eq!(
+            s.hash().unwrap(),
+            hash,
+            "explicit resume queued a cancellation"
+        );
+    }
     let tracing = s.read(|sim| sim.record_inputs()).unwrap();
     s.device(pointer(0, PointerPhase::Move, 30.0)).unwrap();
     s.advance(1).unwrap();
     let events = s.read(|sim| sim.inputs_queued(0).unwrap()).unwrap();
-    assert_eq!(events.len(), 1);
+    assert_eq!(events.len(), usize::from(!rewind));
     assert!(
-        matches!(&events[0].1.kind, InputKind::Pointer(p) if p.view == 0 && p.phase == PointerPhase::Move)
+        rewind
+            || matches!(&events[0].1.kind, InputKind::Pointer(p) if p.view == 0 && p.phase == PointerPhase::Move)
     );
     drop(tracing);
     s.device(DeviceEvent::Focus(false)).unwrap();
     assert!(!s.held().iter().any(|h| matches!(h, Held::Contact(_))));
 }
 #[test]
-fn another_views_events_preserve_the_contact_across_load_and_rewind() {
+fn another_views_events_leave_the_contact_until_withdrawal() {
     for phase in [
         PointerPhase::Move,
         PointerPhase::Up,

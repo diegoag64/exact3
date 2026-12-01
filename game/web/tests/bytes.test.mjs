@@ -467,6 +467,7 @@ const PICTURES = "a model's material draws five pictures from one text (LLP 1183
 const DENSE_TURNS = "packed pose runs and exact near-unit quaternion normalization";
 const PACKS = "the rigid-body solver's whole-pack contact paths";
 const HEARD = "a sound heard through a filter or by a distance model";
+const CAPTURED = "captured pointer motion through the device rules";
 const ALLOWANCES = {
   'lantern-isle-stable': [44032, `${"Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern include stable sorting and panic code."}, and ${POSE}, and ${PACKS}`],
   'lantern-isle-nightly': [12288, `${"Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern exceed the whole-game tier."}, and ${POSE}, and ${PACKS}`],
@@ -485,7 +486,7 @@ const ALLOWANCES = {
   'cairn-stable': [31744, `${STABLE}, the spatial physics' free tumble and its sweep, and ${JOINED}, and ${ARRIVAL}, and ${SWEEP}, and ${POSE}, and ${DENSE_TURNS}, and ${PACKS}`],
   'host-count-nightly': [1024, `${ARRIVAL}, and ${ADMITTED}, and ${CROP}, and ${POSE}`],
   'starter-2d-stable': [9216, STABLE],
-  'greybox-stable': [14336, `${STABLE}, and ${POSE}, and ${HEARD}`],
+  'greybox-stable': [18432, `${STABLE}, and ${POSE}, and ${HEARD}, and ${CAPTURED}`],
 };
 const recordOf = row => row.total + row.grow.reduce((n, g) => n + g.bytes, 0);
 async function recordedPages() {

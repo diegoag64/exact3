@@ -40,6 +40,92 @@ async function brightness(page) {
   }
 }
 
+/** A trusted canvas click asks the browser for capture. The movement is synthetic so
+ * each profile sees exactly the device units in the native quarter-radian turn. */
+async function turn(browser, origin, profile) {
+  const page = await browser.newPage();
+  try {
+    await page.goto(`${origin}/index.html?held&fallback`);
+    await page.click('#play');
+    await page.waitForFunction(() => window.played);
+    const start = await call(page,'save');
+    await page.focus('canvas');
+    await page.keyboard.down('KeyU');
+    assert.deepEqual(await call(page,'save'), start, 'an unbound physical key adds nothing to a save');
+    await page.keyboard.up('KeyU');
+    await page.keyboard.down('KeyW');
+    const first = await call(page,'advance',1);
+    const loadAndTick = () => page.evaluate(async bytes => {
+      const game = await window.game;
+      const [, tick] = await Promise.all([game.load(bytes), game.advance(1)]);
+      return tick.hash;
+    }, start);
+    assert.equal(await loadAndTick(), first.hash, 'held W walks on the first loaded tick');
+    await call(page,'advance',1);
+    const walkingSave = await call(page,'save');
+    const walking = await call(page,'advance',5);
+    await call(page,'load',walkingSave);
+    assert.equal((await call(page,'advance',5)).hash,walking.hash,'a physical W press resumes walking');
+    await call(page,'load',walkingSave);
+    await page.keyboard.up('KeyW');
+    const stopped = await call(page,'advance',5);
+    await call(page,'load',walkingSave);
+    assert.equal((await call(page,'advance',5)).hash,stopped.hash,'a released W stays released');
+    assert.notEqual(walking.hash,stopped.hash);
+    assert.notEqual(await loadAndTick(), first.hash, 'released W stays still on the first loaded tick');
+    await call(page,'load',start);
+    const paused = await page.evaluate(async () => {
+      const game = await window.game, post = Worker.prototype.postMessage;
+      // The pause argument enters the real worker's input queue.
+      let worker;
+      Worker.prototype.postMessage = function (...args) { worker = this; return post.apply(this, args); };
+      try { await game.barrier(); } finally { Worker.prototype.postMessage = post; }
+      worker.postMessage({type:'input', id:0, kind:{name:'Arguments', 0:[1,0,0,0,0,0,0]}});
+      await game.barrier();
+      return game.save();
+    });
+    await call(page,'load',start);
+    const nextGrant = () => page.evaluate(() => {
+      window.captureResult = new Promise(resolve => {
+        const events = new AbortController();
+        const done = () => { events.abort(); resolve(document.pointerLockElement === document.querySelector('canvas')); };
+        for (const name of ['pointerlockchange', 'pointerlockerror']) document.addEventListener(name, done, {signal:events.signal});
+      });
+      return typeof document.querySelector('canvas').requestPointerLock;
+    });
+    const outcome = await nextGrant();
+    assert.equal(outcome,'function', `${profile}: the browser exposes pointer capture`);
+    await page.locator('canvas').click();
+    const granted = await page.evaluate(() => window.captureResult);
+    if (!granted) {
+      assert.equal(await text(page,'#pause'),'Resume');
+      return 'browser denied capture on a trusted click';
+    }
+    await call(page,'load',paused);
+    await page.waitForFunction(() => !document.pointerLockElement);
+    await call(page,'load',start);
+    await nextGrant();
+    await page.evaluate(async () => {
+      const game = await window.game;
+      document.addEventListener('keydown', () => game.grabPointer(), {once:true});
+    });
+    await page.keyboard.press('KeyG');
+    assert(await page.evaluate(() => window.captureResult), 'the playing world gets a fresh grant');
+    await call(page,'barrier');
+    await page.evaluate(() => document.querySelector('canvas').dispatchEvent(new MouseEvent('mousemove',{bubbles:true,movementX:100,movementY:0})));
+    const state = await call(page,'advance',1);
+    assert.equal(String(state.hash),TURN_HASH, `${profile}: 100 rightward units turn a quarter radian`);
+    await page.keyboard.press('Escape');
+    const releasedByKey = await page.evaluate(() => !document.pointerLockElement);
+    if (!releasedByKey) await page.evaluate(() => document.exitPointerLock());
+    await page.waitForFunction(() => document.querySelector('#pause').textContent === 'Resume');
+    await assert.rejects(call(page,'advance',1),/suspended/);
+    return releasedByKey ? 'trusted click, synthetic motion, Escape released capture' : 'trusted click, synthetic motion, exitPointerLock released capture';
+  } finally { await page.close(); }
+}
+
+const TURN_HASH = '6e04310e31569fef';
+
 /** Plays the held page from its title: the walk by real keys, the count and the glow in view, a pause over the victory, Play again from it, a rebinding from the page and its refusals, the same walk unlit, F lighting the beacon, and Space on Pause. */
 async function play(browser, origin, profile) {
   const page = await browser.newPage({ viewport: { width: 900, height: 760 } });
@@ -87,7 +173,7 @@ async function play(browser, origin, profile) {
     // Bound again from the page: a row it cannot read and a control it does not know are refused with their fix; then act on F alone.
     await assert.rejects(call(page, 'rebind', 'act'), /fix: write an action and its control \(`act KeyF`\)/, `${profile}: a malformed row names the rows it takes`);
     await assert.rejects(call(page, 'rebind', 'act KeySpace'), /unknown physical control `KeySpace`/, `${profile}: an unknown control is named`);
-    await call(page, 'rebind', 'act KeyF\njump Space\nmove KeyW KeyS KeyA KeyD\nmove ArrowUp ArrowDown ArrowLeft ArrowRight');
+    await call(page, 'rebind', 'act KeyF\njump Space\nmove KeyW KeyS KeyA KeyD\nmove ArrowUp ArrowDown ArrowLeft ArrowRight\nlook KeyI KeyK KeyJ KeyL\nlook PointerMotion');
     // The same walk, E now bound to nothing: the beacon unlit, seen from the camera that saw it lit.
     await page.focus('canvas');
     await keys([...WALK, ...ASIDE], SAMPLED);
@@ -106,13 +192,17 @@ async function play(browser, origin, profile) {
     await page.keyboard.press('Space');
     await page.waitForFunction(() => document.querySelector('#pause').textContent === 'Pause', undefined, { timeout: 10_000 });
     // The device messages' own drivers, which this page is the one to run.
+    const owned = capability => Object.fromEntries(Object.entries(messages).filter(([, m]) => m['@capability'] === capability));
+    const capture = await ownedCases({ page }, messages, 'pointerLock');
+    assertMessagesRun(owned('pointerLock'), { pointerLock: Object.keys(capture) });
     const devices = await ownedCases({ page }, messages, 'devices');
-    assertMessagesRun(Object.fromEntries(Object.entries(messages).filter(([, m]) => m['@capability'] === 'devices')), { devices: Object.keys(devices) });
+    assertMessagesRun(owned('devices'), { devices: Object.keys(devices) });
     const adapter = await page.evaluate(async () => {
       const found = await navigator.gpu.requestAdapter(), info = found?.info;
       return info ? [info.vendor, info.architecture, info.description, info.isFallbackAdapter ? '(fallback)' : ''].filter(Boolean).join(' ') : 'no adapter';
     });
-    return { hash: String(world.hash), digest: picture.digest, glowing, pixels: lit.length, ranOn: `${adapter}, ${browser.version()}` };
+    const pointer = await turn(browser,origin,profile);
+    return { pointer, hash: String(world.hash), digest: picture.digest, glowing, pixels: lit.length, ranOn: `${adapter}, ${browser.version()}` };
   } finally {
     await page.close();
   }

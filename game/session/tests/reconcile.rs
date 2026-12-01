@@ -246,6 +246,9 @@ fn unseen(seed: Option<Seed>) -> Check {
     session.advance(2)?;
     let got = after_recorded(&mut session, |s| {
         s.rewind()?;
+        if seed == Some(Seed::ReconcilePresses) {
+            key(s, "KeyD", true)?;
+        }
         s.advance(1)?;
         key(s, "KeyD", false)
     })?;
@@ -286,19 +289,20 @@ fn axis(seed: Option<Seed>) -> Check {
     session.rebind(script::bindings())?;
     session.advance(1)?;
     let stick = world(&mut session)?;
-    let [(_, value @ InputKind::Axis(_, [x, _]))] = &stick[..] else {
+    let [(_, InputKind::Axis(_, [x, _]))] = &stick[..] else {
         return Err(format!("the stick alone holds {stick:?}"));
     };
     if *x == 0.0 || *x == 1.0 {
         return Err(format!("the stick alone holds {stick:?}"));
     }
     let got = after_recorded(&mut session, |s| Ok(s.rewind()?))?;
-    let want = (vec![at(1, 0, value.clone())], stick.clone());
+    let zero = InputKind::Axis("steer".into(), [0.; 2]);
+    let want = (vec![at(1, 0, zero.clone())], vec![(Player(0), zero)]);
     expect("after a rewind across an axis rebound", got, want)
 }
 
 #[test]
-fn a_rewind_sets_an_axis_to_the_hubs_value() {
+fn a_rewind_zeros_the_axis() {
     axis(None).unwrap();
 }
 
@@ -353,7 +357,7 @@ fn seeded_a_reconciliation_that_skips_contacts_is_refused() {
 /// one's gust rebound to the east button after a checkpoint, and a rewind: player
 /// one's gust is released, and player zero's `right` stays held.
 #[test]
-fn a_rewind_releases_only_the_player_rebound() {
+fn a_rewind_releases_both_players() {
     let mut bindings = exact_game_drift::bindings();
     bindings
         .bind_action(Player(1), "gust", "GamepadSouth")
@@ -372,8 +376,10 @@ fn a_rewind_releases_only_the_player_rebound() {
     session.rebind(other).unwrap();
     session.advance(1).unwrap();
     let got = after_recorded(&mut session, |s| Ok(s.rewind()?)).unwrap();
-    let right = (Player(0), InputKind::Pressed("right".into()));
-    let want = (vec![at(1, 1, released("gust"))], vec![right]);
+    let want = (
+        vec![at(1, 0, released("right")), at(1, 1, released("gust"))],
+        vec![],
+    );
     expect("after a rewind across one player's rebinding", got, want).unwrap();
 }
 
@@ -548,7 +554,7 @@ fn a_load_forgets_where_the_cursor_was_read() {
     expect("a drag loaded after a cursor read", got, (want, vec![])).unwrap();
 }
 
-fn live_resume(seed: Option<Seed>) -> Check {
+fn live_resume(seed: Option<Seed>, devices: bool) -> Check {
     let mut saved = session(None, script::bindings())?;
     key(&mut saved, "KeyD", true)?;
     saved.device(script::page([10.0, 20.0], PointerPhase::Down))?;
@@ -564,15 +570,29 @@ fn live_resume(seed: Option<Seed>) -> Check {
     native.advance(1)?;
     let (released_hash, released_held) = (native.hash()?, world(&mut native)?);
 
-    let mut restored = session(seed, script::bindings())?;
+    let mut restored = if devices {
+        session(seed, script::bindings())?
+    } else {
+        bare(seed)?
+    };
     restored.load(&save)?;
     let _recording = restored.read(|sim| sim.record_inputs())?;
     restored.resume_live()?;
     if restored.hash()? != saved_hash {
         return Err("a live resume changed the loaded hash before its next tick".into());
     }
-    key(&mut restored, "Space", true)?;
-    restored.device(script::page([30.0, 40.0], PointerPhase::Down))?;
+    if devices {
+        key(&mut restored, "Space", true)?;
+        restored.device(script::page([30.0, 40.0], PointerPhase::Down))?;
+    } else {
+        for (player, kind) in &released_held {
+            restored.input(InputEvent {
+                at: restored.next_tick().unwrap(),
+                player: *player,
+                kind: kind.clone(),
+            })?;
+        }
+    }
     let queued = restored.read(|sim| sim.inputs_queued(0))??;
     let releases_first = queued.first().is_some_and(|(_, event)| {
         matches!(&event.kind, InputKind::Released(name) if name == "right")
@@ -599,20 +619,21 @@ fn live_resume(seed: Option<Seed>) -> Check {
 
 #[test]
 fn a_live_resume_releases_saved_controls_before_a_new_key_and_contact() {
-    live_resume(None).unwrap();
+    live_resume(None, true).unwrap();
+    live_resume(None, false).unwrap();
 }
 
 #[cfg(debug_assertions)]
 #[test]
 fn seeded_a_live_resume_that_reconciles_nothing_is_refused() {
-    let error = live_resume(Some(Seed::LiveResumeDoesNothing)).expect_err("not refused");
+    let error = live_resume(Some(Seed::LiveResumeDoesNothing), false).expect_err("not refused");
     assert!(error.contains("releases before"), "{error}");
 }
 
 #[cfg(debug_assertions)]
 #[test]
 fn seeded_a_live_resume_that_takes_releases_at_the_tick_is_refused() {
-    let error = live_resume(Some(Seed::LiveResumeAtTick)).expect_err("not refused");
+    let error = live_resume(Some(Seed::LiveResumeAtTick), false).expect_err("not refused");
     assert!(error.contains("releases before"), "{error}");
 }
 
@@ -650,7 +671,7 @@ fn a_rewind_to_before_a_contact_drops_the_phantom_contact_silently() {
 }
 
 #[test]
-fn pointer_events_on_another_view_preserve_an_active_contact_across_rewind() {
+fn a_rewind_cancels_the_active_contact_in_its_own_view() {
     use exact_game_session::Held;
     let mut session = session(None, script::bindings()).unwrap();
     session.attach(ViewId(1), [300.0, 200.0], SCALE).unwrap();
@@ -683,21 +704,18 @@ fn pointer_events_on_another_view_preserve_an_active_contact_across_rewind() {
         session.held()
     );
     let got = after_recorded(&mut session, |s| Ok(s.rewind()?)).unwrap();
-    let held_contact = Pointer {
-        position: [0; 2],
-        view_size: [0; 2],
+    let cancel = Pointer {
+        position: [640, 1280],
+        view_size: [34816; 2],
         view: 0,
-        phase: PointerPhase::Down,
+        phase: PointerPhase::Cancel,
         ray: None,
     };
     expect(
         "rewind after move and up on another view",
         got,
-        (vec![], vec![(Player(0), InputKind::Pointer(held_contact))]),
+        (vec![at(1, 0, InputKind::Pointer(cancel))], vec![]),
     )
     .unwrap();
-    assert!(session
-        .held()
-        .iter()
-        .any(|h| matches!(h, Held::Contact(p) if p.view == 0)));
+    assert!(!session.held().iter().any(|h| matches!(h, Held::Contact(_))));
 }

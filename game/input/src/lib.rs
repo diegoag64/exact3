@@ -17,7 +17,7 @@ mod refusal;
 pub use bindings::{AxisConfig, BindingError, Bindings, BindingsFault, Composite};
 pub use control::{
     AxisSource, CompositeKeys, ConnectionId, Control, Device, DeviceKind, GamepadAxis,
-    GamepadButton, PointerButton, Prompt, RawEvent,
+    GamepadButton, PointerButton, Prompt, RawEvent, Wheel, POINTER_MOTION,
 };
 pub use errors::RefusalFault;
 pub use hub::{quantize, Hub, HubError, HubFault, AXIS_STEP};

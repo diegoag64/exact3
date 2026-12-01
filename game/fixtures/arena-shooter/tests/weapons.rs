@@ -327,3 +327,38 @@ fn movement_and_overlap_pass_through_the_dead_until_respawn() {
         .z;
     assert!(z < centre.z - 0.4, "crossed the vacant capsule: {z}");
 }
+
+#[test]
+fn motion_turns_once_and_wheel_steps_cycle_in_both_directions() {
+    use exact_game_input::{ConnectionId, Device, Hub, RawEvent};
+    let mut hub = Hub::new(exact_game_arena_shooter::bindings());
+    let mouse = ConnectionId(1);
+    hub.join(mouse, Device::pointer("mouse"), Some(Player(0)), Tick(0))
+        .unwrap();
+    let mut s = game(Mode::Range);
+    let player = s
+        .world()
+        .query::<&Fighter>()
+        .iter()
+        .find(|(_, f)| f.slot == 1)
+        .unwrap()
+        .0;
+    let initial = s.world().require::<Fighter>(player).yaw;
+    for input in hub.raw(mouse, RawEvent::Motion([640, 0]), s.tick()) {
+        s.input(input).unwrap();
+    }
+    for (lines, expected) in [
+        (1, Weapon::Rocket),
+        (1, Weapon::Knife),
+        (1, Weapon::Rifle),
+        (-1, Weapon::Knife),
+    ] {
+        for input in hub.raw(mouse, RawEvent::Wheel([0, lines]), s.tick()) {
+            s.input(input).unwrap();
+        }
+        s.step(1);
+        assert_eq!(s.world().require::<Combat>(player).weapon, expected);
+        let yaw = s.world().require::<Fighter>(player).yaw;
+        assert!((initial - yaw - 0.025).abs() < 1e-6);
+    }
+}

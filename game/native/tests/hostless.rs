@@ -461,38 +461,6 @@ fn seeded_nine_a_world_that_keeps_ticking_after_a_panic_is_refused() {
 
 const BEFORE: &str = "5 key KeyD down\n12 key KeyD up\n";
 const AFTER: &str = "35 key KeyA down\n41 key KeyA up\n";
-/// A key and a pointer held across the save and the restart, released after it.
-const HELD_BEFORE: &str = "5 key KeyD down\n7 pointer 30 40 down\n";
-const HELD_AFTER: &str = "35 key KeyD up\n36 pointer 50 60 up\n";
-
-/// A contact pressed, moved and held across the save; a focus lost after the load
-/// cancels it where it last was.
-const MOVED_BEFORE: &str = "7 pointer 30 40 down\n9 pointer 50 60 move\n";
-const MOVED_AFTER: &str = "35 focus lost\n";
-/// A mouse button bound to an action, held across the save.
-const BUTTON_BEFORE: &str = "8 button MouseLeft down\n";
-const BUTTON_AFTER: &str = "37 button MouseLeft up\n";
-
-/// A pad joined, its south button held and its stick pushed across the save, let
-/// go after the load.
-const PAD_BEFORE: &str =
-    "3 pad 0 joined 0\n6 pad 0 button GamepadSouth down\n8 pad 0 axis GamepadLeftX 0.75\n";
-const PAD_AFTER: &str =
-    "35 pad 0 button GamepadSouth up\n36 pad 0 axis GamepadLeftX 0\n38 pad 0 button GamepadSouth down\n";
-
-fn continues(seed: Option<Seed>) -> Check {
-    for (before, after) in [
-        (BEFORE, AFTER),
-        (HELD_BEFORE, HELD_AFTER),
-        (MOVED_BEFORE, MOVED_AFTER),
-        (BUTTON_BEFORE, BUTTON_AFTER),
-        (PAD_BEFORE, PAD_AFTER),
-    ] {
-        continues_with(seed, before, after, false)?;
-    }
-    Ok(())
-}
-
 /// The fixture with its left mouse button bound to `right`, a pad's south button
 /// to `gust` and its left stick to `steer`.
 fn drift_with_button() -> exact_game_native::Options<Drift> {
@@ -513,9 +481,8 @@ fn drift_with_button() -> exact_game_native::Options<Drift> {
     options
 }
 
-/// `forget` is the seed: the resume data beside the save lists nothing held, as a
-/// host that keeps no record of what was held would write it.
-fn continues_with(seed: Option<Seed>, before: &str, after: &str, forget: bool) -> Check {
+fn continues(seed: Option<Seed>) -> Check {
+    let (before, after) = (BEFORE, AFTER);
     let (first, second, whole, save) = (
         scratch("a.txt"),
         scratch("b.txt"),
@@ -535,12 +502,10 @@ fn continues_with(seed: Option<Seed>, before: &str, after: &str, forget: bool) -
     };
     let (mut world, drawn) = held::run(&options, &command)?;
     held::write(&command, &mut world, &drawn)?;
-    if forget {
-        let bytes = std::fs::read(&save).unwrap();
-        let (_, text) = path_save_parts(&bytes);
-        let head = text.lines().next().unwrap().rsplit_once(' ').unwrap().0;
-        replace_path_resume(&save, &format!("{head} 0\n"));
-    }
+    ensure!(
+        std::fs::read(&save).unwrap() == world.session.save()?,
+        "the path save includes host data"
+    );
     for end in [45, 60] {
         let command = exact_game_native::Command {
             input: script(&second),
@@ -580,49 +545,6 @@ fn seeded_ten_a_load_that_starts_over_is_refused() {
 }
 
 #[cfg(debug_assertions)]
-#[test]
-fn seeded_ten_a_load_that_forgets_what_was_held_is_refused() {
-    refused(
-        continues_with(None, HELD_BEFORE, HELD_AFTER, true),
-        "a run that never stopped hashes",
-    );
-}
-
-#[cfg(debug_assertions)]
-#[test]
-fn seeded_ten_a_contact_kept_where_it_was_pressed_is_refused() {
-    refused(
-        continues(Some(Seed::ContactKeepsPress)),
-        "a run that never stopped hashes",
-    );
-}
-
-#[cfg(debug_assertions)]
-#[test]
-fn seeded_ten_a_load_that_forgets_a_held_button_is_refused() {
-    refused(
-        continues_with(None, BUTTON_BEFORE, BUTTON_AFTER, true),
-        "a run that never stopped hashes",
-    );
-}
-
-#[cfg(debug_assertions)]
-#[test]
-fn seeded_ten_resume_data_written_without_its_pads_is_refused() {
-    refused(
-        continues_with(Some(Seed::PadsNotWritten), PAD_BEFORE, PAD_AFTER, false),
-        "gamepad 0 is not joined",
-    );
-}
-
-/// Resume data written before pads were held lists none: it is read, and resumes
-/// no pad, so the pad's events after the load are refused until it joins.
-#[test]
-fn ten_resume_data_with_no_pad_resumes_no_pad() {
-    let error = continues_with(None, PAD_BEFORE, PAD_AFTER, true).unwrap_err();
-    assert!(error.contains("gamepad 0 is not joined"), "{error}");
-}
-
 /// Writes a save at `ticks` of `script`; returns the save's path.
 fn saved(script: &str, ticks: u64, seed: Option<Seed>) -> Result<std::path::PathBuf, String> {
     let (input, save) = (scratch("r.txt"), scratch("r.save"));
@@ -636,101 +558,6 @@ fn saved(script: &str, ticks: u64, seed: Option<Seed>) -> Result<std::path::Path
     let (mut world, drawn) = held::run(&drift_with_button(), &command)?;
     held::write(&command, &mut world, &drawn)?;
     Ok(save)
-}
-
-fn path_save_parts(bytes: &[u8]) -> (&[u8], &str) {
-    assert!(bytes.starts_with(b"EXACT3KP\x02"));
-    let save_len = u64::from_le_bytes(bytes[9..17].try_into().unwrap()) as usize;
-    let settings_len = u64::from_le_bytes(bytes[17..25].try_into().unwrap()) as usize;
-    let save = &bytes[25..25 + save_len];
-    let resume = std::str::from_utf8(&bytes[25 + save_len + settings_len..]).unwrap();
-    (save, resume)
-}
-
-fn replace_path_resume(path: &std::path::Path, resume: &str) {
-    let bytes = std::fs::read(path).unwrap();
-    let (save, _) = path_save_parts(&bytes);
-    let mut replaced = b"EXACT3KP\x02".to_vec();
-    replaced.extend_from_slice(&(save.len() as u64).to_le_bytes());
-    replaced.extend_from_slice(&0u64.to_le_bytes());
-    replaced.extend_from_slice(save);
-    replaced.extend_from_slice(resume.as_bytes());
-    std::fs::write(path, replaced).unwrap();
-}
-
-/// A load refuses resume data that is not its save's: missing, empty or cut short
-/// where the save had controls held, written for an earlier save at the same
-/// path, or another save's.
-fn resume_refusals(seed: Option<Seed>) -> Check {
-    let load = |save: &std::path::PathBuf| {
-        let command = exact_game_native::Command {
-            load: Some(save.clone()),
-            seed,
-            ..held(1)
-        };
-        held::run(&drift_with_button(), &command).map(|_| ())
-    };
-    let ours = saved(HELD_BEFORE, 30, seed)?;
-    let kept = std::fs::read(&ours).unwrap();
-    load(&ours)?;
-    let (_, text) = path_save_parts(&kept);
-    let first = text.lines().next().unwrap_or("").to_string();
-    let other = saved(MOVED_BEFORE, 30, seed)?;
-    let older = saved(HELD_BEFORE, 29, seed)?;
-    let older = std::fs::read(older).unwrap();
-    let other = std::fs::read(other).unwrap();
-    let cases: [(&str, String); 4] = [
-        ("is empty", String::new()),
-        ("lists 0 controls held", format!("{first}\n")),
-        ("is stale", path_save_parts(&older).1.to_string()),
-        ("is another save's", path_save_parts(&other).1.to_string()),
-    ];
-    for (why, resume) in cases {
-        replace_path_resume(&ours, &resume);
-        let refusal = load(&ours).err();
-        ensure!(
-            refusal
-                .as_ref()
-                .is_some_and(|r| r.contains(why) && r.contains("fix:")),
-            "resume data that {why} was not refused so: {refusal:?}"
-        );
-    }
-    replace_path_resume(&ours, "");
-    ensure!(load(&ours).is_err(), "a save with no resume data loaded");
-    Ok(())
-}
-
-/// Older resume data, which lists the actions and axes held as well, still reads:
-/// those lines are counted and ignored.
-#[test]
-fn ten_older_resume_data_with_actions_and_axes_reads() {
-    let save = saved(HELD_BEFORE, 30, None).unwrap();
-    let bytes = std::fs::read(&save).unwrap();
-    let (_, text) = path_save_parts(&bytes);
-    let (head, rest) = text.split_once('\n').unwrap();
-    let (head, count) = head.rsplit_once(' ').unwrap();
-    let count = count.parse::<u32>().unwrap() + 2;
-    let older = format!("{head} {count}\n{rest}action 0 right\naxis 0 steer\n");
-    replace_path_resume(&save, &older);
-    let command = exact_game_native::Command {
-        load: Some(save),
-        ..held(1)
-    };
-    held::run(&drift_with_button(), &command).unwrap();
-}
-
-#[test]
-fn ten_a_load_refuses_resume_data_that_is_not_its_saves() {
-    resume_refusals(None).unwrap();
-}
-
-#[cfg(debug_assertions)]
-#[test]
-fn seeded_ten_resume_data_taken_unchecked_is_refused() {
-    refused(
-        resume_refusals(Some(Seed::ResumeUnchecked)),
-        "was not refused so",
-    );
 }
 
 #[cfg(debug_assertions)]
@@ -782,7 +609,7 @@ fn an_interrupted_path_save_preserves_a_whole_generation_at_each_boundary() {
 fn seeded_an_in_place_path_save_is_refused() {
     refused(
         interrupted_path_save(Some(DirectorySeed::WriteInPlace)),
-        "path save's resume data",
+        "loaded neither whole generation",
     );
 }
 
@@ -832,7 +659,6 @@ fn seeded_a_directory_open_failure_returned_after_rename_is_refused() {
 #[test]
 fn ten_the_example_continues_across_a_process_restart() {
     examples_continue(BEFORE, AFTER);
-    examples_continue(HELD_BEFORE, HELD_AFTER);
 }
 
 fn examples_continue(before: &str, after: &str) {

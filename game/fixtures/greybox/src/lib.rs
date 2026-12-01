@@ -105,8 +105,8 @@ pub const IDENTITY: Identity = Identity {
     content: 0,
 };
 
-/// Player zero's controls, as the predecessor's: `move` on W, A, S and D or the
-/// arrows (opposing keys cancel), `jump` on Space, `act` on E or Enter.
+/// Player zero walks with WASD or arrows, looks with captured motion or IJKL,
+/// jumps with Space and acts with E or Enter.
 pub fn bindings() -> Bindings {
     let mut bindings = Bindings::new();
     let axis = AxisConfig::new(0.0, 1.0).expect("the unit axis is valid");
@@ -116,6 +116,22 @@ pub fn bindings() -> Bindings {
             .bind_composite(Player(0), "move", keys, axis)
             .expect("the walking keys are distinct");
     }
+    bindings
+        .bind_composite(
+            Player(0),
+            "look",
+            ["KeyI", "KeyK", "KeyJ", "KeyL"],
+            AxisConfig::new(0.0, 0.03125).unwrap(),
+        )
+        .expect("distinct look keys");
+    bindings
+        .bind_axis(
+            Player(0),
+            "look",
+            exact_game_input::POINTER_MOTION,
+            AxisConfig::new(0.0, 0.0025).unwrap(),
+        )
+        .expect("one motion binding");
     for (action, key) in [("act", "KeyE"), ("act", "Enter"), ("jump", "Space")] {
         bindings
             .bind_action(Player(0), action, key)
@@ -221,7 +237,25 @@ impl Game for Greybox {
         let player = player(w);
         let controls = input.player(Player(0));
         let [x, y] = controls.axis("move");
-        let wish = Vec3::new(x, 0.0, -y);
+        let [right, up] = controls.axis("look");
+        let mut rotation = w.require::<Transform>(player).0.rotation;
+        if [right, up] != [0.0; 2] {
+            use exact_game_core::math::Quat;
+            let ahead = rotation.rotate(-Vec3::Z);
+            let yaw = math::atan2(-ahead.x, -ahead.z) - right;
+            let pitch = (math::atan2(ahead.y, math::sqrt(ahead.x * ahead.x + ahead.z * ahead.z))
+                + up)
+                .clamp(-1.45, 1.45);
+            rotation = Quat::from_axis_angle(Vec3::Y, yaw) * Quat::from_axis_angle(Vec3::X, pitch);
+            w.require_mut::<Transform>(player).0.rotation = rotation;
+        }
+        let wish = if rotation == math::Quat::IDENTITY {
+            Vec3::new(x, 0.0, -y)
+        } else {
+            let front = rotation.rotate(-Vec3::Z);
+            let flat = Vec3::new(front.x, 0.0, front.z).normalize_or_zero();
+            Vec3::new(-flat.z, 0.0, flat.x) * x + flat * y
+        };
         let steps = walk::step(w, player, wish, controls.pressed("jump"), seeded);
         for n in 0..steps {
             let bits = w.roll_n(player, "greybox.footstep.pitch", n) >> 40;

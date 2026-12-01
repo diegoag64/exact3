@@ -19,6 +19,9 @@ use std::any::Any;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 mod data;
+mod travel;
+pub(crate) use travel::DeviceTurn;
+use travel::{Sum, WheelTravel};
 
 const KEYS: ConnectionId = ConnectionId(1);
 const MOUSE: ConnectionId = ConnectionId(2);
@@ -37,6 +40,15 @@ struct Devices {
     held: Vec<Held>,
     /// What the hub made of one event, reused so a pointer's move allocates nothing.
     out: Vec<InputEvent>,
+    epoch: u32,
+    locked: bool,
+    wheel: bool,
+    pending: bool,
+    motion: [Sum; 2],
+    scroll: Option<Box<WheelTravel>>,
+    focused: bool,
+    wants_pointer: bool,
+
     world: Lifetime,
     /// Where a contact the hub no longer holds is cancelled: the pointer last read
     /// in each view, in this world's lifetime.
@@ -52,14 +64,26 @@ impl Devices {
         cfg!(debug_assertions) && self.seed == Some(seed)
     }
 
-    /// Starts the hub over at `at`, the keyboard and the pointer joined, and tells
-    /// it the controls `held`, admitting nothing unless `admit` (a seed). The
-    /// actions the host's controls hold among `held` are kept, and press nothing.
-    fn restart(&mut self, at: Tick, held: Vec<Held>, admit: bool) {
+    fn reset_hub(&mut self, at: Tick) {
         self.hub = Hub::new(self.hub.bindings().clone());
         self.held = vec![Held::Bindings(self.digest)];
         self.connect(KEYS, Device::keyboard("keys"), Player(0), at);
         self.connect(MOUSE, Device::pointer("mouse"), Player(0), at);
+    }
+
+    /// Starts empty with the same physical connections.
+    fn restart(&mut self, at: Tick) {
+        let previous = std::mem::take(&mut self.held);
+        self.reset_hub(at);
+        for joined in previous {
+            if let Held::Pad(i, player) = joined {
+                self.connect(pad(i), Device::gamepad("pad"), player, at);
+                self.held.push(joined);
+            }
+        }
+    }
+    fn resume_controls(&mut self, at: Tick, held: Vec<Held>, admit: bool) {
+        self.reset_hub(at);
         let as_read = self.seeded(Seed::ContactResumedAsRead);
         let one = self.seeded(Seed::PadsResumedOnePlayer);
         for held in held {
@@ -132,12 +156,6 @@ impl Devices {
     fn connect(&mut self, id: ConnectionId, device: Device, player: Player, at: Tick) {
         let joined = self.hub.join(id, device, Some(player), at);
         joined.expect("each connection is joined once, in tick order");
-    }
-
-    /// The pads joined, holding nothing: what a load or a loss of focus keeps.
-    fn pads(&self) -> Vec<Held> {
-        let joined = self.held.iter().filter(|h| matches!(h, Held::Pad(..)));
-        joined.cloned().collect()
     }
 
     /// Keeps what a raw event of connection `id` leaves held, and gives the hub it.
@@ -283,9 +301,12 @@ impl Devices {
         if focused || self.seeded(Seed::FocusKeepsHeld) {
             return;
         }
-        let (pads, from) = (self.pads(), self.out.len());
+        let from = self.out.len();
         let pressed: Vec<_> = self.held.iter().filter_map(Held::action).cloned().collect();
-        let ids = pads.iter().filter_map(Held::pad).map(pad);
+        let ids = self.held.iter().filter_map(|h| match h {
+            Held::Pad(i, _) => Some(pad(*i)),
+            _ => None,
+        });
         for id in [KEYS, MOUSE].into_iter().chain(ids) {
             self.out.extend(self.hub.lost(id, at));
         }
@@ -302,24 +323,35 @@ impl Devices {
                 });
             }
         }
-        self.restart(at, pads, false);
+        self.withdraw();
+        self.restart(at);
     }
 }
 
 /// Device rules under `bindings` for `sim`, holding nothing, and due to reconcile
 /// `sim` with that: a world loaded before them may hold what no control does.
-pub(crate) fn installed(bindings: Bindings, sim: &Sim) -> Box<dyn Any> {
+pub(crate) fn installed<const WHEEL: bool>(bindings: Bindings, sim: &Sim) -> Box<dyn Any> {
     let mut rules = Devices {
         digest: data::digest(&bindings),
         hub: Hub::new(bindings),
         held: vec![],
         out: vec![],
         world: sim.lifetime().clone(),
+        epoch: 0,
+        locked: false,
+        wheel: WHEEL,
+        pending: false,
+        motion: Default::default(),
+        scroll: None,
+        focused: true,
+        wants_pointer: false,
+
         pointers: vec![],
         due: true,
         seed: None,
     };
-    rules.restart(sim.tick(), vec![], false);
+    rules.wants_pointer = rules.hub.bindings().wants_pointer(Player(0));
+    rules.reset_hub(sim.tick());
     Box::new(rules)
 }
 
@@ -328,31 +360,36 @@ pub(crate) fn installed(bindings: Bindings, sim: &Sim) -> Box<dyn Any> {
 pub(crate) fn forget(s: &mut Session) {
     let at = s.stamp();
     if let Ok(rules) = s.rules() {
-        rules.restart(at, rules.pads(), false);
+        rules.restart(at);
     }
 }
 
-/// The world is due to be reconciled with the device rules, if they are installed.
-pub(crate) fn due(s: &mut Session) {
-    if s.sim.is_some() && s.devices.is_some() {
-        if let Ok(rules) = s.rules() {
-            rules.due = true;
-        }
-    }
-}
-
-/// Called after each rewind (`rewound`: the hub starts over from what the devices
-/// hold now) and before each tick: reconciles the world if it is due.
-pub(crate) fn restored(s: &mut Session, rewound: bool) -> Result<(), Refusal> {
+/// Replaces withdrawn rules and admits any due releases before the next tick.
+pub(crate) fn restored<const WHEEL: bool>(
+    s: &mut Session,
+    turn: DeviceTurn,
+) -> Result<(), Refusal> {
     let (at, rules) = (s.stamp(), s.rules()?);
-    if rewound {
-        let forgets = rules.seeded(Seed::RewindForgetsHeld);
-        let kept = |h: &Held| !forgets || matches!(h, Held::Pad(..));
-        let held = std::mem::take(&mut rules.held);
-        rules.restart(at, held.into_iter().filter(kept).collect(), false);
-        rules.due = true;
+    if matches!(turn, DeviceTurn::Load) {
+        return Ok(());
     }
-    s.admit()
+    if matches!(turn, DeviceTurn::Withdraw) {
+        rules.withdraw();
+        return Ok(());
+    }
+    if matches!(turn, DeviceTurn::Replace) {
+        rules.replace(at);
+        return Ok(());
+    }
+    if matches!(turn, DeviceTurn::Rewind) {
+        rules.replace(at);
+    }
+    s.admit()?;
+    if matches!(turn, DeviceTurn::Advance) && !s.supplied && s.rules()?.pending {
+        s.rules()?.flush_travel::<WHEEL>(at);
+        s.admit()?;
+    }
+    Ok(())
 }
 
 /// Player zero pressing `name` at `at`.
@@ -387,6 +424,7 @@ fn units(points: f64, away: bool) -> i32 {
 }
 
 crate::refusal::refusals! { pub(crate),
+    invalid_travel() = "E0194": "invalid pointer travel; fix: supply finite callback deltas within 2^53 units and a positive finite wheel distance";
     no_devices() = "E0180": "the session takes no device input; fix: install the game's bindings with `devices` first";
     pad_joined(index: u32) = "E0181": "gamepad {index} is joined; fix: leave it before it joins again";
     pad_absent(index: u32) = "E0182": "gamepad {index} is not joined; fix: join it first";
@@ -399,6 +437,7 @@ crate::refusal::refusals! { pub(crate),
 
 // What a page's rows of bindings are refused for (`exact_game_web::devices::rows`).
 crate::refusal::refusals! { pub,
+    wheel_unavailable() = "E0195": "the page has no wheel input; fix: bind a key or export pointer input with wheel support";
     binding_row(row: u32) = "E0193": "binding row {row} is neither a target and one control nor a target and four keys; fix: write an action and its control (`act KeyF`), or an axis and its keys up, down, left and right (`move KeyW KeyS KeyA KeyD`)";
 }
 
@@ -424,8 +463,7 @@ impl Session {
         if rules.world != *sim.lifetime() && !rules.seeded(Seed::LoadKeepsDevices) {
             rules.world = sim.lifetime().clone();
             rules.pointers.clear();
-            rules.restart(at, rules.pads(), false);
-            rules.due = true;
+            rules.replace(at);
         }
         Ok(rules)
     }
@@ -472,11 +510,19 @@ impl Session {
     /// the world holds is reconciled with that by the next resume, device event or
     /// tick. A session none are installed on refuses every device event.
     pub fn devices(&mut self, bindings: Bindings) -> Result<(), Refusal> {
+        self.devices_with_wheel::<true>(bindings)
+    }
+
+    /// Installs bindings for a host whose exports determine whether wheel travel can arrive.
+    pub fn devices_with_wheel<const WHEEL: bool>(
+        &mut self,
+        bindings: Bindings,
+    ) -> Result<(), Refusal> {
         call!(self, |s| {
             s.ready()?;
             let sim = s.sim.as_ref().expect("checked ready");
-            s.devices = Some(installed(bindings, sim));
-            s.restored = Some(restored);
+            s.devices = Some(installed::<WHEEL>(bindings, sim));
+            s.restored = Some(restored::<WHEEL>);
             if s.seeded(Seed::HubScansAll) {
                 s.rules()?.hub.inject_fault(HubFault::ScanAll);
             }
@@ -488,10 +534,54 @@ impl Session {
     /// Admits what a device event means under the bindings, stamped with the next
     /// tick. Refuses an event when no device rules are installed, a pad that joins
     /// twice, and an event of a pad not joined.
+    // Each page export supplies one variant. Inline the dispatch so its module
+    // links only the travel capabilities its exports can send.
+    #[inline(always)]
     pub fn device(&mut self, event: DeviceEvent) -> Result<(), Refusal> {
+        match event {
+            DeviceEvent::Motion(v) => self.travel::<false>(v, 1.0),
+            DeviceEvent::Wheel(v) => self.travel::<true>(v, 1.0),
+            event => self.control(event),
+        }
+    }
+
+    /// Admits physical wheel displacement against one line's distance. Refuses
+    /// nonfinite travel and a nonpositive or nonfinite distance while captured.
+    pub fn wheel_pixels(&mut self, delta: [f64; 2], distance: f64) -> Result<(), Refusal> {
+        self.travel::<true>(delta, distance)
+    }
+
+    fn travel<const WHEEL: bool>(&mut self, delta: [f64; 2], distance: f64) -> Result<(), Refusal> {
         call!(self, |s| {
             s.ready()?;
             s.run_resume_before_input()?;
+            if !s.supplied && !s.sim_mut().is_paused() && s.rules()?.locked {
+                let rules = s.rules()?;
+                if WHEEL {
+                    if !rules.wheel {
+                        return Err(wheel_unavailable());
+                    }
+                    rules.scroll.get_or_insert_default().add(delta, distance)?;
+                } else {
+                    travel::checked(delta)?;
+                    for (sum, value) in rules.motion.iter_mut().zip(delta) {
+                        sum.add(value);
+                    }
+                }
+                rules.pending |= delta != [0.; 2];
+                s.nudged |= rules.pending;
+            }
+            Ok(())
+        })
+    }
+
+    fn control(&mut self, event: DeviceEvent) -> Result<(), Refusal> {
+        call!(self, |s| {
+            s.ready()?;
+            s.run_resume_before_input()?;
+            if s.rules()?.due && !s.supplied {
+                s.admit()?;
+            }
             let at = s.stamp();
             let (id, raw) = match event {
                 DeviceEvent::Key(code, down) => (KEYS, RawEvent::Key { code, down }),
@@ -499,7 +589,23 @@ impl Session {
                     (MOUSE, RawEvent::PointerButton { button, down })
                 }
                 DeviceEvent::Pointer(pointer) => (MOUSE, RawEvent::Pointer(s.pointer(pointer)?)),
+                DeviceEvent::PointerLock(on) => {
+                    let playing = !s.sim_mut().is_paused() && !s.supplied;
+                    let rules = s.rules()?;
+                    rules.locked = on && playing && rules.focused && rules.wants_pointer;
+                    if !rules.locked {
+                        rules.withdraw();
+                    }
+                    return Ok(());
+                }
+                DeviceEvent::Motion(_) | DeviceEvent::Wheel(_) => {
+                    unreachable!()
+                }
                 DeviceEvent::Focus(focused) => {
+                    s.rules()?.focused = focused;
+                    if !focused {
+                        s.rules()?.locked = false;
+                    }
                     s.rules()?.focus(focused, at);
                     return s.admit();
                 }
@@ -595,6 +701,10 @@ impl Session {
                 }
                 hub_refused(error)
             })?;
+            rules.wants_pointer = rules.hub.bindings().wants_pointer(Player(0));
+            if !rules.wants_pointer {
+                rules.withdraw();
+            }
             rules.digest = data::digest(rules.hub.bindings());
             rules.held[0] = Held::Bindings(rules.digest);
             let (dropped, from) = (rules.seeded(Seed::RebindDropsReleases), rules.out.len());
@@ -616,12 +726,17 @@ impl Session {
         &held[..held.iter().position(unheld).unwrap_or(held.len())]
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn settings_bindings(&self) -> Option<Bindings> {
-        self.rules_ref().map(|rules| rules.hub.bindings().clone())
+    /// The current device bindings, when this world has installed device rules.
+    pub fn device_bindings(&self) -> Option<&Bindings> {
+        self.rules_ref().map(|rules| rules.hub.bindings())
     }
 
-    /// Starts the rules over, tells them the controls a save's resume data holds (the
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn settings_bindings(&self) -> Option<Bindings> {
+        self.device_bindings().cloned()
+    }
+
+    /// Starts the rules over with controls supplied by the caller (the
     /// actions the host's controls hold among them, which replace those held before)
     /// and reconciles the world with them: under the same bindings nothing is admitted.
     /// Data made under other bindings tells them nothing, so at the next tick what
@@ -630,14 +745,11 @@ impl Session {
     pub fn resume(&mut self, held: Vec<Held>) -> Result<(), Refusal> {
         call!(self, |s| {
             s.ready()?;
-            let late = s.seeded(Seed::ResumeChecksLate);
-            if !late && !s.seeded(Seed::ResumeDataUnchecked) {
+            if !s.seeded(Seed::ResumeDataUnchecked) {
                 data::check(&held)?;
             }
             let (at, rules) = (s.stamp(), s.rules()?);
-            if late {
-                data::check(&held)?;
-            }
+            rules.withdraw();
             let other = matches!(held.first(), Some(Held::Bindings(d)) if *d != rules.digest);
             if other && !rules.seeded(Seed::ResumeIgnoresBindings) {
                 for held in &held {
@@ -645,16 +757,19 @@ impl Session {
                         rules.read(*pointer);
                     }
                 }
-                rules.restart(at, rules.pads(), false);
+                rules.restart(at);
             } else {
                 let admits = rules.seeded(Seed::ResumeAdmits);
                 let kept = rules.seeded(Seed::ResumeKeepsActions);
                 let stale = rules.held.iter().filter(|h| kept && h.action().is_some());
                 let held = held.into_iter().chain(stale.cloned().collect::<Vec<_>>());
-                rules.restart(at, held.collect(), admits);
+                rules.resume_controls(at, held.collect(), admits);
             }
             rules.due = true;
+            s.withdraw_if_paused()?;
             s.admit()
         })
     }
 }
+
+pub use exact_game_input::POINTER_MOTION;

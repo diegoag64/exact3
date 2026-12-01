@@ -49,6 +49,13 @@ fn next_deadline(previous: Option<Duration>, now: Duration, period: Duration) ->
 /// The one view a native host draws.
 pub const VIEW: ViewId = ViewId(0);
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Capture {
+    Lock(bool),
+    Motion([f64; 2]),
+    Wheel([f64; 2], f64),
+}
+
 /// What the window's thread forwards to the world: plain values only.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -58,6 +65,12 @@ pub enum Event {
     Button(PointerButton, bool),
     /// The cursor at `[x, y]` pixels from the view's top left, inside it or not.
     Pointer([f64; 2], Phase),
+    /// A capture report from a window, stamped when its gesture was admitted.
+    Captured(u32, Capture),
+    PointerLock(bool),
+    Motion([f64; 2]),
+    Wheel([f64; 2]),
+    WheelPixels([f64; 2], f64),
     /// The view's `[width, height]` in pixels and its pixels a point; a zero side
     /// is a minimised window, which draws nothing.
     Size([u32; 2], f64),
@@ -119,6 +132,8 @@ pub struct Summary {
 /// What the world tells the window's thread.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Note {
+    /// The session asks for capture on a gesture, or releases its request.
+    PointerWanted((bool, u32)),
     /// The world closed when asked, or when nothing could reach it.
     Closed(Summary),
     /// The world stopped on a panic or a refusal, with its message. Sent once.
@@ -414,7 +429,7 @@ impl World {
                 Some(blob) => held::kept_parts(blob)?.1.to_vec(),
                 None => self.session.settings().encode(),
             };
-            let blob = held::kept(&save, &settings, self.sim().tick().0, self.held(), true);
+            let blob = held::envelope(&save, &settings);
             store.put(start::SAVE, &blob).map_err(|e| e.to_string())
         })();
         self.store = Some(store);
@@ -439,9 +454,9 @@ impl World {
             return Ok(());
         };
         let previous = store.get(start::SAVE).map_err(|e| e.to_string())?;
-        let (save, settings, resume) = match &previous {
+        let (save, settings) = match &previous {
             Some(blob) => held::kept_parts(blob)?,
-            None => (&[][..], &[][..], ""),
+            None => (&[][..], &[][..]),
         };
         let current = self.session.settings().encode();
         let blob = if forget {
@@ -452,10 +467,9 @@ impl World {
                 } else {
                     &current
                 },
-                "",
             )
         } else {
-            held::envelope(save, &current, resume)
+            held::envelope(save, &current)
         };
         store.put(start::SAVE, &blob).map_err(|e| e.to_string())
     }
@@ -556,6 +570,16 @@ impl World {
             return Ok(());
         }
         let device = match event {
+            Event::Captured(epoch, event) => {
+                if epoch != self.session.device_epoch() {
+                    return Ok(());
+                }
+                match event {
+                    Capture::Lock(on) => DeviceEvent::PointerLock(on),
+                    Capture::Motion(v) => DeviceEvent::Motion(v),
+                    Capture::Wheel(v, d) => return Ok(self.session.wheel_pixels(v, d)?),
+                }
+            }
             Event::Key(code, down) => DeviceEvent::Key(code, down),
             Event::Button(button, down) => DeviceEvent::Button(button, down),
             Event::Pointer(at, phase) => {
@@ -570,6 +594,12 @@ impl World {
                     phase,
                 })
             }
+            Event::Motion(v) => DeviceEvent::Motion(v),
+            Event::Wheel(v) => DeviceEvent::Wheel(v),
+            Event::WheelPixels(v, distance) => {
+                return Ok(self.session.wheel_pixels(v, distance)?)
+            }
+            Event::PointerLock(on) => DeviceEvent::PointerLock(on),
             Event::Focus(focused) => DeviceEvent::Focus(focused),
             Event::Pad(index, pad) => DeviceEvent::Pad(index, pad),
             Event::Rebind(bindings) => {
@@ -622,16 +652,6 @@ impl World {
             self.display.set_visible(self.on.visible())?;
         }
         Ok(())
-    }
-
-    /// Tells the session what a save's resume data says was held, as the run that
-    /// saved last read it; nothing is admitted. Refuses resume data the session
-    /// refuses, and any held for a game that states no bindings.
-    pub fn resume(&mut self, held: Vec<Held>) -> Result<(), String> {
-        match self.takes || !held.is_empty() {
-            true => Ok(self.session.resume(held)?),
-            false => Ok(()),
-        }
     }
 
     /// Starts a live window with no physical control held, reconciling at its next tick.
@@ -834,8 +854,16 @@ impl World {
     /// Runs turns on the machine's clock until a close, or until no sender is
     /// left; at rest it blocks on events. A panic or a refusal stops the world and
     /// is returned once, as its message.
-    pub fn run(mut self, events: Receiver<Event>) -> Note {
-        let note = self.run_by(events, Instant::now());
+    pub fn run(self, events: Receiver<Event>) -> Note {
+        self.run_notifying(events, |_| {})
+    }
+
+    pub(crate) fn run_notifying(
+        mut self,
+        events: Receiver<Event>,
+        request: impl FnMut((bool, u32)),
+    ) -> Note {
+        let note = self.run_loop(events, Instant::now(), request);
         if matches!(note, Note::Closed(_)) {
             if let Err(error) = self.persist() {
                 return Note::Stopped(error);
@@ -866,10 +894,27 @@ impl World {
     /// after the acquire (a renewal the turn takes) is not drawn to by that
     /// turn: it ticks, owes the repaint, and the next turn acquires on the new
     /// surface before it reads input.
-    pub fn run_by(&mut self, events: Receiver<Event>, mut time: impl Time) -> Note {
+    pub fn run_by(&mut self, events: Receiver<Event>, time: impl Time) -> Note {
+        self.run_loop(events, time, |_| {})
+    }
+    fn run_loop(
+        &mut self,
+        events: Receiver<Event>,
+        mut time: impl Time,
+        mut request: impl FnMut((bool, u32)),
+    ) -> Note {
+        let mut requested = (false, 0);
+        let mut publish = |world: &Self| {
+            let wanted = (world.session.wants_pointer(), world.session.device_epoch());
+            if wanted != requested {
+                requested = wanted;
+                request(wanted);
+            }
+        };
         let (mut timer, mut next) = (None::<Duration>, Next::Sleep(Duration::ZERO));
         loop {
             let turn = caught(|| {
+                publish(self);
                 let by_ticks = self.is(Seed::PacedByTicks);
                 let period = [self.on.period, self.session.clock().period()][usize::from(by_ticks)];
                 let unpaced = self.is(Seed::MailboxUnpaced);
@@ -888,7 +933,9 @@ impl World {
                 };
                 let until = [until, Some(now)][usize::from(self.is(Seed::PollsAtRest))];
                 let kept = self.is(Seed::IgnoresDisconnect);
-                if !self.take(&events, &mut time, until, next == Next::Frame)? && !kept {
+                if !self.take(&events, &mut time, until, next == Next::Frame, &mut publish)?
+                    && !kept
+                {
                     return Ok(false);
                 }
                 let hidden = |on: &On| on.covered || on.minimised;
@@ -902,7 +949,14 @@ impl World {
                     self.follow()?;
                     let acquired = Some((self.display.acquire()?, self.display.configured()));
                     self.on.acquired = acquired.filter(|_| !self.is(Seed::OutcomeDropped));
-                    if !self.take(&events, &mut time, Some(Duration::ZERO), false)? && !kept {
+                    if !self.take(
+                        &events,
+                        &mut time,
+                        Some(Duration::ZERO),
+                        false,
+                        &mut publish,
+                    )? && !kept
+                    {
                         return Ok(false);
                     }
                     let stale = self.is(Seed::StaleAcquire);
@@ -942,13 +996,23 @@ impl World {
         time: &mut impl Time,
         until: Option<Duration>,
         keep: bool,
+        publish: &mut impl FnMut(&Self),
     ) -> Result<bool, String> {
+        #[cfg(all(test, debug_assertions))]
+        let mut publish = |world: &Self| {
+            if !world.is(Seed::SkipBatchDemand) {
+                publish(world);
+            }
+        };
         let left =
             |time: &mut _| until.map_or(Duration::MAX, |at| at.saturating_sub(Time::now(time)));
         let mut wait = left(time);
         while !self.on.closed {
             match time.wait(events, wait) {
-                Ok(event) => self.apply(event)?,
+                Ok(event) => {
+                    self.apply(event)?;
+                    publish(self);
+                }
                 Err(RecvTimeoutError::Timeout) => break,
                 Err(RecvTimeoutError::Disconnected) => return Ok(false),
             }

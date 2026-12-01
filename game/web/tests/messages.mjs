@@ -88,6 +88,31 @@ export const messageDrivers = {
       assert.equal(await call(ctx.page, 'barrier'), undefined, 'key events settle without error');
     },
   },
+  pointerWanted: {
+    fields: ['value','world'],
+    async run(ctx) {
+      const changes = await ctx.page.evaluate(async () => {
+        const game = await window.game;
+        const post = Worker.prototype.postMessage;
+        let worker;
+        Worker.prototype.postMessage = function (...args) { worker = this; return post.apply(this, args); };
+        try { await game.barrier(); } finally { Worker.prototype.postMessage = post; }
+        const values = [];
+        const changed = ({data}) => { if (data.type === 'pointerWanted') values.push([data.value,data.world]); };
+        worker.addEventListener('message', changed);
+        try {
+          for (const paused of [1, 0]) {
+            // Grey box arguments are the pause bit, the None tag and the extra beacon count.
+            worker.postMessage({type:'input', id:0, kind:{name:'Arguments', 0:[paused,0,0,0,0,0,0]}});
+            await game.barrier();
+          }
+          return values;
+        } finally { worker.removeEventListener('message', changed); }
+      });
+      assert(Number.isInteger(changes[0]?.[1]));
+      assert.deepEqual(changes,[[false,changes[0][1]],[true,changes[0][1]]]);
+    },
+  },
   rebind: {
     fields: ['id', 'rows'],
     async run(ctx) {
@@ -378,7 +403,7 @@ export async function ownedCases(ctx, table, capability, order = []) {
 }
 
 /** The capabilities whose page is a game's, and the check that runs their messages there: `game/web/check.mjs` runs the rest. */
-export const RUN_BY_A_GAME = { devices: 'game/fixtures/greybox/web/check.mjs' };
+export const RUN_BY_A_GAME = { devices: 'game/fixtures/greybox/web/check.mjs', pointerLock: 'game/fixtures/greybox/web/check.mjs' };
 
 /** Refuses a message of messages.json that no page ran: each runs on the page of the capability that owns it. `elsewhere` is the capabilities another check runs. */
 export function assertMessagesRun(table, ran, elsewhere = []) {

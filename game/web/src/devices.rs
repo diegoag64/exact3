@@ -8,11 +8,16 @@
 use crate::Session;
 use exact_game_core::data::DecodeError;
 use exact_game_core::{Player, PointerPhase, ViewId};
-use exact_game_session::{refusal, At, AxisConfig, Bindings, DeviceEvent, PointerButton};
+use exact_game_session::{refusal, At, Bindings, DeviceEvent, PointerButton};
 
 /// Installs the device rules under `bindings`, the game's statement of them.
 pub fn install(s: &mut Session, bindings: Bindings) -> u32 {
-    let done = s.shared().devices(bindings);
+    install_with_wheel::<true>(s, bindings)
+}
+
+/// Installs the wheel capability selected by the page export.
+pub fn install_with_wheel<const WHEEL: bool>(s: &mut Session, bindings: Bindings) -> u32 {
+    let done = available::<WHEEL>(bindings).and_then(|b| s.shared().devices_with_wheel::<WHEEL>(b));
     s.done(done)
 }
 
@@ -78,8 +83,24 @@ pub fn focus(s: &mut Session, focused: bool) -> u32 {
 /// anything, a row of neither shape (naming both), and a control the bindings do
 /// not know or bindings that overlap (with the input crate's refusal and its fix).
 pub fn rebind(s: &mut Session) -> u32 {
+    rebind_with_wheel::<true>(s)
+}
+
+fn available<const WHEEL: bool>(
+    bindings: Bindings,
+) -> Result<Bindings, exact_game_session::Refusal> {
+    if !WHEEL && bindings.wants_wheel(Player(0)) {
+        return Err(refusal::wheel_unavailable());
+    }
+    Ok(bindings)
+}
+
+/// Rebinds the controls that the page's exports admit.
+pub fn rebind_with_wheel<const WHEEL: bool>(s: &mut Session) -> u32 {
     let text = std::mem::take(&mut s.bytes);
-    let done = rows(&text).and_then(|bindings| s.shared().rebind(bindings));
+    let done = rows_with(&text, s.shared().device_bindings())
+        .and_then(available::<WHEEL>)
+        .and_then(|b| s.shared().rebind(b));
     s.done(done)
 }
 
@@ -87,18 +108,33 @@ pub fn rebind(s: &mut Session) -> u32 {
 /// an action (`act KeyF`); a target and four keys, up, down, left and right,
 /// bind an axis (`move KeyI KeyK KeyJ KeyL`). Rows of one target add to it.
 pub fn rows(text: &[u8]) -> Result<Bindings, exact_game_session::Refusal> {
+    rows_with(text, None)
+}
+
+fn rows_with(
+    text: &[u8],
+    previous: Option<&Bindings>,
+) -> Result<Bindings, exact_game_session::Refusal> {
     let mut bindings = Bindings::new();
     let mut at = 0;
     for (row, line) in (1..).zip(text.split(|b| *b == b'\n')) {
         let line_text = std::str::from_utf8(line)
             .map_err(|_| refusal::decode_error(invalid(at, "a binding row's text")))?;
         let words: Vec<&str> = line_text.split_whitespace().collect();
+        let config = |target, controls: &[&str]| {
+            previous
+                .and_then(|b| b.axis_config(Player(0), target, controls))
+                .unwrap_or_default()
+        };
         let bound = match words[..] {
             [] => Ok(&mut bindings),
+            [target, motion @ exact_game_session::POINTER_MOTION] => {
+                bindings.bind_axis(Player(0), target, motion, config(target, &[motion]))
+            }
             [target, control] => bindings.bind_action(Player(0), target, control),
             [target, up, down, left, right] => {
                 let keys = [up, down, left, right];
-                bindings.bind_composite(Player(0), target, keys, AxisConfig::default())
+                bindings.bind_composite(Player(0), target, keys, config(target, &keys))
             }
             _ => return Err(refusal::binding_row(row)),
         };
@@ -117,15 +153,54 @@ fn invalid(at: usize, what: &'static str) -> DecodeError {
 /// adds this beside [`crate::export!`].
 #[macro_export]
 macro_rules! export_devices {
-    ($bindings:expr) => {
+    ($bindings:expr, pointer) => {
+        $crate::export_devices!(@lock $bindings, true);
+        $crate::calls! { devices_wheel(s, x: f64, y: f64, fx:f64, fy:f64) -> u32 = $crate::devices::wheel_scaled(s, [x,y], [fx,fy]); }
+    };
+    ($bindings:expr, motion) => {
+        $crate::export_devices!(@lock $bindings, false);
+    };
+    (@lock $bindings:expr, $wheel:literal) => {
+        $crate::export_devices!(@controls $bindings, $wheel);
         $crate::calls! {
-            devices_install(s) -> u32 = $crate::devices::install(s, $bindings);
+            devices_wants(s) -> u32 = u32::from(s.shared().wants_pointer());
+            devices_lock(s, held: u32) -> u32 = $crate::devices::lock(s, held != 0);
+            devices_motion(s, x: f64,y: f64) -> u32 = $crate::devices::motion(s,[x,y]);
+        }
+    };
+    ($bindings:expr) => { $crate::export_devices!(@controls $bindings, false); };
+    (@controls $bindings:expr, $wheel:literal) => {
+        $crate::calls! {
+            devices_epoch(s) -> u32 = s.shared().device_epoch();
+            devices_install(s) -> u32 = $crate::devices::install_with_wheel::<$wheel>(s, $bindings);
             devices_key(s, down: u32) -> u32 = $crate::devices::key(s, down != 0);
             devices_button(s, button: u32, down: u32) -> u32 = $crate::devices::button(s, button, down != 0);
             devices_pointer(s, x: f64, y: f64, left: f64, top: f64, phase: u32) -> u32 = $crate::devices::pointer(s, [x, y], [left, top], phase);
             devices_focus(s, focused: u32) -> u32 = $crate::devices::focus(s, focused != 0);
             devices_action(s, down: u32) -> u32 = $crate::devices::action(s, down != 0);
-            devices_rebind(s) -> u32 = $crate::devices::rebind(s);
+            devices_rebind(s) -> u32 = $crate::devices::rebind_with_wheel::<$wheel>(s);
         }
     };
+}
+
+/// Confirms the host grant, or releases the pointer and its pending travel.
+pub fn lock(s: &mut Session, on: bool) -> u32 {
+    let done = s.shared().device(DeviceEvent::PointerLock(on));
+    s.done(done)
+}
+/// Admits relative motion in device units while the session owns capture.
+pub fn motion(s: &mut Session, delta: [f64; 2]) -> u32 {
+    let done = s.shared().device(DeviceEvent::Motion(delta));
+    s.done(done)
+}
+/// Admits rightward and downward wheel travel in lines.
+pub fn wheel(s: &mut Session, delta: [f64; 2]) -> u32 {
+    let done = s.shared().device(DeviceEvent::Wheel(delta));
+    s.done(done)
+}
+
+/// Accumulates a wheel callback in its source units against each axis’s CSS extent.
+pub fn wheel_scaled(s: &mut Session, delta: [f64; 2], factors: [f64; 2]) -> u32 {
+    let done = s.shared().wheel_scaled(delta, factors);
+    s.done(done)
 }

@@ -261,7 +261,7 @@ fn rewind(seed: Option<Seed>) -> Check {
         s.advance(1)?;
         key(s, false)
     })?;
-    if got != release(2) || hash != want {
+    if got != release(1) || hash != want {
         return Err(format!(
             "after a rewind, admitted {got:?} and hashes {hash:016x}; one that never went back {want:016x}"
         ));
@@ -270,14 +270,14 @@ fn rewind(seed: Option<Seed>) -> Check {
 }
 
 #[test]
-fn what_is_held_survives_a_rewind_with_no_second_press() {
+fn a_rewind_releases_the_key_before_the_next_tick() {
     rewind(None).unwrap();
 }
 
 #[cfg(debug_assertions)]
 #[test]
-fn seeded_a_rewind_that_forgets_what_is_held_is_refused() {
-    refused(rewind(Some(Seed::RewindForgetsHeld)), "after a rewind");
+fn seeded_a_rewind_that_skips_the_withdrawal_is_refused() {
+    refused(rewind(Some(Seed::RestoreCallsNobody)), "precedes");
 }
 
 /// D pressed and held while the device is lost and its resources made again: D's

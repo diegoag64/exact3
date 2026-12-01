@@ -736,3 +736,39 @@ fn seeded_a_refused_move_dropped_is_refused() {
         Err("a refused move was lost".into())
     );
 }
+
+fn playback_turn(revive_grant: bool) -> bool {
+    let mut s = session(None);
+    let mut b = bindings();
+    b.bind_axis(Player(0), "look", "PointerMotion", Default::default())
+        .unwrap();
+    s.devices(b).unwrap();
+    s.device(DeviceEvent::PointerLock(true)).unwrap();
+    s.tape(history).unwrap();
+    let capsule = untaped(&mut s).unwrap().capsule().unwrap();
+    s.tape(|sim| {
+        Ok(Box::new(Supplied(
+            Supply::new(capsule, sim).map_err(Error::into_fragment)?,
+        )))
+    })
+    .unwrap();
+    s.untape();
+    if revive_grant {
+        s.device(DeviceEvent::PointerLock(true)).unwrap();
+    }
+    s.device(DeviceEvent::Motion([100.0, 0.0])).unwrap();
+    s.advance(1).unwrap();
+    s.sim().unwrap().holding().iter().any(|e| {
+        matches!(&e.kind,
+        InputKind::Axis(n,v) if n == "look" && *v != [0.0;2])
+    })
+}
+#[test]
+fn detaching_playback_requires_a_fresh_grant() {
+    assert!(!playback_turn(false));
+}
+#[cfg(debug_assertions)]
+#[test]
+fn reviving_the_grant_after_playback_turns_the_world() {
+    assert!(playback_turn(true));
+}

@@ -1,6 +1,4 @@
-//! The plain data a host gives the device rules and keeps of them: a device event,
-//! and what is held as a save's resume data keeps it, with how a raw event or an
-//! input leaves it, how a hub is told it again, and how resume data is checked.
+//! Device events and the controls a live hub holds under its current bindings.
 use super::{axis_twice, axis_unheld, contacts_two, named_late, pad, pad_absent, pad_joined};
 use super::{KEYS, MOUSE};
 use crate::{Refusal, Session};
@@ -17,6 +15,12 @@ pub enum DeviceEvent {
     /// A pointer button, and whether it went down.
     Button(PointerButton, bool),
     Pointer(At),
+    /// Host confirmation of capture or its loss.
+    PointerLock(bool),
+    /// Relative device units since the previous callback, right and down positive.
+    Motion([f64; 2]),
+    /// Wheel travel in lines, right and down positive (sixteen logical pixels per line).
+    Wheel([f64; 2]),
     /// Gamepad `index`'s event.
     Pad(u32, Pad),
     /// Focus gained or lost: a loss releases everything held.
@@ -48,12 +52,8 @@ pub enum Pad {
     Axis(GamepadAxis, f32),
 }
 
-/// What the device rules hold, one entry each, as they last read it: what a save's
-/// resume data keeps so that a load knows it. The bindings it was made under come
-/// first, then the controls held and the actions the host's controls hold, each
-/// pad in the order it joined before its own. Resume data written before pads (or
-/// the host's controls) were held lists none, and resumes none; data that names no
-/// bindings is read as made under the bindings it is resumed under.
+/// A control or connection held in this session. An explicit resume can supply the
+/// binding digest first, followed by controls with each pad joined before its inputs.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Held {
     /// The digest of the bindings the data was made under.
@@ -87,7 +87,7 @@ impl Held {
                 let away = value.is_finite() && *value != 0.0;
                 (Held::PadAxis(index, *axis, *value), away)
             }
-            RawEvent::Pointer(_) => return None,
+            RawEvent::Pointer(_) | RawEvent::Motion(_) | RawEvent::Wheel(_) => return None,
         })
     }
 

@@ -43,7 +43,8 @@ pub use exact_game_session::{Clock, Reader, Renderer, Session};
 pub use start::{default_store, Run, Start};
 pub use window::Side;
 pub use world::{
-    Consume, Consumer, Display, Event, Got, Held, Next, Note, Shown, Summary, Time, Timed, Wake,
+    Capture, Consume, Consumer, Display, Event, Got, Held, Next, Note, Shown, Summary, Time, Timed,
+    Wake,
 };
 pub use world::{World, VIEW};
 
@@ -59,7 +60,15 @@ macro_rules! seeds {
         /// an effect only in a development build, where `--seed <Name>` gives one.
         #[doc(hidden)]
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub enum Seed { $($seed),* }
+        pub enum Seed {
+            $($seed,)*
+            #[cfg(all(test, debug_assertions))]
+            DropRightRelease,
+            #[cfg(all(test, debug_assertions))]
+            SkipBatchDemand,
+            #[cfg(all(test, debug_assertions))]
+            ForgetContact,
+        }
 
         impl Seed {
             fn named(name: &str) -> Option<Seed> {
@@ -278,7 +287,11 @@ fn offscreen_by<G: Game<Args: Send>>(
     let ((events, rx), (notes, note)) = (mpsc::channel(), mpsc::channel());
     let events = std::sync::Arc::new(events);
     let wake = Some(Wake::new(&events));
-    let tell = move |told: Told| drop(notes.send(told.unwrap_or_else(Note::Stopped)));
+    let tell = move |told: Told| {
+        if !matches!(told, Ok(Note::PointerWanted(_))) {
+            drop(notes.send(told.unwrap_or_else(Note::Stopped)));
+        }
+    };
     let make = move |pixels, _: Option<()>| make(pixels);
     let world = spawn_by::<G, ()>(options, &command, make, rx, wake, tell, None)?;
     if let Some(seconds) = command.seconds {
@@ -366,6 +379,30 @@ pub(crate) type Early<S> = chosen::Early<S>;
 #[cfg(not(all(any(target_os = "macos", target_os = "linux"), feature = "wgpu")))]
 pub(crate) type Early<S> = (std::convert::Infallible, std::marker::PhantomData<S>);
 
+fn live_world<G: Game>(
+    options: &Options<G>,
+    display: Box<dyn Display>,
+    points: [f32; 2],
+    scale: f32,
+    seed: Option<Seed>,
+) -> Result<World, String> {
+    let mut session = options.start.session(seed)?;
+    let restored = options
+        .start
+        .restore(&mut session, options.bindings.clone())?;
+    if let Some(reason) = &restored.refusal {
+        eprintln!("{reason}");
+    }
+    session.attach(VIEW, points, scale)?;
+    let mut world = World::new(session, restored.bindings, display)?
+        .keeping(restored.store)
+        .seeded(seed);
+    world.shaders(options.start.bundle())?;
+    world.arrive()?;
+    world.resume_live()?;
+    Ok(world)
+}
+
 /// What a world's thread tells when it ends: its note, or the refusal of a
 /// start whose world never ran (its display, its session, its shaders).
 pub(crate) type Told = Result<Note, String>;
@@ -406,20 +443,7 @@ pub(crate) fn spawn_by<G: Game<Args: Send>, S: 'static>(
                 print!("{}", held::write(&command, &mut world, &drawn)?);
                 return Ok(Note::Closed(Summary::default()));
             }
-            let mut session = options.start.session(seed)?;
-            let restored = options
-                .start
-                .restore(&mut session, options.bindings.clone())?;
-            if let Some(reason) = &restored.refusal {
-                eprintln!("{reason}");
-            }
-            session.attach(VIEW, points, scale)?;
-            let mut world = World::new(session, restored.bindings, display)?
-                .keeping(restored.store)
-                .seeded(seed);
-            world.shaders(options.start.bundle())?;
-            world.arrive()?;
-            world.resume_live()?;
+            let mut world = live_world(&options, display, points, scale, seed)?;
             if let Some(make) = options.start.consumes() {
                 let reader = world.reader();
                 let mut consumer = world.session.read(|_| make(Run::Live, reader.clone()))?;
@@ -430,7 +454,7 @@ pub(crate) fn spawn_by<G: Game<Args: Send>, S: 'static>(
             }
             world.timing = timing;
             ran.set(true);
-            Ok(world.run(events))
+            Ok(world.run_notifying(events, |on| tell(Ok(Note::PointerWanted(on)))))
         });
         tell(match note {
             Err(refusal) if !ran.get() => Err(refusal),

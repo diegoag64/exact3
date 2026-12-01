@@ -264,7 +264,7 @@ fn every_draw<E: Tested>() -> Result<Vec<Draw>, String> {
     let mut world = World::new(session, options.bindings.clone(), Box::new(display))?;
     world.shaders(E::drift_bundle().as_deref())?;
     world.arrive()?;
-    world.resume(vec![])?;
+    world.resume_live()?;
     let (mut draws, end) = (vec![], 60);
     let mut draw = |world: &mut World, phase: f32| -> Check {
         let (tick, mut digest) = (world.sim().tick().0, 0);

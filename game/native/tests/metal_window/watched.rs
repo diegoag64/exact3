@@ -10,8 +10,10 @@ use exact_gpu_wgpu::Presented;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Double {
     /// Each present is submitted again, on a drawable of its own.
+    #[cfg(debug_assertions)]
     PresentsTwice,
     /// A renewal keeps the layer it replaces in the view.
+    #[cfg(debug_assertions)]
     RenewKeepsLayer,
     /// The first three presents after a resize find no drawable, so the
     /// repaint the resize owes waits.
@@ -24,6 +26,7 @@ pub struct Watched {
     /// Shader modules made from source and by key, over every frame submitted.
     pub sources: usize,
     pub keyed: usize,
+    #[cfg(debug_assertions)]
     kept: Vec<WindowLayer>,
     /// Submissions after a resize whose present the double reports as skipped.
     owed: Vec<SubmissionId>,
@@ -37,6 +40,7 @@ impl Watched {
             double,
             sources: 0,
             keyed: 0,
+            #[cfg(debug_assertions)]
             kept: vec![],
             owed: vec![],
             owing: 0,
@@ -68,6 +72,7 @@ impl Device for Watched {
             self.owed.push(id);
         }
         self.metal.submit(id, frame);
+        #[cfg(debug_assertions)]
         if let (Some(present), Some(Double::PresentsTwice)) = (present, self.double) {
             let again = Frame {
                 commands: vec![present.clone()],
@@ -107,13 +112,12 @@ impl Screen for Watched {
         surface: WindowLayer,
     ) -> Result<Option<WindowLayer>, (String, WindowLayer)> {
         let old = self.metal.renew(surface)?;
-        match self.double {
-            Some(Double::RenewKeepsLayer) => {
-                self.kept.extend(old);
-                Ok(None)
-            }
-            _ => Ok(old),
+        #[cfg(debug_assertions)]
+        if self.double == Some(Double::RenewKeepsLayer) {
+            self.kept.extend(old);
+            return Ok(None);
         }
+        Ok(old)
     }
     fn take_window(&mut self) -> Option<WindowLayer> {
         self.metal.take_window()

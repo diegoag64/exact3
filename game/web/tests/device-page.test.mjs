@@ -8,63 +8,10 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { describe, test } from 'bun:test';
 import { pageSeams } from '../pages.mjs';
-import { compile, turns } from './lifecycle-cases.mjs';
+import { turns } from './lifecycle-cases.mjs';
 
-const sources = { host: await readFile('game/web/host.mjs', 'utf8'), worker: await readFile('game/web/worker.mjs', 'utf8') };
-const flags = { LOOKS: false, SOUND: false, ASSETS: false, MARKS: false, EMBED: false };
+import { devicePage, element, pointer, sources } from './device-harness.mjs';
 
-/** An event target whose listeners a case calls in order, as the page dispatches. */
-function target(extra = {}) {
-  const map = new Map();
-  return Object.assign({
-    addEventListener(type, fn, options) {
-      if (options?.signal?.aborted) return;
-      const set = map.get(type) ?? map.set(type, new Set()).get(type);
-      set.add(fn);
-      options?.signal?.addEventListener('abort', () => set.delete(fn), { once: true });
-    },
-    removeEventListener(type, fn) { map.get(type)?.delete(fn); },
-    contains(other) { return other === this || other?.parent === this; },
-    dispatch(type, fields = {}) {
-      const event = { target: this, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, ...fields };
-      for (const fn of [...(map.get(type) ?? [])]) fn(event);
-      return event;
-    },
-  }, extra);
-}
-
-/** A page's element: the canvas or a button inside the world, as `closest` finds it. */
-const element = (tag, parent) => target({ parent, tag, isContentEditable: false, closest: selector => selector.split(', ').includes(tag) ? {} : null });
-
-/**
- * A device page's host, built as `game/web/pages.mjs` builds one, with `mutate` applied to its source (a seed). The worker
- * double structures each message it is posted as a worker's `postMessage` does, and answers each request.
- */
-async function devicePage({ bridge = false, mutate = source => source, keyTarget } = {}) {
-  const built = { './host.mjs': sources.host, './worker.mjs': sources.worker };
-  pageSeams(built, { name: 'devices', devices: true, startText: '{}' });
-  const win = target(), doc = target({ hidden: false, querySelector: () => null }), sent = [];
-  const canvas = element('canvas');
-  Object.assign(canvas, { focus() {}, setPointerCapture() {}, dataset: {}, getBoundingClientRect: () => ({ left: 10, top: 20, width: 800, height: 600 }), transferControlToOffscreen: () => ({}) });
-  class Worker {
-    postMessage(data) {
-      structuredClone({ ...data, canvas: undefined });
-      sent.push(data);
-      queueMicrotask(() => this.onmessage({ data: { type: 'reply', id: data.id, result: {}, error: '' } }));
-    }
-    terminate() {}
-  }
-  const env = { ...flags, BRIDGE: bridge, Worker, window: win, document: doc, navigator: {}, devicePixelRatio: 1, performance, actions: ['act'],
-    record: (type, data) => ({ type, ...data }), console: { error() {} }, ResizeObserver: class { observe() {} disconnect() {} }, matchMedia: () => target() };
-  const open = compile(mutate(built['./host.mjs']), env, 'open');
-  const game = await open(canvas, { held: true, ...(keyTarget ? { keyTarget: keyTarget(canvas) } : {}) });
-  await turns();
-  const events = () => sent.filter(m => m.type === 'device').map(m => m.event);
-  return { game, canvas, win, sent, events, clear: () => { sent.length = 0; } };
-}
-
-// A pointer's event: `button` is the one that changed (none for a move, which a chord's change still is), `buttons` what it holds.
-const pointer = (id, buttons, at = [100, 50], changed = 0) => ({ pointerId: id, buttons, button: changed, clientX: at[0], clientY: at[1] });
 const contact = (phase, at = [100, 50]) => ({ name: 'Pointer', 0: [...at, 10, 20, phase] });
 const button = (number, down) => ({ name: 'Button', 0: number, 1: down });
 
@@ -81,12 +28,16 @@ const cases = {
   },
   // A second button pressed and released while the first is held arrives as moves whose `buttons` change.
   async chord(mutate) {
-    const page = await devicePage({ mutate });
-    page.canvas.dispatch('pointerdown', pointer(1, 1));
-    page.canvas.dispatch('pointermove', pointer(1, 3));
-    page.canvas.dispatch('pointermove', pointer(1, 1));
-    page.canvas.dispatch('pointerup', pointer(1, 0));
-    assert.deepEqual(page.events(), [contact(0), button(0, true), contact(1), button(2, true), contact(1), button(2, false), contact(2), button(0, false)]);
+    for (const pointerLock of [false, true]) {
+      const page = await devicePage({ mutate, pointerLock });
+      if (pointerLock) { page.canvas.dispatch('click'); page.clear(); }
+      page.canvas.dispatch('pointerdown', pointer(1, 1));
+      page.canvas.dispatch('pointermove', pointer(1, 3, undefined, 2));
+      page.canvas.dispatch('pointermove', pointer(1, 2));
+      page.canvas.dispatch('pointerup', pointer(1, 0, undefined, 2));
+      const expected = [contact(0), button(0, true), contact(1), button(2, true), contact(1), button(0, false), contact(2), button(2, false)];
+      assert.deepEqual(page.events(), expected.filter(e => !pointerLock || e.name !== 'Pointer'));
+    }
   },
   // A touch in contact holds its button until it lifts, though a move of it reports `buttons` 0 (as one browser's does); a
   // mouse's move that reports 0 lets go.
@@ -98,7 +49,7 @@ const cases = {
     page.canvas.dispatch('pointerup', touch(1, 0, [120, 60]));
     page.canvas.dispatch('pointerdown', { ...pointer(2, 1), pointerType: 'mouse' });
     page.canvas.dispatch('pointermove', { ...pointer(2, 0, [120, 60]), pointerType: 'mouse' });
-    assert.deepEqual(page.events(), [contact(0), button(0, true), contact(1, [120, 60]), contact(2, [120, 60]), button(0, false),
+    assert.deepEqual(page.events(), [contact(0), {...button(0, true), touch:true}, contact(1, [120, 60]), contact(2, [120, 60]), {...button(0, false), touch:true},
       contact(0), button(0, true), contact(1, [120, 60]), button(0, false)]);
   },
   // While a touch holds the contact, a mouse that moves, presses and lets go over the canvas is not sent.
@@ -162,4 +113,227 @@ describe('a device page sends the worker what its page events mean', () => {
       await assert.rejects(run(mutate), error => !error.message.includes("the seed's text is in the host once"));
     });
   }
+});
+
+const travelCases = (await readFile('game/session/tests/fixtures/pointer-travel.txt','utf8')).trim().split('\n')
+  .filter(s => !s.startsWith('#')).map(s => s.split('|').map(p => p.trim().split(/\s+/).map(Number)));
+
+async function travel(mutate) {
+  const p = await devicePage({pointerLock:true, mutate});
+  const move = ([movementX,movementY]) => p.canvas.dispatch('mousemove', {movementX,movementY});
+  move([90,4]);
+  assert.deepEqual(p.events(), []);
+  p.canvas.dispatch('click');
+  assert.equal(p.grants(),1);
+  assert.deepEqual(p.events(), [{name:'PointerLock',0:true}]);
+  for (const [, ...parts] of travelCases) {
+    p.clear();
+    parts.forEach(move);
+    assert.deepEqual(p.events(), parts.map(delta => ({name:'Motion', 0:delta})));
+  }
+  for (const [deltaMode, deltaX, deltaY, expected] of [[0,8,-32,[1/16,1/16]],[1,-2,3,[1,1]],[2,1,-1,[50,37.5]]]) {
+    p.clear();
+    assert(p.canvas.dispatch('wheel',{deltaMode,deltaX,deltaY}).defaultPrevented);
+    assert.deepEqual(p.events(), [{name:'Wheel',0:[deltaX,deltaY,...expected]}]);
+  }
+  const wheelTable = await readFile('game/session/tests/fixtures/wheel-travel.txt','utf8');
+  for (const row of wheelTable.trim().split('\n').filter(s => !s.startsWith('#'))) {
+    const pixels = row.split('|').slice(1).flatMap(group => group.trim().split(/\s+/).map(Number));
+    p.clear();
+    for (const deltaY of pixels) p.canvas.dispatch('wheel', {deltaMode:0, deltaX:0, deltaY});
+    assert.deepEqual(p.events(), pixels.map(px => ({name:'Wheel', 0:[0,px,1/16,1/16]})));
+  }
+  p.doc.exitPointerLock();
+  p.clear();
+  move([90,4]);
+  assert.deepEqual(p.events(), []);
+  assert.equal(p.pauses(),1);
+  assert(!p.canvas.dispatch('wheel',{deltaMode:1,deltaY:1}).defaultPrevented);
+}
+
+test('the captured page forwards the callback table and converts wheel modes', () => travel(s => s));
+for (const [name, from, to] of [
+  ['unowned motion', 'if (captured && owns()) device', 'if (true) device'],
+  ['rounding at the callback', '[e.movementX,e.movementY]', '[Math.round(e.movementX),Math.round(e.movementY)]'],
+  ['pixel wheel as lines', 'size : 1) / 16', 'size : 1)'],
+  ['loss without pause', 'if (notify && active && !hold) options.onPointerLockLost', 'if (false) options.onPointerLockLost'],
+]) test('seeded: ' + name, () => assert.rejects(travel(s => {assert(s.includes(from));return s.replace(from,to);}), {name:'AssertionError'}));
+
+test('suspension, close, withdrawal, blur and request refusal release capture', async () => {
+  for (const end of ['suspend','close','withdraw','blur','error']) {
+    const p = await devicePage({pointerLock:true});
+    if (end === 'error') p.canvas.requestPointerLock = () => p.doc.dispatch('pointerlockerror');
+    p.canvas.dispatch('click');
+    if (end === 'suspend') await p.game.suspend(true);
+    if (end === 'close') await p.game.close();
+    if (end === 'withdraw') await p.game.rebind('act KeyF');
+    if (end === 'blur') p.win.dispatch('blur');
+    assert(!p.doc.pointerLockElement,end);
+    assert(p.events().some(e => e.name === 'PointerLock' && !e[0]),end);
+  }
+});
+
+async function unlockedScripts(change = s => s) {
+  const {readPage} = await import('../pages.mjs');
+  const {createHash} = await import('node:crypto');
+  for (const [game, expected] of [
+    [await readPage('game/web/fixture'), ['b4a249e68206be07459f0783c5c408d3f0ac7962d5358e7c0e6e977710a39181','8a2016f50e0fd001aad426677b8c25e2d4513cd7ff9fafe98242805934a47591']],
+    [{devices:true,startText:'{}'}, ['8fac69e42f8ed1947d3c3b6e0a8354b59b1ec46b6d8d6db35fada7a29a87be85','d1b8de9fc9c225aa8b2cd8b7c2f15e83088c7be64e1eec6c2dd168ad95c4782b']]
+  ]) {
+    const emitted = {'./host.mjs':sources.host,'./worker.mjs':sources.worker};
+    pageSeams(emitted,game);
+    emitted['./host.mjs'] = change(emitted['./host.mjs']);
+    assert.deepEqual(Object.values(emitted).map(text => createHash('sha256').update(text).digest('hex')),expected);
+  }
+}
+
+test('pages without a lock keep both seamed scripts byte for byte', () => unlockedScripts());
+test('seeded: shipping the lock with an unlocked host changes its bytes', () =>
+  assert.rejects(unlockedScripts(s => s + '\ncanvas.requestPointerLock();'), { name: 'AssertionError' }));
+
+async function closingDuringRequest(mutate) {
+  const page = await devicePage({ pointerLock: true, mutate });
+  page.canvas.requestPointerLock = () => {};
+  page.canvas.dispatch('click');
+  await page.game.close();
+  page.doc.pointerLockElement = page.canvas;
+  page.doc.dispatch('pointerlockchange');
+  assert.equal(page.doc.pointerLockElement, null);
+}
+
+test('a grant delivered after close releases its canvas', () => closingDuringRequest(s => s));
+
+test('seeded: forgetting a pending grant at close leaves its canvas captured', () =>
+  assert.rejects(closingDuringRequest(s => s.replace('if (!requesting && abort.signal.aborted)', 'if (abort.signal.aborted)')), { name: 'AssertionError' }));
+
+test('cancel and loss release every button held under lock', async () => {
+  for (const end of ['pointercancel', 'lostpointercapture', 'unlock']) {
+    const page = await devicePage({pointerLock:true});
+    page.canvas.dispatch('click');
+    page.clear();
+    page.canvas.dispatch('pointerdown', pointer(1, 1));
+    page.canvas.dispatch('pointermove', pointer(1, 3));
+    if (end === 'unlock') page.doc.exitPointerLock();
+    else page.canvas.dispatch(end, pointer(1, 0));
+    assert.deepEqual(page.events().filter(e => e.name === 'Button'),
+      [button(0,true),button(2,true),button(0,false),button(2,false)], end);
+  }
+});
+
+test('both fatal worker paths release the canvas and end device forwarding', async () => {
+  for (const end of ['error', 'failure']) {
+    const page = await devicePage({pointerLock:true});
+    page.canvas.dispatch('click');
+    const before = page.sent.length;
+    if (end === 'error') page.worker.onerror({message:'worker stopped', preventDefault() {}});
+    else page.worker.onmessage({data:{type:'failure',error:'worker stopped'}});
+    assert.equal(page.doc.pointerLockElement, null);
+    page.canvas.dispatch('mousemove', {movementX:5,movementY:1});
+    page.canvas.dispatch('keydown', {code:'KeyL'});
+    page.canvas.dispatch('click');
+    assert.equal(page.sent.length, before);
+  }
+});
+
+test('a refused request tells the pause control why capture failed', async () => {
+  for (const asynchronous of [false, true]) {
+    const page = await devicePage({pointerLock:true});
+    const error = new Error('sandbox requires allow-pointer-lock');
+    page.canvas.requestPointerLock = () => { if (asynchronous) return Promise.resolve().then(() => { page.doc.dispatch('pointerlockerror'); throw error; }); throw error; };
+    page.canvas.dispatch('click');
+    await turns();
+    assert.match(String(page.reason()), /sandbox requires allow-pointer-lock/);
+    assert.equal(page.pauses(),1);
+  }
+});
+
+test('a motion-only page leaves scrolling to the page during capture', async () => {
+  const p = await devicePage({pointerLock:true, wheel:false});
+  p.canvas.dispatch('click');
+  p.clear();
+  assert.equal(p.canvas.dispatch('wheel',{deltaMode:0,deltaY:16}).defaultPrevented, false);
+  assert.deepEqual(p.events(), []);
+});
+
+test('the session withdrawing capture releases the canvas', async () => {
+  const p = await devicePage({pointerLock:true});
+  p.canvas.dispatch('click');
+  p.worker.onmessage({data:{type:'pointerWanted',value:false}});
+  assert.equal(p.doc.pointerLockElement,null);
+  p.canvas.dispatch('click');
+  assert.equal(p.grants(),1);
+  p.worker.onmessage({data:{type:'pointerWanted',value:true}});
+  p.canvas.dispatch('click');
+  assert.equal(p.grants(),2);
+});
+
+test('a press carried into capture keeps its button until up', async () => {
+  const p = await devicePage({pointerLock:true});
+  p.canvas.dispatch('pointerdown', pointer(1,1));
+  p.game.grabPointer();
+  assert.deepEqual(p.events().filter(e => e.name === 'Button'), [button(0,true)]);
+  p.canvas.dispatch('pointerup', pointer(1,0));
+  assert.deepEqual(p.events().filter(e => e.name === 'Button'), [button(0,true),button(0,false)]);
+  assert.deepEqual(p.events().filter(e => e.name === 'Pointer'), [contact(0),contact(3)]);
+});
+
+test('a press after the browser locks owes no absolute cancel', async () => {
+  const p = await devicePage({pointerLock:true});
+  p.canvas.requestPointerLock = () => {};
+  p.game.grabPointer();
+  p.doc.pointerLockElement = p.canvas;
+  p.canvas.dispatch('pointerdown', pointer(1,1));
+  p.doc.dispatch('pointerlockchange');
+  p.canvas.dispatch('pointerup', pointer(1,0));
+  assert.deepEqual(p.events().filter(e => e.name === 'Pointer'), []);
+});
+
+
+test('a CSS wheel line is sixteen pixels at every display scale', async () => {
+  for (const ratio of [1,1.25,1.5,1.75,2,3]) {
+    const p = await devicePage({pointerLock:true, ratio});
+    p.game.grabPointer();
+    for (const count of [1,3,7,10]) {
+      p.clear();
+      for (let i = 0; i < count; i++) {
+        const deltaY = Math.floor((i+1)*16/count) - Math.floor(i*16/count);
+        p.canvas.dispatch('wheel', {deltaMode:0,deltaX:0,deltaY});
+      }
+      const wheel = p.events().filter(e => e.name === 'Wheel');
+      assert.equal(wheel.length,count);
+      assert.equal(wheel.reduce((sum,e) => sum + e[0][1]*e[0][3], 0),1);
+    }
+    await p.game.close();
+  }
+});
+
+test('a split page and pixels meet exactly one wheel line', async () => {
+  for (const pages of [[0.015625],[0.004,0.011625]]) {
+    const p = await devicePage({pointerLock:true, ratio:1.5});
+    p.game.grabPointer();
+    p.clear();
+    for (const y of pages) p.canvas.dispatch('wheel',{deltaMode:2,deltaX:0,deltaY:y});
+    p.canvas.dispatch('wheel',{deltaMode:0,deltaX:0,deltaY:6.625});
+    // At this magnitude every callback is an integer number of these fractions of a line.
+    let total = 0n;
+    for (const e of p.events()) {
+      const [, y, ,factor=1] = e[0];
+      total += BigInt(y * 2**60) * BigInt(factor * 16) / 16n;
+    }
+    assert.equal(total,2n**60n);
+  }
+});
+
+test('the pointer guide and wheel comment describe platform input in its own units', async () => {
+  const guide = await readFile('game/GUIDE.md', 'utf8');
+  const source = await readFile('game/native/src/window/pointer.rs', 'utf8');
+  const comment = source.match(/(?:^\/\/\/[^\n]*\n)+(?=pub\(super\) fn wheel\()/m)[0];
+  const units = (guide, comment) => {
+    assert.doesNotMatch(guide + comment, /\bwinit\b/i);
+    for (const term of ['AppKit', 'points', 'Raw Input', 'counts', 'Wayland', 'surface coordinates', 'XInput2', 'valuator']) {
+      assert(guide.includes(term), term);
+    }
+  };
+  units(guide, comment);
+  assert.throws(() => units(guide, 'Winit supplies wheel travel.'), {name:'AssertionError'});
 });

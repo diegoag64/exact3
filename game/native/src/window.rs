@@ -2,7 +2,7 @@
 //! plain values. It keeps no world state and answers a close whatever the world did.
 use crate::display::DefaultSurface;
 use crate::display::{lock, shared, Executor, Renewal, Screen, Shared};
-use crate::world::{Event, Note, Wake};
+use crate::world::{Capture, Event, Note, Wake};
 use crate::{report, spawn_by, Command, Display, Gpu, Options, Seed};
 use exact_game_core::{Game, PointerPhase as Phase};
 use exact_game_input::PointerButton;
@@ -12,11 +12,13 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
-use winit::event::{StartCause, WindowEvent as On};
+use winit::event::{DeviceEvent as Raw, DeviceId, MouseScrollDelta, StartCause, WindowEvent as On};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::monitor::MonitorHandle;
-use winit::window::{Window, WindowId};
+use winit::window::{CursorGrabMode, Window, WindowId};
+
+mod pointer;
 
 /// What the main thread holds of a world: where to send events, the world's
 /// thread, the surfaces it hands the world's display, the window, and the
@@ -31,6 +33,9 @@ pub struct Side<W, B = DefaultSurface> {
     window: Option<W>,
     /// The world stopped; a close was asked for; the buttons down.
     state: (bool, bool, u32),
+    contact: bool,
+    epoch: u32,
+    keys: Vec<String>,
     #[doc(hidden)]
     pub seed: Option<Seed>,
 }
@@ -51,6 +56,9 @@ impl<W, B> Side<W, B> {
             surfaces,
             window,
             state,
+            contact: false,
+            epoch: 0,
+            keys: vec![],
             seed,
         }
     }
@@ -85,17 +93,66 @@ impl<W, B> Side<W, B> {
     /// library keeps the pointer while a button is down (macOS reports a drag
     /// outside the view, and Windows captures the mouse), so nothing grabs it here.
     pub fn button(&mut self, button: PointerButton, down: bool, at: [f64; 2]) {
+        self.pointer_button(button, down, at, false);
+    }
+
+    fn key(&mut self, code: String, down: bool) {
+        self.keys.retain(|k| k != &code);
+        if down {
+            self.keys.push(code.clone());
+        }
+        self.forward(Event::Key(code, down));
+    }
+
+    fn world(&mut self, epoch: u32, at: [f64; 2]) {
+        self.epoch = epoch;
+        #[cfg(all(test, debug_assertions))]
+        if self.seeded(Seed::ForgetContact) {
+            self.contact = false;
+        }
+        self.cancel_contact(at);
+        for code in self.keys.clone() {
+            self.forward(Event::Key(code, true));
+        }
+        for &button in PointerButton::ALL {
+            if self.state.2 & (1 << button as u32) != 0 {
+                self.forward(Event::Button(button, true));
+            }
+        }
+    }
+
+    fn capture_event(&mut self, event: Capture) {
+        self.forward(Event::Captured(self.epoch, event));
+    }
+    fn cancel_contact(&mut self, at: [f64; 2]) {
+        if std::mem::take(&mut self.contact) {
+            self.forward(Event::Pointer(at, Phase::Cancel));
+        }
+    }
+    fn captured(&mut self, at: [f64; 2]) {
+        self.cancel_contact(at);
+        self.capture_event(Capture::Lock(true));
+    }
+    fn pointer_button(&mut self, button: PointerButton, down: bool, at: [f64; 2], captured: bool) {
         let before = self.state.2;
-        self.state.2 = if down {
-            before + 1
+        let bit = 1 << button as u32;
+        if down {
+            self.state.2 |= bit;
         } else {
-            before.saturating_sub(1)
-        };
-        if (before == 0) != (self.state.2 == 0) {
-            self.forward(Event::Pointer(
-                at,
-                [Phase::Up, Phase::Down][usize::from(down)],
-            ));
+            self.state.2 &= !bit;
+        }
+        if before == self.state.2 {
+            return;
+        }
+        if down && before == 0 && !captured {
+            self.contact = true;
+            self.forward(Event::Pointer(at, Phase::Down));
+        } else if self.state.2 == 0 && std::mem::take(&mut self.contact) {
+            self.forward(Event::Pointer(at, Phase::Up));
+        }
+        #[cfg(all(test, debug_assertions))]
+        if self.seeded(Seed::DropRightRelease) && button == PointerButton::Right && !down {
+            return;
         }
         self.forward(Event::Button(button, down));
     }
@@ -105,6 +162,8 @@ impl<W, B> Side<W, B> {
     pub fn focus(&mut self, focused: bool) {
         if !focused && !self.seeded(Seed::FocusKeepsButtons) {
             self.state.2 = 0;
+            self.contact = false;
+            self.keys.clear();
         }
         self.forward(Event::Focus(focused));
     }
@@ -114,6 +173,8 @@ impl<W, B> Side<W, B> {
     pub fn suspend(&mut self, suspended: bool) {
         if suspended {
             self.state.2 = 0;
+            self.contact = false;
+            self.keys.clear();
         }
         self.forward(Event::Suspend(suspended));
     }
@@ -141,7 +202,7 @@ impl<W, B> Side<W, B> {
     ) -> Option<Note> {
         match note {
             Note::Renew if !self.state.1 => self.renewed(make(self.window())),
-            Note::Renew | Note::Retired => {}
+            Note::Renew | Note::Retired | Note::PointerWanted(_) => {}
             ended => return Some(ended),
         }
         None
@@ -160,7 +221,9 @@ impl<W, B> Side<W, B> {
             Note::Stopped(_) => (None, self.state.1),
             Note::Closed(_) => (None, true),
             // Only the world's summary ends a close: these come before it.
-            Note::Renew | Note::Retired => (None, self.seeded(Seed::ClosesEarly) && self.state.1),
+            Note::Renew | Note::Retired | Note::PointerWanted(_) => {
+                (None, self.seeded(Seed::ClosesEarly) && self.state.1)
+            }
         }
     }
 }
@@ -319,6 +382,8 @@ struct App<E: Executor, G: Game> {
     /// The cursor and scale last delivered to the world.
     at: ([f64; 2], f64),
     monitor: MonitorState<MonitorHandle>,
+    capture: pointer::WindowCapture<Arc<Window>>,
+    paused_for_pointer: bool,
     ended: Option<Result<Note, String>>,
 }
 
@@ -337,6 +402,8 @@ impl<E: Executor, G: Game<Args: Send>> App<E, G> {
             early,
             refused: Arc::default(),
             side: None,
+            capture: Default::default(),
+            paused_for_pointer: false,
             at: ([0.0; 2], 1.0),
             monitor: MonitorState::default(),
             ended: None,
@@ -412,6 +479,7 @@ impl<E: Executor, G: Game<Args: Send>> App<E, G> {
 
     /// Ends the window's side (which joins the world), and gives how it ended.
     fn finish(&mut self) -> Option<Result<Note, String>> {
+        self.release_pointer(false);
         drop(self.side.take());
         self.ended.take()
     }
@@ -431,7 +499,21 @@ impl<E: Executor, G: Game<Args: Send>> App<E, G> {
         }
     }
 
+    fn release_pointer(&mut self, pause: bool) {
+        if self.capture.release() {
+            if let Some(side) = &mut self.side {
+                side.capture_event(Capture::Lock(false));
+                if pause {
+                    self.paused_for_pointer = true;
+                    side.suspend(true);
+                }
+            }
+        }
+    }
     fn close(&mut self, el: &ActiveEventLoop, event: &On) -> bool {
+        if matches!(event, On::CloseRequested | On::Destroyed) {
+            self.release_pointer(false);
+        }
         let Some(exit) = window_close(event, self.side.as_mut()) else {
             return false;
         };
@@ -445,7 +527,7 @@ impl<E: Executor, G: Game<Args: Send>> App<E, G> {
 impl<E: Executor, G: Game<Args: Send>> ApplicationHandler<Note> for App<E, G> {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         let Some(options) = self.options.take() else {
-            if let Some(side) = &mut self.side {
+            if let Some(side) = self.side.as_mut().filter(|_| !self.paused_for_pointer) {
                 side.suspend(false);
             }
             return;
@@ -457,6 +539,7 @@ impl<E: Executor, G: Game<Args: Send>> ApplicationHandler<Note> for App<E, G> {
     }
 
     fn suspended(&mut self, _: &ActiveEventLoop) {
+        self.release_pointer(true);
         if let Some(side) = &mut self.side {
             side.suspend(true);
         }
@@ -469,13 +552,30 @@ impl<E: Executor, G: Game<Args: Send>> ApplicationHandler<Note> for App<E, G> {
         }
     }
 
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: Raw) {
+        if let (Some(side), Some(motion)) = (
+            &mut self.side,
+            pointer::motion(&event, self.capture.owned()),
+        ) {
+            side.capture_event(motion);
+        }
+    }
+
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: On) {
         if self.close(el, &event) {
             return;
         }
-        let Some(side) = self.side.as_mut().filter(|s| !s.state.1) else {
+        if self.side.as_ref().is_none_or(|s| s.state.1) {
             return;
-        };
+        }
+        let escape = matches!(&event, On::KeyboardInput{event,..} if event.physical_key == PhysicalKey::Code(KeyCode::Escape) && event.state.is_pressed());
+        if self.capture.owned() && (escape || matches!(event, On::Focused(false))) {
+            self.release_pointer(true);
+            if escape {
+                return;
+            }
+        }
+        let side = self.side.as_mut().expect("open window");
         let (cursor, scale) = (&mut self.at.0, &mut self.at.1);
         let display_fact = matches!(
             event,
@@ -492,17 +592,34 @@ impl<E: Executor, G: Game<Args: Send>> ApplicationHandler<Note> for App<E, G> {
             On::Occluded(covered) => side.forward(Event::Visible(!covered)),
             On::KeyboardInput { event, .. } => {
                 if let (PhysicalKey::Code(key), false) = (event.physical_key, event.repeat) {
-                    side.forward(Event::Key(code(key), event.state.is_pressed()));
+                    side.key(code(key), event.state.is_pressed());
                 }
             }
             On::CursorMoved { position, .. } => {
                 *cursor = [position.x, position.y];
-                side.moved(*cursor);
+                if !self.capture.owned() {
+                    side.moved(*cursor);
+                }
             }
             On::MouseInput { state, button, .. } => {
-                if let Some(button) = PointerButton::parse(&format!("Mouse{button:?}")) {
-                    side.button(button, state.is_pressed(), *cursor);
+                if state.is_pressed() {
+                    let focused = side.window().has_focus();
+                    match self.capture.press(side, focused, *cursor) {
+                        Ok(true) => self.paused_for_pointer = false,
+                        Ok(false) => {}
+                        Err(error) => {
+                            self.paused_for_pointer = true;
+                            side.suspend(true);
+                            eprintln!("pointer capture failed: {error}; fix: focus the window and click again");
+                        }
+                    }
                 }
+                if let Some(button) = PointerButton::parse(&format!("Mouse{button:?}")) {
+                    side.pointer_button(button, state.is_pressed(), *cursor, self.capture.owned());
+                }
+            }
+            On::MouseWheel { delta, .. } if self.capture.owned() => {
+                side.capture_event(pointer::wheel(delta, *scale))
             }
             On::RedrawRequested => side.forward(Event::Redraw),
             _ => {}
@@ -513,6 +630,15 @@ impl<E: Executor, G: Game<Args: Send>> ApplicationHandler<Note> for App<E, G> {
     }
 
     fn user_event(&mut self, el: &ActiveEventLoop, note: Note) {
+        if let Note::PointerWanted((on, epoch)) = note {
+            if let Some(side) = self.side.as_mut() {
+                self.capture.demand(side, on, epoch, self.at.0);
+            }
+            return;
+        }
+        if matches!(note, Note::Closed(_) | Note::Stopped(_)) {
+            self.release_pointer(false);
+        }
         let Some(side) = &mut self.side else {
             return;
         };

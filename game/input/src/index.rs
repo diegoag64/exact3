@@ -61,6 +61,9 @@ impl Index {
             .ok()
             .map(|at| self.channels[at].2)
     }
+    pub fn bound_target(&self, binding: usize) -> &Target {
+        &self.targets[self.of[binding]]
+    }
     pub fn target(&self, player: Player, name: &str) -> Option<usize> {
         self.targets
             .binary_search_by(|t| (t.player, t.name.as_str()).cmp(&(player, name)))

@@ -13,6 +13,7 @@
   "load": { "id": "integer", "bytes": { "default": "bytes", "away": "any" } },
   "barrier": { "id": "integer" },
   "device": { "id": "integer", "event": "object", "@capability": "devices" },
+  "pointerWanted": { "value": "boolean", "world": "integer", "@capability": "pointerLock" },
   "rebind": { "id": "integer", "rows": "string", "@capability": "devices" },
   "sound": { "id": "integer", "value": "any", "@capability": "sound" },
   "inputTaken": { "through": "integer", "@capability": "bridge" },

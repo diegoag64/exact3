@@ -58,6 +58,9 @@ fn direct() -> Result<Vec<InputEvent>, String> {
 fn window_event(step: Step) -> Event {
     match step {
         Step::Rebind(bindings) => Event::Rebind(bindings),
+        Step::Device(D::Motion(v)) => Event::Motion(v),
+        Step::Device(D::Wheel(v)) => Event::Wheel(v),
+        Step::Device(D::PointerLock(on)) => Event::PointerLock(on),
         Step::Device(D::Key(code, down)) => Event::Key(code, down),
         Step::Device(D::Button(button, down)) => Event::Button(button, down),
         Step::Device(D::Focus(focused)) => Event::Focus(focused),

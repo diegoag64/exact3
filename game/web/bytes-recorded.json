@@ -182,15 +182,17 @@
   "greybox-nightly": {
     "total": 284387,
     "grow": [
-      {"bytes": 2534, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"}
+      {"bytes": 2534, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"},
+      {"bytes": 4308, "for": "captured pointer motion and wheel steps through the device rules, and held controls applied by the page before a replaced world first ticks"}
     ]
   },
   "greybox-stable": {
     "total": 338951,
     "grow": [
       {"bytes": 213, "for": "packed pose runs and exact near-unit quaternion normalization"},
-      {"bytes": 2726, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"}
+      {"bytes": 2726, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"},
+      {"bytes": 3886, "for": "captured pointer motion and wheel steps through the device rules, and held controls applied by the page before a replaced world first ticks"}
     ],
-    "tierAllowance": {"bytes": 14336, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and a sound heard through a filter or by a distance model"}
+    "tierAllowance": {"bytes": 18432, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and a sound heard through a filter or by a distance model, and captured pointer motion through the device rules"}
   }
 }

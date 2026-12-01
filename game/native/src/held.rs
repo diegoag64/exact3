@@ -1,15 +1,15 @@
 //! A held run: a script drives the world with no window and no clock, so two runs
 //! of one script draw the same frames, and the picture is drawn offscreen.
-use crate::world::{Display, Event, Held, Shown, Time, World, VIEW};
+use crate::world::{Display, Event, Shown, Time, World, VIEW};
 use crate::{Command, Options, Run, Seed};
 use exact_game_core::Tick;
-use exact_game_core::{data, Game, InputEvent, InputKind, Player, Pointer, PointerPhase as Phase};
+use exact_game_core::{data, Game, InputEvent, InputKind, Player, PointerPhase as Phase};
 use exact_game_input::PointerButton;
 use exact_game_render_core::LookReport;
 use exact_game_session::{GamepadAxis as Axis, GamepadButton as PadButton, Pad};
 use exact_gpu_device::Frame;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -22,7 +22,7 @@ pub enum Line {
     Draw(f32),
 }
 
-const GRAMMAR: &str = "write `<tick> key <Code> down|up`, `button <Name> down|up`, `pointer <x> <y> down|move|up|cancel`, `pad <index> joined <player>|left`, `pad <index> button <Name> down|up`, `pad <index> axis <Name> <value>`, `focus lost|gained`, `size <W>x<H> <scale>`, `args <hex>` or `draw <phase>`";
+const GRAMMAR: &str = "write `<tick> key <Code> down|up`, `button <Name> down|up`, `pointer <x> <y> down|move|up|cancel`, `lock granted|lost`, `motion <x> <y>`, `wheel <x> <y>`, `pad <index> joined <player>|left`, `pad <index> button <Name> down|up`, `pad <index> axis <Name> <value>`, `focus lost|gained`, `size <W>x<H> <scale>`, `args <hex>` or `draw <phase>`";
 
 fn line(words: &[&str]) -> Option<Line> {
     let signed = |w: &str| w.parse::<f64>().ok().filter(|v| v.is_finite());
@@ -32,6 +32,10 @@ fn line(words: &[&str]) -> Option<Line> {
     let phase = |w| names.iter().position(|n| *n == w);
     let event = match *words {
         ["key", code, d] => Event::Key(code.into(), down(d)?),
+        ["lock", "granted"] => Event::PointerLock(true),
+        ["lock", "lost"] => Event::PointerLock(false),
+        ["motion", x, y] => Event::Motion([signed(x)?, signed(y)?]),
+        ["wheel", x, y] => Event::Wheel([signed(x)?, signed(y)?]),
         ["button", b, d] => Event::Button(PointerButton::parse(b)?, down(d)?),
         ["pointer", x, y, p] => {
             let phase = [Phase::Down, Phase::Move, Phase::Up, Phase::Cancel][phase(p)?];
@@ -93,100 +97,20 @@ pub fn script(text: &str) -> Result<Vec<(u64, Line)>, String> {
     Ok(out)
 }
 
-/// Where an older bare save's resume data is: beside it, with `.devices` added
-/// to its name. New path saves keep the save and resume data in one envelope.
-/// Its first line, `resume <digest> <tick> <count>`, names the save it was written
-/// with and how many lines follow; then one line each, `bindings <digest>` (of the
-/// bindings it was held under, first), `key <Code>`,
-/// `button <Name>`, `contact <x> <y> <width> <height>` (in sixty-fourths of a
-/// point), and for each pad in the order it joined `pad <index> joined <player>`,
-/// then `pad <index> button <Name>` and `pad <index> axis <Name> <value>` (its last
-/// raw value), and `hosted <action>` for an action a control of the host's own
-/// holds, so that a run that loads the save releases them as the run that
-/// wrote it would have. An action's name is one word there: whitespace, control
-/// characters and `%` are written `%XX` for each byte of their UTF-8, and the
-/// empty name as no word. Resume data with no `pad` line holds no pad; `action`
-/// and `axis` lines, which older data has, are read and ignored.
-pub fn devices(save: &Path) -> PathBuf {
-    let mut path = save.as_os_str().to_owned();
-    path.push(".devices");
-    path.into()
-}
-
-fn hosted_word(name: &str) -> String {
-    let mut word = String::with_capacity(name.len());
-    for c in name.chars() {
-        if c.is_whitespace() || c.is_control() || c == '%' {
-            for byte in c.encode_utf8(&mut [0; 4]).bytes() {
-                word += &format!("%{byte:02X}");
-            }
-        } else {
-            word.push(c);
-        }
-    }
-    word
-}
-
-/// The name [`hosted_word`] wrote, or none where the word is not one it writes.
-fn hosted_name(word: &str) -> Option<String> {
-    let (mut name, mut rest) = (Vec::with_capacity(word.len()), word.as_bytes());
-    while let [byte, after @ ..] = rest {
-        if *byte == b'%' {
-            let (digits, after) = after.split_at_checked(2)?;
-            let value = |d: u8| char::from(d).to_digit(16);
-            name.push((value(digits[0])? * 16 + value(digits[1])?) as u8);
-            rest = after;
-        } else {
-            name.push(*byte);
-            rest = after;
-        }
-    }
-    String::from_utf8(name).ok()
-}
-
-fn resume_text(save: &[u8], tick: u64, held: &[Held], pads: bool) -> String {
-    let held: Vec<&Held> = held.iter().filter(|h| pads || !is_pad(h)).collect();
-    let mut text = format!("resume {:016x} {tick} {}\n", hash(save), held.len());
-    for held in held {
-        text += &match held {
-            Held::Key(code) => format!("key {code}\n"),
-            Held::Button(button) => format!("button {}\n", button.as_str()),
-            Held::Contact(Pointer {
-                position: [x, y],
-                view_size: [w, h],
-                ..
-            }) => format!("contact {x} {y} {w} {h}\n"),
-            Held::Pad(i, Player(p)) => format!("pad {i} joined {p}\n"),
-            Held::PadButton(i, b) => format!("pad {i} button {}\n", b.as_str()),
-            Held::PadAxis(i, a, v) => format!("pad {i} axis {} {v}\n", a.as_str()),
-            Held::Bindings(digest) => format!("bindings {digest:016x}\n"),
-            Held::Action(name) => format!("hosted {}\n", hosted_word(name)),
-        };
-    }
-    text
-}
-
 const KEPT: &[u8; 9] = b"EXACT3KP\x02";
 
 /// Encodes a kept world and committed settings in one envelope.
-pub(crate) fn kept(save: &[u8], settings: &[u8], tick: u64, held: &[Held], pads: bool) -> Vec<u8> {
-    let resume = resume_text(save, tick, held, pads);
-    envelope(save, settings, &resume)
-}
-
-pub(crate) fn envelope(save: &[u8], settings: &[u8], resume: &str) -> Vec<u8> {
-    let mut bytes =
-        Vec::with_capacity(KEPT.len() + 16 + save.len() + settings.len() + resume.len());
+pub(crate) fn envelope(save: &[u8], settings: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(KEPT.len() + 16 + save.len() + settings.len());
     bytes.extend_from_slice(KEPT);
     bytes.extend_from_slice(&(save.len() as u64).to_le_bytes());
     bytes.extend_from_slice(&(settings.len() as u64).to_le_bytes());
     bytes.extend_from_slice(save);
     bytes.extend_from_slice(settings);
-    bytes.extend_from_slice(resume.as_bytes());
     bytes
 }
 
-pub(crate) fn kept_parts(bytes: &[u8]) -> Result<(&[u8], &[u8], &str), String> {
+pub(crate) fn kept_parts(bytes: &[u8]) -> Result<(&[u8], &[u8]), String> {
     let refused = || "the durable save is cut short; fix: keep the blob the host wrote".to_string();
     if !bytes.starts_with(KEPT) {
         return Err(
@@ -217,89 +141,14 @@ pub(crate) fn kept_parts(bytes: &[u8]) -> Result<(&[u8], &[u8], &str), String> {
         .ok_or_else(refused)?;
     let save = bytes.get(body..save_end).ok_or_else(refused)?;
     let settings = bytes.get(save_end..settings_end).ok_or_else(refused)?;
-    let resume =
-        std::str::from_utf8(bytes.get(settings_end..).ok_or_else(refused)?).map_err(|_| {
-            "the durable save's resume data is not text; fix: keep the blob the host wrote"
-                .to_string()
-        })?;
-    Ok((save, settings, resume))
-}
-
-/// What the save at `path`, of `bytes` at `tick`, says was held; refuses resume
-/// data that is missing, empty, cut short, or another save's.
-fn resume_data(path: &Path, bytes: &[u8], tick: u64, unchecked: bool) -> Result<Vec<Held>, String> {
-    let at = devices(path);
-    let label = format!("the resume data `{}`", at.display());
-    let text =
-        String::from_utf8_lossy(&read(&at).map_err(|why| format!("{label} {why}"))?).into_owned();
-    parse_resume(&text, bytes, tick, unchecked, &label)
-}
-
-pub(crate) fn resume_kept(text: &str, bytes: &[u8], tick: u64) -> Result<Vec<Held>, String> {
-    parse_resume(text, bytes, tick, false, "the durable save's resume data")
-}
-
-fn parse_resume(
-    text: &str,
-    bytes: &[u8],
-    tick: u64,
-    unchecked: bool,
-    label: &str,
-) -> Result<Vec<Held>, String> {
-    let refuse =
-        |why: String| format!("{label} {why}; fix: keep the resume data written with the save");
-    let (mut lines, n) = (text.lines(), |w: &str| w.parse::<i64>().ok());
-    let head: Vec<&str> = lines.next().unwrap_or("").split_whitespace().collect();
-    let held = |words: &[&str]| match *words {
-        ["key", code] => Some(Held::Key(code.into())),
-        ["button", name] => PointerButton::parse(name).map(Held::Button),
-        ["contact", x, y, w, h] => Some(Held::Contact(Pointer {
-            position: [n(x)? as i32, n(y)? as i32],
-            view_size: [n(w)? as u32, n(h)? as u32],
-            view: VIEW.0,
-            phase: Phase::Down,
-            ray: None,
-        })),
-        ["pad", i, "joined", p] => Some(Held::Pad(i.parse().ok()?, Player(p.parse().ok()?))),
-        ["pad", i, "button", b] => Some(Held::PadButton(i.parse().ok()?, PadButton::parse(b)?)),
-        ["pad", i, "axis", a, v] => Some(Held::PadAxis(i.parse().ok()?, Axis::parse(a)?, axis(v)?)),
-        ["bindings", digest] => Some(Held::Bindings(u64::from_str_radix(digest, 16).ok()?)),
-        ["hosted"] => Some(Held::Action(String::new())),
-        ["hosted", word] => hosted_name(word).map(Held::Action),
-        _ => None,
-    };
-    let lines: Vec<&str> = lines.collect();
-    let older = |text: &&&str| matches!(text.split_whitespace().next(), Some("action" | "axis"));
-    let held: Vec<Held> = (lines.iter().filter(|text| !older(text)))
-        .map(|text| held(&text.split_whitespace().collect::<Vec<_>>()).ok_or(text))
-        .collect::<Result<_, _>>()
-        .map_err(|text| refuse(format!("has `{text}`, which is not a control held")))?;
-    let ours = format!("{:016x}", hash(bytes));
-    let why = match head[..] {
-        _ if unchecked => return Ok(held),
-        [] => "is empty".into(),
-        ["resume", _, at, _] if n(at) != Some(tick as i64) => {
-            format!("is stale: it was written with a save at tick {at}, and this save is at tick {tick}")
-        }
-        ["resume", digest, _, _] if digest != ours => format!("is another save's: it was written with a save of digest {digest}, and this one's is {ours}"),
-        ["resume", _, _, count] if n(count) == Some(lines.len() as i64) => return Ok(held),
-        ["resume", _, _, count] => format!("lists {} controls held where its first line says {count}", lines.len()),
-        _ => "does not begin `resume <digest> <tick> <count>`".into(),
-    };
-    Err(refuse(why))
-}
-
-fn is_pad(held: &Held) -> bool {
-    matches!(
-        held,
-        Held::Pad(..) | Held::PadButton(..) | Held::PadAxis(..)
-    )
+    // Earlier envelopes can have a device trailer after the settings.
+    Ok((save, settings))
 }
 
 fn hash(bytes: &[u8]) -> u64 {
-    let mut hasher = data::Hasher::new();
-    hasher.bytes(bytes);
-    hasher.finish()
+    let mut h = data::Hasher::new();
+    h.bytes(bytes);
+    h.finish()
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, String> {
@@ -404,35 +253,18 @@ pub(crate) fn run_on_by<G: Game>(
     if let Some(reason) = &restored.refusal {
         eprintln!("{reason}");
     }
-    let held = match &command.load {
-        Some(path) => {
-            let stored = read(path)?;
-            let (bytes, kept_resume) = match stored.starts_with(KEPT) {
-                true => {
-                    let (save, _, resume) = kept_parts(&stored)?;
-                    (save, Some(resume))
-                }
-                false => (stored.as_slice(), None),
-            };
-            match options.start.supplies() && !seeded(Seed::LoadsBare) {
-                true => session.load(&session.with_content(bytes))?,
-                false => session.load(bytes)?,
-            }
-            let unchecked = seeded(Seed::ResumeUnchecked);
-            let tick = session.next_tick().map_or(0, |t| t.0);
-            match kept_resume {
-                Some(resume) => parse_resume(
-                    resume,
-                    bytes,
-                    tick,
-                    unchecked,
-                    "the path save's resume data",
-                )?,
-                None => resume_data(path, bytes, tick, unchecked)?,
-            }
+    if let Some(path) = &command.load {
+        let stored = read(path)?;
+        let bytes = if stored.starts_with(KEPT) {
+            kept_parts(&stored)?.0
+        } else {
+            &stored
+        };
+        match options.start.supplies() && !seeded(Seed::LoadsBare) {
+            true => session.load(&session.with_content(bytes))?,
+            false => session.load(bytes)?,
         }
-        None => restored.held,
-    };
+    }
     let (size, scale) = (
         command.size.unwrap_or(options.size),
         command.scale.unwrap_or(1.0),
@@ -453,7 +285,7 @@ pub(crate) fn run_on_by<G: Game>(
     world.frames = command.frames.as_ref().map(|_| vec![]);
     // A held run starts once every picture of `start` has arrived.
     world.arrive()?;
-    world.resume(held)?;
+    world.resume_live()?;
     let consumes = options.start.consumes();
     if let Some(make) = consumes {
         let reader = world.reader();
@@ -653,10 +485,9 @@ fn write_with(
         write(path, frames)?;
     }
     if let Some(path) = &command.save {
-        let (save, tick) = (world.session.save()?, world.sim().tick().0);
-        let resume = resume_text(&save, tick, world.held(), !world.is(Seed::PadsNotWritten));
+        let save = world.session.save()?;
         writer
-            .replace(path, &envelope(&save, &[], &resume), |_| {})
+            .replace(path, &save, |_| {})
             .map_err(|error| format!("{}: {error}; fix: name a writable path", path.display()))?;
     }
     world.persist()?;
@@ -686,49 +517,7 @@ pub fn write_seeded(
 
 #[cfg(test)]
 mod kept_tests {
-    use super::{kept_parts, resume_kept, resume_text, Held, KEPT};
-
-    #[test]
-    fn a_hosted_actions_name_reads_back_whatever_it_holds() {
-        let names = [
-            "right",
-            "open inventory",
-            "",
-            "two\nlines",
-            "tab\there",
-            "50%",
-            "%20",
-            "caf\u{e9}\u{a0}au lait",
-            "line\u{2028}separator",
-            " led and trailed ",
-        ];
-        let held: Vec<Held> = names.iter().map(|n| Held::Action((*n).into())).collect();
-        let text = resume_text(b"save", 7, &held, true);
-        assert_eq!(text.lines().count(), 1 + names.len());
-        assert_eq!(resume_kept(&text, b"save", 7).unwrap(), held);
-        assert_eq!(text.lines().nth(1), Some("hosted right"));
-        assert_eq!(text.lines().nth(2), Some("hosted open%20inventory"));
-    }
-
-    #[test]
-    fn a_hosted_word_this_host_does_not_write_is_refused() {
-        let head = resume_text(b"save", 7, &[Held::Action("x".into())], true);
-        let head = head.lines().next().unwrap();
-        for line in [
-            "hosted open inventory",
-            "hosted %",
-            "hosted %4",
-            "hosted %zz",
-            "hosted %+1",
-            "hosted %FF",
-        ] {
-            let refusal = resume_kept(&format!("{head}\n{line}\n"), b"save", 7).unwrap_err();
-            assert!(
-                refusal.contains("which is not a control held"),
-                "{line}: {refusal}"
-            );
-        }
-    }
+    use super::{kept_parts, KEPT};
 
     #[test]
     fn an_envelope_length_that_overflows_is_malformed() {

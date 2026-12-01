@@ -9,7 +9,7 @@ use crate::index::Index;
 use exact_game_core::math::{round, sqrt};
 use exact_game_core::{InputEvent, InputKind, Player, Pointer, PointerPhase, Tick};
 use std::fmt;
-/// The quantization step applied to every emitted axis component (`1 / 256`).
+/// The quantization step for a held axis component (`1 / 256`).
 pub const AXIS_STEP: f32 = 1.0 / 256.0;
 /// Quantizes an axis component to [`AXIS_STEP`] using software rounding.
 pub fn quantize(v: f32) -> f32 {
@@ -329,10 +329,15 @@ impl Hub {
         };
         self.last_tick = Some(at);
         let (kind, player) = (self.conns[idx].1.kind, self.conns[idx].2);
-        if let (K::Pointer, R::Pointer(ptr)) = (kind, &event) {
+        if let (K::Pointer, R::Pointer(_) | R::Motion(_) | R::Wheel(_)) = (kind, &event) {
             let Some(player) = player else { return };
             self.state_mut(player).2 = Some(kind);
-            return self.contact(id, player, *ptr, at, out);
+            match event {
+                R::Pointer(ptr) => return self.contact(id, player, ptr, at, out),
+                R::Motion(delta) => return self.motion(player, delta, at, out),
+                R::Wheel(delta) => return self.wheel(player, delta, at, out),
+                _ => unreachable!(),
+            }
         }
         let c = &mut self.conns[idx];
         let (number, digital) = match (kind, event) {
@@ -599,16 +604,74 @@ impl Hub {
         }
         out
     }
-    fn update(&mut self, binding: usize) -> usize {
+    fn pulse_binding(
+        &self,
+        player: Player,
+        channel: u16,
+    ) -> Option<(&crate::bindings::Entry, &crate::index::Target)> {
+        let i = self.index.binding(player, channel)?;
         #[cfg(debug_assertions)]
+        self.visit_binding();
+        Some((&self.bindings.entries[i], self.index.bound_target(i)))
+    }
+    fn motion(&self, player: Player, delta: [i32; 2], at: Tick, out: &mut Vec<InputEvent>) {
+        let Some((entry, target)) = self.pulse_binding(player, crate::control::MOTION) else {
+            return;
+        };
+        let EntryKind::Motion(cfg) = entry.2 else {
+            unreachable!()
+        };
+        let [x, y] = [delta[0] as f32, -(delta[1] as f32)].map(|v| v * (1.0 / 64.0));
+        if x * x + y * y <= cfg.dead_zone * cfg.dead_zone {
+            return;
+        }
+        let scaled = [x * cfg.scale, y * cfg.scale];
+        let base = target.value;
+        let value = [base[0] + scaled[0], base[1] + scaled[1]];
+        if value != base {
+            for (at, v) in [(at, value), (Tick(at.0 + 1), base)] {
+                out.push(InputEvent {
+                    at,
+                    player,
+                    kind: InputKind::Axis(entry.1.clone(), v),
+                });
+            }
+        }
+    }
+    fn wheel(&self, player: Player, [x, y]: [i32; 2], at: Tick, out: &mut Vec<InputEvent>) {
+        use crate::control::{Wheel, WHEEL_BASE};
+        for (v, negative, positive) in [(x, Wheel::Left, Wheel::Right), (y, Wheel::Up, Wheel::Down)]
         {
-            if self.fault == Some(HubFault::ScanAll) {
-                for _ in &self.bindings.entries {
-                    self.visits.set(self.visits.get() + 1);
+            if v == 0 {
+                continue;
+            }
+            let direction = if v < 0 { negative } else { positive };
+            let Some((entry, target)) = self.pulse_binding(player, WHEEL_BASE + direction as u16)
+            else {
+                continue;
+            };
+            if target.value[0] == 0.0 {
+                for kind in [
+                    InputKind::Pressed(entry.1.clone()),
+                    InputKind::Released(entry.1.clone()),
+                ] {
+                    out.push(InputEvent { at, player, kind });
                 }
             }
-            self.visits.set(self.visits.get() + 1);
         }
+    }
+    #[cfg(debug_assertions)]
+    fn visit_binding(&self) {
+        if self.fault == Some(HubFault::ScanAll) {
+            for _ in &self.bindings.entries {
+                self.visits.set(self.visits.get() + 1);
+            }
+        }
+        self.visits.set(self.visits.get() + 1);
+    }
+    fn update(&mut self, binding: usize) -> usize {
+        #[cfg(debug_assertions)]
+        self.visit_binding();
         let e = &self.bindings.entries[binding];
         let value = self.value(e.0, &e.2);
         self.index.update(binding, value)
@@ -657,6 +720,7 @@ impl Hub {
             }
         };
         match kind {
+            EntryKind::Motion(_) => return [0.0; 2],
             EntryKind::Axis(src, cfg) => {
                 for c in &self.conns {
                     if c.2 == p && c.1.kind == DeviceKind::Gamepad {

@@ -101,6 +101,13 @@ pub fn bindings() -> Bindings {
         b.bind_composite(Player(0), name, keys, Default::default())
             .expect("distinct axis keys");
     }
+    b.bind_axis(
+        Player(0),
+        "look",
+        exact_game_input::POINTER_MOTION,
+        exact_game_input::AxisConfig::new(0.0, 0.125).unwrap(),
+    )
+    .expect("one motion binding");
     for (name, key) in [
         ("jump", "Space"),
         ("sprint", "ShiftLeft"),
@@ -111,6 +118,8 @@ pub fn bindings() -> Bindings {
         ("fire", "MouseLeft"),
         ("aim", "MouseRight"),
         ("reload", "KeyR"),
+        ("next", "WheelDown"),
+        ("previous", "WheelUp"),
         ("rifle", "Digit1"),
         ("rocket", "Digit2"),
         ("knife", "Digit3"),
@@ -179,7 +188,7 @@ impl Game for ArenaShooter {
             }
             for &actor in &choices.all {
                 let intent = if actor.f.slot == 1 {
-                    Intent::player(input, w.dt())
+                    Intent::player(input, w.dt(), actor.c.weapon)
                 } else {
                     bots::think(w, actor, &choices.all, &choices.spots)
                 };

@@ -44,7 +44,7 @@ fn store(path: &Path) -> DirectoryStore {
 }
 
 #[test]
-fn a_whole_save_rebinding_volume_and_resume_data_survive_a_new_host() {
+fn a_new_host_opens_the_world_and_settings_with_no_key_held() {
     let directory = Directory::new("survives");
     let command = Command {
         held: true,
@@ -79,16 +79,15 @@ fn a_whole_save_rebinding_volume_and_resume_data_survive_a_new_host() {
         rebound().to_text()
     );
     assert_eq!(world.session.settings().volumes()[0].level, 425);
-    assert!(world
+    assert!(!world
         .held()
         .iter()
         .any(|held| matches!(held, exact_game_native::Held::Key(code) if code == "KeyD")));
 }
 
-/// An action a control of the host's own holds may have any name, a space in it
-/// included: the save written while it is held opens again, with it held.
+/// A new host opens the kept world with its named action released.
 #[test]
-fn a_hosted_action_named_in_two_words_survives_a_new_host() {
+fn a_hosted_action_needs_a_press_from_the_new_host() {
     let directory = Directory::new("hosted");
     let name = "open inventory";
     let hash = {
@@ -105,7 +104,7 @@ fn a_hosted_action_named_in_two_words_survives_a_new_host() {
     let (mut world, _) = held::run(&options(&directory.0), &command).unwrap();
     assert_eq!(world.session.hash().unwrap(), hash);
     assert_eq!(store(&directory.0).names().unwrap(), ["whole-save"]);
-    assert!(world
+    assert!(!world
         .held()
         .iter()
         .any(|held| matches!(held, exact_game_native::Held::Action(held) if held == name)));
@@ -275,4 +274,48 @@ fn seeded_settings_capturing_the_current_world_are_refused() {
 #[cfg(debug_assertions)]
 fn seeded_settings_restoring_a_forgotten_world_are_refused() {
     assert!(std::panic::catch_unwind(|| forgotten(true)).is_err());
+}
+
+#[test]
+fn a_new_window_starts_without_the_old_turn_or_wheel_fraction() {
+    use exact_game_core::InputKind;
+    let directory = Directory::new("pending-travel");
+    let open = || {
+        held::run(&options(&directory.0), &Command::default())
+            .unwrap()
+            .0
+    };
+    let mut live = open();
+    let mut bindings = rebound();
+    bindings
+        .bind_axis(Player(0), "look", "PointerMotion", Default::default())
+        .unwrap();
+    bindings
+        .bind_action(Player(0), "right", "WheelDown")
+        .unwrap();
+    live.apply(Event::Rebind(bindings)).unwrap();
+    live.apply(Event::PointerLock(true)).unwrap();
+    live.apply(Event::Wheel([0.0, 0.75])).unwrap();
+    live.session.advance(1).unwrap();
+    live.apply(Event::Motion([0.0625, -2.0])).unwrap();
+    live.persist().unwrap();
+    let mut loaded = open();
+
+    loaded.apply(Event::PointerLock(true)).unwrap();
+    for (world, continued) in [(&mut live, true), (&mut loaded, false)] {
+        let _recording = world.sim().record_inputs();
+        world.apply(Event::Wheel([0.0, 0.25])).unwrap();
+        world.session.advance(1).unwrap();
+        let queued = world.sim().inputs_queued(0).unwrap();
+        assert_eq!(continued,queued.iter().any(
+            |(_, e)| matches!(&e.kind, InputKind::Axis(n,v) if n == "look" && *v == [0.0625, 2.0])
+        ));
+        assert_eq!(
+            continued,
+            queued
+                .iter()
+                .any(|(_, e)| matches!(&e.kind, InputKind::Pressed(n) if n == "right"))
+        );
+    }
+    assert_ne!(live.session.hash().unwrap(), loaded.session.hash().unwrap());
 }

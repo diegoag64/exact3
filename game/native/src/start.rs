@@ -1,6 +1,6 @@
 //! What a game gives the window's host to start a world: its identity, its args,
 //! its seed and the producers that draw it.
-use crate::{held, Consumer, DirectoryStore, Held, Reader, Seed};
+use crate::{held, Consumer, DirectoryStore, Reader, Seed};
 use exact_game_asset::Shelf;
 use exact_game_core::{Game, Identity};
 use exact_game_durable::Store;
@@ -14,7 +14,6 @@ pub(crate) const SAVE: &str = "whole-save";
 pub(crate) struct Restored {
     pub store: Option<DirectoryStore>,
     pub bindings: Option<exact_game_session::Bindings>,
-    pub held: Vec<Held>,
     pub refusal: Option<String>,
 }
 
@@ -184,27 +183,22 @@ impl<G: Game> Start<G> {
             return Ok(Restored {
                 store: None,
                 bindings: defaults,
-                held: vec![],
                 refusal: None,
             });
         };
         let mut store = DirectoryStore::open(directory).map_err(|e| e.to_string())?;
-        let (held, bindings, refusal) = match store.get(SAVE).map_err(|e| e.to_string())? {
+        let (bindings, refusal) = match store.get(SAVE).map_err(|e| e.to_string())? {
             Some(blob) => match (|| {
-                let (save, settings, resume) = held::kept_parts(&blob)?;
+                let (save, settings) = held::kept_parts(&blob)?;
                 let settings = exact_game_session::PlayerSettings::decode(settings)?;
                 let bindings = settings.bindings().cloned();
-                let held = if save.is_empty() {
-                    vec![]
-                } else {
+                if !save.is_empty() {
                     session.load(save)?;
-                    let tick = session.next_tick().map_or(0, |tick| tick.0);
-                    held::resume_kept(resume, save, tick)?
-                };
+                }
                 session.restore_settings(settings)?;
-                Ok::<_, String>((held, bindings))
+                Ok::<_, String>(bindings)
             })() {
-                Ok((held, bindings)) => (held, bindings, None),
+                Ok(bindings) => (bindings, None),
                 Err(error) => {
                     store.drop(SAVE).map_err(|e| e.to_string())?;
                     *session = self.session(None)?;
@@ -216,15 +210,14 @@ impl<G: Game> Start<G> {
                     } else {
                         format!("E0743: stored data is malformed ({error}); fix: reset it and keep a new save")
                     };
-                    (vec![], defaults, Some(reason))
+                    (defaults, Some(reason))
                 }
             },
-            None => (vec![], defaults, None),
+            None => (defaults, None),
         };
         Ok(Restored {
             store: Some(store),
             bindings,
-            held,
             refusal,
         })
     }
@@ -264,3 +257,6 @@ pub(crate) fn sized(seed: Option<Seed>) -> Session {
     let _ = seed;
     session
 }
+
+#[cfg(test)]
+mod tests;

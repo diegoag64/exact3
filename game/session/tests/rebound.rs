@@ -177,13 +177,6 @@ fn seeded_resume_data_unchecked_is_refused() {
 }
 
 #[cfg(debug_assertions)]
-#[test]
-fn seeded_resume_data_checked_after_the_rules_start_over_is_refused() {
-    let error = contradictory(Some(Seed::ResumeChecksLate)).expect_err("not refused");
-    assert!(error.contains("refused resume data left"), "{error}");
-}
-
-#[cfg(debug_assertions)]
 fn binding_refusal(seed: bool) {
     let mut session = session(None, script::bindings()).unwrap();
     let table = Bindings::parse_seeded(

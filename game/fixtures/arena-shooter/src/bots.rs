@@ -32,7 +32,7 @@ pub struct Brain {
 pub(crate) struct Seen {
     pub e: Entity,
     pub f: Fighter,
-    c: Combat,
+    pub(super) c: Combat,
     at: Vec3,
 }
 pub(crate) fn snapshot(w: &World, all: &mut Vec<Seen>) {

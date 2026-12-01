@@ -3,10 +3,10 @@
 //! refused before the world's thread, a read asked before the layer is attached,
 //! the colours the window server composites, and the work a frame.
 use super::common::Drift;
-use super::window::{drift_options, ensure, screen, Check, Double, Main, Three, SURFACE};
+use super::window::{drift_options, ensure, screen, Check, Main, Three, SURFACE};
 use exact_game_native::metal::{Metal, WindowLayer};
 use exact_game_native::{
-    Command as Run, Display, Event, Executor, Gpu, Note, Renewal, Screen, Shown, Wgpu,
+    Command as Run, Display, Event, Executor, Gpu, Note, Renewal, Screen, Wgpu,
 };
 use exact_gpu_device::{
     Capabilities, Command, Device, Frame, Handle, PresentTarget, ReplyBody, SampleCount, Size,
@@ -379,7 +379,7 @@ pub fn colour(main: &mut Main, bundle: &[u8]) -> Check {
 /// game's own), at most one a measurement missed at the display's period, and the
 /// doubled counted. Times beside it.
 #[cfg(debug_assertions)]
-pub fn law(main: &mut Main, bundle: &[u8], double: Option<Double>) -> Check {
+pub fn law(main: &mut Main, bundle: &[u8], double: Option<super::window::Double>) -> Check {
     let mut per_frame = vec![];
     let period = main.period();
     for frames in [8u64, 64] {
@@ -396,7 +396,7 @@ pub fn law(main: &mut Main, bundle: &[u8], double: Option<Double>) -> Check {
         for _ in 0..frames {
             three.window.session.advance(1)?;
             main.pump();
-            if let Shown::Done(_) = three.window.draw(1.0, false, &mut |_| {})? {
+            if let exact_game_native::Shown::Done(_) = three.window.draw(1.0, false, &mut |_| {})? {
                 shown.extend(three.screen.borrow().screen().presented().map(|p| p.0));
             }
         }

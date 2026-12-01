@@ -21,8 +21,8 @@ pub use arrive::{Arrive, Arrives, BOUND};
 pub use clock::Clock;
 pub use deliver::Seed as DeliverySeed;
 pub use deliver::{Entry, Reader, Unread, KEPT};
-pub use devices::PointerButton;
 pub use devices::{At, AxisConfig, Bindings, DeviceEvent, GamepadAxis, GamepadButton, Held, Pad};
+pub use devices::{PointerButton, POINTER_MOTION};
 pub use exact_game_core as core;
 pub use exact_game_render_core::Renderer;
 pub use refusal::Refusal;
@@ -296,8 +296,8 @@ type Taped = (
 /// Reconciles controls after a durable restore.
 type Resume = fn(&mut Session, Vec<InputEvent>) -> Result<(), Refusal>;
 
-/// What the device rules do after a rewind (`true`) and before each tick.
-type Restored = fn(&mut Session, bool) -> Result<(), Refusal>;
+/// Runs the device rules when advancing, inspecting, saving a checkpoint or rewinding.
+type Restored = fn(&mut Session, devices::DeviceTurn) -> Result<(), Refusal>;
 
 /// Runs `$body` with `$s` as one call of the session. A poisoned session refuses
 /// it. Natively a panic in it is caught: the session stays poisoned and the call
@@ -480,8 +480,8 @@ impl Session {
             origin.accepts = sim.identity_acceptance();
             #[cfg(web_seed_devices)]
             {
-                s.devices = Some(devices::installed(Bindings::new(), &sim));
-                s.restored = Some(devices::restored);
+                s.devices = Some(devices::installed::<true>(Bindings::new(), &sim));
+                s.restored = Some(devices::restored::<true>);
             }
             s.clock = Clock::rated(sim.world().hz());
             s.clock.seed = s.seed;
@@ -757,7 +757,11 @@ impl Session {
         call!(self, |s| {
             s.ready()?;
             s.run_resume_before_input()?;
+            let arguments = matches!(&event.kind, InputKind::Arguments(_));
             s.queue(event)?;
+            if arguments {
+                s.withdraw_if_paused()?;
+            }
             s.nudged = true;
             Ok(())
         })
@@ -777,7 +781,7 @@ impl Session {
         if let Some(arrive) = self.arrive.as_ref().map(|a| a.0).filter(|_| self.arriving) {
             return arrive(self);
         }
-        self.follow(false)?;
+        self.follow(devices::DeviceTurn::advancing(n))?;
         if n > 0 {
             self.settle()?;
         }
@@ -785,6 +789,7 @@ impl Session {
             Some((run, ..)) => run(self, n)?,
             None => self.sync(n),
         }
+        self.withdraw_if_paused()?;
         self.nudged &= n == 0;
         self.deliver();
         Ok(())
@@ -985,17 +990,22 @@ impl Session {
     /// Suspends the device rules while a tape supplies the world's inputs; when it no
     /// longer does, the world is due to be reconciled with them.
     fn suspend(&mut self, supplied: bool) {
-        if self.supplied && !supplied {
-            devices::due(self);
+        if self.supplied != supplied && self.sim.is_some() {
+            if let Some(rules) = self.restored {
+                // Replacement only clears the installed rules. No input is admitted.
+                let Ok(()) = rules(self, devices::DeviceTurn::Replace) else {
+                    unreachable!()
+                };
+            }
         }
         self.supplied = supplied;
     }
 
     /// Reconciles a restored world with the device rules, if they are installed.
-    fn follow(&mut self, rewound: bool) -> Result<(), Refusal> {
+    fn follow(&mut self, turn: devices::DeviceTurn) -> Result<(), Refusal> {
         self.run_resume()?;
         match self.restored {
-            Some(restored) if !self.seeded(Seed::RestoreCallsNobody) => restored(self, rewound),
+            Some(restored) if !self.seeded(Seed::RestoreCallsNobody) => restored(self, turn),
             _ => Ok(()),
         }
     }
@@ -1054,6 +1064,9 @@ impl Session {
     pub fn resume_live(&mut self) -> Result<(), Refusal> {
         call!(self, |s| {
             s.ready()?;
+            if let Some(rules) = s.restored {
+                return rules(s, devices::DeviceTurn::Replace);
+            }
             let held = s.sim.as_ref().expect("checked ready").holding();
             #[cfg(debug_assertions)]
             if s.seeded(Seed::LiveResumeAtTick) {
@@ -1261,6 +1274,9 @@ impl Session {
                 s.deliver();
             }
             s.sim = Some(sim);
+            if let Some(rules) = s.restored {
+                rules(s, devices::DeviceTurn::Load)?;
+            }
             #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
             s.lend_look_rows();
             s.nudged = true;
@@ -1414,7 +1430,7 @@ impl Session {
         call!(self, |s| {
             s.ready()?;
             deliver::rewind(s)?;
-            s.follow(true)?;
+            s.follow(devices::DeviceTurn::Rewind)?;
             s.sync(0);
             Ok(())
         })

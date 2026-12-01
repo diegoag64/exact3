@@ -154,6 +154,7 @@ mod window {
             [size.width, size.height]
         }
         /// The display's refresh period, in seconds.
+        #[cfg(debug_assertions)]
         pub fn period(&self) -> f64 {
             let rate = self
                 .window()

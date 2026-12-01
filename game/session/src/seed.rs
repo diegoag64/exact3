@@ -74,8 +74,6 @@ pub enum Seed {
     ResumeAdmits,
     /// A load keeps the device rules of the world it replaced.
     LoadKeepsDevices,
-    /// A rewind forgets what is held.
-    RewindForgetsHeld,
     /// A device rebuilt forgets what is held.
     RebuildForgetsHeld,
     /// The hub visits every binding for each event.
@@ -98,8 +96,6 @@ pub enum Seed {
     ResumeDataUnchecked,
     /// Resume data made under other bindings is resumed as if made under these.
     ResumeIgnoresBindings,
-    /// Resume data is checked after the rules start over.
-    ResumeChecksLate,
     /// A restored world is not reconciled with the hub.
     RestoreCallsNobody,
     /// A reconciliation presses what the hub holds and the world does not.
