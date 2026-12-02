@@ -249,16 +249,31 @@ fn run_schedule<E: Engine + Deadlines>(
     Ran::Class(class, run.past_detail())
 }
 
-fn current_carrier(fixture: &plans::Fixture) -> Box<dyn Fn() -> Carrier<Interim> + '_> {
-    Box::new(|| Carrier::new(reference_host(&fixture.plan).unwrap(), |_| Vec::new()))
+/// The stock measurer, or the one whose baseline is on the layout grid.
+fn platform(grid: bool) -> Box<dyn Platform> {
+    if grid {
+        Box::new(GridBaseline)
+    } else {
+        Box::new(Measurer)
+    }
 }
 
-fn calling_carrier(fixture: &plans::Fixture) -> Box<dyn Fn() -> Carrier<Calling<AppSources>> + '_> {
-    Box::new(|| {
+fn current_carrier(fixture: &plans::Fixture, grid: bool) -> Box<dyn Fn() -> Carrier<Interim> + '_> {
+    Box::new(move || {
+        let host = reference_measured(&fixture.plan, VIEWPORT, platform(grid)).unwrap();
+        Carrier::new(host, |_| Vec::new())
+    })
+}
+
+fn calling_carrier(
+    fixture: &plans::Fixture,
+    grid: bool,
+) -> Box<dyn Fn() -> Carrier<Calling<AppSources>> + '_> {
+    Box::new(move || {
         let engine = Calling::<AppSources>::new(
             &fixture.plan.encode(),
             7,
-            Box::new(Measurer),
+            platform(grid),
             VIEWPORT,
             Links::ALL,
         )
@@ -275,27 +290,44 @@ fn run_named(
     against_core: bool,
     seed: strict::Seed,
 ) -> Ran {
-    if fixture.kind.calls() {
-        run_schedule(
-            fixture,
-            label,
-            steps,
-            calling_carrier(fixture),
-            measured(),
-            against_core,
-            seed,
-        )
+    run_measured(fixture, label, steps, against_core, seed, false)
+}
+
+/// One named schedule on the stock host, or on the host whose baseline is on the grid.
+fn run_measured(
+    fixture: &plans::Fixture,
+    label: &str,
+    steps: &[Input],
+    against_core: bool,
+    seed: strict::Seed,
+    grid: bool,
+) -> Ran {
+    let host = if grid {
+        grid_baseline_inputs()
     } else {
-        run_schedule(
-            fixture,
-            label,
-            steps,
-            current_carrier(fixture),
-            measured(),
-            against_core,
-            seed,
-        )
+        measured()
+    };
+    if fixture.kind.calls() {
+        let current = calling_carrier(fixture, grid);
+        run_schedule(fixture, label, steps, current, host, against_core, seed)
+    } else {
+        let current = current_carrier(fixture, grid);
+        run_schedule(fixture, label, steps, current, host, against_core, seed)
     }
+}
+
+/// One named schedule held to bit-equal frames on every catalogue. A typography catalogue
+/// publishes each text's first-line baseline, the core's on the 1/64 px grid it lays out on
+/// and the current engine's as its host measured it (LLP 1190). The stock host's baseline,
+/// 12.8 px at 16, is between grid points, so a stock run that shows a text is there within
+/// the unit at best. Such a run is repeated with only that metric rounded to the grid, for
+/// both engines, and the repeat is the answer.
+fn run_exact(fixture: &plans::Fixture, label: &str, steps: &[Input], seed: strict::Seed) -> Ran {
+    let stock = run_named(fixture, label, steps, true, seed);
+    if !cfg!(exact_typography) || !matches!(stock, Ran::Class("unit", None)) {
+        return stock;
+    }
+    run_measured(fixture, label, steps, true, seed, true)
 }
 
 fn matrix(against_core: bool) {

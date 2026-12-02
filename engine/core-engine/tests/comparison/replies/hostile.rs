@@ -741,7 +741,7 @@ fn print_refused_commit() {
                 ));
             }
         } else {
-            let mut c = calling_carrier(&fixture)();
+            let mut c = calling_carrier(&fixture, false)();
             for input in &steps {
                 let r = c.receipt(input);
                 texts.push(format!(

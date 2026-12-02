@@ -472,12 +472,14 @@ component App
     let cold = host.scene.tables().sides;
     assert_eq!(cold.chrome.values().next().unwrap().0.header, 0);
     assert!(cold.covered.is_empty());
-    // A route's chrome and coverage follow its first child's settled tag, so the section's
-    // rows are the cold publication's. A producer that did not walk the route again would
-    // leave the header's rows, which the comparison refuses at the header step. The current
-    // engine's layout keeps the header it covered: the root stays one line high after the
-    // section, where a cold publication is two lines high.
-    for tag in ["header", "section"] {
+    // A route's chrome, coverage and layout follow its first child's settled tag, so the
+    // section's rows and root are the cold publication's. A producer that did not walk the
+    // route again would leave the header's rows, which the comparison refuses at the header
+    // step. A covered header leaves layout, so the root is one line high at the header, and
+    // two again at the section: the current engine takes back a cover the tree no longer
+    // asks for, a session edited into a state laying out as one opened in it, and the core
+    // refuses this plan, so no frame of its own stands against that height.
+    for (tag, root) in [("header", initial / 2.), ("section", initial)] {
         let event = contract_difftest::script::Event::Type("send".into(), tag.into());
         assert_eq!(
             case_input(&mut host, &event),
@@ -493,7 +495,7 @@ component App
             assert_eq!(text, "One two");
             assert_eq!(sides.covered.len(), 1);
         }
-        assert_eq!(height(&host), initial / 2.);
+        assert_eq!(height(&host), root, "{tag}");
     }
 }
 

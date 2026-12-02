@@ -16,6 +16,10 @@ pub(super) enum Seed {
     MoveFrame,
     /// The core's first measured text with a height stands two units taller.
     TallerText,
+    /// The core's first text baseline stands at the next grid point up: on the stock
+    /// host, whose measured baseline lies between the two, it is within the unit still.
+    #[cfg(exact_typography)]
+    NextBaseline,
 }
 
 /// Applies one seed to the core's side of a schedule.
@@ -127,6 +131,17 @@ impl Seeding {
                     let height = scene.geometry[&key].as_f64().unwrap();
                     let taller = height + 2. * super::super::coordinate::UNIT;
                     scene.geometry.insert(key, taller.into());
+                }
+            }
+            #[cfg(exact_typography)]
+            Seed::NextBaseline => {
+                let geometry = &mut receipt.scene.scene.geometry;
+                let baseline = geometry
+                    .iter_mut()
+                    .find(|((_, field), _)| field == "text baseline");
+                if let Some((_, baseline)) = baseline {
+                    let up = baseline.as_f64().unwrap() + super::super::coordinate::UNIT;
+                    *baseline = up.into();
                 }
             }
             Seed::DropCancellation => {

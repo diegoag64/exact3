@@ -161,8 +161,16 @@ fn host_comparison_matches_its_ledger() {
         .unwrap()
         .join()
         .unwrap();
+    // Typography rows add each text's first-line baseline to what the hosts compare, and
+    // where it is a case's first difference within the unit the case's line names it. The
+    // image catalogue is recorded with those rows; the native one has a ledger for each.
+    let typography = cfg!(exact_typography) && exact_core_plan::CATALOGUE == "-native";
     if let Some(path) = std::env::var_os("EXACT_CORE_HOST_LEDGER_OUTPUT") {
-        let name = format!("ledger{}.tsv", exact_core_plan::CATALOGUE);
+        let name = if typography {
+            "ledger-typography.tsv".to_owned()
+        } else {
+            format!("ledger{}.tsv", exact_core_plan::CATALOGUE)
+        };
         let stored = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests")
             .join(name);
@@ -173,9 +181,14 @@ fn host_comparison_matches_its_ledger() {
         std::fs::write(path, &actual).unwrap();
     }
     println!("applied scenes {counts:?}");
+    let native = if typography {
+        include_str!("../ledger-typography.tsv")
+    } else {
+        include_str!("../ledger-native.tsv")
+    };
     let expected = catalogue(
         include_str!("../ledger.tsv"),
-        include_str!("../ledger-native.tsv"),
+        native,
         include_str!("../ledger-fields.tsv"),
         include_str!("../ledger-images.tsv"),
     );

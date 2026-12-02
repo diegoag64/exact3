@@ -131,6 +131,11 @@ const TABLES: &[Table] = &[
         "host_comparison_matches_its_ledger",
     ),
     ledger(
+        "ledger-typography.tsv",
+        "ledger.rs",
+        "host_comparison_matches_its_ledger",
+    ),
+    ledger(
         "ledger-fields.tsv",
         "ledger.rs",
         "host_comparison_matches_its_ledger",
@@ -478,6 +483,7 @@ fn recorded(name: &str) -> &'static str {
     match name {
         "ledger.tsv" => include_str!("../ledger.tsv"),
         "ledger-native.tsv" => include_str!("../ledger-native.tsv"),
+        "ledger-typography.tsv" => include_str!("../ledger-typography.tsv"),
         "ledger-fields.tsv" => include_str!("../ledger-fields.tsv"),
         "ledger-images.tsv" => include_str!("../ledger-images.tsv"),
         "properties.tsv" => include_str!("../properties.tsv"),

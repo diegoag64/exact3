@@ -47,7 +47,7 @@ fn fixture(source: &str) -> plans::Fixture {
 }
 
 fn compare(f: &plans::Fixture, sequence: &[Input], seed: strict::Seed) -> Result<(), String> {
-    match run_named(f, "requests", sequence, true, seed) {
+    match run_exact(f, "requests", sequence, seed) {
         Ran::Class("equal", None) => Ok(()),
         Ran::Class(class, detail) => Err(format!("{class} {detail:?}")),
         Ran::Refused(keys) => Err(keys.join(" ")),
@@ -104,6 +104,28 @@ fn request_matches_agree_after_each_reply_retry_and_collection_edit() {
     }
 }
 
+/// A typography catalogue reads the stock host within the unit by its text baselines, so
+/// the stock run cannot refuse a baseline the core publishes at the grid point on the other
+/// side of the measured one. The repeat on the grid holds every frame to the bit, and does.
+#[cfg(exact_typography)]
+#[test]
+fn the_repeat_on_the_grid_refuses_a_baseline_the_stock_host_reads_within_the_unit() {
+    use Answer::Value;
+    use Input::{Press, Reply};
+    let f = fixture(MATCH);
+    let steps = [Reply(0, Value(1)), Press("retry"), Reply(1, Value(2))];
+    for seed in [strict::Seed::None, strict::Seed::NextBaseline] {
+        let stock = run_named(&f, "requests", &steps, true, seed);
+        assert!(matches!(stock, Ran::Class("unit", None)), "{seed:?}");
+    }
+    compare(&f, &steps, strict::Seed::None).unwrap();
+    let refused = compare(&f, &steps, strict::Seed::NextBaseline).unwrap_err();
+    assert!(
+        refused.starts_with("differs") && refused.contains("text baseline"),
+        "{refused}"
+    );
+}
+
 #[test]
 fn a_handler_reads_both_captured_match_payloads_after_a_refresh() {
     let source = MATCH
@@ -136,7 +158,7 @@ fn a_handler_reads_both_captured_match_payloads_after_a_refresh() {
         Input::Reply(2, Answer::Value(9)),
         Input::Press("choose"),
     ];
-    let mut host = calling_carrier(&f)();
+    let mut host = calling_carrier(&f, false)();
     step(&mut host, Input::Open("/"));
     let mut expected = ["18", "24", "28"].into_iter();
     for input in &steps {
