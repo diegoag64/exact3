@@ -90,10 +90,10 @@ fn checksum(bytes: &[u8]) -> u32 {
 
 fn unit(number: FileNumber) -> [u8; UNIT] {
     let mut unit = [0; UNIT];
-    unit[..12].copy_from_slice(&MAGIC);
-    unit[12..16].copy_from_slice(&number.to_le_bytes());
+    *unit.first_chunk_mut().unwrap() = MAGIC;
+    *unit[12..].first_chunk_mut().unwrap() = number.to_le_bytes();
     let sum = checksum(&unit[..16]);
-    unit[16..20].copy_from_slice(&sum.to_le_bytes());
+    *unit[16..].first_chunk_mut().unwrap() = sum.to_le_bytes();
     unit
 }
 pub(crate) fn failed(error: FileRefusal) -> Refusal {
@@ -284,6 +284,13 @@ impl<F: FileLayer> Pool<F> {
         self.0.borrow_mut().seed = seed;
     }
 
+    fn seeded(&self, _seed: Seed) -> bool {
+        #[cfg(test)]
+        return self.0.borrow().seeded(_seed);
+        #[cfg(not(test))]
+        false
+    }
+
     /// Each pool file's recorded length, and none where it is not known.
     #[cfg(test)]
     pub(crate) fn records(&self) -> Vec<Option<u64>> {
@@ -325,11 +332,11 @@ impl<F: FileLayer> Pool<F> {
         steps: usize,
         claim: impl FnOnce(&mut S) -> Result<(), Refusal>,
     ) -> Result<bool, Refusal> {
-        if !accepted && !self.0.borrow().seeded(Seed::Unclaimed) {
+        if !accepted && !self.seeded(Seed::Unclaimed) {
             return Ok(false);
         }
         let mut next = self.0.borrow().owed(store.finished(), store.needed())?;
-        if next.is_some() && !self.0.borrow().seeded(Seed::Unchecked) {
+        if next.is_some() && !self.seeded(Seed::Unchecked) {
             claim(store)?;
         }
         for _ in 0..steps {
@@ -357,15 +364,14 @@ impl<F: FileLayer> Pool<F> {
         self.scan(files)?;
         // The manifests are read once: the worker holds both slots through the open.
         let read = dir.read_manifests(Path::new(""))?;
-        if self.0.borrow().seeded(Seed::ReadsManifestsTwice) {
+        if self.seeded(Seed::ReadsManifestsTwice) {
             dir.read_manifests(Path::new(""))?;
         }
         // The store is new where no manifest names a log: none is valid, or the newest is the
         // reservation of a new store's open that did not finish, or a destroy's. The seed
         // says it by the files the pool holds, as a worker would by the names it made.
         let fresh = read.first_log();
-        let new = fresh.is_some()
-            && (!self.0.borrow().seeded(Seed::NewByFiles) || self.present().len() == 2);
+        let new = fresh.is_some() && (!self.seeded(Seed::NewByFiles) || self.present().len() == 2);
         // Do not alter any pool file before `open_read` can refuse a damaged manifestless
         // store (`check_empty`) or a reservation manifest opened below its recorded epoch.
         let ready = match read.epoch() {
@@ -386,9 +392,8 @@ impl<F: FileLayer> Pool<F> {
             // other numbered file is debris, taken back before the log is handed out. With
             // no manifest the reserved log is 2, and the store's open says what the files are.
             let held = self.present();
-            let takes = first > FIRST
-                && !held.contains(&first)
-                && !self.0.borrow().seeded(Seed::HandsOutFirst);
+            let takes =
+                first > FIRST && !held.contains(&first) && !self.seeded(Seed::HandsOutFirst);
             let debris = &held[if takes { 2 } else { held.len() }..];
             self.serve(true, &mut Asked(debris, &[first]), usize::MAX, |_| Ok(()))
                 .map_err(|refusal| match refusal {

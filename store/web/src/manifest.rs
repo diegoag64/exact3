@@ -53,11 +53,13 @@ fn payload_end(bytes: &[u8], most: usize) -> Option<(usize, usize, usize)> {
     let logs_at = 40 + runs.min(most) * 16;
     let logs = u32_at(bytes, logs_at)? as usize;
     let end = logs_at + 12 + logs.min(16) * 4;
-    (runs <= most
-        && logs <= 16
-        && checksum(&[bytes.get(..end)?]) == u32_at(bytes, end)?
-        && bytes[end + 4..].iter().all(|&byte| byte == 0))
-    .then_some((end, runs, logs))
+    if runs > most || logs > 16 {
+        return None;
+    }
+    let (payload, trailer) = bytes.split_at_checked(end)?;
+    let (sum, padding) = trailer.split_first_chunk()?;
+    (checksum(&[payload]) == u32::from_le_bytes(*sum) && padding.iter().all(|&byte| byte == 0))
+        .then_some((end, runs, logs))
 }
 
 fn decode(bytes: &[u8], end: usize, count: usize, logs: usize) -> Option<Manifest> {

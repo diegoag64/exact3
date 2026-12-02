@@ -38,26 +38,29 @@ pub(crate) fn head(
         result => result.map_err(file_error)?,
     };
     let mut bytes = [0; PAGE];
-    let length = extent.min(UNIT) as usize;
-    if length > 0 {
-        files
-            .read(file, 0, &mut bytes[..length])
-            .map_err(file_error)?;
+    let read = &mut bytes[..extent.min(UNIT) as usize];
+    if !read.is_empty() {
+        files.read(file, 0, read).map_err(file_error)?;
     }
-    if reserved && extent <= UNIT && bytes.iter().all(|&byte| byte == 0) {
+    if reserved && extent <= UNIT && read.iter().all(|&byte| byte == 0) {
         return Ok(None);
     }
-    if kind(&bytes[..length])? != 2
+    let kind = kind(read)?;
+    let stored_checksum = u32_at(read, 32);
+    let (words, _) = bytes.as_chunks::<8>();
+    let epoch = u64::from_le_bytes(words[2]);
+    let first = u64::from_le_bytes(words[3]);
+    if kind != 2
         || (!reserved && extent < UNIT)
-        || u32_at(&bytes[..length], 32) != Some(checksum(&[&bytes[16..32]]))
+        || stored_checksum != Some(checksum(&[&bytes[16..32]]))
         || bytes[36..].iter().any(|&byte| byte != 0)
-        || u64_at(&bytes, 24) == Some(0)
+        || first == 0
     {
         return Err(damage("invalid first log unit"));
     }
     Ok(Some(Head {
-        epoch: u64_at(&bytes, 16).ok_or_else(|| damage("log epoch is missing"))?,
-        first: u64_at(&bytes, 24).ok_or_else(|| damage("log first commit is missing"))?,
+        epoch,
+        first,
         previous: checksum(&[&bytes]),
         extent,
     }))
@@ -70,9 +73,11 @@ pub(crate) fn initialize(
     number: u64,
 ) -> Result<Log, Refusal> {
     let mut first = header(2);
-    first.extend(epoch.to_le_bytes());
-    first.extend(number.checked_add(1).ok_or(Refusal::Full)?.to_le_bytes());
-    first.extend(checksum(&[&first[16..]]).to_le_bytes());
+    let next = number.checked_add(1).ok_or(Refusal::Full)?;
+    let identity = [epoch.to_le_bytes(), next.to_le_bytes()];
+    let identity = identity.as_flattened();
+    first.extend_from_slice(identity);
+    first.extend(checksum(&[identity]).to_le_bytes());
     first.resize(PAGE, 0);
     crate::write_span!(Write, first.len(), files.write(file, 0, &first)).map_err(file_error)?;
     crate::write_span!(Sync, 0, files.flush(file)).map_err(file_error)?;
@@ -142,7 +147,7 @@ impl Frame {
                 self.bytes.extend([0; CONTINUATION]);
                 self.left = PAGE - CONTINUATION;
             }
-            let (part, rest) = bytes.split_at(bytes.len().min(self.left));
+            let (part, rest) = bytes.split_at_checked(self.left).unwrap_or((bytes, &[]));
             if checksummed {
                 self.checksum.extend(&mut self.bytes, part);
             } else {

@@ -113,11 +113,11 @@ impl Wide {
             crate::observe::write::Cause::Checksum,
             work(1, bytes.len() / 16 * 16),
         );
-        let mut words = bytes.chunks_exact(16);
-        for word in &mut words {
-            let (low, high) = word.split_at(8);
-            let low = u64::from_le_bytes(low.try_into().unwrap()) ^ sum.0 as u64;
-            let high = u64::from_le_bytes(high.try_into().unwrap());
+        let (words, tail) = bytes.as_chunks::<16>();
+        for word in words {
+            let word = u128::from_le_bytes(*word);
+            let low = word as u64 ^ sum.0 as u64;
+            let high = (word >> 64) as u64;
             let step = |crc, byte: usize| {
                 crc ^ tables[15 - byte][(low >> (8 * byte)) as u8 as usize]
                     ^ tables[7 - byte][(high >> (8 * byte)) as u8 as usize]
@@ -126,7 +126,7 @@ impl Wide {
         }
         #[cfg(feature = "observe")]
         drop(span);
-        sum.update(words.remainder());
+        sum.update(tail);
     }
 }
 
