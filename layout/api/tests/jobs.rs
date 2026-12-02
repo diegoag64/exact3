@@ -47,7 +47,7 @@ impl SolverFrame for TextFrame {
         }
     }
 }
-fn session(id: u64, text: &str, px: f64) -> (LayoutJob, NodeKey) {
+fn session(id: u64, text: &str, px: f64) -> (LayoutSession, NodeKey) {
     let mut tree = SimpleTree::default();
     tree.begin_turn();
     tree.calc.insert(CalcExpression {
@@ -58,7 +58,7 @@ fn session(id: u64, text: &str, px: f64) -> (LayoutJob, NodeKey) {
     let k = tree.insert(None, BoxStyle::default());
     tree.set_text(k, text.into());
     (
-        LayoutJob::new(
+        LayoutReleases::default().into_job(
             id,
             1,
             tree,
@@ -315,7 +315,8 @@ fn inverted_shaping_range_is_provisional_and_never_cached() {
     let k = tree.insert(None, BoxStyle::default());
     tree.set_text(k, "a".into());
     let registry = SolverRegistry::new(|_, _| Ok(Box::new(Inverted(TextFrame(0)))));
-    let mut invalid = LayoutJob::new(12, 1, tree, registry);
+    let releases = LayoutReleases::default();
+    let mut invalid = releases.job(12, 1, tree, registry);
     start(&mut invalid, k);
     for _ in 0..2 {
         let result = loop {
@@ -500,7 +501,8 @@ fn moving_an_intrinsic_keyword_between_formatting_contexts_updates_admission() {
     let group = tree.insert(Some(root), wrapper.clone());
     let item = tree.insert(Some(group), style);
     let block = tree.insert(Some(root), BoxStyle::default());
-    let mut job = LayoutJob::new(
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(
         1,
         1,
         tree,
@@ -553,7 +555,8 @@ fn an_intrinsic_keyword_edited_in_place_updates_admission_and_undoing_restores_i
     keyword
         .flex_item_keywords
         .set_basis(Some(IntrinsicSizeKeyword::FitContent));
-    let mut job = LayoutJob::new(
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(
         1,
         1,
         SimpleTree::default(),
@@ -592,7 +595,8 @@ fn an_intrinsic_keyword_edited_in_place_updates_admission_and_undoing_restores_i
         ),
         (
             Box::new(move |job| {
-                job.txn_remove_one(item);
+                job.txn_remove_begin(item);
+                while !job.txn_remove_step() {}
             }),
             &read,
         ),
@@ -615,11 +619,11 @@ fn an_intrinsic_keyword_edited_in_place_updates_admission_and_undoing_restores_i
     for (edit, after) in &edits {
         job.begin_txn();
         edit(&mut job);
-        job.rollback_txn();
+        job.rollback_txn(&mut Budget::new(u32::MAX)).unwrap();
         check(&mut job, before);
         job.begin_txn();
         edit(&mut job);
-        job.commit_txn();
+        assert!(job.commit_txn(&mut Budget::new(u32::MAX)));
         check(&mut job, after);
         before = after;
     }
@@ -645,4 +649,37 @@ fn an_intrinsic_keyword_edited_in_place_updates_admission_and_undoing_restores_i
         WriteDisposition::Applied
     );
     check(&mut job, &unread);
+}
+
+#[test]
+fn a_large_reply_is_checked_across_slices_before_it_can_be_reused() {
+    let (mut job, root) = session(53, &"a".repeat(3000), 0.);
+    start(&mut job, root);
+    let (ticket, input) = wait_shape(&mut job);
+    let mut reply = DeterministicShaper::default().shape(&input.request());
+    reply.glyphs[1024].cluster = 0;
+    job.deliver_shaping(ticket, Ok(reply)).unwrap();
+    assert!(matches!(slice(&mut job), Poll::Yielded));
+    let provisional = run(&mut job);
+    assert!(job.arena().get(provisional.root).provisional.is_some());
+
+    start(&mut job, root);
+    let (ticket, input) = wait_shape(&mut job);
+    let reply = DeterministicShaper::default().shape(&input.request());
+    job.deliver_shaping(ticket, Ok(reply)).unwrap();
+    assert!(matches!(slice(&mut job), Poll::Yielded));
+    job.cancel();
+    start(&mut job, root);
+    loop {
+        match slice(&mut job) {
+            Poll::Yielded => (),
+            Poll::Done(accepted) => {
+                assert!(job.arena().get(accepted.root).provisional.is_none());
+                break;
+            }
+            other => {
+                panic!("expected the checked metric result of the cancelled layout: {other:?}")
+            }
+        }
+    }
 }

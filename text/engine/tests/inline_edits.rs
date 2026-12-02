@@ -279,6 +279,9 @@ fn an_undecorated_empty_box_does_not_split_a_shaping_run() {
     use exact_text::lines::Prepared;
     struct Counting(usize);
     impl Shaper for Counting {
+        fn poll_shape(&mut self, _: &ShapeRequest<'_>) -> std::task::Poll<ShapedRun> {
+            panic!("synchronous paragraph construction must use shape");
+        }
         fn shape(&mut self, r: &ShapeRequest<'_>) -> ShapedRun {
             self.0 += 1;
             DeterministicShaper { em: 10. }.shape(r)

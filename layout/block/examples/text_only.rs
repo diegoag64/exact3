@@ -15,7 +15,8 @@ fn main() {
         let paragraph = tree.insert(Some(root), block());
         tree.set_text(paragraph, text.into());
     }
-    let mut job = LayoutJob::new(1, 1, tree, registry);
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry);
     let width = LayoutUnit::from_raw(160 * 64);
     job.start(
         root,

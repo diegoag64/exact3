@@ -160,9 +160,6 @@ impl<T: Eq + Hash> Interner<T> {
         self.by_value.insert(key, id);
         id
     }
-    pub fn shared(&self, id: u32) -> Option<Rc<T>> {
-        self.values.get(&id).map(|(key, _)| key.value.clone())
-    }
     pub fn get(&self, id: u32) -> Option<&T> {
         self.values.get(&id).map(|(key, _)| key.value.as_ref())
     }

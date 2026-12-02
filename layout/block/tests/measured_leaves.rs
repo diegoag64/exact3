@@ -10,13 +10,13 @@ fn leaf_registry() -> SolverRegistry {
     r
 }
 
-fn layout(tree: SimpleTree, root: NodeKey, width: i32) -> (LayoutJob, FragmentId) {
+fn layout(tree: SimpleTree, root: NodeKey, width: i32) -> (LayoutSession, FragmentId) {
     let solver = match tree.style(root).display {
         Display::Flex => Solver::Flex,
         Display::Grid => Solver::Grid,
         _ => Solver::Block,
     };
-    let mut job = LayoutJob::new(1, 1, tree, leaf_registry());
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, leaf_registry());
     job.start(root, space(width), solver).unwrap();
     let id = finish(&mut job, 1).root;
     (job, id)
@@ -138,7 +138,8 @@ fn a_forwarded_static_rectangle_bounds_the_offer_in_every_containing_block() {
                 Display::Flex => Solver::Flex,
                 _ => Solver::Block,
             };
-            let mut job = LayoutJob::new(1, 1, tree, leaf_registry());
+            let releases = LayoutReleases::default();
+            let mut job = releases.job(1, 1, tree, leaf_registry());
             job.start(root, constraint, solver).unwrap();
             let id = finish(&mut job, 1).root;
             let (flex_at, _) = child_of(&job, id, flex);
@@ -200,7 +201,8 @@ fn a_measured_block_never_overlaps_a_float() {
                 .unwrap();
             let mut constraint = space(100);
             constraint.writing = writing;
-            let mut job = LayoutJob::new(1, 1, tree, leaf_registry());
+            let releases = LayoutReleases::default();
+            let mut job = releases.job(1, 1, tree, leaf_registry());
             job.start(root, constraint, Solver::Block).unwrap();
             let id = finish(&mut job, 1).root;
             let (at, size) = child_of(&job, id, leaf);
@@ -251,7 +253,8 @@ fn a_relatively_positioned_inline_leaf_moves_after_line_layout() {
                 .unwrap();
             let mut constraint = space(200);
             constraint.writing = writing;
-            let mut job = LayoutJob::new(1, 1, tree, leaf_registry());
+            let releases = LayoutReleases::default();
+            let mut job = releases.job(1, 1, tree, leaf_registry());
             job.start(root, constraint, Solver::Block).unwrap();
             let id = finish(&mut job, 1).root;
             let (at, _) = child_of(&job, id, leaf);
@@ -302,7 +305,8 @@ fn a_text_style_edit_keeps_an_inline_leaf_atomic_until_it_is_reposted() {
         let metrics = LeafMetrics::fixed([px(60), px(40)]);
         tree.set_measured_leaf(leaf, tree.epoch(leaf), Some(Rc::new(metrics)))
             .unwrap();
-        let mut job = LayoutJob::new(1, 1, tree, leaf_registry());
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, leaf_registry());
         job.start(root, space(200), Solver::Block).unwrap();
         let accepted = finish(&mut job, 1).root;
         let (before, size) = child_of(&job, accepted, leaf);

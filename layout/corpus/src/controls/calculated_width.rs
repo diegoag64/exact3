@@ -45,7 +45,8 @@ fn seeded_calculated_width_operand_must_match_the_capture() {
             };
             let root = tree.insert(None, block(LengthValue::Px(basis)));
             tree.insert(Some(root), block(LengthValue::Calc(id)));
-            let mut job = LayoutJob::new(
+            let releases = LayoutReleases::default();
+            let mut job = releases.job(
                 0,
                 0,
                 tree,

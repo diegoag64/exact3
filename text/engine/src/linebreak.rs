@@ -41,9 +41,14 @@ impl Token {
 pub fn mandatory(c: C) -> bool {
     matches!(c, BK | CR | LF | NL)
 }
-fn tokens(text: &str, strict: impl Fn(usize) -> bool) -> Vec<(usize, Token)> {
-    let mut out: Vec<(usize, Token)> = Vec::new();
+async fn tokens(
+    text: &str,
+    strict: impl Fn(usize) -> bool,
+    work: &mut crate::work::Work,
+) -> Vec<(usize, Token)> {
+    let mut out = crate::work::Parts::<(usize, Token)>::default();
     for (offset, mut ch) in text.char_indices() {
+        charge!(work);
         let raw = line_break_class(ch);
         let class = match raw {
             AI | SG | XX => AL,
@@ -71,7 +76,7 @@ fn tokens(text: &str, strict: impl Fn(usize) -> bool) -> Vec<(usize, Token)> {
             },
         ));
     }
-    out
+    out.gather(work).await
 }
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct BreakState {
@@ -230,7 +235,7 @@ pub struct Opportunity {
 }
 /// Resume before the token at the checkpoint. Offsets in the result are relative to the suffix.
 pub fn opportunities(text: &str, mut state: BreakState) -> Vec<Opportunity> {
-    let tokens = tokens(text, |_| true);
+    let tokens = crate::work::finish(tokens(text, |_| true, &mut Default::default()));
     let mut out = vec![];
     for (i, &(byte, t)) in tokens.iter().enumerate() {
         if state.allows(

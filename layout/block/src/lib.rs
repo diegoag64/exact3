@@ -941,7 +941,7 @@ impl BlockFrame {
         }
         FrameStep::Continue
     }
-    fn publish(&mut self, ctx: &StepContext<'_>) -> FrameStep {
+    fn publish(&mut self, ctx: &StepContext<'_>, budget: &mut Budget) -> FrameStep {
         if self.intrinsic() {
             return FrameStep::Finish(FrameAnswer::Intrinsic(
                 self.metrics.inline_contribution(self.intrinsics),
@@ -951,7 +951,15 @@ impl BlockFrame {
             width: self.metrics.used(0, self.width),
             height: self.height,
         };
-        let lines = self.lines.take().map(|lines| lines.publish(ctx.arena));
+        let lines = if let Some(output) = &mut self.lines {
+            let Some(id) = output.publish(ctx.arena, budget) else {
+                return FrameStep::Continue;
+            };
+            self.lines = None;
+            Some(id)
+        } else {
+            None
+        };
         let collapsing = !self.separate && !self.has_content && self.metrics.empty();
         let end = if collapsing {
             join(self.leading, self.pending)
@@ -1150,7 +1158,7 @@ impl BlockFrame {
                 self.alignment = alignment;
             }
             Phase::Position => return self.position_step(ctx),
-            Phase::Publish => return self.publish(ctx),
+            Phase::Publish => return self.publish(ctx, budget),
             Phase::Release => {
                 if let Some(id) = self.refs.pop() {
                     ctx.arena.release(id)
@@ -1192,8 +1200,16 @@ impl SolverFrame for BlockFrame {
 impl Drop for BlockFrame {
     fn drop(&mut self) {
         if let Some(arena) = &self.arena {
-            for id in self.refs.drain(..).chain(self.root.take()) {
+            // A frame that ends before its release phase holds a reference for each
+            // child it placed, and its lines: the arena takes them, one a step.
+            let held = arena.clone();
+            let refs = std::mem::take(&mut self.refs).into_iter();
+            arena.retire_values(refs.map(move |id| held.release(id)));
+            if let Some(id) = self.root.take() {
                 arena.release(id)
+            }
+            if let Some(lines) = &mut self.lines {
+                lines.retire(arena)
             }
             if let Some(e) = self.owned_exclusions.take() {
                 arena.release_exclusions(e)

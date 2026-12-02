@@ -187,7 +187,8 @@ fn fit_content_asks_once_per_measurement_and_publication() {
                         }))
                     };
                 }
-                let mut job = LayoutJob::new(1, 1, tree, solvers);
+                let releases = LayoutReleases::default();
+                let mut job = releases.job(1, 1, tree, solvers);
                 for publication in ["cold", "edit", "cached"] {
                     if publication == "edit" {
                         let mut item = item.clone();

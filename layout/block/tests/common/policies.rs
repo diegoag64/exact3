@@ -33,7 +33,7 @@ fn bands(
 }
 fn balance() -> BalancePolicy {
     BalancePolicy {
-        select: exact_text_balance::select,
+        select: exact_text_balance::search,
         max_lines: 6,
     }
 }

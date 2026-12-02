@@ -120,7 +120,8 @@ fn law(children: usize, repeat: bool) -> [[u32; 2]; 3] {
         ..
     } = build(children, AlignSelf::Center);
     let built = Rc::new(Cell::new(0));
-    let mut job = LayoutJob::new(1, 1, tree, counting(built.clone(), root, repeat));
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, counting(built.clone(), root, repeat));
     let count = |job: &mut LayoutJob| {
         let before = built.get();
         let asked = questions(job, root, 300);
@@ -224,7 +225,8 @@ fn edited_aligned_layouts_equal_fresh_layouts() {
             })
         })
     };
-    let mut job = LayoutJob::new(1, 1, tree, aligned());
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, aligned());
     let shared = Rc::new(std::cell::RefCell::new(children));
     let mut log = Vec::new();
     let mut width = 300;
@@ -291,7 +293,8 @@ fn edited_aligned_layouts_equal_fresh_layouts() {
             tree.begin_turn();
             apply(&mut tree, container, &mut children, edit);
         }
-        let mut fresh = LayoutJob::new(1, 1, tree, aligned());
+        let releases = LayoutReleases::default();
+        let mut fresh = releases.job(1, 1, tree, aligned());
         let id = lay_out(&mut fresh, root, width);
         assert_eq!(
             edited,
@@ -326,6 +329,7 @@ fn a_frame_without_alignment_refuses_an_aligned_child() {
     );
     let Built { tree, root, .. } = build(2, AlignSelf::Center);
     let built = Rc::new(Cell::new(0));
-    let mut job = LayoutJob::new(1, 1, tree, counting(built, root, false));
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, counting(built, root, false));
     lay_out(&mut job, root, 300);
 }

@@ -28,6 +28,7 @@ impl CoreLayoutDriver {
             measurer: _,
             asked: _,
             txn_active,
+            rollback_count: _,
             releafed,
             undo,
             meta_saved,
@@ -35,10 +36,18 @@ impl CoreLayoutDriver {
             styled_before,
             captions,
             captions_before,
+            unmounting: _, // Complete before any other call.
         } = self;
         let mut out = String::new();
-        let mut nodes: Vec<_> = nodes.iter().collect();
-        nodes.sort_by_key(|(slot, _)| **slot);
+        let slot = |bits: u128| exact_core::SlotId {
+            slot: bits as u32,
+            generation: (bits >> 32) as u32,
+        };
+        let mut nodes: Vec<_> = nodes
+            .iter()
+            .map(|(bits, value)| (slot(bits), value))
+            .collect();
+        nodes.sort_by_key(|(slot, _)| *slot);
         for (slot, n) in nodes {
             // The leaf's own cell holds its last measurement, kept or not: the box's
             // record holds the one a flush read.
@@ -52,7 +61,18 @@ impl CoreLayoutDriver {
                 n.last_delta, n.style,
             );
         }
-        let mut slots: Vec<_> = key_to_slot.iter().collect();
+        let mut slots: Vec<_> = key_to_slot
+            .iter()
+            .map(|(bits, slot)| {
+                (
+                    exact_layout::NodeKey {
+                        index: bits as u32,
+                        generation: (bits >> 32) as u32,
+                    },
+                    slot,
+                )
+            })
+            .collect();
         slots.sort();
         let mut rules = Vec::new();
         if let Some(map) = buttons {

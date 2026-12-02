@@ -4,6 +4,13 @@ use std::{cell::Cell, rc::Rc};
 fn px(v: i32) -> LayoutUnit {
     LayoutUnit::from_raw(v * 64)
 }
+/// Removes one box a call at a time, as a host does; its children, which stay.
+fn remove_one(job: &mut LayoutJob, key: NodeKey) -> Vec<NodeKey> {
+    let children = job.tree().children(key).to_vec();
+    job.txn_remove_begin(key);
+    while !job.txn_remove_step() {}
+    children
+}
 fn registry() -> SolverRegistry {
     let mut registry = SolverRegistry::new(|_, _| Err(LayoutRefusal::UnlinkedSolver("block")));
     registry.register_measured_leaves();
@@ -44,7 +51,8 @@ fn measured_leaf_rejects_a_malformed_or_refused_snapshot_before_publication() {
     let mut tree = SimpleTree::default();
     let node = tree.insert(None, Default::default());
     post(&mut tree, node, Rc::new(metrics));
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry());
     let accepted = layout(&mut job, node).unwrap();
     let mut inverted = metrics;
     inverted.contributions[1].min_content = px(8);
@@ -138,7 +146,8 @@ fn constrained_snapshot_reads_are_independent_of_retained_nodes() {
                 Rc::new(counter)
             };
             post(&mut tree, node, source);
-            let mut job = LayoutJob::new(1, 1, tree, registry());
+            let releases = LayoutReleases::default();
+            let mut job = releases.job(1, 1, tree, registry());
             let start = std::time::Instant::now();
             let result = layout(&mut job, node);
             if ignore_width {
@@ -183,7 +192,8 @@ fn an_inline_bound_remeasures_the_block_size_of_host_content() {
         },
     );
     post(&mut tree, node, Rc::new(Wrapped));
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry());
     let root = layout(&mut job, node).unwrap();
     assert_eq!(
         job.arena().get(root).size,
@@ -224,7 +234,8 @@ fn cached_leaf_follows_its_current_formatting_context() {
         node,
         Rc::new(LeafMetrics::fixed([px(12), px(7)])),
     );
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry());
     for (parent, font, expected) in [
         (block, 16., 80),
         (flex, 16., 32),
@@ -272,7 +283,8 @@ fn a_leaf_answers_intrinsic_offers_on_both_axes() {
         },
     ];
     post(&mut tree, node, Rc::new(metrics));
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry());
     use Available::{Definite, MaxContent, MinContent};
     for (available, expected) in [
         ([Definite(px(100)); 2], [12, 20]),
@@ -307,7 +319,8 @@ fn a_snapshot_describes_only_the_epoch_it_was_measured_at() {
         node,
         Rc::new(LeafMetrics::fixed([px(12), px(7)])),
     );
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry());
     assert_eq!(width(&mut job, node), px(12));
     let before = job.tree().epoch(node);
     // A font change leaves nothing to publish until the host measures again.
@@ -368,21 +381,22 @@ fn leaf_undo_restores_posted_awaiting_and_absent_entries() {
     let mut style = TextStyle::default();
     style.font.size = 20.;
     tree.set_text_style(awaiting, style);
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry());
     let before = job.state_text();
 
     job.begin_txn();
     job.txn_set_leaf(plain, Some(Rc::new(LeafMetrics::fixed([px(9), px(8)]))));
     job.txn_set_leaf(posted, None);
-    job.txn_remove_one(awaiting);
-    job.txn_remove_one(plain);
-    job.rollback_txn();
+    remove_one(&mut job, awaiting);
+    remove_one(&mut job, plain);
+    job.rollback_txn(&mut Budget::new(u32::MAX)).unwrap();
     assert_eq!(job.state_text(), before);
 
     job.begin_txn();
-    job.txn_remove_one(posted);
+    remove_one(&mut job, posted);
     assert!(old.upgrade().is_some());
-    job.commit_txn();
+    assert!(job.commit_txn(&mut Budget::new(u32::MAX)));
     assert!(old.upgrade().is_none());
 }
 
@@ -394,7 +408,8 @@ fn reposting_the_installed_snapshot_keeps_every_cache() {
     let source: Rc<dyn MeasureLeaf> = Rc::new(LeafMetrics::fixed([px(12), px(7)]));
     post(&mut tree, root, source.clone());
     let at = tree.epoch(root);
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry());
     let first = layout(&mut job, root).unwrap();
     assert_eq!(
         job.write(move |tree| {
@@ -416,7 +431,8 @@ fn a_leaf_answers_no_question_for_a_solver_that_is_not_linked() {
         node,
         Rc::new(LeafMetrics::fixed([px(12), px(7)])),
     );
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry());
     for solver in [Solver::Columns, Solver::Table, Solver::Shapes] {
         assert!(
             matches!(
@@ -446,7 +462,8 @@ fn a_min_content_width_is_measured_for_its_own_height() {
     let mut tree = SimpleTree::default();
     let node = tree.insert(None, BoxStyle::default());
     post(&mut tree, node, Rc::new(Wrapping));
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry());
     let space = ConstraintSpace {
         available: [Available::MinContent, Available::Definite(px(100))],
         ..Default::default()
@@ -541,7 +558,8 @@ fn cyclic_branches_honour_their_ignore_flags() {
             );
             let mut registry = SolverRegistry::new(factory);
             registry.register_measured_leaves();
-            let mut job = LayoutJob::new(1, 1, tree, registry);
+            let releases = LayoutReleases::default();
+            let mut job = releases.job(1, 1, tree, registry);
             let id = layout_as(&mut job, root, Solver::Block).unwrap();
             answers.push(job.arena().get(id).size.width);
         }
@@ -567,7 +585,8 @@ fn a_vertical_measured_leaf_refuses_before_reading_its_measurement() {
     let mut tree = SimpleTree::default();
     let leaf = tree.insert(None, BoxStyle::default());
     post(&mut tree, leaf, Rc::new(Leaf(calls.clone())));
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry());
     let accepted = layout(&mut job, leaf).unwrap();
     let before = calls.get();
     assert!(before > 0);

@@ -1,6 +1,6 @@
 use super::*;
 use crate::{demand::ViewQuery, journal::Write, CoreSession, Turn};
-use alloc::{boxed::Box, rc::Rc};
+use alloc::{boxed::Box, collections::LinkedList, rc::Rc};
 
 enum HostText {
     Platform(points::PlatformText),
@@ -29,9 +29,27 @@ pub(crate) struct LayoutLinks {
     pub(super) text: TextSource,
     pub(crate) borders: Option<BorderReader>,
     pub(crate) driver: Option<Box<dyn LayoutDriver>>,
+    retiring: Option<Box<LinkedList<LayoutRetirement>>>,
 }
 
 impl LayoutLinks {
+    pub(crate) fn poll_retired(&mut self) {
+        if self
+            .retiring
+            .as_mut()
+            .is_some_and(|owners| Self::poll_queue(owners))
+        {
+            self.retiring = None;
+        }
+    }
+
+    fn poll_queue(owners: &mut LinkedList<LayoutRetirement>) -> bool {
+        if owners.front_mut().is_some_and(|poll| poll()) {
+            owners.pop_front();
+        }
+        owners.is_empty()
+    }
+
     pub(crate) fn with_borders(borders: Option<BorderReader>) -> Self {
         Self {
             borders,
@@ -88,12 +106,28 @@ impl SessionInputs {
     }
 }
 impl CoreSession {
+    /// Detach the current and displaced layout drivers so a closing host can poll their storage.
+    pub fn take_layout_retirement(&mut self) -> Option<LayoutRetirement> {
+        let links = &mut self.layout_links;
+        let current = links.driver.take().map(|driver| driver.retire());
+        let Some(mut owners) = links.retiring.take() else {
+            return current;
+        };
+        owners.extend(current);
+        Some(Box::new(move || LayoutLinks::poll_queue(&mut owners)))
+    }
+
     /// The installed solver, for comparing a retained layout with a fresh job.
     pub fn layout_driver(&self) -> Option<&dyn LayoutDriver> {
         self.layout_links.driver.as_deref()
     }
     pub fn set_layout_driver(&mut self, driver: Option<Box<dyn LayoutDriver>>) {
-        self.layout_links.driver = driver;
+        if let Some(previous) = core::mem::replace(&mut self.layout_links.driver, driver) {
+            self.layout_links
+                .retiring
+                .get_or_insert_default()
+                .push_back(previous.retire());
+        }
     }
     /// A keyed region's parent is a container: a live slot laid out as a text, or not laid
     /// out at all, is the wrong type (`1190/mount-container`).
@@ -107,7 +141,7 @@ impl CoreSession {
             .map_err(|_| CoreFault::TypeMismatch)
     }
     pub fn set_layout_factory(&mut self, factory: Option<LayoutDriverFactory>) {
-        self.layout_links.driver = factory.map(|make| make());
+        self.set_layout_driver(factory.map(|make| make()));
     }
     pub fn with_text_measurer(session_id: u64, measurer: Box<dyn TextMeasurer>) -> Self {
         let mut s = Self::new(session_id);

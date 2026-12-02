@@ -29,7 +29,8 @@ fn size_keywords_are_refused_before_any_parent_reads_or_caches_a_child_size() {
                 };
                 *value = LengthValue::Keyword(keyword);
                 let child = tree.insert(Some(root), style);
-                let mut job = LayoutJob::new(0, 0, tree, SolverRegistry::new(pending));
+                let releases = LayoutReleases::default();
+                let mut job = releases.job(0, 0, tree, SolverRegistry::new(pending));
                 for solver in [Solver::Block, Solver::Flex, Solver::Grid, Solver::Columns] {
                     assert_eq!(
                         job.start(root, ConstraintSpace::default(), solver),
@@ -156,7 +157,8 @@ fn unrealisable_text_styles_refuse_their_property_even_below_contents() {
         let mut style = TextStyle::default();
         apply(style.properties_mut());
         tree.set_text_style(child, style);
-        let mut job = LayoutJob::new(1, 1, tree, SolverRegistry::new(pending));
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, SolverRegistry::new(pending));
         for solver in [Solver::Block, Solver::Flex, Solver::Grid, Solver::Columns] {
             assert_eq!(
                 job.start(root, ConstraintSpace::default(), solver),
@@ -262,7 +264,8 @@ fn measured_text_refuses_paragraph_options_absent_from_its_offer() {
         .unwrap();
         let mut registry = SolverRegistry::new(pending);
         registry.register_measured_leaves();
-        let mut job = LayoutJob::new(0, 0, tree, registry);
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(0, 0, tree, registry);
         job.start(node, ConstraintSpace::default(), Solver::Block)
             .unwrap();
         assert!(
@@ -302,7 +305,8 @@ fn contents_boxes_refuse_their_own_size_keywords() {
         },
     );
     tree.insert(Some(child), BoxStyle::default());
-    let mut job = LayoutJob::new(1, 1, tree, SolverRegistry::new(pending));
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, SolverRegistry::new(pending));
     assert_eq!(
         job.start(root, ConstraintSpace::default(), Solver::Block),
         Err(LayoutRefusal::UnlinkedSolver("max-content"))

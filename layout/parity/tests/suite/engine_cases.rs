@@ -35,7 +35,8 @@ fn two_sizes(reply: fn(FontId) -> FontId) -> (LayoutUnit, bool, HashMap<String, 
         tree.set_text(node, text.into());
     }
     let registry = SolverRegistry::new(exact_layout_block::block_factory);
-    let mut job = LayoutJob::new(1, 1, tree, registry);
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry);
     job.start(root, ConstraintSpace::default(), Solver::Block)
         .unwrap();
     let mut instances = HashMap::new();
@@ -232,7 +233,8 @@ fn leaf_after_a_float(direction: Direction) -> (LayoutPoint, LayoutSize) {
         .unwrap();
     let mut registry = SolverRegistry::new(exact_layout_block::block_factory);
     registry.register_measured_leaves();
-    let mut job = LayoutJob::new(1, 1, tree, registry);
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry);
     job.start(root, ConstraintSpace::default(), Solver::Block)
         .unwrap();
     let placed = loop {
@@ -302,7 +304,8 @@ fn inline_leaf_in_a_paragraph() -> (u32, Rc<Fragment>, Option<Rc<Fragment>>) {
     .unwrap();
     let mut registry = SolverRegistry::new(exact_layout_block::block_factory);
     registry.register_measured_leaves();
-    let mut job = LayoutJob::new(1, 1, tree, registry);
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry);
     job.start(root, ConstraintSpace::default(), Solver::Block)
         .unwrap();
     let placed = loop {
@@ -372,7 +375,8 @@ fn leaf_in_a_grid(width: f32, sizing: LeafSizing, aspect_ratio: Option<AspectRat
     registry.register_measured_leaves();
     exact_layout_flex::register_flex(&mut registry);
     exact_layout_grid::register_grid(&mut registry);
-    let mut job = LayoutJob::new(1, 1, tree, registry);
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry);
     job.start(root, ConstraintSpace::default(), Solver::Grid)
         .unwrap();
     let placed = loop {

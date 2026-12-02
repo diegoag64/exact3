@@ -20,7 +20,8 @@ fn main() {
     for height in [12., 30., 7.] {
         tree.insert(Some(root), block(height));
     }
-    let mut job = LayoutJob::new(1, 1, tree, registry);
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry);
     let width = LayoutUnit::from_raw(160 * 64);
     job.start(
         root,

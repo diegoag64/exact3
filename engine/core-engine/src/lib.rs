@@ -19,7 +19,7 @@ pub use routing::checked as session_routes;
 #[cfg(exact_native)]
 mod submit;
 
-use exact_core::layout_seam::{Constraints, LayoutRefusalKey, SessionInputs};
+use exact_core::layout_seam::{Constraints, LayoutRefusalKey, LayoutRetirement, SessionInputs};
 use exact_core::style_ir::BodyFont;
 use exact_core::{CoreFault, CoreVerdict, RefusalCause};
 use exact_core_plan::{Admitted, IntoPlan, Links, Session};
@@ -95,6 +95,8 @@ pub struct CoreEngine<
     /// The kernel text-style table column the host selected.
     column: usize,
     session: Option<Session<DATA, SELECT>>,
+    /// The release queue of a session a launch booted and the routes table refused.
+    closed: Option<LayoutRetirement>,
     url: String,
     queue: VecDeque<QueuedInput>,
     #[cfg(exact_native)]
@@ -264,11 +266,32 @@ impl CoreEngine {
     }
 }
 
+/// One release queue polled after another is empty.
+fn after(
+    first: Option<LayoutRetirement>,
+    then: Option<LayoutRetirement>,
+) -> Option<LayoutRetirement> {
+    match (first, then) {
+        (Some(mut first), Some(mut then)) => Some(Box::new(move || first() && then())),
+        (first, then) => first.or(then),
+    }
+}
+
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u16>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
 where
     Self: DataPath,
 {
+    /// Take the release queue of the open layout session when the product closes,
+    /// after that of a launch the routes table refused.
+    pub fn take_layout_retirement(&mut self) -> Option<LayoutRetirement> {
+        let open = self
+            .session
+            .as_mut()
+            .and_then(Session::take_layout_retirement);
+        after(self.closed.take(), open)
+    }
+
     /// A product built with its generated links; `DATA` is whether they select sources.
     pub fn product(
         plan: impl IntoPlan,
@@ -323,6 +346,7 @@ where
             measure: measure_points(host.platform),
             column,
             session: None,
+            closed: None,
             url: String::new(),
             queue: VecDeque::new(),
             turns: Vec::new(),
@@ -693,7 +717,7 @@ where
         inputs.body = self.body;
         inputs.viewport_points = self.viewport_points;
         let opened = self.admitted.boot(inputs, self.viewport, &canonical, 0.);
-        let session = opened.map_err(|detail| {
+        let mut session = opened.map_err(|detail| {
             let cause = Cause::Open(canonical.clone());
             self.record(cause, Verdict::CommitRefused, Vec::new());
             match LayoutRefusalKey::named(&detail) {
@@ -710,6 +734,8 @@ where
         let Some((canonical, entries)) =
             routing::projection::<DATA, ROUTES, SELECT>(&self.plan, &session)
         else {
+            // The refused session's layout is the closing host's to release in steps.
+            self.closed = after(self.closed.take(), session.take_layout_retirement());
             self.record(
                 Cause::Open(canonical.clone()),
                 Verdict::CommitRefused,

@@ -283,15 +283,25 @@ pub struct Cell {
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Flow {
-    pub text: String,
+    pub text: exact_layout::ShapeParagraph,
     pub cells: Vec<Cell>,
     pub edges: Vec<Item>,
     pub(crate) has_paint_positions: bool,
+    pub(crate) space_or_hyphen_shapes: Vec<usize>,
     /// An out-of-flow box has its place in the paragraph.
     pub(crate) has_place: bool,
     indices: Vec<u32>,
 }
 impl Flow {
+    pub(crate) fn with_capacity(bytes: usize, cells: usize) -> Self {
+        Self {
+            text: exact_layout::ShapeParagraph::with_capacity(bytes),
+            indices: Vec::with_capacity(bytes),
+            cells: Vec::with_capacity(cells),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn push_cell(&mut self, mut c: Cell) {
         self.has_paint_positions |= c.kind.outside_line_breaking();
         self.has_place |= c.kind.place();
@@ -301,6 +311,9 @@ impl Flow {
         self.indices
             .extend(std::iter::repeat_n(i + 1, c.ch.len_utf8() - 1));
         self.text.push(c.ch);
+        if matches!(c.kind, ItemKind::Tab | ItemKind::SoftHyphen) {
+            self.space_or_hyphen_shapes.push(self.cells.len());
+        }
         self.cells.push(c);
     }
     pub(crate) fn edges_at(&self, byte: usize) -> impl Iterator<Item = &Item> {

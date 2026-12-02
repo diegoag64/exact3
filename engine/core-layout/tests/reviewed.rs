@@ -4,7 +4,7 @@
 #![forbid(unsafe_code)]
 use exact_core::{
     layout_seam::{
-        Constraints, DriverStats, Grid, GridMeasure, LayoutDelta, LayoutDriver, LayoutKind,
+        Constraints, Grid, GridMeasure, LayoutDelta, LayoutDriver, LayoutFlush, LayoutKind,
         LayoutRefusalKey, Measurement, Rect, TextSource,
     },
     style_ir::*,
@@ -176,13 +176,17 @@ struct Recorder {
     frames: Rc<RefCell<Vec<LayoutDelta>>>,
 }
 impl LayoutDriver for Recorder {
+    fn retire(self: Box<Self>) -> exact_core::layout_seam::LayoutRetirement {
+        self.inner.retire()
+    }
+
     fn begin(&mut self) {
         self.inner.begin()
     }
-    fn commit(&mut self) {
+    fn commit(&mut self) -> bool {
         self.inner.commit()
     }
-    fn rollback(&mut self) -> u64 {
+    fn rollback(&mut self) -> Option<u64> {
         self.inner.rollback()
     }
     fn mount(
@@ -196,7 +200,7 @@ impl LayoutDriver for Recorder {
     ) -> Result<(), CoreFault> {
         self.inner.mount(id, parent, kind, style, text, root_space)
     }
-    fn unmount(&mut self, id: SlotId) -> Result<(), CoreFault> {
+    fn unmount(&mut self, id: SlotId) -> Result<bool, CoreFault> {
         self.inner.unmount(id)
     }
     fn place_before(
@@ -219,15 +223,19 @@ impl LayoutDriver for Recorder {
     fn constrain_root(&mut self, id: SlotId, space: Constraints) -> Result<(), CoreFault> {
         self.inner.constrain_root(id, space)
     }
-    fn flush(
-        &mut self,
-        text: &TextSource,
-        emit: &mut dyn FnMut(LayoutDelta) -> Result<(), CoreFault>,
-    ) -> Result<DriverStats, CoreFault> {
-        let frames = self.frames.clone();
-        self.inner.flush(text, &mut |delta| {
-            frames.borrow_mut().push(delta);
-            emit(delta)
+    fn flush<'a>(
+        &'a mut self,
+        text: &'a TextSource,
+        emit: &'a mut dyn FnMut(LayoutDelta) -> Result<(), CoreFault>,
+    ) -> LayoutFlush<'a> {
+        Box::pin(async move {
+            let frames = self.frames.clone();
+            self.inner
+                .flush(text, &mut |delta| {
+                    frames.borrow_mut().push(delta);
+                    emit(delta)
+                })
+                .await
         })
     }
 }

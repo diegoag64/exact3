@@ -1,57 +1,161 @@
 //! Replay synchronous text requests from the job's delivered batch.
 use exact_layout::*;
 use std::{
-    collections::{HashMap, HashSet},
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, HashMap, VecDeque},
     ops::Range,
     rc::Rc,
+    task::Poll,
 };
+
+pub(crate) struct PreparationReply {
+    node: NodeKey,
+    releases: FragmentArena,
+    outgoing: RefCell<Vec<(NodeKey, ShapeInput)>>,
+    posted: Cell<bool>,
+    answers: RefCell<VecDeque<ShapeResult>>,
+}
+impl PreparationReply {
+    pub fn new(node: NodeKey, releases: FragmentArena) -> Self {
+        Self {
+            node,
+            releases,
+            outgoing: Default::default(),
+            posted: Cell::new(false),
+            answers: Default::default(),
+        }
+    }
+    pub fn take_post(&self) -> Option<FrameStep> {
+        self.posted
+            .replace(false)
+            .then(|| FrameStep::Shape(self.outgoing.take()))
+    }
+    pub fn receive(&self, results: &[ShapeResult]) -> bool {
+        let mut answers = self.answers.borrow_mut();
+        if answers.is_empty() {
+            answers.reserve(results.len());
+        }
+        let start = answers.len();
+        answers.extend(results.iter().skip(start).take(32).cloned());
+        answers.len() == results.len()
+    }
+}
+
+impl Drop for PreparationReply {
+    fn drop(&mut self) {
+        self.releases.retire_values(self.outgoing.take());
+        self.releases.retire_values(self.answers.take());
+    }
+}
+
+/// The glyphs of a reply copied out of the store in one call of `poll_shape`.
+const GLYPHS_A_POLL: usize = 4096;
+
+/// A reply as long as its run, on its way out of the store a part a poll: the paragraph
+/// takes its run by value, and the store keeps the one the host delivered.
+struct Copying {
+    input: ShapeInput,
+    from: Rc<ShapedRun>,
+    glyphs: Vec<Glyph>,
+    flags: [Option<BitSet>; 2],
+}
+impl Copying {
+    fn new(input: ShapeInput, from: Rc<ShapedRun>) -> Self {
+        let room = |flags: &Option<BitSet>| flags.as_ref().map(|f| Vec::with_capacity(f.len()));
+        Self {
+            input,
+            glyphs: Vec::with_capacity(from.glyphs.len()),
+            flags: [room(&from.unsafe_to_break), room(&from.unsafe_to_concat)],
+            from,
+        }
+    }
+    /// Copies one part; the run once it is whole.
+    fn step(&mut self) -> Option<ShapedRun> {
+        fn part<T: Copy>(to: &mut Vec<T>, from: &[T]) -> bool {
+            let more = (from.len() - to.len()).min(GLYPHS_A_POLL);
+            to.extend_from_slice(&from[to.len()..][..more]);
+            to.len() == from.len()
+        }
+        let mut whole = part(&mut self.glyphs, &self.from.glyphs);
+        let from = [&self.from.unsafe_to_break, &self.from.unsafe_to_concat];
+        for (to, from) in self.flags.iter_mut().zip(from) {
+            if let (Some(to), Some(from)) = (to, from) {
+                whole &= part(to, from);
+            }
+        }
+        let [unsafe_to_break, unsafe_to_concat] = whole.then(|| std::mem::take(&mut self.flags))?;
+        Some(ShapedRun {
+            glyphs: std::mem::take(&mut self.glyphs).into_boxed_slice(),
+            font: self.from.font,
+            unsafe_to_break,
+            unsafe_to_concat,
+        })
+    }
+}
+
+/// The bytes of a paragraph one poll compares with the text the shaper holds runs of.
+const TEXT_A_POLL: usize = 1 << 16;
 
 #[derive(Default)]
 pub(crate) struct BatchShaper {
-    pub pending: Vec<ShapeInput>,
-    ready: HashMap<ShapeInput, ShapeResult>,
-    paragraphs: HashSet<Rc<str>>,
+    /// The text the shaper's runs are of, and the bytes of a text shown after it that
+    /// are found equal to it so far.
+    text: Option<ShapeParagraph>,
+    compared: usize,
+    copying: Option<Box<Copying>>,
+    pub pending: VecDeque<ShapeInput>,
+    pub preparation: Option<Rc<PreparationReply>>,
+    ready: BTreeMap<ShapeInput, Option<ShapeResult>>,
     pub services: Option<Box<dyn Shaper>>,
+    pub releases: Option<FragmentArena>,
     em: HashMap<FontId, f32>,
     metrics: HashMap<FontId, FontMetrics>,
     revision: u64,
 }
 impl BatchShaper {
-    pub fn configure(&mut self, styles: &[TextStyle], env: EnvRevision, epoch: Epoch) {
-        self.revision = env.0.rotate_left(29) ^ epoch.0;
-        for s in styles {
+    pub fn configure(
+        &mut self,
+        styles: &[TextStyle],
+        at: usize,
+        env: EnvRevision,
+        epoch: Epoch,
+    ) -> usize {
+        if at == 0 {
+            self.revision = env.0.rotate_left(29) ^ epoch.0;
+        }
+        let end = (at + 32).min(styles.len());
+        for s in &styles[at..end] {
             self.em.insert(s.font.font, s.font.size);
             self.revision = self.revision.rotate_left(7)
                 ^ u64::from(s.font.size.to_bits())
                 ^ u64::from(s.font.weight);
         }
+        end
+    }
+    fn answer(&mut self, input: ShapeInput, result: ShapeResult) {
+        if let Ok(run) = &result {
+            let size = self.em.get(&input.font).copied().unwrap_or(16.);
+            self.em.entry(run.font).or_insert(size);
+        }
+        *self.ready.get_mut(&input).expect("requested run") = Some(result);
     }
     pub fn deliver(&mut self, runs: &[ShapeResult]) {
         assert_eq!(self.pending.len(), runs.len());
-        for (input, run) in self.pending.iter().zip(runs) {
-            if let Ok(run) = run {
-                let size = self.em.get(&input.font).copied().unwrap_or(16.);
-                self.em.entry(run.font).or_insert(size);
-            }
+        for run in runs {
+            let input = self.pending.pop_front().unwrap();
+            self.answer(input, run.clone());
         }
-        self.ready
-            .extend(self.pending.drain(..).zip(runs.iter().cloned()));
     }
     pub fn batch(&self, node: NodeKey) -> FrameStep {
         FrameStep::Shape(self.pending.iter().cloned().map(|r| (node, r)).collect())
     }
-}
-impl Shaper for BatchShaper {
-    fn shape(&mut self, r: &ShapeRequest<'_>) -> ShapedRun {
-        let paragraph = if let Some(p) = self.paragraphs.get(r.paragraph) {
-            p.clone()
-        } else {
-            let p: Rc<str> = Rc::from(r.paragraph);
-            self.paragraphs.insert(p.clone());
-            p
-        };
-        let input = ShapeInput {
-            paragraph,
+    fn input(&self, r: &ShapeRequest<'_>) -> ShapeInput {
+        ShapeInput {
+            paragraph: r
+                .shared
+                .filter(|p| std::ptr::eq(p.as_str(), r.paragraph))
+                .cloned()
+                .unwrap_or_else(|| r.paragraph.into()),
             target: r.target.clone(),
             context: r.context.clone(),
             font: r.font,
@@ -60,14 +164,124 @@ impl Shaper for BatchShaper {
             script: r.script,
             lang: r.lang,
             metric_revision: self.revision,
-        };
-        match self.ready.get(&input) {
-            Some(Ok(run)) => return (**run).clone(),
-            Some(Err(_)) => {}
-            None => {
-                if !self.pending.contains(&input) {
-                    self.pending.push(input)
+        }
+    }
+    fn queue(&mut self, input: ShapeInput) {
+        if let std::collections::btree_map::Entry::Vacant(slot) = self.ready.entry(input.clone()) {
+            slot.insert(None);
+            if let Some(io) = &self.preparation {
+                io.outgoing.borrow_mut().push((io.node, input.clone()));
+            }
+            self.pending.push_back(input);
+        }
+    }
+}
+impl Drop for BatchShaper {
+    fn drop(&mut self) {
+        if let Some(arena) = &self.releases {
+            arena.retire_values(std::mem::take(&mut self.ready));
+            arena.retire_values(std::mem::take(&mut self.pending));
+        }
+    }
+}
+impl CollectShapes for BatchShaper {
+    fn reserve(&mut self, runs: usize) {
+        self.pending.reserve(runs);
+        self.preparation
+            .as_ref()
+            .unwrap()
+            .outgoing
+            .borrow_mut()
+            .reserve(runs);
+    }
+    fn collect(&mut self, r: &ShapeRequest<'_>) {
+        self.queue(self.input(r));
+    }
+    fn poll_batch(&mut self) -> Poll<()> {
+        let io = self.preparation.as_ref().unwrap().clone();
+        if !io.outgoing.borrow().is_empty() {
+            io.posted.set(true);
+            return Poll::Pending;
+        }
+        let mut answers = io.answers.borrow_mut();
+        for _ in 0..32 {
+            let Some(answer) = answers.pop_front() else {
+                break;
+            };
+            let input = self.pending.pop_front().unwrap();
+            self.answer(input, answer);
+        }
+        if self.pending.is_empty() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    }
+}
+impl Shaper for BatchShaper {
+    fn collector(&mut self) -> Option<&mut dyn CollectShapes> {
+        Some(self)
+    }
+    fn poll_text(&mut self, shown: &ShapeParagraph) -> Poll<Option<ShapeParagraph>> {
+        let held = self.text.get_or_insert_with(|| shown.clone());
+        let (new, old) = (shown.as_bytes(), held.as_bytes());
+        let end = (self.compared + TEXT_A_POLL).min(new.len());
+        let from = self.compared.min(end);
+        let equal = held.ptr_eq(shown)
+            || held.hash() == shown.hash()
+                && new.len() == old.len()
+                && new[from..end] == old[from..end];
+        if equal && end < new.len() && !held.ptr_eq(shown) {
+            self.compared = end;
+            return Poll::Pending;
+        }
+        self.compared = 0;
+        if equal {
+            return Poll::Ready(Some(held.clone()));
+        }
+        // Another text: the runs asked for from here on are of this one.
+        self.text = Some(shown.clone());
+        Poll::Ready(None)
+    }
+    fn poll_shape(&mut self, r: &ShapeRequest<'_>) -> Poll<ShapedRun> {
+        if !self.pending.is_empty() && self.poll_batch().is_pending() {
+            return Poll::Pending;
+        }
+        let input = self.input(r);
+        if self.copying.as_ref().is_some_and(|c| c.input != input) {
+            self.copying = None;
+        }
+        if self.copying.is_none() {
+            if let Some(Some(Ok(run))) = self.ready.get(&input) {
+                if run.glyphs.len() > GLYPHS_A_POLL {
+                    self.copying = Some(Box::new(Copying::new(input, run.clone())));
+                    return Poll::Pending;
                 }
+            }
+        }
+        if let Some(copying) = &mut self.copying {
+            let Some(run) = copying.step() else {
+                return Poll::Pending;
+            };
+            self.copying = None;
+            return Poll::Ready(run);
+        }
+        let run = self.shape(r);
+        if self.pending.is_empty() {
+            Poll::Ready(run)
+        } else {
+            self.preparation.as_ref().unwrap().posted.set(true);
+            Poll::Pending
+        }
+    }
+
+    fn shape(&mut self, r: &ShapeRequest<'_>) -> ShapedRun {
+        let input = self.input(r);
+        match self.ready.get(&input) {
+            Some(Some(Ok(run))) => return (**run).clone(),
+            Some(Some(Err(_))) => {}
+            _ => {
+                self.queue(input);
                 return ShapedRun {
                     font: r.font,
                     glyphs: Box::default(),

@@ -74,7 +74,8 @@ fn canonical(job: &LayoutJob, id: FragmentId) -> CanonicalTree {
 }
 
 fn fresh(tree: SimpleTree, root: NodeKey) -> CanonicalTree {
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry());
     let (id, _) = read(&mut job, root);
     canonical(&job, id)
 }
@@ -108,7 +109,8 @@ fn an_edit_cuts_only_the_columns_it_changes() {
             for (name, edit) in EDITS {
                 for seeded in [false, true] {
                     let (tree, root, children) = fixture(n);
-                    let mut job = LayoutJob::new(1, 1, tree, registry());
+                    let releases = LayoutReleases::default();
+                    let mut job = releases.job(1, 1, tree, registry());
                     let (_, cold) = read(&mut job, root);
                     assert_eq!(cold[0], u32::from(n));
                     let node = children[at];
@@ -262,7 +264,8 @@ fn edited_columns_equal_fresh_columns() {
     let (mut compared, mut taken_back) = (0, 0);
     for seed in 0..40u64 {
         let (tree, root, mut children, mut r) = build(seed);
-        let mut job = LayoutJob::new(1, 1, tree, registry());
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, registry());
         read(&mut job, root);
         let mut ops = Vec::new();
         for step in 0..8 {
@@ -316,7 +319,8 @@ fn edited_columns_equal_fresh_columns() {
 #[test]
 fn a_cancelled_layout_leaves_a_record_the_next_layout_can_trust() {
     let (tree, root, children) = fixture(64);
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry());
     read(&mut job, root);
     let widen = |node: NodeKey, width: f32| {
         move |tree: &mut SimpleTree| {
@@ -368,7 +372,8 @@ fn a_zero_height_box_after_a_margin_has_one_piece() {
     let child = tree.insert(Some(root), flex);
     tree.insert(Some(child), block());
     tree.insert(Some(child), block());
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry());
     let (id, _) = read(&mut job, root);
     let pieces: Vec<_> = job
         .arena()

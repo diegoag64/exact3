@@ -269,7 +269,7 @@ impl PaintJob {
             has_line_content: false,
             hanging: None,
             fit_excess: 0.,
-            glyphs: Vec::new(),
+            glyphs: Vec::with_capacity(end - start),
             text_ranges: Vec::new(),
             pen_gap: 0.,
             atomics: Vec::new(),

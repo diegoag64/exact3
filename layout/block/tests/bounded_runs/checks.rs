@@ -9,15 +9,25 @@ fn longest_run_between_checkpoints() {
     let awaited = awaited(AWAITED);
     let mut failures = vec![];
     let (mut disturbed, mut again) = (0, 0);
+    // Every reading past the bound raw, the calls they are readings of, and the calls
+    // among them with no reading under the bound raw.
+    let (mut crossings, mut crossed, mut unresolved) = (0, 0, 0);
     for tree in Tree::ALL {
         let runs = runs(tree);
         let passes = runs[0].passes - 1;
         let count = |run: &Run| (0..passes).filter(|r| run.disturbed(*r)).count();
         let of_tree: usize = runs.iter().map(count).sum();
-        let unread: usize = runs.iter().map(Run::unread).sum();
+        let mut of_crossings = 0;
+        for run in &runs {
+            let call = format!("{}.{}", tree.name(), run.at);
+            let found = calibration::report(&call, &run.raw(), BOUND, Some(passes));
+            (crossings, of_crossings) = (crossings + found, of_crossings + found);
+            crossed += usize::from(found != 0);
+            unresolved += usize::from(!run.resolved());
+        }
         println!(
             "QUIET {} read in {passes} passes and a cold one, {of_tree} of {} readings \
-             disturbed, {unread} past the bound that the kernel can have carried",
+             disturbed, {of_crossings} past the bound raw",
             tree.name(),
             runs.len() * passes
         );
@@ -50,6 +60,12 @@ fn longest_run_between_checkpoints() {
         failures.extend(verdict(tree, &runs, &awaited));
     }
     println!("DISTURBED {disturbed} readings, {again} passes read again");
+    println!(
+        "VERDICT {} trees: {crossings} readings past the bound raw on {crossed} calls, \
+         {unresolved} of those calls unresolved, {} failures",
+        Tree::ALL.len(),
+        failures.len()
+    );
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
@@ -296,7 +312,7 @@ fn a_reading_is_judged_by_the_least_the_run_can_have_cost() {
     let unlisted = BTreeMap::new();
     let (cheap, dear, own) = (900_000, 3_000_000, 60);
     // Enough system time for the kernel to have retired all 2,100,000: nothing is known.
-    let enough = (dear - cheap) / KERNEL_A_UNIT + 1;
+    let enough = (dear - cheap) / calibration::KERNEL_A_UNIT + 1;
     let carried = [
         (cheap, own),
         (dear, own + enough),
@@ -306,8 +322,43 @@ fn a_reading_is_judged_by_the_least_the_run_can_have_cost() {
     let run = sampled(7, 1, &carried);
     assert!(run.disturbed(1) && !run.disturbed(2) && run.unread() == 1);
     assert!(verdict(Tree::DenseGrid, &[run], &unlisted).is_empty());
+    // The reading is no pass by its allowance: it is reported by its pass with its raw
+    // count, its allowance and the adjusted figure, and the three readings under the
+    // bound raw are what resolve the run.
+    let (crossed, resolved) = calibration::crossings(&run.raw(), BOUND);
+    let allowance = calibration::KERNEL_A_UNIT * enough;
+    let expected = calibration::Crossing {
+        reading: 1,
+        raw: dear,
+        allowance,
+        adjusted: dear - allowance,
+    };
+    assert_eq!((crossed, resolved), (vec![expected], true));
+    assert_eq!(calibration::report("fixture", &run.raw(), BOUND, None), 1);
+    // The seeded defect is a run past the bound raw on every reading, each with some
+    // system time of its own: no reading under the bound stands beside them, so the run
+    // is unresolved, and refused whatever its allowances.
+    let every = [
+        (dear, own),
+        (dear, own + 100),
+        (dear, own + 200),
+        (dear, own + 300),
+    ];
+    let run = sampled(7, 1, &every);
+    let (crossed, resolved) = calibration::crossings(&run.raw(), BOUND);
+    assert_eq!((crossed.len(), resolved), (4, false));
+    let failures = verdict(Tree::DenseGrid, &[run], &unlisted);
+    assert!(
+        failures.len() == 1 && failures[0].contains("unresolved"),
+        "{failures:?}"
+    );
     // 401 units carry 364,509 instructions at most, and the rest is past the bound.
-    for system in [own, own + DISTURBED, own + DISTURBED + 1, own + enough / 2] {
+    for system in [
+        own,
+        own + calibration::DISTURBED,
+        own + calibration::DISTURBED + 1,
+        own + enough / 2,
+    ] {
         let short = [(cheap, own), (dear, system), (cheap, own), (cheap, own)];
         let failures = verdict(Tree::DenseGrid, &[sampled(7, 1, &short)], &unlisted);
         assert!(
@@ -348,7 +399,8 @@ fn a_step_that_burns_and_faults_is_refused() {
     refuse_a_debug_build();
     let first = |pass: usize| [Seed::Both, Seed::None][usize::from(pass >= 3)];
     let runs = passes(Tree::Word, first);
-    let (key, _) = root_step(&runs);
+    let (key, run) = root_step(&runs);
+    println!("SEED burn-and-fault {} instructions", run.most());
     let failures = verdict(Tree::Word, &runs, &awaited(AWAITED));
     let refused = |f: &String| f.starts_with(key) && f.contains("no entry names this run");
     assert!(failures.iter().any(refused), "{failures:?}");
@@ -361,7 +413,8 @@ fn a_step_that_burns_and_faults_is_refused() {
 fn a_path_only_a_first_layout_takes_is_refused() {
     refuse_a_debug_build();
     let runs = passes(Tree::Word, |_| Seed::First);
-    let (key, _) = root_step(&runs);
+    let (key, run) = root_step(&runs);
+    println!("SEED cold-only {} instructions", run.most());
     let failures = verdict(Tree::Word, &runs, &awaited(AWAITED));
     let refused = |f: &String| f.starts_with(key) && f.contains("no entry names this run");
     assert!(failures.iter().any(refused), "{failures:?}");
@@ -374,6 +427,10 @@ fn a_path_only_a_first_layout_takes_is_refused() {
 fn a_costly_start_is_refused() {
     refuse_a_debug_build();
     let runs = passes(Tree::Word, |_| Seed::Starting);
+    println!(
+        "SEED costly-start {} instructions",
+        longest(&runs)[&Site::Start].0.most()
+    );
     let failures = verdict(Tree::Word, &runs, &awaited(AWAITED));
     let refused = |f: &String| f.starts_with("word.start pass 1 step 1:");
     assert!(failures.iter().any(refused), "{failures:?}");
@@ -443,6 +500,153 @@ fn an_entry_excuses_only_a_run_that_shows_its_cause() {
         assert!(
             verdict(Tree::List, &[shown], &awaited).is_empty(),
             "{witness}"
+        );
+    }
+}
+
+/// A complete drive through the public job interface. Read the host calls of an
+/// uninterrupted drive. Host shaping, tree construction and the oracle are outside
+/// the counter. The one-unit drive uses the same inputs and records each acceptance.
+#[derive(Default)]
+struct Drive {
+    instructions: u64,
+    charges: u64,
+    accepted: Vec<(Vec<u8>, Vec<u8>)>,
+}
+
+impl Drive {
+    fn call<T>(&mut self, timed: bool, f: impl FnOnce() -> T) -> T {
+        if !timed {
+            return f();
+        }
+        let (result, cost) = counter::measured(f);
+        self.instructions += cost.instructions;
+        result
+    }
+}
+
+fn drive(tree: Tree, slice: u32, widths: [i32; 2], cancel_at: Option<u64>, capture: bool) -> Drive {
+    let (tree_data, root, solver) = build(tree);
+    let mut drive = Drive::default();
+    let timed = slice == u32::MAX;
+    let registry = solvers();
+    let releases = drive.call(timed, LayoutReleases::default);
+    let mut job = drive.call(timed, || releases.job(1, 1, tree_data, registry));
+    for (turn, width) in widths.into_iter().enumerate() {
+        let input = space(width);
+        drive
+            .call(timed, || job.start(root, input, solver))
+            .unwrap();
+        let mut left = if turn == 1 { cancel_at } else { None };
+        loop {
+            if left == Some(0) {
+                drive.call(timed, || job.cancel());
+                if capture {
+                    let held = job.accepted_root().expect("the first accepted layout");
+                    assert_eq!(
+                        canonicalize_fragment_tree(job.arena(), held).to_bytes(),
+                        drive.accepted[0].0
+                    );
+                    drive
+                        .call(timed, || job.start(root, space(width), solver))
+                        .unwrap();
+                    left = None;
+                    continue;
+                }
+                break;
+            }
+            let mut budget = Budget::new(left.unwrap_or(u64::MAX).min(slice.into()) as u32);
+            let poll = drive.call(timed, || job.step(&mut budget));
+            drive.charges += u64::from(budget.spent);
+            if let Some(left) = &mut left {
+                *left -= u64::from(budget.spent);
+            }
+            match poll {
+                Poll::Done(accepted) => {
+                    assert!(left.is_none(), "the cancellation must interrupt a layout");
+                    if capture {
+                        let bytes =
+                            canonicalize_fragment_tree(job.arena(), accepted.root).to_bytes();
+                        drive.accepted.push((bytes, accepted.receipt.to_bytes()));
+                    }
+                    break;
+                }
+                Poll::Yielded => (),
+                Poll::Refused(error) => panic!("{tree:?} refused: {error:?}"),
+                Poll::NeedsShaping(batch) => {
+                    for (ticket, input) in batch.requests {
+                        let run = DeterministicShaper::default().shape(&input.request());
+                        drive
+                            .call(timed, || job.deliver_shaping(ticket, Ok(run)))
+                            .unwrap();
+                    }
+                }
+            }
+        }
+        while drive.call(timed, || job.drain_releases(1)) != 0 {
+            drive.call(timed, || job.step(&mut Budget::new(1)));
+        }
+        if tree == Tree::Removal && turn == 0 {
+            assert_eq!(
+                drive.call(timed, || job.write(move |t| t.remove(t.children(root)[0]))),
+                WriteDisposition::Applied
+            );
+        }
+    }
+    drive.call(timed, || drop(job));
+    loop {
+        let mut budget = Budget::new(slice);
+        let finished = drive.call(timed, || releases.step(&mut budget));
+        drive.charges += u64::from(budget.spent);
+        if finished {
+            break;
+        }
+    }
+    drive.call(timed, || drop(releases));
+    drive
+}
+
+#[test]
+#[ignore = "release arm64 macOS instruction readings; run alone"]
+fn uninterrupted_job_cost_and_every_checkpoint_agree() {
+    refuse_a_debug_build();
+    resident::WIRED.store(true, std::sync::atomic::Ordering::Relaxed);
+    // The thirteen trees the comparison has always driven: the narrow paragraph among
+    // them is long enough for every part-a-poll copy and comparison of its longer two.
+    for (index, tree) in Tree::ALL.into_iter().enumerate().take(Tree::SEAM) {
+        let widths = [390, 430];
+        let cancelled = cancel(tree, Seed::None).map(|n| n as u64);
+        let mut small = drive(tree, 1, widths, cancelled, true);
+        let whole = drive(tree, u32::MAX, widths, cancelled, true);
+        assert!(
+            small.accepted == whole.accepted,
+            "{tree:?}: layout bytes or receipt differ"
+        );
+        let best = (0..3)
+            .map(|_| drive(tree, u32::MAX, widths, cancelled, false).instructions)
+            .min()
+            .unwrap();
+        // Draw a second pair of offers for every completed layout. The cancelled
+        // list's stopping place was measured at the original offer.
+        if cancelled.is_none() {
+            let draw = 1664525_u32
+                .wrapping_mul(index as u32 + 1)
+                .wrapping_add(1013904223);
+            let pair = [320 + (draw % 91) as i32, 412 + ((draw >> 8) % 83) as i32];
+            let other = drive(tree, 1, pair, None, true);
+            assert!(
+                other.accepted == drive(tree, u32::MAX, pair, None, true).accepted,
+                "{tree:?}: drawn offers differ"
+            );
+            small.charges += other.charges;
+        }
+        // A job driven without a budget is the sum of its runs: the caller chose the
+        // run. The figure is the job's cost, and no reading of the bound.
+        println!(
+            "WHOLE {} {} instructions without a budget, {} single-unit charges agree",
+            tree.name(),
+            best,
+            small.charges
         );
     }
 }

@@ -10,12 +10,24 @@ pub fn wraps(mode: WhiteSpace) -> bool {
     !matches!(mode, WhiteSpace::Pre | WhiteSpace::Nowrap)
 }
 pub fn phase_one(items: &Items, styles: &[TextStyle]) -> Flow {
-    collapsed(items, styles, true, true)
+    crate::work::finish(collapsed(
+        items,
+        styles,
+        true,
+        true,
+        &mut Default::default(),
+    ))
 }
 /// `phase_one`, reading past out-of-flow places when `places` is set: a
 /// development paragraph can leave that out (`PlaceRule::Collapsing`).
-pub(crate) fn collapsed(items: &Items, styles: &[TextStyle], places: bool, boxes: bool) -> Flow {
-    let mut raw = vec![];
+pub(crate) async fn collapsed(
+    items: &Items,
+    styles: &[TextStyle],
+    places: bool,
+    boxes: bool,
+    work: &mut crate::work::Work,
+) -> Flow {
+    let mut raw = Vec::with_capacity(items.text().len());
     let mut edges = vec![];
     // The preceding text cell crosses box edges and out-of-flow places.
     // If all the text of a leaf box collapses here, leave its empty paint
@@ -24,6 +36,7 @@ pub(crate) fn collapsed(items: &Items, styles: &[TextStyle], places: bool, boxes
     let mut open = None;
     let mut decorated_root = None;
     for item in items.items() {
+        charge!(work);
         if item.bytes.is_empty() {
             if let ItemKind::InlineBoxStart {
                 node, paint_only, ..
@@ -62,6 +75,7 @@ pub(crate) fn collapsed(items: &Items, styles: &[TextStyle], places: bool, boxes
             continue;
         }
         for (i, ch) in items.text()[item.bytes.clone()].char_indices() {
+            charge!(work);
             let source = if item.kind == ItemKind::Text {
                 item.source.start + i..item.source.start + i + ch.len_utf8()
             } else {
@@ -84,11 +98,12 @@ pub(crate) fn collapsed(items: &Items, styles: &[TextStyle], places: bool, boxes
             });
         }
     }
-    let mut flow = Flow::default();
-    let mut map = vec![0; raw.len() + 1];
+    let mut flow = Flow::with_capacity(items.text().len(), raw.len());
+    let mut map = crate::work::filled(work, 0, raw.len() + 1).await;
     let mut adjacent_space = false;
     let mut i = 0;
     while i < raw.len() {
+        charge!(work);
         let start = i;
         let mut c = raw[i].clone();
         let mode = styles[c.style].white_space;
@@ -105,6 +120,7 @@ pub(crate) fn collapsed(items: &Items, styles: &[TextStyle], places: bool, boxes
             let mut segment = c.ch == '\n';
             if mode != WhiteSpace::PreLine || !segment {
                 while let Some(v) = raw.get(i) {
+                    charge!(work);
                     if styles[v.style].white_space != mode
                         || !matches!(v.ch, ' ' | '\t' | '\n' | '\r')
                         || mode == WhiteSpace::PreLine && matches!(v.ch, '\n' | '\r')
@@ -161,6 +177,7 @@ pub(crate) fn collapsed(items: &Items, styles: &[TextStyle], places: bool, boxes
     }
     map[raw.len()] = flow.text.len();
     for (index, mut edge) in edges {
+        charge!(work);
         edge.bytes = map[index]..map[index];
         flow.edges.push(edge)
     }

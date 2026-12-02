@@ -58,7 +58,12 @@ struct ChildFragments {
 impl Drop for ChildFragments {
     fn drop(&mut self) {
         if let Some(arena) = &self.arena {
-            for id in self.retained.drain(..).chain(self.root.take()) {
+            // A frame that ends before its release phase: the arena takes its
+            // references, one a step.
+            let held = arena.clone();
+            let retained = std::mem::take(&mut self.retained).into_iter();
+            arena.retire_values(retained.map(move |id| held.release(id)));
+            if let Some(id) = self.root.take() {
                 arena.release(id);
             }
         }
@@ -105,6 +110,20 @@ pub struct GridFrame {
     overflow: LayoutRect,
     scroll_content: Option<ScrollContent>,
     measured_block: bool,
+}
+
+/// The maps a frame keeps an entry of for each item or occupied cell go to the arena
+/// when the frame ends, an entry a step.
+impl Drop for GridFrame {
+    fn drop(&mut self) {
+        let Some(arena) = &self.refs.arena else {
+            return;
+        };
+        arena.retire_values(std::mem::take(&mut self.inline_contributions));
+        if let Some(placement) = &mut self.placement {
+            placement.retire(arena);
+        }
+    }
 }
 
 impl GridFrame {

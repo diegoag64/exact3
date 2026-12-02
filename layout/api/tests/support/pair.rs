@@ -54,6 +54,9 @@ impl Pair {
     }
 }
 impl LayoutTree for Pair {
+    fn retire_slot(&mut self) -> bool {
+        self.styles.pop().is_some()
+    }
     fn check_subtree(&self, n: NodeKey) -> Result<(), LayoutRefusal> {
         self.reads.set(self.reads.get() + 1);
         if !n.is_anonymous_text() {

@@ -38,9 +38,23 @@ impl GraphemeState {
     }
 }
 pub fn boundaries(text: &str) -> Vec<usize> {
+    crate::work::finish(boundary_steps(text, 0, &mut Default::default()))
+}
+/// The boundaries of `text`, which has `scalars` characters or fewer: the list takes its
+/// room once, so a boundary written moves none before it.
+pub(crate) async fn boundary_steps(
+    text: &str,
+    scalars: usize,
+    work: &mut crate::work::Work,
+) -> Vec<usize> {
     let mut state = GraphemeState::default();
-    text.char_indices()
-        .filter_map(|(i, c)| state.advance(c).then_some(i))
-        .chain([text.len()])
-        .collect()
+    let mut bounds = Vec::with_capacity(scalars + 1);
+    for (i, c) in text.char_indices() {
+        charge!(work);
+        if state.advance(c) {
+            bounds.push(i);
+        }
+    }
+    bounds.push(text.len());
+    bounds
 }

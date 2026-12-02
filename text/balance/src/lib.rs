@@ -17,6 +17,7 @@ pub struct Balance {
     end: usize,
     start: usize,
     chunk_remaining: usize,
+    measuring: bool,
 }
 impl Balance {
     pub fn new(
@@ -29,21 +30,22 @@ impl Balance {
         assert_eq!(greedy.last().copied().unwrap_or(0), opportunities - 1);
         let active = !greedy.is_empty() && greedy.len() <= max_lines;
         let count = if active { opportunities } else { 0 };
-        let mut previous = vec![f64::INFINITY; count];
+        let mut previous = Vec::with_capacity(count);
         if active {
-            previous[0] = 0.;
+            previous.push(0.);
         }
         Self {
             greedy: greedy.to_vec(),
             width: width.to_f64(),
             count,
             previous,
-            current: vec![f64::INFINITY; count],
+            current: Vec::with_capacity(count),
             parents: vec![],
             line: 1,
             end: 1,
             start: 0,
             chunk_remaining: 0,
+            measuring: false,
         }
     }
     pub fn poll(
@@ -51,56 +53,96 @@ impl Balance {
         budget: &mut Budget,
         mut measure: impl FnMut(usize, usize) -> f64,
     ) -> Poll<Vec<usize>> {
+        exact_text::lines::BalanceSearch::poll(self, budget, &mut |i, j, _| {
+            Poll::Ready(measure(i, j))
+        })
+    }
+}
+
+/// Construct the optional search used by a paragraph's checkpointed line cursor.
+pub fn search(
+    opportunities: usize,
+    greedy: &[usize],
+    width: LayoutUnit,
+    max_lines: usize,
+) -> Box<dyn exact_text::lines::BalanceSearch> {
+    Box::new(Balance::new(opportunities, greedy, width, max_lines))
+}
+impl exact_text::lines::BalanceSearch for Balance {
+    fn poll(
+        &mut self,
+        budget: &mut Budget,
+        measure: &mut dyn FnMut(usize, usize, &mut Budget) -> Poll<f64>,
+    ) -> Poll<Vec<usize>> {
         if self.count == 0 {
             return Poll::Ready(self.greedy.clone());
         }
         while self.line <= self.greedy.len() {
-            if self.parents.len() < self.line {
-                self.parents.push(vec![usize::MAX; self.count]);
-            }
             let last = self.count - 1 - (self.greedy.len() - self.line);
+            if self.parents.len() < self.line {
+                self.parents.push(Vec::with_capacity(last + 1 - self.line));
+            }
             while self.end <= last {
+                // Row k stores the endpoints k..=last. No other cell can
+                // participate in a partition with exactly k nonempty lines.
+                let cell = self.end - self.line;
+                if self.current.len() == cell {
+                    self.current.push(f64::INFINITY);
+                    self.parents[self.line - 1].push(usize::MAX);
+                }
                 while self.start < self.end {
-                    if self.chunk_remaining == 0 {
-                        if !budget.charge(1) {
-                            return Poll::Pending;
-                        }
-                        self.chunk_remaining = 256;
-                    }
-                    self.chunk_remaining -= 1;
                     let i = self.start;
-                    self.start += 1;
-                    if !self.previous[i].is_finite() {
-                        continue;
+                    let prior = i - (self.line - 1);
+                    if !self.measuring {
+                        if self.chunk_remaining == 0 {
+                            if !budget.charge(1) {
+                                return Poll::Pending;
+                            }
+                            self.chunk_remaining = 256;
+                        }
+                        self.chunk_remaining -= 1;
+                        if self
+                            .previous
+                            .get(prior)
+                            .is_none_or(|cost| !cost.is_finite())
+                        {
+                            self.start += 1;
+                            continue;
+                        }
+                        self.measuring = true;
                     }
-                    let used = measure(i, self.end);
+                    let Poll::Ready(used) = measure(i, self.end, budget) else {
+                        return Poll::Pending;
+                    };
+                    self.measuring = false;
+                    self.start += 1;
                     let slack = self.width - used;
                     if !exact_layout_unit::fits(used, self.width) && self.end != i + 1 {
                         continue;
                     }
-                    let cost = self.previous[i] + slack * slack;
-                    if cost < self.current[self.end] {
-                        self.current[self.end] = cost;
-                        self.parents[self.line - 1][self.end] = i;
+                    let cost = self.previous[prior] + slack * slack;
+                    if cost < self.current[cell] {
+                        self.current[cell] = cost;
+                        self.parents[self.line - 1][cell] = i;
                     }
                 }
                 self.end += 1;
                 self.start = self.line - 1;
             }
             std::mem::swap(&mut self.previous, &mut self.current);
-            self.current.fill(f64::INFINITY);
+            self.current.clear();
             self.line += 1;
             self.end = self.line;
             self.start = self.line - 1;
         }
         let mut at = self.count - 1;
-        if !self.previous[at].is_finite() {
+        if self.previous.last().is_none_or(|cost| !cost.is_finite()) {
             return Poll::Ready(self.greedy.clone());
         }
         let mut ends = Vec::with_capacity(self.greedy.len());
-        for row in self.parents.iter().rev() {
+        for (k, row) in self.parents.iter().enumerate().rev() {
             ends.push(at);
-            at = row[at];
+            at = row[at - (k + 1)];
         }
         ends.reverse();
         Poll::Ready(ends)
@@ -186,6 +228,8 @@ mod tests {
     #[test]
     fn resumes_inside_row_and_honors_limit() {
         let mut dp = Balance::new(101, &[50, 100], LayoutUnit::from_raw(50 * 64), 2);
+        assert_eq!(dp.previous.len(), 1, "only the zero endpoint is ready");
+        assert!(dp.current.is_empty());
         assert_eq!(
             dp.poll(&mut Budget::new(1), |i, j| (j - i) as f64),
             Poll::Pending
@@ -199,6 +243,11 @@ mod tests {
             }
         }
         assert!(polls > 20);
+        let mut empty = Balance::new(1, &[0], LayoutUnit::ZERO, 1);
+        assert_eq!(
+            empty.poll(&mut Budget::new(1), |_, _| panic!()),
+            Poll::Ready(vec![0])
+        );
         let mut skip = Balance::new(101, &[50, 100], LayoutUnit::ZERO, 1);
         assert_eq!(
             skip.poll(&mut Budget::new(0), |_, _| panic!()),

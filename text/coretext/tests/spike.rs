@@ -106,6 +106,7 @@ fn digest(shaper: &mut CoreTextShaper, font: FontId) -> u64 {
 
 fn shape(shaper: &mut dyn Shaper, text: &str, font: FontId, level: u8) -> ShapedRun {
     let request = |font| ShapeRequest {
+        shared: None,
         paragraph: text,
         target: 0..text.len(),
         context: 0..text.len(),
@@ -260,6 +261,7 @@ fn core_text_shapes_a_range_in_context_and_only_the_whole_run_keeps_joining() {
     let text = "بيتبيت";
     let whole = shape(&mut shaper, text, geeza, 1);
     let request = |context: Range<usize>| ShapeRequest {
+        shared: None,
         paragraph: text,
         target: 2..6,
         context,

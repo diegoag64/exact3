@@ -453,7 +453,8 @@ fn refusing_or_cancelling_an_inset_keeps_the_accepted_fragment() {
     });
     let mut registry = SolverRegistry::new(|_, _| Err(LayoutRefusal::UnlinkedSolver("block")));
     exact_layout_flex::register_flex(&mut registry);
-    let mut job = LayoutJob::new(1, 1, tree, registry);
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry);
     let start = |job: &mut LayoutJob| {
         job.start(root, ConstraintSpace::default(), Solver::Flex)
             .unwrap();
@@ -773,7 +774,8 @@ fn published_tree_includes_negative_overflow_and_replays_height_proof() {
     let (t, root) = flat(parent, &[child]);
     let mut r = SolverRegistry::new(|_, _| Err(LayoutRefusal::UnlinkedSolver("block")));
     exact_layout_flex::register_flex(&mut r);
-    let mut job = LayoutJob::new(1, 1, t, r);
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, t, r);
     let mut ids = vec![];
     for _ in 0..2 {
         job.start(root, ConstraintSpace::default(), Solver::Flex)
@@ -853,7 +855,8 @@ fn a_relative_flex_item_unions_shifted_overflow_with_its_in_flow_margin_box() {
 fn a_vertical_flex_offer_is_refused_at_dispatch() {
     for mode in [WritingMode::VerticalRl, WritingMode::VerticalLr] {
         let (tree, root) = flat(container(), &[item(20.)]);
-        let mut job = LayoutJob::new(1, 1, tree, SolverRegistry::new(flex_factory));
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, SolverRegistry::new(flex_factory));
         let mut space = ConstraintSpace::default();
         space.writing.mode = mode;
         assert_eq!(

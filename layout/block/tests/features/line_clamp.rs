@@ -130,7 +130,8 @@ fn law(blocks: usize, repeat: bool) -> [u32; 3] {
         clamped,
         blocks,
     } = build(blocks);
-    let mut job = LayoutJob::new(
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(
         1,
         1,
         tree,
@@ -252,7 +253,8 @@ fn edited_clamped_layouts_equal_fresh_layouts() {
         blocks,
     } = build(6);
     let lines = Rc::new(Cell::new(2u8));
-    let mut job = LayoutJob::new(1, 1, tree, clamp_registry(clamped, lines.clone(), false));
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, clamp_registry(clamped, lines.clone(), false));
     let edited_blocks = Rc::new(std::cell::RefCell::new(blocks));
     let mut log: Vec<Edit> = Vec::new();
     let mut width = 60;
@@ -330,7 +332,8 @@ fn edited_clamped_layouts_equal_fresh_layouts() {
                 apply(&mut tree, clamped, &mut blocks, edit);
             }
             let registry = clamp_registry(clamped, Rc::new(Cell::new(lines.get())), false);
-            let mut job = LayoutJob::new(1, 1, tree, registry);
+            let releases = LayoutReleases::default();
+            let mut job = releases.job(1, 1, tree, registry);
             let (id, _) = lay_out(&mut job, root, width);
             canonicalize_fragment_tree(job.arena(), id)
         };
@@ -381,7 +384,8 @@ fn a_deeply_nested_clamp_is_refused_without_reaching_the_native_stack() {
             }
             tree.set_text(parent, format!("{WORDS} {WORDS} {WORDS}"));
             let registry = clamp_registry(clamped, Rc::new(Cell::new(1)), false);
-            let mut job = LayoutJob::new(1, 1, tree, registry);
+            let releases = LayoutReleases::default();
+            let mut job = releases.job(1, 1, tree, registry);
             let result = polls_to_end(&mut job, root, 60, 4096);
             std::mem::forget(job);
             result
@@ -406,7 +410,8 @@ fn a_long_clamped_run_is_searched_a_batch_a_poll() {
         let clamped = tree.insert(Some(root), block());
         tree.set_text(clamped, "aa ".repeat(20_000));
         let registry = clamp_registry(clamped, Rc::new(Cell::new(3)), false);
-        let mut job = LayoutJob::new(1, 1, tree, registry);
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, registry);
         polls_to_end(&mut job, root, 20, units).unwrap()
     };
     let (one, many) = (polls(1), polls(1 << 20));
@@ -447,7 +452,8 @@ fn a_clamp_below_a_wrapper_is_refused_fresh_and_after_an_edit() {
     let refused = r#"UnlinkedSolver("line-clamp-nested-path")"#;
     for lines in [2, 4] {
         let (tree, root, clamped) = build();
-        let mut job = LayoutJob::new(
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(
             1,
             1,
             tree,
@@ -461,7 +467,8 @@ fn a_clamp_below_a_wrapper_is_refused_fresh_and_after_an_edit() {
     }
     let (tree, root, clamped) = build();
     let lines = Rc::new(Cell::new(2));
-    let mut job = LayoutJob::new(1, 1, tree, clamp_registry(clamped, lines.clone(), false));
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, clamp_registry(clamped, lines.clone(), false));
     assert_eq!(polls_to_end(&mut job, root, 25, 64).unwrap_err(), refused);
     lines.set(4);
     assert_eq!(
@@ -520,7 +527,10 @@ fn a_million_clamped_lines_are_searched_within_each_poll() {
         } else {
             registry()
         };
-        (LayoutJob::new(1, 1, tree, registry), root)
+        (
+            LayoutReleases::default().into_job(1, 1, tree, registry),
+            root,
+        )
     };
     let (mut plain, root) = tree(false);
     plain.start(root, space(20), Solver::Block).unwrap();

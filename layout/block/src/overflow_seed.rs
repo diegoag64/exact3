@@ -51,7 +51,8 @@ fn visits(n: usize, seeded: bool) -> u32 {
         (q.solver == Solver::Block && seeded && q.node.index == 0)
             .then(|| Ok(Box::new(Duplicate { frame, folded: 0 }) as Box<dyn SolverFrame>))
     });
-    let mut job = LayoutJob::new(1, 1, tree, registry);
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry);
     let available = [
         Available::Definite(U::from_raw(200 * 64)),
         Available::MaxContent,

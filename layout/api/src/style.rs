@@ -639,6 +639,8 @@ impl Default for LineCount {
     }
 }
 pub trait LayoutTree {
+    /// Release one owned tree slot after the last question. Borrowed stores have none.
+    fn retire_slot(&mut self) -> bool;
     fn has_unread_keywords(&self, root: NodeKey) -> bool;
     fn contains(&self, node: NodeKey) -> bool;
     /// The scheduler checks this before answering a question, including a cache hit.
@@ -769,6 +771,24 @@ pub struct SimpleTree {
     plain_text: std::rc::Rc<TextStyle>,
 }
 impl SimpleTree {
+    pub(crate) fn retire_slot(&mut self) -> bool {
+        if let Some((generation, node)) = self.slots.pop() {
+            if node.is_some() {
+                if let Some(leaves) = &mut self.leaves {
+                    let key = NodeKey {
+                        index: self.slots.len() as u32,
+                        generation,
+                    };
+                    leaves.set(key, None);
+                }
+            }
+            return true;
+        }
+        self.leaves
+            .as_mut()
+            .is_some_and(|leaves| leaves.retire_saved())
+    }
+
     pub fn turn(&self) -> Epoch {
         self.turn
     }
@@ -1261,6 +1281,9 @@ fn check_lengths(deps: &SubtreeDeps) -> Result<(), LayoutRefusal> {
 }
 
 impl LayoutTree for SimpleTree {
+    fn retire_slot(&mut self) -> bool {
+        SimpleTree::retire_slot(self)
+    }
     fn has_unread_keywords(&self, root: NodeKey) -> bool {
         !root.is_anonymous_text() && self.node(root).keyword_uses() != KeywordUses::default()
     }

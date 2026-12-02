@@ -320,7 +320,7 @@ const FAMILIES: &[Family] = &[
         path: &["exact_layout"],
         named: &[],
         users: ALL,
-        bound: Some(222_188),
+        bound: Some(218_824),
     },
     Family {
         path: &["exact_layout_block"],
@@ -468,41 +468,42 @@ const FAMILIES: &[Family] = &[
 
 /// A product's own bound on a family: its reading on Linux, with no margin, so that
 /// one more function of the family in that product is refused. Fifteen products hold
-/// the same solvers' interface; the flex product holds beside it what its resumed
-/// column saves and rebuilds, and the grid product its solver's instances. Of the
-/// 204,118 B, 9,502 are what two rules cost a product since it read 194,616 B:
+/// the same solvers' interface, 201,941 B; the flex product holds 16,883 B beside it,
+/// what its resumed column saves and rebuilds, and the grid product 3,972 B, its
+/// solver's instances. In every product's figure is what two rules cost:
 ///
-/// - 719 B, the interner keyed by the hash a value is offered under (LLP 1186). A
+/// - the interner keyed by the hash a value is offered under (LLP 1186). A
 ///   block's lines are hashed as they are written and interned under that hash, so
 ///   publishing them hashes nothing again; the one table also interns the constraint
 ///   spaces every product asks its questions in, which a product without a paragraph
 ///   holds. The line record, its glyphless intervals, its soft hyphen and its hash
 ///   are named only by the inline phase, and no product holds a byte of them.
-/// - 8,783 B, the job's part of a column that resumes at its first changed child
+/// - the job's part of a column that resumes at its first changed child
 ///   (LLP 1186): the chain of accepted runs a boundary is checked against up to a
 ///   live root, the answers a turn's isolated revalidations gave, and children that
 ///   know their place in their parent. A product whose plan edits a box reaches
-///   them. The bookmarks a resuming solver keeps are a table made where one is kept:
-///   with the saved placements and the lists rebuilt from them they are 16,286 B of
-///   the flex product's 18,070 B over the others, and no other product holds them.
+///   them. The bookmarks a resuming solver keeps are a table made where one is kept,
+///   the page table every job holds for its boxes: with the saved placements and the
+///   lists rebuilt from them they are what the flex product holds over the others,
+///   and no other product holds them.
 const OWN: &[(&[&str], &str, u64)] = &[
-    (&["exact_layout"], "state", 204_118),
-    (&["exact_layout"], "calls", 204_118),
-    (&["exact_layout"], "style", 204_118),
-    (&["exact_layout"], "colour", 204_118),
-    (&["exact_layout"], "scroll", 204_118),
-    (&["exact_layout"], "link", 204_118),
-    (&["exact_layout"], "flex", 222_188),
-    (&["exact_layout"], "field", 204_118),
-    (&["exact_layout"], "source", 204_118),
-    (&["exact_layout"], "fetch", 204_118),
-    (&["exact_layout"], "branch", 204_118),
-    (&["exact_layout"], "keyed", 204_118),
-    (&["exact_layout"], "grid", 207_555),
-    (&["exact_layout"], "send", 204_118),
-    (&["exact_layout"], "queued", 204_118),
-    (&["exact_layout"], "textgrid", 204_118),
-    (&["exact_layout"], "carried", 204_118),
+    (&["exact_layout"], "state", 201_941),
+    (&["exact_layout"], "calls", 201_941),
+    (&["exact_layout"], "style", 201_941),
+    (&["exact_layout"], "colour", 201_941),
+    (&["exact_layout"], "scroll", 201_941),
+    (&["exact_layout"], "link", 201_941),
+    (&["exact_layout"], "flex", 218_824),
+    (&["exact_layout"], "field", 201_941),
+    (&["exact_layout"], "source", 201_941),
+    (&["exact_layout"], "fetch", 201_941),
+    (&["exact_layout"], "branch", 201_941),
+    (&["exact_layout"], "keyed", 201_941),
+    (&["exact_layout"], "grid", 205_913),
+    (&["exact_layout"], "send", 201_941),
+    (&["exact_layout"], "queued", 201_941),
+    (&["exact_layout"], "textgrid", 201_941),
+    (&["exact_layout"], "carried", 201_941),
 ];
 
 impl Family {
@@ -1096,7 +1097,7 @@ fn the_state_product_with_an_unused_layout_function_is_refused() {
     let bytes = map.family(&["exact_layout"]);
     assert_eq!(
         refused[0],
-        format!("state holds {bytes} B of exact_layout, over its bound 204118 B")
+        format!("state holds {bytes} B of exact_layout, over its bound 201941 B")
     );
     let interface = FAMILIES.iter().find(|f| f.path == ["exact_layout"]);
     let shared = interface.and_then(|f| f.bound).unwrap();
@@ -1217,9 +1218,9 @@ fn a_family_over_its_bound_is_refused() {
     };
     for (product, path, bytes) in [
         ("style", "exact_core_layout", 88_866),
-        ("style", "exact_layout", 204_118),
-        ("flex", "exact_layout", 222_188),
-        ("grid", "exact_layout", 207_555),
+        ("style", "exact_layout", 201_941),
+        ("flex", "exact_layout", 218_824),
+        ("grid", "exact_layout", 205_913),
         ("flex", "exact_layout_flex", 67_183),
         ("style", "exact_layout_block", 48_796),
         ("source", "exact_core_data", 112_000),

@@ -635,7 +635,8 @@ fn columns_refuse_unrepresentable_offers_before_publishing() {
         let mut registry = SolverRegistry::new(exact_layout_block::block_factory);
         exact_layout_flex::register_flex(&mut registry);
         exact_layout_columns::register_columns(&mut registry);
-        let mut job = LayoutJob::new(1, 1, tree, registry);
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, registry);
         let space = ConstraintSpace::root(
             [Available::Definite(LayoutUnit::from_raw(160 * 64)); 2],
             EnvRevision(0),

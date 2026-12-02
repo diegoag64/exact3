@@ -1,105 +1,192 @@
-//! Optional link boundary for a line selection policy (LLP 1186 E4).
+//! Optional link boundary for balanced line selection (LLP 1186 E4).
 use super::*;
+use paint::PaintJob;
 
-pub type BalanceSelector =
-    fn(usize, &[usize], LayoutUnit, usize, &mut dyn FnMut(usize, usize) -> f64) -> Vec<usize>;
+/// A pending measurement resumes the same pair of break opportunities.
+pub trait BalanceSearch {
+    fn poll(
+        &mut self,
+        budget: &mut Budget,
+        measure: &mut dyn FnMut(usize, usize, &mut Budget) -> Poll<f64>,
+    ) -> Poll<Vec<usize>>;
+}
+pub type BalanceSelector = fn(usize, &[usize], LayoutUnit, usize) -> Box<dyn BalanceSearch>;
 #[derive(Clone, Copy)]
 pub struct BalancePolicy {
     pub select: BalanceSelector,
     pub max_lines: usize,
 }
-impl Prepared {
-    /// Select indices into the same opportunities greedy used. Forced breaks partition the
-    /// search, and each measured candidate uses the reference line-shaping operation.
-    pub fn balanced(&self, shaper: &mut dyn Shaper, policy: BalancePolicy) -> Vec<Line> {
-        let greedy = self.layout(shaper, None);
-        if greedy.len() < 2 || greedy.len() > policy.max_lines {
-            return greedy;
-        }
-        let candidates: Vec<_> = self
-            .breaks
-            .iter()
-            .copied()
-            .filter(|b| {
-                self.allowed(b)
-                    && (b.kind != BreakKind::Emergency
-                        || greedy
-                            .binary_search_by_key(&b.byte, |l| l.bytes.end)
-                            .is_ok())
-            })
-            .collect();
-        let ends: Vec<_> = greedy
-            .iter()
-            .map(|l| {
-                candidates
-                    .binary_search_by_key(&l.bytes.end, |b| b.byte)
-                    .unwrap()
-                    + 1
-            })
-            .collect();
-        let mut forced = vec![0];
-        for b in &candidates {
-            forced.push(forced.last().unwrap() + usize::from(b.kind == BreakKind::Forced));
-        }
-        let mut measure = |i: usize, j: usize| {
-            if forced[i] != forced[j - 1] {
-                return f64::INFINITY;
+
+#[derive(Default)]
+pub struct BalancedLines {
+    greedy_job: LineJob,
+    greedy: Vec<Line>,
+    breaks_read: usize,
+    candidates: Vec<CssBreak>,
+    forced: Vec<usize>,
+    search: Option<Box<dyn BalanceSearch>>,
+    paint: Option<PaintJob>,
+    output: Option<std::vec::IntoIter<usize>>,
+    chosen: Option<usize>,
+    start: usize,
+    block: LayoutUnit,
+    fallback: Option<std::vec::IntoIter<Line>>,
+}
+
+impl BalancedLines {
+    pub fn next(
+        &mut self,
+        p: &Prepared,
+        shaper: &mut dyn Shaper,
+        policy: BalancePolicy,
+        budget: &mut Budget,
+    ) -> Poll<Option<Line>> {
+        if self.forced.is_empty() {
+            while self.fallback.is_none() {
+                match self.greedy_job.next(p, shaper, None, budget) {
+                    Poll::Pending => return Poll::Pending,
+                    Poll::Ready(Some(line)) => {
+                        self.greedy.push(line);
+                        if self.greedy.len() > policy.max_lines {
+                            self.fallback = Some(std::mem::take(&mut self.greedy).into_iter());
+                        }
+                    }
+                    Poll::Ready(None) if self.greedy.len() < 2 => {
+                        self.fallback = Some(std::mem::take(&mut self.greedy).into_iter());
+                    }
+                    Poll::Ready(None) => {
+                        self.forced.push(0);
+                        break;
+                    }
+                }
             }
-            let (start, indent) = if i == 0 {
-                (0, self.settings.indent.to_f64())
-            } else {
-                (self.flow.index(candidates[i - 1].byte), 0.)
+            if let Some(lines) = &mut self.fallback {
+                if let Some(line) = lines.next() {
+                    return Poll::Ready(Some(line));
+                }
+                return self.greedy_job.next(p, shaper, None, budget);
+            }
+        }
+        if self.output.is_none() {
+            while self.breaks_read < p.breaks.len() {
+                if !budget.charge(1) {
+                    return Poll::Pending;
+                }
+                let end = (self.breaks_read + 128).min(p.breaks.len());
+                for &b in &p.breaks[self.breaks_read..end] {
+                    if p.allowed(&b)
+                        && (b.kind != BreakKind::Emergency
+                            || self
+                                .greedy
+                                .binary_search_by_key(&b.byte, |l| l.bytes.end)
+                                .is_ok())
+                    {
+                        self.candidates.push(b);
+                        self.forced.push(
+                            self.forced.last().unwrap() + usize::from(b.kind == BreakKind::Forced),
+                        );
+                    }
+                }
+                self.breaks_read = end;
+            }
+            let candidates = &self.candidates;
+            let forced = &self.forced;
+            let search = self.search.get_or_insert_with(|| {
+                let ends: Vec<_> = self
+                    .greedy
+                    .iter()
+                    .map(|l| {
+                        candidates
+                            .binary_search_by_key(&l.bytes.end, |b| b.byte)
+                            .unwrap()
+                            + 1
+                    })
+                    .collect();
+                (policy.select)(
+                    candidates.len() + 1,
+                    &ends,
+                    p.settings.width,
+                    policy.max_lines,
+                )
+            });
+            let paint = &mut self.paint;
+            let chosen = search.poll(budget, &mut |i, j, budget| {
+                if forced[i] != forced[j - 1] {
+                    return Poll::Ready(f64::INFINITY);
+                }
+                let indent = if i == 0 {
+                    p.settings.indent.to_f64()
+                } else {
+                    0.
+                };
+                let job = paint.get_or_insert_with(|| {
+                    let start = if i == 0 {
+                        0
+                    } else {
+                        p.flow.index(candidates[i - 1].byte)
+                    };
+                    PaintJob::new(p, start, candidates[j - 1], LayoutUnit::ZERO, indent, 0.)
+                });
+                let Poll::Ready((_, used)) = job.poll(p, shaper, budget) else {
+                    return Poll::Pending;
+                };
+                *paint = None;
+                Poll::Ready(indent + used)
+            });
+            let Poll::Ready(chosen) = chosen else {
+                return Poll::Pending;
             };
-            indent
-                + self
-                    .paint(
-                        start,
-                        candidates[j - 1],
-                        LayoutUnit::ZERO,
-                        indent,
-                        0.,
-                        shaper,
-                    )
-                    .1
+            assert!(
+                chosen.len() == self.greedy.len()
+                    && chosen.last() == Some(&candidates.len())
+                    && chosen.first() != Some(&0)
+                    && chosen.windows(2).all(|p| p[0] < p[1]),
+                "invalid balanced line selection"
+            );
+            self.search = None;
+            self.greedy.clear();
+            self.output = Some(chosen.into_iter());
+        }
+        let Some(j) = self.chosen.or_else(|| self.output.as_mut().unwrap().next()) else {
+            return Poll::Ready(None);
         };
-        let chosen = (policy.select)(
-            candidates.len() + 1,
-            &ends,
-            self.settings.width,
-            policy.max_lines,
-            &mut measure,
-        );
-        assert!(
-            chosen.len() == ends.len()
-                && chosen.last() == ends.last()
-                && chosen.first() != Some(&0)
-                && chosen.windows(2).all(|p| p[0] < p[1]),
-            "invalid balanced line selection"
-        );
-        let mut lines = vec![];
-        let mut start = 0;
-        let mut block = LayoutUnit::ZERO;
-        for j in chosen {
-            let b = candidates[j - 1];
-            let indent = if start == 0 {
-                self.settings.indent.to_f64()
+        self.chosen = Some(j);
+        let b = self.candidates[j - 1];
+        let job = self.paint.get_or_insert_with(|| {
+            let indent = if self.start == 0 {
+                p.settings.indent.to_f64()
             } else {
                 0.
             };
-            let line = self
-                .paint(
-                    start,
-                    b,
-                    block,
-                    indent,
-                    self.settings.width.to_f64() - indent,
-                    shaper,
-                )
-                .0;
-            block = block.add(line.height);
-            start = self.flow.index(b.byte);
-            lines.push(line)
+            PaintJob::new(
+                p,
+                self.start,
+                b,
+                self.block,
+                indent,
+                p.settings.width.to_f64() - indent,
+            )
+        });
+        let Poll::Ready((line, _)) = job.poll(p, shaper, budget) else {
+            return Poll::Pending;
+        };
+        self.block = self.block.add(line.height);
+        self.start = p.flow.index(b.byte);
+        self.paint = None;
+        self.chosen = None;
+        Poll::Ready(Some(line))
+    }
+}
+impl Prepared {
+    pub fn balanced(&self, shaper: &mut dyn Shaper, policy: BalancePolicy) -> Vec<Line> {
+        let mut job = BalancedLines::default();
+        let mut lines = Vec::new();
+        loop {
+            match job.next(self, shaper, policy, &mut Budget::new(u32::MAX)) {
+                Poll::Ready(Some(line)) => lines.push(line),
+                Poll::Ready(None) => return lines,
+                Poll::Pending => (),
+            }
         }
-        lines
     }
 }

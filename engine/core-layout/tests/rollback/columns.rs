@@ -196,7 +196,7 @@ impl ColumnWorld {
         this.world
             .layout()
             .unwrap_or_else(|e| panic!("{kind:?} {seed:#x}: {e:?}"));
-        this.world.job.commit_txn();
+        assert!(this.world.job.commit_txn(&mut Budget::new(u32::MAX)));
         this
     }
     fn add(&mut self, parent: NodeKey, style: BoxStyle) -> NodeKey {
@@ -263,7 +263,7 @@ impl ColumnWorld {
             Edit::Remove(p) => {
                 let mut stack = vec![rows[at(p, len)]];
                 while let Some(node) = stack.pop() {
-                    stack.extend(w.job.txn_remove_one(node));
+                    stack.extend(remove_one(&mut w.job, node));
                 }
             }
             Edit::Move(p, to) => {
@@ -375,7 +375,7 @@ fn replay(seed: u64, kind: Kind, edits: &[Edit]) -> Result<Counts, (usize, Strin
                 }
             }
         }
-        w.job.commit_txn();
+        assert!(w.job.commit_txn(&mut Budget::new(u32::MAX)));
     }
     Ok(counts)
 }
@@ -494,11 +494,11 @@ fn a_moved_root_cannot_hold_a_boundary_inside_its_old_layout() {
     clipped.overflow = [Overflow::Hidden; 2];
     w.job.txn_set_style(row, clipped);
     w.layout().unwrap();
-    w.job.commit_txn();
+    assert!(w.job.commit_txn(&mut Budget::new(u32::MAX)));
     w.job.begin_txn();
     w.job.txn_reparent(root, hidden, 0);
     w.layout().unwrap();
-    w.job.commit_txn();
+    assert!(w.job.commit_txn(&mut Budget::new(u32::MAX)));
     w.job.begin_txn();
     w.job.txn_set_leaf(
         leaf,

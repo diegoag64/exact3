@@ -21,7 +21,7 @@ fn widths(available_units: i32, minima: &[i32], factors: &[f32]) -> Vec<i32> {
         },
         factors.len(),
     );
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
     let (id, _, _) = run(&mut job, root, 1);
     geometry(&job, id)
         .iter()

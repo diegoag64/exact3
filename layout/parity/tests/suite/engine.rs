@@ -608,7 +608,14 @@ impl Solved {
 }
 
 pub(super) fn frames(case: &Case) -> Result<Frames, Outcome> {
-    layout(case, &Default::default(), false, |registry| registry)
+    layout(
+        case,
+        &Default::default(),
+        false,
+        |registry| registry,
+        4096,
+        |_, _| (),
+    )
 }
 
 fn judge(
@@ -618,7 +625,7 @@ fn judge(
     configure: impl FnOnce(SolverRegistry) -> SolverRegistry,
     compare_frames: impl FnOnce(&super::Expected, Frames) -> Outcome,
 ) -> Outcome {
-    match layout(case, inputs, true, configure) {
+    match layout(case, inputs, true, configure, 4096, |_, _| ()) {
         Ok(frames) => compare_frames(&expected(), frames),
         Err(outcome) => outcome,
     }
@@ -629,6 +636,8 @@ fn layout(
     inputs: &std::collections::BTreeMap<u32, super::corpus::native::Native>,
     read_effects: bool,
     configure: impl FnOnce(SolverRegistry) -> SolverRegistry,
+    slice: u32,
+    mut accepted_layout: impl FnMut(&FragmentArena, &AcceptedLayout),
 ) -> Result<Frames, Outcome> {
     if !case.extra.is_empty() && (read_effects || case.extra != "top-layer-activation-order") {
         return Err(Outcome::Unsupported(case.extra.clone()));
@@ -942,7 +951,7 @@ fn layout(
             };
             Some(Ok(frame))
         });
-        let mut job = LayoutJob::new(1, 1, tree, configure(registry));
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, configure(registry));
         let mut space = ConstraintSpace::root(case.offer, EnvRevision(1));
         let style = job.tree().style(root);
         space.writing = style.writing;
@@ -987,8 +996,9 @@ fn layout(
                 case.layout_starts.set(case.layout_starts.get() + 1);
                 job.start(root, space, root_solver)?;
                 loop {
-                    match job.step(&mut Budget::new(4096)) {
+                    match job.step(&mut Budget::new(slice)) {
                         Poll::Done(accepted) => {
+                            accepted_layout(job.arena(), &accepted);
                             if let Some(layers) = &mut layers {
                                 let rank = surface.map(|id| case.hosts.top_layer[&id]);
                                 layers.snapshot(&job, rank)?;

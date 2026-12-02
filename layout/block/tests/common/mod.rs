@@ -22,8 +22,8 @@ pub fn registry() -> SolverRegistry {
     exact_layout_grid::register_grid(&mut r);
     r
 }
-pub fn session(t: SimpleTree) -> LayoutJob {
-    LayoutJob::new(1, 1, t, registry())
+pub fn session(t: SimpleTree) -> LayoutSession {
+    LayoutReleases::default().into_job(1, 1, t, registry())
 }
 pub fn space(w: i32) -> ConstraintSpace {
     ConstraintSpace::root(

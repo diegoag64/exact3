@@ -84,6 +84,7 @@ pub(crate) struct Layout {
     oof: Vec<OutOfFlow>,
     position: Option<PositionedBox>,
     positioned_refs: Vec<OwnedFragment>,
+    arena: FragmentArena,
     bounds: ScrollContent,
     baselines: Baselines,
     first_aligned: bool,
@@ -93,6 +94,15 @@ pub(crate) struct Layout {
     resume: Option<crate::resume::Resume>,
 }
 
+/// A frame holds a fragment for each item it laid out: the arena takes the items of a
+/// frame that ends, one a step.
+impl Drop for Layout {
+    fn drop(&mut self) {
+        self.arena.retire_list(std::mem::take(&mut self.items));
+        self.arena
+            .retire_list(std::mem::take(&mut self.positioned_refs));
+    }
+}
 impl Layout {
     #[cfg(debug_assertions)]
     pub fn scroll_visits(&self) -> u32 {
@@ -159,6 +169,7 @@ impl Layout {
             oof: vec![],
             position: None,
             positioned_refs: vec![],
+            arena: ctx.arena.clone(),
             bounds: ScrollContent::default(),
             baselines: Baselines::default(),
             first_aligned: false,

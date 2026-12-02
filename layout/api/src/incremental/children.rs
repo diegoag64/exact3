@@ -2,8 +2,9 @@
 //! The bookmark owns no fragment. The accepted observation must still own that
 //! exact answer, and the new question must have the same canonical space.
 use super::ObservedNode;
+use crate::pages::Pages;
 use crate::*;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 
 pub(crate) struct Bookmark {
     pub fragment: FragmentId,
@@ -15,42 +16,52 @@ pub(crate) struct Bookmark {
 
 /// A job's bookmarks by box: none until a solver keeps a finished layout.
 /// The table is behind a trait object made only where one is kept, so a job
-/// whose solvers keep none links none of the table's code.
+/// whose solvers keep none links none of the table's code. It is the page table every
+/// job already holds for its boxes, a bookmark held apart from its slot: a job that
+/// keeps bookmarks links one more instance of it and no second kind of table, and the
+/// table is freed a bookmark and an overlay a step.
 #[derive(Default)]
 pub(crate) struct Bookmarks(Option<Box<dyn Marks>>);
 
 trait Marks {
     fn get(&self, node: &NodeKey) -> Option<&Bookmark>;
     fn get_mut(&mut self, node: &NodeKey) -> Option<&mut Bookmark>;
-    fn insert(&mut self, node: NodeKey, mark: Bookmark);
+    fn insert(&mut self, node: NodeKey, mark: Bookmark) -> Option<Bookmark>;
     fn overlay(&mut self, node: &NodeKey, child: usize);
-    fn remove(&mut self, node: &NodeKey);
-    fn clear(&mut self);
+    fn remove(&mut self, node: &NodeKey) -> Option<Bookmark>;
+    fn retire(self: Box<Self>, arena: &FragmentArena);
     fn is_empty(&self) -> bool;
 }
-impl Marks for HashMap<NodeKey, Bookmark> {
+impl Marks for Pages<Box<Bookmark>> {
     fn get(&self, node: &NodeKey) -> Option<&Bookmark> {
-        HashMap::get(self, node)
+        self.find(node).map(|mark| &**mark)
     }
     fn get_mut(&mut self, node: &NodeKey) -> Option<&mut Bookmark> {
-        HashMap::get_mut(self, node)
+        self.find_mut(node).map(|mark| &mut **mark)
     }
-    fn insert(&mut self, node: NodeKey, mark: Bookmark) {
-        HashMap::insert(self, node, mark);
+    fn insert(&mut self, node: NodeKey, mark: Bookmark) -> Option<Bookmark> {
+        Pages::insert(self, node, Box::new(mark)).map(|old| *old)
     }
     fn overlay(&mut self, node: &NodeKey, child: usize) {
-        if let Some(mark) = HashMap::get_mut(self, node) {
+        if let Some(mark) = self.find_mut(node) {
             mark.overlays.insert(child);
         }
     }
-    fn remove(&mut self, node: &NodeKey) {
-        HashMap::remove(self, node);
+    fn remove(&mut self, node: &NodeKey) -> Option<Bookmark> {
+        Pages::remove(self, node).map(|mark| *mark)
     }
-    fn clear(&mut self) {
-        HashMap::clear(self)
+    fn retire(self: Box<Self>, arena: &FragmentArena) {
+        let mut table = *self;
+        if !Pages::is_empty(&table) {
+            arena.retire_steps(
+                std::iter::from_fn(move || table.pop()).flat_map(|mark| {
+                    std::iter::once(()).chain(mark.overlays.into_iter().map(drop))
+                }),
+            );
+        }
     }
     fn is_empty(&self) -> bool {
-        HashMap::is_empty(self)
+        Pages::is_empty(self)
     }
 }
 
@@ -62,10 +73,14 @@ impl Bookmarks {
         self.0.as_mut()?.get_mut(node)
     }
     /// Only a solver that keeps a layout reaches this: it makes the table.
-    fn insert(&mut self, node: NodeKey, mark: Bookmark) {
-        self.0
-            .get_or_insert_with(|| Box::<HashMap<NodeKey, Bookmark>>::default())
+    fn insert(&mut self, arena: &FragmentArena, node: NodeKey, mark: Bookmark) {
+        if let Some(old) = self
+            .0
+            .get_or_insert_with(|| Box::<Pages<Box<Bookmark>>>::default())
             .insert(node, mark)
+        {
+            arena.retire_values(old.overlays);
+        }
     }
     /// The child at `child` of `node` holds a patched layout.
     pub fn overlay(&mut self, node: &NodeKey, child: usize) {
@@ -73,14 +88,14 @@ impl Bookmarks {
             table.overlay(node, child)
         }
     }
-    pub fn remove(&mut self, node: &NodeKey) {
-        if let Some(table) = &mut self.0 {
-            table.remove(node)
+    pub fn remove(&mut self, arena: &FragmentArena, node: &NodeKey) {
+        if let Some(mark) = self.0.as_mut().and_then(|table| table.remove(node)) {
+            arena.retire_values(mark.overlays)
         }
     }
-    pub fn clear(&mut self) {
-        if let Some(table) = &mut self.0 {
-            table.clear()
+    pub fn clear(&mut self, arena: &FragmentArena) {
+        if let Some(table) = self.0.take() {
+            table.retire(arena)
         }
     }
     pub fn is_empty(&self) -> bool {
@@ -116,6 +131,7 @@ pub struct ChildResume<'a> {
 
 /// A completed child layout can be kept when its solver proved independence.
 pub struct CompletedChildren<'a> {
+    arena: &'a FragmentArena,
     bookmarks: &'a mut Bookmarks,
     node: NodeKey,
     fragment: FragmentId,
@@ -123,15 +139,24 @@ pub struct CompletedChildren<'a> {
 }
 impl CompletedChildren<'_> {
     pub fn keep(self) {
-        self.bookmarks
-            .insert(self.node, Bookmark::new(self.fragment, self.serial));
+        self.bookmarks.insert(
+            self.arena,
+            self.node,
+            Bookmark::new(self.fragment, self.serial),
+        );
     }
 }
 
 impl crate::job::ActiveFrame {
-    pub(crate) fn finished_children(&self, bookmarks: &mut Bookmarks, fragment: FragmentId) {
+    pub(crate) fn finished_children(
+        &self,
+        bookmarks: &mut Bookmarks,
+        arena: &FragmentArena,
+        fragment: FragmentId,
+    ) {
         if self.run_serial != 0 {
             self.solver.finished_children(CompletedChildren {
+                arena,
                 bookmarks,
                 node: self.node,
                 fragment,
@@ -143,14 +168,14 @@ impl crate::job::ActiveFrame {
 
 pub struct ChildAnswers<'a> {
     pub(crate) serial: u64,
-    pub(crate) observed: &'a HashMap<NodeKey, Box<ObservedNode>>,
+    pub(crate) caches: &'a crate::pages::Pages<Box<crate::NodeCache>>,
 }
 impl StepContext<'_> {
     /// The layout the same run accepted from this child, if its inputs still
     /// stand. The solver proves its own offer independent of the other rows.
     pub fn previous_child(&self, child: NodeKey) -> Option<FragmentId> {
         let prior = self.prior.as_ref()?;
-        let obs = prior.observed.get(&child)?;
+        let obs = prior.caches.observation(&child)?;
         if obs.parent != Some(self.node)
             || obs.parent_run != prior.serial
             || obs.has_patched_descendant
@@ -178,7 +203,7 @@ impl SavedChildren<'_> {
         let node = self.node;
         let space = self.space;
         let mark = self.mark;
-        let obs = self.state.observed.get(&node)?;
+        let obs = self.state.caches.observation(&node)?;
         if obs.accepted != Some(mark.fragment)
             || obs.run_serial != mark.serial
             || self.state.arena.get(mark.fragment).key.0 != space
@@ -204,8 +229,8 @@ impl SavedChildren<'_> {
             }
             let current = self.state.patched_live.get(&key).map(|p| p.0).or_else(|| {
                 self.state
-                    .observed
-                    .get(&key)
+                    .caches
+                    .observation(&key)
                     .filter(|obs| obs.parent == Some(node) && obs.parent_run == mark.serial)
                     .and_then(|obs| obs.accepted)
             });
@@ -272,7 +297,7 @@ impl LayoutJob {
             if isolating && !obs.covers_descendants() {
                 return false;
             }
-            let Some(above) = self.state.observed.get(&parent) else {
+            let Some(above) = self.state.caches.observation(&parent) else {
                 return false;
             };
             if !self.tree.contains(parent)
@@ -294,9 +319,9 @@ impl LayoutJob {
     // A containing block can ask a positioned descendant directly. Only a
     // change of tree parent severs the moved box's link to its previous caller.
     pub(super) fn forget_parent_run(&mut self, node: NodeKey) {
-        if self.state.observed.contains_key(&node) {
+        if self.state.caches.observation(&node).is_some() {
             self.save_observed_for_txn(node);
-            let obs = self.state.observed.get_mut(&node).unwrap();
+            let obs = self.state.caches.observation_mut(&node).unwrap();
             obs.parent = None;
             obs.parent_run = 0;
         }

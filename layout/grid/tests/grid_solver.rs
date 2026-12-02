@@ -235,7 +235,7 @@ fn registered_grid_reads_item_placement_and_container_style() {
         [GridLine::Line(2), GridLine::Auto],
     ];
     tree.insert(Some(root), item);
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
     let (id, _, _) = run(&mut job, root, 16);
     assert_eq!(
         geometry(&job, id),
@@ -269,7 +269,7 @@ fn static_grid_forwards_descendants_at_the_placed_item_offset() {
             ..Default::default()
         },
     );
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
     let placed = |job: &LayoutJob, id| {
         let f = job.arena().get(id);
         let item = f
@@ -307,7 +307,7 @@ fn positioned_grid_uses_its_padding_box_and_rtl_static_rectangle() {
     child.inset = [LengthValue::Auto; 4];
     child.grid_item.justify_self = GridAlignment::Standard(AlignSelf::Center);
     tree.insert(Some(root), child);
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
     let (id, _, _) = run(&mut job, root, 16);
     let positions = geometry(&job, id);
     assert_eq!(positions.len(), 3);
@@ -352,7 +352,7 @@ fn grid_transfers_its_definite_width_through_aspect_ratio() {
             LengthValue::Px(10.),
         ];
         let (tree, root, _) = fixture(style, 0);
-        let mut job = LayoutJob::new(1, 1, tree, registry());
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
         let (id, _, _) = run(&mut job, root, 16);
         assert_eq!(job.arena().get(id).size, expected);
     }
@@ -370,7 +370,7 @@ fn grid_transfers_item_block_minimum_into_intrinsic_inline_tracks() {
         },
     );
     tree.set_text(children[0], "x".into());
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
     let (id, _, _) = run(&mut job, root, 16);
     assert_eq!(job.arena().get(id).size.width, px(100));
 }
@@ -386,7 +386,7 @@ fn grid_stretch_preserves_item_minimum_and_maximum() {
             ..Default::default()
         },
     );
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
     let (id, _, _) = run(&mut job, root, 16);
     assert_eq!(
         geometry(&job, id),
@@ -413,7 +413,7 @@ fn distributed_grid_content_alignment_starts_on_overflow() {
             style.justify_content = justify;
             style.align_content = align;
             let (tree, root, _) = fixture(style, 1);
-            let mut job = LayoutJob::new(1, 1, tree, registry());
+            let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
             let (id, _, _) = run(&mut job, root, 16);
             assert_eq!(geometry(&job, id)[0].0, point(x, 0));
         }
@@ -435,7 +435,7 @@ fn grid_auto_repeat_reserves_fill_tracks_and_collapses_fit_gutters() {
             fit,
         });
         let (tree, root, _) = fixture(style, 2);
-        let mut job = LayoutJob::new(1, 1, tree, registry());
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
         let (id, _, _) = run(&mut job, root, 16);
         let geometry = geometry(&job, id);
         assert_eq!((geometry[0].1.width, geometry[1].0.x), (px(size), px(next)));
@@ -487,7 +487,7 @@ fn grid_repeat_and_position_work_stays_within_the_charged_track_bound() {
         for tracks in [8, 64] {
             let (mut tree, root, _) = fixture(repeated_positioned_grid(tracks, fit), 2);
             tree.insert(Some(root), absolute_leaf());
-            let mut job = LayoutJob::new(1, 1, tree, registry());
+            let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
             let (id, cold, _) = run(&mut job, root, u32::MAX);
             let (cached_id, cached, _) = run(&mut job, root, u32::MAX);
             assert_eq!(job.arena().get(id).children.len(), 3);
@@ -504,7 +504,7 @@ fn grid_repeat_and_position_work_stays_within_the_charged_track_bound() {
     tree.insert(Some(root), absolute_leaf());
     let mut solvers = registry();
     solvers.grid = |_, kind| Ok(Box::new(ExtraWork(GridFrame::new(kind))));
-    let mut job = LayoutJob::new(1, 1, tree, solvers);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers);
     let (_, seeded, _) = run(&mut job, root, u32::MAX);
     assert!(!within_bound(64, seeded), "extra work escaped the bound");
     println!("overcharged solve: {seeded}");
@@ -518,7 +518,7 @@ fn grid_style_edit_matches_a_fresh_solve_and_refusal_preserves_the_old_fragment(
         (tree, root)
     };
     let (tree, root) = make(true);
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
     let (first, _, _) = run(&mut job, root, 16);
     let first_bytes = canonicalize_fragment_tree(job.arena(), first).to_bytes();
     let first_geometry = geometry(&job, first);
@@ -565,7 +565,8 @@ fn grid_style_edit_matches_a_fresh_solve_and_refusal_preserves_the_old_fragment(
     );
     let (replacement, _, _) = run(&mut job, root, 16);
     let (tree, fresh_root) = make(false);
-    let mut fresh = LayoutJob::new(2, 1, tree, registry());
+    let releases = LayoutReleases::default();
+    let mut fresh = releases.job(2, 1, tree, registry());
     let (rebuilt, _, _) = run(&mut fresh, fresh_root, 16);
     assert_eq!(geometry(&job, replacement), geometry(&fresh, rebuilt));
     assert_ne!(geometry(&job, replacement), first_geometry);
@@ -584,7 +585,7 @@ fn empty_grid_sizes_its_tracks_and_gaps() {
         },
         0,
     );
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
     let (id, _, _) = run(&mut job, root, 16);
     let f = job.arena().get(id);
     assert_eq!(
@@ -615,7 +616,7 @@ fn sized_tracks_fit_limits_and_stretch() {
         5,
     );
     tree.set_text(children[4], "abc".into());
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
     let (id, _, _) = run(&mut job, root, 16);
     let layout = geometry(&job, id);
     assert_eq!(
@@ -656,7 +657,7 @@ fn fractional_tracks_partially_fill_and_freeze_minimums() {
             },
             2,
         );
-        let mut job = LayoutJob::new(1, 1, tree, registry());
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
         let (id, _, _) = run(&mut job, root, 16);
         assert_eq!(
             geometry(&job, id)
@@ -899,7 +900,7 @@ fn workload(dense: bool, columns: usize, children: usize, budget: u32) -> (Vec<u
             },
         );
     }
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
     let (id, spent, max) = run(&mut job, root, budget);
     assert_eq!(job.arena().get(id).children.len(), children);
     (
@@ -941,7 +942,7 @@ fn changing_one_cells_text_reuses_the_other_cell_fragments() {
     for &key in &keys {
         tree.set_text(key, "a".into());
     }
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
     let (before, _, _) = run(&mut job, root, 16);
     let before: Vec<_> = job
         .arena()
@@ -973,7 +974,7 @@ fn cyclic_percentage_tracks_resolve_after_intrinsic_container_sizing() {
         ),
         2,
     );
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
     let (id, _, _) = run(&mut job, root, 16);
     let f = job.arena().get(id);
     assert_eq!(f.size.width, px(40));
@@ -999,7 +1000,7 @@ fn baseline_alignment_preserves_ascent_and_descent_in_auto_rows() {
             ..Default::default()
         },
     );
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
     let (id, _, _) = run(&mut job, root, 16);
     let f = job.arena().get(id);
     assert_eq!(f.size.height, px(14));
@@ -1019,7 +1020,7 @@ fn intrinsic_track_keywords_use_distinct_child_contributions() {
     for child in children {
         tree.set_text(child, "four six".into());
     }
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
     let (id, _, _) = run(&mut job, root, 16);
     let layout = geometry(&job, id);
     assert_eq!(layout[0].1.width, px(40));
@@ -1166,7 +1167,7 @@ fn content_growth_does_not_publish_a_definite_ratio_height() {
     grid.size[0] = LengthValue::Px(100.);
     grid.aspect_ratio = Some(AspectRatio::new(2., 1.));
     let (tree, root, _) = fixture(grid, 0);
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
     let (id, _, _) = run(&mut job, root, 1);
     let fragment = job.arena().get(id);
     assert_eq!(fragment.size.height, px(80));
@@ -1215,7 +1216,7 @@ fn an_absolute_grid_margin_absorbs_free_space_before_alignment() {
         ..Default::default()
     };
     tree.insert(Some(root), style);
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
     let (id, _, _) = run(&mut job, root, 1);
     assert_eq!(geometry(&job, id)[0].0, point(0, 0));
 }
@@ -1226,7 +1227,7 @@ fn a_vertical_grid_is_refused_at_dispatch() {
         let mut grid = source(vec![], vec![]);
         grid.writing.mode = mode;
         let (tree, root, _) = fixture(grid, 0);
-        let mut job = LayoutJob::new(1, 1, tree, registry());
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
         assert_eq!(
             job.start(root, ConstraintSpace::default(), Solver::Grid),
             Err(LayoutRefusal::UnsupportedWritingMode)
@@ -1279,7 +1280,7 @@ fn an_interior_auto_fit_hole_retains_one_gutter() {
             },
         );
     }
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
     let (id, _, _) = run(&mut job, root, 1);
     assert_eq!(geometry(&job, id)[1].0.x, px(60));
 }
@@ -1295,7 +1296,7 @@ fn percentage_auto_repeat_counts_against_a_definite_maximum() {
         fit: false,
     });
     let (tree, root, _) = fixture(grid, 3);
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
     let (id, _, _) = run(&mut job, root, 1);
     let children = geometry(&job, id);
     assert_eq!(
@@ -1307,7 +1308,7 @@ fn percentage_auto_repeat_counts_against_a_definite_maximum() {
 #[test]
 fn an_empty_auto_fit_track_is_validated_before_collapse() {
     let (tree, root, _) = fixture(source(vec![], vec![]), 0);
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
     let (accepted, _, _) = run(&mut job, root, 1);
     assert_eq!(
         job.write(move |tree| {
@@ -1366,7 +1367,7 @@ fn absolute_grid_lines_define_the_inset_and_percentage_basis() {
         };
         tree.insert(Some(root), style);
     }
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
     let (id, _, _) = run(&mut job, root, 1);
     assert_eq!(
         geometry(&job, id),
@@ -1406,7 +1407,7 @@ fn grid_alignment_quantizes_the_shared_gap_before_repeating_it() {
                 },
             );
         }
-        let mut job = LayoutJob::new(1, 1, tree, registry());
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
         let (id, _, _) = run(&mut job, root, 1);
         let offsets = geometry(&job, id)
             .iter()
@@ -1435,7 +1436,7 @@ fn grid_center_truncates_an_odd_negative_half_to_the_layout_unit() {
             ..Default::default()
         },
     );
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
     let (id, _, _) = run(&mut job, root, 1);
     assert_eq!(geometry(&job, id)[0].0, LayoutPoint::default());
 }
@@ -1454,7 +1455,7 @@ fn a_block_min_content_offer_keeps_flexible_rows_at_their_bases() {
         0,
         "only the grid rule retains this offer"
     );
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, registry());
     for (offer, expected) in [
         (Available::MaxContent, 60),
         (Available::MinContent, 40),

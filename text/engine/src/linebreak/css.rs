@@ -56,16 +56,17 @@ pub fn css_breaks(
     };
     tailored(text, config, words.as_ref().map_or(&[], |w| &w.boundaries))
 }
-pub(crate) fn for_flow(
+pub(crate) async fn for_flow(
     flow: &Flow,
     styles: &[TextStyle],
     shaper: &mut dyn Shaper,
     clusters: &[usize],
     state: BreakState,
     [places, end_stays, newline, break_spaces, separated]: [bool; 5],
+    work: &mut crate::work::Work,
 ) -> (Vec<CssBreak>, Vec<Segmentation>) {
     if !flow.has_paint_positions {
-        return breaks_in_flow(flow, styles, shaper, clusters, state);
+        return breaks_in_flow(flow, styles, shaper, clusters, state, work).await;
     }
 
     let BreakInput {
@@ -73,9 +74,9 @@ pub(crate) fn for_flow(
         original,
         hanging,
         ..
-    } = project_break_input(flow, styles, newline);
-    let clusters = grapheme::boundaries(&visible.text);
-    let (found, mut words) = breaks_in_flow(&visible, styles, shaper, &clusters, state);
+    } = project_break_input(flow, styles, newline, work).await;
+    let clusters = grapheme::boundary_steps(&visible.text, visible.cells.len(), work).await;
+    let (found, mut words) = breaks_in_flow(&visible, styles, shaper, &clusters, state, work).await;
     let map = |byte| original[visible.index(byte)];
     let hanging = if places { &hanging[..] } else { &[] };
     let mut breaks = restore_breaks(
@@ -86,10 +87,14 @@ pub(crate) fn for_flow(
         styles,
         hanging,
         [places, end_stays, break_spaces, separated],
+        work,
     )
+    .await
     .breaks;
     for segmentation in &mut words {
+        charge!(work);
         for byte in &mut segmentation.boundaries {
+            charge!(work);
             *byte = map(*byte);
         }
     }
@@ -118,7 +123,7 @@ struct Restored {
 /// `hanging` holds the bytes of the places that follow a hanging space
 /// inside a run of them, in order: each is a wrap opportunity of its own.
 #[inline(always)]
-fn restore_breaks(
+async fn restore_breaks(
     found: Vec<CssBreak>,
     visible: &Flow,
     original: &[usize],
@@ -126,6 +131,7 @@ fn restore_breaks(
     styles: &[TextStyle],
     hanging: &[usize],
     [both, end_stays, break_spaces, separated]: [bool; 4],
+    work: &mut crate::work::Work,
 ) -> Restored {
     let mut restored = Restored {
         breaks: Vec::with_capacity(found.len() + 1 + hanging.len()),
@@ -136,11 +142,13 @@ fn restore_breaks(
     let mut visited = 0;
     let mut follows_text = false;
     for mut b in found {
+        charge!(work);
         let at = visible.index(b.byte);
         for (cell, &byte) in visible.cells[visited..at]
             .iter()
             .zip(&original[visited..at])
         {
+            charge!(work);
             if cell.kind == ItemKind::ForcedBreak {
                 follows_text = false;
             } else if cell.ch != ' '
@@ -183,6 +191,7 @@ fn restore_breaks(
             let (mut place, mut empty, mut after_empty) = (false, false, None);
             let mut split_group = false;
             for c in places.unwrap_or_default() {
+                charge!(work);
                 if !c.kind.place() {
                     empty = true;
                 } else if empty
@@ -232,6 +241,7 @@ fn restore_breaks(
         }
         let next = both_sides.map_or(b.byte, |b| b.byte);
         while let Some(byte) = hanging.next_if(|&byte| byte <= next) {
+            charge!(work);
             if byte < next {
                 restored.breaks.push(CssBreak {
                     byte,
@@ -258,12 +268,17 @@ struct BreakInput {
     cells_visited: usize,
 }
 
-fn project_break_input(flow: &Flow, styles: &[TextStyle], newline: bool) -> BreakInput {
+async fn project_break_input(
+    flow: &Flow,
+    styles: &[TextStyle],
+    newline: bool,
+    work: &mut crate::work::Work,
+) -> BreakInput {
     // Empty inline boxes and out-of-flow places need a paint position and
     // occupy no character in line breaking. Keep the original byte for each
     // retained scalar.
     let mut input = BreakInput {
-        visible: Flow::default(),
+        visible: Flow::with_capacity(flow.text.len(), flow.cells.len()),
         original: Vec::with_capacity(flow.cells.len() + 1),
         hanging: Vec::new(),
         #[cfg(test)]
@@ -273,6 +288,7 @@ fn project_break_input(flow: &Flow, styles: &[TextStyle], newline: bool) -> Brea
     // The first place since the last retained cell.
     let mut place = None;
     for cell in &flow.cells {
+        charge!(work);
         #[cfg(test)]
         {
             input.cells_visited += 1;
@@ -325,9 +341,20 @@ fn projecting_break_input_visits_each_cell_once() {
         }
         for seed in [false, true] {
             let start = Instant::now();
-            let input = project_break_input(&flow, &[TextStyle::default()], true);
+            let input = crate::work::finish(project_break_input(
+                &flow,
+                &[TextStyle::default()],
+                true,
+                &mut Default::default(),
+            ));
             let repeated = if seed {
-                project_break_input(&flow, &[TextStyle::default()], true).cells_visited
+                crate::work::finish(project_break_input(
+                    &flow,
+                    &[TextStyle::default()],
+                    true,
+                    &mut Default::default(),
+                ))
+                .cells_visited
             } else {
                 0
             };
@@ -380,7 +407,12 @@ fn restoring_breaks_reads_each_left_out_cell_once() {
         }
         let BreakInput {
             visible, original, ..
-        } = project_break_input(&flow, &[TextStyle::default()], true);
+        } = crate::work::finish(project_break_input(
+            &flow,
+            &[TextStyle::default()],
+            true,
+            &mut Default::default(),
+        ));
         let state = BreakState::default();
         let found: Vec<_> = (2..visible.text.len())
             .step_by(2)
@@ -393,7 +425,7 @@ fn restoring_breaks_reads_each_left_out_cell_once() {
             .collect();
         for seed in [false, true] {
             let style = [TextStyle::default()];
-            let restored = restore_breaks(
+            let restored = crate::work::finish(restore_breaks(
                 found.clone(),
                 &visible,
                 &original,
@@ -401,9 +433,10 @@ fn restoring_breaks_reads_each_left_out_cell_once() {
                 &style,
                 &[],
                 [true; 4],
-            );
+                &mut Default::default(),
+            ));
             let repeated = if seed {
-                restore_breaks(
+                crate::work::finish(restore_breaks(
                     found.clone(),
                     &visible,
                     &original,
@@ -411,7 +444,8 @@ fn restoring_breaks_reads_each_left_out_cell_once() {
                     &style,
                     &[],
                     [true; 4],
-                )
+                    &mut Default::default(),
+                ))
                 .cells_read
             } else {
                 0
@@ -429,21 +463,24 @@ fn restoring_breaks_reads_each_left_out_cell_once() {
     }
 }
 
-fn breaks_in_flow(
+async fn breaks_in_flow(
     flow: &Flow,
     styles: &[TextStyle],
     shaper: &mut dyn Shaper,
     clusters: &[usize],
     state: BreakState,
+    work: &mut crate::work::Work,
 ) -> (Vec<CssBreak>, Vec<Segmentation>) {
     let mut recorded = vec![];
     let mut words = vec![];
     let mut start = 0;
     while start < flow.cells.len() {
+        charge!(work);
         let lang = styles[flow.cells[start].style].lang;
         let mut end = start;
         let mut sa = false;
         while end < flow.cells.len() && styles[flow.cells[end].style].lang == lang {
+            charge!(work);
             sa |= line_break_class(flow.cells[end].ch) == SA;
             end += 1;
         }
@@ -453,6 +490,7 @@ fn breaks_in_flow(
             .flatten()
         {
             for b in &mut seg.boundaries {
+                charge!(work);
                 *b += byte
             }
             words.extend_from_slice(&seg.boundaries);
@@ -462,33 +500,40 @@ fn breaks_in_flow(
     }
     let config = |byte| CssLineBreakConfig::from(&styles[flow.cells[flow.index(byte)].style]);
     (
-        tailored_from(&flow.text, config, clusters, &words, state),
+        tailored_from(&flow.text, config, clusters, &words, state, work).await,
         recorded,
     )
 }
 pub fn tailored(text: &str, config: CssLineBreakConfig, words: &[usize]) -> Vec<CssBreak> {
-    tailored_from(
+    crate::work::finish(tailored_from(
         text,
         |_| config,
         &grapheme::boundaries(text),
         words,
         BreakState::default(),
-    )
+        &mut Default::default(),
+    ))
 }
-fn tailored_from(
+async fn tailored_from(
     text: &str,
     at: impl Fn(usize) -> CssLineBreakConfig,
     clusters: &[usize],
     words: &[usize],
     mut state: BreakState,
+    work: &mut crate::work::Work,
 ) -> Vec<CssBreak> {
-    let tokens = tokens(text, |i| {
-        matches!(at(i).line_break, LineBreak::Strict | LineBreak::Normal)
-    });
-    let mut out = vec![];
+    let tokens = tokens(
+        text,
+        |i| matches!(at(i).line_break, LineBreak::Strict | LineBreak::Normal),
+        work,
+    )
+    .await;
+    let mut out = crate::work::Parts::default();
     let mut i = 0;
     for byte in clusters.iter().copied().filter(|&b| b != 0) {
+        charge!(work);
         while tokens.get(i).is_some_and(|p| p.0 < byte) {
+            charge!(work);
             state.push(tokens[i].1);
             i += 1
         }
@@ -597,5 +642,5 @@ fn tailored_from(
             after_lookahead,
         })
     }
-    out
+    out.gather(work).await
 }

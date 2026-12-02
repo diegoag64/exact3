@@ -318,7 +318,8 @@ fn inline_pieces_commit_together_and_reflow_in_line_order() {
     tree.set_text(span, "xx xx xx".into());
     let block_after = tree.insert(Some(root), sized(10., 10.));
     let registry = SolverRegistry::new(exact_layout_block::block_factory);
-    let mut job = LayoutJob::new(1, 1, tree, registry);
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry);
 
     let initial = run(&mut job, root, 200, 1);
     let mut scene = SceneModel::default();
@@ -669,7 +670,8 @@ fn asynchronous_line_reshape_matches_host_pipeline() {
             exact_layout_block::BlockFrame::new(k).with_font_services(Box::new(ContextShaper)),
         ))
     };
-    let mut job = LayoutJob::new(1, 1, tree, r);
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, r);
     job.start(root, space(39), Solver::Block).unwrap();
     let mut partial = 0;
     let id = loop {
@@ -733,7 +735,8 @@ fn missing_nested_solver_refuses_and_keeps_the_accepted_root() {
     let parent = tree.insert(Some(root), block());
     let child = tree.insert(Some(parent), sized(10., 10.));
     let registry = SolverRegistry::new(exact_layout_block::block_factory);
-    let mut job = LayoutJob::new(1, 1, tree, registry);
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry);
     let previous = run(&mut job, root, 100, 1).root;
     let before = canonicalize_fragment_tree(job.arena(), previous);
     assert_eq!(

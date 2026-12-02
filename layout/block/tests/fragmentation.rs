@@ -17,7 +17,7 @@ fn fragmentainer(height: i32) -> ConstraintSpace {
     space
 }
 
-fn fixture() -> (LayoutJob, NodeKey, [NodeKey; 3]) {
+fn fixture() -> (LayoutSession, NodeKey, [NodeKey; 3]) {
     let mut tree = SimpleTree::default();
     let root = tree.insert(
         None,
@@ -34,7 +34,7 @@ fn fixture() -> (LayoutJob, NodeKey, [NodeKey; 3]) {
         tree.insert(Some(root), style)
     });
     (
-        LayoutJob::new(1, 1, tree, SolverRegistry::new(block_factory)),
+        LayoutReleases::default().into_job(1, 1, tree, SolverRegistry::new(block_factory)),
         root,
         children,
     )

@@ -1,9 +1,46 @@
 //! A session runs one stack of solver frames between mutation turns.
 use crate::*;
+mod shaping;
+pub(crate) use shaping::ShapeStore;
 use std::{
-    collections::{HashMap, LinkedList, VecDeque},
+    cell::RefCell,
+    collections::{BTreeMap, HashMap, LinkedList, VecDeque},
     rc::Rc,
 };
+
+/// The current allowance of a suspended layout operation. Only its caller refills it.
+#[derive(Default)]
+pub struct LayoutCheckpoints(std::cell::Cell<Budget>);
+
+impl LayoutCheckpoints {
+    pub fn poll<F: std::future::Future + ?Sized>(
+        &self,
+        task: std::pin::Pin<&mut F>,
+        budget: &mut Budget,
+    ) -> std::task::Poll<F::Output> {
+        self.0.set(*budget);
+        let result = task.poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
+        *budget = self.0.get();
+        result
+    }
+
+    pub async fn charge(&self) {
+        self.advance(|budget| budget.charge(1).then_some(())).await
+    }
+
+    pub(crate) async fn advance<T>(&self, mut step: impl FnMut(&mut Budget) -> Option<T>) -> T {
+        std::future::poll_fn(|_| {
+            let mut budget = self.0.get();
+            if budget.remaining == 0 {
+                return std::task::Poll::Pending;
+            }
+            let result = step(&mut budget);
+            self.0.set(budget);
+            result.map_or(std::task::Poll::Pending, std::task::Poll::Ready)
+        })
+        .await
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Budget {
@@ -278,17 +315,59 @@ pub(crate) struct ActiveFrame {
     pub(crate) provisional: Option<EstimateRevision>,
 }
 type Answer = Result<FrameAnswer, LayoutRefusal>;
+type PendingShapes = BTreeMap<ShapeTicket, (usize, ShapeInput)>;
+pub(crate) struct Posting {
+    inputs: std::vec::IntoIter<(NodeKey, ShapeInput)>,
+    batch: ShapeBatch,
+    tickets: PendingShapes,
+    shared_text: Option<(ShapeParagraph, ShapeParagraph)>,
+    /// One comparison, kept whole from its first poll to its last: the input whose
+    /// paragraph is being compared, the cached text of its hash it is compared with,
+    /// and the bytes found equal so far, a part of the text a poll. The cached text is
+    /// held here and not looked up again, since a reply to a cancelled batch may evict
+    /// it from the cache between two polls.
+    held: Option<(NodeKey, ShapeInput, ShapeParagraph, usize)>,
+    /// A paragraph found to differ from the cached text of its hash.
+    distinct: Option<ShapeParagraph>,
+}
+
+type RetiredWork = Rc<RefCell<LinkedList<Box<Work>>>>;
+
 #[derive(Default)]
 pub(crate) struct Work {
+    pub(crate) release: Option<RetiredWork>,
     pub(crate) stack: Vec<ActiveFrame>,
     pub(crate) answer: Option<Answer>,
-    pub(crate) diff: Option<ReceiptDiffJob>,
+    pub(crate) diff: Option<Box<ReceiptDiffJob>>,
     pub(crate) root: Option<FragmentId>,
     pub(crate) preserve_layout_root: bool,
     pub(crate) record_observations: bool,
     pub(crate) next_run: u32,
+    pub(crate) posting: Option<Box<dyn shaping::ShapePost>>,
     pub(crate) requested: usize,
     pub(crate) received: usize,
+    /// The batch of queued writes this layout is applying, where one call did not
+    /// apply it whole.
+    pub(crate) batch: Option<Box<Batch>>,
+}
+/// A batch of queued writes a layout in flight applies over its polls: the oldest
+/// `left` of the queue, counted when the batch begins. A write that arrives meanwhile
+/// is behind the batch and no part of it, so a host that keeps writing does not keep
+/// the layout from what follows its batch (LLP 1186 §3.3).
+pub(crate) struct Batch {
+    left: usize,
+    /// The root's question, for a layout started behind the batch, which asks it when
+    /// the batch is applied. A layout that finished ahead of its batch has none: it is
+    /// accepted then.
+    root: Option<Question>,
+}
+impl Drop for Work {
+    fn drop(&mut self) {
+        // A frame factory can unwind while its parent cursor is outside the job's current slot.
+        if let Some(queue) = self.release.take() {
+            queue.borrow_mut().push_back(Box::new(std::mem::take(self)));
+        }
+    }
 }
 impl Work {
     pub(crate) fn clear_answer(&mut self, arena: &FragmentArena) {
@@ -297,6 +376,9 @@ impl Work {
         }
     }
     fn retire_one(&mut self, arena: &FragmentArena) -> bool {
+        if let Some(posting) = self.posting.take() {
+            posting.close(arena);
+        }
         if self
             .stack
             .last_mut()
@@ -310,11 +392,8 @@ impl Work {
             }
             return false;
         }
-        if let Some(diff) = &mut self.diff {
-            if !diff.retire_one() {
-                return false;
-            }
-            self.diff = None
+        if self.diff.take().is_some() {
+            return false;
         }
         self.clear_answer(arena);
         if let Some(root) = self.root.take() {
@@ -326,17 +405,41 @@ impl Work {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use = "a tree can defer or refuse a write"]
 pub enum WriteDisposition {
+    /// The write has run: the tree holds it, and no layout is in flight.
     Applied,
+    /// The write has not run. It waits, behind those queued before it: for the layout
+    /// in flight to finish, for the batch that layout is applying, or, where more are
+    /// queued than one call applies, for the calls that follow. `queued_writes` counts
+    /// it until a call applies it.
     Queued,
     ReadOnly,
 }
-type Write<T> = Box<dyn FnOnce(&mut T)>;
+pub(crate) type Write<T> = Box<dyn FnOnce(&mut T)>;
+/// The queued writes one call applies, and the removed boxes it forgets, at most,
+/// whatever the call's budget: a queue of any length is applied a bounded part a call
+/// (LLP 1186 §3.3).
+const WRITES_A_CALL: usize = 64;
 pub struct LayoutJob<T: LayoutTree = SimpleTree> {
     pub(crate) tree: T,
     pub(crate) registry: SolverRegistry,
     pub(crate) writes: VecDeque<Write<T>>,
+    /// A batch of queued writes is part applied: its turn of the tree is begun and
+    /// some of it, or of the boxes it removed, is left.
+    pub(crate) applying: bool,
     pub(crate) state: JobState,
 }
+
+/// A single-use ticket already delivered by the host. Only a fully checked run
+/// can enter the metric cache or reach its frame.
+#[derive(Debug)]
+pub(crate) struct CheckingShape {
+    ticket: ShapeTicket,
+    index: usize,
+    input: ShapeInput,
+    run: ShapedRun,
+    checked: usize,
+}
+const GLYPHS_PER_CHECK: usize = 1024;
 
 #[derive(Default)]
 pub(crate) struct JobState {
@@ -346,35 +449,30 @@ pub(crate) struct JobState {
     pub(crate) arena: FragmentArena,
     /// A box's answers and what its parent asked it are held apart from their tables,
     /// whose spare room is then a pointer wide.
-    pub(crate) caches: HashMap<NodeKey, Box<NodeCache>>,
-    pub(crate) observed: HashMap<NodeKey, Box<crate::incremental::ObservedNode>>,
-    pub(crate) accepted_roots: HashMap<NodeKey, (SpaceId, Solver, FragmentId)>,
+    pub(crate) caches: crate::pages::Pages<Box<NodeCache>>,
+    pub(crate) accepted_roots: Pages<(SpaceId, Solver, FragmentId)>,
     pub(crate) patched_live: crate::receipt::PatchedLive,
     /// For each node above a patched boundary, how many lie below it.
-    pub(crate) patched_above: HashMap<NodeKey, u32>,
+    pub(crate) patched_above: Pages<u32>,
     pub(crate) txn: crate::incremental::TxnState,
     pub(crate) bookmarks: crate::incremental::Bookmarks,
     pub(crate) pass_serial: u64,
     pub(crate) last_root_run_serial: u64,
-    pub(crate) current: Option<Work>,
-    pub(crate) retired: LinkedList<Work>,
+    pub(crate) current: Option<Box<Work>>,
+    pub(crate) retired: RetiredWork,
     pub(crate) reclaim_next: bool,
     pub(crate) accepted: Option<FragmentId>,
     pub(crate) cancellations: u32,
-    pub(crate) pending: HashMap<ShapeTicket, (usize, ShapeInput)>,
-    pub(crate) shapes: HashMap<Rc<ShapeInput>, Rc<ShapedRun>>,
-    pub(crate) shape_order: VecDeque<Rc<ShapeInput>>,
+    pub(crate) shaping: Option<Box<dyn ShapeStore>>,
 }
 
-impl LayoutJob {
-    /// Start an empty session whose tree is populated by mutation turns.
-    #[inline(never)]
-    pub fn empty(session: u64, generation: u64, registry: SolverRegistry) -> Self {
-        Self::new(session, generation, SimpleTree::default(), registry)
-    }
-}
 impl<T: LayoutTree> LayoutJob<T> {
-    pub fn new(session: u64, generation: u64, mut tree: T, registry: SolverRegistry) -> Self {
+    pub(crate) fn new(
+        session: u64,
+        generation: u64,
+        mut tree: T,
+        registry: SolverRegistry,
+    ) -> Self {
         if let Some(edits) = tree.mutations() {
             edits.removed_nodes();
         }
@@ -382,12 +480,20 @@ impl<T: LayoutTree> LayoutJob<T> {
             tree,
             registry,
             writes: VecDeque::new(),
+            applying: false,
             state: JobState::new(session, generation),
         }
     }
     pub fn arena(&self) -> &FragmentArena {
         &self.state.arena
     }
+    /// The tree as the writes applied so far leave it. Between two calls that apply
+    /// one batch it holds the batch's oldest writes and not the rest: a prefix of the
+    /// batch, a whole number of writes in the order queued, `WRITES_A_CALL` more a
+    /// call. That is by design, since the job owns the tree its host reads and a
+    /// write is its host's code. `queued_writes` is nonzero until the last of them is
+    /// applied, no root is asked over a part-applied batch and no poll answers `Done`
+    /// over one.
     pub fn tree(&self) -> &T {
         &self.tree
     }
@@ -397,6 +503,11 @@ impl<T: LayoutTree> LayoutJob<T> {
     pub fn consecutive_cancellations(&self) -> u32 {
         self.state.cancellations
     }
+    /// Starts a layout of `node`. The writes queued before this call are applied first,
+    /// one batch, `WRITES_A_CALL` in this call; with more queued the polls apply the
+    /// rest of the batch and then ask the root, and a refusal this call would have
+    /// returned is that poll's. A write that arrives while the batch is applied waits
+    /// behind it and delays the root by nothing.
     pub fn start(
         &mut self,
         node: NodeKey,
@@ -406,21 +517,25 @@ impl<T: LayoutTree> LayoutJob<T> {
         if self.state.current.is_some() {
             return Err(LayoutRefusal::Busy);
         }
-        self.apply_writes();
+        let mut left = self.writes.len();
+        let applied = self.apply_writes(&mut left);
         self.state.serial = self
             .state
             .serial
             .checked_add(1)
             .expect("job counter exhausted");
-        let mut work = Work::default();
-        self.ask(
-            &mut work,
-            Question {
-                solver,
-                node,
-                kind: QuestionKind::Layout(space),
-            },
-        )?;
+        let mut work = self.state.work();
+        let root = Question {
+            solver,
+            node,
+            kind: QuestionKind::Layout(space),
+        };
+        if applied {
+            self.ask(&mut work, root)?;
+        } else {
+            let root = Some(root);
+            work.batch = Some(Box::new(Batch { left, root }));
+        }
         self.state.current = Some(work);
         Ok(())
     }
@@ -428,12 +543,12 @@ impl<T: LayoutTree> LayoutJob<T> {
     /// answer cached for it, at any space, holding what the boundary replaced: the first
     /// question after that retires them all by advancing the node's own epoch.
     fn retire_patched(&mut self, node: NodeKey) -> Epoch {
-        let patched = self.state.observed.get(&node);
+        let patched = self.state.caches.observation(&node);
         if patched.is_some_and(|o| o.has_patched_descendant) {
             self.save_observed_for_txn(node);
             self.state
-                .observed
-                .get_mut(&node)
+                .caches
+                .observation_mut(&node)
                 .unwrap()
                 .has_patched_descendant = false;
             let old_epoch = self.tree.epoch(node);
@@ -552,10 +667,7 @@ impl<T: LayoutTree> LayoutJob<T> {
         let frame = self.registry.frame(&self.tree, &q);
         match frame {
             Ok(mut solver) => {
-                self.state
-                    .caches
-                    .entry(q.node)
-                    .or_insert_with(|| Box::new(NodeCache::new(&self.state.arena, q.node)));
+                self.state.caches.cache_for(&self.state.arena, q.node);
                 let run_serial = if work.record_observations
                     && matches!(input, CacheInput::Box(CacheKind::Layout, _, _))
                 {
@@ -570,7 +682,7 @@ impl<T: LayoutTree> LayoutJob<T> {
                 } else {
                     0
                 };
-                self.state.bookmarks.remove(&q.node);
+                self.state.bookmarks.remove(&self.state.arena, &q.node);
                 self.state.txn.isolated.remove(&q.node);
                 work.stack.push(ActiveFrame {
                     solver_id: q.solver,
@@ -594,7 +706,7 @@ impl<T: LayoutTree> LayoutJob<T> {
     }
     pub fn cancel(&mut self) {
         if let Some(work) = self.state.current.take() {
-            self.state.retired.push_back(work);
+            self.state.retire(work);
             self.state.cancellations = self.state.cancellations.saturating_add(1)
         }
     }
@@ -608,143 +720,150 @@ impl<T: LayoutTree> LayoutJob<T> {
     /// }
     /// ```
     pub fn write(&mut self, edit: impl FnOnce(&mut T) + 'static) -> WriteDisposition {
-        self.state.bookmarks.clear();
+        self.state.bookmarks.clear(&self.state.arena);
         if self.tree.mutations().is_none() {
             return WriteDisposition::ReadOnly;
         }
         self.writes.push_back(Box::new(edit));
-        if self.state.cancellations >= 2
-            && self
-                .state
-                .current
-                .as_ref()
-                .is_some_and(|w| w.requested == w.received)
-        {
+        // A layout holds a write while it applies a batch, whatever led to it, and
+        // after two cancellations while its solvers work.
+        let protected = self.state.cancellations >= 2;
+        if self.state.current.as_ref().is_some_and(|w| {
+            w.batch.is_some() || protected && (w.posting.is_some() || w.requested == w.received)
+        }) {
             return WriteDisposition::Queued;
         }
         self.cancel();
-        self.apply_writes();
-        WriteDisposition::Applied
+        let mut all = self.writes.len();
+        // The answer is this write's own: it was the last queued, so it has run when
+        // none is. Boxes it removed may be left for the calls that follow to forget.
+        self.apply_writes(&mut all);
+        if self.writes.is_empty() {
+            WriteDisposition::Applied
+        } else {
+            WriteDisposition::Queued
+        }
     }
-    fn apply_writes(&mut self) {
-        if !self.writes.is_empty() {
+    /// The writes still queued: those of a batch being applied that no call has
+    /// reached, and those waiting behind it. At 0 the tree holds every write made.
+    pub fn queued_writes(&self) -> usize {
+        self.writes.len()
+    }
+    /// Applies the oldest queued writes, of the `batch` of them a caller counted and has
+    /// still to apply: `WRITES_A_CALL` at most, and forgets as many of the boxes they
+    /// removed. Whether the batch is whole, with none of it left to apply and none of
+    /// its boxes to forget. A batch is one turn of the tree however many calls apply
+    /// it, and a write queued behind it is not touched.
+    pub(crate) fn apply_writes(&mut self, batch: &mut usize) -> bool {
+        if *batch != 0 && !std::mem::replace(&mut self.applying, true) {
             self.tree
                 .mutations()
                 .expect("queued writes require a mutable tree")
                 .begin_turn();
         }
-        for edit in self.writes.drain(..) {
+        for _ in 0..WRITES_A_CALL.min(*batch) {
+            *batch -= 1;
+            let Some(edit) = self.writes.pop_front() else {
+                *batch = 0;
+                break;
+            };
             edit(&mut self.tree)
         }
+        let mut left = *batch != 0;
         if let Some(edits) = self.tree.mutations() {
-            for node in edits.removed_nodes().drain(..) {
+            let removed = edits.removed_nodes();
+            let from = removed.len().saturating_sub(WRITES_A_CALL);
+            for node in removed.drain(from..) {
                 self.state.caches.remove(&node);
-                if let Some(mut obs) = self.state.observed.remove(&node) {
-                    obs.release_all(&self.state.arena);
-                }
             }
+            left |= from != 0;
         }
+        if left {
+            return false;
+        }
+        self.applying = false;
         let tree = &self.tree;
         self.state.arena.evict_column_records(|node| {
             tree.contains(node) && tree.style(node).establishes_columns()
         });
+        true
     }
     pub fn drain_releases(&mut self, limit: usize) -> usize {
         self.state.drain_releases(limit)
     }
-    fn shape(&mut self, w: &mut Work, inputs: Vec<(NodeKey, ShapeInput)>) -> ShapeBatch {
-        let mut batch = ShapeBatch::default();
-        let frame = w.stack.last_mut().unwrap();
-        let shaping = &mut frame.shaping;
-        shaping.clear();
-        w.requested = inputs.len();
-        w.received = 0;
-        for (index, (node, input)) in inputs.into_iter().enumerate() {
-            if !input.request().is_valid() {
-                shaping.push(Err(ShapeFailure::InvalidReply));
-                frame.provisional = Some(EstimateRevision(self.state.serial));
-                w.received += 1;
-                continue;
-            }
-            if let Some(hit) = self.state.shapes.get(&input) {
-                shaping.push(Ok(hit.clone()));
-                w.received += 1;
-                continue;
-            }
-            shaping.push(Err(ShapeFailure::Unavailable));
-            let run_index = w.next_run;
-            w.next_run = w.next_run.checked_add(1).expect("job run index exhausted");
-            let ticket = ShapeTicket {
-                session: self.state.session,
-                generation: self.state.generation,
-                job_id: self.state.serial,
-                node,
-                epoch: self.tree.epoch(node),
-                run_index,
-            };
-            assert!(
-                self.state
-                    .pending
-                    .insert(ticket, (index, input.clone()))
-                    .is_none(),
-                "duplicate run ticket"
-            );
-            batch.requests.push((ticket, input));
-        }
-        batch
-    }
-    pub fn deliver_shaping(
-        &mut self,
-        ticket: ShapeTicket,
-        result: Result<ShapedRun, ShapeFailure>,
-    ) -> Result<(), Stale> {
-        let (idx, input) = self.state.pending.remove(&ticket).ok_or(Stale)?;
-        let result = result.and_then(|run| {
-            if !input.request().accepts(&run) {
-                return Err(ShapeFailure::InvalidReply);
-            }
-            let run = Rc::new(run);
-            if !self.state.shapes.contains_key(&input) {
-                const CAPACITY: usize = 256;
-                if self.state.shape_order.len() == CAPACITY {
-                    let oldest = self.state.shape_order.pop_front().unwrap();
-                    self.state.shapes.remove(&oldest);
-                }
-                let input = Rc::new(input);
-                self.state.shape_order.push_back(input.clone());
-                self.state.shapes.insert(input, run.clone());
-            }
-            Ok(run)
-        });
-        if ticket.job_id != self.state.serial
-            || !self.tree.contains(ticket.node)
-            || self.tree.epoch(ticket.node) != ticket.epoch
-        {
-            return Err(Stale);
-        }
-        let work = self.state.current.as_mut().ok_or(Stale)?;
-        let frame = work.stack.last_mut().unwrap();
-        if result.is_err() {
-            frame.provisional = Some(EstimateRevision(self.state.serial))
-        }
-        frame.shaping[idx] = result;
-        work.received += 1;
-        Ok(())
-    }
-    fn refuse(&mut self, work: Work, error: LayoutRefusal) -> Poll {
-        self.state.retired.push_back(work);
+    fn refuse(&mut self, work: Box<Work>, error: LayoutRefusal) -> Poll {
+        self.state.retire(work);
         Poll::Refused(error)
+    }
+    /// Accepts the layout `work` finished, whose receipt is `receipt`.
+    fn accept(&mut self, mut work: Box<Work>, receipt: LayoutReceipt) -> Poll {
+        let root = work.root.take().unwrap();
+        if let Some(old) = self.state.accepted.replace(root) {
+            self.state.arena.release(old)
+        }
+        work.release = None;
+        drop(work);
+        self.state.cancellations = 0;
+        Poll::Done(AcceptedLayout { root, receipt })
     }
 
     /// While waiting, subsequent polls issue an empty batch. An issued ticket is delivered once.
+    ///
+    /// A poll that answers `Done` has applied every write queued when its layout
+    /// finished: where one call does not apply them all, the polls after it apply the
+    /// rest of that batch and the last of them answers. A poll with no layout in
+    /// flight applies what is queued.
     pub fn step(&mut self, budget: &mut Budget) -> Poll {
         while budget.remaining > 0 {
+            if self
+                .state
+                .shaping
+                .as_ref()
+                .is_some_and(|s| !s.tables().checking.is_empty())
+            {
+                budget.charge(1);
+                self.check_shape();
+                continue;
+            }
             let Some(mut w) = self.state.current.take() else {
-                if budget.charge(1) {
+                let mut all = self.writes.len();
+                let pending = all != 0 || self.applying;
+                if budget.charge(1) && (!pending || self.apply_writes(&mut all)) {
                     self.drain_releases(RELEASE_PER_CHARGE);
                 }
                 return Poll::Yielded;
             };
+            if let Some(batch) = &mut w.batch {
+                budget.charge(1);
+                if self.apply_writes(&mut batch.left) {
+                    match w.batch.take().and_then(|batch| batch.root) {
+                        Some(root) => {
+                            if let Err(e) = self.ask(&mut w, root) {
+                                return self.refuse(w, e);
+                            }
+                        }
+                        None => {
+                            let receipt = w.diff.as_mut().unwrap().kept();
+                            return self.accept(w, receipt);
+                        }
+                    }
+                }
+                // One call applies one part of a queue, whatever budget it has left:
+                // the layout behind a batch goes on in the next poll, where it may
+                // finish and apply a part of the writes behind it.
+                self.state.current = Some(w);
+                return Poll::Yielded;
+            }
+            if w.posting.is_some() {
+                budget.charge(1);
+                if let Some(batch) = self.post(&mut w) {
+                    if !batch.requests.is_empty() {
+                        return self.await_post(w, batch);
+                    }
+                }
+                self.state.current = Some(w);
+                continue;
+            }
             if w.received < w.requested {
                 self.state.current = Some(w);
                 return Poll::NeedsShaping(ShapeBatch::default());
@@ -754,28 +873,32 @@ impl<T: LayoutTree> LayoutJob<T> {
                     unreachable!("root must answer a layout question")
                 };
                 w.root = Some(root);
-                w.diff = Some(ReceiptDiffJob::new(
+                w.diff = Some(Box::new(ReceiptDiffJob::new(
                     &self.state.arena,
                     self.state.accepted,
                     root,
-                ));
+                )));
             }
             if let Some(diff) = &mut w.diff {
                 if let Some(receipt) = diff.step(budget) {
-                    let root = w.root.take().unwrap();
-                    if let Some(old) = self.state.accepted.replace(root) {
-                        self.state.arena.release(old)
+                    // The writes held behind the layout are its last batch. Where this
+                    // call does not apply them all the diff keeps the receipt, and the
+                    // poll that applies the last of them accepts the layout.
+                    let mut left = self.writes.len();
+                    if self.apply_writes(&mut left) {
+                        return self.accept(w, receipt);
                     }
-                    drop(w);
-                    self.state.cancellations = 0;
-                    self.apply_writes();
-                    return Poll::Done(AcceptedLayout { root, receipt });
+                    diff.keep(receipt);
+                    w.batch = Some(Box::new(Batch { left, root: None }));
+                    self.state.current = Some(w);
+                    return Poll::Yielded;
                 }
                 self.state.current = Some(w);
                 return Poll::Yielded;
             }
             if self.state.reclaim_next
-                && (!self.state.retired.is_empty() || !self.state.arena.release_queue().is_empty())
+                && (!self.state.retired.borrow().is_empty()
+                    || !self.state.arena.release_queue().is_empty())
             {
                 budget.charge(1);
                 self.drain_releases(RELEASE_PER_CHARGE);
@@ -784,31 +907,9 @@ impl<T: LayoutTree> LayoutJob<T> {
                 continue;
             }
             self.state.reclaim_next = true;
-            let frame = w.stack.last_mut().unwrap();
-            let key = match frame.input {
-                CacheInput::Box(_, s, e) => Some((s, e)),
-                _ => None,
-            };
-            let proof = match w.answer {
-                Some(Ok(FrameAnswer::Layout(id))) => Some(self.state.arena.get(id).proof),
-                _ => None,
-            };
-            let mut ctx = StepContext {
-                prior: None,
-                tree: &self.tree,
-                arena: &self.state.arena,
-                node: frame.node,
-                key,
-                child: w.answer,
-                child_proof: proof,
-                provisional: frame.provisional,
-                shaping: &frame.shaping,
-            };
-            let remaining = budget.remaining;
-            let next = frame.solver.step(&mut ctx, budget);
-            if remaining == budget.remaining {
-                budget.charge(1);
-            }
+            self.state.current = Some(w);
+            let next = self.state.step_frame(&self.tree, budget);
+            let mut w = self.state.current.take().unwrap();
             match next {
                 FrameStep::Continue => {}
                 FrameStep::Ask(q) => {
@@ -823,19 +924,19 @@ impl<T: LayoutTree> LayoutJob<T> {
                 }
                 FrameStep::Refuse(error) => return self.refuse(w, error),
                 FrameStep::Shape(inputs) => {
-                    let batch = self.shape(&mut w, inputs);
-                    if !batch.requests.is_empty() {
-                        self.state.current = Some(w);
-                        if !self.writes.is_empty() {
-                            self.cancel();
-                            self.apply_writes();
+                    self.start_post(&mut w, inputs);
+                    if let Some(batch) = self.post(&mut w) {
+                        if !batch.requests.is_empty() {
+                            return self.await_post(w, batch);
                         }
-                        return Poll::NeedsShaping(batch);
                     }
                 }
                 FrameStep::Finish(mut answer) => {
                     w.clear_answer(&self.state.arena);
-                    let frame = w.stack.pop().unwrap();
+                    let mut frame = w.stack.pop().unwrap();
+                    self.state
+                        .arena
+                        .retire_values(std::mem::take(&mut frame.shaping));
                     let cache = self.state.caches.get_mut(&frame.node).unwrap();
                     let mut provisional = frame.provisional;
                     match (answer, frame.input) {
@@ -875,12 +976,50 @@ impl<T: LayoutTree> LayoutJob<T> {
         Poll::Yielded
     }
 }
-impl<T: LayoutTree> Drop for LayoutJob<T> {
-    fn drop(&mut self) {
-        self.state.retire_session();
-    }
-}
 impl JobState {
+    pub(crate) fn work(&self) -> Box<Work> {
+        let mut work = Box::<Work>::default();
+        work.release = Some(self.retired.clone());
+        work
+    }
+    pub(crate) fn retire(&self, mut work: Box<Work>) {
+        work.release = None;
+        self.retired.borrow_mut().push_back(work)
+    }
+    /// The job owns the cursor throughout the call. Inlining leaves no extra unwind frame.
+    #[inline(always)]
+    pub(crate) fn step_frame(&mut self, tree: &dyn LayoutTree, budget: &mut Budget) -> FrameStep {
+        let w = self.current.as_mut().unwrap();
+        let frame = w.stack.last_mut().unwrap();
+        let key = match frame.input {
+            CacheInput::Box(_, s, e) => Some((s, e)),
+            _ => None,
+        };
+        let proof = match w.answer {
+            Some(Ok(FrameAnswer::Layout(id))) => Some(self.arena.get(id).proof),
+            _ => None,
+        };
+        let mut ctx = StepContext {
+            prior: w.record_observations.then_some(ChildAnswers {
+                serial: frame.run_serial,
+                caches: &self.caches,
+            }),
+            tree,
+            arena: &self.arena,
+            node: frame.node,
+            key,
+            child: w.answer,
+            child_proof: proof,
+            provisional: frame.provisional,
+            shaping: &frame.shaping,
+        };
+        let remaining = budget.remaining;
+        let next = frame.solver.step(&mut ctx, budget);
+        if remaining == budget.remaining {
+            budget.charge(1);
+        }
+        next
+    }
     fn new(session: u64, generation: u64) -> Self {
         Self {
             session,
@@ -890,37 +1029,17 @@ impl JobState {
     }
     pub fn drain_releases(&mut self, limit: usize) -> usize {
         let mut spent = 0;
+        let mut retired = self.retired.borrow_mut();
         while spent < limit {
-            let Some(work) = self.retired.front_mut() else {
+            let Some(work) = retired.front_mut() else {
                 break;
             };
             if work.retire_one(&self.arena) {
-                self.retired.pop_front();
+                retired.pop_front();
             }
             spent += 1;
         }
         spent + self.arena.release_queue().drain(limit - spent)
-    }
-    fn retire_session(&mut self) {
-        if let Some(work) = self.current.take() {
-            self.retired.push_back(work);
-        }
-        self.txn.clear(&self.arena);
-        if let Some(id) = self.accepted.take() {
-            self.arena.release(id)
-        }
-        for (_, (s, _, f)) in self.accepted_roots.drain() {
-            self.arena.release_space(s);
-            self.arena.release(f);
-        }
-        for (_, (f, _)) in self.patched_live.drain() {
-            self.arena.release(f);
-        }
-        for (_, mut obs) in self.observed.drain() {
-            obs.release_all(&self.arena);
-        }
-        self.caches.clear();
-        while self.drain_releases(RELEASE_PER_CHARGE) > 0 {}
     }
 }
 

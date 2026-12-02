@@ -17,10 +17,13 @@
 //! or given a parent), whose last layout no receipt retired.
 #![forbid(unsafe_code)]
 mod generated;
+#[path = "generated/revalidate.rs"]
+mod validation;
 use exact_layout::*;
 use exact_layout_block::block_factory_without_inline;
 use exact_layout_flex::register_flex;
 use std::{collections::HashMap, fmt::Write, rc::Rc};
+use validation::revalidate;
 
 struct Mono(&'static str);
 
@@ -53,11 +56,18 @@ impl MeasureLeaf for Mono {
     }
 }
 
-fn job() -> LayoutJob {
+/// Removes one box a call at a time, as the driver does; its children, which stay.
+fn remove_one(job: &mut LayoutSession, key: NodeKey) -> Vec<NodeKey> {
+    let children = job.tree().children(key).to_vec();
+    job.txn_remove_begin(key);
+    while !job.txn_remove_step() {}
+    children
+}
+fn job() -> LayoutSession {
     let mut registry = SolverRegistry::new(block_factory_without_inline);
     register_flex(&mut registry);
     registry.register_measured_leaves();
-    LayoutJob::new(1, 1, SimpleTree::default(), registry)
+    LayoutReleases::default().into_job(1, 1, SimpleTree::default(), registry)
 }
 
 fn space(width: i32) -> ConstraintSpace {
@@ -81,7 +91,7 @@ const NEW: usize = 8;
 const TARGETS: [usize; 6] = [ROOT, 1, 2, 3, 5, SIDE];
 
 struct World {
-    job: LayoutJob,
+    job: LayoutSession,
     names: Vec<Option<NodeKey>>,
     width: i32,
     scene: HashMap<SceneKey, SceneRecord>,
@@ -141,7 +151,7 @@ impl World {
             leaves_first_step: false,
         };
         world.layout().expect("the base tree lays out");
-        world.job.commit_txn();
+        assert!(world.job.commit_txn(&mut Budget::new(u32::MAX)));
         world
     }
 
@@ -184,7 +194,7 @@ impl World {
                 (key, space(self.width), solver)
             })
             .collect();
-        let result = self.job.txn_revalidate_roots(&roots, 4096)?;
+        let result = revalidate(&mut self.job, &roots, 4096)?;
         for key in &result.retired {
             self.scene.remove(key);
         }
@@ -370,7 +380,7 @@ impl Turn {
             Step::Remove => {
                 let other = w.live(NEW).or_else(|| w.job.tree().parent(x));
                 let key = other.filter(|_| self.remove_other).unwrap_or(x);
-                w.job.txn_remove_one(key);
+                remove_one(&mut w.job, key);
             }
         }
     }
@@ -446,12 +456,12 @@ fn rolled_back(w: &mut World, turn: Turn, steps: &[Step], laid: u8) -> usize {
             break;
         }
     }
-    let replayed = w.job.rollback_txn();
+    let replayed = w.job.rollback_txn(&mut Budget::new(u32::MAX)).unwrap();
     (w.names, w.width, w.scene) = (names, width, scene);
     if w.leaves_first_step {
         w.job.begin_txn();
         turn.apply(w, steps[0]);
-        w.job.commit_txn();
+        assert!(w.job.commit_txn(&mut Budget::new(u32::MAX)));
     }
     replayed
 }
@@ -521,24 +531,24 @@ fn run(turn: Turn, order: [Step; 4], seeded: Seeded, found: &mut Found) {
         };
         match (kept, fresh) {
             (Err(kept), Err(fresh)) => {
-                w.job.rollback_txn();
+                w.job.rollback_txn(&mut Budget::new(u32::MAX)).unwrap();
                 let alike = format!("{kept:?}") == format!("{fresh:?}");
                 Err(alike
                     .then_some(())
                     .ok_or(format!("refused as {kept:?}, fresh as {fresh:?}")))
             }
             (Err(kept), Ok(_)) => {
-                w.job.rollback_txn();
+                w.job.rollback_txn(&mut Budget::new(u32::MAX)).unwrap();
                 Err(Err(format!("refused as {kept:?}; a fresh job lays it out")))
             }
             (Ok(()), Err(fresh)) => {
-                w.job.commit_txn();
+                assert!(w.job.commit_txn(&mut Budget::new(u32::MAX)));
                 Err(Err(format!(
                     "laid out; a fresh job refuses it as {fresh:?}"
                 )))
             }
             (Ok(()), Ok(fresh)) => {
-                w.job.commit_txn();
+                assert!(w.job.commit_txn(&mut Budget::new(u32::MAX)));
                 Ok((w.frames(), fresh.frames()))
             }
         }
@@ -705,11 +715,11 @@ fn a_rolled_back_turn_takes_back_the_calculations_it_interned() {
     };
     w.job.begin_txn();
     let first = w.job.intern_calc(expression(6.));
-    w.job.rollback_txn();
+    w.job.rollback_txn(&mut Budget::new(u32::MAX)).unwrap();
     assert_eq!(w.job.state_text(), before);
     w.job.begin_txn();
     let next = w.job.intern_calc(expression(7.));
-    w.job.commit_txn();
+    assert!(w.job.commit_txn(&mut Budget::new(u32::MAX)));
     assert_eq!((first, next), (CalcId(0), CalcId(0)));
 }
 
@@ -739,9 +749,48 @@ fn a_revalidation_refused_part_way_leaves_no_reference_behind() {
         let refusing: Rc<dyn MeasureLeaf> = Rc::new(Refusing(Mono("cccc cccc")));
         w.job.txn_set_leaf(leaf, Some(refusing));
         assert!(w.layout().is_err(), "the layout question is refused");
-        w.job.rollback_txn();
+        w.job.rollback_txn(&mut Budget::new(u32::MAX)).unwrap();
         let after = w.job.state_text();
         assert!(after == before, "{}", first_difference(&before, &after));
+    }
+}
+
+#[test]
+fn abandoning_each_revalidation_checkpoint_restores_the_accepted_job() {
+    for limit in 0.. {
+        let mut w = World::base();
+        let before = w.job.state_text();
+        let root = w.names[0].unwrap();
+        let leaf = w.names[5].unwrap();
+        w.job.begin_txn();
+        w.job
+            .txn_set_leaf(leaf, Some(Rc::new(Mono("a longer replacement"))));
+        let roots = [(root, space(120), Solver::Flex)];
+        let slices = LayoutCheckpoints::default();
+        let done = {
+            let mut work = std::pin::pin!(w.job.txn_revalidate_roots(&roots, &slices));
+            let mut done = false;
+            for _ in 0..limit {
+                if let std::task::Poll::Ready(result) =
+                    slices.poll(work.as_mut(), &mut Budget::new(1))
+                {
+                    result.unwrap();
+                    done = true;
+                    break;
+                }
+            }
+            done
+        };
+        while w.job.rollback_txn(&mut Budget::new(1)).is_none() {}
+        let after = w.job.state_text();
+        assert!(
+            before == after,
+            "checkpoint {limit}: {}",
+            first_difference(&before, &after)
+        );
+        if done {
+            break;
+        }
     }
 }
 

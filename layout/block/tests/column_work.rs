@@ -6,7 +6,7 @@ use common::{block, px, sized, space};
 use exact_layout::*;
 use std::{num::NonZeroU16, time::Instant};
 
-fn fixture(n: u16) -> (LayoutJob, NodeKey, NodeKey) {
+fn fixture(n: u16) -> (LayoutSession, NodeKey, NodeKey) {
     let mut tree = SimpleTree::default();
     let mut style = sized(400., 9.);
     style.column_style_mut().count = NonZeroU16::new(n);
@@ -26,7 +26,11 @@ fn fixture(n: u16) -> (LayoutJob, NodeKey, NodeKey) {
     }
     let mut registry = common::registry();
     exact_layout_columns::register_columns(&mut registry);
-    (LayoutJob::new(1, 1, tree, registry), root, center.unwrap())
+    (
+        LayoutReleases::default().into_job(1, 1, tree, registry),
+        root,
+        center.unwrap(),
+    )
 }
 
 fn read(job: &mut LayoutJob, root: NodeKey) -> ([u32; 3], AcceptedLayout, u32) {

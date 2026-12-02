@@ -117,6 +117,15 @@ pub(crate) struct Placement {
 }
 
 impl Placement {
+    pub fn retire(&mut self, arena: &FragmentArena) {
+        arena.retire_values(std::mem::take(&mut self.ordered));
+        arena.retire_values(std::mem::take(&mut self.occupied));
+        arena.retire_values(std::mem::take(&mut self.locked_cursor));
+        for coverage in self.coverage.iter_mut().filter_map(Option::take) {
+            arena.retire_values(coverage);
+        }
+    }
+
     pub fn new(
         explicit: [usize; 2],
         flow: GridAutoFlow,

@@ -741,7 +741,8 @@ fn growable_ratio_height_stretches_after_the_line_is_final() {
         tree.insert(Some(root), stretch);
         let mut registry = registry();
         registry.flex = factory;
-        let mut job = LayoutJob::new(1, 1, tree, registry);
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, registry);
         job.start(root, space(100), Solver::Flex).unwrap();
         let id = finish(&mut job, 1).root;
         let root = job.arena().get(id);

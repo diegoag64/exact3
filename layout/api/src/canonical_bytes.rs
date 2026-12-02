@@ -269,3 +269,75 @@ impl CanonicalTree {
         out
     }
 }
+
+impl Encode for usize {
+    fn encode(&self, out: &mut Vec<u8>) {
+        (*self as u64).encode(out)
+    }
+}
+record!(Geometry {
+    size,
+    overflow,
+    scroll,
+    padding,
+    border,
+    lines,
+    baselines
+});
+record!(Placement {
+    parent,
+    offset,
+    ordinal
+});
+record!(SceneRecord {
+    geometry,
+    placement
+});
+impl Encode for ReceiptOp {
+    fn encode(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Insert { key, record } => {
+                out.push(0);
+                key.encode(out);
+                record.encode(out);
+            }
+            Self::Update { key, geometry } => {
+                out.push(1);
+                key.encode(out);
+                geometry.encode(out);
+            }
+            Self::Replace {
+                key,
+                parent,
+                offset,
+            } => {
+                out.push(2);
+                key.encode(out);
+                parent.encode(out);
+                offset.encode(out);
+            }
+            Self::Remove { key } => {
+                out.push(3);
+                key.encode(out);
+            }
+            Self::Reorder { key, ordinal } => {
+                out.push(4);
+                key.encode(out);
+                ordinal.encode(out);
+            }
+        }
+    }
+}
+record!(LayoutReceipt {
+    base_root,
+    new_root,
+    ops
+});
+impl LayoutReceipt {
+    /// Encode both roots and every operation in delivery order.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        self.encode(&mut bytes);
+        bytes
+    }
+}

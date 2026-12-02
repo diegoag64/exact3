@@ -1,5 +1,10 @@
+use crate::fragment::Storage;
 use crate::{FragmentId, LayoutPoint};
-use std::rc::Rc;
+use std::{
+    cell::{Cell, RefCell},
+    hash::{Hash, Hasher},
+    rc::{Rc, Weak},
+};
 
 pub const CHUNK_SIZE: usize = 32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -7,6 +12,67 @@ pub struct PlacedChild {
     pub offset: LayoutPoint,
     pub fragment: FragmentId,
 }
+/// A shared group retains its edges once per arena. A list installed in a
+/// second arena receives its own group for that arena's fragment ids.
+pub(crate) struct Chunk {
+    values: Box<[PlacedChild]>,
+    arena: RefCell<Weak<RefCell<Storage>>>,
+    owners: Cell<usize>,
+}
+
+impl Clone for Chunk {
+    fn clone(&self) -> Self {
+        Self::new(self.values.clone())
+    }
+}
+impl std::fmt::Debug for Chunk {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.values.fmt(f)
+    }
+}
+impl PartialEq for Chunk {
+    fn eq(&self, other: &Self) -> bool {
+        self.values == other.values
+    }
+}
+impl Eq for Chunk {}
+impl Hash for Chunk {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.values.hash(state)
+    }
+}
+impl std::ops::Deref for Chunk {
+    type Target = [PlacedChild];
+    fn deref(&self) -> &Self::Target {
+        &self.values
+    }
+}
+impl Chunk {
+    fn new(values: Box<[PlacedChild]>) -> Self {
+        Self {
+            values,
+            arena: Default::default(),
+            owners: Cell::new(0),
+        }
+    }
+    fn foreign(&self, arena: &Rc<RefCell<Storage>>) -> bool {
+        self.owners.get() != 0 && self.arena.borrow().as_ptr() != Rc::as_ptr(arena)
+    }
+    pub(crate) fn retain(&self, arena: &Rc<RefCell<Storage>>) -> bool {
+        let first = self.owners.get() == 0;
+        if first {
+            *self.arena.borrow_mut() = Rc::downgrade(arena);
+        }
+        self.owners.set(self.owners.get() + 1);
+        first
+    }
+    pub(crate) fn release(&self) -> bool {
+        let n = self.owners.get() - 1;
+        self.owners.set(n);
+        n == 0
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ChildList {
     chunks: Chunks,
@@ -19,11 +85,11 @@ pub struct ChildList {
 enum Chunks {
     #[default]
     Empty,
-    One(Rc<[PlacedChild]>),
-    Many(Rc<Vec<Rc<[PlacedChild]>>>),
+    One(Rc<Chunk>),
+    Many(Rc<Vec<Rc<Chunk>>>),
 }
 impl Chunks {
-    fn all(&self) -> &[Rc<[PlacedChild]>] {
+    fn all(&self) -> &[Rc<Chunk>] {
         match self {
             Self::Empty => &[],
             Self::One(chunk) => std::slice::from_ref(chunk),
@@ -34,10 +100,10 @@ impl Chunks {
 impl FromIterator<PlacedChild> for ChildList {
     fn from_iter<T: IntoIterator<Item = PlacedChild>>(items: T) -> Self {
         let mut iter = items.into_iter().peekable();
-        let mut chunk = || -> Option<Rc<[PlacedChild]>> {
+        let mut chunk = || -> Option<Rc<Chunk>> {
             iter.peek()
                 .is_some()
-                .then(|| iter.by_ref().take(CHUNK_SIZE).collect())
+                .then(|| Rc::new(Chunk::new(iter.by_ref().take(CHUNK_SIZE).collect())))
         };
         let Some(first) = chunk() else {
             return Self::default();
@@ -124,25 +190,40 @@ impl ChildList {
                 Chunks::One(chunk) => chunk,
                 Chunks::Many(chunks) => &mut Rc::make_mut(chunks)[idx / CHUNK_SIZE],
             };
-            Rc::make_mut(chunk)[idx % CHUNK_SIZE] = item;
+            Rc::make_mut(chunk).values[idx % CHUNK_SIZE] = item;
         }
         new
     }
 }
 
 impl ChildList {
-    pub(crate) fn into_directory(self) -> Option<Vec<Rc<[PlacedChild]>>> {
+    pub(crate) fn bind(&mut self, arena: &Rc<RefCell<Storage>>) {
+        if !self.chunks().any(|chunk| chunk.foreign(arena)) {
+            return;
+        }
+        let chunks = match &mut self.chunks {
+            Chunks::Empty => return,
+            Chunks::One(chunk) => std::slice::from_mut(chunk),
+            Chunks::Many(chunks) => Rc::make_mut(chunks).as_mut_slice(),
+        };
+        for chunk in chunks {
+            if chunk.foreign(arena) {
+                *chunk = Rc::new((**chunk).clone());
+            }
+        }
+    }
+    pub(crate) fn into_directory(self) -> Option<Vec<Rc<Chunk>>> {
         match self.chunks {
             Chunks::Empty => Some(vec![]),
             Chunks::One(chunk) => Some(vec![chunk]),
             Chunks::Many(chunks) => Rc::try_unwrap(chunks).ok(),
         }
     }
-    pub(crate) fn chunks(&self) -> impl Iterator<Item = &Rc<[PlacedChild]>> {
+    pub(crate) fn chunks(&self) -> impl Iterator<Item = &Rc<Chunk>> {
         self.chunks.all().iter()
     }
     // When this cursor owns the directory, retire its chunk pointers incrementally too.
-    pub(crate) fn take_last_chunk(&mut self) -> Option<Rc<[PlacedChild]>> {
+    pub(crate) fn take_last_chunk(&mut self) -> Option<Rc<Chunk>> {
         if self.len == 0 {
             return None;
         }

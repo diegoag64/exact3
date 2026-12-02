@@ -9,19 +9,21 @@ fn as_strong(c: C) -> C {
         c
     }
 }
-pub(super) fn resolve(
+pub(super) async fn resolve(
     seq: &[usize],
     types: &[C],
     original: &[C],
     chars: &[char],
     level: u8,
     (eos, initial): (C, C),
+    work: &mut crate::work::Work,
 ) -> Vec<C> {
-    let mut t: Vec<_> = seq.iter().map(|&i| types[i]).collect();
+    let mut t = crate::work::collect(work, seq.iter().map(|&i| types[i])).await;
     // W1–W3 use the original strong class until the European digits resolve.
     let mut prev = initial;
     let mut strong = initial;
     for c in &mut t {
+        charge!(work);
         if *c == NSM {
             *c = if isolate(prev) || prev == PDI {
                 ON
@@ -40,6 +42,7 @@ pub(super) fn resolve(
         }
     }
     for i in 1..t.len().saturating_sub(1) {
+        charge!(work);
         match (t[i - 1], t[i], t[i + 1]) {
             (EN, ES | CS, EN) => t[i] = EN,
             (AN, CS, AN) => t[i] = AN,
@@ -48,12 +51,14 @@ pub(super) fn resolve(
     }
     let mut i = 0;
     while i < t.len() {
+        charge!(work);
         if t[i] != ET {
             i += 1;
             continue;
         }
         let start = i;
         while i < t.len() && t[i] == ET {
+            charge!(work);
             i += 1
         }
         if start > 0 && t[start - 1] == EN || t.get(i) == Some(&EN) {
@@ -62,6 +67,7 @@ pub(super) fn resolve(
     }
     strong = if initial == AL { R } else { initial };
     for c in &mut t {
+        charge!(work);
         match *c {
             ET | CS | ES => *c = ON,
             EN if strong == L => *c = L,
@@ -72,8 +78,9 @@ pub(super) fn resolve(
     let embed = direction(level);
     // N0 visits matched pairs by opening position, including nested pairs.
     let mut stack = vec![];
-    let mut pairs = vec![];
+    let mut pairs = std::collections::BTreeMap::new();
     for (i, &idx) in seq.iter().enumerate() {
+        charge!(work);
         if t[i] != ON {
             continue;
         }
@@ -88,18 +95,19 @@ pub(super) fn resolve(
                 }
                 BidiBracketType::Close => {
                     if let Some(j) = stack.iter().rposition(|&(_, c)| c == canonical(chars[idx])) {
-                        pairs.push((stack[j].0, i));
+                        pairs.insert(stack[j].0, i);
                         stack.truncate(j)
                     }
                 }
             }
         }
     }
-    pairs.sort_unstable();
     let mut cursor = 0;
     let mut preceding = as_strong(if initial == AL { R } else { initial });
     for (open, close) in pairs {
+        charge!(work);
         for &c in &t[cursor..open] {
+            charge!(work);
             if matches!(as_strong(c), R | L) {
                 preceding = as_strong(c)
             }
@@ -107,6 +115,7 @@ pub(super) fn resolve(
         cursor = open;
         let mut enclosed = None;
         for &c in &t[open + 1..close] {
+            charge!(work);
             let c = as_strong(c);
             if c == embed {
                 enclosed = Some(c);
@@ -126,6 +135,7 @@ pub(super) fn resolve(
                 t[pos] = c;
                 let mut j = pos + 1;
                 while j < t.len() && original[seq[j]] == NSM {
+                    charge!(work);
                     t[j] = c;
                     j += 1
                 }
@@ -134,12 +144,14 @@ pub(super) fn resolve(
     }
     i = 0;
     while i < t.len() {
+        charge!(work);
         if !neutral(t[i]) {
             i += 1;
             continue;
         }
         let start = i;
         while i < t.len() && neutral(t[i]) {
+            charge!(work);
             i += 1
         }
         let before = if start > 0 {

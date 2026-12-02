@@ -1,5 +1,7 @@
 //! Unified inline formatting (LLP 1186).
 #![forbid(unsafe_code)]
+#[macro_use]
+mod work;
 pub mod bidi;
 pub mod edit;
 pub mod grapheme;

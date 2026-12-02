@@ -28,7 +28,8 @@ fn main() {
     }
     let mut registry = SolverRegistry::new(exact_layout_block::block_factory);
     exact_layout_columns::register_columns(&mut registry);
-    let mut job = LayoutJob::new(1, 1, tree, registry);
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry);
     let space = ConstraintSpace::root(
         [Available::Definite(px(80)), Available::MaxContent],
         EnvRevision(0),

@@ -4,43 +4,117 @@ use std::collections::HashMap;
 /// Installed by the first inline line. Block flow without inline content
 /// has no line allocator, interner or coordinate translation to link.
 pub(super) trait PendingLines {
-    fn records(&mut self) -> &mut Vec<LineRecord>;
-    fn publish(self: Box<Self>, arena: &FragmentArena) -> LinesId;
+    fn push(&mut self, record: LineRecord);
+    /// The line being written.
+    fn last_mut(&mut self) -> &mut LineRecord;
+    fn publish(&mut self, arena: &FragmentArena, budget: &mut Budget) -> Option<LinesId>;
     fn shift_one(&mut self, line: &mut usize, coordinate: &mut usize, dy: U) -> bool;
+    /// Hands every line still held to the arena, which frees one a step.
+    fn retire(&mut self, arena: &FragmentArena);
 }
+/// The lines of one chunk. A list grows by chunks, so writing a line never moves the
+/// lines before it, and a list of one chunk is published as it stands.
+const LINES_PER_CHUNK: usize = 256;
 /// A block's lines and the hash of what is written of them. A line is
 /// written only while it is the last, and a glyph once written does not
 /// change: what was written is hashed when the lines are next asked for,
 /// so publishing hashes only the last step's. Shifted lines are hashed
-/// again.
+/// again, as they are gathered.
 #[derive(Default)]
 pub(super) struct Pending {
-    records: Vec<LineRecord>,
+    chunks: Vec<Vec<LineRecord>>,
     hash: LinesHash,
+    /// Publication of more than one chunk: the list being filled, and the lines
+    /// still to move into it, 256 a charge.
+    gather: Option<(Vec<LineRecord>, Gathered)>,
+    lookup: Option<LineIntern>,
 }
-impl PendingLines for Pending {
-    fn records(&mut self) -> &mut Vec<LineRecord> {
-        let complete = self.records.len().saturating_sub(1);
-        for record in &self.records[self.hash.lines()..complete] {
+type Gathered = std::iter::Flatten<std::vec::IntoIter<Vec<LineRecord>>>;
+impl Pending {
+    fn len(&self) -> usize {
+        let last = self.chunks.last().map_or(0, Vec::len);
+        self.chunks.len().saturating_sub(1) * LINES_PER_CHUNK + last
+    }
+    /// Hashes what was written since the lines were last asked for.
+    fn written(&mut self) {
+        let complete = self.len().saturating_sub(1);
+        for line in self.hash.lines()..complete {
+            let record = &self.chunks[line / LINES_PER_CHUNK][line % LINES_PER_CHUNK];
             self.hash.add(record);
         }
-        if let Some(last) = self.records.last() {
+        if let Some(last) = self.chunks.last().and_then(|chunk| chunk.last()) {
             self.hash.add_glyphs(last);
         }
-        &mut self.records
     }
-    fn publish(self: Box<Self>, arena: &FragmentArena) -> LinesId {
-        let Pending { records, mut hash } = *self;
-        for record in &records[hash.lines()..] {
-            hash.add(record);
+}
+impl PendingLines for Pending {
+    fn push(&mut self, record: LineRecord) {
+        self.written();
+        match self.chunks.last_mut() {
+            Some(chunk) if chunk.len() < LINES_PER_CHUNK => chunk.push(record),
+            None => self.chunks.push(vec![record]),
+            Some(_) => {
+                let mut chunk = Vec::with_capacity(LINES_PER_CHUNK);
+                chunk.push(record);
+                self.chunks.push(chunk);
+            }
         }
-        arena.intern_hashed_lines(records, &hash)
+    }
+    fn last_mut(&mut self) -> &mut LineRecord {
+        self.written();
+        let chunk = self.chunks.last_mut().expect("a line is being written");
+        chunk.last_mut().expect("a chunk holds a line")
+    }
+    fn publish(&mut self, arena: &FragmentArena, budget: &mut Budget) -> Option<LinesId> {
+        if self.lookup.is_none() {
+            let records = if self.chunks.len() <= 1 && self.gather.is_none() {
+                let records = self.chunks.pop().unwrap_or_default();
+                for record in &records[self.hash.lines().min(records.len())..] {
+                    self.hash.add(record);
+                }
+                records
+            } else {
+                let lines = self.len();
+                let (list, rest) = self.gather.get_or_insert_with(|| {
+                    let rest = std::mem::take(&mut self.chunks).into_iter().flatten();
+                    (Vec::with_capacity(lines), rest)
+                });
+                loop {
+                    if list.len() == list.capacity() {
+                        break;
+                    }
+                    if !budget.charge(1) {
+                        return None;
+                    }
+                    for record in rest.by_ref().take(LINES_PER_CHUNK) {
+                        if list.len() >= self.hash.lines() {
+                            self.hash.add(&record);
+                        }
+                        list.push(record);
+                    }
+                }
+                self.gather.take().unwrap().0
+            };
+            self.lookup = Some(LineIntern::new(records, &self.hash));
+        }
+        arena.poll_lines(self.lookup.as_mut().unwrap(), budget)
+    }
+    fn retire(&mut self, arena: &FragmentArena) {
+        arena.retire_values(std::mem::take(&mut self.chunks).into_iter().flatten());
+        if let Some((list, rest)) = self.gather.take() {
+            arena.retire_values(list);
+            arena.retire_values(rest);
+        }
+        if let Some(records) = self.lookup.take().and_then(LineIntern::into_records) {
+            arena.retire_values(records);
+        }
     }
     fn shift_one(&mut self, index: &mut usize, coordinate: &mut usize, dy: U) -> bool {
         if !self.hash.is_empty() {
             self.hash = LinesHash::default();
         }
-        let Some(line) = self.records.get_mut(*index) else {
+        let chunk = self.chunks.get_mut(*index / LINES_PER_CHUNK);
+        let Some(line) = chunk.and_then(|chunk| chunk.get_mut(*index % LINES_PER_CHUNK)) else {
             return false;
         };
         let i = *coordinate;
@@ -102,38 +176,47 @@ pub(super) struct LineOutput {
 /// is laid out, and its advance stays where it was).
 #[derive(Default)]
 pub(super) struct Shifts {
+    scanned: usize,
+    relative: bool,
     by_box: Vec<LayoutPoint>,
     by_node: HashMap<NodeKey, LayoutPoint>,
 }
 
 impl Shifts {
-    pub fn new(
+    pub fn advance(
+        &mut self,
         f: &BlockFrame,
         ctx: &StepContext<'_>,
         prepared: &Prepared,
-    ) -> Result<Self, UnitDiagnostic> {
+    ) -> Result<bool, UnitDiagnostic> {
         let boxes = &prepared.itemization.boxes;
-        if !boxes
-            .iter()
-            .any(|b| ctx.tree.style(b.node).position == Position::Relative)
-        {
-            return Ok(Self::default());
+        if !self.relative {
+            let end = (self.scanned + 32).min(boxes.len());
+            self.relative = boxes[self.scanned..end]
+                .iter()
+                .any(|b| ctx.tree.style(b.node).position == Position::Relative);
+            self.scanned = end;
+            if !self.relative {
+                return Ok(end == boxes.len());
+            }
+            self.by_box.reserve(boxes.len());
+            self.by_node.reserve(boxes.len());
         }
+        let at = self.by_box.len();
+        let end = (at + 32).min(boxes.len());
         let basis = f.child_percent_basis();
         let writing = ctx.tree.style(ctx.node).writing;
         let calc = ctx.tree.calc_table();
-        let mut by_box: Vec<LayoutPoint> = Vec::with_capacity(boxes.len());
-        let mut by_node = HashMap::new();
-        for b in boxes {
-            let mut shift = b.parent.map_or(LayoutPoint::default(), |p| by_box[p]);
+        for b in &boxes[at..end] {
+            let mut shift = b.parent.map_or(LayoutPoint::default(), |p| self.by_box[p]);
             let style = ctx.tree.style(b.node);
             if style.position == Position::Relative {
                 shift = translate(shift, relative_offset(style.inset, basis, writing, calc)?);
             }
-            by_box.push(shift);
-            by_node.insert(b.node, shift);
+            self.by_box.push(shift);
+            self.by_node.insert(b.node, shift);
         }
-        Ok(Self { by_box, by_node })
+        Ok(end == boxes.len())
     }
 
     fn cell(&self, prepared: &Prepared, cell: usize) -> LayoutPoint {
@@ -204,7 +287,6 @@ impl LineOutput {
         }
         f.lines
             .get_or_insert_with(|| Box::<Pending>::default())
-            .records()
             .push(LineRecord {
                 bytes: line.bytes.clone(),
                 source: line.source.clone(),
@@ -403,7 +485,7 @@ impl LineOutput {
         if !self.out_of_flow.is_empty() {
             self.read_line_places(f, fragments);
         }
-        let record = f.lines.as_mut().unwrap().records().last_mut().unwrap();
+        let record = f.lines.as_mut().unwrap().last_mut();
         let line = &self.line;
         let offset = self.offset;
         let end = (self.glyph + 128).min(line.glyphs.len());
@@ -477,9 +559,7 @@ impl LineOutput {
             f.lines
                 .as_mut()
                 .unwrap()
-                .records()
                 .last_mut()
-                .unwrap()
                 .atomics
                 .push(LineAtomic {
                     node: a.node,

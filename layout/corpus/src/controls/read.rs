@@ -80,7 +80,8 @@ fn counted(
             Ok(Box::new(frame) as Box<dyn SolverFrame>)
         })
     });
-    let mut job = LayoutJob::new(1, 1, tree, registry);
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry);
     let accepted = solve(&mut job, root, solver, paths)?;
     project(&job, accepted, &measured, count)
 }

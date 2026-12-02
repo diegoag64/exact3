@@ -10,11 +10,13 @@ use exact_layout::*;
 use exact_text_tables::line_break_class;
 use std::{ops::Range, task::Poll};
 mod balance;
+mod prepare;
+pub use prepare::Preparation;
 mod hyphen;
 use hyphen::SpacedHyphen;
 mod paint;
 mod pieces;
-pub use balance::{BalancePolicy, BalanceSelector};
+pub use balance::{BalancePolicy, BalanceSearch, BalanceSelector, BalancedLines};
 pub use exact_layout::{fits, FIT_ALLOWANCE};
 pub use hyphen::{following, Following};
 pub type Exclusions<'a> = dyn Fn(LayoutUnit, LayoutUnit) -> Vec<(LayoutUnit, LayoutUnit)> + 'a;
@@ -72,19 +74,31 @@ impl Settings {
         basis: Option<LayoutUnit>,
         calc: Option<&CalcTable>,
     ) -> Result<(), LayoutRefusal> {
+        for (i, style) in styles.iter().enumerate() {
+            self.admit_style(style, i == 0)?;
+        }
+        self.resolve_indent(styles, basis, calc)
+    }
+    fn admit_style(&self, style: &TextStyle, root: bool) -> Result<(), LayoutRefusal> {
         let writing = Writing {
             direction: self.direction,
             ..Default::default()
         };
-        for (i, style) in styles.iter().enumerate() {
-            if let Some(name) = style
-                .properties
-                .as_ref()
-                .and_then(|p| p.unsupported(style, (i == 0).then_some(writing)))
-            {
-                return Err(LayoutRefusal::UnlinkedSolver(name));
-            }
+        if let Some(name) = style
+            .properties
+            .as_ref()
+            .and_then(|p| p.unsupported(style, root.then_some(writing)))
+        {
+            return Err(LayoutRefusal::UnlinkedSolver(name));
         }
+        Ok(())
+    }
+    fn resolve_indent(
+        &mut self,
+        styles: &[TextStyle],
+        basis: Option<LayoutUnit>,
+        calc: Option<&CalcTable>,
+    ) -> Result<(), LayoutRefusal> {
         if let Some(properties) = styles.first().and_then(|s| s.properties.as_ref()) {
             if properties.indent != TextIndent::default() {
                 self.indent = properties.resolve_indent(basis, calc)?;
@@ -167,16 +181,53 @@ pub struct Line {
     pub pieces: Vec<PlacedInline>,
     pub shape_failure: Option<ShapeFailure>,
 }
+/// The partially prepared runs have the same release owner as a completed paragraph.
+#[derive(Clone)]
+pub struct CachedRuns {
+    values: Vec<CachedRun>,
+    releases: Option<exact_layout::FragmentArena>,
+}
+impl<'a> IntoIterator for &'a CachedRuns {
+    type Item = &'a CachedRun;
+    type IntoIter = std::slice::Iter<'a, CachedRun>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.values.iter()
+    }
+}
+impl std::fmt::Debug for CachedRuns {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.values.fmt(f)
+    }
+}
+impl std::ops::Deref for CachedRuns {
+    type Target = Vec<CachedRun>;
+    fn deref(&self) -> &Self::Target {
+        &self.values
+    }
+}
+impl std::ops::DerefMut for CachedRuns {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.values
+    }
+}
+impl Drop for CachedRuns {
+    fn drop(&mut self) {
+        if let Some(arena) = &self.releases {
+            arena.retire_values(std::mem::take(&mut self.values));
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Prepared {
     pub items: Items,
     pub flow: Flow,
-    pub styles: Vec<TextStyle>,
+    pub styles: std::rc::Rc<Vec<TextStyle>>,
     pub bidi: bidi::Paragraph,
     pub breaks: Vec<CssBreak>,
     pub word_segmentations: Vec<Segmentation>,
     pub itemization: Itemization,
-    pub runs: Vec<CachedRun>,
+    pub runs: CachedRuns,
     pub settings: Settings,
     pub shape_failure: Option<ShapeFailure>,
     pub(crate) cluster_starts: Vec<usize>,
@@ -233,329 +284,6 @@ impl Prepared {
     ) -> Result<Self, LayoutRefusal> {
         settings.admit(styles, basis, Some(calc))?;
         Ok(Self::prepare(items, styles, settings, shaper, None))
-    }
-    pub(crate) fn prepare(
-        items: &Items,
-        styles: &[TextStyle],
-        settings: Settings,
-        shaper: &mut dyn Shaper,
-        seed: Option<(&bidi::Checkpoint, BreakState)>,
-    ) -> Self {
-        let flow = whitespace::collapsed(
-            items,
-            styles,
-            settings.applies(PlaceRule::Collapsing),
-            settings.applies(PlaceRule::CollapsedBox),
-        );
-        let mut merged = bidi::resolve("", Some(u8::from(settings.direction == Direction::Rtl)));
-        let mut bases = vec![];
-        for part in flow.text.split_inclusive(|c| {
-            crate::linebreak::mandatory(line_break_class(c))
-                || exact_text_tables::bidi_class(c) == exact_text_tables::BidiClass::B
-        }) {
-            let offset = flow.byte(bases.len());
-            let style = &styles[0];
-            let base = (style.unicode_bidi != UnicodeBidi::Plaintext).then_some(merged.base);
-            let (open, close) = if matches!(
-                style.unicode_bidi,
-                UnicodeBidi::BidiOverride | UnicodeBidi::IsolateOverride
-            ) {
-                bidi::controls(UnicodeBidi::BidiOverride, settings.direction)
-            } else {
-                ("", "")
-            };
-            let wrapped = if open.is_empty() {
-                String::new()
-            } else {
-                format!("{open}{part}{close}")
-            };
-            let p = if let Some((checkpoint, _)) = seed.filter(|_| offset == 0) {
-                bidi::resume(part, checkpoint)
-            } else {
-                bidi::resolve(if open.is_empty() { part } else { &wrapped }, base)
-            };
-            let skip = usize::from(!open.is_empty());
-            let r = skip..p.levels.len() - skip;
-            bases.extend(std::iter::repeat_n(p.base, r.len()));
-            merged.levels.extend_from_slice(&p.levels[r.clone()]);
-            merged.original.extend_from_slice(&p.original[r.clone()]);
-            merged.classes.extend_from_slice(&p.classes[r]);
-            merged
-                .checkpoints
-                .extend(p.checkpoints.into_iter().map(|mut c| {
-                    c.byte += offset;
-                    c
-                }));
-        }
-        merged.base = bases.first().copied().unwrap_or(merged.base);
-        let mut itemization = itemize::itemize(&flow, styles, &merged, shaper);
-        let cluster_starts = crate::grapheme::boundaries(&flow.text);
-        let (breaks, word_segmentations) = for_flow(
-            &flow,
-            styles,
-            shaper,
-            &cluster_starts,
-            seed.map(|s| s.1).unwrap_or_default(),
-            [
-                PlaceRule::Wrap,
-                PlaceRule::EndStays,
-                PlaceRule::NewlineRange,
-                PlaceRule::PlaceBetweenSpaces,
-                PlaceRule::SeparatedPlaces,
-            ]
-            .map(|rule| settings.applies(rule)),
-        );
-        let mut runs = vec![];
-        let mut advances = vec![0.; flow.cells.len()];
-        let mut metrics = vec![];
-        let mut tabs = vec![];
-        let mut spaced_hyphens = Vec::new();
-        let mut shape_failure = None;
-        let mut accepted = |result: Result<ShapedRun, ShapeFailure>, font| {
-            result.unwrap_or_else(|error| {
-                shape_failure = Some(error);
-                shaping::empty_run(font)
-            })
-        };
-        for run in &mut itemization.runs {
-            let style = &styles[run.style];
-            let span = flow.index(run.bytes.start)..flow.index(run.bytes.end);
-            let mut shaped = if span.len() == 1
-                && matches!(flow.cells[span.start].kind, ItemKind::EmptyInline { .. })
-            {
-                shaping::empty_run(run.font)
-            } else {
-                accepted(
-                    shaping::isolated(
-                        shaper,
-                        &flow.text,
-                        run,
-                        style,
-                        run.bytes.clone(),
-                        Default::default(),
-                    ),
-                    run.font,
-                )
-            };
-            if span.len() == 1 {
-                match flow.cells[span.start].kind {
-                    ItemKind::AtomicInline { width, .. } => {
-                        advances[span.start] = width.to_f64();
-                        shaped.glyphs = Box::default();
-                    }
-                    ItemKind::ForcedBreak => shaped.glyphs = Box::default(),
-                    ItemKind::Tab => {
-                        // Tab stops are measured in the block container's
-                        // space advance (CSS Text 3 §4.2).
-                        let root = &styles[0];
-                        let mut space = run.clone();
-                        space.bytes = 0..1;
-                        space.style = 0;
-                        if let Some(&(_, font)) =
-                            shaper.fallback(" ", &root.font, root.lang).first()
-                        {
-                            space.font = font;
-                        }
-                        let width = accepted(
-                            shaping::isolated(shaper, " ", &space, root, 0..1, Default::default()),
-                            space.font,
-                        )
-                        .glyphs
-                        .iter()
-                        .map(|g| f64::from(g.advance))
-                        .sum::<f64>();
-                        let interval = match style.properties.as_deref().and_then(|p| p.tab_size) {
-                            Some(exact_layout::TabSize::Length(length)) => length.to_f64(),
-                            Some(exact_layout::TabSize::Spaces(count)) => width * f64::from(count),
-                            None => width * settings.tab_size,
-                        };
-                        tabs.push((
-                            span.start,
-                            TabStop {
-                                interval,
-                                minimum: width * 0.5,
-                            },
-                        ));
-                        shaped.glyphs = Box::default();
-                    }
-                    _ => (),
-                }
-            }
-            for g in &shaped.glyphs {
-                advances[flow.index(g.cluster as usize)] += f64::from(g.advance);
-            }
-            run.font = shaped.font;
-            let m = shaper.metrics(shaped.font);
-            metrics.push(m);
-            runs.push(CachedRun::new(run.clone(), shaped));
-        }
-        let strut = shaper.metrics(styles[0].font.font);
-        let box_fonts = itemization
-            .boxes
-            .iter()
-            .map(|bx| shaper.metrics(styles[bx.style].font.font))
-            .collect();
-        let mut edge_width = vec![(0., 0.); flow.cells.len()];
-        for e in &itemization.edges {
-            let i = flow.index(e.byte);
-            if e.start {
-                if let Some(v) = edge_width.get_mut(i) {
-                    v.0 += e.width
-                }
-            } else if i > 0 {
-                edge_width[i - 1].1 += e.width
-            }
-        }
-        let mut prefix = vec![0.];
-        let mut break_space_items: Vec<Range<usize>> = Vec::new();
-        let mut edge_prefix = if itemization.edges.is_empty() {
-            Vec::new()
-        } else {
-            vec![0.]
-        };
-        let mut removed_edge_prefix = edge_prefix.clone();
-        let mut trim_end = vec![0];
-        let mut trim_start = vec![0; flow.cells.len() + 1];
-        for (i, c) in flow.cells.iter().enumerate() {
-            if c.kind == ItemKind::SoftHyphen
-                && settings.applies(PlaceRule::HyphenBeforeSpace)
-                && whitespace::wraps(styles[c.style].white_space)
-            {
-                if let Some((end, following)) = hyphen::following(&flow, styles, &merged.levels, i)
-                {
-                    let at = runs.partition_point(|r| r.run.bytes.end <= c.byte);
-                    let run = &runs[at].run;
-                    let glyphs = accepted(
-                        shaping::isolated(
-                            shaper,
-                            &flow.text,
-                            run,
-                            &styles[c.style],
-                            c.byte..flow.byte(i + 1),
-                            shaping::Edges {
-                                hyphen: true,
-                                ..Default::default()
-                            },
-                        ),
-                        run.font,
-                    );
-                    let width = glyphs.glyphs.iter().map(|g| f64::from(g.advance)).sum();
-                    spaced_hyphens.push(SpacedHyphen {
-                        cell: i,
-                        end,
-                        following,
-                        width,
-                        glyphs,
-                    });
-                }
-            }
-            advances[i] += edge_width[i].0 + edge_width[i].1;
-            if let Some(&previous) = edge_prefix.last() {
-                edge_prefix.push(previous + edge_width[i].0 + edge_width[i].1);
-                // At a soft wrap, the edges on a collapsible space the line
-                // removes take no part in its fit: a box closed after such a
-                // space may overflow (the pinned browser's closing-edge
-                // controls). At a forced break or the paragraph's end they do.
-                let removed = c.ch == ' '
-                    && whitespace::phase_two(styles[c.style].white_space)
-                        == whitespace::Trailing::Remove;
-                let previous = removed_edge_prefix.last().copied().unwrap_or_default();
-                removed_edge_prefix.push(
-                    previous
-                        + if removed {
-                            edge_width[i].0 + edge_width[i].1
-                        } else {
-                            0.
-                        },
-                );
-            }
-            if matches!(c.kind, ItemKind::Text) {
-                if styles[c.style].white_space == WhiteSpace::BreakSpaces {
-                    match break_space_items.last_mut() {
-                        Some(run)
-                            if run.end == i
-                                && flow.cells[i - 1].kind == ItemKind::Text
-                                && flow.cells[i - 1].style == c.style
-                                && merged.levels[i - 1] == merged.levels[i] =>
-                        {
-                            run.end += 1
-                        }
-                        _ => break_space_items.push(i..i + 1),
-                    }
-                }
-                advances[i] += styles[c.style].letter_spacing.to_f64();
-                if c.ch == ' ' {
-                    advances[i] += styles[c.style].word_spacing.to_f64()
-                }
-            }
-            // A forced ending in the same text item terminates that item.
-            // A separate forced ending leaves the space's soft break intact.
-            if c.kind == ItemKind::ForcedBreak
-                && i > 0
-                && flow.cells[i - 1].ch == ' '
-                && flow.same_text_item(i - 1, i)
-            {
-                if let Some(item) = break_space_items.last_mut().filter(|item| item.end == i) {
-                    item.end += 1;
-                }
-            }
-            prefix.push(prefix[i] + advances[i]);
-            let trailing = whitespace::phase_two(styles[c.style].white_space);
-            let space = matches!(c.ch, ' ' | '\t');
-            // A preserved space hangs even when it carries a box's edge; the
-            // edge is still measured after it (CSS Text 3 §4.1.3).
-            // The border around a blank leaf establishes line height, while
-            // the collapsed leaf still lets a preceding trailing space trim.
-            let trim = match c.kind {
-                ItemKind::EmptyInline { decorated } => {
-                    !decorated
-                        || !c.source.is_empty()
-                            && flow.opening_decorations_at(c.byte).last() == Some(false)
-                }
-                _ => false,
-            } || (space && trailing != whitespace::Trailing::Keep)
-                || (edge_width[i] == (0., 0.) && c.kind == ItemKind::ForcedBreak);
-            trim_end.push(if trim { trim_end[i] } else { i + 1 });
-        }
-        trim_start[flow.cells.len()] = flow.cells.len();
-        // A line's leading collapsible spaces are removed past any
-        // out-of-flow place before or among them: the place is no content
-        // of the line, and its own style is not read.
-        for (i, c) in flow.cells.iter().enumerate().rev() {
-            let space = c.ch == ' ' && whitespace::collapses(styles[c.style].white_space);
-            let place = c.kind.place() && settings.applies(PlaceRule::LeadingTrim);
-            trim_start[i] = if (space || place) && edge_width[i] == (0., 0.) {
-                trim_start[i + 1]
-            } else {
-                i
-            }
-        }
-        Self {
-            cluster_starts,
-            word_segmentations,
-            items: items.clone(),
-            flow,
-            styles: styles.to_vec(),
-            bidi: merged,
-            breaks,
-            itemization,
-            runs,
-            settings,
-            shape_failure,
-            prefix,
-            break_space_items,
-            spaced_hyphens,
-            tabs,
-            trim_end,
-            trim_start,
-            edge_width,
-            edge_prefix,
-            removed_edge_prefix,
-            metrics,
-            box_fonts,
-            bases,
-            strut,
-        }
     }
     fn spaced_hyphen(&self, start: usize, end: usize) -> Option<&SpacedHyphen> {
         let at = self.spaced_hyphens.partition_point(|h| h.end < end);
@@ -1085,11 +813,18 @@ impl LineJob {
             if !fits && p.after_hanging_space(end) {
                 continue;
             }
-            if b.kind == BreakKind::Emergency {
-                scan.emergency.push(i)
+            // A line's candidates are few. A list that has filled 256 places is a line
+            // as long as its paragraph: it takes a place for every break left, once, so
+            // a candidate found moves none before it.
+            let found = if b.kind == BreakKind::Emergency {
+                &mut scan.emergency
             } else {
-                scan.regular.push(i)
+                &mut scan.regular
+            };
+            if found.len() == found.capacity() && found.len() >= 256 {
+                found.reserve_exact(p.breaks.len() - i);
             }
+            found.push(i);
             if !fits || matches!(b.kind, BreakKind::Forced | BreakKind::End) {
                 break !fits
                     && b.kind == BreakKind::Forced

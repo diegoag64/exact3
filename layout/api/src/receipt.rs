@@ -1,7 +1,7 @@
 //! A scene transition between two immutable roots in the same arena.
 use crate::*;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BinaryHeap, HashMap},
     rc::Rc,
 };
 pub type SceneKey = (NodeKey, u32);
@@ -104,24 +104,63 @@ impl Children {
 /// The boundaries patched since the fragments being compared were made: the live
 /// fragment of each, and for each node above one how many lie below it. Lent by the
 /// job for one comparison, so a comparison costs what it visits, not what is patched.
-struct DiffOverrides {
-    live: PatchedLive,
-    above: HashMap<NodeKey, u32>,
-    consumed: Vec<NodeKey>,
+struct DiffOverrides<'a> {
+    live: &'a PatchedLive,
+    above: &'a Pages<u32>,
+    consumed: &'a mut Vec<NodeKey>,
 }
-pub(crate) type PatchedLive = HashMap<NodeKey, (FragmentId, Vec<NodeKey>)>;
+pub(crate) type PatchedLive = Pages<(FragmentId, Vec<NodeKey>)>;
+/// Growing the receipt moves at most a chunk. Once its length is known, each
+/// remaining charge copies one chunk into the flat public receipt.
+#[derive(Default)]
+struct Operations {
+    chunks: Vec<Vec<ReceiptOp>>,
+    tail: Vec<ReceiptOp>,
+    collected: Vec<ReceiptOp>,
+    next: usize,
+}
+impl Operations {
+    const CHUNK: usize = 128;
+
+    fn push(&mut self, op: ReceiptOp) {
+        if self.tail.len() == Self::CHUNK {
+            self.chunks.push(std::mem::replace(
+                &mut self.tail,
+                Vec::with_capacity(Self::CHUNK),
+            ));
+        }
+        self.tail.push(op);
+    }
+
+    fn collect_one(&mut self) -> Option<Vec<ReceiptOp>> {
+        if self.chunks.is_empty() {
+            return Some(std::mem::take(&mut self.tail));
+        }
+        if self.next == 0 {
+            self.collected
+                .reserve_exact(self.chunks.len() * Self::CHUNK + self.tail.len());
+        }
+        if let Some(chunk) = self.chunks.get_mut(self.next) {
+            self.collected.append(&mut std::mem::take(chunk));
+            self.next += 1;
+            return None;
+        }
+        self.collected.append(&mut self.tail);
+        Some(std::mem::take(&mut self.collected))
+    }
+}
+
 pub struct ReceiptDiffJob {
     arena: FragmentArena,
     base: Option<FragmentId>,
     root: FragmentId,
-    ops: Vec<ReceiptOp>,
+    ops: Operations,
     initial: Option<Pair>,
     lists: Vec<Children>,
-    unmatched: HashMap<SceneKey, Pair>,
+    unmatched: Pages<Pair>,
     // Parents are allocated after their children. Expand unmatched parents first so a
     // reparented subtree can meet its other incoming edge before either side walks it.
-    by_id: BTreeMap<FragmentId, SceneKey>,
-    overrides: Option<DiffOverrides>,
+    by_id: BinaryHeap<(FragmentId, SceneKey)>,
     finished: bool,
 }
 impl ReceiptDiffJob {
@@ -138,66 +177,55 @@ impl ReceiptDiffJob {
             arena: arena.clone(),
             base,
             root,
-            ops: vec![],
+            ops: Operations::default(),
             initial: Some(Pair {
                 old: base.map(visit),
                 new: Some(visit(root)),
             }),
             lists: vec![],
-            unmatched: HashMap::new(),
-            by_id: BTreeMap::new(),
-            overrides: None,
+            unmatched: Pages::default(),
+            by_id: BinaryHeap::new(),
             finished: false,
         }
     }
-    /// Compare with the patched boundaries standing in for their stale fragments. The
-    /// two maps are taken for the comparison and put back; the boundaries the
-    /// comparison met are returned.
-    pub(crate) fn diff_with_patches(
+    /// Compare against the current boundary replacements, borrowing them in place.
+    pub(crate) async fn diff_with_patches(
         arena: &FragmentArena,
         base: Option<FragmentId>,
         root: FragmentId,
-        live: &mut PatchedLive,
-        above: &mut HashMap<NodeKey, u32>,
+        live: &PatchedLive,
+        above: &Pages<u32>,
+        slices: &LayoutCheckpoints,
     ) -> (LayoutReceipt, Vec<NodeKey>) {
-        let mut job = Self::new(arena, base, root);
-        if !live.is_empty() {
-            job.overrides = Some(DiffOverrides {
-                live: std::mem::take(live),
-                above: std::mem::take(above),
-                consumed: Vec::new(),
-            });
-        }
-        let receipt = loop {
-            if let Some(r) = job.step(&mut Budget::new(1024)) {
-                break r;
-            }
-        };
-        let Some(lent) = job.overrides.take() else {
-            return (receipt, Vec::new());
-        };
-        (*live, *above) = (lent.live, lent.above);
-        (receipt, lent.consumed)
+        let mut diff = Self::new(arena, base, root);
+        let mut consumed = Vec::new();
+        let mut patches = (!live.is_empty()).then_some(DiffOverrides {
+            live,
+            above,
+            consumed: &mut consumed,
+        });
+        let receipt = slices
+            .advance(|budget| diff.step_patched(budget, &mut patches))
+            .await;
+        (receipt, consumed)
     }
-    fn has_patched_descendant(&self, id: FragmentId) -> bool {
-        let Some(ov) = &self.overrides else {
-            return false;
-        };
+
+    fn has_patched_descendant(&self, id: FragmentId, patches: &Option<DiffOverrides<'_>>) -> bool {
+        let Some(ov) = patches else { return false };
         let f = self.arena.get(id);
         ov.above.contains_key(&f.node)
     }
-    fn unmatched(&mut self, visit: Visit, old: bool) {
+    fn unmatched(&mut self, visit: Visit, old: bool, patches: &mut Option<DiffOverrides<'_>>) {
         let k = key(&self.arena.get(visit.id));
         if let Some(mut pair) = self.unmatched.remove(&k) {
-            self.by_id.remove(&pair.old.or(pair.new).unwrap().id);
             if old {
                 pair.old = Some(visit)
             } else {
                 pair.new = Some(visit)
             }
-            self.compare(pair);
+            self.compare(pair, patches);
         } else {
-            self.by_id.insert(visit.id, k);
+            self.by_id.push((visit.id, k));
             self.unmatched.insert(
                 k,
                 if old {
@@ -214,28 +242,33 @@ impl ReceiptDiffJob {
             );
         }
     }
-    fn match_entries(&mut self, old: Option<Visit>, new: Option<Visit>) {
+    fn match_entries(
+        &mut self,
+        old: Option<Visit>,
+        new: Option<Visit>,
+        patches: &mut Option<DiffOverrides<'_>>,
+    ) {
         if self.base.is_none() {
-            self.compare(Pair { old, new });
+            self.compare(Pair { old, new }, patches);
             return;
         }
         if let (Some(a), Some(b)) = (old, new) {
-            if a.id == b.id && a.place == b.place && !self.has_patched_descendant(a.id) {
+            if a.id == b.id && a.place == b.place && !self.has_patched_descendant(a.id, patches) {
                 return;
             }
             if a.id == b.id || key(&self.arena.get(a.id)) == key(&self.arena.get(b.id)) {
-                self.compare(Pair { old, new });
+                self.compare(Pair { old, new }, patches);
                 return;
             }
         }
         if let Some(a) = old {
-            self.unmatched(a, true)
+            self.unmatched(a, true, patches)
         }
         if let Some(b) = new {
-            self.unmatched(b, false)
+            self.unmatched(b, false, patches)
         }
     }
-    fn compare(&mut self, pair: Pair) {
+    fn compare(&mut self, pair: Pair, patches: &mut Option<DiffOverrides<'_>>) {
         let old = pair.old.map(|v| self.arena.get(v.id));
         let new = pair.new.map(|v| self.arena.get(v.id));
         match (pair.old, pair.new) {
@@ -255,7 +288,7 @@ impl ReceiptDiffJob {
                     })
                 }
                 if a.id == b.id {
-                    if !self.has_patched_descendant(a.id) {
+                    if !self.has_patched_descendant(a.id, patches) {
                         return;
                     }
                 } else {
@@ -284,7 +317,7 @@ impl ReceiptDiffJob {
             self.lists.push(Children { old, new, index: 0 })
         }
     }
-    fn advance(&mut self) {
+    fn advance(&mut self, patches: &mut Option<DiffOverrides<'_>>) {
         if let Some(cursor) = self.lists.last_mut() {
             let idx = cursor.index;
             let len = cursor
@@ -295,7 +328,7 @@ impl ReceiptDiffJob {
                 .max()
                 .unwrap();
             let old_has_patch = cursor.old.as_ref().is_some_and(|f| {
-                self.overrides
+                patches
                     .as_ref()
                     .is_some_and(|ov| ov.above.contains_key(&f.node))
             });
@@ -321,7 +354,7 @@ impl ReceiptDiffJob {
             if cursor.index == len {
                 self.lists.pop();
             }
-            if let (Some(visit), Some(ov)) = (&mut a, &mut self.overrides) {
+            if let (Some(visit), Some(ov)) = (&mut a, patches.as_mut()) {
                 let f = self.arena.get(visit.id);
                 if f.index == 0 {
                     if let Some(&(live_id, _)) = ov.live.get(&f.node) {
@@ -330,31 +363,69 @@ impl ReceiptDiffJob {
                     }
                 }
             }
-            self.match_entries(a, b);
+            self.match_entries(a, b, patches);
             return;
         }
-        if let Some((_, k)) = self.by_id.pop_last() {
-            let pair = self.unmatched.remove(&k).unwrap();
-            self.compare(pair)
+        if let Some((id, k)) = self.by_id.pop() {
+            // Its opposite may already have met this edge. Consuming a stale
+            // heap entry costs one visit, just as expanding a live one does.
+            if self
+                .unmatched
+                .get(&k)
+                .is_some_and(|pair| pair.old.or(pair.new).unwrap().id == id)
+            {
+                let pair = self.unmatched.remove(&k).unwrap();
+                self.compare(pair, patches);
+            }
         }
     }
     /// Each charge admits at most 256 entries or fragment visits.
     pub fn step(&mut self, budget: &mut Budget) -> Option<LayoutReceipt> {
+        self.step_patched(budget, &mut None)
+    }
+    /// Takes back the receipt this diff has just returned, for a job that applies the
+    /// writes queued behind its layout before it accepts it: the diff holds the receipt
+    /// as a list it has not finished, and `kept` returns it.
+    pub(crate) fn keep(&mut self, receipt: LayoutReceipt) {
+        self.arena
+            .retire_values(std::mem::take(&mut self.ops.chunks));
+        self.ops.tail = receipt.ops;
+        self.finished = false;
+    }
+    /// The receipt `keep` took back.
+    pub(crate) fn kept(&mut self) -> LayoutReceipt {
+        self.finished = true;
+        LayoutReceipt {
+            base_root: self.base,
+            new_root: self.root,
+            ops: std::mem::take(&mut self.ops.tail),
+        }
+    }
+    fn step_patched(
+        &mut self,
+        budget: &mut Budget,
+        patches: &mut Option<DiffOverrides<'_>>,
+    ) -> Option<LayoutReceipt> {
         if self.finished {
             return None;
         }
         while budget.charge(1) {
             if let Some(pair) = self.initial.take() {
-                self.match_entries(pair.old, pair.new)
+                self.match_entries(pair.old, pair.new, patches)
             }
             for _ in 0..256 {
-                self.advance();
                 if self.lists.is_empty() && self.unmatched.is_empty() {
+                    break;
+                }
+                self.advance(patches);
+            }
+            if self.lists.is_empty() && self.unmatched.is_empty() {
+                if let Some(ops) = self.ops.collect_one() {
                     self.finished = true;
                     return Some(LayoutReceipt {
                         base_root: self.base,
                         new_root: self.root,
-                        ops: std::mem::take(&mut self.ops),
+                        ops,
                     });
                 }
             }
@@ -364,6 +435,12 @@ impl ReceiptDiffJob {
 }
 impl Drop for ReceiptDiffJob {
     fn drop(&mut self) {
+        if !self.finished {
+            self.arena.retire_values(std::mem::take(&mut self.lists));
+            std::mem::take(&mut self.unmatched).retire(&self.arena);
+            self.arena
+                .retire_values(std::mem::take(&mut self.ops.chunks));
+        }
         if let Some(id) = self.base {
             self.arena.release(id)
         }
@@ -443,18 +520,5 @@ pub fn fresh_walk(arena: &FragmentArena, root: FragmentId) -> SceneModel {
     SceneModel {
         root: Some(root),
         records,
-    }
-}
-
-impl ReceiptDiffJob {
-    pub(crate) fn retire_one(&mut self) -> bool {
-        if self.lists.pop().is_some() {
-            return false;
-        }
-        if let Some((_, key)) = self.by_id.pop_last() {
-            self.unmatched.remove(&key);
-            return false;
-        }
-        self.ops.pop().is_none()
     }
 }

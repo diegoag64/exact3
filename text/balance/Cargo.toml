@@ -8,3 +8,4 @@ publish = false
 [dependencies]
 exact-layout-unit = { path = "../../layout/unit" }
 exact-layout = { path = "../../layout/api" }
+exact-text = { path = "../engine" }

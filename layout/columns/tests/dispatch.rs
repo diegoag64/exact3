@@ -1,7 +1,7 @@
 use exact_layout::*;
 use std::num::NonZeroU16;
 
-fn fixture(columns: bool, linked: bool) -> (LayoutJob, NodeKey) {
+fn fixture(columns: bool, linked: bool) -> (LayoutSession, NodeKey) {
     let mut tree = SimpleTree::default();
     let mut style = BoxStyle {
         display: Display::Block,
@@ -27,7 +27,10 @@ fn fixture(columns: bool, linked: bool) -> (LayoutJob, NodeKey) {
     if linked {
         exact_layout_columns::register_columns(&mut registry);
     }
-    (LayoutJob::new(1, 1, tree, registry), root)
+    (
+        LayoutReleases::default().into_job(1, 1, tree, registry),
+        root,
+    )
 }
 
 fn run(job: &mut LayoutJob, root: NodeKey) -> Result<AcceptedLayout, LayoutRefusal> {
@@ -101,7 +104,8 @@ fn an_authored_percentage_gap_equals_its_calc_spelling() {
         }
         let mut registry = SolverRegistry::new(exact_layout_block::block_factory);
         exact_layout_columns::register_columns(&mut registry);
-        let mut job = LayoutJob::new(1, 1, tree, registry);
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, registry);
         let layout = run(&mut job, root).unwrap();
         let fragment = job.arena().get(layout.root);
         let column = |i| fragment.children.get(i).unwrap().offset.x.raw();

@@ -133,7 +133,8 @@ fn a_refused_update_leaves_the_accepted_scroll_geometry() {
         },
     );
     let child = tree.insert(Some(root), sized(100., 120.));
-    let mut job = LayoutJob::new(
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(
         1,
         1,
         tree,
@@ -938,7 +939,8 @@ fn grid_static_alignment_uses_grid_area_only_for_its_own_positioned_boxes() {
                     ];
                 }
                 let item = tree.insert(Some(grid), item);
-                let mut job = LayoutJob::new(1, 1, tree, registry());
+                let releases = LayoutReleases::default();
+                let mut job = releases.job(1, 1, tree, registry());
                 job.start(root, space(150), Solver::Block).unwrap();
                 let id = finish(&mut job, 1).root;
                 let root = job.arena().get(id);
@@ -1136,7 +1138,8 @@ fn right_to_left_origin(seeded: bool) {
                 })
             });
         }
-        let mut job = LayoutJob::new(1, 1, tree, registry);
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, registry);
         job.start(root, constraint, Solver::Block).unwrap();
         let placed = finish(&mut job, 1);
         let scroll = job.arena().get(placed.root).scroll.unwrap();

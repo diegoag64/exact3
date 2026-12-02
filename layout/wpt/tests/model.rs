@@ -775,7 +775,7 @@ impl Build<'_, '_, '_> {
 }
 
 pub struct LaidOut {
-    pub job: LayoutJob,
+    pub job: LayoutSession,
     pub root: FragmentId,
 }
 
@@ -798,7 +798,8 @@ impl Case {
         });
         let root = self.nodes[0];
         let mut shaper = self.shaper;
-        let mut job = LayoutJob::new(1, 1, self.tree, registry);
+        let releases = LayoutReleases::default();
+        let mut job = releases.into_job(1, 1, self.tree, registry);
         let mut space = ConstraintSpace::root(
             VIEWPORT.map(|px| Available::Definite(parity::unit(px))),
             EnvRevision(1),

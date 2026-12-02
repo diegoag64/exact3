@@ -1,6 +1,6 @@
 //! Retained content-box measurements, in logical inline and block order.
 use crate::*;
-use std::{collections::HashMap, rc::Rc};
+use std::rc::Rc;
 
 type U = LayoutUnit;
 const ZERO: U = U::ZERO;
@@ -157,11 +157,12 @@ pub(crate) trait LeafTable {
     fn save(&mut self, node: NodeKey) -> bool;
     fn restore(&mut self, node: NodeKey, was_present: bool);
     fn clear_saved(&mut self, keep: usize);
+    fn retire_saved(&mut self) -> bool;
 }
 
 #[derive(Default)]
 struct MeasuredLeaves {
-    entries: HashMap<NodeKey, Option<Source>>,
+    entries: crate::pages::Pages<Option<Source>>,
     // Posted and awaiting entries in undo order. The job records only membership.
     saved: Vec<Option<Source>>,
 }
@@ -190,6 +191,9 @@ impl LeafTable for MeasuredLeaves {
     fn restore(&mut self, node: NodeKey, was_present: bool) {
         let entry = was_present.then(|| self.saved.pop().expect("saved measured leaf"));
         self.set(node, entry);
+    }
+    fn retire_saved(&mut self) -> bool {
+        self.saved.pop().is_some()
     }
     fn clear_saved(&mut self, keep: usize) {
         if self.saved.capacity() > keep {

@@ -26,11 +26,12 @@ fn layout(
     solver: Solver,
     width: i32,
     advance: f32,
-) -> Result<(LayoutJob, FragmentId), LayoutRefusal> {
+) -> Result<(LayoutSession, FragmentId), LayoutRefusal> {
     let mut registry = SolverRegistry::new(exact_layout_block::block_factory);
     exact_layout_block::register_block(&mut registry);
     exact_layout_flex::register_flex(&mut registry);
-    let mut job = LayoutJob::new(1, 1, tree, registry);
+    let releases = LayoutReleases::default();
+    let mut job = releases.into_job(1, 1, tree, registry);
     let space = ConstraintSpace::root(
         [
             Available::Definite(LayoutUnit::from_raw(width * 64)),

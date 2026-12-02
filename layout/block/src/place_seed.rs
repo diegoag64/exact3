@@ -59,7 +59,8 @@ fn reads(n: usize, interleaved: bool, excess: Option<Excess>) -> (u32, usize) {
             Ok(Box::new(frame) as Box<dyn SolverFrame>)
         })
     });
-    let mut job = LayoutJob::new(1, 1, tree, registry);
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry);
     let available = [
         Available::Definite(U::from_raw(100_000 * 64)),
         Available::MaxContent,
@@ -170,7 +171,8 @@ fn wrapped_reads(n: usize, excess: Option<Excess>) -> (Vec<u32>, usize) {
             Ok(Box::new(frame) as Box<dyn SolverFrame>)
         })
     });
-    let mut job = LayoutJob::new(1, 1, tree, registry);
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry);
     let available = [
         Available::Definite(U::from_raw(100_000 * 64)),
         Available::MaxContent,

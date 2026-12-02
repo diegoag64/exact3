@@ -112,14 +112,25 @@ pub struct DriverStats {
     pub host_measurements: u64,
 }
 
+/// Each poll returns to the core after one layout checkpoint. Pending work
+/// borrows the same driver and emitter until the flush finishes or is abandoned.
+pub type LayoutFlush<'a> =
+    core::pin::Pin<Box<dyn core::future::Future<Output = Result<DriverStats, CoreFault>> + 'a>>;
+
+/// A closing host keeps polling this queue until it reports that storage is empty.
+pub type LayoutRetirement = Box<dyn FnMut() -> bool>;
+
 /// Per-session persistent layout driver. All mutations and flushes between `begin`
 /// and `commit`/`rollback` are transactional (LLP 1190 C5).
 pub trait LayoutDriver: core::any::Any {
+    fn retire(self: Box<Self>) -> LayoutRetirement;
     fn begin(&mut self);
-    fn commit(&mut self);
+    #[must_use]
+    fn commit(&mut self) -> bool;
     /// Undo every mutation and flush since `begin`, in work proportional to what the
     /// turn touched, and return the number of records replayed.
-    fn rollback(&mut self) -> u64;
+    #[must_use]
+    fn rollback(&mut self) -> Option<u64>;
 
     fn mount(
         &mut self,
@@ -131,7 +142,9 @@ pub trait LayoutDriver: core::any::Any {
         root_space: Option<Constraints>,
     ) -> Result<(), CoreFault>;
 
-    fn unmount(&mut self, id: SlotId) -> Result<(), CoreFault>;
+    /// One bounded part of the unmount; whether it is complete. Until it is, the
+    /// caller makes this call again and no other.
+    fn unmount(&mut self, id: SlotId) -> Result<bool, CoreFault>;
 
     /// Move `id` among `parent`'s children to sit immediately before `before` (or at the end).
     fn place_before(
@@ -148,11 +161,11 @@ pub trait LayoutDriver: core::any::Any {
 
     /// Revalidate dirty subtrees and invoke `emit` only for nodes whose settled
     /// geometry changed since the previous flush or commit.
-    fn flush(
-        &mut self,
-        text: &TextSource,
-        emit: &mut dyn FnMut(LayoutDelta) -> Result<(), CoreFault>,
-    ) -> Result<DriverStats, CoreFault>;
+    fn flush<'a>(
+        &'a mut self,
+        text: &'a TextSource,
+        emit: &'a mut dyn FnMut(LayoutDelta) -> Result<(), CoreFault>,
+    ) -> LayoutFlush<'a>;
 }
 
 /// Link-selectable constructor for a session's layout driver.

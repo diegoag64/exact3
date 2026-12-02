@@ -262,7 +262,7 @@ impl SolverFrame for ReadsItsContainingBlock {
 
 /// Block frames link the alignment rules, which a block exporter's
 /// positioned child with `justify-self` asks for.
-fn job(tree: SimpleTree, seeded: bool) -> LayoutJob {
+fn job(tree: SimpleTree, seeded: bool) -> LayoutSession {
     let registry = registry().with_configured_factory(move |q| {
         let frame: Box<dyn SolverFrame> = match q.solver {
             Solver::Block => {
@@ -273,7 +273,7 @@ fn job(tree: SimpleTree, seeded: bool) -> LayoutJob {
         };
         Some(Ok(frame))
     });
-    LayoutJob::new(1, 1, tree, registry)
+    LayoutReleases::default().into_job(1, 1, tree, registry)
 }
 
 #[derive(Default, Debug)]

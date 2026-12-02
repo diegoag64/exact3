@@ -213,7 +213,8 @@ fn lay_out_with(
         );
         tree.set_text(leaf, "text".into());
     }
-    let mut job = LayoutJob::new(1, 1, tree, SolverRegistry::new(factory));
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, SolverRegistry::new(factory));
     let space = ConstraintSpace::root(
         [
             Available::Definite(LayoutUnit::from_raw(160 * 64)),

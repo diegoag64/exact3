@@ -16,7 +16,8 @@ fn paragraph(
     );
     tree.set_text_style(root, style);
     tree.set_text(root, text.into());
-    let mut job = LayoutJob::new(
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(
         0,
         0,
         tree,

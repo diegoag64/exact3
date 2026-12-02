@@ -280,7 +280,8 @@ fn positioned_replaced_auto_width_asks_only_for_the_layout() {
                 registry()
             };
             factories.register_measured_leaves();
-            let mut job = LayoutJob::new(1, 1, tree, factories);
+            let releases = LayoutReleases::default();
+            let mut job = releases.job(1, 1, tree, factories);
             let (first, cold) = measure(&mut job, root, Solver::Block, 500, operation);
             let (again, retained) = measure(&mut job, root, Solver::Block, 500, operation);
             assert_eq!(first, again);
@@ -321,7 +322,8 @@ fn flexed_ratio_cross_uses_the_existing_child_questions() {
             } else {
                 registry()
             };
-            let mut job = LayoutJob::new(1, 1, tree, factories);
+            let releases = LayoutReleases::default();
+            let mut job = releases.job(1, 1, tree, factories);
             let (first, cold) = measure(&mut job, root, Solver::Flex, 500, operation);
             let (again, retained) = measure(&mut job, root, Solver::Flex, 500, operation);
             assert_eq!(first, again);
@@ -396,7 +398,8 @@ fn cyclic_leaf_reads_inline_minimum_once_per_requested_leaf(preferred: bool) {
                 registry()
             };
             factories.register_measured_leaves();
-            let mut job = LayoutJob::new(1, 1, tree, factories);
+            let releases = LayoutReleases::default();
+            let mut job = releases.job(1, 1, tree, factories);
             let (first, cold) = measure(&mut job, root, Solver::Flex, 500, operation);
             let (again, retained) = measure(&mut job, root, Solver::Flex, 500, operation);
             assert_eq!(first, again);
@@ -435,7 +438,8 @@ fn line_overflow_has_constant_work_per_published_line() {
             } else {
                 registry()
             };
-            let mut job = LayoutJob::new(1, 1, tree, factories);
+            let releases = LayoutReleases::default();
+            let mut job = releases.job(1, 1, tree, factories);
             for word in ["x", "y"] {
                 if word == "y" {
                     let edited = text(word);
@@ -486,7 +490,8 @@ fn grid_ratio_column_review_bounds_the_work_of_each_turn() {
             } else {
                 registry()
             };
-            let mut job = LayoutJob::new(1, 1, tree, factories);
+            let releases = LayoutReleases::default();
+            let mut job = releases.job(1, 1, tree, factories);
             for size in [70, 90] {
                 if size == 90 {
                     let first = children[0];
@@ -548,7 +553,8 @@ fn capped_column_work(operation: Operation, align_items: AlignItems) {
             } else {
                 registry()
             };
-            let mut job = LayoutJob::new(1, 1, tree, factories);
+            let releases = LayoutReleases::default();
+            let mut job = releases.job(1, 1, tree, factories);
             for delta in [0, 10] {
                 if delta == 10 {
                     let mut smaller = item.clone();
@@ -644,7 +650,8 @@ fn clearance_floor_uses_only_the_existing_block_questions() {
                 } else {
                     registry()
                 };
-                let mut job = LayoutJob::new(1, 1, tree, factories);
+                let releases = LayoutReleases::default();
+                let mut job = releases.job(1, 1, tree, factories);
                 for edited in [false, true] {
                     if edited {
                         assert_eq!(
@@ -746,7 +753,8 @@ fn intrinsic_growth_limit_work_follows_contributions() {
                 } else {
                     registry()
                 };
-                let mut job = LayoutJob::new(1, 1, tree, factories);
+                let releases = LayoutReleases::default();
+                let mut job = releases.job(1, 1, tree, factories);
                 for edited in [false, true] {
                     if edited {
                         assert_eq!(
@@ -796,7 +804,8 @@ fn block_content_alignment_visits_each_record_once() {
             tree.insert(Some(root), sized(2., 1.));
         }
         let operation = Operation::BlockAlignment;
-        let mut job = LayoutJob::new(1, 1, tree, registry());
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, registry());
         for edited in [false, true] {
             if edited {
                 assert_eq!(
@@ -860,7 +869,8 @@ fn scroll_geometry_visits_two_rectangles_per_in_flow_box() {
                 } else {
                     registry()
                 };
-                let mut job = LayoutJob::new(1, 1, tree, factories);
+                let releases = LayoutReleases::default();
+                let mut job = releases.job(1, 1, tree, factories);
                 for edited in [false, true] {
                     if edited {
                         assert_eq!(
@@ -916,7 +926,8 @@ fn scroll_overflow_visits_each_emitted_line_once() {
             } else {
                 registry()
             };
-            let mut job = LayoutJob::new(1, 1, tree, registry);
+            let releases = LayoutReleases::default();
+            let mut job = releases.job(1, 1, tree, registry);
             for edit in [false, true] {
                 if edit {
                     assert_eq!(
@@ -960,7 +971,8 @@ fn the_standard_clamp_commits_only_the_requested_lines() {
                     exact_layout_block::BlockFrame::new(&question.kind).with_paragraph_clamping(),
                 )))
             });
-            let mut job = LayoutJob::new(1, 1, tree, reg);
+            let releases = LayoutReleases::default();
+            let mut job = releases.job(1, 1, tree, reg);
             let (_, reading) = measure(&mut job, root, Solver::Block, 50, Operation::Lines);
             println!("{n} source lines, limit {limit}, seed {seeded}: {reading:?}");
             assert_eq!(reading.visits <= limit, !seeded);
@@ -1035,7 +1047,8 @@ fn intrinsic_flex_item_bounds_use_the_existing_item_visits() {
             } else {
                 registry()
             };
-            let mut job = LayoutJob::new(1, 1, tree, factories);
+            let releases = LayoutReleases::default();
+            let mut job = releases.job(1, 1, tree, factories);
             let (result, reading) =
                 measure(&mut job, root, Solver::Block, 4096, Operation::FlexColumns);
             let row = job.arena().get(result).children.get(0).unwrap().fragment;

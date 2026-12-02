@@ -47,7 +47,8 @@ fn line_origin_reads_the_published_block_coordinate() {
     );
     tree.set_text(root, "x".into());
     let registry = SolverRegistry::new(exact_layout_block::block_factory);
-    let mut job = LayoutJob::new(1, 1, tree, registry);
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry);
     job.start(root, ConstraintSpace::default(), Solver::Block)
         .unwrap();
     let mut shaper = DeterministicShaper::default();
@@ -323,4 +324,51 @@ fn the_farther_grid_neighbour_after_a_first_difference_is_refused() {
         Turns::losses(id, &previous, &changed),
         [format!("{id} turn 11 #22 content-width (recording unit)")]
     );
+}
+
+#[test]
+fn drawn_recordings_agree_at_every_checkpoint() {
+    let mut count = 0;
+    for records in [
+        include_str!("../../cases/browser_flex.cases"),
+        include_str!("../../cases/browser_columns.cases"),
+        include_str!("../../cases/browser_ratio.cases"),
+        include_str!("../../cases/browser_position.cases"),
+        include_str!("../../cases/browser_replaced.cases"),
+    ] {
+        let cases: Vec<_> = records.lines().filter(|s| s.starts_with('[')).collect();
+        let mut drawn = 0;
+        for i in 0..cases.len() {
+            let case = super::super::corpus::rust_case(cases[(i + cases.len() / 3) % cases.len()]);
+            let run = |slice| {
+                let mut results = Vec::new();
+                let result = layout(
+                    &case,
+                    &case.native,
+                    true,
+                    |r| r,
+                    slice,
+                    |arena, accepted| {
+                        results.push((
+                            canonicalize_fragment_tree(arena, accepted.root).to_bytes(),
+                            accepted.receipt.to_bytes(),
+                        ));
+                    },
+                );
+                (result.err(), results)
+            };
+            let whole = run(u32::MAX);
+            assert!(whole == run(1), "different layout, receipt or refusal");
+            if whole.0.is_none() {
+                assert!(!whole.1.is_empty());
+                drawn += 1;
+                if drawn == 8 {
+                    break;
+                }
+            }
+        }
+        assert!(drawn > 0);
+        count += drawn;
+    }
+    println!("{count} recorded documents agreed at every checkpoint");
 }

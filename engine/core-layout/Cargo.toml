@@ -16,7 +16,9 @@ exact-layout-grid = { path = "../../layout/grid" }
 contract = { path = "../../contract/cli" }
 exact-core-link = { path = "../core-link" }
 exact-core-plan = { path = "../core-plan" }
+exact-layout-columns = { path = "../../layout/columns" }
 exact-plan = { path = "../../plan" }
+libc = "0.2"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_typography)'] }

@@ -311,7 +311,7 @@ fn lay_out(
     let (flex, grid) = (registry.flex, registry.grid);
     let measurements = measurements.cloned();
     let balance = balances(document).then_some(exact_text::lines::BalancePolicy {
-        select: exact_text_balance::select,
+        select: exact_text_balance::search,
         max_lines: BALANCED_LINES,
     });
     let Features {
@@ -426,23 +426,29 @@ fn lay_out(
             }
         }))
     });
-    let mut job = LayoutJob::new(1, 1, tree, registry);
-    let accepted = match solve(&mut job, root, seeds.slices.unwrap_or(SLICES))? {
-        Solved::Done(fragment) => fragment,
-        Solved::Refused(reason) => return Ok(Err(Reading::Refused(format!("{reason:?}")))),
-        Solved::Trapped(reason) => return Ok(Err(Reading::Trapped(reason))),
-    };
-    let paragraphs = crate::lines::paragraphs(job.tree(), &keys);
-    let mut text = crate::lines::owners(document);
-    let emitted = collect(&job, accepted, seeds, &paragraphs, &mut text, document)?;
-    Ok(Ok((
-        emitted,
-        Info {
-            inline,
-            text,
-            columns,
-        },
-    )))
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry);
+    let result = (|| {
+        let accepted = match solve(&mut job, root, seeds.slices.unwrap_or(SLICES))? {
+            Solved::Done(fragment) => fragment,
+            Solved::Refused(reason) => return Ok(Err(Reading::Refused(format!("{reason:?}")))),
+            Solved::Trapped(reason) => return Ok(Err(Reading::Trapped(reason))),
+        };
+        let paragraphs = crate::lines::paragraphs(job.tree(), &keys);
+        let mut text = crate::lines::owners(document);
+        let emitted = collect(&job, accepted, seeds, &paragraphs, &mut text, document)?;
+        Ok(Ok((
+            emitted,
+            Info {
+                inline,
+                text,
+                columns,
+            },
+        )))
+    })();
+    drop(job);
+    while !releases.step(&mut Budget::new(4096)) {}
+    result
 }
 
 #[cfg(all(test, debug_assertions))]

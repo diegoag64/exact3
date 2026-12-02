@@ -386,6 +386,7 @@ impl CoreSession {
         stamp: DedupStamp,
         epoch: u64,
     ) -> Result<T, CoreVerdict> {
+        self.layout_links.poll_retired();
         self.scratch.journal.begin(stamp);
         let mark = self.scratch.mark();
         self.layout.begin(&mut self.layout_links.driver);

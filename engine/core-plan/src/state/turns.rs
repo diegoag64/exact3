@@ -5,6 +5,10 @@ use exact_core::layout_seam::Constraints;
 use exact_core::{CoreSession, SlotId};
 
 impl<const DATA: bool, const SELECT: u16> Session<DATA, SELECT> {
+    /// Take the layout release queue at shutdown, leaving the session ready to drop.
+    pub fn take_layout_retirement(&mut self) -> Option<exact_core::layout_seam::LayoutRetirement> {
+        self.core.take_layout_retirement()
+    }
     /// The reservation bounds for this session's turns.
     pub fn limits(&mut self) -> &mut exact_core::journal::Limits {
         self.core.limits()

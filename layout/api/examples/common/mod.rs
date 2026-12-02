@@ -23,7 +23,8 @@ pub fn registry() -> SolverRegistry {
 
 /// Lays out `root` and prints its size.
 pub fn run(tree: SimpleTree, root: NodeKey, registry: SolverRegistry) {
-    let mut job = LayoutJob::new(1, 1, tree, registry);
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry);
     job.start(root, ConstraintSpace::default(), Solver::Block)
         .unwrap();
     loop {
@@ -37,4 +38,6 @@ pub fn run(tree: SimpleTree, root: NodeKey, registry: SolverRegistry) {
             poll => panic!("unexpected poll: {poll:?}"),
         }
     }
+    drop(job);
+    while !releases.step(&mut Budget::new(64)) {}
 }

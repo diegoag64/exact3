@@ -307,21 +307,41 @@ struct Status {
 }
 /// Resolve one P1 paragraph, including its optional terminal separator. None selects P2/P3.
 pub fn resolve(text: &str, base: Option<u8>) -> Paragraph {
-    resolve_from(text, base, None)
+    crate::work::finish(resolve_steps(text, base, None, &mut Default::default()))
 }
 pub fn resume(text: &str, checkpoint: &Checkpoint) -> Paragraph {
-    resolve_from(text, Some(checkpoint.base), Some(checkpoint.strong))
+    crate::work::finish(resolve_steps(
+        text,
+        None,
+        Some(checkpoint),
+        &mut Default::default(),
+    ))
 }
-fn resolve_from(text: &str, requested: Option<u8>, restart: Option<C>) -> Paragraph {
-    let chars: Vec<char> = text.chars().collect();
-    let original: Vec<_> = chars.iter().copied().map(bidi_class).collect();
-    let mut types = original.clone();
+pub(crate) async fn resolve_steps(
+    text: &str,
+    requested: Option<u8>,
+    seed: Option<&Checkpoint>,
+    work: &mut crate::work::Work,
+) -> Paragraph {
+    let requested = seed.map(|c| c.base).or(requested);
+    let restart = seed.map(|c| c.strong);
+    let mut chars = Vec::with_capacity(text.len());
+    let mut original = Vec::with_capacity(text.len());
+    for ch in text.chars() {
+        charge!(work);
+        chars.push(ch);
+        original.push(bidi_class(ch));
+    }
+    // A table as long as the paragraph takes its room once and is filled or copied a
+    // bounded part a charge (`work::filled`, `work::copied`), so no poll grows with it.
+    let mut types = crate::work::copied(work, &original).await;
     let n = chars.len();
-    let mut mate = vec![None; n];
+    let mut mate = crate::work::filled(work, None, n).await;
     let mut inner: Vec<usize> = vec![];
-    let mut fsi = vec![None; n];
+    let mut fsi = crate::work::filled(work, None, n).await;
     let mut first = None;
     for (i, &c) in original.iter().enumerate() {
+        charge!(work);
         if isolate(c) {
             inner.push(i)
         } else if c == PDI {
@@ -335,18 +355,19 @@ fn resolve_from(text: &str, requested: Option<u8>, restart: Option<C>) -> Paragr
     }
     let base = requested.unwrap_or(u8::from(matches!(first, Some(R | AL))));
     assert!(base <= 1);
-    let mut levels = vec![base; n];
+    let mut levels = crate::work::filled(work, base, n).await;
     let mut stack = vec![Status {
         level: base,
         override_dir: None,
         isolate: false,
     }];
     let (mut overflow_iso, mut overflow_embed, mut valid_iso) = (0, 0, 0);
-    let mut checkpoints = vec![];
+    let mut checkpoints = Vec::with_capacity(if requested.is_some() { n } else { 0 });
     let mut brackets = vec![];
     let mut bracket_overflow = false;
     let mut byte = 0;
     for (i, &c) in original.iter().enumerate() {
+        charge!(work);
         let top = *stack.last().unwrap();
         levels[i] = top.level;
         match c {
@@ -429,10 +450,17 @@ fn resolve_from(text: &str, requested: Option<u8>, restart: Option<C>) -> Paragr
             }
         }
     }
-    let active: Vec<_> = (0..n).filter(|&i| !removed(original[i])).collect();
-    let mut runs: Vec<Range<usize>> = vec![];
-    let mut run_at = vec![0; n];
+    let mut active = Vec::with_capacity(n);
+    for (i, &c) in original.iter().enumerate() {
+        charge!(work);
+        if !removed(c) {
+            active.push(i);
+        }
+    }
+    let mut runs: Vec<Range<usize>> = Vec::with_capacity(active.len());
+    let mut run_at = crate::work::filled(work, 0, n).await;
     for (j, &i) in active.iter().enumerate() {
+        charge!(work);
         if j == 0 || levels[i] != levels[active[j - 1]] {
             runs.push(j..j + 1)
         } else {
@@ -440,13 +468,17 @@ fn resolve_from(text: &str, requested: Option<u8>, restart: Option<C>) -> Paragr
         }
         run_at[i] = runs.len() - 1;
     }
-    let mut visited = vec![false; runs.len()];
-    let mut implicit = levels.clone();
+    let mut visited = crate::work::filled(work, false, runs.len()).await;
+    let mut implicit = crate::work::copied(work, &levels).await;
+    // The runs of one sequence are disjoint from every other's, so one list holds each
+    // in turn.
+    let mut seq = Vec::with_capacity(active.len());
     for k in 0..runs.len() {
+        charge!(work);
         if visited[k] {
             continue;
         }
-        let mut seq = vec![];
+        seq.clear();
         let mut run = k;
         let start = runs[k].start;
         let initial = active[start];
@@ -456,9 +488,10 @@ fn resolve_from(text: &str, requested: Option<u8>, restart: Option<C>) -> Paragr
             base
         }));
         let end = loop {
+            charge!(work);
             visited[run] = true;
             let r = runs[run].clone();
-            seq.extend_from_slice(&active[r.clone()]);
+            crate::work::extend(work, &mut seq, &active[r.clone()]).await;
             let last = active[r.end - 1];
             if let Some(next) = mate[last] {
                 let j = run_at[next];
@@ -489,8 +522,11 @@ fn resolve_from(text: &str, requested: Option<u8>, restart: Option<C>) -> Paragr
             &chars,
             levels[initial],
             (eos, strong),
-        );
+            work,
+        )
+        .await;
         for (&i, c) in seq.iter().zip(classes) {
+            charge!(work);
             types[i] = c;
             implicit[i] += match (levels[i] & 1, c) {
                 (0, R) | (1, L | EN | AN) => 1,
@@ -499,21 +535,25 @@ fn resolve_from(text: &str, requested: Option<u8>, restart: Option<C>) -> Paragr
             }
         }
     }
-    let checkpoints = checkpoints
-        .into_iter()
-        .map(|(i, byte)| Checkpoint {
+    let checkpoints = crate::work::collect(
+        work,
+        checkpoints.into_iter().map(|(i, byte)| Checkpoint {
             byte,
             base,
             strong: original[i],
             level: implicit[i],
             resolved: types[i],
-        })
-        .collect();
-    let levels = implicit
-        .into_iter()
-        .zip(&original)
-        .map(|(v, &c)| (!removed(c)).then_some(v))
-        .collect();
+        }),
+    )
+    .await;
+    let levels = crate::work::collect(
+        work,
+        implicit
+            .into_iter()
+            .zip(&original)
+            .map(|(v, &c)| (!removed(c)).then_some(v)),
+    )
+    .await;
     Paragraph {
         base,
         levels,

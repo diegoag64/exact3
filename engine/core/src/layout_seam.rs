@@ -7,7 +7,8 @@ use points::points;
 pub use points::{MeasurePoints, PointFrame, TextRequest};
 mod session;
 pub use driver::{
-    DriverStats, LayoutDelta, LayoutDriver, LayoutDriverFactory, LayoutRefusalKey, ScrollBounds,
+    DriverStats, LayoutDelta, LayoutDriver, LayoutDriverFactory, LayoutFlush, LayoutRefusalKey,
+    LayoutRetirement, ScrollBounds,
 };
 pub(crate) use session::LayoutLinks;
 pub use session::{SessionInputs, TextSource};
@@ -513,13 +514,17 @@ impl LayoutSeam {
     pub(crate) fn commit(&mut self, driver: &mut Option<Box<dyn LayoutDriver>>) {
         self.needs_flush = false;
         if let Some(d) = driver.as_mut() {
-            d.commit();
+            while !d.commit() {}
         }
     }
     pub(crate) fn rollback(&mut self, driver: &mut Option<Box<dyn LayoutDriver>>) {
         self.needs_flush = false;
         if let Some(d) = driver.as_mut() {
-            let replayed = d.rollback();
+            let replayed = loop {
+                if let Some(n) = d.rollback() {
+                    break n;
+                }
+            };
             #[cfg(debug_assertions)]
             {
                 self.counters.rollback_records_replayed += replayed;
@@ -829,7 +834,7 @@ impl LayoutSeam {
             }
         }
         if let Some(d) = driver.as_mut() {
-            d.unmount(id)?;
+            while !d.unmount(id)? {}
         }
         while let Some(c) = child {
             let row = self.edit(c, j)?;
@@ -980,7 +985,7 @@ impl LayoutSeam {
             return Err(CoreFault::InvalidPlan);
         };
         let rows = &mut self.rows;
-        let stats = driver.flush(&links.text, &mut |delta| {
+        let mut emit = |delta: LayoutDelta| {
             let Some(cur) = rows.get(delta.id) else {
                 return Ok(());
             };
@@ -1015,7 +1020,15 @@ impl LayoutSeam {
                 r.content_baseline = points(delta.first_line).to_bits();
             }
             Ok(())
-        })?;
+        };
+        let mut work = driver.flush(&links.text, &mut emit);
+        let mut cx = core::task::Context::from_waker(core::task::Waker::noop());
+        let stats = loop {
+            if let core::task::Poll::Ready(result) = work.as_mut().poll(&mut cx) {
+                break result?;
+            }
+        };
+
         #[cfg(debug_assertions)]
         {
             self.counters.solver_work += stats.solver_work;
@@ -1047,15 +1060,19 @@ pub(crate) mod tests {
         committed: Vec<(SlotId, i32, Option<i32>)>,
     }
     impl LayoutDriver for MockDriver {
+        fn retire(self: Box<Self>) -> LayoutRetirement {
+            Box::new(|| true)
+        }
         fn begin(&mut self) {
             self.staged = self.committed.clone();
         }
-        fn commit(&mut self) {
+        fn commit(&mut self) -> bool {
             self.committed = self.staged.clone();
+            true
         }
-        fn rollback(&mut self) -> u64 {
+        fn rollback(&mut self) -> Option<u64> {
             self.staged = self.committed.clone();
-            0
+            Some(0)
         }
         fn mount(
             &mut self,
@@ -1072,9 +1089,9 @@ pub(crate) mod tests {
                 .push((id, h, (kind == LayoutKind::Scroll).then_some(border)));
             Ok(())
         }
-        fn unmount(&mut self, id: SlotId) -> Result<(), CoreFault> {
+        fn unmount(&mut self, id: SlotId) -> Result<bool, CoreFault> {
             self.staged.retain(|(k, ..)| *k != id);
-            Ok(())
+            Ok(true)
         }
         fn place_before(
             &mut self,
@@ -1102,33 +1119,35 @@ pub(crate) mod tests {
         fn constrain_root(&mut self, _: SlotId, _: Constraints) -> Result<(), CoreFault> {
             Ok(())
         }
-        fn flush(
-            &mut self,
-            _: &TextSource,
-            emit: &mut dyn FnMut(LayoutDelta) -> Result<(), CoreFault>,
-        ) -> Result<DriverStats, CoreFault> {
-            for &(id, h, border) in &self.staged {
-                emit(LayoutDelta {
-                    id,
-                    rect: Rect {
-                        x: 0,
-                        y: 0,
-                        width: 6400,
-                        height: h,
-                    },
-                    baseline: h,
-                    first_line: 0,
-                    participates: true,
-                    scroll: border.map(|b| ScrollBounds {
-                        left: b,
-                        top: b,
-                        width: 6400 - 2 * b,
-                        height: h - 2 * b,
-                        overflow_bottom: h - b,
-                    }),
-                })?;
-            }
-            Ok(DriverStats::default())
+        fn flush<'a>(
+            &'a mut self,
+            _: &'a TextSource,
+            emit: &'a mut dyn FnMut(LayoutDelta) -> Result<(), CoreFault>,
+        ) -> LayoutFlush<'a> {
+            Box::pin(async move {
+                for &(id, h, border) in &self.staged {
+                    emit(LayoutDelta {
+                        id,
+                        rect: Rect {
+                            x: 0,
+                            y: 0,
+                            width: 6400,
+                            height: h,
+                        },
+                        baseline: h,
+                        first_line: 0,
+                        participates: true,
+                        scroll: border.map(|b| ScrollBounds {
+                            left: b,
+                            top: b,
+                            width: 6400 - 2 * b,
+                            height: h - 2 * b,
+                            overflow_bottom: h - b,
+                        }),
+                    })?;
+                }
+                Ok(DriverStats::default())
+            })
         }
     }
 

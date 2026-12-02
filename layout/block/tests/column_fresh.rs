@@ -61,7 +61,8 @@ fn read_current(job: &mut LayoutJob) -> (Outcome, [u32; 2]) {
 }
 
 fn fresh(tree: SimpleTree, root: NodeKey) -> (Outcome, [u32; 2]) {
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry());
     read(&mut job, root)
 }
 
@@ -337,7 +338,8 @@ fn run(seeds: std::ops::Range<u64>, steps: usize) -> Tally {
     let mut tally = Tally::default();
     for seed in seeds {
         let (tree, root) = build(seed);
-        let mut job = LayoutJob::new(1, 1, tree, registry());
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, registry());
         let _ = read(&mut job, root);
         let mut r = Random(seed ^ 0x5eed);
         let mut history = Vec::new();
@@ -439,7 +441,8 @@ fn edited_equals_fresh(
     edit: fn(&mut SimpleTree, NodeKey),
 ) -> [u32; 2] {
     let (tree, root, node) = make();
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry());
     let (before, _) = read(&mut job, root);
     assert_eq!(job.write(move |t| edit(t, node)), WriteDisposition::Applied);
     let (edited, work) = read(&mut job, root);

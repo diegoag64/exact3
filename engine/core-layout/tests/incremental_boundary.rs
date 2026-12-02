@@ -1,12 +1,15 @@
 //! Subtree relayout boundaries, O(1) selective work at 10,000 rows,
 //! resize-out-and-back soundness, and O(touched) transactional rollback.
 #![forbid(unsafe_code)]
+#[path = "generated/revalidate.rs"]
+mod validation;
 use exact_layout::*;
 use exact_layout_block::{
     block_factory_without_inline, button_fits, configure_button_content, ButtonFrame,
 };
 use exact_layout_flex::register_flex;
 use std::rc::Rc;
+use validation::revalidate;
 
 struct MonospaceLeaf(String);
 
@@ -60,8 +63,8 @@ fn root_space(w: i32, h: i32) -> ConstraintSpace {
     }
 }
 
-fn build_list(n: usize) -> (LayoutJob, NodeKey, Vec<(NodeKey, NodeKey)>) {
-    let mut job = LayoutJob::new(1, 1, SimpleTree::default(), registry());
+fn build_list(n: usize) -> (LayoutSession, NodeKey, Vec<(NodeKey, NodeKey)>) {
+    let mut job = LayoutReleases::default().into_job(1, 1, SimpleTree::default(), registry());
     job.begin_txn();
     let root = job.txn_insert(
         None,
@@ -92,11 +95,14 @@ fn build_list(n: usize) -> (LayoutJob, NodeKey, Vec<(NodeKey, NodeKey)>) {
         job.txn_set_leaf(text, Some(Rc::new(MonospaceLeaf(format!("Note {i}")))));
         rows.push((row, text));
     }
-    let res = job
-        .txn_revalidate_roots(&[(root, root_space(320, 640), Solver::Flex)], 1024)
-        .unwrap();
+    let res = revalidate(
+        &mut job,
+        &[(root, root_space(320, 640), Solver::Flex)],
+        1024,
+    )
+    .unwrap();
     assert_eq!(res.full_roots, 1);
-    job.commit_txn();
+    assert!(job.commit_txn(&mut Budget::new(u32::MAX)));
     (job, root, rows)
 }
 
@@ -111,10 +117,13 @@ fn same_height_row_edit_is_constant_work_at_10_and_10000_rows() {
             target_text,
             Some(Rc::new(MonospaceLeaf(format!("Note {}x", n / 2)))),
         );
-        let res = job
-            .txn_revalidate_roots(&[(root, root_space(320, 640), Solver::Flex)], 1024)
-            .unwrap();
-        job.commit_txn();
+        let res = revalidate(
+            &mut job,
+            &[(root, root_space(320, 640), Solver::Flex)],
+            1024,
+        )
+        .unwrap();
+        assert!(job.commit_txn(&mut Budget::new(u32::MAX)));
         assert_eq!(res.full_roots, 0, "n={n} must not relayout root");
         assert_eq!(
             res.short_circuits, 1,
@@ -136,10 +145,13 @@ fn taller_row_edit_propagates_and_matches_fresh_layout() {
     let long = "x".repeat(60); // 60 * 8 = 480 px > 320 px -> 2 lines (32 px)
     job.begin_txn();
     job.txn_set_leaf(target_text, Some(Rc::new(MonospaceLeaf(long.clone()))));
-    let res = job
-        .txn_revalidate_roots(&[(root, root_space(320, 640), Solver::Flex)], 1024)
-        .unwrap();
-    job.commit_txn();
+    let res = revalidate(
+        &mut job,
+        &[(root, root_space(320, 640), Solver::Flex)],
+        1024,
+    )
+    .unwrap();
+    assert!(job.commit_txn(&mut Budget::new(u32::MAX)));
     assert_eq!(res.full_roots, 1);
     let root_frag = job.arena().get(job.accepted_root().unwrap());
     assert_eq!(root_frag.size.height.raw(), (19 * 16 + 32) * 64);
@@ -152,10 +164,13 @@ fn taller_row_edit_propagates_and_matches_fresh_layout() {
     let (mut fresh, froot, frows) = build_list(20);
     fresh.begin_txn();
     fresh.txn_set_leaf(frows[5].1, Some(Rc::new(MonospaceLeaf(long))));
-    fresh
-        .txn_revalidate_roots(&[(froot, root_space(320, 640), Solver::Flex)], 1024)
-        .unwrap();
-    fresh.commit_txn();
+    revalidate(
+        &mut fresh,
+        &[(froot, root_space(320, 640), Solver::Flex)],
+        1024,
+    )
+    .unwrap();
+    assert!(fresh.commit_txn(&mut Budget::new(u32::MAX)));
     assert_eq!(
         canonicalize_fragment_tree(job.arena(), job.accepted_root().unwrap()),
         canonicalize_fragment_tree(fresh.arena(), fresh.accepted_root().unwrap())
@@ -175,18 +190,25 @@ fn resize_out_and_back_after_boundary_patch_never_reuses_stale_interior() {
             ..Default::default()
         },
     );
-    job.txn_revalidate_roots(&[(root, root_space(320, 640), Solver::Flex)], 1024)
-        .unwrap();
-    job.commit_txn();
+    revalidate(
+        &mut job,
+        &[(root, root_space(320, 640), Solver::Flex)],
+        1024,
+    )
+    .unwrap();
+    assert!(job.commit_txn(&mut Budget::new(u32::MAX)));
 
     // Edit text inside fixed-height row 2 so text wraps to 2 lines (height 32 <= 40).
     let long = "a".repeat(60);
     job.begin_txn();
     job.txn_set_leaf(rows[2].1, Some(Rc::new(MonospaceLeaf(long))));
-    let r = job
-        .txn_revalidate_roots(&[(root, root_space(320, 640), Solver::Flex)], 1024)
-        .unwrap();
-    job.commit_txn();
+    let r = revalidate(
+        &mut job,
+        &[(root, root_space(320, 640), Solver::Flex)],
+        1024,
+    )
+    .unwrap();
+    assert!(job.commit_txn(&mut Budget::new(u32::MAX)));
     assert_eq!(r.full_roots, 0);
     assert_eq!(r.short_circuits, 1);
     let text_frag = job.arena().get(job.accepted_fragment(rows[2].1).unwrap());
@@ -205,11 +227,9 @@ fn resize_out_and_back_after_boundary_patch_never_reuses_stale_interior() {
                 ..Default::default()
             },
         );
-        let res = job
-            .txn_revalidate_roots(&[(root, root_space(w, 640), Solver::Flex)], 1024)
-            .unwrap();
+        let res = revalidate(&mut job, &[(root, root_space(w, 640), Solver::Flex)], 1024).unwrap();
         last_receipts = res.receipts;
-        job.commit_txn();
+        assert!(job.commit_txn(&mut Budget::new(u32::MAX)));
     }
     // Verify the actual accepted root fragment tree has 2-line (32px) height for rows[2].1!
     let root_frag = job.arena().get(job.accepted_root().unwrap());
@@ -240,10 +260,13 @@ fn resize_out_and_back_after_boundary_patch_never_reuses_stale_interior() {
     // Now edit rows[2].1 again at 320px: it must NOT revalidate against stale 200px constraints!
     job.begin_txn();
     job.txn_set_leaf(rows[2].1, Some(Rc::new(MonospaceLeaf("b".repeat(50)))));
-    let res5 = job
-        .txn_revalidate_roots(&[(root, root_space(320, 640), Solver::Flex)], 1024)
-        .unwrap();
-    job.commit_txn();
+    let res5 = revalidate(
+        &mut job,
+        &[(root, root_space(320, 640), Solver::Flex)],
+        1024,
+    )
+    .unwrap();
+    assert!(job.commit_txn(&mut Budget::new(u32::MAX)));
     // 50 chars * 8px = 400px -> 2 lines (32px) at 320px width; stays inside fixed-height row 2!
     assert_eq!(
         res5.full_roots, 0,
@@ -263,11 +286,14 @@ fn rollback_restores_tree_and_avoids_stale_speculative_cache() {
     // Speculative turn that grows row 3, lays out, then rolls back.
     job.begin_txn();
     job.txn_set_leaf(rows[3].1, Some(Rc::new(MonospaceLeaf("z".repeat(80)))));
-    let spec = job
-        .txn_revalidate_roots(&[(root, root_space(320, 640), Solver::Flex)], 1024)
-        .unwrap();
+    let spec = revalidate(
+        &mut job,
+        &[(root, root_space(320, 640), Solver::Flex)],
+        1024,
+    )
+    .unwrap();
     assert_eq!(spec.full_roots, 1);
-    job.rollback_txn();
+    job.rollback_txn(&mut Budget::new(u32::MAX)).unwrap();
 
     assert_eq!(
         canonicalize_fragment_tree(job.arena(), job.accepted_root().unwrap()),
@@ -275,20 +301,26 @@ fn rollback_restores_tree_and_avoids_stale_speculative_cache() {
     );
     // Next empty turn does zero work.
     job.begin_txn();
-    let idle = job
-        .txn_revalidate_roots(&[(root, root_space(320, 640), Solver::Flex)], 1024)
-        .unwrap();
-    job.commit_txn();
+    let idle = revalidate(
+        &mut job,
+        &[(root, root_space(320, 640), Solver::Flex)],
+        1024,
+    )
+    .unwrap();
+    assert!(job.commit_txn(&mut Budget::new(u32::MAX)));
     assert_eq!(idle.spent, 0);
     assert_eq!(idle.full_roots, 0);
 
     // Next real edit computes cleanly with a fresh monotonic epoch.
     job.begin_txn();
     job.txn_set_leaf(rows[3].1, Some(Rc::new(MonospaceLeaf("z".repeat(60)))));
-    let next = job
-        .txn_revalidate_roots(&[(root, root_space(320, 640), Solver::Flex)], 1024)
-        .unwrap();
-    job.commit_txn();
+    let next = revalidate(
+        &mut job,
+        &[(root, root_space(320, 640), Solver::Flex)],
+        1024,
+    )
+    .unwrap();
+    assert!(job.commit_txn(&mut Budget::new(u32::MAX)));
     assert_eq!(next.full_roots, 1);
     let root_frag = job.arena().get(job.accepted_root().unwrap());
     assert_eq!(root_frag.size.height.raw(), (9 * 16 + 32) * 64);
@@ -299,7 +331,8 @@ fn block_text_fills_root_and_fits_inside_button_frame() {
     let mut reg = SolverRegistry::new(block_factory_without_inline);
     reg.register_measured_leaves();
     // Root text (hello shape): fills 320px width, 16px tall.
-    let mut job = LayoutJob::new(1, 1, SimpleTree::default(), reg);
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, SimpleTree::default(), reg);
     job.begin_txn();
     let root = job.txn_insert(
         None,
@@ -310,9 +343,13 @@ fn block_text_fills_root_and_fits_inside_button_frame() {
         },
     );
     job.txn_set_leaf(root, Some(Rc::new(MonospaceLeaf("Hello world".into()))));
-    job.txn_revalidate_roots(&[(root, root_space(320, 640), Solver::Block)], 1024)
-        .unwrap();
-    job.commit_txn();
+    revalidate(
+        &mut job,
+        &[(root, root_space(320, 640), Solver::Block)],
+        1024,
+    )
+    .unwrap();
+    assert!(job.commit_txn(&mut Budget::new(u32::MAX)));
     let f = job.arena().get(job.accepted_root().unwrap());
     assert_eq!(
         (f.size.width.raw(), f.size.height.raw()),
@@ -333,7 +370,8 @@ fn block_text_fills_root_and_fits_inside_button_frame() {
             None
         });
     reg2.register_measured_leaves();
-    let mut job2 = LayoutJob::new(1, 1, SimpleTree::default(), reg2);
+    let releases = LayoutReleases::default();
+    let mut job2 = releases.job(1, 1, SimpleTree::default(), reg2);
     job2.begin_txn();
     let outer = job2.txn_insert(
         None,
@@ -359,9 +397,13 @@ fn block_text_fills_root_and_fits_inside_button_frame() {
         },
     );
     job2.txn_set_leaf(label, Some(Rc::new(MonospaceLeaf("Save".into()))));
-    job2.txn_revalidate_roots(&[(outer, root_space(320, 640), Solver::Block)], 1024)
-        .unwrap();
-    job2.commit_txn();
+    revalidate(
+        &mut job2,
+        &[(outer, root_space(320, 640), Solver::Block)],
+        1024,
+    )
+    .unwrap();
+    assert!(job2.commit_txn(&mut Budget::new(u32::MAX)));
     let btn_frag = job2.arena().get(job2.accepted_fragment(btn).unwrap());
     assert_eq!(
         (btn_frag.size.width.raw(), btn_frag.size.height.raw()),
@@ -371,7 +413,8 @@ fn block_text_fills_root_and_fits_inside_button_frame() {
 
 #[test]
 fn short_circuit_reorder_then_root_relayout_emits_exact_delta() {
-    let mut job = LayoutJob::new(1, 1, SimpleTree::default(), registry());
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, SimpleTree::default(), registry());
     let fixed_box = |h: f32| BoxStyle {
         display: Display::Block,
         size: [LengthValue::Px(64.), LengthValue::Px(h)],
@@ -397,10 +440,13 @@ fn short_circuit_reorder_then_root_relayout_emits_exact_delta() {
     let a = job.txn_insert(Some(list), fixed_box(34.));
     let b = job.txn_insert(Some(list), fixed_box(34.));
     let c = job.txn_insert(Some(list), fixed_box(34.));
-    let res0 = job
-        .txn_revalidate_roots(&[(root, root_space(320, 640), Solver::Flex)], 1024)
-        .unwrap();
-    job.commit_txn();
+    let res0 = revalidate(
+        &mut job,
+        &[(root, root_space(320, 640), Solver::Flex)],
+        1024,
+    )
+    .unwrap();
+    assert!(job.commit_txn(&mut Budget::new(u32::MAX)));
 
     let mut positions: std::collections::HashMap<NodeKey, i32> = std::collections::HashMap::new();
     let apply = |positions: &mut std::collections::HashMap<NodeKey, i32>,
@@ -431,10 +477,13 @@ fn short_circuit_reorder_then_root_relayout_emits_exact_delta() {
     // b moves from y=34 -> y=68.
     job.begin_txn();
     job.txn_reparent(c, list, 0);
-    let res1 = job
-        .txn_revalidate_roots(&[(root, root_space(320, 640), Solver::Flex)], 1024)
-        .unwrap();
-    job.commit_txn();
+    let res1 = revalidate(
+        &mut job,
+        &[(root, root_space(320, 640), Solver::Flex)],
+        1024,
+    )
+    .unwrap();
+    assert!(job.commit_txn(&mut Budget::new(u32::MAX)));
     assert_eq!(res1.full_roots, 0);
     assert_eq!(res1.short_circuits, 1);
     apply(&mut positions, &res1);
@@ -445,10 +494,13 @@ fn short_circuit_reorder_then_root_relayout_emits_exact_delta() {
     job.begin_txn();
     job.txn_reparent(a, list, 2);
     let d = job.txn_insert(Some(list), fixed_box(34.));
-    let res2 = job
-        .txn_revalidate_roots(&[(root, root_space(320, 640), Solver::Flex)], 1024)
-        .unwrap();
-    job.commit_txn();
+    let res2 = revalidate(
+        &mut job,
+        &[(root, root_space(320, 640), Solver::Flex)],
+        1024,
+    )
+    .unwrap();
+    assert!(job.commit_txn(&mut Budget::new(u32::MAX)));
     assert_eq!(res2.full_roots, 1);
     apply(&mut positions, &res2);
     assert_eq!(positions[&c], 0);

@@ -225,7 +225,7 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn scene(n: usize, display: Display) -> (LayoutJob, NodeKey) {
+    pub(crate) fn scene(n: usize, display: Display) -> (LayoutSession, NodeKey) {
         let mut tree = SimpleTree::default();
         let root = tree.insert(
             None,
@@ -244,7 +244,7 @@ pub(crate) mod tests {
                 },
             );
         }
-        let mut job = LayoutJob::new(
+        let mut job = LayoutReleases::default().into_job(
             1,
             1,
             tree,

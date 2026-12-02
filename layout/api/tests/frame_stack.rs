@@ -93,13 +93,17 @@ impl SolverFrame for Parent {
         }
     }
 }
-fn setup() -> (LayoutJob, NodeKey, NodeKey) {
+fn setup() -> (LayoutSession, NodeKey, NodeKey) {
     let mut t = SimpleTree::default();
     let root = t.insert(None, BoxStyle::default());
     let child = t.insert(Some(root), BoxStyle::default());
     let mut registry = SolverRegistry::new(factory);
     registry.flex = factory;
-    (LayoutJob::new(42, 0, t, registry), root, child)
+    (
+        LayoutReleases::default().into_job(42, 0, t, registry),
+        root,
+        child,
+    )
 }
 fn finish(j: &mut LayoutJob) -> FragmentId {
     for _ in 0..64 {
@@ -208,7 +212,8 @@ fn cache_hits_require_the_solver_that_answered_each_question() {
             })
         });
         registry.flex = factory;
-        let mut job = LayoutJob::new(1, 1, tree, registry);
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, registry);
         job.start(root, Default::default(), Solver::Block).unwrap();
         assert!(matches!(
             job.step(&mut Budget::new(64)),
@@ -227,7 +232,8 @@ fn two_tree_stores_answer_the_same_documents_and_charge_the_same_work() {
     fn answer<T: LayoutTree>(tree: T, root: NodeKey) -> (Vec<u8>, u32) {
         let mut registry = SolverRegistry::new(factory);
         registry.flex = factory;
-        let mut job = LayoutJob::new(42, 0, tree, registry);
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(42, 0, tree, registry);
         job.start(root, ConstraintSpace::default(), Solver::Block)
             .unwrap();
         let mut cost = 0;
@@ -253,7 +259,8 @@ fn two_tree_stores_answer_the_same_documents_and_charge_the_same_work() {
         let child = tree.insert(Some(root), BoxStyle::default());
         tree.set_text(child, source.into());
         let pair = |text: &str| Pair::new([root, child], Default::default(), text, tree.turn());
-        let mut immutable = LayoutJob::new(42, 0, pair(source), SolverRegistry::new(factory));
+        let releases = LayoutReleases::default();
+        let mut immutable = releases.job(42, 0, pair(source), SolverRegistry::new(factory));
         assert_eq!(
             immutable.write(|_| panic!("a read-only store was mutated")),
             WriteDisposition::ReadOnly
@@ -266,4 +273,41 @@ fn two_tree_stores_answer_the_same_documents_and_charge_the_same_work() {
             "a store reading a different child string must disagree"
         );
     }
+}
+
+#[test]
+fn dropped_jobs_transfer_their_references_to_the_host_until_its_last_poll() {
+    let releases = LayoutReleases::default();
+    let mut held = Vec::new();
+    for session in 0..2 {
+        let mut tree = SimpleTree::default();
+        tree.insert(None, BoxStyle::default());
+        let root = tree.insert(None, BoxStyle::default());
+        for _ in 0..512 {
+            tree.insert(None, BoxStyle::default());
+        }
+        let mut job = releases.job(session, 1, tree, SolverRegistry::new(factory));
+        job.start(root, ConstraintSpace::default(), Solver::Block)
+            .unwrap();
+        let id = finish(&mut job);
+        // A scene retains one root independently of the job.
+        if session == 0 {
+            job.arena().retain(id);
+        }
+        held.push((job.arena().clone(), id));
+        drop(job);
+    }
+    assert!(!releases.step(&mut Budget::new(0)));
+    assert!(!releases.step(&mut Budget::new(1)));
+    assert!(held.iter().all(|(arena, id)| arena.contains(*id)));
+    let mut polls = 1;
+    while !releases.step(&mut Budget::new(1)) {
+        polls += 1;
+    }
+    assert!(polls > 2);
+    assert_eq!(held[0].0.fragment_count(), 1);
+    assert_eq!(held[1].0.fragment_count(), 0);
+    held[0].0.release(held[0].1);
+    while held[0].0.release_queue().drain(32) != 0 {}
+    assert_eq!(held[0].0.fragment_count(), 0);
 }

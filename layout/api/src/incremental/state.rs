@@ -20,6 +20,7 @@ impl LayoutJob {
             tree,
             registry: _,
             writes,
+            applying,
             state,
         } = self;
         let crate::job::JobState {
@@ -28,7 +29,6 @@ impl LayoutJob {
             serial: _,
             arena,
             caches,
-            observed,
             accepted_roots,
             patched_live,
             patched_above,
@@ -41,9 +41,7 @@ impl LayoutJob {
             reclaim_next,
             accepted,
             cancellations: _,
-            pending,
-            shapes,
-            shape_order,
+            shaping,
         } = state;
         let mut out = format!("session {session} generation {generation}\n");
         tree.state_text(&mut out);
@@ -51,14 +49,24 @@ impl LayoutJob {
         let fragment = |out: &mut String, id: FragmentId| {
             let _ = writeln!(out, "  {id:?} = {:?}", arena.get(id));
         };
-        let mut observed: Vec<_> = observed.iter().collect();
-        observed.sort_by_key(|(key, _)| **key);
+        let mut observed: Vec<_> = caches
+            .nodes()
+            .filter_map(|(key, cache)| Some((key, cache.observed.as_ref()?)))
+            .collect();
+        observed.sort_by_key(|(key, _)| *key);
         for (key, o) in &observed {
             let _ = writeln!(
                 out,
                 "observed {key:?} parent {:?} at {:?} run {} serial {} ineligible {} patched below {} standing {} lost {} accepted {:?}",
-                o.parent, o.parent_epoch, o.parent_run, o.run_serial, o.ineligible,
-                o.has_patched_descendant, o.standing, o.lost, o.accepted,
+                o.parent,
+                o.parent_epoch,
+                o.parent_run,
+                o.run_serial,
+                o.ineligible,
+                o.has_patched_descendant,
+                o.standing,
+                o.lost,
+                o.accepted,
             );
             if let Some(id) = o.accepted {
                 fragment(&mut out, id);
@@ -67,37 +75,46 @@ impl LayoutJob {
                 let _ = writeln!(out, "  asked {solver:?} {answer:?}");
             }
         }
-        let mut roots: Vec<_> = accepted_roots.iter().collect();
-        roots.sort_by_key(|(key, _)| **key);
+        let mut roots: Vec<_> = accepted_roots.nodes().collect();
+        roots.sort_by_key(|(key, _)| *key);
         for (key, (space, solver, id)) in &roots {
             let _ = writeln!(out, "root {key:?} {space:?} {solver:?}");
             fragment(&mut out, *id);
         }
-        let mut patched: Vec<_> = patched_live.iter().collect();
-        patched.sort_by_key(|(key, _)| **key);
+        let mut patched: Vec<_> = patched_live.nodes().collect();
+        patched.sort_by_key(|(key, _)| *key);
         for (key, (id, chain)) in &patched {
             let _ = writeln!(out, "held {key:?} {id:?} below {chain:?}");
         }
-        let mut above: Vec<_> = patched_above.iter().collect();
-        above.sort_by_key(|(key, _)| **key);
+        let mut above: Vec<_> = patched_above.nodes().collect();
+        above.sort_by_key(|(key, _)| *key);
         let _ = writeln!(out, "held below {above:?}\naccepted {accepted:?}");
         txn_text(txn, &mut out);
+        let tables = shaping.as_ref().map(|store| store.tables());
         let _ = writeln!(
             out,
-            "work {} retired {} reclaim {reclaim_next} writes {} shaping {} shaped {} {}",
+            "work {} retired {} reclaim {reclaim_next} writes {}{} shaping {} shaped {} {}",
             current.is_some(),
-            retired.len(),
+            retired.borrow().len(),
             writes.len(),
-            pending.len(),
-            shapes.len(),
-            shape_order.len(),
+            if *applying { " part applied" } else { "" },
+            tables.map_or(0, |t| t
+                .pending
+                .values()
+                .map(|tickets| tickets.len())
+                .sum::<usize>()),
+            tables.map_or(0, |t| t.shapes.len()),
+            tables.map_or(0, |t| t.shape_order.len()),
         );
+        for check in tables.into_iter().flat_map(|t| &t.checking) {
+            let _ = writeln!(out, "checking {check:?}");
+        }
         // Every reference the arena counts, against the owners that hold one.
         let (counts, held, queued) = arena.references();
         let mut owned: std::collections::HashMap<FragmentId, usize> = Default::default();
         let owners = caches
-            .values()
-            .flat_map(|cache| cache.held().collect::<Vec<_>>());
+            .iter()
+            .flat_map(|(_, cache)| cache.held().collect::<Vec<_>>());
         let asked = observed.iter().flat_map(|(_, o)| {
             let questions = o.questions.iter().filter_map(|(_, answer)| match answer {
                 ObservedAnswer::Layout { fragment, .. }
@@ -138,6 +155,8 @@ use super::ObservedAnswer;
 /// The turn's state, which between turns holds nothing but its scratch room.
 fn txn_text(txn: &TxnState, out: &mut String) {
     let TxnState {
+        validating: _,
+        ending: _, // A suspended commit or rollback.
         active,
         turn_begun,
         flushed_since_turn: _,
@@ -152,6 +171,8 @@ fn txn_text(txn: &TxnState, out: &mut String) {
         calculations: _,
         initial_slots: _,
         retired,
+        retiring: _, // Walked or dropped before the turn ends.
+        removing: _, // Complete before any other call.
         isolated: _, // Discarded before revalidation returns.
         scratch_heap,
         scratch_queued,
@@ -159,7 +180,8 @@ fn txn_text(txn: &TxnState, out: &mut String) {
     } = txn;
     let _ = writeln!(
         out,
-        "turn active {active} begun {turn_begun} dirty {dirty:?} {} undo {} saved {} {} {} {legacy_saved} removed {removed_on_commit:?} retired {retired:?} scratch {} {} {}",
+        "turn active {active} begun {turn_begun} dirty {} {} undo {} saved {} {} {} {legacy_saved} removed {removed_on_commit:?} retired {retired:?} scratch {} {} {}",
+        dirty.len(),
         dirty_set.len(),
         undo.len(),
         observed_saved.len(),

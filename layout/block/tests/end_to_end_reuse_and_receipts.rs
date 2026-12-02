@@ -110,7 +110,8 @@ fn insertion_reuse_without_origin_and_incremental_equals_fresh() {
     for seed in 1..=128 {
         let (t, root, target) = mixed(seed);
         let w = 220 + (seed % 41) as i32;
-        let mut job = LayoutJob::new(1, 1, t, all_solvers());
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, t, all_solvers());
         let old = run(&mut job, root, w, 64).root;
         let before = identities(job.arena(), old);
         let prev = fresh_walk(job.arena(), old);
@@ -134,7 +135,8 @@ fn insertion_reuse_without_origin_and_incremental_equals_fresh() {
         let (mut t, r, p) = mixed(seed);
         t.begin_turn();
         insertion(&mut t, p);
-        let mut fresh = LayoutJob::new(2, 1, t, all_solvers());
+        let releases = LayoutReleases::default();
+        let mut fresh = releases.job(2, 1, t, all_solvers());
         let id = run(&mut fresh, r, w, u32::MAX).root;
         assert_eq!(
             canonical,
@@ -146,7 +148,8 @@ fn insertion_reuse_without_origin_and_incremental_equals_fresh() {
             uncached::solve(job.tree(), root, space(w), &all_solvers()),
             "uncached seed {seed}"
         );
-        let mut restored = LayoutJob::new(3, 1, rehydrate(job.tree(), root), all_solvers());
+        let releases = LayoutReleases::default();
+        let mut restored = releases.job(3, 1, rehydrate(job.tree(), root), all_solvers());
         let id = run(&mut restored, root, w, 13).root;
         assert_eq!(
             canonical,
@@ -285,7 +288,8 @@ fn linked_shape_and_balance_policies_run_in_registry() {
         }
         let inline = t.insert(Some(root), BoxStyle::default());
         t.set_text(inline, "a b c d e".into());
-        let mut job = LayoutJob::new(1, 1, t, all_solvers());
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, t, all_solvers());
         job.start(root, space(85), solver).unwrap();
         let a = finish(&mut job, 1);
         let f = job.arena().get(a.root);
@@ -312,7 +316,7 @@ fn linked_shape_and_balance_policies_run_in_registry() {
                 .balanced(
                     &mut host,
                     BalancePolicy {
-                        select: exact_text_balance::select,
+                        select: exact_text_balance::search,
                         max_lines: 6,
                     },
                 )
@@ -369,7 +373,7 @@ impl Workload {
         }
         (t, root)
     }
-    fn start(self, limit: u32) -> (LayoutJob, NodeKey) {
+    fn start(self, limit: u32) -> (LayoutSession, NodeKey) {
         let (t, root) = self.tree();
         let mut job = session(t);
         if matches!(self, Self::Removal) {
@@ -562,7 +566,8 @@ fn no_process_state_and_interleaved_sessions() {
     }
     let start = |seed: u32| {
         let (t, root, _) = mixed(seed);
-        let mut j = LayoutJob::new(seed.into(), 1, t, all_solvers());
+        let releases = LayoutReleases::default();
+        let mut j = releases.into_job(seed.into(), 1, t, all_solvers());
         j.start(root, space(100 + seed as i32), Solver::Block)
             .unwrap();
         j

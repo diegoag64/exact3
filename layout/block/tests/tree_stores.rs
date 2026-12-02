@@ -7,7 +7,8 @@ fn layout<T: LayoutTree>(tree: T, root: NodeKey, solver: Solver) -> (Vec<u8>, u3
     let mut registry = SolverRegistry::new(exact_layout_block::block_factory);
     exact_layout_flex::register_flex(&mut registry);
     exact_layout_grid::register_grid(&mut registry);
-    let mut job = LayoutJob::new(1, 0, tree, registry);
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 0, tree, registry);
     job.start(root, ConstraintSpace::default(), solver).unwrap();
     let mut charged = 0;
     loop {
@@ -115,7 +116,8 @@ fn immutable_store_supplies_a_measured_leaf_and_rejects_an_unsupported_descendan
     let mut store = Pair::chain(keys.clone(), styles.clone(), "", Epoch(1));
     let size = [LayoutUnit::from_raw(1024), LayoutUnit::from_raw(448)];
     store.leaf = Some(std::rc::Rc::new(LeafMetrics::fixed(size)));
-    let mut job = LayoutJob::new(1, 1, store, registry);
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, store, registry);
     job.start(child, ConstraintSpace::default(), Solver::Block)
         .unwrap();
     loop {
@@ -136,7 +138,8 @@ fn immutable_store_supplies_a_measured_leaf_and_rejects_an_unsupported_descendan
     }
     styles[1].size[0] = LengthValue::Keyword(SizeKeyword::MinContent);
     let store = Pair::chain(keys, styles, "", Epoch(1));
-    let mut job = LayoutJob::new(
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(
         1,
         1,
         store,

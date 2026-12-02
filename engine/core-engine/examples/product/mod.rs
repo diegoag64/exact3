@@ -65,4 +65,9 @@ pub(super) fn open<const DATA: bool, const EDITS: bool, const ROUTES: bool, cons
             ));
         }
     }
+    if let Some(mut retire) = engine.take_layout_retirement() {
+        while !retire() {
+            std::thread::yield_now();
+        }
+    }
 }

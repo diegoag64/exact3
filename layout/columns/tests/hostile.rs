@@ -92,7 +92,8 @@ fn deep_chain(depth: usize) {
                 parent = tree.insert(Some(parent), block(None));
             }
             tree.insert(Some(parent), block(Some(10.)));
-            let mut job = LayoutJob::new(1, 1, tree, registry());
+            let releases = LayoutReleases::default();
+            let mut job = releases.job(1, 1, tree, registry());
             run(&mut job, root).0.map(|_| ())
         })
         .unwrap()
@@ -121,12 +122,14 @@ fn sequential(children: usize) -> (SimpleTree, NodeKey, Vec<NodeKey>) {
 #[test]
 fn foreign_stale_and_truncated_records_change_nothing() {
     let (tree, root, _) = sequential(8);
-    let mut first = LayoutJob::new(1, 1, tree, registry());
+    let releases = LayoutReleases::default();
+    let mut first = releases.job(1, 1, tree, registry());
     run(&mut first, root).0.unwrap();
     let record = (*first.arena().column_record(root).expect("a record")).clone();
 
     let (tree, root2, kids) = sequential(8);
-    let mut second = LayoutJob::new(1, 1, tree, registry());
+    let releases = LayoutReleases::default();
+    let mut second = releases.job(1, 1, tree, registry());
     // Another arena's ids: this arena holds none of them yet.
     assert!(!second
         .arena()
@@ -182,7 +185,8 @@ fn a_container_removed_10_000_times_leaves_no_record_behind() {
 fn mount_and_remove(rounds: usize) {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, block(None));
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry());
     let mut retained = Vec::new();
     for round in 0..rounds {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -222,7 +226,8 @@ fn mount_and_remove(rounds: usize) {
 #[test]
 fn a_container_that_stops_establishing_columns_drops_its_record() {
     let (tree, root, _) = sequential(8);
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry());
     run(&mut job, root).0.unwrap();
     assert!(job.arena().column_record(root).is_some());
     assert_eq!(
@@ -257,7 +262,8 @@ fn balance(counts: [u16; 2]) {
         for _ in 0..count {
             tree.insert(Some(root), block(Some(9.)));
         }
-        let mut job = LayoutJob::new(1, 1, tree, registry());
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, registry());
         let (outcome, cuts) = run(&mut job, root);
         println!(
             "{count} columns: {:?}, {cuts} cuts",
@@ -279,7 +285,8 @@ fn a_container_with_only_its_own_text_is_refused() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container(2, None, ColumnFill::Balance));
     tree.set_text(root, "hello world".into());
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry());
     let space = ConstraintSpace::root(
         [
             Available::Definite(LayoutUnit::from_raw(600 * 64)),
@@ -323,7 +330,8 @@ fn an_earlier_sibling_that_reaches_a_column_keeps_its_piece() {
     let mut c = block(Some(10.));
     c.margin[0] = LengthValue::Px(50.);
     tree.insert(Some(root), c);
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry());
     let id = run(&mut job, root).0.unwrap();
     let pieces = job
         .arena()
@@ -354,7 +362,8 @@ fn a_static_position_uses_the_cut_that_contains_it() {
                 absolute.inset[3] = LengthValue::Px(5.);
             }
             let child = tree.insert(Some(root), absolute);
-            let mut job = LayoutJob::new(1, 1, tree, registry());
+            let releases = LayoutReleases::default();
+            let mut job = releases.job(1, 1, tree, registry());
             job.start(root, ConstraintSpace::default(), Solver::Block)
                 .unwrap();
             let start = std::time::Instant::now();
@@ -425,7 +434,8 @@ fn balancing_grows_past_a_broken_avoid_rule() {
     let mut second = block(Some(25.));
     second.column_style_mut().breaks[0] = ColumnBreak::Avoid;
     tree.insert(Some(root), second);
-    let mut job = LayoutJob::new(1, 1, tree, registry());
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry());
     let id = run(&mut job, root).0.unwrap();
     assert_eq!(
         job.arena().get(id).size.height,
@@ -450,7 +460,8 @@ fn each_positioned_column_piece_searches_once() {
                 child.inset[3] = LengthValue::Px(2.);
             }
             let c = t.insert(Some(p), child);
-            let mut job = LayoutJob::new(1, 1, t, registry());
+            let releases = LayoutReleases::default();
+            let mut job = releases.job(1, 1, t, registry());
             let space = ConstraintSpace::root(
                 [
                     Available::Definite(LayoutUnit::from_raw(600 * 64)),
@@ -533,7 +544,11 @@ fn positioned_continuations_survive_restart_and_refusal() {
         abs.size[0] = LengthValue::Px(5.);
         let child = tree.insert(Some(parent), abs);
         tree.insert(Some(root), block(Some(15.)));
-        (LayoutJob::new(1, 1, tree, registry()), root, child)
+        (
+            LayoutReleases::default().into_job(1, 1, tree, registry()),
+            root,
+            child,
+        )
     };
     let geometry = |job: &LayoutJob, id, node| {
         let mut pending = vec![(id, LayoutPoint::default())];
@@ -621,7 +636,8 @@ fn a_static_anchor_uses_its_published_parent() {
                 child.position = Position::Absolute;
             }
             let child = t.insert(Some(parent), child);
-            let mut job = LayoutJob::new(1, 1, t, registry());
+            let releases = LayoutReleases::default();
+            let mut job = releases.job(1, 1, t, registry());
             job.start(root, ConstraintSpace::default(), Solver::Block)
                 .unwrap();
             let now = std::time::Instant::now();
@@ -682,7 +698,8 @@ fn a_leading_margin_does_not_probe_each_missing_pixel() {
         let mut style = block(Some(1.));
         style.margin[0] = LengthValue::Px(distance as f32);
         tree.insert(Some(root), style);
-        let mut job = LayoutJob::new(1, 1, tree, registry());
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, registry());
         let now = std::time::Instant::now();
         let (frame, cuts) = run(&mut job, root);
         let frame = job.arena().get(frame.unwrap());

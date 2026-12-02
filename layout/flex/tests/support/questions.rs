@@ -17,7 +17,7 @@ impl SolverFrame for Leaf {
     fn step(&mut self, ctx: &mut StepContext<'_>, _: &mut Budget) -> FrameStep {
         if self.reports != 0 {
             self.reports -= 1;
-            let paragraph: std::rc::Rc<str> = format!("{:?}", self.kind).into();
+            let paragraph: ShapeParagraph = format!("{:?}", self.kind).into();
             return FrameStep::Shape(vec![(
                 ctx.node,
                 ShapeInput {
@@ -88,7 +88,8 @@ fn observe(
     solver: Solver,
     space: ConstraintSpace,
 ) -> (CanonicalTree, Vec<String>) {
-    let mut job = LayoutJob::new(1, 1, t, registry);
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, t, registry);
     job.start(root, space, solver).unwrap();
     let mut requests = Vec::new();
     loop {
@@ -669,7 +670,8 @@ fn fixed_container_visits_each_item_once() {
                             root,
                             if excess { |_| true } else { |_| false },
                         );
-                        let mut job = LayoutJob::new(1, 1, tree, registry);
+                        let releases = LayoutReleases::default();
+                        let mut job = releases.job(1, 1, tree, registry);
                         job.start(root, ConstraintSpace::default(), Solver::Flex)
                             .unwrap();
                         let mut budget = Budget::new(u32::MAX);

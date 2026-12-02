@@ -48,4 +48,9 @@ pub fn run_with<const DATA: bool, const SELECT: u16>(
         println!("{at}: {:?}", node.text);
         at += 1;
     }
+    if let Some(mut retire) = session.take_layout_retirement() {
+        while !retire() {
+            std::thread::yield_now();
+        }
+    }
 }

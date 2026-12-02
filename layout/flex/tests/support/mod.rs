@@ -43,7 +43,8 @@ pub fn run_with(
 ) -> (CanonicalTree, usize) {
     let mut registry = SolverRegistry::new(|_, _| Err(LayoutRefusal::UnlinkedSolver("block")));
     registry.flex = factory;
-    let mut job = LayoutJob::new(1, 1, tree, registry);
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, registry);
     job.start(root, space, Solver::Flex).unwrap();
     for yields in 0..100_000 {
         match step(&mut job) {

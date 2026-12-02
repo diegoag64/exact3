@@ -129,7 +129,8 @@ mod work_seed {
             };
             (q.solver == Solver::Block).then(|| Ok(Box::new(twice) as Box<dyn SolverFrame>))
         });
-        let mut job = LayoutJob::new(1, 1, tree, registry);
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, registry);
         let available = [
             Available::Definite(U::from_raw(200 * 64)),
             Available::MaxContent,

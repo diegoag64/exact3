@@ -8,7 +8,7 @@ impl LayoutJob {
     /// The accepted fragment and its run, and whether the solver saved its children.
     /// A different saved fragment with the same serial completed a resumed layout.
     pub fn accepted_child_layout(&self, node: NodeKey) -> Option<(FragmentId, u64, bool)> {
-        let obs = self.state.observed.get(&node)?;
+        let obs = self.state.caches.observation(&node)?;
         let fragment = obs.accepted?;
         let saved = self
             .state
@@ -24,7 +24,7 @@ impl LayoutJob {
         fresh: &mut Self,
         other: NodeKey,
     ) -> Result<usize, String> {
-        let Some(obs) = self.state.observed.get(&node) else {
+        let Some(obs) = self.state.caches.observation(&node) else {
             return Ok(0);
         };
         if obs.parent.is_none()
@@ -46,15 +46,24 @@ impl LayoutJob {
                     ..a.input
                 }),
             };
-            let actual = fresh
-                .run_isolated(
+            let actual = {
+                let slices = LayoutCheckpoints::default();
+                let mut counts = RevalidationResult::default();
+                let mut task = std::pin::pin!(fresh.run_isolated(
                     other,
                     solver,
                     question,
-                    4096,
-                    &mut RevalidationResult::default(),
-                )
-                .map_err(|e| format!("fresh sizing refusal {e:?}"))?;
+                    &slices,
+                    &mut counts
+                ));
+                loop {
+                    if let std::task::Poll::Ready(answer) =
+                        slices.poll(task.as_mut(), &mut Budget::new(4096))
+                    {
+                        break answer.map_err(|e| format!("fresh sizing refusal {e:?}"))?;
+                    }
+                }
+            };
             let equal = match (actual, answer) {
                 (
                     FrameAnswer::Layout(id),

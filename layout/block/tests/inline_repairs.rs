@@ -62,7 +62,8 @@ fn a_zero_width_paragraph_beside_a_float_finishes_with_shapes_on_and_off() {
             },
         );
         t.set_text(paragraph, "ab cd".into());
-        let mut job = LayoutJob::new(1, 1, t, all_solvers());
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, t, all_solvers());
         let a = bounded(&mut job, root, 100, solver, 10_000);
         let root_fragment = job.arena().get(a.root);
         let p = job

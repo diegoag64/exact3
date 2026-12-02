@@ -56,6 +56,7 @@ fn px(unit: LayoutUnit) -> f64 {
 /// A glyph of the system face at the initial size, and its advance.
 fn glyph(text: &str) -> (u32, f64) {
     let run = CoreTextShaper::default().shape(&ShapeRequest {
+        shared: None,
         paragraph: text,
         target: 0..text.len(),
         context: 0..text.len(),

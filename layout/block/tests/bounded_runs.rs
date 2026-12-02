@@ -1,15 +1,32 @@
-//! `1186/bounded-runs`: the longest run of retired instructions between two checkpoints
-//! of a layout job (LLP 1186 §3.2, §3.3).
+//! `1186/bounded-runs`: the longest run of retired instructions between two returns of
+//! the layout job interface to its caller (LLP 1186 §3.2, §3.3), on fifteen trees of
+//! one size each. How a call's run grows along each size of its input is the growth
+//! matrix's question (`engine/core-layout/tests/growth.rs`), which is the property's
+//! instrument; this file keeps what the matrix does not read: every call bracketed on
+//! real trees, on four passes and a cold one, each judged on every reading.
 //!
 //! A poll with one unit of budget returns at the next checkpoint, so the instructions of
 //! one such poll are one run, and so is every other call a host makes on a job, none of
 //! which it can interrupt: `new`, `start`, `write`, a shaping reply, `cancel`, one
-//! release asked of the job, and the job's drop. The four accessors return a field. Each tree
-//! is laid out at 390 px and then at 430 px, a unit a poll, with a bracket of
-//! `engine/cost`'s counter around every such call. The host's shaping call runs outside
-//! the brackets. A frame of each solver is wrapped to name the box it steps, so a run is
+//! release asked of the job, its drop, each poll of its retirement and the drop of the
+//! owner once drained; and, on a job kept across turns, the opening of a transaction,
+//! an edit, a call that removes a box and a step of its commit or rollback. Each tree
+//! is laid out at 390 px and then at 430 px, a unit a poll, with a write between the
+//! layouts and a kept job's turn after them, and a bracket of `engine/cost`'s counter
+//! around every such call. A poll of a kept job's revalidation and a transaction over
+//! the list's boxes are read by the endings. The host's shaping call runs outside the
+//! brackets. A frame of each solver is wrapped to name the box it steps, so a run is
 //! attributed to a solver, a question and a box; a poll that steps no frame is the
-//! receipt's diff once the root has answered, and reclamation before.
+//! receipt's diff once the root has answered, validation after a reply, or reclamation.
+//!
+//! The property excludes four things, and this file judges none of them as its own: the
+//! host's shaping; the drop of a release owner with work still queued, which frees the
+//! whole queue in one call and is read with the core's turns
+//! (`engine/core-layout/tests/bounded_runs`, `1190/bounded-turns`); a panic unwinding
+//! through a job, which is the runtime's unwinder (the tests named `unwind` read it and
+//! hold it to the same figure, the property's command skips them and the hourly unit
+//! runs them); and column cutting. The destructor of a job is in the property whoever
+//! calls it, an unwind included.
 //!
 //! A run is read four times and judged on each undisturbed reading, since the bound is
 //! on the longest run a host meets: it is past the bound when one such reading is. A run
@@ -51,214 +68,24 @@ const READINGS: usize = 4;
 const REREADS: usize = 4;
 /// The passes of one tree at most: its readings, and one cold pass.
 const PASSES: usize = READINGS + REREADS + 1;
-/// The most instructions the kernel retires for one unit of system time. 2,400 brackets
-/// that touched, or wired and touched, 16 to 4,096 fresh pages on arm64 macOS read 321
-/// to 909 a unit, and a walk over pages the kernel had taken back read 61 to 262.
-const KERNEL_A_UNIT: u64 = 909;
 /// The variable that makes this process the reader of one cold pass: the tree, the
 /// seed, the polls before a cancellation and the file its readings go to.
 const COLD: &str = "EXACT_BOUNDED_RUNS_COLD";
 /// The undisturbed readings a bracket is judged on, at least.
 const UNDISTURBED: usize = 2;
-/// The system time by which a reading may exceed its bracket's own before it is
-/// disturbed, in the units of the process's record (125/3 ns on arm64). The kernel
-/// retired 61 to 262 instructions a unit on the readings that chose it, so 400 units
-/// hold about 100,000 instructions.
-const DISTURBED: u64 = 400;
-/// A longer reading may exceed its bracket's own by one unit for this many of its
-/// instructions: under 1% of the reading, where `NOISE` is 5%.
-const INSTRUCTIONS_A_UNIT: u64 = 25_000;
 /// Runs past the bound, each with where its checkpoint is missing and what closes it.
 const AWAITED: &str = include_str!("../awaited.toml");
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Tree {
-    List,
-    Grid,
-    Paragraph,
-    Word,
-    DenseGrid,
-    BalancedBreakAll,
-    Removal,
-    Release,
-}
-impl Tree {
-    const ALL: [Tree; 8] = [
-        Tree::List,
-        Tree::Grid,
-        Tree::Paragraph,
-        Tree::Word,
-        Tree::DenseGrid,
-        Tree::BalancedBreakAll,
-        Tree::Removal,
-        Tree::Release,
-    ];
-    fn name(self) -> &'static str {
-        match self {
-            Tree::List => "list",
-            Tree::Grid => "grid",
-            Tree::Paragraph => "paragraph",
-            Tree::Word => "word",
-            Tree::DenseGrid => "dense-grid",
-            Tree::BalancedBreakAll => "balanced-break-all",
-            Tree::Removal => "removal",
-            Tree::Release => "release",
-        }
-    }
-}
-
-fn block() -> BoxStyle {
-    BoxStyle {
-        display: Display::Block,
-        ..Default::default()
-    }
-}
-fn flex(direction: FlexDirection) -> BoxStyle {
-    BoxStyle {
-        display: Display::Flex,
-        flex_direction: direction,
-        ..Default::default()
-    }
-}
-fn text(t: &mut SimpleTree, parent: NodeKey, words: String) {
-    let node = t.insert(Some(parent), block());
-    t.set_text(node, words);
-}
-
-/// The three trees of LLP 1177.018 §5 and the adversarial set of LLP 1186 §3.3, with the
-/// solver its root is asked through.
-fn build(tree: Tree) -> (SimpleTree, NodeKey, Solver) {
-    let mut t = SimpleTree::default();
-    match tree {
-        // 2,000 rows of five boxes: a row, an icon, a column, a title and a body.
-        // `Release` is the same list, its second layout cancelled.
-        Tree::List | Tree::Release => {
-            let root = t.insert(None, flex(FlexDirection::Column));
-            for i in 0..2000 {
-                let row = BoxStyle {
-                    gap: [LengthValue::Px(12.); 2],
-                    padding: [LengthValue::Px(16.); 4],
-                    ..flex(FlexDirection::Row)
-                };
-                let row = t.insert(Some(root), row);
-                let icon = BoxStyle {
-                    size: [LengthValue::Px(28.), LengthValue::Px(24.)],
-                    ..block()
-                };
-                t.insert(Some(row), icon);
-                let column = BoxStyle {
-                    flex_grow: 1.,
-                    gap: [LengthValue::Px(4.); 2],
-                    ..flex(FlexDirection::Column)
-                };
-                let column = t.insert(Some(row), column);
-                text(&mut t, column, format!("Title {i}"));
-                let body = "A body that wraps onto a second line at a phone's width";
-                text(&mut t, column, body.into());
-            }
-            (t, root, Solver::Flex)
-        }
-        // 100 rows of 20 cells of five boxes: a cell, a column, a text, a row, a text.
-        Tree::Grid => {
-            let root = BoxStyle {
-                display: Display::Grid,
-                grid: GridStyle {
-                    columns: vec![GridTrackSize::Fr(1.); 20],
-                    rows: vec![],
-                },
-                gap: [LengthValue::Px(4.); 2],
-                ..Default::default()
-            };
-            let root = t.insert(None, root);
-            for i in 0..2000 {
-                let cell = t.insert(Some(root), block());
-                let column = t.insert(Some(cell), flex(FlexDirection::Column));
-                text(&mut t, column, format!("Cell {i}"));
-                let row = t.insert(Some(column), flex(FlexDirection::Row));
-                text(&mut t, row, "note".into());
-            }
-            (t, root, Solver::Grid)
-        }
-        Tree::Paragraph => {
-            let root = t.insert(None, flex(FlexDirection::Column));
-            let words = [
-                "layout",
-                "is",
-                "a",
-                "constraint",
-                "space",
-                "in",
-                "and",
-                "fragment",
-                "out",
-            ];
-            let body: Vec<&str> = words.iter().cycle().take(20_000).copied().collect();
-            text(&mut t, root, body.join(" "));
-            (t, root, Solver::Flex)
-        }
-        Tree::Word => {
-            let root = t.insert(None, block());
-            t.set_text(root, "x".repeat(50_000));
-            (t, root, Solver::Block)
-        }
-        // Spans of one to seven columns leave holes that dense packing searches again.
-        Tree::DenseGrid => {
-            let root = BoxStyle {
-                display: Display::Grid,
-                grid: GridStyle {
-                    columns: vec![GridTrackSize::Length(LengthValue::Px(5.)); 100],
-                    rows: vec![],
-                },
-                grid_container: GridContainerStyle {
-                    auto_flow: GridAutoFlow {
-                        axis: GridFlowAxis::Row,
-                        packing: GridPacking::Dense,
-                    },
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            let root = t.insert(None, root);
-            for i in 0..2000u32 {
-                let mut item = BoxStyle {
-                    size: [LengthValue::Auto, LengthValue::Px(2.)],
-                    ..block()
-                };
-                item.grid_item.placement[0] = [GridLine::Auto, GridLine::Span(i * 37 % 7 + 1)];
-                t.insert(Some(root), item);
-            }
-            (t, root, Solver::Grid)
-        }
-        // Six lines of 24 characters at 390 px, a break opportunity after each.
-        Tree::BalancedBreakAll => {
-            let root = t.insert(None, block());
-            let style = TextStyle {
-                text_wrap: TextWrap::Balance,
-                word_break: WordBreak::BreakAll,
-                ..Default::default()
-            };
-            t.set_text_style(root, style);
-            t.set_text(root, "balance".repeat(20));
-            (t, root, Solver::Balance)
-        }
-        Tree::Removal => {
-            let root = t.insert(None, block());
-            for _ in 0..10_000 {
-                let child = BoxStyle {
-                    size: [LengthValue::Px(3.), LengthValue::Px(4.)],
-                    ..block()
-                };
-                t.insert(Some(root), child);
-            }
-            (t, root, Solver::Block)
-        }
-    }
-}
+#[path = "bounded_runs/calibration.rs"]
+mod calibration;
+#[path = "bounded_runs/trees.rs"]
+mod trees;
+use trees::{block, build, Tree};
 
 /// What a run was spent in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Site {
-    /// `LayoutJob::new`.
+    /// `LayoutReleases::job`.
     New,
     /// `LayoutJob::start`, which applies the queued writes and asks the root question.
     Start,
@@ -270,15 +97,30 @@ enum Site {
     Diff,
     /// A shaping reply delivered to the job.
     Reply,
-    /// A poll that stepped no frame before the root answered, or with no layout in
-    /// flight: it only reclaims.
+    /// A poll between host delivery and the solver's next step.
+    PostReply,
+    /// A poll that stepped no frame, before the root answered or while idle.
     Reclamation,
     /// `cancel`.
     Cancel,
     /// One release asked of the job outside a poll (`drain_releases(1)`).
     Release,
-    /// The job's drop, which clears its caches and drains its release queue in one call.
+    /// The job's actual destructor, including the transfer of its remaining work.
     Drop,
+    /// A poll of the host's queue after the job has been dropped.
+    Retirement,
+    /// The final drop of the host's drained queue.
+    OwnerDrop,
+    /// `begin_txn`, which opens a turn of a job kept across layouts.
+    Begin,
+    /// An edit made inside a transaction (`txn_set_style`).
+    Edit,
+    /// One call of a box's removal: `txn_remove_begin` or a `txn_remove_step`.
+    Unmount,
+    /// One step of a transaction's rollback.
+    Rollback,
+    /// One step of a transaction's commit.
+    Commit,
 }
 impl std::fmt::Display for Site {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -289,10 +131,18 @@ impl std::fmt::Display for Site {
             Site::Frame(solver, question) => write!(f, "{solver}.{question}"),
             Site::Diff => f.write_str("diff"),
             Site::Reply => f.write_str("reply"),
+            Site::PostReply => f.write_str("post-reply"),
             Site::Reclamation => f.write_str("reclamation"),
             Site::Cancel => f.write_str("cancel"),
             Site::Release => f.write_str("release"),
             Site::Drop => f.write_str("drop"),
+            Site::Retirement => f.write_str("retirement"),
+            Site::OwnerDrop => f.write_str("owner-drop"),
+            Site::Begin => f.write_str("begin"),
+            Site::Edit => f.write_str("edit"),
+            Site::Unmount => f.write_str("unmount"),
+            Site::Rollback => f.write_str("rollback"),
+            Site::Commit => f.write_str("commit"),
         }
     }
 }
@@ -453,7 +303,7 @@ fn solvers() -> SolverRegistry {
     exact_layout_grid::register_grid(&mut r);
     r.balance = |_, kind| {
         let policy = exact_text::lines::BalancePolicy {
-            select: exact_text_balance::select,
+            select: exact_text_balance::search,
             max_lines: 6,
         };
         let frame = exact_layout_block::BlockFrame::new(kind);
@@ -532,14 +382,15 @@ fn bracket<T>(f: impl FnOnce() -> T) -> (T, Sample) {
 /// One reading of one run, where it was spent and the box stepped.
 type Raw = (Sample, Site, Option<NodeKey>);
 
-struct Reading {
-    job: LayoutJob,
+struct Reading<'owner> {
+    job: LiveJob<SimpleTree, &'owner LayoutReleases>,
     seen: Rc<Seen>,
     /// A layout is in flight.
     started: bool,
+    after_reply: bool,
     runs: Vec<Raw>,
 }
-impl Reading {
+impl Reading<'_> {
     fn start(&mut self, root: NodeKey, width: i32, solver: Solver, seed: Seed) {
         let (started, cost) = bracket(|| {
             if seed == Seed::Starting {
@@ -557,8 +408,12 @@ impl Reading {
         let answered = self.started && self.seen.depth.get() == 0;
         let (poll, cost) = bracket(|| self.job.step(&mut Budget::new(1)));
         let (site, node) = match self.seen.frame.take() {
-            Some((site, node)) => (site, Some(node)),
+            Some((site, node)) => {
+                self.after_reply = false;
+                (site, Some(node))
+            }
             None if answered => (Site::Diff, None),
+            None if self.started && self.after_reply => (Site::PostReply, None),
             None => (Site::Reclamation, None),
         };
         self.runs.push((cost, site, node));
@@ -581,11 +436,48 @@ impl Reading {
                             bracket(|| self.job.deliver_shaping(ticket, Ok(shaped)));
                         reply.expect("the job takes its own ticket");
                         self.runs.push((cost, Site::Reply, None));
+                        self.after_reply = true;
                     }
                 }
             }
         }
         None
+    }
+    /// A turn of a job kept across layouts (§3.4), each call a run: a transaction that
+    /// takes a box out a call at a time (the root's first child, or the root where it
+    /// has none) and is rolled back a step at a time, which leaves the tree as it was;
+    /// then one that restyles the root and is committed a step at a time.
+    fn kept(&mut self, root: NodeKey) {
+        let (job, runs) = (&mut self.job, &mut self.runs);
+        let mut run = |site, cost| runs.push((cost, site, None));
+        run(Site::Begin, bracket(|| job.begin_txn()).1);
+        let gone = job.tree().children(root).first().copied().unwrap_or(root);
+        run(Site::Unmount, bracket(|| job.txn_remove_begin(gone)).1);
+        loop {
+            let (done, cost) = bracket(|| job.txn_remove_step());
+            run(Site::Unmount, cost);
+            if done {
+                break;
+            }
+        }
+        loop {
+            let (done, cost) = bracket(|| job.rollback_txn(&mut Budget::new(1)).is_some());
+            run(Site::Rollback, cost);
+            if done {
+                break;
+            }
+        }
+        run(Site::Begin, bracket(|| job.begin_txn()).1);
+        let mut style = job.tree().style(root).clone();
+        style.padding[0] = LengthValue::Px(7.);
+        run(Site::Edit, bracket(|| job.txn_set_style(root, style)).1);
+        loop {
+            let (done, cost) = bracket(|| job.commit_txn(&mut Budget::new(1)));
+            run(Site::Commit, cost);
+            if done {
+                break;
+            }
+        }
     }
     /// With no layout in flight, asks the job for one release and then polls it, until a
     /// release finds nothing left. The release is a run as the poll is.
@@ -601,9 +493,10 @@ impl Reading {
     }
 }
 
-/// Every run of one tree's two layouts and of its job's drop, in order; where the second
-/// layout begins; and the polls the second layout took. A job cancelled after `cancel`
-/// polls of its second layout keeps only the runs of its cancellation, release and drop.
+/// Every run of one tree, in order: its job's creation, its two layouts with a write
+/// between them, its releases, a kept job's turn (`Reading::kept`) and its drop; where
+/// the second layout begins; and the polls the second layout took. A job cancelled
+/// after `cancel` polls of its second layout is read from its creation like any other.
 /// The runs are written to `into`.
 fn read(tree: Tree, seed: Seed, cancel: Option<usize>, into: Vec<Raw>) -> (Vec<Raw>, usize, usize) {
     // The kernel does not age wired memory, so it takes no page of the job's back.
@@ -611,30 +504,36 @@ fn read(tree: Tree, seed: Seed, cancel: Option<usize>, into: Vec<Raw>) -> (Vec<R
     let (t, root, solver) = build(tree);
     let seen = Rc::new(Seen::default());
     let registry = registry(&seen, seed);
-    let (job, cost) = bracket(|| LayoutJob::new(1, 1, t, registry));
+    let (releases, owner_cost) = bracket(LayoutReleases::default);
+    let (job, cost) = bracket(|| releases.job(1, 1, t, registry));
     let mut r = Reading {
         job,
         seen,
         started: false,
+        after_reply: false,
         runs: into,
     };
+    r.runs.push((owner_cost, Site::New, None));
     r.runs.push((cost, Site::New, None));
     r.start(root, 390, solver, seed);
     r.layout(usize::MAX).unwrap();
     r.reclaim();
-    if tree == Tree::Removal {
-        let (result, cost) = bracket(|| r.job.write(move |t| t.remove(t.children(root)[0])));
-        assert_eq!(result, WriteDisposition::Applied);
-        r.runs.push((cost, Site::Write, None));
-    }
-    let mut second = r.runs.len();
+    // A write between the layouts, on every tree: the removal's takes its first child
+    // out, and every other tree's touches its root. A long queue of writes is read
+    // along its length by the growth matrix (`engine/core-layout/tests/growth.rs`).
+    let (result, cost) = if tree == Tree::Removal {
+        bracket(|| r.job.write(move |t| t.remove(t.children(root)[0])))
+    } else {
+        bracket(|| r.job.write(move |t| t.touch(root)))
+    };
+    assert_eq!(result, WriteDisposition::Applied);
+    r.runs.push((cost, Site::Write, None));
+    let second = r.runs.len();
     r.start(root, 430, solver, seed);
     let mut polls = cancel.unwrap_or(usize::MAX);
     if cancel.is_some() {
         let ended = r.layout(polls);
         assert!(ended.is_none(), "the layout ends before it is cancelled");
-        r.runs.clear();
-        second = 0;
         r.seen
             .costly_drop
             .set(matches!(seed, Seed::Release | Seed::Drop));
@@ -645,12 +544,35 @@ fn read(tree: Tree, seed: Seed, cancel: Option<usize>, into: Vec<Raw>) -> (Vec<R
     } else {
         polls = r.layout(polls).unwrap();
     }
+    // The seeded drop reads a job dropped with its frames unreleased, so it makes no
+    // turn that would release them. Every other reading releases what its layouts
+    // left, makes a kept job's turn and releases what that left.
     if seed != Seed::Drop {
         r.reclaim();
+        r.kept(root);
+        r.reclaim();
     }
-    let Reading { job, mut runs, .. } = r;
-    let ((), cost) = bracket(|| drop(job));
-    runs.push((cost, Site::Drop, None));
+    let mut runs = std::mem::take(&mut r.runs);
+    if seed == Seed::Drop {
+        // Seed the synchronous destruction of the cancelled job in the drop bracket.
+        let ((), cost) = bracket(|| {
+            drop(r);
+            while !releases.step(&mut Budget::new(1)) {}
+        });
+        runs.push((cost, Site::Drop, None));
+    } else {
+        let ((), cost) = bracket(|| drop(r));
+        runs.push((cost, Site::Drop, None));
+        loop {
+            let (finished, cost) = bracket(|| releases.step(&mut Budget::new(1)));
+            runs.push((cost, Site::Retirement, None));
+            if finished {
+                break;
+            }
+        }
+        let ((), cost) = bracket(|| drop(releases));
+        runs.push((cost, Site::OwnerDrop, None));
+    }
     (runs, second, polls)
 }
 
@@ -697,7 +619,7 @@ impl Run {
             system,
             ..
         } = self.readings[r];
-        system - self.own > DISTURBED.max(instructions / INSTRUCTIONS_A_UNIT)
+        calibration::disturbed(instructions, system, self.own)
     }
     /// The readings that show the run's instructions whole: the one at the bracket's own
     /// system time is among them.
@@ -717,7 +639,7 @@ impl Run {
             system,
             ..
         } = self.readings[r];
-        instructions.saturating_sub(KERNEL_A_UNIT * (system - self.own))
+        calibration::own_instructions(instructions, system, self.own)
     }
     /// The cheapest undisturbed reading.
     fn least(&self) -> u64 {
@@ -736,6 +658,16 @@ impl Run {
     }
     fn exceeds(&self, limit: f64) -> bool {
         self.most() as f64 > limit
+    }
+    /// Each reading as the counter gave it: its instructions and its system time.
+    fn raw(&self) -> Vec<(u64, u64)> {
+        let read = self.readings[..self.passes].iter();
+        read.map(|s| (s.instructions, s.system)).collect()
+    }
+    /// Whether a reading under the bound raw stands beside every reading past it
+    /// (`calibration::crossings`).
+    fn resolved(&self) -> bool {
+        calibration::crossings(&self.raw(), BOUND).1
     }
     /// The readings past the bound that the kernel can have carried there: they refuse
     /// nothing and show nothing.
@@ -1066,6 +998,13 @@ fn verdict(tree: Tree, runs: &[Run], awaited: &BTreeMap<String, Awaited>) -> Vec
         let most = run.most();
         let over = |r: usize| run.past(r, BOUND as f64);
         match awaited.get(&key) {
+            // The allowance alone never carries a run: one that crossed raw has a
+            // reading under the bound raw, or nothing was read of it.
+            None if !run.exceeds(BOUND as f64) && !run.resolved() => failures.push(format!(
+                "UNRESOLVED {key}: every reading is past {BOUND} as the counter gave it \
+                 ({:?}) and the allowance alone brings it under; nothing was read of the run",
+                run.raw()
+            )),
             None if !run.exceeds(BOUND as f64) => {}
             None => {
                 let past = (0..run.passes).filter(|r| run.past(*r, BOUND as f64));
@@ -1138,9 +1077,14 @@ fn verdict(tree: Tree, runs: &[Run], awaited: &BTreeMap<String, Awaited>) -> Vec
     let mut told = BTreeSet::new();
     for (_, run) in unnamed {
         if told.insert(run.at) {
+            let resolved = if run.resolved() {
+                ""
+            } else {
+                "; unresolved, no reading of it is under the bound raw"
+            };
             failures.push(format!(
                 "{}.{}: {} instructions between two checkpoints exceed {BOUND} and no entry \
-                 names this run; add the checkpoint the loop lacks",
+                 names this run; add the checkpoint the loop lacks{resolved}",
                 tree.name(),
                 run.at,
                 run.most()
@@ -1159,3 +1103,6 @@ fn refuse_a_debug_build() {
 
 #[path = "bounded_runs/checks.rs"]
 mod checks;
+
+#[path = "bounded_runs/endings.rs"]
+mod endings;

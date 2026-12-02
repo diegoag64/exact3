@@ -16,7 +16,7 @@ use exact_core::{
     codec::{FieldDesc, TypeDesc, WireKind},
     keyed::{KeyedEdit, KeyedReceipt, RowBinding, RowSchema, Scalar},
     layout_seam::{
-        Constraints, DriverStats, Grid, GridMeasure, LayoutDelta, LayoutDriver, LayoutKind,
+        Constraints, Grid, GridMeasure, LayoutDelta, LayoutDriver, LayoutFlush, LayoutKind,
         Measurement, TextSource, MONOSPACE,
     },
     scene_delta::StringProperty,
@@ -172,20 +172,24 @@ impl Probe {
 }
 
 impl LayoutDriver for Probe {
+    fn retire(self: Box<Self>) -> exact_core::layout_seam::LayoutRetirement {
+        Box::new(self.inner).retire()
+    }
+
     fn begin(&mut self) {
         self.before = Some((self.inner.state_text(), self.seen.borrow().frames.clone()));
         self.retexted = None;
         self.inner.begin()
     }
-    fn commit(&mut self) {
+    fn commit(&mut self) -> bool {
         self.inner.commit()
     }
-    fn rollback(&mut self) -> u64 {
-        let replayed = self.inner.rollback();
+    fn rollback(&mut self) -> Option<u64> {
+        let replayed = self.inner.rollback()?;
         if let (Seed::LeftEdit, Some(id)) = (self.seed, self.retexted) {
             self.inner.begin();
             self.inner.set_text(id, "left by the seed").unwrap();
-            self.inner.commit();
+            while !self.inner.commit() {}
         }
         let mut seen = self.seen.borrow_mut();
         seen.rollbacks += 1;
@@ -202,7 +206,7 @@ impl LayoutDriver for Probe {
                     .push(format!("before: {}\n  after:  {}", cut(a), cut(b)));
             }
         }
-        replayed
+        Some(replayed)
     }
     fn mount(
         &mut self,
@@ -223,9 +227,10 @@ impl LayoutDriver for Probe {
         drop(seen);
         self.inner.mount(id, parent, kind, style, text, root_space)
     }
-    fn unmount(&mut self, id: SlotId) -> Result<(), CoreFault> {
+    fn unmount(&mut self, id: SlotId) -> Result<bool, CoreFault> {
         self.count(1);
-        self.inner.unmount(id)
+        while !self.inner.unmount(id)? {}
+        Ok(true)
     }
     fn place_before(
         &mut self,
@@ -253,32 +258,36 @@ impl LayoutDriver for Probe {
         self.count(6);
         self.inner.constrain_root(id, space)
     }
-    fn flush(
-        &mut self,
-        text: &TextSource,
-        emit: &mut dyn FnMut(LayoutDelta) -> Result<(), CoreFault>,
-    ) -> Result<DriverStats, CoreFault> {
-        self.flushes += 1;
-        if self.seed == Seed::RefusesAlone && self.flushes % 7 == 3 {
-            let key = exact_core::layout_seam::LayoutRefusalKey::GridTrackLimit;
-            return Err(CoreFault::LayoutRefused(key));
-        }
-        let withhold = self.seed == Seed::StaleFrame && self.flushes > 1;
-        let mut emitted = 0;
-        let seen = self.seen.clone();
-        let stale = self.seed == Seed::StaleScroll;
-        self.inner.flush(text, &mut |mut delta| {
-            emitted += 1;
-            if withhold && emitted == 2 {
-                return Ok(());
+    fn flush<'a>(
+        &'a mut self,
+        text: &'a TextSource,
+        emit: &'a mut dyn FnMut(LayoutDelta) -> Result<(), CoreFault>,
+    ) -> LayoutFlush<'a> {
+        Box::pin(async move {
+            self.flushes += 1;
+            if self.seed == Seed::RefusesAlone && self.flushes % 7 == 3 {
+                let key = exact_core::layout_seam::LayoutRefusalKey::GridTrackLimit;
+                return Err(CoreFault::LayoutRefused(key));
             }
-            if let Some(last) = seen.borrow().frames.get(&delta.id) {
-                if stale && last.rect == delta.rect {
-                    delta.scroll = last.scroll;
-                }
-            }
-            seen.borrow_mut().frames.insert(delta.id, delta);
-            emit(delta)
+            let withhold = self.seed == Seed::StaleFrame && self.flushes > 1;
+            let mut emitted = 0;
+            let seen = self.seen.clone();
+            let stale = self.seed == Seed::StaleScroll;
+            self.inner
+                .flush(text, &mut |mut delta| {
+                    emitted += 1;
+                    if withhold && emitted == 2 {
+                        return Ok(());
+                    }
+                    if let Some(last) = seen.borrow().frames.get(&delta.id) {
+                        if stale && last.rect == delta.rect {
+                            delta.scroll = last.scroll;
+                        }
+                    }
+                    seen.borrow_mut().frames.insert(delta.id, delta);
+                    emit(delta)
+                })
+                .await
         })
     }
 }

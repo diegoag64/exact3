@@ -72,22 +72,103 @@ pub struct MinMaxSizes {
     pub max_content: LayoutUnit,
 }
 
+/// Queued work that frees one value a step. A list is boxed behind this one method, so
+/// a queue of them holds no other code for a list's type.
+pub(crate) trait Steps {
+    /// Frees one value; whether there was one.
+    fn step(&mut self) -> bool;
+}
+impl<I: Iterator> Steps for I {
+    fn step(&mut self) -> bool {
+        self.next().is_some()
+    }
+}
+
 enum Release {
+    Items(Box<dyn Steps>),
     Fragment(FragmentId),
     Children(ChildList),
-    Directory(Vec<Rc<[PlacedChild]>>),
+    Directory(Vec<Rc<crate::child_list::Chunk>>),
     Space(SpaceId),
     Exclusions(ExclusionSpaceId),
     Break(BreakTokenId),
     Lines(LinesId),
-    Chunk(Rc<[PlacedChild]>, usize),
+    Chunk(Rc<crate::child_list::Chunk>, usize),
 }
+/// The releases the queue's first list holds, and each chunk after it: more than the
+/// queue of an ordinary turn, so that only a bulk turn's queue spills.
+const QUEUED: usize = 4096;
+
+/// Release work in the order it was queued. The first `QUEUED` are one list, which a
+/// drain reads; what is queued while that list is full goes after it in chunks of
+/// `QUEUED`, each of which becomes the list in its turn. Queueing a release so moves at
+/// most a list of `QUEUED`, and a turn that queues one for each of its boxes grows the
+/// queue a chunk at a time (LLP 1186 §3.3).
+struct Pending {
+    first: VecDeque<Release>,
+    spilled: std::collections::LinkedList<VecDeque<Release>>,
+    /// The releases in `spilled`.
+    after: usize,
+    /// The length `first` may reach: `QUEUED`, or nothing while a chunk comes after it.
+    room: usize,
+}
+impl Default for Pending {
+    fn default() -> Self {
+        Self {
+            first: VecDeque::new(),
+            spilled: Default::default(),
+            after: 0,
+            room: QUEUED,
+        }
+    }
+}
+impl Pending {
+    #[inline]
+    fn push_back(&mut self, work: Release) {
+        if self.first.len() < self.room {
+            self.first.push_back(work)
+        } else {
+            self.spill(work)
+        }
+    }
+    #[inline(never)]
+    fn spill(&mut self, work: Release) {
+        let full = |chunk: &VecDeque<Release>| chunk.len() == QUEUED;
+        if self.spilled.back().is_none_or(full) {
+            self.spilled.push_back(VecDeque::with_capacity(QUEUED));
+        }
+        self.spilled.back_mut().unwrap().push_back(work);
+        (self.after, self.room) = (self.after + 1, 0);
+    }
+    #[inline]
+    fn pop_front(&mut self) -> Option<Release> {
+        match self.first.pop_front() {
+            None if self.after != 0 => self.refill(),
+            work => work,
+        }
+    }
+    #[inline(never)]
+    fn refill(&mut self) -> Option<Release> {
+        self.first = self.spilled.pop_front()?;
+        self.after -= self.first.len();
+        if self.after == 0 {
+            self.room = QUEUED;
+        }
+        self.first.pop_front()
+    }
+    fn is_empty(&self) -> bool {
+        self.first.is_empty() && self.after == 0
+    }
+    fn len(&self) -> usize {
+        self.first.len() + self.after
+    }
+}
+
 #[derive(Default)]
-struct Storage {
+pub(crate) struct Storage {
     next: u32,
-    fragments: HashMap<FragmentId, (Rc<Fragment>, usize)>,
-    chunks: HashMap<*const PlacedChild, usize>,
-    pending: VecDeque<Release>,
+    fragments: crate::pages::Pages<(Rc<Fragment>, usize)>,
+    pending: Pending,
     spaces: SpaceInterner,
     exclusions: ExclusionSpaceInterner,
     lines: Option<Box<dyn crate::lines::LineTable>>,
@@ -181,8 +262,22 @@ impl Storage {
             self.breaks.retain(t.0)
         }
     }
+    /// The last reference frees the list a line a step: the table, which only an arena
+    /// that held lines has, hands back the steps.
+    fn release_lines(&mut self, id: LinesId) {
+        if let Some(steps) = self.lines.as_mut().unwrap().release(id.0) {
+            self.pending.push_back(Release::Items(steps));
+        }
+    }
+    /// A step frees one value; a list of at most eight is freed here.
+    fn retire_values<T: 'static>(&mut self, values: impl Iterator<Item = T> + 'static) {
+        if let Some(steps) = steps_of(values) {
+            self.pending.push_back(Release::Items(steps));
+        }
+    }
     fn release_one(&mut self, work: Release) {
         match work {
+            Release::Items(_) => unreachable!("drained outside the arena borrow"),
             Release::Space(id) => self.release_space(id),
             Release::Exclusions(e) => {
                 self.exclusions.release(e);
@@ -190,9 +285,7 @@ impl Storage {
             Release::Break(t) => {
                 self.breaks.release(t.0);
             }
-            Release::Lines(l) => {
-                self.lines.as_mut().unwrap().release(l.0);
-            }
+            Release::Lines(l) => self.release_lines(l),
             Release::Directory(mut directory) => {
                 directory.pop();
                 if !directory.is_empty() {
@@ -223,11 +316,7 @@ impl Storage {
             }
             Release::Children(mut children) => {
                 if let Some(chunk) = children.take_last_chunk() {
-                    let ptr = chunk.as_ptr();
-                    let refs = self.chunks.get_mut(&ptr).unwrap();
-                    *refs -= 1;
-                    if *refs == 0 {
-                        self.chunks.remove(&ptr);
+                    if chunk.release() {
                         self.pending.push_back(Release::Chunk(chunk, 0))
                     }
                     if !children.is_empty() {
@@ -284,10 +373,9 @@ impl FragmentArena {
         if let Some(t) = f.break_token {
             s.breaks.retain(t.0)
         }
+        f.children.bind(&self.store);
         for chunk in f.children.chunks() {
-            let refs = s.chunks.entry(chunk.as_ptr()).or_default();
-            *refs += 1;
-            if *refs == 1 {
+            if chunk.retain(&self.store) {
                 for child in chunk.iter() {
                     s.retain(child.fragment)
                 }
@@ -295,21 +383,31 @@ impl FragmentArena {
         }
         let id = FragmentId(s.next);
         s.next = s.next.checked_add(1).expect("fragment arena exhausted");
-        s.fragments.insert(id, (Rc::new(f), 1));
+        s.fragments.get_or_insert_with(id, || (Rc::new(f), 1));
         id
     }
     pub fn get(&self, id: FragmentId) -> Rc<Fragment> {
-        self.store.borrow().fragments[&id].0.clone()
+        self.store
+            .borrow()
+            .fragments
+            .get(&id)
+            .expect("unknown fragment")
+            .0
+            .clone()
     }
     /// Each fragment held with its references, and the fragments each distinct child
     /// list holds one reference to: for a check that every reference has an owner.
     pub(crate) fn references(&self) -> (Vec<(FragmentId, usize)>, Vec<FragmentId>, usize) {
         let s = self.store.borrow();
-        let mut counts: Vec<_> = s.fragments.iter().map(|(id, (_, n))| (*id, *n)).collect();
+        let mut counts: Vec<_> = s
+            .fragments
+            .iter()
+            .map(|(slot, (_, n))| (FragmentId(slot as u32), *n))
+            .collect();
         counts.sort();
         let mut lists = std::collections::HashSet::new();
         let mut held = Vec::new();
-        for (fragment, _) in s.fragments.values() {
+        for (_, (fragment, _)) in s.fragments.iter() {
             for chunk in fragment.children.chunks() {
                 if lists.insert(chunk.as_ptr()) {
                     held.extend(chunk.iter().map(|child| child.fragment));
@@ -323,7 +421,7 @@ impl FragmentArena {
         self.store.borrow().fragments.len()
     }
     pub fn contains(&self, id: FragmentId) -> bool {
-        self.store.borrow().fragments.contains_key(&id)
+        self.store.borrow().fragments.get(&id).is_some()
     }
     pub fn retain(&self, id: FragmentId) {
         self.store.borrow_mut().retain(id)
@@ -336,6 +434,36 @@ impl FragmentArena {
         } else {
             s.pending.push_back(Release::Fragment(id))
         }
+    }
+    /// Release records containing owned allocations alongside the fragment edges: a
+    /// step takes one from the iterator and drops it. An iterator that yields at most
+    /// eight is drained here.
+    pub fn retire_values<T: 'static>(
+        &self,
+        values: impl IntoIterator<Item = T, IntoIter: Iterator + 'static>,
+    ) {
+        if let Some(steps) = steps_of(values.into_iter()) {
+            self.queue(steps);
+        }
+    }
+    /// `retire_values` for a list its holder owns: one of more than eight is queued to
+    /// be freed a value a step, and a shorter one is dropped as any list is, by the
+    /// code its holder already has for it.
+    pub fn retire_list<T: 'static>(&self, list: Vec<T>) {
+        if list.len() > 8 {
+            self.queue(Box::new(list.into_iter()));
+        }
+    }
+    pub(crate) fn retire_steps(&self, steps: impl Steps + 'static) {
+        self.queue(Box::new(steps));
+    }
+    /// One body for every list: a caller holds only the call.
+    #[inline(never)]
+    fn queue(&self, steps: Box<dyn Steps>) {
+        self.store
+            .borrow_mut()
+            .pending
+            .push_back(Release::Items(steps));
     }
     pub fn release_queue(&self) -> ReleaseQueue {
         ReleaseQueue(self.clone())
@@ -382,12 +510,28 @@ impl FragmentArena {
     }
     /// Interns `records` under `hash`, which holds every one of them.
     pub fn intern_hashed_lines(&self, records: Vec<LineRecord>, hash: &LinesHash) -> LinesId {
-        debug_assert_eq!(hash.finish(), LinesHash::of(&records).finish());
+        let mut lookup = crate::LineIntern::new(records, hash);
+        loop {
+            if let Some(id) = self.poll_lines(&mut lookup, &mut crate::Budget::new(u32::MAX)) {
+                return id;
+            }
+        }
+    }
+    pub fn poll_lines(
+        &self,
+        lookup: &mut crate::LineIntern,
+        budget: &mut crate::Budget,
+    ) -> Option<LinesId> {
         let mut store = self.store.borrow_mut();
-        let table = store
+        let id = store
             .lines
-            .get_or_insert_with(|| Box::<Interner<Vec<LineRecord>>>::default());
-        LinesId(table.insert(records, hash.finish()))
+            .get_or_insert_with(|| Box::<crate::lines::InternedLines>::default())
+            .poll(lookup, budget)?;
+        // An equal list was held already: the offered one goes a line a step.
+        if let Some(offered) = lookup.take_records() {
+            store.retire_values(offered.into_iter());
+        }
+        Some(id)
     }
     pub fn lines(&self, id: LinesId) -> Rc<Vec<LineRecord>> {
         self.store
@@ -401,12 +545,7 @@ impl FragmentArena {
         read(&self.lines(id))
     }
     pub fn release_lines(&self, id: LinesId) {
-        self.store
-            .borrow_mut()
-            .lines
-            .as_mut()
-            .unwrap()
-            .release(id.0);
+        self.store.borrow_mut().release_lines(id);
     }
     pub fn intern_break(&self, bytes: Vec<u8>) -> BreakTokenId {
         BreakTokenId(self.store.borrow_mut().breaks.intern(bytes))
@@ -431,8 +570,17 @@ impl FragmentArena {
     pub fn set_column_record(&self, node: NodeKey, record: Option<ColumnRecord>) -> bool {
         if let Some(record) = &record {
             let store = self.store.borrow();
-            let held = record.ids().all(|id| store.fragments.contains_key(&id));
-            if record.node != node || !held || store.fragments[&record.content].0.node != node {
+            let held = record.ids().all(|id| store.fragments.get(&id).is_some());
+            if record.node != node
+                || !held
+                || store
+                    .fragments
+                    .get(&record.content)
+                    .expect("held column content")
+                    .0
+                    .node
+                    != node
+            {
                 return false;
             }
         }
@@ -490,6 +638,17 @@ impl FragmentArena {
         self.store.borrow_mut().breaks.release(id.0);
     }
 }
+/// The steps that free a list a value at a time, or none for a list of at most eight,
+/// which is freed here.
+pub(crate) fn steps_of<T: 'static>(
+    values: impl Iterator<Item = T> + 'static,
+) -> Option<Box<dyn Steps>> {
+    if values.size_hint().1.is_none_or(|most| most > 8) {
+        return Some(Box::new(values));
+    }
+    values.for_each(drop);
+    None
+}
 pub const RELEASE_PER_CHARGE: usize = 256;
 pub struct ReleaseQueue(FragmentArena);
 impl ReleaseQueue {
@@ -502,7 +661,16 @@ impl ReleaseQueue {
             let Some(work) = storage.pending.pop_front() else {
                 return i;
             };
-            storage.release_one(work);
+            if let Release::Items(mut items) = work {
+                drop(storage);
+                let more = items.step();
+                storage = self.0.store.borrow_mut();
+                if more {
+                    storage.pending.push_back(Release::Items(items));
+                }
+            } else {
+                storage.release_one(work);
+            }
         }
         limit
     }
@@ -515,6 +683,7 @@ pub enum CacheKind {
 type Key = (SpaceId, Epoch);
 type Entry = ((crate::Solver, Key), FragmentId);
 pub struct NodeCache {
+    pub(crate) observed: Option<Box<crate::incremental::ObservedNode>>,
     arena: FragmentArena,
     node: NodeKey,
     layouts: [Option<Entry>; 2],
@@ -538,6 +707,7 @@ impl NodeCache {
     pub fn new(arena: &FragmentArena, node: NodeKey) -> Self {
         Self {
             arena: arena.clone(),
+            observed: None,
             node,
             layouts: [None; 2],
             measure: None,
@@ -599,8 +769,32 @@ impl NodeCache {
             .map(|(_, s)| *s)
     }
 }
+// The observation and the solver's cached answers have the same node key.
+impl crate::pages::Pages<Box<NodeCache>> {
+    pub(crate) fn cache_for(&mut self, arena: &FragmentArena, node: NodeKey) -> &mut NodeCache {
+        self.get_or_insert_with(node, || Box::new(NodeCache::new(arena, node)))
+    }
+    pub(crate) fn observation(&self, node: &NodeKey) -> Option<&crate::incremental::ObservedNode> {
+        self.get(node)?.observed.as_deref()
+    }
+    pub(crate) fn observation_mut(
+        &mut self,
+        node: &NodeKey,
+    ) -> Option<&mut crate::incremental::ObservedNode> {
+        self.get_mut(node)?.observed.as_deref_mut()
+    }
+    pub(crate) fn take_observation(
+        &mut self,
+        node: &NodeKey,
+    ) -> Option<Box<crate::incremental::ObservedNode>> {
+        self.get_mut(node)?.observed.take()
+    }
+}
 impl Drop for NodeCache {
     fn drop(&mut self) {
+        if let Some(observation) = &mut self.observed {
+            observation.release_all(&self.arena);
+        }
         for (_, id) in self.layouts.iter().chain([&self.measure]).flatten() {
             self.arena.release(*id)
         }

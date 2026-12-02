@@ -178,6 +178,9 @@ struct AdmissionView<'a> {
     replacement: BoxStyle,
 }
 impl LayoutTree for AdmissionView<'_> {
+    fn retire_slot(&mut self) -> bool {
+        false
+    }
     fn check_subtree(&self, _: NodeKey) -> Result<(), LayoutRefusal> {
         unreachable!("only a solver frame receives this view")
     }
@@ -446,7 +449,8 @@ fn exits_identify_the_owning_css_property() {
 fn infinite_percentage_with_zero_basis_refuses_in_flex_job() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, container());
-    let mut job = LayoutJob::new(1, 1, tree, SolverRegistry::new(flex_factory));
+    let releases = LayoutReleases::default();
+    let mut job = releases.job(1, 1, tree, SolverRegistry::new(flex_factory));
     let space = ConstraintSpace {
         percent_basis: [Some(LayoutUnit::ZERO); 2],
         ..Default::default()

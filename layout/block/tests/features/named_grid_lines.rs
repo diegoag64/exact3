@@ -15,7 +15,7 @@ fn item(line: GridLine) -> BoxStyle {
     item
 }
 
-fn make(items: u32, line: GridLine) -> (LayoutJob, NodeKey, NodeKey) {
+fn make(items: u32, line: GridLine) -> (LayoutSession, NodeKey, NodeKey) {
     let mut tree = SimpleTree::default();
     let mut grid = BoxStyle {
         display: Display::Grid,
@@ -29,7 +29,11 @@ fn make(items: u32, line: GridLine) -> (LayoutJob, NodeKey, NodeKey) {
     }
     let mut registry = SolverRegistry::new(exact_layout_block::block_factory);
     exact_layout_grid::register_grid(&mut registry);
-    (LayoutJob::new(1, 1, tree, registry), root, target)
+    (
+        LayoutReleases::default().into_job(1, 1, tree, registry),
+        root,
+        target,
+    )
 }
 
 fn layout(job: &mut LayoutJob, root: NodeKey) -> (CanonicalTree, u32) {

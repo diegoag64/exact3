@@ -1,7 +1,7 @@
 use crate::itemize::Run;
 use exact_layout::{
-    BidiLevel, FeatureSetId, FontId, Glyph, Lang, Script, ShapeFailure, ShapeRequest, ShapedRun,
-    Shaper, ShaperCapabilities, TextStyle,
+    BidiLevel, FeatureSetId, FontId, Glyph, Lang, Script, ShapeFailure, ShapeParagraph,
+    ShapeRequest, ShapedRun, Shaper, ShaperCapabilities, TextStyle,
 };
 use std::{num::NonZeroU32, ops::Range, task::Poll};
 /// The horizontal block ellipsis is shaped in the clamping block's font.
@@ -78,6 +78,62 @@ pub fn isolated(
     IsolatedShape::new(run, style, range.clone(), range, edges).finish(shaper, text)
 }
 
+pub(crate) async fn isolated_steps(
+    shaper: &mut dyn Shaper,
+    text: &ShapeParagraph,
+    run: &Run,
+    style: &TextStyle,
+    range: Range<usize>,
+    edges: Edges,
+    work: &mut crate::work::Work,
+) -> Result<ShapedRun, ShapeFailure> {
+    let mut shape = IsolatedShape::new(run, style, range.clone(), range, edges);
+    loop {
+        charge!(work);
+        let mut waiting = false;
+        let next = shape.advance(text, Some(text), |request| {
+            let reply = if work.can_wait_for_shaping {
+                shaper.poll_shape(request)
+            } else {
+                Poll::Ready(shaper.shape(request))
+            };
+            waiting = reply.is_pending();
+            reply
+        });
+        if let Poll::Ready(run) = next {
+            return run;
+        }
+        if waiting {
+            crate::work::checkpoint().await;
+        }
+    }
+}
+
+/// Visit the same isolated request that will consume the delivered run.
+pub(crate) async fn collect_request(
+    collector: &mut dyn exact_layout::CollectShapes,
+    text: &ShapeParagraph,
+    run: &Run,
+    style: &TextStyle,
+    range: Range<usize>,
+    edges: Edges,
+    work: &mut crate::work::Work,
+) {
+    let mut shape = IsolatedShape::new(run, style, range.clone(), range, edges);
+    loop {
+        charge!(work);
+        let mut collected = false;
+        let step = shape.advance(text, Some(text), |request| {
+            collector.collect(request);
+            collected = true;
+            Poll::Pending
+        });
+        if collected || step.is_ready() {
+            return;
+        }
+    }
+}
+
 enum ShapeStage {
     Start,
     Scan,
@@ -89,7 +145,7 @@ enum ShapeStage {
 
 #[derive(Default)]
 struct ShapeBuffer {
-    text: String,
+    text: ShapeParagraph,
     sources: Vec<Option<NonZeroU32>>,
 }
 
@@ -153,6 +209,7 @@ impl IsolatedShape {
         );
         ShapeRequest {
             paragraph,
+            shared: self.buffer.as_ref().map(|b| &b.text),
             context: target.clone(),
             target,
             font: self.font,
@@ -165,7 +222,7 @@ impl IsolatedShape {
 
     fn build(&mut self) {
         let mut buffer = ShapeBuffer {
-            text: String::with_capacity(self.target.len().saturating_add(6)),
+            text: ShapeParagraph::with_capacity(self.target.len().saturating_add(6)),
             sources: Vec::with_capacity(self.target.len().saturating_add(6)),
         };
         if self.edges.join_start {
@@ -179,7 +236,18 @@ impl IsolatedShape {
     pub(crate) fn step(
         &mut self,
         shaper: &mut dyn Shaper,
+        text: &ShapeParagraph,
+    ) -> Poll<Result<ShapedRun, ShapeFailure>> {
+        self.advance(text, Some(text), |request| {
+            Poll::Ready(shaper.shape(request))
+        })
+    }
+
+    fn advance(
+        &mut self,
         text: &str,
+        shared: Option<&ShapeParagraph>,
+        request_run: impl FnOnce(&ShapeRequest<'_>) -> Poll<ShapedRun>,
     ) -> Poll<Result<ShapedRun, ShapeFailure>> {
         match self.stage {
             ShapeStage::Start => {
@@ -215,11 +283,15 @@ impl IsolatedShape {
                 }
             }
             ShapeStage::Request => {
-                let request = self.request(text);
+                let mut request = self.request(text);
+                request.shared = request.shared.or(shared);
                 if !request.is_valid() {
                     return Poll::Ready(Err(ShapeFailure::InvalidReply));
                 }
-                self.reply = Some(shaper.shape(&request));
+                let Poll::Ready(reply) = request_run(&request) else {
+                    return Poll::Pending;
+                };
+                self.reply = Some(reply);
                 self.cursor = 0;
                 self.stage = ShapeStage::Validate;
             }
@@ -271,7 +343,8 @@ impl IsolatedShape {
 
     fn finish(mut self, shaper: &mut dyn Shaper, text: &str) -> Result<ShapedRun, ShapeFailure> {
         loop {
-            if let Poll::Ready(result) = self.step(shaper, text) {
+            if let Poll::Ready(result) = self.advance(text, None, |r| Poll::Ready(shaper.shape(r)))
+            {
                 return result;
             }
         }
@@ -293,9 +366,30 @@ pub struct CachedRun {
 }
 impl CachedRun {
     pub fn new(run: Run, shaped: ShapedRun) -> Self {
-        let mut clusters: Vec<_> = shaped.glyphs.iter().map(|g| g.cluster as usize).collect();
-        clusters.sort_unstable();
-        clusters.dedup();
+        let mut cached = crate::work::finish(Self::build(run, shaped, &mut Default::default()));
+        let clusters = &mut cached.clusters;
+        clusters.pop();
+        if !clusters.is_sorted() {
+            clusters.sort_unstable();
+            clusters.dedup();
+        }
+        clusters.push(cached.run.bytes.end);
+        cached
+    }
+    pub(crate) async fn build(run: Run, shaped: ShapedRun, work: &mut crate::work::Work) -> Self {
+        // Shaping replies are monotone in run direction. Read in logical order
+        // so each distinct cluster is appended once.
+        let n = shaped.glyphs.len();
+        let rtl = run.level.0 & 1 != 0;
+        let mut clusters = Vec::with_capacity(n + 1);
+        for i in 0..n {
+            charge!(work);
+            let at = if rtl { n - 1 - i } else { i };
+            let byte = shaped.glyphs[at].cluster as usize;
+            if clusters.last() != Some(&byte) {
+                clusters.push(byte);
+            }
+        }
         clusters.push(run.bytes.end);
         Self {
             run,

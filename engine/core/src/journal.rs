@@ -7,7 +7,7 @@ use crate::{
     slot::{Heads, Meta, PagedColumn, Pages, SlotId},
     CoreFault, CoreVerdict, RefusalCause,
 };
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Revision(pub u64);
@@ -51,7 +51,7 @@ pub struct TxnJournal {
     /// rows that stood are kept apart, in the same order: a row the turn mounts has no
     /// preimage and takes none's room.
     layout_rows: Vec<(SlotId, bool)>,
-    layout_preimages: Vec<(u32, LayoutRow)>,
+    layout_preimages: Paged<(u32, LayoutRow), 4>,
     layout_marks: Pages<TouchStamp>,
     // A mark covers a preimage only while its record survives in this turn.
     stamp: TouchStamp,
@@ -59,6 +59,76 @@ pub struct TxnJournal {
     keyed_mark: TouchStamp,
     meta_marks: Pages<TouchStamp>,
     node_marks: Pages<TouchStamp>,
+}
+/// A list that grows a page at a time: growing it during publication moves page handles,
+/// never the entries already written. It holds the preimages, which are large, four to
+/// a page, so a turn that touches one row holds a page no larger than a list's first
+/// block; the list of rows beside them is twelve bytes a row.
+///
+/// The pages stand behind one pointer and its length, sixteen bytes in the session: a
+/// boxed slice of one list is the way to box the list with an allocation that can refuse.
+/// Every page but the last is full, so the length needs no word of its own.
+struct Paged<T, const PAGE: usize> {
+    pages: Box<[Vec<Vec<T>>]>,
+}
+impl<T, const PAGE: usize> Default for Paged<T, PAGE> {
+    fn default() -> Self {
+        Self {
+            pages: Box::default(),
+        }
+    }
+}
+impl<T, const PAGE: usize> Paged<T, PAGE> {
+    fn pages(&self) -> &[Vec<T>] {
+        self.pages.first().map_or(&[], Vec::as_slice)
+    }
+    fn len(&self) -> usize {
+        let pages = self.pages();
+        pages
+            .last()
+            .map_or(0, |last| (pages.len() - 1) * PAGE + last.len())
+    }
+    fn reserve_one(&mut self) -> Result<(), CoreFault> {
+        if self.pages.is_empty() {
+            let mut holder = Vec::new();
+            holder.try_reserve_exact(1)?;
+            holder.push(Vec::new());
+            self.pages = holder.into_boxed_slice();
+        }
+        let pages = &mut self.pages[0];
+        if pages.last().is_none_or(|last| last.len() == PAGE) {
+            let mut page = Vec::new();
+            page.try_reserve_exact(PAGE)?;
+            pages.try_reserve(1)?;
+            pages.push(page);
+        }
+        Ok(())
+    }
+    /// Write an entry into the room [`Self::reserve_one`] made.
+    fn push(&mut self, entry: T) {
+        let page = self.pages[0].last_mut().expect("a reserved page");
+        page.push(entry);
+    }
+    fn pop(&mut self) -> Option<T> {
+        let pages = self.pages.first_mut()?;
+        if pages.len() > 1 && pages.last().is_some_and(Vec::is_empty) {
+            pages.pop();
+        }
+        pages.last_mut()?.pop()
+    }
+    /// Drops the entries past `len` and the pages past them. The first page stays when
+    /// it empties, so a recurring turn writes into the page the last one used.
+    #[inline(never)]
+    fn truncate(&mut self, len: usize) {
+        let Some(pages) = self.pages.first_mut() else {
+            return;
+        };
+        pages.truncate(len.div_ceil(PAGE).max(1));
+        let before = (pages.len().max(1) - 1) * PAGE;
+        if let Some(last) = pages.last_mut() {
+            last.truncate(len.saturating_sub(before));
+        }
+    }
 }
 impl TxnJournal {
     pub(crate) fn begin(&mut self, turn: DedupStamp) {
@@ -178,12 +248,12 @@ impl TxnJournal {
             rows.rows.ensure(slot)?;
             self.records.push(Undo::LayoutPage(slot));
         }
-        // Each list has the room reserved above: an element is written into it.
+        // Each list has its room reserved before an element is written into it.
         let stood = match rows.rows.get(slot).and_then(Option::as_ref) {
             Some((generation, row)) => {
-                self.layout_preimages.try_reserve(1)?;
+                self.layout_preimages.reserve_one()?;
                 let preimage = (*generation, row.try_copy()?);
-                self.layout_preimages.extend(Some(preimage));
+                self.layout_preimages.push(preimage);
                 true
             }
             None => false,
@@ -366,14 +436,11 @@ impl TurnScratch {
         self.journal.layout_rows.truncate(w.layout_rows);
         self.journal.layout_preimages.truncate(w.layout_preimages);
         // An emptied scratch list keeps what an ordinary turn uses, so a recurring turn
-        // reuses it. What a bulk turn grew it to beyond that (a layout preimage is 816
-        // bytes, 26.7 MB for a 10,000-row reply) nothing reads again, so it is given back;
-        // the next turn reserves fallibly.
+        // reuses it. Return the excess from a bulk turn and reserve fallibly on the next.
         let j = &mut self.journal;
         trim(&mut j.records);
         trim(&mut j.cells);
         trim(&mut j.layout_rows);
-        trim(&mut j.layout_preimages);
         trim(&mut self.touched);
         trim(&mut self.writes);
         trim(&mut self.text_memos);
@@ -542,6 +609,42 @@ mod tests {
             "kept {}",
             rows.capacity()
         );
+    }
+    #[test]
+    fn publication_keeps_rows_stable_and_reuses_its_small_pages_after_rollback() {
+        type Rows = Paged<[u64; 64], 16>;
+        let mut rows = Rows::default();
+        let fill = |rows: &mut Rows, n| {
+            for i in rows.len()..n {
+                rows.reserve_one().unwrap();
+                rows.push([i as u64; 64]);
+            }
+        };
+        assert_eq!(core::mem::size_of::<Rows>(), 16);
+        fill(&mut rows, 1);
+        let first = rows.pages()[0].as_ptr();
+        fill(&mut rows, 1024);
+        assert_eq!((rows.len(), rows.pages().len()), (1024, 64));
+        assert_eq!(first, rows.pages()[0].as_ptr());
+        for _ in 0..10 {
+            rows.pop().unwrap();
+        }
+        assert_eq!(rows.len(), 1014);
+        rows.truncate(23);
+        assert_eq!((rows.len(), rows.pages().len()), (23, 2));
+        // A page reserved and not written leaves the length and the next pop as they were.
+        for _ in 0..7 {
+            assert_eq!(rows.pop().unwrap()[0], rows.len() as u64);
+        }
+        rows.reserve_one().unwrap();
+        assert_eq!(rows.len(), 16);
+        let last: Vec<_> = (0..3).map(|_| rows.pop().unwrap()[0]).collect();
+        assert_eq!(last, [15, 14, 13]);
+        rows.truncate(0);
+        assert_eq!((rows.len(), rows.pages().len()), (0, 1));
+        assert!(rows.pop().is_none());
+        fill(&mut rows, 16);
+        assert_eq!(first, rows.pages()[0].as_ptr());
     }
     #[test]
     fn failed_first_touch_and_replay_can_record_again_in_the_same_turn() {

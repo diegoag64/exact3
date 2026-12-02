@@ -271,15 +271,19 @@ impl Fixed {
     }
 }
 impl exact_core::layout_seam::LayoutDriver for Fixed {
+    fn retire(self: Box<Self>) -> exact_core::layout_seam::LayoutRetirement {
+        Box::new(|| true)
+    }
     fn begin(&mut self) {
         self.staged = self.committed;
     }
-    fn commit(&mut self) {
+    fn commit(&mut self) -> bool {
         self.committed = self.staged;
+        true
     }
-    fn rollback(&mut self) -> u64 {
+    fn rollback(&mut self) -> Option<u64> {
         self.staged = self.committed;
-        0
+        Some(0)
     }
     fn mount(
         &mut self,
@@ -294,13 +298,13 @@ impl exact_core::layout_seam::LayoutDriver for Fixed {
         *free.ok_or(CoreFault::ResourceExhausted)? = Some((id, Self::height(style)));
         Ok(())
     }
-    fn unmount(&mut self, id: SlotId) -> Result<(), CoreFault> {
+    fn unmount(&mut self, id: SlotId) -> Result<bool, CoreFault> {
         for held in &mut self.staged.held {
             if held.is_some_and(|(k, _)| k == id) {
                 *held = None;
             }
         }
-        Ok(())
+        Ok(true)
     }
     fn place_before(&mut self, _: SlotId, _: SlotId, _: Option<SlotId>) -> Result<(), CoreFault> {
         Ok(())
@@ -334,9 +338,35 @@ impl exact_core::layout_seam::LayoutDriver for Fixed {
     ) -> Result<(), CoreFault> {
         Ok(())
     }
-    fn flush(
+    fn flush<'a>(
+        &'a mut self,
+        _: &'a exact_core::layout_seam::TextSource,
+        emit: &'a mut dyn FnMut(exact_core::layout_seam::LayoutDelta) -> Result<(), CoreFault>,
+    ) -> exact_core::layout_seam::LayoutFlush<'a> {
+        // The flush is made here and its future holds nothing, so the driver asks the
+        // allocator for nothing: every request a turn can be refused at is the core's.
+        FLUSHED.set(Some(self.flush_now(emit)));
+        Box::pin(Flushed)
+    }
+}
+thread_local! {
+    static FLUSHED: Cell<Option<Result<exact_core::layout_seam::DriverStats, CoreFault>>> =
+        const { Cell::new(None) };
+}
+/// The outcome of the flush its driver has already made.
+struct Flushed;
+impl core::future::Future for Flushed {
+    type Output = Result<exact_core::layout_seam::DriverStats, CoreFault>;
+    fn poll(
+        self: core::pin::Pin<&mut Self>,
+        _: &mut core::task::Context<'_>,
+    ) -> core::task::Poll<Self::Output> {
+        core::task::Poll::Ready(FLUSHED.take().expect("a flush made before its poll"))
+    }
+}
+impl Fixed {
+    fn flush_now(
         &mut self,
-        _: &exact_core::layout_seam::TextSource,
         emit: &mut dyn FnMut(exact_core::layout_seam::LayoutDelta) -> Result<(), CoreFault>,
     ) -> Result<exact_core::layout_seam::DriverStats, CoreFault> {
         for at in 0..self.staged.held.len() {

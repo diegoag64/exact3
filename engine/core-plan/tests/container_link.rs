@@ -1,17 +1,23 @@
 //! A selected layout driver owns tree layout, enforces isolation across roots,
 //! propagates refusals cleanly, and restores state on rollback.
 use exact_core::{
-    layout_seam::{Constraints, DriverStats, LayoutDelta, LayoutDriver, LayoutKind, TextSource},
+    layout_seam::{Constraints, LayoutDelta, LayoutDriver, LayoutFlush, LayoutKind, TextSource},
     style_ir::*,
     CoreFault, CoreSession, SlotId,
 };
 
 struct RefusingDriver;
 impl LayoutDriver for RefusingDriver {
+    fn retire(self: Box<Self>) -> exact_core::layout_seam::LayoutRetirement {
+        Box::new(|| true)
+    }
+
     fn begin(&mut self) {}
-    fn commit(&mut self) {}
-    fn rollback(&mut self) -> u64 {
-        0
+    fn commit(&mut self) -> bool {
+        true
+    }
+    fn rollback(&mut self) -> Option<u64> {
+        Some(0)
     }
     fn mount(
         &mut self,
@@ -24,8 +30,8 @@ impl LayoutDriver for RefusingDriver {
     ) -> Result<(), CoreFault> {
         Ok(())
     }
-    fn unmount(&mut self, _: SlotId) -> Result<(), CoreFault> {
-        Ok(())
+    fn unmount(&mut self, _: SlotId) -> Result<bool, CoreFault> {
+        Ok(true)
     }
     fn place_before(&mut self, _: SlotId, _: SlotId, _: Option<SlotId>) -> Result<(), CoreFault> {
         Ok(())
@@ -42,12 +48,12 @@ impl LayoutDriver for RefusingDriver {
     fn constrain_root(&mut self, _: SlotId, _: Constraints) -> Result<(), CoreFault> {
         Ok(())
     }
-    fn flush(
-        &mut self,
-        _: &TextSource,
-        _: &mut dyn FnMut(LayoutDelta) -> Result<(), CoreFault>,
-    ) -> Result<DriverStats, CoreFault> {
-        Err(CoreFault::StepBudgetExceeded)
+    fn flush<'a>(
+        &'a mut self,
+        _: &'a TextSource,
+        _: &'a mut dyn FnMut(LayoutDelta) -> Result<(), CoreFault>,
+    ) -> LayoutFlush<'a> {
+        Box::pin(async move { Err(CoreFault::StepBudgetExceeded) })
     }
 }
 

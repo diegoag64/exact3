@@ -6,7 +6,7 @@ use exact_layout::*;
 use std::num::NonZeroU16;
 
 /// A shrink-to-fit container with two zero-gap columns and 40 px of content.
-fn job() -> (LayoutJob, NodeKey) {
+fn job() -> (LayoutSession, NodeKey) {
     let mut tree = SimpleTree::default();
     let root = tree.insert(
         None,
@@ -43,7 +43,10 @@ fn job() -> (LayoutJob, NodeKey) {
             }) as Box<dyn SolverFrame>)
         })
     });
-    (LayoutJob::new(1, 1, tree, registry), root)
+    (
+        LayoutReleases::default().into_job(1, 1, tree, registry),
+        root,
+    )
 }
 
 // Ask both variants on the same node before the real root lays it out.

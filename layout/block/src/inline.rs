@@ -2,8 +2,7 @@
 use super::{geometry::*, shaper::BatchShaper, *};
 use exact_text::{
     items::{ItemKind, Items},
-    linebreak::BreakKind,
-    lines::{Line, LineJob, Prepared, Settings},
+    lines::{BalancedLines, LineJob, Preparation, Prepared, Settings},
 };
 use std::{collections::HashMap, task::Poll as Ready};
 
@@ -15,7 +14,7 @@ struct Span {
 pub(crate) struct Paragraph {
     items: Items,
     minimum_items: Option<Items>,
-    styles: Vec<TextStyle>,
+    styles: std::rc::Rc<Vec<TextStyle>>,
     stack: Vec<Span>,
     atomic: Option<(NodeKey, usize)>,
     shrink: Option<(NodeKey, usize)>,
@@ -24,12 +23,16 @@ pub(crate) struct Paragraph {
     fragments: HashMap<NodeKey, FragmentId>,
     piece_indices: HashMap<NodeKey, u32>,
     prepared: Option<Prepared>,
+    preparing: Option<(
+        Preparation<BatchShaper>,
+        std::rc::Rc<crate::shaper::PreparationReply>,
+    )>,
     job: LineJob,
     min_pass: bool,
     intrinsic_width: U,
     shaper: BatchShaper,
     waiting: bool,
-    configured: bool,
+    configured: usize,
     source: usize,
     committed: usize,
     replay: usize,
@@ -38,7 +41,7 @@ pub(crate) struct Paragraph {
     bands: bands::Bands,
     indexed: usize,
     emit: Option<crate::line_output::LineOutput>,
-    balanced: Option<std::vec::IntoIter<Line>>,
+    balanced: Option<Box<BalancedLines>>,
     /// By text style index: the inline boxes with block-axis padding or
     /// border that enclose its text, each as the text style that gives its
     /// content area and the padding plus border above and below it.
@@ -133,7 +136,7 @@ impl Paragraph {
         let mut p = Self {
             items: Items::default(),
             minimum_items: intrinsic.then(Items::default),
-            styles: vec![baseline(ctx.tree.text_style(ctx.node))],
+            styles: std::rc::Rc::new(vec![baseline(ctx.tree.text_style(ctx.node))]),
             stack: vec![],
             atomic: None,
             shrink: None,
@@ -142,12 +145,13 @@ impl Paragraph {
             fragments: HashMap::new(),
             piece_indices: HashMap::new(),
             prepared: None,
+            preparing: None,
             job: LineJob::default(),
             min_pass: false,
             intrinsic_width: Z,
             shaper: BatchShaper::default(),
             waiting: false,
-            configured: false,
+            configured: 0,
             source: 0,
             committed: 0,
             replay: 0,
@@ -197,7 +201,7 @@ impl Paragraph {
             0
         } else {
             let style = self.styles.len();
-            self.styles.push(baseline(ctx.tree.text_style(node)));
+            std::rc::Rc::make_mut(&mut self.styles).push(baseline(ctx.tree.text_style(node)));
             style
         };
         self.text_cursor = Some((node, 0, style));
@@ -372,7 +376,7 @@ impl Paragraph {
                 self.vertical_calc.push(*ctx.tree.calc_table().get(id));
                 text_style.vertical_align = VerticalAlign::Length(LengthValue::Calc(at));
             }
-            self.styles.push(text_style);
+            std::rc::Rc::make_mut(&mut self.styles).push(text_style);
             if positioned(s) {
                 if !f.intrinsic() {
                     if let Err(refusal) = f.place_alignment(ctx, n) {
@@ -442,7 +446,8 @@ impl Paragraph {
             let mut text = style;
             if self.styles[style].vertical_align != VerticalAlign::Baseline {
                 text = self.styles.len();
-                self.styles.push(baseline(&self.styles[style]));
+                let inherited = baseline(&self.styles[style]);
+                std::rc::Rc::make_mut(&mut self.styles).push(inherited);
             }
             // An inline box's border box extends its content area by its
             // block-axis padding and border (CSS Inline 3 §5, CSS Overflow 3
@@ -527,11 +532,11 @@ impl Paragraph {
             return InlineStep::Work(step);
         }
         if let Some(output) = &mut self.emit {
-            if self.shifts.is_none() {
-                match crate::line_output::Shifts::new(f, ctx, self.prepared.as_ref().unwrap()) {
-                    Ok(shifts) => self.shifts = Some(shifts),
-                    Err(error) => return InlineStep::Work(error.into()),
-                }
+            let shifts = self.shifts.get_or_insert_with(Default::default);
+            match shifts.advance(f, ctx, self.prepared.as_ref().unwrap()) {
+                Ok(true) => (),
+                Ok(false) => return InlineStep::Work(FrameStep::Continue),
+                Err(error) => return InlineStep::Work(error.into()),
             }
             match output.step(
                 f,
@@ -557,78 +562,104 @@ impl Paragraph {
                 Ok(None) => (),
             }
         }
-        if !self.configured {
-            self.shaper.services = f.font_services.take();
-            self.shaper
-                .configure(&self.styles, f.space.env, ctx.tree.epoch(ctx.node));
-            self.configured = true;
+        if self.configured < self.styles.len() {
+            if self.configured == 0 {
+                self.shaper.services = f.font_services.take();
+                self.shaper.releases = Some(ctx.arena.clone());
+            }
+            self.configured = self.shaper.configure(
+                &self.styles,
+                self.configured,
+                f.space.env,
+                ctx.tree.epoch(ctx.node),
+            );
+            if self.configured < self.styles.len() {
+                return InlineStep::Work(FrameStep::Continue);
+            }
         }
         if self.waiting {
-            self.shaper.deliver(ctx.shaping);
+            if let Some((_, io)) = &self.preparing {
+                if !io.receive(ctx.shaping) {
+                    return InlineStep::Work(FrameStep::Continue);
+                }
+            } else {
+                self.shaper.deliver(ctx.shaping);
+            }
             self.waiting = false;
         }
         if self.prepared.is_none() {
-            if (f.has_content || f.preceding_block)
-                && self.styles[0]
-                    .properties
-                    .as_ref()
-                    .is_some_and(|p| p.indent != TextIndent::default())
-            {
-                return InlineStep::Work(FrameStep::Refuse(LayoutRefusal::UnlinkedSolver(
-                    "text-indent",
-                )));
+            if self.preparing.is_none() {
+                if (f.has_content || f.preceding_block)
+                    && self.styles[0]
+                        .properties
+                        .as_ref()
+                        .is_some_and(|p| p.indent != TextIndent::default())
+                {
+                    return InlineStep::Work(FrameStep::Refuse(LayoutRefusal::UnlinkedSolver(
+                        "text-indent",
+                    )));
+                }
+                let settings = Settings {
+                    width: f.metrics.inner(0).unwrap_or(match f.space.available[0] {
+                        Available::MinContent => Z,
+                        _ => U::MAX,
+                    }),
+                    direction: ctx.tree.style(ctx.node).writing.direction,
+                    vertical_calc: self.vertical_calc.as_slice().into(),
+                    #[cfg(debug_assertions)]
+                    omitted: f.omitted_place(),
+                    ..Default::default()
+                };
+                let items = if self.min_pass {
+                    self.minimum_items.take().unwrap()
+                } else {
+                    std::mem::take(&mut self.items)
+                };
+                let io = std::rc::Rc::new(crate::shaper::PreparationReply::new(
+                    ctx.node,
+                    ctx.arena.clone(),
+                ));
+                self.shaper.preparation = Some(io.clone());
+                let job = Preparation::new(
+                    items,
+                    self.styles.clone(),
+                    settings,
+                    std::mem::take(&mut self.shaper),
+                    f.metrics.inner(0),
+                    ctx.tree.calc_table(),
+                    f.intrinsic().then_some(if self.min_pass {
+                        Available::MinContent
+                    } else {
+                        Available::MaxContent
+                    }),
+                    ctx.arena.clone(),
+                );
+                match job {
+                    Ok(job) => self.preparing = Some((job, io)),
+                    Err(reason) => return InlineStep::Work(FrameStep::Refuse(reason)),
+                }
             }
-            let settings = Settings {
-                width: f.metrics.inner(0).unwrap_or(match f.space.available[0] {
-                    Available::MinContent => Z,
-                    _ => U::MAX,
-                }),
-                direction: ctx.tree.style(ctx.node).writing.direction,
-                vertical_calc: self.vertical_calc.as_slice().into(),
-                #[cfg(debug_assertions)]
-                omitted: f.omitted_place(),
-                ..Default::default()
+            let (job, io) = self.preparing.as_mut().unwrap();
+            let Ready::Ready(result) = job.step(budget) else {
+                if let Some(request) = io.take_post() {
+                    self.waiting = true;
+                    return InlineStep::Work(request);
+                }
+                return InlineStep::Work(FrameStep::Continue);
             };
-            let items = if self.min_pass {
-                self.minimum_items.as_ref().unwrap()
-            } else {
-                &self.items
-            };
-            let mut p = match Prepared::try_new(
-                items,
-                &self.styles,
-                settings,
-                &mut self.shaper,
-                f.metrics.inner(0),
-                ctx.tree.calc_table(),
-            ) {
-                Ok(prepared) => prepared,
+            self.preparing = None;
+            let (p, shaper) = match result {
+                Ok(pair) => pair,
                 Err(reason) => return InlineStep::Work(FrameStep::Refuse(reason)),
             };
-            if !self.shaper.pending.is_empty() {
-                return self.request(ctx);
-            }
-            if f.intrinsic() {
-                // The same line cursor visits forced lines in the maximum pass and
-                // each intrinsic break opportunity in the minimum pass.
-                p.settings.width = if self.min_pass { Z } else { U::MAX };
-                p.breaks.retain_mut(|b| match b.kind {
-                    BreakKind::End | BreakKind::Forced => true,
-                    BreakKind::Soft => self.min_pass,
-                    BreakKind::Emergency if self.min_pass => {
-                        let style = &p.styles[p.flow.cells[p.flow.index(b.byte) - 1].style];
-                        if style.overflow_wrap == OverflowWrap::Anywhere
-                            || style.word_break == WordBreak::BreakWord
-                        {
-                            b.kind = BreakKind::Soft;
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    _ => false,
-                });
-            }
+            self.shaper = shaper;
+            self.shaper.preparation = None;
+            self.piece_indices.reserve(
+                p.itemization
+                    .boxes
+                    .len()
+                    .saturating_sub(self.piece_indices.len()),
+            );
             self.prepared = Some(p);
         }
         let p = self.prepared.as_ref().unwrap();
@@ -659,10 +690,12 @@ impl Paragraph {
                     && f.rects.is_empty()
             });
         let result = if let Some(policy) = policy {
-            if self.balanced.is_none() {
-                self.balanced = Some(p.balanced(&mut self.shaper, policy).into_iter());
-            }
-            Ready::Ready(self.balanced.as_mut().unwrap().next())
+            self.balanced.get_or_insert_with(Default::default).next(
+                p,
+                &mut self.shaper,
+                policy,
+                budget,
+            )
         } else if f.rects.is_empty() {
             self.job.next(p, &mut self.shaper, None, budget)
         } else {

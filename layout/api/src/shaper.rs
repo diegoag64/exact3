@@ -31,7 +31,7 @@ impl FontInstance {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Glyph {
     pub id: u32,
     pub advance: f32,
@@ -49,9 +49,98 @@ pub struct FontMetrics {
     pub ideographic_baseline: f32,
     pub hanging_baseline: f32,
 }
+/// Shared UTF-8 text and its lookup hash, accumulated as the paragraph is written.
+#[derive(Clone)]
+pub struct ShapeParagraph(std::rc::Rc<ParagraphBytes>);
+#[derive(Clone)]
+struct ParagraphBytes {
+    text: String,
+    hash: u64,
+}
+impl ShapeParagraph {
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self(std::rc::Rc::new(ParagraphBytes {
+            text: String::with_capacity(capacity),
+            hash: 0,
+        }))
+    }
+    pub fn push(&mut self, ch: char) {
+        let bytes = std::rc::Rc::make_mut(&mut self.0);
+        bytes.text.push(ch);
+        bytes.hash = bytes.hash.wrapping_mul(0x100000001b3) ^ u64::from(ch);
+    }
+    /// Whether the two are one allocation: equal without a comparison.
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        std::rc::Rc::ptr_eq(&self.0, &other.0)
+    }
+    /// The lookup hash, which equal texts share.
+    pub fn hash(&self) -> u64 {
+        self.0.hash
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0.text
+    }
+}
+impl Default for ShapeParagraph {
+    fn default() -> Self {
+        Self::with_capacity(0)
+    }
+}
+impl From<&str> for ShapeParagraph {
+    fn from(text: &str) -> Self {
+        let mut paragraph = Self::with_capacity(text.len());
+        for ch in text.chars() {
+            paragraph.push(ch);
+        }
+        paragraph
+    }
+}
+impl From<String> for ShapeParagraph {
+    fn from(text: String) -> Self {
+        let hash = text
+            .chars()
+            .fold(0u64, |h, ch| h.wrapping_mul(0x100000001b3) ^ u64::from(ch));
+        Self(std::rc::Rc::new(ParagraphBytes { text, hash }))
+    }
+}
+impl std::fmt::Debug for ShapeParagraph {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.as_str().fmt(f)
+    }
+}
+impl AsRef<str> for ShapeParagraph {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+impl std::ops::Deref for ShapeParagraph {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+impl PartialEq for ShapeParagraph {
+    fn eq(&self, other: &Self) -> bool {
+        std::rc::Rc::ptr_eq(&self.0, &other.0)
+            || self.0.hash == other.0.hash && self.as_str() == other.as_str()
+    }
+}
+impl PartialEq<&str> for ShapeParagraph {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+impl Eq for ShapeParagraph {}
+impl std::hash::Hash for ShapeParagraph {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        h.write_u64(self.0.hash)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ShapeRequest<'a> {
     pub paragraph: &'a str,
+    pub shared: Option<&'a ShapeParagraph>,
     pub target: Range<usize>,
     pub context: Range<usize>,
     pub font: FontId,
@@ -80,7 +169,7 @@ pub struct Segmentation {
     pub provider: String,
     pub version: String,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ShapeTicket {
     pub session: u64,
     pub generation: u64,
@@ -92,7 +181,7 @@ pub struct ShapeTicket {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ShapeInput {
-    pub paragraph: std::rc::Rc<str>,
+    pub paragraph: ShapeParagraph,
     pub target: Range<usize>,
     pub context: Range<usize>,
     pub font: FontId,
@@ -103,10 +192,41 @@ pub struct ShapeInput {
     /// Covers the font catalogue and metric-affecting style values.
     pub metric_revision: u64,
 }
+impl Ord for ShapeInput {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        let key = |r: &ShapeInput| {
+            (
+                r.target.start,
+                r.target.end,
+                r.context.start,
+                r.context.end,
+                r.font,
+                r.features,
+                r.level,
+                r.script,
+                r.lang,
+                r.metric_revision,
+            )
+        };
+        key(self).cmp(&key(other)).then_with(|| {
+            let (a, b) = (&self.paragraph.0, &other.paragraph.0);
+            if std::rc::Rc::ptr_eq(a, b) {
+                return std::cmp::Ordering::Equal;
+            }
+            a.hash.cmp(&b.hash).then_with(|| a.text.cmp(&b.text))
+        })
+    }
+}
+impl PartialOrd for ShapeInput {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
 impl ShapeInput {
     pub fn request(&self) -> ShapeRequest<'_> {
         ShapeRequest {
             paragraph: &self.paragraph,
+            shared: Some(&self.paragraph),
             target: self.target.clone(),
             context: self.context.clone(),
             font: self.font,
@@ -130,14 +250,17 @@ impl ShapeRequest<'_> {
 
     pub fn accepts(&self, run: &ShapedRun) -> bool {
         let mut previous = None;
-        // A substituted face is shaped at the requested size.
-        self.is_valid()
-            && run.font.size().to_bits() == self.font.size().to_bits()
+        self.accepts_font(run)
             && run.glyphs.iter().all(|glyph| {
                 let accepted = self.accepts_glyph(glyph, previous);
                 previous = Some(glyph.cluster);
                 accepted
             })
+    }
+
+    pub(crate) fn accepts_font(&self, run: &ShapedRun) -> bool {
+        // A substituted face is shaped at the requested size.
+        self.is_valid() && run.font.size().to_bits() == self.font.size().to_bits()
     }
 
     pub fn accepts_glyph(&self, glyph: &Glyph, previous: Option<u32>) -> bool {
@@ -160,8 +283,27 @@ impl ShapeRequest<'_> {
 pub struct ShapeBatch {
     pub requests: Vec<(ShapeTicket, ShapeInput)>,
 }
+/// One host post for a paragraph's independently itemized runs.
+pub trait CollectShapes {
+    fn reserve(&mut self, runs: usize);
+    fn collect(&mut self, request: &ShapeRequest<'_>);
+    fn poll_batch(&mut self) -> std::task::Poll<()>;
+}
 pub trait Shaper {
+    fn collector(&mut self) -> Option<&mut dyn CollectShapes> {
+        None
+    }
     fn shape(&mut self, req: &ShapeRequest<'_>) -> ShapedRun;
+    /// A paragraph retaining its preparation can wait for the requested run.
+    fn poll_shape(&mut self, req: &ShapeRequest<'_>) -> std::task::Poll<ShapedRun> {
+        std::task::Poll::Ready(self.shape(req))
+    }
+    /// A paragraph shows its text before it asks for a run of it. A shaper that holds
+    /// runs of an equal text under another allocation answers with that one, which the
+    /// paragraph then asks by; it may compare the two a part a poll.
+    fn poll_text(&mut self, _text: &ShapeParagraph) -> std::task::Poll<Option<ShapeParagraph>> {
+        std::task::Poll::Ready(None)
+    }
     fn metrics(&mut self, font: FontId) -> FontMetrics;
     fn fallback(
         &mut self,

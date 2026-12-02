@@ -93,6 +93,7 @@ impl SimpleTree {
         self.free.is_empty()
     }
     /// Remove a single node while capturing everything needed for exact O(1) rollback.
+    /// Its children are orphaned after, by `orphan_children`.
     pub(crate) fn remove_one_capturing(
         &mut self,
         k: NodeKey,
@@ -121,12 +122,8 @@ impl SimpleTree {
             slot.0 < NodeKey::ANONYMOUS_TEXT,
             "node generation exhausted"
         );
-        let child_epochs: Vec<(NodeKey, Epoch)> =
-            node.children.iter().map(|&c| (c, self.epoch(c))).collect();
-        for &(c, _) in &child_epochs {
-            self.node_mut(c).parent = None;
-            self.touch_local(c);
-        }
+        // Its children keep it for a parent until `orphan_children` has taken each.
+        let child_epochs = Vec::with_capacity(node.children.len());
         node.parent = parent;
         self.free.push(k.index);
         if let Some(removed) = &mut self.removed {
@@ -142,8 +139,37 @@ impl SimpleTree {
             has_leaf,
         }
     }
-    /// Exact inverse of `remove_one_capturing`.
-    pub(crate) fn restore_removed(&mut self, removed: RemovedNode) {
+    /// Leaves up to 64 more children of a removed box without a parent, each at the
+    /// turn's epoch, and returns them.
+    pub(crate) fn orphan_children<'a>(&mut self, removed: &'a mut RemovedNode) -> &'a [NodeKey] {
+        let from = removed.child_epochs.len();
+        let children = &removed.node.children[from..];
+        let children = &children[..children.len().min(64)];
+        for &c in children {
+            removed.child_epochs.push((c, self.epoch(c)));
+            self.node_mut(c).parent = None;
+            self.touch_local(c);
+        }
+        children
+    }
+    /// Gives up to 64 children of a removed box their parent, place and epoch back,
+    /// before the box itself is restored; whether more remain.
+    pub(crate) fn restore_children(&mut self, removed: &mut RemovedNode) -> bool {
+        for _ in 0..64 {
+            let Some((c, epoch)) = removed.child_epochs.pop() else {
+                return false;
+            };
+            let child = self.node_mut(c);
+            child.ordinal = removed.child_epochs.len() as u32;
+            child.parent = Some(removed.key);
+            child.epoch = epoch;
+        }
+        !removed.child_epochs.is_empty()
+    }
+    /// Exact inverse of `remove_one_capturing`, once `restore_children` has restored
+    /// every child.
+    pub(crate) fn restore_removed(&mut self, mut removed: RemovedNode) {
+        while self.restore_children(&mut removed) {}
         let popped = self.free.pop();
         debug_assert_eq!(popped, Some(removed.key.index));
         let slot = &mut self.slots[removed.key.index as usize];
@@ -159,12 +185,6 @@ impl SimpleTree {
         slot.1 = Some(removed.node);
         if let Some(table) = &mut self.leaves {
             table.restore(removed.key, removed.has_leaf);
-        }
-        for (i, (c, epoch)) in removed.child_epochs.into_iter().enumerate() {
-            self.node_mut(c).ordinal = i as u32;
-            let child = self.node_mut(c);
-            child.parent = Some(removed.key);
-            child.epoch = epoch;
         }
         if let (Some(p), Some(idx)) = (removed.parent, removed.index) {
             self.insert_at(p, idx, removed.key);
@@ -185,6 +205,13 @@ pub(crate) struct NodeFieldsSnapshot {
     paragraph_limit: Option<std::num::NonZeroU32>,
     epoch: Epoch,
     has_leaf: bool,
+}
+
+impl RemovedNode {
+    /// Whether `orphan_children` has taken every child.
+    pub(crate) fn orphaned(&self) -> bool {
+        self.child_epochs.len() == self.node.children.len()
+    }
 }
 
 pub(crate) struct RemovedNode {

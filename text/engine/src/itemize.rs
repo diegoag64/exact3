@@ -60,13 +60,14 @@ pub struct Edge {
 fn specific(s: Script) -> bool {
     !matches!(s, Script::Common | Script::Inherited | Script::Unknown)
 }
-fn scripts(flow: &Flow) -> (Vec<Script>, usize) {
-    let mut out = vec![Script::Common; flow.cells.len()];
+async fn scripts(flow: &Flow, work: &mut crate::work::Work) -> (Vec<Script>, usize) {
+    let mut out = crate::work::filled(work, Script::Common, flow.cells.len()).await;
     let mut open = vec![];
     let mut choices: Vec<Script> = vec![];
     let mut start = 0;
     let mut committed = 0;
     for (i, c) in flow.cells.iter().enumerate() {
+        charge!(work);
         let mut allowed = script_extensions(c.ch)
             .iter()
             .copied()
@@ -131,10 +132,11 @@ fn special(kind: &ItemKind) -> bool {
             | ItemKind::ForcedBreak
     )
 }
-fn edges(flow: &Flow) -> Vec<Edge> {
+async fn edges(flow: &Flow, work: &mut crate::work::Work) -> Vec<Edge> {
     let mut stack = vec![];
     let mut edges = vec![];
     for e in &flow.edges {
+        charge!(work);
         let (start, parts, mut split) = match e.kind {
             ItemKind::InlineBoxStart {
                 padding_start,
@@ -178,15 +180,38 @@ pub fn itemize(
     bidi: &Paragraph,
     shaper: &mut dyn Shaper,
 ) -> Itemization {
-    let (scripts, committed_through) = scripts(flow);
-    let edges = edges(flow);
-    let splits: Vec<_> = edges.iter().filter(|e| e.split).map(|e| e.byte).collect();
-    let mut boxes: Vec<InlineBox> = vec![];
-    let mut contexts = vec![];
+    crate::work::finish(itemize_steps(
+        flow,
+        styles,
+        bidi,
+        shaper,
+        &mut Default::default(),
+    ))
+}
+pub(crate) async fn itemize_steps(
+    flow: &Flow,
+    styles: &[TextStyle],
+    bidi: &Paragraph,
+    shaper: &mut dyn Shaper,
+    work: &mut crate::work::Work,
+) -> Itemization {
+    let (scripts, committed_through) = scripts(flow, work).await;
+    let edges = edges(flow, work).await;
+    let mut splits = Vec::with_capacity(edges.len());
+    for edge in &edges {
+        charge!(work);
+        if edge.split {
+            splits.push(edge.byte);
+        }
+    }
+    let mut boxes = crate::work::Parts::<InlineBox>::default();
+    // The table has a place for each cell from the start, so a box's cells move none.
+    let mut contexts = Vec::with_capacity(flow.cells.len());
     let mut active = None;
     for edge in &flow.edges {
+        charge!(work);
         let at = flow.index(edge.bytes.start);
-        contexts.resize(at, active);
+        crate::work::grow(work, &mut contexts, active, at).await;
         match edge.kind {
             ItemKind::InlineBoxStart {
                 node,
@@ -226,7 +251,7 @@ pub fn itemize(
                 ..
             } => {
                 if let Some(i) = active {
-                    let bx = &mut boxes[i];
+                    let bx = boxes.get_mut(i);
                     bx.cells.end = at;
                     bx.boundaries[1] = true;
                     bx.edges[1] = InlineEdge {
@@ -239,27 +264,30 @@ pub fn itemize(
             _ => (),
         }
     }
-    contexts.resize(flow.cells.len(), active);
-    let mut runs = vec![];
+    crate::work::grow(work, &mut contexts, active, flow.cells.len()).await;
+    let boxes = boxes.gather(work).await;
+    let mut runs = crate::work::Parts::default();
     // Removed format characters belong to the surrounding shaping run. In
     // particular, a discretionary hyphen inside a joining word stays invisible.
     let mut preceding = bidi.base;
-    let levels: Vec<_> = bidi
-        .levels
-        .iter()
-        .map(|level| {
+    let levels = crate::work::collect(
+        work,
+        bidi.levels.iter().map(|level| {
             preceding = level.unwrap_or(preceding);
             preceding
-        })
-        .collect();
+        }),
+    )
+    .await;
     let mut i = 0;
     while i < flow.cells.len() {
+        charge!(work);
         let start = i;
         let c = &flow.cells[i];
         let style = &styles[c.style];
         let level = BidiLevel(levels[i]);
         i += 1;
         while i < flow.cells.len() {
+            charge!(work);
             let next = &flow.cells[i];
             if special(&c.kind)
                 || special(&next.kind)
@@ -275,9 +303,14 @@ pub fn itemize(
         let bytes = c.byte..flow.byte(i);
         let s = &flow.text[bytes.clone()];
         let fonts = shaper.fallback(s, &style.font, style.lang);
-        let clusters = (fonts.len() > 1).then(|| crate::grapheme::boundaries(s));
+        let clusters = if fonts.len() > 1 {
+            Some(crate::grapheme::boundary_steps(s, i - start, work).await)
+        } else {
+            None
+        };
         let mut consumed = 0;
         for (range, font) in fonts {
+            charge!(work);
             assert!(
                 range.start == consumed && range.start < range.end && s.is_char_boundary(range.end),
                 "invalid fallback range"
@@ -300,7 +333,7 @@ pub fn itemize(
         assert_eq!(consumed, s.len(), "font fallback left text uncovered");
     }
     Itemization {
-        runs,
+        runs: runs.gather(work).await,
         committed_through,
         edges,
         boxes,

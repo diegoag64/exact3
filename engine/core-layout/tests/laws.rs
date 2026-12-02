@@ -20,7 +20,7 @@
 use exact_core::{
     codec::{FieldDesc, TypeDesc, WireKind},
     keyed::{KeyedEdit, KeyedReceipt, RowBinding, RowSchema, Scalar},
-    layout_seam::{Constraints, DriverStats, LayoutDelta, LayoutDriver, LayoutKind, TextSource},
+    layout_seam::{Constraints, LayoutDelta, LayoutDriver, LayoutFlush, LayoutKind, TextSource},
     style_ir::*,
     CoreFault, CoreSession, SlotId,
 };
@@ -45,19 +45,23 @@ struct Seeded {
 }
 
 impl LayoutDriver for Seeded {
+    fn retire(self: Box<Self>) -> exact_core::layout_seam::LayoutRetirement {
+        self.inner.retire()
+    }
+
     fn begin(&mut self) {
         self.inner.begin()
     }
-    fn commit(&mut self) {
+    fn commit(&mut self) -> bool {
         self.inner.commit()
     }
-    fn rollback(&mut self) -> u64 {
+    fn rollback(&mut self) -> Option<u64> {
         let snapshot = if self.seed == Seed::Snapshot {
             self.held.len() as u64
         } else {
             0
         };
-        self.inner.rollback() + snapshot
+        self.inner.rollback().map(|n| n + snapshot)
     }
     fn mount(
         &mut self,
@@ -71,7 +75,7 @@ impl LayoutDriver for Seeded {
         self.held.push((id, style.clone()));
         self.inner.mount(id, parent, kind, style, text, root_space)
     }
-    fn unmount(&mut self, id: SlotId) -> Result<(), CoreFault> {
+    fn unmount(&mut self, id: SlotId) -> Result<bool, CoreFault> {
         self.held.retain(|(held, _)| *held != id);
         self.inner.unmount(id)
     }
@@ -98,29 +102,33 @@ impl LayoutDriver for Seeded {
     fn constrain_root(&mut self, id: SlotId, space: Constraints) -> Result<(), CoreFault> {
         self.inner.constrain_root(id, space)
     }
-    fn flush(
-        &mut self,
-        text: &TextSource,
-        emit: &mut dyn FnMut(LayoutDelta) -> Result<(), CoreFault>,
-    ) -> Result<DriverStats, CoreFault> {
-        self.flushes += 1;
-        if self.seed == Seed::WholeJob {
-            // A declaration that moves nothing here, changed on every box: a flex
-            // basis no item of these block rows reads.
-            let basis = StyleValue::Length(64 * (1 + (self.flushes % 2) as i32));
-            for (id, style) in &mut self.held {
-                style.flex_basis = basis;
-                self.inner.set_style(*id, style)?;
+    fn flush<'a>(
+        &'a mut self,
+        text: &'a TextSource,
+        emit: &'a mut dyn FnMut(LayoutDelta) -> Result<(), CoreFault>,
+    ) -> LayoutFlush<'a> {
+        Box::pin(async move {
+            self.flushes += 1;
+            if self.seed == Seed::WholeJob {
+                // A declaration that moves nothing here, changed on every box: a flex
+                // basis no item of these block rows reads.
+                let basis = StyleValue::Length(64 * (1 + (self.flushes % 2) as i32));
+                for (id, style) in &mut self.held {
+                    style.flex_basis = basis;
+                    self.inner.set_style(*id, style)?;
+                }
             }
-        }
-        let withhold = self.seed == Seed::StaleFrame && self.flushes > 1;
-        let mut emitted = 0;
-        self.inner.flush(text, &mut |delta| {
-            emitted += 1;
-            if withhold && emitted == 2 {
-                return Ok(());
-            }
-            emit(delta)
+            let withhold = self.seed == Seed::StaleFrame && self.flushes > 1;
+            let mut emitted = 0;
+            self.inner
+                .flush(text, &mut |delta| {
+                    emitted += 1;
+                    if withhold && emitted == 2 {
+                        return Ok(());
+                    }
+                    emit(delta)
+                })
+                .await
         })
     }
 }

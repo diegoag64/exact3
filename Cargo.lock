@@ -1236,9 +1236,11 @@ dependencies = [
  "exact-core-plan",
  "exact-layout",
  "exact-layout-block",
+ "exact-layout-columns",
  "exact-layout-flex",
  "exact-layout-grid",
  "exact-plan",
+ "libc",
 ]
 
 [[package]]
@@ -3593,6 +3595,7 @@ version = "0.1.0"
 dependencies = [
  "exact-layout",
  "exact-layout-unit",
+ "exact-text",
 ]
 
 [[package]]

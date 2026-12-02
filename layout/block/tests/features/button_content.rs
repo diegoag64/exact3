@@ -272,7 +272,8 @@ mod fitted {
             children: keys,
         } = build(children);
         let built = std::rc::Rc::new(std::cell::Cell::new(0));
-        let mut job = LayoutJob::new(1, 1, tree, fitted_registry(button, repeat, built.clone()));
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, fitted_registry(button, repeat, built.clone()));
         let count = |job: &mut LayoutJob| {
             let before = built.get();
             let (_, questions) = lay_out(job, root, 300);
@@ -335,7 +336,8 @@ mod fitted {
             children,
         } = build(5);
         let built = std::rc::Rc::new(std::cell::Cell::new(0));
-        let mut job = LayoutJob::new(1, 1, tree, fitted_registry(button, false, built.clone()));
+        let releases = LayoutReleases::default();
+        let mut job = releases.job(1, 1, tree, fitted_registry(button, false, built.clone()));
         let shared = std::rc::Rc::new(std::cell::RefCell::new(children));
         let mut log = Vec::new();
         let mut width = 300;
@@ -389,8 +391,8 @@ mod fitted {
                 tree.begin_turn();
                 apply(&mut tree, button, &mut children, edit);
             }
-            let mut fresh =
-                LayoutJob::new(1, 1, tree, fitted_registry(button, false, built.clone()));
+            let releases = LayoutReleases::default();
+            let mut fresh = releases.job(1, 1, tree, fitted_registry(button, false, built.clone()));
             let (id, _) = lay_out(&mut fresh, root, width);
             assert_eq!(
                 edited,

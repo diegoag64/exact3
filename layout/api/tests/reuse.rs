@@ -183,6 +183,36 @@ fn independent_cache_slots_replay_proof_and_refuse_provisional_geometry() {
     }
 }
 #[test]
+fn installing_shared_children_in_two_arenas_keeps_each_arenas_edges() {
+    let a = FragmentArena::default();
+    let b = FragmentArena::default();
+    let child = a.insert(Fragment::default());
+    assert_eq!(b.insert(Fragment::default()), child);
+    let list: ChildList = (0..65)
+        .map(|_| PlacedChild {
+            fragment: child,
+            offset: LayoutPoint::default(),
+        })
+        .collect();
+    let first = a.insert(Fragment {
+        children: list,
+        ..Default::default()
+    });
+    let second = b.insert(Fragment {
+        children: a.get(first).children.clone(),
+        ..Default::default()
+    });
+    a.release(child);
+    b.release(child);
+    a.release(first);
+    while a.release_queue().drain(1) != 0 {}
+    assert_eq!(a.fragment_count(), 0);
+    assert!(b.contains(child));
+    b.release(second);
+    while b.release_queue().drain(1) != 0 {}
+    assert_eq!(b.fragment_count(), 0);
+}
+#[test]
 fn persistent_chunks_and_bounded_release_protect_shared_children() {
     let a = FragmentArena::default();
     let child = a.insert(Fragment::default());
