@@ -1,0 +1,9 @@
+[package]
+name = "exact-game-mount"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+exact-game-host = { path = "../host" }
+exact-gpu-device.workspace = true

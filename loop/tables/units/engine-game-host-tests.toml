@@ -1,7 +1,7 @@
 check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-host"
-measured_ms = 117
-budget_ms = 300
-readings_ms = [109, 95, 105, 115, 117]
+measured_ms = 156
+budget_ms = 400
+readings_ms = [156, 144, 133, 129, 149]
 gate = true
 
 paths = ["game/host", "gpu/device"]

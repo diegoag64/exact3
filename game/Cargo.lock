@@ -902,6 +902,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-mount"
+version = "0.1.0"
+dependencies = [
+ "exact-game-host",
+ "exact-gpu-device",
+]
+
+[[package]]
 name = "exact-game-native"
 version = "0.1.0"
 dependencies = [

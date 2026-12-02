@@ -1,8 +1,10 @@
 use crate::{place, Failed, HostTime, Refusal};
 use std::num::NonZeroU32;
 
-/// Maximum inputs waiting across zero-tick readings, including focus and posts.
+/// Ordinary input places shared by device, focus and posts.
 pub const MAX_INPUTS: usize = 64;
+/// One additional place holds a focus loss when all ordinary places are occupied.
+pub const MAX_INPUTS_WITH_LOSS: usize = MAX_INPUTS + 1;
 /// Aggregate queued UTF-8 post bytes, including every origin mark.
 pub const MAX_POST_BYTES: usize = 65_536;
 
@@ -117,11 +119,12 @@ impl<E> InputQueue<E> {
         let invalid = || Refusal("invalid pending input; set the envelope aside".into());
         let (&header, mut rest) = bytes.split_first().ok_or_else(invalid)?;
         let count = usize::from(header & 0x7f);
-        if count > MAX_INPUTS || rest.len() > 4 * count + MAX_POST_BYTES {
+        if count > MAX_INPUTS_WITH_LOSS || rest.len() > 4 * count + MAX_POST_BYTES {
             return Err(invalid());
         }
         let mut queue = Self::default();
         let at = HostTime(0);
+        let mut has_loss = false;
         for _ in 0..count {
             let (len, after) = rest.split_first_chunk::<4>().ok_or_else(invalid)?;
             let length = u32::from_le_bytes(*len);
@@ -134,7 +137,11 @@ impl<E> InputQueue<E> {
                 let text = std::str::from_utf8(text).map_err(|_| invalid())?;
                 Input::Post { at, text }
             };
-            queue.admit(input).map_err(|_| invalid())?;
+            // A snapshot is in tick order. Its reserved loss can precede an older admission.
+            has_loss |= matches!(input, Input::Focus { focused: false, .. });
+            queue
+                .take(input, false, MAX_INPUTS + usize::from(has_loss))
+                .map_err(|_| invalid())?;
         }
         if !rest.is_empty() {
             return Err(invalid());
@@ -153,17 +160,18 @@ impl<E> InputQueue<E> {
 
     /// Take an input or refuse the shared count or post-byte bound.
     pub fn admit(&mut self, input: Input<'_, E>) -> Result<(), Refusal> {
-        self.take(input, false)
+        let loss = matches!(input, Input::Focus { focused: false, .. });
+        self.take(input, false, MAX_INPUTS + usize::from(loss))
     }
 
     /// Acknowledge a physical sample received during hide or interruption without arming it.
     pub fn admit_released(&mut self, at: HostTime, event: E) -> Result<(), Refusal> {
-        self.take(Input::Device { at, event }, true)
+        self.take(Input::Device { at, event }, true, MAX_INPUTS)
     }
 
-    fn take(&mut self, input: Input<'_, E>, released: bool) -> Result<(), Refusal> {
+    fn take(&mut self, input: Input<'_, E>, released: bool, limit: usize) -> Result<(), Refusal> {
         self.live()?;
-        let full = self.waiting.len() == MAX_INPUTS;
+        let full = self.waiting.len() >= limit;
         #[cfg(all(test, debug_assertions))]
         let full = full && !self.fault.allows_extra(&input);
         if full {

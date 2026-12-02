@@ -1206,3 +1206,5 @@
 {"command":"cargo test -p exact-store-sqlite --release --test schema_cost law:: -- --ignored --nocapture --test-threads=1 --skip timing:: --skip small_commit_elapsed","seconds":261.18,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"bun test game/trials/phone","seconds":0.424,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-apple-origin","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-mount","seconds":0.135,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-mount --test mutations -- --ignored","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}

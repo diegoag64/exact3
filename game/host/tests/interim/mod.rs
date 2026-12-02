@@ -560,9 +560,12 @@ impl World<DeviceEvent> for Interim {
         self.max_hz = if m.max(t) >= Level::Serious { 30 } else { 120 };
     }
     fn replies(&mut self, r: &[Reply]) {
-        self.redraw |= r
-            .iter()
-            .any(|r| matches!(r.body, ReplyBody::PresentSkipped { .. }));
+        self.redraw |= r.iter().any(|r| {
+            matches!(
+                r.body,
+                ReplyBody::PresentSkipped { .. } | ReplyBody::Fault { .. }
+            )
+        });
     }
     fn save(&mut self, at: WallTime) -> Result<Vec<u8>, Refusal> {
         let snapshot = self.queue.snapshot()?;
