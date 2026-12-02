@@ -278,6 +278,7 @@ impl<D: DataSource> Runner<D> {
             abort(self, live_undos, saved_reorder, saved_shown);
             return Err(error.into());
         }
+        let stage = self.cleanup_stage();
         let mut cleanup = match self.reconcile_reorder() {
             Ok(cleanup) => cleanup,
             Err(error) => {
@@ -299,7 +300,7 @@ impl<D: DataSource> Runner<D> {
                 self.prepare_text_axes(&cleanup),
                 &created,
             );
-            if let Err(error) = self.kernel.continue_document_commit(&cleanup) {
+            if let Err(error) = self.stage_cleanup(stage, &cleanup) {
                 abort(self, live_undos, saved_reorder, saved_shown);
                 return Err(error.into());
             }

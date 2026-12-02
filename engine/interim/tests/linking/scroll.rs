@@ -238,3 +238,41 @@ fn collection_window_link_check_refuses_direct_feedback() {
         println!("{name}: {error}");
     }
 }
+
+#[test]
+#[ignore = "restores a direct collection lookup in an optimized product with no list"]
+fn collection_lookup_link_check_refuses_a_direct_lookup_in_the_deferred_wake() {
+    let root = root();
+    let seed = archive_main(&root, "HEAD");
+    for path in ["runner/src/instance/turn.rs", "runner/src/runner/lists.rs"] {
+        std::fs::copy(root.join(path), seed.path().join(path)).unwrap();
+    }
+    let path = "runner/src/runner/collection.rs";
+    let source = std::fs::read_to_string(root.join(path)).unwrap();
+    // The deferred wake's turn record, which every product's settlement reaches, looking
+    // its list up again by the tree's own lookup instead of the selected one.
+    let selected = r#".record_mounted_collection_in_turn(turn, view);
+                    }
+                    self.tree
+                        .as_mut()
+                        .expect("booted")
+                        .wake_collection_edge(view)?;
+                    #[cfg(test)]
+                    crate::instance::RefusalFault::check(&self.refusal_fault, "deferred_edge")?;"#;
+    let direct = selected.replacen(".record_mounted_collection_", ".record_collection_", 1);
+    assert_eq!(source.matches(&selected).count(), 1, "deferred wake anchor");
+    std::fs::write(
+        seed.path().join(path),
+        source.replacen(&selected, &direct, 1),
+    )
+    .unwrap();
+    let binaries = build_products(seed.path(), &seed.path().join("target"), &["core-host"]);
+    let delivered = seed.path().join("core-host.plan");
+    let hello = include_str!("../../../../apps/hello/app.contract");
+    std::fs::write(&delivered, contract::compile(hello).unwrap().encode()).unwrap();
+    let binary = &binaries["core-host"];
+    run_scroll_plan(binary, &delivered).expect("the direct-lookup seed still opens hello");
+    let error = check_window(&named_text(binary), false).expect_err("a direct lookup links it");
+    assert!(error.contains("::traversal::find_collection"), "{error}");
+    println!("core-host: {error}");
+}

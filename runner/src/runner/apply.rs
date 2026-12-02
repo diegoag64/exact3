@@ -139,6 +139,7 @@ impl<D: DataSource> Runner<D> {
                 restore_pre_commit(self, live_undos, shown);
                 return Err(e.into());
             }
+            let stage = self.cleanup_stage();
             let reconciled = match reconcile {
                 true => self.reconcile_reorder(),
                 false => Ok(Vec::new()),
@@ -169,7 +170,7 @@ impl<D: DataSource> Runner<D> {
                     self.prepare_text_axes(&cleanup),
                     &created,
                 );
-                if let Err(error) = self.kernel.continue_document_commit(&cleanup) {
+                if let Err(error) = self.stage_cleanup(stage, &cleanup) {
                     restore_pre_commit(self, live_undos, shown);
                     return Err(error.into());
                 }

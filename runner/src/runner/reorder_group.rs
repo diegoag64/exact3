@@ -20,6 +20,9 @@ pub(crate) struct Session<D: DataSource> {
     pub(super) reconcile: fn(&mut Runner<D>) -> Result<Vec<Op>, RunnerError>,
     /// Whether a batch can make `reconcile` do anything; selected with it.
     pub(super) needs_reconcile: fn(&Runner<D>, &[Op]) -> bool,
+    /// How an open document commit takes `reconcile`'s cleanup; selected with it, so a
+    /// product that starts no reorder links no second phase of a commit (LLP 1172 P9).
+    pub(super) stage: StageCleanup,
     pub(super) token: ReorderToken,
     /// The list a drop lands in, the source's own at first.
     pub(super) target: NodeKey,
@@ -45,11 +48,16 @@ pub(crate) struct Session<D: DataSource> {
 
 /// A refused apply puts back the session it saved. Written out because the
 /// derive would ask `D: Clone` for a function pointer that needs none.
+/// Stages a reorder's cleanup in the open document commit: the kernel's continuation.
+pub(super) type StageCleanup =
+    fn(&mut exact_kernel::Kernel, &[Op]) -> Result<(), exact_kernel::KernelError>;
+
 impl<D: DataSource> Clone for Session<D> {
     fn clone(&self) -> Self {
         Self {
             reconcile: self.reconcile,
             needs_reconcile: self.needs_reconcile,
+            stage: self.stage,
             token: self.token,
             target: self.target,
             group: self.group.clone(),

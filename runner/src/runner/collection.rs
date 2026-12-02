@@ -482,7 +482,7 @@ impl<D: DataSource> Runner<D> {
                         self.tree
                             .as_mut()
                             .expect("booted")
-                            .record_collection_in_turn(turn, view);
+                            .record_mounted_collection_in_turn(turn, view);
                     }
                     self.tree
                         .as_mut()
@@ -524,7 +524,7 @@ impl<D: DataSource> Runner<D> {
                         self.tree
                             .as_mut()
                             .expect("booted")
-                            .record_collection_in_turn(turn, view);
+                            .record_mounted_collection_in_turn(turn, view);
                     }
                     self.tree
                         .as_mut()

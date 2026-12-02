@@ -1242,11 +1242,11 @@ fn text_section(binary: &Path) -> (u64, u64) {
 
 const GUARD_TEXT_CEILINGS: [[u64; 2]; 2] = [
     [
-        // Base ordinary: 9,216 B plus 2%; target 6,000 B.
+        // Base ordinary: 9,488 B plus 2%; target 6,000 B (9,216 B netted plain's has_reorder).
         // Next cut: publish_guard, enabled_back_guard, navigation_for_guards,
         // dispatch_dialog_back, Host::next, settle_guard, handlers_of,
         // discard_replayed_guard, project_image_guard, reconcile_companion_dialogs.
-        9_400,
+        9_677,
         // Base image: 9,520 B plus 2%; target 6,000 B.
         // Next cut: publish_guard, enabled_back_guard, navigation_for_guards,
         // dispatch_dialog_back, settle_guard, handlers_of, reconcile_companion_dialogs,

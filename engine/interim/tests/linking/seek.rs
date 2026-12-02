@@ -151,3 +151,80 @@ fn list_products_link_the_seek_driver_only_by_use() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[test]
+#[ignore = "restores a direct cleanup phase in an optimized list product without seek"]
+fn seek_link_check_refuses_a_direct_cleanup_phase() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let seed = archive_main(&root, "HEAD");
+    for path in [
+        "runner/src/runner/reorder.rs",
+        "runner/src/runner/reorder_group.rs",
+    ] {
+        std::fs::copy(root.join(path), seed.path().join(path)).unwrap();
+    }
+    // Both of the lists entry's commits, as a direct call each: with one caller the
+    // continuation is inlined into it and names no symbol of its own.
+    for path in ["runner/src/runner/apply.rs", "runner/src/runner/lists.rs"] {
+        let source = std::fs::read_to_string(root.join(path)).unwrap();
+        let (staged, direct) = (
+            "self.stage_cleanup(stage, &cleanup)",
+            "{ let _ = stage; self.kernel.continue_document_commit(&cleanup) }",
+        );
+        assert_eq!(
+            source.matches(staged).count(),
+            1,
+            "{path} cleanup phase anchor"
+        );
+        std::fs::write(seed.path().join(path), source.replacen(staged, direct, 1)).unwrap();
+    }
+    let mut build = cargo_at(seed.path(), &seed.path().join("target"), false);
+    build.args([
+        "build",
+        "--locked",
+        "-p",
+        "exact-engine-interim",
+        "--release",
+        "--config",
+        "profile.release.lto=\"fat\"",
+        "--config",
+        "profile.release.opt-level=\"z\"",
+        "--config",
+        "profile.release.strip=false",
+        "--example",
+        "list-without-seek",
+    ]);
+    for package in ["exact-kernel", "exact-runner", "taffy"] {
+        build.args([
+            "--config",
+            &format!("profile.release.package.{package}.opt-level=3"),
+        ]);
+    }
+    let binary = &tools::artifacts(&mut build)["list-without-seek"];
+    let source = r#"component App
+  state count = 0
+  action go
+    count = count + 1
+  view
+    column
+      button "Go" press=go testId="go"
+      list id="feed" virtualized=true width=180 height=80 estimated-item-height=20
+        for i in range(81) key=i
+          text `${i}` height=20 testId=(i == 80 ? "last" : "")
+"#;
+    let delivered = seed.path().join("list.plan");
+    std::fs::write(&delivered, contract::compile(source).unwrap().encode()).unwrap();
+    let result = Command::new(binary).arg(&delivered).output().unwrap();
+    assert!(
+        result.status.success(),
+        "the direct-phase seed still runs a list: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let error = check_seek_driver(&demangled_symbols(binary), false)
+        .expect_err("a direct cleanup phase links the kernel's continuation");
+    assert!(error.contains("::continue_document_commit"), "{error}");
+    println!("list-without-seek: {error}");
+}

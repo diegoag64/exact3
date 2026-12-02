@@ -122,7 +122,9 @@ fn products_with_no_origin_collection_match_main() {
         };
         let (is, was) = (stripped(product, "here"), stripped(base, "main"));
         for ((section, bytes), (_, before)) in is.iter().zip(&was) {
-            if bytes > before {
+            // The page padding after the RELRO segment holds nothing: it grows by what the
+            // content before it shrinks.
+            if bytes > before && section != ".relro_padding" {
                 failures.push(format!("{name} {section} grew from {before} to {bytes} B"));
             }
         }

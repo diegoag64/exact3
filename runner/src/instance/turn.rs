@@ -529,6 +529,17 @@ impl Tree {
         if self.scroll_collection(target, None).is_none() {
             return false;
         }
+        self.record_mounted_collection_in_turn(turn, target)
+    }
+
+    /// [`Tree::record_collection_in_turn`] for a `target` the caller has found mounted
+    /// through the selected lookup ([`crate::ListLinks`]). It looks nothing up, so the
+    /// runner's edge wakes, which every product links, link no collection lookup.
+    pub(crate) fn record_mounted_collection_in_turn(
+        &mut self,
+        turn: &mut Turn,
+        target: ViewId,
+    ) -> bool {
         fn walk(children: &mut [Child], turn: &mut Turn, target: ViewId) -> bool {
             for child in children {
                 match child {

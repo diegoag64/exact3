@@ -1,7 +1,7 @@
 //! Collection-certified Arrange. No host clock, motion executor or data preview.
 //! A list with a `reorderGroup` adds a target and a hold (`reorder_group.rs`,
 //! LLP 1094); every call here keeps the source's token.
-use super::reorder_group::Session;
+use super::reorder_group::{Session, StageCleanup};
 use super::*;
 use crate::instance::collection::{
     Collection, ReorderBinding, ReorderFrame, ReorderGeometry, ReorderPhase, ReorderProgress,
@@ -131,6 +131,7 @@ impl<D: DataSource> Runner<D> {
             r.reorder_session = Some(Box::new(Session {
                 reconcile: Self::reconcile_active_reorder,
                 needs_reconcile: Self::active_reorder_needs_reconcile,
+                stage: exact_kernel::Kernel::continue_document_commit,
                 token,
                 target: binding.list,
                 group,
@@ -558,6 +559,26 @@ impl<D: DataSource> Runner<D> {
             return Ok(Vec::new());
         };
         reconcile(self)
+    }
+
+    /// The stage that takes the session's cleanup into the open commit, read before
+    /// `reconcile_reorder`, which may end the session. With no session there is no cleanup.
+    pub(super) fn cleanup_stage(&self) -> Option<StageCleanup> {
+        self.reorder_session.as_ref().map(|session| session.stage)
+    }
+
+    /// Stage `cleanup` in the open document commit by the stage its session gave with it.
+    /// Only a session's `reconcile` returns cleanup, so with no stage there is none.
+    #[inline(always)]
+    pub(super) fn stage_cleanup(
+        &mut self,
+        stage: Option<StageCleanup>,
+        cleanup: &[Op],
+    ) -> Result<(), exact_kernel::KernelError> {
+        match stage {
+            Some(stage) => stage(&mut self.kernel, cleanup),
+            None => Ok(()),
+        }
     }
 
     fn reconcile_active_reorder(&mut self) -> Result<Vec<Op>, RunnerError> {
