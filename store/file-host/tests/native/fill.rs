@@ -106,7 +106,7 @@ fn call(h: &mut Handle, waited: &mut u64, fills: &mut u64) -> bool {
 /// The service before an offer (LLP 1172.026.004.002.002 §3.3), as the comparison serves
 /// it: a light request goes ahead of owed work eight in a row, a bulk one waits for it,
 /// and a refused one waits for room.
-fn offer(h: &mut Handle, batch: &Batch) -> Commit {
+pub(crate) fn offer(h: &mut Handle, batch: &Batch) -> Commit {
     let (bytes, entries) = request(batch);
     let mut c = Commit::default();
     let (mut waited, mut fills) = (0, 0);

@@ -76,22 +76,37 @@ fn whole(name: &str) -> Counts {
 #[test]
 #[ignore = "hourly: store-native-fill-hourly"]
 fn fill_cells_keep_the_acknowledged_prefix() {
-    let counts = whole("written room");
-    let judged = |prefix: &str| {
-        counts
-            .cells
-            .0
-            .iter()
-            .filter(|(name, _)| name.starts_with(prefix))
-            .map(|(_, cell)| cell.judged)
-            .sum::<usize>()
-    };
-    let (first, second) = (judged("first | fill | "), judged("second | fill | "));
-    assert!(
-        first >= 4 && second > 0,
-        "{first} first and {second} second fill images"
-    );
-    println!("{first} first-cut and {second} second-cut images in fill cells");
+    // A store with no runs fills its smaller room inside the log's length, where a hole
+    // already reads as zeros: every image of that fill equals one judged before it, so no
+    // writer leg and no second cut runs on it. A store with runs fills the whole room in two
+    // slices, past the length, and stages its spares: its fill images are new.
+    let names = ["written room", "written room with runs"];
+    let runs: Vec<_> = names
+        .map(|name| (name, holds(name, every(Seed::None))))
+        .into();
+    let short: Vec<_> = (runs.iter())
+        .flat_map(|(name, c)| cells_tests::short(name, &c.cells, &cells_tests::list(CELLS)))
+        .collect();
+    assert!(short.is_empty(), "{}", short.join("\n"));
+    for (name, counts) in runs {
+        let sum = |prefix: &str, of: fn(&cells_tests::Cell) -> usize| {
+            (counts.cells.0.iter())
+                .filter(|(name, _)| name.starts_with(prefix))
+                .map(|(_, cell)| of(cell))
+                .sum::<usize>()
+        };
+        let first = sum("first | fill | ", |c| c.judged);
+        let legs = sum("first | fill | ", |c| c.legs);
+        let second = sum("second | fill | ", |c| c.judged);
+        let fresh = name == "written room with runs";
+        assert!(
+            first >= 4 && (fresh == (legs > 0)) && (!fresh || second > 0),
+            "{name}: {first} first fill images, {legs} writer legs on them, {second} second"
+        );
+        println!(
+            "{name}: {first} first-cut images in fill cells, {legs} legs, {second} second-cut"
+        );
+    }
 }
 
 #[test]

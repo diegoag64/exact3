@@ -876,9 +876,14 @@ pub(super) fn restart(
             return Err(format!("open left {name}, which no root reaches"));
         }
     }
-    // The session stages again: each of the four streams holds one or two spares at rest.
-    if !(4..=8).contains(&staged) {
-        return Err(format!("at rest the session holds {staged} staged spares"));
+    // The session stages again once the root names a run: each of the four streams holds
+    // one or two spares at rest. A store with no run holds none.
+    let rest = if files.is_empty() { 0..=0 } else { 4..=8 };
+    if !rest.contains(&staged) {
+        return Err(format!(
+            "at rest the session holds {staged} staged spares beside {} runs",
+            files.len()
+        ));
     }
     Ok(())
 }

@@ -7,7 +7,7 @@ use super::cuts_tests::Base;
 use super::explore_tests::{
     all_rows, digest, materialize, opened_commit, reader, writer, Rows, Tree, PARTITION,
 };
-use super::fill::{Seed, AHEAD, FILL};
+use super::fill::{Seed, AHEAD, FILL, LEAST};
 use super::*;
 use exact_store_api::Operation;
 use exact_store_faults::{NativeCut, NativeOp};
@@ -107,8 +107,8 @@ fn fill_then_commits(seed: Seed) -> Result<(usize, usize), String> {
     assert!(fill_ops(&filled) >= 1, "the worker wrote no fill");
     let (end, written) = room(&h);
     assert!(
-        written >= end + AHEAD,
-        "room {written} short of {end} + AHEAD"
+        written >= end + LEAST,
+        "room {written} short of {end} + LEAST"
     );
     let first = cuts(&base, &filled, 1, 50)?;
     let second = Base::take(root.path().to_owned());
@@ -158,13 +158,13 @@ fn stale_sectors_under_a_fill_keep_the_acknowledged_prefix_through_a_second_cut(
         .iter()
         .enumerate()
         .find_map(|(i, op)| match op {
-            NativeOp::Write(inode, at, bytes) if bytes.len() == FILL as usize => {
+            NativeOp::Write(inode, at, bytes) if bytes.len() >= (LEAST / 2) as usize => {
                 assert!(bytes.iter().all(|&b| b == 0));
                 Some((i, (*inode, *at)))
             }
             _ => None,
         })
-        .expect("the first fill must write a full chunk");
+        .expect("the first fill must write at least half the room");
     let (path, _, bytes) = base.files.iter().find(|(_, id, _)| *id == inode).unwrap();
     let log = path.strip_prefix(&base.root).unwrap().to_str().unwrap();
     let mut stale = bytes.clone();
@@ -294,14 +294,16 @@ fn clean_reopens_keep_the_written_room_for_small_commits() {
     if AHEAD == 0 {
         return;
     }
+    // Each session's fill bytes, and how far the log's appended end moved after the first.
     let run = |sessions, forget_room| {
         let (root, host, mut h) = fixture();
         host.medium.borrow_mut().counted = false;
-        let mut counts = Vec::new();
+        let (mut counts, mut ends) = (Vec::new(), Vec::new());
         for n in 1..=sessions {
             put(&mut h, n, 50, Durability::Strict);
             drain(&mut h).unwrap();
             counts.push(h.take_io().fill_log_bytes);
+            ends.push(room(&h).0);
             host.close(h).unwrap();
             h = host.open(root.path(), 1).unwrap();
             if forget_room {
@@ -314,28 +316,30 @@ fn clean_reopens_keep_the_written_room_for_small_commits() {
             }
         }
         assert_eq!(all_rows(&h).unwrap(), rows(sessions, 50));
-        counts
+        (counts, ends[sessions as usize - 1] - ends[0])
     };
-    let check = |counts: &[u64]| {
+    // The first session writes the small store's room; later sessions write zeros only
+    // for room the commits used, never again over room already written.
+    let check = |(counts, used): (Vec<u64>, u64)| {
         let repeated = counts[1..].iter().sum::<u64>();
-        if counts[0] != AHEAD || repeated != 0 {
+        if counts[0] != LEAST || repeated > used.next_multiple_of(UNIT as u64) {
             return Err(format!(
-                "small clean sessions rewrote {repeated} B: {counts:?}"
+                "small clean sessions rewrote {repeated} B for {used} B used: {counts:?}"
             ));
         }
         Ok(())
     };
     for sessions in [1, 10] {
         let start = std::time::Instant::now();
-        let counts = run(sessions, false);
+        let (counts, used) = run(sessions, false);
         println!(
-            "{sessions} one-commit sessions, fill bytes per session: {counts:?}, {:?}",
+            "{sessions} one-commit sessions, fill bytes per session: {counts:?}, {used} B used, {:?}",
             start.elapsed()
         );
-        check(&counts).unwrap();
+        check((counts, used)).unwrap();
     }
-    let refused = check(&run(10, true)).unwrap_err();
-    assert!(refused.contains("rewrote 9437184 B"), "{refused}");
+    let refused = check(run(10, true)).unwrap_err();
+    assert!(refused.contains("rewrote"), "{refused}");
     println!("forgetting the extent refused: {refused}");
 }
 
@@ -453,7 +457,7 @@ fn a_transient_fill_failure_neither_reaches_the_caller_nor_latches() {
     );
     drain(&mut h).unwrap();
     assert!(
-        room(&h).1 >= room(&h).0 + FILL,
+        room(&h).1 >= room(&h).0 + LEAST / 2,
         "a transient error disabled the fill"
     );
 }
@@ -550,7 +554,8 @@ fn a_fill_turn_ends_the_light_request_streak() {
         h.jump(false),
         "a fill turn left the eight-request streak in place"
     );
-    assert!(matches!(events(&h).last(), Some(NativeOp::Truncate(_, _))));
+    let turn = events(&h);
+    assert!(fill_ops(&turn) == 1 && matches!(turn.last(), Some(NativeOp::Sync(_))));
     put(&mut h, 2, 50, Durability::Strict);
     let reply = events(&h);
     assert_eq!(
@@ -629,17 +634,16 @@ fn a_failed_zeros_only_barrier_leaves_the_writer_live() {
     put(&mut h, 1, 50, Durability::Strict);
     assert_eq!(h.maintain(), Ok(true));
     volume(&h).set_fill_due();
-    h.take_io();
-    assert_eq!(h.maintain(), Ok(true));
-    assert_eq!(h.take_io().sync_calls, 1);
     let written = room(&h).1;
     volume(&h)
         .names
         .inject(|op| matches!(op, NativeOp::Sync(_)).then_some(io::ErrorKind::Other));
+    h.take_io();
     assert!(
         h.maintain().is_ok(),
         "a speculative barrier failed maintenance"
     );
+    assert_eq!(h.take_io().sync_calls, 1);
     assert_eq!(room(&h).1, written);
     put(&mut h, 2, 50, Durability::Strict);
     assert_eq!(h.get(&key(2)).unwrap(), Some(value(2, 50)));
@@ -712,4 +716,416 @@ fn a_failed_staged_zero_write_leaves_room_for_replacement() {
     let (physical, filled) = room(&h);
     assert_eq!(filled, physical);
     assert_eq!(h.get(&key(1)).unwrap(), Some(value(1, 50)));
+}
+
+/// Whether a strict commit of one row of `size` bytes writes its group twice: the largest
+/// such group is the largest that enables fills.
+fn copied(size: usize) -> bool {
+    let (_root, _host, mut h) = fixture();
+    put(&mut h, 1, 300, Durability::Strict);
+    let (before, _) = room(&h);
+    put(&mut h, 1, size, Durability::Strict);
+    room(&h).0 - before >= 2 * size as u64
+}
+
+/// A store with no runs keeps less room than `AHEAD`, yet after any idle its room holds
+/// the largest group that enables fills, written with its copy: in the same session, as
+/// the first commit after a close, and as the first after a stop, whose open writes the
+/// old session's floor first. What each takes from the end the idle left is at most half
+/// of `LEAST`, the least room an idle leaves. Room chosen from a one-row commit is refused.
+#[test]
+fn a_small_store_keeps_room_for_the_largest_copied_group() {
+    if AHEAD == 0 {
+        return;
+    }
+    let (mut lo, mut hi) = (1 << 10, exact_store_web::native::COPY_LIMIT);
+    assert!(copied(lo) && !copied(hi));
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2;
+        *if copied(mid) { &mut lo } else { &mut hi } = mid;
+    }
+    let largest = lo;
+    let check = |seed: Seed| -> Result<(), String> {
+        for start in ["same session", "after a close", "after a stop"] {
+            let (root, host, mut h) = fixture();
+            h.seed_fill(seed);
+            for n in 1..=3 {
+                put(&mut h, n, 300, Durability::Strict);
+                drain(&mut h).unwrap();
+            }
+            let (idle, filled) = room(&h);
+            if filled - idle > LEAST {
+                return Err(format!("{filled} - {idle} B of room exceeds {LEAST}"));
+            }
+            match start {
+                "after a close" => {
+                    host.close(h).unwrap();
+                    h = host.open(root.path(), 1).unwrap();
+                }
+                "after a stop" => {
+                    drop(h);
+                    h = host.open_next(root.path()).unwrap().0;
+                }
+                _ => {}
+            }
+            h.seed_fill(seed);
+            let (_, filled) = room(&h);
+            put(&mut h, 4, largest, Durability::Strict);
+            let (end, _) = room(&h);
+            if end > filled {
+                return Err(format!(
+                    "{start}: a copied group of {largest} B ended at {end}, past the room's {filled}"
+                ));
+            }
+            assert_eq!(h.get(&key(4)).unwrap(), Some(value(4, largest)));
+            println!("{start}: {} B from the idle's end", end - idle);
+            assert!(end - idle <= LEAST / 2, "{start}: {} B", end - idle);
+        }
+        Ok(())
+    };
+    check(Seed::None).unwrap();
+    let refused = check(Seed::CommonRoom).unwrap_err();
+    println!(
+        "largest copied value {largest} B; room {LEAST} B; common-case room refused: {refused}"
+    );
+}
+
+/// The room a fill keeps, by what the store holds: before a flush has published a run,
+/// the power of two at or above the log's appended end, at least `LEAST` and at most
+/// `AHEAD`; once a run exists, `AHEAD` however short the log.
+#[test]
+fn the_room_follows_the_log_until_the_first_run() {
+    use super::log::STEP;
+    use super::volume::Contents;
+    if AHEAD == 0 {
+        return;
+    }
+    let room_after_idle = |h: &mut Handle| {
+        let mut v = volume(h);
+        v.begin(false).unwrap();
+        for _ in 0..8 {
+            if !v.owes_fill() {
+                break;
+            }
+            assert!(v.fill().unwrap());
+        }
+        let log = v.log(v.live_file()).unwrap();
+        v.filled() - log.physical.next_multiple_of(UNIT as u64)
+    };
+    for (end, want) in [
+        (64 << 10, LEAST),
+        (300 << 10, 512 << 10),
+        (700 << 10, AHEAD),
+        (3 << 20, AHEAD),
+    ] {
+        let (_root, _host, mut h) = fixture();
+        put(&mut h, 1, 50, Durability::Strict);
+        drain(&mut h).unwrap();
+        set_end(&h, end, (end + AHEAD).next_multiple_of(STEP));
+        {
+            let mut v = volume(&h);
+            let live = v.live_file();
+            let Contents::Log(log) = &mut v.files.get_mut(&live).unwrap().contents else {
+                unreachable!();
+            };
+            log.fill_end = 0;
+        }
+        assert_eq!(
+            room_after_idle(&mut h),
+            want,
+            "room at an appended end of {end} B"
+        );
+    }
+    let options = super::Options {
+        freeze_bytes: 4 << 10,
+        ..Default::default()
+    };
+    let root = tempfile::tempdir().unwrap();
+    let host = NativeDirectory::new(PARTITION, options);
+    let mut h = host.create(root.path(), 11, 1).unwrap();
+    // A freeze every few rows; the rows after the first run's flush are strict and synced.
+    for n in 1..=8 {
+        put(&mut h, n, 1000, Durability::Strict);
+        drain(&mut h).unwrap();
+    }
+    assert!(!volume(&h).layout.files.is_empty(), "no run was published");
+    let (end, filled) = room(&h);
+    let kept = filled.saturating_sub(end);
+    println!("a store with runs keeps {kept} B of room");
+    assert!(kept > FILL, "a store with runs kept {kept} B of room");
+}
+
+/// The least room an idle leaves without owing a fill is half the room and one unit: the
+/// owed test is `>=` half. Three small rows and an idle, then one uncopied group and copied
+/// two-unit groups that use the room down to exactly that, then the idle. Answers the
+/// store's handle and the appended end and written end that idle left.
+fn least_idle(root: &std::path::Path, host: &NativeDirectory) -> (Handle, u64, u64) {
+    let mut h = host.create(root, 11, 1).unwrap();
+    let units = |a: u64, b: u64| (b - a) / UNIT as u64;
+    let mut room_units = 0;
+    for n in 1..=3 {
+        put(&mut h, n, 300, Durability::Strict);
+        drain(&mut h).unwrap();
+        if n == 1 {
+            let (end, filled) = room(&h);
+            room_units = units(end, filled);
+        }
+    }
+    let (end, filled) = room(&h);
+    let target = room_units / 2 + 1;
+    let mut used = units(end, filled) - target;
+    let want = if (used - 17) % 2 == 0 { 17 } else { 18 };
+    let before = room(&h).0;
+    put(
+        &mut h,
+        10,
+        if want == 17 { 66_000 } else { 70_500 },
+        Durability::Strict,
+    );
+    let wide = units(before, room(&h).0);
+    assert_eq!(wide, want, "the uncopied group took {wide} units");
+    used -= wide;
+    for n in 0..used / 2 {
+        let before = room(&h).0;
+        put(&mut h, 20 + n as u32, 300, Durability::Strict);
+        assert_eq!(units(before, room(&h).0), 2);
+    }
+    drain(&mut h).unwrap();
+    let (end, filled) = room(&h);
+    assert_eq!(units(end, filled), target, "the idle filled again");
+    (h, end, filled)
+}
+
+/// After the least idle the largest copied group still lands in written room, in the same
+/// session, after a close and after a stop (whose open writes the old floor first). `LEAST`
+/// is two units above the least that holds: seeded to that least less a unit's pair
+/// (262,144 B), the group lands past the room after a close and after a stop.
+#[test]
+fn the_largest_copied_group_fits_after_the_least_idle() {
+    if AHEAD == 0 {
+        return;
+    }
+    let largest = 65_190;
+    assert!(copied(largest) && !copied(largest + 64));
+    for start in ["same session", "after a close", "after a stop"] {
+        let root = tempfile::tempdir().unwrap();
+        let host = NativeDirectory::new(PARTITION, Default::default());
+        let (mut h, idle, idle_filled) = least_idle(root.path(), &host);
+        match start {
+            "after a close" => {
+                host.close(h).unwrap();
+                h = host.open(root.path(), 1).unwrap();
+            }
+            "after a stop" => {
+                drop(h);
+                h = host.open_next(root.path()).unwrap().0;
+            }
+            _ => {}
+        }
+        let (_, filled) = room(&h);
+        put(&mut h, 1_000, largest, Durability::Strict);
+        let (end, _) = room(&h);
+        println!(
+            "{start}: the idle left {} B written; the group took {} B and left {} B",
+            idle_filled - idle,
+            end - idle,
+            filled.saturating_sub(end)
+        );
+        assert!(
+            end <= filled,
+            "{start}: the group ended at {end}, past {filled}"
+        );
+        assert_eq!(h.get(&key(1_000)).unwrap(), Some(value(1_000, largest)));
+    }
+}
+
+/// A strict group wider than the copy limit suspends fills until it is witnessed, so the
+/// idle after it fills nothing, and the largest copied group after that idle can land past
+/// the written room: the least room holds after an idle that follows copied groups only.
+#[test]
+fn after_a_wide_group_an_idle_does_not_restore_the_room() {
+    if AHEAD == 0 {
+        return;
+    }
+    let (_root, _host, mut h) = fixture();
+    for n in 1..=3 {
+        put(&mut h, n, 300, Durability::Strict);
+        drain(&mut h).unwrap();
+    }
+    put(&mut h, 4, 150_000, Durability::Strict);
+    drain(&mut h).unwrap();
+    let (_, filled) = room(&h);
+    put(&mut h, 5, 65_190, Durability::Strict);
+    let (end, _) = room(&h);
+    println!(
+        "after a 150,000 B group and an idle the copied group ends {} B past",
+        end - filled
+    );
+    assert!(end > filled, "the copied group stayed in written room");
+}
+
+/// A store whose session has not swept, with a strict row past its room and a name no root
+/// gives in its directory, or in the partition where `partition`: a bulk request held for
+/// the room, and the path of the directory the sweep removes from.
+fn unswept_with_an_orphan(
+    partition: bool,
+) -> (tempfile::TempDir, NativeDirectory, Handle, PathBuf) {
+    let (root, host, mut h) = fixture();
+    put(&mut h, 1, 300, Durability::Strict);
+    host.close(h).unwrap();
+    let mut h = host.open_next(root.path()).unwrap().0;
+    put(&mut h, 2, 300, Durability::Strict);
+    let mut dir = volume(&h).dir.clone();
+    std::fs::write(dir.join("r900"), b"").unwrap();
+    if partition {
+        dir = root.path().to_owned();
+        let stale = dir.join("00000000000000000000000000000001.stage");
+        std::fs::create_dir(&stale).unwrap();
+        std::fs::write(stale.join("0"), b"").unwrap();
+    }
+    // The fill is owed before the session's sweep: a burst of light requests, which go
+    // ahead of owed slices, still gets its first worker call.
+    assert!(!volume(&h).swept && volume(&h).room_short());
+    assert!(h.commit_held(0, 0));
+    events(&h);
+    (root, host, h, dir)
+}
+fn first(ops: &[NativeOp], f: impl Fn(&NativeOp) -> bool) -> Option<usize> {
+    ops.iter().position(f)
+}
+fn zeros(op: &NativeOp) -> bool {
+    matches!(op, NativeOp::Write(_, _, b) if !b.is_empty() && b.iter().all(|v| *v == 0))
+}
+
+/// The session's first worker call is the fill a held bulk request waits for: it removes
+/// what no root names, syncs the directory, and only then writes zeros. Seeded: a sweep
+/// after the zero write, or none, fails the order.
+#[test]
+fn a_held_request_s_fill_sweeps_and_syncs_before_its_zeros() {
+    if AHEAD == 0 {
+        return;
+    }
+    let (_root, _host, mut h, dir) = unswept_with_an_orphan(false);
+    assert_eq!(h.maintain(), Ok(true));
+    let ops = events(&h);
+    let unlink = first(
+        &ops,
+        |op| matches!(op, NativeOp::Unlink(p) if p.ends_with("r900")),
+    );
+    let sync = first(&ops, |op| matches!(op, NativeOp::Directory(p) if *p == dir));
+    let write = first(&ops, zeros);
+    assert!(write.is_some(), "the first worker call wrote no zeros");
+    assert!(
+        unlink < sync && sync < write,
+        "unlink {unlink:?}, directory sync {sync:?}, zero write {write:?}"
+    );
+    assert_eq!(h.get(&key(2)).unwrap(), Some(value(2, 300)));
+}
+
+/// A sweep whose directory sync fails is the worker call's failure: the call writes no zero
+/// and stages nothing, and the next call syncs the directory before its zeros, though no
+/// name is left to remove; the same handle then comes to rest. So for the incarnation's
+/// directory and for the partition's. Seeded: a fill that discards the sweep's error
+/// writes zeros in the failed call; a retry that rescans without the owed sync writes
+/// them unsynced.
+#[test]
+fn a_failed_sweep_sync_ends_the_call_and_is_owed_at_the_retry() {
+    if AHEAD == 0 {
+        return;
+    }
+    for partition in [false, true] {
+        failed_sweep_sync(partition);
+    }
+}
+fn failed_sweep_sync(partition: bool) {
+    let (_root, _host, mut h, dir) = unswept_with_an_orphan(partition);
+    let target = dir.clone();
+    volume(&h).names.inject(move |op| {
+        matches!(op, NativeOp::Directory(p) if *p == target).then_some(io::ErrorKind::Other)
+    });
+    assert!(h.maintain().is_err(), "the failed sweep was not the call's");
+    let ops = events(&h);
+    assert_eq!(first(&ops, zeros), None, "the failed call wrote zeros");
+    assert!(!volume(&h).swept);
+    assert!(h.commit_held(0, 0));
+    assert_eq!(h.maintain(), Ok(true));
+    let ops = events(&h);
+    let sync = first(&ops, |op| matches!(op, NativeOp::Directory(p) if *p == dir));
+    let write = first(&ops, zeros);
+    assert!(
+        sync.is_some() && sync < write,
+        "partition {partition}: directory sync {sync:?}, zero write {write:?}"
+    );
+    drain(&mut h).unwrap();
+    assert_eq!(h.get(&key(2)).unwrap(), Some(value(2, 300)));
+}
+
+/// A sweep's directory sync the system denies is answered `AccessDenied` by the worker call
+/// that made it, and the store reads and fills again after it.
+#[test]
+fn a_denied_sweep_sync_keeps_its_name() {
+    if AHEAD == 0 {
+        return;
+    }
+    let (_root, _host, mut h, dir) = unswept_with_an_orphan(false);
+    volume(&h).names.inject(move |op| {
+        matches!(op, NativeOp::Directory(p) if *p == dir).then_some(io::ErrorKind::PermissionDenied)
+    });
+    let denied = h.maintain();
+    assert!(
+        matches!(denied, Err(Refusal::AccessDenied(_))),
+        "a denied sweep answered {denied:?}"
+    );
+    assert_eq!(h.get(&key(2)).unwrap(), Some(value(2, 300)));
+    assert!(h.commit_held(0, 0));
+    assert_eq!(h.maintain(), Ok(true));
+    drain(&mut h).unwrap();
+    assert_eq!(h.get(&key(1)).unwrap(), Some(value(1, 300)));
+}
+
+/// A frozen table waiting for its flush, eight spares of the earlier session in the
+/// directory, and the first worker call's directory sync failing once: the call fails, no
+/// spare is advertised without its file, and the same handle finishes its flush.
+#[test]
+fn a_failed_first_sweep_leaves_the_handle_able_to_flush() {
+    let root = tempfile::tempdir().unwrap();
+    let options = Options {
+        freeze_bytes: 64 << 10,
+        ..Default::default()
+    };
+    let host = NativeDirectory::new(PARTITION, options);
+    let mut h = host.create(root.path(), 11, 1).unwrap();
+    put(&mut h, 1, 72_000, Durability::Strict);
+    while h.layout_counts().stagings == 0 {
+        h.maintain().unwrap();
+    }
+    let dir = volume(&h).dir.clone();
+    put(&mut h, 2, 300, Durability::Strict);
+    drop(h);
+    let mut h = host.open_next(root.path()).unwrap().0;
+    put(&mut h, 3, 300, Durability::Strict);
+    let names = |d: &std::path::Path| {
+        let names = d.read_dir().unwrap().flatten();
+        names
+            .filter(|e| e.file_name().to_string_lossy().starts_with('r'))
+            .count()
+    };
+    assert!(names(&dir) > 0, "no spare of the earlier session");
+    let target = dir.clone();
+    volume(&h).names.inject(move |op| {
+        matches!(op, NativeOp::Directory(p) if *p == target).then_some(io::ErrorKind::Other)
+    });
+    assert!(h.maintain().is_err());
+    let spares: Vec<u32> = h.staged_spares().into_iter().flatten().flatten().collect();
+    let absent: Vec<_> = (spares.iter())
+        .filter(|s| !dir.join(format!("r{s}")).exists())
+        .collect();
+    assert!(
+        absent.is_empty(),
+        "spares advertised without files: {absent:?}"
+    );
+    drain(&mut h).unwrap();
+    for (n, size) in [(1, 72_000), (2, 300), (3, 300)] {
+        assert_eq!(h.get(&key(n)).unwrap(), Some(value(n, size)));
+    }
 }

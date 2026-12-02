@@ -3,10 +3,12 @@
 //! A strict commit's one barrier also commits the allocation of every block it wrote into
 //! a hole. On the slower Android phone (ext4), one-row strict commits synced in 6.17 / 9.08
 //! / 12.27 ms (p50 / p95 / p99) into the log's unwritten step and in 2.33 / 3.04 / 4.40 ms
-//! when its blocks were written with zeros and synced before use. So the worker keeps the
-//! next `AHEAD` bytes past the live log's appended end written and synced, off the reply's
-//! path. A fill writes only zeros, past every appended byte. Replay still returns the
-//! acknowledged prefix if a cut exposes stale sectors in that tail.
+//! when its blocks were written with zeros and synced before use. So the worker keeps room
+//! past the live log's appended end written and synced, off the reply's path: `AHEAD` bytes
+//! once the store has runs or its log has grown, and in a store whose whole history is its
+//! log, room that grows with that log from `LEAST`. A fill writes only zeros, past every
+//! appended byte. Replay still returns the acknowledged prefix if a cut exposes stale
+//! sectors in that tail.
 use super::log::{Log, FLOOR_RESERVE, STEP, WAIT};
 use super::volume::{opened, Contents, Volume};
 use super::*;
@@ -18,6 +20,15 @@ pub(super) const AHEAD: u64 = 2 * FILL;
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub(super) const AHEAD: u64 = 0;
 pub(super) const FILL: u64 = 512 << 10;
+/// The least room a store keeps: twice what the largest commit that enables fills can
+/// take after an idle. A group begins at a unit, so its primary of at most the copy limit
+/// and the copy at the next unit take twice the limit; an open after a stop writes the old
+/// session's floor first. A fill is owed once half the room is used, so an idle leaves at
+/// least half the room and one unit written, and such a commit lands in written room after
+/// an idle that follows only copied groups (a wider group suspends fills until it is
+/// witnessed). The least that holds is two units less (270,336 B, with nothing to spare
+/// after a close or a stop); this keeps those two units.
+pub(super) const LEAST: u64 = 2 * (2 * exact_store_web::native::COPY_LIMIT as u64 + FLOOR_RESERVE);
 
 #[derive(Default)]
 pub(super) struct Fill {
@@ -41,6 +52,9 @@ pub enum Seed {
     None,
     /// No fill: every commit writes into the unwritten step, as before the rule.
     Off,
+    /// A store with no runs keeps the room a one-row commit needs, chosen from the common
+    /// case and not from the largest group that enables fills.
+    CommonRoom,
     /// The fill runs inside the commit that finds its room short, before its reply.
     InCommit,
     /// The fill begins a unit before the appended end, writing zeros over appended bytes.
@@ -78,6 +92,22 @@ impl Volume {
         AHEAD * u64::from(self.fill.eligible)
     }
 
+    /// The room the live log keeps: `AHEAD` once the store has runs, and until then the
+    /// power of two at or above the log's appended end, at least `LEAST`.
+    fn fill_room(&self, log: &Log) -> u64 {
+        let most = self.ahead();
+        if most == 0 || !self.layout.files.is_empty() {
+            return most;
+        }
+        #[allow(unused_mut)]
+        let mut least = LEAST;
+        #[cfg(any(test, feature = "observe"))]
+        if self.fill.seed == Seed::CommonRoom {
+            least = 4 * UNIT as u64;
+        }
+        log.physical.next_power_of_two().clamp(least, most)
+    }
+
     /// The end of the live log's written room, for the checks.
     #[cfg(any(test, feature = "observe"))]
     pub(crate) fn filled(&self) -> u64 {
@@ -92,25 +122,29 @@ impl Volume {
         self.room_short()
     }
 
+    /// Whether the live log's room is short. A session that has not swept owes the fill as
+    /// well: the fill sweeps first, so a store that owes nothing else still runs its first
+    /// slice under a burst of light requests.
     pub(crate) fn room_short(&self) -> bool {
-        let ahead = self.ahead();
-        ahead != 0
-            && self.swept
-            && self.log(self.live_file()).is_some_and(|log| {
-                let start = log.fill_start();
-                !log.fill_refused
-                    && log.chain().is_none()
-                    && log.durable == log.physical
-                    && start < WAIT
-                    && (log.physical + ahead).saturating_sub(start) >= FILL
-            })
+        self.log(self.live_file()).is_some_and(|log| {
+            let start = log.fill_start();
+            let room = self.fill_room(log);
+            room != 0
+                && !log.fill_refused
+                && log.chain().is_none()
+                && log.durable == log.physical
+                && start < WAIT
+                && (log.physical + room).saturating_sub(start) >= room / 2
+        })
     }
 
     /// One optional fill writes zeros within the file's length and beyond every appended
-    /// byte. The existing append barriers own durability and the reader's head.
-    pub(crate) fn fill(&mut self) -> bool {
+    /// byte. The existing append barriers own durability and the reader's head. The
+    /// session's sweep comes first, and its failure is the call's: no zero is written.
+    pub(crate) fn fill(&mut self) -> io::Result<bool> {
+        self.sweep_once()?;
         let live = self.live_file();
-        let ahead = self.ahead();
+        let ahead = self.log(live).map_or(0, |log| self.fill_room(log));
         let result = self
             .available()
             .and_then(|free| self.fill_range(live, ahead, free));
@@ -125,7 +159,7 @@ impl Volume {
         }
         let progressed = result.is_ok();
         self.fill.due &= progressed && self.room_short();
-        progressed
+        Ok(progressed)
     }
 
     fn fill_range(&mut self, live: u32, ahead: u64, free: u64) -> io::Result<()> {

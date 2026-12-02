@@ -930,7 +930,7 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
             || !s.requests.finished.is_empty()
             || parts.merge_job(&s.options).is_some()
             || parts.tails.is_some()
-            || parts.lacking()
+            || parts.staging_due(s.state.frozen.is_some())
             || parts.values_owed()
             || parts.cleaning_owed()
     }
@@ -1049,7 +1049,7 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
             parts.unstaged &= stepped != Err(Refusal::Full);
             return stepped.map(|()| true);
         }
-        if parts.lacking() {
+        if parts.staging_due(s.state.frozen.is_some()) {
             #[cfg(feature = "observe")]
             {
                 parts.maintenance = Maintenance::Staging;

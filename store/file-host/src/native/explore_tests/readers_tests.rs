@@ -75,6 +75,15 @@ fn sliced_host() -> NativeDirectory {
     let limits = exact_store_web::native::parts::Limits::default();
     layout_host().with_families(starts).with_parts(limits, 1)
 }
+#[cfg(all(target_os = "linux", feature = "observe"))]
+fn room_host() -> NativeDirectory {
+    let options = Options {
+        freeze_bytes: 4 << 10,
+        ..Default::default()
+    };
+    NativeDirectory::new(PARTITION, options)
+}
+
 fn plain_host() -> NativeDirectory {
     NativeDirectory::new(PARTITION, Default::default())
 }
@@ -174,6 +183,16 @@ fn histories() -> Vec<History> {
             key: |n| n as u8,
             value: small,
             host: plain_host,
+        },
+        // A freeze every few rows: once a flush has published a run, the store keeps the
+        // full room, filled in two slices, and stages its spares.
+        #[cfg(all(target_os = "linux", feature = "observe"))]
+        History {
+            name: "written room with runs",
+            calls: [Strict, Maintain].repeat(6),
+            key: |n| n as u8,
+            value: |n| vec![n as u8; 1_000],
+            host: room_host,
         },
     ]
 }

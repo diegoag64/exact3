@@ -276,17 +276,21 @@ impl Volume {
             }
             // A directory at a file's name, as damage leaves one, goes as the file would;
             // one that holds anything refuses the open.
-            match e.file_type()? {
-                t if t.is_file() => {
-                    exact_store_files::NativeNames::unlink(&mut self.names, &e.path())?
-                }
-                t if t.is_dir() => self.names.rmdir(&e.path())?,
+            let file = match e.file_type()? {
+                t if t.is_file() => true,
+                t if t.is_dir() => false,
                 _ => continue,
+            };
+            self.owed_dir_sync = true;
+            match file {
+                true => exact_store_files::NativeNames::unlink(&mut self.names, &e.path())?,
+                false => self.names.rmdir(&e.path())?,
             }
             removed += 1;
         }
-        if removed != 0 {
+        if self.owed_dir_sync {
             self.sync_directory(self.dir.clone())?;
+            self.owed_dir_sync = false;
             self.swept_sync();
         }
         Ok(removed)

@@ -256,11 +256,22 @@ fn a_commit_replies_before_its_worker_charge() {
 /// a row before an owed slice or the bulk request.
 fn jumps(seed: ServiceSeed) -> Result<(), String> {
     let root = tempfile::tempdir().unwrap();
+    let page = |key: u32, n: u32| Batch::new((0..100).map(|at| mixed(key + at, n))).unwrap();
+    // A store stages spares once it has a run: a first session flushes one, and the next
+    // session owes its staging, the work the bulk request waits behind.
+    let freezing = Options {
+        freeze_bytes: 1,
+        ..Options::default()
+    };
+    let host = NativeDirectory::new(1, freezing);
+    let mut h = host.create(root.path(), 1, 1).unwrap();
+    h.commit(&page(1000, 0), Durability::Strict).unwrap();
+    while h.maintain().unwrap() {}
+    host.close(h).unwrap();
     let mut h = NativeDirectory::new(1, Options::default())
-        .create(root.path(), 1, 1)
+        .open(root.path(), 1)
         .unwrap();
     h.seed_service(seed);
-    let page = |key: u32, n: u32| Batch::new((0..100).map(|at| mixed(key + at, n))).unwrap();
     h.commit(&page(0, 0), Durability::Strict).unwrap();
     let bulk = page(200, 0);
     let request = Request::measure(&bulk);

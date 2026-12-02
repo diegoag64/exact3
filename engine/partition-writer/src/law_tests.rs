@@ -132,15 +132,15 @@ fn law<B: Backing>(sizes: [usize; 2], twice: bool, mutation: Mutation) -> Result
         answers: 1,
     };
     // A relaunch: the take of the next epoch, the durability question, the open's
-    // metadata gather and the slice a new engine owes, and one more on a store whose open
-    // recovered its log; the launch report and the open's answer each wake once.
+    // metadata gather and the slice a new engine owes; the launch report and the open's
+    // answer each wake once.
     let relaunch = Turn {
         store: Counts {
             nexts: 1,
             durables: 1,
             gathers: 1,
             gathered: 3,
-            maintains: 1 + usize::from(B::RECOVERS_AT_OPEN),
+            maintains: 1,
             ..none
         },
         wakes: 2,
@@ -186,8 +186,19 @@ fn law<B: Backing>(sizes: [usize; 2], twice: bool, mutation: Mutation) -> Result
                     read,
                     quiet,
                 } = &law;
+                // A native store that has runs owes its open one more slice, which stages
+                // spare run files. The count follows the store's state and is at most
+                // one, so it is bounded here and left out of the comparison between sizes.
+                // That a store with no run stages nothing is checked by the store
+                // (`restart` in `store/file-host/src/native/cuts_tests.rs`).
+                let staging = relaunch.store.maintains.saturating_sub(1);
+                let mut counted = *relaunch;
+                counted.store.maintains -= staging;
                 let rows = [
-                    ("relaunch", *relaunch == expected.relaunch),
+                    (
+                        "relaunch",
+                        counted == expected.relaunch && staging <= usize::from(B::RECOVERS_AT_OPEN),
+                    ),
                     ("edit", *edit == expected.edit),
                     ("idle period", *idle == expected.idle),
                     ("read", *read == expected.read),
@@ -198,7 +209,10 @@ fn law<B: Backing>(sizes: [usize; 2], twice: bool, mutation: Mutation) -> Result
                         failures.push(format!("{size}: the {what} is off its bound: {law:?}"));
                     }
                 }
-                laws.push(law);
+                laws.push(Law {
+                    relaunch: counted,
+                    ..law
+                });
             }
             Err(why) => failures.push(format!("{size}: {why}")),
         }

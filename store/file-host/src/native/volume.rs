@@ -91,6 +91,11 @@ pub(crate) struct Volume {
     pub(super) opening: bool,
     /// Files no root names are removed by the session's first maintenance slice.
     pub(super) swept: bool,
+    /// A sweep removed names from the incarnation's directory, or from the partition, that
+    /// no sync of it has carried since: a sweep syncs it before it ends, though it finds
+    /// nothing more to remove.
+    pub(super) owed_dir_sync: bool,
+    pub(super) owed_partition_sync: bool,
     /// While creation's engine writes its first log under the staging name: the files are
     /// synced, and named and published by creation's own steps (§5).
     pub(super) creating: bool,
@@ -171,6 +176,8 @@ impl Volume {
             unlinked: Default::default(),
             opening: false,
             swept: false,
+            owed_dir_sync: false,
+            owed_partition_sync: false,
             creating: false,
             witness: Default::default(),
             handles: super::handles::Handles::new(),
@@ -878,15 +885,20 @@ impl Volume {
     pub fn seal(&mut self, record: Option<u64>) -> io::Result<(bool, bool)> {
         self.names.check()?;
         self.slicing = true;
+        self.sweep_once()?;
+        self.slicing()?;
+        self.replace_for_record = record.is_some_and(|bytes| self.replacement_blocks(bytes))
+            && !self.seeded("ExtentWithoutReplacement");
+        Ok((self.replace_for_record, self.owes_ordinary_replacement()))
+    }
+    /// The session's first slice, or its first fill, removes the files no root names.
+    pub(crate) fn sweep_once(&mut self) -> io::Result<()> {
         if !self.swept && !self.seeded("NoSweep") {
             self.sweep()?;
             self.sweep_partition()?;
             self.swept = true;
         }
-        self.slicing()?;
-        self.replace_for_record = record.is_some_and(|bytes| self.replacement_blocks(bytes))
-            && !self.seeded("ExtentWithoutReplacement");
-        Ok((self.replace_for_record, self.owes_ordinary_replacement()))
+        Ok(())
     }
     /// Once the root records that the selector naming this incarnation is durable, every
     /// other incarnation in the partition, staged or not, and a staged selector are what
@@ -898,7 +910,6 @@ impl Volume {
         }
         let partition = partition.to_owned();
         self.names.read(&partition)?;
-        let mut removed = false;
         for e in fs::read_dir(&partition)? {
             let e = e?;
             let name = e.file_name();
@@ -906,14 +917,15 @@ impl Volume {
             if e.path() == self.dir || name == "selector" || !super::partition_name(name) {
                 continue;
             }
+            self.owed_partition_sync = true;
             match e.file_type()?.is_dir() {
                 true => super::remove_all(&e.path(), &mut self.names)?,
                 false => exact_store_files::NativeNames::unlink(&mut self.names, &e.path())?,
             }
-            removed = true;
         }
-        if removed {
+        if self.owed_partition_sync {
             self.sync_directory(partition.clone())?;
+            self.owed_partition_sync = false;
             self.swept_sync();
         }
         Ok(())

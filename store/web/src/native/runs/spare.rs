@@ -54,6 +54,13 @@ impl Parts {
         !self.unstaged && self.streams.iter().any(|s| s.staged[0].is_none())
     }
 
+    /// Whether a staging is due: a stream lacks a spare, and the store has runs or a frozen
+    /// table waits for its flush. A store whose whole history is its log stages nothing
+    /// before its first freeze, so a session that never flushes makes no run file.
+    pub(crate) fn staging_due(&self, frozen: bool) -> bool {
+        self.lacking() && (frozen || !self.list.is_empty())
+    }
+
     /// Whether a stream appends to `number`.
     pub(crate) fn in_use(&self, number: u32) -> bool {
         self.streams.iter().any(|s| s.open == Some(number))

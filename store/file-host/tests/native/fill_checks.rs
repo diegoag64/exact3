@@ -1,5 +1,5 @@
 //! The written room's bounds on the five loops, counted (LLP 1172.026.004.002.003 §4).
-use crate::fill::{run, Commit, Loop, AHEAD, COMMITS, FILL, LOOPS};
+use crate::fill::{offer, run, Commit, Loop, AHEAD, COMMITS, FILL, LOOPS};
 use exact_store_file_host::{FillSeed, NativeDirectory};
 use exact_store_web::Options;
 
@@ -222,6 +222,44 @@ fn mixed_loops_keep_the_unfilled_counts() {
             ),
             (0, 0, base.barriers, base.written),
             "large strict groups must keep unfilled barriers and bytes (paced={paced})"
+        );
+    }
+}
+
+/// A burst of one-row strict commits served back to back lands in written room after its
+/// first few, in a new store and in a later session of a small one: the fill needs the
+/// session's sweep, and the sweep is owed work, so the worker's slice runs after eight light
+/// requests in a row even where the store owes nothing else. Only where production fills:
+/// this file's `AHEAD` is the room on those platforms.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn a_burst_of_small_commits_gets_its_fill() {
+    use exact_store_api::{Batch, Durability, Operation, Store, StoreDirectory};
+    let row = |n: u32| Batch::new([Operation::Put(n.to_be_bytes().to_vec(), vec![7; 300])]);
+    for later in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("store");
+        let host = directory();
+        let (mut h, _) = host.open_next(&path).unwrap();
+        if later {
+            for n in 0..10 {
+                h.commit(&row(1_000_000 + n).unwrap(), Durability::Strict)
+                    .unwrap();
+                while h.maintain().unwrap() {}
+            }
+            host.close(h).unwrap();
+            h = host.open_next(&path).unwrap().0;
+        }
+        let past = (0..200)
+            .filter(|&n| {
+                let c = offer(&mut h, &row(n).unwrap());
+                c.after > c.filled
+            })
+            .count();
+        println!("later session {later}: {past} of 200 commits past the written room");
+        assert!(
+            past <= 32,
+            "later session {later}: {past} of 200 commits past the room"
         );
     }
 }

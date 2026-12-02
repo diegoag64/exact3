@@ -565,12 +565,18 @@ impl Handle {
         if let (true, Disk::Two(v)) = (fill, &self.disk) {
             if self.service.waits.get() || v.borrow().fill_due() {
                 self.service.jumped.set(0);
-                if v.borrow_mut().fill() {
-                    #[cfg(any(test, feature = "observe"))]
-                    self.slices.update(|n| n + 1);
-                    return self.disk.settle(false, Ok(true));
+                // A failed sweep ends the call before any other work: its removals stay
+                // owed their directory sync, which the next call's sweep makes first.
+                let filled = v.borrow_mut().fill();
+                match filled {
+                    Err(error) => return self.disk.settle(false, Err(host_error(error))),
+                    Ok(true) => {
+                        #[cfg(any(test, feature = "observe"))]
+                        self.slices.update(|n| n + 1);
+                        return self.disk.settle(false, Ok(true));
+                    }
+                    Ok(false) => fill_skipped = true,
                 }
-                fill_skipped = true;
             }
         }
         // A refused request's need for log room freezes the live log below its watermark.
@@ -783,7 +789,7 @@ impl Handle {
             }
             #[cfg(any(test, feature = "observe"))]
             if v.borrow().fill_seeded() == native::FillSeed::InCommit && v.borrow().room_short() {
-                v.borrow_mut().fill();
+                let _ = v.borrow_mut().fill();
             }
             let room = v.borrow_mut().admit(request.record());
             self.service

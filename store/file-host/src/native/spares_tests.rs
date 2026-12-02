@@ -147,9 +147,14 @@ fn reopen(image: &BTreeMap<String, Vec<u8>>, n: usize, defect: Defect) -> Result
             _ => {}
         }
     }
-    // At rest each of the four streams holds one or two staged spares.
-    if !(4..=8).contains(&staged) {
-        return Err(format!("at rest the session holds {staged} staged spares"));
+    // At rest each of the four streams holds one or two staged spares once the root names
+    // a run, and a store with no run holds none.
+    let rest = if layout.is_empty() { 0..=0 } else { 4..=8 };
+    if !rest.contains(&staged) {
+        return Err(format!(
+            "at rest the session holds {staged} staged spares beside {} runs",
+            layout.len()
+        ));
     }
     drop(h);
     let after = Base::take(root.path().to_owned());
@@ -286,7 +291,12 @@ fn explore(defect: Defect) -> Result<String, String> {
 #[test]
 fn a_staged_name_made_a_directory_is_swept() {
     let root = tempfile::tempdir().unwrap();
-    let host = NativeDirectory::new(7, Default::default()).with_seal(32 << 10);
+    // A store stages spares once it has runs: each commit here freezes.
+    let options = Options {
+        freeze_bytes: 1,
+        ..Default::default()
+    };
+    let host = NativeDirectory::new(7, options).with_seal(32 << 10);
     let mut h = host.create(root.path(), 11, 1).unwrap();
     for n in 1..=4 {
         let (key, value) = row(n);
