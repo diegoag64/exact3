@@ -14,9 +14,10 @@
 //! - The tick that admits an edit decodes and hashes no content byte; a restore
 //!   across an edit resolves nothing; a load runs `setup` zero times.
 
+#![cfg(not(target_arch = "wasm32"))]
 #![cfg(debug_assertions)]
 
-mod common;
+use crate::common;
 
 use common::*;
 use exact_game_core::data::encode;

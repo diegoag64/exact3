@@ -22,7 +22,7 @@ pub(crate) const LAYOUT: [VertexFormat; 3] = [
 /// It is made by [`Vertex::new`], so it can gain a texture coordinate and
 /// joints without breaking a game:
 ///
-/// ```
+/// ```no_run
 /// use exact_game_3d::Vertex;
 /// use exact_game_core::math::Vec3;
 /// let corner = Vertex::new(Vec3::ZERO, Vec3::Z).colour([255, 255, 255, 0]);

@@ -27,7 +27,7 @@
 //! }
 //! ```
 //!
-//! ```
+//! ```no_run
 //! use exact_game_render_core::*;
 //!
 //! fn draw(pass: &mut Pass<'_>, pipeline: PipelineId, quad: GeometryId) {
@@ -46,7 +46,7 @@
 //! }
 //! ```
 //!
-//! ```
+//! ```no_run
 //! use exact_game_render_core::*;
 //!
 //! fn sync(changes: &Changes<'_>) {

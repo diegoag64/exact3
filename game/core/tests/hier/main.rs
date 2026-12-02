@@ -11,15 +11,25 @@ macro_rules! ensure {
     };
 }
 
+#[path = "breaks.rs"]
 mod breaks;
+#[path = "compose.rs"]
 mod compose;
+#[path = "copy.rs"]
 mod copy;
+#[path = "follow.rs"]
 mod follow;
+#[path = "history.rs"]
 mod history;
+#[path = "lists.rs"]
 mod lists;
+#[path = "reads.rs"]
 mod reads;
+#[path = "refusals.rs"]
 mod refusals;
+#[path = "subtrees.rs"]
 mod subtrees;
+#[path = "work.rs"]
 mod work;
 
 use exact_game_core::math::{Pose, Quat, Vec3};

@@ -8,7 +8,8 @@
 //! a `Key` and a scene cannot name one. Each `seeded_` test is a broken spawn
 //! the check named must refuse.
 
-mod probe;
+#![cfg(not(target_arch = "wasm32"))]
+use crate::probe;
 
 use exact_game_core::data::{encode, fnv1a, Named};
 use exact_game_core::math::{Pose, Vec3};

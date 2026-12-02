@@ -6,7 +6,8 @@
 //! value at each hole, and decoded as the Rust type, wherever the sequence
 //! stands in its row.
 
-mod common;
+#![cfg(not(target_arch = "wasm32"))]
+use crate::common;
 
 use common::baked;
 use exact_game_core::authoring::Authored;

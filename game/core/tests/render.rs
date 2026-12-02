@@ -5,8 +5,7 @@ use exact_game_core::*;
 use exact_game_drift::{start, Args, Drift, Reach, Seeded, Tint};
 use std::collections::BTreeSet;
 
-mod games;
-use games::{text, Check, Orbit};
+use crate::games::{text, Check, Orbit};
 
 macro_rules! ensure {
     ($cond:expr, $($why:tt)+) => {

@@ -10,8 +10,7 @@
 use exact_game_core::*;
 use exact_game_drift::{script, Args, Body, Drift, Seeded, Wind, SEED};
 
-mod games;
-use games::{bell, ring, started, text, Check};
+use crate::games::{bell, ring, started, text, Check};
 
 macro_rules! ensure {
     ($cond:expr, $($why:tt)+) => {

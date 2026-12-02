@@ -4,6 +4,16 @@ description = "Paged tile layers with deterministic collision and derived atlas 
 edition.workspace = true
 version.workspace = true
 license.workspace = true
+autotests = false
+
+[[test]]
+name = "suite"
+path = "tests/suite.rs"
+
+# The allocation laws install a global allocator.
+[[test]]
+name = "allocations"
+path = "tests/allocations.rs"
 
 [dependencies]
 exact-game-core.workspace = true

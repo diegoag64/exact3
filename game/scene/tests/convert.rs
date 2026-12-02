@@ -5,7 +5,8 @@
 //! bytes are not canonical. Each `seeded_` test is a resolve broken on purpose
 //! that a case here refuses.
 
-mod common;
+#![cfg(not(target_arch = "wasm32"))]
+use crate::common;
 
 use common::{baked, resolver};
 use exact_game_core::data::{self, encode, fnv1a, DecodeError, Named, Reader, Shape, Writer};

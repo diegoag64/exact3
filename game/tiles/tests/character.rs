@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-mod common;
+use crate::common;
 use exact_game_core::{math::Vec3, *};
 use exact_game_physics_kinematic as kinematic;
 use exact_game_tiles::{Rect, *};

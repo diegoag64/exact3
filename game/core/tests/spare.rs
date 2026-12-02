@@ -152,7 +152,7 @@ fn seeded_a_spare_that_replays_at_its_next_edit_is_refused() {
 /// batch has left the change log's two-present window: the first pair, which a
 /// spare left behind would pay for, then the median of eight more. A measurement,
 /// not a check. Run in release:
-/// `cargo test --release -p exact-game-core --test spare -- --ignored --nocapture`.
+/// `cargo test --release -p exact-game-core --test suite spare:: -- --ignored --nocapture`.
 #[test]
 #[ignore = "a measurement"]
 fn measure() {

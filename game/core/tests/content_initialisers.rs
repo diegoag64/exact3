@@ -1,4 +1,8 @@
-use exact_game_core::data::{encode, refusal::Fragment};
+use exact_game_core::data::{
+    encode,
+    refusal::{Argument, Fragment},
+    shown, Named,
+};
 use exact_game_core::*;
 
 #[derive(Clone, Debug, PartialEq, Data)]
@@ -73,10 +77,39 @@ fn edit(sim: &mut Sim, id: u64, digest: u64, tick: u64) -> Result<(), Refused> {
 fn value(sim: &Sim) -> u8 {
     sim.world().resource::<Blob>().0[0]
 }
-fn refused<T, E: std::fmt::Display>(result: Result<T, E>) -> String {
-    match result {
-        Ok(_) => panic!("a refused operation succeeded"),
-        Err(e) => e.to_string(),
+macro_rules! refused {
+    ($result:expr, $variant:path) => {
+        match $result {
+            Err(error) => {
+                let text = error.to_string();
+                let $variant(fragment) = error else {
+                    panic!("expected a content refusal, got {text}");
+                };
+                (fragment, text)
+            }
+            Ok(_) => panic!("a refused operation succeeded"),
+        }
+    };
+}
+
+fn check_refusal(
+    (fragment, text): (Fragment, String),
+    code: &str,
+    id: u64,
+    name: &'static str,
+    digests: &[u64],
+    words: &[&str],
+) {
+    let mut arguments = vec![Argument::Unsigned(id), Argument::Text(name)];
+    arguments.extend(digests.iter().copied().map(Argument::Unsigned));
+    assert_eq!(fragment.data.code, code);
+    assert_eq!(fragment.data.arguments, arguments);
+    if cfg!(all(target_arch = "wasm32", not(debug_assertions))) {
+        assert_eq!(text, code);
+    } else {
+        for word in words {
+            assert!(text.contains(word), "{text}");
+        }
     }
 }
 
@@ -91,12 +124,36 @@ fn supplied_start_load_and_early_refusals() {
         Sim::load_with::<Supplied>(&save, &source).unwrap().hash(),
         sim.hash()
     );
-    assert!(refused(Sim::new::<Supplied>((), 7, Identity::default())).contains("new_with"));
-    assert!(refused(Sim::load::<Supplied>(&save)).contains("load_with"));
-    let missing = refused(Sim::load_with::<Supplied>(&save, &Content::default()));
-    assert!(
-        missing.contains("content-lifecycle.Blob") && missing.contains("supply the content"),
-        "{missing}"
+    let name = shown(Blob::NAME);
+    check_refusal(
+        refused!(
+            Sim::new::<Supplied>((), 7, Identity::default()),
+            SimError::InitialContent
+        ),
+        "E0490",
+        Blob::ID,
+        name,
+        &[],
+        &["new_with"],
+    );
+    check_refusal(
+        refused!(Sim::load::<Supplied>(&save), LoadError::Content),
+        "E0490",
+        Blob::ID,
+        name,
+        &[],
+        &["load_with"],
+    );
+    check_refusal(
+        refused!(
+            Sim::load_with::<Supplied>(&save, &Content::default()),
+            LoadError::Content
+        ),
+        "E0492",
+        Blob::ID,
+        name,
+        &[a],
+        &[Blob::NAME, "supply the content"],
     );
     #[cfg(debug_assertions)]
     {
@@ -106,7 +163,7 @@ fn supplied_start_load_and_early_refusals() {
         ] {
             let bad = Content::default();
             bad.add_seeded(a, bytes);
-            let error = refused(Sim::load_with::<Supplied>(&save, &bad));
+            let (_, error) = refused!(Sim::load_with::<Supplied>(&save, &bad), LoadError::Content);
             assert!(
                 error.contains("content-lifecycle.Blob") && error.contains(sentence),
                 "{error}"
@@ -133,14 +190,28 @@ fn edits_admit_at_their_tick_and_invalidate_read_tracked_presentation() {
     assert!(report.scopes_rerun > 0);
     assert_eq!(Sim::inspect(&sim.save()).unwrap().content, [(Blob::ID, b)]);
     let bad = source.add(vec![0xff]);
-    for (id, digest, text) in [
-        (Blob::ID, 1, "supply"),
-        (Blob::ID, bad, "decode"),
-        (Seen::ID, b, "not content"),
-        (0, b, "not content"),
+    for (id, name, digest, code, args, text) in [
+        (Blob::ID, shown(Blob::NAME), 1, "E0492", &[1][..], "supply"),
+        (
+            Blob::ID,
+            shown(Blob::NAME),
+            bad,
+            "E0493",
+            &[bad][..],
+            "decode",
+        ),
+        (Seen::ID, shown(Seen::NAME), b, "E0496", &[], "not content"),
+        (0, "unknown", b, "E0496", &[], "not content"),
     ] {
         let before = (sim.hash(), sim.save());
-        assert!(refused(edit(&mut sim, id, digest, 7)).contains(text));
+        check_refusal(
+            refused!(edit(&mut sim, id, digest, 7), Refused::Content),
+            code,
+            id,
+            name,
+            args,
+            &[text],
+        );
         assert_eq!((sim.hash(), sim.save()), before);
     }
 }
@@ -199,7 +270,17 @@ fn load_case<const F: u8>() {
     let save = sim.save();
     let only_a = Content::default();
     assert_eq!(only_a.add(encode(&Blob(vec![17; 8192]))), a);
-    assert!(refused(Sim::load_with::<Supplied<F>>(&save, &only_a)).contains("supply"));
+    check_refusal(
+        refused!(
+            Sim::load_with::<Supplied<F>>(&save, &only_a),
+            LoadError::Content
+        ),
+        "E0492",
+        Blob::ID,
+        shown(Blob::NAME),
+        &[b],
+        &["supply"],
+    );
     let mut loaded = Sim::load_with::<Supplied<F>>(&save, &source).unwrap();
     for _ in 0..8 {
         same_continuation(&sim, &loaded);
@@ -306,7 +387,14 @@ fn computed_makers_use_sealed_arguments_and_load_and_open_skip_setup() {
         );
     }
     let before = sim.save();
-    assert!(refused(edit(&mut sim, Blob::ID, 0, 1)).contains("computed from the arguments"));
+    check_refusal(
+        refused!(edit(&mut sim, Blob::ID, 0, 1), Refused::Content),
+        "E0495",
+        Blob::ID,
+        shown(Blob::NAME),
+        &[],
+        &["computed from the arguments"],
+    );
     assert_eq!(sim.save(), before);
 }
 struct WrongArgs;
@@ -322,10 +410,16 @@ impl Game for WrongArgs {
 }
 #[test]
 fn a_maker_of_another_argument_type_is_refused_before_setup() {
-    let text = refused(Sim::new::<WrongArgs>((), 0, Identity::default()));
-    assert!(
-        text.contains("Args") && text.contains("content-lifecycle.Blob"),
-        "{text}"
+    check_refusal(
+        refused!(
+            Sim::new::<WrongArgs>((), 0, Identity::default()),
+            SimError::InitialContent
+        ),
+        "E0497",
+        Blob::ID,
+        shown(Blob::NAME),
+        &[],
+        &["Args", Blob::NAME],
     );
 }
 
@@ -385,16 +479,18 @@ mod noncanonical {
     fn decodable_but_noncanonical_source_bytes_are_refused() {
         let source = Content::default();
         let digest = source.add(vec![3]);
-        let message = refused(Sim::new_with::<Test>(
-            (),
-            0,
-            Identity::default(),
-            &source,
-            &[(Normal::ID, digest)],
-        ));
-        assert!(
-            message.contains("content-lifecycle.Normal") && message.contains("canonical"),
-            "{message}"
+        let error = refused!(
+            Sim::new_with::<Test>((), 0, Identity::default(), &source, &[(Normal::ID, digest)]),
+            SimError::InitialContent
+        );
+        let canonical = source.add(encode(&Normal(1)));
+        check_refusal(
+            error,
+            "E0494",
+            Normal::ID,
+            shown(Normal::NAME),
+            &[digest, canonical],
+            &[Normal::NAME, "canonical"],
         );
     }
 }
@@ -410,10 +506,17 @@ impl<const MODE: u8> Game for Resolver<MODE> {
                     if MODE == 1 || MODE == 3 {
                         value.0[0] = 31;
                     } else if MODE == 2 {
+                        let mut hash = data::Hasher::new();
+                        hash.bytes(&encode(&value));
+                        let arguments =
+                            vec![Blob::ID.into(), Blob::NAME.into(), hash.finish().into()];
+                        #[cfg(all(target_arch = "wasm32", not(debug_assertions)))]
+                        return Err(Fragment::delivery("E0493", arguments));
+                        #[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
                         return Err(Fragment::new(
                             "content-lifecycle.Blob: restore the required row".into(),
                             "E0493",
-                            vec![],
+                            arguments,
                         ));
                     }
                 }
@@ -434,27 +537,36 @@ fn resolver_refusal<const MODE: u8>() {
     let (source, a, b) = source(1024);
     let good = Sim::new_with::<Resolver<0>>((), 0, Identity::default(), &source, &[(Blob::ID, b)])
         .unwrap();
-    for message in [
-        refused(Sim::new_with::<Resolver<MODE>>(
-            (),
-            0,
-            Identity::default(),
-            &source,
-            &[(Blob::ID, b)],
-        )),
-        refused(Sim::load_with::<Resolver<MODE>>(&good.save(), &source)),
-    ] {
-        assert!(message.contains("content-lifecycle.Blob"), "{message}");
-        if MODE == 1 || MODE == 3 {
-            assert!(message.contains(&format!("{b:#018x}")), "{message}");
+    let check = |error| {
+        if MODE == 2 {
+            check_refusal(error, "E0493", Blob::ID, Blob::NAME, &[b], &[Blob::NAME]);
+        } else {
+            let mut changed = Blob(vec![29; 1024]);
+            changed.0[0] = 31;
+            let actual = source.add(encode(&changed));
+            check_refusal(
+                error,
+                "E0494",
+                Blob::ID,
+                shown(Blob::NAME),
+                &[b, actual],
+                &[Blob::NAME, &format!("{b:#018x}")],
+            );
         }
-    }
+    };
+    check(refused!(
+        Sim::new_with::<Resolver<MODE>>((), 0, Identity::default(), &source, &[(Blob::ID, b)]),
+        SimError::InitialContent
+    ));
+    check(refused!(
+        Sim::load_with::<Resolver<MODE>>(&good.save(), &source),
+        LoadError::Content
+    ));
     let mut sim =
         Sim::new_with::<Resolver<MODE>>((), 0, Identity::default(), &source, &[(Blob::ID, a)])
             .unwrap();
     let before = (sim.hash(), sim.save());
-    let message = refused(edit(&mut sim, Blob::ID, b, 5));
-    assert!(message.contains("content-lifecycle.Blob"), "{message}");
+    check(refused!(edit(&mut sim, Blob::ID, b, 5), Refused::Content));
     assert_eq!(
         (sim.hash(), sim.save()),
         before,

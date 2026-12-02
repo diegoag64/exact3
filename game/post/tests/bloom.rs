@@ -1,6 +1,7 @@
 //! A white patch of known radiance, drawn through the same chain as a game.
 #[path = "bloom/live.rs"]
 mod live;
+#[path = "patch/mod.rs"]
 mod patch;
 
 use exact_gpu_device::{Capabilities, Device, ReplyBody, SubmissionId};
@@ -195,6 +196,7 @@ fn missing_registration_names_the_fix() {
     );
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 #[ignore = "hourly bloom target memory and device lifecycle"]
 fn fractional_targets_follow_each_view() {

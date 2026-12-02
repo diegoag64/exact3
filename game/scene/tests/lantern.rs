@@ -3,11 +3,11 @@
 //! resolved form, so a wasm build (`examples/scene_digest_wasm.rs`) is compared
 //! with this one; the fixture beside this file is the bake, as hexadecimal text.
 
+#![cfg(not(target_arch = "wasm32"))]
 #[path = "../examples/digest/mod.rs"]
 mod digest;
-#[path = "../../fixtures/lantern-field/examples/field/mod.rs"]
-mod field;
 
+use crate::field;
 use exact_game_core::authoring::describe;
 use exact_game_core::data::encode;
 use exact_game_lantern_field::{authored::Authored, LanternField};

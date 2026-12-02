@@ -4,7 +4,8 @@
 //! given; §7's law: `get` decodes one row and compares at most ⌈log₂ rows⌉ + 1
 //! keys, at 1,000 and 8,000 rows, and a scan of the keys is refused.
 
-mod probe;
+#![cfg(not(target_arch = "wasm32"))]
+use crate::probe;
 
 use exact_game_core::data::fnv1a;
 use exact_game_core::Sim;

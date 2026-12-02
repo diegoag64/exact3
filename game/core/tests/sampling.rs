@@ -446,11 +446,7 @@ fn the_text_holds_each_curves_expression_from_the_definition() {
 /// build reads: the definition's, or one written by hand.
 fn build_apart(changed: bool, text: &str) -> (u32, bool) {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
-    let dir = std::env::temp_dir().join(format!(
-        "exact-sampling-{}-{changed}-{}",
-        std::process::id(),
-        text.len()
-    ));
+    let dir = apart_dir("sampling");
     std::fs::create_dir_all(&dir).unwrap();
     let definition = std::fs::read_to_string(format!("{root}/core/src/sampling.rs")).unwrap();
     let from = "t * t * (3.0f32 - 2.0f32 * t)";
@@ -536,10 +532,9 @@ fn seeded_text_written_by_hand_is_refused() {
 
 /// A directory of its own for one build apart: tests run at once.
 fn apart_dir(name: &str) -> std::path::PathBuf {
-    static BUILDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let build = BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let thread = std::thread::current().id();
     let pid = std::process::id();
-    std::env::temp_dir().join(format!("exact-{name}-{pid}-{build}"))
+    std::env::temp_dir().join(format!("exact-{name}-{pid}-{thread:?}"))
 }
 
 /// Builds a definition apart with the generator from the tree, and gives the

@@ -1,5 +1,6 @@
 //! A page can admit only bundles baked with its own wire shapes.
-mod common;
+#![cfg(not(target_arch = "wasm32"))]
+use crate::common;
 
 use common::*;
 use exact_game_core::{data::encode, Game};

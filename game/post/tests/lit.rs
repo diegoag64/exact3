@@ -1,6 +1,6 @@
 //! A float scene, its colour transfer, and depth-tested encoded sprites.
 #![cfg(not(target_arch = "wasm32"))]
-mod lit_scene;
+use crate::lit_scene;
 #[cfg(debug_assertions)]
 use exact_gpu_device::Command;
 use exact_gpu_device::{Capabilities, Device, Frame, ReplyBody, SubmissionId};

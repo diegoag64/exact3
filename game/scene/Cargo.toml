@@ -4,6 +4,16 @@ description = "Scenes, prefabs and tables as content: the baked bundle, and its 
 edition.workspace = true
 version.workspace = true
 license.workspace = true
+autotests = false
+
+[[test]]
+name = "suite"
+path = "tests/suite.rs"
+
+# The spawn measurement counts every allocation in its process.
+[[test]]
+name = "spawn_measure"
+path = "tests/spawn_measure.rs"
 
 [dependencies]
 exact-game-core.workspace = true

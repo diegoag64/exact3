@@ -1,6 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
-#[allow(dead_code)]
-mod lit_scene;
+use crate::lit_scene;
 use exact_game_core::Settings;
 use exact_game_mesh::Mesh;
 use exact_game_render_core::*;

@@ -3,8 +3,7 @@
 //! as depth.
 #![forbid(unsafe_code)]
 #![cfg(not(target_arch = "wasm32"))]
-#[path = "../../2d/tests/common/mod.rs"]
-mod host;
+use crate::{ensure, host};
 
 #[cfg(debug_assertions)]
 use exact_game_2d::LayerDepthSeed;

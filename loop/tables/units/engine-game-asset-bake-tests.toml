@@ -1,7 +1,7 @@
 check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-asset-bake"
-measured_ms = 2215
-budget_ms = 5000
-readings_ms = [1897, 2215, 1921, 1305, 1473]
+measured_ms = 1112
+budget_ms = 2300
+readings_ms = [1112, 899, 873, 857, 858]
 
 gate = true
 

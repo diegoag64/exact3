@@ -14,8 +14,8 @@ async function run(args, more = {}) {
   assert.equal(await child.exited, 0, args.join(' '));
 }
 await mkdir(`${dist}/shared`, { recursive: true });
-await run(['cargo','test','--manifest-path','game/Cargo.toml','-p','exact-game-post','--test','lit','native_lit_frames_match_the_look_report'], { LIT_RECORD: `${dist}/native.json` });
-await run(['cargo','test','--manifest-path','game/Cargo.toml','-p','exact-game-post','--test','bloom','radiance_threshold_and_order','--','--ignored'], { BLOOM_RECORD: `${dist}/bloom.json` });
+await run(['cargo','test','--manifest-path','game/Cargo.toml','-p','exact-game-post','--test','suite','--','--exact','lit::native_lit_frames_match_the_look_report'], { LIT_RECORD: `${dist}/native.json` });
+await run(['cargo','test','--manifest-path','game/Cargo.toml','-p','exact-game-post','--test','suite','--','--exact','bloom::radiance_threshold_and_order','--ignored'], { BLOOM_RECORD: `${dist}/bloom.json` });
 await run(['cargo','test','--manifest-path','gpu/Cargo.toml','-p','exact-gpu-wgpu','--test','render_modes','depth_bias_moves'], { BIAS_RECORD: `${dist}/bias.hex` });
 const litModule=await cargoArtifact(['build','--release','--manifest-path','game/Cargo.toml','-p','exact-game-post','--example','lit_wasm','--target','wasm32-unknown-unknown'],{name:'lit_wasm',kind:'example',extension:'wasm'},{env});
 const ringModule=await cargoArtifact(['build','--release','--manifest-path','gpu/Cargo.toml','-p','exact-gpu-ring-fixture','--target','wasm32-unknown-unknown'],{name:'exact_gpu_ring_fixture',kind:'cdylib',extension:'wasm'},{env:{...env,CARGO_TARGET_DIR:resolve('gpu/target/lit-ring'),CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS:'true'}});

@@ -1046,7 +1046,7 @@ impl PoseRead<'_> {
 /// let draw = Draw { sort: 0, payload: None, words: [7, 0], poses: None, clip: 0 };
 /// ```
 ///
-/// ```
+/// ```no_run
 /// use exact_game_render_core::*;
 ///
 /// let draw = Draw::new(0).words([7, 0]);

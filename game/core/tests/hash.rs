@@ -4,8 +4,7 @@
 use exact_game_core::*;
 use exact_game_drift::{Args, Drift};
 
-mod games;
-use games::{started, text, Check, Narrow};
+use crate::games::{self, started, text, Check, Narrow};
 
 macro_rules! ensure {
     ($cond:expr, $($why:tt)+) => {

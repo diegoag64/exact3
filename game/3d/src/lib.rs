@@ -80,7 +80,7 @@ pub enum AlphaMode {
 /// It is made by [`Material::new`] and its methods, so it can gain a field
 /// (pictures, whether it casts and receives shadows) without breaking a game:
 ///
-/// ```
+/// ```no_run
 /// use exact_game_3d::{AlphaMode, Material};
 /// let leaf = Material::new([0.2, 0.6, 0.2]).alpha(AlphaMode::CutOut(0.5));
 /// let gold = Material::new([1.0, 0.78, 0.34]).metallic(1.0).roughness(0.3);

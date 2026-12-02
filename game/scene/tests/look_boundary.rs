@@ -119,7 +119,7 @@ fn compile(body: &str, role: &str) -> (bool, String) {
     let pair = pair();
     let source = deps.join(format!(
         "look_boundary_{}.rs",
-        std::thread::current().name().unwrap()
+        std::thread::current().name().unwrap().replace("::", "_")
     ));
     fs::write(
         &source,

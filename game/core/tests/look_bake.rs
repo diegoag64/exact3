@@ -1,4 +1,6 @@
 //! A game's listing supplies its own bake, checked before any presentation.
+// Every case builds an authoring description or lends rows from the host.
+#![cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
 use exact_game_core::{
     authoring::{self, Authored, Listing, LookBake},
     *,

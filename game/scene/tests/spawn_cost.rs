@@ -21,9 +21,10 @@
 //!
 //! Each seeded excess is refused by the law it breaks.
 
+#![cfg(not(target_arch = "wasm32"))]
 #![cfg(debug_assertions)]
 
-mod probe;
+use crate::probe;
 
 use exact_game_core::authoring::describe;
 use exact_game_core::data::encode;

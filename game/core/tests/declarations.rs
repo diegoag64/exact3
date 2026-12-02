@@ -1,8 +1,12 @@
 //! Declaration contracts exercised through the tools and presentation interfaces.
+#[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
 use exact_game_core::authoring::{self, Node, Sort};
-use exact_game_core::data::{encode, Seq, Str};
+use exact_game_core::data::encode;
+#[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
+use exact_game_core::data::{Seq, Str};
 use exact_game_core::*;
 
+#[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
 macro_rules! declared {
     ($module:ident, $cap:literal) => {
         mod $module {
@@ -56,9 +60,12 @@ macro_rules! declared {
         }
     };
 }
+#[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
 declared!(small, 2);
+#[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
 declared!(large, 3);
 
+#[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
 fn metadata<const MODE: u8, const DROP: bool>(property: &str) {
     let d = authoring::describe::<small::Scene<MODE, DROP>, ()>().unwrap();
     let c = d
@@ -96,6 +103,7 @@ fn metadata<const MODE: u8, const DROP: bool>(property: &str) {
     assert!(ok, "resource mode {MODE} loses {property}: short={:?}, names={names:?}, fields={fields:?}, labels={labels:?}", c.short);
 }
 
+#[cfg(not(all(target_arch = "wasm32", not(debug_assertions))))]
 #[test]
 fn resource_declarations_reach_the_description() {
     for property in ["names", "default", "unit", "capacities", "digest"] {

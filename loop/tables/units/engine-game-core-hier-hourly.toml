@@ -1,4 +1,7 @@
-check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-core --test hier -- --ignored wide"
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-core --test suite -- --ignored hier::"
+measured_ms = 937
+budget_ms = 1900
+readings_ms = [873, 830, 913, 848, 937]
 
 gate = false
 

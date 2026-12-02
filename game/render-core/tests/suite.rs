@@ -1,6 +1,23 @@
 //! Integration tests share the scene builders and each owns its renderer.
 mod common;
 
+#[test]
+fn scheduled_pass_builder_example() {
+    let pass = exact_game_render_core::ScheduledPass::color()
+        .clear(None, false)
+        .reads(&["shade"]);
+    assert_eq!(
+        (pass.name, pass.clear_depth, pass.reads),
+        ("color", false, &["shade"][..])
+    );
+}
+
+#[test]
+fn draw_builder_example() {
+    let draw = exact_game_render_core::Draw::new(0).words([7, 0]);
+    assert_eq!((draw.words, draw.payload), ([7, 0], None));
+}
+
 #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
 #[path = "suite/registered.rs"]
 mod registered;

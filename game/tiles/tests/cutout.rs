@@ -1,6 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
-#[path = "../../2d/tests/common/mod.rs"]
-mod host;
+use crate::host;
 use exact_game_2d::{Atlas, Blend, PixelArt, Shape, Sprite, Sprites};
 use exact_game_core::{math::Vec2, *};
 use exact_game_render_core::{

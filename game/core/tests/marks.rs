@@ -105,7 +105,7 @@ fn seeded_a_reader_that_probes_every_mark_of_a_page_is_refused() {
 
 /// One tick's present at each size, in microseconds, the median of 15: a
 /// measurement, not a check. Run in release:
-/// `cargo test --release -p exact-game-core --test marks -- --ignored --nocapture`.
+/// `cargo test --release -p exact-game-core --test suite marks:: -- --ignored --nocapture`.
 #[test]
 #[ignore = "a measurement"]
 fn measure() {

@@ -11,9 +11,8 @@ use exact_game_core::*;
 use exact_game_drift::{start, Args, Body, Drift, Drifter, Glow, Reach, Seeded, Tint, Wind};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-mod games;
-use games::{
-    bell, first, mislisted, other, ring, second, strict, text, Check, Counted, Double, Leaky,
+use crate::games::{
+    self, bell, first, mislisted, other, ring, second, strict, text, Check, Counted, Double, Leaky,
 };
 
 macro_rules! ensure {

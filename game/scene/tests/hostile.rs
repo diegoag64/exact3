@@ -8,7 +8,8 @@
 //! sequence of zero-width items counting `u32::MAX`) are refused before any
 //! work in proportion to what they claim.
 
-mod common;
+#![cfg(not(target_arch = "wasm32"))]
+use crate::common;
 
 use common::{a, baked};
 use exact_game_core::data::{encode, fnv1a, Reader, Seq};

@@ -5,7 +5,8 @@
 //! a build that added a defaulted field succeeds, and so does one of a save whose
 //! bundle lacks the row `setup` required, since a load runs no `setup`.
 
-mod common;
+#![cfg(not(target_arch = "wasm32"))]
+use crate::common;
 
 use common::*;
 use exact_game_core::data::{encode, Named};

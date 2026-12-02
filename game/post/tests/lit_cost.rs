@@ -1,6 +1,5 @@
 #![cfg(debug_assertions)]
-#[allow(dead_code)]
-mod lit_scene;
+use crate::lit_scene;
 use exact_game_core::{Settings, Size, View, ViewId};
 use exact_game_post::Post;
 use exact_game_render_core::*;

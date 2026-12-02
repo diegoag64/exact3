@@ -4,6 +4,8 @@
 //! the clock and asserts nothing of it.
 //! `cargo test --release -p exact-game-scene --test spawn_measure -- --ignored --nocapture`
 
+#![cfg(not(target_arch = "wasm32"))]
+
 use exact_game_core::authoring::describe;
 use exact_game_core::data::encode;
 use exact_game_core::{Component, Content, Game, Identity, Input, Registration, Sim, World};

@@ -221,7 +221,7 @@ fn seeded_numbering_by_counting_every_earlier_cue_is_refused() {
 }
 
 /// One tick of cues at each size, in milliseconds: a measurement, not a check.
-/// `cargo test --release -p exact-game-core --test cues -- --ignored --nocapture`.
+/// `cargo test --release -p exact-game-core --test suite cues:: -- --ignored --nocapture`.
 #[test]
 #[ignore = "a measurement"]
 fn measure() {

@@ -8,8 +8,7 @@ use exact_game_drift::{start, Args, Body, Drift, Drifter, Glow, Tint, Wind, CROS
 use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-mod games;
-use games::{bell, Double};
+use crate::games::{self, bell, Double};
 
 fn bodies(sim: &Sim) -> Vec<(Entity, Body)> {
     sim.world()

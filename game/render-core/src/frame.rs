@@ -60,7 +60,7 @@ pub(crate) struct PostDraw {
 /// let pass = ScheduledPass { clear_depth: false, ..ScheduledPass::color() };
 /// ```
 ///
-/// ```
+/// ```no_run
 /// use exact_game_render_core::*;
 ///
 /// let pass = ScheduledPass::color().clear(None, false).reads(&["shade"]);

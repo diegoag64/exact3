@@ -1,4 +1,7 @@
-check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-post --test bloom --test linear -- --ignored --nocapture"
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-post --test suite -- --ignored --nocapture bloom:: linear::"
+measured_ms = 4169
+budget_ms = 8400
+readings_ms = [4045, 3895, 3903, 3922, 4169]
 
 gate = false
 

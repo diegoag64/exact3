@@ -1,7 +1,7 @@
-check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-3d --tests -- --skip turned_primitives_close_at_every_segment_count --skip glossy:: --skip lobe:: --skip cluster_reference:: --skip material_maps:: --skip cover:: --skip cluster_pixels::"
-measured_ms = 8336
-budget_ms = 16700
-readings_ms = [8332, 8313, 8147, 8336, 8306]
+check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-3d -- --skip turned_primitives_close_at_every_segment_count --skip glossy:: --skip lobe:: --skip cluster_reference:: --skip material_maps:: --skip cover:: --skip cluster_pixels::"
+measured_ms = 8368
+budget_ms = 16800
+readings_ms = [8368, 7804, 7611, 7742, 7932]
 gate = true
 
 paths = ["game/3d", "game/render-core", "game/post", "game/2d"]

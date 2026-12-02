@@ -1,8 +1,7 @@
 #![forbid(unsafe_code)]
 #![cfg(not(target_arch = "wasm32"))]
-mod common;
-#[path = "../../2d/tests/common/mod.rs"]
-mod host;
+use crate::common;
+use crate::host;
 use exact_game_core::*;
 use exact_game_render_core::Renderer;
 use exact_gpu_device::Device;

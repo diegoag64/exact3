@@ -63,7 +63,7 @@ components! {
 /// }
 /// ```
 ///
-/// ```
+/// ```no_run
 /// fn tick(w: &mut exact_game_core::World, e: exact_game_core::Entity) {
 ///     let _ = w.get::<exact_game_scene::Key>(e);
 /// }

@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 #![cfg(not(target_arch = "wasm32"))]
-#[path = "../../2d/tests/common/mod.rs"]
-mod host;
+use crate::host;
 
 use exact_game_2d::{Atlas, Number, Shape, Sprites, Text};
 use exact_game_core::{math::Vec2, *};

@@ -2,7 +2,7 @@
 //! small records, a mebibyte of each and then sixteen, and the two lists decoded
 //! alone. Each line names what was timed and the mebibytes, then nine runs'
 //! nanoseconds. A measurement, not a check: `cargo test --release -p
-//! exact-game-core --test measure_lists -- --ignored --nocapture`.
+//! exact-game-core --test suite measure_lists:: -- --ignored --nocapture`.
 
 use exact_game_core::*;
 use std::time::Instant;
