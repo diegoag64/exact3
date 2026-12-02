@@ -369,8 +369,8 @@ fn compare<'a>(
                 let why = set
                     .refused
                     .iter()
-                    .find(|(n, _)| *n == r.0)
-                    .map(|(_, why)| *why);
+                    .find(|(n, ..)| *n == r.0)
+                    .map(|(_, why, _)| *why);
                 let why = why.unwrap_or(UNRESOLVED).to_string();
                 table
                     .missed
@@ -751,7 +751,7 @@ fn refusals_are_named_and_the_admitted_row_is_asked(walk: &Walk) {
     let refused: Vec<_> = set
         .refused
         .iter()
-        .map(|(n, why)| (n.as_str(), *why))
+        .map(|(n, why, _)| (n.as_str(), *why))
         .collect();
     assert_eq!(
         refused,
@@ -800,7 +800,11 @@ fn refusals_are_named_and_the_admitted_row_is_asked(walk: &Walk) {
 fn an_equality_of_two_kinds_derives_no_row(walk: &Walk) {
     let kinds = walk.app("kinds");
     let set = LaunchSet::<String>::derive(&kinds.plan);
-    let refused = [("kinds".to_string(), "compares values of different kinds")];
+    let refused = [(
+        "kinds".to_string(),
+        "compares values of different kinds",
+        None,
+    )];
     assert_eq!((set.rows, set.refused), (vec![], refused.to_vec()));
     let at = kinds.at.iter().find(|(u, _)| u == "/").unwrap();
     let why = at.1.as_ref().unwrap_err();
@@ -863,7 +867,7 @@ fn matrix(mutate: fn(&mut LaunchRow)) -> Result<(), String> {
             let plan = compared(a, b, op);
             let mut set = LaunchSet::<String>::derive(&plan);
             let traps = equal(a, b).is_none();
-            let why: Vec<_> = set.refused.iter().map(|(_, why)| *why).collect();
+            let why: Vec<_> = set.refused.iter().map(|(_, why, _)| *why).collect();
             let refused = why == ["compares values of different kinds"];
             let row = !set.rows.is_empty();
             if (refused, row) != (traps, row && !traps) {
@@ -1076,7 +1080,7 @@ fn branch_refused_again(walk: &Walk, named: &[&str]) {
         let why = "an argument the launch URL does not name";
         let refused: Vec<LaunchRow> = refused;
         set.refused
-            .extend(refused.into_iter().map(|r| (r.resource, why)));
+            .extend(refused.into_iter().map(|r| (r.resource, why, None)));
     };
     let agreed = walk.apps.iter().filter(|a| AGREED.contains(&&*a.name));
     let table = compare(agreed, resolve, seed);
