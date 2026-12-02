@@ -1,14 +1,19 @@
 //! The simulator probe counts at the byte-store boundary, including teardown.
 use crate::{attempt::Attempt, directory::Directory, presentation::Presentation};
+use exact_collection_door::CollectionOp;
+use exact_engine_origin::CollectionCapability;
+use exact_origin_start::{Door, Writer};
+use exact_partition_writer::{NotPosted, Posted, Refused};
 use exact_store_api::{
     Batch, Durability, Epoch, Range, Refusal, Space, Store, StoreDirectory, Value,
 };
 use exact_store_file_host::NativeDirectory;
 use std::{
+    collections::VecDeque,
     ffi::{c_char, c_int, c_void, CStr},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
         Arc, Condvar, Mutex,
     },
     time::{Duration, Instant},
@@ -24,8 +29,91 @@ pub(crate) struct Probe {
     opened_ns: AtomicU64,
     began: Mutex<Option<Instant>>,
     blocked: AtomicU64,
+    epoch: AtomicU64,
+    strict: AtomicU64,
+    hold_edit: Mutex<bool>,
+    blocked_edit: AtomicBool,
+    edit_changed: Condvar,
     held: Mutex<bool>,
     changed: Condvar,
+}
+
+pub(crate) struct EditDoor {
+    writer: Writer<CollectionCapability>,
+    covering: Mutex<CoveringReads>,
+    #[cfg(test)]
+    posts: AtomicU64,
+}
+
+#[derive(Default)]
+struct CoveringReads {
+    withhold: bool,
+    opening_read: bool,
+    in_flight: bool,
+    work: VecDeque<Posted<CollectionCapability>>,
+}
+
+impl EditDoor {
+    pub(crate) fn new(writer: Writer<CollectionCapability>) -> Self {
+        Self {
+            writer,
+            covering: Mutex::new(CoveringReads::default()),
+            #[cfg(test)]
+            posts: AtomicU64::new(0),
+        }
+    }
+
+    fn return_next_read(&self, reads: &mut CoveringReads) {
+        if !reads.withhold {
+            if let Some(work) = reads.work.pop_front() {
+                self.writer
+                    .post(work)
+                    .expect("return a withheld covering read");
+                reads.in_flight = true;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn posts(&self) -> u64 {
+        self.posts.load(Relaxed)
+    }
+}
+
+impl Door<CollectionCapability> for EditDoor {
+    fn post(
+        &self,
+        work: Posted<CollectionCapability>,
+    ) -> Result<(), Box<NotPosted<CollectionCapability>>> {
+        if matches!(&work, Posted::Origin(origin) if matches!(origin.op, CollectionOp::Read { .. }))
+        {
+            let mut reads = self.covering.lock().unwrap();
+            if reads.withhold && reads.opening_read {
+                reads.work.push_back(work);
+                return Ok(());
+            }
+            reads.opening_read = true;
+        }
+        let result = self.writer.post(work);
+        #[cfg(test)]
+        if result.is_ok() {
+            self.posts.fetch_add(1, Relaxed);
+        }
+        result
+    }
+
+    fn pumped(&self) {
+        self.writer.pumped();
+        let mut reads = self.covering.lock().unwrap();
+        if reads.in_flight {
+            reads.in_flight = false;
+            self.return_next_read(&mut reads);
+        }
+    }
+
+    fn close(&self) -> Result<usize, Refused> {
+        self.writer.close()
+    }
 }
 
 #[repr(C)]
@@ -37,6 +125,12 @@ pub(crate) struct Stats {
     certifications: u64,
     opened_ns: u64,
     blocked: u64,
+    epoch: u64,
+    strict: u64,
+    head: u64,
+    waiting: u64,
+    blocked_edit: u64,
+    held_reads: u64,
 }
 
 extern "C" {
@@ -94,6 +188,22 @@ impl Probe {
             "the fixture did not release its certification read"
         );
     }
+    fn strict_commit(&self) {
+        let held = self.hold_edit.lock().unwrap();
+        if !*held {
+            return;
+        }
+        self.blocked_edit.store(true, Relaxed);
+        let (guard, _) = self
+            .edit_changed
+            .wait_timeout_while(held, Duration::from_secs(30), |held| *held)
+            .unwrap();
+        self.blocked_edit.store(false, Relaxed);
+        assert!(
+            !*guard,
+            "the fixture did not release the held edit before its deadline"
+        );
+    }
     pub(crate) fn read(&self) -> Stats {
         Stats {
             writer: self.writer.load(Relaxed),
@@ -103,6 +213,12 @@ impl Probe {
             certifications: self.certifications.load(Relaxed),
             opened_ns: self.opened_ns.load(Relaxed),
             blocked: self.blocked.load(Relaxed),
+            epoch: self.epoch.load(Relaxed),
+            strict: self.strict.load(Relaxed),
+            head: 0,
+            waiting: 0,
+            blocked_edit: u64::from(self.blocked_edit.load(Relaxed)),
+            held_reads: 0,
         }
     }
 }
@@ -116,6 +232,7 @@ impl StoreDirectory for MeasuredDirectory {
     fn open_next(&self, path: &Path) -> Result<(Self::Handle, Epoch), Refusal> {
         self.1.enter();
         let (handle, epoch) = self.0.open_next(path)?;
+        self.1.epoch.store(epoch, Relaxed);
         Ok((MeasuredStore(handle, self.1.clone()), epoch))
     }
 
@@ -163,7 +280,14 @@ impl<H: Store> Store for MeasuredStore<H> {
 
     fn commit(&mut self, batch: &Batch, durability: Durability) -> Result<(), Refusal> {
         self.1.enter();
-        self.0.commit(batch, durability)
+        if durability == Durability::Strict {
+            self.1.strict_commit();
+        }
+        self.0.commit(batch, durability)?;
+        if durability == Durability::Strict {
+            self.1.strict.fetch_add(1, Relaxed);
+        }
+        Ok(())
     }
 
     fn maintain(&mut self) -> Result<bool, Refusal> {
@@ -184,7 +308,13 @@ unsafe extern "C" fn exact_origin_probe_attempt(raw: *const Attempt, out: *mut S
 
 #[no_mangle]
 unsafe extern "C" fn exact_origin_probe_live(raw: *mut c_void, out: *mut Stats) {
-    *out = (*raw.cast::<Presentation>()).probe.read();
+    let session = &*raw.cast::<Presentation>();
+    *out = session.probe.read();
+    let engine = session.probe_engine();
+    (*out).head = engine.head().map_or(0, |head| head.seq);
+    (*out).waiting = engine.unsaved() as u64;
+    let reads = session.probe_door().covering.lock().unwrap();
+    (*out).held_reads = reads.work.len() as u64 + u64::from(reads.in_flight);
 }
 
 // The witness keeps the counters past the session without keeping the writer or its engine.
@@ -203,15 +333,45 @@ unsafe extern "C" fn exact_origin_probe_hold_open(raw: *const Attempt, hold: boo
     (*raw).probe.hold(hold);
 }
 
+#[no_mangle]
+unsafe extern "C" fn exact_origin_probe_hold_covering_reads(raw: *mut c_void, hold: bool) {
+    let door = (*raw.cast::<Presentation>()).probe_door();
+    let mut reads = door.covering.lock().unwrap();
+    if reads.withhold == hold {
+        return;
+    }
+    reads.withhold = hold;
+    if !hold {
+        assert!(
+            !reads.work.is_empty(),
+            "withhold a covering read before returning it"
+        );
+        door.return_next_read(&mut reads);
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn exact_origin_probe_hold_edit(raw: *mut c_void, hold: bool) {
+    let probe = &(*raw.cast::<Presentation>()).probe;
+    *probe.hold_edit.lock().unwrap() = hold;
+    probe.edit_changed.notify_all();
+}
+
 // This fixture deliberately opens a real partition on the main thread.
 #[no_mangle]
 unsafe extern "C" fn exact_origin_probe_open_main(raw: *const Attempt, path: *const c_char) {
+    probe_main_store(&(*raw).probe, path);
+}
+
+#[no_mangle]
+unsafe extern "C" fn exact_origin_probe_store_on_edit(raw: *mut c_void, path: *const c_char) {
+    probe_main_store(&(*raw.cast::<Presentation>()).probe, path);
+}
+
+unsafe fn probe_main_store(probe: &Arc<Probe>, path: *const c_char) {
     let path =
         PathBuf::from(CStr::from_ptr(path).to_string_lossy().into_owned()).with_extension("probe");
-    let measured = MeasuredDirectory(
-        NativeDirectory::new(1, Default::default()),
-        (*raw).probe.clone(),
-    );
+    let measured = MeasuredDirectory(NativeDirectory::new(1, Default::default()), probe.clone());
     let directory = Directory(measured);
     let (store, _) = directory
         .open_next(&path)

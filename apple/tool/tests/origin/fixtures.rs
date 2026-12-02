@@ -33,6 +33,46 @@ pub fn source(case: &str) -> Result<String> {
     let mut source = fs::read_to_string(file).map_err(|e| e.to_string())?;
     let lost = case.starts_with("lost-wake");
     let early = case == "uncertified-ready";
+    let edit = "        host.open(\"exact3:///\", launching: true)";
+    if case == "withheld-covering-reads" {
+        // A presenter that never acknowledges is unqualified: Collecting::acknowledge in engine/interim/origin/src/lib.rs needs a typed receipt through engine/api/src/collections.rs to Runner::origin_answer in runner/src/runner/origin/answers.rs.
+        change(
+            &mut source,
+            edit,
+            &format!("        exact_origin_probe_hold_covering_reads(session, true)\n{edit}"),
+        )?;
+    }
+    if case == "other-directory" {
+        change(
+            &mut source,
+            r#"support.appendingPathComponent("Origin").path"#,
+            r#"support.appendingPathComponent("AlternateOrigin").path"#,
+        )?;
+    }
+    if case == "counted" || case == "background-edit" {
+        let pump = "      exact_origin_session_pump(raw)";
+        change(
+            &mut source,
+            pump,
+            &format!("{pump}\n      originStartupWitness(self, \"pumped\")"),
+        )?;
+    }
+    if case == "counted" {
+        change(
+            &mut source,
+            r#"support.appendingPathComponent("Origin").path"#,
+            r#"support.appendingPathComponent(originSampleDirectory()).path"#,
+        )?;
+        source.push_str(
+            r#"
+private func originSampleDirectory() -> String {
+  guard let sample = argument("--origin-sample"), let group = Int(sample), (1...4).contains(group)
+  else { return "Origin" }
+  return "OriginSample-\(group)"
+}
+"#,
+        );
+    }
     if case == "late-drain-mark" {
         change(
             &mut source,
@@ -232,6 +272,55 @@ pub fn source(case: &str) -> Result<String> {
         )?;
     }
     source.push_str(include_str!("Probe.swift"));
+    source.push_str(if case == "drop-last-character" {
+        r#"
+@MainActor func originProbeDraft(_ app: SessionView, _ draft: UITextField) {
+  draft.removeTarget(app, action: #selector(SessionView.edit(_:)), for: .editingChanged)
+  draft.addAction(UIAction { [weak app, weak draft] _ in
+    guard let app, let draft else { return }
+    draft.text = String((draft.text ?? "").dropLast())
+    app.edit(draft)
+  }, for: .editingChanged)
+}
+"#
+    } else {
+        "\n@MainActor func originProbeDraft(_ app: SessionView, _ draft: UITextField) {}\n"
+    });
+    source.push_str(if case == "background-edit" {
+        r#"
+@MainActor func originProbeTouch(_ app: SessionView, _ name: String) {
+  if name == "save", let session = app.session {
+    exact_origin_probe_hold_edit(session, true)
+  }
+}
+@MainActor func originProbeBackground(_ app: SessionView) {
+  if CommandLine.arguments.contains("--origin-background-ack"), let session = app.session {
+    exact_origin_probe_hold_edit(session, false)
+  }
+}
+"#
+    } else if case == "withheld-covering-reads" {
+        r#"
+@MainActor func originProbeTouch(_ app: SessionView, _ name: String) {}
+@MainActor func originProbeBackground(_ app: SessionView) {
+  if let session = app.session {
+    exact_origin_probe_hold_covering_reads(session, false)
+  }
+}
+"#
+    } else if case == "edit-store-on-main" {
+        r#"
+@MainActor func originProbeTouch(_ app: SessionView, _ name: String) {
+  guard name == "add", let session = app.session else { return }
+  let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+  let path = support.appendingPathComponent("Origin").path
+  path.withCString { exact_origin_probe_store_on_edit(session, $0) }
+}
+@MainActor func originProbeBackground(_ app: SessionView) {}
+"#
+    } else {
+        "\n@MainActor func originProbeTouch(_ app: SessionView, _ name: String) {}\n@MainActor func originProbeBackground(_ app: SessionView) {}\n"
+    });
     Ok(source)
 }
 

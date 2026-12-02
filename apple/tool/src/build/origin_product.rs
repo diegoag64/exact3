@@ -138,6 +138,10 @@ func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: F
         sources.push(root().join("apple/swift/OriginStartup.swift"));
         if simulator {
             *swift += "@inline(__always) func originProbeControl(_ startup: OriginStartup, _ control: OriginProbeControl) {}\n";
+            *swift += "@inline(__always) func originProbeDraft(_ app: SessionView, _ draft: UITextField) {}\n";
+            *swift +=
+                "@inline(__always) func originProbeTouch(_ app: SessionView, _ name: String) {}\n";
+            *swift += "@inline(__always) func originProbeBackground(_ app: SessionView) {}\n";
         }
         *swift += "@inline(__always) func originProbeReading(_ startup: OriginStartup) -> [String: Any] { [:] }\n@inline(__always) func originProbeTeardown(_ startup: OriginStartup, _ write: @escaping () -> Void) {}\n";
     }

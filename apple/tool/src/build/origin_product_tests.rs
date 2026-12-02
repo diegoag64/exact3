@@ -339,6 +339,10 @@ fn origin_product_device_ledger_records_the_release_link() -> Result<()> {
         ..RELEASE
     })?;
     check_origin(&product)?;
+    eprintln!(
+        "Notebook device release: executable {} B, bundle {} B",
+        product.executable_bytes, product.bundle_bytes
+    );
     if std::env::var_os("EXACT_RECORD_ORIGIN_LEDGER").is_some_and(|value| value == "1") {
         crate::ratchets::recording::record_device_product("notes", "notebook", &product)
     } else {

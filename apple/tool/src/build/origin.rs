@@ -17,7 +17,6 @@ pub(super) enum Target<'a> {
 
 pub(super) struct Origin {
     pub(super) envelope: Vec<u8>,
-    pub(super) declaration: String,
     range: Option<Range>,
 }
 
@@ -85,7 +84,6 @@ impl Origin {
                         (plan.clone(), compiled.map),
                         Self {
                             envelope: compiled.envelope,
-                            declaration: name.clone(),
                             range,
                         },
                     ));
@@ -100,10 +98,7 @@ impl Origin {
         refusal(
             source,
             self.range,
-            format!(
-                "Apple admits the origin collection `{}`. The window opens in qualification. Apple edits are not yet qualified.",
-                self.declaration
-            ),
+            "Ordinary Apple builds do not yet carry origin collections. Notebook is the only product supported by the Apple qualification build.".into(),
         )
     }
 }

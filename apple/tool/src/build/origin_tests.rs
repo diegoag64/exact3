@@ -8,7 +8,7 @@ const OPTIONS: Options = Options {
 };
 
 const STORE_LINK: &str =
-    "Apple admits the origin collection `notes`. The window opens in qualification. Apple edits are not yet qualified.";
+    "Ordinary Apple builds do not yet carry origin collections. Notebook is the only product supported by the Apple qualification build.";
 
 const ORIGIN: &str = r#"shape Note
   id: string
@@ -121,13 +121,19 @@ fn notebook_admits_its_origin_envelope_for_apple_selection() {
         origin::declaration_range,
     )
     .unwrap();
-    assert_eq!(selected.declaration, "notes");
     let decoded = CollectionPlan::decode(&selected.envelope, Admission::Open).unwrap();
-    assert_eq!(decoded.declaration().name, selected.declaration);
+    assert_eq!(decoded.declaration().name, "notes");
     assert_eq!(
         decoded.plan().app_id,
         contract::Manifest::read(&app).unwrap().id
     );
+}
+
+#[test]
+fn another_origin_declaration_names_the_one_qualified_product() {
+    let app = App::new("other-origin", &ORIGIN.replace("notes", "journal"));
+    let source = app.source();
+    refuse_publication(&source, &source, (4, 1), STORE_LINK);
 }
 
 #[test]

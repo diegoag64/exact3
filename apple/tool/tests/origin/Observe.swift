@@ -3,6 +3,8 @@ import UIKit
 enum OriginProbeControl {
   case release
   case wake
+  case holdEdit
+  case releaseEdit
 }
 
 // The app's ordinary applier is the source of the mounted UIKit state. Display-link
@@ -16,6 +18,10 @@ private final class OriginReading: NSObject {
   let output: URL
   let args = CommandLine.arguments
   let birth = exact_process_start()
+  var observesEdits: Bool { args.contains("--origin-edit") }
+  var sequentialEdits: Bool {
+    args.contains("--origin-hold-first-add") || args.contains("--origin-covering-read")
+  }
   var reading: [String: Any] = [:]
   var link: CADisplayLink?
   struct Committed {
@@ -30,6 +36,18 @@ private final class OriginReading: NSObject {
   var waitingFrames = 0
   var retrySamples: [Int] = []
   var finishingRefusal = false
+  var editHistory: [[String: Any]] = []
+  var editButtons: Set<ObjectIdentifier> = []
+  weak var editDraft: UITextField?
+  weak var editScroller: UIScrollView?
+  var lastScroll: CGFloat = 0
+  var editWriteQueued = false
+  var firstAddHeld = false
+  var firstAddReleased = false
+  var lastAddReports: UInt64?
+  var saveRecorded = false
+  var doneRecorded = false
+  var backgroundNotice: NSObjectProtocol?
 
   init(_ startup: OriginStartup, _ name: String) {
     self.startup = startup
@@ -38,10 +56,36 @@ private final class OriginReading: NSObject {
     super.init()
     record("connected")
     if args.contains("--origin-waiting") { observeFrames() }
+    if args.contains("--origin-background-ack") || args.contains("--origin-background-abort")
+      || args.contains("--origin-covering-read")
+    {
+      // https://developer.apple.com/documentation/uikit/uiapplication/didenterbackgroundnotification
+      backgroundNotice = NotificationCenter.default.addObserver(
+        forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+      ) { [weak self] _ in
+        MainActor.assumeIsolated {
+          guard let self, let app = self.startup?.mounted,
+            let revision = app.snapshot?.header.revision
+          else { return }
+          self.recordEdit("background", time: CACurrentMediaTime(), revision: revision)
+          originProbeBackground(app)
+        }
+      }
+    }
     DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.write() }
   }
 
+  deinit {
+    if let backgroundNotice { NotificationCenter.default.removeObserver(backgroundNotice) }
+  }
+
   func record(_ event: String) {
+    if event == "pumped" {
+      if observesEdits, let revision = startup?.mounted?.snapshot?.header.revision {
+        recordEdit("outcome", time: CACurrentMediaTime(), revision: revision)
+      }
+      return
+    }
     reading[event] = (Date().timeIntervalSince1970 - birth) * 1000
     if event == "ready" {
       reading["readySignals"] = (reading["readySignals"] as? Int ?? 0) + 1
@@ -129,18 +173,27 @@ private final class OriginReading: NSObject {
   }
 
   func commit() {
-    guard let app = startup?.mounted, let snapshot = app.snapshot,
-      commits.last?.revision != snapshot.header.revision
-    else { return }
-    let labels = app.views.values.compactMap { view -> String? in
-      guard view.window != nil, !view.isHidden else { return nil }
-      return (view as? UILabel)?.text
-    }.sorted()
+    guard let app = startup?.mounted, let snapshot = app.snapshot else { return }
+    if observesEdits { observeTouchUp(app) }
+    guard commits.last?.revision != snapshot.header.revision else { return }
+    let labels = liveLabels(app)
     let root = snapshot.all.first { snapshot.parent($0) < 0 }
     commits.append(
       Committed(
         time: CACurrentMediaTime(), revision: snapshot.header.revision, labels: labels,
         width: root.flatMap { snapshot.node($0)?.width }))
+  }
+
+  private func liveLabels(_ app: SessionView) -> [String] {
+    app.views.values.compactMap { view -> String? in
+      guard view.window != nil, !view.isHidden else { return nil }
+      return (view as? UILabel)?.text
+    }.sorted()
+  }
+
+  func applied(_ app: SessionView, _ revision: UInt64) {
+    guard observesEdits else { return }
+    recordEdit("applied", time: CACurrentMediaTime(), revision: revision, labels: liveLabels(app))
   }
 
   @available(iOS 17.0, *)
@@ -185,6 +238,15 @@ private final class OriginReading: NSObject {
       reading["rows"] = ms
       reading["rowRevision"] = frame.revision
     }
+    if observesEdits {
+      recordEdit("frame", time: link.timestamp, revision: frame.revision, labels: frame.labels)
+      editCheckpoint(app, frame)
+      if let scroll = editScroller, scroll.contentOffset.y != lastScroll {
+        lastScroll = scroll.contentOffset.y
+        recordEdit("scroll", time: link.timestamp, revision: frame.revision, offset: lastScroll)
+      }
+      return
+    }
     if #available(iOS 17.0, *) {
       reading["identifiers"] = automationIDs(app)
     }
@@ -203,7 +265,120 @@ private final class OriginReading: NSObject {
     }
   }
 
-  func write() {
+  private func editCheckpoint(_ app: SessionView, _ frame: Committed) {
+    guard let startup else { return }
+    if firstAddHeld && !firstAddReleased,
+      FileManager.default.fileExists(atPath: output.appendingPathExtension("release").path)
+    {
+      firstAddReleased = true
+      originProbeControl(startup, .releaseEdit)
+    }
+    #if TEST_IDENTIFIERS
+      let background = args.contains("--origin-background-ack")
+      guard sequentialEdits || background else { return }
+      let sample = originProbeReading(startup)
+      let button = { (name: String) in
+        app.testIdentifiers.names.first(where: { $0.value.value == name })
+          .flatMap { app.views[$0.key] as? UIButton }
+      }
+      let head = sample["head"] as? UInt64 ?? 0
+      let waiting = sample["waitingEdits"] as? UInt64 ?? 0
+      if sequentialEdits, let add = button("add") {
+        let held = sample["heldReads"] as? UInt64 ?? 0
+        let reports = sample["writerReports"] as? UInt64 ?? 0
+        let covered = lastAddReports.map { reports >= $0 + 2 } ?? false
+        add.accessibilityValue = "\(head)/\(waiting)/\(held)/\(covered ? "covered" : "uncovered")"
+      }
+      guard background, head == 2, waiting == 0 else { return }
+      if !saveRecorded, frame.labels.contains("ack"), !frame.labels.contains("Saving…"),
+        let save = button("save")
+      {
+        recordEdit("save-frame", time: frame.time, revision: frame.revision, labels: frame.labels)
+        reading["edits"] = editHistory
+        saveRecorded = write()
+        if saveRecorded { save.accessibilityValue = "save recorded" }
+      }
+      if saveRecorded, !doneRecorded, frame.labels.contains("Add note"), let add = button("add") {
+        recordEdit("done-frame", time: frame.time, revision: frame.revision, labels: frame.labels)
+        reading["edits"] = editHistory
+        doneRecorded = write()
+        if doneRecorded { add.accessibilityValue = "done recorded" }
+      }
+    #endif
+  }
+
+  private func observeTouchUp(_ app: SessionView) {
+    #if TEST_IDENTIFIERS
+      for (id, name) in app.testIdentifiers.names {
+        if name.value == "notes", let list = app.views[id] as? UIScrollView {
+          editScroller = list
+        }
+        if name.value == "draft", let draft = app.views[id] as? UITextField, editDraft !== draft {
+          editDraft = draft
+          originProbeDraft(app, draft)
+        }
+        guard ["add", "save", "done"].contains(name.value) else { continue }
+        guard let button = app.views[id] as? UIButton,
+          editButtons.insert(ObjectIdentifier(button)).inserted
+        else { continue }
+        // https://developer.apple.com/documentation/uikit/uicontrol/addaction(_:for:)
+        button.addAction(
+          UIAction { [weak self, weak app] _ in
+            guard let self, let app, let revision = app.snapshot?.header.revision else { return }
+            let time = CACurrentMediaTime()
+            if name.value == "add", self.sequentialEdits, let startup = self.startup {
+              self.lastAddReports = originProbeReading(startup)["writerReports"] as? UInt64
+              if self.args.contains("--origin-hold-first-add"), !self.firstAddHeld {
+                self.firstAddHeld = true
+                originProbeControl(startup, .holdEdit)
+              }
+            }
+            originProbeTouch(app, name.value)
+            self.recordEdit(name.value, time: time, revision: revision)
+          }, for: .touchUpInside)
+      }
+    #endif
+  }
+
+  private func recordEdit(
+    _ kind: String, time: CFTimeInterval, revision: UInt64, labels: [String]? = nil,
+    offset: CGFloat? = nil
+  ) {
+    guard let startup else { return }
+    var sample = originProbeReading(startup)
+    let counters = [
+      "head", "waitingEdits", "strictCommits", "writerReports", "mainStore", "blockedEdit",
+    ]
+    .map { sample[$0] as? UInt64 ?? 0 }
+    let signature = [kind == "frame" ? revision : 0] + counters
+    let first = kind == "frame" ? "editFrame" : "editOutcome"
+    if kind == "frame" || kind == "outcome" {
+      guard reading[first] as? [UInt64] != signature else { return }
+      reading[first] = signature
+    }
+    sample["time"] = time * 1000
+    sample["event"] = kind
+    sample["revision"] = revision
+    sample["labels"] = labels
+    sample["offset"] = offset
+    editHistory.append(sample)
+    if kind == "background" {
+      reading["edits"] = editHistory
+      write()
+      return
+    }
+    guard !editWriteQueued else { return }
+    editWriteQueued = true
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(80)) { [weak self] in
+      guard let self else { return }
+      self.editWriteQueued = false
+      self.reading["edits"] = self.editHistory
+      self.write()
+    }
+  }
+
+  @discardableResult
+  func write() -> Bool {
     if let startup {
       reading.merge(originProbeReading(startup)) { _, new in new }
       if let app = startup.mounted {
@@ -215,12 +390,23 @@ private final class OriginReading: NSObject {
       try bytes.write(to: output, options: .atomic)
     } catch {
       NSLog("Origin observation refused: %@", error.localizedDescription)
+      return false
     }
+    guard !observesEdits else { return true }
     link?.invalidate()
     link = nil
     if let commitObserver { CFRunLoopObserverInvalidate(commitObserver) }
     commitObserver = nil
+    return true
   }
+}
+
+@MainActor
+func originEditApplied(_ app: SessionView, _ revision: UInt64) {
+  guard let startup = app.window?.rootViewController as? OriginStartup,
+    let reading = objc_getAssociatedObject(startup, OriginReading.key()) as? OriginReading
+  else { return }
+  reading.applied(app, revision)
 }
 
 @MainActor

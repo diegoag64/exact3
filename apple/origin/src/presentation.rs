@@ -1,7 +1,9 @@
 //! The origin's selected entries feed the same revision applier as any other product.
 use crate::attempt::Certified;
 #[cfg(feature = "startup-probe")]
-use crate::probe::Probe;
+use crate::probe::{EditDoor, Probe};
+#[cfg(feature = "startup-probe")]
+use crate::OriginEngine;
 use exact_apple_session::identifiers::{self, Cursor, Receive};
 use exact_engine_api::{Engine, Event, Verdict, Viewport};
 use exact_scene::{Acknowledgement, Observation, Observed, Phase, Target};
@@ -10,7 +12,10 @@ use std::sync::Arc;
 use std::{ffi::c_void, ptr, slice};
 
 pub(super) struct Presentation {
+    #[cfg(not(feature = "startup-probe"))]
     started: Certified,
+    #[cfg(feature = "startup-probe")]
+    started: exact_origin_start::Started<OriginEngine, EditDoor>,
     error: String,
     output: String,
     #[cfg(feature = "startup-probe")]
@@ -22,6 +27,8 @@ impl Presentation {
         started: Certified,
         #[cfg(feature = "startup-probe")] probe: Arc<Probe>,
     ) -> *mut c_void {
+        #[cfg(feature = "startup-probe")]
+        let started = started.with_door(EditDoor::new);
         Box::into_raw(Box::new(Self {
             started,
             error: String::new(),
@@ -41,6 +48,30 @@ impl Presentation {
 
     pub(super) fn post_released(&mut self) {
         self.started.post_released();
+    }
+
+    fn input(&mut self, target: Target, input: Event) -> bool {
+        self.verdict(
+            "post input against its displayed target",
+            |engine| {
+                engine.post(Event::Shown {
+                    revision: target.revision,
+                    generation: target.generation,
+                    input: Box::new(input),
+                })
+            },
+            &[Verdict::Queued],
+        )
+    }
+
+    #[cfg(feature = "startup-probe")]
+    pub(crate) fn probe_engine(&self) -> &exact_engine_origin::Collecting {
+        &self.started.engine.0
+    }
+
+    #[cfg(feature = "startup-probe")]
+    pub(crate) fn probe_door(&self) -> &EditDoor {
+        self.started.door()
     }
 
     fn run(&mut self) -> bool {
@@ -180,18 +211,24 @@ entry!(exact_origin_view_scrolled(s, session: u64, generation: u32, target: *con
     sent && s.run()
 });
 
-entry!(exact_origin_view_press(s, _target: *const Target) -> bool {
-    s.error = "Edits are not yet qualified for this collection product.".into();
-    false
+entry!(exact_origin_view_press(s, target: *const Target) -> bool {
+    let target = *target;
+    s.input(target, Event::Press { node: target.node })
 });
 
-entry!(exact_origin_view_text(s, _target: *const Target, _bytes: *const u8, _len: usize) -> bool {
-    s.error = "Edits are not yet qualified for this collection product.".into();
-    false
+entry!(exact_origin_view_text(s, target: *const Target, bytes: *const u8, len: usize) -> bool {
+    let target = *target;
+    match read(bytes, len) {
+        Ok(text) => s.input(target, Event::Text { node: target.node, text: text.into() }),
+        Err(error) => {
+            s.error = error;
+            false
+        }
+    }
 });
 
-entry!(exact_origin_view_field_edit_queued(_s, _node: u32, _generation: u32) -> bool {
-    false
+entry!(exact_origin_view_field_edit_queued(s, node: u32, generation: u32) -> bool {
+    s.started.engine.0.interim().field_edit_queued(Target::new(0, node, generation))
 });
 
 /// # Safety

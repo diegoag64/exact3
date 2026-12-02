@@ -1,3 +1,5 @@
+#[path = "origin/edits.rs"]
+mod edits;
 #[path = "origin/fixtures.rs"]
 mod fixtures;
 #[path = "origin/seed.rs"]
@@ -261,7 +263,11 @@ fn check_coalescing(frame: &Value) -> Result<()> {
 
 #[test]
 fn all_origin_seed_anchors_resolve_exactly_once() -> Result<()> {
-    for &case in fixtures::CASES {
+    for case in fixtures::CASES
+        .iter()
+        .copied()
+        .chain(edits::SEEDS.iter().map(|row| row.0))
+    {
         fixtures::source(case)?;
     }
     Ok(())

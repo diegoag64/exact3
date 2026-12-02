@@ -71,7 +71,12 @@ pub(super) fn create_app_session(create: &str, measure: &str, resident: bool) ->
     )
 }
 
-pub(super) fn launch_hooks(marks: bool, audit: bool, transport: bool) -> String {
+pub(super) fn launch_hooks(
+    marks: bool,
+    audit: bool,
+    transport: bool,
+    origin_observation: bool,
+) -> String {
     let mut out = String::from("import UIKit\n");
     if !marks {
         let screen = if transport {
@@ -80,9 +85,12 @@ pub(super) fn launch_hooks(marks: bool, audit: bool, transport: bool) -> String 
             "UIViewController"
         };
         let _ = writeln!(out, "typealias LaunchScreen = {screen}");
-        out += r#"typealias LaunchAppDelegate = UIResponder
-@inline(__always) func observeLaunchCommit(_ view: SessionView, _ revision: UInt64) {}
-"#;
+        out += "typealias LaunchAppDelegate = UIResponder\n";
+        out += if origin_observation {
+            "@MainActor @inline(__always) func observeLaunchCommit(_ view: SessionView, _ revision: UInt64) { originEditApplied(view, revision) }\n"
+        } else {
+            "@inline(__always) func observeLaunchCommit(_ view: SessionView, _ revision: UInt64) {}\n"
+        };
     } else if !audit {
         out += "@inline(__always) func readLaunchAudit(_ view: SessionView) {}\n";
     }

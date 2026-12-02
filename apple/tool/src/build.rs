@@ -841,8 +841,12 @@ fn build_at(
         hooks.emit(&mut registry);
         let launch_transport = transport && resident.is_none() && !plan.fetches.is_empty();
         launch_marks = development && launch_transport;
-        registry +=
-            &swift_hooks::launch_hooks(launch_marks, audit_launch.is_some(), launch_transport);
+        registry += &swift_hooks::launch_hooks(
+            launch_marks,
+            audit_launch.is_some(),
+            launch_transport,
+            origin.is_some() && simulator,
+        );
         fs::write(out.join("Links.h"), header).map_err(|e| e.to_string())?;
         fs::write(out.join("Links.swift"), registry).map_err(|e| e.to_string())?;
         sources.push(out.join("Links.swift"));

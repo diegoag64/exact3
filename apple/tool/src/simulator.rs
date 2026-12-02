@@ -78,9 +78,13 @@ pub fn simctl(args: &[&str]) -> Result<String> {
     } else {
         30
     };
+    simctl_with_limit(args, Duration::from_secs(seconds))
+}
+
+fn simctl_with_limit(args: &[&str], limit: Duration) -> Result<String> {
     let mut command = tool_command("xcrun");
     command.arg("simctl").args(args).current_dir(root());
-    simctl_until(command, &args.join(" "), Duration::from_secs(seconds))
+    simctl_until(command, &args.join(" "), limit)
 }
 
 fn simctl_until(mut command: Command, stage: &str, limit: Duration) -> Result<String> {
@@ -390,7 +394,12 @@ impl Simulator {
         let mut simulator = Self::unbooted(session, false)?;
         simulator.create_device()?;
         eprintln!("created {} ({})", simulator.name, simulator.id);
-        simulator.boot()?;
+        simctl(&["boot", &simulator.id])?;
+        // The first boot of an owned device also migrates the fresh disk image.
+        simctl_with_limit(
+            &["bootstatus", &simulator.id, "-b"],
+            Duration::from_secs(240),
+        )?;
         Ok(simulator)
     }
 

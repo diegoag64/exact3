@@ -60,6 +60,12 @@ extension OriginStartup {
     reading["writerReports"] = store.settled
     reading["mainStore"] = store.main
     reading["writerStore"] = store.writer
+    reading["epoch"] = store.epoch
+    reading["strictCommits"] = store.strict
+    reading["head"] = store.head
+    reading["waitingEdits"] = store.waiting
+    reading["blockedEdit"] = store.blocked_edit
+    reading["heldReads"] = store.held_reads
     reading["certifications"] = store.certifications
     reading["storeOpen"] = Double(store.opened_ns) / 1_000_000
     reading["certificationBlocked"] = store.blocked != 0
@@ -78,6 +84,8 @@ extension OriginStartup {
       if let start { exact_origin_probe_hold_open(start, false) }
     case .wake:
       wake.signal(attempt)
+    case .holdEdit, .releaseEdit:
+      if let raw = mounted?.session { exact_origin_probe_hold_edit(raw, control == .holdEdit) }
     }
   }
 
