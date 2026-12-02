@@ -660,7 +660,11 @@ fn steady_frames(seed: crate::trace::Seed) {
         let made = d.cx.trace.borrow().created - made - c.command_buffers;
         assert_eq!(made, 0, "a steady frame makes no Vulkan object");
         assert_eq!((c.render_passes, c.framebuffers), (0, 0));
-        eprintln!("{draws} draws: {c:?}, wall={:?}", start.elapsed());
+        eprintln!(
+            "{draws} draws: {c:?}, validation entries read={}, wall={:?}",
+            c.validation_entries_read(),
+            start.elapsed()
+        );
         assert_eq!(
             (
                 c.command_buffers,

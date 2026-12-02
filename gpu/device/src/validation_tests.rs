@@ -986,6 +986,17 @@ fn indexed_bind_group_layout_and_pass_reads_validate_large_inputs() {
     else {
         unreachable!()
     };
+    let pass = PassDesc {
+        colors: vec![ColorAttachment {
+            view: target_view,
+            resolve: None,
+            load: ColorLoad::Clear([Scalar::new(0.); 4]),
+            store: Store::Store,
+        }],
+        depth: None,
+        reads: vec![sampled],
+        pass: 0,
+    };
     let mut v = Validator {
         table: TableView {
             base: &table_for_draw,
@@ -994,27 +1005,21 @@ fn indexed_bind_group_layout_and_pass_reads_validate_large_inputs() {
                 entries: BTreeMap::new(),
                 #[cfg(debug_assertions)]
                 visited: std::cell::Cell::new(0),
+                #[cfg(debug_assertions)]
+                kept: std::cell::Cell::new(0),
             },
             skip_bounds: false,
         },
         frame: &empty_frame,
-        pass: Some(PassDesc {
-            colors: vec![ColorAttachment {
-                view: target_view,
-                resolve: None,
-                load: ColorLoad::Clear([Scalar::new(0.); 4]),
-                store: Store::Store,
-            }],
-            depth: None,
-            reads: vec![sampled],
-            pass: 0,
-        }),
+        pass: Some(&pass),
         pass_reads: BTreeSet::new(),
-        pipeline: Some(pipe_desc),
+        pipeline: Some((pipeline, pipe_desc)),
         groups: BTreeMap::from([(0, tex_group)]),
         vertices: BTreeSet::new(),
         indexed: None,
         constant: false,
+        run: [None; 2],
+        stale: None,
     };
     assert!(
         v.draw(false)

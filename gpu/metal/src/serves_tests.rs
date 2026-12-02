@@ -93,12 +93,14 @@ fn preflight(
         bytes: format!("{vertex}fs").into_bytes(),
     };
     let empty = Map::new();
-    let mut checks = Checks::new(&frame, &empty, |key, layouts| {
-        Some(variant)
-            .filter(|v| v.key == key && layouts.is_none_or(|l| *l == v.vertex_layouts_hash))
-    });
+    let checks = || {
+        Checks::new(&frame, &empty, |key, layouts| {
+            Some(variant)
+                .filter(|v| v.key == key && layouts.is_none_or(|l| *l == v.vertex_layouts_hash))
+        })
+    };
     let table = ResourceTable::new(1, Capabilities::default());
-    validate_native(&frame, &table, |c, view| checks.command(c, view)).map(drop)
+    super::tests::held(&frame, &table, checks).map(drop)
 }
 
 fn record(wgsl: &str, layouts: &[VertexLayout], stages: Vec<MetalStageSlots>) -> BakedMetalVariant {

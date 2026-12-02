@@ -369,6 +369,8 @@ fn index_bytes(format: IndexFormat) -> u64 {
 }
 
 #[cfg(all(test, any(target_os = "macos", target_env = "sim")))]
+pub(super) use tests::held_to_the_whole_check;
+#[cfg(all(test, any(target_os = "macos", target_env = "sim")))]
 #[path = "validation_tests.rs"]
 mod tests;
 

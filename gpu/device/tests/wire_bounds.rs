@@ -1,4 +1,7 @@
 use exact_gpu_device::*;
+mod support;
+// Each frame validated here is held to the check of every draw.
+use support::validate;
 
 /// The ring reads these same recorded frames through bytes, local tokens and live tokens.
 fn check_cases(prefix: &str) {

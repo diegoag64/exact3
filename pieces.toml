@@ -1977,9 +1977,12 @@ grow = [
   [283, "Count the remaining wire additions and shared resource and frame validation on top of the existing record."],
   [28, "Keep native wire choices out of the browser schema and opt into stricter Metal preflight."],
   [232, "Reconcile 310 portable lines already present in the base and remove 78 counted lines here by moving native checks and keeping corpus selection at generation."],
+  [117, "Answer what the bound state allows once for a run of draws, forget it at each bind that changes it, count the entries an answer stood for, and keep the check of every draw for tests to hold each frame to."],
+  [10, "The portable check of every draw is an entry of its own, for the tests that link the library as a product does."],
 ]
 
 # The native and browser WebGPU executor for device commands.
+
 [[piece]]
 path = "gpu/wgpu"
 check = "cargo test --manifest-path gpu/wgpu/Cargo.toml"
@@ -2917,6 +2920,7 @@ interface = "gpu/metal/src/lib.rs"
 ceiling = 2200
 grow = [
   [199, "Count the moved attachment, reflection and direct-draw preflight in the executor with the fixture digest loader."],
+  [12, "A test build holds each frame the device checks to the check of every draw, on preflight state that one function makes for each."],
 ]
 
 [[piece]]
@@ -3083,7 +3087,9 @@ grow = [
   [1, "The desktop window's attachment is compiled where its one constructor is, so a target that attaches no window builds without a warning."],
   [47, "A launch of the reading prints its time from just before the device and the device creation's own beside its submission's, each executor's instance and adapter are read alone in a process, and the phone script takes those readings."],
   [57, "The Android member of the surface platforms and a turned surface refused by name where a chain is made or replaced (18). The test build's seams for a window that reports its own transform, modes, format, image count and alpha, a present that is suboptimal while turned, and a starved acquire (39)."],
-  [72, "A chain's pre-transform comes from one rule: the identity and inherit declared, a turn left to the presentation engine off Android, and a refusal on Android, without the identity, or once that chain is answered suboptimal; the last capability query decides, and a missing window-system extension is named. The test build's seams for the transforms a window supports, a mode's capability query, a turn between two queries and surplus images."]
+  [72, "A chain's pre-transform comes from one rule: the identity and inherit declared, a turn left to the presentation engine off Android, and a refusal on Android, without the identity, or once that chain is answered suboptimal; the last capability query decides, and a missing window-system extension is named. The test build's seams for the transforms a window supports, a mode's capability query, a turn between two queries and surplus images."],
+  [14, "A bind and a draw are answered where the validator's loop calls the preflight, the other commands in a function of their own (11); a test build holds each frame it checks to the check of every draw (3)."],
+  [7, "The development counters carry the entries a run's answer stood for beside the total, and the entries read are their difference."],
 ]
 
 [[piece]]

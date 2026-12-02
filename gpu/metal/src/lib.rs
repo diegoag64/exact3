@@ -487,7 +487,22 @@ impl MetalDevice {
                 reason: "device lost; fix: recover and rebuild resources".into(),
             });
         }
-        let mut checks = validate::Checks::new(frame, &self.resources, |key, layouts| {
+        let mut checks = self.checks(frame);
+        let answer = validate_native(frame, &self.table, |command, view| {
+            checks.command(command, view)
+        })
+        .map(|changes| (changes, checks.minimums));
+        #[cfg(all(test, any(target_os = "macos", target_env = "sim")))]
+        validate::held_to_the_whole_check(frame, &self.table, self.checks(frame), &answer);
+        answer
+    }
+    /// This executor's check of a frame's commands, on state of its own.
+    fn checks<'a>(
+        &'a self,
+        frame: &'a Frame,
+    ) -> validate::Checks<'a, impl Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>>
+    {
+        validate::Checks::new(frame, &self.resources, move |key, layouts| {
             match layouts {
                 Some(layouts) => self.shaders.get(&(key, *layouts)),
                 None => self
@@ -497,11 +512,7 @@ impl MetalDevice {
                     .map(|(_, variant)| variant),
             }
             .map(|(variant, _)| variant)
-        });
-        let changes = validate_native(frame, &self.table, |command, view| {
-            checks.command(command, view)
-        })?;
-        Ok((changes, checks.minimums))
+        })
     }
     fn preflight(&self, frame: &Frame) -> Result<(), Refusal> {
         let mut presented = std::collections::BTreeSet::new();

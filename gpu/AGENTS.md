@@ -21,4 +21,5 @@ Each source file is at most 1,500 lines.
 Upload work: writing k bytes writes exactly k bytes, regardless of buffer size.
 Keep mutations as seeded tests through the same acceptance checks.
 Validation reads zero entries for an empty frame and one for one buffer write.
+A run of draws in a pass reads its bound state's entries once; `validate_whole` and `validate_native_whole` check every draw, and tests hold each frame to them. That comparison cannot see two checks of one command exchanged: `device/tests/order.rs` holds each order by the refusal's whole text.
 The upload belt allocates no chunk after warmup for completed steady 64 KiB frames.

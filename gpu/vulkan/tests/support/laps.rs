@@ -201,6 +201,11 @@ impl Laps {
         self.on.set(true);
     }
 
+    /// Whether a frame's phases are being timed.
+    pub fn timing(&self) -> bool {
+        self.on.get()
+    }
+
     /// Stops reading, and returns what was read.
     pub fn stop(&self) -> Sums {
         self.on.set(false);

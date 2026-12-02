@@ -11,7 +11,13 @@ enum Case {
     GroupHandle,
     GroupSlot,
     NextPass,
+    /// A group of another layout: the shared check refuses the draw, where this executor's
+    /// own check would pass it.
+    GroupLayout,
 }
+
+const MISMATCH: &str = "bind group layout mismatch; fix: use pipeline's layout";
+const SHORT: &str = "draw vertex buffer bounds; fix: keep vertices inside the bound slice";
 
 fn h<T>(index: u32) -> Handle<T> {
     Handle::new(index, 1)
@@ -151,6 +157,17 @@ fn scene(case: Case) -> (Frame, Frame, usize, &'static str) {
             }
             (vec![SetBindGroup(slot, h(90))], "shader binding too small")
         }
+        Case::GroupLayout => {
+            let (layout, group) = (bindings(&f, 0), entries(&f, 0));
+            f.commands.splice(
+                begin..begin,
+                [
+                    CreateBindGroupLayout(h(90), layout),
+                    CreateBindGroup(h(90), h(90), group),
+                ],
+            );
+            (vec![SetBindGroup(0, h(90))], MISMATCH)
+        }
     };
     let mut good = f;
     let draw = good
@@ -167,6 +184,24 @@ fn scene(case: Case) -> (Frame, Frame, usize, &'static str) {
         change.into_iter().chain([good.commands[draw].clone()]),
     );
     (good, bad, changed_draw, reason)
+}
+
+/// The entries the frame's layout `index` declares.
+fn bindings(f: &Frame, index: u32) -> Vec<BindingLayout> {
+    let found = f.commands.iter().find_map(|c| match c {
+        CreateBindGroupLayout(h, entries) if h.index == index => Some(entries.clone()),
+        _ => None,
+    });
+    found.unwrap()
+}
+
+/// What the frame's group `index` binds.
+fn entries(f: &Frame, index: u32) -> Vec<Binding> {
+    let found = f.commands.iter().find_map(|c| match c {
+        CreateBindGroup(h, _, entries) if h.index == index => Some(entries.clone()),
+        _ => None,
+    });
+    found.unwrap()
 }
 
 const CASES: [Case; 8] = [
@@ -279,5 +314,94 @@ fn seeded_stale_draw_cache_accepts_each_invalid_draw() {
         });
         assert_eq!(hit, 1, "{case:?}");
         assert!(changes.is_ok(), "{case:?}: {changes:?}");
+    }
+}
+
+/// What the shared check alone refuses after a draw it accepted is refused through the
+/// device by the shared check's whole text, also where this executor's own check refuses
+/// the same draw; and the short slice alone is refused by this executor's text, at a draw
+/// the shared check answers from its run. The device's check holds each of these frames to
+/// the check of every draw.
+#[test]
+fn a_draw_the_shared_check_refuses_after_a_valid_one_is_refused_by_its_text() {
+    let (good, bad, index, reason) = scene(Case::GroupLayout);
+    let mut both = bad.clone();
+    both.commands.insert(index, SetVertexBuffer(0, h(0), 0, 40));
+    let mut short = both.clone();
+    short.commands.remove(index - 1);
+    let recording = exact_gpu_bake::rewrite_frames(
+        &[good, bad, both, short],
+        crate::target(),
+        exact_gpu_manifest::MetalMathMode::DefaultFast,
+    )
+    .unwrap();
+    let mut device = MetalDevice::new(Capabilities::default()).unwrap();
+    device.register_shaders(recording.metal_variants).unwrap();
+    let refused = |frame: usize, index: usize, reason: &str| {
+        let expected = Refusal {
+            command_index: index as u32,
+            reason: reason.into(),
+        };
+        assert_eq!(
+            device.check(&recording.frames[frame]).unwrap_err(),
+            expected
+        );
+    };
+    device.check(&recording.frames[0]).unwrap();
+    refused(1, index, reason);
+    refused(2, index + 1, reason);
+    refused(3, index, SHORT);
+}
+
+/// The commands a check of the frame gives this executor's check, counted, each held to its
+/// place in the frame; and the frame's answer.
+fn given(frame: &Frame, whole: bool) -> (Result<ResourceChanges, Refusal>, usize) {
+    let table = ResourceTable::new(1, Capabilities::default());
+    let objects = Map::new();
+    let mut checks = Checks::new(frame, &objects, |_, _| None);
+    let mut seen = 0;
+    let check = |c: &Command, view: ValidationView<'_, '_>| {
+        assert!(std::ptr::eq(c, &frame.commands[seen]), "command {seen}");
+        seen += 1;
+        checks.command(c, view)
+    };
+    let answer = if whole {
+        validate_native_whole(frame, &table, check)
+    } else {
+        validate_native(frame, &table, check)
+    };
+    (answer, seen)
+}
+
+/// A run the shared check answers still gives this executor's check every command of the
+/// frame, once and in order, as the check of every draw does; and a draw of that run past
+/// its vertex slice is refused by this executor's text at its command.
+#[test]
+fn a_run_the_shared_check_answers_gives_this_check_every_command() {
+    for draws in [4, 2000] {
+        let mut frame = exact_gpu_ring_fixture::case(1, 15, 0);
+        frame
+            .commands
+            .extend(exact_gpu_ring_fixture::case(1, 16, draws).commands);
+        let (kept, whole) = (given(&frame, false), given(&frame, true));
+        assert_eq!(kept.1, frame.commands.len(), "{draws} draws");
+        assert_eq!(kept, whole, "{draws} draws");
+        #[cfg(debug_assertions)]
+        {
+            let (kept, whole) = (kept.0.unwrap(), whole.0.unwrap());
+            let run = u64::from(draws - 1);
+            assert!(kept.entries_kept() >= 2 * run, "{}", kept.entries_kept());
+            assert_eq!(whole.entries_kept(), 0);
+        }
+        let last = frame.commands.len() - 2;
+        assert!(matches!(frame.commands[last], Draw(..)));
+        frame.commands[last] = Draw(Span { start: 0, end: 7 }, Span { start: 0, end: 1 });
+        let expected = Refusal {
+            command_index: last as u32,
+            reason: SHORT.into(),
+        };
+        for whole in [false, true] {
+            assert_eq!(given(&frame, whole), (Err(expected.clone()), last + 1));
+        }
     }
 }

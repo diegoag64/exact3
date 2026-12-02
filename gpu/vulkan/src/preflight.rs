@@ -309,7 +309,36 @@ impl<'a> Preflight<'a> {
         }
     }
 
+    /// The native check of one command. A bind group and a draw, which a run of draws
+    /// repeats, are answered here, where the caller's loop takes them in; `other` answers
+    /// the rest.
+    #[inline(always)]
     pub fn command(&mut self, c: &Command, view: ValidationView<'_, '_>) -> Result<(), String> {
+        use Command::*;
+        match c {
+            SetBindGroup(slot, h) => {
+                if *slot >= self.cx.properties.limits.max_bound_descriptor_sets {
+                    return Err(
+                        "Vulkan bind group slot limit; fix: use a slot inside the device limit"
+                            .into(),
+                    );
+                }
+                if self.pass.groups.set(*slot, (h.index, h.generation)) {
+                    self.rebound(Rebound::Group);
+                }
+                Ok(())
+            }
+            Draw(..) | DrawIndexed(..) | DrawIndirect(..) | DrawIndexedIndirect(..) => {
+                let result = self.draw(c, &view);
+                #[cfg(test)]
+                tests::compare_with_the_whole_check(self, c, &view, &result);
+                result
+            }
+            _ => self.other(c, view),
+        }
+    }
+
+    fn other(&mut self, c: &Command, view: ValidationView<'_, '_>) -> Result<(), String> {
         use Command::*;
         let limits = &self.cx.properties.limits;
         match c {
@@ -428,17 +457,6 @@ impl<'a> Preflight<'a> {
                     self.rebound(Rebound::Pipeline);
                 }
             }
-            SetBindGroup(slot, h) => {
-                if *slot >= limits.max_bound_descriptor_sets {
-                    return Err(
-                        "Vulkan bind group slot limit; fix: use a slot inside the device limit"
-                            .into(),
-                    );
-                }
-                if self.pass.groups.set(*slot, (h.index, h.generation)) {
-                    self.rebound(Rebound::Group);
-                }
-            }
             SetVertexBuffer(slot, h, offset, size) => {
                 if *slot >= limits.max_vertex_input_bindings {
                     return Err(
@@ -486,12 +504,6 @@ impl<'a> Preflight<'a> {
                 {
                     return Err("Vulkan viewport limit; fix: reduce viewport bounds".into());
                 }
-            }
-            Draw(..) | DrawIndexed(..) | DrawIndirect(..) | DrawIndexedIndirect(..) => {
-                let result = self.draw(c, &view);
-                #[cfg(test)]
-                tests::compare_with_the_whole_check(self, c, &view, &result);
-                result?
             }
             WriteTexture(h, area, ..) | WriteTextureMip(h, area, ..) => {
                 let format = view.texture(h)?.format;
@@ -810,6 +822,7 @@ impl<'a> Preflight<'a> {
         self.pass.checked = None;
     }
 
+    #[inline(always)]
     fn draw(&mut self, c: &Command, view: &ValidationView<'_, '_>) -> Result<(), String> {
         use Command::*;
         let (_, pipeline) = view.drawing();
@@ -930,6 +943,8 @@ impl Preflight<'_> {
     }
 }
 
+#[cfg(test)]
+pub(super) use tests::held_to_the_whole_check;
 #[cfg(test)]
 #[path = "../tests/support/preflight_tests.rs"]
 mod tests;

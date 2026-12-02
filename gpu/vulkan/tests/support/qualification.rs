@@ -302,7 +302,8 @@ fn work_check(extra_submit: bool) {
                 "one command buffer for work and zero for empty frames"
             );
             assert_eq!(c.upload_bytes, 100 * u64::from(bytes));
-            assert_eq!((c.buffer_copies, c.validation_entries), (100, 100));
+            let entries = (c.validation_entries, c.validation_entries_read());
+            assert_eq!((c.buffer_copies, entries), (100, (100, 100)));
             assert_eq!(
                 (c.staging_allocations, c.resources, c.views, c.pipelines),
                 (0, 0, 0, 0)

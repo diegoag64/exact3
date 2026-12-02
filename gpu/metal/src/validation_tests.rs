@@ -1,5 +1,42 @@
 use super::*;
 
+/// What the device's check answers: a frame's changes and the minimums it reflected.
+pub(in crate::validate) type Answer =
+    Result<(ResourceChanges, BTreeMap<u32, BindingSizes>), Refusal>;
+
+/// A frame's answer is its answer with every draw and every bind checked whole, on preflight
+/// state of its own: the same refusal, by its whole text, at the same command, or the same
+/// changes, the same count of entries visited and the same reflected minimums.
+pub(crate) fn held_to_the_whole_check<'a, F>(
+    frame: &'a Frame,
+    table: &ResourceTable,
+    mut fresh: Checks<'a, F>,
+    answer: &Answer,
+) where
+    F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>,
+{
+    let whole = validate_native_whole(frame, table, |c, view| fresh.command(c, view))
+        .map(|changes| (changes, fresh.minimums));
+    assert_eq!(answer, &whole, "the whole check differs");
+}
+
+/// A frame's answer through the preflight state `checks` makes, held to the whole check's
+/// through another.
+pub(in crate::validate) fn held<'a, F>(
+    frame: &'a Frame,
+    table: &ResourceTable,
+    checks: impl Fn() -> Checks<'a, F>,
+) -> Result<ResourceChanges, Refusal>
+where
+    F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>,
+{
+    let mut first = checks();
+    let answer = validate_native(frame, table, |c, view| first.command(c, view))
+        .map(|changes| (changes, first.minimums));
+    held_to_the_whole_check(frame, table, checks(), &answer);
+    answer.map(|(changes, _)| changes)
+}
+
 fn check(
     frame: &Frame,
     table: &ResourceTable,
@@ -7,10 +44,13 @@ fn check(
     skip_bounds: bool,
 ) -> Result<ResourceChanges, Refusal> {
     let empty = Map::new();
-    let mut checks = Checks::new(frame, &empty, |key, layouts| {
-        variant.filter(|v| v.key == key && layouts.is_none_or(|l| *l == v.vertex_layouts_hash))
-    });
-    checks.skip_bounds = skip_bounds;
+    let checks = || {
+        let mut checks = Checks::new(frame, &empty, |key, layouts| {
+            variant.filter(|v| v.key == key && layouts.is_none_or(|l| *l == v.vertex_layouts_hash))
+        });
+        checks.skip_bounds = skip_bounds;
+        checks
+    };
     if table
         .capabilities
         .contains(Capabilities::TRANSIENT_ATTACHMENTS)
@@ -27,7 +67,7 @@ fn check(
             })?;
         }
     }
-    validate_native(frame, table, |command, view| checks.command(command, view))
+    held(frame, table, checks)
 }
 
 fn refusal(frame: &Frame, table: &ResourceTable, index: u32, reason: &str) {

@@ -135,6 +135,23 @@ pub(super) fn compare_with_the_whole_check(
     }
 }
 
+/// A frame's answer is its answer with every draw and every bind checked whole, at every
+/// frame the tests check: the same refusal at the same command, or the same changes and the
+/// same count of entries visited. The frame reading's device makes the one check a product
+/// makes, and a frame whose phases are timed is not checked twice inside one of them.
+pub(crate) fn held_to_the_whole_check(
+    d: &VulkanDevice,
+    frame: &Frame,
+    answer: &Result<ResourceChanges, Refusal>,
+) {
+    if d.cx.laps.product.get() || d.cx.laps.timing() {
+        return;
+    }
+    let mut checks = Preflight::new(d, frame);
+    let whole = validate_native_whole(frame, &d.table, |c, view| checks.command(c, view));
+    assert_eq!(answer, &whole, "the whole check differs");
+}
+
 fn limits() -> vk::PhysicalDeviceLimits {
     vk::PhysicalDeviceLimits {
         max_bound_descriptor_sets: 4,

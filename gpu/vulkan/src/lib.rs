@@ -56,16 +56,26 @@ macro_rules! counters {
     ($($field:ident),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
         pub struct Counters {
+            /// The metadata entries validation answered for: those it read and those a run
+            /// of draws answered for without reading them again.
             #[cfg(debug_assertions)]
             pub validation_entries: u64,
+            /// Of those, the entries a run's answer stood for.
+            #[cfg(debug_assertions)]
+            pub validation_entries_kept: u64,
             $(#[cfg(debug_assertions)] pub $field: u64,)+
         }
-        impl Counters {$(
-            fn $field(&mut self, _n: u64) {
+        impl Counters {
+            /// The metadata entries validation read.
+            #[cfg(debug_assertions)]
+            pub fn validation_entries_read(&self) -> u64 {
+                self.validation_entries - self.validation_entries_kept
+            }
+            $(fn $field(&mut self, _n: u64) {
                 #[cfg(debug_assertions)]
                 { self.$field += _n; }
-            }
-        )+}
+            })+
+        }
     };
 }
 counters!(
@@ -381,7 +391,10 @@ impl VulkanDevice {
             reason,
         })?;
         let mut checks = preflight::Preflight::new(self, frame);
-        validate_native(frame, &self.table, |c, view| checks.command(c, view))
+        let answer = validate_native(frame, &self.table, |c, view| checks.command(c, view));
+        #[cfg(test)]
+        preflight::held_to_the_whole_check(self, frame, &answer);
+        answer
     }
 
     /// Takes a loss that a warming call met on a kept thread, where no command of a frame
@@ -616,6 +629,7 @@ impl VulkanDevice {
         #[cfg(debug_assertions)]
         {
             self.counters.validation_entries += changes.entries_visited();
+            self.counters.validation_entries_kept += changes.entries_kept();
         }
         let mut pass_delta = legacy::Cache::default();
         let staged = match self.stage(frame, &mut pass_delta) {

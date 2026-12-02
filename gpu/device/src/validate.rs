@@ -1,5 +1,6 @@
 use crate::*;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Live {
     Buffer(BufferDesc),
@@ -11,7 +12,7 @@ enum Live {
     Layout(BTreeMap<u32, BindingKind>, Vec<BindingLayout>),
     Group(Handle<BindGroupLayout>, Vec<Binding>),
     PipelineLayout(Vec<Handle<BindGroupLayout>>),
-    Pipeline(PipelineDesc),
+    Pipeline(Arc<PipelineDesc>),
 }
 /// Retained metadata, owned by a device generation. Ended generations have no live handles.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,12 +77,31 @@ pub struct ResourceChanges {
     entries: BTreeMap<(u32, u32), Option<Live>>,
     #[cfg(debug_assertions)]
     visited: std::cell::Cell<u64>,
+    #[cfg(debug_assertions)]
+    kept: std::cell::Cell<u64>,
 }
 impl ResourceChanges {
-    /// Development-only count of metadata entries read or copied, excluding tree key comparisons.
+    /// Development-only count of the metadata entries the frame's checks read or copied,
+    /// excluding tree key comparisons. A draw or a bind that a run answers counts the
+    /// entries its answer read.
     #[cfg(debug_assertions)]
     pub fn entries_visited(&self) -> u64 {
         self.visited.get()
+    }
+    /// Development-only: of those, the entries a run's answer stood for, read once.
+    #[cfg(debug_assertions)]
+    pub fn entries_kept(&self) -> u64 {
+        self.kept.get()
+    }
+}
+/// The same commit and, in development, the same count of entries visited.
+impl PartialEq for ResourceChanges {
+    fn eq(&self, other: &Self) -> bool {
+        #[cfg(debug_assertions)]
+        if self.visited != other.visited {
+            return false;
+        }
+        self.generation == other.generation && self.entries == other.entries
     }
 }
 struct TableView<'a> {
@@ -108,6 +128,23 @@ impl TableView<'_> {
     fn visit(&self) {
         #[cfg(debug_assertions)]
         self.changes.visited.set(self.changes.visited.get() + 1);
+    }
+    /// The entries visited so far, where they are counted.
+    fn visited(&self) -> u64 {
+        #[cfg(debug_assertions)]
+        return self.changes.visited.get();
+        #[cfg(not(debug_assertions))]
+        0
+    }
+    /// Counts the entries a run's answer read, which nothing reads again.
+    fn keep(&self, _entries: u64) {
+        #[cfg(debug_assertions)]
+        {
+            self.changes
+                .visited
+                .set(self.changes.visited.get() + _entries);
+            self.changes.kept.set(self.changes.kept.get() + _entries);
+        }
     }
     fn get<K>(&self, kind: Kind, h: &Handle<K>) -> Result<&Live, String> {
         if h.generation != self.generation {
@@ -227,14 +264,17 @@ pub fn create_key(c: &Command) -> Option<(Kind, u32)> {
 /// Pure and transactional: returns only this frame's changes, or its first indexed refusal.
 /// A rejected frame changes no resources. Pass reads include textures reached through bind groups.
 pub fn validate(frame: &Frame, table: &ResourceTable) -> Result<ResourceChanges, Refusal> {
-    validate_inner(
+    let answer = validate_inner(
         frame,
         table,
         #[cfg(test)]
         false,
         #[cfg(test)]
         false,
-    )
+    );
+    #[cfg(test)]
+    kept::held_to_the_whole_check(frame, table, &answer);
+    answer
 }
 fn validate_inner(
     frame: &Frame,
@@ -247,10 +287,21 @@ fn validate_inner(
         table,
         &mut Portable,
         #[cfg(test)]
-        clone_retained,
-        #[cfg(test)]
-        skip_bounds,
+        Seeds {
+            clone_retained,
+            skip_bounds,
+            stale: None,
+        },
     )
+}
+/// What a seeded validator does wrong.
+#[cfg(test)]
+#[derive(Clone, Copy, Default)]
+struct Seeds {
+    clone_retained: bool,
+    skip_bounds: bool,
+    /// Keeps what a run answered across this change.
+    stale: Option<Changed>,
 }
 
 /// Validates native wire choices and calls the executor's preflight after each shared check.
@@ -266,15 +317,56 @@ pub fn validate_native(
         table,
         &mut Native(check),
         #[cfg(test)]
-        false,
+        Seeds::default(),
+    )
+}
+
+/// `validate_native` with every draw and every bind checked whole, as if no run had answered
+/// one. An executor's tests hold each frame's answer to it; a product has no use for it.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn validate_native_whole(
+    frame: &Frame,
+    table: &ResourceTable,
+    check: impl FnMut(&Command, ValidationView<'_, '_>) -> Result<(), String>,
+) -> Result<ResourceChanges, Refusal> {
+    validate_with(
+        frame,
+        table,
+        &mut Whole(Native(check)),
         #[cfg(test)]
-        false,
+        Seeds::default(),
+    )
+}
+
+/// `validate` with every draw and every bind checked whole, as if no run had answered one.
+/// Tests hold each frame's answer to it; a product has no use for it.
+#[cfg(any(test, not(target_arch = "wasm32")))]
+pub fn validate_whole(frame: &Frame, table: &ResourceTable) -> Result<ResourceChanges, Refusal> {
+    validate_with(
+        frame,
+        table,
+        &mut Whole(Portable),
+        #[cfg(test)]
+        Seeds::default(),
     )
 }
 
 trait Validation {
     const NATIVE: bool;
+    /// Whether a run of draws is answered once (`Validator::run`).
+    const RUNS: bool = true;
     fn check(&mut self, command: &Command, view: ValidationView<'_, '_>) -> Result<(), String>;
+}
+/// The same checks with nothing kept from one draw or bind to the next.
+#[cfg(any(test, not(target_arch = "wasm32")))]
+struct Whole<V>(V);
+#[cfg(any(test, not(target_arch = "wasm32")))]
+impl<V: Validation> Validation for Whole<V> {
+    const NATIVE: bool = V::NATIVE;
+    const RUNS: bool = false;
+    fn check(&mut self, command: &Command, view: ValidationView<'_, '_>) -> Result<(), String> {
+        self.0.check(command, view)
+    }
 }
 struct Portable;
 impl Validation for Portable {
@@ -297,8 +389,7 @@ fn validate_with<V: Validation>(
     frame: &Frame,
     table: &ResourceTable,
     extension: &mut V,
-    #[cfg(test)] clone_retained: bool,
-    #[cfg(test)] skip_bounds: bool,
+    #[cfg(test)] seeds: Seeds,
 ) -> Result<ResourceChanges, Refusal> {
     let view = TableView {
         base: table,
@@ -307,12 +398,14 @@ fn validate_with<V: Validation>(
             entries: BTreeMap::new(),
             #[cfg(debug_assertions)]
             visited: std::cell::Cell::new(0),
+            #[cfg(debug_assertions)]
+            kept: std::cell::Cell::new(0),
         },
         #[cfg(test)]
-        skip_bounds,
+        skip_bounds: seeds.skip_bounds,
     };
     #[cfg(test)]
-    if clone_retained {
+    if seeds.clone_retained {
         // The seeded implementation copies each retained entry through the validation path.
         let copied = table.clone();
         #[cfg(debug_assertions)]
@@ -331,6 +424,9 @@ fn validate_with<V: Validation>(
         vertices: BTreeSet::new(),
         indexed: None,
         constant: false,
+        run: [None; 2],
+        #[cfg(test)]
+        stale: seeds.stale,
     };
     for (i, c) in frame.commands.iter().enumerate() {
         let result = v.command::<V>(c);
@@ -368,14 +464,32 @@ fn validate_with<V: Validation>(
 struct Validator<'a> {
     table: TableView<'a>,
     frame: &'a Frame,
-    pass: Option<PassDesc>,
+    pass: Option<&'a PassDesc>,
     pass_reads: BTreeSet<Handle<Texture>>,
-    pipeline: Option<PipelineDesc>,
+    pipeline: Option<(Handle<RenderPipeline>, Arc<PipelineDesc>)>,
     groups: BTreeMap<u32, Handle<BindGroup>>,
     vertices: BTreeSet<u32>,
     indexed: Option<IndexFormat>,
     /// Whether this pass has set its blend constant; a pass begins with none.
     constant: bool,
+    /// What `draw` answered for the bound state, without and with an index buffer: the
+    /// entries it visited. A pass creates, destroys and writes nothing, so the answer holds
+    /// for each later draw of the pass until a command changes what `draw` read: another
+    /// pipeline, another group in a slot, an index buffer of another format. A vertex buffer
+    /// and a blend constant only supply what a draw lacked, so neither refuses a draw that
+    /// passed. For the same reason a pipeline or a group bound again where it is bound is
+    /// not looked up again.
+    run: [Option<u64>; 2],
+    #[cfg(test)]
+    stale: Option<Changed>,
+}
+/// What a command changed of the state `draw` reads.
+#[derive(Clone, Copy, PartialEq)]
+enum Changed {
+    Pass,
+    Pipeline,
+    Group,
+    Index,
 }
 pub struct ValidationView<'a, 'frame>(
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))] &'a Validator<'frame>,
@@ -409,16 +523,17 @@ impl<'a> ValidationView<'a, '_> {
             _ => unreachable!(),
         }
     }
+    #[inline]
     pub fn drawing(&self) -> (&'a PassDesc, &'a PipelineDesc) {
         (
-            self.0.pass.as_ref().expect("shared draw check"),
-            self.0.pipeline.as_ref().expect("shared draw check"),
+            self.0.pass.expect("shared draw check"),
+            &self.0.pipeline.as_ref().expect("shared draw check").1,
         )
     }
 }
 
-impl Validator<'_> {
-    fn command<V: Validation>(&mut self, c: &Command) -> Result<(), String> {
+impl<'a> Validator<'a> {
+    fn command<V: Validation>(&mut self, c: &'a Command) -> Result<(), String> {
         use Command::*;
         let in_pass = matches!(
             c,
@@ -629,8 +744,8 @@ impl Validator<'_> {
                         "invalid depth/stencil format; fix: use Depth32Float with stencil disabled",
                     )?;
                 }
-                self.table
-                    .add(Kind::RenderPipeline, h, Live::Pipeline(d.clone()))?;
+                let desc = Live::Pipeline(Arc::new(d.clone()));
+                self.table.add(Kind::RenderPipeline, h, desc)?;
             }
             Destroy(kind, h) => {
                 self.table.get(*kind, h)?;
@@ -792,23 +907,34 @@ impl Validator<'_> {
                         "invalid depth clear; fix: clear reversed depth to zero",
                     )?;
                 }
-                self.pass = Some(p.clone());
+                self.pass = Some(p);
                 self.pass_reads = reads;
                 self.constant = false;
                 self.pipeline = None;
                 self.groups.clear();
                 self.vertices.clear();
                 self.indexed = None;
+                self.forget(Changed::Pass);
             }
             SetPipeline(h) => {
-                let Live::Pipeline(d) = self.table.get(Kind::RenderPipeline, h)? else {
-                    unreachable!()
-                };
-                self.pipeline = Some(d.clone());
+                if V::RUNS && self.pipeline.as_ref().is_some_and(|(bound, _)| bound == h) {
+                    self.table.keep(1);
+                } else {
+                    let Live::Pipeline(d) = self.table.get(Kind::RenderPipeline, h)? else {
+                        unreachable!()
+                    };
+                    self.pipeline = Some((*h, d.clone()));
+                    self.forget(Changed::Pipeline);
+                }
             }
             SetBindGroup(slot, h) => {
-                self.table.get(Kind::BindGroup, h)?;
-                self.groups.insert(*slot, *h);
+                if V::RUNS && self.groups.get(slot) == Some(h) {
+                    self.table.keep(1);
+                } else {
+                    self.table.get(Kind::BindGroup, h)?;
+                    self.groups.insert(*slot, *h);
+                    self.forget(Changed::Group);
+                }
             }
             SetVertexBuffer(slot, h, o, s) => {
                 self.table.buffer(h, BufferUsage::VERTEX, *o, *s)?;
@@ -825,7 +951,9 @@ impl Validator<'_> {
                     *s > 0 && o % align == 0 && s % align == 0,
                     "index alignment; fix: align to index format",
                 )?;
-                self.indexed = Some(*f);
+                if self.indexed.replace(*f) != Some(*f) {
+                    self.forget(Changed::Index);
+                }
             }
             SetViewport(v) => {
                 require(
@@ -855,7 +983,7 @@ impl Validator<'_> {
                 self.constant = true;
             }
             Draw(a, b) | DrawIndexed(a, _, b) => {
-                self.draw(matches!(c, DrawIndexed(..)))?;
+                self.drawable::<V>(matches!(c, DrawIndexed(..)))?;
                 require(
                     a.start <= a.end && b.start <= b.end,
                     "draw range reversed; fix: order each span",
@@ -863,7 +991,7 @@ impl Validator<'_> {
             }
             DrawIndirect(h, o) | DrawIndexedIndirect(h, o) => {
                 let indexed = matches!(c, DrawIndexedIndirect(..));
-                self.draw(indexed)?;
+                self.drawable::<V>(indexed)?;
                 self.table
                     .buffer(h, BufferUsage::INDIRECT, *o, if indexed { 20 } else { 16 })?;
                 require(
@@ -993,8 +1121,30 @@ impl Validator<'_> {
         }
         Ok(())
     }
+    /// Forgets what the bound state answered, at a command that changes what `draw` reads.
+    fn forget(&mut self, _change: Changed) {
+        #[cfg(test)]
+        if self.stale == Some(_change) {
+            return;
+        }
+        self.run = [None; 2];
+    }
+    /// A draw's answer from the bound state: the run's, or `draw`'s, which the run then keeps.
+    fn drawable<V: Validation>(&mut self, indexed: bool) -> Result<(), String> {
+        let kind = usize::from(indexed);
+        if let Some(entries) = self.run[kind] {
+            self.table.keep(entries);
+            return Ok(());
+        }
+        let before = self.table.visited();
+        self.draw(indexed)?;
+        if V::RUNS {
+            self.run[kind] = Some(self.table.visited() - before);
+        }
+        Ok(())
+    }
     fn draw(&self, indexed: bool) -> Result<(), String> {
-        let d = self
+        let (_, d) = self
             .pipeline
             .as_ref()
             .ok_or("draw with no pipeline; fix: SetPipeline before drawing")?;
@@ -1029,10 +1179,7 @@ impl Validator<'_> {
         let Live::PipelineLayout(layouts) = self.table.get(Kind::PipelineLayout, &d.layout)? else {
             unreachable!()
         };
-        let pass = self
-            .pass
-            .as_ref()
-            .ok_or("draw outside pass; fix: begin pass")?;
+        let pass = self.pass.ok_or("draw outside pass; fix: begin pass")?;
         for (slot, expected) in layouts.iter().enumerate() {
             let group = self
                 .groups
@@ -1082,6 +1229,12 @@ impl Validator<'_> {
         Ok(())
     }
 }
+#[cfg(test)]
+#[path = "kept_tests.rs"]
+mod kept;
+#[cfg(test)]
+#[path = "run_tests.rs"]
+mod runs;
 #[cfg(test)]
 #[path = "validation_tests.rs"]
 mod tests;
