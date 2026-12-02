@@ -1168,7 +1168,7 @@ type ReadCount = std::cell::Cell<usize>;
 #[derive(Debug, Clone, Default)]
 struct ReadCount(
     std::cell::Cell<usize>,
-    Option<std::rc::Rc<std::cell::Cell<usize>>>,
+    Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
 );
 
 #[cfg(debug_assertions)]
@@ -1183,7 +1183,8 @@ impl ReadCount {
 
     fn set(&self, n: usize) {
         if let Some(tally) = &self.1 {
-            tally.set(tally.get() + n.saturating_sub(self.0.get()));
+            let more = n.saturating_sub(self.0.get());
+            tally.fetch_add(more, std::sync::atomic::Ordering::Relaxed);
         }
         self.0.set(n);
     }
@@ -1200,7 +1201,17 @@ impl PartialEq for ReadCount {
 #[cfg(debug_assertions)]
 impl Store {
     /// Development only: add each device-state observation from now on to `tally` as well.
-    pub(crate) fn count_reads_into(&mut self, tally: std::rc::Rc<std::cell::Cell<usize>>) {
+    pub(crate) fn count_reads_into(
+        &mut self,
+        tally: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
         self.reads.1 = Some(tally);
     }
 }
+
+/// A store is `Send`, as a session's state may move to another thread; the development tally
+/// it counts reads into keeps it so.
+const _: () = {
+    const fn send<T: Send>() {}
+    send::<Store>()
+};

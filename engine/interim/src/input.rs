@@ -697,7 +697,7 @@ pub struct ClockArm {
     selected: bool,
     wakes: Option<Box<WakeSlots>>,
     live: Option<Samples>,
-    before_open: Option<ClockSample>,
+    pub(super) before_open: Option<ClockSample>,
     pub(super) arrival: Option<Arrival>,
 }
 

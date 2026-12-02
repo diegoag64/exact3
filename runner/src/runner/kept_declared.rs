@@ -49,17 +49,22 @@ pub const KEPT_IMAGE_BYTES: usize = super::kept::KEPT_TOTAL_BYTES;
 /// type, and of every argument the launch feeds it, the `with` parameters included.
 #[inline]
 pub(super) fn request_key(plan: &Plan, i: usize, args: &[Value]) -> Option<Value> {
-    use crate::surface_record::keep_signature;
     use sha2::{Digest, Sha256};
     let row = &plan.resources[i];
     let fetch = plan.fetch_named(plan.str(row.source))?;
     let text = |s| Value::str(plan.str(s));
     // A record argument is positional: its field names, which the request's body is written
     // with, are only in its parameter's type.
-    let mut params = Vec::new();
+    let (mut places, mut types) = (vec![0; plan.types.len()], Vec::new());
     for p in plan.sources[fetch.source.0 as usize].params.iter() {
-        param_type(plan, plan.source_params[p.0 as usize].ty, 0, &mut params)?;
+        type_print(
+            plan,
+            plan.source_params[p.0 as usize].ty,
+            &mut places,
+            &mut types,
+        )?;
     }
+    type_print(plan, row.ty, &mut places, &mut types)?;
     let pairs = |range| {
         let parts = plan.fetch_parts(range);
         Value::list(
@@ -78,8 +83,7 @@ pub(super) fn request_key(plan: &Plan, i: usize, args: &[Value]) -> Option<Value
         text(fetch.body),
         text(fetch.document),
         text(fetch.pointer),
-        Value::list(params),
-        keep_signature(plan, row.ty)?,
+        Value::list(types),
         Value::list(args.to_vec()),
     ]);
     let mut w = exact_plan::bytes::Writer::default();
@@ -87,32 +91,39 @@ pub(super) fn request_key(plan: &Plan, i: usize, args: &[Value]) -> Option<Value
     Some(Value::str(&format!("{:x}", Sha256::digest(w.into_vec()))))
 }
 
-/// The structure of a parameter's type, as
-/// [`keep_signature`](crate::surface_record::keep_signature) gives an answer's, at any depth
-/// the build admits: it refuses a recursive shape, so a walk deeper than the plan has types is
-/// a damaged plan, whose request has no key.
+/// The structure of a type the key covers, a parameter's or the answer's: its kind, name, list
+/// maximum, element and named fields, at any depth the build admits. A type row is written in full where
+/// the walk first meets it, and `places` keeps where (one more than its first value's index in
+/// `out`); each later reference to it is that place negated. So the print grows with the plan's
+/// type rows, not with the paths through them, and two prints are equal only when their types
+/// are. A row outside the plan's type table is a damaged plan, whose request has no key.
 #[inline]
-fn param_type(
+fn type_print(
     plan: &Plan,
     ty: exact_plan::TypesId,
-    depth: usize,
+    places: &mut [u32],
     out: &mut Vec<Value>,
 ) -> Option<()> {
-    if depth > plan.types.len() {
-        return None;
+    let place = places.get_mut(ty.0 as usize)?;
+    if *place != 0 {
+        out.push(Value::Number(-f64::from(*place)));
+        return Some(());
     }
+    *place = out.len() as u32 + 1;
     let row = plan.type_(ty);
     out.push(Value::Number(row.kind as u8 as f64));
     out.push(Value::str(plan.str(row.name)));
+    let maximum = plan.list_maximum(ty).map_or(0, |m| m.get());
+    out.push(Value::Number(f64::from(maximum)));
     out.push(Value::Bool(row.elem.is_some()));
     if let Some(elem) = row.elem {
-        param_type(plan, elem, depth + 1, out)?;
+        type_print(plan, elem, places, out)?;
     }
     out.push(Value::Number(row.fields.len as f64));
     for f in row.fields.iter() {
         let f = plan.field(f);
         out.push(Value::str(plan.str(f.name)));
-        param_type(plan, f.ty, depth + 1, out)?;
+        type_print(plan, f.ty, places, out)?;
     }
     Some(())
 }
@@ -155,8 +166,9 @@ pub struct KeptCounts {
     pub images: std::cell::Cell<usize>,
     /// Entries seeded into a store, each time one is.
     pub seeds: std::cell::Cell<usize>,
-    /// A store's device-state observations, from its kept seed on.
-    pub reads: std::rc::Rc<std::cell::Cell<usize>>,
+    /// A store's device-state observations, from its kept seed on: shared with the store, which
+    /// stays `Send`.
+    pub reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl<D: DataSource> Copy for KeptEntry<D> {}
@@ -494,3 +506,7 @@ impl<D: DataSource> Runner<D> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "kept_key_tests.rs"]
+mod key_tests;

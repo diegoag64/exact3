@@ -14,5 +14,5 @@ fn main() {
     .unwrap();
     engine.open("/").unwrap();
     let mut shown = Snapshot::default();
-    drive(&mut engine, &mut shown);
+    drive(&mut engine, &mut shown, !input(2).is_empty());
 }

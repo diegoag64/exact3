@@ -54,20 +54,30 @@ fn present(engine: &mut impl Engine, shown: &mut Snapshot) {
     }
 }
 
-/// Land the list reply, then press the first row as shown. A launch given an image shows the
-/// saved row in its first revision, before any reply, and asks for the list all the same.
-fn drive<E: ShownInputs>(engine: &mut E, shown: &mut Snapshot) {
-    present(engine, shown);
-    if !input(2).is_empty() {
-        let saved = match engine.sync(Question::Find {
+/// Land the list reply, then press the first row as shown. A warm launch (one given an image)
+/// shows the saved row in its first revision, applied alone to a fresh snapshot before another
+/// is drained or any reply lands, and asks for the list all the same.
+fn drive<E: ShownInputs>(engine: &mut E, shown: &mut Snapshot, warm: bool) {
+    if warm {
+        let first = engine.take_revision().unwrap().expect("a first revision");
+        shown.apply(&first).unwrap();
+        let h = first.header;
+        let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+        assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+        let node = match engine.sync(Question::Find {
             test_id: "title-1".into(),
         }) {
-            Ok(Answered::Node(Some(node))) => engine.sync(Question::Text { node }),
-            other => other,
+            Ok(Answered::Node(node)) => node,
+            _ => None,
         };
-        let first = Ok(Answered::Texts(vec!["One".into()]));
-        assert!(saved == first, "the first revision shows the saved row");
+        let saved = node.and_then(|node| shown.row::<exact_scene::Text>(node));
+        let saved = saved.map(|(_, text)| text.as_str());
+        assert!(
+            saved == Some("One"),
+            "the first revision shows the saved row"
+        );
     }
+    present(engine, shown);
     let work = engine.take_work();
     let list = work.iter().find(|w| w.url == "https://notes.example/notes");
     let w = list.expect("the list is asked");

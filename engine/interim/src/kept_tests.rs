@@ -54,6 +54,7 @@ fn fixtures() -> Vec<(String, Compiled)> {
     out
 }
 
+#[cfg(any(exact_canvas_draw, debug_assertions))]
 fn compiled(source: &str) -> Compiled {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("app.contract");
@@ -334,6 +335,8 @@ mod drawn {
 /// boot accepts is one turn, one commit, its one entry seeded, no store read and no write; an
 /// image that makes the boot refuse is two turns (the refused boot and the boot from nothing),
 /// one commit of the runner that stands, no entry, no read, and one write a forgotten entry.
+/// The counts are development-only, so the law is checked where they are.
+#[cfg(debug_assertions)]
 mod first_frame {
     use super::*;
 
@@ -386,7 +389,7 @@ mod first_frame {
             commits: runner.kernel().epoch(),
             images: counts.images.get(),
             seeds: counts.seeds.get(),
-            reads: counts.reads.get(),
+            reads: counts.reads.load(std::sync::atomic::Ordering::Relaxed),
             writes: runner.take_store_writes().len(),
         })
     }

@@ -299,6 +299,40 @@ where
     }
 }
 
+/// A launch reads a clock lent before it once, as `open`'s one boot does: the boot that replaces
+/// a refused image's starts at the instant the refused one read.
+impl<T: 'static, const CLOCK: bool, const SHOWN: bool> Interim<KeptDeclared<T, CLOCK, SHOWN>>
+where
+    KeptDeclared<T, CLOCK, SHOWN>: Answering,
+{
+    /// Take the clock lent before the launch, and lend the boots its one reading.
+    #[inline(always)]
+    fn hold_lent_clock(&mut self) -> Option<Box<dyn FnMut() -> f64>> {
+        if !CLOCK {
+            return None;
+        }
+        let clock = self.replies.as_mut()?.clock.arm_mut()?;
+        let mut host = clock.before_open.take()?;
+        let at = host();
+        clock.before_open = Some(Box::new(move || at));
+        Some(host)
+    }
+
+    /// Give the host's clock back: the session's live clock once the launch opened, else the
+    /// clock lent before a launch.
+    #[inline(always)]
+    fn return_lent_clock(&mut self, host: Option<Box<dyn FnMut() -> f64>>) {
+        let Some(host) = host else {
+            return;
+        };
+        if self.runner.is_some() {
+            self.lend_clock(host);
+        } else if let Some(clock) = self.replies.as_mut().and_then(|b| b.clock.arm_mut()) {
+            clock.before_open = Some(host);
+        }
+    }
+}
+
 impl<T: 'static, const CLOCK: bool, const SHOWN: bool> KeptAnswers
     for Interim<KeptDeclared<T, CLOCK, SHOWN>>
 where
@@ -337,13 +371,16 @@ where
         // both launches, so a keeping host links no second copy of the boot.
         let source = KeptDeclared::holding(image);
         let fallback = source.fallback();
-        let (opened, refused) = match self.boot_kept(url, source) {
+        let host = self.hold_lent_clock();
+        let booted = match self.boot_kept(url, source) {
             Err(refusal) if self.runner.is_none() && !given.is_empty() => {
                 self.at.refusal = None;
-                (self.boot_kept(url, fallback)?, Some(refusal.detail))
+                (self.boot_kept(url, fallback)).map(|opened| (opened, Some(refusal.detail)))
             }
-            opened => (opened?, None),
+            opened => opened.map(|opened| (opened, None)),
         };
+        self.return_lent_clock(host);
+        let (opened, refused) = booted?;
         if let Some(runner) = self.runner.as_mut() {
             if let Some(why) = unread {
                 runner.log(format!(
