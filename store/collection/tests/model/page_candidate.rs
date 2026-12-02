@@ -888,3 +888,262 @@ fn pages_hidden_by_a_sibling_hole_have_no_insertion_count() {
         Counts::default()
     );
 }
+
+#[test]
+fn page_replacement_nested_host_failure_precedes_outer_busy_and_fences() {
+    use exact_store_api::{
+        Batch as StoreBatch, Range, Refusal as StoreRefusal, Space, Store, Value,
+    };
+    use std::cell::Cell;
+
+    #[derive(Clone, Copy)]
+    enum FaultKind {
+        None,
+        Busy,
+        HostFailure,
+    }
+
+    impl FaultKind {
+        fn into_error(self, label: &str) -> Result<(), StoreRefusal> {
+            match self {
+                Self::None => Ok(()),
+                Self::Busy => Err(StoreRefusal::Busy),
+                Self::HostFailure => Err(StoreRefusal::HostFailure(label.into())),
+            }
+        }
+    }
+
+    struct NestedFaultStore<S> {
+        inner: S,
+        inner_get_many: Cell<FaultKind>,
+        inner_nested_range: Cell<FaultKind>,
+        outer_order_range: Cell<FaultKind>,
+        corrupt_order_value: Cell<bool>,
+        range_depth: Cell<usize>,
+    }
+
+    impl<S> NestedFaultStore<S> {
+        fn new(inner: S) -> Self {
+            Self {
+                inner,
+                inner_get_many: Cell::new(FaultKind::None),
+                inner_nested_range: Cell::new(FaultKind::None),
+                outer_order_range: Cell::new(FaultKind::None),
+                corrupt_order_value: Cell::new(false),
+                range_depth: Cell::new(0),
+            }
+        }
+    }
+
+    impl<S: Store> Store for NestedFaultStore<S> {
+        fn opened_durable(&self) -> bool {
+            self.inner.opened_durable()
+        }
+
+        fn get(&self, key: &[u8]) -> Result<Option<Value>, StoreRefusal> {
+            self.inner.get(key)
+        }
+
+        fn get_many(&self, keys: &[&[u8]]) -> Result<Vec<Option<Value>>, StoreRefusal> {
+            if self.range_depth.get() > 0 {
+                self.inner_get_many
+                    .get()
+                    .into_error("nested primary read")?;
+            }
+            self.inner.get_many(keys)
+        }
+
+        fn range(
+            &self,
+            range: Range<'_>,
+            visit: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+        ) -> Result<(), StoreRefusal> {
+            let depth = self.range_depth.get();
+            if depth > 0 {
+                self.inner_nested_range
+                    .get()
+                    .into_error("nested coverage read")?;
+                return self.inner.range(range, visit);
+            }
+            let is_order_scan = match range.lo {
+                exact_store_api::Bound::Included(key) | exact_store_api::Bound::Excluded(key) => {
+                    key.starts_with(b"C\x01") && key.get(6) == Some(&2)
+                }
+                exact_store_api::Bound::Unbounded => false,
+            };
+            self.range_depth.set(depth + 1);
+            let corrupt = is_order_scan && self.corrupt_order_value.get();
+            let result = self.inner.range(range, &mut |k, v| {
+                if corrupt {
+                    visit(k, b"corrupt")
+                } else {
+                    visit(k, v)
+                }
+            });
+            self.range_depth.set(depth);
+            result?;
+            if is_order_scan {
+                self.outer_order_range
+                    .get()
+                    .into_error("outer order range")?;
+            }
+            Ok(())
+        }
+
+        fn commit(
+            &mut self,
+            batch: &StoreBatch,
+            durability: exact_store_api::Durability,
+        ) -> Result<(), StoreRefusal> {
+            self.inner.commit(batch, durability)
+        }
+
+        fn maintain(&mut self) -> Result<bool, StoreRefusal> {
+            self.inner.maintain()
+        }
+
+        fn space(&self) -> Result<Space, StoreRefusal> {
+            self.inner.space()
+        }
+    }
+
+    let cases = [
+        (
+            "inner primary HostFailure + outer range Busy",
+            FaultKind::HostFailure,
+            FaultKind::None,
+            FaultKind::Busy,
+            false,
+        ),
+        (
+            "inner coverage HostFailure + outer range Busy",
+            FaultKind::None,
+            FaultKind::HostFailure,
+            FaultKind::Busy,
+            false,
+        ),
+        (
+            "inner primary Busy + outer range HostFailure",
+            FaultKind::Busy,
+            FaultKind::None,
+            FaultKind::HostFailure,
+            false,
+        ),
+        (
+            "inner DamagedStore value + outer range HostFailure",
+            FaultKind::None,
+            FaultKind::None,
+            FaultKind::HostFailure,
+            true,
+        ),
+    ];
+
+    for (label, inner_get, inner_range, outer_range, corrupt_value) in cases {
+        let map = Directories::default();
+        let path = Path::new(label);
+        let store = NestedFaultStore::new(map.open(path, 1).unwrap());
+        let mut engine = Engine::new(&SCHEMA, store).unwrap();
+        assert!(matches!(
+            engine.source_grant(1).apply(&batch(
+                1,
+                [
+                    mark(Cut::Low, Cut::High, Coverage::Loaded),
+                    put("omitted", 1.0)
+                ]
+            )),
+            ApplyReply::Accepted(_)
+        ));
+        let ticket = engine.source_grant(1).begin_page(MESSAGES, all()).unwrap();
+        let peer = engine.source_grant(2).begin_page(ARCHIVE, all()).unwrap();
+        let empty_page = batch(2, [Server::default().page(ticket.clone())]);
+
+        engine.store().inner_get_many.set(inner_get);
+        engine.store().inner_nested_range.set(inner_range);
+        engine.store().outer_order_range.set(outer_range);
+        engine.store().corrupt_order_value.set(corrupt_value);
+
+        assert_eq!(
+            engine.source_grant(1).apply(&empty_page),
+            ApplyReply::Refused(Refusal::HostFailure),
+            "{label}: must surface HostFailure"
+        );
+        // Handle must be fenced and every partition ticket retired.
+        assert_eq!(
+            engine.resume(CHAT),
+            Err(Refusal::LostAuthority),
+            "{label}: resume must see LostAuthority after HostFailure"
+        );
+        assert_eq!(
+            engine.lookup(MESSAGES, &key("omitted")),
+            Err(Refusal::LostAuthority),
+            "{label}: lookup must see LostAuthority after HostFailure"
+        );
+        assert_eq!(
+            engine.source_grant(1).begin_page(MESSAGES, all()),
+            Err(Refusal::LostAuthority),
+            "{label}: begin_page must see LostAuthority after HostFailure"
+        );
+        assert_eq!(
+            engine.source_grant(1).apply(&empty_page),
+            ApplyReply::Refused(Refusal::LostAuthority),
+            "{label}: retry on fenced handle must see LostAuthority"
+        );
+        assert_eq!(
+            engine.source_grant(1).cancel_page(&ticket),
+            Err(Refusal::StaleTicket),
+            "{label}: ticket must be retired"
+        );
+        assert_eq!(
+            engine.source_grant(2).cancel_page(&peer),
+            Err(Refusal::StaleTicket),
+            "{label}: peer partition ticket must be retired"
+        );
+        map.close(engine.into_store().inner).unwrap();
+
+        // Reopening on a clean handle recovers head 1 and lets a fresh page commit.
+        let mut reopened = Engine::new(&SCHEMA, map.open(path, 2).unwrap()).unwrap();
+        assert_eq!(reopened.resume(CHAT).unwrap().head, 1);
+        assert_eq!(
+            reopened.lookup(MESSAGES, &key("omitted")).unwrap(),
+            Some(message("omitted", 1.0))
+        );
+        let fresh = reopened
+            .source_grant(3)
+            .begin_page(MESSAGES, all())
+            .unwrap();
+        assert!(matches!(
+            reopened
+                .source_grant(3)
+                .apply(&batch(2, [Server::default().page(fresh)])),
+            ApplyReply::Accepted(_)
+        ));
+        assert_eq!(reopened.lookup(MESSAGES, &key("omitted")).unwrap(), None);
+        map.close(reopened.into_store()).unwrap();
+    }
+
+    // fits_packet shares the same replacement prepare path and must also fence on inner HostFailure.
+    let map = Directories::default();
+    let path = Path::new("fits_packet nested HostFailure");
+    let mut engine =
+        Engine::new(&SCHEMA, NestedFaultStore::new(map.open(path, 1).unwrap())).unwrap();
+    assert!(matches!(
+        engine.source_grant(1).apply(&batch(
+            1,
+            [
+                mark(Cut::Low, Cut::High, Coverage::Loaded),
+                put("omitted", 1.0)
+            ]
+        )),
+        ApplyReply::Accepted(_)
+    ));
+    let ticket = engine.source_grant(1).begin_page(MESSAGES, all()).unwrap();
+    let empty_page = batch(2, [Server::default().page(ticket)]);
+    engine.store().inner_get_many.set(FaultKind::HostFailure);
+    engine.store().outer_order_range.set(FaultKind::Busy);
+    assert_eq!(
+        engine.source_grant(1).fits_packet(&empty_page, 64 * 1024),
+        Err(Refusal::HostFailure)
+    );
+    assert_eq!(engine.resume(CHAT), Err(Refusal::LostAuthority));
+    map.close(engine.into_store().inner).unwrap();
+}

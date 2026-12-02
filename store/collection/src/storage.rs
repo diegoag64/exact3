@@ -396,7 +396,7 @@ pub(crate) fn visit_order(
     mut visit: impl FnMut(&[u8]) -> Result<(), Refusal>,
 ) -> Result<(), Refusal> {
     let mut result = Ok(());
-    store
+    let outer = store
         .range(range, &mut |key, value| {
             result = if value.is_empty() {
                 visit(key)
@@ -405,6 +405,10 @@ pub(crate) fn visit_order(
             };
             result.is_ok()
         })
-        .map_err(crate::store_refusal)?;
+        .map_err(crate::store_refusal);
+    if matches!(result, Err(Refusal::HostFailure)) {
+        return result;
+    }
+    outer?;
     result
 }
