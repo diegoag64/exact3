@@ -390,6 +390,74 @@ fn held_cuts_of(spare: bool, seed: Seed, defect: Defect, early: bool) -> Result<
 }
 
 #[test]
+#[ignore = "hourly: enumerates cross-sector cuts through a joined value write"]
+fn cuts_through_a_joined_value_append_keep_all_acknowledged_rows() {
+    const ROWS: usize = 4;
+
+    fn key(n: usize) -> u8 {
+        n as u8
+    }
+
+    fn value(n: usize) -> Vec<u8> {
+        vec![n as u8; UNIT]
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let options = Options {
+        freeze_bytes: 1,
+        ..Default::default()
+    };
+    let host = NativeDirectory::new(explore_tests::PARTITION, options);
+    let mut writer = host.create(root.path(), 11, 1).unwrap();
+    while writer.maintain().unwrap() {}
+    let mut medium = Base::take(root.path().to_owned()).model();
+    events(&writer);
+    for n in 1..=ROWS {
+        let batch = Batch::new([Operation::Put(vec![key(n)], value(n))]).unwrap();
+        writer.commit(&batch, Durability::Strict).unwrap();
+    }
+    for operation in events(&writer).iter().filter(|op| op.changes()) {
+        medium.step(operation);
+    }
+    let mut seen = BTreeSet::new();
+    let mut cut = |medium: &exact_store_faults::NativeCut| {
+        explore(
+            medium,
+            root.path(),
+            ROWS..=ROWS,
+            &mut seen,
+            (key, value),
+            Seed::None,
+            Defect::None,
+        )
+        .unwrap()
+    };
+    let mut images = 0;
+    let mut joined = 0;
+    let expected: Vec<_> = (1..=ROWS).flat_map(value).collect();
+    loop {
+        let more = writer.maintain().unwrap();
+        for operation in events(&writer).iter().filter(|op| op.changes()) {
+            if matches!(operation, NativeOp::Write(_, _, bytes) if *bytes == expected) {
+                joined += 1;
+            }
+            images += cut(&medium);
+            medium.step(operation);
+        }
+        if !more {
+            break;
+        }
+    }
+    images += cut(&medium);
+    assert_eq!(joined, 1);
+    assert!(images > 1);
+    println!(
+        "{images} cuts and {} restarts through the value flush",
+        seen.len()
+    );
+}
+
+#[test]
 #[ignore = "every cut of twenty commits whose jobs append over calls, hourly"]
 fn every_cut_inside_a_job_appended_across_calls_keeps_each_acknowledged_row() {
     println!("{}", held_cuts(Seed::None, Defect::None, false).unwrap());

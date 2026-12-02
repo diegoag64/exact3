@@ -127,13 +127,17 @@ impl Queue {
     }
 
     fn push(&mut self, write: Write) {
-        self.bytes += write.len();
-        self.memory += write.bytes.len() as u64;
+        self.charge(write.len(), write.bytes.len() as u64);
+        self.writes.push_back(write);
+    }
+
+    fn charge(&mut self, bytes: u64, memory: u64) {
+        self.bytes += bytes;
+        self.memory += memory;
         #[cfg(any(test, feature = "observe"))]
         {
-            self.pushed += write.bytes.len() as u64;
+            self.pushed += memory;
         }
-        self.writes.push_back(write);
     }
 
     /// Takes `take` bytes from the front write, the whole of it where that is its length.
@@ -152,11 +156,29 @@ impl Queue {
 
 /// Holds `bytes` at `at` of `file` for the calls that append them.
 pub(crate) fn hold(writes: &Writes, file: u32, at: u64, bytes: &[u8], value: bool) {
-    let bytes = bytes.to_vec();
-    (writes.borrow_mut()).push(Write {
+    let mut queue = writes.borrow_mut();
+    let length = bytes.len() as u64;
+    // Both appends can be cut at the same byte boundary in a slice.
+    if let Some(last) = queue.writes.back_mut().filter(|last| {
+        value
+            && last.value
+            && last.copy.is_none()
+            && last.file == file
+            && last.at + last.len() == at
+            && last.len() + length <= SLICE
+    }) {
+        let capacity = last.bytes.capacity();
+        if capacity > SLICE as usize / 2 && capacity < last.bytes.len() + bytes.len() {
+            last.bytes.reserve_exact(SLICE as usize - last.bytes.len());
+        }
+        last.bytes.extend_from_slice(bytes);
+        queue.charge(length, length);
+        return;
+    }
+    queue.push(Write {
         file,
         at,
-        bytes,
+        bytes: bytes.to_vec(),
         value,
         copy: None,
     });
@@ -907,5 +929,137 @@ impl Parts {
             Some(Building::Walk(walked)) => walked.held(),
             _ => 0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adjoining_held_values_keep_their_order_and_charge() {
+        let writes = Writes::default();
+        let first = SLICE as usize / 2 + 1;
+        hold(&writes, 7, 11, &vec![1; first], true);
+        hold(
+            &writes,
+            7,
+            11 + first as u64,
+            &vec![2; SLICE as usize - first],
+            true,
+        );
+        let mut queue = writes.borrow_mut();
+        assert_eq!(
+            (queue.bytes(), queue.memory(), queue.pushed()),
+            (SLICE, SLICE, SLICE)
+        );
+        assert_eq!(queue.writes.len(), 1);
+        let write = &queue.writes[0];
+        assert_eq!((write.file, write.at, write.len()), (7, 11, SLICE));
+        assert!(write.bytes.capacity() <= SLICE as usize);
+        assert!(write.bytes[..first].iter().all(|&b| b == 1));
+        assert!(write.bytes[first..].iter().all(|&b| b == 2));
+        queue.take_front(first as u64);
+        assert_eq!(queue.writes[0].at, 11 + first as u64);
+        assert_eq!(queue.bytes(), SLICE - first as u64);
+        assert_eq!(queue.memory(), queue.bytes());
+        assert_eq!(queue.pushed(), SLICE);
+        queue.take_front(SLICE - first as u64 - 1);
+        assert_eq!(queue.writes[0].bytes.capacity(), SLICE as usize);
+        assert_eq!((queue.bytes(), queue.memory()), (1, 1));
+    }
+
+    #[test]
+    fn joined_value_capacity_grows_only_when_needed_and_at_most_by_doubling() {
+        let limit = SLICE as usize;
+        for size in [1_025, 1_500, 3_000, 4_097] {
+            let writes = Writes::default();
+            let value = vec![1; size];
+            hold(&writes, 7, 0, &value, true);
+            let mut capacity = writes.borrow().writes[0].bytes.capacity();
+            let mut changes = 0;
+            let mut length = size;
+            while length + size <= limit {
+                hold(&writes, 7, length as u64, &value, true);
+                length += size;
+                let queue = writes.borrow();
+                assert_eq!(queue.writes.len(), 1);
+                let next = queue.writes[0].bytes.capacity();
+                if length <= capacity {
+                    assert_eq!(next, capacity, "{size}-byte values already fit");
+                }
+                assert!(next - length < limit / 2, "{size}-byte values");
+                changes += usize::from(next != capacity);
+                capacity = next;
+            }
+            let doublings = limit.div_ceil(size).next_power_of_two().ilog2() as usize;
+            println!("{size}-byte values: {changes} capacity changes, bound {doublings}");
+            assert!(
+                changes <= doublings,
+                "{size}-byte values: {changes} > {doublings}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_append_starts_a_new_write_at_each_join_boundary() {
+        for (old_value, value, file, at, length) in [
+            (true, false, 1, 16, 1),
+            (false, true, 1, 16, 1),
+            (true, true, 2, 16, 1),
+            (true, true, 1, 15, 1),
+            (true, true, 1, 17, 1),
+            (true, true, 1, 16, SLICE as usize - 15),
+        ] {
+            let writes = Writes::default();
+            hold(&writes, 1, 0, &[1; 16], old_value);
+            hold(&writes, file, at, &vec![2; length], value);
+            assert_eq!(
+                writes.borrow().writes.len(),
+                2,
+                "{:?}",
+                (old_value, value, file, at, length)
+            );
+        }
+
+        let copy = super::super::values::Pointer {
+            file: 3,
+            offset: 0,
+            length: 16,
+            checksum: 0,
+        };
+        for read in [0, 8] {
+            let writes = Writes::default();
+            writes.borrow_mut().push(Write {
+                file: 1,
+                at: 0,
+                bytes: vec![1; read],
+                value: true,
+                copy: Some(Copy::Value(copy)),
+            });
+            hold(&writes, 1, 16, &[2], true);
+            let queue = writes.borrow();
+            assert_eq!(queue.writes.len(), 2, "copy with {read} bytes read");
+            let held = read as u64 + 1;
+            assert_eq!(
+                (queue.bytes(), queue.memory(), queue.pushed()),
+                (17, held, held)
+            );
+        }
+    }
+
+    #[test]
+    fn held_values_preserve_order_across_an_intervening_write() {
+        let writes = Writes::default();
+        hold(&writes, 1, 0, &[1; 16], true);
+        hold(&writes, 2, 0, &[2; 16], true);
+        hold(&writes, 1, 16, &[3], true);
+        let queue = writes.borrow();
+        let order: Vec<_> = queue
+            .writes
+            .iter()
+            .map(|w| (w.file, w.at, w.len()))
+            .collect();
+        assert_eq!(order, [(1, 0, 16), (2, 0, 16), (1, 16, 1)]);
     }
 }

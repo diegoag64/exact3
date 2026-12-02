@@ -404,3 +404,40 @@ fn a_sliced_merge_counts_dropped_pointers_at_its_boundary() {
     assert!(refusal.contains("refused a slice"), "{refusal}");
     println!("{refusal}");
 }
+
+#[test]
+fn a_flush_appends_contiguous_values_together() {
+    const LENGTH: usize = 16 << 10;
+    for rows in [16u8, 128] {
+        let options = exact_store_web::Options {
+            freeze_bytes: 1,
+            ..Default::default()
+        };
+        let host = NativeDirectory::new(1, options);
+        let root = tempfile::tempdir().unwrap();
+        let mut h = host.create(root.path(), 1, 1).unwrap();
+        let puts = (0..rows).map(|key| Operation::Put(vec![key], vec![key; LENGTH]));
+        h.commit(&Batch::new(puts).unwrap(), Durability::Strict)
+            .unwrap();
+        h.take_io();
+        while h.maintain().unwrap() {}
+        let io = h.take_io();
+        let value_bytes = u64::from(rows) * LENGTH as u64;
+        assert_eq!(
+            h.value_files().iter().map(|f| f.2).sum::<u64>(),
+            value_bytes
+        );
+        let value_slices = value_bytes.div_ceil(exact_store_web::native::runs::APPEND_BYTES);
+        let writes = io.write_calls;
+        assert!(
+            writes <= 12 + value_slices,
+            "{rows} rows took {writes} writes"
+        );
+
+        host.close(h).unwrap();
+        let h = host.open(root.path(), 1).unwrap();
+        for key in 0..rows {
+            assert_eq!(h.get(&[key]).unwrap(), Some(vec![key; LENGTH]));
+        }
+    }
+}
