@@ -14,7 +14,7 @@ impl StyledPlatform for Styled {
     }
 }
 
-fn open(envelope: &[u8], links: SelectedLinks<exact_engine_origin::OriginSource>) {
+fn open(envelope: &[u8], links: SelectedLinks<exact_engine_origin::OriginSource>) -> Collecting {
     let platform = Box::new(Styled);
     let engine = Collecting::from_styled_selected::<true>(
         envelope,
@@ -24,5 +24,5 @@ fn open(envelope: &[u8], links: SelectedLinks<exact_engine_origin::OriginSource>
         links,
         origin(),
     );
-    drive(engine, envelope);
+    drive(engine, envelope)
 }

@@ -39,3 +39,15 @@ path = "tests/fixtures/notebook_origin_styled_host.rs"
 [[example]]
 name = "notebook-origin-styled-seed"
 path = "tests/fixtures/notebook_origin_styled_seed.rs"
+
+[[example]]
+name = "notebook-memory-styled-host"
+path = "tests/fixtures/notebook_memory_styled_host.rs"
+
+[[example]]
+name = "notebook-origin-session"
+path = "tests/fixtures/notebook_origin_session.rs"
+
+[[example]]
+name = "notebook-origin-session-seed"
+path = "tests/fixtures/notebook_origin_session_seed.rs"

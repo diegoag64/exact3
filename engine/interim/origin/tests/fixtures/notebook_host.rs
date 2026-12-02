@@ -96,7 +96,7 @@ fn press(engine: &mut Collecting, test_id: &str) {
 }
 
 /// Open the list, add a note titled "a", open it and print the title it opened with.
-fn drive(engine: Result<Collecting, String>, envelope: &[u8]) {
+fn drive(engine: Result<Collecting, String>, envelope: &[u8]) -> Collecting {
     let mut engine = engine.unwrap();
     let plan = CollectionPlan::decode(envelope, Admission::Open).unwrap();
     let catalog = Box::leak(Box::new(descriptor(&plan, APP).unwrap()));
@@ -115,4 +115,5 @@ fn drive(engine: Result<Collecting, String>, envelope: &[u8]) {
     press(&mut engine, "open-a");
     let title = node(&mut engine, "title");
     println!("{:?}", engine.sync(Question::Text { node: title }));
+    engine
 }

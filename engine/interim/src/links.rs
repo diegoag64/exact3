@@ -207,7 +207,7 @@ impl Links {
     /// the refusal construction gives an ordinary plan. A selected router stands for the
     /// runner's, which construction resolves from it.
     pub fn check(&self, plan: &(impl exact_runner::uses::Units + ?Sized)) -> Result<(), String> {
-        let router = self.router.and(RunnerLinks::ALL.router);
+        let router = self.router.map(|_| selection::standing_router as _);
         RunnerLinks {
             router,
             ..self.runner
