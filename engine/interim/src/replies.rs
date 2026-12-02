@@ -2,25 +2,25 @@
 use super::*;
 use exact_engine_api::reply_authority::ReplyEpoch;
 
-pub(super) type CollectReplies<S> =
-    fn(&mut Interim<S>, Option<Ticket>) -> (Vec<Ticket>, Vec<Ticket>);
-
 /// Lands an admitted reply through the runner's fulfilment, which only this entry links.
 pub(super) type LandReply<S> = fn(&mut Interim<S>, Ticket, Reply, Option<Arrival>) -> Verdict;
 
 pub(super) struct ReplyTable<S: Answering> {
-    pub(super) collect: CollectReplies<S>,
+    pub(super) collect: fn(&mut Interim<S>, Option<Ticket>) -> (Vec<Ticket>, Vec<Ticket>),
     pub(super) land: LandReply<S>,
+    /// The runner's fulfilment, which a lent clock installs for a wake that expires under it.
+    pub(super) driver: exact_runner::runner::ReplyDriver<S>,
 }
 
-/// One reference, so an unselected entry is a null pointer: a pair of functions would leave
-/// `None`'s second slot undefined, and the optimizer fills it with the landing.
+/// One reference, so an unselected entry is a null pointer: functions under an `Option` would
+/// leave `None`'s later slots undefined, and the optimizer fills them with the landing.
 pub(super) struct ReplyLinks<S: Answering>(&'static ReplyTable<S>);
 
 impl<S: Answering> ReplyLinks<S> {
     pub(super) const LINKED: Self = Self(&ReplyTable {
         collect: Interim::collect_replies,
         land: Interim::land_observed_reply,
+        driver: Runner::reply_driver(),
     });
 }
 

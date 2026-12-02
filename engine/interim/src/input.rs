@@ -1026,7 +1026,7 @@ impl<S: Answering> Interim<S> {
             sample = clock.capture_sample(sample);
         } else {
             self.input = Self::live_input;
-            runner.select_wake_replies();
+            runner.select_wake_replies(self.reply_links.map(|replies| replies.driver));
         }
         runner.set_live_clock(Some(sample));
         Verdict::Accepted

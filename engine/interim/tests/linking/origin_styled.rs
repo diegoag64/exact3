@@ -200,28 +200,49 @@ fn the_origin_notebook_session_links_no_router_its_registry_does_not_select() {
 }
 
 /// The code only a delivered request's reply runs: the interim's landing and the runner's
-/// fulfilment, append and tool step it calls.
-const FULFILMENT: &[&str] = &[
-    "exact_engine_interim::Interim>::land_reply",
-    "exact_runner::runner::Runner<exact_engine_interim::Declared>>::fulfill_reported",
-    "exact_runner::runner::Runner<exact_engine_interim::Declared>>::fulfill_now",
-    "exact_runner::runner::Runner<exact_engine_interim::Declared>>::fulfill_inner",
-    "exact_runner::runner::Runner<exact_engine_interim::Declared>>::append_request",
-    "exact_runner::runner::Runner<exact_engine_interim::Declared>>::tool_step",
+/// fulfilment, append and tool step it calls, each as the type that defines it and its name.
+const FULFILMENT: &[(&str, &str)] = &[
+    ("exact_engine_interim::Interim", "land_reply"),
+    ("exact_runner::runner::Runner", "fulfill_reported"),
+    ("exact_runner::runner::Runner", "fulfill_now"),
+    ("exact_runner::runner::Runner", "fulfill_inner"),
+    ("exact_runner::runner::Runner", "append_request"),
+    ("exact_runner::runner::Runner", "tool_step"),
 ];
 
-/// The members of [`FULFILMENT`] that `demangled` defines as code; drop glue of their types
-/// and their closures are not members.
-fn fulfilment(demangled: &str) -> Vec<&'static str> {
-    let code = |line: &str| {
-        let mut parts = line.splitn(3, ' ');
+/// The members of [`FULFILMENT`] that `demangled` defines as code, whatever the type's generic
+/// arguments and with or without a local symbol's LLVM suffix; drop glue of their types and
+/// closures are not members.
+fn fulfilment(demangled: &str) -> Vec<(&'static str, &'static str)> {
+    let code = |line| {
+        let mut parts = str::splitn(line, 3, ' ');
         let kind = parts.nth(1).unwrap_or("");
-        let name = parts.next().unwrap_or("").trim_start_matches('<');
-        (matches!(kind, "t" | "T" | "W")).then(|| name.to_owned())
+        let name = parts.next().unwrap_or("");
+        matches!(kind, "t" | "T" | "W").then_some(name)
     };
-    let names: Vec<String> = demangled.lines().filter_map(code).collect();
-    let defined = |member: &&&str| names.iter().any(|name| name == **member);
+    let names: Vec<(&str, &str)> = demangled
+        .lines()
+        .filter_map(code)
+        .filter_map(method)
+        .collect();
+    let defined = |member: &&(&str, &str)| names.contains(member);
     FULFILMENT.iter().filter(defined).copied().collect()
+}
+
+/// `<Type<Arguments>>::name`, with an optional ` (.llvm.N)` suffix, as `(Type, name)`; any
+/// other symbol (a closure, a trait's method, drop glue) as nothing.
+fn method(symbol: &str) -> Option<(&str, &str)> {
+    let local = symbol.rsplit_once(" (.llvm.").filter(|(_, suffix)| {
+        let digits = suffix.strip_suffix(')').unwrap_or("x");
+        !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+    });
+    let symbol = local.map_or(symbol, |(name, _)| name);
+    let (path, name) = symbol.strip_prefix('<')?.rsplit_once(">::")?;
+    let plain = |text: &str| text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    let ty = path.split_once('<').map_or(path, |(ty, _)| ty);
+    let arguments = &path[ty.len()..];
+    let generic = arguments.is_empty() || arguments.starts_with('<') && arguments.ends_with('>');
+    (plain(name) && generic && !path.contains(" as ")).then_some((ty, name))
 }
 
 #[test]
@@ -233,16 +254,26 @@ fn the_fulfilment_check_counts_code_and_not_drop_glue_or_closures() {
     let data = "1004 r <exact_engine_interim::Interim>::land_reply";
     let symbols = [code, land, glue, closure, data].join("\n");
     assert_eq!(fulfilment(&symbols), [FULFILMENT[0], FULFILMENT[2]]);
-    assert_eq!(
-        fulfilment(&[glue, closure, data].join("\n")),
-        Vec::<&str>::new()
-    );
+    assert!(fulfilment(&[glue, closure, data].join("\n")).is_empty());
+    // A local symbol's LLVM suffix and a spelled-out generic argument name the same code.
+    let suffixed = "1005 t <exact_engine_interim::Interim>::land_reply (.llvm.124)";
+    let spelled =
+        "1006 t <exact_engine_interim::Interim<exact_engine_interim::Declared>>::land_reply";
+    for line in [suffixed, spelled] {
+        assert_eq!(fulfilment(line), [FULFILMENT[0]], "{line}");
+    }
+    let other = "1007 t <exact_engine_interim::Interim>::deliver::{closure#0} (.llvm.124)";
+    let glue =
+        "1008 t core::ptr::drop_in_place::<exact_engine_interim::Interim>::land_reply (.llvm.9)";
+    let shim = "1009 t <exact_runner::runner::Runner<D> as core::ops::Fn>::fulfill_now";
+    assert!(fulfilment(&[other, glue, shim].join("\n")).is_empty());
 }
 
 /// Hello's session and Notebook with its notes in state, each over a run-time registry that
 /// selects no reply entry and each linking the session surface (whose `deliver` is the door
-/// a device host calls), link none of the fulfilment; the seed, Hello over a registry that
-/// selects the requests row and its reply entry, links every member and is refused.
+/// a device host calls), link none of the fulfilment; Hello's also lends a live clock, as a
+/// device session exports one. The seed, Hello over a registry that selects the requests row
+/// and its reply entry, links every member and is refused.
 #[test]
 #[ignore = "builds Hello's and Notebook's sessions, optimized"]
 fn a_session_whose_registry_selects_no_reply_entry_links_no_fulfilment() {
@@ -286,16 +317,18 @@ fn a_session_whose_registry_selects_no_reply_entry_links_no_fulfilment() {
         seed.0,
         seed.0 as i64 - hello.0 as i64,
     );
-    assert_eq!(fulfilment(&hello.1), Vec::<&str>::new(), "Hello's session");
-    assert_eq!(
-        fulfilment(&memory.1),
-        Vec::<&str>::new(),
-        "Notebook's session"
-    );
+    assert_eq!(fulfilment(&hello.1), [], "Hello's session");
+    assert_eq!(fulfilment(&memory.1), [], "Notebook's session");
     assert_eq!(
         fulfilment(&seed.1),
         FULFILMENT,
         "the seed links each member"
     );
-    println!("the seed is refused by:\n{}", FULFILMENT.join("\n"));
+    let members = FULFILMENT
+        .iter()
+        .map(|(ty, name)| format!("<{ty}>::{name}"));
+    println!(
+        "the seed is refused by:\n{}",
+        members.collect::<Vec<_>>().join("\n")
+    );
 }

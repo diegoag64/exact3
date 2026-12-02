@@ -80,11 +80,11 @@ impl<D: DataSource> Runner<D> {
         self.fulfill_reported(ticket, outcome, None, Some(refusal))
     }
 
-    /// A host can attach a clock after constructing a runner.
+    /// A host that lends a clock installs its selected reply entry's driver, or nothing.
     #[doc(hidden)]
-    pub fn select_wake_replies(&mut self) {
-        if self.links.requests.is_some() {
-            self.reply = Some(Self::reply_driver());
+    pub fn select_wake_replies(&mut self, selected: Option<ReplyDriver<D>>) {
+        if let Some(driver) = selected.filter(|_| self.links.requests.is_some()) {
+            self.reply = Some(driver);
         }
     }
 

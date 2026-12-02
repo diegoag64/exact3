@@ -1,5 +1,5 @@
 use super::*;
-use exact_engine_api::{Acknowledgement, Engine, Metrics, Platform, Reply, Verdict};
+use exact_engine_api::{Acknowledgement, Cause, Engine, Metrics, Platform, Reply, Turn, Verdict};
 use exact_engine_interim::{Interim, Links, ReplyEntry, SelectedLinks, DEFAULT_VIEWPORT};
 
 const ONE_REPLY: &str = include_str!("../fixtures/one_reply.contract");
@@ -80,25 +80,74 @@ fn refuses_unissued(
     expected: Verdict,
 ) -> Result<(), String> {
     let before = engine.walk().unwrap();
+    let recorded = engine.turns(0).len();
     let verdict = engine.deliver(capability, reply);
-    let turns = engine.turns(0);
-    let turn = turns.last().unwrap();
-    let deliver = matches!(turn.cause, exact_engine_api::Cause::Deliver(_));
-    let recorded = (
-        deliver,
-        turn.verdict,
-        turn.writes.len(),
-        turn.released.len(),
-    );
-    if verdict != expected || recorded != (true, expected, 0, 0) {
-        return Err(format!("verdict {verdict:?}, recorded {recorded:?}"));
+    if verdict != expected {
+        return Err(format!("verdict {verdict:?}, expected {expected:?}"));
     }
+    let ticket = <Interim as Engine>::info(capability).ticket;
+    one_refused_delivery(&engine.turns(0), recorded, ticket, expected)?;
     let published = engine.take_revision().unwrap().is_some();
     let unchanged = engine.walk().unwrap() == before;
     let work = engine.take_work().len() + engine.take_cancelled().len();
     match (published, unchanged, work) {
         (false, true, 0) => Ok(()),
         found => Err(format!("published, unchanged, work: {found:?}")),
+    }
+}
+
+/// Whether `turns`, read after a delivery that found `recorded` turns, adds exactly one: the
+/// delivery of `ticket`, refused with `expected`, writing and releasing nothing.
+fn one_refused_delivery(
+    turns: &[Turn],
+    recorded: usize,
+    ticket: exact_engine_api::Ticket,
+    expected: Verdict,
+) -> Result<(), String> {
+    let [turn] = turns.get(recorded..).unwrap_or_default() else {
+        let added = turns.len() as i64 - recorded as i64;
+        return Err(format!("{added} turns recorded, expected one"));
+    };
+    let found = (
+        &turn.cause,
+        turn.verdict,
+        turn.writes.len(),
+        turn.released.len(),
+    );
+    if found != (&Cause::Deliver(ticket), expected, 0, 0) {
+        return Err(format!("recorded {found:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn the_refusal_check_requires_one_new_turn_with_the_capabilitys_ticket() {
+    let delivered = |ticket| Turn {
+        index: 1,
+        cause: Cause::Deliver(ticket),
+        reads: vec![],
+        writes: vec![],
+        verdict: Verdict::StaleGeneration,
+        released: vec![],
+        cancelled: vec![],
+        url: "/".into(),
+        arrival: None,
+    };
+    let open = Turn {
+        index: 0,
+        cause: Cause::Open("/".into()),
+        verdict: Verdict::Accepted,
+        ..delivered(0)
+    };
+    let check = |turns: &[Turn]| one_refused_delivery(turns, 1, 7, Verdict::StaleGeneration);
+    assert_eq!(check(&[open.clone(), delivered(7)]), Ok(()));
+    // Seeds: a recorder that records another ticket's delivery, one that records the refusal
+    // twice, and one that records nothing new after an earlier refusal of the same ticket.
+    let other = check(&[open.clone(), delivered(8)]);
+    let twice = check(&[open.clone(), delivered(7), delivered(7)]);
+    let none = one_refused_delivery(&[open, delivered(7)], 2, 7, Verdict::StaleGeneration);
+    for (seed, refused) in [("another ticket", other), ("twice", twice), ("none", none)] {
+        assert!(refused.is_err(), "the {seed} seed passed");
     }
 }
 

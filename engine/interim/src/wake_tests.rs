@@ -587,3 +587,60 @@ fn delivered_product_plans_report_clock_selection() {
         println!("{app}: never_wakes={expected}; {reason}");
     }
 }
+
+const WAKE_SEND: &str = r#"shape Answer
+  value: number
+source write() as shape Answer
+  url "https://door.example/write"
+  method "POST"
+component App
+  mutation saved as shape Answer
+  action pull
+    send saved = write()
+  view
+    text "wake"
+"#;
+
+/// A session that selects requests and no clock inputs boots without the runner's fulfilment
+/// driver; a lent clock installs its reply entry's, so a module wake that then expires fails
+/// its send in a commit. Without the lend the expiry commits nothing and the send stays held.
+#[test]
+fn a_lent_clock_installs_the_reply_entrys_driver_for_an_expired_wake() {
+    use exact_plan::{builder::PlanBuilder, generated::ActionsId};
+    let plan = contract::compile(WAKE_SEND).unwrap();
+    let pull = (plan.actions.iter())
+        .position(|row| plan.str(row.name) == "pull")
+        .unwrap();
+    let mut builder = PlanBuilder::from_plan(plan);
+    let wake = ("fixture", "@fixture/wake");
+    builder.module_event(wake, "pull", ActionsId(pull as u32), "wake", 1, 1000);
+    let bytes = builder.finish().unwrap().encode();
+    let expire = |lend: bool| {
+        let platform = Box::new(PlatformMeasure);
+        let mut engine =
+            Interim::from_plan_inputs::<false>(&bytes, 7, platform, DEFAULT_VIEWPORT, Links::ALL)
+                .unwrap();
+        engine.open("/").unwrap();
+        if lend {
+            assert_eq!(engine.live_clock(Box::new(|| 0.)), Verdict::Accepted);
+        }
+        let runner = engine.runner.as_mut().unwrap();
+        let how = exact_runner::WakeHow::default();
+        runner.raise_wake("fixture", "pull", "[]", how).unwrap();
+        assert!(runner.advance_timed(0.).error.is_none());
+        let [send]: [RequestOut; 1] = runner.take_requests().try_into().expect("the wake's send");
+        let (receipts, error) = runner.expire_wake();
+        assert!(error.is_none(), "{error:?}");
+        (receipts.len(), runner.holds(send.ticket))
+    };
+    assert_eq!(
+        expire(true),
+        (1, false),
+        "the lent clock's driver fails the send"
+    );
+    assert_eq!(
+        expire(false),
+        (0, true),
+        "no driver: the expiry lands nothing"
+    );
+}

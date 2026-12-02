@@ -1,6 +1,6 @@
 // The smallest app's session: Hello's plan, measured by a styled platform and constructed
 // through `Interim::from_styled_plan_selected` over a registry filled at run time, then
-// opened and driven through the session surface.
+// opened, lent a live clock and driven through the session surface.
 use exact_engine_api::*;
 use exact_engine_interim::{Interim, Linked, Links, ReplyEntry, SelectedLinks};
 use exact_engine_interim::{DEFAULT_VIEWPORT, WALK};
@@ -44,6 +44,8 @@ fn run(links: Links, reply: Option<ReplyEntry<exact_engine_interim::Declared>>) 
         Interim::from_styled_plan_selected::<false>(&plan, 7, platform, DEFAULT_VIEWPORT, selected);
     let mut engine = engine.unwrap();
     engine.open("/").unwrap();
+    // A device session exports the live clock, so its archive links what lending one reaches.
+    assert_eq!(engine.live_clock(Box::new(|| 0.0)), Verdict::Accepted);
     while let Some(revision) = engine.take_revision().unwrap() {
         let h = revision.header;
         let ack = Acknowledgement::new(h.session, h.revision, h.generation);
