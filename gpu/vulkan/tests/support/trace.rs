@@ -171,7 +171,7 @@ pub(super) fn injected() {
 }
 
 /// Where a probe has a batch's native pipeline calls run, in place of the executor's own
-/// choice: the first on the calling thread and each other on a thread made for it.
+/// choice: the first on the calling thread and each other on a kept thread.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Threads {
@@ -181,6 +181,9 @@ pub(super) struct Threads {
     /// The threads are made once and each makes every pipeline that falls to it in turn. The
     /// batch is then a frame's whole run of pipelines, so its threads are kept for the run.
     pub kept: bool,
+    /// The first call of each run of `most` is made on the calling thread and each other
+    /// on a thread made for it, which is ended with its call.
+    pub here: bool,
 }
 
 #[cfg(test)]
@@ -234,10 +237,12 @@ impl Threads {
             }
             let mut made = Vec::new();
             for wave in (0..count).collect::<Vec<_>>().chunks(most) {
+                let (here, wave) = wave.split_at(usize::from(self.here));
                 let threads: Vec<_> = wave
                     .iter()
                     .map(|&i| thread().spawn_scoped(scope, move || make(i)).unwrap())
                     .collect();
+                made.extend(here.iter().map(|&i| make(i)));
                 made.extend(threads.into_iter().map(|thread| thread.join().unwrap()));
             }
             made
@@ -267,11 +272,8 @@ pub(super) struct Trace {
     /// Where a probe has the native pipeline calls run; unset, where the executor has them.
     #[cfg(test)]
     pub threads: Option<Threads>,
-    /// What a probe's kept threads each make a warming pipeline from before the frame's.
-    #[cfg(all(test, feature = "corpus"))]
-    pub warm: Option<std::rc::Rc<crate::resources::probe::Kit>>,
     /// The time a probe's kept threads took to start and warm, inside its submissions.
-    #[cfg(all(test, feature = "corpus"))]
+    #[cfg(test)]
     pub warming: std::time::Duration,
     /// Shader modules a probe made afresh for a pipeline, and set layouts it made unqueried.
     #[cfg(all(test, feature = "corpus"))]
@@ -309,9 +311,7 @@ impl Default for Trace {
             no_cache: false,
             #[cfg(test)]
             threads: None,
-            #[cfg(all(test, feature = "corpus"))]
-            warm: None,
-            #[cfg(all(test, feature = "corpus"))]
+            #[cfg(test)]
             warming: std::time::Duration::ZERO,
             #[cfg(all(test, feature = "corpus"))]
             fresh_modules: 0,

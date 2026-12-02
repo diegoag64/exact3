@@ -5,11 +5,15 @@ use crate::{
 };
 use ash::vk;
 use ash::vk::PipelineCreationFeedbackFlags as FeedbackFlags;
-use std::ffi::CString;
+use std::{ffi::CString, sync::Arc};
 
 #[cfg(all(test, feature = "corpus"))]
 #[path = "../tests/support/probe_pipeline.rs"]
 pub(crate) mod probe;
+mod warm;
+pub(super) use warm::Launch;
+#[cfg(all(test, feature = "corpus"))]
+pub(super) use warm::RUN;
 
 pub(super) type Objects = BTreeMap<(u32, u32), Object>;
 
@@ -388,9 +392,10 @@ impl Pipeline {
 /// LLP 1187 §3: independent pipelines compile together, at most this many at once.
 const PIPELINE_BATCH: usize = 8;
 
-/// A pipeline's create record as plain data, which any thread assembles and compiles.
-struct Prepared<'a> {
-    desc: &'a PipelineDesc,
+/// A pipeline's create record as plain data of its own, which any thread assembles and
+/// compiles: it borrows nothing of the frame or the device.
+struct Prepared {
+    desc: PipelineDesc,
     stages: Vec<(vk::ShaderStageFlags, vk::ShaderModule, CString)>,
     layout: vk::PipelineLayout,
     pass: Option<vk::RenderPass>,
@@ -405,19 +410,21 @@ struct Prepared<'a> {
 }
 
 /// A prepared pipeline that waits for the pipelines beside it.
-struct Pending<'a> {
+struct Pending {
     command: u32,
     id: u32,
-    job: Prepared<'a>,
+    job: Prepared,
     layout: Rc<PipelineLayout>,
     minimums: BTreeMap<(u32, u32), u64>,
+    /// Whether a target's blend reads the pass's blend constant.
+    constant: bool,
 }
 
-impl<'a> Prepared<'a> {
+impl Prepared {
     /// The record, and the least binding sizes its entries reflect.
     fn new(
         frame: &Frame,
-        desc: &'a PipelineDesc,
+        desc: &PipelineDesc,
         shader: &Shader,
         layout: vk::PipelineLayout,
         pass: Option<vk::RenderPass>,
@@ -447,7 +454,7 @@ impl<'a> Prepared<'a> {
         #[cfg(all(test, feature = "corpus"))]
         let fresh = probe::words(&stages, shader);
         let prepared = Self {
-            desc,
+            desc: desc.clone(),
             stages,
             layout,
             pass,
@@ -466,7 +473,7 @@ impl<'a> Prepared<'a> {
     }
 
     /// The pipeline, and what the driver reported of its creation.
-    fn compile<'d>(&self, compiler: ffi::Compiler<'d>, dealt: ffi::Dealt) -> Compiled<'d> {
+    fn compile(&self, compiler: &Arc<ffi::Compiler>, dealt: ffi::Dealt) -> Compiled {
         #[cfg(test)]
         let _returned = compiler.turn(dealt.turn);
         #[cfg(test)]
@@ -494,7 +501,7 @@ impl<'a> Prepared<'a> {
         &self,
         create: impl FnOnce(vk::GraphicsPipelineCreateInfo<'_>, &[vk::Format]) -> T,
     ) -> (T, Feedback) {
-        let desc = self.desc;
+        let desc = &self.desc;
         let stages: Vec<_> = self
             .stages
             .iter()
@@ -645,7 +652,7 @@ impl<'a> Prepared<'a> {
 }
 
 /// A pipeline or the failure of its creation, and what the driver reported of it.
-type Compiled<'d> = (Result<ffi::Made<'d>, ffi::Error>, Feedback);
+type Compiled = (Result<ffi::Made, ffi::Error>, Feedback);
 
 /// What the driver reported of one pipeline's creation, where the profile has it report.
 #[derive(Clone, Copy, Default)]
@@ -707,6 +714,7 @@ impl VulkanDevice {
             if !(waits || matches!(c, CreateBakedShaderModule(..))) {
                 finish_pipelines(
                     cx,
+                    &mut self.launch,
                     &mut self.counters,
                     &mut self.cache,
                     &mut pending,
@@ -777,6 +785,7 @@ impl VulkanDevice {
                             job,
                             layout,
                             minimums,
+                            constant: reads_constant(d),
                         }),
                         // The pipelines already asked for are finished before this one fails,
                         // and a device this one lost is lost behind an earlier failure too.
@@ -784,6 +793,7 @@ impl VulkanDevice {
                             let lost = e.lost();
                             finish_pipelines(
                                 cx,
+                                &mut self.launch,
                                 &mut self.counters,
                                 &mut self.cache,
                                 &mut pending,
@@ -804,6 +814,7 @@ impl VulkanDevice {
                     if pending.len() == PIPELINE_BATCH {
                         finish_pipelines(
                             cx,
+                            &mut self.launch,
                             &mut self.counters,
                             &mut self.cache,
                             &mut pending,
@@ -819,6 +830,7 @@ impl VulkanDevice {
         }
         finish_pipelines(
             &self.cx,
+            &mut self.launch,
             &mut self.counters,
             &mut self.cache,
             &mut pending,
@@ -844,91 +856,102 @@ fn panicked() -> ffi::Error {
 }
 
 /// Compiles the waiting pipelines together and stages them in command order: the first on the
-/// calling thread and each other on a thread of its own, or on the calling thread when its
-/// thread cannot start. Every pipeline is finished whatever its neighbours do. Each comes back
-/// as a pipeline the device owns, released if the batch fails, or as a failure at its command,
-/// which a panic is too. The earliest failure is the one reported, and a lost device is
-/// reported beside it.
+/// calling thread and each other on a kept thread, or on the calling thread where no kept
+/// thread has begun it. Only a device whose registered shaders hold a run of vertex entries,
+/// and whose saved cache did not load, keeps threads; any other makes the whole batch on the
+/// calling thread. Every pipeline is finished whatever its neighbours do, and every one has
+/// ended when this returns. Each comes back as a pipeline the device owns, released if the
+/// batch fails, or as a failure at its command, which a panic is too. The earliest failure
+/// is the one reported, and a lost device is reported beside it.
 fn finish_pipelines(
     cx: &Rc<ffi::Context>,
+    launch: &mut Launch,
     counters: &mut Counters,
     report: &mut PipelineCacheReport,
-    pending: &mut Vec<Pending<'_>>,
+    pending: &mut Vec<Pending>,
     staged: &mut Objects,
 ) -> Result<(), Unstaged> {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
+    // A batch of none, as before each object that is no pipeline, asks nothing of any thread.
+    if pending.is_empty() {
+        return Ok(());
+    }
     let jobs = std::mem::take(pending);
     // What a test deals a pipeline's creation is dealt in command order here.
     let dealt: Vec<_> = jobs.iter().map(|_| cx.deal_pipeline()).collect();
     let compiler = cx.compiler();
-    let here = |job: &Prepared<'_>, dealt| {
-        let made = catch_unwind(AssertUnwindSafe(|| job.compile(compiler, dealt)));
-        made.unwrap_or_else(|_| (Err(panicked()), Feedback::default()))
-    };
     // A probe's setting has the batch's native calls run where it says, in place of below.
     #[cfg(test)]
-    let probed = cx.trace.borrow().threads;
-    let made: Vec<Compiled<'_>> = std::thread::scope(|scope| {
-        #[cfg(all(test, feature = "corpus"))]
-        if jobs.iter().any(|p| !p.job.fresh.is_empty()) {
-            return probe::afresh(cx, probed, &jobs, compiler, &dealt);
-        }
-        #[cfg(test)]
-        if let Some(threads) = probed {
-            let work: Vec<_> = jobs.iter().map(|p| &p.job).collect();
-            let spawned = || cx.spawn_fault().expect("a probe is dealt no refusal");
-            #[cfg(all(test, feature = "corpus"))]
-            let kit = cx.trace.borrow().warm.clone();
-            #[cfg(all(test, feature = "corpus"))]
-            let job = kit.as_ref().map(|kit| kit.job());
-            #[cfg(all(test, feature = "corpus"))]
-            let warm = job.as_ref().map(|job| move || job.warm(compiler));
-            #[cfg(all(test, feature = "corpus"))]
-            let warm = warm.as_ref().map(|warm| warm as &(dyn Fn() + Sync));
-            #[cfg(not(feature = "corpus"))]
-            let warm = None;
-            let (made, warming) = threads.run(work.len(), spawned, warm, &|i| {
-                work[i].compile(compiler, dealt[i])
-            });
-            #[cfg(all(test, feature = "corpus"))]
-            {
-                cx.trace.borrow_mut().warming += warming;
+    let probed = probe_made(cx, launch, &jobs, &compiler, &dealt);
+    #[cfg(not(test))]
+    let probed = None;
+    let (jobs, made): (Vec<Pending>, Vec<Compiled>) = match probed {
+        Some(made) => (jobs, made),
+        None => {
+            // A device that keeps threads and finds none, after one could not start, asks
+            // again.
+            if jobs.len() > 1 {
+                launch.keep(cx, report.loaded);
             }
-            #[cfg(not(feature = "corpus"))]
-            let _ = warming;
-            return made;
-        }
-        let mut work = jobs.iter().map(|p| &p.job).zip(dealt);
-        let first = work.next();
-        let rest: Vec<_> = work
-            .map(|(job, dealt)| {
-                let thread = std::thread::Builder::new().name("exact-gpu-pipeline".into());
-                let started = cx.spawn_fault().and_then(|()| {
-                    thread.spawn_scoped(scope, move || job.compile(compiler, dealt))
-                });
-                started.map_err(|_| (job, dealt))
-            })
-            .collect();
-        let first = first.map(|(job, dealt)| here(job, dealt));
-        let rest = rest.into_iter().map(|started| match started {
-            Ok(thread) => {
-                let made = thread.join();
-                made.unwrap_or_else(|_| (Err(panicked()), Feedback::default()))
+            let (said, hears) = std::sync::mpsc::channel();
+            let mut waiting = Vec::with_capacity(jobs.len());
+            let mut tasks = Vec::with_capacity(jobs.len());
+            for (at, (p, dealt)) in jobs.into_iter().zip(dealt).enumerate() {
+                let (job, compiler, said) = (p.job, compiler.clone(), said.clone());
+                waiting.push((p.command, p.id, p.layout, p.minimums, p.constant));
+                tasks.push(Box::new(move || {
+                    let made = job.compile(&compiler, dealt);
+                    // A batch that no longer listens releases the pipeline here.
+                    let _ = said.send((at, made));
+                }) as crate::kept::Task);
             }
-            Err((job, dealt)) => here(job, dealt),
-        });
-        first.into_iter().chain(rest).collect()
-    });
+            drop(said);
+            launch.kept.run(tasks);
+            // A compilation that panicked said nothing.
+            let mut made: Vec<Option<Compiled>> = waiting.iter().map(|_| None).collect();
+            for (at, compiled) in hears.try_iter() {
+                made[at] = Some(compiled);
+            }
+            return stage_made(cx, counters, report, staged, waiting, made);
+        }
+    };
+    let waiting = jobs
+        .into_iter()
+        .map(|p| (p.command, p.id, p.layout, p.minimums, p.constant))
+        .collect();
+    let made = made.into_iter().map(Some).collect();
+    stage_made(cx, counters, report, staged, waiting, made)
+}
+
+/// A waiting pipeline without its job: its command, its handle's index, its layout, its
+/// least binding sizes and whether it reads the blend constant.
+type Waiting = (
+    u32,
+    u32,
+    Rc<PipelineLayout>,
+    BTreeMap<(u32, u32), u64>,
+    bool,
+);
+
+/// Stages what a batch made, in command order, or names its earliest failure.
+fn stage_made(
+    cx: &Rc<ffi::Context>,
+    counters: &mut Counters,
+    report: &mut PipelineCacheReport,
+    staged: &mut Objects,
+    waiting: Vec<Waiting>,
+    made: Vec<Option<Compiled>>,
+) -> Result<(), Unstaged> {
     let mut failure: Option<Unstaged> = None;
     let mut lost = false;
-    for (p, (made, read)) in jobs.into_iter().zip(made) {
+    for ((command, id, layout, minimums, constant), made) in waiting.into_iter().zip(made) {
+        let (made, read) = made.unwrap_or_else(|| (Err(panicked()), Feedback::default()));
         match made {
             Ok(made) => {
                 let pipeline = Pipeline {
                     raw: cx.own_pipeline(made),
-                    layout: p.layout,
-                    minimums: p.minimums,
-                    constant: reads_constant(p.job.desc),
+                    layout,
+                    minimums,
+                    constant,
                 };
                 counters.pipelines(1);
                 counters.resources(1);
@@ -936,13 +959,13 @@ fn finish_pipelines(
                 report.reported += u64::from(read.reported);
                 report.hits += u64::from(read.whole);
                 report.stage_hits += u64::from(read.stages);
-                let key = (Kind::RenderPipeline as u32, p.id);
+                let key = (Kind::RenderPipeline as u32, id);
                 staged.insert(key, Object::RenderPipeline(Rc::new(pipeline)));
             }
             Err(error) => {
                 lost |= error.lost();
                 failure.get_or_insert(Unstaged {
-                    command: p.command,
+                    command,
                     error,
                     lost: false,
                 });
@@ -957,4 +980,32 @@ fn finish_pipelines(
         Some(failed) => Err(Unstaged { lost, ..failed }),
         None => Ok(()),
     }
+}
+
+/// What a batch made where a probe's setting says its native calls run, or nothing where no
+/// setting is in force and the executor has them.
+#[cfg(test)]
+fn probe_made(
+    cx: &Rc<ffi::Context>,
+    launch: &Launch,
+    jobs: &[Pending],
+    compiler: &Arc<ffi::Compiler>,
+    dealt: &[ffi::Dealt],
+) -> Option<Vec<Compiled>> {
+    let probed = cx.trace.borrow().threads;
+    #[cfg(feature = "corpus")]
+    if jobs.iter().any(|p| !p.job.fresh.is_empty()) {
+        return Some(probe::afresh(cx, probed, jobs, compiler, dealt));
+    }
+    let threads = probed?;
+    let spawned = || cx.spawn_fault().expect("a probe is dealt no refusal");
+    let job = launch.kit.as_ref().map(warm::Kit::job);
+    let warm = job.as_ref().map(|job| move || job.warm(compiler));
+    let warm = warm.as_ref().map(|warm| warm as &(dyn Fn() + Sync));
+    let jobs: Vec<&Prepared> = jobs.iter().map(|p| &p.job).collect();
+    let (made, warming) = threads.run(jobs.len(), spawned, warm, &|i| {
+        jobs[i].compile(compiler, dealt[i])
+    });
+    cx.trace.borrow_mut().warming += warming;
+    Some(made)
 }

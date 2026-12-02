@@ -825,12 +825,38 @@ fn both_vulkan_executors_report_the_same_adapter_identity() {
 mod draw_states;
 #[path = "launch_tests.rs"]
 mod launch_tests;
+#[path = "pool_tests.rs"]
+mod pool_tests;
 
 fn draw_state_shader() -> (&'static str, BakedVulkanShader) {
     let found = baked()
         .into_iter()
         .find(|(wgsl, _)| *wgsl == draw_states::SHADER);
     found.expect("the build bakes the draw-state shader")
+}
+
+/// Registers the draw-state shader and then others of the corpus, one at a time, until the
+/// device's shaders hold a run of vertex entries, as a launch manifest's do: such a device
+/// expects a run of pipelines (LLP 1187 §9). A shader a restricted device refuses is passed
+/// over.
+fn register_run(d: &mut VulkanDevice) {
+    let first = draw_state_shader().1;
+    let others = baked().into_iter().map(|(_, shader)| shader);
+    let mut entries = 0;
+    for shader in std::iter::once(first.clone()).chain(others.filter(|s| *s != first)) {
+        if entries >= crate::resources::RUN {
+            break;
+        }
+        let vertex = shader.reflection.entries.iter();
+        let vertex = vertex.filter(|e| e.stage == Stages::Vertex).count();
+        if d.register(vec![shader]).is_ok() {
+            entries += vertex;
+        }
+    }
+    assert!(
+        entries >= crate::resources::RUN,
+        "the corpus holds {entries} vertex entries, no run"
+    );
 }
 
 /// A draw after each change of pipeline, group, vertex slice and index slice paints what the

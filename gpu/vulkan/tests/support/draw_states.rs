@@ -30,8 +30,22 @@ pub const SPARSE: u32 = 1;
 pub const GROUPS: [[u32; 2]; 2] = [[0, 1], [2, 3]];
 pub const SMALL: [u32; 2] = [4, 5];
 
+thread_local! {
+    /// The generation the frames made on this thread name in their handles.
+    static GENERATION: std::cell::Cell<u32> = const { std::cell::Cell::new(1) };
+}
+
 fn h<K>(index: u32) -> Handle<K> {
-    Handle::new(index, 1)
+    Handle::new(index, GENERATION.get())
+}
+
+/// A launch frame whose handles name a later generation, for a device that has recovered.
+#[allow(dead_code)]
+pub fn launch_in(generation: u32, pipelines: u32) -> Frame {
+    GENERATION.set(generation);
+    let frame = launch(pipelines);
+    GENERATION.set(1);
+    frame
 }
 
 pub fn pipeline(index: u32) -> Command {

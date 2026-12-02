@@ -139,6 +139,8 @@ fn a_phone_is_given_no_test_that_injects_a_fault() {
         "corpus::launch_tests::a_warm_launch_counts_the_pipelines_the_cache_served_whole",
         "corpus::exact_corpus_on_the_same_adapter",
         "lifetimes::a_slow_oldest_frame_is_waited_for",
+        "kept::tests::the_end_drops_what_waits_and_joins_what_runs",
+        "corpus::pool_tests::a_run_makes_the_threads_once_and_a_loaded_cache_makes_none",
     ];
     // An executable's `--list`: each test's name, then their count.
     let names = || plain[..1].iter().chain(&injected).chain(&plain[1..]);
@@ -146,7 +148,27 @@ fn a_phone_is_given_no_test_that_injects_a_fault() {
     list += &format!("\n{} tests, 0 benchmarks\n", names().count());
     assert_eq!(listed(&list, None), plain);
     assert_eq!(listed(&list, Some("launch_tests")), plain[..1]);
-    assert_eq!(listed(&list, Some("lifetimes::")), plain[2..]);
+    assert_eq!(listed(&list, Some("lifetimes::")), plain[2..3]);
+    // The compile threads' tests that are dealt a panic, a start refused, a loss as a thread
+    // warms or a wait that runs out are of the list by name, and a run filtered to their
+    // modules gives a phone only the tests that are dealt nothing.
+    let dealt = [
+        "kept::tests::a_task_that_panics_on_a_kept_thread_does_not_take_the_threads_with_it",
+        "kept::tests::a_thread_that_cannot_start_leaves_its_batch_to_the_asking_thread",
+        "kept::tests::a_start_refused_ahead_of_a_batch_leaves_the_next_batch_to_the_asking_thread",
+        "kept::tests::an_end_by_a_deadline_leaves_a_thread_inside_its_task_for_a_later_end_to_join",
+        "corpus::launch_tests::a_thread_that_cannot_start_leaves_its_pipeline_to_the_calling_thread",
+        "corpus::pool_tests::a_device_lost_as_it_warms_its_asking_thread_does_not_open",
+        "corpus::pool_tests::a_device_lost_in_a_kept_thread_s_warming_call_is_reported_once",
+        "corpus::pool_tests::a_kept_thread_held_in_its_task_past_the_bound_holds_neither_a_loss_nor_a_drop",
+        "corpus::pool_tests::a_lost_device_keeps_no_thread_and_its_replacement_warms_anew",
+        "corpus::pool_tests::a_warming_pipeline_refused_under_a_restricted_profile_leaves_the_device_whole_and_its_threads_cold",
+    ];
+    for name in dealt {
+        assert!(injected.contains(&name), "a phone is given {name}");
+    }
+    assert_eq!(listed(&list, Some("kept::")), plain[3..4]);
+    assert_eq!(listed(&list, Some("pool_tests")), plain[4..]);
     // Nor is a seed, whatever it plants: it hands the driver the executor's own wrong work.
     let seed = "lifetimes::seeded_early_reuse_crosses_the_completion_bound";
     let seeded = format!("{seed}: test\n{list}");
@@ -315,12 +337,34 @@ fn a_phone_that_stays_hot_ends_the_reading_by_name() {
     assert!(!record.contains("launch\t"), "{record}");
 }
 
-/// What `android-reading launch` printed on each phone, whole: every `submit` and `call` row
-/// and every summary line of its 87 processes (`launch-adreno-722.txt`, `launch-pixel-5.txt`).
-const LAUNCHES: [(&str, &str); 2] = [
-    ("Adreno 722", include_str!("../launch-adreno-722.txt")),
-    ("Pixel 5", include_str!("../launch-pixel-5.txt")),
+/// What `android-reading launch` printed on each phone, whole, a file for each sitting: every
+/// `submit` and `call` row and every summary line. The first sitting ran 87 processes
+/// (`launch-adreno-722.txt`, `launch-pixel-5.txt`); the three after it ran those and 33 more.
+const LAUNCHES: [(&str, [&str; 4]); 2] = [
+    (
+        "Adreno 722",
+        [
+            include_str!("../launch-adreno-722.txt"),
+            include_str!("../launch-adreno-722-2.txt"),
+            include_str!("../launch-adreno-722-3.txt"),
+            include_str!("../launch-adreno-722-4.txt"),
+        ],
+    ),
+    (
+        "Pixel 5",
+        [
+            include_str!("../launch-pixel-5.txt"),
+            include_str!("../launch-pixel-5-2.txt"),
+            include_str!("../launch-pixel-5-3.txt"),
+            include_str!("../launch-pixel-5-4.txt"),
+        ],
+    ),
 ];
+
+/// What the probes `android-reading launch` now runs printed on the Linux software driver,
+/// in the release build: four rounds of each launch setting over three fixtures and of each
+/// pipeline setting, every process with its `whole` row.
+const SOFTWARE: &str = include_str!("../launch-software.txt");
 
 /// One process of the launch probe: its `submit` row, the native time it summed, and its
 /// `call` rows.
@@ -329,6 +373,9 @@ struct Process<'a> {
     elapsed: &'a str,
     native: Option<&'a str>,
     calls: Vec<Call<'a>>,
+    /// Its `whole` row: the time from just before its device was created to the frame's
+    /// commit, and the device creation's own.
+    whole: Option<(&'a str, &'a str)>,
 }
 
 struct Call<'a> {
@@ -346,12 +393,21 @@ fn micros(ms: &str) -> u64 {
     whole.parse::<u64>().unwrap() * 1000 + part.parse::<u64>().unwrap()
 }
 
-/// The median in milliseconds, exact: two middle readings can give half a microsecond.
-fn median(mut micros: Vec<u64>) -> String {
+/// Twice the median, which is whole: two middle readings can give half a microsecond.
+fn twice(mut micros: Vec<u64>) -> u64 {
     micros.sort_unstable();
-    let twice = micros[(micros.len() - 1) / 2] + micros[micros.len() / 2];
+    micros[(micros.len() - 1) / 2] + micros[micros.len() / 2]
+}
+
+/// The median in milliseconds, exact.
+fn median(micros: Vec<u64>) -> String {
+    let twice = twice(micros);
     let half = if twice % 2 == 1 { "5" } else { "" };
     format!("{}.{:03}{half}", twice / 2000, twice / 2 % 1000)
+}
+
+fn ms(micros: u64) -> String {
+    format!("{}.{:03}", micros / 1000, micros % 1000)
 }
 
 fn processes(rows: &str) -> Vec<Process<'_>> {
@@ -365,9 +421,18 @@ fn processes(rows: &str) -> Vec<Process<'_>> {
                 elapsed: fields[2],
                 native: None,
                 calls: vec![],
+                whole: None,
             });
+        } else if fields[0] == "whole" {
+            let process = all.last_mut().unwrap();
+            assert_eq!(process.reading, fields[1]);
+            process.whole = Some((fields[2], fields[3]));
         } else if fields[0] == "call" {
             let process = all.last_mut().unwrap();
+            // A process of two timed submissions prints its calls under both their names.
+            if fields[1].contains('+') {
+                continue;
+            }
             assert_eq!(process.reading, fields[1]);
             process.calls.push(Call {
                 micros: micros(fields[3]),
@@ -481,12 +546,150 @@ fn native_calls(all: &[Process<'_>]) -> String {
     table
 }
 
+/// The README's table of a subject over every sitting of a phone, a row for each setting in
+/// the order it was first read: the processes that read it, the median, the least and the
+/// most of their elapsed times, that median over the reference's, and the median of each
+/// sitting, `-` where a sitting did not read the setting.
+fn sittings(all: &[Vec<Process<'_>>], subject: &str) -> String {
+    let mut seen = vec![];
+    for setting in all.iter().flat_map(|sitting| settings(sitting, subject)) {
+        if !seen.contains(&setting) {
+            seen.push(setting);
+        }
+    }
+    let read = |sitting: &[Process<'_>], setting: &str| -> Vec<u64> {
+        let of = under(sitting, subject, setting);
+        of.iter().map(|p| micros(p.elapsed)).collect()
+    };
+    let over = |setting: &str| -> Vec<u64> { all.iter().flat_map(|s| read(s, setting)).collect() };
+    let reference = twice(over("reference"));
+    let mut table = format!(
+        "| `{subject}` under | Read | Median | Least | Most | Of the reference | Sitting 1 | 2 | 3 | 4 |\n"
+    );
+    table += "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n";
+    for setting in seen {
+        let every = over(setting);
+        // To the nearest hundredth.
+        let share = (200 * twice(every.clone()) + reference) / (2 * reference);
+        let each = all.iter().map(|sitting| match read(sitting, setting) {
+            none if none.is_empty() => "-".to_owned(),
+            read => median(read),
+        });
+        table += &format!(
+            "| `{setting}` | {} | {} | {} | {} | {}.{:02} | {} |\n",
+            every.len(),
+            median(every.clone()),
+            ms(*every.iter().min().unwrap()),
+            ms(*every.iter().max().unwrap()),
+            share / 100,
+            share % 100,
+            each.collect::<Vec<_>>().join(" | ")
+        );
+    }
+    table
+}
+
+/// The README's table of a subject read over both spans, a row for each setting whose
+/// processes printed a `whole` row: how many did; the submission's median and, in brackets,
+/// its least and most; the same from just before the device was created to the frame's
+/// commit; and the device creation's own median.
+fn spans(all: &[Process<'_>], subject: &str) -> String {
+    let mut table = format!(
+        "| `{subject}` under | Read | The submission | From the device's creation | The device's creation |\n"
+    );
+    table += "| --- | --- | --- | --- | --- |\n";
+    let within = |read: Vec<u64>| {
+        let (least, most) = (*read.iter().min().unwrap(), *read.iter().max().unwrap());
+        format!("{} ({} to {})", median(read), ms(least), ms(most))
+    };
+    for setting in settings(all, subject) {
+        let of = under(all, subject, setting);
+        let whole: Vec<_> = of.iter().filter_map(|p| p.whole).collect();
+        if whole.is_empty() {
+            continue;
+        }
+        assert_eq!(whole.len(), of.len(), "{subject} {setting}");
+        table += &format!(
+            "| `{setting}` | {} | {} | {} | {} |\n",
+            of.len(),
+            within(of.iter().map(|p| micros(p.elapsed)).collect()),
+            within(whole.iter().map(|w| micros(w.0)).collect()),
+            median(whole.iter().map(|w| micros(w.1)).collect()),
+        );
+    }
+    table
+}
+
+/// The README's tables over the four sittings of each phone are what the sittings' rows
+/// give, cell for cell, and each number stated of them is the rows' own.
+fn the_sittings_are_the_phones_rows(readme: &str) {
+    let [adreno, pixel] = LAUNCHES.map(|(phone, files)| {
+        let all = files.map(processes);
+        assert_eq!(all.each_ref().map(Vec::len), [87, 126, 126, 126], "{phone}");
+        // A phone's rows were printed before any probe printed a `whole` row.
+        assert!(all.iter().flatten().all(|p| p.whole.is_none()), "{phone}");
+        for table in [sittings(&all, "launch"), sittings(&all, "p0")] {
+            assert!(
+                readme.contains(&table),
+                "{phone}: the README lacks\n{table}"
+            );
+        }
+        all
+    });
+    let over = |all: &[Vec<Process<'_>>; 4], subject: &str, setting: &str| {
+        let of = all.iter().flat_map(|s| under(s, subject, setting));
+        median(of.map(|p| micros(p.elapsed)).collect())
+    };
+    let stated = [
+        (over(&adreno, "launch", "reference"), "71.6855"),
+        (over(&adreno, "launch", "shipped"), "98.4205"),
+        (over(&adreno, "launch", "inline"), "90.203"),
+        (over(&adreno, "launch", "4,kept"), "70.881"),
+        (over(&adreno, "launch", "8,kept"), "78.963"),
+        (over(&adreno, "launch", "inline,warm"), "92.193"),
+        (over(&adreno, "launch", "8,kept,warm"), "60.002"),
+        (over(&adreno, "p0", "shipped"), "15.0915"),
+        (over(&adreno, "p0", "warm"), "6.675"),
+        (over(&adreno, "p0", "reference"), "5.3135"),
+        (over(&pixel, "launch", "reference"), "84.9375"),
+        (over(&pixel, "launch", "shipped"), "79.592"),
+        (over(&pixel, "launch", "inline"), "100.127"),
+        (over(&pixel, "launch", "4,kept"), "97.9975"),
+        (over(&pixel, "launch", "8,kept"), "70.3665"),
+        (over(&pixel, "launch", "inline,warm"), "97.283"),
+        (over(&pixel, "launch", "8,kept,warm"), "64.803"),
+        (over(&pixel, "p0", "shipped"), "6.7015"),
+        (over(&pixel, "p0", "warm"), "5.482"),
+        (over(&pixel, "p0", "reference"), "4.820"),
+    ];
+    for (read, said) in stated {
+        assert_eq!(read, said);
+        assert!(readme.contains(said), "the README states no {said}");
+    }
+}
+
+/// The README's table of both spans on the software driver is what that driver's rows give.
+fn the_spans_are_the_software_drivers_rows(readme: &str) {
+    let all = processes(SOFTWARE);
+    assert_eq!(all.len(), 72);
+    for table in [spans(&all, "launch"), spans(&all, "p0")] {
+        assert_eq!(
+            table.lines().count(),
+            if table.contains("`launch`") { 7 } else { 5 }
+        );
+        assert!(readme.contains(&table), "the README lacks\n{table}");
+    }
+}
+
 /// The README's three tables for each phone are what the phone's rows give, cell for cell,
-/// and each number its three statements rest on is the rows' own.
+/// and each number its three statements rest on is the rows' own. So are its tables over
+/// the four sittings of each phone and its table of both spans on the software driver.
 #[test]
 fn the_launch_tables_are_the_phones_rows() {
     let readme = include_str!("../README.md");
-    for (phone, rows) in LAUNCHES {
+    the_sittings_are_the_phones_rows(readme);
+    the_spans_are_the_software_drivers_rows(readme);
+    for (phone, [rows, ..]) in LAUNCHES {
         let all = processes(rows);
         assert_eq!(all.len(), 87, "{phone}");
         assert_eq!(all.iter().map(|p| p.calls.len()).sum::<usize>(), 1047);
@@ -501,7 +704,7 @@ fn the_launch_tables_are_the_phones_rows() {
             );
         }
     }
-    let [adreno, pixel] = LAUNCHES.map(|(_, rows)| processes(rows));
+    let [adreno, pixel] = LAUNCHES.map(|(_, [rows, ..])| processes(rows));
     let elapsed = |all: &[Process<'_>], subject: &str, setting: &str| {
         let of = under(all, subject, setting);
         median(of.iter().map(|p| micros(p.elapsed)).collect())
@@ -550,7 +753,7 @@ fn the_launch_tables_are_the_phones_rows() {
 #[test]
 #[should_panic(expected = "the README lacks")]
 fn seeded_changed_reading_is_refused_as_the_rows_table() {
-    let (phone, rows) = LAUNCHES[0];
+    let (phone, [rows, ..]) = LAUNCHES[0];
     let changed = rows.replacen(
         "submit\tlaunch inline\t83.089",
         "submit\tlaunch inline\t83.090",
@@ -561,5 +764,37 @@ fn seeded_changed_reading_is_refused_as_the_rows_table() {
     assert!(
         include_str!("../README.md").contains(&table),
         "{phone}: the README lacks\n{table}"
+    );
+}
+
+/// Rows with a nine written before the first reading after `key`.
+fn raised(rows: &str, key: &str) -> String {
+    let at = rows.find(key).expect("a row to change") + key.len();
+    format!("{}9{}", &rows[..at], &rows[at..])
+}
+
+/// A table that misstates one reading of a later sitting is not the four sittings'.
+#[test]
+#[should_panic(expected = "the README lacks")]
+fn seeded_changed_later_sitting_is_refused_as_the_sittings_table() {
+    let (phone, files) = LAUNCHES[1];
+    let changed = raised(files[2], "submit\tlaunch 8,kept,warm\t");
+    let all = [files[0], files[1], &changed, files[3]].map(processes);
+    let table = sittings(&all, "launch");
+    assert!(
+        include_str!("../README.md").contains(&table),
+        "{phone}: the README lacks\n{table}"
+    );
+}
+
+/// A table that misstates one launch read from its device's creation is not the rows'.
+#[test]
+#[should_panic(expected = "the README lacks")]
+fn seeded_changed_whole_row_is_refused_as_the_spans_table() {
+    let changed = raised(SOFTWARE, "whole\tlaunch shipped\t");
+    let table = spans(&processes(&changed), "launch");
+    assert!(
+        include_str!("../README.md").contains(&table),
+        "the README lacks\n{table}"
     );
 }

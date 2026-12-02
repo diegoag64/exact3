@@ -15,7 +15,7 @@ fn fails(error: vk::Result) -> Dealt {
 }
 
 /// A frame of three pipelines, which compile as one batch: the first on the calling thread
-/// and each other on a thread of its own.
+/// and each other on a kept thread, or on the calling thread where none has begun it.
 fn three() -> Frame {
     let (wgsl, shader) = draw_state_shader();
     rewrite(&draw_states::launch(3), &[(wgsl, shader)])
@@ -41,10 +41,18 @@ fn refused(replies: &[Reply], command: u32, reason: &str) {
     );
 }
 
-fn open(saved: Option<&[u8]>) -> VulkanDevice {
+/// A device with nothing registered, so a test deals it what it will before its shaders are.
+fn unregistered(saved: Option<&[u8]>) -> VulkanDevice {
     let validation = std::env::var_os("EXACT_VULKAN_VALIDATION").is_some();
-    let mut d = VulkanDevice::open_cached(Capabilities::default(), validation, saved).unwrap();
-    d.register(vec![draw_state_shader().1]).unwrap();
+    VulkanDevice::open_cached(Capabilities::default(), validation, saved).unwrap()
+}
+
+/// A device whose registered shaders hold a run of vertex entries, the draw-state shader
+/// among them: it keeps its compile threads, made as the shaders were registered, unless a
+/// saved cache loaded.
+fn open(saved: Option<&[u8]>) -> VulkanDevice {
+    let mut d = unregistered(saved);
+    register_run(&mut d);
     d
 }
 
@@ -242,35 +250,53 @@ fn a_saved_pipeline_cache_is_loaded_and_a_changed_one_is_named_and_ignored() {
     }
 }
 
-/// A thread that cannot start leaves its pipeline to the calling thread: the frame draws what
-/// it draws with every thread, and when a pipeline beside it fails, the frame is refused at
-/// that command and the driver keeps no pipeline.
+/// The threads that made a device's native pipeline calls from the `from`th on, none of them
+/// a warming call.
+fn made_on(vk: &VulkanDevice, from: usize) -> Vec<std::thread::ThreadId> {
+    let calls = vk.cx.pipeline_calls();
+    let calls = calls.iter().filter(|call| !call.warm).skip(from);
+    calls.map(|call| call.thread).collect()
+}
+
+/// A thread that cannot start leaves its batch to the calling thread, which makes each of its
+/// pipelines in a native call of its own: the frame draws what it draws with every thread,
+/// and when a pipeline beside it fails, the frame is refused at that command and the driver
+/// keeps no pipeline.
 #[test]
 fn a_thread_that_cannot_start_leaves_its_pipeline_to_the_calling_thread() {
+    let here = std::thread::current().id();
     let baked = three();
     let commands = creations(&baked);
     let mut plain = open(None);
     let expected = replay(&mut plain, SubmissionId(1), &baked);
-    assert_eq!(plain.cx.trace.borrow().spawns_asked, 2);
+    assert_eq!(plain.cx.trace.borrow().spawns_asked, 7);
 
-    // The second of the batch's two threads: the first may already hold its pipeline.
-    let mut vk = open(None);
+    // The second of the device's threads, refused as its shaders are registered: the first
+    // may already be warming. No other is asked for, and the first is ended.
+    let mut vk = unregistered(None);
     vk.cx.trace.borrow_mut().failed_spawns = vec![2];
+    register_run(&mut vk);
+    assert_eq!(vk.launch.kept.tally().read(), [1, 1, 1]);
     let error = vk::Result::ERROR_OUT_OF_HOST_MEMORY;
     vk.cx.trace.borrow_mut().pipelines = vec![(1, fails(error))];
     let before = (vk.cx.trace.borrow().created, vk.cx.trace.borrow().destroyed);
     let replies = submitted(&mut vk, 1, &baked);
     refused(&replies, commands[0].0, "ERROR_OUT_OF_HOST_MEMORY");
     {
+        // The frame's batch asked for no thread, and was dealt all three results.
         let trace = vk.cx.trace.borrow();
         assert_eq!((trace.spawns_asked, trace.pipelines_asked), (2, 3));
         assert_eq!(trace.created - before.0, trace.destroyed - before.1);
     }
+    // The two the first failed beside were made, here.
+    assert_eq!(made_on(&vk, 0), [here; 2]);
     assert_eq!(vk.cx.live_pipelines(), 0);
     assert!(vk.objects.is_empty() && vk.serial == 0);
 
-    // Every thread refused: all three compile on the calling thread.
-    vk.cx.trace.borrow_mut().failed_spawns = vec![3, 4];
+    // The next batch asks again. The third of its threads is refused, while the two before
+    // it are starting: all three pipelines compile on the calling thread, and the two
+    // threads are ended having been given none.
+    vk.cx.trace.borrow_mut().failed_spawns = vec![5];
     let replies = submitted(&mut vk, 2, &baked);
     assert!(
         replies.iter().any(|r| r.body == ReplyBody::Committed),
@@ -278,8 +304,12 @@ fn a_thread_that_cannot_start_leaves_its_pipeline_to_the_calling_thread() {
     );
     assert_eq!(
         (vk.cx.trace.borrow().spawns_asked, vk.cx.live_pipelines()),
-        (4, 3)
+        (5, 3)
     );
+    assert_eq!(made_on(&vk, 2), [here; 3]);
+    let tally = vk.launch.kept.tally();
+    let given = tally.given.load(std::sync::atomic::Ordering::Acquire);
+    assert_eq!((tally.read(), given), ([3, 3, 3], 0));
     let mut replies = replies;
     let deadline = Instant::now() + Duration::from_secs(30);
     while !replies
@@ -294,7 +324,7 @@ fn a_thread_that_cannot_start_leaves_its_pipeline_to_the_calling_thread() {
     assert_clean(plain, "three pipelines");
 }
 
-/// A compilation that panics, on a thread of its own or on the calling thread, is the frame's
+/// A compilation that panics, on a kept thread or on the calling thread, is the frame's
 /// refusal at its command, by name. The pipelines made beside it are released, and the same
 /// device then launches the frame.
 #[test]
@@ -303,7 +333,8 @@ fn a_compilation_that_panics_refuses_the_frame_at_its_command_and_keeps_nothing(
     let commands = creations(&baked);
     let mut vk = open(None);
     let mut asked = 0;
-    // The second and third compile on threads of their own, the first on the calling thread.
+    // The first compiles on the calling thread; the second and third on a kept thread, or
+    // on the calling thread where none has begun them.
     for panicking in [2, 3, 1] {
         let before = {
             let mut trace = vk.cx.trace.borrow_mut();

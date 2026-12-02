@@ -1,25 +1,37 @@
 //! Pipeline creation from several threads, and the pipeline cache's bytes.
 use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(test)]
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize};
 
 /// Creates pipelines from any thread. A device takes concurrent pipeline creation, and so
-/// does a pipeline cache made without the externally-synchronized flag.
-#[derive(Clone, Copy)]
-pub(crate) struct Compiler<'a> {
-    raw: &'a ash::Device,
+/// does a pipeline cache made without the externally-synchronized flag. It holds a copy of
+/// the device's entry points and no ownership of the device: every thread and every job
+/// that holds one is ended before the device is destroyed.
+pub(crate) struct Compiler {
+    raw: ash::Device,
     cache: vk::PipelineCache,
+    /// A warming call reported the device lost, on whichever thread made it.
+    lost: AtomicBool,
+    /// What a test deals warming calls in place of the driver's answer, by their number from
+    /// one, after the count of those begun; and the count of those that have returned.
     #[cfg(test)]
-    live: &'a AtomicI64,
+    warming: std::sync::Mutex<(u64, Vec<(u64, vk::Result)>)>,
     #[cfg(test)]
-    first: &'a AtomicBool,
+    warmed: AtomicU64,
+    /// A probe makes the frame's pipelines with no pipeline cache.
     #[cfg(test)]
-    nanos: &'a AtomicU64,
+    no_cache: AtomicBool,
+    /// Pipelines the driver has made and nothing has destroyed, counted on every thread: a
+    /// frame's, and the warming ones apart, which a kept thread makes at any time.
     #[cfg(test)]
-    calls: &'a Calls,
-    /// A probe's warming call: none of the frame's, and outside its summed time.
+    live: [AtomicI64; 2],
     #[cfg(test)]
-    warm: bool,
+    first: AtomicBool,
+    #[cfg(test)]
+    nanos: AtomicU64,
+    #[cfg(test)]
+    calls: Calls,
 }
 
 /// One native pipeline call, as a probe prints it.
@@ -116,16 +128,22 @@ impl Drop for Returned<'_> {
 /// A pipeline as the thread that created it returns it. It is destroyed with this value
 /// unless the device's thread takes it, so a batch that fails and a thread that panics leave
 /// no pipeline behind.
-pub(crate) struct Made<'a> {
+pub(crate) struct Made {
+    /// Null once the device's thread has taken the pipeline.
     raw: vk::Pipeline,
-    by: Compiler<'a>,
+    by: Arc<Compiler>,
+    #[cfg(test)]
+    warm: bool,
 }
 
-impl Drop for Made<'_> {
+impl Drop for Made {
     fn drop(&mut self) {
-        self.raw.destroy(self.by.raw);
+        if self.raw == vk::Pipeline::null() {
+            return;
+        }
+        self.raw.destroy(&self.by.raw);
         #[cfg(test)]
-        self.by.live.fetch_sub(1, Ordering::Relaxed);
+        self.by.live[usize::from(self.warm)].fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -149,19 +167,89 @@ pub(crate) struct Dealt {
     pub turn: Turn,
 }
 
-impl<'a> Compiler<'a> {
-    pub fn create(&self, info: vk::GraphicsPipelineCreateInfo<'_>) -> Result<Made<'a>> {
+impl Compiler {
+    /// A frame's pipelines and warming pipelines the driver has made and nothing has
+    /// destroyed, which a test reads after the device is gone.
+    #[cfg(all(test, feature = "corpus"))]
+    pub fn live(&self) -> [i64; 2] {
+        [0, 1].map(|kind| self.live[kind].load(Ordering::Acquire))
+    }
+
+    pub(super) fn new(raw: ash::Device, cache: vk::PipelineCache) -> Self {
+        Self {
+            raw,
+            cache,
+            lost: Default::default(),
+            #[cfg(test)]
+            warming: Default::default(),
+            #[cfg(test)]
+            warmed: Default::default(),
+            #[cfg(test)]
+            no_cache: Default::default(),
+            #[cfg(test)]
+            live: Default::default(),
+            #[cfg(test)]
+            first: Default::default(),
+            #[cfg(test)]
+            nanos: Default::default(),
+            #[cfg(test)]
+            calls: Default::default(),
+        }
+    }
+
+    /// One of a frame's pipelines, made against the device's pipeline cache.
+    pub fn create(self: &Arc<Self>, info: vk::GraphicsPipelineCreateInfo<'_>) -> Result<Made> {
+        #[cfg(test)]
+        if self.no_cache.load(Ordering::Relaxed) {
+            return self.call(info, vk::PipelineCache::null(), false);
+        }
+        self.call(info, self.cache, false)
+    }
+
+    /// A warming pipeline, which is none of a frame's: it is made with no pipeline cache, so
+    /// the device's cache holds nothing of it, and a test counts it apart from the frame's.
+    /// A call that reports the device lost is recorded for the device's thread, whichever
+    /// thread made it; any other failure is the caller's to pass over.
+    pub fn warm(self: &Arc<Self>, info: vk::GraphicsPipelineCreateInfo<'_>) -> Result<Made> {
+        #[cfg(test)]
+        let dealt = {
+            let mut warming = self.warming.lock().unwrap();
+            warming.0 += 1;
+            let nth = warming.0;
+            warming
+                .1
+                .iter()
+                .find(|deal| deal.0 == nth)
+                .map(|deal| deal.1)
+        };
+        #[cfg(not(test))]
+        let dealt = None;
+        let made = match dealt {
+            Some(result) => Err(result),
+            None => self.call(info, vk::PipelineCache::null(), true),
+        };
+        if matches!(made, Err(vk::Result::ERROR_DEVICE_LOST)) {
+            self.lost.store(true, Ordering::Release);
+        }
+        #[cfg(test)]
+        self.warmed.fetch_add(1, Ordering::AcqRel);
+        made
+    }
+
+    fn call(
+        self: &Arc<Self>,
+        info: vk::GraphicsPipelineCreateInfo<'_>,
+        cache: vk::PipelineCache,
+        _warm: bool,
+    ) -> Result<Made> {
         #[cfg(test)]
         let began = self.calls.begin();
         #[cfg(test)]
         let started = std::time::Instant::now();
         // SAFETY: Checked pipeline layout, formats and shader entries belong to this device,
-        // which the borrow keeps alive.
+        // which outlives every holder of this compiler.
         let raw = unsafe {
-            match self
-                .raw
-                .create_graphics_pipelines(self.cache, &[info], None)
-            {
+            match self.raw.create_graphics_pipelines(cache, &[info], None) {
                 Ok(p) => Ok(p[0]),
                 Err((partial, error)) => {
                     for p in partial {
@@ -175,65 +263,42 @@ impl<'a> Compiler<'a> {
         let nanos = started.elapsed().as_nanos() as u64;
         #[cfg(test)]
         self.nanos
-            .fetch_add(if self.warm { 0 } else { nanos }, Ordering::Relaxed);
+            .fetch_add(if _warm { 0 } else { nanos }, Ordering::Relaxed);
         #[cfg(test)]
-        self.calls.end(began, nanos, self.warm);
+        self.calls.end(began, nanos, _warm);
         let raw = raw?;
         #[cfg(test)]
-        self.live.fetch_add(1, Ordering::Relaxed);
-        Ok(Made { raw, by: *self })
-    }
-
-    /// The compiler of a probe's warming calls: each is made with no pipeline cache, so the
-    /// device's cache holds nothing of it, and is counted apart from the frame's calls.
-    #[cfg(all(test, feature = "corpus"))]
-    pub fn warming(self) -> Self {
-        Self {
-            cache: vk::PipelineCache::null(),
-            warm: true,
-            ..self
-        }
+        self.live[usize::from(_warm)].fetch_add(1, Ordering::AcqRel);
+        Ok(Made {
+            raw,
+            by: self.clone(),
+            #[cfg(test)]
+            warm: _warm,
+        })
     }
 
     /// Holds a compilation to its dealt turn: the second waits here until the first returns.
     #[cfg(test)]
-    pub fn turn(&self, turn: Turn) -> Returned<'a> {
+    pub fn turn(&self, turn: Turn) -> Returned<'_> {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while turn == Turn::Second && !self.first.load(Ordering::Acquire) {
             assert!(std::time::Instant::now() < until, "no first compilation");
             std::thread::yield_now();
         }
-        Returned((turn == Turn::First).then_some(self.first))
+        Returned((turn == Turn::First).then_some(&self.first))
     }
 }
 
 impl Context {
-    pub fn compiler(&self) -> Compiler<'_> {
-        Compiler {
-            raw: &self.raw,
-            #[cfg(test)]
-            cache: if self.trace.borrow().no_cache {
-                vk::PipelineCache::null()
-            } else {
-                self.cache
-            },
-            #[cfg(not(test))]
-            cache: self.cache,
-            #[cfg(test)]
-            live: &self.live_pipelines,
-            #[cfg(test)]
-            first: {
-                // Each batch deals its own turns.
-                self.first_returned.store(false, Ordering::Release);
-                &self.first_returned
-            },
-            #[cfg(test)]
-            nanos: &self.pipeline_nanos,
-            #[cfg(test)]
-            calls: &self.pipeline_calls,
-            #[cfg(test)]
-            warm: false,
+    /// The device's compiler, for a batch that begins: each batch deals its own turns.
+    pub fn compiler(&self) -> Arc<Compiler> {
+        #[cfg(test)]
+        {
+            let no_cache = self.trace.borrow().no_cache;
+            self.compiler.no_cache.store(no_cache, Ordering::Relaxed);
+            self.compiler.first.store(false, Ordering::Release);
         }
+        self.compiler.clone()
     }
 
     /// What the next pipeline's creation is dealt, in command order on the calling thread.
@@ -259,6 +324,24 @@ impl Context {
         }
     }
 
+    /// Whether a warming call, on this thread or a kept one, reported the device lost.
+    pub fn warming_lost(&self) -> bool {
+        self.compiler.lost.load(Ordering::Acquire)
+    }
+
+    /// Deals the device's `nth` warming call, from one, a result in place of the driver's.
+    #[cfg(all(test, feature = "corpus"))]
+    pub fn deal_warming(&self, nth: u64, result: vk::Result) {
+        crate::trace::injected();
+        self.compiler.warming.lock().unwrap().1.push((nth, result));
+    }
+
+    /// Warming calls that have returned, made or dealt.
+    #[cfg(all(test, feature = "corpus"))]
+    pub fn warming_calls(&self) -> u64 {
+        self.compiler.warmed.load(Ordering::Acquire)
+    }
+
     /// A scripted refusal to start the next compilation thread, as an exhausted host refuses.
     pub fn spawn_fault(&self) -> std::io::Result<()> {
         #[cfg(test)]
@@ -270,37 +353,42 @@ impl Context {
     }
 
     /// Takes a made pipeline for the device, on its thread.
-    pub fn own_pipeline(self: &Rc<Self>, made: Made<'_>) -> Owned<vk::Pipeline> {
-        let raw = made.raw;
-        std::mem::forget(made);
+    pub fn own_pipeline(self: &Rc<Self>, mut made: Made) -> Owned<vk::Pipeline> {
+        let raw = std::mem::replace(&mut made.raw, vk::Pipeline::null());
         Owned::new(raw, self)
+    }
+
+    /// A pipeline the device owned is destroyed.
+    #[cfg(test)]
+    pub(super) fn released_pipeline(&self) {
+        self.compiler.live[0].fetch_sub(1, Ordering::AcqRel);
     }
 
     /// Pipelines the driver has made on this device and nothing has destroyed.
     #[cfg(all(test, feature = "corpus"))]
     pub fn live_pipelines(&self) -> i64 {
-        self.live_pipelines.load(Ordering::Relaxed)
+        self.compiler.live[0].load(Ordering::Acquire)
     }
 
     /// The time this device's pipeline-creating native calls have taken, over every thread.
     #[cfg(all(test, feature = "corpus"))]
     pub fn pipeline_call_ms(&self) -> f64 {
-        self.pipeline_nanos.load(Ordering::Relaxed) as f64 / 1e6
+        self.compiler.nanos.load(Ordering::Relaxed) as f64 / 1e6
     }
 
     /// Each native pipeline call this device has made, in the order they returned.
     #[cfg(all(test, feature = "corpus"))]
     pub fn pipeline_calls(&self) -> Vec<Call> {
-        self.pipeline_calls.made.lock().unwrap().clone()
+        self.compiler.calls.made.lock().unwrap().clone()
     }
 
     /// Holds each native pipeline call that has begun until `count` are in flight, for at
     /// most `wait`.
     #[cfg(all(test, feature = "corpus"))]
     pub fn meet_pipeline_calls(&self, count: usize, wait: std::time::Duration) {
-        self.pipeline_calls.meet.0.store(count, Ordering::Relaxed);
-        let wait = wait.as_millis() as u64;
-        self.pipeline_calls.meet.1.store(wait, Ordering::Relaxed);
+        let meet = &self.compiler.calls.meet;
+        meet.0.store(count, Ordering::Relaxed);
+        meet.1.store(wait.as_millis() as u64, Ordering::Relaxed);
     }
 
     /// The cache's bytes, which begin with the driver's header; or, where they are more than

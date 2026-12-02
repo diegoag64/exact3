@@ -253,15 +253,8 @@ pub(super) struct Context {
     pub driver: vk::PhysicalDeviceDriverProperties<'static>,
     #[cfg(any(test, feature = "surface-tests"))]
     pub trace: Rc<RefCell<crate::trace::Trace>>,
-    /// Pipelines the driver has made and nothing has destroyed, counted on every thread.
-    #[cfg(test)]
-    live_pipelines: std::sync::atomic::AtomicI64,
-    #[cfg(test)]
-    first_returned: std::sync::atomic::AtomicBool,
-    #[cfg(test)]
-    pipeline_nanos: std::sync::atomic::AtomicU64,
-    #[cfg(test)]
-    pipeline_calls: pipelines::Calls,
+    /// What makes the device's pipelines, on this thread and on its kept threads.
+    compiler: Arc<Compiler>,
 }
 
 impl Drop for Context {
@@ -350,7 +343,7 @@ impl VulkanAdapter {
         let (cx, refused) =
             Context::on_adapter(self.instance, self.adapter, self.requested, cache)?;
         let device =
-            crate::VulkanDevice::from_context(cx, self.requested, self.validation, self.timeline);
+            crate::VulkanDevice::from_context(cx, self.requested, self.validation, self.timeline)?;
         Ok((device, refused))
     }
 }
@@ -400,7 +393,6 @@ impl Context {
         let wsi = platform.map(|_| swapchain::Wsi::new(&instance, &raw, &a));
         let mut device = Self {
             wsi,
-            raw,
             instance,
             queue,
             extensions,
@@ -414,14 +406,8 @@ impl Context {
             driver: a.driver,
             #[cfg(any(test, feature = "surface-tests"))]
             trace: Default::default(),
-            #[cfg(test)]
-            live_pipelines: Default::default(),
-            #[cfg(test)]
-            first_returned: Default::default(),
-            #[cfg(test)]
-            pipeline_nanos: Default::default(),
-            #[cfg(test)]
-            pipeline_calls: Default::default(),
+            compiler: Arc::new(Compiler::new(raw.clone(), vk::PipelineCache::null())),
+            raw,
             pool: vk::CommandPool::null(),
             cache: vk::PipelineCache::null(),
             semaphore: vk::Semaphore::null(),
@@ -431,6 +417,7 @@ impl Context {
         let refused = device
             .prepare(a.family, cache)
             .map_err(|e| format!("initialize Vulkan queue: {e:?}"))?;
+        device.compiler = Arc::new(Compiler::new(device.raw.clone(), device.cache));
         let allocator = || {
             Allocator::new(&AllocatorCreateDesc {
                 instance: device.instance.raw.clone(),
@@ -1078,8 +1065,7 @@ impl<T: Destroy> Drop for Owned<T> {
         self.raw.destroy(&self.cx.raw);
         #[cfg(test)]
         if T::TYPE == vk::ObjectType::PIPELINE {
-            let live = &self.cx.live_pipelines;
-            live.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            self.cx.released_pipeline();
         }
         self.cx.count(false);
     }

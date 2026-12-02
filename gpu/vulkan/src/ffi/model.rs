@@ -46,6 +46,7 @@ thread_local! {
     static TRUNCATED_FENCES: RefCell<bool> = const { RefCell::new(false) };
     static REFUSED_CACHE: RefCell<Option<vk::Result>> = const { RefCell::new(None) };
     static MATCHED: RefCell<Matched> = const { RefCell::new(Matched::NONE) };
+    static COLD: RefCell<bool> = const { RefCell::new(false) };
 }
 
 /// Respects in which `corpus::probe` makes what this executor hands the driver match what the
@@ -126,6 +127,17 @@ pub fn match_reference(matched: Matched) {
 
 pub fn matched() -> Matched {
     MATCHED.with(|m| *m.borrow())
+}
+
+/// The devices this thread opens next warm no thread and make no warming kit: a probe's
+/// setting that places the native pipeline calls itself opens its device so.
+#[cfg_attr(not(feature = "corpus"), allow(dead_code))]
+pub fn open_cold(cold: bool) {
+    COLD.with(|c| *c.borrow_mut() = cold);
+}
+
+pub fn cold() -> bool {
+    COLD.with(|c| *c.borrow())
 }
 
 /// The next device this thread opens with saved pipeline cache bytes has them refused with

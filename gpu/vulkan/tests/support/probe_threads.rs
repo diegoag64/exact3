@@ -10,12 +10,14 @@
 //! calls in flight as it began, itself among them. A `submit` row is a timed submission's own
 //! thread: the reading, its milliseconds, and the same processors and capacities.
 //!
-//! Under `warm` a thread's warming call is a `call` row of its own kind, `warm` in place of
-//! `first` or `again`, numbered apart from the frame's calls, which then read `again` on
-//! that thread. The asking thread warms before the timed submission. Kept threads are made
+//! A thread's warming call is a `call` row of its own kind, `warm` in place of `first` or
+//! `again`, numbered apart from the frame's calls, which then read `again` on that thread.
+//! As shipped the asking thread warmed as the device opened, before any clock here, and each
+//! kept thread warms as it is made, beside the submission. Under `warm` after a thread word
+//! the asking thread warms before the timed submission; the probe's kept threads are made
 //! inside it, so each warms there and none begins the frame's pipelines until all have; the
-//! time until then is taken out of the submission's and printed beside it, as the warming
-//! calls' own sum is, which is no part of the time summed over the frame's calls.
+//! time until then is taken out of the submission's and printed beside it. The warming
+//! calls' own sum is printed too, and is no part of the time summed over the frame's calls.
 use super::*;
 use crate::{ffi::Call, trace::Threads};
 use std::time::Duration;
@@ -32,30 +34,32 @@ pub(super) fn setting(asked: &str) -> (Option<Threads>, bool) {
     if kept {
         words.pop();
     }
+    let here = words == ["made"];
     let most = match words[..] {
         [] if !kept => return (None, warm),
         ["inline"] if !kept => None,
+        ["made"] if !kept => Some(8),
         [most @ ("1" | "2" | "4" | "8")] => most.parse().ok(),
         _ => panic!(
-            "no threads {asked}: inline, or 1, 2, 4 or 8, kept after a number, and warm last"
+            "no threads {asked}: inline, made, or 1, 2, 4 or 8, kept after a number, and warm last"
         ),
     };
-    (Some(Threads { most, kept }), warm)
+    (Some(Threads { most, kept, here }), warm)
+}
+
+/// The devices this thread opens next are opened as the words ask: with a word that places
+/// the native pipeline calls, cold, with no thread warmed, nothing to warm one from and no
+/// compile thread of the executor's own, at registration or after, so that a setting reads
+/// what it names and nothing the executor now does of itself.
+pub(super) fn opening(asked: &str) {
+    crate::model::open_cold(setting(asked).0.is_some());
 }
 
 /// Warms the asking thread, which makes and destroys the warming pipeline, and leaves what
-/// that pipeline is made from with the device for its kept threads.
-pub(super) fn warm(d: &VulkanDevice) {
-    let kit = Rc::new(crate::resources::probe::Kit::new(&d.cx));
-    kit.warm(&d.cx);
-    d.cx.trace.borrow_mut().warm = Some(kit);
-}
-
-/// Takes back what `warm` left, which the device must not hold as it closes.
-pub(super) fn warmed(d: &VulkanDevice) {
-    // Its objects are released once the record is no longer borrowed.
-    let kit = d.cx.trace.borrow_mut().warm.take();
-    drop(kit);
+/// that pipeline is made from with the device for the probe's kept threads: what a device
+/// does of itself as it opens, done here to one that was opened cold.
+pub(super) fn warm(d: &mut VulkanDevice) {
+    d.launch.warm(&d.cx).expect("a probe's device is not lost");
 }
 
 fn capacity(cpu: usize) -> Option<u32> {
@@ -82,6 +86,20 @@ fn places(cpus: Option<(usize, usize)>) -> String {
 
 pub(super) fn submitted(reading: &str, ms: f64, cpus: Option<(usize, usize)>) {
     eprintln!("submit\t{reading}\t{ms:.3}\t{}", places(cpus));
+}
+
+/// What the warming calls took, summed over their threads, and the one duration the probe
+/// took out of the submission's time: what its own kept threads took to start and warm
+/// inside it. The executor's own threads warm beside the submission, which waits for none of
+/// them, and nothing of theirs is taken out. Nothing is said of a launch that warmed nothing.
+pub(super) fn warmed(reading: &str, calls: &[Call], apart_ms: f64) -> Option<String> {
+    let warming: u64 = calls.iter().filter(|c| c.warm).map(|c| c.nanos).sum();
+    calls.iter().any(|c| c.warm).then(|| {
+        format!(
+            "{reading}: {:.3} ms in the warming pipeline calls, summed over their threads; {apart_ms:.3} ms was taken out of the submission's time",
+            warming as f64 / 1e6
+        )
+    })
 }
 
 /// One row for each native call, made on the thread that submitted them.
@@ -150,6 +168,8 @@ struct Launched {
     fresh_modules: u64,
     unqueried_layouts: u64,
     live: i64,
+    /// The milliseconds a probe takes out of the submission's time.
+    apart: f64,
 }
 
 /// Launches a frame on a device of its own under a setting. Each native call that has begun
@@ -161,19 +181,23 @@ fn launched(asked: &str, frame: &Frame, meet: (usize, Duration)) -> Launched {
 /// The same, on a device that matches the reference as the knobs say.
 fn launched_matching(knobs: &str, asked: &str, frame: &Frame, meet: (usize, Duration)) -> Launched {
     let (wgsl, shader) = draw_state_shader();
-    let frame = rewrite(frame, &[(wgsl, shader.clone())]);
+    let frame = rewrite(frame, &[(wgsl, shader)]);
     let validation = std::env::var_os("EXACT_VULKAN_VALIDATION").is_some();
     crate::model::match_reference(super::knobs(knobs).0);
+    opening(asked);
     let mut d = VulkanDevice::open(Capabilities::default(), validation, true).unwrap();
-    d.register(vec![shader]).unwrap();
+    opening("");
+    // A run of vertex entries, as a launch manifest registers.
+    register_run(&mut d);
     let (threads, warms) = setting(asked);
     d.cx.trace.borrow_mut().threads = threads;
     d.cx.meet_pipeline_calls(meet.0, meet.1);
-    if warms {
-        warm(&d);
+    if warms && threads.is_some() {
+        warm(&mut d);
     }
     let replies = replay(&mut d, SubmissionId(1), &frame);
-    warmed(&d);
+    // Every kept thread has warmed and returned before its calls are read.
+    d.launch.kept.end();
     unmatched();
     let launched = Launched {
         replies,
@@ -185,6 +209,7 @@ fn launched_matching(knobs: &str, asked: &str, frame: &Frame, meet: (usize, Dura
         fresh_modules: d.cx.trace.borrow().fresh_modules,
         unqueried_layouts: d.cx.trace.borrow().unqueried_layouts,
         live: d.cx.live_pipelines(),
+        apart: d.cx.trace.borrow().warming.as_secs_f64() * 1000.,
     };
     let reading = match (knobs.is_empty(), asked.is_empty()) {
         (true, true) => "shipped".into(),
@@ -236,17 +261,25 @@ fn placed(asked: &str, launched: &Launched) {
     let threads: std::collections::HashSet<_> = calls.iter().map(|c| c.thread).collect();
     let others = threads.len() - usize::from(here > 0);
     let flying = calls.iter().map(|c| c.beside).max().unwrap();
-    // As shipped: batches of eight, the first of each here and seven threads beside it.
-    let (most, made, elsewhere) = match setting(asked).0 {
-        None => (8, PIPELINES - PIPELINES / 8, PIPELINES - PIPELINES / 8),
+    // As shipped: batches of eight, the first of each here and each other on one of seven
+    // kept threads, or here where none has begun it. The old behaviour: a thread made for
+    // each pipeline of a batch but its first.
+    let apart = PIPELINES - PIPELINES / 8;
+    let setting = setting(asked).0;
+    let (most, made, elsewhere) = match setting {
+        None => (8, crate::kept::MOST, apart),
         Some(Threads { most: None, .. }) => (1, 0, 0),
+        Some(Threads { here: true, .. }) => (8, apart, apart),
         Some(Threads {
             most: Some(n),
             kept,
+            ..
         }) => (n, if kept { n } else { PIPELINES }, PIPELINES),
     };
+    // What the executor's own threads have not begun, the asking thread makes.
+    let fewer = setting.is_none();
     assert!(
-        (launched.threads, others) == (made as u64, made),
+        launched.threads == made as u64 && (others == made || fewer && others < made),
         "{asked:?}: {} compile threads were made and {others} made a pipeline, not {made}",
         launched.threads
     );
@@ -254,15 +287,15 @@ fn placed(asked: &str, launched: &Launched) {
         flying <= most,
         "{asked:?}: {flying} native calls in flight at once, over {most}"
     );
-    assert_eq!(
-        PIPELINES - here,
-        elsewhere,
-        "{asked:?}: calls off the caller"
+    assert!(
+        PIPELINES - here == elsewhere || fewer && PIPELINES - here < elsewhere,
+        "{asked:?}: {} calls off the caller, not {elsewhere}",
+        PIPELINES - here
     );
 }
 
-const SETTINGS: [&str; 9] = [
-    "inline", "1", "2", "4", "8", "1,kept", "2,kept", "4,kept", "8,kept",
+const SETTINGS: [&str; 10] = [
+    "inline", "made", "1", "2", "4", "8", "1,kept", "2,kept", "4,kept", "8,kept",
 ];
 const NO_HOLD: (usize, Duration) = (0, Duration::ZERO);
 
@@ -274,7 +307,7 @@ fn a_setting_changes_only_where_the_native_calls_run() {
     let frame = frame();
     let shipped = launched("", &frame, NO_HOLD);
     placed("", &shipped);
-    assert_eq!(shipped.threads, 21);
+    assert_eq!(shipped.threads, 7);
     for asked in SETTINGS {
         let most = setting(asked).0.unwrap().most.unwrap_or(1);
         let launched = launched(asked, &frame, (most + 1, Duration::from_millis(5)));
@@ -288,11 +321,45 @@ fn a_setting_changes_only_where_the_native_calls_run() {
     }
 }
 
-/// The shipped launch makes 21 compile threads, which `inline` is held to make none of.
+/// The warming line takes out of a submission's time only what the probe subtracted: nothing
+/// under the shipped launch, whose threads warm beside the submission, and under
+/// `8,kept,warm` what the probe's own threads took to start and warm inside it. A launch
+/// that warmed nothing has no line.
 #[test]
-#[should_panic(expected = "21 compile threads were made")]
+fn the_warming_line_takes_out_of_the_submission_only_what_the_probe_subtracted() {
+    let out = |ms: f64| format!("; {ms:.3} ms was taken out of the submission's time");
+    let shipped = launched("", &frame(), NO_HOLD);
+    let line = warmed("shipped", &shipped.calls, shipped.apart).unwrap();
+    assert!(shipped.apart == 0. && line.ends_with(&out(0.)), "{line}");
+    let kept = launched("8,kept,warm", &frame(), NO_HOLD);
+    let line = warmed("8,kept,warm", &kept.calls, kept.apart).unwrap();
+    assert!(
+        kept.apart > 0. && line.ends_with(&out(kept.apart)),
+        "{line}"
+    );
+    let made = launched("made", &frame(), NO_HOLD);
+    assert_eq!(warmed("made", &made.calls, made.apart), None);
+}
+
+/// The shipped launch makes seven compile threads, which `inline` is held to make none of.
+#[test]
+#[should_panic(expected = "\"inline\": 7 compile threads were made")]
 fn seeded_shipped_launch_is_refused_as_inline() {
     placed("inline", &launched("", &frame(), NO_HOLD));
+}
+
+/// Seven kept threads are not the old behaviour's thread for each pipeline.
+#[test]
+#[should_panic(expected = "\"made\": 7 compile threads were made")]
+fn seeded_kept_threads_are_refused_as_a_thread_made_for_each() {
+    placed("made", &launched("", &frame(), NO_HOLD));
+}
+
+/// A thread made for each pipeline is not the shipped launch's seven.
+#[test]
+#[should_panic(expected = "\"\": 21 compile threads were made")]
+fn seeded_thread_made_for_each_pipeline_is_refused_as_shipped() {
+    placed("", &launched("made", &frame(), NO_HOLD));
 }
 
 /// Four threads at once, each call held until three are in flight, have three in flight,
@@ -331,9 +398,10 @@ const LAYOUTS: u64 = 2;
 const STAGES: u64 = 2 * PIPELINES as u64;
 
 /// A launch did what its words say and nothing they do not: `modules` made a module afresh
-/// for each stage of each pipeline, `layout` made each set layout unqueried, and `warm` had
-/// the asking thread and each kept thread make one warming pipeline before any of the
-/// frame's, on that thread, which the device neither counts nor keeps.
+/// for each stage of each pipeline, `layout` made each set layout unqueried, and `warm`, or
+/// no thread word at all, had the asking thread and each kept thread make one warming
+/// pipeline before any of the frame's, on that thread, which the device neither counts nor
+/// keeps. Any other thread word warms nothing.
 fn said(knobs: &str, asked: &str, launched: &Launched) {
     let has = |knob: &str| knobs.split(',').any(|name| name == knob);
     let fresh = if has("modules") { STAGES } else { 0 };
@@ -349,7 +417,12 @@ fn said(knobs: &str, asked: &str, launched: &Launched) {
         launched.unqueried_layouts
     );
     let (threads, warm) = setting(asked);
-    let kept = threads.filter(|t| t.kept).and_then(|t| t.most).unwrap_or(0);
+    let kept = match threads {
+        // As shipped, and under `warm` alone, which is the same.
+        None => crate::kept::MOST,
+        Some(threads) => threads.most.filter(|_| threads.kept).unwrap_or(0),
+    };
+    let warm = warm || threads.is_none();
     let warmed = if warm { 1 + kept } else { 0 };
     let warming: Vec<&Call> = launched.calls.iter().filter(|c| c.warm).collect();
     assert!(
@@ -443,7 +516,19 @@ fn seeded_cold_asking_thread_is_refused_as_warmed() {
 #[test]
 #[should_panic(expected = "1 warming calls, not 5")]
 fn seeded_cold_kept_threads_are_refused_as_warmed() {
-    said("", "4,kept,warm", &launched("warm", &frame(), NO_HOLD));
+    said(
+        "",
+        "4,kept,warm",
+        &launched("inline,warm", &frame(), NO_HOLD),
+    );
+}
+
+/// A device opened cold is not the shipped one, which warms its asking thread and the seven
+/// it keeps.
+#[test]
+#[should_panic(expected = "0 warming calls, not 8")]
+fn seeded_cold_device_is_refused_as_shipped() {
+    said("", "", &launched("made", &frame(), NO_HOLD));
 }
 
 /// The modules word makes a pipeline's modules on the thread that owns the device, and

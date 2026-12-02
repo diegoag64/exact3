@@ -23,13 +23,25 @@
 //! pipeline on the thread that asked for it, one after another, and `1`, `2`, `4` or `8`
 //! makes each on a compile thread made for it, at most that many at once. With `kept` those
 //! threads are made once for the frame's run of pipelines and each makes every pipeline that
-//! falls to it. Unset, the executor decides, as it ships: a batch's first pipeline on the
-//! calling thread and each other on a thread made for it. A last word `warm`, alone or after
-//! any of those, has the asking thread make and destroy one small pipeline that is none of
-//! the fixture's before the timed submission, and each kept thread do the same before it
-//! makes any of the frame's (`threads` below). It is read here and nowhere else, and reaches
-//! the device through its test record. Each native call is printed as a `call` row, and each
-//! timed submission's own thread as a `submit` row.
+//! falls to it. `made` is the executor as it was before it kept its threads: a batch's first
+//! pipeline on the calling thread and each other on a thread made for it and ended with it.
+//! Unset, the executor decides, as it ships: its asking thread warmed as the device opened,
+//! a batch's first pipeline on that thread and each other on a kept thread, which warmed as
+//! it was made, or on the asking thread where no kept thread has begun it. Under a word
+//! that places the calls the device is opened cold, with no thread warmed, and makes no
+//! compile thread of its own, whatever is registered with it, so a setting reads what it
+//! names. A last word `warm`, after any of those, has the asking thread make and destroy the
+//! executor's warming pipeline before the timed submission, and each of the probe's kept
+//! threads do the same before it makes any of the frame's (`threads` below); alone it is
+//! the executor as it ships, and changes nothing. It is
+//! read here and nowhere else, and reaches the device through its test record. Each native
+//! call is printed as a `call` row, and each timed submission's own thread as a `submit` row.
+//!
+//! Each launch and each pipeline probe is read over two spans in its one process. The
+//! `submit` row is the pipeline-creating submission alone, on a device already made. The
+//! `whole` row is the same first frame from just before its device was created, with the
+//! device creation's own time beside it: either executor's device creation makes pipelines
+//! of its own, which the first span leaves out and this one does not.
 use super::{generated_frames::sequence, *};
 use std::collections::BTreeSet;
 #[path = "probe_threads.rs"]
@@ -303,9 +315,12 @@ fn open_matched(capabilities: Capabilities) -> Result<VulkanDevice, String> {
     let (matched, no_cache, _) = matched();
     crate::model::match_reference(matched);
     let validation = std::env::var_os("EXACT_VULKAN_VALIDATION").is_some();
-    let d = VulkanDevice::open(capabilities, validation, true)?;
-    d.cx.trace.borrow_mut().no_cache = no_cache;
     let asked = std::env::var("EXACT_VULKAN_PROBE_THREADS").unwrap_or_default();
+    threads::opening(&asked);
+    let opened = VulkanDevice::open(capabilities, validation, true);
+    threads::opening("");
+    let d = opened?;
+    d.cx.trace.borrow_mut().no_cache = no_cache;
     d.cx.trace.borrow_mut().threads = threads::setting(&asked).0;
     matched.log(|| format!("pipeline cache argument: none {no_cache}"));
     Ok(d)
@@ -326,42 +341,64 @@ fn open(probe: &Probe) -> VulkanDevice {
 
 /// Replays a pipeline-creating frame as the submission `id` and prints how long it took to
 /// commit, less the milliseconds `apart` says were spent warming inside it, and where the
-/// submitting thread was before and after it.
-fn timed<D: Device>(d: &mut D, name: &str, frame: &Frame, id: u64, apart: impl Fn(&D) -> f64) {
+/// submitting thread was before and after it. It returns when the frame committed.
+fn timed<D: Device>(
+    d: &mut D,
+    name: &str,
+    frame: &Frame,
+    id: u64,
+    apart: impl Fn(&D) -> f64,
+) -> Instant {
     let from = crate::ffi::cpu();
     let start = Instant::now();
     replay(d, SubmissionId(id), frame);
-    let ms = start.elapsed().as_secs_f64() * 1000. - apart(d);
+    let committed = Instant::now();
+    let ms = (committed - start).as_secs_f64() * 1000. - apart(d);
     eprintln!("{name}: pipeline made in {ms:.3} ms");
     threads::submitted(name, ms, from.zip(crate::ffi::cpu()));
+    committed
+}
+
+/// Prints a launch as read from its device's creation, in one process: the milliseconds
+/// from just before the device was created to the first frame's commit, with everything done
+/// between (the device's creation, which on either executor makes pipelines of its own; the
+/// shaders registered; a setting's warming) and nothing taken out; and the device creation's
+/// own milliseconds apart. A `whole` row holds the two, tab-separated after the reading.
+fn whole(name: &str, opening: Instant, opened: Instant, committed: Instant) {
+    let ms = |until: Instant| (until - opening).as_secs_f64() * 1000.;
+    eprintln!(
+        "{name}: device created in {:.3} ms, and the first frame committed {:.3} ms after its creation began",
+        ms(opened),
+        ms(committed)
+    );
+    eprintln!("whole\t{name}\t{:.3}\t{:.3}", ms(committed), ms(opened));
 }
 
 /// The same on the Vulkan executor, under the name of what it matched of the reference, with
 /// the time the native pipeline calls took, summed over the threads that made them. Under
-/// `warm` the asking thread is warmed before the submission, and what the kept threads took
-/// to start and warm inside it is taken out of its time and printed beside it.
-fn timed_matched(d: &mut VulkanDevice, name: &str, frame: &Frame) {
+/// `warm` after a thread word the asking thread is warmed before the submission, and what
+/// the probe's kept threads took to start and warm inside it is taken out of its time and
+/// printed beside it. The executor's own kept threads warm beside the submission, which
+/// waits for none of them, and nothing is taken out of its time.
+fn timed_matched(d: &mut VulkanDevice, name: &str, frame: &Frame) -> Instant {
     let label = format!("{name} {}", matched().2);
     let asked = std::env::var("EXACT_VULKAN_PROBE_THREADS").unwrap_or_default();
-    let warm = threads::setting(&asked).1;
-    if warm {
+    let (placed, warm) = threads::setting(&asked);
+    if warm && placed.is_some() {
         threads::warm(d);
     }
     let inside = |d: &VulkanDevice| d.cx.trace.borrow().warming.as_secs_f64() * 1000.;
-    timed(d, &label, frame, 1, inside);
-    threads::warmed(d);
+    let committed = timed(d, &label, frame, 1, inside);
+    // Every kept thread has warmed and returned before its calls are read.
+    d.launch.kept.end();
     let native = d.cx.pipeline_call_ms();
     eprintln!("{label}: {native:.3} ms in the native pipeline calls, summed over their threads");
     let calls = d.cx.pipeline_calls();
-    if warm {
-        let warming: u64 = calls.iter().filter(|c| c.warm).map(|c| c.nanos).sum();
-        eprintln!(
-            "{label}: {:.3} ms in the warming pipeline calls, summed over their threads, and {:.3} ms starting and warming kept threads inside the submission, both outside its time",
-            warming as f64 / 1e6,
-            inside(d)
-        );
+    if let Some(line) = threads::warmed(&label, &calls, inside(d)) {
+        eprintln!("{line}");
     }
     threads::print(&label, &calls);
+    committed
 }
 
 /// Times the first frame of a baked launch fixture on the Vulkan executor.
@@ -381,7 +418,9 @@ fn probe_launch_on_this_executor() {
     };
     let shaders = exact_gpu_manifest::decode_vulkan_manifest(&read("exm")).unwrap();
     let frame = decode(&read("vulkan")).unwrap();
+    let opening = Instant::now();
     let mut d = open_matched(Capabilities::default()).unwrap();
+    let opened = Instant::now();
     let no_cache = d.cx.trace.borrow().no_cache;
     let start = Instant::now();
     d.register(shaders).unwrap();
@@ -390,7 +429,13 @@ fn probe_launch_on_this_executor() {
         "launch on {:?}, no cache {no_cache}: modules registered in {registered:.3} ms",
         d.profile()
     );
-    timed_matched(&mut d, "launch", &frame);
+    let committed = timed_matched(&mut d, "launch", &frame);
+    whole(
+        &format!("launch {}", matched().2),
+        opening,
+        opened,
+        committed,
+    );
     unmatched();
     eprintln!("launch: {:?}", d.pipeline_cache());
     assert_clean(d, "launch probe");
@@ -407,8 +452,11 @@ fn probe_launch_on_the_reference() {
     let path = std::path::Path::new(&fixture).with_extension("wgpu");
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let frame = decode(&bytes).unwrap();
+    let opening = Instant::now();
     let mut reference = oracle(Capabilities::default());
-    timed(&mut reference, "launch reference", &frame, 1, |_| 0.);
+    let opened = Instant::now();
+    let committed = timed(&mut reference, "launch reference", &frame, 1, |_| 0.);
+    whole("launch reference", opening, opened, committed);
 }
 
 /// Renames a probe's entries, in its frame and its shader's reflection.
@@ -450,7 +498,9 @@ fn probe_pipelines_on_this_executor() {
     for mut probe in selected() {
         let (_, mut shader) = baked().into_iter().nth(probe.shader).unwrap();
         rename(&mut probe, &mut shader);
+        let opening = Instant::now();
         let mut d = open(&probe);
+        let opened = Instant::now();
         eprintln!(
             "{}: shader s{} on {:?}",
             probe.name,
@@ -491,7 +541,9 @@ fn probe_pipelines_on_this_executor() {
             d.register(vec![shader]).unwrap();
             eprintln!("{}: modules made", probe.name);
         }
-        timed_matched(&mut d, &probe.name, &probe.frame);
+        let committed = timed_matched(&mut d, &probe.name, &probe.frame);
+        let label = format!("{} {}", probe.name, matched().2);
+        whole(&label, opening, opened, committed);
         unmatched();
         assert_clean(d, &probe.name);
     }
@@ -504,13 +556,16 @@ fn probe_pipelines_on_the_reference() {
     for probe in selected() {
         let shaders = baked();
         let (wgsl, shader) = &shaders[probe.shader];
+        let opening = Instant::now();
         let mut reference = oracle(Capabilities::default());
+        let opened = Instant::now();
         reference
             .register_shaders(vec![source(wgsl, shader)])
             .unwrap();
         eprintln!("{}: shader s{} registered", probe.name, probe.shader);
         let name = format!("{} reference", probe.name);
-        timed(&mut reference, &name, &probe.frame, 1, |_| 0.);
+        let committed = timed(&mut reference, &name, &probe.frame, 1, |_| 0.);
+        whole(&name, opening, opened, committed);
     }
 }
 

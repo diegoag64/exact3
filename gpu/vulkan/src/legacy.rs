@@ -133,9 +133,8 @@ pub(super) const BOUND: usize = 32;
 /// A cached object and the last serial that used it.
 type Entry<T> = (ffi::Owned<T>, u64);
 
-#[cfg(all(test, feature = "corpus"))]
 impl PassKey {
-    /// A pass of this key that no cache holds, for a probe's warming pipeline.
+    /// A pass of this key that no cache holds, for the warming pipeline.
     pub fn alone(&self, cx: &Rc<ffi::Context>) -> ffi::Result<ffi::Owned<vk::RenderPass>> {
         self.make(cx)
     }

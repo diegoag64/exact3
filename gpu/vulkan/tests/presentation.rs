@@ -70,6 +70,15 @@ struct VulkanDevice {
     shaders: (),
     passes: (),
     belt: (),
+    launch: Launch,
+}
+/// The model keeps no compile thread and warms none.
+struct Launch;
+impl Launch {
+    fn end(&mut self, _until: Instant) -> bool {
+        true
+    }
+    fn abandon(&mut self) {}
 }
 impl VulkanDevice {
     fn new() -> Self {
@@ -93,6 +102,7 @@ impl VulkanDevice {
             shaders: (),
             passes: (),
             belt: (),
+            launch: Launch,
         }
     }
     fn generation(&self) -> u32 {

@@ -42,7 +42,11 @@ impl VulkanDevice {
     // Establish evidence for the entire generation before releasing any chain. A failed
     // recovery retains its window descriptions so that the same recovery can be retried.
     fn close_generation(&mut self, until: Instant) -> Result<(), vk::Result> {
-        // Even a generation with no flight or touched chain can own a host call.
+        // Even a generation with no flight or touched chain can own a host call: a compile
+        // thread still inside the driver, which nothing is released under.
+        if !self.launch.end(until) {
+            return Err(vk::Result::TIMEOUT);
+        }
         self.cx.finish_idle_wait(until)?;
         let used = !self.flight.is_empty()
             || !self.retired.is_empty()
@@ -97,6 +101,9 @@ impl VulkanDevice {
 
     pub(super) fn mark_lost(&mut self, reason: String) {
         self.loss = Some(reason.clone());
+        // A lost device keeps no compile thread: recovery opens another. The loss waits for
+        // them no longer than the bound, and closure collects one that is not back by then.
+        self.launch.end(Instant::now() + present::BOUND);
         // A queued surface fault can reach the host after inspection lost the device.
         // Keep its native results and command index, with the generation's recovery.
         for (_, _, body) in &mut self.faults {
@@ -167,6 +174,8 @@ impl VulkanDevice {
 
 impl Drop for VulkanDevice {
     fn drop(&mut self) {
+        // No compile thread outlives what it can touch: closure joins each before anything
+        // is released, within the one deadline, or the generation is given up whole.
         let until = Instant::now() + present::BOUND;
         let error = loop {
             match self.close_generation(until) {
@@ -204,12 +213,13 @@ impl Drop for VulkanDevice {
             std::mem::take(&mut self.shaders),
             std::mem::take(&mut self.passes),
             std::mem::take(&mut self.belt),
+            self.launch.abandon(),
         ));
         // Even a closed diagnostic pipe must leave the driver's owners intact.
         use std::io::Write;
         let _ = writeln!(
             std::io::stderr().lock(),
-            "Vulkan generation {} abandoned until process exit after {error:?}: device, queue, in-flight work, resource pools, chains, synchronization objects and window owners",
+            "Vulkan generation {} abandoned until process exit after {error:?}: device, queue, in-flight work, resource pools, chains, synchronization objects, compile threads and window owners",
             self.generation()
         );
     }

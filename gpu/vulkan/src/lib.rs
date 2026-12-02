@@ -11,6 +11,7 @@ pub use ffi::VulkanAdapter;
 mod generation;
 mod hazards;
 mod host;
+mod kept;
 mod legacy;
 mod native_result;
 mod preflight;
@@ -112,6 +113,8 @@ pub struct VulkanDevice {
     loss: Option<String>,
     counters: Counters,
     cache: PipelineCacheReport,
+    /// The kept compile threads and what warms a thread.
+    launch: resources::Launch,
 }
 
 impl VulkanDevice {
@@ -150,10 +153,14 @@ impl VulkanDevice {
         requested: Capabilities,
         validation: bool,
         timeline: bool,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let adapter = identity(&cx);
         let formats = preflight::formats(&cx);
-        Self {
+        // A device lost as it warms its thread does not open as a generation already lost.
+        let launch = resources::Launch::open(&cx).map_err(|e| {
+            format!("Vulkan device lost as it opened ({e:?}); fix: open the device again")
+        })?;
+        Ok(Self {
             cx,
             formats,
             table: ResourceTable::new(1, requested).with_adapter(adapter),
@@ -176,7 +183,8 @@ impl VulkanDevice {
             loss: None,
             counters: Counters::default(),
             cache: Default::default(),
-        }
+            launch,
+        })
     }
 
     /// Opens the device with saved cache bytes, which reach the driver once the envelope
@@ -292,6 +300,15 @@ impl VulkanDevice {
                 .collect::<Result<_, _>>()?;
             staged.insert(key, Rc::new(Shader { artifact, modules }));
         }
+        // A device that holds a run of vertex entries expects a run of pipelines.
+        let vertex = |shader: &Rc<Shader>| {
+            let entries = shader.artifact.reflection.entries.iter();
+            entries
+                .filter(|entry| entry.stage == Stages::Vertex)
+                .count()
+        };
+        let entries = staged.values().map(vertex);
+        self.launch.registered(&self.cx, entries, self.cache.loaded);
         self.shaders.extend(staged);
         Ok(())
     }
@@ -319,13 +336,15 @@ impl VulkanDevice {
     }
 
     fn replacement(&self) -> Result<Self, String> {
+        let failed = |e: String| {
+            format!("Vulkan recovery failed to open a device ({e}); fix: retry recover_device")
+        };
         let cx = self
             .cx
             .reopen(self.timeline, self.capabilities())
-            .map_err(|e| {
-                format!("Vulkan recovery failed to open a device ({e}); fix: retry recover_device")
-            })?;
-        let mut next = Self::from_context(cx, self.capabilities(), self.validation, self.timeline);
+            .map_err(failed)?;
+        let mut next = Self::from_context(cx, self.capabilities(), self.validation, self.timeline)
+            .map_err(failed)?;
         #[cfg(all(test, feature = "surface-tests"))]
         if let Some(b) = &mut self.cx.trace.borrow_mut().boundary {
             b.next = Some(next.cx.trace.clone());
@@ -356,8 +375,19 @@ impl VulkanDevice {
         validate_native(frame, &self.table, |c, view| checks.command(c, view))
     }
 
+    /// Takes a loss that a warming call met on a kept thread, where no command of a frame
+    /// was there to meet it: once, by the one path.
+    fn heed(&mut self) {
+        if self.loss.is_none() && self.cx.warming_lost() {
+            let lost = vk::Result::ERROR_DEVICE_LOST;
+            self.cx.observe(lost);
+            self.lose(ffi::Error::from(lost).reason());
+        }
+    }
+
     /// Publishes what completed; a failure to read completion is device loss.
     fn settle(&mut self) {
+        self.heed();
         if self.loss.is_none()
             && let Err(e) = self.reap()
         {
@@ -555,6 +585,7 @@ impl VulkanDevice {
     /// Runs one frame. `Err` is the refusal its caller enqueues; `Ok` is a frame whose every
     /// reply is already enqueued.
     fn run(&mut self, id: SubmissionId, frame: &Frame) -> Result<(), Refusal> {
+        self.heed();
         let changes = self.check(frame)?;
         #[cfg(debug_assertions)]
         {

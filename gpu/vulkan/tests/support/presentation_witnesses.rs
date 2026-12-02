@@ -33,7 +33,7 @@ fn late_idle(root: &Driver, close: Call) -> Result<(), String> {
         Capabilities::default(),
         true,
         false,
-    );
+    )?;
     install(&d, root.start.fenced);
     attach(&mut d, 0);
     attach(&mut d, 1);

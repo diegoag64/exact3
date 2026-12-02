@@ -54,7 +54,7 @@ fn instance() -> Driver {
         _ => crate::profile_tests::extension(ash::ext::swapchain_maintenance1::NAME),
     };
     let root = ffi::Context::walk_context(fenced, caps).unwrap();
-    let mut probe = VulkanDevice::from_context(root.clone(), caps, true, false);
+    let mut probe = VulkanDevice::from_context(root.clone(), caps, true, false).unwrap();
     install(&probe, fenced);
     attach(&mut probe, 0);
     assert_eq!(probe.cx.present_fences(), fenced, "walk WSI support");
@@ -96,8 +96,8 @@ fn instance() -> Driver {
 
 fn fixture(driver: &Driver) -> VulkanDevice {
     let caps = Capabilities::default();
-    let mut d =
-        VulkanDevice::from_context(driver.root.reopen(false, caps).unwrap(), caps, true, false);
+    let root = driver.root.reopen(false, caps).unwrap();
+    let mut d = VulkanDevice::from_context(root, caps, true, false).unwrap();
     install(&d, driver.start.fenced);
     texture(&mut d);
     attach(&mut d, 0);
