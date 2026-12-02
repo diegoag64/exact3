@@ -33,6 +33,19 @@ fn pattern() -> regex::Regex {
     "#).unwrap()
 }
 
+fn writes_fixture_paths(code: &str) -> bool {
+    let creation = regex::Regex::new(concat!(
+        r"(?m)\A[ \t]*for \(const (?P<item>\w+) of \[(?:'[^'\\\n]*'(?:, )?)+\]\) \{\n",
+        r"[ \t]*mkdirSync\(dirname\((?P<dir>join\(\w+, (?P<arg>\w+)\))\), \{ recursive: true \}\);\n",
+        r"[ \t]*writeFileSync\((?P<file>join\(\w+, \w+\)), '(?:[^'\\\n]|\\[^\n])*'\);\n",
+        r"[ \t]*\}[ \t]*$",
+    ))
+    .unwrap();
+    creation.captures(code).is_some_and(|matched| {
+        matched["item"] == matched["arg"] && matched["dir"] == matched["file"]
+    })
+}
+
 fn fixed(source: &str, pattern: &regex::Regex) -> Vec<String> {
     let code = source
         .lines()
@@ -49,9 +62,12 @@ fn fixed(source: &str, pattern: &regex::Regex) -> Vec<String> {
             let text = hit.as_str();
             let line_start = code[..hit.start()].rfind('\n').map_or(0, |at| at + 1);
             let line_end = code[hit.end()..].find('\n').map_or(code.len(), |at| hit.end() + at);
+            let line = &code[line_start..line_end];
             let bare = text.starts_with(['"', '\'', '`']);
             !text.ends_with(".html")
-                && (!bare || PATH_USES.iter().any(|u| code[line_start..line_end].contains(u)))
+                && (!bare || PATH_USES.iter().any(|u| line.contains(u)))
+                && !(line.trim_start().starts_with("for (const ")
+                    && writes_fixture_paths(&code[line_start..]))
         })
         .map(|hit| hit.as_str().into())
         .collect()
@@ -67,6 +83,25 @@ fn a_published_document_and_a_mode_label_are_no_build_products() {
     assert!(fixed(&label, &pattern).is_empty());
     let opened = format!("spawnSync('{}/tool');", "release");
     assert_eq!(fixed(&opened, &pattern).len(), 1);
+}
+
+#[test]
+fn writing_fixture_names_does_not_open_build_products() {
+    let work = "app/target";
+    let path = format!("{work}/debug/build.rs");
+    let source = |operation| {
+        format!(
+            "for (const made of ['{path}', 'other/file']) {{\n\
+             mkdirSync(dirname(join(fixture, made)), {{ recursive: true }});\n\
+             {operation}\n}}"
+        )
+    };
+    let pattern = pattern();
+    let writes = source(r"writeFileSync(join(fixture, made), 'made\n');");
+    assert!(fixed(&writes, &pattern).is_empty());
+
+    let reads = source("readFileSync(join(fixture, made));");
+    assert_eq!(fixed(&reads, &pattern), [path.trim_start_matches("app/")]);
 }
 
 fn inventory(root: &Path) -> Vec<String> {
@@ -203,7 +238,10 @@ pub(crate) fn audit(root: &Path, units: &Units) {
     let mut known = BTreeMap::new();
     for file in &all {
         let path = root.join(file);
+        // `js/bench` holds the reading commands of a workspace the root neither gates
+        // nor runs hourly (LLP 1207 D3); they name that workspace's own products.
         if file.starts_with("vendor/")
+            || file.starts_with("js/bench/")
             || path.extension().is_some_and(|ext| {
                 !["rs", "mjs", "js", "py", "sh"].iter().any(|candidate| ext == *candidate)
             })

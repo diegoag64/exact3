@@ -8,4 +8,6 @@ platform = "linux"
 
 package = "exact-layout"
 
+paths = ["tools/browser/cargo.rs"]
+
 reason = "Hand-built examples check that measured-leaf code is linked only when an example registers and posts a leaf, and that a seeded leaf storage is seen."

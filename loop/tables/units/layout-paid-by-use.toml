@@ -8,4 +8,6 @@ platform = "linux"
 
 package = "exact-layout-block"
 
+paths = ["tools/browser/cargo.rs"]
+
 reason = "Hand-built examples check that flex and grid contribute sections and symbols only when the example registers their solver."

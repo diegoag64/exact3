@@ -15,6 +15,10 @@ use std::process::Command;
 mod call_steps;
 
 #[cfg(target_os = "macos")]
+#[path = "../../../tools/browser/cargo.rs"]
+mod cargo_artifacts;
+
+#[cfg(target_os = "macos")]
 const WARMUPS: usize = 2;
 #[cfg(target_os = "macos")]
 const READINGS: usize = 5;
@@ -25,26 +29,19 @@ fn workspace() -> PathBuf {
 }
 
 #[cfg(target_os = "macos")]
-/// Relink one release example with an ld64 link map and return the map's path.
-fn linked(package: &str, example: &str, dir: &Path) -> PathBuf {
+/// Relink one release example with an ld64 link map and return both paths.
+fn linked(package: &str, example: &str, dir: &Path) -> (PathBuf, PathBuf) {
     let map = dir.join(format!("{example}.map"));
-    let status = Command::new(env!("CARGO"))
-        .current_dir(workspace())
-        .args([
-            "rustc",
-            "--release",
-            "--quiet",
-            "-p",
-            package,
-            "--example",
-            example,
-        ])
-        .args(["--", "-C"])
-        .arg(format!("link-arg=-Wl,-map,{}", map.display()))
-        .status()
-        .unwrap();
-    assert!(status.success(), "building {example} failed");
-    map
+    let exe = cargo_artifacts::artifacts(
+        Command::new(env!("CARGO"))
+            .current_dir(workspace())
+            .args(["rustc", "--release", "--quiet", "-p", package])
+            .args(["--message-format=json", "--example", example, "--", "-C"])
+            .arg(format!("link-arg=-Wl,-map,{}", map.display())),
+    )
+    .remove(example)
+    .unwrap_or_else(|| panic!("Cargo did not report the {example} executable"));
+    (map, exe)
 }
 
 /// The crate a symbol belongs to: the first crate root of a v0 or legacy mangled name.
@@ -258,14 +255,6 @@ fn plan_of(example: &str) -> exact_plan::Plan {
 }
 
 #[cfg(target_os = "macos")]
-/// A release example's stripped bytes over the state product's.
-fn over_state(example: &str) -> u64 {
-    let examples = workspace().join("target/release/examples");
-    let bytes = |name: &str| examples.join(name).metadata().unwrap().len();
-    bytes(example) - bytes("product_state")
-}
-
-#[cfg(target_os = "macos")]
 /// Every selected family a product holds that its plan does not use, every used one it
 /// lacks, and the same for each step of the evaluator against the steps the plan's bodies
 /// use.
@@ -296,15 +285,16 @@ fn selected_refusals(example: &str, plan: &exact_plan::Plan, map: &str) -> Vec<S
 fn a_product_holding_the_step_of_a_function_no_plan_calls_is_refused() {
     let dir = workspace().join("target/core-cost");
     std::fs::create_dir_all(&dir).unwrap();
-    linked("exact-core-link", "product_state", &dir);
-    let map = std::fs::read(linked("exact-core-link", "seed_calls_ceil", &dir)).unwrap();
+    let (_, state) = linked("exact-core-link", "product_state", &dir);
+    let (map, seeded) = linked("exact-core-link", "seed_calls_ceil", &dir);
+    let map = std::fs::read(map).unwrap();
     let map = String::from_utf8_lossy(&map);
     let refused = selected_refusals("product_calls", &plan_of("product_calls"), &map);
     assert_eq!(
         refused,
         ["product_calls holds the step of `ceil`, which its plan does not call"]
     );
-    let over = over_state("seed_calls_ceil");
+    let over = seeded.metadata().unwrap().len() - state.metadata().unwrap().len();
     assert!(over > CALLS_OVER_STATE, "{over} B");
 }
 
@@ -318,13 +308,13 @@ fn a_product_holding_the_step_of_a_function_no_plan_calls_is_refused() {
 fn a_step_held_by_both_products_is_refused_in_each() {
     let dir = workspace().join("target/core-cost");
     std::fs::create_dir_all(&dir).unwrap();
-    let examples = workspace().join("target/release/examples");
     let mut bytes = Vec::new();
     for (seeded, product) in [
         ("seed_state_filter", "product_state"),
         ("seed_calls_filter", "product_calls"),
     ] {
-        let map = std::fs::read(linked("exact-core-link", seeded, &dir)).unwrap();
+        let (map, exe) = linked("exact-core-link", seeded, &dir);
+        let map = std::fs::read(map).unwrap();
         let map = String::from_utf8_lossy(&map);
         let refused = selected_refusals(product, &plan_of(product), &map);
         assert_eq!(
@@ -333,7 +323,7 @@ fn a_step_held_by_both_products_is_refused_in_each() {
                 "{product} holds the step of opcode `Filter`, which its plan does not use"
             )]
         );
-        bytes.push(examples.join(seeded).metadata().unwrap().len());
+        bytes.push(exe.metadata().unwrap().len());
     }
     let over = bytes[1] - bytes[0];
     println!("PRODUCT seeded calls over seeded state: {over} B");
@@ -350,20 +340,16 @@ fn hello_and_text_free_products_on_both_engines() {
     );
     let dir = workspace().join("target/core-cost");
     std::fs::create_dir_all(&dir).unwrap();
-    let status = Command::new(env!("CARGO"))
-        .current_dir(workspace())
-        .args([
+    let launchers =
+        cargo_artifacts::artifacts(Command::new(env!("CARGO")).current_dir(workspace()).args([
             "build",
             "--release",
             "--quiet",
             "-p",
             "exact-core-cost",
             "--examples",
-        ])
-        .status()
-        .unwrap();
-    assert!(status.success());
-    let examples = workspace().join("target/release/examples");
+        ]));
+    let mut product_bytes = BTreeMap::new();
     for (package, example, launcher) in [
         ("exact-core-cost", "hello_core", Some("launch_core")),
         ("exact-core-cost", "hello_interim", Some("launch_interim")),
@@ -376,13 +362,15 @@ fn hello_and_text_free_products_on_both_engines() {
         ("exact-core-cost", "notes_interim", None),
         ("exact-core-engine", "adapter_hello", None),
     ] {
-        let map = std::fs::read(linked(package, example, &dir)).unwrap();
+        let (map, exe) = linked(package, example, &dir);
+        let map = std::fs::read(map).unwrap();
         // A map can hold symbol names that are not UTF-8; their bytes still count.
         let map = String::from_utf8_lossy(&map);
-        let bytes = examples.join(example).metadata().unwrap().len();
+        let bytes = exe.metadata().unwrap().len();
+        product_bytes.insert(example, bytes);
         let mut by: Vec<_> = families(&map).into_iter().collect();
         by.sort_by_key(|f| std::cmp::Reverse(f.1));
-        let launch = launcher.map(|l| launch(&examples.join(l)));
+        let launch = launcher.map(|name| launch(&launchers[name]));
         let line = serde_json::json!({"product": example, "stripped_bytes": bytes,
             "families": by, "launch": launch});
         println!("PRODUCT {line}");
@@ -414,7 +402,7 @@ fn hello_and_text_free_products_on_both_engines() {
         }
     }
     // What the calls product pays for its nine functions is a ratchet.
-    let over = over_state("product_calls");
+    let over = product_bytes["product_calls"] - product_bytes["product_state"];
     println!("PRODUCT calls over state: {over} B");
     assert!(
         over <= CALLS_OVER_STATE,

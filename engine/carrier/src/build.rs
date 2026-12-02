@@ -78,7 +78,12 @@ fn build(app: &Path, drawing: bool) -> Result<PathBuf, String> {
             )?;
         }
         let mut cargo = Command::new("cargo");
-        cargo.args(["build", "--offline", "--quiet"]);
+        cargo.args([
+            "build",
+            "--offline",
+            "--quiet",
+            "--message-format=json-render-diagnostics",
+        ]);
         if drawing {
             cargo.args(["--config", "build.rustflags=['--cfg','exact_canvas_draw']"]);
         }
@@ -100,14 +105,22 @@ fn build(app: &Path, drawing: bool) -> Result<PathBuf, String> {
                 tail.join("\n")
             ));
         }
-        Ok(())
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|artifact| {
+                artifact["reason"] == "compiler-artifact"
+                    && artifact["target"]["name"] == "exact-carrier"
+            })
+            .find_map(|artifact| artifact["executable"].as_str().map(PathBuf::from))
+            .ok_or_else(|| "Cargo did not report the exact-carrier executable".into())
     })
 }
 
 fn build_cached(
     root: &Path,
     dir: &Path,
-    compile: impl FnOnce(&Path, &Path) -> Result<(), String>,
+    compile: impl FnOnce(&Path, &Path) -> Result<PathBuf, String>,
 ) -> Result<PathBuf, String> {
     let exe = dir.join("carrier");
     if exe.is_file() {
@@ -121,7 +134,7 @@ fn build_cached(
         .write(true)
         .open(&lock_path)
         .map_err(|e| format!("{}: {e}", lock_path.display()))?;
-    // Cargo releases its target lock before the caller copies target/debug/exact-carrier.
+    // Keep ownership after Cargo releases its target lock and until the executable is copied.
     lock.lock()
         .map_err(|e| format!("{}: {e}", lock_path.display()))?;
     if exe.is_file() {
@@ -129,10 +142,10 @@ fn build_cached(
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let target = root.join("target");
-    compile(dir, &target)?;
+    let product = compile(dir, &target)?;
     // Copy to a unique staging path and rename into place so a later build never
     // rewrites a running carrier and concurrent attempts never share a staging file.
-    stage_copy(&target.join("debug/exact-carrier"), dir, &exe)?;
+    stage_copy(&product, dir, &exe)?;
     Ok(exe)
 }
 
@@ -867,9 +880,10 @@ mod tests {
                             builds.fetch_add(1, Ordering::SeqCst);
                             std::fs::write(dir.join("Cargo.toml"), "manifest").unwrap();
                             std::thread::sleep(std::time::Duration::from_millis(20));
-                            write_script(&target.join("debug/exact-carrier"), "same-digest")?;
+                            let product = target.join("fixture-carrier");
+                            write_script(&product, "same-digest")?;
                             active.store(false, Ordering::SeqCst);
-                            Ok(())
+                            Ok(product)
                         })
                         .unwrap()
                     })
@@ -924,10 +938,11 @@ mod tests {
                                 !active.swap(true, Ordering::SeqCst),
                                 "concurrent compile overlapped under build.lock"
                             );
-                            write_script(&target.join("debug/exact-carrier"), &tag)?;
+                            let product = target.join("fixture-carrier");
+                            write_script(&product, &tag)?;
                             std::thread::sleep(std::time::Duration::from_millis(15));
                             active.store(false, Ordering::SeqCst);
-                            Ok(())
+                            Ok(product)
                         })
                         .unwrap();
                         (tag, exe)

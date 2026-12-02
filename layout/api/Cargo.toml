@@ -7,3 +7,6 @@ publish = false
 
 [dependencies]
 exact-layout-unit = { path = "../unit" }
+
+[dev-dependencies]
+serde_json = "1"

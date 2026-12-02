@@ -11,6 +11,9 @@ exact-layout = { path = "../../layout/api" }
 exact-text = { path = "../engine" }
 exact-text-typeset = { path = "../typeset" }
 
+[dev-dependencies]
+serde_json = "1"
+
 # The products whose link maps tests/linked.rs reads.
 [[example]]
 name = "product_base"

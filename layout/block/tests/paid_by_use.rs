@@ -5,6 +5,9 @@ use std::{
     process::{Command, Output},
 };
 
+#[path = "../../../tools/browser/cargo.rs"]
+mod cargo_artifacts;
+
 const CRATES: [&str; 8] = [
     "exact_layout_unit",
     "exact_layout",
@@ -78,8 +81,6 @@ fn release_link_map_proves_paid_by_use() {
             .unwrap_or("target".as_ref()),
     );
     let target = fs::canonicalize(target).unwrap();
-    let examples = target.join("release/examples");
-    fs::create_dir_all(&examples).unwrap();
     for (index, name) in [
         "block_only",
         "block_and_flex",
@@ -91,8 +92,8 @@ fn release_link_map_proves_paid_by_use() {
     .into_iter()
     .enumerate()
     {
-        let map = examples.join(format!("{name}.{}.map", std::process::id()));
-        checked(
+        let map = target.join(format!("{name}.{}.map", std::process::id()));
+        let binary = cargo_artifacts::artifacts(
             Command::new(env!("CARGO"))
                 .current_dir(workspace)
                 .args([
@@ -100,6 +101,7 @@ fn release_link_map_proves_paid_by_use() {
                     "--release",
                     "-p",
                     "exact-layout-block",
+                    "--message-format=json",
                     "--example",
                     name,
                     "--",
@@ -108,8 +110,9 @@ fn release_link_map_proves_paid_by_use() {
                     "-C",
                 ])
                 .arg(format!("link-arg=-Wl,-Map={}", map.display())),
-        );
-        let binary = examples.join(name);
+        )
+        .remove(name)
+        .unwrap_or_else(|| panic!("Cargo did not report the {name} executable"));
         checked(&mut Command::new(&binary));
         let nm = checked(
             Command::new("nm")
@@ -142,7 +145,7 @@ fn release_link_map_proves_paid_by_use() {
         let text = index != 4;
         assert_eq!(parts[3] != [0; 2], text, "{name} {:?}", parts[3]);
         assert_eq!(parts[4] != [0; 2], text, "{name} {:?}", parts[4]);
-        fs::rename(map, examples.join(format!("{name}.map"))).unwrap();
+        fs::rename(map, binary.with_extension("map")).unwrap();
         assert_eq!(parts[5] != [0; 2], matches!(index, 1 | 2));
         assert_eq!(parts[6] != [0; 2], index == 2);
         assert_eq!(parts[7] != [0; 2], index == 3);

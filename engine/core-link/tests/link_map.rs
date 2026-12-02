@@ -790,6 +790,9 @@ fn workspace() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+#[path = "../../../tools/browser/cargo.rs"]
+mod cargo_artifacts;
+
 /// Relink one example with a link map, run it on its plan and read the map.
 fn product(example: &str, plan: &[u8]) -> Map {
     product_in("exact-core-link", example, plan)
@@ -801,21 +804,21 @@ fn product_in(package: &str, example: &str, plan: &[u8]) -> Map {
     let dir = target.join("link-map");
     std::fs::create_dir_all(&dir).unwrap();
     let map = dir.join(format!("{example}.map"));
-    let status = Command::new(env!("CARGO"))
-        .current_dir(workspace())
-        .args(["rustc", "--release", "--quiet", "-p", package])
-        .args(["--example", example, "--", "-C"])
-        .arg(if cfg!(target_os = "macos") {
-            format!("link-arg=-Wl,-map,{}", map.display())
-        } else {
-            format!("link-arg=-Wl,-Map={}", map.display())
-        })
-        .status()
-        .unwrap();
-    assert!(status.success(), "building {example} failed");
+    let exe = cargo_artifacts::artifacts(
+        Command::new(env!("CARGO"))
+            .current_dir(workspace())
+            .args(["rustc", "--release", "--quiet", "-p", package])
+            .args(["--message-format=json", "--example", example, "--", "-C"])
+            .arg(if cfg!(target_os = "macos") {
+                format!("link-arg=-Wl,-map,{}", map.display())
+            } else {
+                format!("link-arg=-Wl,-Map={}", map.display())
+            }),
+    )
+    .remove(example)
+    .unwrap_or_else(|| panic!("Cargo did not report the {example} executable"));
     let plan_path = dir.join(format!("{example}.plan"));
     std::fs::write(&plan_path, plan).unwrap();
-    let exe = target.join("release/examples").join(example);
     println!(
         "{example}: {} executable bytes",
         exe.metadata().unwrap().len()

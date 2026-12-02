@@ -105,6 +105,7 @@ paths = [
     "engine/core-difftest/Cargo.toml",
     "engine/cost/Cargo.toml",
     "engine/images/Cargo.toml",
+    "engine/origin-start/Cargo.toml",
     "engine/partition-writer/Cargo.toml",
     "engine/slice/Cargo.toml",
     "engine/stdlib/Cargo.toml",

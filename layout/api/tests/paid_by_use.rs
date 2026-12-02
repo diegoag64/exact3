@@ -3,10 +3,12 @@
 //! that registers and posts a leaf links it, and so does the seed that keeps
 //! leaf storage beside an unregistered tree.
 use std::{
-    env,
     path::Path,
     process::{Command, Output},
 };
+
+#[path = "../../../tools/browser/cargo.rs"]
+mod cargo_artifacts;
 
 fn checked(cmd: &mut Command) -> Output {
     let output = cmd.output().unwrap();
@@ -23,25 +25,23 @@ fn checked(cmd: &mut Command) -> Output {
 fn release_examples_link_leaf_code_only_when_they_register_it() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let workspace = manifest.parent().unwrap().parent().unwrap();
-    let target = workspace.join(
-        env::var_os("CARGO_TARGET_DIR")
-            .as_deref()
-            .unwrap_or("target".as_ref()),
-    );
     let mut counts = vec![];
     for name in ["no_leaf", "seeded_leaf_storage", "with_leaf"] {
-        checked(Command::new(env!("CARGO")).current_dir(workspace).args([
-            "rustc",
-            "--release",
-            "-p",
-            "exact-layout",
-            "--example",
-            name,
-            "--",
-            "-C",
-            "strip=none",
-        ]));
-        let binary = target.join("release/examples").join(name);
+        let binary = cargo_artifacts::artifacts(
+            Command::new(env!("CARGO"))
+                .current_dir(workspace)
+                .args(["rustc", "--release", "-p", "exact-layout"])
+                .args([
+                    "--message-format=json",
+                    "--example",
+                    name,
+                    "--",
+                    "-C",
+                    "strip=none",
+                ]),
+        )
+        .remove(name)
+        .unwrap_or_else(|| panic!("Cargo did not report the {name} executable"));
         checked(&mut Command::new(&binary));
         let nm = checked(
             Command::new("nm")

@@ -2,6 +2,8 @@
 use super::*;
 
 const FIXTURE_DEPS: &str = "target/debug/deps";
+const PROFILE_DEPS: &str = "debug/deps";
+const PROFILE_LOCK: &str = "debug/.cargo-build-lock";
 
 /// The row's processor reading after `files` unread entries are added to `target/debug/deps`.
 fn doctest_reading(repo: &Repo, files: usize, build_files: usize) -> (Verdict, u64) {
@@ -44,7 +46,7 @@ fn a_dependency_directory_keeps_its_lock_deadline_under_an_hour_allowance() {
     let repo = Repo::new();
     let root = repo.directory.path();
     let build = root.join("target");
-    let deps = build.join("debug/deps");
+    let deps = build.join(PROFILE_DEPS);
     fs::create_dir_all(&deps).unwrap();
     for name in ["a", "b", "c"] {
         fs::write(deps.join(name), "").unwrap();
@@ -58,7 +60,7 @@ fn a_dependency_directory_keeps_its_lock_deadline_under_an_hour_allowance() {
     options.budget = Duration::from_secs(3600);
     options.build_files = 2;
     options.remeasure = Some("all".into());
-    let lock = build.join("debug/.cargo-build-lock");
+    let lock = build.join(PROFILE_LOCK);
     let lock_name = lock.strip_prefix(&build).unwrap().to_string_lossy().into_owned();
     std::thread::scope(|scope| {
         let (locked, acquired) = mpsc::channel();
@@ -127,12 +129,12 @@ fn deps_files_rechecks_count_and_absence_under_cargo_build_lock() {
     {
         let repo = tempfile::tempdir().unwrap();
         let root = repo.path();
-        let deps = root.join("debug/deps");
+        let deps = root.join(PROFILE_DEPS);
         fs::create_dir_all(&deps).unwrap();
         for name in ["a", "b", "c"] {
             fs::write(deps.join(name), "").unwrap();
         }
-        let lock = root.join("debug/.cargo-build-lock");
+        let lock = root.join(PROFILE_LOCK);
         let (locked_tx, locked_rx) = mpsc::channel();
         let (scanned_tx, scanned_rx) = mpsc::channel();
         let deps_clone = deps.clone();
@@ -162,12 +164,12 @@ fn deps_files_rechecks_count_and_absence_under_cargo_build_lock() {
     {
         let repo = tempfile::tempdir().unwrap();
         let root = repo.path();
-        let deps = root.join("debug/deps");
+        let deps = root.join(PROFILE_DEPS);
         fs::create_dir_all(&deps).unwrap();
         for name in ["a", "b", "c"] {
             fs::write(deps.join(name), "").unwrap();
         }
-        let lock = root.join("debug/.cargo-build-lock");
+        let lock = root.join(PROFILE_LOCK);
         let (locked_tx, locked_rx) = mpsc::channel();
         let (scanned_tx, scanned_rx) = mpsc::channel();
         let deps_clone = deps.clone();

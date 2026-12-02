@@ -2,7 +2,12 @@
 //! P9): the link maps of three release products on this host, and of one
 //! built for a platform that is not Apple's.
 #![cfg(target_os = "macos")]
-use std::{collections::BTreeMap, env, fs, path::Path, process::Command};
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 /// The live symbols of an Apple link map: each one's bytes and name, and
 /// the bytes of each crate's objects.
@@ -87,7 +92,10 @@ const ADAPTER: [&str; 2] = [
     "CTTypesetterSuggestLineBreakWithOffset",
 ];
 
-fn build(target: &Path, name: &str, triple: Option<&str>) -> std::path::PathBuf {
+#[path = "../../../tools/browser/cargo.rs"]
+mod cargo_artifacts;
+
+fn build(target: &Path, name: &str, triple: Option<&str>) -> (PathBuf, PathBuf) {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let map = target.join(format!("{name}.{}.map", triple.unwrap_or("host")));
     let mut cargo = Command::new(env!("CARGO"));
@@ -96,6 +104,7 @@ fn build(target: &Path, name: &str, triple: Option<&str>) -> std::path::PathBuf 
         "--release",
         "-p",
         "exact-text-coretext",
+        "--message-format=json",
         "--example",
         name,
     ]);
@@ -110,13 +119,10 @@ fn build(target: &Path, name: &str, triple: Option<&str>) -> std::path::PathBuf 
     cargo
         .args(["--", "-C", "strip=none", "-C"])
         .arg(format!("link-arg={flag}{}", map.display()));
-    let output = cargo.output().unwrap();
-    assert!(
-        output.status.success(),
-        "{cargo:?}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    map
+    let product = cargo_artifacts::artifacts(&mut cargo)
+        .remove(name)
+        .unwrap_or_else(|| panic!("Cargo did not report the {name} executable"));
+    (map, product)
 }
 
 #[test]
@@ -127,12 +133,12 @@ fn a_product_links_only_the_breaker_it_selects() {
             .as_deref()
             .unwrap_or("target".as_ref()),
     );
-    let target = fs::canonicalize(target).unwrap().join("release/examples");
-    fs::create_dir_all(&target).unwrap();
-    let [base, platform, engine] = ["product_base", "product_platform", "product_engine"]
-        .map(|name| read(&build(&target, name, None)));
-    for name in ["product_base", "product_platform", "product_engine"] {
-        assert!(Command::new(target.join(name)).status().unwrap().success());
+    let target = fs::canonicalize(target).unwrap();
+    let products = ["product_base", "product_platform", "product_engine"]
+        .map(|name| build(&target, name, None));
+    let [base, platform, engine] = products.each_ref().map(|(map, _)| read(map));
+    for (_, product) in products {
+        assert!(Command::new(product).status().unwrap().success());
     }
     // A product that selects the platform's breaker links the adapter and
     // none of the engine's line breaking.
@@ -152,7 +158,7 @@ fn a_product_links_only_the_breaker_it_selects() {
     assert_eq!(base.mentions("CTTypesetter"), 0);
     // A product on a platform that is not Apple's links nothing of this
     // package, whichever breaker it selects.
-    let other = build(&target, "product_engine", Some("wasm32-unknown-unknown"));
+    let (other, _) = build(&target, "product_engine", Some("wasm32-unknown-unknown"));
     let other = fs::read_to_string(other).unwrap();
     assert!(other.contains("exact_text") && other.contains("linebreak"));
     for token in [
