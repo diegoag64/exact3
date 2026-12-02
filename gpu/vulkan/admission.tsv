@@ -1,25 +1,46 @@
 # LLP 1187 §3. Three release processes on the A069P (Adreno 722, Android 16, Vulkan 1.3.284),
-# offscreen, at head 595a46795. This is the phone's second reading and replaces the first.
+# offscreen, at head f3e52ed29, on 2026-12-01, at thermal status 0 before and after (battery
+# 30 °C throughout). This is the phone's third reading and replaces the second.
 # Loads are 1-, 5-, and 15-minute averages. Frame values are µs, except the paired CPU ratio.
 # frame	process	workload	before	after	paired CPU ratio	Vulkan CPU	Vulkan wall	Vulkan off-CPU	wgpu CPU	wgpu wall	wgpu off-CPU
 # Frame triples are median,min,max of the 24 paired 100-frame blocks.
 # launch	process	mode	before	after	ms to 24 PipelineReady replies and commit
 # Each launch is one executor alone in a process of its own; a warm launch loads the pipeline
 # cache the cold launch of its process saved.
-# The driver reported all 24 pipelines of each warm launch as served from the cache whole.
+# Each warm launch is a reading, held to the cache by the driver's own creation feedback: the
+# `# cache` row before a launch row is what the driver said of the 24 pipelines that launch
+# made, and a warm launch whose pipelines did not all come from the cache whole prints no row.
+# # registration	process	mode	ms to register the shader modules, before the launch interval	modules	their bytes
+# # cache	process	mode	pipelines made	reported on by the driver	served from the cache by the pipeline's own record	by every stage's record
+# # cache	process	saved	the bytes of the pipeline cache the cold launch saved
 # gpu/vulkan/README.md holds every other reading of the phone.
-launch	1	cold	1.75,1.75,2.16	1.75,1.75,2.16	121.595157
-launch	1	wgpu	1.77,1.76,2.16	1.77,1.76,2.16	70.927604
-launch	1	warm	1.77,1.76,2.16	1.77,1.76,2.16	17.315417
-launch	2	wgpu	1.77,1.76,2.16	1.77,1.76,2.16	70.623073
-launch	2	cold	1.77,1.76,2.16	1.77,1.76,2.16	118.050573
-launch	2	warm	1.77,1.76,2.16	1.77,1.76,2.16	11.841718
-launch	3	cold	1.77,1.76,2.16	1.77,1.76,2.16	82.411302
-launch	3	wgpu	1.77,1.76,2.16	1.77,1.76,2.16	70.602448
-launch	3	warm	1.77,1.76,2.16	1.77,1.76,2.16	13.340781
-frame	1	steady	2.15,1.85,2.18	2.14,1.86,2.18	0.49658,0.21429,1.24097	314.58488,186.56925,793.51092	338.99270,190.19635,827.99431	13.15230,3.04535,43.50508	632.64140,456.46562,1108.95152	675.69581,472.19325,1170.23752	19.65747,10.07713,61.28600
-frame	1	heavy	2.14,1.86,2.18	2.37,1.91,2.20	0.77956,0.34206,1.71138	694.05286,533.95469,1205.49951	769.37136,593.37803,1223.92190	31.02183,15.09742,127.30367	715.46880,686.59327,1919.91191	724.19084,694.97294,1953.66659	8.99578,7.84377,38.75217
-frame	2	steady	2.37,1.91,2.20	2.34,1.91,2.20	0.42936,0.21078,1.10361	277.96794,185.12356,575.30676	298.01851,189.34527,592.81460	12.40421,3.67454,24.17655	654.03673,467.18343,1112.67074	681.63544,487.03175,1169.40257	21.62806,6.77559,56.73183
-frame	2	heavy	2.34,1.91,2.20	2.31,1.91,2.19	0.78906,0.55399,1.14145	551.35911,531.73438,809.18902	598.87189,592.97865,845.14688	48.69035,27.71195,62.35465	700.61517,691.20310,984.78431	709.16542,699.65733,997.36197	8.52083,7.50152,13.62974
-frame	3	steady	2.31,1.91,2.19	2.31,1.91,2.19	0.43556,0.19035,0.90549	128.85958,71.08707,272.73908	132.94043,72.06144,279.68853	4.01381,0.97437,11.05730	302.45623,212.82131,413.64176	307.79715,216.32183,422.47869	5.63227,3.50052,8.83693
-frame	3	heavy	2.31,1.91,2.19	2.69,2.00,2.22	0.79436,0.75504,0.88145	550.90207,537.48696,623.27711	599.03305,593.26195,671.48075	49.31924,22.41148,56.88182	695.67913,688.71712,724.02821	703.20785,696.67499,733.10515	8.05864,6.77459,9.07694
+# registration	1	cold	2.965885 ms	48 modules	35136 B
+# cache	1	cold	24 pipelines	24 reported	0 from the cache whole	0 in every stage
+# cache	1	saved	132111 B
+launch	1	cold	1.52,1.56,1.60	1.52,1.56,1.60	84.848802
+launch	1	wgpu	1.52,1.56,1.60	1.52,1.56,1.60	73.170052
+# registration	1	warm	1.809479 ms	48 modules	35136 B
+# cache	1	warm	24 pipelines	24 reported	24 from the cache whole	0 in every stage
+launch	1	warm	1.52,1.56,1.60	1.52,1.56,1.60	4.225521
+launch	2	wgpu	1.80,1.62,1.62	1.80,1.62,1.62	70.730052
+# registration	2	cold	2.511823 ms	48 modules	35136 B
+# cache	2	cold	24 pipelines	24 reported	0 from the cache whole	0 in every stage
+# cache	2	saved	132168 B
+launch	2	cold	1.80,1.62,1.62	1.80,1.62,1.62	69.729896
+# registration	2	warm	1.393854 ms	48 modules	35136 B
+# cache	2	warm	24 pipelines	24 reported	24 from the cache whole	0 in every stage
+launch	2	warm	1.80,1.62,1.62	1.80,1.62,1.62	3.263698
+# registration	3	cold	3.012188 ms	48 modules	35136 B
+# cache	3	cold	24 pipelines	24 reported	0 from the cache whole	0 in every stage
+# cache	3	saved	132206 B
+launch	3	cold	1.80,1.62,1.62	1.80,1.62,1.62	65.739687
+launch	3	wgpu	1.80,1.62,1.62	1.80,1.62,1.62	71.672343
+# registration	3	warm	1.808646 ms	48 modules	35136 B
+# cache	3	warm	24 pipelines	24 reported	24 from the cache whole	0 in every stage
+launch	3	warm	1.80,1.62,1.62	1.80,1.62,1.62	3.426198
+frame	1	steady	1.86,1.65,1.63	1.86,1.65,1.63	0.34104,0.23372,1.09484	155.64635,96.09946,404.90002	158.43703,98.46714,413.08172	3.49043,2.33492,11.09430	466.16015,270.54736,657.94592	476.99070,275.20777,669.35887	9.15597,4.66041,15.00052
+frame	1	heavy	1.86,1.65,1.63	1.87,1.65,1.63	0.81492,0.53102,1.22745	566.15756,543.31243,865.48854	600.12680,593.42245,911.00728	37.49481,13.19683,50.97773	697.40809,685.79009,1066.53439	705.96513,693.65725,1085.48128	8.38961,7.09326,18.94689
+frame	2	steady	1.87,1.65,1.63	1.88,1.66,1.63	0.37532,0.21102,1.16870	153.69948,84.14636,429.62185	157.19214,85.29215,441.04896	4.91380,1.14579,11.73019	401.82685,301.12396,661.40154	408.95413,305.83487,673.30259	8.15158,4.58491,12.39488
+frame	2	heavy	1.88,1.66,1.63	1.89,1.66,1.64	0.81322,0.50289,1.19503	571.85945,552.72448,843.30570	601.89042,593.77132,864.80516	31.54664,14.07345,48.75133	701.63254,687.08329,1121.70933	708.99087,694.15211,1136.09953	7.62709,6.81666,14.39020
+frame	3	steady	1.89,1.66,1.64	1.90,1.67,1.64	0.43708,0.21812,1.11548	148.52814,92.03589,415.51675	151.63774,93.64528,427.27752	3.64074,1.60939,11.76077	380.80858,306.52862,651.63074	387.71957,311.34059,666.34788	7.65782,4.43282,14.71714
+frame	3	heavy	1.90,1.67,1.64	1.83,1.66,1.64	0.81634,0.52479,1.26175	571.36326,551.87968,887.67452	600.92165,593.42293,903.85780	33.09575,12.55994,41.73334	704.65178,689.44693,1055.43858	712.55155,697.36714,1069.58692	7.88565,7.17133,14.14834

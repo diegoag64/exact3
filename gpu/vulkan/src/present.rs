@@ -27,6 +27,8 @@ impl SurfacePlatform {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Attachment {
     ExactFormat,
+    /// An owned desktop window, which only the Linux host attaches.
+    #[cfg(target_os = "linux")]
     Window,
     Renewal,
 }
