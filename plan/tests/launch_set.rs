@@ -5,6 +5,8 @@ use exact_plan::asm::Asm;
 use exact_plan::builder::PlanBuilder;
 use exact_plan::launch_set::{Index, Launch, LaunchRow, LaunchSet, Lookup, Reads, LAUNCH_ROWS};
 use exact_plan::{FetchesRow, Opcode, Plan, SlotsId, Stdlib, StrId, TypeKind, Value};
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 
 type Set = LaunchSet<String>;
 
@@ -367,9 +369,10 @@ fn nine_rows_derive_none_and_the_seed_is_refused() {
 /// name and each Forma token's name are read once; each header is read at most once, and
 /// only for a source one root resource asks; a resource's gate and arguments read at most
 /// 1,024 instructions and build at most 512 term nodes (it is refused at the first past 256,
-/// and one step copies at most a term already counted); at most [`LAUNCH_ROWS`] rows are
-/// built.
-fn bound(plan: &Plan) -> [u32; 7] {
+/// and one step copies at most a term already counted) holding at most 8,192 bytes of text
+/// (refused at the first past 4,096, a step copying at most a literal of 4,096 or a term
+/// already counted); at most [`LAUNCH_ROWS`] rows are built.
+fn bound(plan: &Plan) -> [u32; 8] {
     let headers = plan.fetches.iter().map(|f| f.headers.len).sum();
     let (r, f) = (plan.resources.len() as u32, plan.fetches.len() as u32);
     let rows = r.min(LAUNCH_ROWS as u32);
@@ -381,6 +384,7 @@ fn bound(plan: &Plan) -> [u32; 7] {
         headers,
         plan.theme.len() as u32,
         rows,
+        8192 * r,
     ]
 }
 
@@ -395,12 +399,13 @@ fn lawful(derive: fn(&Plan) -> Set, plan: fn(usize) -> Plan) -> Result<(), Strin
         let us = start.elapsed().as_micros();
         let v = set.visits;
         println!(
-            "LAUNCH_SET_WORK=n:{n}, resources:{}, instructions:{}, nodes:{}, sources:{}, headers:{}, tokens:{}, rows:{}, us:{us}",
-            v[0], v[1], v[2], v[3], v[4], v[5], v[6]
+            "LAUNCH_SET_WORK=n:{n}, resources:{}, instructions:{}, nodes:{}, sources:{}, headers:{}, tokens:{}, rows:{}, text:{}, us:{us}",
+            v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]
         );
         let bound = bound(&plan);
         over.extend(
-            (0..6)
+            [0, 1, 2, 3, 4, 5, 7]
+                .into_iter()
                 .filter(|&k| v[k] > bound[k])
                 .map(|k| (n, k, v[k], bound[k])),
         );
@@ -597,7 +602,7 @@ fn deriving_is_within_its_law_and_each_unindexed_seed_is_refused() {
     // Each selection: gated on the route with a parameter argument; the same beside as many
     // refused resources, each keeping its gate; gated on a query parameter with a branch
     // argument; ungated with none on a plan with no router; one source asked by every
-    // resource; string arguments and tokens.
+    // resource; string arguments and tokens; every resource gated on one 4,096-byte literal.
     for plan in [
         flat_gated,
         flat_refused,
@@ -605,6 +610,8 @@ fn deriving_is_within_its_law_and_each_unindexed_seed_is_refused() {
         flat,
         shared,
         tokened,
+        |n| one_literal(n, 4096),
+        |n| one_literal(n, 65_536),
     ] {
         lawful(Set::derive, plan).unwrap();
     }
@@ -627,6 +634,20 @@ fn deriving_is_within_its_law_and_each_unindexed_seed_is_refused() {
     };
     lawful(again, flat_refused).unwrap();
     assert!(linear_by(again, flat_refused).is_err());
+    // Text: each gate's literal, "note", at 1 and at 8 rows, each beside a refused resource.
+    assert_eq!(
+        [1, 8].map(|n| Set::derive(&flat_refused(n)).visits[7]),
+        [8, 64]
+    );
+    // The seed: each refused resource's text copied again for every refused resource.
+    let copies = |plan: &Plan| {
+        let mut set = Set::derive(plan);
+        for _ in 0..set.refused.len() {
+            set.visits[7] += Set::derive(plan).visits[7] / 2;
+        }
+        set
+    };
+    assert!(linear_by(copies, flat_refused).is_err());
     // Each seed is refused on its own count, and on no other.
     let seeds: [(fn(&Plan) -> Set, fn(usize) -> Plan, &str); 3] = [
         (
@@ -668,6 +689,16 @@ fn gated(gate: impl FnOnce(&mut Asm, &mut PlanBuilder, SlotsId)) -> Plan {
 
 /// [`gated`], its source asked by `method`.
 fn gated_by(method: &str, gate: impl FnOnce(&mut Asm, &mut PlanBuilder, SlotsId)) -> Plan {
+    gated_asking(method, false, gate)
+}
+
+/// [`gated_by`], its source asked with a state slot when `stated`, which refuses it for its
+/// argument after its gate is read.
+fn gated_asking(
+    method: &str,
+    stated: bool,
+    gate: impl FnOnce(&mut Asm, &mut PlanBuilder, SlotsId),
+) -> Plan {
     let mut b = PlanBuilder::new(0, 1);
     let string = b.primitive(TypeKind::String);
     let unit = b.constant(&Value::Unit);
@@ -678,10 +709,15 @@ fn gated_by(method: &str, gate: impl FnOnce(&mut Asm, &mut PlanBuilder, SlotsId)
     let mut a = Asm::new();
     gate(&mut a, &mut b, nav);
     let gate = b.code(a);
-    let source = b.source("s", &[], string);
-    let origin = "https://x.example";
-    b.fetch(source, method, origin, origin, &[], &[], "", "", "");
-    let r = b.resource("r", "s", &[], string, None);
+    let (params, origin) = (&["p"][..usize::from(stated)], "https://x.example");
+    let source = b.source("s", &vec![string; params.len()], string);
+    b.fetch(source, method, origin, origin, params, &[], "", "", "");
+    let init = b.constant(&Value::str(""));
+    let pick = b.slot("pick", string, init);
+    let mut a = Asm::new();
+    a.load_slot(pick);
+    let arg = b.code(a);
+    let r = b.resource("r", "s", &[arg][..params.len()], string, None);
     b.set_resource_gate(r, gate);
     b.finish().unwrap()
 }
@@ -699,7 +735,12 @@ fn size(t: &Launch) -> u32 {
 /// `top(nav).name == "home"`, negated `nots` times, then `!= false` `n` times,
 /// left-associative.
 fn chain(method: &str, nots: usize, n: usize) -> Plan {
-    gated_by(method, |a, b, nav| {
+    chain_asking(method, false, nots, n)
+}
+
+/// [`chain`] as [`gated_asking`] asks it.
+fn chain_asking(method: &str, stated: bool, nots: usize, n: usize) -> Plan {
+    gated_asking(method, stated, |a, b, nav| {
         let home = b.str("home");
         a.load_slot(nav).call(Stdlib::Top).field(1).str(home);
         a.simple(Opcode::Eq);
@@ -769,6 +810,190 @@ fn every_term_node_is_charged_where_it_is_made() {
         Some(literal(Value::Bool(true))),
     )];
     assert_eq!(set.refused, why, "{:?} {:?}", set.visits, set.rows);
+}
+
+thread_local! {
+    /// The term nodes boxed on this thread: allocations of a [`Launch`]'s layout.
+    static BOXED: Cell<u32> = const { Cell::new(0) };
+}
+
+/// The system allocator, counting each term node it boxes.
+struct Counting;
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if layout == Layout::new::<Launch>() {
+            let _ = BOXED.try_with(|n| n.set(n.get() + 1));
+        }
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(at, layout) }
+    }
+}
+
+#[global_allocator]
+static COUNTING: Counting = Counting;
+
+/// The term nodes `derive` builds on `plan`, a gate with no branch being its one unboxed node
+/// and every other boxed, beside `visits[2]`'s charge for them.
+fn constructed(derive: impl Fn(&Plan) -> Set, plan: &Plan) -> (u32, u32) {
+    let before = BOXED.with(Cell::get);
+    let set = derive(plan);
+    (BOXED.with(Cell::get) - before + 1, set.visits[2])
+}
+
+/// A resource refused for its argument builds its gate's nodes once, each charged: at a
+/// 3-node gate and at 256. The seed is the gate built again for the refusal, as a copy.
+#[test]
+fn a_gate_kept_by_an_argument_refusal_is_built_once() {
+    for (nots, n, nodes) in [(0, 0, 3), (1, 84, 256)] {
+        let plan = chain_asking("GET", true, nots, n);
+        let set = Set::derive(&plan);
+        assert_eq!(set.refused[0].1, "reads state");
+        assert_eq!(set.refused[0].2.as_ref().map(size), Some(nodes));
+        assert_eq!(constructed(Set::derive, &plan), (nodes, nodes));
+        let copied = |plan: &Plan| {
+            let set = Set::derive(plan);
+            drop(set.refused[0].2.clone());
+            set
+        };
+        let (built, charged) = constructed(copied, &plan);
+        assert!(built > charged, "the seed: a copy of the kept gate");
+    }
+}
+
+const LONG: &str = "a literal too long to read at launch";
+
+/// `top(nav).name == L`, `L` being `len` bytes.
+fn named(len: usize) -> impl FnOnce(&mut Asm, &mut PlanBuilder, SlotsId) {
+    move |a, b, nav| {
+        let long = b.str(&"x".repeat(len));
+        a.load_slot(nav).call(Stdlib::Top).field(1).str(long);
+        a.simple(Opcode::Eq);
+    }
+}
+
+/// `n` resources of one source, each gated on one root derive, [`named`] at `len` bytes.
+fn one_literal(n: usize, len: usize) -> Plan {
+    let mut b = PlanBuilder::new(0, 1);
+    let (string, boolean) = (b.primitive(TypeKind::String), b.primitive(TypeKind::Bool));
+    let unit = b.constant(&Value::Unit);
+    let router = b.record("Router", &[("tab", string)]);
+    let nav = b.slot("nav", router, unit);
+    b.set_router(nav);
+    b.route("home", "/", None, false, false);
+    let mut a = Asm::new();
+    named(len)(&mut a, &mut b, nav);
+    let body = b.code(a);
+    let derive = b.derive("named", boolean, body);
+    let mut a = Asm::new();
+    a.load_derive(derive);
+    let gate = b.code(a);
+    let source = b.source("s", &[], string);
+    let origin = "https://x.example";
+    b.fetch(source, "GET", origin, origin, &[], &[], "", "", "");
+    for i in 0..n {
+        let r = b.resource(&format!("r{i}"), "s", &[], string, None);
+        b.set_resource_gate(r, gate);
+    }
+    b.finish().unwrap()
+}
+
+/// The check: the terms `set` keeps, its rows' and its refusals', hold at most 4,096 bytes
+/// of text a resource.
+fn within_text(set: &Set) -> Result<(), usize> {
+    fn text(t: &Launch) -> usize {
+        match t {
+            Launch::Literal(v) => v.as_str().map_or(0, str::len),
+            Launch::Query(q) => q.len(),
+            Launch::Eq(a, b) => text(a) + text(b),
+            Launch::Not(a) => text(a),
+            Launch::If(c, a, b) => text(c) + text(a) + text(b),
+            _ => 0,
+        }
+    }
+    let rows =
+        (set.rows.iter()).flat_map(|r| [&r.gate].into_iter().chain(r.args.iter().map(|a| &a.1)));
+    let kept: usize = rows
+        .chain(set.refused.iter().flat_map(|r| &r.2))
+        .map(text)
+        .sum();
+    match kept <= 4096 * (set.rows.len() + set.refused.len()) {
+        true => Ok(()),
+        false => Err(kept),
+    }
+}
+
+/// A resource's gate and arguments copy at most 4,096 bytes of literal text: past it, one
+/// that would be a row is refused by name, and one refused for another reason keeps no gate;
+/// so a set keeps at most 4,096 bytes of text a resource, however many share one literal.
+/// The seed is the set that keeps the shared 64 KiB literal for each of 1,024 resources.
+#[test]
+fn a_literal_too_long_to_read_at_launch_is_not_kept() {
+    let set = Set::derive(&gated(named(4096)));
+    holds(&set, &["r"], &[]).unwrap();
+    let set = Set::derive(&gated(named(4097)));
+    assert_eq!(kept(&set), [("r", LONG, None)]);
+    let set = Set::derive(&gated_by("PATCH", named(4096)));
+    assert_eq!(kept(&set)[0].2.map(size), Some(3));
+    let set = Set::derive(&gated_by("PATCH", named(4097)));
+    assert_eq!(kept(&set), [("r", "not a GET", None)]);
+    // An argument past it refuses the row, which keeps the gate it read within it.
+    let set = Set::derive(&asked(|a, b, _| {
+        let long = b.str(&"y".repeat(4097));
+        a.str(long);
+    }));
+    assert_eq!(kept(&set), [("r", LONG, Some(&literal(Value::Bool(true))))]);
+    // A query parameter's name is charged as a literal, as the query, as the branch's copy of
+    // the local holding it and as that local's read: `4 * len` and "item" and "y".
+    let copied = |len| {
+        asked(move |a, b, nav| {
+            let (q, item, y) = (b.str(&"q".repeat(len)), b.str("item"), b.str("y"));
+            let (no, end) = (a.label(), a.label());
+            a.load_slot(nav)
+                .call(Stdlib::Top)
+                .str(q)
+                .call(Stdlib::SearchParam);
+            a.bind_local()
+                .load_slot(nav)
+                .call(Stdlib::Top)
+                .field(1)
+                .str(item);
+            a.simple(Opcode::Eq)
+                .jump_if_false(no)
+                .load_local(0)
+                .jump(end);
+            a.place(no).str(y).place(end).drop_local();
+        })
+    };
+    let set = Set::derive(&copied(1022));
+    assert_eq!((set.rows.len(), set.visits[7]), (1, 4 * 1022 + 5));
+    let set = Set::derive(&copied(1023));
+    assert_eq!(kept(&set), [("r", LONG, Some(&literal(Value::Bool(true))))]);
+    let shared = "another resource asks its source";
+    for (len, gate) in [(64, Some(3)), (65_536, None)] {
+        let set = Set::derive(&one_literal(1024, len));
+        let gates: Vec<_> = (set.refused.iter())
+            .map(|(_, why, gate)| (*why, gate.as_ref().map(size)))
+            .collect();
+        assert_eq!(gates, vec![(shared, gate); 1024], "{len}");
+        assert_eq!(within_text(&set), Ok(()));
+    }
+    let mut set = Set::derive(&one_literal(1024, 65_536));
+    let long = Launch::Eq(
+        Box::new(Launch::RouteName),
+        Box::new(text(&"x".repeat(65_536))),
+    );
+    set.refused
+        .iter_mut()
+        .for_each(|r| r.2 = Some(long.clone()));
+    assert_eq!(
+        within_text(&set),
+        Err(1024 * 65_536),
+        "the seed: a long literal kept"
+    );
 }
 
 /// 1,024 ungated root resources over distinct sources sharing one 64 KiB literal URL derive

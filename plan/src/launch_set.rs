@@ -62,8 +62,9 @@ pub struct LaunchSet<S = String> {
     /// something else refused, so a host can answer whether a route reads it at start.
     pub refused: Vec<(S, &'static str, Option<Launch>)>,
     /// The cost law's count: resources visited, instructions read, term nodes built,
-    /// declared sources' names, headers and Forma tokens' names read, and rows built.
-    pub visits: [u32; 7],
+    /// declared sources' names, headers and Forma tokens' names read, rows built, and bytes
+    /// of text among the term nodes built.
+    pub visits: [u32; 8],
 }
 
 /// The most rows a set holds: a plan that would derive more derives none.
@@ -75,7 +76,7 @@ pub const LAUNCH_ROWS: usize = 8;
 pub struct Reads<'p> {
     /// The plan.
     pub plan: &'p Plan,
-    visits: [u32; 7],
+    visits: [u32; 8],
 }
 
 impl<'p> Reads<'p> {
@@ -160,7 +161,7 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
         let (mut rows, mut refused, mut over) = (Vec::<LaunchRow<S>>::new(), vec![], vec![]);
         let mut reads = Reads {
             plan,
-            visits: [0; 7],
+            visits: [0; 8],
         };
         let mut lookup = lookup(&mut reads);
         let (mut asks, mut placeholder) = (BTreeMap::new(), vec![false; plan.resources.len()]);
@@ -175,12 +176,17 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
             let name = plan.str(r.name);
             let fetch = lookup.source(&mut reads, plan.str(r.source));
             // The gate is read first, so that a refusal keeps it; `read` bounds both.
-            let limit = [reads.visits[1] + 1024, reads.visits[2] + 256];
+            let limit = [
+                reads.visits[1] + 1024,
+                reads.visits[2] + 256,
+                reads.visits[7] + 4096,
+            ];
             // A resource with no `when` is gated on `true`, a node of its row.
             reads.visits[2] += u32::from(r.gate.len == 0);
-            let gate = (r.gate.iter().next()).map_or(Ok(Launch::Literal(Value::Bool(true))), |g| {
-                decided(plan.arg(g).expr, (&mut reads, &mut lookup, limit))
-            });
+            let mut gate = (r.gate.iter().next())
+                .map_or(Ok(Launch::Literal(Value::Bool(true))), |g| {
+                    decided(plan.arg(g).expr, (&mut reads, &mut lookup, limit))
+                });
             let why = match fetch {
                 _ if !r.each.is_empty() || placeholder => "not a root resource",
                 _ if r.initial.len > 0 => "answered at build",
@@ -195,7 +201,7 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
                     (parts, _) if parts.iter().any(|(_, v)| v.contains('{')) => {
                         "a templated header"
                     }
-                    (parts, lookup) => match read(r, &gate, (&mut reads, lookup, limit)) {
+                    (parts, lookup) => match read(r, &mut gate, (&mut reads, lookup, limit)) {
                         Err(why) => why,
                         // The ninth row discards the set; none is built past it.
                         Ok((gate, _)) if rows.len() == LAUNCH_ROWS || !over.is_empty() => {
@@ -244,13 +250,14 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
 
 /// A root resource's arguments as what the launch URL decides, beside its gate, within the
 /// resource's `limit`: so a fork per branch stays linear in its code, and a local read twice
-/// per application cannot double its term past 256 nodes.
+/// per application cannot double its term past 256 nodes. The gate is moved into the row,
+/// and left in place when the resource is refused.
 fn read<'p, L: Lookup<'p>>(
     r: &crate::ResourcesRow,
-    gate: &Result<Launch, &'static str>,
-    (reads, lookup, limit): (&mut Reads<'p>, &mut L, [u32; 2]),
+    gate: &mut Result<Launch, &'static str>,
+    (reads, lookup, limit): (&mut Reads<'p>, &mut L, [u32; 3]),
 ) -> Result<(Launch, Vec<Launch>), &'static str> {
-    let gate = gate.clone()?;
+    let never = *gate.as_ref().map_err(|why| *why)? == Launch::Literal(Value::Bool(false));
     let args = (r.args.iter())
         .map(|a| decided(reads.plan.arg(a).expr, (reads, &mut *lookup, limit)))
         .collect::<Result<Vec<_>, _>>()?;
@@ -263,16 +270,17 @@ fn read<'p, L: Lookup<'p>>(
             _ => Ok(()),
         }
     }
-    match gate {
-        Launch::Literal(Value::Bool(false)) => Err("never asked at launch"),
-        _ => args.iter().try_for_each(named).map(|_| (gate, args)),
+    match never {
+        true => Err("never asked at launch"),
+        false => (args.iter().try_for_each(named))
+            .and_then(|_| std::mem::replace(gate, Err("read")).map(|gate| (gate, args))),
     }
 }
 
 /// What the launch URL decides of `code`.
 fn decided<'p, L: Lookup<'p>>(
     code: crate::Code,
-    at: (&mut Reads<'p>, &mut L, [u32; 2]),
+    at: (&mut Reads<'p>, &mut L, [u32; 3]),
 ) -> Result<Launch, &'static str> {
     match body(code, 0, vec![], vec![], at)? {
         Abs::Term(t) => Ok(t),
@@ -287,7 +295,7 @@ fn body<'p, L: Lookup<'p>>(
     mut pc: usize,
     mut stack: Vec<Abs>,
     mut locals: Vec<Abs>,
-    (reads, lookup, limit): (&mut Reads<'p>, &mut L, [u32; 2]),
+    (reads, lookup, limit): (&mut Reads<'p>, &mut L, [u32; 3]),
 ) -> Result<Abs, &'static str> {
     let (plan, bytes) = (reads.plan, reads.plan.code(code));
     loop {
@@ -315,7 +323,10 @@ fn body<'p, L: Lookup<'p>>(
             (O::Str, _) if lookup.token(reads, StrId(n as u32)) => {
                 return Err("reads a Forma token")
             }
-            (O::Str, _) => literal(Value::str(plan.str(StrId(n as u32)))),
+            (O::Str, _) => match plan.str(StrId(n as u32)) {
+                s if s.len() > 4096 => return Err(LONG),
+                s => literal(Value::str(s)),
+            },
             (O::LoadSlot, _) if plan.router.is_some_and(|s| u64::from(s.0) == n) => Abs::Router,
             (O::LoadSlot, _) => return Err("reads state"),
             (_, [Operand::Idx("resources" | "mutations")]) => return Err("reads a reply"),
@@ -391,7 +402,7 @@ fn body<'p, L: Lookup<'p>>(
                     continue;
                 }
                 c => {
-                    let copied = stack.iter().chain(&locals).map(nodes).sum();
+                    let copied = nodes(stack.iter().chain(&locals));
                     built(&mut reads.visits, limit, copied)?;
                     let yes = body(
                         code,
@@ -403,7 +414,7 @@ fn body<'p, L: Lookup<'p>>(
                     let no = body(code, n as usize, stack, locals, (reads, lookup, limit))?;
                     return match (yes, no) {
                         (Abs::Term(a), Abs::Term(b)) => {
-                            built(&mut reads.visits, limit, 1)?;
+                            built(&mut reads.visits, limit, [1, 0])?;
                             Ok(Abs::Term(Launch::If(Box::new(c), Box::new(a), Box::new(b))))
                         }
                         _ => Err("computed"),
@@ -414,42 +425,51 @@ fn body<'p, L: Lookup<'p>>(
             _ => return Err("computed"),
         };
         // The term nodes this step made: a copy of a local's, a `!=`'s `Eq` and `Not`, and one
-        // for any other term; a derive's were counted as its body made them.
+        // for any other term; a derive's were counted as its body made them. A copy, a string
+        // literal and a query parameter's name are charged their text too.
         let made = match (op, &pushed) {
-            (O::LoadLocal, a) => nodes(a),
-            (O::LoadDerive, _) | (_, Abs::Router | Abs::Entry | Abs::Params) => 0,
-            (O::Ne, _) => 2,
-            _ => 1,
+            (O::LoadLocal | O::Str | O::Call, a) => nodes([a]),
+            (O::LoadDerive, _) | (_, Abs::Router | Abs::Entry | Abs::Params) => [0, 0],
+            (O::Ne, _) => [2, 0],
+            _ => [1, 0],
         };
         built(&mut reads.visits, limit, made)?;
         stack.push(pushed);
     }
 }
 
-/// Counts `n` term nodes built, refusing a row past its bound.
+/// Why a resource whose gate and arguments build more than 4,096 bytes of text derives no row.
+const LONG: &str = "a literal too long to read at launch";
+
+/// Counts `n[0]` term nodes built and `n[1]` bytes of their text, refusing a row past either
+/// bound.
 #[inline]
-fn built(visits: &mut [u32; 7], limit: [u32; 2], n: u32) -> Result<(), &'static str> {
-    visits[2] += n;
-    match visits[2] > limit[1] {
-        true => Err("too large a term"),
-        false => Ok(()),
+fn built(visits: &mut [u32; 8], limit: [u32; 3], n: [u32; 2]) -> Result<(), &'static str> {
+    (visits[2], visits[7]) = (visits[2] + n[0], visits[7] + n[1]);
+    match (visits[2] > limit[1], visits[7] > limit[2]) {
+        (true, _) => Err("too large a term"),
+        (_, true) => Err(LONG),
+        _ => Ok(()),
     }
 }
 
-/// The nodes of `a`'s term.
-fn nodes<V>(a: &Abs<V>) -> u32 {
-    fn count<V>(t: &Launch<V>) -> u32 {
-        1 + match t {
-            Launch::Eq(a, b) => count(a) + count(b),
-            Launch::Not(a) => count(a),
-            Launch::If(c, a, b) => count(c) + count(a) + count(b),
-            _ => 0,
+/// The nodes of the terms `a` holds, and the bytes of their text: a string literal's or a
+/// query parameter's name.
+fn nodes<'a>(a: impl IntoIterator<Item = &'a Abs>) -> [u32; 2] {
+    fn count(t: &Launch, [n, bytes]: [u32; 2]) -> [u32; 2] {
+        match t {
+            Launch::Literal(v) => [n + 1, bytes + v.as_str().map_or(0, str::len) as u32],
+            Launch::Query(q) => [n + 1, bytes + q.len() as u32],
+            Launch::Eq(a, b) => count(b, count(a, [n + 1, bytes])),
+            Launch::Not(a) => count(a, [n + 1, bytes]),
+            Launch::If(c, a, b) => count(b, count(a, count(c, [n + 1, bytes]))),
+            _ => [n + 1, bytes],
         }
     }
-    match a {
-        Abs::Term(t) => count(t),
-        _ => 0,
-    }
+    a.into_iter().fold([0, 0], |n, a| match a {
+        Abs::Term(t) => count(t, n),
+        _ => n,
+    })
 }
 
 /// The kind of value `t` is, when every way it reads gives one: number, boolean or string.
