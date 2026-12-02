@@ -28,7 +28,13 @@ fn app_dirs(dir: &Path, dirs: &mut Vec<PathBuf>) {
 }
 
 fn first_revision(p: &Plan, session_id: u64) -> (u64, u64, Vec<u8>) {
-    let mut session = boot(p, session_id, Constraints::new(320 * 64, 640 * 64)).unwrap();
+    let mut session = boot(
+        p,
+        session_id,
+        Constraints::new(320 * 64, 640 * 64),
+        exact_core_plan::StyleColumn::Web,
+    )
+    .unwrap();
     let r = session.take_revision().expect("admitted app publishes");
     (r.base, r.epoch, r.delta.encode().unwrap())
 }

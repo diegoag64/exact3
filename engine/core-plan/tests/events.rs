@@ -62,7 +62,9 @@ fn press_uses_snapshot_arguments_and_refuses_a_bad_third_write_atomically() {
             p.code.to_mut().extend(bytes);
         }
         let p = Plan::decode(&p.encode()).unwrap();
-        let mut s = exact_core_link::boot(&p, 1, Default::default()).unwrap();
+        let mut s =
+            exact_core_link::boot(&p, 1, Default::default(), exact_core_plan::StyleColumn::Web)
+                .unwrap();
         let old = s.reader();
         let base = s.take_revision().unwrap();
         s.acknowledge(base.epoch).unwrap();
@@ -111,7 +113,13 @@ fn press_uses_snapshot_arguments_and_refuses_a_bad_third_write_atomically() {
 fn a_bound_argument_trap_keeps_the_previous_settlement_and_byte_offset() {
     let source = include_str!("fixtures/bound-input.contract");
     let plan = Plan::decode(&contract::compile(source).unwrap().encode()).unwrap();
-    let mut session = exact_core_link::boot(&plan, 1, Default::default()).unwrap();
+    let mut session = exact_core_link::boot(
+        &plan,
+        1,
+        Default::default(),
+        exact_core_plan::StyleColumn::Web,
+    )
+    .unwrap();
     let target = session.target("go").unwrap();
     let payload = Some(Value::str("!"));
     session
@@ -147,7 +155,13 @@ fn refused_delivery_restores_the_clock_before_the_next_action() {
 "#,
     )
     .unwrap();
-    let mut session = exact_core_link::boot(&plan, 9, Default::default()).unwrap();
+    let mut session = exact_core_link::boot(
+        &plan,
+        9,
+        Default::default(),
+        exact_core_plan::StyleColumn::Web,
+    )
+    .unwrap();
     let id = session.target("clock").unwrap();
     let epoch = session.reader().epoch();
     let refusal = session.dispatch_at(id, EventKind::Input, Some(Value::Bool(true)), Some(47.));

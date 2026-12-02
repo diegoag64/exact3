@@ -18,6 +18,7 @@ exact-scene-images = { path = "../../scene/images" }
 exact-engine-api = { path = "../../engine/api" }
 exact-engine-carrier = { path = "../../engine/carrier" }
 exact-engine-interim = { path = "../../engine/interim" }
+exact-core-link = { path = "../../engine/core-link" }
 contract = { path = "../../contract/cli" }
 exact-op = { path = "../../cli/op" }
 exact-session-host = { path = "../../session/host" }

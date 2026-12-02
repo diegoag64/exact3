@@ -208,7 +208,7 @@ component App
         interim.engine.open("/").unwrap();
         let mut run = Run::default();
         run.checkpoint("open", &mut core, &mut interim);
-        let target = |host: &mut Host<CoreEngine<'_>>| {
+        let target = |host: &mut Host<CoreEngine>| {
             let Ok(Answered::Node(Some(node))) = host.engine.sync(Question::Find {
                 test_id: "go".into(),
             }) else {

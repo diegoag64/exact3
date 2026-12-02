@@ -629,7 +629,7 @@ impl List {
     }
 }
 
-impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
+impl<const DATA: bool, const SELECT: u16> Session<DATA, SELECT> {
     pub(in crate::state) fn list_generations(&self) -> Option<&BTreeMap<SlotId, u32>> {
         if SELECT & crate::LISTS == 0 {
             return None;

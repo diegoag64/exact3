@@ -26,7 +26,7 @@ fn sides(scene: &mut scene::Scene, identities: &scene::Identities, sides: exact_
 
 include!("comparison/host.rs");
 
-fn hosts(plan: &Plan, selected: bool) -> Result<(Host<CoreEngine<'_>>, Host<Interim>), String> {
+fn hosts(plan: &Plan, selected: bool) -> Result<(Host<CoreEngine>, Host<Interim>), String> {
     let core = if selected {
         CoreEngine::selected(
             plan,

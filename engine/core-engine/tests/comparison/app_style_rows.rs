@@ -104,7 +104,7 @@ pub(super) fn observe(
     counts: &mut Counts,
 ) -> Result<BTreeMap<StyleId, Vec<exact_plan::BindingsId>>, String> {
     let mut paired = BTreeMap::<_, Vec<_>>::new();
-    let core = exact_core_link::boot(p, 1, Default::default())?;
+    let core = exact_core_link::boot(p, 1, Default::default(), exact_core_plan::StyleColumn::Web)?;
     let runner = exact_runner::Runner::boot(
         p.clone(),
         (),
@@ -183,7 +183,8 @@ pub(super) fn observe(
 /// A projected literal has one known test-id in each engine. Its typed result
 /// still counts when two different values would draw the same empty box.
 pub(super) fn sample(p: &Plan, oracle: &Plan, field: StyleId) -> Option<bool> {
-    let session = exact_core_link::boot(p, 7, Default::default()).ok()?;
+    let session =
+        exact_core_link::boot(p, 7, Default::default(), exact_core_plan::StyleColumn::Web).ok()?;
     let id = session.target("sample")?;
     let order = exact_core_plan::mount_order(p, exact_core_link::DYNAMIC.regions);
     let decl = order.get(id.slot as usize)?.0;
@@ -221,7 +222,7 @@ pub(super) fn links(styles: &'static exact_core_plan::StyleUnit) -> exact_core_p
     }
 }
 
-pub(super) fn boot(p: &Plan, links: exact_core_plan::Links) -> exact_core_plan::Session<'_> {
+pub(super) fn boot(p: &Plan, links: exact_core_plan::Links) -> exact_core_plan::Session {
     exact_core_plan::boot_selected(
         p,
         7,

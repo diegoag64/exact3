@@ -3,7 +3,7 @@ use exact_plan::{ActionsId, Plan};
 const EACH: &str = include_str!("fixtures/each.contract");
 const WHEN: &str = include_str!("fixtures/when.contract");
 
-fn visible(s: &exact_core_plan::Session<'_>) -> Vec<String> {
+fn visible(s: &exact_core_plan::Session) -> Vec<String> {
     let scene = s.reader();
     let parent = scene.node_at(0).unwrap().id;
     let order = scene.child_order(parent);
@@ -35,7 +35,7 @@ fn compile(source: &str) -> Plan {
 #[test]
 fn each_keeps_handles_and_disambiguates_repeated_keys() {
     let p = compile(EACH);
-    let mut s = boot(&p, 1, Default::default()).unwrap();
+    let mut s = boot(&p, 1, Default::default(), exact_core_plan::StyleColumn::Web).unwrap();
     let old = s.reader();
     let order = old.child_order(old.node_at(0).unwrap().id);
     assert_eq!(visible(&s), ["a", "b", "c"]);
@@ -51,7 +51,15 @@ fn each_keeps_handles_and_disambiguates_repeated_keys() {
     ));
     assert_eq!(
         visible(&s),
-        visible(&boot(&cold, 2, Default::default()).unwrap())
+        visible(
+            &boot(
+                &cold,
+                2,
+                Default::default(),
+                exact_core_plan::StyleColumn::Web
+            )
+            .unwrap()
+        )
     );
     s.action(ActionsId(1), &[]).unwrap();
     let repeated = s.reader().child_order(next.node_at(0).unwrap().id);
@@ -62,7 +70,7 @@ fn each_keeps_handles_and_disambiguates_repeated_keys() {
 #[test]
 fn scroll_contains_the_retained_keyed_rows() {
     let p = compile(&EACH.replace("    view\n", "    scroll height=100\n"));
-    let mut s = boot(&p, 1, Default::default()).unwrap();
+    let mut s = boot(&p, 1, Default::default(), exact_core_plan::StyleColumn::Web).unwrap();
     let root = s.reader().node_at(0).unwrap().id;
     let first = s.reader().child_order(root).get(0);
     s.action(ActionsId(0), &[]).unwrap();
@@ -73,14 +81,22 @@ fn scroll_contains_the_retained_keyed_rows() {
 #[test]
 fn when_publishes_just_the_selected_arm() {
     let p = compile(WHEN);
-    let mut s = boot(&p, 1, Default::default()).unwrap();
+    let mut s = boot(&p, 1, Default::default(), exact_core_plan::StyleColumn::Web).unwrap();
     assert_eq!(visible(&s), ["hidden"]);
     s.action(ActionsId(0), &[]).unwrap();
     assert_eq!(visible(&s), ["shown"]);
     let cold = compile(&WHEN.replace("state visible = false", "state visible = true"));
     assert_eq!(
         visible(&s),
-        visible(&boot(&cold, 2, Default::default()).unwrap())
+        visible(
+            &boot(
+                &cold,
+                2,
+                Default::default(),
+                exact_core_plan::StyleColumn::Web
+            )
+            .unwrap()
+        )
     );
 }
 
@@ -88,7 +104,7 @@ fn when_publishes_just_the_selected_arm() {
 fn nested_keyed_arms_share_the_parent_in_document_order() {
     let source = include_str!("fixtures/nested.contract");
     let p = compile(source);
-    let mut s = boot(&p, 1, Default::default()).unwrap();
+    let mut s = boot(&p, 1, Default::default(), exact_core_plan::StyleColumn::Web).unwrap();
     assert_eq!(
         visible(&s),
         ["start", "a", "a", "detail", "b", "b", "detail", "shown", "end"]
@@ -124,7 +140,15 @@ fn nested_keyed_arms_share_the_parent_in_document_order() {
     );
     assert_eq!(
         visible(&s),
-        visible(&boot(&cold, 2, Default::default()).unwrap())
+        visible(
+            &boot(
+                &cold,
+                2,
+                Default::default(),
+                exact_core_plan::StyleColumn::Web
+            )
+            .unwrap()
+        )
     );
 }
 
@@ -161,7 +185,7 @@ fn an_at_read_derive_uses_its_own_row_frame_after_reorder() {
         .extend([Opcode::LoadDerive as u8, 0, 0, 0, 0, Opcode::Return as u8]);
     p.bindings.to_mut()[binding.0 as usize].expr = read;
     let p = Plan::decode(&p.encode()).unwrap();
-    let mut s = boot(&p, 1, Default::default()).unwrap();
+    let mut s = boot(&p, 1, Default::default(), exact_core_plan::StyleColumn::Web).unwrap();
     assert_eq!(visible(&s), ["a", "b", "c"]);
     assert!(s.derive(exact_plan::DerivesId(0)).is_none());
     s.action(ActionsId(0), &[]).unwrap();
@@ -176,7 +200,13 @@ fn an_at_read_derive_uses_its_own_row_frame_after_reorder() {
         len: wire.len() as u32,
     };
     computed.code.to_mut().extend(wire);
-    let mut s = boot(&computed, 2, Default::default()).unwrap();
+    let mut s = boot(
+        &computed,
+        2,
+        Default::default(),
+        exact_core_plan::StyleColumn::Web,
+    )
+    .unwrap();
     assert_eq!(visible(&s), ["aa", "bb", "cc"]);
     s.action(ActionsId(0), &[]).unwrap();
     assert_eq!(visible(&s), ["cc", "aa", "newnew"]);
@@ -195,7 +225,7 @@ fn rows_showing_one_large_string_are_bounded_together() {
         "component App\n  state big = \"{big}\"\n  state n = 10\n  action grow\n    n = 2000\n  view\n    view\n      for item in range(n) key=item\n        text big\n"
     );
     let p = compile(&source);
-    let mut s = boot(&p, 1, Default::default()).unwrap();
+    let mut s = boot(&p, 1, Default::default(), exact_core_plan::StyleColumn::Web).unwrap();
     assert_eq!(visible(&s).len(), 10);
     let refused = s.action(ActionsId(0), &[]).unwrap_err();
     assert!(
@@ -208,7 +238,14 @@ fn rows_showing_one_large_string_are_bounded_together() {
         Some(&exact_plan::Value::Number(10.))
     );
     let cold = compile(&source.replace("state n = 10", "state n = 2000"));
-    let refused = boot(&cold, 2, Default::default()).err().unwrap();
+    let refused = boot(
+        &cold,
+        2,
+        Default::default(),
+        exact_core_plan::StyleColumn::Web,
+    )
+    .err()
+    .unwrap();
     assert!(refused.contains("ValueTooLarge"), "{refused}");
 }
 
@@ -264,7 +301,17 @@ fn a_nested_row_reads_a_derive_at_its_declared_depth() {
     p.code
         .to_mut()
         .extend([Opcode::LoadDerive as u8, 0, 0, 0, 0, Opcode::Return as u8]);
-    let render = |plan: &Plan| visible(&boot(plan, 13, Default::default()).unwrap());
+    let render = |plan: &Plan| {
+        visible(
+            &boot(
+                plan,
+                13,
+                Default::default(),
+                exact_core_plan::StyleColumn::Web,
+            )
+            .unwrap(),
+        )
+    };
     assert_eq!(render(&p), ["a", "a", "b", "b"]);
     p.derives[0].owner = Some(inner);
     assert_eq!(
@@ -293,10 +340,16 @@ fn regions_under_separate_containers_keep_their_order_and_parent() {
       text "after"
 "#;
     let p = compile(source);
-    let mut s = boot(&p, 17, Default::default()).unwrap();
+    let mut s = boot(
+        &p,
+        17,
+        Default::default(),
+        exact_core_plan::StyleColumn::Web,
+    )
+    .unwrap();
     let left = s.target("left").unwrap();
     let right = s.target("right").unwrap();
-    let children = |s: &exact_core_plan::Session<'_>, id| {
+    let children = |s: &exact_core_plan::Session, id| {
         let reader = s.reader();
         reader
             .texts(Some(id), |i| s.role(i).is_some_and(|r| r.0))
@@ -315,7 +368,13 @@ fn regions_under_separate_containers_keep_their_order_and_parent() {
         ["before", "next", "last", "middle", "next", "last", "after"]
     );
     let cold = compile(&source.replace("rows = [\"old\"]", "rows = [\"next\",\"last\"]"));
-    let rebuilt = boot(&cold, 18, Default::default()).unwrap();
+    let rebuilt = boot(
+        &cold,
+        18,
+        Default::default(),
+        exact_core_plan::StyleColumn::Web,
+    )
+    .unwrap();
     assert_eq!(
         whole,
         children(&rebuilt, rebuilt.reader().node_at(0).unwrap().id)

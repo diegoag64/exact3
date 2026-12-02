@@ -187,7 +187,7 @@ fn exchanged(bytes: &[u8]) -> Result<Vec<exact_core_eval::Step>, String> {
 }
 
 /// Both engines on one plan, the core on the dynamic links with the seeded lowering.
-fn engines(plan: &Plan) -> Result<(Host<CoreEngine<'_>>, Host<Interim>), String> {
+fn engines(plan: &Plan) -> Result<(Host<CoreEngine>, Host<Interim>), String> {
     let links = exact_core_plan::Links {
         body: exchanged,
         ..exact_core_link::DYNAMIC
@@ -295,7 +295,7 @@ fn judge(case: &script::Case) -> Judged {
 /// body. Answers the kind of an expected refusal.
 fn reached(
     plan: &Plan,
-    core: &CoreEngine<'_>,
+    core: &CoreEngine,
     model: &mut model::Model<'_>,
     id: &str,
     text: &str,
@@ -589,7 +589,13 @@ fn an_engine_refuses_a_written_router_its_location_table_refuses() {
             World::Routes.prelude()
         );
         let plan = Plan::decode(&contract::compile(&source).unwrap().encode()).unwrap();
-        let mut session = exact_core_link::boot(&plan, 1, Default::default()).unwrap();
+        let mut session = exact_core_link::boot(
+            &plan,
+            1,
+            Default::default(),
+            exact_core_plan::StyleColumn::Web,
+        )
+        .unwrap();
         let target = session.target("take").unwrap();
         let alone = session.dispatch(
             target,

@@ -140,7 +140,7 @@ impl Stack {
 
 /// The engine's verdict, committed visits and URL against the stack's, after a navigation.
 pub(super) fn differs(
-    e: &CoreEngine<'_>,
+    e: &CoreEngine,
     stack: &Stack,
     expected: Option<Verdict>,
     verdict: Option<Verdict>,
@@ -163,14 +163,14 @@ pub(super) fn differs(
     if &e.url != top {
         return Some(format!("url {}, the stack's {top}", e.url));
     }
-    match exact_engine_host::canonical_url(e.plan, Some(&e.url)) {
+    match exact_engine_host::canonical_url(&e.plan, Some(&e.url)) {
         Ok(again) if again == e.url => None,
         again => Some(format!("url {} reopens as {again:?}", e.url)),
     }
 }
 
 /// Run a navigation turn; `None` when no turn opened, for a location the table refuses.
-pub(super) fn navigate(e: &mut CoreEngine<'_>, step: &Step) -> Option<Verdict> {
+pub(super) fn navigate(e: &mut CoreEngine, step: &Step) -> Option<Verdict> {
     match step {
         Step::Open(url) => match e.open(url) {
             Ok(_) => Some(Verdict::Accepted),
@@ -184,7 +184,7 @@ pub(super) fn navigate(e: &mut CoreEngine<'_>, step: &Step) -> Option<Verdict> {
 }
 
 /// Type a location into the handler that writes the router.
-pub(super) fn follow(e: &mut CoreEngine<'_>, url: &str) -> Option<Verdict> {
+pub(super) fn follow(e: &mut CoreEngine, url: &str) -> Option<Verdict> {
     let Ok(Answered::Node(Some(node))) = e.sync(Question::Find {
         test_id: "follow".into(),
     }) else {
@@ -198,16 +198,13 @@ pub(super) fn follow(e: &mut CoreEngine<'_>, url: &str) -> Option<Verdict> {
 }
 
 /// The live session's committed router.
-pub(super) fn committed(e: &CoreEngine<'_>) -> Option<exact_route::Router> {
+pub(super) fn committed(e: &CoreEngine) -> Option<exact_route::Router> {
     let (routes, value) = e.session.as_ref()?.route()?;
     routes.router(value)
 }
 
 /// Bring a fresh session to the committed router in one turn.
-pub(super) fn restore(
-    h: &mut Host<'_>,
-    router: Option<&exact_route::Router>,
-) -> Result<(), String> {
+pub(super) fn restore(h: &mut Host, router: Option<&exact_route::Router>) -> Result<(), String> {
     match router {
         Some(r) if h.engine.set_router(r.clone()) != Verdict::Accepted => {
             Err("setting the router".into())
@@ -219,9 +216,9 @@ pub(super) fn restore(
 /// The URL and navigation entries the engine holds, against a projection of its committed
 /// router from nothing: the fresh session reaches its router by a navigation, so this is
 /// what sees a navigation that projects them wrong in both.
-pub(super) fn kept(e: &CoreEngine<'_>) -> Option<String> {
+pub(super) fn kept(e: &CoreEngine) -> Option<String> {
     let (url, entries) =
-        crate::routing::projection::<true, true, { u16::MAX }>(e.plan, e.session.as_ref()?)?;
+        crate::routing::projection::<true, true, { u16::MAX }>(&e.plan, e.session.as_ref()?)?;
     if url != e.url {
         return Some(format!("url {} kept, {url} projected", e.url));
     }

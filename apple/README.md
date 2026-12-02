@@ -56,6 +56,32 @@ cargo test -p exact-apple-tool --test simulator -- --ignored walking_skeleton
 cargo test -p exact-apple-tool --test ratchets -- --ignored
 ```
 
+`cargo run -p exact-apple-tool -- build device core` builds Hello on the incremental core
+(LLP 1190 C8) as a second product beside the default one, which stays on the current
+engine: the session archive by the catalogue's recipe with `--cfg exact_core_product` and
+the links generated for the plan, in the product's own directory, and no link registry.
+`core-seed` is that build with the current engine in the core's place, the pair the core's
+bytes and launch are read against. The core's session has no development sites, identifier
+reader or styled constructor yet, so the build is a release build of a plan that selects
+the base session archive.
+
+```sh
+cargo test -p exact-apple-tool --test product_paths hello_on_the_core -- --ignored
+cargo test -p exact-apple-tool --test simulator core_hello:: -- --ignored
+env RUSTFLAGS='--cfg exact_core_product' \
+  EXACT_CORE_LINKS="$PWD/target/skelios/device-hello-core-release/core-links.rs" \
+  cargo test -p exact-apple-session --test core_product --target-dir target/core-product
+```
+
+The first is one test: it builds each of the two for a device once and reads that build's
+stripped bytes and the forbidden-object gate over the link map that build wrote. The gate
+charges a forbidden crate with the bytes of the symbols it defines and of other crates'
+symbols instantiated over its functions or closures; bytes of symbols that only name its
+types are listed and not charged. The second launches both in a simulator and compares
+the first frame, a text size change and ten cold launches. The third drives the core
+through the session on the Mac beside the current engine, with the links a core build
+wrote. `core` and `core-seed` each refuse `reference`, which builds an app with no engine.
+
 The notes test builds its plan from `apps/notes/app.contract`, selects steps
 from `slice.toml` and embeds their JSON and fixture bodies in a development
 bundle. A press first hit-tests the visible text centre from the window and requires the

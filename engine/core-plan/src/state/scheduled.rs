@@ -5,7 +5,7 @@ use exact_core_data::{Capability, Due};
 
 #[inline(never)]
 pub(super) fn step<const SELECT: u16>(
-    session: &mut Session<'_, true, SELECT>,
+    session: &mut Session<true, SELECT>,
     at: f64,
     due: Due,
 ) -> Result<Vec<SlotsId>, ActionError> {
@@ -14,7 +14,7 @@ pub(super) fn step<const SELECT: u16>(
             let id = session.plan.mutations[index]
                 .then
                 .expect("armed continuation");
-            let set_follow = |s: &mut Session<'_, true, SELECT>, armed, time| {
+            let set_follow = |s: &mut Session<true, SELECT>, armed, time| {
                 s.state
                     .as_mut()
                     .expect("armed session")
@@ -50,7 +50,7 @@ pub(super) fn step<const SELECT: u16>(
 
 #[inline(never)]
 pub(super) fn deliver<const SELECT: u16>(
-    session: &mut Session<'_, true, SELECT>,
+    session: &mut Session<true, SELECT>,
     cap: Capability,
     value: exact_core_data::Answer,
     now: Option<f64>,

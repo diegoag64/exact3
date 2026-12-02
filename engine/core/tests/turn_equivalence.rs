@@ -86,7 +86,7 @@ use replies::seeds::{Defect, Seeded};
 use replies::turns::{self, Class, Draws, Reading, Step, Subject};
 
 /// The pair the shared host builds its probes from.
-fn hosts(plan: &Plan, _selected: bool) -> Result<(Host<CoreEngine<'_>>, Host<Interim>), String> {
+fn hosts(plan: &Plan, _selected: bool) -> Result<(Host<CoreEngine>, Host<Interim>), String> {
     let core =
         CoreEngine::new(plan, 7, measured()).map_err(|e| format!("core constructor: {e}"))?;
     Ok((Host::new(core, plan), reference_host(plan)?))

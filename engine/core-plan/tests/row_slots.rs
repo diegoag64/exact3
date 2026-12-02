@@ -89,7 +89,7 @@ fn core(p: &Plan, presses: usize) -> Outcome {
 /// [`core`] in a viewport, with whether the booted core keeps the plan's rows one
 /// occurrence at a time or renders its region whole.
 fn core_in(p: &Plan, presses: usize, space: Constraints) -> (Outcome, Option<bool>) {
-    let mut s = match boot(p, 1, space) {
+    let mut s = match boot(p, 1, space, exact_core_plan::StyleColumn::Web) {
         Ok(s) => s,
         // The boot's refusal is the reference's sentence; the turn's is the current
         // engine's name for the same two cases.

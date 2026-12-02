@@ -388,9 +388,9 @@ fn each_schema_property_reaches_its_wire_disposition() {
 /// admission as at a direct boot, and the admitted plan is the one that boots.
 #[test]
 fn boot_takes_admission_only_from_the_plan_it_admitted() {
-    let p = hello();
+    let p = std::rc::Rc::new(hello());
     let admitted = Admitted::<true, { u16::MAX }>::new(&p, DYNAMIC).unwrap();
-    let mut other = p.clone();
+    let mut other = Plan::clone(&p);
     other.kernel_schema_digest ^= 1;
     let space = Constraints::new(640, 640);
     let refused = boot_linked::<true, { u16::MAX }>(&other, 1, space, "/", 0., DYNAMIC);
@@ -398,6 +398,6 @@ fn boot_takes_admission_only_from_the_plan_it_admitted() {
     assert!(why.contains("schema digest"), "{why}");
     let refused = Admitted::<true, { u16::MAX }>::new(&other, DYNAMIC);
     assert_eq!(refused.err().as_deref(), Some(why.as_str()));
-    assert!(std::ptr::eq(admitted.plan(), &p));
+    assert!(std::ptr::eq(admitted.plan(), &*p));
     admitted.boot(1, space, "/", 0.).unwrap();
 }

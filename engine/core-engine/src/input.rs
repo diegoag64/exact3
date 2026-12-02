@@ -45,7 +45,7 @@ pub(super) fn mask(event: &mut Event, writes: &mut [Write]) {
 }
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u16>
-    CoreEngine<'_, DATA, EDITS, ROUTES, SELECT>
+    CoreEngine<DATA, EDITS, ROUTES, SELECT>
 where
     Self: DataPath,
 {
@@ -82,7 +82,7 @@ where
         };
         let id = self.numbers.resolve(&session.reader(), node);
         id.and_then(|id| self.sites.site(session.core(), id))
-            .is_some_and(|(_, site)| secure(site))
+            .is_some_and(|(_, site)| secure(self.sites.control(site)))
     }
 
     /// Each text and input value in the node's subtree, in displayed order. A text node
@@ -96,7 +96,7 @@ where
             .shown_texts(root, |id| match self.sites.site(session.core(), id) {
                 Some((Kind::Text, _)) => session.role(id)?.0.then_some(TextQuery::Text),
                 Some((Kind::Field, site)) => Some(TextQuery::Field {
-                    mask: secure(site).then_some(MASKED),
+                    mask: secure(self.sites.control(site)).then_some(MASKED),
                 }),
                 _ => None,
             })
@@ -299,10 +299,14 @@ where
             }
         };
         for slot in changed {
-            writes.push(journal::write(self.plan, slot, session.slot(slot).unwrap()));
+            writes.push(journal::write(
+                &self.plan,
+                slot,
+                session.slot(slot).unwrap(),
+            ));
             if Some(slot) == self.plan.router {
                 routing::reproject::<DATA, ROUTES, SELECT>(
-                    self.plan,
+                    &self.plan,
                     session,
                     &mut self.url,
                     &mut self.entries,
@@ -424,8 +428,8 @@ where
                     for (&slot, old) in before.iter() {
                         let current = session.slot(slot).expect("live root slot");
                         if old != current {
-                            let after = journal::write(self.plan, slot, current);
-                            if after.value != journal::write(self.plan, slot, old).value {
+                            let after = journal::write(&self.plan, slot, current);
+                            if after.value != journal::write(&self.plan, slot, old).value {
                                 writes.push(after);
                             }
                         }
@@ -511,7 +515,6 @@ where
     }
 }
 
-fn secure(site: exact_core_plan::Site<'_>) -> bool {
-    site.control
-        .is_some_and(|c| c.eq_ignore_ascii_case("password"))
+fn secure(control: Option<&str>) -> bool {
+    control.is_some_and(|c| c.eq_ignore_ascii_case("password"))
 }

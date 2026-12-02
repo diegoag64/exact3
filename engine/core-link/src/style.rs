@@ -1,7 +1,15 @@
 //! The current engine's style parser, answering for one declaration. A generated
 //! product never links it: the generator bakes its answers into the product's style
 //! link, and only the dynamic loader calls it at run time.
+//!
+//! The kernel's row setter reads what a metric column decides from the process's one
+//! switch (`exact_kernel::style::metrics::column`): a metric the compiler names
+//! (`metrics::of`, `metrics::text`) and a base length (`scale::text`, under the theme
+//! reader). No answer here comes from that read. [`parse`] refuses a value a column
+//! decides; [`metric`], and the parser of a session's links, first write it as a named
+//! column has it ([`in_column`]), and the setter then reads a value no column decides.
 use super::{Declaration, Direction, StyleValue};
+use exact_kernel::style::metrics::Column;
 use exact_plan::{BindingsRow, Plan, Value};
 
 #[path = "box_values.rs"]
@@ -10,8 +18,70 @@ mod box_values;
 mod paint_values;
 
 /// Parse represented fields with the same row setter as the current engine.
-/// A valid row with additional context or precision stays outside the admission domain.
+/// A valid row with additional context or precision stays outside the admission domain,
+/// and so does a value a metric column decides: no column is given here.
 pub fn parse(plan: &Plan, binding: &BindingsRow, value: &Value) -> Option<Declaration> {
+    use exact_kernel::style::{metrics, scale, theme};
+    // The setter reads a metric's name in the process's column, whoever wrote the row.
+    if value.as_str().and_then(metrics::named).is_some() {
+        return None;
+    }
+    // The theme reader notes each base name before it reads the scale for it, in the
+    // process's column. The plans admitted define none of their own.
+    let (declaration, read) = theme::recorded(|| set(plan, binding, value));
+    if read.iter().any(|name| scale::is_base(name)) {
+        return None;
+    }
+    declaration
+}
+
+/// `value` as `column` has it, where a column decides it: a metric the compiler names on
+/// a row it implied, or the base lengths a row that takes a length names, whole or inside
+/// a math function. `None` where no column decides the value or `column` gives it none.
+pub(super) fn in_column(
+    plan: &Plan,
+    b: &BindingsRow,
+    value: &Value,
+    column: Column,
+) -> Option<Value> {
+    use exact_kernel::style::{metrics, scale, theme, StyleValue as K};
+    let id = exact_kernel::StyleId::from_bit(u32::from(b.id))?;
+    let text = value.as_str()?;
+    if let Some(row) = metrics::named(text) {
+        // A paint's metric is a role or a platform colour, which has no fixed operand.
+        if b.written || super::paint::field(id.name()).is_some() {
+            return None;
+        }
+        return Some(
+            match metrics::as_written(id, metrics::value(row, column))? {
+                K::Number(n) => Value::Number(n),
+                K::Text(s) => Value::str(&s),
+                K::Auto => Value::str("auto"),
+                K::Percent(n) => Value::str(&format!("{n}%")),
+                _ => return None,
+            },
+        );
+    }
+    if !theme::admits(theme::Kind::Length, id) {
+        return None;
+    }
+    // A name the design defines is the design's in every column.
+    let base = |word: &str| {
+        let own = plan.theme.iter().any(|row| plan.str(row.name) == word);
+        (!own)
+            .then(|| scale::of(word, column))
+            .flatten()
+            .map(scale::css)
+    };
+    let text = text.trim();
+    base(text)
+        .or_else(|| theme::math_with(text, base))
+        .map(|text| Value::str(&text))
+}
+
+/// The row setter's answer for one declaration, read in whatever column the process
+/// shows: only [`parse`] calls it, for a value no column decides.
+fn set(plan: &Plan, binding: &BindingsRow, value: &Value) -> Option<Declaration> {
     use exact_kernel::{style::relative::Unit, ColorValue, RowValue, StyleId as K, StyleProps};
     let id = K::from_bit(u32::from(binding.id))?;
     if id == K::BoxShadow {
@@ -168,40 +238,25 @@ pub fn parse(plan: &Plan, binding: &BindingsRow, value: &Value) -> Option<Declar
     Some(Declaration::Set(typed))
 }
 
-/// Resolve compiler-supplied geometry in the booting session's selected metric
-/// column. A product embeds only the representable answers for its own literals.
-pub fn metric(
-    plan: &Plan,
-    b: &BindingsRow,
-    value: &Value,
-    column: exact_kernel::style::metrics::Column,
-) -> Option<StyleValue> {
-    use exact_kernel::style::{metrics, StyleValue as K};
-    if b.written {
-        return None;
-    }
-    let id = exact_kernel::StyleId::from_bit(u32::from(b.id))?;
-    let p = super::style_operand(id)?;
-    if !box_values::supports(p) && id != exact_kernel::StyleId::FontWeight {
-        return None;
-    }
-    let row = metrics::named(value.as_str()?)?;
-    let input = match metrics::as_written(id, metrics::value(row, column))? {
-        K::Number(n) => Value::Number(n),
-        K::Text(s) => Value::str(&s),
-        K::Auto => Value::str("auto"),
-        K::Percent(n) => Value::str(&format!("{n}%")),
-        _ => return None,
-    };
+/// What a column decides, for a session in `column`: a metric the compiler names or a
+/// base length an author names, as that column has it. A product embeds only the
+/// representable answers for its own literals, one for each column that has one.
+pub fn metric(plan: &Plan, b: &BindingsRow, value: &Value, column: Column) -> Option<StyleValue> {
+    super::style_operand(exact_kernel::StyleId::from_bit(u32::from(b.id))?)?;
+    let written = in_column(plan, b, value, column)?;
     // Enum variants have compound Rust constructors. The metric product table
-    // contains only the scalar geometry operands the solver reads.
-    match parse(plan, b, &input)? {
+    // contains only the scalar operands.
+    match parse(plan, b, &written)? {
         Declaration::Set(
             v @ (StyleValue::Length(_)
             | StyleValue::Percent(_)
             | StyleValue::Auto
             | StyleValue::Keyword(_)
-            | StyleValue::Factor(_)),
+            | StyleValue::Factor(_)
+            | StyleValue::NamedFont(_)
+            | StyleValue::Color(_)
+            | StyleValue::ColorPair(_)
+            | StyleValue::ColorRole(_)),
         ) => Some(v),
         _ => None,
     }

@@ -12,7 +12,7 @@ mod queues;
 const SOURCE: &str = include_str!("../../../core-difftest/tests/fixtures/action.contract");
 
 /// A refused press or an unopened reservation leaves even outstanding work unchanged.
-fn action_image(host: &Host<'_>) -> Vec<String> {
+fn action_image(host: &Host) -> Vec<String> {
     let state = image(host);
     #[cfg(debug_assertions)]
     let state = state
@@ -72,7 +72,7 @@ fn compare(
             });
         let mut next = None;
         let mut cancel = None;
-        let find = |host: &mut Host<'_>, name: &str| match host.engine.sync(Question::Find {
+        let find = |host: &mut Host, name: &str| match host.engine.sync(Question::Find {
             test_id: name.into(),
         }) {
             Ok(Answered::Node(Some(id))) => id,

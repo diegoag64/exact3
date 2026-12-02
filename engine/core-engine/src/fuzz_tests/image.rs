@@ -3,7 +3,7 @@ use super::*;
 /// What a refused turn must leave as it was: the slot allocator, slots, reader, the pending
 /// delta, what the session retains (its kept index included), the host numbers and the
 /// last projection.
-pub(super) fn image(h: &Host<'_>) -> Vec<String> {
+pub(super) fn image(h: &Host) -> Vec<String> {
     let e = &h.engine;
     let mut out = vec![];
     let Some(s) = &e.session else {

@@ -29,7 +29,7 @@ pub trait DataPath {
 }
 
 impl<const EDITS: bool, const ROUTES: bool, const SELECT: u16> DataPath
-    for CoreEngine<'_, false, EDITS, ROUTES, SELECT>
+    for CoreEngine<false, EDITS, ROUTES, SELECT>
 {
     fn deliver_reply(&mut self, _: &Capability, _: Reply) -> Verdict {
         Verdict::UnknownCapability
@@ -53,7 +53,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u16> DataPath
 }
 
 impl<const EDITS: bool, const ROUTES: bool, const SELECT: u16> DataPath
-    for CoreEngine<'_, true, EDITS, ROUTES, SELECT>
+    for CoreEngine<true, EDITS, ROUTES, SELECT>
 {
     fn deliver_reply(&mut self, cap: &Capability, reply: Reply) -> Verdict {
         CoreEngine::deliver_reply(self, cap, reply)
@@ -130,7 +130,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u16> DataPath
 }
 
 impl<const EDITS: bool, const ROUTES: bool, const SELECT: u16>
-    CoreEngine<'_, true, EDITS, ROUTES, SELECT>
+    CoreEngine<true, EDITS, ROUTES, SELECT>
 {
     fn drive_due(&mut self, end: f64) -> Verdict {
         let mut result = Verdict::Accepted;
@@ -146,7 +146,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u16>
                         let routed = ROUTES && self.plan.router.is_some_and(|s| slots.contains(&s));
                         if routed {
                             routing::reproject::<true, ROUTES, SELECT>(
-                                self.plan,
+                                &self.plan,
                                 session,
                                 &mut self.url,
                                 &mut self.entries,
@@ -157,7 +157,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u16>
                             .into_iter()
                             .map(|id| {
                                 journal::write(
-                                    self.plan,
+                                    &self.plan,
                                     id,
                                     session.slot(id).expect("committed slot"),
                                 )
@@ -302,7 +302,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u16>
                     .call_type(cap.record)
                     .expect("live source signature");
                 match exact_plan::Value::from_bytes(&bytes) {
-                    Ok(value) if value.conforms(self.plan, ty) => Ok(value),
+                    Ok(value) if value.conforms(&self.plan, ty) => Ok(value),
                     other => {
                         invalid = true;
                         let seen = other.map_or_else(
@@ -363,7 +363,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u16>
         };
         for &slot in &receipt.writes {
             writes.push(journal::write(
-                self.plan,
+                &self.plan,
                 slot,
                 session.slot(slot).expect("committed slot"),
             ));
@@ -389,7 +389,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u16>
             ROUTES && (self.plan.router).is_some_and(|slot| receipt.writes.contains(&slot));
         if routed {
             routing::reproject::<true, ROUTES, SELECT>(
-                self.plan,
+                &self.plan,
                 session,
                 &mut self.url,
                 &mut self.entries,
@@ -413,7 +413,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u16>
 }
 
 impl<const EDITS: bool, const ROUTES: bool, const SELECT: u16> Calls
-    for CoreEngine<'_, true, EDITS, ROUTES, SELECT>
+    for CoreEngine<true, EDITS, ROUTES, SELECT>
 {
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>> {
         let calls = self

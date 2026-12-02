@@ -450,7 +450,7 @@ fn probe<E: Engine + Deadlines>(
     found
 }
 
-fn pair(plan: &Plan, selected: bool) -> Result<(Host<CoreEngine<'_>>, Host<Interim>), String> {
+fn pair(plan: &Plan, selected: bool) -> Result<(Host<CoreEngine>, Host<Interim>), String> {
     let (mut core, mut interim) = hosts(plan, selected)?;
     core.handlers = Some(probe(|| hosts(plan, selected).ok().map(|h| h.0)));
     interim.handlers = Some(probe(|| hosts(plan, selected).ok().map(|h| h.1)));

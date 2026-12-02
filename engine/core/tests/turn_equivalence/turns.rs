@@ -240,10 +240,10 @@ pub(crate) struct Pair<A: Engine, B: Engine = Interim> {
 impl<A: Engine + Deadlines + Calls, B: Engine + Deadlines> Pair<A, B> {
     /// Both engines at one plan: the core as `wrap` gives it, and the current engine as
     /// `beside` gives it, which is as it is except where one defect is seeded in both.
-    pub(crate) fn boot<'p>(
-        plan: &'p Plan,
+    pub(crate) fn boot(
+        plan: &Plan,
         schedule: &str,
-        wrap: &dyn Fn(CoreEngine<'p>) -> A,
+        wrap: &dyn Fn(CoreEngine) -> A,
         beside: &dyn Fn(Interim) -> B,
         first: Option<&Step>,
     ) -> Self {
@@ -796,11 +796,11 @@ fn as_it_is(interim: Interim) -> Interim {
 }
 
 /// One schedule from boot, every turn judged.
-pub(crate) fn run<'p, A: Engine + Deadlines + Calls, B: Engine + Deadlines>(
-    plan: &'p Plan,
+pub(crate) fn run<A: Engine + Deadlines + Calls, B: Engine + Deadlines>(
+    plan: &Plan,
     schedule: &str,
     steps: &[Step],
-    wrap: &dyn Fn(CoreEngine<'p>) -> A,
+    wrap: &dyn Fn(CoreEngine) -> A,
     beside: &dyn Fn(Interim) -> B,
 ) -> Pair<A, B> {
     let mut pair = Pair::boot(plan, schedule, wrap, beside, steps.first());
@@ -903,9 +903,9 @@ pub(crate) struct Draws {
 /// Every schedule of one plan: the four every plan runs; each matrix schedule as
 /// the matrix runs it, with its first revision held through the next turn, and with its
 /// first revision refused; and the drawn schedules.
-pub(crate) fn read<'p, A: Engine + Deadlines + Calls>(
-    subject: &'p Subject,
-    wrap: &dyn Fn(CoreEngine<'p>) -> A,
+pub(crate) fn read<A: Engine + Deadlines + Calls>(
+    subject: &Subject,
+    wrap: &dyn Fn(CoreEngine) -> A,
     draws: Draws,
 ) -> Reading {
     let plan = &subject.plan;
@@ -951,19 +951,19 @@ pub(crate) fn read<'p, A: Engine + Deadlines + Calls>(
 }
 
 /// One schedule read alone.
-pub(crate) fn alone<'p, A: Engine + Deadlines + Calls>(
-    plan: &'p Plan,
+pub(crate) fn alone<A: Engine + Deadlines + Calls>(
+    plan: &Plan,
     steps: &[Step],
-    wrap: &dyn Fn(CoreEngine<'p>) -> A,
+    wrap: &dyn Fn(CoreEngine) -> A,
 ) -> Reading {
     alone_beside(plan, steps, wrap, &as_it_is)
 }
 
 /// The same, with the current engine as `beside` gives it.
-pub(crate) fn alone_beside<'p, A: Engine + Deadlines + Calls, B: Engine + Deadlines>(
-    plan: &'p Plan,
+pub(crate) fn alone_beside<A: Engine + Deadlines + Calls, B: Engine + Deadlines>(
+    plan: &Plan,
     steps: &[Step],
-    wrap: &dyn Fn(CoreEngine<'p>) -> A,
+    wrap: &dyn Fn(CoreEngine) -> A,
     beside: &dyn Fn(Interim) -> B,
 ) -> Reading {
     let mut reading = Reading::default();
@@ -972,19 +972,19 @@ pub(crate) fn alone_beside<'p, A: Engine + Deadlines + Calls, B: Engine + Deadli
 }
 
 /// The field a schedule's differing turn names first, if one differs.
-pub(crate) fn differs<'p, A: Engine + Deadlines + Calls>(
-    plan: &'p Plan,
+pub(crate) fn differs<A: Engine + Deadlines + Calls>(
+    plan: &Plan,
     steps: &[Step],
-    wrap: &dyn Fn(CoreEngine<'p>) -> A,
+    wrap: &dyn Fn(CoreEngine) -> A,
 ) -> Option<(String, String)> {
     differs_beside(plan, steps, wrap, &as_it_is)
 }
 
 /// The same, with the current engine as `beside` gives it.
-pub(crate) fn differs_beside<'p, A: Engine + Deadlines + Calls, B: Engine + Deadlines>(
-    plan: &'p Plan,
+pub(crate) fn differs_beside<A: Engine + Deadlines + Calls, B: Engine + Deadlines>(
+    plan: &Plan,
     steps: &[Step],
-    wrap: &dyn Fn(CoreEngine<'p>) -> A,
+    wrap: &dyn Fn(CoreEngine) -> A,
     beside: &dyn Fn(Interim) -> B,
 ) -> Option<(String, String)> {
     let judged = run(plan, "schedule", steps, wrap, beside).judged;
@@ -996,11 +996,11 @@ pub(crate) fn differs_beside<'p, A: Engine + Deadlines + Calls, B: Engine + Dead
 
 /// The shortest schedule found, by leaving out one step at a time, that still ends in a
 /// differing turn of the same field.
-pub(crate) fn shortest<'p, A: Engine + Deadlines + Calls>(
-    plan: &'p Plan,
+pub(crate) fn shortest<A: Engine + Deadlines + Calls>(
+    plan: &Plan,
     mut steps: Vec<Step>,
     field: &str,
-    wrap: &dyn Fn(CoreEngine<'p>) -> A,
+    wrap: &dyn Fn(CoreEngine) -> A,
 ) -> Vec<Step> {
     let mut at = 0;
     while at < steps.len() {

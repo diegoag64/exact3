@@ -28,12 +28,11 @@ pub fn main() {
     };
     const LINKS: exact_core_plan::Links = include!(concat!(env!("OUT_DIR"), "/hello.links.rs"));
     let mut engine = CoreEngine::<
-        '_,
         { LINKS.data.is_some() },
         { exact_core_engine::edits(&LINKS) },
         { exact_core_engine::routes(&LINKS) },
         { LINKS.selection() },
-    >::product(&plan, 1, host, LINKS)
+    >::product(plan, 1, host, LINKS)
     .unwrap();
     assert_eq!(engine.open("/").unwrap(), "/");
     let revision = engine.take_revision().unwrap().unwrap();
@@ -43,13 +42,12 @@ pub fn main() {
     assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
 }
 
-/// The same recipe to the acknowledged first frame, returning the engine alive; the plan
-/// lives as long as the process.
+/// The same recipe to the acknowledged first frame, returning the engine alive with the
+/// plan it owns.
 #[allow(dead_code)]
 pub fn open() -> impl Sized {
     let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/hello.plan"));
-    let plan: &'static Plan =
-        Box::leak(Box::new(Plan::decode(std::hint::black_box(bytes)).unwrap()));
+    let plan = Plan::decode(std::hint::black_box(bytes)).unwrap();
     let host = HostInputs {
         viewport: Viewport {
             width: 320.,
@@ -61,7 +59,6 @@ pub fn open() -> impl Sized {
     };
     const LINKS: exact_core_plan::Links = include!(concat!(env!("OUT_DIR"), "/hello.links.rs"));
     let mut engine = CoreEngine::<
-        '_,
         { LINKS.data.is_some() },
         { exact_core_engine::edits(&LINKS) },
         { exact_core_engine::routes(&LINKS) },

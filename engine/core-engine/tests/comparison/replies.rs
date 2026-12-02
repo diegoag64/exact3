@@ -39,7 +39,7 @@ pub(super) fn call_program(plan: &Plan, case: &contract_difftest::script::Case) 
         .clock
         .map(contract_difftest::script::Event::Clock);
     let mut settle = |run: &mut Run,
-                      core: &mut Carrier<CoreEngine<'_>>,
+                      core: &mut Carrier<CoreEngine>,
                       interim: &mut Carrier<Calling<AppSources>>| {
         for _ in 0..64 {
             let Some(index) = interim.next(false) else {

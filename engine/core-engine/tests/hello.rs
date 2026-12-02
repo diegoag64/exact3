@@ -13,8 +13,7 @@ use exact_scene::{Revision, Snapshot};
 
 /// The links the product's build generates for Hello's plan.
 const LINKS: exact_core_plan::Links = include!(concat!(env!("OUT_DIR"), "/hello.links.rs"));
-type Core<'p> = exact_core_engine::CoreEngine<
-    'p,
+type Core = exact_core_engine::CoreEngine<
     { LINKS.data.is_some() },
     { exact_core_engine::edits(&LINKS) },
     { exact_core_engine::routes(&LINKS) },
@@ -26,8 +25,7 @@ type Core<'p> = exact_core_engine::CoreEngine<
 const CONTROL: &str = include_str!(concat!(env!("OUT_DIR"), "/control.contract"));
 const CONTROL_LINKS: exact_core_plan::Links =
     include!(concat!(env!("OUT_DIR"), "/control.links.rs"));
-type Control<'p> = exact_core_engine::CoreEngine<
-    'p,
+type Control = exact_core_engine::CoreEngine<
     { CONTROL_LINKS.data.is_some() },
     { exact_core_engine::edits(&CONTROL_LINKS) },
     { exact_core_engine::routes(&CONTROL_LINKS) },
@@ -105,11 +103,11 @@ fn host_inputs(v: Viewport) -> exact_core_engine::HostInputs {
     }
 }
 
-fn core(plan: &Plan, session: u64, v: Viewport) -> Core<'_> {
+fn core(plan: &Plan, session: u64, v: Viewport) -> Core {
     Core::product(plan, session, host_inputs(v), LINKS).unwrap()
 }
 
-fn control(plan: &Plan, session: u64, v: Viewport) -> Control<'_> {
+fn control(plan: &Plan, session: u64, v: Viewport) -> Control {
     Control::product(plan, session, host_inputs(v), CONTROL_LINKS).unwrap()
 }
 
@@ -655,6 +653,38 @@ fn hello_through_both_engines_is_one_scene_at_every_body_size() {
         let (on_interim, on_core) = hello(&bytes, &plan, body, larger, Seed::None);
         equal(&on_interim, &on_core, body);
     }
+}
+
+/// A core built from plan bytes that are then dropped, with the plan decoded from them: the
+/// engine owns what it runs, as a host's session keeps its engine across calls from bytes
+/// it was only lent.
+fn owned(body: f32) -> Core {
+    let bytes = product_plan();
+    let plan = Plan::decode(&bytes).unwrap();
+    drop(bytes);
+    Core::product(plan, 1, host_inputs(viewport(390., body)), LINKS).unwrap()
+}
+
+/// Hello's script runs unchanged on a core that outlives the bytes and the plan it was
+/// built from, and its host sees what the interim engine's sees. A plan handed over by
+/// reference count is shared with the engine, not copied.
+#[test]
+fn a_core_that_owns_its_plan_runs_hellos_script() {
+    let bytes = product_plan();
+    for (n, &body) in BODIES.iter().enumerate() {
+        let larger = BODIES[(n + 3) % BODIES.len()];
+        let (on_interim, on_core) = both(&bytes, owned(body), body, larger, Seed::None, false);
+        equal(&on_interim, &on_core, body);
+    }
+    let shared = std::rc::Rc::new(Plan::decode(&bytes).unwrap());
+    let core = Core::product(&shared, 1, host_inputs(viewport(390., 17.)), LINKS).unwrap();
+    assert!(std::rc::Rc::strong_count(&shared) > 1, "the engine's plan");
+    drop(core);
+    assert_eq!(
+        std::rc::Rc::strong_count(&shared),
+        1,
+        "a dropped engine's plan"
+    );
 }
 
 /// The press Hello's script builds, at boot and after the whole resend, reaches the

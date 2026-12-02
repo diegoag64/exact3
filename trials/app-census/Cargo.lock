@@ -249,6 +249,7 @@ version = "0.1.0"
 dependencies = [
  "contract",
  "exact-canvas",
+ "exact-core-link",
  "exact-diag",
  "exact-engine-api",
  "exact-engine-carrier",
@@ -282,6 +283,113 @@ version = "0.1.0"
 dependencies = [
  "exact-num",
  "libm",
+]
+
+[[package]]
+name = "exact-core"
+version = "0.1.0"
+dependencies = [
+ "exact-kernel",
+]
+
+[[package]]
+name = "exact-core-data"
+version = "0.1.0"
+dependencies = [
+ "exact-core",
+ "exact-core-eval",
+ "exact-num",
+ "exact-plan",
+]
+
+[[package]]
+name = "exact-core-eval"
+version = "0.1.0"
+dependencies = [
+ "exact-core",
+ "exact-core-route",
+ "exact-motion",
+ "exact-num",
+ "exact-plan",
+ "exact-route",
+ "exact-stdlib",
+]
+
+[[package]]
+name = "exact-core-fetch"
+version = "0.1.0"
+dependencies = [
+ "exact-core",
+ "exact-core-data",
+ "exact-core-http",
+ "exact-js-value",
+ "exact-num",
+ "exact-plan",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-core-http"
+version = "0.1.0"
+dependencies = [
+ "exact-core",
+]
+
+[[package]]
+name = "exact-core-layout"
+version = "0.1.0"
+dependencies = [
+ "exact-core",
+ "exact-layout",
+ "exact-layout-block",
+ "exact-layout-flex",
+ "exact-layout-grid",
+]
+
+[[package]]
+name = "exact-core-link"
+version = "0.1.0"
+dependencies = [
+ "exact-core",
+ "exact-core-eval",
+ "exact-core-fetch",
+ "exact-core-layout",
+ "exact-core-plan",
+ "exact-kernel",
+ "exact-plan",
+ "exact-runner",
+]
+
+[[package]]
+name = "exact-core-plan"
+version = "0.1.0"
+dependencies = [
+ "exact-core",
+ "exact-core-data",
+ "exact-core-eval",
+ "exact-core-regions",
+ "exact-kernel",
+ "exact-num",
+ "exact-plan",
+ "serde_json",
+]
+
+[[package]]
+name = "exact-core-regions"
+version = "0.1.0"
+dependencies = [
+ "exact-core",
+ "exact-core-eval",
+ "exact-num",
+ "exact-plan",
+]
+
+[[package]]
+name = "exact-core-route"
+version = "0.1.0"
+dependencies = [
+ "exact-plan",
+ "exact-route",
 ]
 
 [[package]]
@@ -414,6 +522,43 @@ dependencies = [
  "smol_str",
  "taffy",
 ]
+
+[[package]]
+name = "exact-layout"
+version = "0.1.0"
+dependencies = [
+ "exact-layout-unit",
+]
+
+[[package]]
+name = "exact-layout-block"
+version = "0.1.0"
+dependencies = [
+ "exact-layout",
+ "exact-layout-unit",
+ "exact-text",
+]
+
+[[package]]
+name = "exact-layout-flex"
+version = "0.1.0"
+dependencies = [
+ "exact-layout",
+ "exact-layout-block",
+ "exact-layout-unit",
+]
+
+[[package]]
+name = "exact-layout-grid"
+version = "0.1.0"
+dependencies = [
+ "exact-layout",
+ "exact-layout-unit",
+]
+
+[[package]]
+name = "exact-layout-unit"
+version = "0.1.0"
 
 [[package]]
 name = "exact-location"
@@ -603,6 +748,19 @@ dependencies = [
 
 [[package]]
 name = "exact-svg-filter"
+version = "0.1.0"
+
+[[package]]
+name = "exact-text"
+version = "0.1.0"
+dependencies = [
+ "exact-layout",
+ "exact-layout-unit",
+ "exact-text-tables",
+]
+
+[[package]]
+name = "exact-text-tables"
 version = "0.1.0"
 
 [[package]]

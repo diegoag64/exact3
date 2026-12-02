@@ -77,7 +77,7 @@ pub(crate) fn plan() -> Plan {
 struct Notes<'p> {
     plan: &'p Plan,
     config: Config,
-    host: Host<'p>,
+    host: Host,
     held: Option<Revision>,
     work: Vec<Work<Capability>>,
     /// Each outstanding request's place in release order.
@@ -102,17 +102,17 @@ fn verdict_text<T: std::fmt::Debug, E: std::fmt::Debug>(r: &Result<T, E>) -> Str
 /// Run one committed turn on `e`, returning its verdict as text, or `None` when it names
 /// something `e` does not hold.
 fn apply(
-    e: &mut CoreEngine<'_>,
+    e: &mut CoreEngine,
     released: &mut Vec<Work<Capability>>,
     turn: &Committed,
 ) -> Option<String> {
-    let find = |e: &mut CoreEngine<'_>, test_id: &str| match e.sync(Question::Find {
+    let find = |e: &mut CoreEngine, test_id: &str| match e.sync(Question::Find {
         test_id: test_id.into(),
     }) {
         Ok(Answered::Node(node)) => node,
         _ => None,
     };
-    let send = |e: &mut CoreEngine<'_>, event: Event| {
+    let send = |e: &mut CoreEngine, event: Event| {
         let posted = e.post(event);
         if posted != Verdict::Queued {
             return format!("{posted:?}");
@@ -514,7 +514,7 @@ impl<'p> Notes<'p> {
 }
 
 /// A root slot's value by the name it ends with.
-fn slot_named<'a>(e: &'a CoreEngine<'_>, name: &str) -> Option<&'a exact_plan::Value> {
+fn slot_named<'a>(e: &'a CoreEngine, name: &str) -> Option<&'a exact_plan::Value> {
     let session = e.session.as_ref()?;
     (0..e.plan.slots.len())
         .map(|i| exact_plan::SlotsId(i as u32))
@@ -523,7 +523,7 @@ fn slot_named<'a>(e: &'a CoreEngine<'_>, name: &str) -> Option<&'a exact_plan::V
 }
 
 /// A resource's value by its name.
-fn resource_named<'a>(e: &'a CoreEngine<'_>, name: &str) -> Option<&'a exact_plan::Value> {
+fn resource_named<'a>(e: &'a CoreEngine, name: &str) -> Option<&'a exact_plan::Value> {
     let i = (e.plan.resources.iter()).position(|r| e.plan.str(r.name).ends_with(name))?;
     e.session.as_ref()?.resource_value(i)
 }
@@ -552,7 +552,7 @@ fn json_body(id: &str, title: &str) -> String {
 /// occurrence is then a first render. `None` for a state this cannot build: a draft
 /// belonging to a note that is not open or with no field to type it into, or a failed save
 /// this note cannot send again.
-fn canonical<'p>(plan: &'p Plan, state: &mut Host<'_>) -> Result<Option<Host<'p>>, String> {
+fn canonical(plan: &Plan, state: &mut Host) -> Result<Option<Host>, String> {
     let e = &state.engine;
     let list = resource_named(e, "list").ok_or("no list resource")?.clone();
     let detail = resource_named(e, "detail").cloned();
@@ -616,7 +616,7 @@ fn canonical<'p>(plan: &'p Plan, state: &mut Host<'_>) -> Result<Option<Host<'p>
         .as_ref()
         .and_then(note_of)
         .filter(|_| !open.is_empty());
-    let send = |h: &mut Host<'_>, test_id: &str, text: Option<&str>| {
+    let send = |h: &mut Host, test_id: &str, text: Option<&str>| {
         let Ok(Answered::Node(Some(node))) = h.engine.sync(Question::Find {
             test_id: test_id.into(),
         }) else {

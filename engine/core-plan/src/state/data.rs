@@ -291,7 +291,7 @@ pub struct Delivered {
     pub refused: Option<(Option<ActionsId>, ActionError)>,
 }
 
-impl<const SELECT: u16> Session<'_, true, SELECT> {
+impl<const SELECT: u16> Session<true, SELECT> {
     #[cfg(debug_assertions)]
     #[doc(hidden)]
     pub fn retained_work(&self) -> Option<String> {
@@ -323,7 +323,7 @@ impl<const SELECT: u16> Session<'_, true, SELECT> {
         if let Some(value) = state.data.as_ref().and_then(|d| d.aggregate(index, None)) {
             return Some(value);
         }
-        Some(&state.graph.slots[cell(self.plan, index, ResourcePart::Value)].value)
+        Some(&state.graph.slots[cell(&self.plan, index, ResourcePart::Value)].value)
     }
     pub fn work_state(&self, cap: Capability) -> TicketState {
         self.state
@@ -371,7 +371,7 @@ impl<const SELECT: u16> Session<'_, true, SELECT> {
             .as_ref()?
             .data
             .as_ref()?
-            .decode(self.plan, target, body, held)
+            .decode(&self.plan, target, body, held)
     }
 
     pub fn body_failure(&self, target: crate::WorkTarget, body: &[u8]) -> crate::WorkFailure {
@@ -379,7 +379,7 @@ impl<const SELECT: u16> Session<'_, true, SELECT> {
             .as_ref()
             .and_then(|s| s.data.as_ref())
             .expect("live ticket")
-            .body_failure(self.plan, target, body)
+            .body_failure(&self.plan, target, body)
     }
 
     pub fn take_cancelled(&mut self) -> Vec<u64> {
@@ -400,7 +400,7 @@ impl<const SELECT: u16> Session<'_, true, SELECT> {
     pub fn call_type(&self, cap: Capability) -> Option<exact_plan::TypesId> {
         let data = self.state.as_ref()?.data.as_ref()?;
         let target = data.target(cap)?;
-        (!data.is_http(target)).then(|| data.reply_type(self.plan, target))
+        (!data.is_http(target)).then(|| data.reply_type(&self.plan, target))
     }
 
     /// Waiting sends exclude the in-flight head.

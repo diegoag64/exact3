@@ -9,12 +9,12 @@ use exact_scene::{ClipRect, Font, Item, Kind, Node, Tables, Text, TextColour, Te
 #[cfg(not(exact_native))]
 mod structure;
 
-pub(super) struct Sites<'p, const SELECT: u16> {
-    authored: Vec<(Kind, Site<'p>)>,
+pub(super) struct Sites<const SELECT: u16> {
+    authored: Vec<(Kind, Site)>,
     clips: Option<exact_core_plan::ClipUnit>,
     columns: Option<&'static exact_core_plan::ColumnLink>,
     pub roots: Vec<SlotId>,
-    plan: &'p Plan,
+    plan: std::rc::Rc<Plan>,
     #[cfg(exact_native)]
     navigation: bool,
     #[cfg(exact_native)]
@@ -77,14 +77,15 @@ pub(super) fn properties(
     Ok(props)
 }
 
-impl<'p, const SELECT: u16> Sites<'p, SELECT> {
+impl<const SELECT: u16> Sites<SELECT> {
     pub fn new(
-        plan: &'p Plan,
+        shared: std::rc::Rc<Plan>,
         _uses: &exact_core_plan::Counts,
         clips: Option<exact_core_plan::ClipUnit>,
         regions: Option<exact_core_plan::RegionLinks>,
         columns: Option<&'static exact_core_plan::ColumnLink>,
     ) -> Result<Self, String> {
+        let plan = &*shared;
         let mut authored = Vec::new();
         let mut roots = Vec::new();
         for id in exact_core_plan::mount_order(plan, regions) {
@@ -92,7 +93,7 @@ impl<'p, const SELECT: u16> Sites<'p, SELECT> {
             if s.root {
                 roots.push(SlotId::initial(authored.len() as u32));
             }
-            authored.push(Self::kind(s, None).map_err(fault)?);
+            authored.push(Self::kind(plan, s, None).map_err(fault)?);
         }
         #[cfg(exact_native)]
         let chrome = [
@@ -105,7 +106,7 @@ impl<'p, const SELECT: u16> Sites<'p, SELECT> {
             columns,
             authored,
             roots,
-            plan,
+            plan: shared.clone(),
             #[cfg(exact_native)]
             navigation: chrome.iter().any(|key| _uses.contains_key(*key)),
             #[cfg(exact_native)]
@@ -130,14 +131,15 @@ impl<'p, const SELECT: u16> Sites<'p, SELECT> {
         })
     }
     fn kind(
-        s: Site<'p>,
+        plan: &Plan,
+        s: Site,
         row: Option<&TextNode>,
-    ) -> Result<(Kind, Site<'p>), exact_core::CoreFault> {
+    ) -> Result<(Kind, Site), exact_core::CoreFault> {
         use exact_core::scene_delta::StringProperty::{RoleTokens, Value};
         let missing = exact_core::CoreFault::InvalidPlan;
         let ty = NodeType::from_wire(s.node_type).ok_or(missing)?;
         let props = properties(
-            s.control,
+            s.control(plan),
             row.filter(|_| ty == NodeType::Control),
             &[
                 (PropId::AccessibilityRole, RoleTokens),
@@ -149,11 +151,11 @@ impl<'p, const SELECT: u16> Sites<'p, SELECT> {
             s,
         ))
     }
-    pub(super) fn site(
-        &self,
-        core: &exact_core::CoreSession,
-        id: SlotId,
-    ) -> Option<(Kind, Site<'p>)> {
+    /// A site's literal control type, read from the plan these sites were made from.
+    pub(super) fn control(&self, site: Site) -> Option<&str> {
+        site.control(&self.plan)
+    }
+    pub(super) fn site(&self, core: &exact_core::CoreSession, id: SlotId) -> Option<(Kind, Site)> {
         self.authored.get(id.slot as usize).copied().or_else(|| {
             let declared = exact_plan::NodesId(core.declaration(id)?);
             if SELECT & exact_core_plan::LISTS != 0 && declared.0 == exact_core_plan::lists::VIEW {
@@ -167,7 +169,8 @@ impl<'p, const SELECT: u16> Sites<'p, SELECT> {
                 ));
             }
             Self::kind(
-                Site::with_styles(self.plan, declared, None, self.clips),
+                &self.plan,
+                Site::with_styles(&self.plan, declared, None, self.clips),
                 None,
             )
             .ok()
@@ -212,7 +215,7 @@ impl<'p, const SELECT: u16> Sites<'p, SELECT> {
             #[cfg(exact_native)]
             if let Some(tree) = &mut navigation {
                 let (_, site) = self.site(core, host.row.id).ok_or("missing mounted site")?;
-                tree.node(&host, site, site.control.unwrap_or("text"))?;
+                tree.node(&host, site, site.control(&self.plan).unwrap_or("text"))?;
             }
             #[cfg(exact_native)]
             if SELECT & exact_core_plan::PROPERTY_WORDS != 0 && self.dialogs {
@@ -371,7 +374,9 @@ impl<'p, const SELECT: u16> Sites<'p, SELECT> {
     ) -> Result<Item, String> {
         let (kind, site) = self.site(core, host.row.id).ok_or("missing mounted site")?;
         let kind = if site.node_type == NodeType::Control as u8 {
-            Self::kind(site, Some(&host.row)).map_err(fault)?.0
+            Self::kind(&self.plan, site, Some(&host.row))
+                .map_err(fault)?
+                .0
         } else {
             kind
         };
@@ -398,7 +403,7 @@ impl<'p, const SELECT: u16> Sites<'p, SELECT> {
         {
             let mut site = site;
             site.placeholder_colour = paint.as_ref().and_then(|p| p.placeholder);
-            crate::native::field(sides, node, kind, site, row)?;
+            crate::native::field(sides, node, kind, site, site.control(&self.plan), row)?;
         }
         if let Some(style) = (SELECT & exact_core_plan::STYLED != 0)
             .then(|| core.computed_style(row.id))
@@ -453,7 +458,7 @@ impl<'p, const SELECT: u16> Sites<'p, SELECT> {
         let flags = kind.flags();
         #[cfg(exact_native)]
         let flags = if self.field_policy && flags & exact_scene::flag::EDITABLE != 0 {
-            flags | crate::submit::field_flags(self.plan, site)
+            flags | crate::submit::field_flags(&self.plan, site)
         } else {
             flags
         };
@@ -808,7 +813,7 @@ fn remove_rows(sides: &mut exact_scene::Sides, node: u32) {
 }
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u16>
-    CoreEngine<'_, DATA, EDITS, ROUTES, SELECT>
+    CoreEngine<DATA, EDITS, ROUTES, SELECT>
 where
     Self: DataPath,
 {

@@ -1,0 +1,386 @@
+//! A product on the incremental core (LLP 1190 C8): the links generated for its plan and
+//! the Apple session's archive built for them, in place of a catalogue archive. The
+//! current engine stays every product's default; this is a second, explicit build.
+use super::*;
+
+const FIX: [&str; 7] = [
+    "cargo",
+    "run",
+    "-p",
+    "exact-apple-tool",
+    "--",
+    "build",
+    "device",
+];
+
+/// A product with a session archive of its own: Hello on the incremental core, or the same
+/// build with the current engine in the core's place.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Own {
+    Core,
+    Seed,
+}
+
+impl Own {
+    /// What names the product apart from the default one: its directory and identifier,
+    /// and the build option that asks for it.
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::Core => "-core",
+            Self::Seed => "-core-seed",
+        }
+    }
+}
+
+/// What a build holds of a product with a session archive of its own: which of the pair
+/// it is, if either, and the core links generated for its plan.
+pub(super) struct Selected {
+    own: Option<Own>,
+    links: Option<String>,
+}
+
+fn hello(options: Options, own: Own) -> Result<Product> {
+    // The reference app links no engine: a build of it under this product's name would
+    // be measured as a product it is not.
+    if options.reference {
+        let named = &own.suffix()[1..];
+        return Err(Failure::usage(
+            exact_diag::ids::CLI_UNEXPECTED_ARGUMENT,
+            format!(
+                "reference builds the engine-free reference app, which has no engine for {named} to choose; name reference or {named}, not both"
+            ),
+        ));
+    }
+    let source = root().join("apps/hello/app.contract");
+    let action = BuildAction::LinkOwn(own);
+    app_product_at(options, ("hello", &source), true, false, None, action, None)
+}
+
+/// Build hello on the incremental core (LLP 1190 C8): a second, explicit build beside the
+/// default one on the current engine, under its own product name and identifier.
+pub fn build_core(options: Options) -> Result<Product> {
+    hello(options, Own::Core)
+}
+
+/// The core product's build with the current engine in the core's place: the pair its
+/// bytes and launch are read against, and the link the forbidden-object gate must refuse.
+#[doc(hidden)]
+pub fn build_core_seed(options: Options) -> Result<Product> {
+    hello(options, Own::Seed)
+}
+
+impl Selected {
+    pub(super) fn of(action: &BuildAction<'_>) -> Self {
+        let own = match action {
+            BuildAction::LinkOwn(own) => Some(*own),
+            _ => None,
+        };
+        Self { own, links: None }
+    }
+
+    /// Whether the product links a session archive of its own, outside the catalogue.
+    pub(super) fn is_some(&self) -> bool {
+        self.own.is_some()
+    }
+
+    /// What names the product apart from the default one; nothing for the default.
+    pub(super) fn suffix(&self) -> &'static str {
+        self.own.map_or("", Own::suffix)
+    }
+
+    /// For a product on the core, the links generated for its plan and its registry in
+    /// place of the current engine's: no link registry, since the links are compiled into
+    /// the engine, and no routed entries. In the registry's place the host passes null for
+    /// a session that opens its root at creation, and a word the session never reads for
+    /// one whose first open is the host's. A plan the core does not admit whole is
+    /// refused by the keys it lacks. Any other product keeps what it has.
+    pub(super) fn register(
+        &mut self,
+        plan: &exact_plan::Plan,
+        header: &mut String,
+        registry: &mut String,
+    ) -> Result<()> {
+        if self.own != Some(Own::Core) {
+            return Ok(());
+        }
+        self.links = Some(exact_core_link::emit(plan).map_err(|refusal| {
+            Failure::finding(
+                format!("the incremental core does not admit this plan whole: {refusal}; build it on the current engine"),
+                &FIX,
+            )
+        })?);
+        header.clear();
+        *registry = format!(
+            "import UIKit\n{OPENS}\nextension SessionView {{ func presentEntries() throws {{}} }}\n"
+        );
+        Ok(())
+    }
+
+    /// The archive the product links: its own session archive, built in its directory, or
+    /// for every other product the catalogue's `piece` under `prebuilt`.
+    pub(super) fn archive(
+        &self,
+        out: &Path,
+        options: Options,
+        prebuilt: &Path,
+        (catalogue, target, piece): (&str, &str, &str),
+    ) -> Result<PathBuf> {
+        match self.own {
+            Some(_) => archive(out, options, (catalogue, piece), &self.links),
+            None => Ok(prebuilt.join(format!(
+                "{catalogue}/{target}/release/libexact_apple_{piece}.a"
+            ))),
+        }
+    }
+}
+
+/// What a core product's host passes where another product passes its link registry.
+const OPENS: &str = "func appLinks(_ openAtCreation: Bool = true) -> UnsafeMutableRawPointer? { openAtCreation ? nil : UnsafeMutableRawPointer(bitPattern: 1) }";
+
+/// The core's product stands in for the base session archive of a release build: a plan
+/// or flavor that selects another archive is refused by what it selects.
+fn admit(development: bool, catalogue: &str, piece: &str) -> Result<()> {
+    let lacks = if development {
+        "development sites".to_owned()
+    } else if (catalogue, piece) != ("rust", "session") {
+        format!("the {piece} archive of the {catalogue} catalogue")
+    } else {
+        return Ok(());
+    };
+    Err(Failure::finding(
+        format!(
+            "a core product's session has no {lacks}; build this product on the current engine"
+        ),
+        &FIX,
+    ))
+}
+
+/// The directory, under a product's own, that its session archive is built in, and the
+/// cfg that selects the core in it. No catalogue recipe has either.
+const DIRECTORY: &str = "rust-core";
+const SELECTS: &str = "exact_core_product";
+
+/// Cargo's arguments for one product's session archive: the catalogue's recipe for the
+/// session, into `directory`; with the generated `links`, the core selected for them.
+fn recipe(directory: &str, target: &str, links: Option<&str>) -> Vec<String> {
+    let mut args = strings(&[
+        "rustc",
+        "--locked",
+        "--offline",
+        "--message-format=json-render-diagnostics",
+        "-p",
+        "exact-apple-session",
+        "--release",
+        "--lib",
+        "--target",
+        target,
+        "--crate-type",
+        "staticlib",
+        "--target-dir",
+        directory,
+        "--config",
+        "apple/tool/release.toml",
+    ]);
+    if let Some(links) = links {
+        args.push("--config".into());
+        args.push(format!("build.rustflags=['--cfg','{SELECTS}']"));
+        args.push("--config".into());
+        args.push(format!("env.EXACT_CORE_LINKS={links:?}"));
+    }
+    args
+}
+
+/// The session's archive for one product, built in the product's own directory: with
+/// `links`, the core selected for them; with none, the current engine, as the catalogue
+/// builds it.
+fn archive(
+    out: &Path,
+    options: Options,
+    (catalogue, piece): (&str, &str),
+    links: &Option<String>,
+) -> Result<PathBuf> {
+    admit(options.development, catalogue, piece)?;
+    let text = |path: PathBuf| {
+        path.into_os_string()
+            .into_string()
+            .map_err(|_| "the core product's output path is not UTF-8")
+    };
+    let generated = match links {
+        Some(links) => {
+            let generated = out.join("core-links.rs");
+            fs::write(&generated, links).map_err(|e| e.to_string())?;
+            Some(text(generated)?)
+        }
+        None => None,
+    };
+    let args = recipe(
+        &text(out.join(DIRECTORY))?,
+        catalogue::target(options.simulator),
+        generated.as_deref(),
+    );
+    reported(&run("cargo", &args)?)
+        .ok_or_else(|| Failure::Internal("Cargo reported no session archive".into()))
+}
+
+/// The session's static library, where Cargo's own messages say it wrote it.
+fn reported(messages: &str) -> Option<PathBuf> {
+    let archives = messages
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|row| {
+            row["reason"] == "compiler-artifact" && row["target"]["name"] == "exact_apple_session"
+        })
+        .filter_map(|row| {
+            let files = row["filenames"].as_array()?;
+            let archive = |path: &&str| Path::new(path).extension().is_some_and(|e| e == "a");
+            files
+                .iter()
+                .filter_map(|path| path.as_str())
+                .find(archive)
+                .map(PathBuf::from)
+        });
+    archives.last()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_core_product_is_a_release_build_on_the_base_session_archive() {
+        assert!(admit(false, "rust", "session").is_ok());
+        for (development, catalogue, piece, lacks) in [
+            (true, "rust", "session", "development sites"),
+            (false, "rust-typography", "session", "rust-typography"),
+            (false, "rust", "transport", "transport archive"),
+        ] {
+            let refusal = admit(development, catalogue, piece).unwrap_err();
+            assert!(format!("{refusal:?}").contains(lacks), "{refusal:?}");
+        }
+    }
+
+    /// The reference app links no engine, so neither build of the pair exists for it.
+    #[test]
+    fn the_reference_app_has_no_engine_to_choose() {
+        for (build, named) in [
+            (build_core as fn(Options) -> Result<Product>, "core"),
+            (build_core_seed, "core-seed"),
+        ] {
+            let refusal = build(Options {
+                simulator: false,
+                development: false,
+                reference: true,
+            })
+            .map(|product| product.identifier)
+            .unwrap_err();
+            let refusal = format!("{refusal:?}");
+            assert!(
+                refusal.contains("reference") && refusal.contains(named),
+                "{refusal}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_archive_is_the_one_cargo_reports_for_the_session() {
+        let artifact = |name: &str, file: &str| {
+            serde_json::json!({"reason": "compiler-artifact", "target": {"name": name},
+                "filenames": [file]})
+            .to_string()
+        };
+        let messages = [
+            artifact("exact_kernel", "/t/libexact_kernel.rlib"),
+            "not a message".to_owned(),
+            artifact("exact_apple_session", "/t/libexact_apple_session.rlib"),
+            artifact("exact_apple_session", "/t/libexact_apple_session.a"),
+        ]
+        .join("\n");
+        let archive = reported(&messages).unwrap();
+        assert_eq!(archive, Path::new("/t/libexact_apple_session.a"));
+        assert_eq!(
+            reported(&artifact("exact_kernel", "/t/libexact_kernel.a")),
+            None
+        );
+    }
+
+    #[test]
+    fn only_a_core_product_trades_its_registry_for_generated_links() {
+        let source = root().join("apps/hello/app.contract");
+        let plan = contract::compile_path_mapped(&source).unwrap().0;
+        for own in [None, Some(Own::Seed), Some(Own::Core)] {
+            let (mut header, mut registry) = ("header".to_owned(), "registry".to_owned());
+            let mut selected = Selected { own, links: None };
+            selected
+                .register(&plan, &mut header, &mut registry)
+                .unwrap();
+            let core = own == Some(Own::Core);
+            assert_eq!(selected.links.is_some(), core, "{}", selected.suffix());
+            assert_eq!(selected.is_some(), own.is_some());
+            assert_eq!(header.is_empty(), core);
+            assert_eq!(registry.contains("exact_links_"), false);
+            assert_eq!(registry.contains(OPENS), core);
+        }
+    }
+
+    /// The core product's archive is its product's alone (LLP 1190 C8): neither publisher
+    /// of prebuilt archives has a recipe with its cfg or its directory, so its flag
+    /// multiplies nothing they build. The two SDK catalogues declare fifty archives each
+    /// and the resident host four, as before. The seed is the product's own recipe.
+    #[test]
+    fn neither_publisher_of_prebuilt_archives_builds_the_core_product() {
+        let names = |recipe: &[String]| {
+            recipe
+                .iter()
+                .any(|arg| arg.contains(SELECTS) || arg.contains(DIRECTORY))
+        };
+        let own = "target/skelios/device-hello-core-release/rust-core";
+        assert!(names(&recipe(own, "aarch64-apple-ios", Some("links.rs"))));
+        assert!(names(&recipe(own, "aarch64-apple-ios", None)));
+        for simulator in [true, false] {
+            let catalogue = archive_recipes(simulator);
+            assert_eq!(catalogue.len(), 50);
+            assert_eq!(catalogue.iter().find(|recipe| names(recipe)), None);
+        }
+        let resident = [
+            ResidentKind::Core,
+            ResidentKind::Calls,
+            ResidentKind::Canvas,
+            ResidentKind::CanvasCalls,
+        ];
+        for kind in resident {
+            let recipe = prebuilt::Recipe::new(kind);
+            for measure in [false, true] {
+                let flags = [recipe.rust_flags(measure), recipe.archive().to_owned()];
+                assert!(!names(&flags), "{flags:?}");
+            }
+        }
+    }
+
+    /// A product without an archive of its own links the catalogue's, where it always was.
+    #[test]
+    fn every_other_product_links_the_catalogue_archive() {
+        let selected = Selected::of(&BuildAction::Link);
+        assert_eq!((selected.is_some(), selected.suffix()), (false, ""));
+        let options = Options {
+            simulator: false,
+            development: true,
+            reference: false,
+        };
+        let archive = selected
+            .archive(
+                Path::new("/out"),
+                options,
+                Path::new("/catalogue"),
+                ("rust-typography", "aarch64-apple-ios", "transport"),
+            )
+            .unwrap();
+        assert_eq!(
+            archive,
+            Path::new(
+                "/catalogue/rust-typography/aarch64-apple-ios/release/libexact_apple_transport.a"
+            )
+        );
+        let own = Selected::of(&BuildAction::LinkOwn(Own::Seed));
+        assert_eq!((own.is_some(), own.suffix()), (true, "-core-seed"));
+    }
+}

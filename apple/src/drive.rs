@@ -181,6 +181,7 @@ pub unsafe extern "C" fn exact_session_fixtures(
 
 /// # Safety
 /// Session is exclusive and the development table is readable for len.
+#[cfg(not(exact_core_product))]
 #[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
 pub unsafe extern "C" fn exact_session_development_sites(
     raw: *mut c_void,

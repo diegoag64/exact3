@@ -1,7 +1,7 @@
 //! Evaluate an action against the committed snapshot and stage its intents together.
 use super::*;
 
-impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
+impl<const DATA: bool, const SELECT: u16> Session<DATA, SELECT> {
     pub fn action(&mut self, id: ActionsId, params: &[Value]) -> Result<(), ActionError> {
         self.invoke(id, params, Context::default(), |_, _| Ok(()))
             .map(drop)
@@ -13,8 +13,9 @@ impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
         context: Context<Value>,
         before_settlement: impl FnOnce(&mut Turn<'_>, &State) -> Result<(), CoreFault>,
     ) -> Result<Vec<SlotsId>, ActionError> {
-        let row = self
-            .plan
+        // The row outlives this borrow of the session: the settlement below takes it whole.
+        let plan = self.plan.clone();
+        let row = plan
             .actions
             .get(id.0 as usize)
             .ok_or(ActionError::UnknownAction(id))?;
@@ -28,7 +29,7 @@ impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
         for (id, value) in row.params.iter().zip(params) {
             let param = self.plan.param(id);
             let name = self.plan.str(param.name);
-            check_value(self.plan, param.ty, value, name.starts_with('@'))
+            check_value(&self.plan, param.ty, value, name.starts_with('@'))
                 .map_err(|e| ActionError::argument(e, self.plan.str(row.name), name))?;
         }
         let writes = |plan: &Plan, state: &State| {

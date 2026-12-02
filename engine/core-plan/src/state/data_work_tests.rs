@@ -115,7 +115,7 @@ fn mutation_turns_visit_only_the_edited_mutation() {
                     }
                 }
             }
-            let runs = |s: &Session<'_>| s.state.as_ref().unwrap().evaluations;
+            let runs = |s: &Session| s.state.as_ref().unwrap().evaluations;
             let start = runs(&s);
             s.action(ActionsId(0), &[]).unwrap();
             let ask = runs(&s);

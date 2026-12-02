@@ -62,7 +62,7 @@ impl exact_scene::text::StyledPlatform for Unstyled {
     }
 }
 
-fn styled_pair(plan: &Plan, seed: bool) -> Result<(Host<CoreEngine<'_>>, Host<Interim>), String> {
+fn styled_pair(plan: &Plan, seed: bool) -> Result<(Host<CoreEngine>, Host<Interim>), String> {
     let platform: Box<dyn exact_scene::text::StyledPlatform> = if seed {
         Box::new(Unstyled)
     } else {

@@ -47,7 +47,7 @@ component App
     Plan::decode(&compiled.encode()).unwrap()
 }
 
-fn boot(p: &Plan) -> Session<'_> {
+fn boot(p: &Plan) -> Session {
     let mut links = crate::DYNAMIC;
     links.fetches = Some(exact_core_fetch::FETCHES);
     let mut s = boot_selected(p, 7, Constraints::new(20_480, 40_960), "/", 0., links).unwrap();
@@ -58,7 +58,7 @@ fn boot(p: &Plan) -> Session<'_> {
 }
 
 /// Everything a host or a later turn can read, beside the tickets named.
-fn observed(s: &Session<'_>, caps: &[Capability]) -> String {
+fn observed(s: &Session, caps: &[Capability]) -> String {
     let values: Vec<_> = (0..s.plan.resources.len())
         .map(|i| s.resource_value(i).cloned())
         .collect();
@@ -88,7 +88,7 @@ fn observed(s: &Session<'_>, caps: &[Capability]) -> String {
     )
 }
 
-fn answer(s: &Session<'_>, cap: Capability, count: u32) -> Value {
+fn answer(s: &Session, cap: Capability, count: u32) -> Value {
     s.decode_http(cap, format!(r#"{{"count":{count}}}"#).as_bytes())
         .expect("a decoded answer")
 }
@@ -98,7 +98,7 @@ fn door(verdict: DoorVerdict) -> ActionError {
 }
 
 fn refused_unchanged(
-    s: &mut Session<'_>,
+    s: &mut Session,
     cap: Capability,
     value: Option<Value>,
     caps: &[Capability],
@@ -254,7 +254,7 @@ fn a_failure_injected_after_staging_settles_as_a_failed_reply() {
     );
     assert!(matches!(subject.work_state(send), TicketState::Consumed));
     control.settle_work(control_send, None).unwrap();
-    let released = |s: &mut Session<'_>| {
+    let released = |s: &mut Session| {
         let events = s.work_events();
         let work: Vec<_> = s
             .take_http()
@@ -266,7 +266,7 @@ fn a_failure_injected_after_staging_settles_as_a_failed_reply() {
     let (a, b) = (released(&mut subject), released(&mut control));
     assert_eq!(a.0.len(), 1, "the failure refreshes its target once");
     assert_eq!(a, b);
-    let view = |s: &Session<'_>| {
+    let view = |s: &Session| {
         observed(s, &[])
             .split(" journal=")
             .next()

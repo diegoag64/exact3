@@ -9,7 +9,7 @@ pub struct WindowFeedback {
     pub reached: bool,
 }
 
-impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
+impl<const DATA: bool, const SELECT: u16> Session<DATA, SELECT> {
     pub(super) fn list(&self, id: SlotId) -> Option<&List> {
         if SELECT & crate::LISTS == 0 {
             return None;
@@ -99,7 +99,7 @@ impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
                 next.update(
                     list(region.rows.as_ref().unwrap().1.as_ref()),
                     &program,
-                    self.plan,
+                    &self.plan,
                     turn,
                     id,
                     &mut image,

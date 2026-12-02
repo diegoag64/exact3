@@ -275,14 +275,14 @@ pub fn refusals(op: &str, readings: &[Reading]) -> Vec<String> {
 fn counted_rows(plan: &[u8], n: usize, op: Op) -> Reading {
     let decoded = decode(plan);
     let mut readings = vec![];
-    let observe = |e: &exact_core_engine::CoreEngine<'_>| readings.push(e.table_work());
+    let observe = |e: &exact_core_engine::CoreEngine| readings.push(e.table_work());
     let sample = rows_op(core(&decoded).unwrap(), n, op, observe);
     (n, work(&readings), sample.changed as u64)
 }
 fn counted_notes(n: usize, step: Option<NotesStep>) -> Reading {
     let decoded = decode(&notes_plan());
     let mut readings = vec![];
-    let observe = |e: &exact_core_engine::CoreEngine<'_>| readings.push(e.table_work());
+    let observe = |e: &exact_core_engine::CoreEngine| readings.push(e.table_work());
     let sample = match step {
         Some(step) => notes_turn(core(&decoded).unwrap(), n, step, observe),
         None => notes_reply(core(&decoded).unwrap(), n, observe),
@@ -634,7 +634,7 @@ fn the_laws_refuse_a_region_rendered_whole() {
     let mut readings = vec![];
     for n in [10, 1_000] {
         let mut seen = vec![];
-        let observe = |e: &exact_core_engine::CoreEngine<'_>| seen.push(e.table_work());
+        let observe = |e: &exact_core_engine::CoreEngine| seen.push(e.table_work());
         rows_op(core(&decoded).unwrap(), n, Op::Press(0), observe);
         readings.push((n, work(&seen), 0));
     }

@@ -4,7 +4,7 @@ use super::*;
 use crate::failure_tests::Op;
 use std::{cell::Cell, rc::Rc};
 
-fn press(h: &mut Host<'_>, name: &str) -> Verdict {
+fn press(h: &mut Host, name: &str) -> Verdict {
     let Ok(Answered::Node(Some(node))) = h.engine.sync(Question::Find {
         test_id: name.into(),
     }) else {

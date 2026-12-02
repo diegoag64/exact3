@@ -82,7 +82,7 @@ fn a_revision_carries_the_one_nan() {
         "z / z",
     ] {
         let p = compile(&view.replace('E', expression));
-        let mut s = boot(&p, 1, Default::default()).unwrap();
+        let mut s = boot(&p, 1, Default::default(), exact_core_plan::StyleColumn::Web).unwrap();
         let bytes = s.take_revision().unwrap().delta.encode().unwrap();
         assert_eq!(nans(&bytes), [ONE_NAN], "{expression}");
         // The one difference from the current engine: its NaN, of either sign, agrees.
@@ -99,7 +99,7 @@ fn a_row_caches_the_one_nan_it_publishes() {
         let view =
             "      for n, i in [1, 2] key=i\n        view volume=(E)\n          text `row ${n}`\n";
         let p = compile(&view.replace('E', expression));
-        let mut s = boot(&p, 1, Default::default()).unwrap();
+        let mut s = boot(&p, 1, Default::default(), exact_core_plan::StyleColumn::Web).unwrap();
         let bytes = s.take_revision().unwrap().delta.encode().unwrap();
         assert_eq!(nans(&bytes), [ONE_NAN; 2], "{expression}: the wire");
         let scene = s.reader();
@@ -122,7 +122,7 @@ fn a_turn_that_changes_only_a_nans_sign_renders_no_row() {
     let p = compile(
         "      button \"turn\" press=turn\n        for n, i in [flip ? z % z : -(z % z), 1] key=i\n          text `row ${n}`\n",
     );
-    let mut s = boot(&p, 1, Default::default()).unwrap();
+    let mut s = boot(&p, 1, Default::default(), exact_core_plan::StyleColumn::Web).unwrap();
     let before = s.core().table_work().read().rows_rendered;
     s.action(exact_plan::ActionsId(0), &[]).unwrap();
     assert_eq!(s.core().table_work().read().rows_rendered - before, 0);
@@ -213,7 +213,7 @@ fn a_row_stages_no_write_for_the_nan_it_holds() {
     let view = "      button \"turn\" press=turn\n        for n, i in [1, 2] key=i\n          view volume=(E)\n            text `row ${n} ${flip}`\n";
     let staged = |expression: &str| {
         let p = compile(&view.replace('E', expression));
-        let mut s = boot(&p, 1, Default::default()).unwrap();
+        let mut s = boot(&p, 1, Default::default(), exact_core_plan::StyleColumn::Web).unwrap();
         let first = s.take_revision().unwrap();
         s.acknowledge(first.epoch).unwrap();
         let before = s.core().counters().arena_row_visits;

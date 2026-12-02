@@ -53,13 +53,13 @@ fn plan(place: Place) -> exact_plan::Plan {
     contract::compile(&source).unwrap()
 }
 
-fn driver<'a>(s: &'a Session<'_>) -> &'a CoreLayoutDriver {
+fn driver<'a>(s: &'a Session) -> &'a CoreLayoutDriver {
     (s.core().layout_driver().unwrap() as &dyn Any)
         .downcast_ref()
         .unwrap()
 }
 
-fn check(s: &Session<'_>, column: SlotId) -> (usize, Option<(FragmentId, u64, bool)>) {
+fn check(s: &Session, column: SlotId) -> (usize, Option<(FragmentId, u64, bool)>) {
     let d = driver(s);
     let (job, col) = d.solver_box(column).unwrap();
     let reader = s.reader();
@@ -110,12 +110,18 @@ fn a_virtual_window_inside_or_beside_a_resumed_column_matches_fresh() {
     let mut draw = Draw(0x6534_b1fe_5ba1_2c3d);
     for place in [Place::Inside, Place::Direct, Place::Beside] {
         let p = plan(place);
-        let mut s = exact_core_link::boot(&p, 1, Constraints::new(180 * 64, 400 * 64)).unwrap();
+        let mut s = exact_core_link::boot(
+            &p,
+            1,
+            Constraints::new(180 * 64, 400 * 64),
+            exact_core_plan::StyleColumn::Web,
+        )
+        .unwrap();
         let column = s.target("column").unwrap();
         let list = s.target("list").unwrap();
         let (_, mut previous) = check(&s, column);
         let (mut resumes, mut checks, mut boxes) = (0, 0, 0);
-        let mut compare = |s: &Session<'_>| {
+        let mut compare = |s: &Session| {
             let (count, now) = check(s, column);
             boxes += count;
             checks += 1;

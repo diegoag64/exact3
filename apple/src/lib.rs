@@ -12,7 +12,12 @@ macro_rules! boot_selected {
             let _ = ($links, $($arg),+);
             Err("create this product with its selected canvas constructor".into())
         }
-        #[cfg(not(exact_apple_canvas))]
+        #[cfg(exact_core_product)]
+        {
+            let _ = ($links, $($arg),+);
+            Err("create this product with its selected core constructor".into())
+        }
+        #[cfg(not(any(exact_apple_canvas, exact_core_product)))]
         {
             let open = $links.open_at_creation;
             #[cfg(exact_app_calls)]
@@ -111,7 +116,12 @@ impl Session {
             let _ = (bytes, id, width, height, font, measure, links);
             Err("create this product with its selected canvas constructor".into())
         }
-        #[cfg(not(exact_apple_canvas))]
+        #[cfg(exact_core_product)]
+        {
+            let _ = (bytes, id, width, height, font, measure, links);
+            Err("create this product with its selected core constructor".into())
+        }
+        #[cfg(not(any(exact_apple_canvas, exact_core_product)))]
         Self::prepared::<OPEN>(Interim::from_plan_inputs::<INPUTS>(
             bytes,
             id,
@@ -125,6 +135,24 @@ impl Session {
         )?)
     }
 
+    /// The session of a product on the incremental core: the engine the product's links
+    /// select, built for the plan it owns, at the column this host's sessions show, with
+    /// its root opened here or left for its host to open.
+    #[cfg(exact_core_product)]
+    #[doc(hidden)]
+    pub fn boot_core(
+        bytes: &[u8],
+        id: u64,
+        viewport: Viewport,
+        measure: Box<dyn Platform>,
+        open: bool,
+    ) -> Result<Self, String> {
+        let column = exact_engine_selected::COLUMN;
+        let engine = exact_engine_selected::engine(bytes, id, measure, viewport, column)?;
+        Self::prepare(engine, open)
+    }
+
+    #[cfg(not(exact_core_product))]
     fn boot_selected<const INPUTS: bool>(
         bytes: &[u8],
         id: u64,
@@ -242,21 +270,28 @@ pub unsafe fn create<const INPUTS: bool>(
     measure: Option<Measure>,
     links: *mut c_void,
 ) -> *mut c_void {
+    // A product on the core has no registry: its links are compiled into its engine. What
+    // its host passes in a registry's place is never read: null asks for the root opened
+    // here, and anything else leaves the first open to the host.
+    #[cfg(exact_core_product)]
+    let open = links.is_null();
+    #[cfg(not(exact_core_product))]
     let links = links::Registry::take(links);
     let result = if bytes.is_null() || len == 0 {
         Err("empty plan; embed a compiled plan".into())
     } else if let Some(m) = measure {
-        Session::boot_selected::<INPUTS>(
-            slice::from_raw_parts(bytes, len),
-            id,
-            Viewport {
-                width,
-                height,
-                font,
-            },
-            Box::new(PlatformMeasure(m)),
-            links,
-        )
+        let plan = slice::from_raw_parts(bytes, len);
+        let viewport = Viewport {
+            width,
+            height,
+            font,
+        };
+        #[cfg(exact_core_product)]
+        {
+            Session::boot_core(plan, id, viewport, Box::new(PlatformMeasure(m)), open)
+        }
+        #[cfg(not(exact_core_product))]
+        Session::boot_selected::<INPUTS>(plan, id, viewport, Box::new(PlatformMeasure(m)), links)
     } else {
         Err("missing text measurer; supply the platform callback".into())
     };
@@ -459,7 +494,10 @@ mod viewport;
 #[cfg(all(exact_app_calls, not(exact_apple_canvas)))]
 #[path = "app_calls.rs"]
 mod exact_engine_selected;
-#[cfg(not(any(exact_app_calls, exact_apple_canvas)))]
+#[cfg(exact_core_product)]
+#[path = "core_product.rs"]
+mod exact_engine_selected;
+#[cfg(not(any(exact_app_calls, exact_apple_canvas, exact_core_product)))]
 use exact_engine_interim as exact_engine_selected;
 #[cfg(exact_apple_canvas)]
 #[path = "../canvas/session.rs"]
@@ -473,6 +511,7 @@ use canvas as exact_engine_selected;
 #[doc(hidden)]
 pub mod captured_session;
 
+#[cfg(not(exact_core_product))]
 impl Session {
     /// The selected field adapter asks without running another turn.
     #[inline]

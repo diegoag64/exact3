@@ -53,7 +53,7 @@ fn seeded(bytes: &[u8]) -> Result<Vec<exact_core_eval::Step>, String> {
 
 /// A host for the plan; under the impure defect its engine lowers bodies with it, as a
 /// defect in the evaluator is in every session.
-pub(super) fn host<'p>(plan: &'p Plan, defect: Option<&'static str>) -> Host<'p> {
+pub(super) fn host(plan: &Plan, defect: Option<&'static str>) -> Host {
     let mut host = Host::new(plan);
     if defect == Some(IMPURE) {
         let viewport = Viewport {

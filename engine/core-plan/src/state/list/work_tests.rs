@@ -19,7 +19,7 @@ fn numbers(range: std::ops::Range<i32>) -> Value {
     Value::list(range.map(|n| Value::Number(f64::from(n))).collect())
 }
 
-fn settle(s: &mut Session<'_>, id: SlotId, mut at: f64) -> [u64; 4] {
+fn settle(s: &mut Session, id: SlotId, mut at: f64) -> [u64; 4] {
     let mut work = [0; 4];
     for _ in 0..10 {
         let f = s.report_window(id, at).unwrap();
@@ -40,7 +40,7 @@ fn settle(s: &mut Session<'_>, id: SlotId, mut at: f64) -> [u64; 4] {
     panic!("fixed rows did not settle");
 }
 
-fn rows(s: &Session<'_>, id: SlotId) -> BTreeSet<SlotId> {
+fn rows(s: &Session, id: SlotId) -> BTreeSet<SlotId> {
     let l = s.list(id).unwrap();
     l.mounted
         .iter()
@@ -226,7 +226,7 @@ fn refused_feedback_restores_the_anchor_extents_and_mounted_generations() {
 
 /// Measured inside the action or report, including settlement and allocation, with
 /// the caller's already constructed input outside the bracket.
-fn sample(s: &mut Session<'_>, turn: impl FnOnce(&mut Session<'_>) -> u64) -> [u64; 5] {
+fn sample(s: &mut Session, turn: impl FnOnce(&mut Session) -> u64) -> [u64; 5] {
     let before = s.core().table_work().read();
     let entries = crate::lists::index::work::entries();
     let mut nodes = 0;
@@ -379,7 +379,7 @@ fn a_report_past_measured_zero_rows_does_work_in_proportion_to_the_window() {
         "{work:?} exceeds {bound:?}"
     );
     // A refused report that measured new zero rows leaves the set as it was.
-    let held = |s: &Session<'_>| s.list(id).unwrap().zeroes.borrow().keys.clone();
+    let held = |s: &Session| s.list(id).unwrap().zeroes.borrow().keys.clone();
     let before = held(&s);
     s.limits().outcome_records = s.core().outcomes().len();
     assert!(s.report_window(id, 0.).is_err());
@@ -530,7 +530,7 @@ component App
     let plan = contract::compile(source).unwrap();
     let row =
         |id: usize, title: &str| Value::record(vec![Value::Number(id as f64), Value::str(title)]);
-    let shown = |s: &Session<'_>, name: &str| {
+    let shown = |s: &Session, name: &str| {
         let node = s.reader().get(s.target(name).unwrap()).unwrap();
         node.text.try_string().unwrap()
     };

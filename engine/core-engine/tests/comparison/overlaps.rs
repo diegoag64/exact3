@@ -101,11 +101,23 @@ fn a_border_edit_compares_the_live_top_with_the_interim_and_a_fresh_boot() {
         );
         return;
     }
-    let mut core = exact_core_link::boot(&plan, 7, Default::default()).unwrap();
+    let mut core = exact_core_link::boot(
+        &plan,
+        7,
+        Default::default(),
+        exact_core_plan::StyleColumn::Web,
+    )
+    .unwrap();
     assert_eq!(top(&core, &plan), 0xffffffff);
     core.action(exact_plan::ActionsId(0), &[]).unwrap();
     let actual = top(&core, &plan);
-    let reboot = exact_core_link::boot(&after, 8, Default::default()).unwrap();
+    let reboot = exact_core_link::boot(
+        &after,
+        8,
+        Default::default(),
+        exact_core_plan::StyleColumn::Web,
+    )
+    .unwrap();
     assert_eq!(
         (actual, actual),
         (live, top(&reboot, &after)),
@@ -178,7 +190,9 @@ fn rows_match(
 
 fn matches_after_each_edit(p: &Plan, fields: &BTreeSet<StyleId>) -> bool {
     for (i, name) in ["a", "b"].into_iter().enumerate() {
-        let mut core = exact_core_link::boot(p, 7, Default::default()).unwrap();
+        let mut core =
+            exact_core_link::boot(p, 7, Default::default(), exact_core_plan::StyleColumn::Web)
+                .unwrap();
         let boot = |p: &Plan| {
             exact_runner::Runner::boot(
                 p.clone(),
@@ -216,7 +230,13 @@ fn matches_after_each_edit(p: &Plan, fields: &BTreeSet<StyleId>) -> bool {
         fresh.code.to_mut().extend(bytes);
         fresh.slots[i].init.offset = offset;
         let after = boot(&fresh);
-        let reboot = exact_core_link::boot(&fresh, 8, Default::default()).unwrap();
+        let reboot = exact_core_link::boot(
+            &fresh,
+            8,
+            Default::default(),
+            exact_core_plan::StyleColumn::Web,
+        )
+        .unwrap();
         if !rows_match(p, &core, &runner, fields)
             || !rows_match(p, &core, &after, fields)
             || !rows_match(&fresh, &reboot, &after, fields)

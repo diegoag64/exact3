@@ -23,7 +23,7 @@ impl Tree for RouteTree<'_> {
     }
 }
 impl Navigation {
-    pub fn node(&mut self, host: &HostRow, site: Site<'_>, control: &str) -> Result<(), String> {
+    pub fn node(&mut self, host: &HostRow, site: Site, control: &str) -> Result<(), String> {
         let props_read = &host.row.properties;
         let mut props = super::publication::properties(
             Some(control),
@@ -176,12 +176,13 @@ pub(super) fn field(
     sides: &mut Sides,
     node: u32,
     kind: Kind,
-    site: Site<'_>,
+    site: Site,
+    control: Option<&str>,
     source: &exact_core::scene_delta::TextNode,
 ) -> Result<(), String> {
     use exact_scene::{field_capitalization, field_content, field_keyboard, field_returnkey};
     if kind == Kind::Field {
-        let ty = site.control.unwrap_or("text").to_ascii_lowercase();
+        let ty = control.unwrap_or("text").to_ascii_lowercase();
         let special = matches!(ty.as_str(), "email" | "url" | "password");
         let keyboard = if ty == "password" { "text" } else { &ty };
         let content = match ty.as_str() {

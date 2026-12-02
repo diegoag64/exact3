@@ -138,7 +138,12 @@ impl Session {
             let _ = (bytes, id, width, height, font, measure, links);
             Err("create this product with its selected canvas constructor".into())
         }
-        #[cfg(not(exact_apple_canvas))]
+        #[cfg(exact_core_product)]
+        {
+            let _ = (bytes, id, width, height, font, measure, links);
+            Err("create this product with its selected core constructor".into())
+        }
+        #[cfg(not(any(exact_apple_canvas, exact_core_product)))]
         Self::prepared::<OPEN>(Interim::from_styled_plan_inputs::<INPUTS>(
             bytes,
             id,

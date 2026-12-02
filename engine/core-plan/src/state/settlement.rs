@@ -1,7 +1,7 @@
 //! Prepare the graph, work and mounted scene in the same core turn.
 use super::*;
 
-impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
+impl<const DATA: bool, const SELECT: u16> Session<DATA, SELECT> {
     pub(super) fn settle(
         &mut self,
         context: &Context<Value>,
@@ -41,8 +41,8 @@ impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
                 let target = data.target(cap).ok_or(ActionError::Core(CoreVerdict::Door(
                     DoorVerdict::InvalidIdentity,
                 )))?;
-                let ty = data.reply_type(self.plan, target);
-                if value.as_ref().is_ok_and(|v| !v.conforms(self.plan, ty)) {
+                let ty = data.reply_type(&self.plan, target);
+                if value.as_ref().is_ok_and(|v| !v.conforms(&self.plan, ty)) {
                     return Err(ActionError::Core(CoreVerdict::Door(
                         DoorVerdict::WrongClass,
                     )));
@@ -60,7 +60,7 @@ impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
                 mut refresh,
                 sends,
                 head,
-            } = writes(self.plan, state).map_err(|e| refuse(e, CoreFault::InvalidPlan))?;
+            } = writes(&self.plan, state).map_err(|e| refuse(e, CoreFault::InvalidPlan))?;
             let (reply, mutation_reply, member_reply) = match (reply, target) {
                 (Some((cap, value)), Some(crate::WorkTarget::Mutation { .. })) => {
                     (None, Some((cap, value)), None)
@@ -77,7 +77,7 @@ impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
                 state
                     .data
                     .as_ref()
-                    .map(|data| data.mutations(self.plan, sends, &writes, head, mutation_reply))
+                    .map(|data| data.mutations(&self.plan, sends, &writes, head, mutation_reply))
                     .transpose()?
                     .flatten()
             } else {
@@ -92,13 +92,13 @@ impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
             for (id, value) in writes {
                 let row = self.plan.slot(id);
                 let name = self.plan.str(row.name);
-                check_value(self.plan, row.ty, &value, false)
+                check_value(&self.plan, row.ty, &value, false)
                     .map_err(|e| refuse(ActionError::write(e, name), CoreFault::TypeMismatch))?;
                 final_writes.insert(id, value);
             }
             // The router's last write wins, as state's does: the route link checks the
             // router the turn commits.
-            if !admits(state, self.plan, &final_writes) {
+            if !admits(state, &self.plan, &final_writes) {
                 return Err(refuse(ActionError::RouterRefused, CoreFault::InvalidPlan));
             }
             let clock = state.graph.clock_source();
@@ -116,7 +116,7 @@ impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
                         continue;
                     };
                     data::stage_reply(
-                        self.plan,
+                        &self.plan,
                         state,
                         turn,
                         &mut candidate,
@@ -140,7 +140,7 @@ impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
                     let question =
                         data.member_answer(family, id, answer, questions.remove(&family));
                     data::stage_question(
-                        self.plan,
+                        &self.plan,
                         state,
                         turn,
                         &mut candidate,
@@ -153,7 +153,7 @@ impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
             }
             if let (true, Some((resource, value))) = (DATA, reply) {
                 data::stage_reply(
-                    self.plan,
+                    &self.plan,
                     state,
                     turn,
                     &mut candidate,
@@ -187,7 +187,7 @@ impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
                 if let (true, Destination::Resource(resource)) = (DATA, &binding.target) {
                     let resource = *resource;
                     let question = data::ask(
-                        self.plan,
+                        &self.plan,
                         state,
                         resource,
                         &mut scope,
@@ -203,7 +203,7 @@ impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
                     candidate.subscribe(&state.graph, index, scope.reads);
                     if let Some(question) = question {
                         data::stage_question(
-                            self.plan,
+                            &self.plan,
                             state,
                             turn,
                             &mut candidate,
@@ -224,7 +224,7 @@ impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
                         scope.deriving = id.0;
                     }
                 }
-                let outcome = eval(state.run, &binding.body, self.plan, &mut scope);
+                let outcome = eval(state.run, &binding.body, &self.plan, &mut scope);
                 let value = match outcome {
                     Err(e)
                         if e.refused()
@@ -249,7 +249,7 @@ impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
                     Destination::Resource(_) => unreachable!("settled resource question"),
                     Destination::Property(node, field, _) => {
                         let value = match state.theme {
-                            Some(t) => value.map(|v| (t.themed)(self.plan, field, v)),
+                            Some(t) => value.map(|v| (t.themed)(&self.plan, field, v)),
                             None => value,
                         };
                         crate::field::publish::<SELECT>(
@@ -275,11 +275,11 @@ impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
                     )?,
                     Destination::Derive(slot, ty, id) => {
                         let v = value.ok_or(CoreFault::TypeMismatch)?;
-                        if !v.conforms(self.plan, ty) {
+                        if !v.conforms(&self.plan, ty) {
                             // A number of the derive's type that is not finite is refused
                             // by name, as the reference states it; any other value is the
                             // body's type mismatch.
-                            let cause = if v.typed(self.plan, ty) {
+                            let cause = if v.typed(&self.plan, ty) {
                                 let name = self.plan.str(self.plan.derive(id).name);
                                 ActionError::NonFiniteDerive { name: name.into() }
                             } else {
@@ -332,7 +332,7 @@ impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
                         (Some((k, rows)), Some(program)) => (k.fns.turn)(
                             rows.as_ref(),
                             program,
-                            self.plan,
+                            &self.plan,
                             turn,
                             region.position.parent,
                             &mut image,
@@ -342,7 +342,7 @@ impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
                         )
                         .map_err(|e| match e {
                             rows::Failure::Trap(e) => {
-                                refuse(region_refusal(self.plan, e), CoreFault::InvalidPlan)
+                                refuse(region_refusal(&self.plan, e), CoreFault::InvalidPlan)
                             }
                             rows::Failure::Fault(f) => f,
                         })?
@@ -360,14 +360,14 @@ impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
                         None => {
                             let (rows, live, kept) = region
                                 .whole(
-                                    self.plan,
+                                    &self.plan,
                                     program.as_ref(),
                                     state.theme,
                                     &mut image,
                                     &locals,
                                 )
                                 .map_err(|e| {
-                                    refuse(region_refusal(self.plan, e), CoreFault::InvalidPlan)
+                                    refuse(region_refusal(&self.plan, e), CoreFault::InvalidPlan)
                                 })?;
                             let mut live = live;
                             turn.table_work().count(|c| {
@@ -424,7 +424,7 @@ impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
                 None
             } else {
                 Some(state.data.as_mut().ok_or(CoreFault::InvalidPlan)?.prepare(
-                    self.plan,
+                    &self.plan,
                     turn,
                     questions,
                     mutation_changes,
@@ -468,7 +468,7 @@ impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
                             ActionError::NonFiniteDerive { name }
                             | ActionError::NonFiniteValue { name },
                         ) => format!("NonFiniteValue {{ name: {name:?} }}"),
-                        Some(ActionError::Trap(trap)) => trap.request_message(self.plan),
+                        Some(ActionError::Trap(trap)) => trap.request_message(&self.plan),
                         Some(other) => format!("{other:?}"),
                         None => match verdict {
                             CoreVerdict::Refused(exact_core::RefusalCause::Fault(

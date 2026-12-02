@@ -13,7 +13,7 @@ const FIELD: &str = "routes nav\n  home \"/\"\n  item \"/item/:id\"\n  notfound\
 
 /// An engine on `plan`, opened at `/` and presented, whose clock reads ten past its
 /// last reading each time it is read, and that last reading.
-fn host(plan: &Plan) -> (Host<'_>, Rc<Cell<f64>>) {
+fn host(plan: &Plan) -> (Host, Rc<Cell<f64>>) {
     let mut h = Host::new(plan);
     h.engine.open("/").unwrap();
     h.apply(&Op::Present);
@@ -59,7 +59,7 @@ fn two_field_values_are_two_turns_each_with_its_own_clock() {
             value: text.as_bytes().to_vec(),
         }
     };
-    let now = |e: &CoreEngine<'_>| e.session.as_ref().unwrap().now();
+    let now = |e: &CoreEngine| e.session.as_ref().unwrap().now();
     let first = (h.engine.post(observe("/item/1#x")), h.engine.run());
     assert_eq!(first, (Verdict::Queued, Verdict::CommitRefused));
     assert_eq!(now(&h.engine), 0., "a refused turn keeps the time");

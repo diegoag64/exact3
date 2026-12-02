@@ -2,7 +2,7 @@
 use super::*;
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u16>
-    CoreEngine<'_, DATA, EDITS, ROUTES, SELECT>
+    CoreEngine<DATA, EDITS, ROUTES, SELECT>
 {
     /// The session's journal lines, for a comparison of what each engine journals.
     #[doc(hidden)]

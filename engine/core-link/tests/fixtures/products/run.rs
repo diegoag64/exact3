@@ -16,12 +16,12 @@ pub(crate) use product;
 
 pub fn run_with<const DATA: bool, const SELECT: u16>(
     links: exact_core_plan::Links,
-    settle: impl FnOnce(&mut exact_core_plan::Session<'_, DATA, SELECT>),
+    settle: impl FnOnce(&mut exact_core_plan::Session<DATA, SELECT>),
 ) {
     let path = std::env::args_os()
         .nth(1)
         .expect("supply the compiled plan");
-    let p = Plan::decode(&std::fs::read(path).unwrap()).unwrap();
+    let p = std::rc::Rc::new(Plan::decode(&std::fs::read(path).unwrap()).unwrap());
     let mut session = exact_core_plan::boot_linked::<DATA, SELECT>(
         &p,
         1,

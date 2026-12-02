@@ -21,7 +21,7 @@ pub(crate) const DEFECTS: [&str; 15] = [
     "stale-route",
 ];
 
-pub(super) fn seed(engine: &mut CoreEngine<'_>, defect: &str) {
+pub(super) fn seed(engine: &mut CoreEngine, defect: &str) {
     match defect {
         calls::IMPURE => {}
         "unshifted" => engine.sites.defects.unshifted = true,

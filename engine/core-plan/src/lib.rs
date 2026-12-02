@@ -35,6 +35,33 @@ pub use state::{
     boot_linked, boot_product, boot_selected, direct, needs_session, ActionError, Admitted,
     Session, WindowFeedback, MAX_CLOCK,
 };
+
+/// The plan a session holds for as long as it lives, shared by reference count with the
+/// engine and the sites built on it. A caller that hands its plan over, or shares it, is
+/// not copied; a caller that only lends its plan keeps it, and the session holds a copy.
+pub trait IntoPlan {
+    fn into_plan(self) -> std::rc::Rc<Plan>;
+}
+impl IntoPlan for std::rc::Rc<Plan> {
+    fn into_plan(self) -> std::rc::Rc<Plan> {
+        self
+    }
+}
+impl IntoPlan for &std::rc::Rc<Plan> {
+    fn into_plan(self) -> std::rc::Rc<Plan> {
+        self.clone()
+    }
+}
+impl IntoPlan for Plan {
+    fn into_plan(self) -> std::rc::Rc<Plan> {
+        std::rc::Rc::new(self)
+    }
+}
+impl IntoPlan for &Plan {
+    fn into_plan(self) -> std::rc::Rc<Plan> {
+        std::rc::Rc::new(self.clone())
+    }
+}
 /// The source book and optional current-time scheduler named by a generated product.
 #[derive(Clone, Copy)]
 pub struct SourceLinks {
@@ -1358,7 +1385,7 @@ fn admit(plan: &Plan) -> Result<Admission, String> {
     DYNAMIC.admit(plan)
 }
 #[cfg(test)]
-fn boot(plan: &Plan, session_id: u64, space: Constraints) -> Result<Session<'_>, String> {
+fn boot(plan: &Plan, session_id: u64, space: Constraints) -> Result<Session, String> {
     boot_selected(plan, session_id, space, "/", 0.0, DYNAMIC)
 }
 mod tabs;

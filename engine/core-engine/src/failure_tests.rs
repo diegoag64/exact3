@@ -123,14 +123,14 @@ pub(crate) enum Op {
     ForeignReceipt,
 }
 
-pub(crate) struct Host<'p> {
-    pub engine: CoreEngine<'p>,
+pub(crate) struct Host {
+    pub engine: CoreEngine,
     pub scene: Snapshot,
     pub last: Option<Acknowledgement>,
 }
 
-impl<'p> Host<'p> {
-    pub fn new(plan: &'p Plan) -> Self {
+impl Host {
+    pub fn new(plan: &Plan) -> Self {
         let viewport = Viewport {
             width: 320.,
             height: 640.,
@@ -554,7 +554,7 @@ fn an_invalid_colour_commits_after_a_dropped_input_and_can_be_restored() {
         host.apply(op);
     }
     let id = host.node("paint");
-    let colour = |h: &Host<'_>| h.scene.row::<exact_scene::TextColour>(id).unwrap().0;
+    let colour = |h: &Host| h.scene.row::<exact_scene::TextColour>(id).unwrap().0;
     let old = colour(&host);
     let prior = host.engine.session.as_ref().unwrap().reader();
     assert!(host.apply(&row.failing).contains("Dropped"));
@@ -746,7 +746,7 @@ fn secure_field_sites_mask_plain_and_captured_turns() {
         let mut host = Host::new(&evaluator);
         let links = exact_core_link::DYNAMIC;
         host.engine.sites = publication::Sites::new(
-            &secure,
+            std::rc::Rc::new(secure.clone()),
             &report.used,
             links.clips,
             links.regions,

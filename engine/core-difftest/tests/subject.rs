@@ -738,7 +738,9 @@ fn a_direct_action_matches_lean_after_commit_and_after_refusal() {
     let p = diff::compile(&case).unwrap();
     let prepared = diff::prepare(&case, 0).unwrap().lean;
     let observe_action = |suffix: &str| {
-        let mut core = exact_core_link::boot(&p, 1, Default::default()).unwrap();
+        let mut core =
+            exact_core_link::boot(&p, 1, Default::default(), exact_core_plan::StyleColumn::Web)
+                .unwrap();
         let mut mirror = mirror::Mirror::default();
         observe::publish_now(&mut core, &mut mirror);
         let mut observed = Vec::new();
@@ -806,7 +808,9 @@ fn switching_arms_reordering_and_repeating_keys_match_lean_turns() {
         let case = fixture(name, source);
         let p = diff::compile(&case).unwrap();
         let lean = diff::prepare(&case, 0).unwrap().lean;
-        let mut core = exact_core_link::boot(&p, 1, Default::default()).unwrap();
+        let mut core =
+            exact_core_link::boot(&p, 1, Default::default(), exact_core_plan::StyleColumn::Web)
+                .unwrap();
         let mut mirror = mirror::Mirror::default();
         observe::publish_now(&mut core, &mut mirror);
         let mut observed = Vec::new();
@@ -836,7 +840,13 @@ fn encoded_style_choices_require_distinct_fields_in_order() {
 "#,
     )
     .unwrap();
-    let mut session = exact_core_link::boot(&plan, 1, Default::default()).unwrap();
+    let mut session = exact_core_link::boot(
+        &plan,
+        1,
+        Default::default(),
+        exact_core_plan::StyleColumn::Web,
+    )
+    .unwrap();
     let delta = session.take_revision().unwrap().delta;
     let mut bytes = delta.encode().unwrap();
     mirror::Mirror::default().apply(&bytes).unwrap();
@@ -877,7 +887,13 @@ fn encoded_relative_font_refuses_a_nonfinite_point_size() {
 "#,
     )
     .unwrap();
-    let mut session = exact_core_link::boot(&plan, 1, Default::default()).unwrap();
+    let mut session = exact_core_link::boot(
+        &plan,
+        1,
+        Default::default(),
+        exact_core_plan::StyleColumn::Web,
+    )
+    .unwrap();
     let mut bytes = session.take_revision().unwrap().delta.encode().unwrap();
     mirror::Mirror::default().apply(&bytes).unwrap();
     let expected = (13.125_f32 * 0.8125).to_le_bytes();
@@ -901,7 +917,13 @@ fn encoded_relative_font_refuses_a_nonfinite_point_size() {
 #[test]
 fn a_laid_out_root_with_nothing_beside_its_frame_is_read_whole() {
     let plan = contract::compile("component App\n  view\n    text \"word\"\n").unwrap();
-    let mut session = exact_core_link::boot(&plan, 1, Default::default()).unwrap();
+    let mut session = exact_core_link::boot(
+        &plan,
+        1,
+        Default::default(),
+        exact_core_plan::StyleColumn::Web,
+    )
+    .unwrap();
     let bytes = session.take_revision().unwrap().delta.encode().unwrap();
     let mut mirror = mirror::Mirror::default();
     mirror.apply(&bytes).unwrap();
@@ -924,7 +946,9 @@ fn native_field_handlers_and_missing_handlers_match_lean_dispatch() {
         let p = diff::compile(&case).unwrap();
         let program = diff::prepare(&case, 0).unwrap().lean.program;
         let mut module = format!("import Contract.Observe\nopen Contract\n{program}\ndef main : IO Unit := do\n  let (c, _) := boot p0 {{}}\n");
-        let mut core = exact_core_link::boot(&p, 1, Default::default()).unwrap();
+        let mut core =
+            exact_core_link::boot(&p, 1, Default::default(), exact_core_plan::StyleColumn::Web)
+                .unwrap();
         let mut mirror = mirror::Mirror::default();
         observe::publish_now(&mut core, &mut mirror);
         let mut subject = Vec::new();

@@ -360,7 +360,13 @@ fn the_app_offset_and_font_shorthand_reach_the_solver_and_measurer() {
         generated::Outcome::Refused(e) => panic!("{e}"),
         generated::Outcome::Uncompiled => unreachable!(),
     }
-    let session = exact_core_link::boot(&plan, 7, Default::default()).unwrap();
+    let session = exact_core_link::boot(
+        &plan,
+        7,
+        Default::default(),
+        exact_core_plan::StyleColumn::Web,
+    )
+    .unwrap();
     let offset = session
         .core()
         .computed_style(session.target("offset").unwrap())
@@ -656,7 +662,9 @@ fn a_paint_read_counts_one_lookup_and_only_its_own_operands() {
         let source = format!("component App\n  view\n    column\n{}      view background-color=\"#123456\" testId=\"last\"\n",
             "      view background-color=\"#abcdef\"\n".repeat(n));
         let p = contract::compile(&source).unwrap();
-        let core = exact_core_link::boot(&p, 7, Default::default()).unwrap();
+        let core =
+            exact_core_link::boot(&p, 7, Default::default(), exact_core_plan::StyleColumn::Web)
+                .unwrap();
         let id = core.target("last").unwrap();
         let all = core.reader();
         let row = (0..all.len())

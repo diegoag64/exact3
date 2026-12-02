@@ -499,7 +499,7 @@ struct Live<'p> {
     wide_start: Option<Plan>,
     variant: Variant,
     config: Config,
-    host: Host<'p>,
+    host: Host,
     held: Option<Revision>,
     /// Released requests not yet answered: the work and whether it is the list's.
     work: Vec<(Work<Capability>, bool)>,
@@ -1004,7 +1004,7 @@ impl<'p> Live<'p> {
 
 /// Whether a take has nothing to publish: a revision is held, or no change, route or
 /// recovery is pending. Such a take does no publication work.
-pub(crate) fn idle(e: &CoreEngine<'_>, held: bool) -> bool {
+pub(crate) fn idle(e: &CoreEngine, held: bool) -> bool {
     let pending = e.session.as_ref().is_some_and(|s| s.core().has_revision());
     held || !(pending || e.publication.routed() || e.publication.recovering())
 }
@@ -1012,7 +1012,7 @@ pub(crate) fn idle(e: &CoreEngine<'_>, held: bool) -> bool {
 /// The publisher's kept projection against a whole projection of the same session: the
 /// whole rows index (each row's place and origins, and no other row) and the keyed and
 /// back-action indices.
-fn kept_projection(e: &CoreEngine<'_>) -> Option<String> {
+fn kept_projection(e: &CoreEngine) -> Option<String> {
     let (session, last) = (e.session.as_ref()?, e.last.as_ref()?);
     let mut numbers = e.numbers.clone();
     let whole = e
@@ -1051,12 +1051,12 @@ fn kept_projection(e: &CoreEngine<'_>) -> Option<String> {
 /// changed as often, and only then settled, so that its one publication is a whole
 /// projection and shares no step with the structural builder. A seeded defect is seeded in
 /// it too, as a defect in the engine is in every session.
-fn cold<'p>(
-    plan: &'p Plan,
+fn cold(
+    plan: &Plan,
     variant: Variant,
     model: &Model,
     defect: Option<&'static str>,
-) -> Result<Host<'p>, String> {
+) -> Result<Host, String> {
     let mut h = calls::host(plan, defect);
     h.engine.open("/").map_err(|e| format!("{e:?}"))?;
     if let Some(defect) = defect {

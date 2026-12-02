@@ -601,3 +601,75 @@ impl Drop for TestBuild {
         }
     }
 }
+
+/// Hello linked for a phone by the core product's recipe: one build, with its stripped
+/// bytes and the forbidden-object reading of the link map that build wrote (LLP 1190 C8).
+/// The map is read before another build starts, and says which executable it is of.
+fn linked(product: Product) -> Result<(Product, exact_apple_tool::ledger::Forbidden)> {
+    let map = product.bundle.parent().unwrap().join("link.map");
+    let bytes = fs::read(&map).map_err(|e| format!("read {}: {e}", map.display()))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let of = text.lines().next().and_then(|l| l.strip_prefix("# Path: "));
+    assert_eq!(
+        of.map(Path::new),
+        Some(product.bundle.join("Hello").as_path()),
+        "the link map beside {} is another link's",
+        product.identifier
+    );
+    let read = exact_apple_tool::ledger::forbidden(&bytes);
+    println!(
+        "C8 {}: {} B stripped\n{}{}\n{}",
+        product.identifier,
+        product.executable_bytes,
+        read.table(),
+        read.findings().join("\n"),
+        read.named_only().join("\n")
+    );
+    Ok((product, read))
+}
+
+/// The two clauses of LLP 1190 C8 on one pair of builds, each product built once: stripped
+/// Hello on the core is at most 2,000,000 B, and its release link holds no forbidden
+/// object, contribution or reachable sentinel entry point. The seed is the same build on
+/// the current engine, which is over the bound and which the forbidden-object gate
+/// refuses in every group and by every sentinel. Each clause is reported, and the test
+/// fails by any.
+#[test]
+#[ignore = "links Hello for a device on the current engine and on the core"]
+fn hello_on_the_core_meets_the_device_budget() -> Result<()> {
+    const BOUND: u64 = 2_000_000;
+    let options = Options {
+        simulator: false,
+        development: false,
+        reference: false,
+    };
+    let (seed, refused) = linked(build::build_core_seed(options)?)?;
+    let (core, held) = linked(build::build_core(options)?)?;
+    let refused = refused.findings();
+    assert!(seed.executable_bytes > BOUND, "{}", seed.executable_bytes);
+    for (group, _) in exact_apple_tool::ledger::FORBIDDEN {
+        let held = refused
+            .iter()
+            .any(|row| row.starts_with(&format!("contribution of {group}:")));
+        assert!(held, "the current engine's link holds no {group}");
+    }
+    for (group, fragment) in exact_apple_tool::ledger::SENTINELS {
+        let reached = format!("sentinel of {group}: {fragment} in ");
+        assert!(
+            refused.iter().any(|row| row.starts_with(&reached)),
+            "the current engine's link reaches no {fragment}"
+        );
+    }
+    let mut failures = held.findings();
+    if core.executable_bytes > BOUND {
+        let bytes = core.executable_bytes;
+        failures.insert(0, format!("Hello on the core is {bytes} B, over {BOUND} B"));
+    }
+    println!(
+        "C8 bytes clause: {} B against {BOUND} B; forbidden clause: {} findings",
+        core.executable_bytes,
+        held.findings().len()
+    );
+    assert!(failures.is_empty(), "{failures:#?}");
+    Ok(())
+}

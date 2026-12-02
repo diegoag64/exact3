@@ -113,7 +113,7 @@ fn notes_memory_by_phase() {
 
 /// The bytes the core holds through its first presented revision of `n` rows, with the
 /// host's applied scene, above what was live before the engine was made.
-fn first_revision_held(plan: &exact_plan::Plan, n: usize) -> usize {
+fn first_revision_held(plan: &std::rc::Rc<exact_plan::Plan>, n: usize) -> usize {
     let floor = LIVE.load(Relaxed);
     let mut held = 0;
     let o = drive::Options {
@@ -167,7 +167,7 @@ fn own() -> isize {
 /// The bytes the core holds on Hello after each count of clock turns in `marks`, read on
 /// one session whose host forgets every turn it has read, as a host that keeps no turn
 /// record does, by this thread's own count.
-fn held_after_turns(plan: &exact_plan::Plan, marks: &[u64]) -> Vec<isize> {
+fn held_after_turns(plan: &std::rc::Rc<exact_plan::Plan>, marks: &[u64]) -> Vec<isize> {
     use exact_engine_api::{Engine, Event, Verdict};
     let mut out = Vec::with_capacity(marks.len());
     let floor = own();
@@ -189,7 +189,7 @@ fn held_after_turns(plan: &exact_plan::Plan, marks: &[u64]) -> Vec<isize> {
 /// The bytes the core holds on Hello after `n` clock turns that a host reads and then
 /// forgets at once, as a host that reads its turn record in batches does, by this thread's
 /// own count.
-fn held_after_backlog(plan: &exact_plan::Plan, n: u64) -> isize {
+fn held_after_backlog(plan: &std::rc::Rc<exact_plan::Plan>, n: u64) -> isize {
     use exact_engine_api::{Engine, Event, Verdict};
     let floor = own();
     let mut e = product::hello::core(plan);
@@ -236,7 +236,7 @@ fn a_long_session_holds_what_is_live() {
 /// The bytes the core holds on Hello with a counting button after each count of presses
 /// in `marks`, read on one session whose host forgets every turn it has read, by this
 /// thread's own count.
-fn held_after_presses(plan: &exact_plan::Plan, marks: &[u64]) -> Vec<isize> {
+fn held_after_presses(plan: &std::rc::Rc<exact_plan::Plan>, marks: &[u64]) -> Vec<isize> {
     use exact_engine_api::{Engine, Event, Verdict};
     let mut out = Vec::with_capacity(marks.len());
     let floor = own();

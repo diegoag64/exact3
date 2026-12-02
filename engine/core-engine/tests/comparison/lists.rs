@@ -62,7 +62,7 @@ impl Platform for GridLines {
     }
 }
 
-fn list_hosts(p: &Plan) -> Result<(Host<CoreEngine<'_>>, Host<Interim>), String> {
+fn list_hosts(p: &Plan) -> Result<(Host<CoreEngine>, Host<Interim>), String> {
     let core = CoreEngine::new(p, 7, grid_baseline_inputs())?;
     Ok((
         Host::new(core, p),

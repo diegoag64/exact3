@@ -103,7 +103,7 @@ fn region_work_skips_retained_rows_on_an_unrelated_write() {
             for seed in [false, true] {
                 let mut s = crate::boot(&p, 2, Default::default()).unwrap();
                 let parent = s.reader().node_at(0).unwrap().id;
-                let counts = |s: &Session<'_>| {
+                let counts = |s: &Session| {
                     let c = s.core.collection(parent).unwrap();
                     (c.row_reads(), c.visits())
                 };
@@ -186,7 +186,7 @@ fn a_call_is_evaluated_with_its_node_and_by_no_other_edit() {
                 let cell = p.slots.len() - n;
                 (0..n).for_each(|i| state.graph.readers[cell].insert(i));
             }
-            let evaluations = |s: &Session<'_>| s.state.as_ref().unwrap().evaluations;
+            let evaluations = |s: &Session| s.state.as_ref().unwrap().evaluations;
             let booted = evaluations(&session);
             let rest = session.target("rest").unwrap();
             session
@@ -254,7 +254,7 @@ fn nested_text_contributions_charge_rows_only_when_their_inputs_change() {
         for seed in [false, true] {
             let mut s = crate::boot(&plan, 1, Default::default()).unwrap();
             let parent = s.reader().node_at(0).unwrap().id;
-            let reads = |s: &Session<'_>| s.core().collection(parent).unwrap().row_reads();
+            let reads = |s: &Session| s.core().collection(parent).unwrap().row_reads();
             let before = reads(&s);
             if seed {
                 let region = s.state.as_mut().unwrap().region.as_mut().unwrap();
@@ -499,7 +499,7 @@ fn a_guard_switch_moves_the_read_set_and_its_subscription() {
     let p = compile("component App\n  state pick = true\n  state a = \"left\"\n  state b = \"right\"\n  action right\n    pick = false\n  action editLeft\n    a = \"new left\"\n  action editRight\n    b = \"new right\"\n  view\n    text (pick ? a : b)\n");
     for seed in [false, true] {
         let mut s = crate::boot(&p, 1, Default::default()).unwrap();
-        let reads = |s: &Session<'_>| {
+        let reads = |s: &Session| {
             let state = s.state.as_ref().unwrap();
             let readers: Vec<_> = (0..3).map(|i| state.graph.readers[i].contains(0)).collect();
             let read: Vec<_> = state.graph.bindings[0].reads.iter().copied().collect();
@@ -527,7 +527,7 @@ fn a_guard_switch_moves_the_read_set_and_its_subscription() {
     }
 }
 
-impl Session<'_> {
+impl Session {
     pub(super) fn action_with(
         &mut self,
         id: ActionsId,
@@ -565,7 +565,7 @@ fn kept_rows_equal_a_cold_boot_after_every_edit() {
         }
         s + "  view\n    view\n      for item in rows key=item\n        text `${item}!` testId=\"row\"\n"
     };
-    let shown = |s: &Session<'_>| {
+    let shown = |s: &Session| {
         let scene = s.reader();
         let order = scene.child_order(scene.node_at(0).unwrap().id);
         (0..order.len())
@@ -684,7 +684,7 @@ fn nested_kept_rows_equal_a_cold_boot_after_every_edit() {
         }
         s + "  view\n    view\n      for g in groups key=g\n        view\n          for item in rows key=item\n            text `${g}:${item}`\n"
     };
-    let shown = |s: &Session<'_>| {
+    let shown = |s: &Session| {
         let scene = s.reader();
         let outer = scene.child_order(scene.node_at(0).unwrap().id);
         let mut out = vec![];
@@ -700,7 +700,7 @@ fn nested_kept_rows_equal_a_cold_boot_after_every_edit() {
     };
     let plan = compile(&source(lists[0], groups[0]));
     let mut live = crate::boot(&plan, 1, Default::default()).unwrap();
-    let kept = |s: &Session<'_>| {
+    let kept = |s: &Session| {
         let region = s.state.as_ref().unwrap().region.as_ref().unwrap();
         let kept = region.rows.as_ref().unwrap().1.as_ref();
         kept.downcast_ref::<rows::Rows>().unwrap().nested_placed()
@@ -740,7 +740,7 @@ fn a_grow_and_a_shrink_at_the_regions_limit_fit() {
     let source = |initial: &str| {
         format!("component App\n  state step = \"{initial}\"\n  action flip\n    step = step == \"0\" ? \"1\" : \"0\"\n  view\n    view\n      for k in [\"a\", \"b\"] key=k\n        text (step == \"0\" ? (k == \"a\" ? \"x\" : \"yyyyyyyy\") : (k == \"a\" ? \"xxxxxxxx\" : \"y\"))\n")
     };
-    fn rows<'s>(s: &'s mut Session<'_>) -> &'s mut rows::Rows {
+    fn rows<'s>(s: &'s mut Session) -> &'s mut rows::Rows {
         let region = s.state.as_mut().unwrap().region.as_mut().unwrap();
         rows::kept(region.rows.as_mut().unwrap().1.as_mut())
     }

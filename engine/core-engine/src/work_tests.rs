@@ -4,13 +4,13 @@ use crate::failure_tests::{sized, test_host};
 use std::time::Instant;
 
 /// Rows the adapter reads from the core: the reader's and the pending delta's.
-fn observed_reads(engine: &CoreEngine<'_>) -> u64 {
+fn observed_reads(engine: &CoreEngine) -> u64 {
     let counters = engine.session.as_ref().unwrap().core().counters();
     counters.reader_row_reads + counters.delta_row_reads
 }
 
 /// A revision built in place equals a cold projection of the same state.
-fn in_place_equals_rebuild(engine: &mut CoreEngine<'_>) {
+fn in_place_equals_rebuild(engine: &mut CoreEngine) {
     let session = engine.session.as_ref().unwrap();
     let mut numbers = engine.numbers.clone();
     let cold = engine
@@ -45,7 +45,7 @@ fn host_work_bounds_cover_cold_blocked_idle_and_recovery() {
         };
         let mut engine = CoreEngine::new(&plan, 7, test_host(viewport)).unwrap();
         engine.open("/").unwrap();
-        let timed = |e: &mut CoreEngine<'_>, name, expected, operation: fn(&mut CoreEngine<'_>)| {
+        let timed = |e: &mut CoreEngine, name, expected, operation: fn(&mut CoreEngine)| {
             let before = observed_reads(e);
             let start = Instant::now();
             operation(e);
@@ -336,7 +336,7 @@ fn delta_built_revisions_equal_a_cold_projection() {
     let mut host = CoreEngine::new(&plan, 7, test_host(viewport)).unwrap();
     host.open("/").unwrap();
     let mut scene = exact_scene::Snapshot::default();
-    let present = |host: &mut CoreEngine<'_>, scene: &mut exact_scene::Snapshot| {
+    let present = |host: &mut CoreEngine, scene: &mut exact_scene::Snapshot| {
         let revision = host.take_revision().unwrap().unwrap();
         scene.apply(&revision).unwrap();
         let h = revision.header;
@@ -611,9 +611,9 @@ fn a_property_update_without_edits_projects_only_its_site() {
         };
         let links = exact_core_link::DYNAMIC;
         let mut engine =
-            CoreEngine::<'_, true, false>::product(&plan, 7, test_host(viewport), links).unwrap();
+            CoreEngine::<true, false>::product(&plan, 7, test_host(viewport), links).unwrap();
         engine.open("/").unwrap();
-        let settle = |e: &mut CoreEngine<'_, true, false>| {
+        let settle = |e: &mut CoreEngine<true, false>| {
             while let Some(r) = e.take_revision().unwrap() {
                 let h = r.header;
                 let a = Acknowledgement::new(h.session, h.revision, h.generation);
@@ -654,7 +654,7 @@ fn relabelling_every_visit_recomputes_entries_in_proportion() {
     let mut per = vec![];
     for visits in [4u64, 32] {
         let mut host = crate::failure_tests::Host::new(&plan);
-        let settle = |host: &mut crate::failure_tests::Host<'_>| {
+        let settle = |host: &mut crate::failure_tests::Host| {
             use crate::failure_tests::Op;
             while host.apply(&Op::Present).starts_with("taken") {}
         };

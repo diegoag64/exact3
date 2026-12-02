@@ -32,7 +32,7 @@ static SEEDED: exact_core_plan::ColumnLink = exact_core_plan::ColumnLink {
     ..exact_core_plan::COLUMNS
 };
 
-pub(super) fn seed(engine: &mut CoreEngine<'_>) {
+pub(super) fn seed(engine: &mut CoreEngine) {
     if let Some(session) = engine.session.as_mut() {
         session.relink_columns(SEEDED);
     }

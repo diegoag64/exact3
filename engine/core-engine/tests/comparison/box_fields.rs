@@ -183,7 +183,8 @@ pub(super) fn compare(attr: &str, src: &str, miss_edit: bool) -> Result<(), Stri
         .and_then(|b| K::from_bit(u32::from(b.id)))
         .ok_or_else(|| format!("missing {attr}"))?;
     assert!(changing.next().is_none(), "the probe changes one field");
-    let mut core = exact_core_link::boot(&p, 1, Default::default())?;
+    let mut core =
+        exact_core_link::boot(&p, 1, Default::default(), exact_core_plan::StyleColumn::Web)?;
     let id = core.target("box").unwrap();
     let boot = row(field, &core.core().computed_style(id).unwrap());
     let mut runner = exact_runner::Runner::boot(

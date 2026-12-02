@@ -29,7 +29,7 @@ impl Receiver {
         &mut self,
         tables: &mut exact_scene::Tables,
         numbers: &exact_core::scene_names::NodeNumbers,
-        session: &Session<'_, DATA, SELECT>,
+        session: &Session<DATA, SELECT>,
     ) -> Vec<u32> {
         let mut retired = Vec::new();
         if self.composing.is_empty() {
@@ -55,7 +55,7 @@ impl Receiver {
     }
 }
 
-pub(super) fn field_flags(plan: &Plan, site: exact_core_plan::Site<'_>) -> u32 {
+pub(super) fn field_flags(plan: &Plan, site: exact_core_plan::Site) -> u32 {
     let node = plan.node(NodesId(site.declaration));
     let mut flags = flag::FIELDPOLICY;
     if let Some(b) = node
@@ -84,7 +84,7 @@ pub(super) fn field_flags(plan: &Plan, site: exact_core_plan::Site<'_>) -> u32 {
 }
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u16> ShownInputs
-    for CoreEngine<'_, DATA, EDITS, ROUTES, SELECT>
+    for CoreEngine<DATA, EDITS, ROUTES, SELECT>
 where
     Self: DataPath,
 {
@@ -133,7 +133,7 @@ where
     }
 }
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u16>
-    CoreEngine<'_, DATA, EDITS, ROUTES, SELECT>
+    CoreEngine<DATA, EDITS, ROUTES, SELECT>
 where
     Self: DataPath,
 {

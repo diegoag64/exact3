@@ -119,6 +119,7 @@ fn sample<const EXCESS: bool>(
 
 /// # Safety
 /// All pointers belong to the current exclusive UIKit session turn.
+#[cfg(not(exact_core_product))]
 #[no_mangle]
 pub unsafe extern "C" fn exact_session_identifiers(
     raw: *mut c_void,

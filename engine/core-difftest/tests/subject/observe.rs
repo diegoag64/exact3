@@ -95,7 +95,13 @@ fn a_nonfinite_argument_and_write_with_the_same_name_have_distinct_evidence() {
 "#,
     )
     .unwrap();
-    let mut session = exact_core_link::boot(&plan, 1, Default::default()).unwrap();
+    let mut session = exact_core_link::boot(
+        &plan,
+        1,
+        Default::default(),
+        exact_core_plan::StyleColumn::Web,
+    )
+    .unwrap();
     let mut run = |action, n| {
         let before = session.core().outcomes().len();
         let error = session
@@ -132,6 +138,7 @@ pub fn observe(plan: &Plan, case: &Case, seed: Seed) -> Observation {
             Default::default(),
             "/",
             launch.clock.unwrap_or(0.0),
+            exact_core_plan::StyleColumn::Web,
         ),
     };
     let mut session = match booted {
@@ -273,7 +280,7 @@ pub fn observe(plan: &Plan, case: &Case, seed: Seed) -> Observation {
 
 fn land(
     plan: &Plan,
-    session: &mut exact_core_plan::Session<'_>,
+    session: &mut exact_core_plan::Session,
     oracle: &mut Option<contract_difftest::oracle::Oracle>,
     ran: &mut Vec<String>,
 ) -> Result<(), String> {
@@ -307,7 +314,7 @@ fn land(
 }
 
 fn settle(
-    session: &mut exact_core_plan::Session<'_>,
+    session: &mut exact_core_plan::Session,
     oracle: &mut Option<contract_difftest::oracle::Oracle>,
 ) -> Result<(), String> {
     let Some(oracle) = oracle else {
@@ -342,7 +349,7 @@ fn settle(
 }
 
 fn publish(
-    session: &mut exact_core_plan::Session<'_>,
+    session: &mut exact_core_plan::Session,
     mirror: &mut Mirror,
     seed: Seed,
 ) -> Result<(), String> {
@@ -368,7 +375,7 @@ fn publish(
 /// each identified node and each text node of the published scene, in preorder.
 pub fn step(
     plan: &Plan,
-    session: &exact_core_plan::Session<'_>,
+    session: &exact_core_plan::Session,
     mirror: &Mirror,
     effects: &mut usize,
     extra: Option<u64>,
@@ -385,7 +392,7 @@ pub fn step(
 
 pub fn state(
     plan: &Plan,
-    session: &exact_core_plan::Session<'_>,
+    session: &exact_core_plan::Session,
     mirror: &Mirror,
     effects: &mut usize,
     extra: Option<u64>,
@@ -443,13 +450,19 @@ pub fn state(
 }
 
 /// Boot and record one hostless publication, for the direct action tests.
-pub fn publish_now(session: &mut exact_core_plan::Session<'_>, mirror: &mut Mirror) {
+pub fn publish_now(session: &mut exact_core_plan::Session, mirror: &mut Mirror) {
     publish(session, mirror, Seed::default()).unwrap();
 }
 
 /// Boot, then run each named action through the session's action entry point.
 pub fn turns(plan: &Plan, actions: &[&str]) -> Observation {
-    let mut session = exact_core_link::boot(plan, 1, Default::default()).unwrap();
+    let mut session = exact_core_link::boot(
+        plan,
+        1,
+        Default::default(),
+        exact_core_plan::StyleColumn::Web,
+    )
+    .unwrap();
     let mut mirror = Mirror::default();
     let mut lines = vec!["== boot".into(), "outcome ok".into()];
     publish_now(&mut session, &mut mirror);

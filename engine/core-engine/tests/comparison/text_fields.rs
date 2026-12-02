@@ -114,7 +114,13 @@ fn an_inherited_face_edit_visits_only_the_children_that_read_it() {
         let source = format!("component App\n  state active = false\n  action edit\n    active = not active\n  view\n    column font-style=(active ? \"italic\" : \"normal\")\n      text \"reads it\"\n{}",
             "      text \"own face\" font-style=\"normal\"\n".repeat(n));
         let plan = contract::compile(&source).unwrap();
-        let mut session = exact_core_link::boot(&plan, 1, Default::default()).unwrap();
+        let mut session = exact_core_link::boot(
+            &plan,
+            1,
+            Default::default(),
+            exact_core_plan::StyleColumn::Web,
+        )
+        .unwrap();
         session.action(exact_plan::ActionsId(0), &[]).unwrap();
         assert_eq!(session.core().layout_counters().restyle_visits, 2);
     }

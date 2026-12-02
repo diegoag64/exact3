@@ -609,7 +609,9 @@ fn shadow_admission_requires_a_carrier_for_each_painted_layer() {
         assert_eq!(set.shadows().is_empty(), empty);
         let gaps = exact_core_link::admit(&p).unwrap().missing;
         assert!(gaps.is_empty(), "{gaps:?}");
-        let session = exact_core_link::boot(&p, 7, Default::default()).unwrap();
+        let session =
+            exact_core_link::boot(&p, 7, Default::default(), exact_core_plan::StyleColumn::Web)
+                .unwrap();
         let row = session.reader().node_at(0).unwrap();
         let paint = session.style_reader().paint(0, &row, [120., 40.]);
         assert_eq!(

@@ -7,7 +7,7 @@ use exact_op::Outcome;
 use std::time::Instant;
 
 const USAGE: &str =
-    "exact-apple-tool <prebuild|build> <simulator|device> [development] [reference], or test simulator";
+    "exact-apple-tool <prebuild|build> <simulator|device> [development] [reference] [core|core-seed], or test simulator";
 
 fn operation(args: &[String]) -> Result<Outcome> {
     let simulator = match args.get(1).map(String::as_str) {
@@ -29,11 +29,13 @@ fn operation(args: &[String]) -> Result<Outcome> {
     if let Some(option) = args
         .iter()
         .skip(2)
-        .find(|s| !["development", "reference"].contains(&s.as_str()))
+        .find(|s| !["development", "reference", "core", "core-seed"].contains(&s.as_str()))
     {
         return Err(Failure::usage(
             ids::CLI_UNKNOWN_FLAG,
-            format!("unknown Apple build option {option}; use development or reference"),
+            format!(
+                "unknown Apple build option {option}; use development, reference, core or core-seed"
+            ),
         ));
     }
     match args.first().map(String::as_str) {
@@ -44,11 +46,28 @@ fn operation(args: &[String]) -> Result<Outcome> {
                 "The Rust catalogue is prebuilt.",
             ))
         }
-        Some("build") => build::outcome(&build::build(Options {
-            simulator,
-            development: args.iter().any(|a| a == "development"),
-            reference: args.iter().any(|a| a == "reference"),
-        })?),
+        Some("build") => {
+            let options = Options {
+                simulator,
+                development: args.iter().any(|a| a == "development"),
+                reference: args.iter().any(|a| a == "reference"),
+            };
+            // `core` builds hello on the incremental core, beside the default build;
+            // `core-seed` is that build with the current engine in the core's place.
+            // Each refuses `reference`, which builds an app with no engine.
+            let named = |name: &str| args.iter().any(|a| a == name);
+            build::outcome(&match (named("core"), named("core-seed")) {
+                (true, true) => {
+                    return Err(Failure::usage(
+                        ids::CLI_UNEXPECTED_ARGUMENT,
+                        "core and core-seed are two builds; name one",
+                    ))
+                }
+                (true, false) => build::build_core(options)?,
+                (false, true) => build::build_core_seed(options)?,
+                (false, false) => build::build(options)?,
+            })
+        }
         Some("test") if simulator && args.len() == 2 => exact_apple_tool::qualify(),
         _ => Err(Failure::usage(
             ids::CLI_UNKNOWN_VERB,

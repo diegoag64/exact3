@@ -22,7 +22,7 @@ mod submit;
 use exact_core::layout_seam::{Constraints, LayoutRefusalKey, SessionInputs};
 use exact_core::style_ir::BodyFont;
 use exact_core::{CoreFault, CoreVerdict, RefusalCause};
-use exact_core_plan::{Admitted, Links, Session};
+use exact_core_plan::{Admitted, IntoPlan, Links, Session};
 use exact_engine_api::*;
 use exact_location::Reason;
 use exact_plan::Plan;
@@ -30,6 +30,7 @@ use exact_plan::Plan;
 use exact_scene::Producer;
 use exact_scene::{Kind, Target};
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 const QUEUE_BOUND: usize = 16;
 
@@ -76,24 +77,24 @@ struct QueuedInput {
 /// delta. `ROUTES` is whether the plan declares a router ([`routes`]): a product without
 /// links no route code, whatever regions it has.
 pub struct CoreEngine<
-    'p,
     const DATA: bool = true,
     const EDITS: bool = true,
     const ROUTES: bool = true,
     const SELECT: u16 = { u16::MAX },
 > {
-    plan: &'p Plan,
+    /// Shared with the session and the sites: the engine borrows nothing from its caller.
+    plan: Rc<Plan>,
     viewport: Constraints,
     viewport_points: Option<[f32; 2]>,
     /// The host's body font, which the session's roots are styled at.
     body: BodyFont,
     links: Links,
     /// The plan as construction admitted it under `links`, which open boots.
-    admitted: Admitted<'p, DATA, SELECT>,
+    admitted: Admitted<DATA, SELECT>,
     measure: exact_core::layout_seam::MeasurePoints,
     /// The kernel text-style table column the host selected.
     column: usize,
-    session: Option<Session<'p, DATA, SELECT>>,
+    session: Option<Session<DATA, SELECT>>,
     url: String,
     queue: VecDeque<QueuedInput>,
     #[cfg(exact_native)]
@@ -109,7 +110,7 @@ pub struct CoreEngine<
     scene: Scene,
     reply_epoch: Option<reply_authority::ReplyEpoch>,
     generation: u32,
-    sites: publication::Sites<'p, SELECT>,
+    sites: publication::Sites<SELECT>,
     numbers: exact_core::scene_names::NodeNumbers,
     last: Option<publication::Projection>,
     entries: routing::Entries,
@@ -245,15 +246,16 @@ fn layout_refusal(key: LayoutRefusalKey) -> Refusal {
     }
 }
 
-impl<'p> CoreEngine<'p> {
+impl CoreEngine {
     /// A delivered plan gets its evaluator and launch roots from the dynamic reader.
-    pub fn new(plan: &'p Plan, id: u64, host: HostInputs) -> Result<Self, String> {
-        Self::selected(plan, id, host, exact_core_link::DYNAMIC)
+    pub fn new(plan: impl IntoPlan, id: u64, host: HostInputs) -> Result<Self, String> {
+        let links = exact_core_link::dynamic(host.column);
+        Self::selected(plan, id, host, links)
     }
 
     /// A built plan uses the evaluator and launch roots generated for it.
     pub fn selected(
-        plan: &'p Plan,
+        plan: impl IntoPlan,
         id: u64,
         host: HostInputs,
         links: Links,
@@ -262,18 +264,20 @@ impl<'p> CoreEngine<'p> {
     }
 }
 
-impl<'p, const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u16>
-    CoreEngine<'p, DATA, EDITS, ROUTES, SELECT>
+impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u16>
+    CoreEngine<DATA, EDITS, ROUTES, SELECT>
 where
     Self: DataPath,
 {
     /// A product built with its generated links; `DATA` is whether they select sources.
     pub fn product(
-        plan: &'p Plan,
+        plan: impl IntoPlan,
         id: u64,
         host: HostInputs,
         links: Links,
     ) -> Result<Self, String> {
+        let shared = plan.into_plan();
+        let plan = &*shared;
         let links = Links {
             style_column: Some(host.column),
             ..links
@@ -286,7 +290,7 @@ where
             None
         };
         let links = Links { routes, ..links };
-        let admitted = Admitted::<DATA, SELECT>::new(plan, links)?;
+        let admitted = Admitted::<DATA, SELECT>::new(shared.clone(), links)?;
         let used = admitted.used();
         // The location table refuses a routes table it cannot open, as the current engine's
         // constructor does; a product without a router links neither.
@@ -306,7 +310,7 @@ where
             false => scene,
         };
         Ok(Self {
-            plan,
+            plan: shared.clone(),
             #[cfg(exact_native)]
             receiver: submit::Receiver::new(epoch.clone()),
             reply_epoch: (DATA && exact_core_plan::uses_data(plan, used)).then_some(epoch),
@@ -328,7 +332,13 @@ where
             clock: None,
             scene,
             generation,
-            sites: publication::Sites::new(plan, used, links.clips, links.regions, links.columns)?,
+            sites: publication::Sites::new(
+                shared.clone(),
+                used,
+                links.clips,
+                links.regions,
+                links.columns,
+            )?,
             admitted,
             numbers: Default::default(),
             last: None,
@@ -347,7 +357,7 @@ where
     #[cfg(test)]
     fn restyle(&mut self, styles: &'static exact_core_plan::StyleUnit) {
         self.links.styles = Some(styles);
-        self.admitted = Admitted::new(self.plan, self.links).expect("the plan is admitted");
+        self.admitted = Admitted::new(self.plan.clone(), self.links).expect("the plan is admitted");
     }
 
     /// The work counted at the loops that can grow with a table: zero in a release build
@@ -447,7 +457,7 @@ fn body_font(v: Viewport) -> Option<BodyFont> {
 }
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u16> Engine
-    for CoreEngine<'_, DATA, EDITS, ROUTES, SELECT>
+    for CoreEngine<DATA, EDITS, ROUTES, SELECT>
 where
     Self: DataPath,
 {
@@ -652,7 +662,7 @@ where
         // product opens no route and links no route code.
         let routed = ROUTES && self.plan.router.is_some();
         let canonical = match (routed, url) {
-            (true, _) => exact_engine_host::canonical_url(self.plan, Some(url))?,
+            (true, _) => exact_engine_host::canonical_url(&self.plan, Some(url))?,
             (false, "/") => url.into(),
             _ => {
                 return Err(Refusal {
@@ -698,7 +708,7 @@ where
         // A launch the table spells is installed; one it refuses is refused before the
         // session is, so a host is never told a URL the table did not give.
         let Some((canonical, entries)) =
-            routing::projection::<DATA, ROUTES, SELECT>(self.plan, &session)
+            routing::projection::<DATA, ROUTES, SELECT>(&self.plan, &session)
         else {
             self.record(
                 Cause::Open(canonical.clone()),
@@ -711,7 +721,7 @@ where
                 fix: "open a URL the routes table spells",
             });
         };
-        let writes = journal::initial_writes(self.plan, &session);
+        let writes = journal::initial_writes(&self.plan, &session);
         self.entries = entries;
         self.session = Some(session);
         self.url = canonical.clone();
@@ -752,7 +762,7 @@ where
 }
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u16> Deadlines
-    for CoreEngine<'_, DATA, EDITS, ROUTES, SELECT>
+    for CoreEngine<DATA, EDITS, ROUTES, SELECT>
 where
     Self: DataPath,
 {
@@ -779,7 +789,7 @@ where
 }
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u16>
-    CoreEngine<'_, DATA, EDITS, ROUTES, SELECT>
+    CoreEngine<DATA, EDITS, ROUTES, SELECT>
 where
     Self: DataPath,
 {
@@ -958,7 +968,7 @@ where
 
 #[cfg(test)]
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u16>
-    CoreEngine<'_, DATA, EDITS, ROUTES, SELECT>
+    CoreEngine<DATA, EDITS, ROUTES, SELECT>
 where
     Self: DataPath,
 {

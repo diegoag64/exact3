@@ -119,13 +119,13 @@ pub(super) fn binding<const SELECT: u16>(
                 return Some(Binding::Style(id, v));
             }
             let original = crate::literal_value(plan, binding)?;
-            if !binding.written {
-                if let Some(value) = links
-                    .styles
-                    .and_then(|s| s.metric?(plan, binding, &original, links.style_column?))
-                {
-                    return Some(Binding::Linked(id, value));
-                }
+            // What the session's metric column decides: a metric the compiler named, or
+            // a base length an author did.
+            if let Some(value) = links
+                .styles
+                .and_then(|s| s.metric?(plan, binding, &original, links.style_column?))
+            {
+                return Some(Binding::Linked(id, value));
             }
             match styles?(plan, binding, &original)? {
                 crate::Declaration::Set(v) => Some(Binding::Linked(id, v)),

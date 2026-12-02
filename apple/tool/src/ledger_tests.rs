@@ -187,3 +187,204 @@ fn transport_swift_is_counted_against_the_swift_ceiling() {
         ["hello swift: measured 5152 bytes exceeds ceiling 1024 bytes. Remove bytes."]
     );
 }
+
+/// A link map of the linker's shape with `symbols` live and one symbol dead-stripped.
+fn link(objects: &str, symbols: &str) -> Vec<u8> {
+    format!(
+        "# Object files:\n[  0] linker synthesized\n[  1] /t/libexact_apple_session.a(exact_apple_session-f2911ab5986d8c99.exact_apple_session.c2ce7bfe256b05ff-cgu.0.rcgu.o)\n{objects}# Sections:\n# Symbols:\n# Address\tSize    \tFile  Name\n{symbols}# Dead Stripped Symbols:\n#        \tSize    \tFile  Name\n<<dead>> \t0x00000080\t[  1] __RNvCs1_12exact_runner4boot\n<<dead>> \t0x00000010\t[  1] _exact_links_create\n"
+    )
+    .into_bytes()
+}
+
+/// A product on the core: its own crates, the shared ones, a symbol whose name only
+/// resembles a forbidden one, and what the linker dead-stripped.
+const CLEAN: &str = "0x1000\t0x00000040\t[  1] __RNvCs8ROk3KD5bLw_10exact_core3run\n0x1040\t0x00000020\t[  1] __RINvNtCsddJKuop4qyB_4core3ptr9drop_glueNtCs8ROk3KD5bLw_10exact_core4NodeECshGaCjrDaAHo_19exact_apple_session\n0x1060\t0x00000010\t[  1] __RNvCs2_16exact_kernel_not3new\n0x1070\t0x00000008\t[  1] _exact_session_create\n";
+
+#[test]
+fn a_link_that_holds_nothing_forbidden_passes_the_gate() {
+    assert_eq!(forbidden(&link("", CLEAN)), Forbidden::default());
+}
+
+/// One live symbol of `bytes` added to the clean link.
+fn seeded(bytes: u64, symbol: &str) -> Forbidden {
+    let row = format!("0x2000\t0x{bytes:08X}\t[  1] {symbol}\n");
+    forbidden(&link("", &format!("{CLEAN}{row}")))
+}
+
+fn held(group: &'static str, name: &'static str, bytes: [u64; 3]) -> Vec<Held> {
+    let [owned, inlined, named] = bytes;
+    vec![Held {
+        group,
+        name,
+        owned,
+        inlined,
+        named,
+    }]
+}
+
+/// The seed: the clean link with one of each thing the gate forbids added. Each is
+/// refused by its class, group and crate, and by nothing else.
+#[test]
+fn a_link_seeded_with_each_forbidden_thing_is_refused_by_each() {
+    let objects = "[  2] /t/libstd-0f1e2d3c4b5a6978.rlib(std-0f1e2d3c4b5a6978.std.9b8c7d6e5f4a3b2c-cgu.0.rcgu.o)\n";
+    let seeded = [
+        // A forbidden crate's own code.
+        "0x2000\t0x00000100\t[  1] __RNvNtCskpv7AZl1AqF_12exact_kernel5style4read\n",
+        // Another crate's generic instantiated over a forbidden crate's closure.
+        "0x2100\t0x00000014\t[  1] __RINvNtCsddJKuop4qyB_4core4iter4foldNCNvNtCs4K7WHyT7ZMf_10serde_json3map3get0ECs8ROk3KD5bLw_10exact_core\n",
+        // A shared generic a forbidden crate only instantiated names nothing of that crate.
+        "0x2180\t0x0000001C\t[  1] __RNvXs1g_NtCsddJKuop4qyB_4core3fmtRmNtB6_5Debug3fmtCs4u1MySUn23Y_9cssparser.42\n",
+        // A prefix group, in the legacy mangling.
+        "0x2200\t0x00000030\t[  1] __ZN14icu_normalizer4data17h0123456789abcdefE\n",
+        // A crate root written without a disambiguator.
+        "0x2280\t0x00000004\t[  1] __RNvC12exact_runner4boot\n",
+        // A reachable sentinel entry point.
+        "0x2300\t0x00000008\t[  1] _exact_links_create\n",
+    ]
+    .concat();
+    let read = forbidden(&link(objects, &format!("{CLEAN}{seeded}")));
+    assert_eq!(
+        read.findings(),
+        [
+            "object of std: std in /t/libstd-0f1e2d3c4b5a6978.rlib(std-0f1e2d3c4b5a6978.std.9b8c7d6e5f4a3b2c-cgu.0.rcgu.o)",
+            "contribution of copied-engine: exact_kernel holds 256 B",
+            "contribution of copied-engine: exact_runner holds 4 B",
+            "contribution of routing: icu_ holds 48 B",
+            "contribution of json-parser: symbols instantiated over serde_json's functions hold 20 B",
+            "sentinel of copied-engine: _exact_links_ in 1 live symbols",
+        ]
+    );
+    assert_eq!(read.named_only(), Vec::<String>::new());
+}
+
+/// Ownership is the defining root's, read apart from the instantiating crate (the live
+/// symbol a scan for disambiguated roots charged to no one, and its two neighbours).
+#[test]
+fn a_symbol_is_owned_by_the_crate_that_defines_it() {
+    // A forbidden crate's generic, its root written without a disambiguator,
+    // instantiated by an allowed crate: the forbidden crate's code.
+    let own = seeded(64, "__RINvC12exact_runner4bootmECs1_19exact_apple_session");
+    assert_eq!(
+        own.crates,
+        held("copied-engine", "exact_runner", [64, 0, 0])
+    );
+    assert_eq!(
+        own.findings(),
+        ["contribution of copied-engine: exact_runner holds 64 B"]
+    );
+    // The same with a disambiguator on the defining root.
+    let own = seeded(
+        64,
+        "__RINvCs5_12exact_runner4bootmECs1_19exact_apple_session",
+    );
+    assert_eq!(
+        own.crates,
+        held("copied-engine", "exact_runner", [64, 0, 0])
+    );
+    // The mirror: an allowed crate's generic that a forbidden crate instantiated is the
+    // allowed crate's code, and names nothing of the forbidden one.
+    let mirror = seeded(
+        64,
+        "__RINvNtCsddJKuop4qyB_4core3mem4swapmECs1_12exact_runner",
+    );
+    assert_eq!(mirror, Forbidden::default());
+    // An impl is owned by the crate that holds it, whatever its self type and trait.
+    let implemented = seeded(
+        32,
+        "__RNvXs_NtCs5_12exact_kernel5styleNtB4_3RowNtNtCsddJKuop4qyB_4core3fmt5Debug3fmt",
+    );
+    assert_eq!(
+        implemented.crates,
+        held("copied-engine", "exact_kernel", [32, 0, 0])
+    );
+}
+
+/// A symbol of an allowed crate is charged only on evidence: an instance over a
+/// forbidden crate's function or closure. One that names only its types is reported
+/// apart and refuses nothing.
+#[test]
+fn another_crates_symbol_is_charged_on_evidence_and_never_for_a_name() {
+    // `core::mem::size_of::<serde_json::value::Value>`: an allowed generic that returns
+    // a constant, naming a forbidden crate's type and holding none of its code.
+    let named = seeded(
+        20,
+        "__RINvNtCsddJKuop4qyB_4core3mem7size_ofNtNtCs4K7WHyT7ZMf_10serde_json5value5ValueECs8ROk3KD5bLw_10exact_core",
+    );
+    assert_eq!(named.crates, held("json-parser", "serde_json", [0, 0, 20]));
+    assert_eq!(named.findings(), Vec::<String>::new());
+    assert_eq!(
+        named.named_only(),
+        ["named only, not charged, json-parser: symbols naming serde_json's types hold 20 B"]
+    );
+    // An allowed crate's impl for a forbidden crate's type, and a type defined inside a
+    // forbidden crate's function: names, not code.
+    for symbol in [
+        "__RNvXs_Cs8ROk3KD5bLw_10exact_coreNtNtCs4K7WHyT7ZMf_10serde_json5value5ValueNtB4_4Show4show",
+        "__RINvNtCsddJKuop4qyB_4core3mem7size_ofNtNvNtCs4K7WHyT7ZMf_10serde_json3map3get5StateECs8ROk3KD5bLw_10exact_core",
+    ] {
+        let named = seeded(20, symbol);
+        assert_eq!(named.crates, held("json-parser", "serde_json", [0, 0, 20]), "{symbol}");
+        assert_eq!(named.findings(), Vec::<String>::new(), "{symbol}");
+    }
+    // The evidence: a generic instantiated over a forbidden crate's function, over its
+    // closure behind a reference, and a closure's own call shim.
+    for symbol in [
+        "__RINvNtCsddJKuop4qyB_4core4iter4foldNvNtCs4K7WHyT7ZMf_10serde_json3map3getECs8ROk3KD5bLw_10exact_core",
+        "__RINvNtCsddJKuop4qyB_4core4iter4foldRNCNvNtCs4K7WHyT7ZMf_10serde_json3map3get0ECs8ROk3KD5bLw_10exact_core",
+        "__RNvYNCNvNtCs4K7WHyT7ZMf_10serde_json3map3get0INtNtNtCsddJKuop4qyB_4core3ops8function6FnOnceuE9call_once",
+    ] {
+        let over = seeded(20, symbol);
+        assert_eq!(over.crates, held("json-parser", "serde_json", [0, 20, 0]), "{symbol}");
+        assert_eq!(
+            over.findings(),
+            ["contribution of json-parser: symbols instantiated over serde_json's functions hold 20 B"],
+            "{symbol}"
+        );
+        assert_eq!(over.named_only(), Vec::<String>::new(), "{symbol}");
+    }
+}
+
+/// A Rust symbol whose name the gate cannot read could be any crate's: it refuses the
+/// link. A symbol that is not Rust's is not read.
+#[test]
+fn a_rust_symbol_the_gate_cannot_read_refuses_the_link() {
+    let unread = seeded(16, "__RNvCs5_12exact_");
+    assert_eq!(
+        unread.findings(),
+        ["unread: 1 Rust symbols holding 16 B have names the gate cannot read, the first __RNvCs5_12exact_"]
+    );
+    let legacy = seeded(
+        16,
+        "__ZN54_$LT$serde_json..Value$u20$as$u20$core..fmt..Debug$GT$3fmt17h0123456789abcdefE",
+    );
+    assert_eq!(
+        legacy.unread.map(|(count, bytes, _)| (count, bytes)),
+        Some((1, 16))
+    );
+    for other in [
+        "__ZNSt3__112basic_stringIcE6appendEPKc",
+        "_swift_release",
+        "_main",
+    ] {
+        assert_eq!(seeded(16, other), Forbidden::default(), "{other}");
+    }
+}
+
+#[test]
+fn the_reading_is_a_table_of_the_three_classes() {
+    let read = Forbidden {
+        crates: [
+            held("std", "std", [49_444, 1_024, 16_136]),
+            held("json-parser", "serde_json", [16, 0, 196]),
+        ]
+        .concat(),
+        ..Default::default()
+    };
+    assert_eq!(
+        read.table(),
+        "crate                 owned    inlined named only\n\
+         std                   49444       1024      16136\n\
+         serde_json               16          0        196\n\
+         total                 49460       1024      16332\n"
+    );
+}

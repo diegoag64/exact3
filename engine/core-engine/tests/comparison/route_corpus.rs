@@ -210,7 +210,7 @@ fn the_routes_table_sequences_hold_on_a_core_session() {
         for (i, step) in sequence.steps.iter().enumerate() {
             steps += 1;
             let arg = step.arg.as_deref();
-            let read = |s: &exact_core_plan::Session<'_>| routes.router(s.slot(slot)?);
+            let read = |s: &exact_core_plan::Session| routes.router(s.slot(slot)?);
             let expected = if step.verb == "launch" {
                 let launched = Router::launch(&table, arg.unwrap());
                 let launched = match launched {

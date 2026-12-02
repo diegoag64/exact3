@@ -22,20 +22,21 @@ pub(super) fn enclosing(p: &Plan, n: NodesId) -> Option<NodesId> {
 }
 
 #[derive(Copy, Clone, Default)]
-pub struct Site<'p> {
+pub struct Site {
     pub declaration: u32,
     pub node_type: u8,
-    pub control: Option<&'p str>,
+    /// The literal control type, as the plan's string.
+    pub control: Option<StrId>,
     pub root: bool,
     pub clips: bool,
     pub placeholder_colour: Option<[u32; 2]>,
     pub press: bool,
 }
-impl<'p> Site<'p> {
+impl Site {
     /// The site with the product's style and clip links; admission through the same
     /// links has refused a plan that needs one the product lacks.
     pub fn with_styles(
-        p: &'p Plan,
+        p: &Plan,
         id: exact_plan::NodesId,
         styles: Option<crate::StyleLink>,
         clips: Option<crate::ClipUnit>,
@@ -66,8 +67,13 @@ impl<'p> Site<'p> {
                 .handlers
                 .iter()
                 .any(|id| p.handler(id).event == EventKind::Press),
-            control: literal_prop(p, &node, PropId::Type).map(|id| p.str(id)),
+            control: literal_prop(p, &node, PropId::Type),
         }
+    }
+
+    /// The literal control type, read from the plan the site was made from.
+    pub fn control<'p>(&self, p: &'p Plan) -> Option<&'p str> {
+        self.control.map(|id| p.str(id))
     }
 }
 

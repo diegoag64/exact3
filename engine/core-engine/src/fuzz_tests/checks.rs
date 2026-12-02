@@ -448,11 +448,8 @@ fn a_closed_theme_choice_uses_its_own_document_in_each_fresh_session() {
     }
 }
 
-pub(super) fn style_difference(
-    live: &CoreEngine<'_>,
-    cold: &CoreEngine<'_>,
-) -> Option<&'static str> {
-    let read = |engine: &CoreEngine<'_>| {
+pub(super) fn style_difference(live: &CoreEngine, cold: &CoreEngine) -> Option<&'static str> {
+    let read = |engine: &CoreEngine| {
         let s = engine.session.as_ref().unwrap();
         let id = s.target("box").unwrap();
         let reader = s.reader();
@@ -460,7 +457,7 @@ pub(super) fn style_difference(
             .filter_map(|i| reader.node_at(i))
             .collect();
         let row = rows.iter().find(|r| r.id == id).unwrap();
-        let decl = exact_core_plan::mount_order(engine.plan, exact_core_link::DYNAMIC.regions)
+        let decl = exact_core_plan::mount_order(&engine.plan, exact_core_link::DYNAMIC.regions)
             [id.slot as usize];
         let p = s.style_reader().paint(decl.0, row, [40., 20.]).unwrap();
         let mut ink: Vec<_> = rows

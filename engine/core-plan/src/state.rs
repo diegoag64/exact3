@@ -15,6 +15,7 @@ use exact_core_eval::{check_value, ReadSite, Scope, Step, Trap};
 use exact_core_regions::mounted::{EventError, Sites};
 use exact_plan::{ActionsId, DerivesId, EventKind, Opcode, Plan, SlotsId, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use support::Field;
 
 mod list;
@@ -115,10 +116,11 @@ impl<const SELECT: u16> MountedState<SELECT> {
     }
 }
 
-pub struct Session<'p, const DATA: bool = true, const SELECT: u16 = { u16::MAX }> {
+pub struct Session<const DATA: bool = true, const SELECT: u16 = { u16::MAX }> {
     core: CoreSession,
     styles: Option<Box<dyn crate::baked::Operands>>,
-    plan: &'p Plan,
+    /// Shared with whoever else holds it: the session borrows nothing from its caller.
+    plan: Rc<Plan>,
     state: MountedState<SELECT>,
     mounted: Sites,
     journal: Vec<String>,
@@ -135,7 +137,7 @@ pub(crate) mod scheduled;
 mod settlement;
 mod turns;
 
-impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
+impl<const DATA: bool, const SELECT: u16> Session<DATA, SELECT> {
     /// What the session retains beyond its slots, as text two sessions of the same state
     /// agree on: each binding's reads and its readers, the mounted region's reads and its
     /// kept occurrences with their items, reads and bytes. Development builds only.
@@ -222,7 +224,7 @@ impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
             .occurrence(target)
             .map(|(id, _)| exact_plan::NodesId(*id));
         self.mounted
-            .handler(self.plan, target, site, kind)
+            .handler(&self.plan, target, site, kind)
             .ok()
             .map(|h| h.action)
     }
@@ -298,7 +300,7 @@ impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
         let (action, args) = self
             .mounted
             .invocation(
-                self.plan,
+                &self.plan,
                 target,
                 site,
                 kind,
@@ -681,37 +683,37 @@ fn eval(
 }
 
 /// Boot only with the evaluator and launch roots supplied by this product.
-pub fn boot_selected<'p>(
-    p: &'p Plan,
+pub fn boot_selected(
+    p: impl crate::IntoPlan,
     id: impl Into<exact_core::layout_seam::SessionInputs>,
     space: Constraints,
     location: &str,
     now_ms: f64,
     links: crate::Links,
-) -> Result<Session<'p>, String> {
+) -> Result<Session, String> {
     boot_product::<true>(p, id, space, location, now_ms, links)
 }
 
 /// Boot a product with data selected from the presence of its emitted source link.
-pub fn boot_product<'p, const DATA: bool>(
-    p: &'p Plan,
+pub fn boot_product<const DATA: bool>(
+    p: impl crate::IntoPlan,
     id: impl Into<exact_core::layout_seam::SessionInputs>,
     space: Constraints,
     location: &str,
     now_ms: f64,
     links: crate::Links,
-) -> Result<Session<'p, DATA>, String> {
+) -> Result<Session<DATA>, String> {
     boot_linked::<DATA, { u16::MAX }>(p, id, space, location, now_ms, links)
 }
 
-pub fn boot_linked<'p, const DATA: bool, const SELECT: u16>(
-    p: &'p Plan,
+pub fn boot_linked<const DATA: bool, const SELECT: u16>(
+    p: impl crate::IntoPlan,
     id: impl Into<exact_core::layout_seam::SessionInputs>,
     space: Constraints,
     location: &str,
     now_ms: f64,
     links: crate::Links,
-) -> Result<Session<'p, DATA, SELECT>, String> {
+) -> Result<Session<DATA, SELECT>, String> {
     launchable(now_ms, links)?;
     Admitted::<DATA, SELECT>::new(p, links)?.boot(id, space, location, now_ms)
 }
@@ -730,30 +732,32 @@ fn launchable(now_ms: f64, links: crate::Links) -> Result<(), String> {
 /// counted. It boots that plan alone, under those links: admission is a function of the
 /// plan, the links and the selection, so a product that admitted its plan when it was
 /// built boots without inspecting it again, and no count is paired with another plan.
-pub struct Admitted<'p, const DATA: bool, const SELECT: u16> {
-    plan: &'p Plan,
+/// The plan is shared by reference count with each session it boots.
+pub struct Admitted<const DATA: bool, const SELECT: u16> {
+    plan: Rc<Plan>,
     links: crate::Links,
     used: crate::Counts,
 }
 
-impl<'p, const DATA: bool, const SELECT: u16> Admitted<'p, DATA, SELECT> {
+impl<const DATA: bool, const SELECT: u16> Admitted<DATA, SELECT> {
     /// Admit `p` under `links`, refusing a construct the links do not support.
-    pub fn new(p: &'p Plan, links: crate::Links) -> Result<Self, String> {
+    pub fn new(p: impl crate::IntoPlan, links: crate::Links) -> Result<Self, String> {
+        let plan = p.into_plan();
         let admission = crate::inspect_selected::<DATA, SELECT>(
-            p,
+            &plan,
             links.lookup::<SELECT>(),
             &mut Default::default(),
             links,
         )?;
         crate::require_supported::<SELECT>(&admission)?;
         Ok(Self {
-            plan: p,
+            plan,
             links,
             used: admission.used,
         })
     }
-    pub fn plan(&self) -> &'p Plan {
-        self.plan
+    pub fn plan(&self) -> &Plan {
+        &self.plan
     }
     /// The constructs admission counted.
     pub fn used(&self) -> &crate::Counts {
@@ -767,15 +771,15 @@ impl<'p, const DATA: bool, const SELECT: u16> Admitted<'p, DATA, SELECT> {
         space: Constraints,
         location: &str,
         now_ms: f64,
-    ) -> Result<Session<'p, DATA, SELECT>, String> {
-        let (p, links, used) = (self.plan, self.links, &self.used);
+    ) -> Result<Session<DATA, SELECT>, String> {
+        let (p, links, used) = (&*self.plan, self.links, &self.used);
         launchable(now_ms, links)?;
         let inputs = id.into();
         let points = inputs
             .viewport_points
             .unwrap_or([space.width as f32 / 64., space.height as f32 / 64.]);
         let mut session = Session {
-            plan: p,
+            plan: self.plan.clone(),
             now_ms,
             journal: Vec::new(),
             core: inputs.with_borders(if SELECT & crate::BORDERS != 0 {

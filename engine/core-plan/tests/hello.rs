@@ -13,6 +13,7 @@ fn real_hello_publishes_its_text_twice() {
             &plan,
             session_id,
             exact_core::layout_seam::Constraints::new(320 * 64, 640 * 64),
+            exact_core_plan::StyleColumn::Web,
         )
         .unwrap();
         let reader = session.reader();
@@ -35,7 +36,13 @@ fn compiled_layout_reaches_the_scene_with_asymmetric_padding() {
     let compile = |s| Plan::decode(&contract::compile(s).unwrap().encode()).unwrap();
     let p = compile(source);
     assert_eq!(admit(&p).unwrap().missing, Default::default());
-    let session = boot(&p, 1, Constraints::new(320 * 64, 640 * 64)).unwrap();
+    let session = boot(
+        &p,
+        1,
+        Constraints::new(320 * 64, 640 * 64),
+        exact_core_plan::StyleColumn::Web,
+    )
+    .unwrap();
     let scene = session.reader();
     assert_eq!(scene.len(), 3);
     let root = scene.node_at(0).unwrap();
@@ -68,6 +75,7 @@ fn layout(plan: &Plan) -> Vec<exact_core::layout_seam::Rect> {
         plan,
         1,
         exact_core::layout_seam::Constraints::new(320 * 64, 640 * 64),
+        exact_core_plan::StyleColumn::Web,
     )
     .unwrap();
     let scene = session.reader();
@@ -338,6 +346,7 @@ fn layout_depth_boundary_is_admitted_before_boot() {
             &plan,
             1,
             exact_core::layout_seam::Constraints::new(640, 640),
+            exact_core_plan::StyleColumn::Web,
         )
         .err();
         panic!("admitted depth 129; boot error {e:?}");
@@ -356,7 +365,13 @@ fn written_bit_belongs_to_the_winning_color_binding() {
         .unwrap();
     for written in [false, true] {
         plan.bindings.to_mut()[index].written = written;
-        let s = boot(&plan, 1, Default::default()).unwrap();
+        let s = boot(
+            &plan,
+            1,
+            Default::default(),
+            exact_core_plan::StyleColumn::Web,
+        )
+        .unwrap();
         let style = s
             .core()
             .computed_style(s.reader().node_at(0).unwrap().id)
@@ -391,10 +406,12 @@ fn a_dynamic_duplicate_style_requires_ordered_winners() {
             .get("style-binding.duplicate-computed"),
         Some(&1)
     );
-    assert!(boot(&p, 1, Default::default())
-        .err()
-        .unwrap()
-        .contains("duplicate-computed"));
+    assert!(
+        boot(&p, 1, Default::default(), exact_core_plan::StyleColumn::Web)
+            .err()
+            .unwrap()
+            .contains("duplicate-computed")
+    );
 }
 
 #[test]

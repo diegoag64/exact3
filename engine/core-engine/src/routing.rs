@@ -21,7 +21,7 @@ fn spelled(plan: &Plan, router: &exact_route::Router) -> Option<String> {
 /// has none, and links none of this.
 pub(super) fn projection<const DATA: bool, const ROUTES: bool, const SELECT: u16>(
     plan: &Plan,
-    session: &Session<'_, DATA, SELECT>,
+    session: &Session<DATA, SELECT>,
 ) -> Option<(String, Entries)> {
     let route = if ROUTES { session.route() } else { None };
     let Some((routes, value)) = route else {
@@ -63,7 +63,7 @@ pub(super) fn projection<const DATA: bool, const ROUTES: bool, const SELECT: u16
 /// the URL and entries last projected, so a host is told only a spelling the table gave.
 pub(super) fn reproject<const DATA: bool, const ROUTES: bool, const SELECT: u16>(
     plan: &Plan,
-    session: &Session<'_, DATA, SELECT>,
+    session: &Session<DATA, SELECT>,
     url: &mut String,
     entries: &mut Entries,
 ) {
@@ -88,7 +88,7 @@ pub fn checked(routes: exact_core_plan::RouteLinks) -> exact_core_plan::RouteLin
 }
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u16>
-    CoreEngine<'_, DATA, EDITS, ROUTES, SELECT>
+    CoreEngine<DATA, EDITS, ROUTES, SELECT>
 where
     Self: DataPath,
 {
@@ -141,13 +141,22 @@ where
                 return Verdict::CommitRefused;
             }
             let slot = self.plan.router.unwrap();
-            writes.push(journal::write(self.plan, slot, session.slot(slot).unwrap()));
+            writes.push(journal::write(
+                &self.plan,
+                slot,
+                session.slot(slot).unwrap(),
+            ));
             #[cfg(test)]
             if self.seed == Seed::StaleRoute {
                 self.publication.changed(true);
                 return Verdict::Accepted;
             }
-            reproject::<DATA, ROUTES, SELECT>(self.plan, session, &mut self.url, &mut self.entries);
+            reproject::<DATA, ROUTES, SELECT>(
+                &self.plan,
+                session,
+                &mut self.url,
+                &mut self.entries,
+            );
             self.publication.changed(true);
         }
         Verdict::Accepted

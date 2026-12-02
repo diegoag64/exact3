@@ -29,12 +29,11 @@ pub fn main() {
         ..BASE
     };
     let mut engine = CoreEngine::<
-        '_,
         { LINKS.data.is_some() },
         { exact_core_engine::edits(&LINKS) },
         { exact_core_engine::routes(&LINKS) },
         { LINKS.selection() },
-    >::product(&plan, 1, host, LINKS)
+    >::product(plan, 1, host, LINKS)
     .unwrap();
     assert_eq!(engine.open("/").unwrap(), "/");
     let revision = engine.take_revision().unwrap().unwrap();

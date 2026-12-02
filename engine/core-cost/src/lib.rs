@@ -16,11 +16,14 @@ pub use sources::signed_nan as signed_nan_source;
 use exact_core_engine::{CoreEngine, HostInputs};
 use exact_engine_api::*;
 use exact_plan::Plan;
+use std::rc::Rc;
 
 pub use exact_engine_cost::Font;
 
-pub fn decode(bytes: &[u8]) -> Plan {
-    Plan::decode(bytes).expect("a compiled plan decodes")
+/// A compiled plan, shared: each subject built on it holds a count and no copy, so a
+/// reading of a core engine's construction holds none of the plan's own cost.
+pub fn decode(bytes: &[u8]) -> Rc<Plan> {
+    Rc::new(Plan::decode(bytes).expect("a compiled plan decodes"))
 }
 
 /// The keys the core's admission still refuses for a plan, with their counts.
@@ -63,7 +66,7 @@ fn host() -> HostInputs {
 /// The core with every link answering at run time, as a delivered plan runs: the
 /// selection the earlier readings measured, which walks the theme on every region render
 /// of a plan that has none.
-pub fn core(plan: &Plan) -> Result<CoreEngine<'_>, String> {
+pub fn core(plan: &Rc<Plan>) -> Result<CoreEngine, String> {
     CoreEngine::new(plan, 7, host())
 }
 
@@ -78,14 +81,13 @@ pub mod product {
                 pub const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), $plan));
                 pub const LINKS: exact_core_plan::Links =
                     include!(concat!(env!("OUT_DIR"), $links));
-                pub type Core<'p> = CoreEngine<
-                    'p,
+                pub type Core = CoreEngine<
                     { LINKS.data.is_some() },
                     { exact_core_engine::edits(&LINKS) },
                     { exact_core_engine::routes(&LINKS) },
                     { LINKS.selection() },
                 >;
-                pub fn core(plan: &Plan) -> Core<'_> {
+                pub fn core(plan: &Rc<Plan>) -> Core {
                     Core::product(plan, 7, host(), LINKS).unwrap()
                 }
             }
@@ -114,11 +116,11 @@ fn compiled(path: &str) -> Vec<u8> {
 
 /// Every named work counter of a core engine, from its development counters' fields, as
 /// `scene.`, `layout.` and `demand.` names.
-pub fn counts<'p, const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u16>(
-    e: &CoreEngine<'p, DATA, EDITS, ROUTES, SELECT>,
+pub fn counts<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u16>(
+    e: &CoreEngine<DATA, EDITS, ROUTES, SELECT>,
 ) -> Vec<(String, u64)>
 where
-    CoreEngine<'p, DATA, EDITS, ROUTES, SELECT>: exact_core_engine::DataPath,
+    CoreEngine<DATA, EDITS, ROUTES, SELECT>: exact_core_engine::DataPath,
 {
     let Some((scene, layout, demand)) = e.work() else {
         return vec![];

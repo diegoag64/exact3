@@ -125,7 +125,8 @@ fn an_alias_and_a_literal_absent_from_the_links_are_refused() {
     for source in [alias, literal] {
         let p = contract::compile(&source).unwrap();
         assert!(exact_core_link::admit(&p).unwrap().missing.is_empty());
-        exact_core_link::boot(&p, 1, Default::default()).unwrap();
+        exact_core_link::boot(&p, 1, Default::default(), exact_core_plan::StyleColumn::Web)
+            .unwrap();
         let mut links = include!("fixtures/body.expr");
         links.layout = exact_core_plan::needs_layout(&p)
             .then_some(exact_core_layout::driver_all_without_inline);
@@ -364,7 +365,7 @@ fn only_a_plan_with_a_carried_property_selects_the_columns() {
     let links =
         include!("fixtures/products/carried.expr").in_column(exact_core_plan::StyleColumn::Web);
     let mut s = exact_core_plan::boot_selected(&p, 7, Default::default(), "/", 0., links).unwrap();
-    let held = |s: &exact_core_plan::Session<'_>| {
+    let held = |s: &exact_core_plan::Session| {
         let node = s.reader().node_at(1).unwrap();
         format!("{:?}", node.properties.carried().unwrap().rows())
     };
@@ -395,7 +396,7 @@ fn a_tab_panel_without_a_carried_property_is_emitted_and_mounts() {
         let source = format!("component App\n  view\n    view navigationKey=\"k\" navigationBack=\"back\"\n      view role=\"tabpanel\"{carried}\n        text \"panel\"\n");
         contract::compile(&source).unwrap()
     };
-    let shown = |s: &exact_core_plan::Session<'_>| {
+    let shown = |s: &exact_core_plan::Session| {
         let reader = s.reader();
         (0..reader.len()).any(|i| reader.node_at(i).is_some_and(|n| n.text == "panel"))
     };
@@ -555,4 +556,71 @@ fn a_member_request_selects_its_reconciler() {
         .unwrap()
         .missing
         .contains_key("resources.members-unlinked"));
+}
+
+/// What a metric column decides is emitted as an answer for each column that has one, and
+/// none is taken from the column the building process shows: here a base length an author
+/// names on a box. A base length on a corner, or chosen by state, has no place in the
+/// links yet, and its plan is refused before a product is built.
+#[test]
+fn a_product_carries_an_answer_for_each_column_and_refuses_what_it_cannot() {
+    let app = |sample: &str| {
+        let source = format!(
+            "component App\n  state wide = false\n  action widen\n    wide = !wide\n  view\n    column width=200\n      {sample}\n"
+        );
+        contract::compile(&source).unwrap()
+    };
+    let links = exact_core_link::emit(&app("view margin-left=\"space.xs\"")).unwrap();
+    let row = exact_kernel::StyleId::MarginLeft as u16;
+    for (column, points) in [
+        ("Web", 4),
+        ("Ios", 5),
+        ("Mac", 6),
+        ("Neutral", 4),
+        ("Material", 4),
+        ("Terminal", 0),
+    ] {
+        let arm = format!(
+            "({row}, {column}) if b.written && v.as_str() == Some(\"space.xs\") => Some(exact_core_plan::StyleValue::Length({})),",
+            points * 64
+        );
+        assert!(links.contains(&arm), "{arm}\n{links}");
+    }
+    assert_eq!(links.matches("space.xs").count(), 6, "{links}");
+    // The dynamic loader's links for a column answer as that column's arm does.
+    let plan = app("view margin-left=\"radius.md\"");
+    let binding = plan
+        .bindings
+        .iter()
+        .find(|b| b.kind == exact_plan::BindingKind::Style && b.id == row)
+        .unwrap();
+    use exact_core_plan::StyleColumn::*;
+    let mut answers = Vec::new();
+    for column in [Web, Ios, Mac, Neutral, Material, Terminal] {
+        let named = exact_core_link::DYNAMIC.in_column(column);
+        let answer = exact_core_plan::linked_literal(&plan, &binding, named);
+        let own = exact_core_link::dynamic(column);
+        assert_eq!(
+            exact_core_plan::linked_literal(&plan, &binding, own),
+            answer
+        );
+        if !answers.contains(&answer) {
+            answers.push(answer);
+        }
+    }
+    // The web's, the neutral and the Material columns give this length one value; the
+    // iOS, Mac and terminal columns each give their own.
+    assert_eq!(answers.len(), 4, "{answers:?}");
+    assert!(!answers.contains(&None));
+    for sample in [
+        "view width=40 height=40 border-radius=\"radius.md\" background-color=\"#0000ff\"",
+        "view margin-left=(wide ? \"space.xl\" : \"space.xs\")",
+    ] {
+        let refused = exact_core_link::emit(&app(sample));
+        assert!(refused.is_err(), "{sample}: {refused:?}");
+        // The dynamic loader reads both in the column it is given.
+        let plan = app(sample);
+        let dynamic = exact_core_link::dynamic(exact_core_plan::StyleColumn::Mac);
+        assert!(dynamic.admit(&plan).unwrap().missing.is_empty(), "{sample}");
+    }
 }

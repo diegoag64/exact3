@@ -418,7 +418,7 @@ fn forgotten_turns_are_dropped_and_the_newest_is_kept() {
     let plan = hello();
     let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
     engine.open("/").unwrap();
-    let clock = |e: &mut exact_core_engine::CoreEngine<'_>| {
+    let clock = |e: &mut exact_core_engine::CoreEngine| {
         let tick = exact_engine_api::Event::Clock { by_ms: Some(5.) };
         assert_eq!(e.post(tick), Verdict::Queued);
         e.run();

@@ -107,7 +107,7 @@ pub(crate) struct Schedule {
 
 /// Each shown node's carried columns, by the node's preorder ordinal: what no scene table
 /// presents is compared here.
-fn carried(host: &Host<'_>) -> Vec<String> {
+fn carried(host: &Host) -> Vec<String> {
     let t = host.scene.tables();
     let items: BTreeMap<u32, &exact_scene::Item> =
         t.items.iter().map(|i| (i.node.node, i)).collect();
@@ -126,7 +126,7 @@ fn carried(host: &Host<'_>) -> Vec<String> {
 
 /// Everything a host and a later turn can see of an engine: its applied scene, what the
 /// session retains, and the texts it answers.
-pub(crate) fn seen(host: &mut Host<'_>) -> Vec<String> {
+pub(crate) fn seen(host: &mut Host) -> Vec<String> {
     let mut lines = normal(&host.scene.tables());
     lines.extend(carried(host));
     #[cfg(debug_assertions)]
@@ -140,7 +140,7 @@ pub(crate) fn seen(host: &mut Host<'_>) -> Vec<String> {
 /// Whether the engine's shown snapshot, which input acceptance reads, holds what the host
 /// applied: its node records, tree and navigation entries, and in a native catalogue, whose
 /// producer holds the whole scene, every side row.
-pub(crate) fn shown_agrees(host: &Host<'_>) -> Option<String> {
+pub(crate) fn shown_agrees(host: &Host) -> Option<String> {
     let applied = host.scene.tables();
     #[cfg(exact_native)]
     let part = applied;
@@ -159,7 +159,7 @@ pub(crate) fn shown_agrees(host: &Host<'_>) -> Option<String> {
 }
 
 /// Take, apply and acknowledge until nothing is pending.
-pub(crate) fn settle(host: &mut Host<'_>) -> Result<(), String> {
+pub(crate) fn settle(host: &mut Host) -> Result<(), String> {
     for _ in 0..64 {
         let outcome = host.apply(&Op::Present);
         if outcome.starts_with("Ok(None)") {
@@ -172,7 +172,7 @@ pub(crate) fn settle(host: &mut Host<'_>) -> Result<(), String> {
     Err("publication never settles".into())
 }
 
-pub(crate) fn booted<'p>(plan: &'p Plan) -> Host<'p> {
+pub(crate) fn booted(plan: &Plan) -> Host {
     let mut host = Host::new(plan);
     assert_eq!(host.apply(&Op::Open("/")), "Ok(\"/\")");
     settle(&mut host).unwrap();
@@ -268,7 +268,7 @@ fn run_inner(s: &Schedule, seed: Seed, compare: bool) -> (usize, Vec<String>) {
             fail(&mut failures, d);
         }
         // A press through a retained handler context, on both.
-        let pressed = |h: &mut Host<'_>| {
+        let pressed = |h: &mut Host| {
             let found = h.engine.sync(Question::Find {
                 test_id: s.press.into(),
             });
@@ -539,7 +539,7 @@ fn a_refused_rows_only_publication_retries_as_a_clean_control() {
                 "{seed}: the seeded take was not refused: {refused:?}"
             ));
         }
-        let bytes = |h: &mut Host<'_>| {
+        let bytes = |h: &mut Host| {
             let r = h.engine.take_revision();
             // Each construction issues its own document generation.
             let mut same = r.clone();
@@ -629,7 +629,7 @@ fn notes_checked(seed: Seed) -> (usize, Vec<String>) {
     let mut host = booted(&plan);
     host.engine.check = Some((0, vec![]));
     host.engine.seed = seed;
-    let reply = |host: &mut Host<'_>, suffix: &str, body: &str| {
+    let reply = |host: &mut Host, suffix: &str, body: &str| {
         let work = host.engine.take_work();
         let w = work.iter().find(|w| w.url.ends_with(suffix)).expect(suffix);
         let reply = Reply::Response {
@@ -642,7 +642,7 @@ fn notes_checked(seed: Seed) -> (usize, Vec<String>) {
     };
     let list = r#"[{"id":1,"title":"Note 1"},{"id":2,"title":"Note 2"},{"id":3,"title":"Note 3"}]"#;
     reply(&mut host, "/notes", list);
-    let step = |host: &mut Host<'_>, op: Op| {
+    let step = |host: &mut Host, op: Op| {
         assert!(host.apply(&op).contains("Accepted"), "{op:?}");
         settle(host).unwrap();
         assert_eq!(shown_agrees(host), None, "{op:?}");

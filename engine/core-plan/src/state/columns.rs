@@ -2,7 +2,7 @@
 //! through, and the work a bound column costs.
 use super::*;
 
-impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
+impl<const DATA: bool, const SELECT: u16> Session<DATA, SELECT> {
     /// Replace the carried columns' link, for a check that seeds a defective one.
     #[doc(hidden)]
     pub fn relink_columns(&mut self, link: crate::ColumnLink) {
@@ -30,7 +30,7 @@ mod tests {
         let missing = crate::admit(&plan).unwrap().missing;
         assert!(missing.is_empty(), "{missing:?}");
         let mut session = crate::boot(&plan, 1, Default::default()).unwrap();
-        let shown = |session: &Session<'_>| {
+        let shown = |session: &Session| {
             let reader = session.reader();
             let nodes: Vec<_> = (0..reader.len())
                 .filter_map(|i| reader.node_at(i))
@@ -66,9 +66,8 @@ mod tests {
             assert!(missing.is_empty(), "{name}: {missing:?}");
             let mut session = crate::boot(&plan, 1, Default::default()).unwrap();
             let line = "invalid tabIndex value; unset";
-            let lines =
-                |session: &Session<'_>| session.journal().iter().filter(|l| *l == line).count();
-            let texts = |session: &Session<'_>| {
+            let lines = |session: &Session| session.journal().iter().filter(|l| *l == line).count();
+            let texts = |session: &Session| {
                 let reader = session.reader();
                 let nodes = (0..reader.len()).filter_map(|i| reader.node_at(i));
                 let held: Vec<_> = nodes

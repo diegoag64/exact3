@@ -1,0 +1,56 @@
+//! Engine selected by a product whose plan the incremental core admits whole (LLP 1190
+//! C8): the core, with the links the tool generated for that plan, in place of the current
+//! engine. The tool states the choice when it builds the product's archive.
+use exact_core_engine::HostInputs;
+use exact_engine_api::{Metrics, Platform, Viewport};
+use exact_kernel::style::metrics::Column;
+use exact_scene::text::{AxisOffer, Measurement, StyledPlatform};
+
+/// The links the tool generated for this product's plan.
+const LINKS: exact_core_plan::Links = include!(env!("EXACT_CORE_LINKS"));
+
+/// The session's engine: the core, with what this plan's links select and nothing else.
+pub(super) type Interim = exact_core_engine::CoreEngine<
+    { LINKS.data.is_some() },
+    { exact_core_engine::edits(&LINKS) },
+    { exact_core_engine::routes(&LINKS) },
+    { LINKS.selection() },
+>;
+
+/// The column this host's sessions show. The host says none to the current engine, which
+/// then reads the `web` column; each core session is given the same one as its own input,
+/// so the two engines lay a plan out alike here and no session reads a process's switch.
+pub(super) const COLUMN: Column = Column::Web;
+
+/// The platform's plain measurer answering the core's styled request as the current
+/// engine's plain constructors have it answered: the runs' text at the first run's size.
+struct Plain(Box<dyn Platform>);
+impl StyledPlatform for Plain {
+    fn measure(&self, request: &Measurement<'_>) -> Metrics {
+        let text: String = request.runs.iter().map(|run| run.text.as_ref()).collect();
+        let width = match request.width {
+            AxisOffer::Definite(width) => width,
+            AxisOffer::MinContent => 0.,
+            AxisOffer::MaxContent => f32::INFINITY,
+        };
+        self.0
+            .measure(&text, request.runs[0].style.font_size, width)
+    }
+}
+
+/// The core for the plan bytes the session was lent: it owns the plan it decodes.
+pub(super) fn engine(
+    bytes: &[u8],
+    id: u64,
+    measure: Box<dyn Platform>,
+    viewport: Viewport,
+    column: Column,
+) -> Result<Interim, String> {
+    let plan = exact_plan::Plan::decode(bytes).map_err(|e| e.to_string())?;
+    let host = HostInputs {
+        viewport,
+        platform: Box::new(Plain(measure)),
+        column,
+    };
+    Interim::product(plan, id, host, LINKS)
+}

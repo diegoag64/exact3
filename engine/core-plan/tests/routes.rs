@@ -24,7 +24,15 @@ fn refused_launch_and_push_are_journaled_as_the_runner_journals_them() {
         "routes nav\n  tab home \"/\"\n\ncomponent App\n  state target = \"/nowhere\"\n  state empty = \"\"\n  state answer = push(nav, target)\n  action again\n    answer = push(nav, target)\n  action bad\n    answer = push(nav, target)\n    target = encodeRouteSegment(empty)\n  view\n    text \"home\"\n",
     )
     .unwrap();
-    let core = exact_core_link::boot_at(&p, 1, Default::default(), "/missing", 0.).unwrap();
+    let core = exact_core_link::boot_at(
+        &p,
+        1,
+        Default::default(),
+        "/missing",
+        0.,
+        exact_core_plan::StyleColumn::Web,
+    )
+    .unwrap();
     let runner = exact_runner::Runner::boot(
         p.clone(),
         (),
@@ -52,7 +60,15 @@ fn refused_launch_and_push_are_journaled_as_the_runner_journals_them() {
         "{refused:?}"
     );
     assert_eq!(core.journal().len(), 3, "a refused turn journals nothing");
-    let home = exact_core_link::boot_at(&p, 2, Default::default(), "/", 0.).unwrap();
+    let home = exact_core_link::boot_at(
+        &p,
+        2,
+        Default::default(),
+        "/",
+        0.,
+        exact_core_plan::StyleColumn::Web,
+    )
+    .unwrap();
     assert_eq!(core.slot(p.router.unwrap()), home.slot(p.router.unwrap()));
     assert_eq!(home.journal().len(), 1);
 }
@@ -61,7 +77,15 @@ fn refused_launch_and_push_are_journaled_as_the_runner_journals_them() {
 fn build_routes_select_deep_links_and_keep_the_session_router() {
     let p = contract::compile("routes nav\n  tab home \"/\" render=build\n    post \"/p/1\" render=build\n\ncomponent App\n  action home\n    nav = go(nav, \"/\")\n  view\n    text top(nav).url\n").unwrap();
     assert!(exact_core_link::admit(&p).unwrap().missing.is_empty());
-    let mut session = exact_core_link::boot_at(&p, 1, Default::default(), "/p/1", 0.).unwrap();
+    let mut session = exact_core_link::boot_at(
+        &p,
+        1,
+        Default::default(),
+        "/p/1",
+        0.,
+        exact_core_plan::StyleColumn::Web,
+    )
+    .unwrap();
     assert_eq!(session.reader().node_at(0).unwrap().text, "/p/1");
     session.action(exact_plan::ActionsId(0), &[]).unwrap();
     assert_eq!(session.reader().node_at(0).unwrap().text, "/");
@@ -89,13 +113,13 @@ const PRODUCT: exact_core_plan::RouteLinks = exact_core_plan::RouteLinks {
     ..exact_core_plan::ROUTES
 };
 
-type Session<'p> = exact_core_plan::Session<'p>;
+type Session = exact_core_plan::Session;
 
-fn booted<'p>(
-    p: &'p exact_plan::Plan,
+fn booted(
+    p: &exact_plan::Plan,
     at: &str,
     routes: exact_core_plan::RouteLinks,
-) -> Result<Session<'p>, String> {
+) -> Result<Session, String> {
     let links = exact_core_plan::Links {
         routes: Some(routes),
         ..exact_core_link::DYNAMIC.in_column(exact_core_plan::StyleColumn::Web)
@@ -103,7 +127,7 @@ fn booted<'p>(
     exact_core_plan::boot_selected(p, 1, Default::default(), at, 0., links)
 }
 
-fn top(session: &Session<'_>) -> String {
+fn top(session: &Session) -> String {
     let (routes, value) = session.route().unwrap();
     top_url(routes, value).unwrap()
 }
@@ -119,7 +143,7 @@ fn action(p: &exact_plan::Plan, name: &str) -> exact_plan::ActionsId {
 type Entry = fn(&exact_plan::Plan, &str) -> (bool, Option<String>);
 
 /// A session of the product open at `/`, with nothing yet asked of its check.
-fn home(p: &exact_plan::Plan) -> Session<'_> {
+fn home(p: &exact_plan::Plan) -> Session {
     let session = booted(p, "/", PRODUCT).unwrap();
     ASKED.with(|asked| asked.borrow_mut().clear());
     session

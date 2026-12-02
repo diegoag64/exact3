@@ -5,8 +5,8 @@
 #![forbid(unsafe_code)]
 use exact_core::layout_seam::Constraints;
 use exact_core_plan::{
-    Admission, Declaration, Direction, Links, Session, StyleUnit, StyleValue, CLIPS, ROUTES,
-    TAB_REGIONS,
+    Admission, Declaration, Direction, Links, Session, StyleColumn, StyleUnit, StyleValue, CLIPS,
+    ROUTES, TAB_REGIONS,
 };
 use exact_plan::{Plan, Value};
 use std::{collections::BTreeSet, fmt::Write};
@@ -18,7 +18,9 @@ pub use exact_runner::vm::is_literal;
 /// The current engine's style parser for one declaration.
 pub use style::parse as parse_style;
 
-/// Every link, each answering at run time: the dynamic loader's.
+/// Every link, each answering at run time: the dynamic loader's. Its style parser is given
+/// no metric column and refuses a value one decides; [`dynamic`] is these links for a
+/// session in a column.
 pub const DYNAMIC: Links = Links {
     product: None,
     opcodes: exact_core_eval::supports,
@@ -44,44 +46,100 @@ pub const DYNAMIC: Links = Links {
     columns: Some(&exact_core_plan::TAB_COLUMNS),
 };
 
+/// The columns a session may be given.
+const METRIC_COLUMNS: [StyleColumn; 6] = [
+    StyleColumn::Web,
+    StyleColumn::Ios,
+    StyleColumn::Mac,
+    StyleColumn::Neutral,
+    StyleColumn::Material,
+    StyleColumn::Terminal,
+];
+
+/// The style parser of a session in the column `METRIC_COLUMNS[COLUMN]`: what that column
+/// decides is read there, and the rest as the parser with no column reads it.
+fn parse_in<const COLUMN: usize>(
+    plan: &Plan,
+    binding: &exact_plan::BindingsRow,
+    value: &Value,
+) -> Option<Declaration> {
+    match style::in_column(plan, binding, value, METRIC_COLUMNS[COLUMN]) {
+        Some(written) => style::parse(plan, binding, &written),
+        None => style::parse(plan, binding, value),
+    }
+}
+
+/// The dynamic loader's links for a session in `column`: every value a metric column
+/// decides is read in that one, at boot and at each later mount, and nothing reads the
+/// process's switch (`exact_kernel::style::metrics::set_column`).
+pub const fn dynamic(column: StyleColumn) -> Links {
+    const fn unit<const COLUMN: usize>() -> StyleUnit {
+        StyleUnit {
+            borders: Some(exact_core_plan::read_border),
+            metric: Some(style::metric),
+            baked: Some(exact_core_plan::baked::prepare),
+            paint: Some(&paint::BOUND),
+            parse: parse_in::<COLUMN>,
+            bind: Some(exact_core_plan::bind_painted_style),
+        }
+    }
+    let styles: &'static StyleUnit = match column {
+        StyleColumn::Web => &const { unit::<0>() },
+        StyleColumn::Ios => &const { unit::<1>() },
+        StyleColumn::Mac => &const { unit::<2>() },
+        StyleColumn::Neutral => &const { unit::<3>() },
+        StyleColumn::Material => &const { unit::<4>() },
+        StyleColumn::Terminal => &const { unit::<5>() },
+    };
+    Links {
+        style_column: Some(column),
+        styles: Some(styles),
+        ..DYNAMIC
+    }
+}
+
+/// The column a call that builds no session is in: the one the process shows, read once
+/// as the call's input.
+fn hostless() -> Links {
+    dynamic(exact_kernel::style::metrics::column())
+}
+
 /// Inspect table rows and referenced bodies, without issuing work or booting.
 pub fn admit(plan: &Plan) -> Result<Admission, String> {
-    DYNAMIC
-        .in_column(exact_kernel::style::metrics::column())
-        .admit(plan)
+    hostless().admit(plan)
 }
 
 /// Compile a complete admitted stateless plan to the core wire format. Root
 /// constraints are supplied by the host in 1/64 px.
 pub fn translate(plan: &Plan, space: Constraints) -> Result<Vec<u8>, String> {
-    exact_core_plan::translate(
-        plan,
-        space,
-        DYNAMIC.in_column(exact_kernel::style::metrics::column()),
-    )
+    exact_core_plan::translate(plan, space, hostless())
 }
 
-/// Boot under a fresh host-issued session identity.
-pub fn boot(plan: &Plan, session_id: u64, space: Constraints) -> Result<Session<'_>, String> {
-    boot_at(plan, session_id, space, "/", 0.0)
+/// Boot under a fresh host-issued session identity, in the column its caller states.
+pub fn boot(
+    plan: impl exact_core_plan::IntoPlan,
+    session_id: u64,
+    space: Constraints,
+    column: StyleColumn,
+) -> Result<Session, String> {
+    boot_at(plan, session_id, space, "/", 0.0, column)
 }
 
-/// Boot with the location and monotonic clock supplied for this session.
-pub fn boot_at<'p>(
-    plan: &'p Plan,
+/// Boot with the location and monotonic clock supplied for this session. A session's
+/// column is its caller's input, as an engine's is its host's: the style links and the
+/// layout are given that one, and no session reads the process's switch.
+pub fn boot_at(
+    plan: impl exact_core_plan::IntoPlan,
     session_id: u64,
     space: Constraints,
     location: &str,
     now: f64,
-) -> Result<Session<'p>, String> {
-    exact_core_plan::boot_selected(
-        plan,
-        session_id,
-        space,
-        location,
-        now,
-        DYNAMIC.in_column(exact_kernel::style::metrics::column()),
-    )
+    column: StyleColumn,
+) -> Result<Session, String> {
+    let index = exact_kernel::style::relative::column_index(column);
+    let inputs = exact_core::layout_seam::SessionInputs::with_column(session_id, index)
+        .ok_or("the column names no text style column")?;
+    exact_core_plan::boot_selected(plan, inputs, space, location, now, dynamic(column))
 }
 
 /// The layout driver a plan's product links, as the path the generated links name.
@@ -112,7 +170,11 @@ fn driver(p: &Plan, flex: bool, grid: bool, buttons: bool) -> &'static str {
 /// A Rust expression for the plan's runtime links. Matching the complete
 /// wire body prevents a different plan's operand from selecting stale code.
 pub fn emit(p: &Plan) -> Result<String, String> {
-    let admission = admit(p)?;
+    // Admitted as a product carries it: a literal a column decides by its answer for each
+    // column, and no other value a column decides. The column is the building process's.
+    let admission = DYNAMIC
+        .in_column(exact_kernel::style::metrics::column())
+        .admit(p)?;
     admission.require_supported()?;
     let session = exact_core_plan::needs_session(p, &admission.used, DYNAMIC.opcodes);
     let mut out = String::from("exact_core_plan::Links {\n    body: |wire| match wire {\n");
@@ -318,21 +380,19 @@ fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>) -> Option<String> 
         borders |= style_operand(id).is_some_and(|p| p.border_style_side().is_some());
         let paint =
             paint::field(id.name()).is_some() || id == exact_kernel::StyleId::PlaceholderColor;
-        if let Some(v) = exact_core_plan::literal_value(p, &b).filter(|v| {
-            !b.written
-                && v.as_str()
-                    .and_then(exact_kernel::style::metrics::named)
-                    .is_some()
-        }) {
-            use exact_core_plan::StyleColumn::*;
-            let guard = style_guard(&v)?;
-            for col in [Web, Ios, Mac, Neutral, Material, Terminal] {
+        // A literal a metric column decides has an answer for each column that gives it
+        // one, and none from the column this process shows.
+        if let Some(v) = exact_core_plan::literal_value(p, &b) {
+            let mut decided = false;
+            for col in METRIC_COLUMNS {
                 if let Some(value) = style::metric(p, &b, &v, col) {
-                    metrics.insert(format!("({}, {col:?}) if !b.written && {guard} => Some(exact_core_plan::StyleValue::{value:?}),", b.id));
-                    baked = true;
+                    let (guard, not) = (style_guard(&v)?, if b.written { "" } else { "!" });
+                    metrics.insert(format!("({}, {col:?}) if {not}b.written && {guard} => Some(exact_core_plan::StyleValue::{value:?}),", b.id));
+                    decided = true;
                 }
             }
-            if baked && exact_core_plan::linked_literal(p, &b, DYNAMIC).is_some() {
+            if decided {
+                baked = true;
                 continue;
             }
         }
@@ -387,7 +447,9 @@ fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>) -> Option<String> 
         return Some(format!("Some(&exact_core_plan::StyleUnit {{ borders: {borders}, ..exact_core_plan::SCALAR_STYLES }})"));
     }
     let mut out = format!("Some(&exact_core_plan::StyleUnit {{ borders: {borders}, ");
-    out.push_str("parse: |_, b, v| { #[allow(unused_imports)] use exact_core_plan::{Declaration::*, StyleValue::*, Direction as Dir, paint::{ShadowLayer, ShadowColour::*}}; match b.id {\n");
+    // A unit whose every literal is a column's has no arm to read the value.
+    let value = if arms.is_empty() { "_" } else { "v" };
+    write!(out, "parse: |_, b, {value}| {{ #[allow(unused_imports)] use exact_core_plan::{{Declaration::*, StyleValue::*, Direction as Dir, paint::{{ShadowLayer, ShadowColour::*}}}}; match b.id {{\n").unwrap();
     for arm in arms {
         writeln!(out, "        {arm}").unwrap();
     }

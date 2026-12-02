@@ -208,7 +208,7 @@ const RETAINED: [(PropId, exact_core::scene_delta::StringProperty); 7] = {
 
 /// Each node's carried columns in the core against the properties the current engine's
 /// kernel holds for the same node, for every property the core carries as a column.
-pub(super) fn carried(core: &Host<CoreEngine<'_>>, interim: &Host<Interim>) -> Option<String> {
+pub(super) fn carried(core: &Host<CoreEngine>, interim: &Host<Interim>) -> Option<String> {
     let mut held = [BTreeMap::new(), BTreeMap::new()];
     for item in core.scene.tables().items {
         let mut columns = core.engine.carried(item.node.node);
@@ -264,10 +264,10 @@ enum Case {
 
 /// The comparison's hosts, the core's with every link and, where one is given, a column
 /// link in place of the product's.
-fn linked<'p>(
-    plan: &'p Plan,
+fn linked(
+    plan: &Plan,
     columns: Option<Columns>,
-) -> Result<(Host<CoreEngine<'p>>, Host<Interim>), String> {
+) -> Result<(Host<CoreEngine>, Host<Interim>), String> {
     let Some(columns) = columns else {
         return hosts(plan, false);
     };
@@ -842,7 +842,7 @@ fn a_replaced_test_identifier_is_found_by_its_new_name_alone() {
             let mut run = Run::default();
             let (mut core, mut interim) = hosts(&plan, false).unwrap();
             open(&mut run, &mut core, &mut interim);
-            let names = |core: &mut Host<CoreEngine<'_>>, interim: &mut Host<Interim>| {
+            let names = |core: &mut Host<CoreEngine>, interim: &mut Host<Interim>| {
                 [name, "a", "b"].map(|word| (found(core, word), found(interim, word)))
             };
             assert_eq!(names(&mut core, &mut interim), [(0, 0), (at, at), (0, 0)]);
@@ -1305,7 +1305,7 @@ fn a_column_value_of_another_kind_refuses_only_its_own_write() {
     let mut run = Run::default();
     let (mut core, mut interim) = hosts(&plan, false).unwrap();
     open(&mut run, &mut core, &mut interim);
-    let node = |core: &mut Host<CoreEngine<'_>>, name: &str| {
+    let node = |core: &mut Host<CoreEngine>, name: &str| {
         let find = Question::Find {
             test_id: name.into(),
         };
@@ -1315,7 +1315,7 @@ fn a_column_value_of_another_kind_refuses_only_its_own_write() {
         }
     };
     let (row, label) = (node(&mut core, "text"), node(&mut core, "label"));
-    let shown = |core: &Host<CoreEngine<'_>>| {
+    let shown = |core: &Host<CoreEngine>| {
         let sides = core.scene.tables().sides;
         let text = exact_scene::Text::of(&sides).get(&u64::from(label));
         text.map(|(_, text)| text.clone()).unwrap_or_default()

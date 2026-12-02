@@ -2,8 +2,8 @@
 use super::*;
 
 #[inline(never)]
-pub(super) fn stateful<'p, const DATA: bool, const SELECT: u16>(
-    mut session: Session<'p, DATA, SELECT>,
+pub(super) fn stateful<const DATA: bool, const SELECT: u16>(
+    mut session: Session<DATA, SELECT>,
     used: &crate::Counts,
     order: &[exact_plan::NodesId],
     marker: Option<(exact_plan::NodesId, usize)>,
@@ -11,8 +11,9 @@ pub(super) fn stateful<'p, const DATA: bool, const SELECT: u16>(
     location: &str,
     points: [f32; 2],
     links: crate::Links,
-) -> Result<Session<'p, DATA, SELECT>, String> {
-    let p = session.plan;
+) -> Result<Session<DATA, SELECT>, String> {
+    let plan = session.plan.clone();
+    let p = &*plan;
     let now_ms = session.now_ms;
     let core = &mut session.core;
     let (routes, router) = if p.router.is_some() {

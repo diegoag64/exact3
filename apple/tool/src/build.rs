@@ -155,6 +155,8 @@ mod canvas;
 pub use canvas::typecheck_caltrain_canvas_inputs;
 mod captured_inputs;
 mod catalogue;
+mod core_product;
+pub use core_product::{build_core, build_core_seed};
 mod images;
 mod paths;
 use paths::{list_fixtures, source_paths};
@@ -243,6 +245,8 @@ enum BuildAction<'a> {
     Compile,
     Link,
     LinkWithLaunchAudit(&'a Path),
+    /// Link the product with a session archive of its own (LLP 1190 C8).
+    LinkOwn(core_product::Own),
     LinkImageFieldProbe,
     LinkScrollOnlyAutomationSeed,
     RecordSwift(&'a mut String),
@@ -296,6 +300,8 @@ fn build_at(
     selected_canvas: Option<&canvas::CanvasProduct>,
 ) -> Result<Option<Product>> {
     let compile_only = matches!(action, BuildAction::Compile);
+    let mut own = core_product::Selected::of(&action);
+    let unpublished = compile_only || options.reference || own.is_some();
     let app_dir = source
         .parent()
         .ok_or("app source needs a parent directory")?;
@@ -386,14 +392,13 @@ fn build_at(
         _ => None,
     };
     let app = if reference { "reference" } else { app };
-    let archive_root =
-        if compile_only || reference || resident.is_some() || !standalone_drawers.is_empty() {
-            root().join("target/skelios")
-        } else if let Some(directory) = prepared {
-            directory
-        } else {
-            catalogue::read(simulator)?
-        };
+    let archive_root = if unpublished || resident.is_some() || !standalone_drawers.is_empty() {
+        root().join("target/skelios")
+    } else if let Some(directory) = prepared {
+        directory
+    } else {
+        catalogue::read(simulator)?
+    };
     let appearance_acceptance = (development || simulator) && app == "apple-appearance";
     let accessibility_fixture = matches!(app, "product-tabs" | "hidden-row-access");
     let notes_checks = development && app == "notes" && resident.is_none();
@@ -406,7 +411,8 @@ fn build_at(
     let list_checks = (app == "apple-list-captured-inputs"
         || (development || simulator) && matches!(app, "apple-list" | "apple-list-loopback"))
         && resident.is_none();
-    let name = format!("{platform}-{app}-{flavor}");
+    let engine = own.suffix();
+    let name = format!("{platform}-{app}{engine}-{flavor}");
     let matrix = compile_only.then(|| product_directory("compile-only"));
     let out = resident
         .map(|(_, out, _)| out.to_path_buf())
@@ -422,7 +428,7 @@ fn build_at(
     };
     let sdk = sdk_tool("xcrun", &strings(&["--sdk", sdk_name, "--show-sdk-path"]))?;
     let identifier = format!(
-        "org.exact.skeleton.{app}.{flavor}{}",
+        "org.exact.skeleton.{app}{engine}.{flavor}{}",
         resident
             .map(|(id, _, _)| format!(".{id}"))
             .unwrap_or_default()
@@ -633,6 +639,7 @@ fn build_at(
         typography |= crate::selection::typography(&plan) || native_hints;
         let every_row = resident.is_some() || (canvas && alerts && authored_inert);
         let ((mut header, mut registry), router) = prebuilt::registry(every_row, &bytes)?;
+        own.register(&plan, &mut header, &mut registry)?;
         navigation = router;
         appearance = canvas || colour_scopes || hover || crate::selection::appearance(&plan);
         let plan_paints = crate::selection::emits_paint(&plan);
@@ -1307,9 +1314,7 @@ fn build_at(
         } else {
             catalogue.into()
         };
-        let archive = archive_root.join(format!(
-            "{catalogue}/{target}/release/libexact_apple_{piece}.a"
-        ));
+        let archive = own.archive(&out, options, &archive_root, (&catalogue, target, piece))?;
         if !archive.is_file() {
             return Err(Failure::environment(format!(
                 "missing archive for {target}; run exact-apple-tool prebuild {platform}"

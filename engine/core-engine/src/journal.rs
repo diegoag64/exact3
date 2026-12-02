@@ -3,7 +3,7 @@ use exact_plan::{SlotsId, Value};
 
 pub(super) fn initial_writes<const DATA: bool, const SELECT: u16>(
     plan: &Plan,
-    session: &Session<'_, DATA, SELECT>,
+    session: &Session<DATA, SELECT>,
 ) -> Vec<Write> {
     plan.slots
         .iter()
