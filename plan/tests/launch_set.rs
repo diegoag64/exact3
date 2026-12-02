@@ -3,8 +3,8 @@
 //! equality with what `Open` asks is `exact-loader`'s `launch` test, over compiled apps.
 use exact_plan::asm::Asm;
 use exact_plan::builder::PlanBuilder;
-use exact_plan::launch_set::{Launch, LaunchRow, LaunchSet, LAUNCH_ROWS};
-use exact_plan::{Opcode, Plan, SlotsId, Stdlib, TypeKind, Value};
+use exact_plan::launch_set::{Index, Launch, LaunchRow, LaunchSet, Lookup, Reads, LAUNCH_ROWS};
+use exact_plan::{FetchesRow, Opcode, Plan, SlotsId, Stdlib, StrId, TypeKind, Value};
 
 type Set = LaunchSet<String>;
 
@@ -278,25 +278,60 @@ fn nine_rows_derive_none_and_the_seed_is_refused() {
     assert!(holds(&set, &[], &over).is_err());
 }
 
-/// The cost law: deriving reads each resource and each declared source once, and each
-/// instruction of a gate and its arguments and each term node a bounded number of times, so
-/// every count at `n` rows is `n` times its count at one. Counted at 1 and 8 (eightfold
-/// apart), with time beside the counts.
-fn linear(derive: fn(&Plan) -> Set, plan: fn(usize) -> Plan) -> Result<(), String> {
-    let at = |n| {
+/// The cost law, per kind of read: each resource is visited once; each declared source's
+/// name and each Forma token's name are read once; each header is read at most once, and
+/// only for a source one root resource asks; a resource's gate and arguments read at most
+/// 1,024 instructions and build at most 512 term nodes (it is refused at the first past 256,
+/// and one step copies at most a term already counted); at most [`LAUNCH_ROWS`] rows are
+/// built.
+fn bound(plan: &Plan) -> [u32; 7] {
+    let headers = plan.fetches.iter().map(|f| f.headers.len).sum();
+    let (r, f) = (plan.resources.len() as u32, plan.fetches.len() as u32);
+    let rows = r.min(LAUNCH_ROWS as u32);
+    [
+        r,
+        1024 * r,
+        512 * r,
+        f,
+        headers,
+        plan.theme.len() as u32,
+        rows,
+    ]
+}
+
+/// The check: at 1 and at 8 (eightfold apart) every count is within the law's bound, with
+/// time beside the counts.
+fn lawful(derive: fn(&Plan) -> Set, plan: fn(usize) -> Plan) -> Result<(), String> {
+    let mut over = Vec::new();
+    for n in [1, 8] {
+        let plan = plan(n);
         let start = std::time::Instant::now();
-        let set = derive(&plan(n));
+        let set = derive(&plan);
         let us = start.elapsed().as_micros();
+        let v = set.visits;
         println!(
-            "LAUNCH_SET_WORK=rows:{n}, resources:{}, instructions:{}, nodes:{}, sources:{}, us:{us}",
-            set.visits[0], set.visits[1], set.visits[2], set.visits[3]
+            "LAUNCH_SET_WORK=n:{n}, resources:{}, instructions:{}, nodes:{}, sources:{}, headers:{}, tokens:{}, rows:{}, us:{us}",
+            v[0], v[1], v[2], v[3], v[4], v[5], v[6]
         );
-        (set.rows.len(), set.visits)
-    };
-    let (one, eight) = (at(1), at(8));
-    match (one, eight) {
-        ((1, counts), (8, at_eight)) if at_eight == counts.map(|c| 8 * c) => Ok(()),
-        _ => Err(format!("at 1: {one:?}, at 8: {eight:?}")),
+        let bound = bound(&plan);
+        over.extend(
+            (0..6)
+                .filter(|&k| v[k] > bound[k])
+                .map(|k| (n, k, v[k], bound[k])),
+        );
+    }
+    match over.is_empty() {
+        true => Ok(()),
+        false => Err(format!("(n, count, read, bound) over: {over:?}")),
+    }
+}
+
+/// Every count at `n` rows is `n` times its count at one.
+fn linear(plan: fn(usize) -> Plan) -> Result<(), String> {
+    let (one, eight) = (Set::derive(&plan(1)), Set::derive(&plan(8)));
+    match (one.rows.len(), eight.rows.len()) {
+        (1, 8) if eight.visits == one.visits.map(|c| 8 * c) => Ok(()),
+        _ => Err(format!("at 1: {:?}, at 8: {:?}", one.visits, eight.visits)),
     }
 }
 
@@ -342,14 +377,105 @@ fn flat_gated(n: usize) -> Plan {
     b.finish().unwrap()
 }
 
-#[test]
-fn deriving_is_linear_in_rows_and_the_quadratic_seed_is_refused() {
-    // Each selection: gated on the route with a parameter argument, and ungated with none
-    // on a plan with no router.
-    for plan in [flat_gated, flat] {
-        linear(Set::derive, plan).unwrap();
+/// `n` root resources over one source that declares `n` static headers.
+fn shared(n: usize) -> Plan {
+    let mut b = PlanBuilder::new(0, 1);
+    let string = b.primitive(TypeKind::String);
+    let source = b.source("s", &[], string);
+    let headers: Vec<_> = (0..n)
+        .map(|i| (format!("X-{i}"), "v".to_string()))
+        .collect();
+    let headers: Vec<_> = (headers.iter())
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let origin = "https://x.example";
+    b.fetch(source, "GET", origin, origin, &[], &headers, "", "", "");
+    for i in 0..n {
+        b.resource(&format!("r{i}"), "s", &[], string, None);
     }
-    // The seed: a pass over every resource for each row.
+    b.finish().unwrap()
+}
+
+/// `n` root resources, each asking with one string argument, and `n` Forma tokens.
+fn tokened(n: usize) -> Plan {
+    let mut b = PlanBuilder::new(0, 1);
+    let string = b.primitive(TypeKind::String);
+    for i in 0..n {
+        b.theme_entry(&format!("tok{i}"), "", "#000000");
+        let name = format!("t{i}");
+        let source = b.source(&name, &[string], string);
+        let (url, origin) = (format!("https://x.example/{i}/{{s}}"), "https://x.example");
+        b.fetch(source, "GET", &url, origin, &["s"], &[], "", "", "");
+        let mut a = Asm::new();
+        a.str(b.str(&format!("x{i}")));
+        let arg = b.code(a);
+        b.resource(&name, &name, &[arg], string, None);
+    }
+    b.finish().unwrap()
+}
+
+/// The derivation with one of its indexes removed: a source found by a scan of the declared
+/// sources from the first, a source's headers read as it is found (before the shared-source
+/// refusal), or a token told by a scan of the theme.
+struct Unindexed<'p>(Index<'p>, [bool; 3]);
+
+impl<'p> Lookup<'p> for Unindexed<'p> {
+    fn source(&mut self, reads: &mut Reads<'p>, name: &str) -> Option<&'p FetchesRow> {
+        let found = match self.1[0] {
+            true => reads.plan.fetches.iter().find(|f| reads.source(f) == name),
+            false => self.0.source(reads, name),
+        };
+        if let (Some(f), true) = (found, self.1[1]) {
+            reads.headers(f);
+        }
+        found
+    }
+
+    fn token(&mut self, reads: &mut Reads<'p>, s: StrId) -> bool {
+        match self.1[2] {
+            true => reads.plan.theme.iter().any(|t| reads.token(t) == s),
+            false => self.0.token(reads, s),
+        }
+    }
+}
+
+fn unindexed(seed: [bool; 3]) -> impl Fn(&Plan) -> Set {
+    move |plan| Set::derive_by(plan, |reads| Unindexed(Index::new(reads), seed))
+}
+
+#[test]
+fn deriving_is_within_its_law_and_each_unindexed_seed_is_refused() {
+    // Each selection: gated on the route with a parameter argument; ungated with none on a
+    // plan with no router; one source asked by every resource; string arguments and tokens.
+    for plan in [flat_gated, flat, shared, tokened] {
+        lawful(Set::derive, plan).unwrap();
+    }
+    for plan in [flat_gated, flat, tokened] {
+        linear(plan).unwrap();
+    }
+    // Each seed is refused on its own count, and on no other.
+    let seeds: [(fn(&Plan) -> Set, fn(usize) -> Plan, &str); 3] = [
+        (
+            |p| unindexed([true, false, false])(p),
+            flat,
+            "[(1, 3, 2, 1), (8, 3, 44, 8)]",
+        ),
+        (
+            |p| unindexed([false, true, false])(p),
+            shared,
+            "[(1, 4, 2, 1), (8, 4, 64, 8)]",
+        ),
+        (
+            |p| unindexed([false, false, true])(p),
+            tokened,
+            "[(1, 5, 2, 1), (8, 5, 72, 8)]",
+        ),
+    ];
+    for (seed, plan, over) in seeds {
+        let why = lawful(seed, plan).unwrap_err();
+        assert!(why.ends_with(over), "{why}");
+    }
+    // The seed: a pass over every resource for each row, refused as a ratio.
     let quadratic = |plan: &Plan| {
         let mut set = Set::derive(plan);
         for _ in 0..set.rows.len() {
@@ -357,23 +483,112 @@ fn deriving_is_linear_in_rows_and_the_quadratic_seed_is_refused() {
         }
         set
     };
-    let why = linear(quadratic, flat_gated).unwrap_err();
-    assert!(why.contains("[72, "), "{why}");
-    // The seed: a scan of the declared sources from the first for each resource.
-    let scanning = |plan: &Plan| {
-        let mut set = Set::derive(plan);
-        let name = |f: &exact_plan::FetchesRow| plan.str(plan.sources[f.source.0 as usize].name);
-        set.visits[3] = (plan.resources.iter())
-            .map(|r| {
-                (plan
-                    .fetches
-                    .iter()
-                    .position(|f| name(f) == plan.str(r.source)))
-            })
-            .map(|at| at.unwrap() as u32 + 1)
-            .sum();
-        set
-    };
-    let why = linear(scanning, flat).unwrap_err();
-    assert!(why.contains("0, 36])"), "{why}");
+    let why = lawful(quadratic, flat_gated).unwrap_err();
+    assert!(why.ends_with("[(1, 0, 2, 1), (8, 0, 72, 8)]"), "{why}");
+}
+
+/// A plan whose one root `GET` is gated on the code `gate` writes, given the router slot.
+fn gated(gate: impl FnOnce(&mut Asm, &mut PlanBuilder, SlotsId)) -> Plan {
+    let mut b = PlanBuilder::new(0, 1);
+    let string = b.primitive(TypeKind::String);
+    let unit = b.constant(&Value::Unit);
+    let router = b.record("Router", &[("tab", string)]);
+    let nav = b.slot("nav", router, unit);
+    b.set_router(nav);
+    b.route("home", "/", None, false, false);
+    let mut a = Asm::new();
+    gate(&mut a, &mut b, nav);
+    let gate = b.code(a);
+    let source = b.source("s", &[], string);
+    let origin = "https://x.example";
+    b.fetch(source, "GET", origin, origin, &[], &[], "", "", "");
+    let r = b.resource("r", "s", &[], string, None);
+    b.set_resource_gate(r, gate);
+    b.finish().unwrap()
+}
+
+/// The nodes of `t`.
+fn size(t: &Launch) -> u32 {
+    1 + match t {
+        Launch::Eq(a, b) => size(a) + size(b),
+        Launch::Not(a) => size(a),
+        Launch::If(c, a, b) => size(c) + size(a) + size(b),
+        _ => 0,
+    }
+}
+
+/// `top(nav).name == "home"`, negated `nots` times, then `!= false` `n` times,
+/// left-associative.
+fn chain(nots: usize, n: usize) -> Plan {
+    gated(|a, b, nav| {
+        let home = b.str("home");
+        a.load_slot(nav).call(Stdlib::Top).field(1).str(home);
+        a.simple(Opcode::Eq);
+        for _ in 0..nots {
+            a.simple(Opcode::Not);
+        }
+        for _ in 0..n {
+            a.bool(false).simple(Opcode::Ne);
+        }
+    })
+}
+
+#[test]
+fn every_term_node_is_charged_where_it_is_made() {
+    // 3 + 3 * 85 = 258 nodes, and 5 + 3 * 84 = 257, one over the bound, derive no row.
+    for (nots, n) in [(0, 85), (2, 84)] {
+        let set = Set::derive(&chain(nots, n));
+        let why = [("r".to_string(), "too large a term")];
+        assert_eq!(set.refused, why, "{nots} {n}: {:?}", set.visits);
+    }
+    // 4 + 3 * 84 = 256 nodes, at the bound, derives its row, and costs its size.
+    let set = Set::derive(&chain(1, 84));
+    assert_eq!((size(&set.rows[0].gate), set.visits[2]), (256, 256));
+    // A branch the launch URL decides costs its `If` and both ways.
+    let set = Set::derive(&gated(|a, b, nav| {
+        let (no, end) = (a.label(), a.label());
+        for (i, s) in ["a", "b", "c"].into_iter().enumerate() {
+            let s = b.str(s);
+            a.load_slot(nav).call(Stdlib::Top).field(1).str(s);
+            a.simple(Opcode::Eq);
+            match i {
+                0 => a.jump_if_false(no),
+                1 => a.jump(end).place(no),
+                _ => a.place(end),
+            };
+        }
+    }));
+    assert_eq!((size(&set.rows[0].gate), set.visits[2]), (10, 10));
+}
+
+/// 1,024 ungated root resources over distinct sources sharing one 64 KiB literal URL derive
+/// no row, and no row is built past the cap.
+#[test]
+fn a_set_over_its_cap_stops_at_the_ninth_row() {
+    let url = format!("https://x.example/{}", "u".repeat(65_536));
+    let mut b = PlanBuilder::new(0, 1);
+    let string = b.primitive(TypeKind::String);
+    for i in 0..1024 {
+        let name = format!("r{i}");
+        let source = b.source(&name, &[], string);
+        b.fetch(
+            source,
+            "GET",
+            &url,
+            "https://x.example",
+            &[],
+            &[],
+            "",
+            "",
+            "",
+        );
+        b.resource(&name, &name, &[], string, None);
+    }
+    let set = Set::derive(&b.finish().unwrap());
+    let over = set
+        .refused
+        .iter()
+        .filter(|(_, why)| *why == "over the launch set's cap");
+    assert_eq!((set.rows.len(), over.count()), (0, 1024));
+    assert_eq!(set.visits[6], LAUNCH_ROWS as u32, "{:?}", set.visits);
 }

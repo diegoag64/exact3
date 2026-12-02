@@ -1,0 +1,17 @@
+// A gate comparing the top entry's path parameter with its name: at `/items/item` both are
+// "item", and `Open` skips the request it makes at every other item.
+routes nav
+  home "/"
+    item "/items/:id"
+  notfound
+
+shape Item
+  id: string
+
+source named() as shape Item
+  url "https://x.example/named"
+
+component App
+  resource same = named() when top(nav).params.id != top(nav).name as shape Item else empty()
+  view
+    text "names"

@@ -26,8 +26,9 @@ type Asked = (
     bool,
 );
 
-/// The door's work names neither its source nor its grant: they are read from the plan's row
-/// of the resource it is for, as the runner reads them.
+/// The door's work names neither its source nor its grant, and no development read lists the
+/// grant the runner set on an issued request, so both are read from the plan's row of the
+/// resource it is for and a runner that issued under another grant would compare equal.
 fn asked<C>(plan: &Plan, w: exact_engine_api::Work<C>) -> Asked {
     let r = plan.resources.iter().find(|r| plan.str(r.name) == w.target);
     let source = r.map_or("", |r| plan.str(r.source));
@@ -57,12 +58,12 @@ fn derived(plan: &Plan, set: &LaunchSet, resolver: Resolver, url: &str) -> Vec<A
         .collect()
 }
 
-/// Launch URLs from the plan's routes: the root, each pattern with a sample, an empty and an
-/// escaped parameter, and a path no route declares.
+/// Launch URLs from the plan's routes: the root, each pattern with a sample, an empty, an
+/// escaped parameter and one equal to the route's name, and a path no route declares.
 fn urls(plan: &Plan) -> Vec<String> {
     let mut urls = vec!["/".to_string(), "/no/such/place".into()];
     for route in plan.routes.iter().filter(|r| !r.notfound) {
-        for sample in ["7", "", "a b&é~"] {
+        for sample in ["7", "", "a b&é~", plan.str(route.name)] {
             let segments = plan
                 .str(route.pattern)
                 .split('/')
@@ -88,20 +89,33 @@ struct Table {
     /// (app, URL, why) where `Open` was refused: the early set presumes a successful `Open`,
     /// so nothing is compared there.
     refused: Vec<(String, String, String)>,
-    /// (URL, resource, method) of each derived request that is not a `GET`.
-    not_get: Vec<(String, String, String)>,
+    /// (URL, request) of each derived request that is not a `GET`.
+    not_get: Vec<(String, Asked)>,
     /// (app, URL, asked by `Open`, derived).
     lines: Vec<(String, String, usize, usize)>,
     apps: usize,
+    /// (app, why) of each app not compared.
+    skipped: Vec<(String, &'static str)>,
 }
 
+fn apps_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps")
+}
+
+/// Every directory under `apps/`, at any depth, that holds an `app.contract`.
 fn apps() -> Vec<PathBuf> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps");
-    let mut apps: Vec<_> = std::fs::read_dir(&root)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .collect();
-    apps.retain(|app| app.join("app.contract").exists());
+    let (mut apps, mut dirs) = (Vec::new(), vec![apps_root()]);
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            }
+        }
+        if dir.join("app.contract").exists() {
+            apps.push(dir);
+        }
+    }
     apps.sort();
     apps
 }
@@ -110,14 +124,22 @@ fn apps() -> Vec<PathBuf> {
 fn compare(apps: &[PathBuf], resolver: Resolver, mutate: fn(&mut LaunchSet)) -> Table {
     let mut table = Table::default();
     for app in apps {
-        let name = app.file_name().unwrap().to_string_lossy().to_string();
+        let name = app.strip_prefix(apps_root()).unwrap_or(app);
+        let name = name.to_string_lossy().to_string();
         let source = app.join("app.contract");
         let Ok(plan) = contract::compile_path(&source) else {
+            table.skipped.push((name, "does not compile"));
             continue;
         };
         let root_declared = (plan.resources.iter())
             .any(|r| r.each.is_empty() && plan.fetch_named(plan.str(r.source)).is_some());
-        if !root_declared || Interim::new(&source, 1).is_err() {
+        let why = match (root_declared, Interim::new(&source, 1).is_ok()) {
+            (false, _) => "no root declared source",
+            (_, false) => "does not open hostless",
+            _ => "",
+        };
+        if !why.is_empty() {
+            table.skipped.push((name, why));
             continue;
         }
         table.apps += 1;
@@ -136,7 +158,7 @@ fn compare(apps: &[PathBuf], resolver: Resolver, mutate: fn(&mut LaunchSet)) -> 
                 .lines
                 .push((name.clone(), url.clone(), real.len(), ours.len()));
             for r in ours.iter().filter(|r| r.3 != "GET") {
-                table.not_get.push((url.clone(), r.0.clone(), r.3.clone()));
+                table.not_get.push((url.clone(), r.clone()));
             }
             let mut unmatched = real;
             for r in ours {
@@ -151,7 +173,7 @@ fn compare(apps: &[PathBuf], resolver: Resolver, mutate: fn(&mut LaunchSet)) -> 
                     .iter()
                     .find(|(n, _)| *n == r.0)
                     .map(|(_, why)| *why);
-                let why = why.unwrap_or("derived, but not resolved here").to_string();
+                let why = why.unwrap_or(UNRESOLVED).to_string();
                 table
                     .missed
                     .push((name.clone(), url.clone(), r.clone(), why));
@@ -161,9 +183,13 @@ fn compare(apps: &[PathBuf], resolver: Resolver, mutate: fn(&mut LaunchSet)) -> 
     table
 }
 
-/// The check: no wrong early request on any app, and the only misses are the ones the
-/// admitted shape excludes by name, over at least six apps with a root declared source and
-/// 18 launch URLs whose `Open` succeeds.
+/// Why a row is missed when the derivation named no reason: it derived the row and `resolve`
+/// withheld it.
+const UNRESOLVED: &str = "derived, but not resolved here";
+
+/// The check: no wrong early request on any app, and every miss a row refused by name, over
+/// at least 32 apps with a root declared source and 109 launch URLs whose `Open` succeeds. An
+/// `Open` that is refused is compared with nothing, so an app may be added with any routes.
 fn holds(table: &Table) -> Result<(), String> {
     if !table.not_get.is_empty() {
         return Err(format!("not a GET: {:#?}", table.not_get));
@@ -174,24 +200,14 @@ fn holds(table: &Table) -> Result<(), String> {
     let mut misses: Vec<_> = (table.missed.iter())
         .map(|(app, _, r, why)| (app.as_str(), r.0.as_str(), why.as_str()))
         .collect();
-    misses.dedup();
-    let expected = [(
-        "navigation-forms",
-        "item",
-        "an argument the launch URL does not name",
-    )];
-    if misses != expected {
+    (misses.sort(), misses.dedup());
+    // A miss is a row the derivation refused by name. A row it derived and `resolve` then
+    // withheld where `Open` asked is a disagreement about the gate.
+    if misses.iter().any(|m| m.2 == UNRESOLVED) {
         return Err(format!("misses: {misses:#?}"));
     }
-    let refused: Vec<_> = (table.refused.iter())
-        .map(|(app, url, _)| (app.as_str(), url.as_str()))
-        .collect();
-    let unrouted = ["apple-images", "apple-list", "apple-tabs", "studio"];
-    if refused != unrouted.map(|app| (app, "/no/such/place")) {
-        return Err(format!("refused: {:#?}", table.refused));
-    }
     match (table.apps, table.lines.len()) {
-        (6.., 18..) => Ok(()),
+        (32.., 109..) => Ok(()),
         (apps, urls) => Err(format!("only {apps} apps and {urls} URLs compared")),
     }
 }
@@ -214,6 +230,21 @@ fn unchanged(_: &mut LaunchSet) {}
 fn launch_rows_equal_what_open_asks_on_every_app() {
     let table = compare(&apps(), resolve, unchanged);
     print(&table);
+    let skipped = |why| table.skipped.iter().filter(|s| s.1 == why).count();
+    let whys = [
+        "does not compile",
+        "no root declared source",
+        "does not open hostless",
+    ];
+    println!(
+        "{} apps, {} URLs compared; skipped {:?}",
+        table.apps,
+        table.lines.len(),
+        whys.map(skipped)
+    );
+    for (app, why) in table.skipped.iter().filter(|s| s.1 != whys[1]) {
+        println!("skipped {app}: {why}");
+    }
     holds(&table).unwrap();
 }
 
@@ -276,25 +307,70 @@ fn launch_seed_another_id_is_refused() {
     refuses(&compare(&notes(), seed, unchanged), "detail", "/notes/7");
 }
 
-/// The seed: `nonGet`'s row, which a derivation that read no method would hold. `Open` asks
-/// it, as a `PATCH`, so the check refuses it for its method and not as a request `Open`
-/// does not make.
-#[test]
-fn launch_seed_a_patch_row_is_refused() {
-    let seed = |set: &mut LaunchSet| {
-        let plan = plan_of(&probe());
-        let row = row_for(&plan, "nonGet", vec![Launch::Literal(Value::str("1"))]);
-        set.rows.push(row);
-    };
+/// The check of a seed that adds `nonGet`'s row, which a derivation that read no method
+/// would hold: it is refused for its method, and each refused request is the one `Open`
+/// makes there, whole, so a row wrong besides its method is not passed as a `PATCH`.
+fn patch_refused(seed: fn(&mut LaunchSet)) -> Result<(), String> {
     let table = compare(&[probe()], resolve, seed);
     let why = holds(&table).expect_err("the seed is refused");
-    assert!(why.starts_with("not a GET"), "{why}");
-    let patches = table
-        .not_get
+    let (plan, source) = (plan_of(&probe()), probe().join("app.contract"));
+    for (url, r) in &table.not_get {
+        match opened(&plan, &source, url)?.contains(r) {
+            true => {}
+            false => return Err(format!("{url}: Open does not ask {r:?}")),
+        }
+    }
+    match (
+        why.starts_with("not a GET"),
+        table.not_get.iter().any(|(u, _)| u == "/"),
+    ) {
+        (true, true) => Ok(()),
+        _ => Err(why),
+    }
+}
+
+#[test]
+fn launch_seed_a_patch_row_is_refused() {
+    patch_refused(|set| {
+        let row = row_for(
+            &plan_of(&probe()),
+            "nonGet",
+            vec![Launch::Literal(Value::str("1"))],
+        );
+        set.rows.push(row);
+    })
+    .unwrap();
+    // The seed with another argument: not the request `Open` makes.
+    let why = patch_refused(|set| {
+        let row = row_for(
+            &plan_of(&probe()),
+            "nonGet",
+            vec![Launch::Literal(Value::str("2"))],
+        );
+        set.rows.push(row);
+    })
+    .unwrap_err();
+    assert!(why.contains("patched/2"), "{why}");
+}
+
+/// `templated` asks `read("7")`, whose header `X-Item` is `{id}`: it derives no row, by name.
+/// The seed is the row a derivation without that refusal would hold, which sends the header
+/// unfilled.
+#[test]
+fn launch_seed_a_templated_header_row_is_refused() {
+    let seed = |set: &mut LaunchSet| {
+        let id = vec![Launch::Literal(Value::str("7"))];
+        let mut row = row_for(&plan_of(&probe()), "templated", id);
+        row.headers.insert(0, ("X-Item".into(), "{id}".into()));
+        set.rows.push(row);
+    };
+    refuses(&compare(&[probe()], resolve, seed), "templated", "/");
+    let (plan, source) = (plan_of(&probe()), probe().join("app.contract"));
+    let sent = ("X-Item".to_string(), "7".to_string());
+    let real = opened(&plan, &source, "/").unwrap();
+    assert!(real
         .iter()
-        .filter(|(_, r, m)| r == "nonGet" && m == "PATCH");
-    assert_eq!(patches.count(), table.not_get.len());
-    assert!(table.not_get.iter().any(|(url, _, _)| url == "/"));
+        .any(|r| r.0 == "templated" && r.5.contains(&sent)));
 }
 
 #[test]
@@ -327,6 +403,7 @@ fn launch_refusals_are_named_and_the_admitted_row_is_asked() {
             ("nonGet", "not a GET"),
             ("withBody", "not a GET"),
             ("secret", "names a secret"),
+            ("templated", "a templated header"),
             ("stateGate", "reads state"),
             ("reply", "reads a reply"),
             ("clock", "reads the clock"),
@@ -350,7 +427,11 @@ fn launch_refusals_are_named_and_the_admitted_row_is_asked() {
         .collect();
     assert!(matches!(
         refused[..],
-        [("/items/7", _), ("/items/a%20b%26%C3%A9~", _)]
+        [
+            ("/items/7", _),
+            ("/items/a%20b%26%C3%A9~", _),
+            ("/items/item", _)
+        ]
     ));
     assert!(refused.iter().all(|(_, why)| why.contains("non-finite")));
     let asked = |r: &(String, String, Asked, String)| r.2 .0 == "ok";
@@ -387,7 +468,9 @@ fn compared(a: &Value, b: &Value, op: exact_plan::Opcode) -> Plan {
     let router = builder.record("Router", &[("tab", string)]);
     let nav = builder.slot("nav", router, unit);
     builder.set_router(nav);
-    builder.route("item", "/items/:id", None, false, false);
+    let home = builder.route("home", "/", None, false, false);
+    builder.route("item", "/items/:id", Some(home), false, false);
+    builder.route("notfound", "", None, false, true);
     let seven = builder.str("7");
     let mut code = Asm::new();
     for v in [a, b] {
@@ -409,10 +492,12 @@ fn compared(a: &Value, b: &Value, op: exact_plan::Opcode) -> Plan {
     builder.finish().unwrap()
 }
 
-/// A gate `a == b` or `a != b` over each pair of operands the reader admits derives no row,
-/// by name, exactly when the machine traps comparing the two.
-#[test]
-fn launch_equality_admits_the_pairs_the_machine_compares() {
+/// The check of the matrix: a gate `a == b` or `a != b` over each pair of operands the reader
+/// admits derives no row, by name, exactly when the machine traps comparing the two; and the
+/// row it derives resolves at each item exactly when the machine's comparison of the two
+/// there gives the gate true. `mutate` stands in for the derivation's gate.
+fn matrix(mutate: fn(&mut LaunchRow)) -> Result<(), String> {
+    use exact_runner::compare::equal;
     let forms = [
         Value::Bool(true),
         Value::Number(7.0),
@@ -420,19 +505,78 @@ fn launch_equality_admits_the_pairs_the_machine_compares() {
         Value::str("param"),
         Value::str("route"),
     ];
+    let mut compared_rows = 0;
     for (a, b) in forms.iter().flat_map(|a| forms.iter().map(move |b| (a, b))) {
         for op in [exact_plan::Opcode::Eq, exact_plan::Opcode::Ne] {
-            let set = LaunchSet::<String>::derive(&compared(a, b, op));
-            let traps = exact_runner::compare::equal(a, b).is_none();
+            let plan = compared(a, b, op);
+            let mut set = LaunchSet::<String>::derive(&plan);
+            let traps = equal(a, b).is_none();
             let why: Vec<_> = set.refused.iter().map(|(_, why)| *why).collect();
             let refused = why == ["compares values of different kinds"];
             let row = !set.rows.is_empty();
-            assert!(
-                (refused, row) == (traps, row && !traps),
-                "{a:?} {op:?} {b:?}: {why:?}"
-            );
+            if (refused, row) != (traps, row && !traps) {
+                return Err(format!("{a:?} {op:?} {b:?}: {why:?}"));
+            }
+            for row in &mut set.rows {
+                mutate(row);
+                compared_rows += 1;
+                for id in ["7", "item", "x"] {
+                    let at = |v: &Value| match v.as_str() {
+                        Some("param") => Value::str(id),
+                        Some("route") => Value::str("item"),
+                        _ => v.clone(),
+                    };
+                    let holds =
+                        equal(&at(a), &at(b)).map(|eq| eq == (op == exact_plan::Opcode::Eq));
+                    let url = format!("/items/{id}");
+                    if Some(resolve(&plan, row, &url).is_some()) != holds {
+                        return Err(format!("{a:?} {op:?} {b:?} at {url}: {holds:?}"));
+                    }
+                }
+            }
         }
     }
+    // 11 pairs of one kind, both ways, less the 3 that fold to false.
+    match compared_rows {
+        19.. => Ok(()),
+        n => Err(format!("only {n} rows compared")),
+    }
+}
+
+#[test]
+fn launch_equality_admits_the_pairs_the_machine_compares() {
+    matrix(|_| {}).unwrap();
+    // The seed: `param != route` folded to true.
+    let why = matrix(|row| {
+        let ne = |a, b| Launch::Not(Box::new(Launch::Eq(Box::new(a), Box::new(b))));
+        if row.gate == ne(Launch::Param(0), Launch::RouteName) {
+            row.gate = Launch::Literal(Value::Bool(true));
+        }
+    })
+    .unwrap_err();
+    assert!(why.ends_with("at /items/item: Some(false)"), "{why}");
+}
+
+fn names() -> PathBuf {
+    probe().join("names")
+}
+
+/// `same` asks unless the item's id is its route's name: at `/items/item` `Open` skips it, and
+/// so does its row. The seed is the row with that comparison folded to true.
+#[test]
+fn launch_a_parameter_equal_to_the_route_name_is_skipped() {
+    let table = compare(&[names()], resolve, unchanged);
+    assert!(
+        table.wrong.is_empty() && table.missed.is_empty(),
+        "{table:#?}"
+    );
+    let line = |url: &str| table.lines.iter().find(|l| l.1 == url).map(|l| (l.2, l.3));
+    assert_eq!(
+        (line("/items/item"), line("/items/7")),
+        (Some((0, 0)), Some((1, 1)))
+    );
+    let seed = |set: &mut LaunchSet| set.rows[0].gate = Launch::Literal(Value::Bool(true));
+    refuses(&compare(&[names()], resolve, seed), "same", "/items/item");
 }
 
 #[test]

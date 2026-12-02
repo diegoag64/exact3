@@ -4,7 +4,10 @@
 //! one. Every item is generic or `#[inline]`, so a product that never derives a set compiles
 //! none of it.
 
-use crate::{bytes::Reader, Opcode as O, Operand, Plan, Stdlib, StrId, Value};
+use crate::{
+    bytes::Reader, FetchesRow, Opcode as O, Operand, Plan, Stdlib, StrId, ThemeRow, Value,
+};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What a launch URL decides: a literal, the top route entry's name or one of its path
 /// parameters, or a test over those.
@@ -55,13 +58,80 @@ pub struct LaunchSet<S = String> {
     pub rows: Vec<LaunchRow<S>>,
     /// Each resource that derives no row, and why.
     pub refused: Vec<(S, &'static str)>,
-    /// The cost law's count: resources visited, instructions read, term nodes built and
-    /// declared sources read.
-    pub visits: [u32; 4],
+    /// The cost law's count: resources visited, instructions read, term nodes built,
+    /// declared sources' names, headers and Forma tokens' names read, and rows built.
+    pub visits: [u32; 7],
 }
 
 /// The most rows a set holds: a plan that would derive more derives none.
 pub const LAUNCH_ROWS: usize = 8;
+
+/// The plan as the derivation reads it. Each declared source's name, each header and each
+/// Forma token's name is read here and counted as it is read, so a scan added to the
+/// derivation is counted.
+pub struct Reads<'p> {
+    /// The plan.
+    pub plan: &'p Plan,
+    visits: [u32; 7],
+}
+
+impl<'p> Reads<'p> {
+    /// The name of `f`'s source.
+    #[inline]
+    pub fn source(&mut self, f: &FetchesRow) -> &'p str {
+        self.visits[3] += 1;
+        self.plan.str(self.plan.sources[f.source.0 as usize].name)
+    }
+
+    /// `f`'s headers, each as `(name, value)`.
+    #[inline]
+    pub fn headers(&mut self, f: &FetchesRow) -> Vec<(&'p str, &'p str)> {
+        self.visits[4] += f.headers.len;
+        self.plan.fetch_parts(f.headers).collect()
+    }
+
+    /// The name of token `t`.
+    #[inline]
+    pub fn token(&mut self, t: &ThemeRow) -> StrId {
+        self.visits[5] += 1;
+        t.name
+    }
+}
+
+/// How the derivation finds a resource's declared source and tells a Forma token's name.
+pub trait Lookup<'p> {
+    /// The declared row `Open` asks source `name` by: the first of that name.
+    fn source(&mut self, reads: &mut Reads<'p>, name: &str) -> Option<&'p FetchesRow>;
+    /// Whether `s` names a Forma token.
+    fn token(&mut self, reads: &mut Reads<'p>, s: StrId) -> bool;
+}
+
+/// Each declared source by name and each Forma token's name, each read once.
+pub struct Index<'p>(BTreeMap<&'p str, &'p FetchesRow>, BTreeSet<StrId>);
+
+impl<'p> Index<'p> {
+    /// The index of the plan `reads` reads.
+    #[inline]
+    pub fn new(reads: &mut Reads<'p>) -> Self {
+        let (plan, mut sources) = (reads.plan, BTreeMap::new());
+        for f in &plan.fetches {
+            sources.entry(reads.source(f)).or_insert(f);
+        }
+        Self(sources, plan.theme.iter().map(|t| reads.token(t)).collect())
+    }
+}
+
+impl<'p> Lookup<'p> for Index<'p> {
+    #[inline]
+    fn source(&mut self, _: &mut Reads<'p>, name: &str) -> Option<&'p FetchesRow> {
+        self.0.get(name).copied()
+    }
+
+    #[inline]
+    fn token(&mut self, _: &mut Reads<'p>, s: StrId) -> bool {
+        self.1.contains(&s)
+    }
+}
 
 /// A value while a gate or an argument is read. The top entry's fields are at the places
 /// the runner checks its router against (`id, name, url, tab, params, fragment`).
@@ -76,22 +146,21 @@ enum Abs<V = Value> {
 impl<S: for<'a> From<&'a str>> LaunchSet<S> {
     /// The launch set of `plan`, in one pass over its resources.
     pub fn derive(plan: &Plan) -> Self {
-        let mut set = Self {
-            rows: Vec::new(),
-            refused: Vec::new(),
-            visits: [0; 4],
+        Self::derive_by(plan, Index::new)
+    }
+
+    /// The launch set of `plan`, finding sources and tokens through the lookup `lookup` makes.
+    pub fn derive_by<'p, L: Lookup<'p>>(
+        plan: &'p Plan,
+        lookup: impl FnOnce(&mut Reads<'p>) -> L,
+    ) -> Self {
+        let (mut rows, mut refused, mut over) = (Vec::new(), Vec::new(), Vec::new());
+        let mut reads = Reads {
+            plan,
+            visits: [0; 7],
         };
-        let (mut asks, mut placeholder) = (
-            std::collections::BTreeMap::new(),
-            vec![false; plan.resources.len()],
-        );
-        // Each declared source by name, read once; the first of a name is the one `Open` asks.
-        let mut fetches = std::collections::BTreeMap::new();
-        for f in &plan.fetches {
-            set.visits[3] += 1;
-            let name = plan.str(plan.sources[f.source.0 as usize].name);
-            fetches.entry(name).or_insert(f);
-        }
+        let mut lookup = lookup(&mut reads);
+        let (mut asks, mut placeholder) = (BTreeMap::new(), vec![false; plan.resources.len()]);
         for r in &plan.resources {
             *asks.entry(r.source).or_insert(0) += 1;
             if let Some(p) = r.placeholder {
@@ -99,63 +168,76 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
             }
         }
         for (r, placeholder) in plan.resources.iter().zip(placeholder) {
-            set.visits[0] += 1;
-            set.visits[3] += 1;
-            let (name, fetch) = (plan.str(r.name), fetches.get(plan.str(r.source)).copied());
-            let parts = fetch.map_or(Vec::new(), |f| plan.fetch_parts(f.headers).collect());
+            reads.visits[0] += 1;
+            let name = plan.str(r.name);
+            let fetch = lookup.source(&mut reads, plan.str(r.source));
             let why = match fetch {
                 _ if !r.each.is_empty() || placeholder => "not a root resource",
                 _ if r.initial.len > 0 => "answered at build",
                 None => "not a declared source",
                 Some(f) if plan.str(f.method) != "GET" => "not a GET",
                 Some(f) if !plan.str(f.body).is_empty() => "sends a body",
-                _ if parts.iter().any(|(_, v)| v.contains("{secret:")) => "names a secret",
-                _ if parts.iter().any(|(_, v)| v.contains('{')) => "a templated header",
                 _ if asks[&r.source] > 1 => "another resource asks its source",
-                Some(f) => match read::<S>(plan, r, &mut set.visits) {
-                    Err(why) => why,
-                    Ok((gate, args)) => {
-                        let text = |id| S::from(plan.str(id));
-                        let names = plan.fetch_parts(f.params).map(|(n, _)| S::from(n));
-                        let accept = parts.iter().any(|(n, _)| n.eq_ignore_ascii_case("accept"));
-                        let default = (!accept).then_some(("Accept", "application/json"));
-                        set.rows.push(LaunchRow {
-                            resource: name.into(),
-                            source: text(r.source),
-                            method: text(f.method),
-                            url: text(f.url),
-                            origin: text(f.origin),
-                            headers: (parts.into_iter().chain(default))
-                                .map(|(n, v)| (n.into(), v.into()))
-                                .collect(),
-                            gate,
-                            args: names.zip(args).collect(),
-                        });
-                        continue;
+                Some(f) => match (reads.headers(f), &mut lookup) {
+                    (parts, _) if parts.iter().any(|(_, v)| v.contains("{secret:")) => {
+                        "names a secret"
                     }
+                    (parts, _) if parts.iter().any(|(_, v)| v.contains('{')) => {
+                        "a templated header"
+                    }
+                    (parts, lookup) => match read(r, (&mut reads, lookup)) {
+                        Err(why) => why,
+                        // The ninth row discards the set; none is built past it.
+                        Ok(_) if rows.len() == LAUNCH_ROWS || !over.is_empty() => {
+                            over.extend(rows.drain(..).map(|row: LaunchRow<S>| row.resource));
+                            over.push(name.into());
+                            continue;
+                        }
+                        Ok((gate, args)) => {
+                            let text = |id| S::from(plan.str(id));
+                            let names = plan.fetch_parts(f.params).map(|(n, _)| S::from(n));
+                            let accept =
+                                parts.iter().any(|(n, _)| n.eq_ignore_ascii_case("accept"));
+                            let default = (!accept).then_some(("Accept", "application/json"));
+                            reads.visits[6] += 1;
+                            rows.push(LaunchRow {
+                                resource: name.into(),
+                                source: text(r.source),
+                                method: text(f.method),
+                                url: text(f.url),
+                                origin: text(f.origin),
+                                headers: (parts.into_iter().chain(default))
+                                    .map(|(n, v)| (n.into(), v.into()))
+                                    .collect(),
+                                gate,
+                                args: names.zip(args).collect(),
+                            });
+                            continue;
+                        }
+                    },
                 },
             };
-            set.refused.push((name.into(), why));
+            refused.push((name.into(), why));
         }
-        if set.rows.len() > LAUNCH_ROWS {
-            let over = std::mem::take(&mut set.rows).into_iter();
-            set.refused
-                .extend(over.map(|row| (row.resource, "over the launch set's cap")));
+        refused.extend(over.into_iter().map(|n| (n, "over the launch set's cap")));
+        let visits = reads.visits;
+        Self {
+            rows,
+            refused,
+            visits,
         }
-        set
     }
 }
 
 /// A root resource's gate and arguments as what the launch URL decides.
-fn read<S>(
-    plan: &Plan,
+fn read<'p, L: Lookup<'p>>(
     r: &crate::ResourcesRow,
-    visits: &mut [u32; 4],
+    (reads, lookup): (&mut Reads<'p>, &mut L),
 ) -> Result<(Launch, Vec<Launch>), &'static str> {
     // Each resource's reading is bounded, so a fork per branch stays linear in its code, and
     // a local read twice per application cannot double its term past 256 nodes.
-    let limit = [visits[1] + 1024, visits[2] + 256];
-    let mut read = |code| match body::<S>(plan, code, 0, vec![], vec![], (visits, limit))? {
+    let (plan, limit) = (reads.plan, [reads.visits[1] + 1024, reads.visits[2] + 256]);
+    let mut read = |code| match body(code, 0, vec![], vec![], (reads, &mut *lookup, limit))? {
         Abs::Term(t) => Ok(t),
         _ => Err("computed"),
     };
@@ -179,18 +261,17 @@ fn read<S>(
 
 /// The value of `code` from `pc`, given its stack and locals; a branch on what the launch URL
 /// decides reads both ways. Anything else refuses, named.
-fn body<S>(
-    plan: &Plan,
+fn body<'p, L: Lookup<'p>>(
     code: crate::Code,
     mut pc: usize,
     mut stack: Vec<Abs>,
     mut locals: Vec<Abs>,
-    (visits, limit): (&mut [u32; 4], [u32; 2]),
+    (reads, lookup, limit): (&mut Reads<'p>, &mut L, [u32; 2]),
 ) -> Result<Abs, &'static str> {
-    let bytes = plan.code(code);
+    let (plan, bytes) = (reads.plan, reads.plan.code(code));
     loop {
-        visits[1] += 1;
-        if visits[1] > limit[0] {
+        reads.visits[1] += 1;
+        if reads.visits[1] > limit[0] {
             return Err("computed");
         }
         let mut r = Reader::new(&bytes[pc..]);
@@ -210,20 +291,19 @@ fn body<S>(
         let pushed = match (op, op.operands()) {
             (O::Number, _) => literal(Value::Number(f64::from_bits(n))),
             (O::Bool, _) => literal(Value::Bool(n != 0)),
-            (O::Str, _) if plan.theme.iter().any(|t| t.name == StrId(n as u32)) => {
+            (O::Str, _) if lookup.token(reads, StrId(n as u32)) => {
                 return Err("reads a Forma token")
             }
             (O::Str, _) => literal(Value::str(plan.str(StrId(n as u32)))),
             (O::LoadSlot, _) if plan.router.is_some_and(|s| u64::from(s.0) == n) => Abs::Router,
             (O::LoadSlot, _) => return Err("reads state"),
             (_, [Operand::Idx("resources" | "mutations")]) => return Err("reads a reply"),
-            (O::LoadDerive, _) if plan.derives[n as usize].owner.is_none() => body::<S>(
-                plan,
+            (O::LoadDerive, _) if plan.derives[n as usize].owner.is_none() => body(
                 plan.derives[n as usize].body,
                 0,
                 vec![],
                 vec![],
-                (visits, limit),
+                (reads, lookup, limit),
             )?,
             (O::LoadParam | O::LoadItem | O::LoadBound | O::LoadIndex | O::LoadDerive, _) => {
                 return Err("reads below the root")
@@ -282,18 +362,18 @@ fn body<S>(
                 }
                 c => {
                     let copied = stack.iter().chain(&locals).map(nodes).sum();
-                    built(visits, limit, copied)?;
-                    let yes = body::<S>(
-                        plan,
+                    built(&mut reads.visits, limit, copied)?;
+                    let yes = body(
                         code,
                         pc,
                         stack.clone(),
                         locals.clone(),
-                        (visits, limit),
+                        (reads, lookup, limit),
                     )?;
-                    let no = body::<S>(plan, code, n as usize, stack, locals, (visits, limit))?;
+                    let no = body(code, n as usize, stack, locals, (reads, lookup, limit))?;
                     return match (yes, no) {
                         (Abs::Term(a), Abs::Term(b)) => {
+                            built(&mut reads.visits, limit, 1)?;
                             Ok(Abs::Term(Launch::If(Box::new(c), Box::new(a), Box::new(b))))
                         }
                         _ => Err("computed"),
@@ -303,22 +383,22 @@ fn body<S>(
             (O::Return, _) => return stack.pop().ok_or("computed"),
             _ => return Err("computed"),
         };
-        built(
-            visits,
-            limit,
-            if op == O::LoadLocal {
-                nodes(&pushed)
-            } else {
-                1
-            },
-        )?;
+        // The term nodes this step made: a copy of a local's, a `!=`'s `Eq` and `Not`, and one
+        // for any other term; a derive's were counted as its body made them.
+        let made = match (op, &pushed) {
+            (O::LoadLocal, a) => nodes(a),
+            (O::LoadDerive, _) | (_, Abs::Router | Abs::Entry | Abs::Params) => 0,
+            (O::Ne, _) => 2,
+            _ => 1,
+        };
+        built(&mut reads.visits, limit, made)?;
         stack.push(pushed);
     }
 }
 
 /// Counts `n` term nodes built, refusing a row past its bound.
 #[inline]
-fn built(visits: &mut [u32; 4], limit: [u32; 2], n: u32) -> Result<(), &'static str> {
+fn built(visits: &mut [u32; 7], limit: [u32; 2], n: u32) -> Result<(), &'static str> {
     visits[2] += n;
     match visits[2] > limit[1] {
         true => Err("too large a term"),
@@ -338,7 +418,7 @@ fn nodes<V>(a: &Abs<V>) -> u32 {
     }
     match a {
         Abs::Term(t) => count(t),
-        _ => 1,
+        _ => 0,
     }
 }
 

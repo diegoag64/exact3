@@ -28,6 +28,10 @@ source keyed() as shape Item
   url "https://x.example/keyed"
   header "Authorization" "Bearer {secret:api.token}"
 
+source read(id: string) as shape Item
+  url "https://x.example/read/{id}"
+  header "X-Item" "{id}"
+
 source gated() as shape Item
   url "https://x.example/gated"
 
@@ -63,6 +67,7 @@ component App
   resource nonGet = patched("1") as shape Item else empty()
   resource withBody = posted("1") as shape Item else empty()
   resource secret = keyed() as shape Item else empty()
+  resource templated = read("7") as shape Item else empty()
   resource stateGate = gated() when flag as shape Item else empty()
   resource reply = echo(ok.title) as shape Item else empty()
   resource clock = timed(performanceNow()) as shape Item else empty()
