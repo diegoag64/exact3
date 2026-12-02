@@ -412,6 +412,20 @@ fn the_successors_first_append_writes_the_previous_floor_before_its_barrier() {
     let mut h = host.create(root.path(), 0, 1).unwrap();
     let put = |n| Batch::new([Operation::Put(vec![n], vec![n; 50])]).unwrap();
     h.commit(&put(1), Durability::Strict).unwrap();
+    let Disk::Two(volume) = &h.disk else {
+        unreachable!()
+    };
+    let (session, expected_at, logical, log_ino) = {
+        let v = volume.borrow();
+        let log = v.log(v.live_file()).unwrap();
+        let path = &v.files[&v.live_file()].path;
+        (
+            log.ids.session,
+            log.synced,
+            v.live_seg().unwrap().logical,
+            fs::metadata(path).unwrap().ino(),
+        )
+    };
     drop(h);
     super::clean_tests::take(&host);
     let (mut h, epoch) = host.open_next(root.path()).unwrap();
@@ -424,12 +438,20 @@ fn the_successors_first_append_writes_the_previous_floor_before_its_barrier() {
         .iter()
         .enumerate()
         .find_map(|(i, op)| match op {
-            NativeOp::Write(ino, _, bytes)
+            NativeOp::Write(ino, offset, bytes)
                 if bytes.starts_with(b"ExFloor2")
                     && bytes
                         .get(super::UNIT..)
                         .is_some_and(|copy| copy.starts_with(b"ExFloor2")) =>
             {
+                assert_eq!((*ino, *offset as u64), (log_ino, expected_at));
+                for frame in [bytes.as_slice(), &bytes[super::UNIT..]] {
+                    let field = |at| u64::from_le_bytes(frame[at..at + 8].try_into().unwrap());
+                    assert_eq!(
+                        (field(32), field(40), field(48)),
+                        (session, expected_at, logical)
+                    );
+                }
                 Some((i, *ino))
             }
             _ => None,

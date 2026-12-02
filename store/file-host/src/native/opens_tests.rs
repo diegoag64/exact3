@@ -921,6 +921,8 @@ fn an_open_over_a_root_with_no_head_is_not_clean() {
 
 #[path = "next_tests.rs"]
 mod next_tests;
+#[path = "stopped_tests.rs"]
+mod stopped_tests;
 /// Reproduce an equal generator draw after the log has been decoded.
 fn repeated_session(
     host: &NativeDirectory,
