@@ -320,6 +320,7 @@ used	resource.sources	20
 used	resources.args	34
 used	resources.each	3
 used	resources.gate	18
+used	resources.keep	2
 used	resources.placeholder_value	47
 used	routes.activate.inferred	152
 used	routes.navigation-effect	77
