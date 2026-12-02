@@ -29,19 +29,16 @@
 //! - Each start leaks its catalog (a few hundred bytes), because `Start`'s schema is `'static`.
 
 use super::*;
-use exact_collection_api::origin::StoreWhy;
 use exact_collection_api::Descriptor;
-use exact_collection_door::{
-    CollectionOp, CollectionReply, CollectionWork, Collections, EditDelivery, EditReply,
-    OriginRefusal, ReplaceRefusal,
-};
+use exact_collection_door::{CollectionReply, CollectionWork, Collections};
 use exact_engine_api::{
     Acknowledgement, Answered, CapabilityInfo, Question, Refusal, Revision, Ticket, Turn, Viewport,
     Work,
 };
 use exact_engine_origin::{Collecting, CollectionCapability, Origin};
 use exact_engine_origin_development::Development;
-use exact_partition_writer::{Answer, NotPosted, Posted, Report, Start, Worker};
+use exact_origin_start::{Launched, Progress, StartRefused, Started, Why};
+use exact_partition_writer::{NotPosted, Posted, Worker};
 use exact_plan::collection::CollectionPlan;
 use exact_runner::runner::Draws;
 use exact_store_api::Refusal as ByteRefusal;
@@ -51,7 +48,8 @@ use exact_store_file_host::{collection_partition, NativeDirectory};
 pub(crate) const NO_REMAKE: &str =
     "an app with an origin collection does not reload in place yet; restart the session";
 
-/// How long the start waits for the writer's launch: a bound that only ends a hung start.
+/// How long the start waits for each of the writer's reports: a bound that only ends a
+/// hung start.
 const LAUNCH: Duration = Duration::from_secs(120);
 
 /// How long the session's end waits for the writer to answer what was posted.
@@ -71,14 +69,12 @@ pub(crate) trait Door {
     /// the next launch does no recovery ([`Worker::close`]).
     fn close(&self) -> Result<usize, exact_partition_writer::Refused>;
     /// The writer's answers, and the session's wake for them, for a check's door that
-    /// answers a post itself, and the hold that keeps the writer's own answers from the
-    /// session while it is set.
+    /// answers a post itself.
     #[cfg(test)]
     fn answers(
         &self,
-        _: mpsc::Sender<Report<CollectionCapability>>,
+        _: mpsc::Sender<exact_partition_writer::Report<CollectionCapability>>,
         _: Box<dyn Fn() + Send>,
-        _: Held,
     ) {
     }
     /// How long the session's end waits: [`END`], or a check's shorter wait.
@@ -111,9 +107,74 @@ impl Door for Worker<CollectionCapability> {
     }
 }
 
-/// The writer's answers a check's door holds back from the session while it is set.
-#[cfg(test)]
-pub(crate) type Held = std::sync::Arc<std::sync::Mutex<Option<Vec<Report<CollectionCapability>>>>>;
+/// The session's door as the start's.
+pub(crate) struct Posts<D>(D);
+
+impl<D: Door> exact_origin_start::Door<CollectionCapability> for Posts<D> {
+    fn post(
+        &self,
+        work: Posted<CollectionCapability>,
+    ) -> Result<(), Box<NotPosted<CollectionCapability>>> {
+        Door::post(&self.0, work)
+    }
+    fn pumped(&self) {
+        Door::pumped(&self.0)
+    }
+    fn close(&self) -> Result<usize, exact_partition_writer::Refused> {
+        Door::close(&self.0)
+    }
+}
+
+/// The origin engine as the start drives it; it reads as the engine itself.
+pub(crate) struct Opened(Collecting);
+
+impl std::ops::Deref for Opened {
+    type Target = Collecting;
+    fn deref(&self) -> &Collecting {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Opened {
+    fn deref_mut(&mut self) -> &mut Collecting {
+        &mut self.0
+    }
+}
+
+impl exact_origin_start::Collection for Opened {
+    type Capability = CollectionCapability;
+    fn opening(&mut self) -> Option<CollectionWork<CollectionCapability>> {
+        self.0.opening()
+    }
+    fn take_collection_work(&mut self) -> Vec<CollectionWork<CollectionCapability>> {
+        Collections::take_collection_work(&mut self.0)
+    }
+    fn deliver_collection(
+        &mut self,
+        capability: &CollectionCapability,
+        reply: CollectionReply,
+    ) -> Verdict {
+        Collections::deliver_collection(&mut self.0, capability, reply)
+    }
+    fn close_served(&mut self) {
+        self.0.close_served()
+    }
+    fn unsaved(&self) -> usize {
+        self.0.unsaved()
+    }
+    fn unconfirmed(&self) -> usize {
+        self.0.unconfirmed()
+    }
+    fn rollbacks_owed(&self) -> usize {
+        self.0.rollbacks_owed()
+    }
+    fn unstored_replies(&self) -> usize {
+        self.0.unstored_replies()
+    }
+    fn unshown_refusals(&self) -> usize {
+        self.0.unshown_refusals()
+    }
+}
 
 /// The app's engine without the collection port, or why not: `None` when the ordinary
 /// compile refuses only for want of the port.
@@ -153,23 +214,27 @@ pub(crate) fn start_with<D: Door>(
     }
 }
 
-/// The engine of an origin session: `Collecting`, the door its work is posted to, and the
-/// answers the writer queued. The engine drops first, then the door: a writer is dropped
-/// only together with the engine whose capabilities it holds.
+/// The engine of an origin session: the started collection, which it dereferences to (the
+/// engine, the door its work is posted to and the answers the writer queued), and the end's
+/// wait. The engine drops first, then the door: a writer is dropped only together with the
+/// engine whose capabilities it holds.
 pub(crate) struct Collected<D: Door = Worker<CollectionCapability>> {
-    engine: Collecting,
-    door: D,
-    reports: mpsc::Receiver<Report<CollectionCapability>>,
-    /// Posted and not yet answered.
-    pub(crate) outstanding: usize,
+    started: Started<Opened, Posts<D>>,
     /// How long the end waits for the writer: [`END`]; a check's door may shorten it.
     wait: Duration,
-    /// The end ran: nothing is left to wait for.
-    ended: bool,
-    /// Edits refused by the writer, or given back by it, so far.
-    pub(crate) refused: usize,
-    /// Served replaces refused by the writer, or given back by it, so far.
-    replies_refused: usize,
+}
+
+impl<D: Door> std::ops::Deref for Collected<D> {
+    type Target = Started<Opened, Posts<D>>;
+    fn deref(&self) -> &Self::Target {
+        &self.started
+    }
+}
+
+impl<D: Door> std::ops::DerefMut for Collected<D> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.started
+    }
 }
 
 /// Start the writer and wait, on the session's inbox, for its launch. The session's loop
@@ -193,7 +258,8 @@ pub(super) fn collection_directory(app_id: &str, name: &str) -> impl FnOnce() ->
     move || NativeDirectory::new(partition, Default::default())
 }
 
-/// [`launch`] of the app as `compiled`.
+/// [`launch`] of the app as `compiled`: the shared start, pumped on each of the writer's
+/// wakes until it answers, its writer joined on this thread when it is dropped.
 pub(crate) fn launch_compiled<D: Door>(
     inbox: &mpsc::Receiver<Msg>,
     tell: mpsc::Sender<Msg>,
@@ -235,101 +301,110 @@ pub(crate) fn launch_compiled<D: Door>(
             path.display()
         )
     };
-    let refused = |why: exact_partition_writer::Refused| {
-        let reason = match why {
-            exact_partition_writer::Refused::Store(ByteRefusal::DifferentStoreKind { found }) => {
-                format!(
-                    "the directory holds {found}. This build keeps collections in Exact's store. \
-                     Move or remove the directory to start with no development rows."
-                )
-            }
-            exact_partition_writer::Refused::Store(ByteRefusal::DifferentPartition) => format!(
-                "its rows were written under another app id or collection name than \
-                 `{app_id}` / `{name}`. To open them, restore the id and name they were written \
-                 under. To start with no development rows, move the directory aside."
-            ),
-            exact_partition_writer::Refused::Store(ByteRefusal::Busy) => {
-                "another session holds the directory open. End that session before opening it here."
-                    .to_owned()
-            }
-            _ => why.to_string(),
-        };
-        cannot_open(&reason)
-    };
-    let start = Start {
-        directory: collection_directory(&app_id, &name),
-        path: path.clone(),
-        schema: D::schema(&compiled.plan, &app_id)?,
-        app_id: app_id.clone(),
-        name: name.clone(),
-    };
     if path.is_file() {
         return Err(cannot_open("the data path is a file. Provide a directory."));
     }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| cannot_open(&error.to_string()))?;
     }
-    let (send, reports) = mpsc::channel();
     #[cfg(test)]
-    let (answers, held) = ((send.clone(), tell.clone()), Held::default());
-    #[cfg(test)]
-    let holding = held.clone();
-    let reply = move |report| {
-        #[cfg(test)]
-        if let Some(kept) = holding.lock().unwrap().as_mut() {
-            return kept.push(report);
-        }
-        drop(send.send(report))
-    };
+    let told = tell.clone();
     let wake = move || drop(tell.send(Msg::Collected));
-    let worker = Worker::start(start, reply, wake).map_err(refused)?;
-    let reported = || loop {
-        match inbox.recv_timeout(LAUNCH) {
-            Ok(Msg::Collected) => worker.pumped(),
+    let envelope = compiled.envelope.clone();
+    let identity = identity(app);
+    let open = move |launched: Launched| {
+        let origin = Origin {
+            app_id: launched.app_id,
+            epoch: launched.epoch,
+            draws: Draws::Live(Box::new(draw)),
+        };
+        Collecting::compiled(&compiled, identity, origin).map(Opened)
+    };
+    let refused = |why| rendered(app, &app_id, why);
+    let directory = collection_directory(&app_id, &name);
+    let starting = exact_origin_start::start(
+        &envelope,
+        path.clone(),
+        directory,
+        D::schema,
+        LAUNCH,
+        wake,
+        open,
+    );
+    let mut starting = starting.map_err(refused)?.joining();
+    let started = loop {
+        let left = starting
+            .deadline()
+            .saturating_duration_since(Instant::now());
+        match inbox.recv_timeout(left) {
+            Ok(Msg::Collected) | Err(mpsc::RecvTimeoutError::Timeout) => {}
             Ok(_) => continue,
-            Err(_) => return Err(format!("the collection `{name}`'s writer did not launch")),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(format!("the collection `{name}`'s writer did not launch"))
+            }
         }
-        if let Ok(report) = reports.try_recv() {
-            return Ok(report);
-        }
+        starting = match starting.pump() {
+            Progress::Waiting(starting) => starting,
+            Progress::Ready(started) => break started,
+            Progress::Refused(why) => return Err(refused(why)),
+        };
     };
-    let epoch = match reported()? {
-        Report::Launched(Ok(epoch)) => epoch,
-        Report::Launched(Err(why)) => return Err(refused(why)),
-        Report::Answered(_) => unreachable!("an answer before the launch"),
-    };
-    let origin = Origin {
-        app_id: app_id.clone(),
-        epoch,
-        draws: Draws::Live(Box::new(draw)),
-    };
-    let mut engine = Collecting::compiled(&compiled, identity(app), origin)?;
-    // The start opens the collection once, so a store that refuses it refuses the start
-    // and nothing is shown; the session's door opens it again when the app opens.
-    let opening = engine.opening().expect("an engine not yet opened");
-    if let Err(not) = worker.post(Posted::Origin(opening)) {
-        return Err(refused(not.why));
+    let started = started.with_door(|writer| Posts(door(writer.into_worker())));
+    let mut engine = Collected { started, wait: END };
+    #[cfg(test)]
+    {
+        engine.wait = engine.door().0.wait();
+        let wake = Box::new(move || drop(told.send(Msg::Collected)));
+        engine.door().0.answers(engine.answers(), wake);
     }
-    match reported()? {
-        Report::Answered(Answer::Origin {
-            reply: CollectionReply::Opened(Ok(_)),
-            ..
-        }) => {}
-        Report::Answered(Answer::Origin {
-            reply: CollectionReply::Opened(Err(OriginRefusal::Descriptor)),
-            ..
-        }) => {
-            return Err(format!(
-                "the collection `{name}` was written by another declaration of its shape; \
-                 this build has no migration yet; its rows are in `{}`: restore that \
-                 declaration, or move or delete them to start with none",
-                path.display()
-            ))
+    engine.post_released();
+    Ok(engine)
+}
+
+/// The session's sentence for a refused start of the app at `app`, whose id is `app_id`,
+/// with its remedy: the manifests that state the id are named here, not in the start.
+pub(crate) fn rendered(app: &Path, app_id: &str, refused: StartRefused) -> String {
+    let StartRefused { name, path, why } = refused;
+    let path = path.display();
+    match why {
+        Why::Store(why) => {
+            let reason = match why {
+                exact_partition_writer::Refused::Store(ByteRefusal::DifferentStoreKind {
+                    found,
+                }) => format!(
+                    "the directory holds {found}. This build keeps collections in Exact's store. \
+                     Move or remove the directory to start with no development rows."
+                ),
+                exact_partition_writer::Refused::Store(ByteRefusal::DifferentPartition) => {
+                    format!(
+                        "its rows were written under another app id or collection name than \
+                         `{app_id}` / `{name}`. To open them, restore the id and name they were \
+                         written under. To start with no development rows, move the directory \
+                         aside."
+                    )
+                }
+                exact_partition_writer::Refused::Store(ByteRefusal::Busy) => "another session \
+                     holds the directory open. End that session before opening it here."
+                    .to_owned(),
+                why => why.to_string(),
+            };
+            format!("the collection `{name}` cannot open {path}: {reason}")
         }
-        Report::Answered(Answer::Origin {
-            reply: CollectionReply::Opened(Err(OriginRefusal::OtherApp { app: stored, name })),
-            ..
-        }) => {
+        Why::Catalog(why) | Why::Engine(why) | Why::Envelope(why) => why,
+        Why::NoAppId => {
+            format!("the collection `{name}` is kept under the app's id; state `id` in app.json")
+        }
+        Why::Silent => format!("the collection `{name}`'s writer did not launch"),
+        Why::Relative => format!(
+            "the collection `{name}` cannot open {path}: the path is not absolute; give an \
+             absolute data directory"
+        ),
+        Why::Descriptor => format!(
+            "the collection `{name}` was written by another declaration of its shape; \
+             this build has no migration yet; its rows are in `{path}`: restore that \
+             declaration, or move or delete them to start with none"
+        ),
+        Why::OtherApp { app: stored, name } => {
             // Each file that states the app's id: the authored one, and the generated one
             // the compile reads in its place when it is there.
             let generated = app.join(".shells/app.json");
@@ -337,38 +412,13 @@ pub(crate) fn launch_compiled<D: Door>(
             if generated.is_file() {
                 files += &format!(" and `{}`", generated.display());
             }
-            return Err(format!(
-                "the rows in `{}` are the collection `{name}` of the app with id `{stored}`, \
+            format!(
+                "the rows in `{path}` are the collection `{name}` of the app with id `{stored}`, \
                  and this app's id is `{app_id}`: to open them, state `{stored}` as `app.id` \
-                 in {files}",
-                path.display()
-            ));
+                 in {files}"
+            )
         }
-        Report::Answered(Answer::Origin {
-            reply: CollectionReply::Opened(Err(why)),
-            ..
-        }) => return Err(refused(exact_partition_writer::Refused::Origin(why))),
-        other => unreachable!("the start's open answered {other:?}"),
     }
-    let mut engine = Collected {
-        engine,
-        door: door(worker),
-        reports,
-        outstanding: 0,
-        wait: END,
-        ended: false,
-        refused: 0,
-        replies_refused: 0,
-    };
-    #[cfg(test)]
-    {
-        engine.wait = engine.door.wait();
-        let (answers, tell) = answers;
-        let wake = Box::new(move || drop(tell.send(Msg::Collected)));
-        engine.door.answers(answers, wake, held);
-    }
-    engine.post_released();
-    Ok(engine)
 }
 
 /// The `app.id` the app's authored `app.json` states, if it states one. A generated
@@ -441,186 +491,42 @@ fn writes(op: &Op) -> bool {
 }
 
 impl<D: Door> Collected<D> {
-    /// Post what the door released. The door opens once and releases an edit only after
-    /// the last one's answer, so a running writer never gives a post back for want of
-    /// room: that is a defect, asserted in a development build. A post given back, for any
-    /// reason, is answered at once with a refusal for its capability, so nothing waits on
-    /// an answer that cannot come: a read is to be retried when the store is available,
-    /// and an open or an edit fails as a writer that must recover fails it. That refusal can
-    /// release the next edit, and nothing else would wake the session for it, so the pass
-    /// repeats until one releases nothing.
-    fn post_released(&mut self) {
-        loop {
-            let released = self.engine.take_collection_work();
-            if released.is_empty() {
-                return;
-            }
-            released.into_iter().for_each(|work| self.post_work(work));
-        }
-    }
-
-    /// Post `work`, or answer it at once with a refusal for its capability.
-    fn post_work(&mut self, work: CollectionWork<CollectionCapability>) {
-        let Err(not) = self.door.post(Posted::Origin(work)) else {
-            self.outstanding += 1;
-            return;
-        };
-        let stopped = matches!(not.why, exact_partition_writer::Refused::Ended);
-        debug_assert!(stopped, "the writer gave back a post: {not:?}");
-        let Posted::Origin(work) = not.work else {
-            unreachable!("the session posts only an origin's work");
-        };
-        let recover = OriginRefusal::RecoveryRequired;
-        let reply = match work.op {
-            CollectionOp::Replace { .. } => {
-                CollectionReply::Replaced(Err(ReplaceRefusal::Port(recover)))
-            }
-            CollectionOp::Read { .. } => {
-                CollectionReply::Read(Err(OriginRefusal::Store(StoreWhy::RetryWhenAvailable)))
-            }
-            CollectionOp::Open { .. } => CollectionReply::Opened(Err(recover)),
-            CollectionOp::Edit(edit) => {
-                let refused = EditReply::Refused {
-                    op: edit.op,
-                    why: recover,
-                };
-                CollectionReply::Edited(EditDelivery::Answer(refused))
-            }
-        };
-        self.hand(&work.capability, reply);
-    }
-
-    /// Deliver `reply` to the engine. An edit's refusal is counted unless the engine
-    /// refused the answer before spending its capability (another session's or
-    /// construction's, unknown, spent, owned elsewhere, or a reply that does not fit),
-    /// whatever the verdict of the turn that shows the rollback.
-    pub(crate) fn hand(&mut self, capability: &CollectionCapability, reply: CollectionReply) {
-        let refusal = matches!(
-            reply,
-            CollectionReply::Edited(EditDelivery::Answer(EditReply::Refused { .. }))
-        );
-        let reply_refused = matches!(reply, CollectionReply::Replaced(Err(_)));
-        let verdict = self.engine.deliver_collection(capability, reply);
-        let untaken = matches!(
-            verdict,
-            Verdict::WrongSession
-                | Verdict::StaleGeneration
-                | Verdict::UnknownCapability
-                | Verdict::OwnerGone
-                | Verdict::Consumed
-                | Verdict::Cancelled
-                | Verdict::ReplyRefused
-        );
-        self.refused += usize::from(refusal && !untaken);
-        self.replies_refused += usize::from(reply_refused && !untaken);
-    }
-
-    /// The wake rule: the loop keeps no mark of its own beyond the message. Mark the
-    /// writer pumped, drain its answers to empty, deliver each, then post what the
-    /// deliveries released. A wake during the drain is a message, so another pump follows.
-    /// The count of answers delivered.
-    pub(crate) fn pump(&mut self) -> usize {
-        self.door.pumped();
-        let mut delivered = 0;
-        while let Ok(report) = self.reports.try_recv() {
-            let Report::Answered(answer) = report else {
-                unreachable!("a second launch report");
-            };
-            self.deliver(answer);
-            delivered += 1;
-        }
-        self.post_released();
-        delivered
-    }
-
-    fn deliver(&mut self, answer: Answer<CollectionCapability>) {
-        match answer {
-            Answer::Origin { capability, reply } => {
-                self.outstanding -= 1;
-                self.hand(&capability, reply);
-            }
-            _ => unreachable!("the writer answers only an origin's work"),
-        }
-    }
-
-    /// The session's end, once: wait, up to its `wait`, for the writer to answer what was
-    /// posted, delivering each answer and posting what it releases, so an edit the screen
-    /// showed is committed before the writer is dropped and its unanswered work
-    /// discarded. What it leaves of the edits taken when it began: those with no outcome
-    /// when it stops, those refused or given back while it ran, and those refused before
-    /// it whose rollback no turn that stood had published when it began. Of the served
-    /// replies: those unanswered when it stops, those refused while it ran, and those
-    /// refused before it whose failure no turn that stood had shown when it began. A
-    /// publication during the end shows nothing to the user who closed, so the last of each
-    /// are read as it begins, and a refusal while it runs is counted once, by
-    /// [`Collected::hand`].
+    /// The session's end, once: the started collection's, waiting up to the door's wait,
+    /// as the close's answer.
     fn close(&mut self) -> api::Ended {
-        if std::mem::replace(&mut self.ended, true) {
-            return api::Ended::default();
-        }
-        // A served request still out is cancelled: its reply would change nothing.
-        self.engine.close_served();
-        let (began, refused) = (Instant::now(), self.refused);
-        let replies_refused = self.replies_refused;
-        let (owed, unshown) = (self.engine.rollbacks_owed(), self.engine.unshown_refusals());
-        let (waits, mut timed_out) = (self.outstanding > 0, false);
-        while self.outstanding > 0 {
-            self.door.pumped();
-            let left = (began + self.wait).saturating_duration_since(Instant::now());
-            match self.reports.recv_timeout(left) {
-                Ok(Report::Answered(answer)) => self.deliver(answer),
-                Ok(Report::Launched(_)) => unreachable!("a second launch report"),
-                Err(_) => {
-                    timed_out = true;
-                    break;
-                }
-            }
-            self.post_released();
-        }
-        let waited = match (waits, timed_out) {
-            (false, _) => Duration::ZERO,
-            (true, true) => self.wait,
-            (true, false) => began.elapsed(),
-        };
-        let (open, refused) = (self.engine.unsaved(), self.refused - refused + owed);
-        // Replies released and unanswered, and those the writer refused while the end ran.
-        let refused_replies = self.replies_refused - replies_refused;
-        // The seed: the end counts only the replaces still unanswered.
+        let wait = self.wait;
         #[cfg(test)]
-        let refused_replies = match std::env::var_os(super::origin_tests::closed::REFUSAL_UNCOUNTED)
-        {
-            Some(_) => 0,
-            None => refused_replies,
-        };
-        let unstored_replies = self.engine.unstored_replies() + refused_replies + unshown;
+        let unshown = self.started.engine.unshown_refusals();
+        #[allow(unused_mut)]
+        let mut ended = self.started.end(wait);
+        // The seed: the end counts no replace the writer refused while it ran.
+        #[cfg(test)]
+        if std::env::var_os(super::origin_tests::closed::REFUSAL_UNCOUNTED).is_some() {
+            ended.unstored_replies = self.started.engine.unstored_replies() + unshown;
+        }
         // The seed: the end counts no reply it dropped.
         #[cfg(test)]
-        let unstored_replies = match std::env::var_os(super::origin_tests::closed::UNCOUNTED) {
-            Some(_) => 0,
-            None => unstored_replies,
-        };
-        // The writer's orderly close, whether or not the wait timed out: its store is
-        // closed on its own thread, after the unit it is running.
-        let store_close = self.door.close().err().map(|why| why.to_string());
+        if std::env::var_os(super::origin_tests::closed::UNCOUNTED).is_some() {
+            ended.unstored_replies = 0;
+        }
         // The seed: the end drops the store's refusal of its close.
         #[cfg(test)]
-        let store_close = store_close
-            .filter(|_| std::env::var_os(super::origin_tests::closed::CLOSE_DROPPED).is_none());
-        // Of the open edits, those the writer answered without an outcome; the rest it never
-        // answered, or never saw.
+        if std::env::var_os(super::origin_tests::closed::CLOSE_DROPPED).is_some() {
+            ended.store_close = None;
+        }
         api::Ended {
-            unsaved: open + refused,
-            refused,
-            unconfirmed: self.engine.unconfirmed(),
-            within_ms: waited.as_millis() as u64,
-            unstored_replies,
-            store_close,
+            unsaved: ended.unsaved,
+            refused: ended.refused,
+            unconfirmed: ended.unconfirmed,
+            within_ms: ended.waited.as_millis() as u64,
+            unstored_replies: ended.unstored_replies,
+            store_close: ended.store_close.map(|why| why.to_string()),
         }
     }
 
     #[cfg(test)]
     pub(crate) fn collecting(&self) -> &Collecting {
-        &self.engine
+        &self.started.engine
     }
 }
 

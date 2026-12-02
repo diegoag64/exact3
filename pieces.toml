@@ -1147,6 +1147,21 @@ grow = [
   [12, "The close's Ok counts the accepted work it discarded unanswered (posted and not taken, or held by the writer), zero when every item was answered first, and a seed arm that drops the count (1,071 to 1,083 counted lines)."],
   [47, "Each served unit counts its own refusals (one count a slot, from its post or its answer); a replace posted behind an open is admitted on its answer; any terminal answer to a replace ends its unknown record, and one not admitted is settled from the head first; three seed arms (served.rs 275 to 302, lib.rs +20; 1,177 to 1,224 counted lines)."],
   [10, "A post given back as full leaves the refusal count of the unit in its slot as it was: the slot is checked free before the count starts again, and one seed arm (lib.rs +10; 1,224 to 1,234 counted lines)."],
+  [9, "Worker::close_and_detach: the orderly close for an owner that may not wait, which marks the close, wakes the thread and lets it end unjoined, so a dropped origin start makes no thread (worker.rs +9; 1,234 to 1,243 counted lines)."],
+]
+
+[[piece]]
+path = "engine/origin-start"
+check = "cargo test -p exact-origin-start"
+seeded = "cargo test -p exact-origin-start seeded_"
+interface = "engine/origin-start/src/lib.rs"
+# One start for an app with an origin collection, shared by the development session and a
+# device (LLP 1172.026.006 §9): the envelope decoded and the writer started without file or
+# store work on the caller, a pump that never waits, a drop that never joins on the caller,
+# and a refusal that says what to show and whether a retry may succeed.
+ceiling = 499
+grow = [
+  [34, "The end's account: served replies not known stored, a replace refused before the end with its failure never shown, the writer's orderly close through the door and a refused close (Collection::unstored_replies and unshown_refusals, Door::close, Ended's two fields); a relative path refused by name; a store's AccessDenied as Later with its own sentence; the stored collection's name in OtherApp; the drop's helper thread removed; no cargo feature (499 to 533 counted lines)."],
 ]
 
 [[piece]]

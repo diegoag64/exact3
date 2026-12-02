@@ -2190,6 +2190,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-origin-start"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "exact-collection-api",
+ "exact-collection-door",
+ "exact-engine-api",
+ "exact-engine-interim",
+ "exact-engine-origin",
+ "exact-partition-writer",
+ "exact-plan",
+ "exact-runner",
+ "exact-store-api",
+ "exact-store-file-host",
+ "tempfile",
+]
+
+[[package]]
 name = "exact-painted"
 version = "0.1.0"
 dependencies = [
@@ -3031,6 +3049,7 @@ dependencies = [
  "exact-kernel",
  "exact-location",
  "exact-op",
+ "exact-origin-start",
  "exact-partition-writer",
  "exact-plan",
  "exact-runner",

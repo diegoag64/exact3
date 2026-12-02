@@ -1194,5 +1194,6 @@
 {"command":"cargo test --release --manifest-path game/Cargo.toml -p exact-game-render-core --test suite shelf_ready::pictures::sprite_and_tile_arrival_law_through_four_events -- --exact --ignored --nocapture","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-host","seconds":0.117,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-partition-writer -- --ignored every_store_failure_point_leaves_the_request_out_or_settled_with_what_the_store_holds seeded_defects_fail_the_walk","seconds":300.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-origin-start","seconds":0.429,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-3d --test suite -- glossy:: lobe:: cluster_reference:: material_maps:: cover:: cluster_pixels:: turned_primitives_close_at_every_segment_count","seconds":28.188,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-render-core --test suite model_limit::","seconds":6.582,"build_seconds":0.0,"evidence":"apportioned"}

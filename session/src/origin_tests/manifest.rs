@@ -167,3 +167,32 @@ fn restoring_the_app_id_in_both_manifests_opens_its_rows() {
     let titles: Vec<_> = opened.window().into_iter().map(|(_, t)| t).collect();
     assert_eq!(titles, ["under a"]);
 }
+
+/// Rows another app wrote are named as the store's catalog holds them, the collection's
+/// stored name with the stored app id, not as the opening app declares its collection; the
+/// sentence is the one the session gave before the shared start. The native store refuses
+/// another app's partition before its catalog is read, so the start's refusal is built here.
+#[test]
+fn rows_another_app_wrote_are_named_by_their_stored_collection() {
+    let dir = tempfile::tempdir().unwrap();
+    exact_session_copy(dir.path());
+    let app = dir.path();
+    let path = app.join(".exact/data");
+    let refused = exact_origin_start::StartRefused {
+        name: "notes".into(),
+        path: path.clone(),
+        why: exact_origin_start::Why::OtherApp {
+            app: "dev.exact.other".into(),
+            name: "kept".into(),
+        },
+    };
+    let said = super::super::origin::rendered(app, "dev.exact.notes", refused);
+    let main = format!(
+        "the rows in `{}` are the collection `kept` of the app with id `dev.exact.other`, and \
+         this app's id is `dev.exact.notes`: to open them, state `dev.exact.other` as `app.id` \
+         in `{}`",
+        path.display(),
+        app.join("app.json").display()
+    );
+    assert_eq!(said, main);
+}

@@ -170,29 +170,6 @@ fn a_run_whose_close_drops_a_reply_passes_and_says_so() {
     assert!(sentence.contains("asks the source again"), "{sentence}");
 }
 
-/// The writer commits the reply's rows as the end begins, and its answer is still on its
-/// way when the end stops: the end cannot tell it from a reply that did not land, and
-/// counts it. The next launch shows the rows.
-#[test]
-fn a_committed_reply_whose_answer_is_late_counts_and_shows_next() {
-    let (session, app, _, data) = reply_held();
-    session.gate.arm(|c| c.hold_answer = true);
-    match session.client.call(Op::Close) {
-        Ok(Answer::Unsaved { ended, .. }) => {
-            let counts = (ended.unsaved, ended.refused, ended.unstored_replies);
-            assert_eq!(counts, (0, 0, 1), "{ended:?}");
-        }
-        other => panic!("the close says nothing of the late reply: {other:?}"),
-    }
-    // The first session's scratch holds the app and its data: it stays until the end.
-    let scratch = tempfile::tempdir().unwrap();
-    let dir = scratch.path().join("s");
-    let again = served_at(&app, &dir, &data, scratch, WAIT);
-    let screen = again.screen();
-    assert!(screen.iter().any(|t| t == "Product one"), "{screen:?}");
-    drop((again, session));
-}
-
 /// The served app at `app` with a view that traps in every turn in which the request is
 /// not pending.
 fn trapping(app: &Path) {

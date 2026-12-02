@@ -69,8 +69,6 @@ struct Gate {
     answers: Mutex<Option<mpsc::Sender<Report<CollectionCapability>>>>,
     /// The session's wake for the writer's answers.
     wake: Mutex<Option<Box<dyn Fn() + Send>>>,
-    /// The session's hold on the writer's own answers.
-    relay: Mutex<Option<crate::origin::Held>>,
     /// The writer's close's answer, once the end asked it.
     closed: Mutex<Option<Result<usize, exact_partition_writer::Refused>>>,
 }
@@ -91,9 +89,6 @@ struct Closing {
     release: bool,
     /// After the first pump's step, give back every later post.
     give_back: bool,
-    /// Give the writer the oldest held post at the end's first pump and keep its answer
-    /// from the session: the pump returns once the writer has answered it.
-    hold_answer: bool,
     /// The end stops the writer without its close, as a drop does.
     stop: bool,
     /// The writer's close runs, and its store refuses it, as a disk that fails the
@@ -150,24 +145,6 @@ impl Gate {
             for work in held {
                 Door::post(&*worker, work).expect("the writer takes what was held");
             }
-        }
-    }
-
-    /// Keep the writer's answers from the session, give it the oldest held post, and return
-    /// once it has answered that post.
-    fn pass_and_hold(&self) {
-        let relay = self
-            .relay
-            .lock()
-            .unwrap()
-            .clone()
-            .expect("the session's hold");
-        *relay.lock().unwrap() = Some(Vec::new());
-        self.pass_first();
-        let began = Instant::now();
-        while relay.lock().unwrap().as_ref().map_or(0, Vec::len) == 0 {
-            assert!(began.elapsed() < BOUND, "the writer answers the post");
-            std::thread::sleep(Duration::from_millis(1));
         }
     }
 
@@ -269,15 +246,11 @@ impl Door for Gated {
                 reconcile,
                 release,
                 give_back,
-                hold_answer,
                 ..
             } = *closing;
-            first.then_some((pass, refuse, reconcile, release, give_back, hold_answer))
+            first.then_some((pass, refuse, reconcile, release, give_back))
         };
-        if let Some((pass, refuse, reconcile, release, give_back, hold_answer)) = first {
-            if hold_answer {
-                self.gate.pass_and_hold();
-            }
+        if let Some((pass, refuse, reconcile, release, give_back)) = first {
             if pass {
                 self.gate.pass_first();
             }
@@ -309,11 +282,9 @@ impl Door for Gated {
         &self,
         answers: mpsc::Sender<Report<CollectionCapability>>,
         wake: Box<dyn Fn() + Send>,
-        relay: crate::origin::Held,
     ) {
         *self.gate.answers.lock().unwrap() = Some(answers);
         *self.gate.wake.lock().unwrap() = Some(wake);
-        *self.gate.relay.lock().unwrap() = Some(relay);
     }
     fn wait(&self) -> Duration {
         self.wait

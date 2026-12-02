@@ -1,8 +1,9 @@
-//! A device archive links the origin engine and the partition's writer, so the normal
-//! dependency graph of each, on every target, reaches no compiler package (`contract`,
-//! `contract-*`). An edge into the compiler that awaits its removal is listed under the root
-//! whose graph holds it, with what removes it; a listed edge that no longer exists fails
-//! until its entry is removed.
+//! A device archive links the origin engine, the partition's writer and the start that opens
+//! them, so the normal dependency graph of each, on every target, reaches no compiler
+//! package (`contract`, `contract-*`) and no development session (`exact-session`,
+//! `exact-session-*`). An edge into the compiler that awaits its removal is listed under the
+//! root whose graph holds it, with what removes it; a listed edge that no longer exists
+//! fails until its entry is removed. No edge into a session is awaited.
 //!
 //! The unit that runs this check reads `Cargo.lock` through the origin engine's closure,
 //! which holds both graphs, so an edge a graph package gains with a new dependency selects
@@ -16,7 +17,11 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::OnceLock;
 
-const ROOTS: [&str; 2] = ["exact-engine-origin", "exact-partition-writer"];
+const ROOTS: [&str; 3] = [
+    "exact-engine-origin",
+    "exact-partition-writer",
+    "exact-origin-start",
+];
 
 /// An edge into the compiler that awaits its removal, with what removes it.
 type Awaited = (&'static str, &'static str, &'static str);
@@ -24,7 +29,7 @@ type Awaited = (&'static str, &'static str, &'static str);
 /// Per root, the edges into the compiler its graph holds that await their removal. Every
 /// device archive already names the origin engine's through the session's interim engine;
 /// nothing a device reaches calls them.
-const AWAITED: [(&str, &[Awaited]); 2] = [
+const AWAITED: [(&str, &[Awaited]); 3] = [
     (
         "exact-engine-origin",
         &[
@@ -47,6 +52,7 @@ const AWAITED: [(&str, &[Awaited]); 2] = [
         ],
     ),
     ("exact-partition-writer", &[]),
+    ("exact-origin-start", &[]),
 ];
 
 /// The unit that runs this check.
@@ -56,6 +62,10 @@ type Edge = (String, String);
 
 fn compiler(name: &str) -> bool {
     name == "contract" || name.starts_with("contract-")
+}
+
+fn session(name: &str) -> bool {
+    name == "exact-session" || name.starts_with("exact-session-")
 }
 
 /// The edges of the normal graph of `roots` in the workspace at `root`, for every target.
@@ -122,11 +132,16 @@ fn reached(edges: &BTreeSet<Edge>, root: &str) -> BTreeSet<Edge> {
 }
 
 /// Every refusal of `edges`, per root: an edge into the compiler its graph holds that its
-/// own entries do not await, and an awaited edge its graph no longer holds.
+/// own entries do not await, an awaited edge its graph no longer holds, and an edge into a
+/// development session.
 fn judged(edges: &BTreeSet<Edge>, awaited: &[(&str, &[Awaited])]) -> Vec<String> {
     let mut refusals = Vec::new();
     for (root, awaited) in awaited {
-        let into: BTreeSet<Edge> = (reached(edges, root).into_iter())
+        let reached = reached(edges, root);
+        refusals.extend(reached.iter().filter(|(from, to)| session(to) && !session(from)).map(|(from, to)| {
+            format!("{root}: {from} -> {to}: a device archive cannot carry the development session")
+        }));
+        let into: BTreeSet<Edge> = (reached.into_iter())
             .filter(|(from, to)| compiler(to) && !compiler(from))
             .collect();
         let listed: BTreeSet<Edge> = (awaited.iter())
@@ -357,4 +372,42 @@ fn a_manifest_the_lock_cannot_see_is_refused_unless_listed() {
         "{refused:#?}"
     );
     println!("seed refused: {refused:#?}");
+}
+
+/// The start's seeds: under the third root, an edge into the compiler the origin engine's
+/// root awaits is refused, since the start awaits none, and so is an edge into a session.
+#[test]
+fn the_check_refuses_a_start_that_reaches_the_compiler_or_a_session() {
+    let seed = tempfile::tempdir().unwrap();
+    seed_workspace(
+        seed.path(),
+        &[
+            ("exact-engine-origin", &["exact-engine-interim"]),
+            ("exact-engine-interim", &["contract"]),
+            ("exact-partition-writer", &[]),
+            (
+                "exact-origin-start",
+                &["exact-engine-origin", "exact-session"],
+            ),
+            ("exact-session", &[]),
+            ("contract", &[]),
+        ],
+    );
+    let awaited: [(&str, &[Awaited]); 3] = [
+        (
+            "exact-engine-origin",
+            &[("exact-engine-interim", "contract", "seed")],
+        ),
+        ("exact-partition-writer", &[]),
+        ("exact-origin-start", &[]),
+    ];
+    let refused = judged(&graph(seed.path(), &ROOTS, false).unwrap(), &awaited);
+    assert_eq!(
+        refused,
+        [
+            "exact-origin-start: exact-origin-start -> exact-session: a device archive cannot carry the development session",
+            "exact-origin-start: exact-engine-interim -> contract: a device archive cannot carry the compiler; move what needs it to a development package",
+        ],
+    );
+    println!("seeds refused: {refused:#?}");
 }

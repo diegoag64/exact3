@@ -269,6 +269,23 @@ impl<C: Send + 'static> Worker<C> {
         let closed = state.closed.take().unwrap_or(Err(Refused::Ended));
         closed.map(|held| held + waiting)
     }
+
+    /// The orderly close for an owner that may not wait: as [`Worker::close`], the thread
+    /// finishes the unit it is running, discards what is queued, closes the store's handle
+    /// on its own thread and ends; this returns at once, without the close's answer, and
+    /// the thread is not joined. It makes no thread.
+    pub fn close_and_detach(mut self) {
+        // Released first: a capability's drop that panics below must not leave `Drop` a
+        // thread to join.
+        drop(self.thread.take());
+        let mut state = self.inbox.lock();
+        state.close = !state.ended;
+        let slots = state.stop();
+        drop(state);
+        self.inbox.changed.notify_all();
+        // Their capabilities' drops run outside the lock.
+        drop(slots);
+    }
 }
 
 impl<C> State<C> {

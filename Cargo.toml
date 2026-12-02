@@ -192,6 +192,7 @@ members = [
     "engine/interim/origin",
     "engine/interim/origin/development",
     "engine/partition-writer",
+    "engine/origin-start",
     "store/collection-host",
     "store/collection-slice",
     "store/conformance",
