@@ -239,6 +239,8 @@ fn read<'p, L: Lookup<'p>>(
     // Each resource's reading is bounded, so a fork per branch stays linear in its code, and
     // a local read twice per application cannot double its term past 256 nodes.
     let (plan, limit) = (reads.plan, [reads.visits[1] + 1024, reads.visits[2] + 256]);
+    // A resource with no `when` is gated on `true`, a node of its row.
+    built(&mut reads.visits, limit, u32::from(r.gate.len == 0))?;
     let mut read = |code| match body(code, 0, vec![], vec![], (reads, &mut *lookup, limit))? {
         Abs::Term(t) => Ok(t),
         _ => Err("computed"),

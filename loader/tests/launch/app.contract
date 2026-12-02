@@ -1,5 +1,6 @@
-// Every shape the launch set refuses, one resource each, beside one it admits (`ok`). On the
-// item route `bad` asks with a non-finite argument, so `Open` there is refused.
+// Every shape the launch set refuses, one resource each, beside two it admits: `ok`, and
+// `branched`, asked on the item route with an argument `q` decides. At `/items/item` `bad` asks
+// with a non-finite argument, so `Open` there is refused.
 routes nav
   home "/"
     item "/items/:id"
@@ -62,6 +63,9 @@ source inked(t: string) as shape Item
 source flagged(b: bool) as shape Item
   url "https://x.example/flagged/{b}"
 
+source way(t: string) as shape Item
+  url "https://x.example/way/{t}"
+
 fn twice(x: bool): bool = x == x
 
 component App
@@ -80,8 +84,9 @@ component App
   resource second = twice() as shape Item else empty()
   resource token = inked("note.ink") as shape Item else empty()
   resource computed = shout(`${top(nav).params.id}!`) as shape Item else empty()
-  resource bad = halved(1 / (top(nav).name == "item" ? 0 : 1)) as shape Item else empty()
+  resource bad = halved(1 / (top(nav).params.id == "item" ? 0 : 1)) as shape Item else empty()
   resource tested = flagged(top(nav).name == "item") as shape Item else empty()
   resource deep = doubled() when twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(top(nav).name == "home")))))))))))))))))))) as shape Item else empty()
+  resource branched = way(searchParam(top(nav), "q") == "blue" ? "B" : "M") when top(nav).name == "item" as shape Item else empty()
   view
     text "probe"

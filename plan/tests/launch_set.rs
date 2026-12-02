@@ -601,6 +601,32 @@ fn every_term_node_is_charged_where_it_is_made() {
         }
     }));
     assert_eq!((size(&set.rows[0].gate), set.visits[2]), (10, 10));
+    // A resource with no `when` is gated on `true`, one node of its row: an argument
+    // `route == "item"`, `!= false` 83 times, negated `nots` times, choosing "y" or "n" is
+    // 255 + `nots` nodes, and with its gate at the bound, or one over.
+    let ungated = |nots| {
+        asked(move |a, b, nav| {
+            let (item, y, n) = (b.str("item"), b.str("y"), b.str("n"));
+            let (no, end) = (a.label(), a.label());
+            a.load_slot(nav).call(Stdlib::Top).field(1).str(item);
+            a.simple(Opcode::Eq);
+            for _ in 0..83 {
+                a.bool(false).simple(Opcode::Ne);
+            }
+            for _ in 0..nots {
+                a.simple(Opcode::Not);
+            }
+            a.jump_if_false(no).str(y).jump(end);
+            a.place(no).str(n).place(end);
+        })
+    };
+    let set = Set::derive(&ungated(0));
+    let row = &set.rows[0];
+    let sizes = size(&row.gate) + size(&row.args[0].1);
+    assert_eq!((sizes, set.visits[2]), (256, 256));
+    let set = Set::derive(&ungated(1));
+    let why = [("r".to_string(), "too large a term")];
+    assert_eq!(set.refused, why, "{:?} {:?}", set.visits, set.rows);
 }
 
 /// 1,024 ungated root resources over distinct sources sharing one 64 KiB literal URL derive
