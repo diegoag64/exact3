@@ -52,7 +52,7 @@ pub struct Store {
     revision: u64,
     /// Device-state observations: secrets and external storage both make
     /// resources device-dependent at bake (LLP 1018 D4 / LLP 1027 D4).
-    reads: std::cell::Cell<usize>,
+    reads: ReadCount,
     /// Of those, draws of secure randomness (LLP 1069.005 D2).
     entropy: std::cell::Cell<usize>,
     /// Device topics the answer being made watches (`native.watch`, LLP
@@ -304,7 +304,7 @@ impl Store {
             locked_read: Default::default(),
             writes: Vec::new(),
             revision: 0,
-            reads: std::cell::Cell::new(0),
+            reads: ReadCount::new(0),
             entropy: std::cell::Cell::new(0),
             topics: Default::default(),
             announced: Default::default(),
@@ -1155,5 +1155,52 @@ impl Store {
         (self.values.iter())
             .filter(|(name, _)| name.starts_with(Store::KEPT))
             .map(|(name, value)| (name.as_str(), value.as_slice()))
+    }
+}
+
+/// The store's count of device-state observations. A development build also adds each to the
+/// tally a kept launch's cost law reads across every runner it boots
+/// ([`Store::count_reads_into`]).
+#[cfg(not(debug_assertions))]
+type ReadCount = std::cell::Cell<usize>;
+
+#[cfg(debug_assertions)]
+#[derive(Debug, Clone, Default)]
+struct ReadCount(
+    std::cell::Cell<usize>,
+    Option<std::rc::Rc<std::cell::Cell<usize>>>,
+);
+
+#[cfg(debug_assertions)]
+impl ReadCount {
+    fn new(n: usize) -> Self {
+        Self(std::cell::Cell::new(n), None)
+    }
+
+    fn get(&self) -> usize {
+        self.0.get()
+    }
+
+    fn set(&self, n: usize) {
+        if let Some(tally) = &self.1 {
+            tally.set(tally.get() + n.saturating_sub(self.0.get()));
+        }
+        self.0.set(n);
+    }
+}
+
+/// Two stores' counts compare as their counts alone.
+#[cfg(debug_assertions)]
+impl PartialEq for ReadCount {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Store {
+    /// Development only: add each device-state observation from now on to `tally` as well.
+    pub(crate) fn count_reads_into(&mut self, tally: std::rc::Rc<std::cell::Cell<usize>>) {
+        self.reads.1 = Some(tally);
     }
 }

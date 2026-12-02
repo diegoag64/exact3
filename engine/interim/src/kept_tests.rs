@@ -326,3 +326,212 @@ mod drawn {
         assert!(refused.contains("take_kept gave"), "{refused}");
     }
 }
+
+/// The cost law of a launch with a kept image (LLP 1177.010 W10). Workload: `n` notes in the
+/// Notes image's `list` entry. Counted work, from the session the launch leaves: its turns, the
+/// kernel's commits (its epoch), the kept entries seeded into the store, the store's device
+/// reads and the store writes left for the host. Bound, the same at every `n`: an image the
+/// boot accepts is one turn, one commit, its one entry seeded, no store read and no write; an
+/// image that makes the boot refuse is two turns (the refused boot and the boot from nothing),
+/// one commit of the runner that stands, no entry, no read, and one write a forgotten entry.
+mod first_frame {
+    use super::*;
+
+    /// What one launch did, counted across every boot it made: the image reads, the seeds and
+    /// the store's device reads are the kept path's own counts, which the boot that replaces
+    /// a refused one shares with it, so the work of a runner a refused boot discards counts.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct Launch {
+        turns: u64,
+        commits: u64,
+        images: usize,
+        seeds: usize,
+        reads: usize,
+        writes: usize,
+    }
+
+    type Boot = fn(&mut Kept, &[u8]) -> Result<String, Refusal>;
+
+    fn notes() -> Compiled {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        Compiled::new(&root.join("../../apps/notes/app.contract")).unwrap()
+    }
+
+    /// The image a Notes session gives once a list of `n` notes lands.
+    fn image(app: &Compiled, n: usize) -> Vec<u8> {
+        let mut a = Kept::compiled_with_source(app, 7).unwrap();
+        a.open_kept("/", &[]).unwrap();
+        let notes: Vec<String> = (1..=n)
+            .map(|i| format!(r#"{{"id": {i}, "title": "Note {i}"}}"#))
+            .collect();
+        let reply = Reply::Response {
+            status: 200,
+            headers: vec![("content-type".into(), "application/json".into())],
+            body: format!("[{}]", notes.join(",")).into_bytes(),
+        };
+        let work = a.take_work();
+        let list = work.iter().find(|w| w.url.ends_with("/notes")).unwrap();
+        assert_eq!(a.deliver(&list.capability, reply), Verdict::Accepted);
+        a.take_kept().expect("the list was kept")
+    }
+
+    fn launch(app: &Compiled, image: &[u8], boot: Boot) -> Result<Launch, String> {
+        let mut e = Kept::compiled_with_source(app, 7).unwrap();
+        boot(&mut e, image).map_err(|r| format!("{r:?}"))?;
+        let turns = e.next_turn_index();
+        let runner = e.runner.as_mut().ok_or("no runner")?;
+        let counts = runner.data().counts.clone();
+        Ok(Launch {
+            turns,
+            commits: runner.kernel().epoch(),
+            images: counts.images.get(),
+            seeds: counts.seeds.get(),
+            reads: counts.reads.get(),
+            writes: runner.take_store_writes().len(),
+        })
+    }
+
+    /// Each launch over its bound, by case: what it did (or why it did not open) and the bound.
+    type Over = Vec<(String, Result<Launch, String>, Launch)>;
+
+    /// Every launch against its bound, at 8 and 64 notes and with an image whose boot is
+    /// refused: each excess is listed.
+    fn within_bound(boot: Boot) -> Result<Vec<Launch>, Over> {
+        let (app, mut seen, mut over) = (notes(), Vec::new(), Vec::new());
+        let bound = Launch {
+            turns: 1,
+            commits: 1,
+            images: 1,
+            seeds: 1,
+            reads: 0,
+            writes: 0,
+        };
+        for n in [8, 64] {
+            match launch(&app, &image(&app, n), boot) {
+                Ok(l) if l == bound => seen.push(l),
+                got => over.push((format!("{n} notes"), got, bound)),
+            }
+        }
+        let refused = compiled(&SCALED.replace("{k}", "1"));
+        let kept = compiled(&SCALED.replace("{k}", "2"));
+        let mut a = Kept::compiled_with_source(&kept, 7).unwrap();
+        a.open_kept("/", &[]).unwrap();
+        let work = a.take_work();
+        let reply = Reply::Response {
+            status: 200,
+            headers: vec![("content-type".into(), "application/json".into())],
+            body: br#"{"n": 1}"#.to_vec(),
+        };
+        assert_eq!(a.deliver(&work[0].capability, reply), Verdict::Accepted);
+        let image = a.take_kept().unwrap();
+        // The image read and the seed are the refused boot's, whose runner is discarded; the
+        // boot that replaces it reads no image and writes the image's entries away.
+        let bound = Launch {
+            turns: 2,
+            writes: 1,
+            ..bound
+        };
+        match launch(&refused, &image, boot) {
+            Ok(l) if l == bound => seen.push(l),
+            got => over.push(("a refused image".into(), got, bound)),
+        }
+        over.is_empty().then_some(seen).ok_or(over)
+    }
+
+    /// A plan whose derive divides by a kept number: kept at `{k}` 2, it refuses at 1.
+    const SCALED: &str = r##"shape Count
+  n: number
+
+source count() as shape Count
+  url "https://notes.example/count"
+
+component App
+  resource r = count() as shape Count keep
+  derive scale = 1 / ({k} - r.n)
+  view
+    text `${scale}`
+"##;
+
+    /// Whether every case went over its bound by `excess` alone, which says each case's.
+    fn over_by(over: &Over, excess: fn(&str, Launch) -> Launch) -> bool {
+        let named: Vec<&str> = over.iter().map(|(case, ..)| case.as_str()).collect();
+        named == ["8 notes", "64 notes", "a refused image"]
+            && (over.iter()).all(|(case, got, bound)| got.as_ref() == Ok(&excess(case, *bound)))
+    }
+
+    #[test]
+    fn a_kept_launch_commits_once_and_reads_and_writes_nothing_at_8_and_64_notes() {
+        let seen = within_bound(|e, image| e.open_kept("/", image)).unwrap();
+        println!("{seen:?}");
+    }
+
+    /// Seed: every launch boots a second time from nothing after the image's boot, as the
+    /// refused image's fallback does. The check refuses it by one turn at each size, and the
+    /// refused image's launch by one turn and the write its discarded fallback made.
+    #[test]
+    fn the_cost_check_refuses_a_launch_that_boots_twice() {
+        let over = within_bound(|e, image| {
+            e.open_kept("/", image)?;
+            let again = e.runner.as_mut().unwrap().data().fallback();
+            e.runner = None;
+            e.boot_kept("/", again)
+        })
+        .unwrap_err();
+        let turn = |case: &str, l: Launch| Launch {
+            turns: l.turns + 1,
+            writes: if case == "a refused image" {
+                0
+            } else {
+                l.writes
+            },
+            ..l
+        };
+        assert!(over_by(&over, turn), "{over:#?}");
+    }
+
+    /// Seed: the image's boot seeds each entry twice under its name, as `open_kept` would with
+    /// an image naming it twice. The store holds it once; the check refuses it by one seed in
+    /// every case, the refused image's too, whose runner is discarded.
+    #[test]
+    fn the_cost_check_refuses_an_entry_seeded_twice() {
+        let over = within_bound(|e, image| {
+            let names = exact_runner::kept_image_names(&e.plan);
+            let entries = decode(image, &names).unwrap();
+            let twice = entries.iter().chain(&entries).cloned().collect();
+            let source = KeptDeclared::holding(twice);
+            let fallback = source.fallback();
+            match e.boot_kept("/", source) {
+                Err(_) if e.runner.is_none() => {
+                    e.at.refusal = None;
+                    let opened = e.boot_kept("/", fallback)?;
+                    e.runner.as_mut().unwrap().forget_refused_image(&names);
+                    Ok(opened)
+                }
+                opened => opened,
+            }
+        })
+        .unwrap_err();
+        let seed = |_: &str, l: Launch| Launch {
+            seeds: l.seeds + 1,
+            ..l
+        };
+        assert!(over_by(&over, seed), "{over:#?}");
+    }
+
+    /// Seed: the launch observes the device once more after its boot. The check refuses it
+    /// by one read at each size.
+    #[test]
+    fn the_cost_check_refuses_a_launch_that_reads_the_device() {
+        let over = within_bound(|e, image| {
+            let opened = e.open_kept("/", image)?;
+            e.runner.as_ref().unwrap().store().observe_external_read();
+            Ok(opened)
+        })
+        .unwrap_err();
+        let read = |_: &str, l: Launch| Launch {
+            reads: l.reads + 1,
+            ..l
+        };
+        assert!(over_by(&over, read), "{over:#?}");
+    }
+}

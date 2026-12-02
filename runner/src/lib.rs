@@ -169,6 +169,9 @@ pub use uses::{svg_filters, svg_islands, uses, Capability, Uses};
 pub use viewport::{Contrast, Fold, Gamut, Hover, Pointer, Posture, Preferences, Update, Viewport};
 pub use vm::Trap;
 
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use runner::kept_declared::KeptCounts;
 pub use runner::kept_declared::{
     kept_declared_rows, kept_image_names, says_no_store, KeptEntry, KEPT_ENTRY_BYTES,
     KEPT_IMAGE_BYTES,

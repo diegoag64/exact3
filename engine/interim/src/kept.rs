@@ -89,6 +89,10 @@ pub struct KeptDeclared<T = (), const CLOCK: bool = false, const SHOWN: bool = f
     /// Every reply reads as `no-store`: the session's plan draws on a canvas.
     keeps_nothing: bool,
     of: std::marker::PhantomData<T>,
+    /// Development only: what the kept path did for this launch, shared with the source of
+    /// the boot that replaces a refused one.
+    #[cfg(debug_assertions)]
+    counts: std::rc::Rc<exact_runner::KeptCounts>,
 }
 
 impl<T, const CLOCK: bool, const SHOWN: bool> KeptDeclared<T, CLOCK, SHOWN> {
@@ -98,6 +102,18 @@ impl<T, const CLOCK: bool, const SHOWN: bool> KeptDeclared<T, CLOCK, SHOWN> {
             no_store: Vec::new(),
             keeps_nothing: false,
             of: std::marker::PhantomData,
+            #[cfg(debug_assertions)]
+            counts: Default::default(),
+        }
+    }
+
+    /// The source of the boot that replaces a refused image's: no image, and in development
+    /// this launch's counts.
+    fn fallback(&self) -> Self {
+        Self {
+            #[cfg(debug_assertions)]
+            counts: self.counts.clone(),
+            ..Self::holding(Vec::new())
         }
     }
 }
@@ -111,13 +127,16 @@ impl<T, const CLOCK: bool, const SHOWN: bool> DataSource for KeptDeclared<T, CLO
         CapturedInputs::<CLOCK, SHOWN>.query(name, args)
     }
     fn kept_entry() -> Option<exact_runner::KeptEntry<Self>> {
-        Some(exact_runner::KeptEntry::linked(
+        let entry = exact_runner::KeptEntry::<Self>::linked(
             |source| std::mem::take(&mut source.image),
             |source, ticket| {
                 let at = source.no_store.iter().position(|&t| t == ticket);
                 at.map(|at| source.no_store.swap_remove(at)).is_some() || source.keeps_nothing
             },
-        ))
+        );
+        #[cfg(debug_assertions)]
+        let entry = entry.counted(|source| Some(source.counts.clone()));
+        Some(entry)
     }
 }
 
@@ -177,7 +196,11 @@ where
     }
 
     /// Construct from a delivered plan whose declared resources say `keep`, as
-    /// [`Interim::from_plan`] does.
+    /// [`Interim::from_plan`] does. Inlined into the host, as
+    /// [`Interim::from_captured_plan`] is, so the host's constant links decide the runner's
+    /// entries where they are formed: a plan with no list links no list entry, and so neither
+    /// the list commit nor the kernel's staged commit it alone reaches.
+    #[inline(always)]
     pub fn from_kept_plan(
         plan: &[u8],
         session: u64,
@@ -188,8 +211,29 @@ where
         Self::calling(plan, session, host, viewport, links)
     }
 
-    /// Boot at `url` with `image`'s entries held by the source, as `open` boots.
-    fn boot_kept(&mut self, url: &str, image: Vec<(String, Vec<u8>)>) -> Result<String, Refusal> {
+    /// Construct from a delivered plan whose declared resources say `keep`, with the
+    /// registry's typed selection, as [`Interim::from_plan_selected`] does. The list entry is
+    /// the registry's ([`SelectedLinks::from_registry`]): one whose plan has no list names
+    /// none, so the product links neither the list commit nor the kernel's staged commit it
+    /// alone reaches, however the host passes the selection along.
+    #[inline(always)]
+    pub fn from_kept_selected(
+        plan: &[u8],
+        session: u64,
+        host: Box<dyn Platform>,
+        viewport: Viewport,
+        links: SelectedLinks<KeptDeclared<T, CLOCK, SHOWN>>,
+    ) -> Result<Self, String> {
+        let input = Self::select_input::<true>(Self::host_input::<true>());
+        Self::calling_with_input(plan, session, host, viewport, links, input)
+    }
+
+    /// Boot at `url` over `source`, which holds the image's entries, as `open` boots.
+    fn boot_kept(
+        &mut self,
+        url: &str,
+        source: KeptDeclared<T, CLOCK, SHOWN>,
+    ) -> Result<String, Refusal> {
         let canonical = match self.canonical {
             Some(url_entry) => url_entry(&self.plan, Some(url))?,
             None if url == "/" => url.into(),
@@ -212,7 +256,7 @@ where
                 Runner::boot_fresh_with_delivery_linked(
                     me.runner_links(),
                     me.plan.clone(),
-                    KeptDeclared::holding(image),
+                    source,
                     kernel,
                     vec![],
                     Default::default(),
@@ -229,6 +273,8 @@ where
                 refused.clone_from(&me.at.refusal);
             }
             me.runner = booted.map(Runner::observing_assignments).ok();
+            #[cfg(all(test, exact_native))]
+            me.seed_late_check();
             #[cfg(exact_native)]
             if let (Some(carrier), Some(runner)) = (&me.dialogs, &mut me.runner) {
                 if carrier.publication().commands_selected() {
@@ -285,12 +331,16 @@ where
             return Ok(opened);
         }
         let given: Vec<String> = image.iter().map(|(name, _)| name.clone()).collect();
-        // An image never refuses a launch `open` would open: one whose boot is refused opens
-        // as `open` does, and the next image taken replaces it. A refusal returned is `open`'s.
-        let (opened, refused) = match self.boot_kept(url, image) {
+        // An image never refuses a launch `open` would open: one whose boot is refused boots
+        // again from nothing, as `open` boots (the source's `fresh` holds no image), and the
+        // next image taken replaces it. A refusal returned is `open`'s. One boot site serves
+        // both launches, so a keeping host links no second copy of the boot.
+        let source = KeptDeclared::holding(image);
+        let fallback = source.fallback();
+        let (opened, refused) = match self.boot_kept(url, source) {
             Err(refusal) if self.runner.is_none() && !given.is_empty() => {
                 self.at.refusal = None;
-                (Engine::open(self, url)?, Some(refusal.detail))
+                (self.boot_kept(url, fallback)?, Some(refusal.detail))
             }
             opened => (opened?, None),
         };

@@ -45,14 +45,21 @@ pub const KEPT_ENTRY_BYTES: usize = super::kept::MAX_KEPT_BYTES;
 pub const KEPT_IMAGE_BYTES: usize = super::kept::KEPT_TOTAL_BYTES;
 
 /// The key of the request resource `i` sends for `args`: a digest of its source's declaration
-/// as lowered (every field of its `fetches` row), of its answer's type, and of every argument
-/// the launch feeds it, the `with` parameters included.
+/// as lowered (every field of its `fetches` row), of its parameters' types and its answer's
+/// type, and of every argument the launch feeds it, the `with` parameters included.
 #[inline]
 pub(super) fn request_key(plan: &Plan, i: usize, args: &[Value]) -> Option<Value> {
+    use crate::surface_record::keep_signature;
     use sha2::{Digest, Sha256};
     let row = &plan.resources[i];
     let fetch = plan.fetch_named(plan.str(row.source))?;
     let text = |s| Value::str(plan.str(s));
+    // A record argument is positional: its field names, which the request's body is written
+    // with, are only in its parameter's type.
+    let mut params = Vec::new();
+    for p in plan.sources[fetch.source.0 as usize].params.iter() {
+        param_type(plan, plan.source_params[p.0 as usize].ty, 0, &mut params)?;
+    }
     let pairs = |range| {
         let parts = plan.fetch_parts(range);
         Value::list(
@@ -71,12 +78,43 @@ pub(super) fn request_key(plan: &Plan, i: usize, args: &[Value]) -> Option<Value
         text(fetch.body),
         text(fetch.document),
         text(fetch.pointer),
-        crate::surface_record::keep_signature(plan, row.ty)?,
+        Value::list(params),
+        keep_signature(plan, row.ty)?,
         Value::list(args.to_vec()),
     ]);
     let mut w = exact_plan::bytes::Writer::default();
     declaration.encode(&mut w);
     Some(Value::str(&format!("{:x}", Sha256::digest(w.into_vec()))))
+}
+
+/// The structure of a parameter's type, as
+/// [`keep_signature`](crate::surface_record::keep_signature) gives an answer's, at any depth
+/// the build admits: it refuses a recursive shape, so a walk deeper than the plan has types is
+/// a damaged plan, whose request has no key.
+#[inline]
+fn param_type(
+    plan: &Plan,
+    ty: exact_plan::TypesId,
+    depth: usize,
+    out: &mut Vec<Value>,
+) -> Option<()> {
+    if depth > plan.types.len() {
+        return None;
+    }
+    let row = plan.type_(ty);
+    out.push(Value::Number(row.kind as u8 as f64));
+    out.push(Value::str(plan.str(row.name)));
+    out.push(Value::Bool(row.elem.is_some()));
+    if let Some(elem) = row.elem {
+        param_type(plan, elem, depth + 1, out)?;
+    }
+    out.push(Value::Number(row.fields.len as f64));
+    for f in row.fields.iter() {
+        let f = plan.field(f);
+        out.push(Value::str(plan.str(f.name)));
+        param_type(plan, f.ty, depth + 1, out)?;
+    }
+    Some(())
 }
 
 /// What a site in the shared runner asks of the declared kept path.
@@ -102,6 +140,23 @@ pub struct KeptEntry<D: DataSource> {
     image: fn(&mut D) -> Vec<(String, Vec<u8>)>,
     /// Whether the reply to a ticket said `Cache-Control: no-store`, asked once as it lands.
     no_store: fn(&mut D, u64) -> bool,
+    /// Development only: the counts the source adds this path's work to, if any.
+    #[cfg(debug_assertions)]
+    counts: fn(&D) -> Option<std::rc::Rc<KeptCounts>>,
+}
+
+/// Development only: what a launch's declared kept path did, counted across every runner a
+/// session boots for that launch, the one a refused image's boot discards included (the cost
+/// law's check, LLP 1177.010 W10).
+#[cfg(debug_assertions)]
+#[derive(Debug, Default)]
+pub struct KeptCounts {
+    /// Images a runner took from its source holding an entry: each a read of the host's file.
+    pub images: std::cell::Cell<usize>,
+    /// Entries seeded into a store, each time one is.
+    pub seeds: std::cell::Cell<usize>,
+    /// A store's device-state observations, from its kept seed on.
+    pub reads: std::rc::Rc<std::cell::Cell<usize>>,
 }
 
 impl<D: DataSource> Copy for KeptEntry<D> {}
@@ -122,7 +177,16 @@ impl<D: DataSource> KeptEntry<D> {
             hook: Runner::kept_hook,
             image,
             no_store,
+            #[cfg(debug_assertions)]
+            counts: |_| None,
         }
+    }
+
+    /// Development only: this path, adding its work to the counts `counts` gives.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub const fn counted(self, counts: fn(&D) -> Option<std::rc::Rc<KeptCounts>>) -> Self {
+        Self { counts, ..self }
     }
 
     /// Development only: [`Self::linked`], encoding every kept entry again at each landed
@@ -144,6 +208,8 @@ impl<D: DataSource> KeptEntry<D> {
             },
             image,
             no_store,
+            #[cfg(debug_assertions)]
+            counts: |_| None,
         }
     }
 }
@@ -309,10 +375,22 @@ impl<D: DataSource> Runner<D> {
             return;
         }
         let image = D::kept_entry().map_or_else(Vec::new, |kept| (kept.image)(&mut self.data));
+        #[cfg(debug_assertions)]
+        let counts = D::kept_entry().and_then(|kept| (kept.counts)(&self.data));
+        #[cfg(debug_assertions)]
+        if let Some(counts) = &counts {
+            let taken = counts.images.get() + usize::from(!image.is_empty());
+            counts.images.set(taken);
+            self.store.count_reads_into(counts.reads.clone());
+        }
         // Only this plan's kept resources' entries reach the store (the door refuses an image
         // holding any other).
         let names = kept_image_names(&self.plan);
         for (name, bytes) in image.into_iter().filter(|(name, _)| names.contains(name)) {
+            #[cfg(debug_assertions)]
+            if let Some(counts) = &counts {
+                counts.seeds.set(counts.seeds.get() + 1);
+            }
             self.store.seed_kept(&name, bytes);
         }
         let rows: Vec<usize> = kept_declared_rows(&self.plan).collect();

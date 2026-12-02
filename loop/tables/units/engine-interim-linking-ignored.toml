@@ -16,6 +16,7 @@ paths = [
   "runner/src/runner/modules/retirement_tests.rs",
   "plan/src/collection.rs",
   "runner/src/runner/origin",
+  "runner/src/runner/kept_declared.rs",
 ]
 
-reason = "Optimized binary construction exceeds the blocking gate budget and checks reader and text measurer stripping with a retained development seed, and that every product whose registry selects no lists row (Hello, Notes, the navigation product, the calls host, and the first three built native) links no staged document commit, nothing that undoes one and no copy of the arena, while a product with a list plan does and a no-list product keeping one such symbol alive is refused; and that a product with no origin collection (Hello, a list) links no origin code and no more text than the same product built from main."
+reason = "Optimized binary construction exceeds the blocking gate budget and checks reader and text measurer stripping with a retained development seed, and that every product whose registry selects no lists row (Hello, Notes, the navigation product, the calls host, and the first three built native) links no staged document commit, nothing that undoes one and no copy of the arena, while a product with a list plan does and a no-list product keeping one such symbol alive is refused; and that a product with no origin collection (Hello, a list) links no origin code and no more text than the same product built from main; and that Notes over the kept source links no staged commit and costs at most its allowance in stripped bytes over Notes over the captured source, while a keeping product whose constructor cannot see its links is refused."

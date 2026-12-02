@@ -1102,3 +1102,34 @@ fn an_open_whose_first_tree_the_host_refuses_is_refused_by_name() {
 fn a_check_installed_after_the_first_commit_is_refused() {
     assert!(!open_refused(true).is_empty(), "the seed went unnoticed");
 }
+
+/// The kept boot installs the check after its first commit where `open` does, so the seed
+/// reaches a keeping session too: one opened by `open_kept` under it refuses the turn whose
+/// tree the native host refuses, as a session `open` opened does. Its image's boot and the
+/// boot that replaces a refused one are the one boot site.
+#[test]
+fn a_kept_boot_installs_the_late_check_as_open_does() {
+    use exact_engine_api::KeptAnswers;
+    let bytes = plan(WIDENED);
+    let host = Box::new(Fixed);
+    let mut engine = Interim::<crate::KeptDeclared>::from_kept_plan(
+        &bytes,
+        7,
+        host,
+        DEFAULT_VIEWPORT,
+        Links::ALL,
+    )
+    .unwrap();
+    engine.native_given.seed = native::CoverSeed::CheckAfterBoot;
+    engine.open_kept("/", &[]).unwrap();
+    let h = engine.take_revision().unwrap().unwrap().header;
+    let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+    assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+    let Ok(Answered::Node(Some(widen))) = engine.sync(Question::Find {
+        test_id: "widen".into(),
+    }) else {
+        panic!("`widen` is shown");
+    };
+    assert_eq!(engine.post(Event::Press { node: widen }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::CommitRefused);
+}
