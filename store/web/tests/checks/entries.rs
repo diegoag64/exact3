@@ -141,7 +141,14 @@ fn read(keys: [[u8; 2]; 2], patch: Option<u8>, defect: Defect) -> Result<(), Ref
         exact_store_api::Bound::Unbounded,
         exact_store_api::Bound::Unbounded,
     );
-    cursor.load(&run, &mut files, all, defect)
+    cursor.load(
+        &run,
+        &mut files,
+        all,
+        #[cfg(unix)]
+        crate::run::read_with!(run, read_block, defect),
+        defect,
+    )
 }
 
 fn bounds() -> Result<(), Refusal> {

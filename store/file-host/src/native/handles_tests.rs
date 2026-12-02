@@ -747,7 +747,7 @@ fn range_and_gather_bound_each_window_before_the_next_value() {
 
 #[test]
 fn a_cached_part_refuses_missing_and_replaced_files_after_its_descriptor_closes() {
-    for replace in [false, true] {
+    for (size, replace) in [(100, false), (100, true), (1024, false), (1024, true)] {
         let root = tempfile::tempdir().unwrap();
         let host = NativeDirectory::new(
             7,
@@ -759,7 +759,7 @@ fn a_cached_part_refuses_missing_and_replaced_files_after_its_descriptor_closes(
         .with_descriptors(1);
         let mut h = host.create(root.path(), 11, 1).unwrap();
         let batch = Batch::new([
-            Operation::Put(b"a".to_vec(), vec![13; 100]),
+            Operation::Put(b"a".to_vec(), vec![13; size]),
             Operation::Put(b"b".to_vec(), vec![27; 1024]),
         ])
         .unwrap();
@@ -768,7 +768,7 @@ fn a_cached_part_refuses_missing_and_replaced_files_after_its_descriptor_closes(
         let part = h.layout_tables().unwrap()[0][0].file;
         drop(h);
         let h = host.open(root.path(), 1).unwrap();
-        assert_eq!(h.get(b"a").unwrap(), Some(vec![13; 100]));
+        assert_eq!(h.get(b"a").unwrap(), Some(vec![13; size]));
         assert!(h.layout_counts().block_peak > 0);
         assert_eq!(h.get(b"b").unwrap(), Some(vec![27; 1024]));
         let path = {

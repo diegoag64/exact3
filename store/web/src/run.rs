@@ -74,7 +74,7 @@ struct Page {
 /// What a page's entry names: a data block, or a page of the level below.
 pub(crate) struct Entry<'a> {
     pub(crate) first: &'a [u8],
-    offset: u64,
+    pub(crate) offset: u64,
     pub(crate) length: u32,
     sum: u32,
     filter: &'a [u8],
@@ -735,71 +735,7 @@ impl Run {
         })
     }
 
-    /// Answers requests in key order, each a key and the position of its answer, and
-    /// marks each request whose key the run holds, as a put or a delete, with `HELD`. Each
-    /// page the requests reach is read once, and each block whose filter admits one.
-    pub(crate) fn points(
-        &self,
-        files: &mut impl FileLayer,
-        mut requests: &mut [(&[u8], usize)],
-        answers: &mut [Option<Vec<u8>>],
-        wide: Option<Rc<Wide>>,
-        #[cfg(test)] defect: Defect,
-    ) -> Result<(), Refusal> {
-        let mut path = Path {
-            wide,
-            ..Path::default()
-        };
-        while let Some(&(key, _)) = requests.first() {
-            let mut count = 1;
-            if self.seek(
-                files,
-                &mut path,
-                Seek::Key(key),
-                true,
-                #[cfg(test)]
-                defect,
-            )? {
-                let (block, next) = path.block().ok_or_else(invalid)?;
-                let inside = |limit: &dyn Fn(&[u8]) -> bool| {
-                    requests.iter().take_while(|(key, _)| limit(key)).count()
-                };
-                count = inside(&|key| next.is_none_or(|next| key < next)).max(1);
-                // A block above 4,096 bytes holds one key, so the run holds no other key
-                // there: the block is not read and an older run is asked for that key.
-                let reached = if block.length as usize > BLOCK_BYTES {
-                    inside(&|key| key == block.first)
-                } else {
-                    count
-                };
-                #[cfg(test)]
-                if defect == Defect::LongBlockHolds {
-                    for request in &mut requests[reached..count] {
-                        request.1 = HELD;
-                    }
-                }
-                let group = &mut requests[..reached];
-                let admitted = group.iter().any(|(key, _)| admits(block.filter, key));
-                #[cfg(test)]
-                let admitted = admitted || (defect == Defect::NoFilter && reached != 0);
-                if admitted {
-                    self.read_points(
-                        files,
-                        &block,
-                        (next, path.wide.as_deref(), None),
-                        group,
-                        answers,
-                        #[cfg(test)]
-                        defect,
-                    )?;
-                }
-            }
-            requests = &mut std::mem::take(&mut requests)[count..];
-        }
-        Ok(())
-    }
-
-    fn read_block(
+    pub(crate) fn read_block(
         &self,
         files: &mut impl FileLayer,
         block: &Entry<'_>,
@@ -832,7 +768,7 @@ impl Run {
             &mut |at, key, value, hash| {
                 #[cfg(feature = "observe")]
                 let _part = span(Part::Buffer);
-                entries.push((at, key.len(), value.map(<[u8]>::len), hash));
+                entries.push((at, key.len(), value.map(<[u8]>::len), hash.into()));
             },
             #[cfg(test)]
             defect,
@@ -840,7 +776,7 @@ impl Run {
     }
 
     /// Answers the requests of one block, in key order, and marks those it holds.
-    fn read_points(
+    pub(crate) fn read_points(
         &self,
         files: &mut impl FileLayer,
         block: &Entry<'_>,
@@ -916,6 +852,7 @@ impl Run {
         Ok(())
     }
 
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn read_entries(
         &self,
         files: &mut impl FileLayer,
@@ -1216,12 +1153,17 @@ pub(crate) fn index_bound(blocks: u64, key: u64) -> u64 {
     }
 }
 
+#[cfg(unix)]
+type RowHash = Option<u32>;
+#[cfg(not(unix))]
+type RowHash = u32;
+
 #[derive(Default)]
 pub(crate) struct DataBlock {
     bytes: Vec<u8>,
     /// Where each key begins, its length, its value's length or none for a delete, and
-    /// the key's checksum, which a job that writes the entry sets in its block's filter.
-    entries: Vec<(usize, usize, Option<usize>, u32)>,
+    /// the key's checksum when computed by the decoder.
+    entries: Vec<(usize, usize, Option<usize>, RowHash)>,
 }
 
 impl DataBlock {
@@ -1336,11 +1278,18 @@ impl Cursor {
     /// Reads the next block between the bounds once the one before is passed: from the
     /// block that brackets the lower bound through the last whose first key satisfies the
     /// upper one.
-    pub(crate) fn load(
+    pub(crate) fn load<F: FileLayer>(
         &mut self,
         run: &Run,
-        files: &mut impl FileLayer,
+        files: &mut F,
         (lo, hi): (Bound<&[u8]>, Bound<&[u8]>),
+        #[cfg(unix)] read: impl FnOnce(
+            &mut F,
+            &Entry<'_>,
+            Source<'_>,
+            &mut DataBlock,
+            bool,
+        ) -> Result<(), Refusal>,
         #[cfg(test)] defect: Defect,
     ) -> Result<(), Refusal> {
         if !self.lacks() {
@@ -1440,6 +1389,7 @@ impl Cursor {
             self.participated = true;
         }
         let ahead = Some(&mut self.ahead).filter(|ahead| ahead.2 > 0);
+        #[cfg(not(unix))]
         run.read_block(
             files,
             &block,
@@ -1448,6 +1398,14 @@ impl Cursor {
             cached,
             #[cfg(test)]
             defect,
+        )?;
+        #[cfg(unix)]
+        read(
+            files,
+            &block,
+            (next, self.wide.as_deref(), ahead),
+            &mut self.data,
+            cached,
         )?;
         self.index = Some(if reverse { self.data.len() - 1 } else { 0 });
         Ok(())
@@ -1472,7 +1430,8 @@ impl Cursor {
 
     /// The checksum of the key the cursor is on.
     pub(crate) fn hash(&self) -> Option<u32> {
-        self.index.map(|index| self.data.entries[index].3)
+        self.index
+            .and_then(|index| self.data.entries[index].3.into())
     }
 
     pub(crate) fn advance(&mut self) {
@@ -1490,4 +1449,24 @@ impl Cursor {
 
 // A part of native format 2 reads its pages higher up (`levels`).
 mod levels;
+mod points;
 pub(crate) use levels::*;
+
+#[cfg(unix)]
+macro_rules! read_with {
+    ($run:expr, $method:ident, $defect:expr) => {
+        |files, block, source, rows, out| {
+            $run.$method(
+                files,
+                block,
+                source,
+                rows,
+                out,
+                #[cfg(test)]
+                $defect,
+            )
+        }
+    };
+}
+#[cfg(unix)]
+pub(crate) use read_with;

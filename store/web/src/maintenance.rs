@@ -190,6 +190,8 @@ impl Rewrite {
                                 run,
                                 files,
                                 (Bound::Unbounded, Bound::Unbounded),
+                                #[cfg(unix)]
+                                crate::run::read_with!(run, read_block, defect),
                                 #[cfg(test)]
                                 defect,
                             )?;

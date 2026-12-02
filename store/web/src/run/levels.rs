@@ -473,3 +473,100 @@ impl Cursor {
         Ok(true)
     }
 }
+
+/// A checked block of equal-length keys and value pointers. The key length gives
+/// every row's position without a separate offset table.
+#[cfg(unix)]
+pub(crate) struct PointerRows {
+    key_bytes: std::num::NonZeroU16,
+    filter: [u8; FILTER],
+}
+
+#[cfg(unix)]
+impl PointerRows {
+    pub(crate) fn checked(block: &Entry<'_>, bytes: &[u8]) -> Option<Self> {
+        let data = bytes.get(..bytes.len().checked_sub(CHECKSUM)?)?;
+        let header = data.get(..ENTRY_HEADER)?;
+        let key_bytes = std::num::NonZeroU16::new(u16::from_le_bytes(word(header, 0)?))?;
+        let width = ENTRY_HEADER + usize::from(key_bytes.get()) + POINTER;
+        if u32_at(header, 2)? != POINTER_FLAG | POINTER as u32 || !data.len().is_multiple_of(width)
+        {
+            return None;
+        }
+        data.chunks_exact(width)
+            .all(|row| row.starts_with(header))
+            .then(|| Self {
+                key_bytes,
+                filter: block.filter.try_into().expect("a leaf filter"),
+            })
+    }
+
+    /// The bytes were validated together with the filter. Check the current leaf's
+    /// references and fences before using the positions in the immutable copy.
+    pub(crate) fn matches(
+        &self,
+        bytes: &[u8],
+        run: &Run,
+        block: &Entry<'_>,
+        next: Option<&[u8]>,
+    ) -> bool {
+        let end = bytes.len() - CHECKSUM;
+        let key_bytes = usize::from(self.key_bytes.get());
+        let key_end = ENTRY_HEADER + key_bytes;
+        let width = key_end + POINTER;
+        let count = end / width;
+        let key = |n: usize| &bytes[n * width + ENTRY_HEADER..n * width + key_end];
+        run.max_key >= key_bytes
+            && block.filter == self.filter
+            && bound(run, block, bytes)
+            && block.first == key(0)
+            && next.is_none_or(|next| key(count - 1) < next)
+    }
+
+    pub(crate) fn load(&self, bytes: &[u8], data: &mut DataBlock) {
+        let key = usize::from(self.key_bytes.get());
+        let width = ENTRY_HEADER + key + POINTER;
+        let count = (bytes.len() - CHECKSUM) / width;
+        data.entries.clear();
+        data.entries.extend((0..count).map(|row| {
+            let start = row * width + ENTRY_HEADER;
+            (start | TAG, key, Some(POINTER), None)
+        }));
+        data.bytes.clear();
+        data.bytes.extend_from_slice(bytes);
+    }
+
+    pub(crate) fn answer(
+        &self,
+        bytes: &[u8],
+        group: &mut [(&[u8], usize)],
+        answers: &mut [Option<Vec<u8>>],
+    ) {
+        let end = bytes.len() - CHECKSUM;
+        let key_bytes = usize::from(self.key_bytes.get());
+        let key_end = ENTRY_HEADER + key_bytes;
+        let width = key_end + POINTER;
+        let count = end / width;
+        let key = |n: usize| &bytes[n * width + ENTRY_HEADER..n * width + key_end];
+        for (asked, position) in group {
+            let mut rows = 0..count;
+            while rows.start < rows.end {
+                let mid = rows.start + (rows.end - rows.start) / 2;
+                match key(mid).cmp(asked) {
+                    std::cmp::Ordering::Less => rows.start = mid + 1,
+                    std::cmp::Ordering::Greater => rows.end = mid,
+                    std::cmp::Ordering::Equal => {
+                        answers[*position] =
+                            Some(bytes[mid * width + key_end..(mid + 1) * width].to_vec());
+                        *position = POINTED - *position;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+#[path = "../../tests/checks/pointer_hits.rs"]
+pub(crate) mod pointer_hits;

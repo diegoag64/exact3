@@ -263,8 +263,16 @@ impl Case {
                 let mut asked: Vec<_> = keys.iter().map(|key| key.as_slice()).zip(0..).collect();
                 let mut answers = vec![None; keys.len()];
                 let files = &mut *store.files.borrow_mut();
-                run.points(files, &mut asked, &mut answers, None, Defect::None)
-                    .unwrap();
+                run.points(
+                    files,
+                    &mut asked,
+                    &mut answers,
+                    None,
+                    #[cfg(unix)]
+                    crate::run::read_with!(run, read_points, Defect::None),
+                    Defect::None,
+                )
+                .unwrap();
                 let put = answers.iter().flatten().count() as u64;
                 let found = asked.iter().filter(|ask| ask.1 == crate::run::HELD).count();
                 puts += put;

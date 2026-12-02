@@ -767,3 +767,80 @@ fn windows_reject_a_value_changed_in_all_three_read_paths() {
     assert!(refusal.contains("disagrees with"));
     println!("seed: {refusal}");
 }
+
+#[test]
+fn warm_lookups_check_the_value_without_resumming_its_pointer_block() {
+    fn summed(host: NativeDirectory) -> usize {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = host.create(dir.path(), 1, 1).unwrap();
+        let puts =
+            (0u32..100).map(|id| Operation::Put(id.to_be_bytes().to_vec(), vec![id as u8; 1024]));
+        h.commit(&Batch::new(puts).unwrap(), Durability::Strict)
+            .unwrap();
+        while h.maintain().unwrap() {}
+        for id in [21u32, 29] {
+            assert_eq!(
+                h.get(&id.to_be_bytes()).unwrap(),
+                Some(vec![id as u8; 1024])
+            );
+        }
+        exact_store_web::native::runs::take_read_work();
+        assert_eq!(h.get(&23u32.to_be_bytes()).unwrap(), Some(vec![23; 1024]));
+        exact_store_web::native::runs::take_read_work()
+            .1
+            .into_iter()
+            .sum()
+    }
+    let host = || NativeDirectory::new(1, options());
+    let bound = 1024 + 16;
+    assert!(summed(host()) <= bound);
+    assert!(summed(host().with_blocks(1)) > bound);
+}
+
+#[test]
+fn a_warm_range_checks_each_visited_value_and_reuses_the_checked_pointer_rows() {
+    fn summed(reverse: bool, cache: usize) -> usize {
+        let dir = tempfile::tempdir().unwrap();
+        let host = NativeDirectory::new(1, options()).with_blocks(cache);
+        let mut h = host.create(dir.path(), 1, 1).unwrap();
+        let puts =
+            (0u32..100).map(|id| Operation::Put(id.to_be_bytes().to_vec(), vec![id as u8; 1024]));
+        h.commit(&Batch::new(puts).unwrap(), Durability::Strict)
+            .unwrap();
+        while h.maintain().unwrap() {}
+        let visit = || {
+            let start = 32u32.to_be_bytes();
+            let end = 49u32.to_be_bytes();
+            let mut count = 0;
+            h.range(
+                Range {
+                    lo: Bound::Excluded(&start),
+                    hi: Bound::Excluded(&end),
+                    limit: 16,
+                    reverse,
+                },
+                &mut |key, value| {
+                    let id = if reverse { 48 - count } else { 33 + count };
+                    assert_eq!(key, u32::to_be_bytes(id));
+                    assert_eq!(value, &[id as u8; 1024]);
+                    count += 1;
+                    true
+                },
+            )
+            .unwrap();
+            assert_eq!(count, 16);
+        };
+        visit();
+        exact_store_web::native::runs::take_read_work();
+        visit();
+        exact_store_web::native::runs::take_read_work()
+            .1
+            .into_iter()
+            .sum()
+    }
+    for reverse in [false, true] {
+        let bound = 16 * 1024 + 128;
+        assert!(summed(reverse, 4 << 20) <= bound);
+        assert!(summed(reverse, 1) > bound);
+    }
+}

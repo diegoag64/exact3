@@ -1156,3 +1156,5 @@ mod parts;
 
 #[cfg(feature = "observe")]
 mod slices;
+
+mod checked;

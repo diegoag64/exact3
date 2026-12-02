@@ -174,6 +174,86 @@ impl<F: FileLayer + super::RunFiles> FileLayer for Window<'_, F> {
     }
 }
 
+impl<F: FileLayer + super::RunFiles> Window<'_, F> {
+    fn checked_block(
+        &mut self,
+        run: &Image,
+        block: &crate::run::Entry<'_>,
+        next: Option<&[u8]>,
+        use_rows: impl FnOnce(&crate::run::PointerRows, &[u8]),
+    ) -> Result<bool, Refusal> {
+        let held = self
+            .parts
+            .blocks
+            .borrow_mut()
+            .with_pointers(
+                (self.file, self.offset, self.length),
+                run,
+                block,
+                next,
+                || self.files.check_run(self.file),
+                use_rows,
+            )
+            .map_err(file_error)?;
+        if held {
+            self.parts.count_read(5);
+        }
+        Ok(held)
+    }
+
+    fn points(
+        &mut self,
+        run: &Image,
+        has_values_apart: bool,
+        requests: &mut [(&[u8], usize)],
+        answers: &mut [Option<Value>],
+    ) -> Result<(), Refusal> {
+        let wide = self.parts.wide.clone();
+        if !has_values_apart {
+            let result = run.points(
+                self,
+                requests,
+                answers,
+                Some(wide),
+                crate::run::read_with!(run, read_points, Defect::None),
+                #[cfg(test)]
+                Defect::None,
+            );
+            return self.settle(result);
+        }
+        let answered = run.points(
+            self,
+            requests,
+            answers,
+            Some(wide),
+            |read, block, source, group, answers| {
+                if read.checked_block(run, block, source.0, |rows, bytes| {
+                    rows.answer(bytes, group, answers)
+                })? {
+                    return Ok(());
+                }
+                run.read_points(
+                    read,
+                    block,
+                    source,
+                    group,
+                    answers,
+                    #[cfg(test)]
+                    Defect::None,
+                )?;
+                read.parts
+                    .blocks
+                    .borrow_mut()
+                    .checked((read.file, read.offset + block.offset), block);
+                Ok(())
+            },
+            #[cfg(test)]
+            Defect::None,
+        );
+        self.settle(answered)
+    }
+}
+
 impl<F> Window<'_, F> {
     /// Answers `result`, and where it is a refusal drops every block of the part the cache
     /// holds, so no block a refused read put there outlives it.
@@ -416,15 +496,7 @@ impl Parts {
             let mut requests = [(key, 0)];
             let mut answer = [None];
             let mut read = window(files, &part, self, Some(&run), true);
-            let answered = run.points(
-                &mut read,
-                &mut requests,
-                &mut answer,
-                Some(self.wide.clone()),
-                #[cfg(test)]
-                Defect::None,
-            );
-            read.settle(answered)?;
+            read.points(&run, part.values != 0, &mut requests, &mut answer)?;
             let [answer] = answer;
             match requests[0].1 {
                 HELD => return Ok(answer),
@@ -455,15 +527,7 @@ impl Parts {
             let mut point = |files: &mut _, part: &Part, group: &mut [(&[u8], usize)]| {
                 let image = self.open(files, part)?;
                 let mut read = window(files, part, self, Some(&image), true);
-                let answered = image.points(
-                    &mut read,
-                    group,
-                    answers,
-                    Some(self.wide.clone()),
-                    #[cfg(test)]
-                    Defect::None,
-                );
-                read.settle(answered)
+                read.points(&image, part.values != 0, group, answers)
             };
             if let Some(parts) = &*run.held.borrow() {
                 groups(parts, requests, |part, group| point(files, part, group))?;
@@ -1003,11 +1067,42 @@ impl Chain {
                         parts.read_stalled.set(true);
                         return Ok(false);
                     }
+                } else if self.cached && part.values != 0 {
+                    let loaded = cursor.load(
+                        run,
+                        &mut read,
+                        within,
+                        |read, block, source, data, cached| {
+                            if read.checked_block(run, block, source.0, |rows, bytes| {
+                                rows.load(bytes, data)
+                            })? {
+                                return Ok(());
+                            }
+                            run.read_block(
+                                read,
+                                block,
+                                source,
+                                data,
+                                cached,
+                                #[cfg(test)]
+                                Defect::None,
+                            )?;
+                            read.parts
+                                .blocks
+                                .borrow_mut()
+                                .checked((read.file, read.offset + block.offset), block);
+                            Ok(())
+                        },
+                        #[cfg(test)]
+                        Defect::None,
+                    );
+                    read.settle(loaded)?;
                 } else {
                     let loaded = cursor.load(
                         run,
                         &mut read,
                         within,
+                        crate::run::read_with!(run, read_block, Defect::None),
                         #[cfg(test)]
                         Defect::None,
                     );

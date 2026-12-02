@@ -78,6 +78,8 @@ impl<F: FileLayer, L> WebStore<F, L> {
                 &mut requests[..left],
                 answers,
                 wide.clone(),
+                #[cfg(unix)]
+                crate::run::read_with!(run, read_points, self.defect),
                 #[cfg(test)]
                 self.defect,
             )?;
@@ -147,6 +149,8 @@ impl<F: FileLayer, L> WebStore<F, L> {
                             run,
                             &mut *files,
                             bounds,
+                            #[cfg(unix)]
+                            crate::run::read_with!(run, read_block, self.defect),
                             #[cfg(test)]
                             self.defect,
                         )?;
