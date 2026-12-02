@@ -692,6 +692,28 @@ ${rows}`;
       expect(await field(page).inputValue(), 'the route commit blurs the field, so its blur action runs').toBe('blurred');
     });
   });
+  // A row with more than one handler carries `events`, not `event`; a field with no binding has
+  // no binding-graph row. The route commit blurs both.
+  for (const shape of ['handlers', 'unbound']) {
+    test(`14 ${mode} a route change blurs a focused ${shape === 'handlers' ? 'field with blur among its handlers' : 'blur field with no binding'}`, async () => {
+      const name = `route-blur-${shape}`, path = `/${name}-${mode}`;
+      const page = publish(name, mode, routeBlurShape(path, shape));
+      publications.set(path, join(root, `${name}-${mode}`, 'site', path, 'index.html'));
+      const leave = async (page, message) => {
+        await field(page).focus();
+        await page.keyboard.type('B');
+        await page.getByTestId('next').click();
+        await page.waitForURL(/\/other$/);
+        expect(await text(page, 'message')).toBe(message);
+      };
+      await drive(chromium, page, page => leave(page, 'blurred'));
+      // Seed: the commit reads the focused node's row instead of what its listener's attachment
+      // wrote (the `_events` entry where rows carry several handlers, else `_retireBlur`).
+      const read = shape === 'handlers' ? "||document.activeElement._events?.['blur:Listener']" : '||document.activeElement._retireBlur';
+      const rowRead = html => seed(html, read, "||document.activeElement?._row?.event?.[0]==='blur'");
+      await drive(chromium, page, page => leave(page, shape === 'handlers' ? 'Bwaiting' : 'waiting'), rowRead);
+    });
+  }
   test(`14 ${mode} a field its pane covers while composing delivers nothing`, async () => {
     await drive(chromium, publish('pane-inert', mode, paneInert), async page => {
       await page.evaluate(() => {
@@ -1023,6 +1045,29 @@ component App
   view
     column
       input value=message blur=leave aria-label="Field" testId="field"
+      button press=next retainFocus=true testId="next"
+        text "Other"
+`;
+}
+function routeBlurShape(path, shape) {
+  const input = shape === 'handlers' ? 'input value=message input=edit blur=leave' : 'input blur=leave';
+  return `routes nav
+  tab home "${path}"
+  tab other "${path}/other"
+  notfound
+
+component App
+  state message = "waiting"
+  action edit(v: string)
+    message = v
+  action leave
+    message = "blurred"
+  action next
+    nav = select(nav, "other")
+  view
+    column
+      ${input} aria-label="Field" testId="field"
+      text message testId="message"
       button press=next retainFocus=true testId="next"
         text "Other"
 `;

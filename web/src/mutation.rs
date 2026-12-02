@@ -704,6 +704,7 @@ pub(crate) fn script(
         .attrs
         .insert_str(0, crate::bindings::data_attr_step(plan));
     row_hooks.settle_cancelled_input = !routed;
+    row_hooks.route_blur = crate::routes::commit_blurs(plan);
     row_hooks.unbound_multi_input = !routed
         && multi
         && plan.view_nodes().any(|(_, node)| {

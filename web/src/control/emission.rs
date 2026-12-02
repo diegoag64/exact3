@@ -65,6 +65,8 @@ pub(crate) struct RowHooks {
     pub(crate) row_input: bool,
     pub(crate) unbound_multi_input: bool,
     pub(crate) settle_cancelled_input: bool,
+    /// The route commit blurs a focused node that listens for `blur` (`events::focused_blur`).
+    pub(crate) route_blur: bool,
     /// A removed row retires the managed controls inside it.
     pub(crate) control_drop: bool,
     pub after_patch: &'static str,
@@ -94,6 +96,7 @@ impl Default for RowHooks {
             row_input: true,
             unbound_multi_input: false,
             settle_cancelled_input: false,
+            route_blur: false,
             control_drop: false,
             after_patch: "",
             mount: "",

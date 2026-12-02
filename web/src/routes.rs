@@ -1070,7 +1070,11 @@ pub(crate) fn session(
             || props::has_prop(plan, id, PropId::Popover)
             || props::literal(plan, id, PropId::AccessibilityRole).as_deref() == Some("menu")
     });
-    let blur = commit_reads_row(plan);
+    let blur = if commit_blurs(plan) {
+        crate::active::events::focused_blur(plan)
+    } else {
+        String::new()
+    };
     let parameters = |r: &RoutesRow| plan.str(r.pattern).split('/').any(|p| p.starts_with(':'));
     let captured_parent = plan.routes.iter().any(|row| {
         row.parent
@@ -1212,13 +1216,12 @@ pub(crate) fn session(
     // The templates use explicit statement boundaries. Authored strings enter after this step.
     let source: String = source.lines().map(str::trim).collect();
     const OVERLAY: &str = "||Array.from(r.querySelectorAll('dialog[open],:popover-open,[role=menu]:not([popover])')).some(routeVisible)";
-    const BLUR: &str = "||document.activeElement?._row?.event?.[0]==='blur'";
     checked_route_hooks(
         source,
         &[
             ("/*arrival.pane*/", &pane),
             ("/*arrival.overlay*/", if overlay { OVERLAY } else { "" }),
-            ("/*route.blur*/", if blur { BLUR } else { "" }),
+            ("/*route.blur*/", &blur),
         ],
     )
 }
@@ -1476,9 +1479,9 @@ fn route_frame(view: String, id: usize) -> Result<String, String> {
     checked_route_hooks(view, &[(&anchor, &replacement)])
 }
 
-/// Whether the route commit reads the focused node's row (`_row`) to blur a field whose row
-/// listens for `blur`. The graph that assigns `_row` is selected wherever this holds.
-pub(crate) fn commit_reads_row(plan: &Plan) -> bool {
+/// Whether the route commit blurs a focused field that listens for `blur`. Where this holds,
+/// the commit reads what each `blur` listener's attachment writes (`events::focused_blur`).
+pub(crate) fn commit_blurs(plan: &Plan) -> bool {
     plan.router.is_some()
         && plan
             .handlers

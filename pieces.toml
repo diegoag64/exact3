@@ -437,6 +437,7 @@ grow = [
   [79, "A page links the parts of the control writer its fields can reach: five facts read from the plan (a control can leave, be disabled, be made inert, go unread, or be one of several) select them, and a text field alone links no binding graph; this change adds 79 to 42036 counted lines."],
   [39, "The control writer's facts are read from the page's structure (each managed control's ancestors, the readers its lowered row installs, a fragment's host), and the binding graph stays selected where a component's local state can unmount; this change adds 39 to 42075 counted lines."],
   [4, "Only the field activation holds listens for its release, a fragment's controls are removable, and the graph is selected where the route commit reads a row's blur; this change adds 4 to 42079 counted lines."],
+  [18, "A route change blurs a focused field that listens for blur whatever its row carries: the commit reads what the listener's attachment writes (the listener table's blur entry, or a mark where rows carry one handler), and no longer selects the binding graph; this change adds 18 to 42097 counted lines."],
 ]
 
 [[piece]]

@@ -167,14 +167,12 @@ pub(crate) fn selection(plan: &Plan) -> (bool, bool) {
 }
 
 /// The controls that select the graph: one only the row patcher writes, or any control that
-/// writes on a page where a component's local state can unmount (a slot an arm owns), or whose
-/// route commit reads a row's `blur`. The graph keeps that state in its instance and retires it
-/// with the arm (`scoped`), and assigns the row the commit reads.
+/// writes on a page where a component's local state can unmount (a slot an arm owns). The graph
+/// keeps that state in its instance and retires it with the arm (`scoped`).
 pub(crate) fn graph_controls(plan: &Plan) -> bool {
     crate::projection::nodes::discrete_control(plan)
         || crate::projection::nodes::controlled(plan)
-            && (plan.slots.iter().any(|s| s.owner.is_some())
-                || crate::routes::commit_reads_row(plan))
+            && plan.slots.iter().any(|s| s.owner.is_some())
 }
 
 pub(crate) fn selection_by(plan: &Plan, controls: fn(&Plan) -> bool) -> (bool, bool) {
