@@ -1,13 +1,15 @@
 check = "cargo test --release -p exact-store-file-host --features observe --lib native::explore_tests::readers_tests -- --ignored --nocapture --skip readers_reading"
 
 gate = false
+# The histories cut a modelled medium and judge the format, which is the same on every host,
+# so one platform runs them. Linux selects every test this filter selects on macOS.
+platform = "linux"
 # 741,900 writer legs at the row's 4.433 ms of processor a leg: 694,760 on every image of
 # every first cut and its mutant, 7,677 on second cuts spent by cell (16 images a cell at
 # most, 1,443 of them inside the first job after a restart, on 333 legs run through it) over
 # the six histories, and 39,463 in the nine seeds, counted from one invocation of the check
 # on a 96-core Linux machine, which read 2,110.6 s user and 1,236.4 s system.
 hourly_seconds = 3288.8
-requires = ["test \"$(uname -s)\" = Darwin || test \"$(uname -s)\" = Linux"]
 
 paths = ["store/file-host/src/native", "store/faults/src/native.rs", "store/web/src/native", "store/reader/src/native.rs"]
 
