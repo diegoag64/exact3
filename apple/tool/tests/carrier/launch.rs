@@ -412,7 +412,8 @@ exec /usr/bin/xcrun "${args[@]}"
     assert_eq!(fs::read_to_string(receipt).unwrap(), "attached\n");
     let receipt = stdout
         .lines()
-        .find_map(|line| line.strip_prefix("LAUNCH_PRODUCT "))
+        // A single-threaded harness prints the test's name before this line.
+        .find_map(|line| Some(line.split_once("LAUNCH_PRODUCT ")?.1))
         .unwrap();
     serde_json::from_str(receipt).unwrap()
 }
