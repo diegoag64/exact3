@@ -897,6 +897,8 @@ impl Parts {
             layout,
             dead,
             job,
+            #[cfg(any(test, feature = "observe"))]
+            left: self.left,
         });
         Ok(())
     }
@@ -921,6 +923,8 @@ impl Parts {
     /// Each file of parts' referenced bytes: the parts and table pages the list reaches in
     /// it. A value file's are kept by the jobs that write and drop its pointers.
     fn reference<F: FileLayer + RunFiles>(&mut self, files: &mut F) -> Result<(), Refusal> {
+        #[cfg(any(test, feature = "observe"))]
+        let mut left = false;
         for f in self.files.values_mut().filter(|f| !f.values) {
             f.referenced = 0;
         }
@@ -938,12 +942,18 @@ impl Parts {
             #[cfg(any(test, feature = "observe"))]
             let pages: Vec<_> = match (self.seed, self.emptying()) {
                 (super::Seed::PartsOnly, Some(file)) => {
+                    left |= pages.iter().any(|r| r.file == file);
                     pages.into_iter().filter(|r| r.file != file).collect()
                 }
                 _ => pages,
             };
             reached.extend(pages.iter().map(|r| (r.file, PAGE as u64)));
             held.extend(pages.iter().map(|r| (r.file, r.offset)));
+        }
+        // Counted when the root that names the page is written (`hold`).
+        #[cfg(any(test, feature = "observe"))]
+        {
+            self.left = left;
         }
         // The writer keeps the pages its tables reach, not those a slice replaced.
         self.pages

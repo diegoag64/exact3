@@ -147,6 +147,8 @@ fn agrees_paced(
     let mut map = BTreeMap::<Vec<u8>, Vec<u8>>::new();
     let (mut batches, mut checks, mut midway) = (Random(start), 0, 0);
     let mut midway_cleaning = false;
+    // The layouts the reader accepted once a root had left a table page behind.
+    let mut accepted_left = 0;
     for (batch, &groups) in probe_groups.iter().enumerate() {
         let mut ops = Vec::new();
         for i in 0..1 + batches.below(40) {
@@ -270,18 +272,25 @@ fn agrees_paced(
                 }
             }
             // A layout with a merge in progress or after cleaning retired a file, as the
-            // independent reader reads it.
-            if h.layout_counts().merging || h.layout_counts().emptied > emptied {
+            // independent reader reads it; and every layout once a seeded cleaning has left
+            // a table page behind, so its refusal does not wait on the pacing.
+            let counts = h.layout_counts();
+            if counts.merging || counts.emptied > emptied || counts.left_publications > 0 {
                 midway += 1;
-                let exact_store_reader::Outcome::Store(s) = reference(root.path()) else {
-                    return Err(format!(
-                        "batch {batch}: the reader refused a merge in progress"
-                    ));
+                let s = match reference(root.path()) {
+                    exact_store_reader::Outcome::Store(s) => s,
+                    outcome => {
+                        return Err(format!(
+                            "batch {batch}: the reader refused a layout, {outcome:?}, merging {}, after {} roots left table pages in the file cleaning empties and it accepted {accepted_left} layouts since the first",
+                            counts.merging, counts.left_publications
+                        ))
+                    }
                 };
                 let rows: Vec<_> = map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
                 if s.rows != rows {
                     return Err(format!("batch {batch}: the reader read other rows midway"));
                 }
+                accepted_left += u64::from(counts.left_publications > 0);
             }
             checks += 1;
             // The floor on real parts (§2.3), at the scaled limits, after every publication.
@@ -303,7 +312,7 @@ fn agrees_paced(
     let counts = h.layout_counts();
     let (runs, referenced) = (run_bytes(root.path()), counts.files[1]);
     let reading = format!(
-        "{checks} checks of {} rows, {midway} of them read midway by the reader; jobs {:?}, {} publications of jobs and cleaning, {} parts narrowed; {} cleaning publications emptied {} files, {} merges began beside a cleaning; run files {runs} B at rest over {referenced} B referenced",
+        "{checks} checks of {} rows, {midway} of them read midway by the reader; jobs {:?}, {} publications of jobs and cleaning, {} parts narrowed; {} cleaning publications emptied {} files, {} merges began beside a cleaning; {} roots left table pages in the file cleaning empties; run files {runs} B at rest over {referenced} B referenced",
         map.len(),
         counts.jobs,
         counts.slices,
@@ -311,6 +320,7 @@ fn agrees_paced(
         counts.cleanings,
         counts.emptied,
         counts.beside,
+        counts.left_publications,
     );
     let reading = format!("{reading}; {}", crate::pace::at_rest(&h, 256 << 10));
     let jobs: u64 = counts.jobs.iter().sum();
@@ -342,14 +352,29 @@ fn every_get_and_range_agrees_with_a_map_through_every_job() {
 
 #[test]
 #[ignore = "a seed refused only late in its history, hourly"]
-fn seeded_cleaning_that_leaves_a_table_naming_its_retired_file_is_refused() {
+fn seeded_cleaning_that_leaves_a_table_page_in_the_file_it_empties_is_refused() {
     use exact_store_web::native::runs::Seed;
-    let history = 0x1172_026f;
-    // The history's worker turns are paced, and the defect shows late in it as recorded,
-    // without the log's fill taking some of those turns.
+    // The seed leaves a page behind only where the file cleaning empties holds a table page
+    // off the paths its rewrite moves, which the pacing decides: of the 24 histories from
+    // 0x1172_026f, 19 do, and the unseeded runs of 0x1172_0279, 0x1172_0282 and
+    // 0x1172_0286 end over the bound on space at rest. This one leaves a page, its worker
+    // turns paced and without the log's fill taking some of them. The root that leaves it
+    // still lists the file, so the reader refuses it on that file's referenced bytes
+    // (`RunFooter`); no layout of the history names a page in a file it no longer lists.
+    let history = 0x1172_0272;
     agrees_paced(Seed::None, history, &MULTI_PAGE, true, false).unwrap();
     let refusal = agrees_paced(Seed::PartsOnly, history, &MULTI_PAGE, true, false).unwrap_err();
-    assert!(refusal.contains("the reader refused"), "{refusal}");
+    // Refused on its referenced bytes at the first root that left a page, the first layout
+    // read once it was written.
+    assert!(
+        refusal.contains("refused a layout, CannotRecover(RunFooter),"),
+        "{refusal}"
+    );
+    assert!(refusal.contains("after 1 roots left"), "{refusal}");
+    assert!(
+        refusal.contains("accepted 0 layouts since the first"),
+        "{refusal}"
+    );
     println!("{refusal}");
 }
 

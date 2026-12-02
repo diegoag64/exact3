@@ -232,6 +232,10 @@ pub(crate) struct Publication {
     pub(crate) layout: Layout,
     pub(crate) dead: Vec<u32>,
     pub(crate) job: Job,
+    /// Seeded (`Seed::PartsOnly`): its tables name a page in the file cleaning empties that
+    /// the file's referenced bytes leave out.
+    #[cfg(any(test, feature = "observe"))]
+    pub(crate) left: bool,
 }
 
 /// The layout a publication changes, kept aside while a job holds appends.
@@ -807,6 +811,12 @@ impl Parts {
         let slot = 1 - s.slot;
         manifest::write(files, slot, state)?;
         files.publish_layout(&p.layout, slot).map_err(file_error)?;
+        #[cfg(any(test, feature = "observe"))]
+        if p.left {
+            let mut counts = self.counts.get();
+            counts.left_publications += 1;
+            self.counts.set(counts);
+        }
         for &file in &p.late {
             files.flush(file).map_err(file_error)?;
         }

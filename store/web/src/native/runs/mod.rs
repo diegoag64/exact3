@@ -292,6 +292,9 @@ pub(crate) struct Parts {
     /// Set while a seeded second holder's job is built whole.
     #[cfg(any(test, feature = "observe"))]
     whole: bool,
+    /// Seeded: the last reference left a page in the file cleaning empties.
+    #[cfg(any(test, feature = "observe"))]
+    left: bool,
     /// The files a discarded holder appended to, synced before the next root.
     unsynced: BTreeSet<u32>,
 }
@@ -387,6 +390,9 @@ pub struct Counts {
     pub cleaned: u64,
     pub cleanings: u64,
     pub emptied: u64,
+    /// Seeded (`Seed::PartsOnly`): roots written whose tables name a page in the file
+    /// cleaning empties without counting it in that file's referenced bytes.
+    pub left_publications: u64,
     /// Bytes appended by stream, and at the last publication the bytes nothing reached by
     /// the stream that wrote their file, the last for files an earlier session wrote. A
     /// file is counted at its physical length.
@@ -741,6 +747,8 @@ impl<F: FileLayer + FileInventory + RunFiles> Native<F> {
             job_pages: RefCell::default(),
             #[cfg(any(test, feature = "observe"))]
             whole: false,
+            #[cfg(any(test, feature = "observe"))]
+            left: false,
             unsynced: BTreeSet::new(),
         };
         parts.listed(layout.list.clone());
