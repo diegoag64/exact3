@@ -132,3 +132,4 @@ macro_rules! inset_viewport {
 inset_viewport!(impl InsetViewport for Interim);
 inset_viewport!(impl<S: Answering> InsetViewport for Calling<S>);
 inset_viewport!(impl<const CLOCK: bool, const SHOWN: bool> InsetViewport for Interim<CapturedInputs<CLOCK, SHOWN>> where CapturedInputs<CLOCK, SHOWN>: Answering);
+pub(super) use inset_viewport;

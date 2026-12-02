@@ -77,11 +77,12 @@ impl Interim<Declared> {
     }
 }
 
-/// The interim's data source for a plan whose declared resources say `keep`: [`Declared`]'s,
-/// and it selects the runner's kept path, holds the host's image until the boot takes it, and
-/// reads `Cache-Control: no-store` off each reply it parses. Generic, so a product that never
-/// names it compiles none of the engine over it.
-pub struct KeptDeclared<T = ()> {
+/// The interim's data source for a plan whose declared resources say `keep`:
+/// [`CapturedInputs<CLOCK, SHOWN>`](CapturedInputs)'s, with its input queue and clock, and it
+/// selects the runner's kept path, holds the host's image until the boot takes it, and reads
+/// `Cache-Control: no-store` off each reply it parses. Generic, so a product that never names
+/// it compiles none of the engine over it.
+pub struct KeptDeclared<T = (), const CLOCK: bool = false, const SHOWN: bool = false> {
     image: Vec<(String, Vec<u8>)>,
     /// The tickets whose reply said `no-store`, until each lands.
     no_store: Vec<Ticket>,
@@ -90,7 +91,7 @@ pub struct KeptDeclared<T = ()> {
     of: std::marker::PhantomData<T>,
 }
 
-impl<T> KeptDeclared<T> {
+impl<T, const CLOCK: bool, const SHOWN: bool> KeptDeclared<T, CLOCK, SHOWN> {
     fn holding(image: Vec<(String, Vec<u8>)>) -> Self {
         Self {
             image,
@@ -101,9 +102,13 @@ impl<T> KeptDeclared<T> {
     }
 }
 
-impl<T> DataSource for KeptDeclared<T> {
-    fn query(&mut self, name: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(name.into()))
+impl<T, const CLOCK: bool, const SHOWN: bool> DataSource for KeptDeclared<T, CLOCK, SHOWN> {
+    #[inline(always)]
+    fn selects_timer_index() -> bool {
+        CapturedInputs::<CLOCK, SHOWN>::selects_timer_index()
+    }
+    fn query(&mut self, name: &str, args: &[Value]) -> Result<Value, DataError> {
+        CapturedInputs::<CLOCK, SHOWN>.query(name, args)
     }
     fn kept_entry() -> Option<exact_runner::KeptEntry<Self>> {
         Some(exact_runner::KeptEntry::linked(
@@ -116,32 +121,56 @@ impl<T> DataSource for KeptDeclared<T> {
     }
 }
 
-impl<T: 'static> Answering for KeptDeclared<T> {
-    const CALLS: bool = false;
-    type Clock = Clockless;
+/// The captured source's own selections: every one is read from its impl, so the input queue,
+/// the clock storage and what each admits cannot differ between the two sources. Only `fresh`
+/// and the `no-store` read are the kept door's.
+impl<T: 'static, const CLOCK: bool, const SHOWN: bool> Answering for KeptDeclared<T, CLOCK, SHOWN>
+where
+    CapturedInputs<CLOCK, SHOWN>: Answering,
+{
+    const CALLS: bool = CapturedInputs::<CLOCK, SHOWN>::CALLS;
+    type Clock = <CapturedInputs<CLOCK, SHOWN> as Answering>::Clock;
+    const CAPTURES_SHOWN: bool = CapturedInputs::<CLOCK, SHOWN>::CAPTURES_SHOWN;
+    const LEGACY_CLOCK: bool = CapturedInputs::<CLOCK, SHOWN>::LEGACY_CLOCK;
     fn fresh() -> Self {
         Self::holding(Vec::new())
     }
-    fn issued(&mut self, _: &RequestOut, _: &Capability) -> bool {
-        false
+    fn issued(&mut self, out: &RequestOut, capability: &Capability) -> bool {
+        CapturedInputs::<CLOCK, SHOWN>.issued(out, capability)
     }
     fn released(&mut self) -> Vec<Call<Capability>> {
-        vec![]
+        CapturedInputs::<CLOCK, SHOWN>.released()
     }
-    fn land(&mut self, _: &Plan, ticket: Ticket, reply: Reply) -> Result<Outcome, String> {
+    fn land(&mut self, plan: &Plan, ticket: Ticket, reply: Reply) -> Result<Outcome, String> {
         if let Reply::Response { headers, .. } = &reply {
             if exact_runner::says_no_store(headers) {
                 self.no_store.push(ticket);
             }
         }
-        http(reply)
+        CapturedInputs::<CLOCK, SHOWN>.land(plan, ticket, reply)
     }
     fn wrote(_: &mut Runner<Self>, _: Verdict, _: &mut Vec<Write>) {}
 }
 
-engine!(Interim::input_event; impl<T: 'static> Engine for Interim<KeptDeclared<T>>);
+/// The bridge's shown-input bound: a kept source that captures shown inputs.
+impl<T: 'static, const CLOCK: bool> CapturesShown for KeptDeclared<T, CLOCK, true> where
+    KeptDeclared<T, CLOCK, true>: Answering
+{
+}
 
-impl<T: 'static> Interim<KeptDeclared<T>> {
+// The captured source's engine traits, by the same macros over the kept source.
+engine!(Interim::input_event, clock_journal; impl<T: 'static, const CLOCK: bool, const SHOWN: bool> Engine for Interim<KeptDeclared<T, CLOCK, SHOWN>> where KeptDeclared<T, CLOCK, SHOWN>: Answering);
+input::deadlines!(impl<T: 'static, const CLOCK: bool, const SHOWN: bool> Deadlines for Interim<KeptDeclared<T, CLOCK, SHOWN>> where KeptDeclared<T, CLOCK, SHOWN>: Answering);
+#[cfg(exact_native)]
+use viewport::valid_insets;
+#[cfg(exact_native)]
+viewport::inset_viewport!(impl<T: 'static, const CLOCK: bool, const SHOWN: bool> InsetViewport for Interim<KeptDeclared<T, CLOCK, SHOWN>> where KeptDeclared<T, CLOCK, SHOWN>: Answering);
+shown_input::shown_inputs!(impl<T: 'static, const CLOCK: bool> ShownInputs for Interim<KeptDeclared<T, CLOCK, true>> where KeptDeclared<T, CLOCK, true>: Answering);
+
+impl<T: 'static, const CLOCK: bool, const SHOWN: bool> Interim<KeptDeclared<T, CLOCK, SHOWN>>
+where
+    KeptDeclared<T, CLOCK, SHOWN>: Answering,
+{
     /// Compile an app whose plan keeps declared answers, as [`Interim::new`] does.
     pub fn new_kept(app: &Path, session: u64) -> Result<Self, String> {
         Self::compiled_with_source(&Compiled::new(app)?, session)
@@ -175,19 +204,25 @@ impl<T: 'static> Interim<KeptDeclared<T>> {
         let url = canonical.as_str();
         let mut refused = None;
         let verdict = self.turn(Cause::Open(url.into()), |me| {
-            let kernel = Kernel::new((me.measure)());
-            #[cfg(exact_native)]
-            let kernel = me.boot_with_insets(kernel);
-            let booted = Runner::boot_fresh_with_delivery_linked(
-                me.runner_links(),
-                me.plan.clone(),
-                KeptDeclared::holding(image),
-                kernel,
-                vec![],
-                Default::default(),
-                exact_runner::Viewport::sized(me.viewport.width as f64, me.viewport.height as f64),
-                url,
-            );
+            // A clock lent before the launch reaches its first settle, as it reaches `open`'s.
+            let booted = me.boot_with_lent_clock(|me| {
+                let kernel = Kernel::new((me.measure)());
+                #[cfg(exact_native)]
+                let kernel = me.boot_with_insets(kernel);
+                Runner::boot_fresh_with_delivery_linked(
+                    me.runner_links(),
+                    me.plan.clone(),
+                    KeptDeclared::holding(image),
+                    kernel,
+                    vec![],
+                    Default::default(),
+                    exact_runner::Viewport::sized(
+                        me.viewport.width as f64,
+                        me.viewport.height as f64,
+                    ),
+                    url,
+                )
+            });
             // A session whose first tree is refused does not open, and says why.
             if let Err(e) = &booted {
                 me.at.refusal = Some(format!("{e:?}"));
@@ -218,7 +253,11 @@ impl<T: 'static> Interim<KeptDeclared<T>> {
     }
 }
 
-impl<T: 'static> KeptAnswers for Interim<KeptDeclared<T>> {
+impl<T: 'static, const CLOCK: bool, const SHOWN: bool> KeptAnswers
+    for Interim<KeptDeclared<T, CLOCK, SHOWN>>
+where
+    KeptDeclared<T, CLOCK, SHOWN>: Answering,
+{
     fn open_kept(&mut self, url: &str, kept: &[u8]) -> Result<String, Refusal> {
         if self.runner.is_some() {
             return Err(Refusal {

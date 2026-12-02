@@ -83,4 +83,4 @@ impl<S: Answering> Interim<S> {
         Verdict::UnknownCapability
     }
 }
-declared_history!(impl<T> TicketHistory for super::kept::KeptDeclared<T>);
+declared_history!(impl<T, const CLOCK: bool, const SHOWN: bool> TicketHistory for super::kept::KeptDeclared<T, CLOCK, SHOWN>);

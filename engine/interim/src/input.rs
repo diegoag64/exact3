@@ -1008,7 +1008,7 @@ impl<S: Answering> Interim<S> {
     }
 
     #[inline]
-    fn lend_clock(&mut self, mut sample: ClockSample) -> Verdict {
+    pub(super) fn lend_clock(&mut self, mut sample: ClockSample) -> Verdict {
         if !S::Clock::SELECTED && !S::LEGACY_CLOCK {
             return Verdict::AppRefused;
         }
@@ -1066,7 +1066,7 @@ impl<S: Answering> Interim<S> {
     }
 
     #[inline]
-    fn deadline_time(&self) -> Option<Deadline> {
+    pub(super) fn deadline_time(&self) -> Option<Deadline> {
         let runner = self.runner.as_ref()?;
         Some(Deadline {
             at_ms: runner.timer_due_ms()?,
@@ -1075,7 +1075,7 @@ impl<S: Answering> Interim<S> {
         })
     }
 
-    fn capture_arm(&mut self) -> Option<ArmedDeadline> {
+    pub(super) fn capture_arm(&mut self) -> Option<ArmedDeadline> {
         if !S::Clock::SELECTED {
             return None;
         }
@@ -1129,7 +1129,7 @@ impl<S: Answering> Interim<S> {
     }
 
     #[inline(never)]
-    fn queue_deadline(&mut self, arm: ArmedDeadline, now_ms: f64) -> Verdict {
+    pub(super) fn queue_deadline(&mut self, arm: ArmedDeadline, now_ms: f64) -> Verdict {
         if !S::Clock::SELECTED {
             return Verdict::AppRefused;
         }
@@ -1485,3 +1485,4 @@ impl ClockArm {
         self.wakes.as_deref()?[wake_slot(*by_ms)?].map(|(arm, _)| arm.owner)
     }
 }
+pub(super) use deadlines;

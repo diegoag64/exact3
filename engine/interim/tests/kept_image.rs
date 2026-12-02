@@ -268,3 +268,49 @@ fn a_no_store_reply_shows_and_keeps_nothing() {
         assert_eq!(b.take_kept().is_some(), kept, "{header}");
     }
 }
+
+/// `SCALED` with a timer, for a host that lends the clock before the launch.
+const TIMED: &str = r##"shape Count
+  n: number
+
+source count() as shape Count
+  url "https://notes.example/count"
+
+component App
+  resource r = count() as shape Count keep
+  derive scale = 1 / ({k} - r.n)
+  state count = 0
+  action add
+    count = count + 1
+  task timer mount
+    after(10, add)
+  view
+    text `${scale} ${count}`
+"##;
+
+/// Over the kept source with the captured clock, a clock lent before the launch reaches the
+/// boot `open_kept` falls back to when the image makes it refuse: the timer is due when it is
+/// due after a launch with no image, 10 ms after the lent reading.
+#[test]
+fn a_refused_image_keeps_the_clock_lent_before_the_launch() {
+    type Timed = Interim<KeptDeclared<(), true, false>>;
+    let directory = tempfile::tempdir().unwrap();
+    let before = app(directory.path(), &TIMED.replace("{k}", "2"));
+    let image = kept(
+        &before,
+        "https://notes.example/count",
+        serde_json::json!({"n": 1}),
+    );
+    let after = app(directory.path(), &TIMED.replace("{k}", "1"));
+    let launch = |image: &[u8]| {
+        let mut e = Timed::new_kept(&after, 1).unwrap();
+        assert_eq!(e.live_clock(Box::new(|| 5.)), Verdict::Accepted);
+        e.open_kept("/", image).unwrap();
+        let fell_back = (e.journal_lines().iter()).any(|l| l.contains("opened without its kept"));
+        (e.deadline().map(|d| (d.at_ms, d.now_ms)), fell_back)
+    };
+    let (refused, fell_back) = launch(&image);
+    assert!(fell_back, "the image made the boot refuse");
+    assert_eq!(launch(&[]), (Some((15., 5.)), false));
+    assert_eq!(refused, Some((15., 5.)));
+}

@@ -4,7 +4,8 @@
 //! revision holds A's titles while the `allNotes` request is out. Each seed is an input the
 //! check must refuse, kept as a test.
 use exact_engine_api::*;
-use exact_engine_interim::{Interim, KeptDeclared};
+use exact_engine_interim::{Answering, Interim, KeptDeclared};
+use exact_scene::Snapshot;
 
 type Kept = Interim<KeptDeclared>;
 use std::path::{Path, PathBuf};
@@ -33,14 +34,14 @@ fn list_reply(titles: &[(u32, &str)]) -> Reply {
 }
 
 /// The capability of the released GET to `url`, if one was released.
-fn released(work: &[Work<exact_engine_interim::Capability>], url: &str) -> Option<usize> {
+fn released<C>(work: &[Work<C>], url: &str) -> Option<usize> {
     work.iter().position(|w| w.url == url && w.method == "GET")
 }
 
 const LIST: &str = "https://notes.example/notes";
 
 /// The texts of the node `test_id` names, or `None` when no node has it.
-fn texts(engine: &mut Kept, test_id: &str) -> Option<Vec<String>> {
+fn texts(engine: &mut impl Engine, test_id: &str) -> Option<Vec<String>> {
     let Ok(Answered::Node(Some(node))) = engine.sync(Question::Find {
         test_id: test_id.into(),
     }) else {
@@ -53,15 +54,23 @@ fn texts(engine: &mut Kept, test_id: &str) -> Option<Vec<String>> {
 }
 
 /// The titles the list shows for ids `1..=n`.
-fn titles(engine: &mut Kept, n: u32) -> Vec<Option<Vec<String>>> {
+fn titles(engine: &mut impl Engine, n: u32) -> Vec<Option<Vec<String>>> {
     (1..=n)
         .map(|id| texts(engine, &format!("title-{id}")))
         .collect()
 }
 
 /// Present and acknowledge the next revision; its number.
-fn present(engine: &mut Kept) -> Option<u64> {
+fn present(engine: &mut impl Engine) -> Option<u64> {
+    present_on(engine, None)
+}
+
+/// Present the next revision, on `shown` if given, and acknowledge it; its number.
+fn present_on(engine: &mut impl Engine, shown: Option<&mut Snapshot>) -> Option<u64> {
     let revision = engine.take_revision().unwrap()?;
+    if let Some(shown) = shown {
+        shown.apply(&revision).unwrap();
+    }
     let h = revision.header;
     let ack = Acknowledgement::new(h.session, h.revision, h.generation);
     assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
@@ -89,10 +98,32 @@ fn session_a(source: &Path, titles: &[(u32, &str)]) -> Result<Vec<u8>, String> {
 /// its work holds the `allNotes` request; a reply with other titles shows in a later
 /// revision and gives a new image, which a third session shows first.
 fn first_frame(source: &Path, image: &[u8]) -> Result<(), String> {
+    first_frame_over(source, image, engine, |_, _, _| Ok(()))
+}
+
+/// The engine over the kept source with the captured shown-input receiver, as a host whose
+/// carrier captures its buttons and text field constructs it.
+type Shown = Interim<KeptDeclared<(), false, true>>;
+
+/// What a host does between B's kept frame and the fresh answer, given B's first revision.
+type Between<E> = fn(&mut E, u64, &Snapshot) -> Result<(), String>;
+
+/// [`first_frame`] over the engine `make` gives, with `between` run after B's kept frame.
+fn first_frame_over<S: Answering>(
+    source: &Path,
+    image: &[u8],
+    make: fn(&Path) -> Interim<S>,
+    between: Between<Interim<S>>,
+) -> Result<(), String>
+where
+    Interim<S>: KeptAnswers,
+{
+    let engine = make;
     let mut b = engine(source);
     b.open_kept("/", image)
         .map_err(|r| format!("B did not open: {r:?}"))?;
-    let first = present(&mut b).ok_or("B published no first revision")?;
+    let mut on = Snapshot::default();
+    let first = present_on(&mut b, Some(&mut on)).ok_or("B published no first revision")?;
     let shown = titles(&mut b, 2);
     let a = [
         Some(vec!["Groceries".to_string()]),
@@ -107,6 +138,7 @@ fn first_frame(source: &Path, image: &[u8]) -> Result<(), String> {
     let Some(list) = released(&work, LIST) else {
         return Err("B's first turn did not ask allNotes again".into());
     };
+    between(&mut b, first, &on)?;
     if b.take_kept().is_some() {
         return Err("B gave an image before any answer landed".into());
     }
@@ -272,4 +304,74 @@ fn take_kept_gives_one_image_per_landed_answer_and_none_per_input_turn() {
             );
         }
     }
+}
+
+/// The bounds a host's bridge puts on its engine, over the kept source with each captured
+/// input selection: the kept door beside the captured source's input queue and clock.
+fn kept_engine<E: KeptAnswers + Engine + Deadlines>() {}
+#[cfg(exact_native)]
+fn inset<E: InsetViewport>() {}
+fn shown<E: ShownInputs>() {}
+
+#[test]
+fn the_kept_source_carries_each_captured_input_selection() {
+    use exact_engine_interim::Calling;
+    macro_rules! each {
+        ($($clock:literal, $shown:literal);*) => {$(
+            kept_engine::<Interim<KeptDeclared<(), $clock, $shown>>>();
+            #[cfg(exact_native)]
+            inset::<Interim<KeptDeclared<(), $clock, $shown>>>();
+        )*};
+    }
+    each!(false, false; false, true; true, false; true, true);
+    shown::<Interim<KeptDeclared<(), false, true>>>();
+    shown::<Calling<KeptDeclared<(), false, true>>>();
+    shown::<Calling<KeptDeclared<(), true, true>>>();
+    #[cfg(exact_canvas_draw)]
+    shown::<exact_engine_interim::Drawing<KeptDeclared<(), false, true>>>();
+}
+
+/// B presses the first row through the shown door while `allNotes` is out: the press opens the
+/// note, and its turn gives no image.
+fn press_first_row(b: &mut Shown, revision: u64, on: &Snapshot) -> Result<(), String> {
+    let Ok(Answered::Node(Some(row))) = b.sync(Question::Find {
+        test_id: "row-1".into(),
+    }) else {
+        return Err("B's kept frame has no first row".into());
+    };
+    let generation = on.item(row).ok_or("the row is not shown")?.node.generation;
+    let identity = b.shown_identity();
+    let posted = b.post_shown(identity, revision, generation, Event::Press { node: row });
+    if posted != Verdict::Queued {
+        return Err(format!("the press was not taken: {posted:?}"));
+    }
+    match b.run() {
+        Verdict::Accepted => {}
+        verdict => return Err(format!("the press ran {verdict:?}")),
+    }
+    if b.url() != "/notes/1" {
+        return Err(format!("the press left B at {}", b.url()));
+    }
+    if b.take_kept().is_some() {
+        return Err("the press gave an image".into());
+    }
+    present(b).ok_or("the press published no revision")?;
+    Ok(())
+}
+
+/// The first-frame check over the kept source a host whose carrier captures its buttons and
+/// text field constructs, with a press between the kept frame and the fresh answer.
+#[test]
+fn a_kept_list_shows_first_over_the_shown_source_and_a_press_waits_for_nothing() {
+    let image = session_a(&notes(), &[(1, "Groceries"), (2, "Ideas")]).unwrap();
+    let shown = |source: &Path| Shown::new_kept(source, 1).expect("the notes app compiles");
+    first_frame_over(&notes(), &image, shown, press_first_row).unwrap();
+}
+
+/// Seed: over the shown source with no image, the check refuses the first revision.
+#[test]
+fn seeded_the_shown_source_opened_with_no_image_is_refused() {
+    let shown = |source: &Path| Shown::new_kept(source, 1).expect("the notes app compiles");
+    let refused = first_frame_over(&notes(), &[], shown, press_first_row).unwrap_err();
+    assert!(refused.contains("not A's kept titles"), "{refused}");
 }

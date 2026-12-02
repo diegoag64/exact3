@@ -19,7 +19,7 @@ const _: () = assert!(QUEUE_BOUND <= u16::BITS as usize);
 impl<S: Answering> Interim<S> {
     /// Capture the construction when publishing the target, before queuing input for it.
     #[inline(never)]
-    fn capture_shown(&mut self) -> ShownIdentity {
+    pub(super) fn capture_shown(&mut self) -> ShownIdentity {
         const { assert!(S::CAPTURES_SHOWN) };
         let session = self.scene.session();
         let book = self.replies.get_or_insert_with(Default::default);
@@ -1059,3 +1059,4 @@ impl<S: Answering> Interim<S> {
         stamps.secure = 0;
     }
 }
+pub(super) use shown_inputs;
