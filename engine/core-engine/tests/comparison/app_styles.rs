@@ -632,7 +632,7 @@ fn line_height_inherits_its_kind_and_resolves_at_the_measured_leaf() {
                         .unwrap();
                     let core = exact_core::layout_seam::font_size(
                         exact_core::layout_seam::LayoutKind::Text,
-                        style,
+                        &style,
                     );
                     let kernel = runner.kernel();
                     let node = kernel

@@ -502,7 +502,8 @@ impl InlineStyle {
                 Ok(true)
             }
             (Err(i), Some(v)) => {
-                self.0.try_reserve(1)?;
+                // Room for the declaration and no more: most boxes have one or two.
+                self.0.try_reserve_exact(1)?;
                 self.0.insert(i, (p.0, v));
                 Ok(true)
             }

@@ -303,6 +303,12 @@ pub type RegionRender = fn(
     ),
     exact_core_eval::Trap,
 >;
+/// A row's field as its cache holds it is the field rendered again: equal as an operator
+/// compares the two, or the same bits, since the cache holds a NaN as the wire does, as the
+/// one NaN, which no operator finds equal to itself.
+pub(crate) fn held(a: &exact_plan::Value, b: &exact_plan::Value) -> bool {
+    a == b || exact_core_eval::equivalent(a, b)
+}
 pub const REGIONS: RegionLinks = RegionLinks {
     attach: exact_core::keyed::tree::attach,
     reconcile: |turn, parent, rows, old, live, publish| {
@@ -313,6 +319,7 @@ pub const REGIONS: RegionLinks = RegionLinks {
             old,
             live,
             exact_plan::Value::text,
+            held,
             publish,
         )
     },

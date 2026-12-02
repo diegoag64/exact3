@@ -3,12 +3,27 @@
 //! boundary to the pure route operations.
 use exact_plan::{Plan, Value};
 use exact_route::{Entry, Router, Tab, Table};
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 pub struct Routes {
     pub table: Table,
     names: Vec<String>,
     refused: Option<String>,
+    /// The router value last read, one allocation, and what it read as. A turn reads its
+    /// router once for the step, once for each admission, once for each `top` or `stack`
+    /// a binding calls and once for the projection, and matches every visit each time.
+    last: RefCell<Option<Read>>,
+}
+/// A router value's reading and, once a caller has asked, its top visit's spelling.
+struct Read {
+    value: Value,
+    router: Option<Router>,
+    spelling: Option<Option<String>>,
+}
+/// One record allocation: what it holds cannot have changed.
+fn same(a: &Value, b: &Value) -> bool {
+    matches!((a, b), (Value::Record(a), Value::Record(b)) if exact_plan::Items::ptr_eq(a, b))
 }
 impl Routes {
     pub fn new(p: &Plan) -> Result<Self, String> {
@@ -31,6 +46,7 @@ impl Routes {
             table,
             names,
             refused: None,
+            last: RefCell::new(None),
         };
         routes.check_shape(p)?;
         Ok(routes)
@@ -155,6 +171,51 @@ impl Routes {
         })
     }
     pub fn router(&self, value: &Value) -> Option<Router> {
+        if let Some(read) = self
+            .last
+            .borrow()
+            .as_ref()
+            .filter(|r| same(&r.value, value))
+        {
+            return read.router.clone();
+        }
+        let router = self.read(value);
+        if matches!(value, Value::Record(_)) {
+            *self.last.borrow_mut() = Some(Read {
+                value: value.clone(),
+                router: router.clone(),
+                spelling: None,
+            });
+        }
+        router
+    }
+    /// The spelling `spell` gives a router value's reading, `None` for a value that reads
+    /// as no router. `spell` is a function of the router alone, so the value last read
+    /// keeps what it gave.
+    pub fn spelled(
+        &self,
+        value: &Value,
+        spell: impl FnOnce(&Router) -> Option<String>,
+    ) -> Option<Option<String>> {
+        let router = self.router(value)?;
+        let held = |r: &&Read| same(&r.value, value);
+        if let Some(spelling) = self.last.borrow().as_ref().filter(held) {
+            if let Some(spelling) = &spelling.spelling {
+                return Some(spelling.clone());
+            }
+        }
+        let spelling = spell(&router);
+        if let Some(read) = self
+            .last
+            .borrow_mut()
+            .as_mut()
+            .filter(|r| same(&r.value, value))
+        {
+            read.spelling = Some(spelling.clone());
+        }
+        Some(spelling)
+    }
+    fn read(&self, value: &Value) -> Option<Router> {
         let [tab, Value::List(tabs), next] = fields(value)? else {
             return None;
         };

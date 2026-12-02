@@ -272,14 +272,12 @@ impl exact_core_regions::template::Kept for Standing<'_> {
     /// Reads the row `stands` read at the same index, so it counts no visit.
     fn identity(&self, index: usize, key: &Value) -> Option<String> {
         let row = self.0.get(index)?;
-        (exact_core_eval::equivalent(&row.key, key) && !row.identity.starts_with('d'))
-            .then(|| row.identity.clone())
+        exact_core_eval::equivalent(&row.key, key).then(|| row.identity.clone())
     }
     fn stands(&self, index: usize, item: &Value) -> Option<usize> {
         let row = self.0.get(index)?;
         self.visit();
-        (row.own && !row.identity.starts_with('d') && rows::identical(&row.item, item))
-            .then_some(row.bytes)
+        (row.own && rows::identical(&row.item, item)).then_some(row.bytes)
     }
     fn at(&self, index: usize) -> &str {
         self.visit();
@@ -592,6 +590,7 @@ impl List {
                             nodes::view(&self, child, Vec::new()).fields,
                             previous,
                             &mut live,
+                            crate::held,
                             program.publish,
                         )?;
                     }
@@ -607,6 +606,7 @@ impl List {
             previous,
             &mut live,
             Value::text,
+            crate::held,
             program.publish,
         )?;
         self.placed(turn, parent);

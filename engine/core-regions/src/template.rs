@@ -137,6 +137,33 @@ pub fn within(
     }
 }
 
+/// The frame address of the occurrence keyed `key` of the region at `path`: the path, the
+/// key's length and the key, with a colon after each of the first two.
+pub fn address(path: &str, key: &str) -> String {
+    let mut out = String::with_capacity(path.len() + key.len() + 6);
+    out.push_str(path);
+    out.push(':');
+    push_decimal(&mut out, key.len());
+    out.push(':');
+    out.push_str(key);
+    out
+}
+
+/// `n` in decimal, appended to `out`.
+fn push_decimal(out: &mut String, mut n: usize) {
+    let mut digits = [b'0'; 20];
+    let mut at = digits.len();
+    loop {
+        at -= 1;
+        digits[at] += (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    out.extend(digits[at..].iter().map(|&d| char::from(d)));
+}
+
 /// One occurrence rendered on its own.
 pub struct Rendered {
     pub nodes: Vec<Node<Value>>,
@@ -322,7 +349,7 @@ impl Forest {
         let Some(arm) = p.regions[i].arms.iter().nth(at.branch) else {
             return Ok(());
         };
-        let prefix = format!("{}:{}:{}", at.path, at.key.len(), at.key);
+        let prefix = address(at.path, at.key);
         budget.charge(prefix.len(), &self.regions[i].subject)?;
         let next = arm.0 as usize;
         if self.scoped {
@@ -508,7 +535,10 @@ impl Forest {
         chain: Option<&Link<'_>>,
     ) -> Result<(), Trap> {
         for (position, (_, site)) in self.tree.children(at).iter().enumerate() {
-            let path = format!("{prefix}/{position}");
+            let mut path = String::with_capacity(prefix.len() + 4);
+            path.push_str(prefix);
+            path.push('/');
+            push_decimal(&mut path, position);
             match site {
                 Site::Node(id) => {
                     if !p.node(NodesId(*id)).handlers.is_empty() {
@@ -592,3 +622,25 @@ impl Forest {
 /// The panel link's render through a gate; generic, so only a product with the link holds it.
 #[path = "gated.rs"]
 pub mod gated;
+
+#[cfg(test)]
+mod tests {
+    /// Seed: an address or a count written any other way than the formatter writes it
+    /// names another frame.
+    #[test]
+    fn an_address_is_written_as_the_formatter_writes_it() {
+        for (path, key) in [
+            ("", ""),
+            ("/0", "n:1"),
+            ("/0:3:n:7/1", "s:a key of more than nine bytes"),
+        ] {
+            let formatted = format!("{path}:{}:{key}", key.len());
+            assert_eq!(super::address(path, key), formatted);
+        }
+        for n in [0, 9, 10, 99, 100, 12_345, usize::MAX] {
+            let mut written = String::new();
+            super::push_decimal(&mut written, n);
+            assert_eq!(written, n.to_string());
+        }
+    }
+}

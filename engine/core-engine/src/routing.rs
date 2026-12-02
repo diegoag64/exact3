@@ -28,7 +28,7 @@ pub(super) fn projection<const DATA: bool, const ROUTES: bool, const SELECT: u16
         return Some(("/".into(), Entries::default()));
     };
     let router = routes.router(value).expect("validated router");
-    let url = spelled(plan, &router)?;
+    let url = routes.spelled(value, |router| spelled(plan, router))??;
     let mut entries = Entries::default();
     let declared = &routes.table.routes;
     #[cfg(exact_native)]
@@ -80,7 +80,8 @@ pub(super) fn reproject<const DATA: bool, const ROUTES: bool, const SELECT: u16>
 pub fn checked(routes: exact_core_plan::RouteLinks) -> exact_core_plan::RouteLinks {
     exact_core_plan::RouteLinks {
         location: Some(|plan, routes, value| {
-            (routes.router(value)).is_some_and(|router| spelled(plan, &router).is_some())
+            let spelling = routes.spelled(value, |router| spelled(plan, router));
+            spelling.is_some_and(|spelling| spelling.is_some())
         }),
         ..routes
     }

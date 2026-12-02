@@ -151,9 +151,11 @@ impl<V: Clone> Instances<V> {
     /// Install a render of some occurrences: every frame and site at or under each of
     /// `replaced`'s prefixes and every field of `dropped` go, then `render`'s come in.
     pub fn patch(&mut self, replaced: &[String], dropped: &[crate::SlotId], render: Self) {
+        // A key the render holds is taken from it below, where it replaces what stands:
+        // only a key the render no longer has is removed.
         for prefix in replaced {
-            drop_under(&mut self.frames, prefix);
-            drop_under(&mut self.sites, prefix);
+            drop_under(&mut self.frames, prefix, |k| render.frames.contains_key(k));
+            drop_under(&mut self.sites, prefix, |k| render.sites.contains_key(k));
         }
         for id in dropped {
             self.fields.remove(id);
@@ -164,8 +166,9 @@ impl<V: Clone> Instances<V> {
     }
 }
 
-/// Remove `prefix` and every key that continues it with a path separator.
-fn drop_under<T>(map: &mut BTreeMap<String, T>, prefix: &str) {
+/// Remove `prefix` and every key that continues it with a path separator, but for the
+/// keys `stays` names.
+fn drop_under<T>(map: &mut BTreeMap<String, T>, prefix: &str, stays: impl Fn(&str) -> bool) {
     let under: alloc::vec::Vec<String> = map
         .range::<str, _>((
             core::ops::Bound::Included(prefix),
@@ -173,6 +176,7 @@ fn drop_under<T>(map: &mut BTreeMap<String, T>, prefix: &str) {
         ))
         .take_while(|(k, _)| k.starts_with(prefix))
         .filter(|(k, _)| k.len() == prefix.len() || k.as_bytes()[prefix.len()] == b'/')
+        .filter(|(k, _)| !stays(k))
         .map(|(k, _)| k.clone())
         .collect();
     for k in under {

@@ -223,6 +223,95 @@ fn multi_child_moves_encode_post_removal_rendered_coordinates() {
     assert_eq!(order, [0, 4, 1, 2, 3].map(handle));
 }
 
+/// A turn's insertions that each begin where the one before ends are coalesced as one
+/// span. Every list of edits gives the order, the records and the encoded length that
+/// its edits give one turn at a time, where no two are joined; the seed joins an
+/// insertion that does not continue the last and is refused.
+#[test]
+fn adjacent_insertions_coalesce_as_each_alone_does() {
+    use exact_core::splices::{
+        coalesce_splices, PendingSplices, SceneBase, SpliceEdit, TurnSplices,
+    };
+    let handle = |slot| SlotId {
+        slot,
+        generation: 3,
+    };
+    let parent = handle(900);
+    let base = |head| SceneBase {
+        acknowledged: 0,
+        frozen: None,
+        head,
+    };
+    let insert = |index: u32, ids: &[u32]| SpliceEdit::Replace {
+        index,
+        remove: 0,
+        insert: ids.iter().copied().map(handle).collect(),
+    };
+    let replace = |index: u32, remove: u32, ids: &[u32]| SpliceEdit::Replace {
+        index,
+        remove,
+        insert: ids.iter().copied().map(handle).collect(),
+    };
+    let lists: Vec<Vec<SpliceEdit>> = vec![
+        // Rows mounted in order, then one at the head.
+        vec![
+            insert(0, &[1]),
+            insert(1, &[2]),
+            insert(2, &[3]),
+            insert(0, &[4]),
+        ],
+        // A replacement continued by insertions, an empty one among them.
+        vec![
+            insert(0, &[1, 2, 3]),
+            replace(1, 2, &[5]),
+            insert(2, &[]),
+            insert(2, &[6, 7]),
+        ],
+        // An insertion that does not continue the last, and one that removes.
+        vec![
+            insert(0, &[1, 2]),
+            insert(1, &[3]),
+            insert(3, &[4]),
+            replace(4, 0, &[8]),
+            replace(0, 1, &[9]),
+        ],
+        // A move between two runs.
+        vec![
+            insert(0, &[1]),
+            insert(1, &[2]),
+            SpliceEdit::Move {
+                index: 0,
+                count: 1,
+                dest_after_removal: 1,
+            },
+            insert(2, &[3]),
+            insert(3, &[4]),
+        ],
+    ];
+    for edits in lists {
+        let start = PendingSplices::new(base(0), parent, Default::default());
+        let turn = |head, edits| TurnSplices {
+            base: base(head - 1),
+            parent,
+            head,
+            edits,
+            anchors: &[],
+        };
+        let together = coalesce_splices(&start, turn(1, &edits)).unwrap();
+        let mut alone = start.clone();
+        for (i, edit) in edits.iter().enumerate() {
+            alone =
+                coalesce_splices(&alone, turn(i as u64 + 1, std::slice::from_ref(edit))).unwrap();
+        }
+        let order = |p: &PendingSplices| -> Vec<_> {
+            (0..p.order().len()).map(|i| p.order().get(i)).collect()
+        };
+        assert_eq!(order(&together), order(&alone), "{edits:?}");
+        assert_eq!(together.records(), alone.records(), "{edits:?}");
+        assert_eq!(together.encoded_len(), alone.encoded_len(), "{edits:?}");
+    }
+}
+
 #[path = "support/notes.rs"]
 mod notes;
 
@@ -342,4 +431,59 @@ fn replacing_duplicate_keys_deletes_every_occurrence() {
         .turn(|t| reconcile(t, parent, vec![], text))
         .unwrap();
     assert_eq!(count(&session), 0);
+}
+
+/// Replacing a collection's rows reads each held row through the counted accessor and
+/// charges each key it compares where it compares it. Rows that repeat the held keys in
+/// their order are read once each, three key comparisons a row. Where the last key alone
+/// differs, the pass that found the order broken is counted up to its mismatch, and the
+/// matching by key after it is counted as well: a pass past the counters reads the same
+/// rows and shows half the reads.
+#[cfg(debug_assertions)]
+#[test]
+fn a_replacement_counts_the_rows_it_reads_before_its_order_breaks() {
+    use exact_core::keyed::text::{mount, reconcile, Row};
+    use exact_core::CoreSession;
+    let row = |key: String, text: &str| Row {
+        key,
+        text: Some(text.to_string()),
+        test_id: None,
+    };
+    let text: fn(&String) -> &str = String::as_str;
+    for n in [10u64, 1_000] {
+        let rows = |last: &str, text: &str| {
+            let mut rows: Vec<_> = (0..n).map(|i| row(format!("k{i}"), "held")).collect();
+            *rows.last_mut().unwrap() = row(last.into(), text);
+            rows
+        };
+        let held = format!("k{}", n - 1);
+        let mut s = CoreSession::new(23);
+        s.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
+        let space = exact_core::layout_seam::Constraints::new(64000, 64000);
+        let parent = s.turn(|t| mount(t, space, rows(&held, "held"), text));
+        let parent = parent.unwrap();
+        let counted = |s: &CoreSession| {
+            let c = s.collection(parent).unwrap();
+            (c.row_reads(), s.table_work().read().keys_compared)
+        };
+        let mut work = |rows: Vec<Row<String>>| {
+            let (reads, keys) = counted(&s);
+            s.turn(|t| reconcile(t, parent, rows, text)).unwrap();
+            let (reads_after, keys_after) = counted(&s);
+            (reads_after - reads, keys_after - keys)
+        };
+        // The same keys in the same order, the last row's text changed: one pass.
+        let (reads, keys) = work(rows(&held, "changed"));
+        assert_eq!(keys, 3 * n, "{n} rows repeated");
+        let repeated = reads;
+        // The last key changed: the pass reads every row to its mismatch, then each is
+        // matched by key, the current rows' keys read once and the wanted rows' twice.
+        let (reads, keys) = work(rows("other", "changed"));
+        assert_eq!(keys, 3 * (n - 1) + 2 + 3 * n, "{n} rows, last key changed");
+        assert!(
+            reads >= repeated + n,
+            "{reads} reads after {repeated} repeated"
+        );
+        println!("{n} rows: repeated {repeated} reads and {} keys; last key changed {reads} reads and {keys} keys", 3 * n);
+    }
 }

@@ -30,6 +30,9 @@ pub(crate) enum Undo {
     LayoutPage(u32),
     Body(crate::style_ir::BodyFont),
     Named(u32),
+    /// The place among the layout seam's kept styles a new style took, and the style it
+    /// replaced there.
+    Style(u8, Option<crate::layout_seam::Shared>),
     Heads(Heads, TouchStamp),
     MetaPage(u32),
     Meta(u32, Meta, TouchStamp),
@@ -44,7 +47,11 @@ pub(crate) enum Undo {
 pub struct TxnJournal {
     records: Vec<Undo>,
     cells: Vec<CellState>,
-    layout_rows: Vec<(SlotId, Option<(u32, LayoutRow)>)>,
+    /// Each layout row a turn first touches, and whether it stood before the turn. The
+    /// rows that stood are kept apart, in the same order: a row the turn mounts has no
+    /// preimage and takes none's room.
+    layout_rows: Vec<(SlotId, bool)>,
+    layout_preimages: Vec<(u32, LayoutRow)>,
     layout_marks: Pages<TouchStamp>,
     // A mark covers a preimage only while its record survives in this turn.
     stamp: TouchStamp,
@@ -137,6 +144,10 @@ impl TxnJournal {
         self.records
             .retain(|r| !matches!(r, Undo::Layout(..) | Undo::LayoutPage(_)));
     }
+    #[cfg(test)]
+    pub(crate) fn drop_style_records(&mut self) {
+        self.records.retain(|r| !matches!(r, Undo::Style(..)));
+    }
     pub(crate) fn before_body(&mut self, old: crate::style_ir::BodyFont) -> Result<(), CoreFault> {
         self.records.try_reserve(1)?;
         self.records.push(Undo::Body(old));
@@ -167,11 +178,17 @@ impl TxnJournal {
             rows.rows.ensure(slot)?;
             self.records.push(Undo::LayoutPage(slot));
         }
-        let old = match rows.rows.get(slot).and_then(Option::as_ref) {
-            Some((generation, row)) => Some((*generation, row.try_copy()?)),
-            None => None,
+        // Each list has the room reserved above: an element is written into it.
+        let stood = match rows.rows.get(slot).and_then(Option::as_ref) {
+            Some((generation, row)) => {
+                self.layout_preimages.try_reserve(1)?;
+                let preimage = (*generation, row.try_copy()?);
+                self.layout_preimages.extend(Some(preimage));
+                true
+            }
+            None => false,
         };
-        self.layout_rows.push((id, old));
+        self.layout_rows.extend(Some((id, stood)));
         self.records.push(Undo::Layout(slot, *mark));
         *mark = self.stamp;
         Ok(())
@@ -221,10 +238,12 @@ impl TxnJournal {
             match undo {
                 Undo::Ticket(old) => session.door.restore(old)?,
                 Undo::Layout(slot, previous) => {
-                    session.layout.rollback_row(
-                        slot,
-                        self.layout_rows.pop().ok_or(CoreFault::InvalidPlan)?.1,
-                    )?;
+                    let (_, stood) = self.layout_rows.pop().ok_or(CoreFault::InvalidPlan)?;
+                    let old = match stood {
+                        true => Some(self.layout_preimages.pop().ok_or(CoreFault::InvalidPlan)?),
+                        false => None,
+                    };
+                    session.layout.rollback_row(slot, old)?;
                     *self
                         .layout_marks
                         .get_mut(slot)
@@ -233,6 +252,7 @@ impl TxnJournal {
                 Undo::LayoutPage(slot) => session.layout.rollback_page(slot)?,
                 Undo::Body(old) => session.layout.body = old,
                 Undo::Named(old) => session.layout.named = old,
+                Undo::Style(at, replaced) => session.layout.rollback_style(at, replaced),
                 Undo::Demand(id, previous) => session.demand.restore(
                     id,
                     self.cells.pop().ok_or(CoreFault::InvalidPlan)?,
@@ -307,6 +327,7 @@ pub(crate) struct Watermark {
     pub records: usize,
     cells: usize,
     layout_rows: usize,
+    layout_preimages: usize,
 }
 impl TurnScratch {
     pub fn mark(&mut self) -> Watermark {
@@ -325,6 +346,7 @@ impl TurnScratch {
             records: self.journal.records.len(),
             cells: self.journal.cells.len(),
             layout_rows: self.journal.layout_rows.len(),
+            layout_preimages: self.journal.layout_preimages.len(),
         }
     }
     pub fn reset(&mut self, w: Watermark) {
@@ -342,6 +364,7 @@ impl TurnScratch {
         self.journal.records.truncate(w.records);
         self.journal.cells.truncate(w.cells);
         self.journal.layout_rows.truncate(w.layout_rows);
+        self.journal.layout_preimages.truncate(w.layout_preimages);
         // An emptied scratch list keeps what an ordinary turn uses, so a recurring turn
         // reuses it. What a bulk turn grew it to beyond that (a layout preimage is 816
         // bytes, 26.7 MB for a 10,000-row reply) nothing reads again, so it is given back;
@@ -350,6 +373,7 @@ impl TurnScratch {
         trim(&mut j.records);
         trim(&mut j.cells);
         trim(&mut j.layout_rows);
+        trim(&mut j.layout_preimages);
         trim(&mut self.touched);
         trim(&mut self.writes);
         trim(&mut self.text_memos);

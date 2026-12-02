@@ -72,6 +72,16 @@ const KEYWORD_BYTES_A_NOTE: usize = 16;
 /// list and one inheriting neighbour on each side, where it kept a consumer and two
 /// neighbours, 12-byte slot references, for each of seven inputs, and a note has two boxes.
 const ROW_BYTES_A_NOTE: usize = 367;
+/// The reading restated at 9,462: rows styled alike hold one computed style and one style
+/// program between them, a declared tree's parent keeps no index of its keys, a parent's
+/// children mounted in order are one span of its order, and the pending delta's records
+/// of the first revision are given back in the take that releases them. 1,950 of the
+/// 1,956 bytes are held to; the reading moves by a byte or two with the division.
+const MOUNTED_BYTES_A_NOTE: usize = 1_950;
+/// The reading restated at 9,478: a row's style is an entry of the layout seam's pool, a
+/// 16-byte handle where it was an 8-byte pointer, so that a turn which has to allocate a
+/// style can be refused it. A note has two boxes.
+const STYLE_HANDLE_BYTES_A_NOTE: usize = 16;
 
 #[test]
 #[ignore = "release heap readings by phase at 10, 1,000 and 10,000 notes"]
@@ -97,6 +107,7 @@ fn notes_memory_by_phase() {
     assert!(a_note <= CORE_BYTES_A_NOTE, "{a_note} bytes a note");
     let grown =
         RESERVED_BYTES_A_NOTE + KEYWORD_BYTES_A_NOTE + DIRECTORY_BYTES_A_NOTE - ROW_BYTES_A_NOTE;
+    let grown = grown - MOUNTED_BYTES_A_NOTE + STYLE_HANDLE_BYTES_A_NOTE;
     assert!(a_note <= grown, "{a_note} bytes a note, over {grown}");
 }
 
@@ -136,13 +147,16 @@ fn the_first_revision_holds_what_its_rows_use() {
     assert!(one <= FIRST_REVISION_ONE_ROW, "{one} bytes at one row");
     assert!(a_row <= FIRST_REVISION_A_ROW, "{a_row} bytes a row");
 }
-/// The bytes held through the first revision of one row, at most: 273,108 read in a
-/// release build and 273,812 in a development build. Each column reserving its whole
-/// directory read 714,860.
-const FIRST_REVISION_ONE_ROW: usize = 280_000;
-/// The bytes a row adds to the first revision, at most: 10,585 read in a release build
-/// and 10,817 in a development build.
-const FIRST_REVISION_A_ROW: usize = 10_900;
+/// The bytes held through the first revision of one row, at most: 240,092 read in a
+/// release build and 241,024 in a development build. Each column reserving its whole
+/// directory read 714,860. The pool a row's style is an entry of is 4,757 of them in a
+/// release build: its first page of 64 entries, a page of layout rows each 8 bytes larger
+/// and the list of the styles last shared. One column's directory reserved whole, 8,192
+/// bytes, is still over the bound in either build.
+const FIRST_REVISION_ONE_ROW: usize = 244_000;
+/// The bytes a row adds to the first revision, at most: 8,077 read in a release build
+/// and 8,309 in a development build, 16 of them its two boxes' style handles.
+const FIRST_REVISION_A_ROW: usize = 8_316;
 
 /// The bytes this thread holds: what the session it drives holds, above a floor read
 /// before the session was made.

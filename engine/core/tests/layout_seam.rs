@@ -139,7 +139,10 @@ fn refused_query_restores_cache_and_next_ordinary_layout() {
         s.take_revision().unwrap().delta.encode(),
         control.take_revision().unwrap().delta.encode()
     );
-    assert_eq!(s.computed_style(rows[1]), control.computed_style(rows[1]));
+    assert_eq!(
+        s.computed_style(rows[1]).as_deref(),
+        control.computed_style(rows[1]).as_deref()
+    );
 }
 
 #[test]

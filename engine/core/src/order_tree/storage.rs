@@ -294,20 +294,57 @@ impl Arena {
         index
     }
 
+    /// The leaf `key` leads to, as [`Arena::leaf`] finds it, and how many forks the way
+    /// passed, each recorded in `passed`; no count where the way is longer than a walk
+    /// records.
+    fn walk(
+        &self,
+        mut index: usize,
+        key: u64,
+        passed: &mut [Passed; RECORDED],
+    ) -> (usize, Option<usize>) {
+        let mut depth = Some(0);
+        loop {
+            let slot = &self[index];
+            let Node::Fork { bit, children } = slot.node else {
+                return (index, depth);
+            };
+            let side = key & bit != 0;
+            let place = depth.and_then(|d| Some((d, passed.get_mut(d)?)));
+            depth = place.zip(u32::try_from(index).ok()).map(|((d, at), fork)| {
+                *at = Passed {
+                    fork,
+                    bit: bit.trailing_zeros() as u8,
+                    side,
+                    owned: slot.owners.get() == 1,
+                };
+                d + 1
+            });
+            index = children[usize::from(side)];
+        }
+    }
+
     // Every fork above the returned link belongs to this writer.
     fn path(&mut self, root: &mut usize, key: u64, stop: u64) -> Result<Link, CoreFault> {
         let mut link = Link::Root;
+        let mut index = *root;
         loop {
-            let index = link.get(*root, self);
-            let Node::Fork { bit, .. } = self[index].node else {
+            // A fork this writer already owns is read once and left where it is.
+            let slot = &self[index];
+            let Node::Fork { bit, children } = slot.node else {
                 break;
             };
             if bit <= stop {
                 break;
             }
-            let unique = self.unique(index)?;
-            link.set(root, self, unique);
-            link = Link::Child(unique, usize::from(key & bit != 0));
+            let side = usize::from(key & bit != 0);
+            let mut fork = index;
+            if slot.owners.get() != 1 {
+                fork = self.unique(index)?;
+                link.set(root, self, fork);
+            }
+            link = Link::Child(fork, side);
+            index = children[side];
         }
         Ok(link)
     }
@@ -317,6 +354,34 @@ impl Arena {
 enum Link {
     Root,
     Child(usize, usize),
+}
+
+/// A fork passed on the way to a key: its place, its bit, the side taken and whether this
+/// writer alone holds it.
+#[derive(Clone, Copy, Default)]
+struct Passed {
+    fork: u32,
+    bit: u8,
+    side: bool,
+    owned: bool,
+}
+/// The forks one walk records; a longer way is walked again by [`Arena::path`].
+const RECORDED: usize = 32;
+
+/// The link below every fork above `stop`, where this writer alone holds each of them:
+/// what [`Arena::path`] returns, having copied none.
+fn owned_link(passed: &[Passed], stop: u64) -> Option<Link> {
+    let mut link = Link::Root;
+    for p in passed {
+        if 1u64 << p.bit <= stop {
+            break;
+        }
+        if !p.owned {
+            return None;
+        }
+        link = Link::Child(p.fork as usize, usize::from(p.side));
+    }
+    Some(link)
 }
 
 impl Link {
@@ -432,20 +497,45 @@ impl Storage {
     pub(super) fn locate(&mut self, slot: u32, leaf: u64) -> Result<(), CoreFault> {
         self.put(Node::Location(slot, leaf))
     }
+    /// Locate a slot that has no locator; `false`, with nothing changed, for one that has.
+    pub(super) fn locate_new(&mut self, slot: u32, leaf: u64) -> Result<bool, CoreFault> {
+        self.place(Node::Location(slot, leaf), false)
+    }
+    /// Whether the whole order is one block, whose rows need no locators.
+    #[inline]
+    pub(super) fn single(&self) -> bool {
+        matches!(self.arena.borrow()[self.root].node, Node::Block(..))
+    }
     fn put(&mut self, node: Node) -> Result<(), CoreFault> {
+        self.place(node, true).map(drop)
+    }
+    /// Put `node` under its key. Where `replace` is unset and the key is held, nothing
+    /// changes and `false` is returned.
+    fn place(&mut self, node: Node, replace: bool) -> Result<bool, CoreFault> {
         let mut arena = self.arena.borrow_mut();
         let key = node.key();
-        let old_key = arena[arena.leaf(self.root, key)].node.key();
+        // One walk finds the key's place and the forks above it. Where this writer holds
+        // each of those alone, as it does from its second write of a turn, none is copied
+        // and the link is the walk's; otherwise the path is copied by a second walk.
+        let mut passed = [Passed::default(); RECORDED];
+        let (leaf, depth) = arena.walk(self.root, key, &mut passed);
+        let old_key = arena[leaf].node.key();
         let split = if key == old_key {
             0
         } else {
             1 << (63 - (key ^ old_key).leading_zeros())
         };
-        let link = arena.path(&mut self.root, key, split)?;
+        if split == 0 && !replace {
+            return Ok(false);
+        }
+        let link = match depth.and_then(|depth| owned_link(passed.get(..depth)?, split)) {
+            Some(link) => link,
+            None => arena.path(&mut self.root, key, split)?,
+        };
         let old = link.get(self.root, &arena);
         if split == 0 && arena[old].owners.get() == 1 {
             arena[old].node = node;
-            return Ok(());
+            return Ok(true);
         }
         let new = arena.allocate(node)?;
         let replacement = if split == 0 {
@@ -469,7 +559,7 @@ impl Storage {
             }
         };
         link.set(&mut self.root, &mut arena, replacement);
-        Ok(())
+        Ok(true)
     }
 
     // Once a leaf is the entire order again it needs no locators.
@@ -534,5 +624,36 @@ mod tests {
             assert_eq!(reserved(), before, "discarded paths kept their reservation");
             assert_eq!(kept.select_logical(0), Ok(SlotId::initial(0)));
         }
+    }
+
+    /// A row already placed in an order of several blocks is refused by the walk that
+    /// would place its locator, with nothing changed, at whichever generation and
+    /// wherever it is offered; beyond the order's end it is still the refusal given.
+    #[test]
+    fn a_placed_slot_is_refused_with_nothing_changed() {
+        use crate::CoreFault;
+        let mut tree = CountedOrderTree::default();
+        for slot in 0..500 {
+            tree.insert_in_turn(slot, SlotId::initial(slot), 1).unwrap();
+        }
+        let reserved = tree.storage.arena.borrow().pages.bytes();
+        let again = SlotId {
+            slot: 7,
+            generation: 9,
+        };
+        for at in [0, 250, 500, 900] {
+            for id in [SlotId::initial(7), again] {
+                assert_eq!(tree.insert_in_turn(at, id, 1), Err(CoreFault::StaleBase));
+            }
+        }
+        let beyond = tree.insert_in_turn(900, SlotId::initial(5_000), 1);
+        assert_eq!(beyond, Err(CoreFault::OutOfBounds));
+        assert_eq!(tree.len(), 500);
+        assert_eq!(tree.storage.arena.borrow().pages.bytes(), reserved);
+        for slot in [0, 7, 250, 499] {
+            assert_eq!(tree.rank_logical(SlotId::initial(slot)), Ok(slot));
+            assert_eq!(tree.select_logical(slot), Ok(SlotId::initial(slot)));
+        }
+        assert_eq!(tree.rank_logical(again), Err(CoreFault::StaleBase));
     }
 }

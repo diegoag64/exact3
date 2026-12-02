@@ -124,17 +124,21 @@ fn scalars<V>(node: Node<V>, text: fn(&V) -> &str) -> (Vec<Scalar>, Fields<V>, V
     (row, node.fields, node.children)
 }
 type Fields<V> = Vec<(Field, Option<V>)>;
+/// Whether a field's value as a row's cache holds it is the value rendered again, as the
+/// retained bytes compare: a number that is not one is the same number where its bits are.
+pub type Same<V> = fn(&V, &V) -> bool;
 
 /// Reconcile only the rows `edits` name at a mounted keyed parent: their order edits in one
 /// receipt, then each inserted or updated row's fields and children. Every other row of
 /// the parent is left unvisited. Returns the inserted rows' slots, in edit order.
-pub fn place<V: Clone + PartialEq>(
+pub fn place<V: Clone>(
     turn: &mut Turn<'_>,
     parent: SlotId,
     edits: Vec<Placed<V>>,
     previous: &Instances<V>,
     next: &mut Instances<V>,
     text: fn(&V) -> &str,
+    same: Same<V>,
     publish: impl Fn(Field, &mut Turn<'_>, SlotId, Option<&V>) -> Result<(), CoreFault> + Copy,
 ) -> Result<Vec<SlotId>, CoreFault> {
     let start = turn.session.scratch.writes.len();
@@ -185,29 +189,35 @@ pub fn place<V: Clone + PartialEq>(
             Some(id) => id,
             None => *fresh.next().ok_or(CoreFault::InvalidPlan)?,
         };
-        publish_fields(turn, id, fields, previous, next, publish)?;
+        publish_fields(turn, id, fields, previous, next, same, publish)?;
         pending.push((id, children));
     }
-    descend(turn, pending, None, previous, next, text, publish)?;
+    descend(turn, pending, None, previous, next, text, same, publish)?;
     order_mounts(turn.session, parent, start)?;
     Ok(slots)
 }
 
 /// Publish the fields of a retained row whose children and place stay fixed.
-pub fn publish_fields<V: Clone + PartialEq>(
+pub fn publish_fields<V: Clone>(
     turn: &mut Turn<'_>,
     id: SlotId,
     fields: Fields<V>,
     previous: &Instances<V>,
     next: &mut Instances<V>,
+    same: Same<V>,
     publish: impl Fn(Field, &mut Turn<'_>, SlotId, Option<&V>) -> Result<(), CoreFault> + Copy,
 ) -> Result<(), CoreFault> {
     let old = previous.fields.get(&id);
     for (i, (field, value)) in fields.iter().enumerate() {
-        if !old
-            .and_then(|old| old.get(i))
-            .is_some_and(|(f, v)| f == field && v == value)
-        {
+        let held = old.and_then(|old| old.get(i)).is_some_and(|(f, v)| {
+            f == field
+                && match (v, value) {
+                    (Some(v), Some(value)) => same(v, value),
+                    (None, None) => true,
+                    _ => false,
+                }
+        });
+        if !held {
             publish(*field, turn, id, value.as_ref())?;
         }
     }
@@ -217,13 +227,14 @@ pub fn publish_fields<V: Clone + PartialEq>(
     Ok(())
 }
 
-pub fn reconcile<V: Clone + PartialEq>(
+pub fn reconcile<V: Clone>(
     turn: &mut Turn<'_>,
     parent: SlotId,
     nodes: Vec<Node<V>>,
     previous: &Instances<V>,
     next: &mut Instances<V>,
     text: fn(&V) -> &str,
+    same: Same<V>,
     publish: impl Fn(Field, &mut Turn<'_>, SlotId, Option<&V>) -> Result<(), CoreFault> + Copy,
 ) -> Result<(), CoreFault> {
     let start = turn.session.scratch.writes.len();
@@ -234,6 +245,7 @@ pub fn reconcile<V: Clone + PartialEq>(
         previous,
         next,
         text,
+        same,
         publish,
     )?;
     order_mounts(turn.session, parent, start)
@@ -295,13 +307,14 @@ fn order_mounts(session: &mut CoreSession, root: SlotId, start: usize) -> Result
 
 /// Reconcile each parent's complete children, then theirs. Rows at `region` are counted
 /// as the region's rows.
-fn descend<V: Clone + PartialEq>(
+fn descend<V: Clone>(
     turn: &mut Turn<'_>,
     mut pending: Vec<(SlotId, Vec<Node<V>>)>,
     region: Option<SlotId>,
     previous: &Instances<V>,
     next: &mut Instances<V>,
     text: fn(&V) -> &str,
+    same: Same<V>,
     publish: impl Fn(Field, &mut Turn<'_>, SlotId, Option<&V>) -> Result<(), CoreFault> + Copy,
 ) -> Result<(), CoreFault> {
     while let Some((parent, nodes)) = pending.pop() {
@@ -330,7 +343,7 @@ fn descend<V: Clone + PartialEq>(
             .iter()
             .collect();
         for (id, (fields, children)) in ids.into_iter().zip(bindings) {
-            publish_fields(turn, id, fields, previous, next, publish)?;
+            publish_fields(turn, id, fields, previous, next, same, publish)?;
             pending.push((id, children));
         }
     }

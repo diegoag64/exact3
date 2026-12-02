@@ -13,9 +13,15 @@ pub(crate) use session::LayoutLinks;
 pub use session::{SessionInputs, TextSource};
 
 use crate::{
-    journal::TxnJournal, scene_delta::Text, slot::PagedColumn, style_ir::*, CoreFault, SlotId,
+    journal::TxnJournal,
+    scene_delta::Text,
+    shared::{Handle, Pool},
+    slot::PagedColumn,
+    style_ir::*,
+    CoreFault, SlotId,
 };
 use alloc::{boxed::Box, vec::Vec};
+use core::cell::Ref;
 
 /// Fixed intrinsic size of a native control button in 1/64 px units.
 pub const fn native_button_size() -> [i32; 2] {
@@ -361,13 +367,46 @@ pub fn read_border(style: &ComputedStyle) -> crate::style_ir::BorderPaint {
 }
 mod inheritance;
 use inheritance::Subscribers;
+/// A computed style in an allocation of its own, asked for where the turn can be refused
+/// it: a list of the one style. The seam's pool holds the list, so a page of the pool is
+/// 64 lists and a session pays for the styles it has.
+struct Alone(Vec<ComputedStyle>);
+impl Alone {
+    fn new(style: ComputedStyle) -> Result<Self, CoreFault> {
+        let mut alone = Vec::new();
+        alone.try_reserve_exact(1)?;
+        alone.push(style);
+        Ok(Self(alone))
+    }
+}
+/// A computed style as its rows hold it: an entry of the seam's pool, which a refused
+/// allocation leaves as it was.
+#[derive(Clone)]
+pub(crate) struct Shared(Handle<Alone>);
+impl Shared {
+    fn get(&self) -> Ref<'_, ComputedStyle> {
+        Ref::map(self.0.get(), |alone| &alone.0[0])
+    }
+}
+impl PartialEq for Shared {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.identical(&other.0) || *self.get() == *other.get()
+    }
+}
+impl Eq for Shared {}
+impl core::fmt::Debug for Shared {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.get().fmt(f)
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LayoutRow {
     kind: LayoutKind,
     text: Text,
     site: StyleSite,
     state: SelectorState,
-    style: ComputedStyle,
+    /// One allocation for the boxes styled alike ([`LayoutSeam::shared`]).
+    style: Shared,
     inline: InlineStyle,
     parent: Option<SlotId>,
     first: Option<SlotId>,
@@ -385,47 +424,57 @@ pub(crate) struct LayoutRow {
     scroll: Option<ScrollBounds>,
     participates: bool,
 }
+/// A box before its first style: what a mount is given.
+pub(crate) struct Unstyled {
+    pub kind: LayoutKind,
+    pub text: Text,
+    pub site: StyleSite,
+    pub parent: Option<SlotId>,
+    pub space: Constraints,
+}
 impl LayoutRow {
+    #[inline]
     pub(crate) fn try_copy(&self) -> Result<Self, CoreFault> {
         Ok(Self {
             text: self.text.clone(),
             site: self.site.clone(),
             state: self.state.try_copy()?,
-            style: self.style.try_copy()?,
+            style: self.style.clone(),
             subscribers: self.subscribers.try_copy()?,
             inline: self.inline.try_copy()?,
             ..*self
         })
     }
     fn output(&self) -> LayoutOutput {
+        let style = &*self.style.get();
         LayoutOutput {
             precise: None,
             #[cfg(exact_typography)]
             content_baseline: self.content_baseline,
-            text: self.style.text,
-            appearance: self.style.appearance
-                | (u8::from(
-                    self.style.appearance != 0 && self.style.written(StylePropId::APPEARANCE),
-                ) << 3),
-            relative: self.style.relative,
+            text: style.text,
+            appearance: style.appearance
+                | (u8::from(style.appearance != 0 && style.written(StylePropId::APPEARANCE)) << 3),
+            relative: style.relative,
             parent: self.parent,
             rect: self.rect,
             baseline: self.baseline,
-            color: self.style.color,
-            dark: self.style.dark,
-            font_size: self.style.font_size,
-            direction: self.style.direction,
-            display: self.style.display,
+            color: style.color,
+            dark: style.dark,
+            font_size: style.font_size,
+            direction: style.direction,
+            display: style.display,
         }
     }
     fn extended(&self, borders: Option<BorderReader>) -> Option<Extended> {
         let e = Extended {
-            border: borders.map_or_else(Default::default, |read| read(&self.style)),
+            border: borders.map_or_else(Default::default, |read| read(&self.style.get())),
             scroll: self.scroll,
         };
         (e.bits() != 0).then_some(e)
     }
 }
+/// The styles the seam keeps for the next box styled alike.
+const KEPT: usize = 8;
 #[derive(Default)]
 pub struct LayoutSeam {
     token_work: crate::style_ir::TokenWork,
@@ -436,6 +485,15 @@ pub struct LayoutSeam {
     /// slot limit, so every slot the session can address can hold one.
     pub(crate) named: u32,
     needs_flush: bool,
+    /// The pool every row's style is an entry of, the styles of the boxes most recently
+    /// styled, and the place of the oldest of them. A turn's replacements are journaled:
+    /// a refused turn leaves the committed list. The place of the style last found is where
+    /// the next search starts: the boxes of a list are styled alike in runs, and a row's
+    /// boxes in one order.
+    pool: Pool<Alone>,
+    styles: Vec<Shared>,
+    oldest: u8,
+    last: u8,
     pub(crate) rows: PagedColumn<LayoutRow>,
     #[cfg(debug_assertions)]
     counters: LayoutCounters,
@@ -516,8 +574,59 @@ impl LayoutSeam {
     ) -> Option<Extended> {
         self.rows.get(id)?.extended(borders)
     }
-    pub fn style(&self, id: SlotId) -> Option<&ComputedStyle> {
-        self.rows.get(id).map(|r| &r.style)
+    pub fn style(&self, id: SlotId) -> Option<Ref<'_, ComputedStyle>> {
+        self.rows.get(id).map(|r| r.style.get())
+    }
+    /// A computed style as a row holds it: the allocation of the last box styled alike,
+    /// among the last few styled, or a new one in the place of the oldest. The rows of a
+    /// list hold one between them, and a row's record and its preimage are that much
+    /// smaller. A new one is an entry of the seam's pool and the list has its room before
+    /// its first: either refused is the turn's refusal. The journal keeps what a new one
+    /// replaced.
+    #[inline]
+    fn shared(&mut self, style: ComputedStyle, j: &mut TxnJournal) -> Result<Shared, CoreFault> {
+        let mut at = usize::from(self.last);
+        for _ in 0..self.styles.len() {
+            if at >= self.styles.len() {
+                at = 0;
+            }
+            let held = &self.styles[at];
+            if *held.get() == style {
+                self.last = at as u8;
+                return Ok(held.clone());
+            }
+            at += 1;
+        }
+        j.reserve_one()?;
+        if self.styles.capacity() == 0 {
+            self.styles.try_reserve_exact(KEPT)?;
+        }
+        let shared = Shared(self.pool.put(Alone::new(style)?)?);
+        let full = self.styles.len() == KEPT;
+        let (at, replaced) = match self.styles.get_mut(usize::from(self.oldest)) {
+            Some(place) if full => {
+                let at = self.oldest;
+                self.oldest = (at + 1) % KEPT as u8;
+                (at, Some(core::mem::replace(place, shared.clone())))
+            }
+            _ => {
+                self.styles.extend(Some(shared.clone()));
+                ((self.styles.len() - 1) as u8, None)
+            }
+        };
+        j.record(crate::journal::Undo::Style(at, replaced));
+        self.last = at;
+        Ok(shared)
+    }
+    /// Put back what a refused turn's new style replaced among those kept.
+    pub(crate) fn rollback_style(&mut self, at: u8, replaced: Option<Shared>) {
+        match (replaced, self.styles.get_mut(usize::from(at))) {
+            (Some(old), Some(place)) => {
+                *place = old;
+                self.oldest = at;
+            }
+            _ => self.styles.truncate(usize::from(at)),
+        }
     }
     pub(crate) fn require_container(&self, id: SlotId) -> Result<(), CoreFault> {
         if self.row(id)?.kind.is_text() {
@@ -544,46 +653,79 @@ impl LayoutSeam {
     fn mount(
         &mut self,
         id: SlotId,
-        mut row: LayoutRow,
+        new: Unstyled,
         text_str: &str,
         j: &mut TxnJournal,
         driver: &mut Option<Box<dyn LayoutDriver>>,
     ) -> Result<(), CoreFault> {
-        if let Some(p) = row.parent {
+        let Unstyled {
+            kind,
+            text,
+            site,
+            parent,
+            space,
+        } = new;
+        let (mut state, mut prev) = (SelectorState::default(), None);
+        if let Some(p) = parent {
             let parent = self.row(p)?;
             if parent.kind.is_text() {
                 return Err(CoreFault::TypeMismatch);
             }
-            row.prev = parent.last;
-            if let Some(prev) = row.prev {
+            prev = parent.last;
+            if let Some(prev) = prev {
                 self.edit(prev, j)?.next = Some(id);
                 self.last(prev, false, j, driver)?;
             }
             let parent = self.edit(p, j)?;
             parent.first = parent.first.or(Some(id));
             parent.last = Some(id);
-            row.site.last(&mut row.state, true)?;
+            site.last(&mut state, true)?;
         }
         #[cfg(debug_assertions)]
         {
             self.counters.restyle_visits += 1;
         }
-        row.style = row.site.compute(
-            &row.state,
-            &row.inline,
-            row.parent.and_then(|p| self.style(p)),
+        let inline = InlineStyle::default();
+        let style = site.compute(
+            &state,
+            &inline,
+            parent.and_then(|p| self.style(p)).as_deref(),
             self.column,
-            row.kind,
+            kind,
             self.body,
             &self.token_work,
         )?;
-        let root_space = row.parent.is_none().then_some(row.space);
+        let (named, inherits) = (style.named, style.inherits);
+        let style = self.shared(style, j)?;
+        let root_space = parent.is_none().then_some(space);
         if let Some(d) = driver.as_mut() {
-            d.mount(id, row.parent, row.kind, &row.style, text_str, root_space)?;
+            d.mount(id, parent, kind, &style.get(), text_str, root_space)?;
         }
         self.log(id, j)?;
-        self.depends(false, row.style.named, j)?;
-        let inherits = row.style.inherits;
+        self.depends(false, named, j)?;
+        let row = LayoutRow {
+            kind,
+            text,
+            site,
+            state,
+            style,
+            inline,
+            parent,
+            subscribers: Default::default(),
+            inherit_next: None,
+            inherit_prev: None,
+            first: None,
+            last: None,
+            prev,
+            next: None,
+            space,
+            #[cfg(exact_typography)]
+            content_baseline: 0,
+            rect: Rect::default(),
+            baseline: 0,
+            scroll: None,
+            participates: false,
+        };
         self.rows.insert(id, row)?;
         self.subscribe(id, 0, inherits, j)?;
         self.needs_flush = true;
@@ -665,8 +807,11 @@ impl LayoutSeam {
             return Ok(());
         };
         let (parent, prev, next, mut child) = (row.parent, row.prev, row.next, row.first);
-        let named = row.style.named;
-        self.subscribe(id, row.style.inherits, 0, j)?;
+        let (named, inherits) = {
+            let style = row.style.get();
+            (style.named, style.inherits)
+        };
+        self.subscribe(id, inherits, 0, j)?;
         self.depends(named, false, j)?;
         if let Some(p) = parent {
             if let Some(prev) = prev {
@@ -791,25 +936,32 @@ impl LayoutSeam {
             let new = row.site.compute(
                 &row.state,
                 &row.inline,
-                row.parent.and_then(|p| self.style(p)),
+                row.parent.and_then(|p| self.style(p)).as_deref(),
                 self.column,
                 row.kind,
                 self.body,
                 &self.token_work,
             )?;
-            if new == row.style {
-                continue;
-            }
-            let changes = new.inherited_changes(&row.style);
+            let (changes, was, relayout) = {
+                let old = row.style.get();
+                if new == *old {
+                    continue;
+                }
+                let relayout = !new.layout_equal(&old);
+                (
+                    new.inherited_changes(&old),
+                    (old.inherits, old.named),
+                    relayout,
+                )
+            };
             self.enqueue_readers(&row.subscribers, changes, &mut todo)?;
-            self.subscribe(id, row.style.inherits, new.inherits, j)?;
-            self.depends(self.row(id)?.style.named, new.named, j)?;
-            let relayout = !new.layout_equal(&self.row(id)?.style);
+            self.subscribe(id, was.0, new.inherits, j)?;
+            self.depends(was.1, new.named, j)?;
+            let new = self.shared(new, j)?;
             self.edit(id, j)?.style = new;
             if relayout {
                 if let Some(d) = driver.as_mut() {
-                    let style = &self.row(id)?.style;
-                    d.set_style(id, style)?;
+                    d.set_style(id, &self.row(id)?.style.get())?;
                 }
                 self.needs_flush = true;
             }
@@ -1048,6 +1200,77 @@ pub(crate) mod tests {
             assert_eq!(*s.layout.row(id).unwrap() == before, !skip);
             let next = s.turn(|t| t.into_view(|q| q.layout(id))).unwrap();
             assert_eq!(next == before.output(), !skip);
+        }
+    }
+
+    /// A refused turn leaves the styles last shared as the turn before left them: its own
+    /// are gone and none it replaced is lost, so the next box styled like a kept one holds
+    /// that one's allocation. Seed: a rollback that skips the kept styles' records keeps the
+    /// refused turn's styles and has lost the committed ones.
+    #[test]
+    fn a_refused_turn_restores_the_kept_styles() {
+        let site = |height: i32| {
+            StyleSite::new(
+                StyleIr::compile(&[StyleRule {
+                    selector: Selector::default(),
+                    specificity: 1,
+                    order: 0,
+                    property: StylePropId::HEIGHT,
+                    operand: StyleOperand::Value(StyleValue::Length(height)),
+                }])
+                .unwrap(),
+            )
+        };
+        let space = Constraints::new(6400, 6400);
+        for skip in [false, true] {
+            let mut s = CoreSession::new(4);
+            s.set_layout_driver(Some(Box::new(MockDriver::default())));
+            // As many boxes as styles are kept, each styled apart: the list is full.
+            let ids: Vec<_> = s
+                .turn(|t| {
+                    let mount = |h| t.layout_node("a", None, LayoutKind::Text, space, site(h));
+                    (1024..).take(KEPT).map(mount).collect()
+                })
+                .unwrap();
+            let (kept, oldest) = (s.layout.styles.clone(), s.layout.oldest);
+            assert_eq!(kept.len(), KEPT);
+            s.limits().committed_effects = 0;
+            let verdict = s.turn(|t| {
+                t.propose_effect(99)?;
+                // Each new style takes the place of one the turn before left.
+                for (&id, height) in ids.iter().zip(8192..) {
+                    let value = StyleOperand::Value(StyleValue::Length(height));
+                    t.set_style_value(id, StylePropId::HEIGHT, Some(value))?;
+                }
+                t.into_view(|q| {
+                    let seam = &mut q.turn.session.layout;
+                    assert!(seam
+                        .styles
+                        .iter()
+                        .zip(&kept)
+                        .all(|(a, b)| !a.0.identical(&b.0)));
+                    if skip {
+                        q.turn.session.scratch.journal.drop_style_records();
+                    }
+                    Ok(())
+                })
+            });
+            assert_eq!(
+                verdict,
+                Err(CoreVerdict::Refused(RefusalCause::Fault(
+                    CoreFault::AllocationRefused
+                )))
+            );
+            let restored = s.layout.oldest == oldest
+                && s.layout.styles.len() == kept.len()
+                && (s.layout.styles.iter().zip(&kept)).all(|(a, b)| a.0.identical(&b.0));
+            assert_eq!(restored, !skip);
+            let like_first = s
+                .turn(|t| t.layout_node("b", None, LayoutKind::Text, space, site(1024)))
+                .unwrap();
+            let (new, first) = (s.layout.row(like_first), s.layout.row(ids[0]));
+            let shared = new.unwrap().style.0.identical(&first.unwrap().style.0);
+            assert_eq!(shared, !skip);
         }
     }
 

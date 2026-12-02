@@ -130,6 +130,7 @@ impl Rows {
             previous,
             &mut fresh,
             Value::text,
+            crate::held,
             publish,
         )
         .map_err(Failure::Fault)?;

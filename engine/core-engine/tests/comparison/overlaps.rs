@@ -170,7 +170,7 @@ fn rows_match(
         .node_by_key(k.find_first_by_test_id("sample").unwrap())
         .unwrap();
     fields.iter().all(|&f| {
-        app_style_rows::compare_row(f, &node, core.core().computed_style(id).unwrap(), |size| {
+        app_style_rows::compare_row(f, &node, &core.core().computed_style(id).unwrap(), |size| {
             core.style_reader().paint(decl.0, &row, size)
         }) == Some(true)
     })

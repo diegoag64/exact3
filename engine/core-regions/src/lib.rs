@@ -251,9 +251,12 @@ impl Region {
     /// Each item of a keyed region with its identity, its key and the key's bytes,
     /// charged to one budget as a whole render charges them. While `kept` names the
     /// identity an earlier render gave the same key at the same index, that identity is the
-    /// item's and no count of repeated keys is kept; while it holds the item at that index,
-    /// one allocation, under a key that read nothing else, the key is not run and `each`
-    /// does not see the item.
+    /// item's and no count of repeated keys is kept: a repeated key's number is a function
+    /// of the keys before it, which are the kept ones, so it stands as the first of a key
+    /// does. While `kept` holds the item at that index, one allocation, under a key that
+    /// read nothing else, the key is not run and `each` does not see the item. At the
+    /// first key that differs the keys before it are counted, each by its own text, and
+    /// every later key runs.
     fn keys(
         &self,
         p: &Plan,
@@ -298,8 +301,8 @@ impl Region {
                 None => match kept.identity(index, &raw) {
                     Some(identity) => identity,
                     None => {
-                        let counts = (0..index).map(|i| (kept.at(i).to_owned(), 1));
-                        numbered(typed(key, raw.clone())?, repeats.insert(counts.collect()))
+                        let counts = counted((0..index).map(|before| kept.at(before)));
+                        numbered(typed(key, raw.clone())?, repeats.insert(counts))
                     }
                 },
                 Some(repeats) => numbered(typed(key, raw.clone())?, repeats),
@@ -433,6 +436,33 @@ fn typed(key: &[Step], raw: Value) -> Result<String, Trap> {
             })
         }
     })
+}
+
+/// The occurrences of each typed key among `identities`, which are a render's in order.
+/// A key's first occurrence is its typed text and its later ones are that text numbered
+/// from one, so a text's count is one more than its largest number. A typed key begins
+/// with its kind, which is never `d`. Identities that number nothing, as nearly all do, are
+/// one sorted build.
+fn counted<'a>(identities: impl Iterator<Item = &'a str>) -> BTreeMap<String, usize> {
+    let mut repeated = Vec::new();
+    let first = |identity: &'a str| {
+        let numbered = identity
+            .strip_prefix('d')
+            .and_then(|rest| rest.split_once(':'));
+        match numbered.and_then(|(number, text)| Some((number.parse::<usize>().ok()?, text))) {
+            Some(later) => {
+                repeated.push(later);
+                None
+            }
+            None => Some((identity.to_owned(), 1)),
+        }
+    };
+    let mut counts: BTreeMap<String, usize> = identities.filter_map(first).collect();
+    for (number, text) in repeated {
+        let count = counts.entry(text.to_owned()).or_insert(0);
+        *count = (*count).max(number + 1);
+    }
+    counts
 }
 
 /// A typed key's identity: itself at its first occurrence, numbered after.

@@ -120,6 +120,11 @@ impl<const DATA: bool, const SELECT: u16> Session<'_, DATA, SELECT> {
     pub fn acknowledge(&mut self, epoch: u64) -> Result<(), exact_core::CoreFault> {
         self.core.acknowledge(epoch)
     }
+    /// Give back what a bulk revision grew the pending delta's records to, once it is
+    /// taken.
+    pub fn release_records(&mut self) {
+        self.core.release_records();
+    }
     /// Forget the core's record of every settled transaction but the last refusal's, which
     /// the core reports as its status: what a host that forgets the turns it has read leaves.
     pub fn forget_outcomes(&mut self) {

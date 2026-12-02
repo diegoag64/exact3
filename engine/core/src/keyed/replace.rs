@@ -14,6 +14,67 @@ impl Turn<'_> {
             Some(Scalar::Utf8(s)) => Ok(s.clone()),
             _ => Err(CoreFault::TypeMismatch),
         };
+        // The wanted rows repeat the current keys in their order, as an occurrence's own
+        // children do at each render: the nth wanted row is the nth current one, nothing is
+        // retired or moved, and a row whose fields differ is updated where it is. One pass
+        // reads each current row once, through the collection's counted accessor, and
+        // charges each comparison where it is made: the two keys of a pair, then the fields
+        // of a pair whose keys agree. It stops at the first pair whose keys differ, and what
+        // it read to there is counted before the rows are matched by key below. An empty
+        // parent takes every wanted row as an insertion. Neither indexes a key.
+        fn text_key(fields: &[Scalar], key: usize) -> Option<&str> {
+            match fields.get(key) {
+                Some(Scalar::Utf8(s)) => Some(s.as_str()),
+                _ => None,
+            }
+        }
+        let text_key = |fields| text_key(fields, key);
+        let mut changed = Vec::new();
+        let mut repeats = current.order().len() as usize == rows.len();
+        if repeats {
+            for (index, (id, wanted)) in current.iter().zip(&rows).enumerate() {
+                let held = current.row(id).ok_or(CoreFault::StaleBase)?.fields();
+                self.table_work().count(|c| c.keys_compared += 2);
+                let was = text_key(held);
+                if was.is_none() || was != text_key(wanted) {
+                    repeats = false;
+                    break;
+                }
+                self.table_work().count(|c| c.keys_compared += 1);
+                if held != wanted.as_slice() {
+                    changed.try_reserve(1)?;
+                    changed.push((index, id));
+                }
+            }
+        }
+        if repeats {
+            if changed.is_empty() {
+                return Ok(());
+            }
+            let mut rows = rows;
+            let mut edits = Vec::new();
+            edits.try_reserve_exact(changed.len())?;
+            for (index, id) in changed {
+                let fields = core::mem::take(&mut rows[index]);
+                edits.push(KeyedEdit::Update { id, fields });
+            }
+            let base = current.base();
+            return self.apply_keyed(KeyedReceipt { base, edits });
+        }
+        if current.order().is_empty() && rows.iter().all(|row| text_key(row).is_some()) {
+            self.table_work()
+                .count(|c| c.keys_compared += 2 * rows.len() as u64);
+            if rows.is_empty() {
+                return Ok(());
+            }
+            let mut edits = Vec::with_capacity(rows.len());
+            for (i, fields) in rows.into_iter().enumerate() {
+                let at = u32::try_from(i).map_err(|_| CoreFault::IntegerOverflow)?;
+                edits.push(KeyedEdit::Insert { at, fields });
+            }
+            let base = current.base();
+            return self.apply_keyed(KeyedReceipt { base, edits });
+        }
         // Each key's occurrences, in collection order: the nth wanted row with a key takes
         // its nth current occurrence, and occurrences beyond the wanted count are deleted.
         let mut old = BTreeMap::<_, VecDeque<_>>::new();

@@ -239,3 +239,221 @@ fn a_turn_copies_each_shared_order_path_only_on_its_first_write() {
         );
     }
 }
+
+/// A layout driver that holds its boxes in place and allocates nothing, so that every
+/// allocation of a turn is the core's own (the solvers' driver keeps its undo records in
+/// lists it grows without asking). A box is 100 points wide at its style's height.
+#[derive(Clone, Copy)]
+struct Boxes {
+    held: [Option<(SlotId, i32)>; 160],
+    sent: [Option<(SlotId, i32)>; 160],
+}
+struct Fixed {
+    staged: Boxes,
+    committed: Boxes,
+}
+impl Fixed {
+    fn new() -> Self {
+        let none = Boxes {
+            held: [None; 160],
+            sent: [None; 160],
+        };
+        Self {
+            staged: none,
+            committed: none,
+        }
+    }
+    fn height(style: &exact_core::style_ir::ComputedStyle) -> i32 {
+        match style.height {
+            exact_core::style_ir::StyleValue::Length(h) => h,
+            _ => 1024,
+        }
+    }
+}
+impl exact_core::layout_seam::LayoutDriver for Fixed {
+    fn begin(&mut self) {
+        self.staged = self.committed;
+    }
+    fn commit(&mut self) {
+        self.committed = self.staged;
+    }
+    fn rollback(&mut self) -> u64 {
+        self.staged = self.committed;
+        0
+    }
+    fn mount(
+        &mut self,
+        id: SlotId,
+        _: Option<SlotId>,
+        _: exact_core::layout_seam::LayoutKind,
+        style: &exact_core::style_ir::ComputedStyle,
+        _: &str,
+        _: Option<exact_core::layout_seam::Constraints>,
+    ) -> Result<(), CoreFault> {
+        let free = self.staged.held.iter_mut().find(|held| held.is_none());
+        *free.ok_or(CoreFault::ResourceExhausted)? = Some((id, Self::height(style)));
+        Ok(())
+    }
+    fn unmount(&mut self, id: SlotId) -> Result<(), CoreFault> {
+        for held in &mut self.staged.held {
+            if held.is_some_and(|(k, _)| k == id) {
+                *held = None;
+            }
+        }
+        Ok(())
+    }
+    fn place_before(&mut self, _: SlotId, _: SlotId, _: Option<SlotId>) -> Result<(), CoreFault> {
+        Ok(())
+    }
+    fn set_style(
+        &mut self,
+        id: SlotId,
+        style: &exact_core::style_ir::ComputedStyle,
+    ) -> Result<(), CoreFault> {
+        for (k, h) in self.staged.held.iter_mut().flatten() {
+            if *k == id {
+                *h = Self::height(style);
+            }
+        }
+        Ok(())
+    }
+    fn set_text(&mut self, _: SlotId, _: &str) -> Result<(), CoreFault> {
+        Ok(())
+    }
+    fn set_kind(
+        &mut self,
+        _: SlotId,
+        _: exact_core::layout_seam::LayoutKind,
+    ) -> Result<(), CoreFault> {
+        Ok(())
+    }
+    fn constrain_root(
+        &mut self,
+        _: SlotId,
+        _: exact_core::layout_seam::Constraints,
+    ) -> Result<(), CoreFault> {
+        Ok(())
+    }
+    fn flush(
+        &mut self,
+        _: &exact_core::layout_seam::TextSource,
+        emit: &mut dyn FnMut(exact_core::layout_seam::LayoutDelta) -> Result<(), CoreFault>,
+    ) -> Result<exact_core::layout_seam::DriverStats, CoreFault> {
+        for at in 0..self.staged.held.len() {
+            let held = self.staged.held[at];
+            if let Some((id, height)) = held.filter(|_| held != self.staged.sent[at]) {
+                emit(exact_core::layout_seam::LayoutDelta {
+                    id,
+                    rect: exact_core::layout_seam::Rect {
+                        x: 0,
+                        y: 0,
+                        width: 6400,
+                        height,
+                    },
+                    baseline: height,
+                    first_line: 0,
+                    participates: true,
+                    scroll: None,
+                })?;
+            }
+            self.staged.sent[at] = held;
+        }
+        Ok(Default::default())
+    }
+}
+
+/// The boxes of the style sweep: more than one page of the pool their styles are entries
+/// of, so a turn that styles each as no box was styled needs a page.
+const STYLED: usize = 70;
+const SPACE: exact_core::layout_seam::Constraints =
+    exact_core::layout_seam::Constraints::new(64000, 64000);
+
+/// A site whose box is `length` high.
+fn site(length: i32) -> exact_core::style_ir::StyleSite {
+    use exact_core::style_ir::*;
+    let rule = StyleRule {
+        selector: Selector::default(),
+        specificity: 1,
+        order: 0,
+        property: StylePropId::HEIGHT,
+        operand: StyleOperand::Value(StyleValue::Length(length)),
+    };
+    StyleSite::new(StyleIr::compile(&[rule]).unwrap())
+}
+
+/// A root of `STYLED` texts styled alike, shown and acknowledged.
+fn texts() -> (exact_core::CoreSession, Vec<SlotId>) {
+    use exact_core::layout_seam::LayoutKind;
+    let mut s = exact_core::CoreSession::new(23);
+    s.set_layout_driver(Some(Box::new(Fixed::new())));
+    let texts = s
+        .turn(|t| {
+            let root = t.layout_node("", None, LayoutKind::Container, SPACE, Default::default())?;
+            let text = |_| t.layout_node("held", Some(root), LayoutKind::Text, SPACE, site(512));
+            (0..STYLED).map(text).collect()
+        })
+        .unwrap();
+    common::settle(&mut s);
+    (s, texts)
+}
+
+/// Each allocation of one turn refused in its place, the turn that styles `STYLED` boxes
+/// each as no box of the session was styled: every refusal is the turn's verdict, the
+/// frame before stands with its styles, and the same turn then commits. A new style is an
+/// entry of the layout seam's pool, whose next page is allocated in that turn. The boxes
+/// are styled by an inline value, or are roots mounted with a site of their own, whose
+/// first style is allocated as a later one is.
+#[test]
+fn new_styles_survive_each_allocation_refusal() {
+    use exact_core::layout_seam::LayoutKind;
+    use exact_core::style_ir::{StyleOperand, StylePropId, StyleSite, StyleValue};
+    type Styles = fn(&mut exact_core::Turn<'_>, &[SlotId], &[StyleSite]) -> Result<(), CoreFault>;
+    let restyle: Styles = |t, texts, _| {
+        texts.iter().zip(2048..).try_for_each(|(&text, length)| {
+            let value = StyleOperand::Value(StyleValue::Length(length));
+            t.set_style_value(text, StylePropId::HEIGHT, Some(value))
+        })
+    };
+    let mount: Styles = |t, texts, sites| {
+        for site in sites {
+            t.layout_node("", None, LayoutKind::Container, SPACE, site.clone())?;
+        }
+        t.set_style_value(texts[0], StylePropId::HEIGHT, None)
+    };
+    for (name, turn) in [("restyle", restyle), ("mount", mount)] {
+        let sites: Vec<_> = (4096..).take(STYLED).map(site).collect();
+        let mut refusals = 0;
+        for at in 0.. {
+            let (mut s, texts) = texts();
+            let before = s.reader();
+            let shown: Vec<_> = texts.iter().map(|&id| before.get(id)).collect();
+            let (result, reached) = refuse(0, at, || s.turn(|t| turn(t, &texts, &sites)));
+            if !reached {
+                result.unwrap();
+                break;
+            }
+            let refused = Err(CoreVerdict::Refused(RefusalCause::Fault(
+                CoreFault::AllocationRefused,
+            )));
+            assert_eq!(result, refused, "{name}: allocation {at}");
+            refusals += 1;
+            assert_eq!(
+                s.reader().epoch(),
+                before.epoch(),
+                "{name}: allocation {at}"
+            );
+            for (&id, shown) in texts.iter().zip(&shown) {
+                assert_eq!(&s.reader().get(id), shown, "{name}: allocation {at}");
+                let height = s.computed_style(id).unwrap().height;
+                assert_eq!(height, StyleValue::Length(512), "{name}: allocation {at}");
+            }
+            assert!(s.take_revision().is_none());
+            s.turn(|t| turn(t, &texts, &sites)).unwrap();
+            assert!(s.take_revision().is_some(), "{name}: allocation {at}");
+        }
+        // An inline value is a list of its own; the roots' lists grow by doubling.
+        let least = if name == "restyle" { STYLED } else { 8 };
+        assert!(refusals > least, "{name}: {refusals} allocations refused");
+        println!("{name}: {refusals} allocations refused, each the turn's verdict");
+    }
+}

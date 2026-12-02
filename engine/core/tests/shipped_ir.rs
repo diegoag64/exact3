@@ -271,6 +271,7 @@ fn cascade_inherits_at_the_provider_resolves_variables_and_cuts_equal_values() {
         (computed.color, computed.direction, computed.font_size),
         (1, Direction::Rtl, 800)
     );
+    drop(computed);
     s.turn(|t| t.selector_state(root, StateChange::Hover(true)))
         .unwrap();
     assert_eq!(s.computed_style(node).unwrap().color, 99);
@@ -466,6 +467,7 @@ fn unused_descriptors_and_unrelated_style_sites_have_flat_work() {
         }
         let style = s.computed_style(target).unwrap();
         assert_eq!((style.width, style.color), (V::Length(768), 123));
+        drop(style);
         s.turn(|t| t.set_style_value(target, P::WIDTH, Some(StyleOperand::Value(V::Length(900)))))
             .unwrap();
         #[cfg(debug_assertions)]

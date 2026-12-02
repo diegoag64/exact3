@@ -205,7 +205,17 @@ impl KeyedCollection {
         self.keys.operations()
     }
     pub fn has_key(&self, key: &Scalar) -> bool {
+        if self.unindexed() {
+            let at = self.schema.key_field;
+            return self.rows.iter().any(|(_, row)| row.fields[at] == *key);
+        }
         key.with_bytes(|b| self.keys.lookup(b).is_some())
+    }
+    /// A declared tree's parent keeps no index of its keys: its rows are reconciled whole,
+    /// each wanted key against the keys held, and only a receipt's matcher asks whether a
+    /// key is held, of a source's rows. A question of this parent reads its rows.
+    fn unindexed(&self) -> bool {
+        self.binding.declared_kind.is_some()
     }
     pub fn visits(&self) -> u64 {
         #[cfg(debug_assertions)]
@@ -292,6 +302,9 @@ impl KeyedCollection {
         }
     }
     fn add_key(&mut self, key: &Scalar) -> Result<(), CoreFault> {
+        if self.unindexed() {
+            return Ok(());
+        }
         key.with_bytes(|b| {
             if let Some(n) = self.keys.value_mut(b) {
                 *n += 1;
@@ -302,6 +315,9 @@ impl KeyedCollection {
         })
     }
     fn drop_key(&mut self, key: &Scalar) {
+        if self.unindexed() {
+            return;
+        }
         key.with_bytes(|b| {
             let n = self.keys.value_mut(b).expect("live source key");
             *n -= 1;
@@ -318,6 +334,8 @@ pub(crate) struct Collections {
     pub(crate) windows: Directory<crate::window::Window>,
     parents: Directory<CountedOrderTree>,
     items: Directory<KeyedCollection>,
+    /// The style program every row of a declared tree starts from, compiled once.
+    row_site: Option<StyleSite>,
 }
 impl Collections {
     pub fn new(session: u64) -> Self {
@@ -327,6 +345,7 @@ impl Collections {
             windows: Default::default(),
             parents: Default::default(),
             items: Directory::default(),
+            row_site: None,
         }
     }
     pub fn get(&self, parent: SlotId) -> Option<&KeyedCollection> {
@@ -463,12 +482,19 @@ impl Turn<'_> {
                             return Err(CoreFault::TypeMismatch);
                         };
                         let kind = LayoutKind::wire(*tag).ok_or(CoreFault::InvalidPlan)?;
-                        let site = StyleSite::new(crate::style_ir::StyleIr::compile(&[
-                            crate::style_ir::StyleRule::initial_content_box(),
-                        ])?);
-                        (kind, site)
+                        (kind, None)
                     } else {
-                        (LayoutKind::Text, StyleSite::default())
+                        (LayoutKind::Text, Some(StyleSite::default()))
+                    };
+                    // Every declared row shares one program, where each compiled its own.
+                    let site = match site.or_else(|| self.session.keyed.row_site.clone()) {
+                        Some(site) => site,
+                        None => {
+                            let rule = crate::style_ir::StyleRule::initial_content_box();
+                            let site = StyleSite::new(crate::style_ir::StyleIr::compile(&[rule])?);
+                            self.session.keyed.row_site = Some(site.clone());
+                            site
+                        }
                     };
                     let id = self.layout_node_before(
                         &text,

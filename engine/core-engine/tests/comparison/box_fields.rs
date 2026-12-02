@@ -185,7 +185,7 @@ pub(super) fn compare(attr: &str, src: &str, miss_edit: bool) -> Result<(), Stri
     assert!(changing.next().is_none(), "the probe changes one field");
     let mut core = exact_core_link::boot(&p, 1, Default::default())?;
     let id = core.target("box").unwrap();
-    let boot = row(field, core.core().computed_style(id).unwrap());
+    let boot = row(field, &core.core().computed_style(id).unwrap());
     let mut runner = exact_runner::Runner::boot(
         p.clone(),
         (),
@@ -215,7 +215,7 @@ pub(super) fn compare(attr: &str, src: &str, miss_edit: bool) -> Result<(), Stri
         let actual = if miss_edit {
             boot.clone()
         } else {
-            row(field, style)
+            row(field, &style)
         }
         .ok_or_else(|| format!("{attr}: missing solver input"))?;
         if actual != expected {

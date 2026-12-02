@@ -176,12 +176,36 @@ pub fn laws(op: &str) -> Vec<(&'static str, Bound)> {
             ));
             v
         }
+        // The same reply into a list whose subject ends with a row the plan makes, holding
+        // a NaN computed with its sign set. The core makes that NaN the one NaN and every
+        // other row is still the reply's own, kept one: the changed row's key runs, and the
+        // made row's, which is a new record at every reading of the subject. The list is one
+        // row longer than the reply.
+        _ if op.starts_with("nan-") => {
+            let windowed = op.starts_with("nan-window-");
+            let mut v = selective(1, 1, 2);
+            v.push(("keys_compared", AtMost(if windowed { 9 } else { 5 })));
+            v.push((
+                "rows_visited",
+                PerRow {
+                    per_row: 1,
+                    fixed: 1,
+                },
+            ));
+            v
+        }
         // A keyed list mounted whole keeps its rows as the root's region does, and a routed
-        // plan's rows obey the laws of the plain plan's.
-        _ => match op.strip_prefix("keyed-").or(op.strip_prefix("list-")) {
-            Some(op) => laws(op),
-            None => vec![],
-        },
+        // plan's rows obey the laws of the plain plan's. A list whose first two rows share
+        // a key obeys the laws of the list whose keys are apart: the repeat's number stands
+        // with the keys before it, and no later key runs for it.
+        _ => {
+            let plain = op.strip_prefix("repeated-");
+            let plain = plain.or(op.strip_prefix("keyed-"));
+            match plain.or(op.strip_prefix("list-")) {
+                Some(op) => laws(op),
+                None => vec![],
+            }
+        }
     }
 }
 
@@ -304,10 +328,24 @@ fn table_work_obeys_its_laws() {
         .unwrap()
         .encode();
     let window = contract::compile(&list_source(src, true)).unwrap().encode();
+    // The same reply into each list with its first two rows under one key.
+    let repeated = |windowed| repeated_source(&list_source(src, windowed));
+    let repeated_list = contract::compile(&repeated(false)).unwrap().encode();
+    let repeated_window = contract::compile(&repeated(true)).unwrap().encode();
+    // And into each with a row the plan makes after the reply's, whose id is a NaN
+    // computed with its sign set.
+    let nan = |windowed| signed_nan_source(&list_source(src, windowed));
+    let nan_list = contract::compile(&nan(false)).unwrap().encode();
+    let nan_window = contract::compile(&nan(true)).unwrap().encode();
     for (i, op) in Op::matrix(10).iter().enumerate() {
         if let Op::One(_) = op {
             ops.push((format!("list-{}", op.name(10)), &list, i));
             ops.push((format!("window-{}", op.name(10)), &window, i));
+            let name = op.name(10);
+            ops.push((format!("repeated-list-{name}"), &repeated_list, i));
+            ops.push((format!("repeated-window-{name}"), &repeated_window, i));
+            ops.push((format!("nan-list-{name}"), &nan_list, i));
+            ops.push((format!("nan-window-{name}"), &nan_window, i));
         }
     }
     for (name, plan, i) in &ops {
@@ -491,7 +529,16 @@ fn the_laws_refuse_each_seeded_excess() {
     );
     // A list answers to the same two laws, mounted whole or windowed: a reply that runs
     // every key, or reads the kept rows a second time, is refused.
-    for (op, keys) in [("list-reply-one-head", 4), ("window-reply-one-head", 8)] {
+    // So does each with a repeated key: a repeat that runs every later key is refused.
+    for (op, keys) in [
+        ("list-reply-one-head", 4),
+        ("window-reply-one-head", 8),
+        ("repeated-list-reply-one-tail", 4),
+        ("repeated-window-reply-one-tail", 8),
+        // And each beside a row that holds a NaN: one that keys every row again is refused.
+        ("nan-list-reply-one-tail", 5),
+        ("nan-window-reply-one-tail", 9),
+    ] {
         let read = |keys_compared, rows_visited| TableCounters {
             keys_compared,
             rows_visited,

@@ -418,7 +418,7 @@ impl<'p, const SELECT: u16> Sites<'p, SELECT> {
                 sides,
                 node,
                 extended.map_or_else(Default::default, |e| e.border),
-                style,
+                &style,
                 paint.as_ref(),
                 matches!(kind, Kind::Text | Kind::Field),
                 symbol,

@@ -297,6 +297,14 @@ where
         // wrapped input another construction issued is admitted here.
         let mut epoch = reply_authority::ReplyEpoch::default();
         let generation = epoch.construction(id).stamp.scene_generation()?;
+        let scene = Scene::new(id, generation)?;
+        // Only a plan that can create, remove or move a node, or change its route, leaves
+        // several deltas of nodes behind the shown snapshot: only its product links the fold.
+        #[cfg(not(exact_native))]
+        let scene = match EDITS || ROUTES {
+            true => scene.fold_behind(),
+            false => scene,
+        };
         Ok(Self {
             plan,
             #[cfg(exact_native)]
@@ -318,7 +326,7 @@ where
             refused: Vec::new(),
             resize_refused: None,
             clock: None,
-            scene: Scene::new(id, generation)?,
+            scene,
             generation,
             sites: publication::Sites::new(plan, used, links.clips, links.regions, links.columns)?,
             admitted,
@@ -628,6 +636,13 @@ where
             session
                 .taken(&mut self.publication, revision)
                 .map_err(|e| format!("freeze published core epoch: {e:?}"))?;
+            // The delta frozen above released its records. Only a plan that mounts rows
+            // after boot publishes a revision of many: its product gives back here, in a
+            // take whose work is the revision's size, what that revision grew their pools
+            // to, and acknowledging stays constant work.
+            if EDITS && revision.is_some() {
+                session.release_records();
+            }
             Ok(next)
         }
     }

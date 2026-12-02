@@ -169,7 +169,7 @@ pub fn read(s: &CoreSession) -> Scene {
         let n = reader.node_at(i).unwrap();
         let frame = s.layout_output(n.id).map(|l| {
             let port = s.scroll_port(n.id).unwrap();
-            let border = s.computed_style(n.id).and_then(resolved);
+            let border = s.computed_style(n.id).as_deref().and_then(resolved);
             let text = l.text;
             let shown = text != Default::default() || l.relative || l.appearance != 0;
             let ink = u8::from(text.role_ink()) << 3 | u8::from(text.paired_ink()) << 4;

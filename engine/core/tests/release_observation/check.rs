@@ -14,15 +14,19 @@ fn release_sampler_storage_is_absent() {
     // root for the border paint and scroll bounds of the nodes that have either. The
     // session counts its named styles to the slot limit, past a 16-bit field, and its index
     // of text bindings by node is 8 bytes; the defects the unit tests seed are not in a
-    // release session.
+    // release session. The layout seam keeps the styles its rows last shared, a 24-byte
+    // list, two places in it and the 8-byte pool they are entries of; the journal keeps
+    // the preimages of the layout rows that stood before a turn, a 24-byte list; and the
+    // keyed collections keep the one style program a declared tree's rows start from, 16
+    // bytes.
     let sizes = [
         (
             "CoreSession",
             size_of::<CoreSession>() - size_of::<Seeds>(),
-            1400,
+            1448,
         ),
         ("CompletionDoor", size_of::<CompletionDoor>(), 104),
-        ("LayoutSeam", size_of::<layout_seam::LayoutSeam>(), 64),
+        ("LayoutSeam", size_of::<layout_seam::LayoutSeam>(), 80),
         ("DemandGraph", size_of::<demand::DemandGraph>(), 48),
         ("Scene", size_of::<Scene>(), 248),
         ("KeyedCollection", size_of::<keyed::KeyedCollection>(), 160),

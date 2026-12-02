@@ -1,13 +1,14 @@
 diff --git a/engine/core-engine/src/routing.rs b/engine/core-engine/src/routing.rs
-index fbf459e24..8ab9b3bb8 100644
+index c2f88c5d8..c087ae899 100644
 --- a/engine/core-engine/src/routing.rs
 +++ b/engine/core-engine/src/routing.rs
-@@ -79,9 +79,8 @@ pub(super) fn reproject<const DATA: bool, const ROUTES: bool>(
+@@ -79,10 +79,8 @@ pub(super) fn reproject<const DATA: bool, const ROUTES: bool, const SELECT: u16>
  /// makes the same check in each commit (`engine/interim/src/checked.rs`).
  pub fn checked(routes: exact_core_plan::RouteLinks) -> exact_core_plan::RouteLinks {
      exact_core_plan::RouteLinks {
 -        location: Some(|plan, routes, value| {
--            (routes.router(value)).is_some_and(|router| spelled(plan, &router).is_some())
+-            let spelling = routes.spelled(value, |router| spelled(plan, router));
+-            spelling.is_some_and(|spelling| spelling.is_some())
 -        }),
 +        // Seed: the location table admits every router the product's check admits.
 +        location: Some(|_, routes, value| routes.router(value).is_some()),

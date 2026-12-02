@@ -156,17 +156,21 @@ impl<T: Clone> Tree<T> {
         if slot >= SLOT_LIMIT {
             return None;
         }
-        let mut link = self.root.clone()?;
-        for shift in [12, 8, 4] {
-            link = link.page.read(|p| match p {
-                Page::Branch(b) => b[((slot >> shift) & 15) as usize].clone(),
+        // Each page is read where it is: a lookup retains none of the pages on its path.
+        fn walk<T, R>(
+            link: &Link<T>,
+            shift: u32,
+            slot: u32,
+            read: impl FnOnce(&Handle<T>) -> R,
+        ) -> Option<R> {
+            let i = ((slot >> shift) & 15) as usize;
+            link.page.read(|p| match p {
+                Page::Branch(b) if shift != 0 => walk(b[i].as_ref()?, shift - 4, slot, read),
+                Page::Leaf { rows, .. } if shift == 0 => rows[i].as_ref().map(read),
                 _ => None,
-            })?;
+            })
         }
-        link.page.read(|p| match p {
-            Page::Leaf { rows, .. } => rows[(slot & 15) as usize].as_ref().map(read),
-            _ => None,
-        })
+        walk(self.root.as_ref()?, ROOT_SHIFT, slot, read)
     }
     fn rank(&self, slot: u32) -> u32 {
         let mut rank = 0;
@@ -210,69 +214,124 @@ impl<T: Clone> Tree<T> {
         value: Option<Handle<T>>,
         #[cfg(debug_assertions)] counts: &mut CoreCounters,
     ) -> Result<(), CoreFault> {
-        self.root = self.replace(
-            self.root.as_ref(),
+        let mut root = self.root.take();
+        let result = self.write(
+            &mut root,
             ROOT_SHIFT,
             slot,
             value,
             #[cfg(debug_assertions)]
             counts,
-        )?;
-        Ok(())
+        );
+        self.root = root;
+        result
     }
-    fn replace(
+    /// Whether `slot` holds a row under `link`.
+    fn holds(link: &Link<T>, shift: u32, slot: u32) -> bool {
+        let i = ((slot >> shift) & 15) as usize;
+        link.page.read(|p| match p {
+            Page::Branch(b) if shift != 0 => {
+                (b[i].as_ref()).is_some_and(|child| Self::holds(child, shift - 4, slot))
+            }
+            Page::Leaf { rows, .. } if shift == 0 => rows[i].is_some(),
+            _ => false,
+        })
+    }
+    /// Set `slot` under `link`. The page written is this tree's own: one it alone holds,
+    /// under pages it alone holds, is written where it is; one another tree shares is
+    /// copied first, and so is each page below it, which that tree reaches too; a place
+    /// with no page takes an empty one. A removal is decided before a page is asked for:
+    /// under no page it removes nothing, and the only row under `link` takes its pages
+    /// with it, so emptying a tree allocates nothing. A refusal leaves what `link` holds
+    /// as it was.
+    fn write(
         &self,
-        old: Option<&Link<T>>,
+        link: &mut Option<Link<T>>,
         shift: u32,
         slot: u32,
         value: Option<Handle<T>>,
         #[cfg(debug_assertions)] counts: &mut CoreCounters,
-    ) -> Result<Option<Link<T>>, CoreFault> {
+    ) -> Result<(), CoreFault> {
         #[cfg(debug_assertions)]
         {
             counts.directory_visits += 1;
         }
-        let mut page = old
-            .map(|link| link.page.read(Clone::clone))
-            .unwrap_or_else(|| {
-                if shift == 0 {
-                    Page::Leaf {
-                        occupied: 0,
-                        rows: core::array::from_fn(|_| None),
-                    }
-                } else {
-                    Page::Branch(core::array::from_fn(|_| None))
+        if value.is_none() {
+            match link.as_ref() {
+                None => return Ok(()),
+                Some(only) if only.len == 1 && Self::holds(only, shift, slot) => {
+                    *link = None;
+                    return Ok(());
                 }
-            });
-        let i = ((slot >> shift) & 15) as usize;
-        let len = match &mut page {
-            Page::Branch(b) => {
-                b[i] = self.replace(
-                    b[i].as_ref(),
-                    shift - 4,
-                    slot,
-                    value,
-                    #[cfg(debug_assertions)]
-                    counts,
-                )?;
-                b.iter().flatten().map(|c| c.len).sum()
+                Some(_) => {}
             }
-            Page::Leaf { occupied, rows } => {
-                rows[i] = value;
-                let bit = 1 << i;
-                *occupied = (*occupied & !bit) | if rows[i].is_some() { bit } else { 0 };
-                occupied.count_ones()
-            }
-        };
-        if len == 0 {
-            return Ok(None);
         }
-        let page = self.pool.put(page)?;
+        if !link.as_ref().is_some_and(|l| l.page.sole()) {
+            let (page, len) = match link.as_ref() {
+                Some(shared) => (shared.page.read(Clone::clone), shared.len),
+                None if shift == 0 => {
+                    let rows = core::array::from_fn(|_| None);
+                    (Page::Leaf { occupied: 0, rows }, 0)
+                }
+                None => (Page::Branch(core::array::from_fn(|_| None)), 0),
+            };
+            *link = Some(Link {
+                len,
+                page: self.pool.put(page)?,
+            });
+        }
+        let Some(own) = link.as_mut() else {
+            return Ok(());
+        };
+        let i = ((slot >> shift) & 15) as usize;
+        // A leaf takes the row; a branch gives up the child the slot lies under, which is
+        // written in turn and put back. The row replaced is released once the page is no
+        // longer held for writing.
+        let below = own.page.write(|p| match p {
+            Page::Leaf { occupied, rows } => {
+                let bit = 1 << i;
+                *occupied = (*occupied & !bit) | if value.is_some() { bit } else { 0 };
+                Err((
+                    occupied.count_ones(),
+                    core::mem::replace(&mut rows[i], value),
+                ))
+            }
+            Page::Branch(b) => Ok((b[i].take(), value)),
+        });
+        let mut result = Ok(());
+        match below {
+            Err((len, _replaced)) => own.len = len,
+            Ok((mut child, value)) => {
+                result = match shift.checked_sub(4) {
+                    Some(shift) => self.write(
+                        &mut child,
+                        shift,
+                        slot,
+                        value,
+                        #[cfg(debug_assertions)]
+                        counts,
+                    ),
+                    None => Err(CoreFault::OutOfBounds),
+                };
+                // The place was emptied above, so nothing is released as the child returns.
+                own.len = own.page.write(|p| match p {
+                    Page::Branch(b) => {
+                        core::mem::forget(core::mem::replace(&mut b[i], child));
+                        b.iter().flatten().map(|c| c.len).sum()
+                    }
+                    Page::Leaf { occupied, .. } => occupied.count_ones(),
+                });
+            }
+        }
+        if own.len == 0 {
+            *link = None;
+        }
+        result?;
         #[cfg(debug_assertions)]
-        {
+        if link.is_some() {
             counts.pages_prepared += 1;
         }
-        Ok(Some(Link { len, page }))
+        Ok(())
     }
     fn select(&self, mut index: u32) -> Option<T> {
         let mut link = self.root.clone()?;
@@ -1037,6 +1096,19 @@ impl Scene {
 }
 
 impl crate::CoreSession {
+    /// Give back what a bulk revision grew the pending delta's pools of records and pages
+    /// to, once the revision is taken and its records released. Only a session whose plan
+    /// mounts rows after boot publishes such a revision, and only its product calls this.
+    pub fn release_records(&mut self) {
+        let pending = &self.scene.pending;
+        (
+            pending.edits.values.give_back(),
+            pending.edits.pool.give_back(),
+        );
+        if let Some(children) = &pending.children {
+            (children.values.give_back(), children.pool.give_back());
+        }
+    }
     /// Whether the next delta can be taken without waiting for a receipt.
     pub fn has_revision(&self) -> bool {
         self.scene.flight.is_none() && self.scene.pending.any()
@@ -1153,5 +1225,58 @@ mod tests {
         assert!(!holds(&update.delta.pending, b));
         assert!(!holds(&session.scene.pending, b));
         assert_eq!(update.delta.records().count(), 1);
+    }
+
+    /// Removing the last node asks the directory's pool for no page, though the frame
+    /// shown still holds every page the node is under: with every slot of the pool in use
+    /// and its next page refused, the removal commits an empty scene, the frame shown
+    /// reads as it did, and the refusal still stands for the next page asked for. A core
+    /// that copies a shared page before it knows the removal empties it is refused here.
+    #[test]
+    fn removing_the_last_node_asks_for_no_page() {
+        let mut session = crate::CoreSession::new(1);
+        let a = session.turn(|t| t.create_text("a")).unwrap();
+        let first = session.take_revision().unwrap();
+        session.acknowledge(first.epoch).unwrap();
+        let shown = session.reader();
+        let pool = session.scene.reader.nodes.pool.clone();
+        let empty = || Page::Leaf {
+            occupied: 0,
+            rows: core::array::from_fn(|_| None),
+        };
+        let mut held = alloc::vec::Vec::new();
+        pool.refuse_page();
+        while let Ok(page) = pool.put(empty()) {
+            held.push(page);
+        }
+        pool.refuse_page();
+        assert_eq!(session.turn(|t| t.remove(a)), Ok(()));
+        assert_eq!(session.reader().nodes.len(), 0);
+        assert!(session.reader().get(a).is_none());
+        assert_eq!(shown.nodes.len(), 1);
+        assert!(shown.get(a).is_some());
+        assert_eq!(pool.put(empty()).err(), Some(CoreFault::AllocationRefused));
+        // A removal that leaves a row copies the shared pages it changes, as any write.
+        let (b, c) = session
+            .turn(|t| Ok((t.create_text("b")?, t.create_text("c")?)))
+            .unwrap();
+        let both = session.reader();
+        session.turn(|t| t.remove(b)).unwrap();
+        assert_eq!(session.reader().nodes.len(), 1);
+        assert!(session.reader().get(c).is_some() && session.reader().get(b).is_none());
+        assert!(both.get(b).is_some() && both.get(c).is_some());
+        // Removing what no page holds changes nothing and asks for nothing.
+        let mut tree = Tree::<u32>::default();
+        #[cfg(debug_assertions)]
+        let mut counts = CoreCounters::default();
+        tree.pool.refuse_page();
+        let removed = tree.set(
+            7,
+            None,
+            #[cfg(debug_assertions)]
+            &mut counts,
+        );
+        assert_eq!((removed, tree.len()), (Ok(()), 0));
+        assert_eq!(tree.pool.allocated_slots(), 0);
     }
 }

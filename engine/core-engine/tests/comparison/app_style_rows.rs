@@ -156,7 +156,7 @@ pub(super) fn observe(
         for k in ks {
             let result = pairs.as_ref().and_then(|(row, node)| {
                 let style = core.core().computed_style(row.id)?;
-                compare_row(k, node, style, |size| {
+                compare_row(k, node, &style, |size| {
                     core.style_reader().paint(decl.0, row, size)
                 })
             });
@@ -201,12 +201,10 @@ pub(super) fn sample(p: &Plan, oracle: &Plan, field: StyleId) -> Option<bool> {
     .ok()?;
     let k = runner.kernel();
     let reference = k.node_by_key(k.find_first_by_test_id("sample")?)?;
-    compare_row(
-        field,
-        &reference,
-        session.core().computed_style(id)?,
-        |size| session.style_reader().paint(decl, &row, size),
-    )
+    let style = session.core().computed_style(id)?;
+    compare_row(field, &reference, &style, |size| {
+        session.style_reader().paint(decl, &row, size)
+    })
 }
 
 pub(super) const fn rule(parse: exact_core_plan::StyleLink) -> exact_core_plan::StyleUnit {
@@ -283,7 +281,7 @@ pub(super) fn edits_agree(
             if compare_row(
                 field,
                 &node,
-                core.core().computed_style(id).unwrap(),
+                &core.core().computed_style(id).unwrap(),
                 |size| core.style_reader().paint(decl.0, &row, size),
             ) != Some(true)
             {

@@ -721,7 +721,11 @@ pub fn equivalent(a: &Value, b: &Value) -> bool {
 }
 
 /// A value as the core retains it: every NaN in it is the one NaN (LLP 1190 C10). A
-/// value that holds no other NaN is returned as it is, without a copy.
+/// value that holds no other NaN is returned as it is, without a copy, after one scan.
+/// One that does is made again along the way to each such NaN alone: the number, and
+/// each list, record and option that holds it. Every value beside that way is the
+/// allocation it was, so an item of a list is the kept item still when another item of
+/// the list holds a NaN.
 pub fn one_nan(value: Value) -> Value {
     fn other(value: &Value) -> bool {
         match value {
@@ -731,11 +735,16 @@ pub fn one_nan(value: Value) -> Value {
             _ => false,
         }
     }
+    /// `value`, which holds another NaN, with each made the one NaN.
     fn held(value: &Value) -> Value {
+        let beside = |item: &Value| match other(item) {
+            true => held(item),
+            false => item.clone(),
+        };
         match value {
             Value::Number(n) => Value::Number(f64::from_bits(held_bits(*n))),
-            Value::List(items) => Value::list(items.iter().map(held).collect()),
-            Value::Record(items) => Value::record(items.iter().map(held).collect()),
+            Value::List(items) => Value::list(items.iter().map(beside).collect()),
+            Value::Record(items) => Value::record(items.iter().map(beside).collect()),
             Value::Option(Some(inner)) => Value::some(held(inner)),
             other => other.clone(),
         }

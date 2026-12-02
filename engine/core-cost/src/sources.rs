@@ -36,6 +36,41 @@ pub fn list(rows: &str, windowed: bool) -> String {
     src
 }
 
+/// A list plan of [`list`] whose first two rows share a key: the rows' ids count from 1, and
+/// the row of id 1 takes the key of the row of id 2, so the second is numbered as a repeat.
+/// The key must occur exactly once.
+#[allow(dead_code)] // The build script shares this file and compiles no such plan.
+pub fn repeated(list: &str) -> String {
+    let key = "for item in list key=item.id\n";
+    assert_eq!(list.matches(key).count(), 1, "the key is the anchor");
+    list.replace(key, "for item in list key=max(item.id, 2)\n")
+}
+
+/// A list plan of [`list`] whose rows carry an optional number the replies leave out, and
+/// whose subject ends with a row the plan makes, that number a NaN computed with its sign
+/// set: every reply's list holds one NaN the core makes the one NaN, in a row the reply
+/// did not send. Each anchor must occur exactly once.
+#[allow(dead_code)] // The build script shares this file and compiles no such plan.
+pub fn signed_nan(list: &str) -> String {
+    let edits = [
+        (
+            "  title: string\nsource rows()",
+            "  title: string\n  n: option<number>\nsource rows()",
+        ),
+        (
+            "for item in list key=item.id\n",
+            "for item in list.concat([Row(id=-1, title=\"last\", n=some(-max(z % z, 0)))]) key=item.id\n",
+        ),
+        ("  action refresh\n", "  state z = 0\n  action refresh\n"),
+    ];
+    let mut src = list.to_string();
+    for (from, to) in edits {
+        assert_eq!(src.matches(from).count(), 1, "{from:?} is the anchor");
+        src = src.replace(from, to);
+    }
+    src
+}
+
 /// Hello with its text the label of a button whose press counts presses, which the label
 /// does not show: each press is a turn that writes state and publishes nothing. Hello's
 /// view must be its one text.

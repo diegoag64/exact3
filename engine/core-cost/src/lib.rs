@@ -9,7 +9,9 @@ mod sources;
 pub use sources::keyed as keyed_source;
 pub use sources::list as list_source;
 pub use sources::parent as parent_source;
+pub use sources::repeated as repeated_source;
 pub use sources::scroll as scroll_source;
+pub use sources::signed_nan as signed_nan_source;
 
 use exact_core_engine::{CoreEngine, HostInputs};
 use exact_engine_api::*;

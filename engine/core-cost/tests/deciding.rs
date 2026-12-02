@@ -193,17 +193,17 @@ fn rows_on_both_engines() {
 /// The largest product reading across the three sizes, to the nearest hundredth,
 /// plus 0.02 for variation between builds (LLP 1190 C9.2).
 const ROW_BOUNDS: [(&str, f64); 9] = [
-    ("insert-head", 1.01),
-    ("insert-middle", 0.94),
-    ("insert-tail", 0.84),
-    ("remove-head", 1.09),
-    ("remove-middle", 1.03),
-    ("remove-tail", 0.94),
-    ("move-head-to-tail", 1.12),
-    ("boot", 1.43),
-    ("reply-all", 1.29),
+    ("insert-head", 0.81),
+    ("insert-middle", 0.79),
+    ("insert-tail", 0.74),
+    ("remove-head", 0.86),
+    ("remove-middle", 0.84),
+    ("remove-tail", 0.78),
+    ("move-head-to-tail", 0.85),
+    ("boot", 0.88),
+    ("reply-all", 0.98),
 ];
-const NOTES_OPEN: f64 = 2.01;
+const NOTES_OPEN: f64 = 1.39;
 
 /// The bound an operation the record says passes is held to against the current engine,
 /// at every size, and its frames' class: every frame of both cores equal.

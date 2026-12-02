@@ -394,7 +394,9 @@ pub fn coalesce_splices(
         return Err(CoreFault::StaleBase);
     }
     let mut p = pending.clone();
-    for edit in turn.edits {
+    let mut next = 0;
+    while let Some(edit) = turn.edits.get(next) {
+        next += 1;
         if let SpliceEdit::Require { index, handle } = edit {
             if p.order.get(*index) != Some(*handle) {
                 return Err(CoreFault::StaleBase);
@@ -415,12 +417,35 @@ pub fn coalesce_splices(
         match edit {
             SpliceEdit::Require { .. } => unreachable!(),
             SpliceEdit::Replace { insert, .. } => {
+                // The insertions that follow where this one ends are one insertion with it:
+                // rows mounted in order are one span of the order, not a span a row.
+                let mut run = Vec::new();
+                let mut end = u64::from(index) + insert.len() as u64;
+                let mut joined = false;
+                while let Some(SpliceEdit::Replace {
+                    index: at,
+                    remove: 0,
+                    insert: more,
+                }) = turn.edits.get(next)
+                {
+                    if u64::from(*at) != end {
+                        break;
+                    }
+                    if !joined {
+                        run.extend_from_slice(insert);
+                        joined = true;
+                    }
+                    run.extend_from_slice(more);
+                    end += more.len() as u64;
+                    next += 1;
+                }
+                let insert: &[SlotId] = if joined { &run } else { insert };
                 let len = u32::try_from(insert.len()).map_err(|_| CoreFault::IntegerOverflow)?;
                 (p.order.len() - count)
                     .checked_add(len)
                     .ok_or(CoreFault::IntegerOverflow)?;
                 let new = Rope::leaf(Span {
-                    source: Source::Children(Rc::from(insert.as_slice())),
+                    source: Source::Children(Rc::from(insert)),
                     start: 0,
                     len,
                 });

@@ -566,18 +566,54 @@ component App
                 assert_eq!(shown(&s, &format!("row-{at}")), "changed");
             }
         }
-        rows[2] = row(2, "refused");
-        s.limits().outcome_records = s.core().outcomes().len();
-        assert!(s
-            .action(ActionsId(0), &[Value::list(rows.clone())])
-            .is_err());
-        let l = s.list(id).unwrap();
-        assert!(l.fresh.is_empty() && !same(&l.items[2].item, &rows[2]));
-        assert_eq!(shown(&s, "row-2"), "row");
-        s.limits().outcome_records = usize::MAX;
+        // A turn refused after its rows are staged leaves the membership it had, and no
+        // later commit takes the staged row in: the refusal comes after the patch is
+        // prepared, the row is then scrolled out of the window and back, which mounts it
+        // again from the membership, and it shows the title it had. Seed: a core that folds
+        // the refused stage into the membership shows the refused title there.
+        for seed in [false, true] {
+            let old = rows[2].clone();
+            rows[2] = row(2, "refused");
+            let rendered = s.core().table_work().read().rows_rendered;
+            let mut staged = None;
+            let refused = s.action_with(ActionsId(0), &[Value::list(rows.clone())], |t, state| {
+                // The turn has rendered the row again; the membership that stands is as
+                // it was.
+                let stood = state.region.as_ref().unwrap().rows.as_ref().unwrap();
+                let stood: &List = stood.1.downcast_ref().unwrap();
+                let rendered = t.table_work().read().rows_rendered - rendered;
+                staged = Some((rendered, same(&stood.items[2].item, &old)));
+                Err(CoreFault::BudgetExceeded)
+            });
+            assert!(refused.is_err());
+            let rendered = u64::from(cfg!(debug_assertions));
+            assert_eq!(staged, Some((rendered, true)), "refused once staged");
+            let l = s.list(id).unwrap();
+            assert!(l.fresh.is_empty() && same(&l.items[2].item, &old));
+            assert_eq!(shown(&s, "row-2"), "row");
+            if seed {
+                let region = s.state.as_mut().unwrap().region.as_mut().unwrap();
+                let l = list_mut(region.rows.as_mut().unwrap().1.as_mut());
+                Rc::make_mut(&mut l.items)[2].item = rows[2].clone();
+            }
+            settle(&mut s, id, 24. * (n as f64 - 4.));
+            assert!(s.target("row-2").is_none(), "{n}: row 2 left the window");
+            settle(&mut s, id, 0.);
+            assert_eq!(shown(&s, "row-2") == "row", !seed, "{n}: seed={seed}");
+            let l = s.list(id).unwrap();
+            assert_eq!(same(&l.items[2].item, &old), !seed, "{n}: seed={seed}");
+            if seed {
+                let region = s.state.as_mut().unwrap().region.as_mut().unwrap();
+                let l = list_mut(region.rows.as_mut().unwrap().1.as_mut());
+                Rc::make_mut(&mut l.items)[2].item = old.clone();
+            }
+            rows[2] = old;
+        }
+        // The same replacement, accepted, is shown.
+        rows[2] = row(2, "accepted");
         s.action(ActionsId(0), &[Value::list(rows.clone())])
             .unwrap();
         assert!(same(&s.list(id).unwrap().items[2].item, &rows[2]));
-        assert_eq!(shown(&s, "row-2"), "refused");
+        assert_eq!(shown(&s, "row-2"), "accepted");
     }
 }

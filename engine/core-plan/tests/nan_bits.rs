@@ -165,3 +165,64 @@ fn a_retained_value_holds_the_one_nan() {
     };
     assert!(exact_plan::Items::ptr_eq(before, after));
 }
+
+/// Only what holds another NaN is made again: each record of a list beside the one that
+/// holds it is the allocation it was, so a reply's unchanged rows are still the kept rows
+/// when one row of the list holds a NaN of another sign. A pass that makes every record
+/// again leaves none of them the kept one.
+#[test]
+fn a_value_beside_a_nan_keeps_its_allocation() {
+    use exact_core_eval::one_nan;
+    use exact_plan::{Items, Value};
+    let other = f64::from_bits(ONE_NAN | 1 << 63);
+    let row = |id: f64, n: f64| {
+        Value::record(vec![Value::Number(id), Value::list(vec![Value::Number(n)])])
+    };
+    let mut rows: Vec<Value> = (0..4).map(|id| row(f64::from(id), 1.)).collect();
+    rows.insert(2, row(-1., other));
+    let held = one_nan(Value::list(rows.clone()));
+    let Value::List(held) = &held else { panic!() };
+    for (index, (was, is)) in rows.iter().zip(held.iter()).enumerate() {
+        let (Value::Record(was), Value::Record(is)) = (was, is) else {
+            panic!()
+        };
+        assert_eq!(Items::ptr_eq(was, is), index != 2, "row {index}");
+        // Beside the NaN inside the made record, its other field is shared too.
+        let (Value::List(was), Value::List(is)) = (&was[1], &is[1]) else {
+            panic!()
+        };
+        assert_eq!(Items::ptr_eq(was, is), index != 2, "row {index}'s list");
+    }
+    let Value::Record(made) = &held[2] else {
+        panic!()
+    };
+    let Value::List(deep) = &made[1] else {
+        panic!()
+    };
+    assert!(matches!(deep[0], Value::Number(n) if n.to_bits() == ONE_NAN));
+}
+
+/// A row's field that holds the one NaN is the cached field at its next render: the row
+/// is rendered again by a turn that changes its text, and the turn stages the text's
+/// write alone, as it does for a row whose field is finite. A cache that compares numbers
+/// as an operator does finds no NaN equal to itself and stages the field's write again
+/// for each row.
+#[cfg(debug_assertions)]
+#[test]
+fn a_row_stages_no_write_for_the_nan_it_holds() {
+    let view = "      button \"turn\" press=turn\n        for n, i in [1, 2] key=i\n          view volume=(E)\n            text `row ${n} ${flip}`\n";
+    let staged = |expression: &str| {
+        let p = compile(&view.replace('E', expression));
+        let mut s = boot(&p, 1, Default::default()).unwrap();
+        let first = s.take_revision().unwrap();
+        s.acknowledge(first.epoch).unwrap();
+        let before = s.core().counters().arena_row_visits;
+        s.action(exact_plan::ActionsId(0), &[]).unwrap();
+        s.core().counters().arena_row_visits - before
+    };
+    let finite = staged("1");
+    assert!(finite >= 2, "each row's text is written: {finite}");
+    for expression in ["max(z % z, 0)", "-max(z % z, 0)", "-(z % z)"] {
+        assert_eq!(staged(expression), finite, "{expression}");
+    }
+}

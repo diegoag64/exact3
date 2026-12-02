@@ -131,7 +131,7 @@ impl CoreSession {
     pub fn layout_counters(&self) -> LayoutCounters {
         self.layout.counters()
     }
-    pub fn computed_style(&self, id: SlotId) -> Option<&ComputedStyle> {
+    pub fn computed_style(&self, id: SlotId) -> Option<core::cell::Ref<'_, ComputedStyle>> {
         self.layout.style(id)
     }
     pub(crate) fn flush_layout(&mut self) -> Result<(), CoreFault> {
@@ -195,28 +195,12 @@ impl Turn<'_> {
             let Some(Write::Create(_, text_val)) = s.scratch.writes.last() else {
                 return Err(CoreFault::StaleSlot);
             };
-            let row = LayoutRow {
+            let row = Unstyled {
                 kind,
                 text: text_val.clone(),
                 site,
-                state: SelectorState::default(),
-                style: ComputedStyle::default(),
-                inline: InlineStyle::default(),
                 parent,
-                subscribers: Default::default(),
-                inherit_next: None,
-                inherit_prev: None,
-                first: None,
-                last: None,
-                prev: None,
-                next: None,
                 space: space.validate()?,
-                #[cfg(exact_typography)]
-                content_baseline: 0,
-                rect: Rect::default(),
-                baseline: 0,
-                scroll: None,
-                participates: false,
             };
             s.layout.mount(
                 id,

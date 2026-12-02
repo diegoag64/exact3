@@ -2,11 +2,11 @@
 # abort-bytes: 336
 --- a/engine/core/src/order_tree.rs
 +++ b/engine/core/src/order_tree.rs
-@@ -390,7 +390,6 @@
-             (leaf, pos)
-         };
+@@ -481,7 +481,6 @@
+             return Err(CoreFault::StaleBase);
+         }
          let mut block = self.edit(leaf)?;
 -        block.entries.try_reserve(1)?;
-         block.entries.insert(
-             pos,
-             Entry {
+         let target = Target::Row(handle);
+         block.entries.insert(pos, Entry { target, counts });
+         let fits = block.entries.len() <= FANOUT;

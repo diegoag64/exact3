@@ -128,7 +128,7 @@ pub(crate) fn reads_index(p: &Plan) -> bool {
 
 /// The frame address of an occurrence of the region at `path`, as its render names it.
 fn prefix(path: &str, identity: &str) -> String {
-    format!("{path}:{}:{identity}", identity.len())
+    exact_core_regions::template::address(path, identity)
 }
 
 /// The occurrence of the region at `path` a frame address belongs to: its identity.
@@ -418,12 +418,12 @@ impl exact_core_regions::template::Kept for Recurring<'_> {
     /// Reads the occurrence `stands` read at the same index, so it counts no visit.
     fn identity(&self, index: usize, key: &Value) -> Option<String> {
         let k = self.0.kept.get(index)?;
-        (equivalent(&k.key, key) && !k.identity.starts_with('d')).then(|| k.identity.clone())
+        equivalent(&k.key, key).then(|| k.identity.clone())
     }
     fn stands(&self, index: usize, item: &Value) -> Option<usize> {
         let k = self.0.kept.get(index)?;
         self.visit();
-        (k.own && !k.identity.starts_with('d') && identical(&k.item, item)).then_some(k.key_bytes)
+        (k.own && identical(&k.item, item)).then_some(k.key_bytes)
     }
     fn at(&self, index: usize) -> &str {
         self.visit();
@@ -538,10 +538,28 @@ impl Rows {
     fn get(&self, identity: &str) -> Option<&Kept> {
         self.at.get(identity).map(|&i| &self.kept[i])
     }
+    /// The kept occurrence with this identity, which while the order stands is the one
+    /// kept at `index`: one comparison in place of a search among every identity.
+    fn get_at(&self, index: usize, identity: &str) -> Option<&Kept> {
+        match self.kept.get(index) {
+            Some(kept) if kept.identity == identity => Some(kept),
+            _ => self.get(identity),
+        }
+    }
 
     /// Install a committed turn's patch.
     pub fn install(&mut self, patch: Patch, live: &mut Instances<Value>) {
         for (identity, kept) in &patch.kept {
+            // An occurrence rendered again that reads the cells it read, with no nested
+            // region before or after, stands among their readers as it stood.
+            let stands = |old: &Kept, new: &Kept| {
+                old.reads == new.reads && old.nested.is_empty() && new.nested.is_empty()
+            };
+            if let (Some(old), Some(new)) = (self.get(identity), kept) {
+                if stands(old, new) {
+                    continue;
+                }
+            }
             if let Some(old) = self.get(identity) {
                 let (reads, nested) = (old.reads.clone(), !old.nested.is_empty());
                 self.readers_drop(identity, &reads);
@@ -843,7 +861,7 @@ impl Rows {
             if r.nodes.len() != width {
                 return Ok(None);
             }
-            let old = self.get(&keyed.identity);
+            let old = self.get_at(index, &keyed.identity);
             #[cfg(test)]
             if self.eager {
                 eager = eager - old.map_or(0, |k| k.bytes) + r.bytes;
@@ -881,7 +899,7 @@ impl Rows {
             match old {
                 Some(old) => {
                     for (&id, node) in old.slots.iter().zip(r.nodes) {
-                        patch.dropped.extend(subtree(turn, id));
+                        subtree(turn, id, &mut patch.dropped);
                         updated.push(Placed::Update { id, node });
                     }
                     kept.slots = old.slots.clone();
@@ -916,6 +934,7 @@ impl Rows {
             previous,
             &mut live,
             Value::text,
+            crate::held,
             program.publish,
         )?;
         patch.live = live;
@@ -984,7 +1003,7 @@ impl Rows {
             if !kept_old[j] {
                 let id = &kept.identity;
                 for &slot in &kept.slots {
-                    patch.dropped.extend(subtree(turn, slot));
+                    subtree(turn, slot, &mut patch.dropped);
                     edits.push(Placed::Delete(slot));
                 }
                 len -= 1;
@@ -1163,17 +1182,17 @@ fn find(turn: &Turn<'_>, parent: SlotId, slots: &[SlotId], path: &str) -> Option
     None
 }
 
-/// Every slot at or under `id`, through the keyed collections mounted below it.
-fn subtree(turn: &Turn<'_>, id: SlotId) -> Vec<SlotId> {
-    let mut out = vec![id];
-    let mut at = 0;
+/// Every slot at or under `id`, through the keyed collections mounted below it, added to
+/// `out`.
+fn subtree(turn: &Turn<'_>, id: SlotId, out: &mut Vec<SlotId>) {
+    let mut at = out.len();
+    out.push(id);
     while at < out.len() {
         if let Some(c) = turn.collection(out[at]) {
             out.extend(c.iter());
         }
         at += 1;
     }
-    out
 }
 
 mod remade;
