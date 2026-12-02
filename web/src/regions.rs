@@ -412,13 +412,13 @@ pub(crate) fn split(
     scripts: &BTreeMap<String, Document>,
     files: &mut Files,
     census: &mut Census,
-) -> Result<Vec<String>, String> {
-    let mut shells = Vec::new();
+) -> Result<crate::native_route::SplitOutcome, String> {
+    let mut outcome = crate::native_route::SplitOutcome::default();
     let Some((filename, document)) = documents
         .iter()
         .find_map(|(_, filename)| scripts.get(filename).map(|document| (filename, document)))
     else {
-        return Ok(shells);
+        return Ok(outcome);
     };
     let script = std::str::from_utf8(
         files[filename]
@@ -461,7 +461,7 @@ pub(crate) fn split(
             crate::routes::entry_frame(&selected_plan, &node)
                 && !included(&selected_plan, node.parent, node.arm)
         }) {
-            return Ok(shells);
+            return Ok(outcome);
         }
         selected_plan
             .facts
@@ -679,7 +679,7 @@ pub(crate) fn split(
             let shell = format!("routes/{index}.html");
             let code = emit_dynamic(true)?;
             carries_timers |= !timers.is_empty();
-            shells.push(shell.clone());
+            outcome.shells.push((file.clone(), shell.clone()));
             files.insert(shell.clone(), original.clone().into_bytes());
             cold_documents.push((shell.clone(), activation.clone(), code, source, false));
             let mut rows: Vec<serde_json::Value> =
@@ -709,6 +709,7 @@ pub(crate) fn split(
                 && !(census.fragment.is_none() && crate::routes::split::selected(plan));
             cold_documents.push((file.clone(), activation, code, source, needs_cover));
         } else {
+            outcome.stripped.insert(file.clone());
             files.insert(file.clone(), format!("{before}{after}").into_bytes());
         }
     }
@@ -755,7 +756,7 @@ pub(crate) fn split(
         census.regions = Some(serde_json::json!({"templates":&templates,"continuation":&kernel}));
         files.append(&mut region_files);
     }
-    Ok(shells)
+    Ok(outcome)
 }
 
 fn navigate_handlers<'a>(

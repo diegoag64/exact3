@@ -1,0 +1,27 @@
+{
+  "apps/web-fixture/words-beside-live": {
+    "files": {
+      "404.html": {
+        "raw": 37083,
+        "sha256": "e331c4832ee13cbb5497f91e6f1f4b00545f33d91480950ff51d62fa426dfb56"
+      },
+      "about/index.html": {
+        "raw": 37094,
+        "sha256": "94ee66f885cfbaea432676fd1dad74f4cb7ae5c2d1b7d3ee54e2f18f64361252"
+      },
+      "index.html": {
+        "raw": 37006,
+        "sha256": "52c82763dafae8c5254ccbc203e199020c2f9dd99a48860ac02661bdc3216fef"
+      },
+      "routes.json": {
+        "raw": 238,
+        "sha256": "bb3a2cdf46299dbbf21af1c7682db8d2417c3aa19b61bbd5bb73196bfa85b726"
+      },
+      "routes/2.html": {
+        "raw": 37696,
+        "sha256": "83672d0acd6bccaac4dee265ff945a5d8daa96a789d3530b5d1ad2fb0daf71f1"
+      }
+    },
+    "inputs_sha256": "d11810389f4a2e6779e591eb6c40ac60b6f3c6b23bffbbef4c72b29b35dfb3ba"
+  }
+}

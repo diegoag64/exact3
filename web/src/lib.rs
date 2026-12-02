@@ -117,6 +117,7 @@ pub(crate) struct Prepared {
     app_data_wasm_sha256: Option<String>,
     closure: serde_json::Value,
     control_needs: BTreeMap<String, control::Needs>,
+    static_route_reasons: BTreeMap<String, native_route::Reason>,
     warnings: Vec<Diagnostic>,
     receipt: Option<build_record::Receipt>,
     lowering_witness: Option<witness::LoweringWitness>,
@@ -211,6 +212,10 @@ fn build_for(
                                 |(file, needs)| Some((file.as_str(), needs.early_input.as_ref()?)),
                             ));
                         outcome.result["control_needs"] = json!(prepared.control_needs);
+                    }
+                    if !prepared.static_route_reasons.is_empty() {
+                        outcome.result["static_route_reasons"] =
+                            json!(prepared.static_route_reasons);
                     }
                     if let Some(regions) = prepared.regions {
                         outcome.result["regions"] = regions;
@@ -919,6 +924,7 @@ fn prepare_inner(
     let baked_stack = census.split_regions && !regions::stack_views(&plan).is_empty();
     census.route_launch = options.fragment.is_none() && snapshot.is_none();
     let mut control_needs = BTreeMap::new();
+    let mut route_records = Vec::new();
     let mut readonly_sites = std::collections::BTreeSet::new();
     let mut region_links = BTreeMap::new();
     let mut region_scripts = BTreeMap::new();
@@ -943,7 +949,7 @@ fn prepare_inner(
             );
         }
         let projecting = timed();
-        let mut page = runner
+        let (mut page, route_proof, route_draws) = runner
             .and_then(|mut runner| {
                 if !readers.is_empty() {
                     let bake =
@@ -963,13 +969,14 @@ fn prepare_inner(
                     }
                 }
                 let route_draws = plan.facts.drawings.on_route(&plan, &runner);
-                let native = routed
+                let proof = (routed
                     && options.fragment.is_none()
                     && (!options.development || all_tabs.enabled)
                     && snapshot.is_none()
                     && !window_mode::enabled(&plan)
-                    && !route_draws
-                    && native_route::prove(&plan, url);
+                    && !route_draws)
+                    .then(|| native_route::prove(&plan, map, &app, url));
+                let native = proof.as_ref().is_some_and(native_route::Proof::is_static);
                 census.native = native && !options.development;
                 census.mixed |= census.native;
                 let independent = census.native || !routed && !options.development;
@@ -1034,7 +1041,7 @@ fn prepare_inner(
                         can_change_route || writes_router || development_open,
                     );
                 }
-                Ok(page)
+                Ok((page, proof, route_draws))
             })
             .map_err(|mut d| {
                 if file == "404.html" {
@@ -1181,6 +1188,17 @@ fn prepare_inner(
             }
         };
 
+        if !options.development && options.fragment.is_none() && snapshot.is_none() {
+            route_records.push(native_route::RouteRecord::new(
+                url.clone(),
+                file.clone(),
+                route_proof,
+                route_draws,
+                window_mode::enabled(&plan),
+                &page,
+                !viewport.is_empty(),
+            ));
+        }
         if page
             .control_hooks
             .as_ref()
@@ -1246,8 +1264,9 @@ fn prepare_inner(
             *bytes = serde_json::to_vec(&rows).unwrap();
         }
     }
+    let mut split = native_route::SplitOutcome::default();
     if census.split_regions {
-        let shells = regions::split(
+        split = regions::split(
             &plan,
             literal_regions,
             &routes,
@@ -1265,23 +1284,34 @@ fn prepare_inner(
         })?;
         if all_tabs.enabled {
             tabs_by_document.extend(
-                shells
+                split
+                    .shells
                     .iter()
-                    .cloned()
-                    .map(|file| (file, !all_tabs.authored.is_empty())),
+                    .map(|(_, file)| (file.clone(), !all_tabs.authored.is_empty())),
             );
         }
-        document_files.extend(shells);
+        document_files.extend(split.shells.iter().map(|(_, file)| file.clone()));
     }
+    let mut tab_scripted = std::collections::BTreeSet::new();
     for file in document_files {
         let bytes = files.get_mut(&file).expect("a published document exists");
         if let Some(authored) = tabs_by_document.remove(&file) {
+            tab_scripted.insert(file.clone());
             tab_keys::emit(bytes, options.fragment.as_deref(), authored);
         }
         if options.fragment.is_none() {
             bytes.extend_from_slice(output::DOCUMENT_END.as_bytes());
         }
     }
+    let static_route_reasons = native_route::settle_reasons(
+        &plan,
+        map,
+        &app,
+        route_records,
+        &split,
+        &tab_scripted,
+        literal_regions,
+    );
     if !census.edit_only {
         files.entry("404.html".into()).or_insert_with(|| {
             let mut page = projection::Page::default();
@@ -1325,6 +1355,7 @@ fn prepare_inner(
         regions: census.regions.clone(),
         closure: json!(census.emitted),
         control_needs,
+        static_route_reasons,
         warnings,
         files,
         assets: collected.fingerprints,

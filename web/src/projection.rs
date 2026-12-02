@@ -52,6 +52,7 @@ pub(crate) struct Page {
     pub control_hooks: Option<crate::control::Hooks>,
     pub(crate) view_helpers: crate::expr::Helpers,
     pub viewport_activation: bool,
+    pub(crate) has_inline_script: bool,
     pub(crate) window_baked: bool,
     pub viewport_reads: Option<exact_runner::viewport_reads::Reads>,
     pub root_height: bool,
@@ -453,6 +454,7 @@ fn project_plan<'p>(
             .script(plan, page.cold, context.census)
             .map_err(unsupported)?;
     }
+    let before = page.html.len();
     crate::control::cold_doors(
         &mut page.html,
         page.cold,
@@ -460,6 +462,8 @@ fn project_plan<'p>(
         !page.activation.is_empty() || page.inline_press,
         crate::control::retain_focus(plan),
     );
+    // The cold doors write only scripts.
+    page.has_inline_script |= page.html.len() > before;
     if !page.shape_data.is_empty() {
         page.html.push_str(&page.shape_data);
     }
@@ -1272,6 +1276,7 @@ fn emit_checked(
     page.html.push_str(&format!("</{tag}>"));
     if let Some(script) = literal_press {
         page.inline_press |= enabled && !script.is_empty();
+        page.has_inline_script |= !script.is_empty();
         page.html.push_str(&script);
     }
     Ok(())

@@ -1,0 +1,7 @@
+# Build-rendered static routes beside live routes in one component.
+# Each document keeps its exact raw and Brotli bytes at quality 11 and window 22.
+[words_beside_live]
+"404.html" = { raw = 37083, brotli = 10234 }
+"about/index.html" = { raw = 37094, brotli = 10217 }
+"index.html" = { raw = 37006, brotli = 10210 }
+"routes/2.html" = { raw = 37696, brotli = 10427 }

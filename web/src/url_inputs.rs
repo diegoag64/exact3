@@ -1,4 +1,7 @@
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use crate::plan::Plan;
 use exact_diag::Diagnostic;
@@ -55,27 +58,39 @@ fn reject(input: &str, site: Option<usize>, map: &contract::SourceMap, app: &Pat
 pub(crate) fn reads(plan: &Plan, code: Code, query_snapshot: bool) -> Option<&'static str> {
     let mut pending = vec![code];
     let mut visited = BTreeSet::new();
-    let location_fields: BTreeSet<_> = plan
+    let entry_types: BTreeSet<u32> = plan
         .types
         .iter()
-        .filter(|ty| plan.str(ty.name) == "Entry")
-        .flat_map(|ty| ty.fields.iter().enumerate())
-        .filter(|(_, field)| {
-            matches!(plan.str(plan.fields[field.0 as usize].name), "fragment")
-                || (!query_snapshot && plan.str(plan.fields[field.0 as usize].name) == "url")
-        })
-        .map(|(index, _)| index as u16)
+        .enumerate()
+        .filter(|(_, ty)| plan.str(ty.name) == "Entry")
+        .map(|(index, _)| index as u32)
         .collect();
+    let mut location_fields = BTreeMap::new();
+    for ty in plan.types.iter().filter(|ty| plan.str(ty.name) == "Entry") {
+        for (index, field) in ty.fields.iter().enumerate() {
+            match plan.str(plan.fields[field.0 as usize].name) {
+                "fragment" => {
+                    location_fields.insert(index as u16, "fragment");
+                }
+                "url" if !query_snapshot => {
+                    location_fields.insert(index as u16, "url");
+                }
+                _ => {}
+            }
+        }
+    }
     let mut location_field = false;
     while let Some(code) = pending.pop() {
         if !visited.insert((code.offset, code.len)) {
             continue;
         }
         let mut reader = Reader::new(plan.code(code));
+        let mut prev_entry = false;
         // The compiler validates code; operand boundaries come from the plan table.
         while !reader.is_empty() {
             let op =
                 Opcode::from_wire(reader.u8().expect("Validated opcode")).expect("Known opcode");
+            let mut next_entry = false;
             for operand in op.operands() {
                 match operand {
                     Operand::U8 | Operand::Enum(_) => {
@@ -86,25 +101,42 @@ pub(crate) fn reads(plan: &Plan, code: Code, query_snapshot: bool) -> Option<&'s
                                     return Some("query")
                                 }
                                 Some(Stdlib::Fragment) => return Some("fragment"),
+                                Some(Stdlib::Top) => next_entry = true,
                                 _ => {}
                             }
                         }
                     }
                     Operand::U16 => {
                         let value = reader.u16().expect("Validated short operand");
-                        location_field |= op == Opcode::Field && location_fields.contains(&value);
+                        if op == Opcode::Field {
+                            if let Some(&field) = location_fields.get(&value) {
+                                if plan.router.is_some() && prev_entry {
+                                    return Some(field);
+                                }
+                                location_field = true;
+                            }
+                        }
                     }
                     Operand::F64 => {
                         reader.f64().expect("Validated number operand");
                     }
                     Operand::U32 | Operand::Str | Operand::Idx(_) => {
                         let value = reader.u32().expect("Validated index operand");
-                        if op == Opcode::LoadDerive {
-                            pending.push(plan.derives[value as usize].body);
+                        match op {
+                            Opcode::LoadDerive => {
+                                let derive = &plan.derives[value as usize];
+                                pending.push(derive.body);
+                                next_entry = entry_types.contains(&derive.ty.0);
+                            }
+                            Opcode::LoadSlot => {
+                                next_entry = entry_types.contains(&plan.slots[value as usize].ty.0);
+                            }
+                            _ => {}
                         }
                     }
                 }
             }
+            prev_entry = next_entry;
         }
     }
     // Field operands carry positions rather than record identities. In a routed
