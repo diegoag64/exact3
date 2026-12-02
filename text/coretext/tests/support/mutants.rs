@@ -220,6 +220,21 @@ impl Mutants {
         (self.made.values().sum(), REASONS.map(by))
     }
 
+    /// What a judge holds of `totals`: the mutants made, and those accepted
+    /// because the boundary crossed only cells that have no glyph. Both
+    /// follow where lines end and which cells draw, which the judge holds
+    /// too. The drops and doubles accepted because the cluster keeps another
+    /// glyph or the glyph has no advance are not held: they count Core
+    /// Text's clusters and zero advances where the sequence lands, which a
+    /// point release of the OS changes (207 and 97 of the measured records
+    /// on macOS 27.2.1, 203 and 104 on 27.0.1, with the same lines). The law
+    /// does not shape; the paint comparison on the pinned glyph corpus reads
+    /// every glyph of the scripts it pins.
+    pub fn held(&self) -> (usize, usize) {
+        let (made, [_, _, glyphless]) = self.totals();
+        (made, glyphless)
+    }
+
     pub fn print(&self) {
         let (made, accepted) = self.totals();
         let accepted = accepted.iter().sum::<usize>() + self.unexplained.len();
