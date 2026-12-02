@@ -65,6 +65,8 @@ pub(crate) struct RowHooks {
     pub(crate) row_input: bool,
     pub(crate) unbound_multi_input: bool,
     pub(crate) settle_cancelled_input: bool,
+    /// A removed row retires the managed controls inside it.
+    pub(crate) control_drop: bool,
     pub after_patch: &'static str,
     pub mount: &'static str,
     pub(crate) stable_focus: bool,
@@ -92,6 +94,7 @@ impl Default for RowHooks {
             row_input: true,
             unbound_multi_input: false,
             settle_cancelled_input: false,
+            control_drop: false,
             after_patch: "",
             mount: "",
             stable_focus: false,
@@ -107,6 +110,15 @@ impl RowHooks {
             "if(node===cursor||!fresh&&node.contains(focus===undefined?focus=document.activeElement:focus))cursor=node.nextElementSibling;else parent.insertBefore(node,cursor);"
         } else {
             ROW_PLACEMENT
+        }
+    }
+
+    /// What hover retirement runs on each element child it replaces with row text.
+    pub(crate) fn drop_child(&self) -> &'static str {
+        if self.control_drop {
+            "controlDrop(child);"
+        } else {
+            ""
         }
     }
 

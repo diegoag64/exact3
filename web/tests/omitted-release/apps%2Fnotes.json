@@ -2,22 +2,22 @@
   "apps/notes": {
     "files": {
       "404.html": {
-        "raw": 43416,
-        "sha256": "c3ee2356e4dbfe0e2acfafdf0935cfb3480db5003be5de603ff7209f3f8a4583"
+        "raw": 43163,
+        "sha256": "57ca98635c32a16c8cfcea53b655c467755e2ce5a0b94be606799e56b7137d62"
       },
       "index.html": {
-        "raw": 42845,
-        "sha256": "baf073430164568e74bada303e5442b8c1e5ee8f2d908d498391b1e175c65875"
+        "raw": 42592,
+        "sha256": "f0c527f764164800012f4e1e7fa1eccd780e5a04e8a8b84a50fd7d78af3027d6"
       },
       "routes.json": {
         "raw": 93,
         "sha256": "6245e74a9b66704fa1d908488b520305ef7b5e4636217bdded1a487b440ac627"
       },
       "routes/1.html": {
-        "raw": 43169,
-        "sha256": "fe05acc9ccbb7b9549b5752ecffd416da76517b05e119a407df07bf7dda80cc3"
+        "raw": 42916,
+        "sha256": "b293ece8ad8f116c8206038b518a9c63bc73160a89b47ba2e9d038095a730e80"
       }
     },
-    "inputs_sha256": "1a72e4281cddf2f0b212e7e2f601ed8817c896da56d3ad2224e17d17e3e96e64"
+    "inputs_sha256": "e6cc9959fe5dade0fe71b7ab7ba0ad233a399d133aba63a72ef829e1e69d1250"
   }
 }

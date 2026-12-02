@@ -789,35 +789,43 @@ pub(crate) fn admit(plan: &Plan) -> Result<(), Box<exact_diag::Diagnostic>> {
     }
     Ok(())
 }
+/// The plan a routed release writes its rows from, and the handlers it lowered. Input is
+/// installed by the DOM node; the event wrapper supplies its scalar.
+pub(crate) fn lowered_inputs(
+    plan: &Plan,
+    development: bool,
+) -> (exact_plan::Plan, BTreeSet<usize>) {
+    let mut lowered = exact_plan::Plan::clone(plan);
+    let mut route_inputs = BTreeSet::new();
+    if !development && expanded(plan) && plan.mutations.is_empty() {
+        let cold_handlers = plan.facts.cold_region.as_ref().map(|_| {
+            plan.nodes
+                .iter()
+                .filter(|node| crate::regions::included(plan, node.parent, node.arm))
+                .flat_map(|node| node.handlers.iter().map(|id| id.0 as usize))
+                .collect::<BTreeSet<_>>()
+        });
+        for (i, h) in lowered.handlers.iter_mut().enumerate() {
+            if h.event == exact_plan::EventKind::Input
+                && cold_handlers.as_ref().is_none_or(|ids| ids.contains(&i))
+                && !plan
+                    .nodes
+                    .iter()
+                    .any(|n| n.handlers.len > 1 && n.handlers.iter().any(|h| h.0 as usize == i))
+            {
+                h.event = exact_plan::EventKind::Press;
+                route_inputs.insert(i);
+            }
+        }
+    }
+    (lowered, route_inputs)
+}
 pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Result<(), String> {
     if !census.development {
         admit(plan).map_err(|d| d.message.clone())?;
     }
     if census.development || stateful(plan) {
-        let mut lowered = exact_plan::Plan::clone(plan);
-        // Input is installed by the DOM node; the event wrapper below supplies its scalar.
-        let mut route_inputs = BTreeSet::new();
-        if !census.development && expanded(plan) && plan.mutations.is_empty() {
-            let cold_handlers = plan.facts.cold_region.as_ref().map(|_| {
-                plan.nodes
-                    .iter()
-                    .filter(|node| crate::regions::included(plan, node.parent, node.arm))
-                    .flat_map(|node| node.handlers.iter().map(|id| id.0 as usize))
-                    .collect::<BTreeSet<_>>()
-            });
-            for (i, h) in lowered.handlers.iter_mut().enumerate() {
-                if h.event == exact_plan::EventKind::Input
-                    && cold_handlers.as_ref().is_none_or(|ids| ids.contains(&i))
-                    && !plan
-                        .nodes
-                        .iter()
-                        .any(|n| n.handlers.len > 1 && n.handlers.iter().any(|h| h.0 as usize == i))
-                {
-                    h.event = exact_plan::EventKind::Press;
-                    route_inputs.insert(i);
-                }
-            }
-        }
+        let (lowered, route_inputs) = lowered_inputs(plan, census.development);
         let mut selected = Plan::new(&lowered);
         if scalar_session(plan) {
             selected.facts.transactional.get_or_init(|| true);
@@ -1062,7 +1070,7 @@ pub(crate) fn session(
             || props::has_prop(plan, id, PropId::Popover)
             || props::literal(plan, id, PropId::AccessibilityRole).as_deref() == Some("menu")
     });
-    let blur = plan.handlers.iter().any(|h| h.event == EventKind::Blur);
+    let blur = commit_reads_row(plan);
     let parameters = |r: &RoutesRow| plan.str(r.pattern).split('/').any(|p| p.starts_with(':'));
     let captured_parent = plan.routes.iter().any(|row| {
         row.parent
@@ -1466,6 +1474,16 @@ fn route_frame(view: String, id: usize) -> Result<String, String> {
     let anchor = format!("key:'n{id}'+k,attrs:{{");
     let replacement = format!("{anchor}'data-route-frame':k,");
     checked_route_hooks(view, &[(&anchor, &replacement)])
+}
+
+/// Whether the route commit reads the focused node's row (`_row`) to blur a field whose row
+/// listens for `blur`. The graph that assigns `_row` is selected wherever this holds.
+pub(crate) fn commit_reads_row(plan: &Plan) -> bool {
+    plan.router.is_some()
+        && plan
+            .handlers
+            .iter()
+            .any(|h| h.event == exact_plan::EventKind::Blur)
 }
 
 #[cfg(test)]

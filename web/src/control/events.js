@@ -15,6 +15,6 @@ function controlRun(n,e/*control.argument*/){
   finally{
     n._reading=previous;
     /*control.click-end*/
-    if(r.contains(n)/*control.pending*/)controlRepair(n);
+    /*control.finally-repair*/controlRepair(n);
   }
 }

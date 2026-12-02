@@ -8,7 +8,9 @@
 # A connected mount is required before consuming the resource ticket.
 # Record-field decimal caches and kept lexical arguments add 604 raw and 205 Brotli document bytes.
 # Guarded delivery preserves the first refusal through failure settlement.
-raw = 19442
-brotli = 4259
-script = 19105
-script_brotli = 4153
+# A record reply is refused unless it is an object holding every declared field
+# (the `record` decoder): +235 raw / +61 Brotli document, +235 / +58 script.
+raw = 19677
+brotli = 4320
+script = 19340
+script_brotli = 4211

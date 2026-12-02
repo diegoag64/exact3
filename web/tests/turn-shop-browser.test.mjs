@@ -116,6 +116,11 @@ describe('routed source turn costs',()=>{
   const row=await run(64,'append',{invalid:true});
   expect(row.calls).toBe(68);expect(shopFailures([row],[64],['append'])).toEqual([]);
  });
+ test('release listeners on a field mounted after activation fail the append write bound',async()=>{
+  const editor='function controlEditor(n){if(n._editor)return;n._editor=true;';
+  const row=await run(0,'append',{seed:s=>once(s,editor,editor+"n.addEventListener('keyup',()=>controlRelease(n));n.addEventListener('blur',()=>controlRelease(n));")});
+  expect(shopFailures([row],[0],['append']).some(f=>f.law==='writes')).toBe(true);
+ });
  test('excess parent-link work is refused by its own iteration bound',async()=>{
   const row=await run(64,'edit',{seed:s=>once(s,'for(const link of parents.values()){','for(const link of [...parents.values()].flatMap(link=>Array(64).fill(link))){')});
   expect(shopFailures([row],[64],['edit']).some(f=>f.law==='scopes')).toBe(true);

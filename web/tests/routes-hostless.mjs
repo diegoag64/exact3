@@ -48,6 +48,7 @@ export class RouteNode extends Node {
   matches(selector) {
     if (selector === '[data-route-top=false]') return this.dataset.routeTop === 'false';
     if (selector === ':disabled') return Boolean(this.disabled || this.getAttribute('disabled') !== null);
+    if (selector === '[inert],[inert] *') return Boolean(this.closest('[inert]'));
     if (selector === ':disabled,[inert],[inert] *') {
       return Boolean(this.disabled || this.getAttribute('disabled') !== null || this.closest('[inert]'));
     }

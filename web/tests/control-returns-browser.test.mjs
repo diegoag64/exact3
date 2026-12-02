@@ -117,6 +117,29 @@ function publish(name, mode, source) {
   }
   return {url:new URL('/' + name + '-' + mode, server.url).href};
 }
+// A fragment publication inside a host document the test writes (web/README.md, embedding).
+function publishFragment(name, mode, source, host) {
+  const app = join(root, name + '-' + mode);
+  const out = join(app, 'site');
+  const path = '/' + name + '-' + mode;
+  if (!publications.has(path)) {
+    mkdirSync(app);
+    writeFileSync(join(app, 'app.json'), config);
+    writeFileSync(join(app, 'app.contract'), source);
+    const build = spawnSync(exact, ['--static-web','build',app,'--out',out,'--fragment','left','--json',...(mode === 'development' ? ['--dev'] : [])], {encoding:'utf8'});
+    expect(build.status, build.stdout + build.stderr).toBe(0);
+    const page = join(app, 'host.html');
+    writeFileSync(page, host(readFileSync(join(out, 'index.html'), 'utf8')));
+    publications.set(path, page);
+  }
+  return {url:new URL(path, server.url).href};
+}
+// The page's script waits for `__holdActivation()`, so a test can edit fields before it runs.
+function holdActivation(html) {
+  const i = html.indexOf('<script>');
+  expect(i).toBeGreaterThan(-1);
+  return html.slice(0, i) + `<script>const __s=document.currentScript;window.__holdActivation=()=>{Object.defineProperty(document,'currentScript',{configurable:true,get:()=>__s});try{${html.slice(i + 8, html.lastIndexOf('</script>'))}}finally{delete document.currentScript;}};</script>` + html.slice(html.lastIndexOf('</script>') + 9);
+}
 function seed(source, anchor, replacement) {
   expect(source.split(anchor)).toHaveLength(2);
   return source.replace(anchor, replacement);
@@ -127,11 +150,12 @@ async function expectReject(run, pattern) {
   expect(caught, `expected rejection matching ${pattern}`).not.toBeNull();
   expect(String(caught)).toContain(pattern);
 }
-async function drive(browser, {url}, run, mutate) {
+async function drive(browser, {url}, run, mutate, prepare) {
   const page = await browser.newPage();
   const faults = [];
   page.on('pageerror', error => faults.push(error.message));
   try {
+    await prepare?.(page);
     await page.addInitScript(() => {
       window.shows = [];
       addEventListener('pageshow', e => {
@@ -216,35 +240,7 @@ for (const mode of ['release','development']) {
     });
   });
   test(`3 ${mode} the history snapshot delivers the focused field last`, async () => {
-    const names = ['alpha','beta','gamma'];
-    const source = `component App
-  state choice = "b"
-  state order = ""
-` + names.map(name => `  state ${name} = "A"
-`).join('') + names.map(name => `  action edit_${name}(v: string)
-    ${name} = v
-    order = \`${'${order}'}${name[0]}\`
-`).join('') + `  view
-    column
-      select value=choice aria-label="Choice"
-        option "B" value="b"
-` + names.map(name => `      input value=${name} input=edit_${name} aria-label="${name}" testId="${name}"
-`).join('') + '      text order testId="order"\n';
-    await drive(chromium, publish('history-order',mode,source), async page => {
-      await page.addInitScript(() => {
-        if (performance.getEntriesByType('navigation')[0]?.type === 'back_forward')
-          addEventListener('DOMContentLoaded', () => document.querySelector('[data-testid=alpha]').focus());
-      });
-      for (const name of names) {
-        await page.getByTestId(name).selectText();
-        await page.keyboard.type(name[0]);
-      }
-      expect(await text(page,'order')).toBe('abg');
-      await recreate(page);
-      expect(await page.evaluate(() => document.activeElement.dataset.testid)).toBe('alpha');
-      expect(await text(page,'order')).toBe('bga');
-      expect(await Promise.all(names.map(name=>page.getByTestId(name).inputValue()))).toEqual(['a','b','g']);
-    });
+    await drive(chromium, publish('history-order',mode,orderSource(true)), focusedLast);
   });
   test(`4 ${mode} a newer composition survives an older timer write`, async () => {
     await drive(chromium, publish('owed',mode,fixture('both','reader',{timer:true})), async page => {
@@ -413,8 +409,12 @@ for (const mode of ['release','development']) {
       'later accepted publication');
   });
   test(`10 ${mode} unrelated turns and removals count control searches`, async () => {
+    const retained = '        input type="checkbox" checked=checked aria-label="Retained" testId="retained"\n';
     for (const count of [8,512]) {
-      const source = seed(fixture('change','reader'), '  view\n', `  state visible = true
+      // A `for` holds the retained checkboxes, so they can leave and a removal searches; written
+      // out one site each, nothing can leave and a removal searches nothing.
+      for (const [held, rows, scans] of [['for', `      for i in range(${count}) key=i\n${retained}`, ['removed']], ['fixed', retained.slice(2).repeat(count), []]]) {
+        const source = seed(fixture('change','reader'), '  view\n', `  state visible = true
   action dismiss
     visible = false
   view
@@ -424,10 +424,9 @@ for (const mode of ['release','development']) {
           text "More content"
       button press=dismiss testId="dismiss"
         text "Dismiss"
-      for i in range(${count}) key=i
-        input type="checkbox" checked=checked aria-label="Retained" testId="retained"
-`;
-      await drive(chromium, publish('removed-' + count,mode,source), page => removedSearches(page, mode, count));
+${rows}`;
+        await drive(chromium, publish(`removed-${held}-${count}`,mode,source), page => removedSearches(page, mode, count, held, scans));
+      }
     }
   });
   test(`4 ${mode} the trailing-input seed delivers twice`, async () => {
@@ -544,11 +543,7 @@ for (const mode of ['release','development']) {
       input change=commit aria-label="Name" testId="field"
       text committed testId="committed"
 `;
-    const holdScript = html => {
-      const i = html.indexOf('<script>');
-      expect(i).toBeGreaterThan(-1);
-      return html.slice(0, i) + `<script>const __s=document.currentScript;window.__holdActivation=()=>{Object.defineProperty(document,'currentScript',{configurable:true,get:()=>__s});try{${html.slice(i + 8, html.lastIndexOf('</script>'))}}finally{delete document.currentScript;}};</script>` + html.slice(html.lastIndexOf('</script>') + 9);
-    };
+    const holdScript = holdActivation;
     for (const [label, src] of [['scalar', scalar], ['row', fixture('change', 'reader')], ['both', both], ['unbound-in', unboundIn], ['unbound-ch', unboundCh]]) {
       await drive(chromium, publish(`early-keyup-${label}`, mode, src), async page => {
         const input = field(page);
@@ -617,6 +612,450 @@ for (const mode of ['release','development']) {
       });
     });
   });
+  test(`13 ${mode} a field removed while composing delivers nothing`, async () => {
+    await factHolds('removable', mode, closedWhileComposing);
+  });
+  test(`13 ${mode} a field disabled while composing delivers nothing`, async () => {
+    await factHolds('disabled', mode, closedWhileComposing);
+  });
+  test(`13 ${mode} a field made inert while composing delivers nothing`, async () => {
+    await factHolds('inert', mode, closedWhileComposing);
+  });
+  test(`13 ${mode} a field nothing reads shows its model at activation`, async () => {
+    await factHolds('unreadActivation', mode, async page => {
+      await page.getByTestId('other').evaluate(n => { n.value = 'X'; });
+      await page.evaluate(() => window.__holdActivation());
+      expect(await page.getByTestId('other').inputValue(), 'an unread field shows its model').toBe('A');
+    });
+  });
+  test(`13 ${mode} a field nothing reads shows its model after a history return`, async () => {
+    await factHolds('unreadHistory', mode, async page => {
+      await page.addInitScript(() => addEventListener('pageshow', () => {
+        window.restoredOther = document.querySelector('[data-testid=other]')?.value;
+      }));
+      await page.getByTestId('other').selectText();
+      await page.keyboard.type('X');
+      expect(await page.getByTestId('other').inputValue()).toBe('X');
+      await recreate(page);
+      expect(await page.evaluate(() => restoredOther), 'the browser restores the typed text').toBe('X');
+      expect(await page.getByTestId('other').inputValue(), 'an unread field shows its model').toBe('A');
+    });
+  });
+  test(`13 ${mode} text fields alone deliver the focused one last on a history return`, async () => {
+    await factHolds('many', mode, focusedLast);
+  });
+  for (const shape of ['a mutation reply', 'a pending mutation', 'a retried failure', 'a loaded resource']) {
+    test(`14 ${mode} a field ${shape} removes while composing delivers nothing`, async () => {
+      const {source, remove, prepare} = removals()[shape];
+      await drive(chromium, publish('removal-' + shape.split(' ').at(-1), mode, source), page => removedWhileComposing(page, remove), null, prepare);
+    });
+  }
+  test(`14 ${mode} a restored field a pending send removes is not delivered`, async () => {
+    await drive(chromium, publish('removal-history', mode, removedOnReturn), restoredThenRemoved, null, answerNotes());
+  });
+  test(`14 ${mode} a component's draft is retired with its arm`, async () => {
+    await drive(chromium, publish('component-draft', mode, componentDraft), async page => {
+      await replace(page, 'B');
+      expect(await text(page, 'draft')).toBe('B');
+      await page.getByTestId('toggle').click();
+      expect(await field(page).count()).toBe(0);
+      await page.getByTestId('toggle').click();
+      expect([await field(page).inputValue(), await text(page, 'draft')], 'a remounted editor starts from its initial state').toEqual(['A', 'A']);
+    });
+  });
+  test(`14 ${mode} a lowered select reader is repaired on a history return`, async () => {
+    const name = 'lowered-select', path = `/${name}-${mode}`;
+    const page = publish(name, mode, loweredSelect(path));
+    // The first tab's path names its file.
+    publications.set(path, join(root, `${name}-${mode}`, 'site', path, 'index.html'));
+    await drive(chromium, page, async page => {
+      // An arrow key opens the menu on macOS, so the option is picked directly.
+      await field(page).selectOption('b');
+      expect(await field(page).inputValue()).toBe('b');
+      await recreate(page);
+      expect(await page.evaluate(() => restoredField), 'the browser restores the picked option').toBe('b');
+      // Development delivers the restored pick to its reader; release lowered the reader to a
+      // press, so the history return repairs the select to its model.
+      const model = mode === 'development' ? 'b' : 'a';
+      expect([await field(page).inputValue(), await text(page, 'choice')], 'a select shows its model after a history return').toEqual([model, model]);
+    });
+  });
+  test(`14 ${mode} a route change blurs the focused field whose row reads blur`, async () => {
+    const name = 'route-blur', path = `/${name}-${mode}`;
+    const page = publish(name, mode, routeBlur(path));
+    // The first tab's path names its file.
+    publications.set(path, join(root, `${name}-${mode}`, 'site', path, 'index.html'));
+    await drive(chromium, page, async page => {
+      await field(page).focus();
+      await page.getByTestId('next').click();
+      await page.waitForURL(/\/other$/);
+      expect(await field(page).inputValue(), 'the route commit blurs the field, so its blur action runs').toBe('blurred');
+    });
+  });
+  test(`14 ${mode} a field its pane covers while composing delivers nothing`, async () => {
+    await drive(chromium, publish('pane-inert', mode, paneInert), async page => {
+      await page.evaluate(() => {
+        const n = document.querySelector('[data-testid=field]');
+        n.dispatchEvent(new CompositionEvent('compositionstart', {bubbles: true, data: ''}));
+        n.value = 'B';
+        document.querySelector('[data-testid=cover]').click();
+        window.__covered = !!n.closest('[inert]');
+        n.dispatchEvent(new CompositionEvent('compositionend', {bubbles: true, data: 'B'}));
+      });
+      expect(await page.evaluate(() => window.__covered), 'the press covers the pane').toBe(true);
+      expect(await text(page, 'draft'), 'a covered field delivers nothing').toBe('A');
+    });
+  });
+  for (const cover of ['disabled', 'inert']) {
+    test(`14 ${mode} a fragment whose host ${cover === 'disabled' ? 'disables' : 'covers'} its field delivers nothing`, async () => {
+      await drive(chromium, publishFragment('fragment-' + cover, mode, textPage('  action act\n    reads = reads\n', `      ${textField}\n`), hosted(cover)), async page => {
+        await replace(page, 'B');
+        expect([await text(page, 'draft'), await text(page, 'reads')]).toEqual(['B', '1']);
+        await recreate(page);
+        expect(await page.evaluate(() => restoredField), 'the browser restores the typed text').toBe('B');
+        expect([await text(page, 'draft'), await text(page, 'reads')], 'a covered field delivers nothing').toEqual(['A', '0']);
+      });
+    });
+  }
+  // The host owns a fragment's ancestors, so it can detach the mount while a field composes.
+  test(`14 ${mode} a fragment its host detaches while composing delivers nothing`, async () => {
+    const host = fragment => `<!doctype html><html><head><title>Host</title></head><body><div id="host"><div id="left">${fragment}</div></div></body></html>`;
+    await drive(chromium, publishFragment('fragment-detached', mode, textPage('  action act\n    reads = reads\n', `      ${textField}\n`), host), async page => {
+      await page.evaluate(() => {
+        const n = document.querySelector('[data-testid=field]'), left = document.getElementById('left');
+        n.dispatchEvent(new CompositionEvent('compositionstart', {bubbles: true, data: ''}));
+        n.value = 'B';
+        left.remove();
+        n.dispatchEvent(new CompositionEvent('compositionend', {bubbles: true, data: 'B'}));
+        document.getElementById('host').append(left);
+      });
+      expect([await text(page, 'draft'), await text(page, 'reads')], 'a field its host detached delivers nothing').toEqual(['A', '0']);
+    });
+  });
+}
+
+const orderNames = ['alpha','beta','gamma'];
+function orderSource(select) {
+  return `component App
+  state choice = "b"
+  state order = ""
+` + orderNames.map(name => `  state ${name} = "A"
+`).join('') + orderNames.map(name => `  action edit_${name}(v: string)
+    ${name} = v
+    order = \`${'${order}'}${name[0]}\`
+`).join('') + `  view
+    column
+${select ? '      select value=choice aria-label="Choice"\n        option "B" value="b"\n' : ''}` + orderNames.map(name => `      input value=${name} input=edit_${name} aria-label="${name}" testId="${name}"
+`).join('') + '      text order testId="order"\n';
+}
+async function focusedLast(page) {
+  await page.addInitScript(() => {
+    if (performance.getEntriesByType('navigation')[0]?.type === 'back_forward')
+      addEventListener('DOMContentLoaded', () => document.querySelector('[data-testid=alpha]').focus());
+  });
+  for (const name of orderNames) {
+    await page.getByTestId(name).selectText();
+    await page.keyboard.type(name[0]);
+  }
+  expect(await text(page,'order')).toBe('abg');
+  await recreate(page);
+  expect(await page.evaluate(() => document.activeElement.dataset.testid)).toBe('alpha');
+  expect(await text(page,'order'), 'the focused field is delivered last').toBe('bga');
+  expect(await Promise.all(orderNames.map(name=>page.getByTestId(name).inputValue()))).toEqual(['a','b','g']);
+}
+
+// A page links the parts of the writer that the facts its fields declare can reach. Each page
+// below declares one fact. Its seed takes that fact's parts out of the published script, so the
+// page runs the writer a page without the fact links. Every anchor matches once, and the seeded
+// page fails the journey's labelled assertion.
+const textField = 'input value=draft input=edit testId="field" aria-label="Draft"';
+function textPage(states, view) {
+  return `component App
+  state draft = "A"
+  state reads = 0
+${states}  action edit(v: string)
+    draft = v
+    reads = reads + 1
+  view
+    column
+${view}      button press=act testId="act"
+        text "Act"
+      text draft testId="draft"
+      text \`${'${reads}'}\` testId="reads"
+`;
+}
+const facts = {
+  removable: {
+    refusal: 'a closed field delivers nothing',
+    source: textPage('  state shown = true\n  action act\n    shown = false\n', `      if shown\n        ${textField}\n`),
+    parts: [
+      ["compositionstart',()=>{if(n._retired||!r.contains(n))return;", "compositionstart',()=>{"],
+      ["if(n._retired||!r.contains(n)){n.composing=false;return;}", ''],
+      ['if(!n._hold||n._retired||!r.contains(n))return;', 'if(!n._hold)return;'],
+      ["if(n._retired)return 'Dropped';if(!n.isConnected||!r.contains(n))return 'Dropped';", ''],
+      ['finally{n._reading=previous;if(r.contains(n))controlRepair(n);}', 'finally{n._reading=previous;controlRepair(n);}'],
+      ['controlDrop(node);', ''],
+      ["function controlDrop(n){for(const c of n._control?[n]:n.firstElementChild?n.querySelectorAll('input,select'):[])if(c._control){c._retired=true;c.composing=false;c._hold=false;c._owed=false;}}", ''],
+    ],
+  },
+  disabled: {
+    refusal: 'a closed field delivers nothing',
+    source: textPage('  state locked = false\n  action act\n    locked = true\n', `      ${textField} disabled=locked\n`),
+    parts: [["if(n.matches(':disabled'))return controlRepair(n),'Dropped';", '']],
+  },
+  inert: {
+    refusal: 'a closed field delivers nothing',
+    source: textPage('  state covered = false\n  action act\n    covered = true\n', `      column inert=covered\n        ${textField}\n`),
+    parts: [["if(n.matches('[inert],[inert] *'))return controlRepair(n),'Dropped';", '']],
+  },
+  // A readonly unread field takes activation's unread branch; an editable one is skipped there.
+  unreadActivation: {
+    refusal: 'an unread field shows its model',
+    source: textPage('  state other = "A"\n  action act\n    other = "D"\n', `      ${textField}\n      input value=other testId="other" aria-label="Other"\n`),
+    parts: [['if(!n._input&&!n._change){if(cur!==value)controlRepair(n,true);continue;}', '']],
+    wrap: holdActivation,
+  },
+  // Chromium restores an editable field's value on a history return, not a readonly one's.
+  unreadHistory: {
+    refusal: 'an unread field shows its model',
+    source: textPage('  state other = "A"\n  action act\n    other = "D"\n', `      ${textField}\n      input value=other readonly=false testId="other" aria-label="Other"\n`),
+    parts: [
+      ['if(n._input||n._change){const p=controlRead(n);if(p.value!==(n.model)){const item=[n,p];if(n===active)last=item;else pending.push(item);}continue;}controlRepair(n);',
+        'const p=controlRead(n);if(p.value!==(n.model)){const item=[n,p];if(n===active)last=item;else pending.push(item);}'],
+    ],
+  },
+  many: {
+    refusal: 'the focused field is delivered last',
+    source: orderSource(false),
+    parts: [
+      ['const active=document.activeElement,pending=[];let last;', 'const pending=[];'],
+      ['{const item=[n,p];if(n===active)last=item;else pending.push(item);}', 'pending.push([n,p]);'],
+      ['if(last)pending.push(last);for(const [n,p] of pending)', 'for(const [n,p] of pending)'],
+    ],
+  },
+};
+async function factHolds(fact, mode, journey) {
+  const {source, parts, refusal, wrap} = facts[fact];
+  const page = publish('fact-' + fact, mode, source);
+  await drive(chromium, page, journey, wrap);
+  const published = readFileSync(publications.get(new URL(page.url).pathname), 'utf8');
+  const seeded = parts.reduce((html, [anchor, replacement]) => seed(html, anchor, replacement), published);
+  let caught = null;
+  try { await drive(chromium, page, journey, () => (wrap ?? (html => html))(seeded)); } catch (error) { caught = String(error); }
+  expect(caught, `${fact} seed must fail its journey`).toContain(refusal);
+  console.info(`${mode} ${fact} seed refused: ${caught.replace(/\s+/g, ' ').slice(0, 160)}`);
+}
+async function closedWhileComposing(page) {
+  await page.evaluate(() => {
+    const n = document.querySelector('[data-testid=field]');
+    n.focus();
+    n.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}));
+    n.value = 'B';
+    document.querySelector('[data-testid=act]').click();
+    n.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true, data:'B'}));
+  });
+  expect([await text(page,'draft'),await text(page,'reads')], 'a closed field delivers nothing').toEqual(['A','0']);
+}
+
+// Each shape below removes a field by a structure no enumeration of what changes a value saw:
+// a mutation's slot, its pending or failed state, or a resource with no arguments.
+const noteSources = `shape Note
+  id: string
+  title: string
+
+source rename(title: string) as shape Note
+  url "https://feed.example/notes"
+  method "PATCH"
+  body json
+
+source load() as shape Note
+  url "https://feed.example/note"
+
+`;
+function notePage(declarations, actions, view) {
+  return noteSources + `component App
+  state draft = "A"
+  state reads = 0
+${declarations}  action edit(v: string)
+    draft = v
+    reads = reads + 1
+${actions}  view
+    column
+${view}      text draft testId="draft"
+      text \`${'${reads}'}\` testId="reads"
+`;
+}
+const mutationSlot = '  mutation saved as shape Note\n';
+const sendDraft = '  action act\n    send saved = rename(draft)\n';
+const actButton = '      button press=act testId="act"\n        text "Act"\n';
+const note = {id:'a', title:'T'};
+function answerNotes(answer = () => ({json:note})) {
+  return page => page.route('https://feed.example/**', route => route.fulfill(answer(route)));
+}
+let releaseLoad;
+const removals = () => ({
+  'a mutation reply': {
+    source: notePage(mutationSlot, sendDraft, `      match saved\n        case none\n          ${textField}\n        case some(note)\n          text note.title testId="title"\n${actButton}`),
+    prepare: answerNotes(),
+    remove: page => page.getByTestId('act').click(),
+  },
+  'a pending mutation': {
+    source: notePage(mutationSlot, sendDraft, `      if not pending(saved)\n        ${textField}\n${actButton}`),
+    prepare: page => page.route('https://feed.example/**', () => {}),
+    remove: page => page.getByTestId('act').click(),
+  },
+  'a retried failure': {
+    source: notePage(mutationSlot, sendDraft, `      if failed(saved)\n        ${textField}\n${actButton}`),
+    prepare: page => {
+      let calls = 0;
+      return page.route('https://feed.example/**', route => route.fulfill(++calls === 1 ? {status:500, body:'no'} : {json:note}));
+    },
+    remove: page => page.getByTestId('act').click(),
+  },
+  'a loaded resource': {
+    source: notePage('  resource note = load() as shape Note else empty()\n', '', `      if pending(note)\n        ${textField}\n`),
+    prepare: page => {
+      const loaded = new Promise(resolve => { releaseLoad = resolve; });
+      return page.route('https://feed.example/**', async route => { await loaded; await route.fulfill({json:note}); });
+    },
+    remove: async () => releaseLoad(),
+  },
+});
+async function removedWhileComposing(page, remove) {
+  if (await page.getByTestId('act').count() && !await field(page).count()) {
+    await page.getByTestId('act').click();
+  }
+  await field(page).waitFor();
+  await page.evaluate(() => {
+    const n = window.held = document.querySelector('[data-testid=field]');
+    n.focus();
+    n.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}));
+    n.value = 'B';
+  });
+  await remove(page);
+  await field(page).waitFor({state:'detached'});
+  await page.evaluate(() => held.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true, data:'B'})));
+  expect([await text(page,'draft'),await text(page,'reads')], 'a removed field delivers nothing').toEqual(['A','0']);
+}
+// The first field's reader sends; the second sits under the send's pending state. A history
+// return queues both, and the first delivery removes the second.
+const removedOnReturn = noteSources + `component App
+  state draft = "A"
+  state other = "A"
+  state reads = 0
+  mutation saved as shape Note
+  action edit(v: string)
+    draft = v
+    send saved = rename(v)
+  action note(v: string)
+    other = v
+    reads = reads + 1
+  view
+    column
+      input value=draft input=edit testId="field" aria-label="Draft"
+      if not pending(saved)
+        input value=other input=note testId="other" aria-label="Other"
+      text other testId="shown-other"
+      text \`${'${reads}'}\` testId="reads"
+`;
+async function restoredThenRemoved(page) {
+  await replace(page, 'X');
+  await page.getByTestId('other').waitFor();
+  await page.getByTestId('other').selectText();
+  await page.keyboard.type('Y');
+  expect([await text(page,'shown-other'),await text(page,'reads')]).toEqual(['Y','1']);
+  await recreate(page);
+  await page.getByTestId('other').waitFor();
+  expect([await text(page,'shown-other'),await text(page,'reads')], 'a removed restored field delivers nothing').toEqual(['A','0']);
+}
+const componentDraft = `component App
+  state shown = true
+  action toggle
+    shown = not shown
+  view
+    column
+      button press=toggle testId="toggle"
+        text "Toggle"
+      if shown
+        Editor()
+component Editor
+  state draft = "A"
+  action edit(v: string)
+    draft = v
+  view
+    column
+      input value=draft input=edit testId="field" aria-label="Draft"
+      text draft testId="draft"
+`;
+// An expanded routed page with no mutation: release lowers the select's input reader to a press.
+function loweredSelect(path) {
+  return `routes nav
+  tab home "${path}"
+  tab other "${path}/other"
+  notfound
+
+component App
+  state choice = "a"
+  state picks = 0
+  action choose(v: string)
+    choice = v
+    picks = picks + 1
+  view
+    column
+      select value=choice input=choose aria-label="Choice" testId="field"
+        option "A" value="a"
+        option "B" value="b"
+      text choice testId="choice"
+`;
+}
+function routeBlur(path) {
+  return `routes nav
+  tab home "${path}"
+  tab other "${path}/other"
+  notfound
+
+component App
+  state message = "waiting"
+  action leave
+    message = "blurred"
+  action next
+    nav = select(nav, "other")
+  view
+    column
+      input value=message blur=leave aria-label="Field" testId="field"
+      button press=next retainFocus=true testId="next"
+        text "Other"
+`;
+}
+// A pane whose navigation key leaves the outlet's is made inert by the row patcher, with no router.
+const paneInert = `shape Window
+  width: number
+
+component App
+  resource viewport = exactViewport() as shape Window
+  view
+    column navigationKey="edit" navigationBack="back"
+      if viewport.width > 0
+        Editor()
+
+component Editor
+  state pane = "edit"
+  state draft = "A"
+  action cover
+    pane = "away"
+  action edit(v: string)
+    draft = v
+  view
+    column navigationKey=pane
+      input value=draft input=edit aria-label="Draft" testId="field"
+      button id="back" press=cover testId="cover"
+        text "Cover"
+      text draft testId="draft"
+`;
+// The host disables or covers the mount before the fragment's own pageshow runs.
+function hosted(cover) {
+  const act = cover === 'disabled' ? "document.getElementById('host').disabled=true" : "document.getElementById('left').inert=true";
+  return fragment => `<!doctype html><html><head><title>Host</title><script>addEventListener('pageshow',()=>{if(performance.getEntriesByType('navigation')[0]?.type==='back_forward')${act};});</script></head><body><fieldset id="host"><div id="left">${fragment}</div></fieldset></body></html>`;
 }
 
 async function settlesStoppedCheckbox(page) {
@@ -646,7 +1085,7 @@ async function normalizedRecord(page) {
   expect([await range.inputValue(),await range.evaluate(n => n.model)]).toEqual(['3','3']);
 }
 
-async function removedSearches(page, mode, count) {
+async function removedSearches(page, mode, count, held, scans) {
   expect(await page.getByTestId('retained').count()).toBe(count);
   await page.evaluate(() => {
     window.controlSearches = [];
@@ -663,8 +1102,8 @@ async function removedSearches(page, mode, count) {
   await page.getByTestId('dismiss').click();
   expect(await page.getByTestId('removed').count()).toBe(0);
   const reading = await page.evaluate(() => ({scans:controlSearches,ms:performance.now()-start}));
-  expect(reading.scans).toEqual(['removed']);
-  console.info(JSON.stringify({mode,retained:count,...reading}));
+  expect(reading.scans, held).toEqual(scans);
+  console.info(JSON.stringify({mode,held,retained:count,...reading}));
 }
 
 async function keptOffer(page, mode, count) {

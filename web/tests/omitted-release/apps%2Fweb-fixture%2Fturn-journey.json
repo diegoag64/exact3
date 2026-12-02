@@ -2,16 +2,16 @@
   "apps/web-fixture/turn-journey": {
     "files": {
       "404.html": {
-        "raw": 44284,
-        "sha256": "f9d53993ca86e1bab7463b6726979c8a6ad4411037703990ab01ea542dd9f008"
+        "raw": 44031,
+        "sha256": "118c4b8c94d53d7a51cfc5b289d7446dcf802a458cd966821a2ab6bc811c5d64"
       },
       "cart/index.html": {
-        "raw": 44176,
-        "sha256": "674cba6530734cca83a74ac9875cb98ff51a09ed8755693bb1cf9c40516721f3"
+        "raw": 43923,
+        "sha256": "91e5fd62f9a4d23fa736ec888550e5417972225a369b618839e80bcb1d0e2d96"
       },
       "index.html": {
-        "raw": 44176,
-        "sha256": "cf3e3bf60eb86dbf35828fba8fbeef09f3d555ba2108c333ff1afe6fdda26768"
+        "raw": 43923,
+        "sha256": "83dc7d5ca7b059d6a3bfcb5f16f877561ddd31b5b841a5eddc092c3f296226b1"
       },
       "routes.json": {
         "raw": 179,

@@ -664,7 +664,7 @@ for(const [name,mutate,failure] of [
   ['seeded_draft_writes_on_compositionupdate',s=>s.replace("'compositionend'", "'compositionupdate'"),'platform owns marked value'],
   ['seeded_draft_composition_is_not_heard',s=>s.replace('if(n.composing){if(n._heard===p.value)return;n._heard=p.value;}','if(n.composing)return;'),'an input reader hears marked text'],
   ['seeded_draft_double_composition',s=>s.replace('if(n._heard===p.value)return;',''),'counted action accepts composed text'],
-  ['seeded_draft_keeps_refused_text',s=>s.replace('finally{n._reading=previous;if(r.contains(n))controlRepair(n);}','finally{n._reading=previous;}'),'constant assignment refuses typed text'],
+  ['seeded_draft_keeps_refused_text',s=>s.replace('finally{n._reading=previous;controlRepair(n);}','finally{n._reading=previous;}'),'constant assignment refuses typed text'],
   ['seeded_draft_wrong_parameter',s=>s.replaceAll('e.target.value','"wrong"'),'type a draft'],
   ['seeded_draft_derive_does_not_update',s=>s.replace(/n\d+\.firstChild\.data=(?!=)/g,'self.discarded='),'type a draft'],
 ]) test(name,async()=>{

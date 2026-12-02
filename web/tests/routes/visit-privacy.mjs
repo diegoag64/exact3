@@ -1255,12 +1255,14 @@ export function visitPrivacyTests(test, run, record, attachProbe, deadline) {
       const options={fixture:'split-sensitive'};
       for(const engine of engines) record(oldColdContinuation,mode,{...options,engine},
         `saved path scope earlier cold continuation/${engine??'chromium'}`);
-      const continuationSeed={name:'old value on cold stamp',anchor:'patch(r,source);stamp();',
+      // The fixture's cold continuation records its early controls' models just before the stamp.
+      const coldStamp='controlEarly=null;stamp();';
+      const continuationSeed={name:'old value on cold stamp',anchor:coldStamp,
         code:`navigation.updateCurrentEntry({state:{...historyEntry().getState(),visitState:[${JSON.stringify(rowKeyValue)}]}});`};
       test('history commits saved path scope earlier cold continuation seed',()=>assert.rejects(
         ()=>run(oldColdContinuation,mode,{...options,continuationSeed}),
         error=>error.code==='ERR_ASSERTION'&&error.message.split('\n',1)[0]==='the cold link clears the old typed fields on departure'),deadline);
-      const emptyRecord={name:'empty departed record',anchor:'patch(r,source);stamp();',
+      const emptyRecord={name:'empty departed record',anchor:coldStamp,
         code:'navigation.updateCurrentEntry({state:{}});'};
       test('history commits saved path scope earlier cold continuation empty record seed',()=>assert.rejects(
         ()=>run(oldColdContinuation,mode,{...options,continuationSeed:emptyRecord}),

@@ -84,7 +84,8 @@
 # The cold door checks navigation and its precommit controller before registering.
 # The request door uses its Navigation API guard and names the continuation with composition settlement.
 # The request-chunk kernel records its queued control models at the handoff, so its address changes: brotli +11, closure_brotli +11, script_brotli +13.
-"head/9.html" = { raw = 22714, brotli = 6336, closure_raw = 23029, closure_brotli = 6513, script = 20015, script_brotli = 5855 }
+# The control writer links only the parts its fields can reach and activation attaches the held field's release listeners, so the request chunk has a new address: equal raw; brotli +4, closure_brotli +4.
+"head/9.html" = { raw = 22714, brotli = 6340, closure_raw = 23029, closure_brotli = 6517, script = 20015, script_brotli = 5855 }
 "index.html" = { raw = 1964, brotli = 543, closure_raw = 2472, closure_brotli = 815, script = 0, script_brotli = 0 }
 # The shorter continuation has a new address after omitting request delivery. It retains the live timer and entry cleanup (049ceb3e).
 # Timer handoff or its continuation address changes this reading.
@@ -92,7 +93,8 @@
 # The request door uses its Navigation API guard and names the continuation with composition settlement.
 # A document with no control carries no text input writer: -187 raw, -47 Brotli.
 # The request-chunk kernel records its queued control models at the handoff, so its address changes: brotli +1, closure_brotli +1, script_brotli +16.
-"live/index.html" = { raw = 16121, brotli = 4691, closure_raw = 16121, closure_brotli = 4691, script = 14038, script_brotli = 4306 }
+# The control writer links only the parts its fields can reach and activation attaches the held field's release listeners, so the request chunk has a new address: equal raw; brotli +2, closure_brotli +2.
+"live/index.html" = { raw = 16121, brotli = 4693, closure_raw = 16121, closure_brotli = 4693, script = 14038, script_brotli = 4306 }
 "products/index.html" = { raw = 3042, brotli = 642, closure_raw = 3042, closure_brotli = 642, script = 0, script_brotli = 0 }
 # The document links the continuation that guards corrective writes and carries pending arrival work.
 # Timer handoff or its continuation address changes this reading.
@@ -100,9 +102,11 @@
 # The request door uses its Navigation API guard and names the continuation with composition settlement.
 # Address admission and route guards add 96 raw bytes to each query shell.
 # The request-chunk kernel records its queued control models at the handoff, so its address changes: script_brotli +1.
-"routes/3.html" = { raw = 23197, brotli = 6094, closure_raw = 23197, closure_brotli = 6094, script = 20138, script_brotli = 5629 }
+# The control writer links only the parts its fields can reach and activation attaches the held field's release listeners, so the request chunk has a new address: equal raw; brotli +12, closure_brotli +12, script_brotli +1.
+"routes/3.html" = { raw = 23197, brotli = 6106, closure_raw = 23197, closure_brotli = 6106, script = 20138, script_brotli = 5630 }
 # Timer handoff or its continuation address changes this reading.
 # The cold door checks navigation and its precommit controller before registering.
 # The request door uses its Navigation API guard and names the continuation with composition settlement.
 # The request-chunk kernel records its queued control models at the handoff, so its address changes: script_brotli +13.
-"routes/4.html" = { raw = 21879, brotli = 6174, closure_raw = 21879, closure_brotli = 6174, script = 20015, script_brotli = 5855 }
+# The control writer links only the parts its fields can reach and activation attaches the held field's release listeners, so the request chunk has a new address: equal raw; brotli +10, closure_brotli +10.
+"routes/4.html" = { raw = 21879, brotli = 6184, closure_raw = 21879, closure_brotli = 6184, script = 20015, script_brotli = 5855 }

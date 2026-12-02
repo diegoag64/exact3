@@ -590,7 +590,8 @@ fn covered_members_fixture_publishes() {
             ("member-shared", shared, 13448, 21321),
             ("member-shared-window", &shared_window, 15367, 23390),
             ("member-shared-scroller", &shared_scroller, 14453, 22303), // Task placement adds 12 Brotli bytes.
-            ("member-shared-equal", &shared_equal, 13443, 21322),
+            // Only the held field listens for its release: +5 development.
+            ("member-shared-equal", &shared_equal, 13443, 21327),
             (
                 "member-routed",
                 include_str!("fixtures/covered-routed.contract"),

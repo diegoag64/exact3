@@ -159,7 +159,25 @@ pub(crate) fn reachable_length(plan: &Plan) -> bool {
     })
 }
 
+/// Whether the page needs derived values, and whether it links the binding graph. The graph
+/// carries a control only the row patcher writes (a discrete control or a turned multi-line
+/// field); a text field alone is written by the control writer without it.
 pub(crate) fn selection(plan: &Plan) -> (bool, bool) {
+    selection_by(plan, graph_controls)
+}
+
+/// The controls that select the graph: one only the row patcher writes, or any control that
+/// writes on a page where a component's local state can unmount (a slot an arm owns), or whose
+/// route commit reads a row's `blur`. The graph keeps that state in its instance and retires it
+/// with the arm (`scoped`), and assigns the row the commit reads.
+pub(crate) fn graph_controls(plan: &Plan) -> bool {
+    crate::projection::nodes::discrete_control(plan)
+        || crate::projection::nodes::controlled(plan)
+            && (plan.slots.iter().any(|s| s.owner.is_some())
+                || crate::routes::commit_reads_row(plan))
+}
+
+pub(crate) fn selection_by(plan: &Plan, controls: fn(&Plan) -> bool) -> (bool, bool) {
     let codes = crate::regions::codes(plan);
     let ops = crate::active::walk(plan, codes);
     let written = ops
@@ -182,8 +200,7 @@ pub(crate) fn selection(plan: &Plan) -> (bool, bool) {
     let retained = plan.regions.iter().any(|r| {
         r.kind == exact_plan::RegionKind::Each && crate::regions::included(plan, r.parent, r.arm)
     });
-    let controls = crate::projection::nodes::controlled(plan);
-    (derive, derive || retained || controls)
+    (derive, derive || retained || controls(plan))
 }
 pub(crate) fn scoped(plan: &Plan) -> bool {
     plan.facts.cold_region.is_none()

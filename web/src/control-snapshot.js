@@ -3,7 +3,7 @@
   /*control.snapshot-start*/
   for(const n of r.querySelectorAll('/*control.snapshot-targets*/'))if(n._control){
     /*control.snapshot-read*/
-    controlRepair(n);
+    /*control.snapshot-repair*/
   }
   /*control.snapshot-deliver*/
 /*control.snapshot-close*/

@@ -115,7 +115,12 @@ pub(crate) fn script(
         }
     }
     let emitted_start = census.emitted_handlers;
-    let controls = crate::control::Hooks::for_plan(authored.unwrap_or(plan), retire);
+    let controls = crate::control::Hooks::for_plan(
+        authored.unwrap_or(plan),
+        plan,
+        retire,
+        census.fragment.is_some(),
+    );
     use crate::regions::Edit;
     let mut js = crate::expr::SCRIPT_START.to_owned();
     const ROOT: &str = "const r=document.currentScript.parentElement;";
@@ -756,11 +761,7 @@ pub(crate) fn script(
             "r.contains(node)&&!node._retired&&node._press?",
         )?;
         let anchor = "if(row.text!==undefined){";
-        let drop_child = if row_hooks.control_dispatch.is_some() {
-            "controlDrop(child);"
-        } else {
-            ""
-        };
+        let drop_child = row_hooks.drop_child();
         events::replace_once(
             &dom,
             anchor,

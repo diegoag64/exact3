@@ -16,6 +16,8 @@
 # A sensitive publication carries the saved-path rule version in its scope key. The new digits change Brotli size.
 # The fixture's password field is bound and turns run, so each document links the single control writer in
 # place of the row text writer (LLP 1172.011.000 §7): +2725 raw, +611 Brotli (+610 on the route shell).
+# The writer links only the parts the field can reach and activation attaches the held field's release
+# listeners: -124 raw on each document, -22 Brotli, and +13 Brotli on the route shell.
 [route_requests.controls.development]
 "filler-2/index.html" = [67250, 17938]
 "filler-3/index.html" = [67250, 17938]
@@ -24,7 +26,7 @@
 "filler-6/index.html" = [67250, 17938]
 "filler-7/index.html" = [67250, 17938]
 "index.html" = [67250, 17938]
-"routes/1.html" = [70649, 18772]
+"routes/1.html" = [70649, 18785]
 
 [route_requests.legacy.development]
 "filler-2/index.html" = [58372, 15873]

@@ -15,5 +15,10 @@
 # The joined publication uses the declared root index and omits unused instance helpers.
 # Checked values are staged before writes, and the reply door requires a
 # connected mount and keeps the original verdict through failure settlement.
-raw = 41069
-brotli = 11239
+# The control writer of 9698695b0 is linked by the bound, read title field (LLP 1172.011.000 §7):
+# +3,179 raw and +840 Brotli bytes; it links only the parts the page's fields can reach: -253 raw
+# and -49 Brotli bytes.
+# Activation attaches the held field's release listeners in place of every editor field's: equal raw,
+# -4 Brotli bytes.
+raw = 43995
+brotli = 12026

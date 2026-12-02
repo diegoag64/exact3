@@ -1289,7 +1289,7 @@ fn standalone_actions_match_recorded_turns() {
             json!(["", "", "1"]),
             json!(["", "", "1"]),
             r#"finite(v1,"n");s0=v0;s1=v1;"#,
-            "finally{n._reading=previous;if(r.contains(n))controlRepair(n);}",
+            "finally{n._reading=previous;controlRepair(n);}",
         ),
         (
             option_derive,
