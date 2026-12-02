@@ -306,7 +306,7 @@ fn lost_write_after_contention(refused_launch: bool) {
         let refused = Writer::<_, ()>::launch(wrong_partition, &path, partition(2));
         assert!(matches!(
             refused,
-            Err(Refused::Store(StoreRefusal::CannotRecover(_)))
+            Err(Refused::Store(StoreRefusal::DifferentPartition))
         ));
     } else {
         let holder = native().open(&path, epoch).unwrap();
