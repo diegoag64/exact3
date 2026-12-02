@@ -104,3 +104,5 @@ pub mod metal;
 pub mod metal_parity;
 #[cfg(target_os = "linux")]
 pub mod parity;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod reading;

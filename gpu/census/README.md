@@ -78,6 +78,17 @@ A reference is the first four bytes of a SHA-256, unique within the census.
 - `metal-preflight.tsv` and `metal-parity.tsv`: as `preflight.tsv` and `parity.tsv`, on
   the Metal executor from each pair's baked libraries, on a Mac's GPU.
 
+- `reading.tsv`: the modules the model reading reads
+  (`gpu/vulkan/android-reading models`), a line for each: its fixture's name, its
+  renderers, one of its cases and the milliseconds its pipelines took on the software
+  driver in the sitting that chose it. It names no digest, so a change to a module's text
+  leaves the set as it is. Its first four lines are one sitting's choice by the first rule
+  below, kept so that every reading reads the same four: several lit modules cost that
+  driver the same to within what a sitting tells, and another sitting names another two
+  of them. A line with a fifth field is a module the launch of the game that field names
+  creates, by the second rule: the record names the game, and has a line for every module
+  the census names that game for.
+
 `EXACT_REFRESH_SHADER_CENSUS=1` replaces a ledger with what was observed; review the diff.
 
 ## A pipeline set is one mount format's
@@ -143,6 +154,37 @@ development files:
   taken, and holds what they observed together to the ledgers: a process's validated devices keep to one
   thread, and the software driver compiles a pipeline's entries on the thread that asks,
   again for every pipeline that names them.
+- `game_model_reading_set`, with `EXACT_MODEL_READING_SET=1`, on Linux with Vulkan: times
+  every module's recorded pipelines on the software driver, each made alone as preflight
+  makes it, eight modules at a time, and prints the two rules' choice. The first: of the
+  modules with a fragment that reaches `model_texel` by its calls, the two dearest, and of
+  the others in the order of their time, the two at the middle. The second: for each game
+  the record names, every module the census names that game for, in the census's order.
+  The census reads a game's launch as the one frame that creates its resources, and
+  refuses a capture that leaves a named module uncreated, so a game's modules are those
+  its first frame creates; what a game creates in a later frame the census does not read,
+  so the reading cannot tell it apart or count it. A game's label is its place's
+  (`fixtures/places.mjs`): a game's window and its page are two games, and a phone
+  launches the window. `EXACT_MODEL_READING_SET=<game>[,<game>]` adds those games to the
+  record's. It then prints how `reading.tsv` stands in the sitting, each recorded module
+  with its time and its place among its kind, and refuses a line that names no module,
+  several, one of the other kind, or one its game's launch does not create. The sitting's
+  choice is not held to the record, since modules of nearly equal time trade places
+  between sittings; `EXACT_REFRESH_SHADER_CENSUS=1` replaces the record with it. The row
+  is run by hand and belongs to no unit: unset, it times nothing.
+- `game_model_reading_fixtures`, with `EXACT_MODEL_READING=<dir>`: bakes each module of
+  `reading.tsv` and writes its fixture, which the Vulkan executor's probe replays on a
+  phone: the module's bundle, its text, and a frame for each recorded pipeline, in the
+  census's order, then for one draw of the entry pair parity's priority ranks first.
+  Unset, it bakes nothing. It bakes no record the ledgers refuse.
+- `a_model_reading_s_rows_are_held_to_the_census`: with `EXACT_MODEL_READING_ROWS=<file>`,
+  holds what a model reading printed to `reading.tsv`, `shaders.tsv`, `sets.tsv` and
+  `preflight.tsv`: each process created the census's pipelines for its module by count and
+  place, every create was accepted, each row parses, and each module of the set was read
+  on both executors. A game's lines are held to be every module `shaders.tsv` names the
+  game for, each recorded pipeline of them one the game's launch asks for, and their rows
+  to end with the game's name, so that a game's `sum` rows add up to its launch. Its seeds
+  are each refused, with or without a file.
 - `game_shader_metal`, on a Mac with Xcode: compiles every repository game's Metal
   libraries through `bake_game`, decodes each manifest, holds its entries to the game's
   module and layout pairs, prints each bake's time and holds its bytes to `metal-bundles.tsv`:

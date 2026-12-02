@@ -46,6 +46,8 @@ use super::{generated_frames::sequence, *};
 use std::collections::BTreeSet;
 #[path = "probe_frame.rs"]
 mod frame;
+#[path = "probe_models.rs"]
+mod models;
 #[path = "probe_threads.rs"]
 mod threads;
 

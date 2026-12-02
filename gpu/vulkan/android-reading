@@ -4,7 +4,7 @@
 mode=${1:-corpus}
 # A second word after `corpus` keeps only the tests whose names contain it.
 only=${2:-}
-case "$mode" in corpus|launch|frame|bars|buffers|dry|list) ;; *) echo 'usage: gpu/vulkan/android-reading [corpus [test]|launch|frame|bars|buffers|dry [status...] [thermal status...]|list [test]]' >&2; exit 2;; esac
+case "$mode" in corpus|launch|frame|models|bars|buffers|dry|list) ;; *) echo 'usage: gpu/vulkan/android-reading [corpus [test]|launch|frame|models [host]|bars|buffers|dry [status...] [thermal status...]|list [test]]' >&2; exit 2;; esac
 # A phone runs only tests that drive its real driver unmodified. `injected-tests`, beside this
 # script, names each library test that is dealt a loss, a failure or a refusal in place of the
 # driver's own answer: a native call's result, a wait's timeout, a compilation thread that
@@ -13,8 +13,9 @@ case "$mode" in corpus|launch|frame|bars|buffers|dry|list) ;; *) echo 'usage: gp
 # one fails on any host until it is listed, and tests/admission.rs fails when a name of the
 # list is given to a phone or run here by name. `corpus` drops the list from each executable's
 # tests before its name filter, so the default run and a filtered run both leave them out. The
-# `launch`, `frame`, `bars` and `buffers` modes run none: `launch` and `frame` run the probe's
-# tests, which deal nothing, and the other two run examples, which are built with no seam. Nor does a phone run a
+# `launch`, `frame`, `models`, `bars` and `buffers` modes run none: `launch`, `frame` and `models`
+# run the probe's tests, which deal nothing, and the other two run examples, which are built
+# with no seam. Nor does a phone run a
 # seed, a test whose name's last part begins `seeded_`: a seed hands the driver the executor's
 # own wrong work, or a planted input, to show that a check refuses it.
 injected=$(dirname "$0")/injected-tests
@@ -114,6 +115,33 @@ frames() {
         frame_once "EXACT_VULKAN_FRAME=$asked ./exact_gpu_vulkan --nocapture --exact corpus::probe::frame::probe_frame_phases"
     done
 }
+# The model reading: what a game's model pipeline costs to create and to draw the first time,
+# beside an ordinary one, on this executor and on the reference. It reads the modules
+# gpu/census/reading.tsv records, one sitting's choice by two rules (README, `models`): the
+# two the software driver takes longest to create of those whose fragment is the lit
+# model's, the two at the middle of the others, and every module the launch of a game the
+# record names creates. A process reads one module on one executor, with no saved pipeline
+# cache: it makes each recorded pipeline alone, then draws one entry pair twice. A game's
+# module's rows end with the game's name, and its `sum` rows add up to what the game's
+# launch pays for pipelines.
+# Which executor reads a module first alternates. One round, fourteen processes, and on
+# this tree 354 pipelines, 177 an executor: the software driver takes minutes for one round,
+# so there are not `launch`'s three. Past `bound` ms of its creations' own time a process
+# makes no further pipeline and says so: a phone whose driver is as dear as the software
+# driver is still left after about two minutes. The rows name the head, with `+` where the
+# tree has changes that are not committed.
+models() {
+    local name order executor n=0 head
+    head=$(git rev-parse --short=9 HEAD)$(git diff --quiet HEAD || echo +)
+    for name in $(cut -f1 gpu/census/reading.tsv); do
+        if (( n % 2 )); then order='the_reference this_executor'; else order='this_executor the_reference'; fi
+        n=$((n + 1))
+        for executor in $order; do
+            cool
+            model_once "EXACT_VULKAN_MODELS=fixtures/models/$name,1,$head,$bound ./exact_gpu_vulkan --nocapture --exact corpus::probe::models::probe_models_on_$executor"
+        done
+    done
+}
 # `dry` walks those launches with nothing built, carried or run, on any host: each reading's
 # exit status is the next word after `dry`, and 0 once they run out. `dry 0 79` shows the rows
 # of a variant baked afresh, `dry 79 79 79 79` the rebake limit and `dry 77 77 77 77 77 77`
@@ -164,6 +192,41 @@ if [[ "$mode" = dry ]]; then
     frames
     exit "$status"
 fi
+build() { cargo "$1" --manifest-path gpu/Cargo.toml --locked "${@:2}"; }
+# Cargo names each executable in its artifact record, including after a cached build.
+records=(--message-format=json-render-diagnostics)
+artifact() {
+    python3 -c 'import json,sys
+rows = [json.loads(s) for s in open(sys.argv[1])]
+[path] = [r["executable"] for r in rows if r.get("executable") and r["target"]["name"] == sys.argv[2]]
+print(path)' "$out/artifacts.jsonl" "$1"
+}
+# Bakes the model reading's fixtures, one for each module of the recorded set. The census
+# captures the game workspace's fixtures, which build in that workspace's own tree.
+model_fixtures() { (unset CARGO_TARGET_DIR; EXACT_MODEL_READING="$1" build test -p exact-gpu-census --test census game_model_reading_fixtures -- --exact >&2); }
+# `models host` takes the model reading on this host's own Vulkan driver, with no phone: the
+# same fixtures, the same test executable built for the host, the same rows on standard
+# output, each process unbounded. The shader census then holds what it printed: each
+# module's pipelines are the census's by count and place, every create was accepted, and
+# every row parses.
+if [[ "$mode" = models && "$only" = host ]]; then
+    : "${EXACT_SPIRV_VAL:?provide the host SPIRV-Tools 2025.1 validator}"
+    export CARGO_TARGET_DIR="$PWD/gpu/target"
+    out="$CARGO_TARGET_DIR/android-reading/host"
+    mkdir -p "$out"
+    model_fixtures "$out/fixtures/models"
+    build test -p exact-gpu-vulkan --features corpus --lib --release --no-run "${records[@]}" > "$out/artifacts.jsonl"
+    cp "$(artifact exact_gpu_vulkan)" "$out/exact_gpu_vulkan"
+    status=0
+    bound=0
+    cool() { :; }
+    : > "$out/rows"
+    model_once() { sh -c "cd '$out' && $1" >> "$out/rows" 2>&1 || status=1; }
+    models
+    grep -E '^(# )?model' "$out/rows" || status=1
+    EXACT_MODEL_READING_ROWS="$out/rows" build test -p exact-gpu-census --test census a_model_reading_s_rows_are_held_to_the_census -- --exact --nocapture >&2 || status=1
+    exit "$status"
+fi
 [[ $(uname -s) = Darwin ]]
 : "${EXACT_SPIRV_VAL:?provide the host SPIRV-Tools 2025.1 validator}"
 sdk=${ANDROID_HOME:-"$HOME/Library/Android/sdk"}
@@ -190,15 +253,6 @@ on_phone() { phone shell "cd '$remote' && TMPDIR=\$PWD XDG_CACHE_HOME=\$PWD $*";
 battery() { phone shell 'dumpsys battery | grep -E "^  (level|temperature):"; dumpsys thermalservice | grep "Thermal Status:" | head -1'; }
 thermal() { degree=$(phone shell 'dumpsys thermalservice' | awk '/^Thermal Status:/{print $3; exit}'); }
 rest() { sleep 30; }
-build() { cargo "$1" --manifest-path gpu/Cargo.toml --locked "${@:2}"; }
-# Cargo names each executable in its artifact record, including after a cached build.
-records=(--message-format=json-render-diagnostics)
-artifact() {
-    python3 -c 'import json,sys
-rows = [json.loads(s) for s in open(sys.argv[1])]
-[path] = [r["executable"] for r in rows if r.get("executable") and r["target"]["name"] == sys.argv[2]]
-print(path)' "$out/artifacts.jsonl" "$1"
-}
 carry() {
     "$ndk/llvm-strip" -o "$out/$2" "$1"
     phone push "$out/$2" "$remote/$2"
@@ -323,6 +377,13 @@ elif [[ "$mode" = frame ]]; then
     tests release
     frame_once() { on_phone "$1" || status=1; }
     frames
+elif [[ "$mode" = models ]]; then
+    tests release
+    model_fixtures "$fixtures/models"
+    phone push "$fixtures/models" "$remote/fixtures/"
+    bound=12000
+    model_once() { on_phone "$1" || status=1; }
+    models
 elif [[ "$mode" = buffers ]]; then
     # The reference's native command buffers, counted as calls in a coverage build: a run of
     # 600 frames of one kind less a control of none.

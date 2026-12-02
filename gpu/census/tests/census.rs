@@ -276,6 +276,273 @@ fn parity_shares_join_in_the_census_s_order() {
     assert_eq!(taken, [true, false, true, false]);
 }
 
+/// The model reading's set (gpu/vulkan/README.md, `android-reading models`): every module's
+/// recorded pipelines timed on this host's Vulkan driver, the rules' choice in this sitting,
+/// and how the `reading.tsv` records stand in it, each held to be one module of its kind
+/// or of its game's launch. The times are one sitting's and modules of nearly equal time
+/// trade places in another, so the sitting's choice is not held to the record: the record
+/// is the choice of the sitting that wrote it, kept so that every reading reads the same
+/// modules, and `EXACT_REFRESH_SHADER_CENSUS=1` replaces it with this sitting's. No unit
+/// runs the sitting: without `EXACT_MODEL_READING_SET` nothing is timed. Its value is `1`,
+/// or the games, with commas between, whose launches join those the record names.
+#[cfg(target_os = "linux")]
+#[test]
+fn game_model_reading_set() {
+    let Ok(asked) = std::env::var("EXACT_MODEL_READING_SET") else {
+        println!("EXACT_MODEL_READING_SET is unset; nothing timed");
+        return;
+    };
+    let c = corpus::collect();
+    let record = std::fs::read_to_string(native::reading::SET).unwrap();
+    let mut games = native::reading::games(&record);
+    for game in asked.split(',').filter(|game| !["", "1"].contains(game)) {
+        if !games.contains(&game) {
+            games.push(game);
+        }
+    }
+    let (chosen, times) = native::reading::choose(&c, &games).unwrap();
+    print!("the rules' choice in this sitting:\n{chosen}");
+    if std::env::var("EXACT_REFRESH_SHADER_CENSUS").as_deref() == Ok("1") {
+        std::fs::write(native::reading::SET, &chosen).unwrap();
+    }
+    let recorded = std::fs::read_to_string(native::reading::SET).unwrap();
+    let standing = native::reading::standing(&c, &times, &recorded).unwrap();
+    print!("the record in this sitting, each with its place among its kind:\n{standing}");
+}
+
+/// Bakes the model reading's fixtures, one for each module of `reading.tsv`, into the
+/// directory `EXACT_MODEL_READING` names. Unset, nothing is baked. A record the ledgers
+/// refuse is not baked.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn game_model_reading_fixtures() {
+    let Some(dir) = std::env::var_os("EXACT_MODEL_READING") else {
+        println!("EXACT_MODEL_READING names no directory; nothing baked");
+        return;
+    };
+    let written = native::reading::write(&corpus::collect(), dir.as_ref()).unwrap();
+    println!("{}", written.join("\n"));
+}
+
+/// The rule chooses the two dearest lit modules and the two others at the middle of their
+/// order, and refuses a corpus with one lit module. A fragment is the lit model's when its
+/// calls reach `model_texel`, and a name that only ends or begins with a function's is no
+/// call of it.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn the_model_reading_s_rule_chooses_the_dearest_lit_modules_and_the_middle_of_the_others() {
+    let lit = [(0, true, 5.), (1, true, 9.), (2, true, 7.)];
+    let others = [3., 1., 100., 2., 4.].map(|ms| (ms as usize + 10, false, ms));
+    let times = [&lit[..], &others[..]].concat();
+    let chosen = native::reading::rule(&times).unwrap();
+    let places = chosen.iter().map(|(name, at, _)| (name.as_str(), *at));
+    let expected = [
+        ("lit0", 1),
+        ("lit1", 2),
+        ("ordinary0", 12),
+        ("ordinary1", 13),
+    ];
+    assert_eq!(places.collect::<Vec<_>>(), expected);
+    let refusal = native::reading::rule(&times[2..]).unwrap_err();
+    assert!(
+        refusal.starts_with("1 lit modules and 5 others"),
+        "{refusal}"
+    );
+    // A module's place among its kind, the dearest first: the middle lit one, and the
+    // other that only three are dearer than.
+    let place = |at| native::reading::place(&times, at);
+    assert_eq!(
+        [place(2), place(12), place(99)],
+        [Some((7., 2, 3)), Some((2., 4, 5)), None]
+    );
+    let text = "fn model_texel(a: f32) -> f32 { return a; }\n\
+        fn shade() -> f32 { return model_texel(1.0); }\n\
+        @fragment\nfn lit() -> f32 { return shade(); }\n\
+        fn a_model_texel(a: f32) -> f32 { return a; }\n\
+        @fragment\nfn sky() -> f32 { return a_model_texel(1.0) + model_texel_2; }\n";
+    let reaches = |from| native::reading::reaches(text, from, "model_texel");
+    assert_eq!(
+        ["lit", "shade", "sky", "absent"].map(reaches),
+        [true, true, false, false]
+    );
+}
+
+/// A model reading's rows are held to the recorded ledgers: the pipelines a process created
+/// are the census's for its module by count and place, every create was accepted, each row
+/// parses in its form, and each module of the set was read on both executors. A game's
+/// modules are every module the census names the game for, each read with the game's name
+/// on its rows, and each of their pipelines is one the game's launch asks for. Each seed is
+/// refused. `EXACT_MODEL_READING_ROWS` names what a reading printed, which is then held to
+/// this tree's ledgers.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_model_reading_s_rows_are_held_to_the_census() {
+    use native::reading::{Recorded, SET};
+    // The game `g` launches the sprites, which the first rule also chose, and the post.
+    let recorded = Recorded {
+        set: "lit0\tsolids\tcase-a\t9.0\nordinary0\tsprites\tcase-b\t1.0\n\
+            g-sprites\tsprites\tcase-b\t1.0\tg\ng-post\tpost\tcase-c\t2.0\tg\n",
+        shaders: "aaaaaaaa00\t1\tsolids\tgame+case-a\t-\tsources x\tpipelines s1+s2\t-\n\
+            bbbbbbbb00\t1\tsprites\tcase-b\tg\tsources x\tpipelines s3\td4~l@g\n\
+            cccccccc00\t1\tpost\tcase-c\tg+h\tsources x\tpipelines s4\td5~l@h,d5~m@g+h\n",
+        sets: "layouts\tl\tx\npipelines\tRgba8Unorm\ts1\tl=d2 d1\n\
+            pipelines\tRgba8Unorm\ts2\tl=d3,m=d1\npipelines\tRgba8Unorm\ts3\tl=d4\n\
+            pipelines\tRgba8Unorm\ts4\tl=d5\n",
+        preflight: "accepted\t5\nrefused\t0\n",
+    };
+    let process = |executor: &str, module: &str, class: &str, ids: &[&str], game: &str| {
+        let of = format!("1\t{executor}\t{module}");
+        let mut rows = format!("# model\t{executor}\tadapter\tdriver\thead\n");
+        for (place, id) in ids.iter().enumerate() {
+            rows += &format!("model\tpipeline\t{of}\t{place}\t{id}\t{class}\t1.500{game}\n");
+        }
+        for draw in ["first", "second"] {
+            rows += &format!(
+                "model\tdraw\t{of}\t{}\t{class}\t{draw}\t0.100\t0.200{game}\n",
+                ids[0]
+            );
+        }
+        let n = ids.len();
+        rows + &format!("model\tsum\t{of}\t{class}\t{n}\t{n}\t3.000\t1.500\t0.200\t0.200{game}\n")
+    };
+    let on = |executor: &str| {
+        let lit = process(executor, "0\taaaaaaaa", "lit", &["d1", "d2", "d3"], "");
+        let ordinary = process(executor, "1\tbbbbbbbb", "ordinary", &["d4"], "");
+        let sprites = process(executor, "1\tbbbbbbbb", "ordinary", &["d4"], "\tg");
+        lit + &ordinary + &sprites + &process(executor, "2\tcccccccc", "ordinary", &["d5"], "\tg")
+    };
+    let good = on("vulkan") + &on("reference");
+    assert_eq!(recorded.held(&good), Ok((8, 12)));
+    let less = |gone: &dyn Fn(&str) -> bool| {
+        let kept = good.lines().filter(|l| !gone(l));
+        kept.map(|l| format!("{l}\n")).collect::<String>()
+    };
+    let without = |part: &str| less(&|l| l.contains(part));
+    let seeds = [
+        // A pipeline the census records is not created, and one is created out of place.
+        (
+            good.replacen(
+                "model\tpipeline\t1\tvulkan\t0\taaaaaaaa\t2\td3\tlit\t1.500\n",
+                "",
+                1,
+            ),
+            "2 pipelines created",
+        ),
+        (
+            good.replacen("\t0\td1\t", "\t0\td2\t", 1)
+                .replacen("\t1\td2\t", "\t1\td1\t", 1),
+            "the census records 3",
+        ),
+        (
+            good.replacen("\td4\tordinary\t1.500", "\td5\tordinary\t1.500", 1),
+            "the census records 1",
+        ),
+        // A create is refused.
+        (
+            good.replacen("lit\t1.500", "lit\trefused: command 3: no", 1),
+            "pipeline 0 was not accepted",
+        ),
+        // A row in no form: a field short, no time, no kind.
+        (
+            good.replacen("\tsecond\t0.100\t0.200", "\tsecond\t0.100", 1),
+            "a row of another length",
+        ),
+        (good.replacen("\t3.000\t", "\tsoon\t", 1), "soon is no time"),
+        (
+            good.replacen("model\tsum", "model\ttotal", 1),
+            "a row of no kind",
+        ),
+        // A module read on one executor, a module of the set unread, a process unnamed.
+        (on("vulkan"), "no rows on the reference"),
+        (
+            good.replace("\t1\tbbbbbbbb\t", "\t0\tbbbbbbbb\t"),
+            "a row of another module",
+        ),
+        (without("bbbbbbbb"), "the set is"),
+        (
+            good.replacen("# model\tvulkan\tadapter\tdriver\thead\n", "", 1),
+            "7 comment rows",
+        ),
+        // A game's module: a row that names no game, one that names another, a module of
+        // the launch unread, and one read for the game on one executor alone.
+        (
+            good.replacen("d5\tordinary\t1.500\tg\n", "d5\tordinary\t1.500\n", 1),
+            "a module outside the set",
+        ),
+        (
+            good.replacen("0.200\t0.200\tg\n", "0.200\t0.200\th\n", 1),
+            "a module outside the set",
+        ),
+        (without("cccccccc"), "the set is"),
+        (
+            less(&|l| l.contains("reference\t1\tbbbbbbbb") && l.ends_with("\tg")),
+            "module 1 g: no rows on the reference",
+        ),
+    ];
+    for (rows, refusal) in &seeds {
+        let refused = recorded.held(rows).unwrap_err();
+        assert!(refused.contains(refusal), "{refusal}: {refused}");
+    }
+    // A pipeline preflight refused is no pipeline a reading creates.
+    let preflight = "accepted\t4\nrefused\t1\naaaaaaaa\td2\tno\n";
+    let refused = Recorded {
+        preflight,
+        ..recorded
+    }
+    .held(&good)
+    .unwrap_err();
+    assert!(refused.contains("the census records 2"), "{refused}");
+    // A record of a game's launch: one that leaves a module of the launch out, one that
+    // names a module the launch does not create, and one whose module records a pipeline
+    // the launch does not ask for.
+    let records = [
+        (
+            recorded.set.replace("g-post\tpost\tcase-c\t2.0\tg\n", ""),
+            recorded.shaders.to_string(),
+            "g: its launch creates 2 modules by the census and the set records 1",
+        ),
+        (
+            recorded
+                .set
+                .replace("g-post\tpost\tcase-c", "g-post\tsolids\tcase-a"),
+            recorded.shaders.to_string(),
+            "g's launch creates no module of solids from case-a",
+        ),
+        (
+            recorded.set.to_string(),
+            recorded.shaders.replace("d5~m@g+h", "d5~m@h"),
+            "g's launch does not ask for pipeline d5",
+        ),
+    ];
+    for (set, shaders, refusal) in &records {
+        let seeded = Recorded {
+            set,
+            shaders,
+            ..recorded
+        };
+        let refused = seeded.held(&good).unwrap_err();
+        assert!(refused.contains(refusal), "{refusal}: {refused}");
+    }
+    let Some(rows) = std::env::var_os("EXACT_MODEL_READING_ROWS") else {
+        return;
+    };
+    let read = |path: &std::ffi::OsStr| {
+        std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    };
+    let ledgers = [SET, "shaders.tsv", "sets.tsv", "preflight.tsv"].map(|file| read(file.as_ref()));
+    let [set, shaders, sets, preflight] = ledgers.each_ref().map(String::as_str);
+    let recorded = Recorded {
+        set,
+        shaders,
+        sets,
+        preflight,
+    };
+    let (processes, pipelines) = recorded.held(&read(&rows)).unwrap();
+    println!(
+        "{processes} processes created {pipelines} pipelines: each module's are the census's by count and place, every create was accepted, and every row parses"
+    );
+}
+
 #[test]
 #[ignore = "bakes and verifies the artifact closure of every registered fixture game"]
 fn game_shader_bundles() {
