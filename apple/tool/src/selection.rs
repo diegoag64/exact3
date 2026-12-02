@@ -1,5 +1,6 @@
 use crate::{tool_command, Result};
-use exact_engine_interim::Interim;
+use exact_engine_interim::{Interim, Links};
+use exact_plan::collection::{Admission, CollectionPlan};
 include!("../../link_table.rs");
 macro_rules! presenter {
     (core) => {
@@ -275,14 +276,34 @@ pub fn swift(bytes: &[u8]) -> Result<(String, String)> {
 
 pub(crate) fn swift_registry(bytes: &[u8]) -> Result<((String, String), bool)> {
     let required = Interim::required_links(bytes)?;
-    let selected = required_rows(&required);
     let plan = exact_plan::Plan::decode(bytes).map_err(|e| e.to_string())?;
+    registry(&plan, &required, Registry::Ordinary)
+}
+
+pub(crate) fn swift_origin_registry(envelope: &[u8]) -> Result<((String, String), bool)> {
+    let opened = CollectionPlan::decode(envelope, Admission::Open).map_err(|e| e.to_string())?;
+    let required = Links::required_units(&opened);
+    registry(opened.plan(), &required, Registry::Origin)
+}
+
+#[derive(Clone, Copy)]
+enum Registry {
+    Ordinary,
+    Origin,
+}
+
+fn registry(
+    plan: &exact_plan::Plan,
+    required: &Links,
+    registry: Registry,
+) -> Result<((String, String), bool)> {
+    let selected = required_rows(required);
     Ok((
-        emit(&selected, accessibility(&plan))?,
+        emit_registry(&selected, accessibility(plan), registry)?,
         required.router.is_some(),
     ))
 }
-fn required_rows(required: &exact_engine_interim::Links) -> Vec<&'static str> {
+fn required_rows(required: &Links) -> Vec<&'static str> {
     macro_rules! select {
         ($($name:ident => $field:ident [$($selection:tt)*]),*) => {
             [$(apple_links!(@required required, $field [$($selection)*]).then_some(stringify!($name))),*]
@@ -290,20 +311,38 @@ fn required_rows(required: &exact_engine_interim::Links) -> Vec<&'static str> {
     }
     apple_links!(select).into_iter().flatten().collect()
 }
+#[cfg(test)]
 fn emit(selected: &[&str], accessible: bool) -> Result<(String, String)> {
-    let mut header =
-        "void *exact_links_create(void);\nvoid *exact_links_create_deferred(void);\n".to_string();
-    let mut swift =
-        "import UIKit\nfunc appLinks(_ openAtCreation: Bool = true) -> UnsafeMutableRawPointer {\n    let links = (openAtCreation ? exact_links_create() : exact_links_create_deferred())!\n"
-            .to_string();
+    emit_registry(selected, accessible, Registry::Ordinary)
+}
+fn emit_registry(
+    selected: &[&str],
+    accessible: bool,
+    registry: Registry,
+) -> Result<(String, String)> {
+    let (header, swift) = match registry {
+        Registry::Ordinary => (
+            "void *exact_links_create(void);\nvoid *exact_links_create_deferred(void);\n",
+            "import UIKit\nfunc appLinks(_ openAtCreation: Bool = true) -> UnsafeMutableRawPointer {\n    let links = (openAtCreation ? exact_links_create() : exact_links_create_deferred())!\n",
+        ),
+        Registry::Origin => (
+            "void *exact_origin_links_create(void);\n",
+            "import UIKit\n@_cdecl(\"exact_apple_origin_product_links\")\nfunc appOriginLinks() -> UnsafeMutableRawPointer {\n    let links = exact_origin_links_create()!\n",
+        ),
+    };
+    let (mut header, mut swift) = (header.to_owned(), swift.to_owned());
     let mut receipts = false;
     for name in selected {
         let Some(index) = NAMES.iter().position(|known| known == name) else {
             return Err(format!("unknown link {name}; extend apple/link_table.rs").into());
         };
         receipts |= PRESENTERS[index];
-        header += &format!("void exact_links_{name}(void *);\n");
-        swift += &format!("    exact_links_{name}(links)\n");
+        let prefix = match (registry, *name) {
+            (Registry::Origin, "lists" | "list_seek" | "requests") => "exact_origin_links",
+            _ => "exact_links",
+        };
+        header += &format!("void {prefix}_{name}(void *);\n");
+        swift += &format!("    {prefix}_{name}(links)\n");
     }
     if accessible {
         // Protocol links preserve the publisher; presenter links choose receipts.

@@ -16,22 +16,7 @@ pub(super) enum Target<'a> {
 }
 
 pub(super) struct Origin {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "The store linker will consume the admitted envelope."
-        )
-    )]
     pub(super) envelope: Vec<u8>,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "The store linker will consume the admitted app identity."
-        )
-    )]
-    pub(super) app_id: String,
     pub(super) declaration: String,
     range: Option<Range>,
 }
@@ -41,10 +26,24 @@ pub(super) fn compile(
     target: Target<'_>,
     compiler_error: impl FnOnce(CompileError) -> Failure,
 ) -> Result<(Plan, SourceMap)> {
+    compile_for_build(source, target, false, compiler_error).map(|(compiled, _)| compiled)
+}
+
+pub(super) fn compile_for_build(
+    source: &Path,
+    target: Target<'_>,
+    qualify: bool,
+    compiler_error: impl FnOnce(CompileError) -> Failure,
+) -> Result<((Plan, SourceMap), Option<Origin>)> {
     match contract::compile_path_ported(source).map_err(compiler_error)? {
-        PortCompiled::Ordinary(plan, map) => Ok((plan, map)),
+        PortCompiled::Ordinary(plan, map) => Ok(((plan, map), None)),
         PortCompiled::Collection(compiled) => {
-            Err(Origin::select(source, target, compiled, declaration_range)?.link_refusal(source))
+            let (plan, origin) = Origin::select(source, target, compiled, declaration_range)?;
+            if qualify {
+                Ok((plan, Some(origin)))
+            } else {
+                Err(origin.window_refusal(source))
+            }
         }
     }
 }
@@ -55,7 +54,7 @@ impl Origin {
         target: Target<'_>,
         compiled: CompiledCollection,
         locate: impl FnOnce(&Path, &SourceMap) -> Option<Range>,
-    ) -> Result<Self> {
+    ) -> Result<((Plan, SourceMap), Self)> {
         let declaration = compiled.plan.declaration();
         let name = &declaration.name;
         let range = locate(source, &compiled.map);
@@ -82,12 +81,14 @@ impl Origin {
             Target::Standalone(app_dir, compile_only) => {
                 let plan = compiled.plan.plan();
                 if crate::selection::app_canvas(plan, app_dir, compile_only)?.is_empty() {
-                    return Ok(Self {
-                        envelope: compiled.envelope,
-                        app_id: plan.app_id.clone(),
-                        declaration: name.clone(),
-                        range,
-                    });
+                    return Ok((
+                        (plan.clone(), compiled.map),
+                        Self {
+                            envelope: compiled.envelope,
+                            declaration: name.clone(),
+                            range,
+                        },
+                    ));
                 }
                 format!("Apple Canvas products do not yet carry the collection `{name}`.")
             }
@@ -95,12 +96,12 @@ impl Origin {
         Err(refusal(source, range, message))
     }
 
-    pub(super) fn link_refusal(self, source: &Path) -> Failure {
+    pub(super) fn window_refusal(self, source: &Path) -> Failure {
         refusal(
             source,
             self.range,
             format!(
-                "Apple admits the origin collection `{}`. This build cannot yet link the store that starts it.",
+                "Apple admits the origin collection `{}`. The store links. This build cannot yet open the window that shows it.",
                 self.declaration
             ),
         )

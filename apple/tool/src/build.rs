@@ -46,98 +46,7 @@ pub fn catalogue_archive(simulator: bool, directory: &str, piece: &str) -> Resul
         .join(format!("libexact_apple_{piece}.a")))
 }
 
-fn rust_archive_args(target: &str, catalogue: &str, package: &str) -> Vec<String> {
-    strings(&[
-        "rustc",
-        "--locked",
-        "-p",
-        package,
-        "--release",
-        "--lib",
-        "--target",
-        target,
-        "--crate-type",
-        "staticlib",
-        "--target-dir",
-        &format!("target/skelios/{catalogue}"),
-        "--config",
-        "apple/tool/release.toml",
-    ])
-}
-
-#[cfg(test)]
-#[test]
-fn both_sdk_catalogues_declare_fifty_archives() {
-    assert_eq!(archive_recipes(true).len(), 50, "simulator");
-    assert_eq!(archive_recipes(false).len(), 50, "device");
-}
-
-fn archive_recipes(simulator: bool) -> Vec<Vec<String>> {
-    let mut recipes = vectors::archive_recipes(simulator);
-    let target = catalogue::target(simulator);
-    let mut args = rust_archive_args(target, "rust", "exact-apple-session");
-    let mut typography_args = args.clone();
-    let directory = typography_args
-        .iter_mut()
-        .find(|arg| arg.as_str() == "target/skelios/rust")
-        .unwrap();
-    *directory = "target/skelios/rust-typography".into();
-    typography_args.extend(strings(&[
-        "--config",
-        "build.rustflags=['--cfg','exact_typography']",
-    ]));
-    let mut native_args = typography_args.clone();
-    *native_args
-        .iter_mut()
-        .find(|a| a.as_str() == "target/skelios/rust-typography")
-        .unwrap() = "target/skelios/rust-native".into();
-    *native_args.last_mut().unwrap() =
-        "build.rustflags=['--cfg','exact_typography','--cfg','exact_native']".into();
-    let mut admission_args = native_args.clone();
-    *admission_args
-        .iter_mut()
-        .find(|a| a.as_str() == "target/skelios/rust-native")
-        .unwrap() = "target/skelios/rust-admission".into();
-    *admission_args.last_mut().unwrap() =
-        "build.rustflags=['--cfg','exact_typography','--cfg','exact_native','--cfg','exact_scene_admission']".into();
-    for mut args in [native_args, admission_args] {
-        for package in [
-            "transport",
-            "session",
-            "images",
-            "inputs",
-            "image-reports",
-            "shown",
-            "images-shown",
-        ] {
-            args[3] = format!("exact-apple-{package}");
-            recipes.push(args.clone());
-        }
-    }
-    for package in [
-        "session",
-        "images",
-        "image-reports",
-        "shown",
-        "images-shown",
-    ] {
-        typography_args[3] = format!("exact-apple-{package}");
-        recipes.push(typography_args.clone());
-    }
-    for package in [
-        "images",
-        "inputs",
-        "transport",
-        "session",
-        "image-reports",
-        "shown",
-        "images-shown",
-    ] {
-        args[3] = format!("exact-apple-{package}");
-        recipes.push(args.clone());
-    }
-    recipes
-}
+include!("build/archive_recipes.rs");
 
 mod canvas;
 pub use canvas::typecheck_caltrain_canvas_inputs;
@@ -147,6 +56,8 @@ mod core_product;
 pub use core_product::{build_core, build_core_seed};
 mod images;
 mod origin;
+mod origin_product;
+pub use origin_product::build as build_origin_product;
 mod products;
 pub use products::{
     build, build_app, build_app_from, build_image_field_probe, build_resident, build_resident_from,
@@ -197,6 +108,13 @@ enum BuildAction<'a> {
     LinkWithLaunchAudit(&'a Path),
     /// Link the product with a session archive of its own (LLP 1190 C8).
     LinkOwn(core_product::Own),
+    LinkOrigin,
+    #[cfg(test)]
+    OriginLinkSeed {
+        origin: bool,
+        out: &'a Path,
+        edit: &'a origin_product_tests::LinkEdit<'a>,
+    },
     LinkImageFieldProbe,
     LinkScrollOnlyAutomationSeed,
     RecordSwift(&'a mut String),
@@ -244,6 +162,10 @@ fn build_at(
 ) -> Result<Option<Product>> {
     let compile_only = matches!(action, BuildAction::Compile);
     let mut own = core_product::Selected::of(&action);
+    let qualify_origin = matches!(action, BuildAction::LinkOrigin);
+    #[cfg(test)]
+    let qualify_origin =
+        qualify_origin || matches!(action, BuildAction::OriginLinkSeed { origin: true, .. });
     let unpublished = compile_only || options.reference || own.is_some();
     let app_dir = source
         .parent()
@@ -262,6 +184,7 @@ fn build_at(
         "release"
     };
     let mut standalone_drawers = Vec::new();
+    let mut origin = None;
     let compiled = if reference {
         None
     } else {
@@ -272,9 +195,14 @@ fn build_at(
             BuildAction::LinkOwn(core_product::Own::Core) => origin::Target::Core,
             _ => origin::Target::Standalone(app_dir, compile_only),
         };
-        let compiled = origin::compile(source, target, |e| {
-            Failure::finding(format!("app compilation refused: {e:?}"), &fix)
-        })?;
+        let (compiled, selected) =
+            origin::compile_for_build(source, target, qualify_origin, |e| {
+                Failure::finding(format!("app compilation refused: {e:?}"), &fix)
+            })?;
+        if qualify_origin && selected.is_none() {
+            return Err("origin qualification requires a collection envelope".into());
+        }
+        origin = selected;
         let bytes = compiled.0.encode();
         if !development {
             let sources = Interim::app_sources(&bytes)?;
@@ -341,7 +269,11 @@ fn build_at(
         _ => None,
     };
     let app = if reference { "reference" } else { app };
-    let archive_root = if unpublished || resident.is_some() || !standalone_drawers.is_empty() {
+    let archive_root = if unpublished
+        || origin.is_some()
+        || resident.is_some()
+        || !standalone_drawers.is_empty()
+    {
         root().join("target/skelios")
     } else if let Some(directory) = prepared {
         directory
@@ -360,13 +292,22 @@ fn build_at(
     let list_checks = (app == "apple-list-captured-inputs"
         || (development || simulator) && matches!(app, "apple-list" | "apple-list-loopback"))
         && resident.is_none();
-    let engine = own.suffix();
+    let engine = if origin.is_some() {
+        "-origin"
+    } else {
+        own.suffix()
+    };
     let name = format!("{platform}-{app}{engine}-{flavor}");
     let matrix = compile_only.then(|| product_directory("compile-only"));
     let out = resident
         .map(|(_, out, _)| out.to_path_buf())
         .or_else(|| matrix.as_ref().map(|root| root.join(&name)))
         .unwrap_or_else(|| product_directory(&name));
+    #[cfg(test)]
+    let out = match &action {
+        BuildAction::OriginLinkSeed { out, .. } => out.to_path_buf(),
+        _ => out,
+    };
     let swift_cache_root = matrix.as_deref().unwrap_or(&out);
     fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let bundle = out.join("Hello.app");
@@ -587,7 +528,11 @@ fn build_at(
         }
         typography |= crate::selection::typography(&plan) || native_hints;
         let every_row = resident.is_some() || (canvas && alerts && authored_inert);
-        let ((mut header, mut registry), router) = prebuilt::registry(every_row, &bytes)?;
+        let ((mut header, mut registry), router) = if let Some(origin) = &origin {
+            crate::selection::swift_origin_registry(&origin.envelope)?
+        } else {
+            prebuilt::registry(every_row, &bytes)?
+        };
         own.register(&plan, &mut header, &mut registry)?;
         navigation = router;
         appearance = canvas || colour_scopes || hover || crate::selection::appearance(&plan);
@@ -618,6 +563,11 @@ fn build_at(
         };
         reports = resident.is_some() || crate::selection::reports(&plan);
         scroll = resident.is_some() || crate::selection::native(&plan, "Scroll");
+        if origin.is_some() && !(text_styles && (scroll || reports)) {
+            return Err(
+                "origin qualification requires the captured styled scrolling constructor".into(),
+            );
+        }
         clock = resident.is_some() || crate::selection::clock(&plan);
         image_reports = companion && resident.is_none() && reports;
         selected_inputs = if canvas {
@@ -700,7 +650,7 @@ fn build_at(
                     .map(|n| root().join(format!("apple/swift/{n}.swift"))),
             );
         }
-        if resident.is_none() && selected_inputs.is_some() {
+        if resident.is_none() && selected_inputs.is_some() && origin.is_none() {
             let measure_type = if text_styles {
                 "ExactStyledMeasure"
             } else {
@@ -717,6 +667,7 @@ fn build_at(
         };
         match canvas_product {
             Some(canvas) => canvas.emit_clock(&mut header, &mut registry),
+            None if origin.is_some() => origin_product::unmounted(&mut header, &mut registry),
             None => {
                 registry += &swift_hooks::create_app_session(&create, measure, resident.is_some())
             }
@@ -1263,7 +1214,13 @@ fn build_at(
         } else {
             catalogue.into()
         };
-        let archive = own.archive(&out, options, &archive_root, (&catalogue, target, piece))?;
+        let archive = if let Some(origin) = &origin {
+            let archive = origin_product::archive(&out, target, &catalogue, piece)?;
+            origin_product::link(&mut args, &bundle, origin)?;
+            archive
+        } else {
+            own.archive(&out, options, &archive_root, (&catalogue, target, piece))?
+        };
         if !archive.is_file() {
             return Err(Failure::environment(format!(
                 "missing archive for {target}; run exact-apple-tool prebuild {platform}"
@@ -1315,6 +1272,10 @@ fn build_at(
     // dyld refuses to launch an executable without LC_UUID, on a phone and in the simulator.
     args.push(out.join("link.map").display().to_string());
     args.extend(["-o".into(), executable.display().to_string()]);
+    #[cfg(test)]
+    if let BuildAction::OriginLinkSeed { edit, .. } = &action {
+        edit(&mut args)?;
+    }
     run_swift(&args, &out)?;
     if let BuildAction::RecordSwift(selection) = action {
         *selection = prebuilt::swift_flag_selection(&args);
@@ -1445,3 +1406,6 @@ mod launch_link_tests;
 
 #[cfg(test)]
 mod origin_tests;
+
+#[cfg(test)]
+mod origin_product_tests;

@@ -846,6 +846,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-apple-origin"
+version = "0.1.0"
+dependencies = [
+ "exact-apple-session",
+ "exact-apple-shown",
+ "exact-collection-door",
+ "exact-engine-api",
+ "exact-engine-interim",
+ "exact-engine-origin",
+ "exact-origin-start",
+ "exact-plan",
+ "exact-runner",
+ "exact-store-file-host",
+ "getrandom 0.3.4",
+]
+
+[[package]]
 name = "exact-apple-session"
 version = "0.1.0"
 dependencies = [

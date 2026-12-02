@@ -218,18 +218,16 @@ fn archive(
         catalogue::target(options.simulator),
         generated.as_deref(),
     );
-    reported(&run("cargo", &args)?)
+    artifact_archive(&run("cargo", &args)?, "exact_apple_session")
         .ok_or_else(|| Failure::Internal("Cargo reported no session archive".into()))
 }
 
-/// The session's static library, where Cargo's own messages say it wrote it.
-fn reported(messages: &str) -> Option<PathBuf> {
+/// The chosen static library, where Cargo's own messages say it wrote it.
+pub(super) fn artifact_archive(messages: &str, library: &str) -> Option<PathBuf> {
     let archives = messages
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|row| {
-            row["reason"] == "compiler-artifact" && row["target"]["name"] == "exact_apple_session"
-        })
+        .filter(|row| row["reason"] == "compiler-artifact" && row["target"]["name"] == library)
         .filter_map(|row| {
             let files = row["filenames"].as_array()?;
             let archive = |path: &&str| Path::new(path).extension().is_some_and(|e| e == "a");
@@ -295,10 +293,13 @@ mod tests {
             artifact("exact_apple_session", "/t/libexact_apple_session.a"),
         ]
         .join("\n");
-        let archive = reported(&messages).unwrap();
+        let archive = artifact_archive(&messages, "exact_apple_session").unwrap();
         assert_eq!(archive, Path::new("/t/libexact_apple_session.a"));
         assert_eq!(
-            reported(&artifact("exact_kernel", "/t/libexact_kernel.a")),
+            artifact_archive(
+                &artifact("exact_kernel", "/t/libexact_kernel.a"),
+                "exact_apple_session"
+            ),
             None
         );
     }

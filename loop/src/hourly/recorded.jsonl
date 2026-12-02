@@ -1204,3 +1204,4 @@
 {"command":"cargo test --release --manifest-path game/physics/3d/Cargo.toml --test sweep the_pinned_swept_trace -- --ignored --nocapture","seconds":0.053,"build_seconds":3.203,"evidence":"apportioned"}
 {"command":"cargo test --release --manifest-path game/physics/2d/Cargo.toml --lib every_swept_response_has_a_distinct_publication_trace -- --ignored --nocapture","seconds":0.164,"build_seconds":14.916,"evidence":"apportioned"}
 {"command":"cargo test -p exact-store-sqlite --release --test schema_cost law:: -- --ignored --nocapture --test-threads=1 --skip timing:: --skip small_commit_elapsed","seconds":261.18,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-apple-origin","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}

@@ -6,6 +6,7 @@ members = [
     "apple/image-reports",
     "apple/vectors",
     "apple/inputs",
+    "apple/origin",
     "apple/shown",
     "apple/development",
     "apple/tool",

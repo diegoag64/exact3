@@ -8,7 +8,7 @@ const OPTIONS: Options = Options {
 };
 
 const STORE_LINK: &str =
-    "Apple admits the origin collection `notes`. This build cannot yet link the store that starts it.";
+    "Apple admits the origin collection `notes`. The store links. This build cannot yet open the window that shows it.";
 
 const ORIGIN: &str = r#"shape Note
   id: string
@@ -114,18 +114,48 @@ fn notebook_admits_its_origin_envelope_for_apple_selection() {
     else {
         panic!("Notebook must select a collection envelope");
     };
-    let selected = origin::Origin::select(
+    let (_, selected) = origin::Origin::select(
         &source,
         origin::Target::Standalone(&app, false),
         compiled,
         origin::declaration_range,
     )
     .unwrap();
-    assert_eq!(selected.app_id, contract::Manifest::read(&app).unwrap().id);
     assert_eq!(selected.declaration, "notes");
     let decoded = CollectionPlan::decode(&selected.envelope, Admission::Open).unwrap();
     assert_eq!(decoded.declaration().name, selected.declaration);
-    assert_eq!(decoded.plan().app_id, selected.app_id);
+    assert_eq!(
+        decoded.plan().app_id,
+        contract::Manifest::read(&app).unwrap().id
+    );
+}
+
+#[test]
+fn the_origin_registry_selects_geometry_used_only_by_a_write_argument() -> Result<()> {
+    let app = App::new(
+        "write-geometry",
+        include_str!("../../tests/origin/write-geometry.contract"),
+    );
+    let source = app.source();
+    let ((plan, _), selected) = origin::compile_for_build(
+        &source,
+        origin::Target::Standalone(&app.0, false),
+        true,
+        |error| error.to_string().into(),
+    )?;
+    let selected = selected.ok_or("the fixture must admit the origin collection")?;
+    let inner = plan.encode();
+    assert!(
+        Interim::required_links(&inner)?.runner.geometry.is_none(),
+        "the ordinary plan must not need geometry"
+    );
+    let ((header, swift), _) = crate::selection::swift_origin_registry(&selected.envelope)?;
+    assert!(
+        header.contains("void exact_links_geometry(void *);"),
+        "{header}"
+    );
+    assert!(swift.contains("exact_links_geometry(links)"), "{swift}");
+    Ok(())
 }
 
 #[test]
@@ -146,14 +176,14 @@ fn an_origin_refusal_keeps_its_sentence_when_the_location_compile_fails() {
     else {
         panic!("the fixture must select a collection envelope");
     };
-    let selected = origin::Origin::select(
+    let (_, selected) = origin::Origin::select(
         &source,
         origin::Target::Standalone(&app.0, false),
         compiled,
         |_, _| None,
     )
     .unwrap();
-    let error = selected.link_refusal(&source);
+    let error = selected.window_refusal(&source);
     assert_eq!(
         error.to_string(),
         format!("{}: {STORE_LINK}", source.display())

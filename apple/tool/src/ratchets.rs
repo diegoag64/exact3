@@ -8,6 +8,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+#[cfg(test)]
+pub(crate) mod recording;
+
 pub const EXECUTABLE_PAGE: u64 = 16 * 1024;
 pub const BUNDLE_PAGE: u64 = 4 * 1024;
 const COMPONENT_STEP: u64 = 4 * 1024;
@@ -107,11 +110,7 @@ fn parse_device_limits(text: &str) -> Result<BTreeMap<String, ProductLimit>> {
             .into_iter()
             .filter(|&(_, ceiling, step)| ceiling == 0 || ceiling % step != 0);
         let groups = limit.groups.iter().filter_map(|(group, &ceiling)| {
-            let step = if ceiling < LARGE_COMPONENT_MINIMUM {
-                SMALL_COMPONENT_STEP
-            } else {
-                COMPONENT_STEP
-            };
+            let step = component_step(ceiling);
             (ceiling % step != 0).then_some((group.as_str(), ceiling, step))
         });
         for (field, ceiling, step) in totals.chain(groups) {
@@ -124,6 +123,14 @@ fn parse_device_limits(text: &str) -> Result<BTreeMap<String, ProductLimit>> {
         Ok(recorded)
     } else {
         Err(failures.join("\n").into())
+    }
+}
+
+fn component_step(bytes: u64) -> u64 {
+    if bytes < LARGE_COMPONENT_MINIMUM {
+        SMALL_COMPONENT_STEP
+    } else {
+        COMPONENT_STEP
     }
 }
 
