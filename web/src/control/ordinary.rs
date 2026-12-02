@@ -71,34 +71,14 @@ impl Hooks {
         } else {
             String::new()
         };
-        let present = pick(
-            self.removable,
-            "if(!n.isConnected||!r.contains(n))return 'Dropped';",
-        );
-        let blocked = match (self.disabled, self.inert) {
-            (true, true) => {
-                "if(n.matches(':disabled,[inert],[inert] *'))return controlRepair(n),'Dropped';"
-            }
-            (true, false) => "if(n.matches(':disabled'))return controlRepair(n),'Dropped';",
-            (false, true) => "if(n.matches('[inert],[inert] *'))return controlRepair(n),'Dropped';",
-            (false, false) => "",
-        };
-        let door = if text_only {
-            format!("{present}{blocked}")
-        } else {
-            String::new()
-        };
-        let pending = pick(self.change, "&&!(n._offer&&!run)");
-        let finally_repair = if text_only && !self.removable {
-            String::new()
-        } else {
-            format!("if(r.contains(n){pending})")
-        };
+        let door = self.door(text_only);
+        let finally_repair =
+            self.present_repair(text_only, pick(self.change, "&&!(n._offer&&!run)"));
         #[rustfmt::skip]
         let events = self.readers.then(|| compact_parts(include_str!("events.js"), &[
                 ("retire", &format!("{offer}{end}")),
                 ("argument", if restore { ",run,snapshot" } else { pick(!text_only, ",run") }),
-                ("door", &format!("{}{}", pick(self.removable || !text_only, "if(n._retired)return 'Dropped';"), if text_only { &door } else { "if(!n._control)return run(e);if(!r.isConnected||!r.contains(n))return 'Dropped';if(n.matches(':disabled')||n.closest('[inert]'))return controlEnd(n),'Dropped';" })),
+                ("door", &door),
                 ("checked", pick(self.checked, "n.type==='checkbox'?{checked:n.checked}:")),
                 ("bounds", pick(self.range, ",step:n.step,min:n.min,max:n.max")),
                 ("input", &format!("{hold_in_run}{}", if text_only { "" } else if self.text { "const input=e.type==='input'||e.type==='compositionend';" } else { "const input=e.type==='input';" })),
@@ -284,14 +264,9 @@ impl Hooks {
         } else {
             "const p=controlRead(n);"
         };
-        // Every managed control has a reader, so none is repaired without a delivery.
-        let all_read = !self.unread && !self.unread_row;
+        let all_read = self.all_read();
+        let [order, queue, last] = self.return_order();
         let shown = if self.checked { "(p.checked??p.value)" } else { "p.value" };
-        let queue = if self.many {
-            "{const item=[n,p];if(n===active)last=item;else pending.push(item);}"
-        } else {
-            "pending.push([n,p]);"
-        };
         let read = if restore && all_read {
             format!("{bound}{observation}if({shown}!==({select}{range}n.model)){queue}")
         } else if restore {
@@ -308,7 +283,7 @@ impl Hooks {
                 self.change,
                 "if(n._change)controlRun(n,{type:'change',stopPropagation(){}},n._change,p);",
             );
-            format!("{}for(const [n,p] of pending){{{input}{change}}}", pick(self.many, "if(last)pending.push(last);"))
+            format!("{last}for(const [n,p] of pending){{{input}{change}}}")
         } else {
             String::new()
         };
@@ -323,7 +298,7 @@ impl Hooks {
             }),
             ("snapshot-start", &format!("{}{}", pick(early,
                 "if(adoption){controlRestored=new Map();return;}const snapshots=controlRestored;controlRestored=undefined;"),
-                if !restore { "" } else if self.many { "const active=document.activeElement,pending=[];let last;" } else { "const pending=[];" })),
+                pick(restore, order))),
             ("snapshot-repair", pick(!(restore && all_read), "controlRepair(n);")),
             ("snapshot-close", if early { "}addEventListener('pageshow',controlSnapshot);" } else { "});" }),
             ("snapshot-read", &read),
@@ -342,7 +317,7 @@ impl Hooks {
 
     #[rustfmt::skip]
     pub(super) fn ordinary_rows(&self, retire: &str, conditional: bool) -> RowHooks {
-        let control_drop = self.selected && self.removable;
+        let control_drop = self.retires();
         let retire = format!("{}{retire}", pick(control_drop, "controlDrop(node);"));
         let mut hooks = RowHooks { retire, control_drop, retired_events: self.retired_events, control_dispatch: self.event_dispatch(), ..RowHooks::default() };
         let textarea = pick(self.textarea, "if(name==='value'&&row.tag==='textarea'){if(fresh)node.defaultValue=value;continue;}");

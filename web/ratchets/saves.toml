@@ -18,11 +18,11 @@
 # Failure settlement returns the reply's original verdict.
 # The title field is bound and read, so the page links the single control writer in place of
 # the row text writer (LLP 1172.011.000 §7): document and script +3038 raw, +840 / +872 Brotli.
-# +1217 raw for the observation and delivery code selected for this publication.
-raw = 35375
-# +453 brotli for the observation and delivery code selected for this publication.
-brotli = 8500
-# +1200 script for the observation and delivery code selected for this publication.
-script = 32257
-# +395 script_brotli for the observation and delivery code selected for this publication.
-script_brotli = 8035
+# The page is admitted to ordered early input (LLP 1172.011.000 §9). Its one field cannot leave,
+# close or go unread, so the writer links none of those parts, and the counts are the page
+# without the recorder plus the observation and delivery code selected for this publication:
+# +1354 raw and +442 Brotli document bytes, +1337 raw and +381 Brotli script bytes.
+raw = 34646
+brotli = 8290
+script = 31528
+script_brotli = 7818

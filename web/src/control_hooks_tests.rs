@@ -151,10 +151,13 @@ fn single_line_writer_follows_managed_controls() {
     }
 }
 
-/// Every part of the writer only one fact a page's fields declare can reach, by the fact that
-/// selects it (LLP 1172.011.000 §7), as a text field's writer prints it. A part another fact
-/// respells lists each spelling.
-const GATED: [(&str, &[&[&str]]); 6] = [
+/// A writer's parts only one fact a page's fields declare can reach, by the fact that selects
+/// it (LLP 1172.011.000 §7), as a text field's writer prints it. A part another fact or another
+/// carrier respells lists each spelling.
+type Gated = [(&'static str, &'static [&'static [&'static str]])];
+
+/// The reference writer's parts, which a page outside admission takes.
+const REFERENCE: &Gated = &[
     (
         "removable",
         &[
@@ -193,14 +196,137 @@ const GATED: [(&str, &[&[&str]]); 6] = [
     ),
 ];
 
+/// The admitted writer's carriers (LLP 1172.011.000 §9), by what each respells.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Carrier {
+    /// Single-line fields read at `input`, found by query: saves's page.
+    Line,
+    /// The same writer where the page's one field is addressed by its node.
+    Node,
+    /// A multi-line field: the shared carrier, which holds a focused draft.
+    Multi,
+    /// A single-line field read at `input` and at `change`: the shared carrier, which settles
+    /// an offer. Its door carries every node's press and is whole, as is the door of a writer
+    /// that also delivers to a discrete control; such a writer spells the rest as `Multi` does.
+    Offer,
+    /// The offer carrier where the change reader's field binds no value. No admitted plan has
+    /// one (a read field that binds nothing is outside admission), so the hooks are set by hand.
+    Unbound,
+}
+use Carrier::{Line, Multi, Node, Offer, Unbound};
+
+/// One rendering of a carrier: whether a press is recorded beside its edits, so the recorder
+/// samples and the drain delivers, and whether its history return is the startup snapshot.
+#[derive(Clone, Copy, Debug)]
+struct Render {
+    carrier: Carrier,
+    press: bool,
+    startup: bool,
+}
+
+fn line(r: Render) -> bool {
+    matches!(r.carrier, Line | Node)
+}
+
+fn shared(r: Render) -> bool {
+    !line(r)
+}
+
+/// The startup snapshot, which the shared carrier also links as its only history return.
+fn snapshot(r: Render) -> bool {
+    shared(r) || r.startup
+}
+
+/// One site a fact gates: the facts that select it, its text, and the renderings that carry it.
+type Site = (&'static [&'static str], &'static str, fn(Render) -> bool);
+
+const REMOVABLE: &[&str] = &["removable"];
+const DISABLED: &[&str] = &["disabled"];
+const INERT: &[&str] = &["inert"];
+const CLOSED: &[&str] = &["disabled", "inert"];
+const UNREAD: &[&str] = &["unread_row"];
+const MANY: &[&str] = &["many"];
+
+/// Every site of the admitted writer, its recorder and its drain that a fact gates, once for
+/// each spelling a carrier gives it. A site two facts select is listed under both.
+#[rustfmt::skip]
+const ADMITTED: &[Site] = &[
+    // Retirement, and the guards that ask whether a field has left the page.
+    (REMOVABLE, "controlDrop(node);", |_| true),
+    (REMOVABLE, "controlDrop(child);", |_| true),
+    (REMOVABLE, "function controlDrop(", |_| true),
+    (REMOVABLE, "if(n._retired||!r.isConnected||!r.contains(n))return 'Dropped';", line),
+    (REMOVABLE, "if(n._retired)return 'Dropped';if(!n.isConnected||!r.contains(n))return 'Dropped';", |r| r.carrier == Multi),
+    (REMOVABLE, "finally{if(!n._retired)controlRepair(n);}", line),
+    (REMOVABLE, "if(r.contains(n))controlRepair(n);", |r| r.carrier == Multi),
+    (REMOVABLE, "n._hold=false;if(!n._retired)controlRepair(n);}", line),
+    (REMOVABLE, "if(!n.composing||n._retired)return;", line),
+    (REMOVABLE, "compositionstart',()=>{if(n._retired||!r.contains(n))return;", |r| matches!(r.carrier, Multi | Unbound)),
+    (REMOVABLE, "if(n._retired||!r.contains(n)){n.composing=false;", |r| matches!(r.carrier, Multi | Unbound)),
+    (REMOVABLE, "compositionstart',()=>{if(!controlLive(n))return;", |r| r.carrier == Offer),
+    (REMOVABLE, "if(!controlLive(n)){n.composing=false;", |r| r.carrier == Offer),
+    (REMOVABLE, "function controlLive(n){", |r| r.carrier == Offer),
+    (REMOVABLE, "function controlRelease(n){if(!n._hold||n._retired||!r.contains(n))return;", |r| r.carrier == Multi),
+    (REMOVABLE, "function controlRelease(n){if(n._hold&&controlLive(n)){", |r| r.carrier == Offer),
+    (REMOVABLE, "function controlRelease(n){if(n._hold&&!n._retired&&r.contains(n)){", |r| r.carrier == Unbound),
+    (REMOVABLE, "if(n._offer&&!n._retired&&r.contains(n))controlEnd(n);", |r| matches!(r.carrier, Offer | Unbound)),
+    // The closed door, adoption's closed test, and the sample's.
+    (DISABLED, "if(n.matches(':disabled'))return controlRepair(n),'Dropped';", |r| line(r) || r.carrier == Multi),
+    (DISABLED, ",disabled=n.matches(':disabled');", |r| r.carrier == Line),
+    (DISABLED, "const disabled=n.matches(':disabled'),cold=", shared),
+    (DISABLED, "if(!n.matches(':disabled'))readers.set(", |r| r.carrier == Node && r.press),
+    (INERT, "if(n.matches('[inert],[inert] *'))return controlRepair(n),'Dropped';", |r| line(r) || r.carrier == Multi),
+    (INERT, ",disabled=n.matches('[inert],[inert] *');", |r| r.carrier == Line),
+    (INERT, "const disabled=n.matches('[inert],[inert] *'),cold=", shared),
+    (INERT, "if(!n.matches('[inert],[inert] *'))readers.set(", |r| r.carrier == Node && r.press),
+    (CLOSED, "p.value===n.defaultValue||disabled;", |r| r.carrier != Node),
+    (CLOSED, "if(!disabled)readers.set(", |r| r.carrier != Node && r.press),
+    // The tests that a control has a reader: the door, adoption, the sample, the returns.
+    (UNREAD, "if(!run)return 'Dropped';", line),
+    (UNREAD, "if(!n._input)controlRepair(n);else ", |r| r.carrier == Line),
+    (UNREAD, "const cold=!read||", |r| r.carrier == Line),
+    (UNREAD, "if(read)readers.set(", |r| line(r) && r.press),
+    (UNREAD, ",reader=n._input||n._change;", shared),
+    (UNREAD, "held=!cold&&reader&&", shared),
+    (UNREAD, "if(cold||!reader){", shared),
+    (UNREAD, "if(reader)readers.set(", |r| shared(r) && r.press),
+    (UNREAD, "if(n._input||n._change){", snapshot),
+    (UNREAD, "continue;}controlRepair(n);}", snapshot),
+    // The focused field last: the recorder's sample, the drain, activation, each history return.
+    (MANY, "const active=document.activeElement;let last;", |r| r.press),
+    (MANY, "if(n===active)last=n;else edit(n);", |r| r.press),
+    (MANY, "if(last)edit(last);", |r| r.press),
+    (MANY, "[...staged].sort(([a],[b])=>(a===focus)-(b===focus))", |r| r.press),
+    (MANY, "items.sort(([a],[b])=>!!a._hold-!!b._hold)", |r| r.carrier != Node && !r.press),
+    (MANY, "const active=document.activeElement,rows=[];", |r| r.carrier == Line),
+    (MANY, "rows.push([n,p]);", |r| r.carrier == Line),
+    (MANY, "rows.sort(([a],[b])=>(a===active)-(b===active))", |r| r.carrier == Line),
+    (MANY, "const active=document.activeElement,pending=[];let last;", snapshot),
+    (MANY, "if(n===active)last=item;else pending.push(item);", snapshot),
+    (MANY, "if(last)pending.push(last);", snapshot),
+];
+
+/// The table's sites a script links, in any carrier's spelling.
+fn linked(script: &str) -> Vec<&'static str> {
+    let sites = ADMITTED.iter().filter(|site| script.contains(site.1));
+    sites.map(|site| site.1).collect()
+}
+
+/// The sites a fact forced true selects in one rendering.
+fn selects(fact: &str, render: Render) -> Vec<&'static str> {
+    let sites = ADMITTED.iter();
+    let sites = sites.filter(|(facts, _, on)| facts.contains(&fact) && on(render));
+    sites.map(|site| site.1).collect()
+}
+
 /// Whether a script links a part in any of its spellings.
 fn links(script: &str, part: &[&str]) -> bool {
     part.iter().any(|spelling| script.contains(spelling))
 }
 
 /// The facts some of whose parts a script links.
-fn gated(script: &str) -> Vec<&'static str> {
-    GATED
+fn gated(table: &Gated, script: &str) -> Vec<&'static str> {
+    table
         .iter()
         .filter(|(_, parts)| parts.iter().any(|part| links(script, part)))
         .map(|(fact, _)| *fact)
@@ -208,8 +334,8 @@ fn gated(script: &str) -> Vec<&'static str> {
 }
 
 /// A fact's parts a script does not link, by their first spelling.
-fn missing(fact: &str, script: &str) -> Vec<&'static str> {
-    let (_, parts) = GATED.iter().find(|(name, _)| *name == fact).unwrap();
+fn missing(table: &Gated, fact: &str, script: &str) -> Vec<&'static str> {
+    let (_, parts) = table.iter().find(|(name, _)| *name == fact).unwrap();
     parts
         .iter()
         .filter(|part| !links(script, part))
@@ -234,65 +360,262 @@ fn fixture(name: &str) -> (String, exact_plan::Plan) {
     (html, contract::compile(&source).unwrap())
 }
 
-/// saves has one field, never removed, disabled or made inert, and read by `input`. The
-/// reference writer, which a page outside admission takes, links none of the gated parts for
-/// its plan. Each seed forces one fact true on saves's own plan, and the same check finds every
-/// one of that fact's parts, and no other fact's, in the writer the hooks then render. saves
-/// itself is admitted to ordered early input (LLP 1172.011.000 §9): the admitted writer is not
-/// cut by these facts, and its page links retirement and the closed field's door.
-#[test]
-fn seeded_saves_links_no_part_its_field_cannot_reach() {
-    let (html, compiled) = fixture("saves");
-    assert_eq!(gated(&html), ["removable", "disabled", "inert"]);
-    let plan = Plan::new(&compiled);
-    let reference = || {
-        let mut hooks = Hooks::for_plan(&plan, &plan, false, false);
-        assert!(!hooks.ordinary, "saves is admitted");
-        hooks.ordinary = true;
-        hooks
+/// What a page outside admission links for its controls under `hooks`: the reference writer,
+/// its history return and its rows.
+fn writer(hooks: &Hooks) -> String {
+    let rows = hooks.rows("", false);
+    [
+        hooks.activation().unwrap(),
+        hooks.bootstrap(true, false).unwrap(),
+        rows.listeners.clone(),
+        rows.remove(),
+        rows.drop_child().to_owned(),
+    ]
+    .concat()
+}
+
+/// The hooks of an admitted page in one rendering, as its publication sets them.
+fn admitted(plan: &Plan, render: Render) -> Hooks {
+    let mut hooks = Hooks::for_plan(plan, plan, false, false);
+    assert!(!hooks.ordinary, "the page is admitted");
+    (hooks.presses, hooks.cold_ime) = (render.press, true);
+    let carrier = match render.carrier {
+        Node => {
+            hooks.text_node = Some(0);
+            Line
+        }
+        Unbound => {
+            hooks.bound_change = false;
+            Offer
+        }
+        carrier => carrier,
     };
-    let writer = |hooks: &Hooks| {
-        let rows = hooks.rows("", false);
-        [
-            hooks.activation().unwrap(),
-            hooks.bootstrap(true, false).unwrap(),
-            rows.listeners.clone(),
-            rows.remove(),
-            rows.drop_child().to_owned(),
-        ]
-        .concat()
+    let read = match (hooks.input_text(), hooks.single_line()) {
+        (true, _) => Line,
+        (false, true) => Offer,
+        (false, false) => Multi,
     };
-    assert_eq!(gated(&writer(&reference())), Vec::<&str>::new());
-    let seeds: [(&str, fn(&mut Hooks)); 6] = [
-        ("removable", |hooks| hooks.removable = true),
-        ("disabled", |hooks| hooks.disabled = true),
-        ("inert", |hooks| hooks.inert = true),
-        ("change", |hooks| hooks.change = true),
-        ("unread_row", |hooks| hooks.unread_row = true),
-        ("many", |hooks| hooks.many = true),
-    ];
-    for (fact, force) in seeds {
-        let mut hooks = reference();
+    assert_eq!(
+        read, carrier,
+        "the plan takes the carrier it is rendered as"
+    );
+    hooks
+}
+
+/// What an admitted page of `plan` links for its controls in one rendering: the recorder and
+/// the drain, the writer, its history return and its rows, which all take the same facts.
+fn admitted_writer(plan: &Plan, hooks: &Hooks, render: Render) -> String {
+    let rows = hooks.rows("", false);
+    let mut recorder = String::new();
+    let mut cold = ColdControls::default();
+    (cold.press, cold.reader) = (render.press, true);
+    cold.cut(plan, hooks);
+    cold_doors(&mut recorder, cold, &[], true, false);
+    [
+        recorder,
+        cold.activation(),
+        hooks.activation().unwrap(),
+        hooks.bootstrap(render.startup, false).unwrap(),
+        rows.listeners.clone(),
+        rows.remove(),
+        rows.drop_child().to_owned(),
+    ]
+    .concat()
+}
+
+const SEEDS: [(&str, fn(&mut Hooks)); 6] = [
+    ("removable", |hooks| hooks.removable = true),
+    ("disabled", |hooks| hooks.disabled = true),
+    ("inert", |hooks| hooks.inert = true),
+    ("change", |hooks| hooks.change = true),
+    ("unread_row", |hooks| hooks.unread_row = true),
+    ("many", |hooks| hooks.many = true),
+];
+
+/// With no fact forced the reference writer links none of the table's parts. Each seed forces
+/// one of the table's facts true, and the same check finds every one of that fact's parts, and
+/// no other fact's, in the writer the hooks then render.
+fn seeded(table: &Gated, hooks: impl Fn() -> Hooks) {
+    assert_eq!(gated(table, &writer(&hooks())), Vec::<&str>::new());
+    for (fact, force) in SEEDS {
+        let mut hooks = hooks();
         force(&mut hooks);
         let script = writer(&hooks);
         assert_eq!(
-            missing(fact, &script),
+            missing(table, fact, &script),
             Vec::<&str>::new(),
             "{fact} forced true"
         );
         assert_eq!(
-            gated(&script),
+            gated(table, &script),
             [fact],
             "{fact} forced true links no other fact's part"
         );
     }
+}
+
+/// One carrier of the admitted writer, in each rendering. With no fact forced it links no site
+/// of the table. Each fact forced true links every site the table gives it in that rendering
+/// and no other. Then the seeds, in the unsafe direction: each of those sites' text is taken out
+/// of the emitted writer in turn, and the same check no longer finds it. Returns the count of
+/// seeds, each refused.
+fn seeded_carrier(plan: &Plan, carrier: Carrier) -> usize {
+    let mut refused = 0;
+    for (press, startup) in [(true, true), (true, false), (false, true), (false, false)] {
+        // The one node's history return is never the startup snapshot.
+        if carrier == Node && startup {
+            continue;
+        }
+        let render = Render {
+            carrier,
+            press,
+            startup,
+        };
+        let plain = admitted_writer(plan, &admitted(plan, render), render);
+        assert_eq!(linked(&plain), Vec::<&str>::new(), "{render:?}");
+        for (fact, force) in SEEDS {
+            let selected = selects(fact, render);
+            if selected.is_empty() {
+                continue;
+            }
+            let mut hooks = admitted(plan, render);
+            force(&mut hooks);
+            let script = admitted_writer(plan, &hooks, render);
+            assert_eq!(linked(&script), selected, "{fact} forced true, {render:?}");
+            for site in &selected {
+                let cut = script.replace(site, "");
+                let rest: Vec<_> = selected.iter().filter(|s| *s != site).copied().collect();
+                assert_eq!(linked(&cut), rest, "{fact} without {site:?}, {render:?}");
+                assert_ne!(
+                    linked(&cut),
+                    selected,
+                    "{fact} without {site:?}, {render:?}"
+                );
+                refused += 1;
+            }
+        }
+    }
+    refused
+}
+
+/// saves has one field, never removed, disabled or made inert, and read by `input`. Its page
+/// links none of the gated parts. Each seed forces one fact true on saves's own plan, and the
+/// same check finds every one of that fact's parts, and no other fact's, in the writer the
+/// hooks then render: saves's own, which is the admitted writer (LLP 1172.011.000 §9) in each
+/// rendering of its carrier, and the reference writer a page outside admission takes.
+#[test]
+fn seeded_saves_links_no_part_its_field_cannot_reach() {
+    let (html, compiled) = fixture("saves");
+    assert_eq!(linked(&html), Vec::<&str>::new());
+    assert_eq!(gated(REFERENCE, &html), Vec::<&str>::new());
+    let plan = Plan::new(&compiled);
+    // The seeds in the unsafe direction, each refused: a site taken out of each rendering.
+    assert_eq!([Line, Node].map(|c| seeded_carrier(&plan, c)), [102, 27]);
+    let reference = || {
+        let mut hooks = Hooks::for_plan(&plan, &plan, false, false);
+        hooks.ordinary = true;
+        hooks
+    };
+    seeded(REFERENCE, reference);
     // With `change` also true, the finally-repair keeps an awaited offer: its second spelling.
     let mut hooks = reference();
     (hooks.removable, hooks.change) = (true, true);
     let script = writer(&hooks);
     assert!(script.contains("if(r.contains(n)&&!(n._offer&&!run))controlRepair(n);"));
-    assert_eq!(missing("removable", &script), Vec::<&str>::new());
-    assert_eq!(gated(&script), ["removable", "change"]);
+    assert_eq!(missing(REFERENCE, "removable", &script), Vec::<&str>::new());
+    assert_eq!(gated(REFERENCE, &script), ["removable", "change"]);
+}
+
+/// The admitted writer's shared carrier, whose sites the same facts select: a multi-line field,
+/// and a single-line field read at `input` and at `change`. Each page links none of them, and
+/// each seed links its fact's and no other's.
+#[test]
+fn seeded_shared_carrier_links_no_part_its_field_cannot_reach() {
+    let state = "  state draft = \"A\"\n  state sent = \"\"\n";
+    let actions = "  action edit(v: string)\n    draft = v\n  action send\n    sent = draft\n";
+    let send = "      button press=send\n        text \"Send\"\n      text sent\n";
+    let mut refused = vec![];
+    for (field, carriers) in [
+        ("textarea value=draft input=edit", &[Multi][..]),
+        (
+            "input value=draft input=edit change=edit",
+            &[Offer, Unbound],
+        ),
+    ] {
+        let view = format!("      {field} aria-label=\"Draft\"\n{send}");
+        let (html, _) = published(state, actions, &view);
+        assert!(html.contains("function controlAdopt("), "{html}");
+        assert_eq!(linked(&html), Vec::<&str>::new());
+        let source = format!("component App\n{state}{actions}  view\n    column\n{view}");
+        let compiled = contract::compile(&source).unwrap();
+        let plan = Plan::new(&compiled);
+        refused.extend(carriers.iter().map(|c| seeded_carrier(&plan, *c)));
+    }
+    // The seeds in the unsafe direction, each refused, by carrier.
+    assert_eq!(refused, [104, 96, 92]);
+}
+
+/// The selector of the recorder's text sample in a page's markup.
+fn sampled(html: &str) -> &str {
+    let (_, rest) = html
+        .split_once("const sample=except=>{")
+        .expect("the page has an ordered recorder");
+    let (_, rest) = rest.split_once("r.querySelectorAll('").unwrap();
+    rest.split_once("')").unwrap().0
+}
+
+/// The recorder's text sample names a checkbox or a range to exclude, and a multi-line field to
+/// include, exactly where the plan has such an element (LLP 1172.011.000 §9). A recorder built
+/// without the cut samples every kind of field in order, and only a routed one hands its sample
+/// to activation.
+#[test]
+fn recorder_samples_the_kinds_of_field_its_plan_has() {
+    let state =
+        "  state draft = \"A\"\n  state note = \"B\"\n  state on = false\n  state level = 5\n  state pick = \"a\"\n  state sent = \"\"\n";
+    let actions = "  action edit(v: string)\n    draft = v\n  action write(v: string)\n    note = v\n  action flip(v: bool)\n    on = v\n  action slide(v: number)\n    level = v\n  action choose(v: string)\n    pick = v\n  action send\n    sent = draft\n";
+    let send = "      button press=send\n        text \"Send\"\n      text sent\n";
+    let line = "      input value=draft input=edit aria-label=\"Draft\"\n";
+    let area = "      textarea value=note input=write aria-label=\"Note\"\n";
+    let checkbox = "      input type=\"checkbox\" checked=on input=flip aria-label=\"On\"\n";
+    let range =
+        "      input type=\"range\" value=level min=0 max=9 input=slide aria-label=\"Level\"\n";
+    let select = "      select value=pick input=choose aria-label=\"Pick\"\n        option \"A\" value=\"a\"\n        option \"B\" value=\"b\"\n";
+    const NOT_TEXT: &str = "input:not([type=checkbox],[type=range])";
+    for (fields, selector) in [
+        (vec![line], "input".to_owned()),
+        (vec![line, select], "input".to_owned()),
+        (vec![area], "input,textarea".to_owned()),
+        (vec![line, area], "input,textarea".to_owned()),
+        (vec![line, checkbox], NOT_TEXT.to_owned()),
+        (vec![line, range], NOT_TEXT.to_owned()),
+        (vec![area, checkbox], format!("{NOT_TEXT},textarea")),
+        (
+            vec![line, area, range, select],
+            format!("{NOT_TEXT},textarea"),
+        ),
+    ] {
+        let view = format!("{}{send}", fields.concat());
+        let (html, _) = published(state, actions, &view);
+        let source = format!("component App\n{state}{actions}  view\n    column\n{view}");
+        let plan = contract::compile(&source).unwrap();
+        assert!(!admission::outside(&Plan::new(&plan)), "{view}");
+        assert_eq!(sampled(&html), selector, "{view}");
+        assert!(!html.contains("r._sample?.()"), "no router, no handoff");
+    }
+    // The default is the uncut recorder: every term, and the focused field last.
+    let mut cold = ColdControls::default();
+    (cold.press, cold.reader) = (true, true);
+    let mut uncut = String::new();
+    cold_doors(&mut uncut, cold, &[], true, false);
+    assert_eq!(sampled(&uncut), format!("{NOT_TEXT},textarea"));
+    assert!(
+        uncut.contains("if(n===active)last=n;else edit(n);"),
+        "{uncut}"
+    );
+    let handoff = "r._sample?.();let acts=new Map();";
+    assert!(!cold.activation().contains(handoff));
+    cold.routed = true;
+    assert!(cold.activation().contains(handoff));
 }
 
 /// The binding graph is selected by a control only the row patcher writes, or by a component's

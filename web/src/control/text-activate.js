@@ -1,10 +1,8 @@
 function textSync(nodes){
-  const active=document.activeElement,rows=[];
+  /*control.order*/
   for(const n of nodes)if(n._control/*control.bound*/){
     const p=controlRead(n);/*control.consumed*/
-    if(p.value!==n.model/*control.held*/)rows.push([n,p]);
+    if(p.value!==n.model/*control.held*/)/*control.queue*/
   }
-  for(const [n,p]of rows.sort(([a],[b])=>(a===active)-(b===active))){
-    /*control.repair*/controlRun(n,{},n._input,p);
-  }
+  /*control.deliver*/
 }

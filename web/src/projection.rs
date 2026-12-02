@@ -411,6 +411,10 @@ fn project_plan<'p>(
             mounted_reader: page.cold.mounted_reader,
             ..Default::default()
         };
+    } else {
+        let fragment = context.census.fragment.is_some();
+        let facts = crate::control::Hooks::for_plan(plan, plan, false, fragment);
+        page.cold.cut(plan, &facts);
     }
     if live {
         let (ink, unreachable) = props::destructive::live(plan, runner);

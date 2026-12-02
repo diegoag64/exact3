@@ -462,6 +462,7 @@ grow = [
   [4, "Only the field activation holds listens for its release, a fragment's controls are removable, and the graph is selected where the route commit reads a row's blur; this change adds 4 to 42079 counted lines."],
   [55, "A dialog page ships the transaction's popover stack only where a popover can be open (a popover prop, or a fragment's host); the helper and the turn hooks are written as parts the fact selects; this change adds 55 to 45040 counted lines."],
   [18, "A route change blurs a focused field that listens for blur whatever its row carries: the commit reads what the listener's attachment writes (the listener table's blur entry, or a mark where rows carry one handler), and no longer selects the binding graph; this change adds 18 to 42097 counted lines."],
+  [156, "An admitted page links the parts of its control writer, recorder and drain its structure can reach: the five facts and what each selects are one module the admitted and the reference writer read, and each part of the admitted writer's two carriers is selected by its fact; this change adds 156 to 45196 counted lines."],
   [417, "A release build reports why a literal build-rendered route kept its script: the static proof returns its first refusal as a reason, the reasons are settled after the documents are final, and a URL read names its field; no published byte moves; this change adds 417 to 44985 counted lines."],
 ]
 

@@ -78,19 +78,20 @@ fn window_mode_script_bytes() {
             };
             let delta = dynamic.1 as isize - literal.1 as isize;
             println!("window script fixture={kind} development={development} literal={literal:?} dynamic={dynamic:?} brotli_delta={delta}");
-            // A linked button records each checkbox change before its handler attaches, and
-            // keeps the list of the fields its gesture reads (+41 and +29 Brotli bytes). The
-            // literal page has no press beside its checkbox, so it is outside admission and
-            // links only the writer parts its structure can reach; the dynamic page is
-            // admitted, and its writer is not cut by those facts (+97 and +112).
+            // The dynamic page's button is a press beside its checkbox, so the page is admitted
+            // (LLP 1172.011.000 §9): it records each checkbox change and each press made before
+            // its handlers attach, and delivers them in order. The literal page has no press,
+            // is outside admission and links no recorder. The same facts of their structure cut
+            // both pages' writers, so the allowance is the recorder, the drain and the bound
+            // delivery alone: 524 and 502 Brotli bytes, read from the pages.
             let limit = if development {
                 20
             } else if kind == "static" {
                 257
             } else if kind == "controls" {
-                620
+                524
             } else {
-                602
+                502
             };
             if !accepts(delta, limit) {
                 failures.push((kind, development, "script", delta, limit));
@@ -101,7 +102,7 @@ fn window_mode_script_bytes() {
             let document_limit = if !development && kind == "static" {
                 271
             } else if !development && kind == "changing-pin" {
-                616
+                505
             } else {
                 limit
             };

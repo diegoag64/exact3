@@ -3,7 +3,7 @@ function controlAdopt(n,value,shape){
   n.model=value;
   const p=controlRead(n),queue=run=>/*control.queue*/;
   /*control.discrete*/
-  const disabled=n.matches(':disabled,[inert],[inert] *'),cold=p.value===n.defaultValue||disabled/*control.reader*/;
+  const /*control.disabled*/cold=p.value===n.defaultValue/*control.or-disabled*//*control.reader*/;
   const held=!cold&&/*control.held-reader*/n===document.activeElement;
   /*control.capture*/
   const deliver=(refused,p)=>{

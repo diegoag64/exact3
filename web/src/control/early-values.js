@@ -5,11 +5,10 @@ const edit=n=>{
   seen.set(n,v);q.push([n,v]);
 };
 const sample=except=>{
-  const active=document.activeElement;
-  let last;
-  for(const n of r.querySelectorAll('input:not([type=checkbox],[type=range]),textarea')){
+  /*control.order*/
+  for(const n of r.querySelectorAll('/*control.fields*/')){
     if(n===except)continue;
-    if(n===active)last=n;else edit(n);
+    /*control.visit*/
   }
-  if(last)edit(last);
+  /*control.last*/
 };

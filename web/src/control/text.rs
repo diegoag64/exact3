@@ -1,6 +1,6 @@
 //! Single-line controls share the offered-change path when a change is awaited.
 //! An input reader can settle directly against its last published string.
-use super::{compact_parts, owned, pick, Hooks, RowHooks};
+use super::{compact_parts, facts::tested, owned, pick, Hooks, RowHooks};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Reader {
@@ -45,8 +45,10 @@ impl Hooks {
         self.fresh_only = fresh;
     }
 
+    /// Whether a removed row retires its controls here: where the event retirement does not
+    /// already mark them.
     pub(crate) fn drops_controls(&self) -> bool {
-        self.selected && !(self.input_text() && self.retired_events)
+        self.retires() && !(self.input_text() && self.retired_events)
     }
 
     pub(super) fn text_activation(&self, adopting: bool) -> Result<String, String> {
@@ -67,9 +69,26 @@ impl Hooks {
             "if(n._hold&&e){if(document.hidden)return 'Dropped';n._hold=false;if(e.isComposing)n.composing=true;}",
         );
         let plain = pick(self.general_events, "if(!n._control)return run(e);");
+        let all_read = self.all_read();
+        // A press on any node shares this door where the field has an event besides `input`,
+        // so the door then stays whole: a button can leave a page whose field cannot.
+        let shared = self.general_events;
+        let left = "n._retired||!r.isConnected||!r.contains(n)";
+        let gone = [
+            (!all_read || shared, "!run"),
+            (self.removable || shared, left),
+        ];
+        let gone = tested(&gone, "||", "return 'Dropped';");
+        let live = pick(self.removable, "if(!n._retired)");
+        let closed = self.closed();
+        let open = closed.map_or_else(String::new, |closed| format!("!n.matches('{closed}')"));
         let mut runtime = compact_parts(
             include_str!("text.js"),
             &[
+                ("gone", &gone),
+                ("blocked", &self.blocked()),
+                ("live", live),
+                ("retired", pick(self.removable, "||n._retired")),
                 ("replay", pick(self.presses, "!n._replay&&")),
                 (
                     "repaint",
@@ -105,14 +124,13 @@ impl Hooks {
                 ("release", release),
             ],
         )?;
-        let all_read = matches!(
-            self.reader,
-            Some(Reader::Multi(_) | Reader::Either(_) | Reader::Single)
-        );
+        // A field enters the ordered replay when it has a reader and can act.
+        let sampled = tested(&[(!all_read, "read"), (closed.is_some(), &open)], "&&", "");
         if early && adopting {
             runtime.extend(
                 include_str!("text-adopt.js")
                     .replace("/*control.accepted*/", self.accepted_input())
+                    .replace("/*control.live*/", live)
                     .lines()
                     .map(str::trim),
             );
@@ -132,37 +150,72 @@ impl Hooks {
                         "guard",
                         pick(self.unbound_text, "if(early||n.model!==undefined)"),
                     ),
-                    ("samples", pick(early && self.presses, "if(early){const read=n._input;if(read&&!n.matches(':disabled,[inert],[inert] *'))readers.set(n,{p,run:(refused,p)=>textEarly(n,p,read,refused)});}")),
+                    (
+                        "samples",
+                        &if early && self.presses {
+                            format!("if(early){{const read=n._input;{sampled}readers.set(n,{{p,run:(refused,p)=>textEarly(n,p,read,refused)}});}}")
+                        } else {
+                            String::new()
+                        },
+                    ),
                     ("deliver", deliver),
                 ],
             )?;
             return Ok(owned(&(runtime + &sync)).into_owned());
         }
+        let deliver = format!(
+            "{}controlRun(n,{{}},n._input,p);",
+            pick(!all_read, "if(!n._input)controlRepair(n);else ")
+        );
+        // With more than one field the focused one is delivered last.
+        let (order, queue, deliver) = if self.many {
+            (
+                "const active=document.activeElement,rows=[];",
+                "rows.push([n,p]);".to_owned(),
+                format!("for(const [n,p]of rows.sort(([a],[b])=>(a===active)-(b===active))){{{deliver}}}"),
+            )
+        } else if all_read {
+            ("", deliver, String::new())
+        } else {
+            ("", format!("{{{deliver}}}"), String::new())
+        };
         let history = compact_parts(
             include_str!("text-activate.js"),
             &[
+                ("order", order),
                 ("bound", pick(self.unbound_text, "&&n.model!==undefined")),
                 ("held", pick(early, "&&p.value!==n._hold?.value")),
                 (
                     "consumed",
                     pick(early && self.routed, super::CONSUMED_RESTORATION),
                 ),
-                (
-                    "repair",
-                    pick(!all_read, "if(!n._input)controlRepair(n);else "),
-                ),
+                ("queue", &queue),
+                ("deliver", &deliver),
             ],
         )?;
         let mut script = runtime + &history;
         if early && adopting {
             let absent = pick(!all_read, "!read||");
             let remember = self.remember_restoration();
-            let samples = pick(self.presses, "if(read&&!disabled)readers.set(n,{p,run:(refused,p)=>textEarly(n,p,read,refused)});");
+            // A field that cannot act is adopted as untouched, where the page can close one.
+            let disabled = closed.map_or_else(String::new, |closed| {
+                format!(",disabled=n.matches('{closed}')")
+            });
+            let or_disabled = pick(closed.is_some(), "||disabled");
+            let sampled = [(!all_read, "read"), (closed.is_some(), "!disabled")];
+            let sampled = tested(&sampled, "&&", "");
+            let samples = if self.presses {
+                format!(
+                    "{sampled}readers.set(n,{{p,run:(refused,p)=>textEarly(n,p,read,refused)}});"
+                )
+            } else {
+                String::new()
+            };
             let queue = self.stage();
             let (list, drain) = self.local_queue();
             script.push_str(&format!(
-                "{list}function controlAdopt(n,value){{n.model=value;const p=controlRead(n),read=n._input,disabled=n.matches(':disabled,[inert],[inert] *');{samples}if(p.value===value){{if(n.composing)n._heard=value;return;}}\
-                 const cold={absent}p.value===n.defaultValue||disabled;\
+                "{list}function controlAdopt(n,value){{n.model=value;const p=controlRead(n),read=n._input{disabled};{samples}if(p.value===value){{if(n.composing)n._heard=value;return;}}\
+                 const cold={absent}p.value===n.defaultValue{or_disabled};\
                  if(!cold){{{remember}if(n===document.activeElement)textHold(n,p);}}\
                  const run=refused=>{{if(cold)controlRepair(n);else textEarly(n,p,read,refused);}};{queue};}}{drain}"
             ));

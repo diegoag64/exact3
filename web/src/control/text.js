@@ -4,13 +4,13 @@ function controlRepair(n){
 }
 function controlPublish(n,value){/*control.work*/n.model=value;controlRepair(n);}
 function controlRun(n,e,run,p){
-  if(!run||n._retired||!r.isConnected||!r.contains(n))return 'Dropped';
+  /*control.gone*/
   /*control.plain*/
-  if(n.matches(':disabled,[inert],[inert] *'))return controlRepair(n),'Dropped';
+  /*control.blocked*/
   /*control.resume*/
   /*control.heard*/
   try{return run(p?{target:p,stopPropagation:()=>e?.stopPropagation?.()}:e)}
-  finally{if(!n._retired)controlRepair(n);}
+  finally{/*control.live*/controlRepair(n);}
 }
 function controlEditor(n){
   /*control.ime*/
@@ -22,7 +22,7 @@ function controlEditor(n){
   };
   n.addEventListener('compositionstart',()=>{n.composing=true;/*control.start*/n._heard=/*control.initial*/;});
   function finish(e){
-    if(!n.composing||n._retired)return;
+    if(!n.composing/*control.retired*/)return;
     /*control.end*/const value=n.value;if(n._input&&n._heard!==value)controlRun(n,e,n._input,{value});
     n.composing=false;controlRepair(n);n._heard=n.value;
   }

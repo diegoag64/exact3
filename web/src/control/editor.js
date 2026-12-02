@@ -3,12 +3,12 @@ function controlEditor(n){
   if(n._editor)return;n._editor=true;
   /*control.editor-input*/
   n.addEventListener('compositionstart',()=>{
-    if(/*control.gone-start*/)return;
+    /*control.start-live*/
     n.composing=true;/*control.hold-start*//*control.prior*/
   });
   function finish(e){
     if(!n.composing)return;
-    if(/*control.gone-end*/){n.composing=false;/*control.clear-prior*/return;}
+    /*control.end-live*/
     /*control.hold-end*//*control.commit*/
     n.composing=false;
     /*control.debt*//*control.settle*//*control.end-mark*/

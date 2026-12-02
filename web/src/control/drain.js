@@ -3,7 +3,7 @@ function drain(refused){
   const log=r._log||[];
   /*control.clear*/
   const focus=document.activeElement;
-  const jobs=new Map([...staged].sort(([a],[b])=>(a===focus)-(b===focus)));
+  const jobs=new Map(/*control.staged*/);
   function queueEdit(n,row,entry){
     jobs.delete(n);
     row.last=entry;

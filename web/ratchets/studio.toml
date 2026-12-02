@@ -20,9 +20,10 @@
 # The colour field is bound and read, so the page links the single control writer in place
 # of the row text writer (LLP 1172.011.000 §7): document and script +3028 raw, +818 / +832 Brotli.
 # The page's one editor and its buttons are plain, so the page is admitted to ordered early
-# input: the root observation script and its bound delivery at activation add 1217 raw and
-# 456 Brotli bytes to the document, and 1200 raw and 446 Brotli bytes to its scripts.
-raw = 37817
-brotli = 9012
-script = 36623
-script_brotli = 8740
+# input (LLP 1172.011.000 §9). The editor cannot leave, close or go unread, so the writer links
+# none of those parts: the root observation script and its bound delivery at activation add
+# 1354 raw and 409 Brotli bytes to the document, and 1337 raw and 414 Brotli bytes to its scripts.
+raw = 37088
+brotli = 8801
+script = 35894
+script_brotli = 8530
