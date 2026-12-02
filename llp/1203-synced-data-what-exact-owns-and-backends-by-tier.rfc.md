@@ -1,7 +1,7 @@
 # LLP 1203: Synced data: what Exact owns, backends by tier, and the seams for an external backend
 
 **Type:** RFC
-**Status:** Draft, 2026-11-29. D1 is decided. D2 to D5 are proposed: their code is on branch `lane/llp-1197-tiers-and-schema`, where this document was drafted as LLP 1198, and none of it is on `main`.
+**Status:** Draft, 2026-11-29. D1 is decided. D2 to D5 are proposed, and none of their code is on `main`.
 **Systems:** `store/collection-api`, `store/collection`, `sync/`, `contract/cli/`, `grants/`, `apple/`, `web/`, `explore/fault-api/`, `session/verify/api/`
 **Related:** LLP 1172.009 (E10, E15), LLP 1172.026 (data at full speed), LLP 1172.026.004 (the byte store), LLP 1172.026.005 (§3, §4 and §13: the collection port), LLP 1172.026.006 (the first collection an app reaches), LLP 1177.010, LLP 1200 (one store on the device), LLP 1201 (a verification spine)
 

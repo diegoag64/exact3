@@ -34,7 +34,7 @@ This RFC proposes how the seam closes, in steps that each pay alone, and the rea
 - **D5. Rows are read by shape without text.** The backend keeps its own at-rest form and gives the host a reader by declared shape.
 - **D6. The JavaScript engine of LLP 1189 fits without being needed.** §7 states what holds for it and what is asked of it.
 
-What a first draft of this RFC got wrong, and two blind reviews and a reading corrected: the host cannot own every commit, because a device commits before external effects; a snapshot install is a replica-sized transaction until the device's protocol is changed; a list is not a function of the keys in its range; and a gate that compares the layer with the device's shipped storage also measures a durability change and a schema change.
+What a first draft of this RFC got wrong: the host cannot own every commit, because a device commits before external effects; a snapshot install is a replica-sized transaction until the device's protocol is changed; a list is not a function of the keys in its range; and a gate that compares the layer with the device's shipped storage also measures a durability change and a schema change.
 
 ## 1. What two stores cost
 
