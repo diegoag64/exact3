@@ -58,8 +58,9 @@ pub struct LaunchRow<S = String> {
 pub struct LaunchSet<S = String> {
     /// The rows.
     pub rows: Vec<LaunchRow<S>>,
-    /// Each resource that derives no row, and why.
-    pub refused: Vec<(S, &'static str)>,
+    /// Each resource that derives no row, why, and its gate when the gate was decided and
+    /// something else refused, so a host can answer whether a route reads it at start.
+    pub refused: Vec<(S, &'static str, Option<Launch>)>,
     /// The cost law's count: resources visited, instructions read, term nodes built,
     /// declared sources' names, headers and Forma tokens' names read, and rows built.
     pub visits: [u32; 7],
@@ -156,7 +157,7 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
         plan: &'p Plan,
         lookup: impl FnOnce(&mut Reads<'p>) -> L,
     ) -> Self {
-        let (mut rows, mut refused, mut over) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut rows, mut refused, mut over) = (Vec::<LaunchRow<S>>::new(), vec![], vec![]);
         let mut reads = Reads {
             plan,
             visits: [0; 7],
@@ -173,6 +174,13 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
             reads.visits[0] += 1;
             let name = plan.str(r.name);
             let fetch = lookup.source(&mut reads, plan.str(r.source));
+            // The gate is read first, so that a refusal keeps it; `read` bounds both.
+            let limit = [reads.visits[1] + 1024, reads.visits[2] + 256];
+            // A resource with no `when` is gated on `true`, a node of its row.
+            reads.visits[2] += u32::from(r.gate.len == 0);
+            let gate = (r.gate.iter().next()).map_or(Ok(Launch::Literal(Value::Bool(true))), |g| {
+                decided(plan.arg(g).expr, (&mut reads, &mut lookup, limit))
+            });
             let why = match fetch {
                 _ if !r.each.is_empty() || placeholder => "not a root resource",
                 _ if r.initial.len > 0 => "answered at build",
@@ -187,12 +195,12 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
                     (parts, _) if parts.iter().any(|(_, v)| v.contains('{')) => {
                         "a templated header"
                     }
-                    (parts, lookup) => match read(r, (&mut reads, lookup)) {
+                    (parts, lookup) => match read(r, &gate, (&mut reads, lookup, limit)) {
                         Err(why) => why,
                         // The ninth row discards the set; none is built past it.
-                        Ok(_) if rows.len() == LAUNCH_ROWS || !over.is_empty() => {
-                            over.extend(rows.drain(..).map(|row: LaunchRow<S>| row.resource));
-                            over.push(name.into());
+                        Ok((gate, _)) if rows.len() == LAUNCH_ROWS || !over.is_empty() => {
+                            over.extend(rows.drain(..).map(|w| (w.resource, w.gate)));
+                            over.push((name.into(), gate));
                             continue;
                         }
                         Ok((gate, args)) => {
@@ -219,9 +227,12 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
                     },
                 },
             };
-            refused.push((name.into(), why));
+            refused.push((name.into(), why, gate.ok()));
         }
-        refused.extend(over.into_iter().map(|n| (n, "over the launch set's cap")));
+        refused.extend(
+            over.into_iter()
+                .map(|(n, g)| (n, "over the launch set's cap", Some(g))),
+        );
         let visits = reads.visits;
         Self {
             rows,
@@ -231,26 +242,17 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
     }
 }
 
-/// A root resource's gate and arguments as what the launch URL decides.
+/// A root resource's arguments as what the launch URL decides, beside its gate, within the
+/// resource's `limit`: so a fork per branch stays linear in its code, and a local read twice
+/// per application cannot double its term past 256 nodes.
 fn read<'p, L: Lookup<'p>>(
     r: &crate::ResourcesRow,
-    (reads, lookup): (&mut Reads<'p>, &mut L),
+    gate: &Result<Launch, &'static str>,
+    (reads, lookup, limit): (&mut Reads<'p>, &mut L, [u32; 2]),
 ) -> Result<(Launch, Vec<Launch>), &'static str> {
-    // Each resource's reading is bounded, so a fork per branch stays linear in its code, and
-    // a local read twice per application cannot double its term past 256 nodes.
-    let (plan, limit) = (reads.plan, [reads.visits[1] + 1024, reads.visits[2] + 256]);
-    // A resource with no `when` is gated on `true`, a node of its row.
-    built(&mut reads.visits, limit, u32::from(r.gate.len == 0))?;
-    let mut read = |code| match body(code, 0, vec![], vec![], (reads, &mut *lookup, limit))? {
-        Abs::Term(t) => Ok(t),
-        _ => Err("computed"),
-    };
-    let gate = match r.gate.iter().next() {
-        Some(g) => read(plan.arg(g).expr)?,
-        None => Launch::Literal(Value::Bool(true)),
-    };
+    let gate = gate.clone()?;
     let args = (r.args.iter())
-        .map(|a| read(plan.arg(a).expr))
+        .map(|a| decided(reads.plan.arg(a).expr, (reads, &mut *lookup, limit)))
         .collect::<Result<Vec<_>, _>>()?;
     // An argument names a value, or chooses between two of one kind.
     fn named(a: &Launch) -> Result<(), &'static str> {
@@ -264,6 +266,17 @@ fn read<'p, L: Lookup<'p>>(
     match gate {
         Launch::Literal(Value::Bool(false)) => Err("never asked at launch"),
         _ => args.iter().try_for_each(named).map(|_| (gate, args)),
+    }
+}
+
+/// What the launch URL decides of `code`.
+fn decided<'p, L: Lookup<'p>>(
+    code: crate::Code,
+    at: (&mut Reads<'p>, &mut L, [u32; 2]),
+) -> Result<Launch, &'static str> {
+    match body(code, 0, vec![], vec![], at)? {
+        Abs::Term(t) => Ok(t),
+        _ => Err("computed"),
     }
 }
 

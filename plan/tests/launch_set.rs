@@ -95,7 +95,11 @@ fn notes(extra: impl FnOnce(&mut PlanBuilder, SlotsId)) -> Plan {
 /// `refused`, each with its reason.
 fn holds(set: &Set, rows: &[&str], refused: &[(&str, &str)]) -> Result<(), String> {
     let names: Vec<_> = set.rows.iter().map(|r| r.resource.as_str()).collect();
-    let why: Vec<_> = set.refused.iter().map(|(n, w)| (n.as_str(), *w)).collect();
+    let why: Vec<_> = set
+        .refused
+        .iter()
+        .map(|(n, w, _)| (n.as_str(), *w))
+        .collect();
     if names != rows || why != refused {
         return Err(format!("rows {names:?}, refused {why:?}"));
     }
@@ -187,6 +191,87 @@ fn a_state_gate_derives_no_row_and_the_seed_is_refused() {
     assert!(holds(&set, &["list", "detail"], &refused).is_err());
 }
 
+/// Each refused resource's reason and the gate it keeps.
+fn kept(set: &Set) -> Vec<(&str, &str, Option<&Launch>)> {
+    (set.refused.iter())
+        .map(|(n, why, gate)| (n.as_str(), *why, gate.as_ref()))
+        .collect()
+}
+
+/// A resource refused for its argument, for its method or for a source another resource asks
+/// keeps the gate it was read with, so a host can tell a route where it is never asked; one
+/// refused for its gate keeps none. The seed is the set a derivation that dropped a decided
+/// gate would hold.
+#[test]
+fn a_refused_resource_keeps_a_gate_it_decided() {
+    let plan = notes(|b, nav| {
+        let string = b.primitive(TypeKind::String);
+        let init = b.constant(&Value::str(""));
+        let pick = b.slot("pick", string, init);
+        let (state, at_note) = (Asm::new(), Asm::new());
+        let mut a = state;
+        a.load_slot(pick);
+        let state = b.code(a);
+        let mut a = at_note;
+        let note = b.str("note");
+        a.load_slot(nav).call(Stdlib::Top).field(1).str(note);
+        a.simple(Opcode::Eq);
+        let at_note = b.code(a);
+        let origin = "https://x.example";
+        for name in ["picked", "flagged"] {
+            let source = b.source(name, &[string], string);
+            let url = format!("{origin}/{name}/{{p}}");
+            b.fetch(source, "GET", &url, origin, &["p"], &[], "", "", "");
+        }
+        let gated = [
+            ("picked", "picked", state, at_note),
+            ("renamed", "rename", state, at_note),
+            ("shared", "allNotes", state, at_note),
+            ("flagged", "flagged", state, state),
+        ];
+        for (name, source, arg, gate) in gated {
+            let r = b.resource(name, source, &[arg], string, None);
+            b.set_resource_gate(r, gate);
+        }
+    });
+    let note = Launch::Eq(Box::new(Launch::RouteName), Box::new(text("note")));
+    let shared = "another resource asks its source";
+    let expected = [
+        ("list", shared, Some(&literal(Value::Bool(true)))),
+        ("picked", "reads state", Some(&note)),
+        ("renamed", "not a GET", Some(&note)),
+        ("shared", shared, Some(&note)),
+        ("flagged", "reads state", None),
+    ];
+    let mut set = Set::derive(&plan);
+    assert_eq!(kept(&set), expected);
+    set.refused[1].2 = None;
+    assert_ne!(kept(&set), expected, "the seed: a dropped gate");
+}
+
+/// A refused resource's gate is read within the 256-node bound of a row: past it, it keeps
+/// none, and its nodes are charged up to the first past. The seed is a kept gate past it.
+#[test]
+fn a_refused_resource_keeps_no_gate_past_the_bound() {
+    let within = |set: &Set| {
+        (set.refused.iter())
+            .flat_map(|(_, _, gate)| gate)
+            .all(|gate| size(gate) <= 256 && size(gate) <= set.visits[2])
+    };
+    // 3 + 3 * 85 = 258 nodes, over: none kept, counted to the step past (a `!=` makes two).
+    let set = Set::derive(&chain("PATCH", 0, 85));
+    assert_eq!(kept(&set), [("r", "not a GET", None)], "{:?}", set.visits);
+    assert_eq!(set.visits[2], 258);
+    // 4 + 3 * 84 = 256 nodes, at the bound: kept, and charged.
+    let mut set = Set::derive(&chain("PATCH", 1, 84));
+    assert_eq!(set.visits[2], 256);
+    assert!(within(&set));
+    let gate = set.refused[0].2.take().unwrap();
+    assert_eq!(size(&gate), 256);
+    set.refused[0].2 = Some(Launch::Not(Box::new(gate)));
+    assert!(!within(&set), "the seed: a kept gate past the bound");
+}
+
 /// The row a declared `else source(args)` compiles to is asked only while nothing answers its
 /// resource: it derives no row.
 #[test]
@@ -204,7 +289,7 @@ fn a_placeholder_row_derives_no_row() {
         ("shown#else", "not a root resource"),
     ];
     let mut set = Set::derive(&plan);
-    set.refused.sort();
+    set.refused.sort_by_key(|(n, w, _)| (n.clone(), *w));
     let mut expected = refused.to_vec();
     expected.sort();
     holds(&set, &[], &expected).unwrap();
@@ -328,7 +413,11 @@ fn lawful(derive: fn(&Plan) -> Set, plan: fn(usize) -> Plan) -> Result<(), Strin
 
 /// Every count at `n` rows is `n` times its count at one.
 fn linear(plan: fn(usize) -> Plan) -> Result<(), String> {
-    let (one, eight) = (Set::derive(&plan(1)), Set::derive(&plan(8)));
+    linear_by(Set::derive, plan)
+}
+
+fn linear_by(derive: fn(&Plan) -> Set, plan: fn(usize) -> Plan) -> Result<(), String> {
+    let (one, eight) = (derive(&plan(1)), derive(&plan(8)));
     match (one.rows.len(), eight.rows.len()) {
         (1, 8) if eight.visits == one.visits.map(|c| 8 * c) => Ok(()),
         _ => Err(format!("at 1: {:?}, at 8: {:?}", one.visits, eight.visits)),
@@ -338,6 +427,16 @@ fn linear(plan: fn(usize) -> Plan) -> Result<(), String> {
 /// [`flat`], each resource gated as Notes' detail is, on the route name, and asking with a
 /// path parameter.
 fn flat_gated(n: usize) -> Plan {
+    gated_rows(n, false)
+}
+
+/// [`flat_gated`], and beside each row a `PATCH` with its gate and argument, which the set
+/// refuses keeping the gate.
+fn flat_refused(n: usize) -> Plan {
+    gated_rows(n, true)
+}
+
+fn gated_rows(n: usize, patched: bool) -> Plan {
     let mut b = PlanBuilder::new(0, 1);
     let string = b.primitive(TypeKind::String);
     let unit = b.constant(&Value::Unit);
@@ -373,6 +472,15 @@ fn flat_gated(n: usize) -> Plan {
             .simple(Opcode::Eq);
         let gate = b.code(a);
         b.set_resource_gate(r, gate);
+        if patched {
+            let name = format!("p{i}");
+            let source = b.source(&name, &[string], string);
+            let url = format!("https://x.example/{i}/{{id}}");
+            let origin = "https://x.example";
+            b.fetch(source, "PATCH", &url, origin, &["id"], &[], "json", "", "");
+            let r = b.resource(&name, &name, &[arg], string, None);
+            b.set_resource_gate(r, gate);
+        }
     }
     b.finish().unwrap()
 }
@@ -486,15 +594,39 @@ fn unindexed(seed: [bool; 3]) -> impl Fn(&Plan) -> Set {
 
 #[test]
 fn deriving_is_within_its_law_and_each_unindexed_seed_is_refused() {
-    // Each selection: gated on the route with a parameter argument; gated on a query
-    // parameter with a branch argument; ungated with none on a plan with no router; one
-    // source asked by every resource; string arguments and tokens.
-    for plan in [flat_gated, flat_queried, flat, shared, tokened] {
+    // Each selection: gated on the route with a parameter argument; the same beside as many
+    // refused resources, each keeping its gate; gated on a query parameter with a branch
+    // argument; ungated with none on a plan with no router; one source asked by every
+    // resource; string arguments and tokens.
+    for plan in [
+        flat_gated,
+        flat_refused,
+        flat_queried,
+        flat,
+        shared,
+        tokened,
+    ] {
         lawful(Set::derive, plan).unwrap();
     }
-    for plan in [flat_gated, flat_queried, flat, tokened] {
+    for plan in [flat_gated, flat_refused, flat_queried, flat, tokened] {
         linear(plan).unwrap();
     }
+    let set = Set::derive(&flat_refused(8));
+    assert!(set
+        .refused
+        .iter()
+        .all(|(_, why, gate)| *why == "not a GET" && gate.is_some()));
+    // The seed: each refused resource's gate read again for every refused resource, which
+    // stays under the bound at 8 and is refused as a ratio.
+    let again = |plan: &Plan| {
+        let mut set = Set::derive(plan);
+        for _ in 0..set.refused.len() {
+            set.visits[1] += Set::derive(plan).visits[1] / 2;
+        }
+        set
+    };
+    lawful(again, flat_refused).unwrap();
+    assert!(linear_by(again, flat_refused).is_err());
     // Each seed is refused on its own count, and on no other.
     let seeds: [(fn(&Plan) -> Set, fn(usize) -> Plan, &str); 3] = [
         (
@@ -531,6 +663,11 @@ fn deriving_is_within_its_law_and_each_unindexed_seed_is_refused() {
 
 /// A plan whose one root `GET` is gated on the code `gate` writes, given the router slot.
 fn gated(gate: impl FnOnce(&mut Asm, &mut PlanBuilder, SlotsId)) -> Plan {
+    gated_by("GET", gate)
+}
+
+/// [`gated`], its source asked by `method`.
+fn gated_by(method: &str, gate: impl FnOnce(&mut Asm, &mut PlanBuilder, SlotsId)) -> Plan {
     let mut b = PlanBuilder::new(0, 1);
     let string = b.primitive(TypeKind::String);
     let unit = b.constant(&Value::Unit);
@@ -543,7 +680,7 @@ fn gated(gate: impl FnOnce(&mut Asm, &mut PlanBuilder, SlotsId)) -> Plan {
     let gate = b.code(a);
     let source = b.source("s", &[], string);
     let origin = "https://x.example";
-    b.fetch(source, "GET", origin, origin, &[], &[], "", "", "");
+    b.fetch(source, method, origin, origin, &[], &[], "", "", "");
     let r = b.resource("r", "s", &[], string, None);
     b.set_resource_gate(r, gate);
     b.finish().unwrap()
@@ -561,8 +698,8 @@ fn size(t: &Launch) -> u32 {
 
 /// `top(nav).name == "home"`, negated `nots` times, then `!= false` `n` times,
 /// left-associative.
-fn chain(nots: usize, n: usize) -> Plan {
-    gated(|a, b, nav| {
+fn chain(method: &str, nots: usize, n: usize) -> Plan {
+    gated_by(method, |a, b, nav| {
         let home = b.str("home");
         a.load_slot(nav).call(Stdlib::Top).field(1).str(home);
         a.simple(Opcode::Eq);
@@ -579,12 +716,12 @@ fn chain(nots: usize, n: usize) -> Plan {
 fn every_term_node_is_charged_where_it_is_made() {
     // 3 + 3 * 85 = 258 nodes, and 5 + 3 * 84 = 257, one over the bound, derive no row.
     for (nots, n) in [(0, 85), (2, 84)] {
-        let set = Set::derive(&chain(nots, n));
-        let why = [("r".to_string(), "too large a term")];
+        let set = Set::derive(&chain("GET", nots, n));
+        let why = [("r".to_string(), "too large a term", None)];
         assert_eq!(set.refused, why, "{nots} {n}: {:?}", set.visits);
     }
     // 4 + 3 * 84 = 256 nodes, at the bound, derives its row, and costs its size.
-    let set = Set::derive(&chain(1, 84));
+    let set = Set::derive(&chain("GET", 1, 84));
     assert_eq!((size(&set.rows[0].gate), set.visits[2]), (256, 256));
     // A branch the launch URL decides costs its `If` and both ways.
     let set = Set::derive(&gated(|a, b, nav| {
@@ -625,7 +762,12 @@ fn every_term_node_is_charged_where_it_is_made() {
     let sizes = size(&row.gate) + size(&row.args[0].1);
     assert_eq!((sizes, set.visits[2]), (256, 256));
     let set = Set::derive(&ungated(1));
-    let why = [("r".to_string(), "too large a term")];
+    // Refused for its argument, it keeps its gate.
+    let why = [(
+        "r".to_string(),
+        "too large a term",
+        Some(literal(Value::Bool(true))),
+    )];
     assert_eq!(set.refused, why, "{:?} {:?}", set.visits, set.rows);
 }
 
@@ -656,7 +798,7 @@ fn a_set_over_its_cap_stops_at_the_ninth_row() {
     let over = set
         .refused
         .iter()
-        .filter(|(_, why)| *why == "over the launch set's cap");
+        .filter(|(_, why, gate)| *why == "over the launch set's cap" && gate.is_some());
     assert_eq!((set.rows.len(), over.count()), (0, 1024));
     assert_eq!(set.visits[6], LAUNCH_ROWS as u32, "{:?}", set.visits);
 }

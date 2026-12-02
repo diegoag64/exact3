@@ -51,11 +51,20 @@ fn delivery_startup_publications() {
         "      link href=\"/arrivals/8\" testId=\"replace-request\"\n        text \"New arrival\"\n{other}",
     ))]);
     let referrer = edit(&pending, &[(loaded, "resource loaded = inventory()")]);
+    let never = edit(
+        &pending,
+        &[(loaded, "resource loaded = inventory() when false")],
+    );
     let arguments = edit(&pending, &[
         ("source inventory()", "source inventory(id: string)"),
         ("delivery.example/inventory", "delivery.example/inventory/{id}"),
         (loaded, "resource loaded = inventory(marks == 0 ? \"original\" : \"replacement\") when atCatalogue"),
     ]);
+    // The seed: the same page, its gate one the launch set cannot read, so it keeps none.
+    let unread = edit(
+        &arguments,
+        &[("when atCatalogue", "when atCatalogue and marks >= 0")],
+    );
     let mutation = edit(
         &pending,
         &[
@@ -240,6 +249,8 @@ fn delivery_startup_publications() {
         ("gate-small", gate_small),
         ("replace", replace),
         ("arguments", arguments),
+        ("arguments-unread", unread),
+        ("never", never),
         ("mutation", mutation),
         ("referrer", referrer),
         ("inputs", inputs),
@@ -259,9 +270,41 @@ fn delivery_startup_publications() {
             include_str!("../../apps/web-fixture/delivery-turn/startup/app.json"),
         )
         .unwrap();
+        let kept = tempfile::tempdir().unwrap();
         let out = std::env::var_os(output).map(|dir| PathBuf::from(dir).join(name));
-        publish_to(app.path(), out);
+        let out = out.unwrap_or_else(|| kept.path().into());
+        publish_to(app.path(), Some(out.clone()));
+        match name {
+            "arguments" => read_at_catalogue(&out).unwrap(),
+            "arguments-unread" => assert!(read_at_catalogue(&out).is_err(), "the seed"),
+            "never" => read_at_start(&out, [false; 3]).unwrap(),
+            _ => {}
+        }
     }
+}
+
+/// `arguments` asks `loaded` (refused for its argument, which reads state) only at the
+/// catalogue: its gate, kept by the launch set, is false elsewhere, so a large page there
+/// does not wait for it at start, and publishes no startup boundary (`routeOpen`).
+fn read_at_catalogue(out: &Path) -> Result<(), String> {
+    read_at_start(out, [true, false, false])
+}
+
+/// `never` asks `loaded` on no page (`when false`, the set's refusal keeping that gate), so
+/// no page of it waits for a read at start.
+fn read_at_start(out: &Path, startup: [bool; 3]) -> Result<(), String> {
+    let pages = ["index.html", "other/index.html", "404.html"]
+        .into_iter()
+        .zip(startup);
+    for mode in ["release", "development"] {
+        for (page, startup) in pages.clone() {
+            let html = std::fs::read_to_string(out.join(mode).join(page)).unwrap();
+            if html.contains("function routeOpen(") != startup {
+                return Err(format!("{mode}/{page}: startup boundary {}", !startup));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn edit(source: &str, changes: &[(&str, &str)]) -> String {

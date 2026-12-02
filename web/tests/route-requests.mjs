@@ -453,20 +453,21 @@ async function regression(browser, origin, profile, mode, kind) {
     } else if (kind.startsWith('shared')) {
       const count = Number(kind.slice('shared'.length));
       const paths = Array.from({length:count}, (_, index) => '/api/item/' + (index ? 'blue-' + index : '7'));
+      const shown = paths.map((_, index) => field('shared-' + index));
       await presented(page, paths.map((path, index) =>
-        `${field('shared-' + index)} === ${JSON.stringify(path.slice(5) + '#1')}`).join(' && '));
+        `${shown[index]}?.startsWith(${JSON.stringify(path.slice(5) + '#')})`).join(' && '));
       assertStarts(received, paths);
-      assert.equal(html.split(origin + '/api/item/{id}').length - 1, 1, 'one formatter for the shared source');
+      assert.ok(!html.includes('data-exact-route-requests'), 'a source two resources ask has no launch row');
       const early = await page.evaluate(`(() => {
         const render = performance.getEntriesByName('render-entry')[0].startTime;
         return performance.getEntriesByType('resource')
           .filter(entry => entry.name.includes('/api/item/') && entry.startTime < render).length;
       })()`);
-      assert.equal(early, count, 'every resource of the shared source starts early once');
+      assert.equal(early, 0, 'no resource of the shared source is asked by the document');
+      assert.equal(dataRequests(page).length, count, 'the engine asks each resource of the shared source once');
       const work = await page.evaluate('document.body.routeRequestWork ?? null');
-      assert.deepEqual(work, mode === 'development'
-        ? {prepared:count, starts:count, probes:count, promoted:count, retired:0} : null,
-      'startup formats, starts and promotes each resource once');
+      assert.equal(work, null, 'no launch work runs');
+      assert.deepEqual(await page.evaluate(`[${shown}]`), paths.map(path => path.slice(5) + '#1'), 'the page shows each first answer');
       console.error(`WORK ${mode}/${kind} ${JSON.stringify({early, work, elapsedMs:performance.now()-began})}`);
       return;
     } else if (kind.endsWith('preparation')) {
@@ -474,13 +475,22 @@ async function regression(browser, origin, profile, mode, kind) {
       assert.equal(await page.evaluate("navigation.currentEntry.getState()?.router ?? null"), null,
         'the refused turn writes no router record');
       assert.equal(await page.evaluate(field('first')), '', 'the refused turn publishes no reply');
-      assert.deepEqual(received, [], 'an argument refusal leaves every GET at the browser');
-      assert.equal(dataRequests(page).length, 0, 'no transport starts before all arguments prepare');
+      const sent = dataRequests(page).map(row => new URL(row.request.url).pathname);
+      assert.ok(sent.every(path => path === '/api/item/7') && sent.length <= 1,
+        `only the derived row leaves, at most once, and the refused row never (${sent})`);
+      assert.ok(received.every(path => path === '/api/item/7'), 'the refused argument sends nothing');
+      assert.deepEqual(await page.evaluate('document.body.routeRequestWork ?? null'), mode === 'development'
+        ? {prepared:1, starts:1, probes:0, promoted:0, retired:1} : null, 'the refused open adopts nothing and retires the flight');
+      received = [];
+      responseCounts.clear();
       await page.send('Page.navigate', {url:origin + launchPath});
-      await presented(page, `${field('first')} === 'item/7#1' && ${field('second')} === 'extra/7:blue#1'`);
-      const timing = await page.evaluate(`performance.getEntriesByName(location.origin + '/api/item/7')[0].startTime <
-        performance.getEntriesByName('render-entry')[0].startTime`);
-      assert.equal(timing, kind === 'preparation', 'only a batch that can be prepared early starts early');
+      await presented(page, `${field('first')} === 'item/7#1' && ${field('second')}?.startsWith('extra/7:blue#')`);
+      const timing = await page.evaluate(`['/api/item/7','/api/extra/7'].map(path => performance.getEntriesByName(location.origin +
+        path + (path.endsWith('extra/7') ? '?q=blue' : ''))[0].startTime < performance.getEntriesByName('render-entry')[0].startTime)`);
+      assert.deepEqual(timing, [true, false], 'the derived row starts early and the engine asks the refused one');
+      for (const path of ['/api/item/7', '/api/extra/7?q=blue'])
+        assert.equal(received.filter(key => key === path).length, 1, `${path} is asked once`);
+      assert.equal(await page.evaluate(field('second')), 'extra/7:blue#1', 'the page shows the first answer');
       return;
     } else if (kind.endsWith('-field')) {
       await presented(page, `${field('first')} === 'item/7#1'`);
@@ -571,6 +581,94 @@ async function regression(browser, origin, profile, mode, kind) {
     await page.close();
     await isolated?.close();
   }
+}
+
+// The document sends only what the page asks without its launch script, each request once
+// (LLP 1162.000 D4). Each URL carries the queries the loader's launch walk opens.
+const subsetSites = ['requests', 'owners8', 'owners64', 'controls', 'legacy', 'preparation', 'state-preparation',
+  'route-gate', 'route-gate-reversed', 'shared2', 'shared16'];
+const muted = new Set(['owners8', 'owners64', 'controls', 'legacy', 'route-gate', 'route-gate-reversed']);
+const recordFetch = `self.asked = [];
+  const nativeFetch = self.fetch;
+  self.fetch = (url, options = {}) => {
+    const launch = !!document.currentScript?.hasAttribute('data-exact-route-requests');
+    // What leaves: the URL resolved against the page, and the referrer the request carries.
+    let sent = {};
+    try { sent = new Request(url, options); } catch (error) { sent = {referrer:String(error)}; }
+    const referrer = sent.referrer === 'about:client' ? location.href : sent.referrer;
+    asked.push({url:new URL(String(url), location.href).href, method:options.method ?? 'GET',
+      headers:JSON.stringify(options.headers ?? {}), referrer, referrerPolicy:sent.referrerPolicy,
+      credentials:sent.credentials, redirect:sent.redirect, launch});
+    return nativeFetch(url, options);
+  };`;
+let seeded = 0;
+const launchSeeds = {
+  'launch-branch': ['?routeTop()[4][0]:"")', '?"":routeTop()[4][0])'],
+  'launch-query': ['.get("q")', '.get("query")'],
+  'launch-encode': ['const encode=value=>urlEncode(String(value))', 'const encode=value=>urlEncode(urlEncode(String(value)))'],
+  'launch-referrer': ["credentials:'omit',referrer}", "credentials:'omit',referrer:''}"],
+};
+function launchSeed(html) {
+  const [form, to] = launchSeeds[seed] ?? [];
+  const start = html.indexOf('<script data-exact-route-requests>');
+  if (!form || start < 0) return html;
+  const end = html.indexOf('</script>', start);
+  const script = html.slice(start, end);
+  if (!script.includes(form)) return html;
+  seeded++;
+  return html.slice(0, start) + script.replaceAll(form, to) + html.slice(end);
+}
+
+async function asked(browser, profile, site, address) {
+  current = site;
+  scenario = 'subset';
+  received = [];
+  responseCounts.clear();
+  const page = await pageFor(browser, profile);
+  try {
+    await page.send('Page.addScriptToEvaluateOnNewDocument', {source:recordFetch});
+    await page.send('Page.navigate', {url:origin + address});
+    await presented(page, "document.readyState === 'complete'");
+    let count = -1;
+    while (count !== received.length) {
+      count = received.length;
+      await delay(400);
+    }
+    assert.deepEqual(await page.evaluate('reading.error'), []);
+    return await page.evaluate('asked');
+  } finally { await page.close(); }
+}
+
+async function launchSubset(browser, profile) {
+  if (seed?.startsWith('launch-') && !launchSeeds[seed]) throw new Error(`the ${seed} seed changes no ` +
+    'subset document; run it in the regressions whose scenarios it changes (preparation,stamp-entry)');
+  const failures = [];
+  let compared = 0;
+  const sites = process.argv[2] === 'subset' && process.argv[3] ? process.argv[3].split(',') : subsetSites;
+  for (const mode of ['release', 'development']) for (const site of sites) {
+    const queries = ['', '?q=blue', '?q=', '?q=a%20b%26c', ...(muted.has(site) ? ['?q=mute'] : [])];
+    const paths = site.startsWith('route-gate') ? ['/items/7', '/archive/7'] : ['/items/7'];
+    for (const address of paths.flatMap(path => queries.map(query => path + query))) {
+      const early = await asked(browser, profile, `${site}/${mode}`, address);
+      const ordinary = await asked(browser, profile, `main/${site}/${mode}`, address);
+      for (const request of early.filter(request => request.launch)) {
+        compared++;
+        const where = `${site}/${mode} ${address} ${request.method} ${request.url}`;
+        const keys = ['url', 'method', 'headers', 'referrer', 'referrerPolicy', 'credentials', 'redirect'];
+        if (!ordinary.some(other => keys.every(key => other[key] === request[key]))) {
+          const same = ordinary.find(other => other.url === request.url);
+          const differ = same ? keys.filter(key => same[key] !== request[key]) : ['url'];
+          failures.push(`${where}: the page without its launch script does not ask it (${differ.join(', ')})`);
+        }
+        const times = early.filter(other => other.url === request.url).length;
+        if (times !== 1) failures.push(`${where}: asked ${times} times`);
+      }
+    }
+  }
+  console.error(`LAUNCH_SUBSET ${JSON.stringify({compared, seeded})}`);
+  assert.deepEqual(failures, [], 'the document sends a subset of what the page asks');
+  if (sites === subsetSites) assert.ok(compared >= 100, `only ${compared} document requests were compared`);
+  if (seed?.startsWith('launch-')) assert.ok(seeded > 0, `the ${seed} seed found no anchor`);
 }
 
 async function heldReplies(browser, origin, profile, mode, reverse) {
@@ -687,16 +785,16 @@ const server = Bun.serve({
       html = seedOnce(html, address, 'address=location.pathname+location.search+location.hash;');
     }
     if (seed === 'shared-work' && current === 'shared16/development' && path === '/items/7') {
-      const anchor = 'try{for(const send of [';
-      html = seedOnce(html, anchor, anchor + "void start(0,0,['7']),");
+      html = seedOnce(html, '<head>', "<head><script>fetch('/api/item/7')</script>");
     }
     if (seed === 'persisted-exit' && scenario === 'persisted' && path === '/items/7') {
       const anchor = 'function pageExit(event){if(!event.persisted)retire();}';
       html = seedOnce(html, anchor, 'function pageExit(){retire();}');
     }
-    if (seed === 'launch-ownership' && scenario === 'preparation' && url.searchParams.get('q') === '.') {
-      html = seedOnce(html, 'try{for(const send of [', 'try{start(0,2,[routeTop()[4][0]])();for(const send of [');
+    if (seed === 'launch-ownership' && scenario === 'preparation' && url.searchParams.get('q') === 'blue') {
+      html = seedOnce(html, 'try{for(const send of [', "try{fetch('/api/extra/7?q=blue');for(const send of [");
     }
+    if (scenario === 'subset' && !current.startsWith('main/')) html = launchSeed(html);
     if (seed === 'launch-ownership' && scenario === 'stamp-entry' && path === '/items/7') {
       html = seedOnce(html, '&&navigation.currentEntry.key===launchEntry.key', '');
     }
@@ -790,7 +888,8 @@ try {
   const mainLaunch = 'main/requests/release';
   const compareLaunch = expectEarly && (!process.argv[2] || process.argv[2] === 'requests/release') &&
     (!process.argv[3] || process.argv[3] === 'launch');
-  const mainOut = (mainSource || compareLaunch) && join(scratch, 'main');
+  const subset = expectEarly && !mainSource && (compareLaunch || process.argv[2] === 'subset');
+  const mainOut = (mainSource || compareLaunch || subset) && join(scratch, 'main');
   if (mainOut) {
     publishFixtures(mainSource ?? root, mainOut, undefined, !mainSource);
     routes.set(mainLaunch, json(join(scratch, mainLaunch, 'routes.json')));
@@ -891,6 +990,7 @@ try {
         } finally { await page.close(); }
       }
     }
+    if (subset) await launchSubset(browser, {...profile, cpu_slowdown:1, rtt_ms:0, down_kbps:100000, up_kbps:100000});
     if (expectEarly && (!process.argv[2] || process.argv[2] === 'ownership')) {
       reading.ownership = [];
       const leaving = await cdpBrowser({needs:['perf'], args:['--disable-back-forward-cache']});

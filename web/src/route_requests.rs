@@ -1,7 +1,8 @@
 //! The request started by the document is handed to the first accepted turn.
-use crate::{active, expr, mutation, plan::Plan, regions, resource::quote, resource::sources};
-use exact_plan::{Code, Opcode, RenderPolicy, Stdlib, StrId, TypeKind, Value};
-use exact_runner::{vm, Runner};
+use crate::{active, mutation, plan::Plan, regions, resource::quote, resource::sources};
+use exact_plan::launch_set::{Launch as Term, LaunchSet};
+use exact_plan::{RenderPolicy, TypeKind, Value};
+use exact_runner::Runner;
 use std::collections::BTreeSet;
 
 pub(crate) fn attach_launch(startup: bool) -> String {
@@ -21,7 +22,9 @@ pub(crate) struct Launch {
     pub sources: BTreeSet<usize>,
 }
 
-pub(crate) fn initial_read(plan: &Plan, runner: &Runner<()>) -> bool {
+/// Whether a resource may ask at the top route: one whose gate is not false there, a launch
+/// row's or a refused resource's, or a refused resource whose gate the set could not read.
+pub(crate) fn initial_read(plan: &Plan, runner: &Runner<()>, set: &LaunchSet) -> bool {
     if plan.resources.is_empty() || !super::stateful(plan) {
         return false;
     }
@@ -31,15 +34,18 @@ pub(crate) fn initial_read(plan: &Plan, runner: &Runner<()>) -> bool {
     let Some(name) = entry.get(1).and_then(Value::as_str) else {
         return false;
     };
-    plan.resources.iter().any(|row| {
-        row.gate
-            .iter()
-            .next()
-            .is_none_or(|arg| route_gate(plan, name, plan.arg(arg).expr) != Some(false))
-    })
+    let open = |gate: &Term| at(gate, name, &mut vec![]) != Some(Value::Bool(false));
+    (set.refused.iter()).any(|(_, _, gate)| gate.as_ref().is_none_or(open))
+        || set.rows.iter().any(|row| open(&row.gate))
 }
 
-pub(crate) fn document(plan: &Plan, runner: &Runner<()>) -> Result<Launch, String> {
+/// The launch script of a document: the launch set's rows, each sent where its gate holds at
+/// the URL, and none when no row's argument reads the URL (LLP 1162.000 D4).
+pub(crate) fn document(
+    plan: &Plan,
+    runner: &Runner<()>,
+    set: &LaunchSet,
+) -> Result<Launch, String> {
     // The paired lab check publishes the same fixture through the ordinary request path.
     #[cfg(debug_assertions)]
     if std::env::var_os("EXACT_ROUTE_REQUESTS_TEST_ORDINARY").is_some_and(|mode| mode == "1") {
@@ -71,23 +77,19 @@ pub(crate) fn document(plan: &Plan, runner: &Runner<()>) -> Result<Launch, Strin
     let mut sources = BTreeSet::new();
     let mut formatters = Vec::new();
     let mut early = false;
-    for (index, row) in plan.resources.iter().enumerate() {
-        let gate = row.gate.iter().next().map(|arg| plan.arg(arg).expr);
-        let gate = match gate.and_then(|code| route_gate(plan, name, code)) {
-            Some(false) => continue,
-            Some(true) => None,
-            None => gate,
+    for row in &set.rows {
+        let prepare = match at(&row.gate, name, &mut vec![]) {
+            Some(Value::Bool(false)) => continue,
+            Some(Value::Bool(true)) => None,
+            _ => Some(format!("({})?", js(&row.gate))),
         };
-        let Some((source, fetch)) = plan
-            .fetches
-            .iter()
-            .enumerate()
-            .find(|(_, fetch)| plan.sources[fetch.source.0 as usize].name == row.source)
-        else {
-            return Ok(Launch::default());
-        };
-        if plan.str(fetch.method) != "GET"
-            || sources::carried(plan, fetch)
+        let index = (plan.resources.iter())
+            .position(|r| plan.str(r.name) == row.resource)
+            .ok_or("A launch row names a resource")?;
+        let (source, fetch) = (plan.fetches.iter().enumerate())
+            .find(|(_, f)| plan.str(plan.sources[f.source.0 as usize].name) == row.source)
+            .ok_or("A launch row names a declared source")?;
+        if sources::carried(plan, fetch)
             || plan.sources[fetch.source.0 as usize]
                 .params
                 .iter()
@@ -97,49 +99,27 @@ pub(crate) fn document(plan: &Plan, runner: &Runner<()>) -> Result<Launch, Strin
         {
             return Ok(Launch::default());
         }
-        let args: Vec<_> = row.args.iter().map(|arg| plan.arg(arg).expr).collect();
-        let guard_inputs = inputs(plan, gate.into_iter().collect());
-        let arg_inputs = inputs(plan, args.clone());
-        let may_refuse = guard_inputs.fallible || arg_inputs.fallible;
         // A declared source's `keep` is a native host's (LLP 1162.000 D2): the page asks as
         // it would without it.
-        let selected = arg_inputs.parameter && row.placeholder.is_none();
-        let preparation = || -> Option<String> {
-            if guard_inputs.state || arg_inputs.state {
-                return None;
-            }
-            let args = args
-                .into_iter()
-                .map(|code| expr::startup(&draft, code))
-                .collect::<Result<Vec<_>, _>>()
-                .ok()?;
-            let args = args.join(",");
-            let prepare = if selected {
-                format!("start({index},{source},[{args}])")
-            } else if plan.facts.development {
-                format!("void (work.prepared++,formatters[{source}]([{args}]))")
-            } else {
-                format!("void formatters[{source}]([{args}])")
-            };
-            if let Some(code) = gate {
-                let guard = expr::startup(&draft, code).ok()?;
-                Some(format!("({guard})?{prepare}:null"))
-            } else {
-                Some(prepare)
-            }
-        };
-        let Some(prepare) = preparation() else {
-            if may_refuse {
-                return Ok(Launch::default());
-            }
-            continue;
+        let selected = row.args.iter().any(|(_, a)| reads_url(a))
+            && plan.resources[index].placeholder.is_none();
+        let args: Vec<_> = row.args.iter().map(|(_, a)| js(a)).collect();
+        let args = args.join(",");
+        let call = if selected {
+            format!("start({index},{source},[{args}])")
+        } else if plan.facts.development {
+            format!("void (work.prepared++,formatters[{source}]([{args}]))")
+        } else {
+            format!("void formatters[{source}]([{args}])")
         };
         if sources.insert(source) {
             formatters.push(format!("{source}:{}", mutation::request(&draft, fetch)?));
         }
         early |= selected;
-        calls.push_str(&prepare);
-        calls.push(',');
+        match prepare {
+            Some(guard) => calls.push_str(&format!("{guard}{call}:null,")),
+            None => calls.push_str(&format!("{call},")),
+        }
     }
     if !early {
         return Ok(Launch::default());
@@ -188,194 +168,68 @@ fn entry_matches(plan: &Plan, row: &exact_plan::RoutesRow, name: &str) -> bool {
                 .any(|part| part.starts_with(':')))
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum GateValue<'a> {
-    Router,
-    Entry,
-    Text(&'a str),
-    Bool(bool),
-    Unknown,
-    Local(usize, bool),
-}
-
-fn route_gate(plan: &exact_plan::Plan, name: &str, code: Code) -> Option<bool> {
-    let mut proof = GateProof {
-        plan,
-        name,
-        fuel: 256,
-    };
-    match proof.code(code)? {
-        GateValue::Bool(value) => Some(value),
-        _ => None,
+/// `t`'s value at a URL whose top route is `name`, where that decides it; a branch it does not
+/// decide holds its condition in each way, as the machine's local does, through its negations.
+fn at<'t>(t: &'t Term, name: &str, held: &mut Vec<(&'t Term, bool)>) -> Option<Value> {
+    if let Some((_, b)) = held.iter().find(|(c, _)| *c == t) {
+        return Some(Value::Bool(*b));
     }
-}
-
-struct GateProof<'a> {
-    plan: &'a exact_plan::Plan,
-    name: &'a str,
-    fuel: usize,
-}
-
-impl<'a> GateProof<'a> {
-    fn code(&mut self, code: Code) -> Option<GateValue<'a>> {
-        let ops = vm::instructions(self.plan.code(code))
-            .collect::<Result<Vec<_>, _>>()
-            .ok()?;
-        self.branch(&ops, 0, Vec::new(), Vec::new())
-    }
-
-    // A proof for this document leaves the path and query unknown. Unknown
-    // branches must agree, and an unsupported instruction gives up the proof.
-    fn branch(
-        &mut self,
-        ops: &[vm::Instruction],
-        mut at: usize,
-        mut stack: Vec<GateValue<'a>>,
-        mut locals: Vec<GateValue<'a>>,
-    ) -> Option<GateValue<'a>> {
-        use GateValue::*;
-        loop {
-            self.fuel = self.fuel.checked_sub(1)?;
-            let op = ops.get(at)?;
-            let id = op.args[0] as usize;
-            at += 1;
-            let target = || ops.binary_search_by_key(&id, |op| op.pc).ok();
-            let value = match op.op {
-                Opcode::LoadSlot if self.plan.router.is_some_and(|slot| slot.0 as usize == id) => {
-                    Router
-                }
-                Opcode::LoadSlot => Unknown,
-                Opcode::LoadDerive => self.code(self.plan.derives[id].body)?,
-                Opcode::Field => match (stack.pop()?, id) {
-                    (Entry, 1) => Text(self.name),
-                    (Entry, 2 | 4) | (Unknown, _) => Unknown,
-                    _ => return None,
-                },
-                Opcode::Call if id == Stdlib::Top as usize && stack.pop()? == Router => Entry,
-                Opcode::Call if id == Stdlib::SearchParam as usize => {
-                    stack.pop()?;
-                    if stack.pop()? != Entry {
-                        return None;
-                    }
-                    Unknown
-                }
-                Opcode::Str => Text(self.plan.str(StrId(id as u32))),
-                Opcode::Bool => Bool(id != 0),
-                Opcode::Eq | Opcode::Ne => match (stack.pop()?, stack.pop()?) {
-                    (Text(a), Text(b)) => Bool((a == b) == (op.op == Opcode::Eq)),
-                    (Bool(a), Bool(b)) => Bool((a == b) == (op.op == Opcode::Eq)),
-                    _ => Unknown,
-                },
-                Opcode::Concat => {
-                    stack.pop()?;
-                    stack.pop()?;
-                    Unknown
-                }
-                Opcode::Not => match stack.pop()? {
-                    Bool(value) => Bool(!value),
-                    Local(index, negated) => Local(index, !negated),
-                    _ => Unknown,
-                },
-                Opcode::BindLocal => {
-                    locals.push(stack.pop()?);
-                    continue;
-                }
-                Opcode::LoadLocal => {
-                    let value = *locals.get(id)?;
-                    let next = ops.get(at)?.op;
-                    let branch = next == Opcode::JumpIfFalse
-                        || next == Opcode::Not && ops.get(at + 1)?.op == Opcode::JumpIfFalse;
-                    if value == Unknown && branch {
-                        Local(id, false)
-                    } else {
-                        value
-                    }
-                }
-                Opcode::DropLocal => {
-                    locals.pop()?;
-                    continue;
-                }
-                Opcode::Jump => {
-                    at = target()?;
-                    continue;
-                }
-                Opcode::JumpIfFalse => {
-                    match stack.pop()? {
-                        Bool(true) => (),
-                        Bool(false) => at = target()?,
-                        condition => {
-                            let mut other = locals.clone();
-                            if let Local(index, negated) = condition {
-                                locals[index] = Bool(!negated);
-                                other[index] = Bool(negated);
-                            }
-                            let no = self.branch(ops, target()?, stack.clone(), other)?;
-                            let yes = self.branch(ops, at, stack, locals)?;
-                            return Some(if no == yes { no } else { Unknown });
-                        }
-                    }
-                    continue;
-                }
-                Opcode::Return => return stack.pop(),
-                _ => return None,
-            };
-            stack.push(value);
-        }
-    }
-}
-
-#[derive(Default)]
-struct Inputs {
-    parameter: bool,
-    state: bool,
-    fallible: bool,
-}
-
-// A late resource that can refuse preparation must also be checked before any GET leaves.
-fn inputs(plan: &Plan, codes: Vec<Code>) -> Inputs {
-    let mut inputs = Inputs::default();
-    for op in active::walk(plan, codes) {
-        match op.op {
-            Opcode::LoadSlot if plan.router.is_some_and(|id| u64::from(id.0) == op.args[0]) => (),
-            Opcode::LoadSlot | Opcode::LoadResource => inputs.state = true,
-            Opcode::Field => inputs.parameter |= op.args[0] == 4,
-            Opcode::Call => match Stdlib::from_wire(op.args[0] as u8) {
-                Some(Stdlib::Top) => (),
-                Some(Stdlib::SearchParam) => inputs.parameter = true,
-                Some(Stdlib::EncodeRouteSegment | Stdlib::EncodeURIComponent) => {
-                    inputs.fallible = true
-                }
-                _ => {
-                    return Inputs {
-                        state: true,
-                        fallible: true,
-                        ..inputs
-                    };
-                }
-            },
-            Opcode::LoadDerive
-            | Opcode::Str
-            | Opcode::Bool
-            | Opcode::Concat
-            | Opcode::Eq
-            | Opcode::Ne
-            | Opcode::Not
-            | Opcode::BindLocal
-            | Opcode::LoadLocal
-            | Opcode::DropLocal
-            | Opcode::Jump
-            | Opcode::JumpIfFalse
-            | Opcode::Return => (),
+    match t {
+        Term::Literal(v) => Some(v.clone()),
+        Term::RouteName => Some(Value::str(name)),
+        Term::Param(_) | Term::Query(_) => None,
+        Term::Eq(a, b) => Some(Value::Bool(at(a, name, held)? == at(b, name, held)?)),
+        Term::Not(a) => match at(a, name, held)? {
+            Value::Bool(b) => Some(Value::Bool(!b)),
+            _ => None,
+        },
+        Term::If(c, a, b) => match at(c, name, held) {
+            Some(Value::Bool(c)) => at(if c { a } else { b }, name, held),
             _ => {
-                return Inputs {
-                    state: true,
-                    fallible: true,
-                    ..inputs
-                };
+                let (mut c, mut way) = (&**c, true);
+                while let Term::Not(n) = c {
+                    (c, way) = (&**n, !way);
+                }
+                held.push((c, way));
+                let a = at(a, name, held);
+                held.last_mut()?.1 = !way;
+                let b = at(b, name, held);
+                held.pop();
+                Some(a?).filter(|a| Some(a) == b.as_ref())
             }
-        }
+        },
     }
-    inputs
+}
+
+/// Whether `t` reads a path or query parameter.
+fn reads_url(t: &Term) -> bool {
+    match t {
+        Term::Param(_) | Term::Query(_) => true,
+        Term::Literal(_) | Term::RouteName => false,
+        Term::Not(a) => reads_url(a),
+        Term::Eq(a, b) => reads_url(a) || reads_url(b),
+        Term::If(c, a, b) => reads_url(c) || reads_url(a) || reads_url(b),
+    }
+}
+
+/// `t` as script over the launch script's `routeTop()`, spelled as the engine's lowering
+/// spells it.
+fn js(t: &Term) -> String {
+    match t {
+        Term::Literal(Value::Number(n)) if n.is_sign_negative() => format!("({n})"),
+        Term::Literal(Value::Number(n)) => n.to_string(),
+        Term::Literal(Value::Bool(b)) => b.to_string(),
+        Term::Literal(v) => quote(v.as_str().unwrap_or_default()),
+        Term::RouteName => "routeTop()[1]".into(),
+        Term::Param(k) => format!("routeTop()[4][{k}]"),
+        Term::Query(q) => format!("(new Map(routeTop()[2].split('?')[1]?.split('&').map(p=>p.split('=').map(decodeURIComponent))||[]).get({})||'')", quote(q)),
+        Term::Eq(a, b) => format!("({}==={})", js(a), js(b)),
+        Term::Not(t) => match &**t {
+            Term::Eq(a, b) => format!("({}!=={})", js(a), js(b)),
+            t => format!("(!{})", js(t)),
+        },
+        Term::If(c, a, b) => format!("({}?{}:{})", js(c), js(a), js(b)),
+    }
 }
 
 fn launch_template(template: &str, development: bool) -> Result<String, String> {
@@ -703,30 +557,116 @@ fn seeded_route_request_templates_refuse_missing_and_duplicate_hooks() {
     }
 }
 
-#[test]
-fn either_order_of_a_state_and_route_gate_proves_the_other_document_closed() {
+#[cfg(test)]
+fn gates_close_on_the_other_route(at: impl Fn(&Term, &str) -> Option<Value>) -> Result<(), String> {
     let source = include_str!("../tests/route-requests/route-gate.contract");
     let original = r#"route.name == "detail" and query != "mute""#;
     assert_eq!(source.matches(original).count(), 1);
-    for gate in [
-        r#"enabled and route.name == "detail""#,
-        r#"route.name == "detail" and enabled"#,
-    ] {
-        let source = source
-            .replace(
-                "  derive query = searchParam(route, \"q\")",
-                "  state enabled = true",
-            )
-            .replace(original, gate);
+    for gate in [original, r#"query != "mute" and route.name == "detail""#] {
         let temp = tempfile::tempdir().unwrap();
         let app = temp.path().join("app.contract");
-        std::fs::write(&app, source).unwrap();
+        std::fs::write(&app, source.replace(original, gate)).unwrap();
         let (plan, _) = contract::compile_path_mapped(&app).unwrap();
-        let resource = &plan.resources[0];
-        let code = plan.arg(resource.gate.iter().next().unwrap()).expr;
-        assert_eq!(route_gate(&plan, "archive", code), Some(false), "{gate}");
-        assert_eq!(route_gate(&plan, "detail", code), None, "{gate}");
+        let set = LaunchSet::<String>::derive(&plan);
+        let [row] = &set.rows[..] else {
+            panic!("{gate}: {set:?}")
+        };
+        let decided = [at(&row.gate, "archive"), at(&row.gate, "detail")];
+        if decided != [Some(Value::Bool(false)), None] {
+            return Err(format!("{gate}: {decided:?}"));
+        }
     }
+    Ok(())
+}
+
+#[test]
+fn either_order_of_a_query_and_route_gate_is_closed_on_the_other_route() {
+    gates_close_on_the_other_route(|t, name| at(t, name, &mut vec![])).unwrap();
+    // Seed: a branch the URL does not decide forgets its condition in each way.
+    let forgetful = |t: &Term, name: &str| match t {
+        Term::If(c, a, b) if at(c, name, &mut vec![]).is_none() => {
+            let (a, b) = (at(a, name, &mut vec![])?, at(b, name, &mut vec![])?);
+            (a == b).then_some(a)
+        }
+        t => at(t, name, &mut vec![]),
+    };
+    assert!(gates_close_on_the_other_route(forgetful).is_err());
+}
+
+#[cfg(test)]
+fn an_or_gate_is_open_on_its_route(
+    at: impl Fn(&Term, &str) -> Option<Value>,
+) -> Result<(), String> {
+    let source = include_str!("../tests/route-requests/route-gate.contract");
+    let original = r#"route.name == "detail" and query != "mute""#;
+    let mut published = 0;
+    for gate in [
+        r#"query == "a" or route.name == "detail""#,
+        r#"route.name == "detail" or query == "a""#,
+    ] {
+        let source = source.replace(original, gate);
+        let (temp, mut request) = crate::regressions_tests::fixture(&source);
+        let (plan, _) = contract::compile_path_mapped(&request.app.join("app.contract")).unwrap();
+        let set = LaunchSet::<String>::derive(&plan);
+        let [row] = &set.rows[..] else {
+            panic!("{gate}: {set:?}")
+        };
+        let decided = [at(&row.gate, "archive"), at(&row.gate, "detail")];
+        if decided != [None, Some(Value::Bool(true))] {
+            return Err(format!("{gate}: {decided:?}"));
+        }
+        // The published call at the detail route is unguarded, as the decided gate is.
+        request.development = false;
+        let result = crate::build(&request);
+        assert_eq!(result.exit_code, 0, "{gate}: {:?}", result.findings);
+        for file in walkdir(&request.out) {
+            let html = std::fs::read_to_string(&file).unwrap();
+            let Some((_, script)) = html.split_once("<script data-exact-route-requests>") else {
+                continue;
+            };
+            if !script.contains(r#"row.name!=="detail""#) {
+                continue;
+            }
+            let calls = script.split_once("for(const send of [").unwrap().1;
+            let calls = calls.split_once("])send?.()").unwrap().0;
+            assert!(
+                calls.starts_with("start(") && !calls.contains('?'),
+                "{gate}: {calls}"
+            );
+            published += 1;
+        }
+        drop(temp);
+    }
+    assert_eq!(published, 2, "one launch script per order");
+    Ok(())
+}
+
+#[cfg(test)]
+fn walkdir(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut files = vec![];
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(walkdir(&path));
+        } else if path.extension().is_some_and(|e| e == "html") {
+            files.push(path);
+        }
+    }
+    files
+}
+
+#[test]
+fn an_or_gate_holds_its_negated_condition_in_its_other_way() {
+    an_or_gate_is_open_on_its_route(|t, name| at(t, name, &mut vec![])).unwrap();
+    // Seed: a branch holds its condition as written, and not what its negation implies.
+    let literal = |t: &Term, name: &str| match t {
+        Term::If(c, a, b) if at(c, name, &mut vec![]).is_none() => {
+            let a = at(a, name, &mut vec![(&**c, true)])?;
+            (Some(&a) == at(b, name, &mut vec![(&**c, false)]).as_ref()).then_some(a)
+        }
+        t => at(t, name, &mut vec![]),
+    };
+    assert!(an_or_gate_is_open_on_its_route(literal).is_err());
 }
 
 #[test]

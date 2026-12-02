@@ -421,9 +421,10 @@ fn project_plan<'p>(
         page.destructive_ink |= ink;
         context.census.unreachable_destructive = unreachable;
         if context.census.route_launch {
+            let set = exact_plan::launch_set::LaunchSet::derive(plan);
             page.request_head =
-                crate::routes::requests::document(plan, runner).map_err(unsupported)?;
-            page.initial_read = crate::routes::requests::initial_read(plan, runner);
+                crate::routes::requests::document(plan, runner, &set).map_err(unsupported)?;
+            page.initial_read = crate::routes::requests::initial_read(plan, runner, &set);
         }
         if !context.census.emitted_live || context.census.refusals.is_empty() {
             context.census.emitted_live = true;
