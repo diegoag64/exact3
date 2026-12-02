@@ -130,6 +130,8 @@ pub(super) fn replay(d: &mut impl Device, id: SubmissionId, frame: &Frame) -> Ve
                 }
                 ReplyBody::Readback { .. } => readbacks += 1,
                 ReplyBody::PipelineReady(_) | ReplyBody::PassTime { .. } => {}
+                // A frame with a picture is answered once more: nothing here observes a display.
+                ReplyBody::Presentation(exact_gpu_device::Presentation::NotReported) => {}
                 other => panic!("submission {id:?} failed: {other:?}"),
             }
         }

@@ -54,6 +54,8 @@ fn check_clear(color: [f32; 4]) {
                     return;
                 }
                 ReplyBody::PassTime { .. } => {}
+                // A frame with a picture is answered once more: nothing here observes a display.
+                ReplyBody::Presentation(exact_gpu_device::Presentation::NotReported) => {}
                 other => panic!("unexpected reply {other:?}"),
             }
         }

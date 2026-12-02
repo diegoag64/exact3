@@ -42,6 +42,8 @@ pub(super) fn collect(
                     out.insert((r.submission.0, id), (width, height, format, bytes));
                 }
                 ReplyBody::PipelineReady(_) | ReplyBody::PassTime { .. } => {}
+                // A frame with a picture is answered once more: nothing here observes a display.
+                ReplyBody::Presentation(exact_gpu_device::Presentation::NotReported) => {}
                 other => return Err(format!("{other:?}")),
             }
         }
