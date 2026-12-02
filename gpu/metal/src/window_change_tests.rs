@@ -130,13 +130,71 @@ fn a_stopped_link_settles(seed: Seed) -> Result<(), String> {
     if !matches!(d.layers[&SURFACE].pacing, pacing::Paced::Off(_)) {
         return Err("the acquire left the stored state stopping".into());
     }
+    let id = SubmissionId(d.serial + 1);
     let replies = pacing_tests::submit_and_wait(&mut d, &pacing_tests::frame_presenting());
-    match replies
-        .iter()
-        .find(|r| !matches!(r.body, ReplyBody::Committed))
-    {
-        None => Ok(()),
-        Some(other) => Err(format!("the present after the link let go: {other:?}")),
+    presented_once(&replies, id, d.generation())
+        .map_err(|why| format!("the present after the link let go: {why}"))
+}
+
+/// What answers a frame that presented one picture on a drawable: its
+/// commit, and at most one answer for the picture, which may come with the
+/// commit. The answer is whatever the drawable's handler says: shown, not
+/// reported (at once in the Simulator, whose drawable gives no presented
+/// time), or presented and never shown, as on a layer in no window. Each is
+/// of that submission in that generation. The surface form of a skip is no
+/// answer: it says the present found no drawable.
+fn presented_once(replies: &[Reply], id: SubmissionId, generation: u32) -> Result<(), String> {
+    let (mut commits, mut answers) = (0, 0);
+    for reply in replies {
+        let count = match &reply.body {
+            ReplyBody::Committed => &mut commits,
+            ReplyBody::Presentation(_) => &mut answers,
+            _ => return Err(format!("{reply:?} is no answer to a picture")),
+        };
+        if (reply.submission, reply.generation) != (id, generation) {
+            return Err(format!(
+                "{reply:?} is not of {id:?} in generation {generation}"
+            ));
+        }
+        *count += 1;
+    }
+    match (commits, answers) {
+        (1, 0 | 1) => Ok(()),
+        other => Err(format!("(commits, answers) {other:?} in {replies:?}")),
+    }
+}
+
+/// The wrong answers: a second one for the picture, one of another frame or
+/// generation, a picture with no commit, and a present that found no drawable.
+#[test]
+fn seeded_a_second_answer_or_one_of_another_frame_is_refused() {
+    let reply = |submission: u64, generation: u32, body: ReplyBody| Reply {
+        submission: SubmissionId(submission),
+        generation,
+        body,
+    };
+    let unreported = || ReplyBody::Presentation(Presentation::NotReported);
+    let shown = || ReplyBody::Presentation(Presentation::Presented { at: 9 });
+    let unseen = || ReplyBody::Presentation(Presentation::PresentSkipped);
+    let commit = || reply(4, 1, ReplyBody::Committed);
+    let judged = |replies: &[Reply]| presented_once(replies, SubmissionId(4), 1);
+    judged(&[commit()]).unwrap();
+    judged(&[commit(), reply(4, 1, unreported())]).unwrap();
+    judged(&[reply(4, 1, shown()), commit()]).unwrap();
+    judged(&[commit(), reply(4, 1, unseen())]).unwrap();
+    for wrong in [
+        vec![commit(), reply(4, 1, shown()), reply(4, 1, unreported())],
+        vec![commit(), reply(3, 1, shown())],
+        vec![commit(), reply(4, 2, shown())],
+        vec![commit(), reply(3, 1, ReplyBody::Committed)],
+        vec![reply(4, 1, shown())],
+        vec![commit(), reply(4, 1, unseen()), reply(4, 1, unseen())],
+        vec![
+            commit(),
+            reply(4, 1, ReplyBody::PresentSkipped { surface: SURFACE }),
+        ],
+    ] {
+        assert!(judged(&wrong).is_err(), "taken as one answer: {wrong:?}");
     }
 }
 

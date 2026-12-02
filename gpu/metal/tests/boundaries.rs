@@ -368,13 +368,21 @@ fn nil_required_drawable_objects_refuse_then_real_drawable_commits_on_same_handl
         assert!(!d.metal_surface(SURFACE).unwrap().first_picture_presented());
         d.supply_next_drawable(SURFACE, real).unwrap();
         d.submit(SubmissionId(2), &f);
-        assert!(matches!(
-            &d.poll()[..],
-            [Reply {
-                body: ReplyBody::Committed,
-                ..
-            }]
-        ));
+        let replies = d.poll();
+        // The Simulator's drawable gives no presented time, so the picture's
+        // answer is there with the commit. A device's comes once it is shown.
+        let unreported = replies[1..]
+            == [Reply {
+                submission: SubmissionId(2),
+                generation: 1,
+                body: ReplyBody::Presentation(Presentation::NotReported),
+            }];
+        assert!(
+            matches!(replies[0].body, ReplyBody::Committed)
+                && unreported == cfg!(target_env = "sim")
+                && replies.len() == 1 + usize::from(unreported),
+            "{replies:?}"
+        );
         // The Simulator's drawable has no presented handler: the presenting
         // frame's completion sets the first-picture flag.
         #[cfg(target_env = "sim")]

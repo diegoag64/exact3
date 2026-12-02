@@ -1980,6 +1980,7 @@ grow = [
   [232, "Reconcile 310 portable lines already present in the base and remove 78 counted lines here by moving native checks and keeping corpus selection at generation."],
   [117, "Answer what the bound state allows once for a run of draws, forget it at each bind that changes it, count the entries an answer stood for, and keep the check of every draw for tests to hold each frame to."],
   [10, "The portable check of every draw is an entry of its own, for the tests that link the library as a product does."],
+  [122, "State the frame thread's pacing interface here, where every executor implements it: the wait and its four answers, the wake, and the reading of a presentation's outcome from every reply form."],
 ]
 
 # The native and browser WebGPU executor for device commands.

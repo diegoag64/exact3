@@ -1,12 +1,14 @@
 //! Session GPU commands are owned data. Validation precedes execution on every backend.
 #![forbid(unsafe_code)]
 mod lifecycle;
+mod pacing;
 mod shader;
 mod types;
 mod validate;
 mod wire;
 pub use {
     lifecycle::*,
+    pacing::*,
     shader::*,
     types::*,
     validate::*,
@@ -42,6 +44,26 @@ variants!(ReplyBody {
     PresentSkipped { surface: SurfaceId } = 7,
     Presentation(outcome: Presentation) = 8
 });
+impl ReplyBody {
+    /// The presentation outcome a reply carries, in either form a device gives a
+    /// skipped present: the outcome itself, or the surface form, which exists on
+    /// native targets alone. None for every other reply, each named here, so a
+    /// form added to the device is placed before this compiles.
+    pub fn presentation_outcome(&self) -> Option<Presentation> {
+        match self {
+            Self::Presentation(outcome) => Some(outcome.clone()),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::PresentSkipped { .. } => Some(Presentation::PresentSkipped),
+            Self::Committed
+            | Self::Fault { .. }
+            | Self::Readback { .. }
+            | Self::PipelineReady(_)
+            | Self::PassTime { .. }
+            | Self::DeviceLost { .. }
+            | Self::Refused(_) => None,
+        }
+    }
+}
 /// One session's executor. Poll drains replies without waiting for GPU completion.
 /// On wasm32, poll drives staged creation scopes and the frames queued behind them.
 /// Committed acknowledges CPU submission, not GPU completion. Refused commits nothing;

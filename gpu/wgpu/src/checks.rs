@@ -462,7 +462,7 @@ fn zero_size_buffer_binding_is_refused_before_commit() {
         assert!(matches!(
             &replies[0].body,
             ReplyBody::Refused(r)
-                if r.command_index == 2 && r.reason.contains("buffer binding size")
+                if r.command_index == 2 && r.reason.contains("empty binding")
         ));
         assert!(device.resources.buffers.is_empty());
     }

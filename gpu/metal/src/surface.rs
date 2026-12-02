@@ -342,9 +342,9 @@ fn layer_change(
     apply: impl FnOnce(),
     rollback: impl FnOnce(),
 ) -> Result<(), String> {
-    ffi::native(operation, apply).or_else(|reason| match ffi::native("restore layer", rollback) {
-        Ok(()) => Err(reason),
-        Err(restore) => Err(format!("{reason}; {restore}; fix: replace the layer")),
+    ffi::native(operation, apply).map_err(|reason| match ffi::native("restore layer", rollback) {
+        Ok(()) => reason,
+        Err(restore) => format!("{reason}; {restore}; fix: replace the layer"),
     })
 }
 
