@@ -1,6 +1,7 @@
-//! LLP 1187 §3 and §9. The phones' records, judged as the Metal record is. Each holds
-//! misses, and the second what its driver leaves unread, so each test states its record's
-//! findings whole; a record that meets every bar is held to no findings at all.
+//! LLP 1187 §3 and §9. The phones' records, read by the judge of the Metal record under the
+//! Vulkan executor's bars: its cold launch may take as long as the reference's. Each record
+//! holds misses, and the second what its driver leaves unread, so each test states its
+//! record's findings whole; a record that meets every bar is held to no findings at all.
 #[path = "../../measurements/admission.rs"]
 mod judge;
 
@@ -8,6 +9,11 @@ mod judge;
 const RECORD: &str = include_str!("../admission.tsv");
 /// The Pixel 5's reading (Adreno 620, Vulkan 1.1, the legacy profile).
 const PIXEL_5: &str = include_str!("../admission-pixel-5.tsv");
+
+/// A Vulkan record's findings, each process by itself.
+fn findings(record: &str) -> Vec<String> {
+    judge::findings_by(judge::VULKAN_BARS, record)
+}
 
 /// Each process's paired CPU ratio on the 2,000-draw frame: the median over its 24 pairs of
 /// blocks. The judge does not read it; it holds one executor's median to the other's.
@@ -23,45 +29,55 @@ fn paired(record: &str) -> Vec<f64> {
 }
 
 /// The steady frame is met in every process and the warm launch is read and met. The cold
-/// launch misses in every process. The 2,000-draw frame is under its bar in every process
-/// pair by pair (0.780 to 0.794 against 0.85), and the judge, which holds the two medians to
-/// each other, finds it met in two processes and missed in the first, whose blocks ran from
-/// 534 to 1,205 us.
+/// launch takes longer than the reference's in every process, and misses. On the 2,000-draw
+/// frame the median of each process's paired ratios is under the bar (0.780 to 0.794 against
+/// 0.85) and the largest of them is over it (1.711, 1.141 and 0.881). The judge, which holds
+/// the two medians to each other, finds the frame met in two processes and missed in the
+/// first, whose blocks ran from 534 to 1,205 us.
 #[test]
 fn the_adreno_722_record_meets_the_warm_launch_misses_the_cold_and_meets_2_000_draws_in_two_processes_of_three()
  {
-    let found = judge::findings(RECORD);
+    let found = findings(RECORD);
     let expected = [
         "process 1: 2,000-draw CPU (us) 694.05286 exceeds 608.14848",
-        "process 1: cold pipelines (ms) 121.59516 exceeds 35.46380",
-        "process 2: cold pipelines (ms) 118.05057 exceeds 35.31154",
-        "process 3: cold pipelines (ms) 82.41130 exceeds 35.30122",
+        "process 1: cold pipelines (ms) 121.59516 exceeds 70.92760",
+        "process 2: cold pipelines (ms) 118.05057 exceeds 70.62307",
+        "process 3: cold pipelines (ms) 82.41130 exceeds 70.60245",
     ];
     assert_eq!(found, expected);
     assert_eq!(paired(RECORD), [0.77956, 0.78906, 0.79436]);
     eprintln!("{}", found.join("\n"));
 }
 
-/// The steady frame is met in every process. The 2,000-draw frame misses in each (0.903 to
-/// 0.917 pair by pair, against 0.85) and so does the cold launch. No warm launch is a
-/// reading: below Vulkan 1.3 the driver reports nothing of how it made a pipeline. The
-/// indirect fixture did not run on this profile, and the record says so.
+/// The steady frame is met in every process. The 2,000-draw frame misses in each (the median
+/// of its paired ratios is 0.903 to 0.917, against 0.85). The cold launch is no longer than
+/// the reference's in two processes, which meet, and longer in the first, which misses. No
+/// warm launch is a reading: the profile the record was read on asked the driver nothing of
+/// how it made a pipeline. The indirect fixture did not run on this profile, and the record
+/// says so.
 #[test]
-fn the_adreno_620_record_meets_the_steady_frame_misses_2_000_draws_and_the_cold_launch_and_leaves_the_warm_launch_unread()
+fn the_adreno_620_record_meets_the_steady_frame_misses_2_000_draws_meets_the_cold_launch_in_two_processes_of_three_and_misses_it_in_the_first_and_leaves_the_warm_launch_unread()
  {
-    let found = judge::findings(PIXEL_5);
+    let found = findings(PIXEL_5);
     let expected = [
         "process 1: 2,000-draw CPU (us) 1052.89807 exceeds 1016.26203",
-        "process 1: cold pipelines (ms) 94.48886 exceeds 42.27776",
+        "process 1: cold pipelines (ms) 94.48886 exceeds 84.55553",
         "process 1: warm pipelines (ms) unread",
         "process 2: 2,000-draw CPU (us) 1068.66465 exceeds 1001.94413",
-        "process 2: cold pipelines (ms) 70.93136 exceeds 43.10644",
         "process 2: warm pipelines (ms) unread",
         "process 3: 2,000-draw CPU (us) 1049.59955 exceeds 1012.76815",
-        "process 3: cold pipelines (ms) 75.49631 exceeds 42.87537",
         "process 3: warm pipelines (ms) unread",
     ];
     assert_eq!(found, expected);
+    // Held to half the reference's time, as every other executor's is, each process misses.
+    let halved = judge::findings(PIXEL_5);
+    let cold: Vec<_> = halved.iter().filter(|f| f.contains("cold")).collect();
+    let expected = [
+        "process 1: cold pipelines (ms) 94.48886 exceeds 42.27776",
+        "process 2: cold pipelines (ms) 70.93136 exceeds 43.10644",
+        "process 3: cold pipelines (ms) 75.49631 exceeds 42.87537",
+    ];
+    assert_eq!(cold, expected);
     assert_eq!(paired(PIXEL_5), [0.90345, 0.91693, 0.91282]);
     assert!(PIXEL_5.contains(
         "\n# indirect\tNOT RUN: sized robust index fetch unavailable (robustness2 and maintenance5)\n"
@@ -116,6 +132,9 @@ fn a_phone_is_given_no_test_that_injects_a_fault() {
     let injected: Vec<&str> = include_str!("../injected-tests").lines().collect();
     let six = "corpus::launch_tests::a_loss_beside_a_failure_is_answered_whole_and_once_in_each_finishing_order";
     assert!(injected.contains(&six));
+    // A driver's reports withheld are an answer dealt in its place too, and that test a seed.
+    let fewer = "corpus::launch_tests::seeded_driver_report_of_fewer_pipelines_than_it_made_leaves_the_warm_launch_unread";
+    assert!(injected.contains(&fewer));
     let plain = [
         "corpus::launch_tests::a_warm_launch_counts_the_pipelines_the_cache_served_whole",
         "corpus::exact_corpus_on_the_same_adapter",
@@ -177,7 +196,7 @@ fn a_variant_baked_afresh_leaves_the_record_one_row_for_each_launch() {
 fn an_unread_warm_launch_keeps_its_variant_s_other_rows() {
     let (status, record, walk) = dry(&["0", "0", "78"]);
     assert_eq!(status, Some(1), "{walk}");
-    let found = judge::findings(&record);
+    let found = findings(&record);
     assert!(
         found.contains(&"process 1: warm pipelines (ms) unread".to_owned()),
         "{found:?}"

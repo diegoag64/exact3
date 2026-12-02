@@ -280,15 +280,30 @@ impl Adapter {
             info = info.push_next(&mut robustness);
         }
         // SAFETY: All requested features, extensions and the queue were reported by this adapter.
-        unsafe {
+        let made = unsafe {
             let raw = instance
                 .raw
                 .create_device(self.physical, &info, None)
                 .map_err(|e| format!("create Vulkan device: {e:?}"))?;
             let queue = raw.get_device_queue(self.family, 0);
-            Ok((raw, queue))
+            (raw, queue)
+        };
+        if p.feedback == Path::Extension
+            && let Ok(mut log) = instance.diagnostics.lock()
+        {
+            log.retain(|message| !feedback_advisory(message));
         }
+        Ok(made)
     }
+}
+
+/// The validation layer's advice against enabling `VK_EXT_pipeline_creation_feedback`, which
+/// the registry marks as meant for developer tools. The profile enables it below Vulkan 1.3
+/// to read how each pipeline was made (LLP 1187 §3), so that one advisory is dropped where it
+/// does. The same advice about any other extension stays.
+pub(crate) fn feedback_advisory(message: &str) -> bool {
+    message.contains("BestPractices-vkCreateDevice-specialuse-extension-devtools")
+        && message.contains("VK_EXT_pipeline_creation_feedback")
 }
 
 /// The most preferred adapter among those that probed and granted the request, or every

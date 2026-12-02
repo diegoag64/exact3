@@ -86,7 +86,8 @@ pub struct PipelineCacheReport {
     pub refusal: Option<String>,
     /// Pipelines created.
     pub created: u64,
-    /// Those whose creation the driver reported on. It reports from Vulkan 1.3.
+    /// Those whose creation the driver reported on. It reports from Vulkan 1.3, and below it
+    /// where the device offers `VK_EXT_pipeline_creation_feedback`.
     pub reported: u64,
     /// Those whose own record says the cache served the pipeline. These alone make a launch
     /// warm.

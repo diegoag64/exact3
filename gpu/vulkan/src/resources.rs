@@ -632,7 +632,7 @@ impl<'a> Prepared<'a> {
 /// A pipeline or the failure of its creation, and what the driver reported of it.
 type Compiled<'d> = (Result<ffi::Made<'d>, ffi::Error>, Feedback);
 
-/// What the driver reported of one pipeline's creation. A driver reports from Vulkan 1.3.
+/// What the driver reported of one pipeline's creation, where the profile has it report.
 #[derive(Clone, Copy, Default)]
 struct Feedback {
     reported: bool,
@@ -675,9 +675,7 @@ impl VulkanDevice {
         use Command::*;
         let mut staged = Objects::new();
         let mut pending = Vec::new();
-        let feedback = self.cx.profile.api_version >= vk::API_VERSION_1_3;
-        #[cfg(test)]
-        let feedback = feedback && !crate::model::matched().feedback;
+        let feedback = self.cx.profile.feedback != crate::Path::Legacy;
         for (i, c) in frame.commands.iter().enumerate() {
             let Some((kind, id)) = create_key(c) else {
                 continue;

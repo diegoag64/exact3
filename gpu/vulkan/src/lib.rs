@@ -219,6 +219,22 @@ impl VulkanDevice {
         &self.cache
     }
 
+    /// Why this device's launch is no warm reading (LLP 1187 §3), or `None` where it is one.
+    pub fn unread_warm_launch(&self) -> Option<String> {
+        let made = &self.cache;
+        if made.warm() {
+            return None;
+        }
+        if self.cx.profile.feedback == Path::Legacy {
+            return Some("the device is below Vulkan 1.3 and offers no VK_EXT_pipeline_creation_feedback, so its driver reports nothing of how it made a pipeline".into());
+        }
+        let saved = if made.loaded { "the" } else { "no" };
+        Some(format!(
+            "{saved} saved cache loaded, and the driver reported {} of {} pipelines as served from the cache whole",
+            made.hits, made.created
+        ))
+    }
+
     /// Registers the call's records together, or none of them. A record is checked for
     /// corruption, shape and device limits before any driver call, and a key already
     /// registered, or named twice, with another record is refused.

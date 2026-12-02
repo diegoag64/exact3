@@ -66,6 +66,29 @@ fn creations(frame: &Frame) -> Vec<(u32, Handle<RenderPipeline>)> {
     pipelines.collect()
 }
 
+/// What a launch's report holds of the driver's creation feedback, whatever the driver said.
+/// A profile that asks for none reads none. One that asks, in core from Vulkan 1.3 or below it
+/// through the extension the device offers, may be told of fewer pipelines than it made: a
+/// driver may offer the extension and return no valid record. No pipeline is counted as
+/// served from the cache that was not reported, and a launch with a pipeline unreported is no
+/// warm reading and says why.
+fn counted(device: &VulkanDevice) -> crate::PipelineCacheReport {
+    let report = device.pipeline_cache().clone();
+    assert_eq!(report.created, u64::from(PIPELINES));
+    if device.profile().feedback == crate::Path::Legacy {
+        assert_eq!((report.reported, report.stage_hits), (0, 0), "{report:?}");
+    }
+    assert!(
+        report.hits <= report.reported && report.reported <= report.created,
+        "{report:?}"
+    );
+    if report.reported < report.created {
+        assert!(!report.warm(), "{report:?}");
+        assert!(device.unread_warm_launch().is_some(), "{report:?}");
+    }
+    report
+}
+
 fn image(replies: &[Reply]) -> &[u8] {
     let found = replies.iter().find_map(|r| match &r.body {
         ReplyBody::Readback { bytes, .. } => Some(bytes),
@@ -181,12 +204,7 @@ fn a_saved_pipeline_cache_is_loaded_and_a_changed_one_is_named_and_ignored() {
     assert_eq!((report.loaded, report.refusal), (true, None));
     let second = replay(&mut warm, SubmissionId(1), &baked);
     assert_eq!(image(&second), image(&first));
-    let report = warm.pipeline_cache().clone();
-    assert_eq!(report.created, u64::from(PIPELINES));
-    // A driver reports how it made each pipeline from Vulkan 1.3, and none before.
-    let reports = warm.profile().api_version >= vk::API_VERSION_1_3;
-    assert_eq!(report.reported, if reports { report.created } else { 0 });
-    assert!(report.hits <= report.reported);
+    let report = counted(&warm);
     eprintln!(
         "warm launch: {} of {} pipelines reported, {} from the cache; {} B saved",
         report.reported,
@@ -580,11 +598,24 @@ fn a_warm_launch_counts_the_pipelines_the_cache_served_whole() {
         replay(&mut warm, SubmissionId(1), &baked);
         let report = warm.pipeline_cache().clone();
         assert!(report.loaded && report.created == all, "{report:?}");
-        if warm.profile().api_version < vk::API_VERSION_1_3 {
-            // No feedback is asked of a driver that reports none.
+        if warm.profile().feedback == crate::Path::Legacy {
+            // No feedback is asked of a driver that reports none, and the launch is unread
+            // by that name.
             assert_eq!((report.reported, report.hits, report.stage_hits), (0, 0, 0));
             assert!(!report.warm());
+            let unread = warm.unread_warm_launch().unwrap();
+            assert!(
+                unread.contains("offers no VK_EXT_pipeline_creation_feedback"),
+                "{unread}"
+            );
             continue;
+        }
+        // Read in core, or below Vulkan 1.3 through the extension the profile enabled.
+        let unread = warm.unread_warm_launch();
+        assert_eq!(unread.is_none(), hits == all, "{unread:?}");
+        if let Some(unread) = unread {
+            let counted = format!("reported {hits} of {all} pipelines");
+            assert!(unread.contains(&counted), "{unread}");
         }
         assert_eq!(
             (report.hits, report.stage_hits),
@@ -604,10 +635,54 @@ fn a_warm_launch_counts_the_pipelines_the_cache_served_whole() {
         .collect();
     replay(&mut warm, SubmissionId(1), &baked);
     let report = warm.pipeline_cache();
-    if warm.profile().api_version >= vk::API_VERSION_1_3 {
+    if warm.profile().feedback != crate::Path::Legacy {
         assert_eq!((report.hits, report.stage_hits), (all - 1, all));
     }
     assert!(!report.warm());
+}
+
+/// A driver that is asked for creation feedback may return no valid record of a pipeline, as
+/// one below Vulkan 1.3 that offers the extension may. What it left unreported is not counted
+/// as served from the cache, whatever the other bits of its record read as, and the launch is
+/// unread by the count of the pipelines that were.
+#[test]
+fn seeded_driver_report_of_fewer_pipelines_than_it_made_leaves_the_warm_launch_unread() {
+    // The driver's own reports are withheld for dealt ones, so no phone is given this test.
+    crate::trace::injected();
+    let (_, baked) = launch();
+    let mut cold = open(None);
+    replay(&mut cold, SubmissionId(1), &baked);
+    let saved = cold.save_pipeline_cache().unwrap();
+    let hit = Feedback::VALID | Feedback::APPLICATION_PIPELINE_CACHE_HIT;
+    // A record that is not valid says nothing. Its other bits are undefined, and here they
+    // read as a hit, as every stage's record does.
+    let unreported = Feedback::APPLICATION_PIPELINE_CACHE_HIT;
+    let all = u64::from(PIPELINES);
+    for valid in [0, 5, all - 1] {
+        let mut warm = open(Some(&saved));
+        let dealt = |n| Dealt {
+            feedback: Some((if n <= valid { hit } else { unreported }, hit)),
+            ..Default::default()
+        };
+        warm.cx.trace.borrow_mut().pipelines = (1..=all).map(|n| (n, dealt(n))).collect();
+        replay(&mut warm, SubmissionId(1), &baked);
+        let report = counted(&warm);
+        assert!(report.loaded && !report.warm(), "{report:?}");
+        let unread = warm.unread_warm_launch().unwrap();
+        if warm.profile().feedback == crate::Path::Legacy {
+            // No feedback is asked of this driver, so none is dealt.
+            assert!(unread.contains("offers no VK_EXT_pipeline_creation_feedback"));
+            continue;
+        }
+        assert_eq!(
+            (report.reported, report.hits, report.stage_hits),
+            (valid, valid, all),
+            "{valid}"
+        );
+        let named = format!("reported {valid} of {all} pipelines as served from the cache whole");
+        assert!(unread.contains(&named), "{unread}");
+        assert_clean(warm, "unreported pipelines");
+    }
 }
 
 /// Saved bytes the envelope admits and the driver refuses: the device opens all the same,

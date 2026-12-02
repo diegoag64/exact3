@@ -241,11 +241,11 @@ fn launch(mode: &str, process: usize) {
             made.hits,
             made.stage_hits
         );
-        if mode == "warm" && !made.warm() {
+        if let Some(unread) = d.unread_warm_launch().filter(|_| mode == "warm") {
             // LLP 1187 §3: a warm launch is read only when the cache served every pipeline
-            // whole.
+            // whole, and the record says why this one was not.
             println!(
-                "# warm launch\t{}\tnot read\t{:.6} ms",
+                "# warm launch\t{}\tnot read: {unread}\t{:.6} ms",
                 process + 1,
                 elapsed.as_secs_f64() * 1000.
             );

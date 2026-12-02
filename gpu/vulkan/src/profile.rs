@@ -33,6 +33,10 @@ pub struct Profile {
     pub copies: Path,
     pub completion: Path,
     pub vertex_binding: Path,
+    /// How the driver says how it made each pipeline: in core from Vulkan 1.3, and below it
+    /// through `VK_EXT_pipeline_creation_feedback` where the device offers that. `Legacy` is
+    /// a driver that says nothing, on which no warm launch is a reading (LLP 1187 §3).
+    pub feedback: Path,
     pub maintenance5: bool,
     pub robustness2: bool,
     pub independent_blend: bool,
@@ -83,6 +87,7 @@ impl Profile {
                 has(ext::extended_dynamic_state::NAME)
                     && features.vertices.extended_dynamic_state != vk::FALSE,
             ),
+            feedback: Path::select(core13, has(ext::pipeline_creation_feedback::NAME)),
             maintenance5: features.maintenance.maintenance5 != vk::FALSE
                 && has(khr::maintenance5::NAME)
                 && (core13 || rendering == Path::Extension),
@@ -130,6 +135,10 @@ impl Profile {
             (
                 self.vertex_binding == Path::Extension,
                 ext::extended_dynamic_state::NAME,
+            ),
+            (
+                self.feedback == Path::Extension,
+                ext::pipeline_creation_feedback::NAME,
             ),
             (self.maintenance5, khr::maintenance5::NAME),
             (self.robustness2, ext::robustness2::NAME),

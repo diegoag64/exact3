@@ -61,6 +61,9 @@ pub(crate) fn restrict(profile: &mut crate::Profile) {
     if matched.maintenance5 {
         profile.maintenance5 = false;
     }
+    if matched.feedback {
+        profile.feedback = Path::Legacy;
+    }
 }
 
 #[test]
@@ -82,6 +85,8 @@ fn profile_matches_requested_device_and_removals() {
             (Legacy, Legacy, Legacy)
         );
         assert_eq!((p.completion, p.vertex_binding), (Legacy, Legacy));
+        // No model offers the creation feedback extension.
+        assert_eq!(p.feedback, Legacy);
         let second = if model == crate::model::Model::Adreno620 {
             Extension
         } else {
@@ -101,6 +106,7 @@ fn profile_matches_requested_device_and_removals() {
             copies: Legacy,
             completion: Legacy,
             vertex_binding: Legacy,
+            feedback: Legacy,
             maintenance5: false,
             robustness2: false,
             ..p
@@ -121,6 +127,7 @@ fn profile_matches_requested_device_and_removals() {
             copies: path,
             completion: path,
             vertex_binding: path,
+            feedback: path,
             maintenance5: true,
             robustness2: true,
             independent_blend: true,
@@ -156,6 +163,56 @@ fn seeded_missing_robust_buffer_access_refuses_the_adapter() {
         &Default::default(),
     );
     assert!(matches!(result, Err(reason) if reason.contains("robustBufferAccess")));
+}
+
+/// LLP 1187 §3: a driver says how it made each pipeline in core from Vulkan 1.3. Below it a
+/// device that offers `VK_EXT_pipeline_creation_feedback` has the profile enable it, and one
+/// that does not has a profile that reads none.
+#[test]
+fn a_device_below_vulkan_1_3_reads_creation_feedback_only_through_the_extension_it_offers() {
+    use Path::{Core, Extension, Legacy};
+    use ash::ext::pipeline_creation_feedback::NAME;
+    let mut robust = crate::profile::Features::default();
+    robust.core.robust_buffer_access = vk::TRUE;
+    for (api, offered, path) in [
+        (vk::API_VERSION_1_1, true, Extension),
+        (vk::API_VERSION_1_2, true, Extension),
+        (vk::API_VERSION_1_1, false, Legacy),
+        (vk::API_VERSION_1_2, false, Legacy),
+        (vk::API_VERSION_1_3, true, Core),
+        (vk::API_VERSION_1_3, false, Core),
+    ] {
+        let has = |name: &CStr| offered && name == NAME;
+        let p = crate::Profile::select(api, &robust, has, &Default::default()).unwrap();
+        assert_eq!(p.feedback, path, "{api:#x}, offered {offered}");
+        // Only the extension path enables the extension.
+        let enabled = p.extension_names().contains(&NAME);
+        assert_eq!(enabled, path == Extension, "{api:#x}, offered {offered}");
+    }
+}
+
+/// Enabling that extension draws one advisory from the validation layer, which is dropped by
+/// its name and the extension's. The same advice about another extension, and any other
+/// message about this one, stay.
+#[test]
+fn only_the_layer_s_advice_against_the_feedback_extension_is_dropped() {
+    let advice = |id: &str, extension: &str| {
+        format!(
+            "WARNING: Validation Warning: [ UNASSIGNED-BestPractices-vkCreateDevice-{id} ] vkCreateDevice(): Attempting to enable extension {extension}, but this extension is intended to support developer tools"
+        )
+    };
+    let dropped = crate::ffi::adapter::feedback_advisory;
+    let devtools = "specialuse-extension-devtools";
+    assert!(dropped(&advice(
+        devtools,
+        "VK_EXT_pipeline_creation_feedback"
+    )));
+    assert!(!dropped(&advice(devtools, "VK_EXT_tooling_info")));
+    let deprecated = "deprecated-extension";
+    assert!(!dropped(&advice(
+        deprecated,
+        "VK_EXT_pipeline_creation_feedback"
+    )));
 }
 
 /// Three consecutive serials, across the 32-bit boundary, use three different fences.

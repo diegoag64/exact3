@@ -1,15 +1,27 @@
 //! The judge of an admission record (LLP 1187 §3): the `frame` and `launch` rows of three
 //! processes, read from the record's text. A reading over its bar is a miss, and a reading
-//! the record does not hold is unread; neither is a pass.
+//! the record does not hold is unread; neither is a pass. A record is read by its executor's
+//! bars.
 
 /// Each bar and the share of its control the native reading may reach.
-pub const BARS: [(&str, f64); 5] = [
+pub type Bars = [(&'static str, f64); 5];
+
+/// Every executor's bars but the Vulkan executor's.
+pub const BARS: Bars = [
     ("2,000-draw CPU (us)", 0.85),
     ("steady CPU (us)", 1.05),
     ("steady wall (us)", 1.0),
     ("cold pipelines (ms)", 0.5),
     ("warm pipelines (ms)", 0.5),
 ];
+
+/// The Vulkan executor's bars: its cold launch may take as long as the reference's (§3), and
+/// every other bar is `BARS`'s.
+pub const VULKAN_BARS: Bars = {
+    let mut bars = BARS;
+    bars[3].1 = 1.0;
+    bars
+};
 
 /// One process's native reading and its control for each bar, in the order of `BARS`: wgpu
 /// for the first four, and the same process's cold launch for the warm one. `None` is a
@@ -130,7 +142,12 @@ fn triple(text: &str) -> [f64; 3] {
 }
 
 pub fn judge(reading: Reading) -> Vec<Finding> {
-    let found = BARS
+    judge_by(BARS, reading)
+}
+
+/// One process's findings under an executor's bars.
+pub fn judge_by(bars: Bars, reading: Reading) -> Vec<Finding> {
+    let found = bars
         .into_iter()
         .zip(reading)
         .filter_map(|((bar, share), pair)| {
@@ -149,11 +166,17 @@ pub fn judge(reading: Reading) -> Vec<Finding> {
 
 /// Every miss and every unread reading of the record, by process.
 pub fn findings(record: &str) -> Vec<String> {
+    findings_by(BARS, record)
+}
+
+/// The same under an executor's bars.
+pub fn findings_by(bars: Bars, record: &str) -> Vec<String> {
     let (readings, unread_loads) = readings(record);
     let mut out = Vec::new();
     for (i, reading) in readings.into_iter().enumerate() {
         let process = i + 1;
-        out.extend(judge(reading).into_iter().map(|finding| match finding {
+        let found = judge_by(bars, reading).into_iter();
+        out.extend(found.map(|finding| match finding {
             Finding::Miss(bar, actual, limit) => {
                 format!("process {process}: {bar} {actual:.5} exceeds {limit:.5}")
             }
@@ -184,6 +207,39 @@ fn seeded_readings_over_each_admission_threshold_are_refused() {
         unread[i] = None;
         assert_eq!(judge(unread), [Finding::Unread(bar)]);
         eprintln!("{bar} refused over {limit}, and unread");
+    }
+}
+
+/// The Vulkan executor's cold launch is held to the reference's own time and no less, and
+/// its every other reading to the bar every executor's is held to.
+#[test]
+fn seeded_vulkan_readings_over_each_of_its_thresholds_are_refused() {
+    for (i, ((bar, share), vulkan)) in BARS.into_iter().zip(VULKAN_BARS).enumerate() {
+        assert_eq!(vulkan, (bar, if i == 3 { 1.0 } else { share }));
+    }
+    // A cold launch as long as the reference's, and a warm one half as long as that.
+    let at_limit: Reading = [
+        Some([85., 100.]),
+        Some([105., 100.]),
+        Some([100., 100.]),
+        Some([100., 100.]),
+        Some([50., 100.]),
+    ];
+    assert!(judge_by(VULKAN_BARS, at_limit).is_empty());
+    // Every other executor's bars refuse that cold launch.
+    let cold = BARS[3].0;
+    assert_eq!(judge(at_limit), [Finding::Miss(cold, 100., 50.)]);
+    for (i, (bar, share)) in VULKAN_BARS.into_iter().enumerate() {
+        let mut over = at_limit;
+        let [native, control] = over[i].as_mut().unwrap();
+        *native += 1.;
+        let limit = *control * share;
+        let found = judge_by(VULKAN_BARS, over);
+        assert_eq!(found, [Finding::Miss(bar, limit + 1., limit)]);
+        let mut unread = at_limit;
+        unread[i] = None;
+        assert_eq!(judge_by(VULKAN_BARS, unread), [Finding::Unread(bar)]);
+        eprintln!("Vulkan: {bar} refused over {limit}, and unread");
     }
 }
 

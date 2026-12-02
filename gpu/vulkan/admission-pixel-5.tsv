@@ -7,9 +7,9 @@
 # launch	process	mode	before	after	ms to 24 PipelineReady replies and commit
 # Each launch is one executor alone in a process of its own; a warm launch loads the pipeline
 # cache the cold launch of its process saved.
-# No warm launch is a reading: below Vulkan 1.3 the driver reports nothing of how it made a
-# pipeline, so none of the 24 could be held to the cache. The three took 11.657084, 11.329012
-# and 15.292450 ms.
+# No warm launch is a reading: at this head the profile asked a driver below Vulkan 1.3 nothing
+# of how it made a pipeline, so none of the 24 could be held to the cache. The three took
+# 11.657084, 11.329012 and 15.292450 ms.
 # indirect	NOT RUN: sized robust index fetch unavailable (robustness2 and maintenance5)
 # gpu/vulkan/README.md holds every other reading of the phone.
 launch	1	cold	0.49,0.43,0.45	0.49,0.43,0.45	94.488864
