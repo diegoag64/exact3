@@ -686,6 +686,7 @@ grow = [
   [187, "The Apple build admits one origin collection from the typed compile result and refuses by name, at the declaration, what it cannot yet link or carry; an app without a collection builds as before."],
   [358, "An app with one origin collection links its store start once through a selected archive and a small carrier, its typed links taken from the delivered collection plan; its bytes are recorded beside the routed app's, and an ordinary product keeps its archive and its bytes."],
   [42, "The host's scroll view lets UIKit cancel a tap-only control when it takes a drag, linked only into a product with both a scroll view and such a control."],
+  [847, "An app with one origin collection opens its window: the store opens on the writer's thread, the host mounts nothing before the engine exists, and a refusal offers the platform's retry; the startup owner and the carrier's attempt are linked only into an origin product."],
 ]
 # +21 buys shared Swift source/debug/object remapping and a strict generated-path ledger; Rust catalogue paths use the release wrapper.
 # +318 buys the accessibility presenter, linked only by use: Accessibility.swift and its

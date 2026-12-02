@@ -2,6 +2,15 @@
 
 extern crate exact_apple_shown;
 
+mod attempt;
+mod directory;
+mod presentation;
+#[cfg(feature = "startup-probe")]
+#[path = "../tests/support/thread_probe.rs"]
+mod probe;
+
+use directory::Directory;
+
 use exact_apple_session::links::Registry;
 use exact_collection_door::{CollectionReply, CollectionWork, Collections};
 use exact_engine_api::{StyledPlatform, Verdict, Viewport};
@@ -45,13 +54,6 @@ pub unsafe extern "C" fn exact_origin_links_list_seek(links: *mut c_void) {
 #[no_mangle]
 pub unsafe extern "C" fn exact_origin_links_requests(links: *mut c_void) {
     (*links.cast::<OriginRegistry>()).select_requests();
-}
-
-/// The link qualification carries the host while its window startup is still unavailable.
-#[no_mangle]
-pub extern "C" fn exact_origin_unmounted_session() -> *mut c_void {
-    eprintln!("The origin product has no window startup.");
-    std::ptr::null_mut()
 }
 
 pub struct OriginEngine(pub Collecting);
@@ -110,7 +112,10 @@ pub fn exact_apple_origin_start(
     viewport: Viewport,
     silent: Duration,
     wake: Box<dyn Fn() + Send + Sync>,
+    #[cfg(feature = "startup-probe")] probe: std::sync::Arc<probe::Probe>,
 ) -> Result<Starting<OriginEngine>, StartRefused> {
+    #[cfg(feature = "startup-probe")]
+    probe.begin();
     let plan =
         CollectionPlan::decode(&envelope, Admission::Open).map_err(|error| StartRefused {
             name: String::new(),
@@ -123,7 +128,12 @@ pub fn exact_apple_origin_start(
     exact_origin_start::start(
         &envelope,
         path,
-        move || NativeDirectory::new(partition, Default::default()),
+        move || {
+            let native = NativeDirectory::new(partition, Default::default());
+            #[cfg(feature = "startup-probe")]
+            let native = probe::MeasuredDirectory(native, probe);
+            Directory(native)
+        },
         descriptor,
         silent,
         wake,
@@ -150,10 +160,19 @@ fn open_styled(
         epoch: launched.epoch,
         draws: Draws::Live(Box::new(|| {
             let mut key = [0; 16];
-            getrandom::fill(&mut key).expect("draw an origin key from system entropy");
+            // https://developer.apple.com/documentation/security/secrandomcopybytes(_:_:_:)
+            let status =
+                unsafe { SecRandomCopyBytes(kSecRandomDefault, key.len(), key.as_mut_ptr()) };
+            assert_eq!(status, 0, "the secure source refused an origin key");
             key
         })),
     };
     Collecting::from_styled_selected::<true>(envelope, session, platform, viewport, links, origin)
         .map(OriginEngine)
+}
+
+#[cfg_attr(target_vendor = "apple", link(name = "Security", kind = "framework"))]
+extern "C" {
+    static kSecRandomDefault: *const c_void;
+    fn SecRandomCopyBytes(random: *const c_void, count: usize, bytes: *mut u8) -> i32;
 }

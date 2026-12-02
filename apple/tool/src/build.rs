@@ -57,7 +57,7 @@ pub use core_product::{build_core, build_core_seed};
 mod images;
 mod origin;
 mod origin_product;
-pub use origin_product::build as build_origin_product;
+pub use origin_product::{build as build_origin_product, build_probe as build_origin_probe};
 mod products;
 pub use products::{
     build, build_app, build_app_from, build_image_field_probe, build_resident, build_resident_from,
@@ -109,6 +109,7 @@ enum BuildAction<'a> {
     /// Link the product with a session archive of its own (LLP 1190 C8).
     LinkOwn(core_product::Own),
     LinkOrigin,
+    LinkOriginProbe(origin_product::Probe<'a>),
     #[cfg(test)]
     OriginLinkSeed {
         origin: bool,
@@ -162,7 +163,11 @@ fn build_at(
 ) -> Result<Option<Product>> {
     let compile_only = matches!(action, BuildAction::Compile);
     let mut own = core_product::Selected::of(&action);
-    let qualify_origin = matches!(action, BuildAction::LinkOrigin);
+    let probe = match action {
+        BuildAction::LinkOriginProbe(source) => Some(source),
+        _ => None,
+    };
+    let qualify_origin = matches!(action, BuildAction::LinkOrigin) || probe.is_some();
     #[cfg(test)]
     let qualify_origin =
         qualify_origin || matches!(action, BuildAction::OriginLinkSeed { origin: true, .. });
@@ -297,7 +302,10 @@ fn build_at(
     } else {
         own.suffix()
     };
-    let name = format!("{platform}-{app}{engine}-{flavor}");
+    let name = probe.map_or_else(
+        || format!("{platform}-{app}{engine}-{flavor}"),
+        |probe| format!("{platform}-{app}{engine}-{flavor}-probe-{}", probe.name),
+    );
     let matrix = compile_only.then(|| product_directory("compile-only"));
     let out = resident
         .map(|(_, out, _)| out.to_path_buf())
@@ -323,6 +331,9 @@ fn build_at(
             .map(|(id, _, _)| format!(".{id}"))
             .unwrap_or_default()
     );
+    let identifier = probe.map_or(identifier.clone(), |probe| {
+        format!("{identifier}.probe.{}", probe.name)
+    });
     let executable = bundle.join("Hello");
     let (
         mut navigation,
@@ -587,7 +598,7 @@ fn build_at(
             )
         };
         input_catalogue = selected_inputs.is_some();
-        if let Some(selected) = selected_inputs {
+        if let Some(selected) = selected_inputs.filter(|_| origin.is_none()) {
             selected.emit(
                 &mut header,
                 &mut registry,
@@ -605,7 +616,9 @@ fn build_at(
             sources.push(root().join("apple/swift/Accessibility.swift"));
         }
         if test_identifiers {
-            if let Some(selected) = selected_inputs {
+            if origin.is_some() {
+                origin_product::identifiers(&mut header, &mut registry);
+            } else if let Some(selected) = selected_inputs {
                 selected.emit_identifiers(&mut header, &mut registry);
             }
         }
@@ -667,7 +680,9 @@ fn build_at(
         };
         match canvas_product {
             Some(canvas) => canvas.emit_clock(&mut header, &mut registry),
-            None if origin.is_some() => origin_product::unmounted(&mut header, &mut registry),
+            None if origin.is_some() => {
+                origin_product::startup(&mut header, &mut registry, &mut sources, simulator, probe);
+            }
             None => {
                 registry += &swift_hooks::create_app_session(&create, measure, resident.is_some())
             }
@@ -694,6 +709,7 @@ fn build_at(
                 &mut header,
                 &mut registry,
                 captured_inputs::FieldEntries {
+                    origin: origin.is_some(),
                     canvas,
                     selected: selected_inputs,
                     companion,
@@ -706,7 +722,7 @@ fn build_at(
                         || resident.is_some() || crate::selection::secure_field_text(&plan),
                         |product| product.secure_field,
                     ),
-                    shown: selected_inputs.is_some_and(|inputs| inputs.shown)
+                    shown: (origin.is_none() && selected_inputs.is_some_and(|inputs| inputs.shown))
                         || canvas_field_events,
                 },
             );
@@ -791,7 +807,8 @@ fn build_at(
             viewport,
             clock,
             alerts,
-            captured_shown: ordinary_resident || selected_inputs.is_some_and(|s| s.shown),
+            captured_shown: ordinary_resident
+                || (origin.is_none() && selected_inputs.is_some_and(|s| s.shown)),
             captured_clock: ordinary_resident
                 || canvas_product.is_some_and(|c| c.clock)
                 || selected_inputs.is_some_and(|s| s.clock),
@@ -1081,7 +1098,9 @@ fn build_at(
     if ordinary_resident.is_none() && has_acceptance {
         args.extend(strings(&["-D", "ACCEPTANCE"]));
     }
-    if let Some(selected) = selected_inputs.filter(|_| ordinary_resident.is_none()) {
+    if let Some(selected) =
+        selected_inputs.filter(|_| ordinary_resident.is_none() && origin.is_none())
+    {
         args.extend(strings(&["-D", "CAPTURED_SESSION"]));
         if selected.clock {
             args.extend(strings(&["-D", "CAPTURED_CLOCK"]));
@@ -1221,7 +1240,8 @@ fn build_at(
             catalogue.into()
         };
         let archive = if let Some(origin) = &origin {
-            let archive = origin_product::archive(&out, target, &catalogue, piece)?;
+            let archive =
+                origin_product::archive(&out, target, &catalogue, piece, probe.is_some())?;
             origin_product::link(&mut args, &bundle, origin)?;
             archive
         } else {

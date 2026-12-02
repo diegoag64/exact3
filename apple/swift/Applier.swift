@@ -33,7 +33,7 @@ func measureText(
 
 final class SessionView: UIView {
   let identity: UInt64
-  private(set) var session: UnsafeMutableRawPointer?
+  var session: UnsafeMutableRawPointer?
   var snapshot: Snapshot? = Snapshot()
   var views: [UInt32: UIView] = [:]
   #if TEST_IDENTIFIERS
@@ -225,6 +225,7 @@ final class SessionView: UIView {
     backgroundColor = .systemBackground
     viewport = frame.size
     #if !CANVAS
+      if defersAppSession(SessionView.self) { return }
       do {
         #if AUTHORED_INERT && RESIDENT
           guard authoredInert != nil else {
@@ -619,3 +620,6 @@ final class SessionView: UIView {
     #endif
   }
 }
+
+@inline(__always)
+private func defersAppSession<T: UIView>(_: T.Type) -> Bool { false }

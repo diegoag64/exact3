@@ -134,6 +134,33 @@ pub unsafe extern "C" fn exact_session_identifiers(
     cursor
 }
 
+/// Reads from a kernel whose session is not an interim engine. Inline, so a product
+/// that never calls it holds no code for it.
+///
+/// # Safety
+/// The cursor is null or belongs to this exclusive UIKit session turn.
+#[inline]
+pub unsafe fn read_kernel(
+    kernel: &Kernel,
+    mut cursor: *mut Cursor,
+    context: *mut c_void,
+    receive: Receive,
+) -> *mut Cursor {
+    if cursor.is_null() {
+        cursor = Box::into_raw(Box::default());
+    }
+    sample::<false>(
+        kernel,
+        &mut *cursor,
+        || {},
+        |slot, id, value| {
+            let (bytes, count) = value.map_or((ptr::null(), 0), |s| (s.as_ptr(), s.len()));
+            receive(context, slot, id, bytes, count);
+        },
+    );
+    cursor
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,0 +1,228 @@
+import UIKit
+import os  // https://developer.apple.com/documentation/os/osallocatedunfairlock
+
+private final class OriginWake: Sendable {
+  private let pending = OSAllocatedUnfairLock(
+    initialState: (current: 0, queued: false, wanted: nil as Int?))
+  private let drain: @MainActor @Sendable (Int) -> Void
+  init(_ drain: @escaping @MainActor @Sendable (Int) -> Void) { self.drain = drain }
+  func advance() -> Int {
+    pending.withLock {
+      $0.current += 1
+      return $0.current
+    }
+  }
+  // https://developer.apple.com/documentation/dispatch/dispatchqueue/main
+  func signal(_ attempt: Int) {
+    let enqueue = pending.withLock {
+      guard $0.current == attempt else { return false }
+      $0.wanted = attempt
+      guard !$0.queued else { return false }
+      $0.queued = true
+      return true
+    }
+    guard enqueue else { return }
+    DispatchQueue.main.async {
+      let attempt = self.pending.withLock { state -> Int? in
+        state.queued = false
+        return state.wanted == state.current ? state.current : nil
+      }
+      if let attempt { self.drain(attempt) }
+    }
+  }
+}
+
+// The writer's thread calls OriginWake.signal and nothing else.
+@MainActor
+final class OriginStartup: UIViewController, UIWindowSceneDelegate {
+  var window: UIWindow?
+  private(set) var mounted: SessionView?
+  private var start: OpaquePointer?
+  private var deadline: DispatchWorkItem?
+  private var attempt = 0
+  private var automaticRetry: DispatchWorkItem?
+  private var usedAutomaticRetry = false
+  private var openingViewport: (size: CGSize, font: Float)?
+  private var refusal: UIStackView?
+  private lazy var retryButton = UIButton(type: .system)
+  private lazy var wake = OriginWake { [weak self] in self?.woke($0) }
+
+  override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    let area = view.safeAreaLayoutGuide.layoutFrame
+    guard attempt >= 0, area.width > 0, area.height > 0 else { return }
+    if let mounted { _ = mounted.resize(area) }
+    if attempt == 0 { begin() }
+  }
+
+  private func begin() {
+    attempt = wake.advance()
+    refusal?.removeFromSuperview()
+    refusal = nil
+    do {
+      let plan = Bundle.main.path(forResource: "origin", ofType: "plan") ?? ""
+      // https://developer.apple.com/documentation/foundation/filemanager/url(for:in:appropriatefor:create:)
+      let support = try FileManager.default.url(
+        for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+      let area = view.safeAreaLayoutGuide.layoutFrame
+      let font = bodyFont
+      openingViewport = (area.size, font)
+      let context = Unmanaged.passRetained(wake).toOpaque()
+      start = exact_origin_begin(
+        plan, support.appendingPathComponent("Origin").path, Float(area.width), Float(area.height),
+        font, measureStyledText, attempt, context,
+        { Unmanaged<OriginWake>.fromOpaque($0!).takeUnretainedValue().signal($1) },
+        { Unmanaged<OriginWake>.fromOpaque($0!).release() })
+      pump(attempt)
+    } catch { show(error.localizedDescription, retry: ExactOriginNever) }
+  }
+
+  private var bodyFont: Float {
+    Float(UIFont.preferredFont(forTextStyle: .body, compatibleWith: traitCollection).pointSize)
+  }
+
+  private func woke(_ token: Int) {
+    guard token == attempt else { return }
+    if automaticRetry != nil {
+      retryAutomatically(token)
+    } else {
+      pump(token)
+    }
+  }
+
+  private func pump(_ token: Int) {
+    guard token == attempt else { return }
+    if let mounted, let raw = mounted.session {
+      exact_origin_session_pump(raw)
+      mounted.take()
+    } else if let start {
+      deadline?.cancel()
+      var session: UnsafeMutableRawPointer?
+      switch exact_origin_pump(start, &session) {
+      case ExactOriginWaiting:
+        let work = DispatchWorkItem { [weak self] in self?.pump(token) }
+        deadline = work
+        DispatchQueue.main.asyncAfter(
+          deadline: .now() + .nanoseconds(Int(exact_origin_deadline_ns(start))), execute: work)
+      case ExactOriginReady:
+        originStartupWitness(self, "ready")
+        guard let session, let openingViewport else {
+          preconditionFailure("Ready must transfer a session with its opening viewport")
+        }
+        let area = view.safeAreaLayoutGuide.layoutFrame
+        let font = bodyFont
+        let host = SessionView(frame: area, identity: 1, openAtCreation: false)
+        host.session = session
+        let changed = area.size != openingViewport.size || font != openingViewport.font
+        if changed
+          && !exact_origin_view_resize(session, Float(area.width), Float(area.height), font)
+        {
+          let message = host.sessionError()
+          host.dispose()
+          dropStart()
+          show(message, retry: ExactOriginNever)
+          return
+        }
+        host.font = font
+        mounted = host
+        view.addSubview(host)
+        host.open("exact3:///", launching: true)
+        originStartupWitness(self, "mounted")
+        dropStart()
+      default:
+        let retry = exact_origin_retry(start)
+        let message = String(cString: exact_origin_message(start))
+        dropStart()
+        show(message, retry: retry)
+      }
+    }
+  }
+
+  private func show(_ message: String, retry: ExactOriginRetry) {
+    let token = attempt
+    let label = UILabel()
+    label.text = message
+    label.font = .preferredFont(forTextStyle: .body)
+    label.textColor = .label
+    label.textAlignment = .center
+    label.numberOfLines = 0
+    let stack = UIStackView(arrangedSubviews: [label])
+    stack.axis = .vertical
+    stack.spacing = 8
+    stack.alignment = .center
+    // https://developer.apple.com/documentation/uikit/uibutton
+    let action = UIAction.Identifier("origin.retry")
+    retryButton.removeAction(identifiedBy: action, for: .touchUpInside)
+    if mounted == nil && (retry == ExactOriginLater || retry == ExactOriginBusy) {
+      retryButton.setTitle("Retry", for: .normal)
+      retryButton.addAction(
+        UIAction(identifier: action) { [weak self] _ in self?.retry(token) }, for: .touchUpInside)
+      stack.addArrangedSubview(retryButton)
+    }
+    refusal?.removeFromSuperview()
+    refusal = stack
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    view.addSubview(stack)
+    let margins = view.layoutMarginsGuide
+    NSLayoutConstraint.activate([
+      stack.leadingAnchor.constraint(equalTo: margins.leadingAnchor),
+      stack.trailingAnchor.constraint(equalTo: margins.trailingAnchor),
+      stack.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor),
+      label.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor),
+    ])
+    if retry == ExactOriginBusy && !usedAutomaticRetry {
+      let timer = DispatchWorkItem { [weak self] in self?.retryAutomatically(token) }
+      automaticRetry = timer
+      DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(150), execute: timer)
+    }
+    originStartupWitness(self, "refused")
+  }
+
+  private func retryAutomatically(_ token: Int) {
+    guard token == attempt, automaticRetry != nil else { return }
+    usedAutomaticRetry = true
+    retry(token)
+  }
+
+  private func retry(_ token: Int) {
+    guard token > 0, token == attempt, start == nil, mounted == nil else { return }
+    cancelAutomaticRetry()
+    begin()
+  }
+
+  private func cancelAutomaticRetry() {
+    automaticRetry?.cancel()
+    automaticRetry = nil
+  }
+
+  private func dropStart() {
+    deadline?.cancel()
+    deadline = nil
+    if let start { exact_origin_drop(start) }
+    start = nil
+    openingViewport = nil
+  }
+
+  // https://developer.apple.com/documentation/uikit/uiscenedelegate/scene(_:willconnectto:options:)
+  func scene(
+    _ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions
+  ) {
+    guard let scene = scene as? UIWindowScene else { return }
+    let window = UIWindow(windowScene: scene)
+    originStartupWitness(self, "connected")
+    view.backgroundColor = .systemBackground
+    window.rootViewController = self
+    self.window = window
+    window.makeKeyAndVisible()
+  }
+  // https://developer.apple.com/documentation/uikit/uiscenedelegate/scenediddisconnect(_:)
+  func sceneDidDisconnect(_ scene: UIScene) {
+    attempt = -1
+    _ = wake.advance()
+    cancelAutomaticRetry()
+    dropStart()
+    mounted?.dispose()
+    mounted = nil
+    window = nil
+  }
+}

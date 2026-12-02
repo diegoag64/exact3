@@ -1,3 +1,5 @@
+include!("../applier_scope.rs");
+
 use std::{fs, path::Path};
 
 fn sources(directory: &Path, out: &mut Vec<std::path::PathBuf>) {
@@ -46,18 +48,6 @@ fn source_limits_and_session_ownership_hold() {
 
 #[test]
 fn applier_and_swift_stay_within_their_ceilings() {
-    const NON_APPLIER: &[&str] = &[
-        "App.swift",
-        "AppliedTree.swift",
-        "Observation.swift",
-        "Reference.swift",
-        "ImageView.swift",
-        "ImageLoader.swift",
-        "Accessibility.swift",
-        "TestIdentifiers.swift",
-        "Reports.swift",
-        "Wake.swift",
-    ];
     let limits: toml::Value = toml::from_str(include_str!("../ratchets.toml")).unwrap();
     let applier = limits["applier_lines"].as_integer().unwrap() as usize;
     let swift = limits["swift_lines"].as_integer().unwrap() as usize;
@@ -304,4 +294,26 @@ fn production_seeded_faults_do_not_grow() {
     let seeded_extra = count_seeded_calls("if seeded(\"extra-fault\") { return }\n");
     assert_eq!(seeded_extra, 1);
     assert!(total + seeded_extra > CEILING || total < CEILING);
+}
+
+#[test]
+fn origin_startup_has_the_next_swift_ceiling_without_applier_credit() {
+    let table = include_str!("../ratchets.toml");
+    let limits: toml::Value = toml::from_str(table).unwrap();
+    assert!(limits["swift_lines"].as_integer().unwrap() >= 9500);
+    assert_eq!(limits["applier_lines"].as_integer(), Some(7000));
+    assert!(NON_APPLIER.contains(&"OriginStartup.swift"));
+}
+
+#[test]
+fn origin_startup_declares_main_actor_isolation() {
+    let owner = include_str!("../swift/OriginStartup.swift");
+    let declaration = "@MainActor\nfinal class OriginStartup";
+    let isolated = |source: &str| source.contains(declaration);
+    assert!(
+        isolated(owner),
+        "the start owner must explicitly declare main-actor isolation"
+    );
+    let seed = owner.replacen(declaration, "final class OriginStartup", 1);
+    assert!(!isolated(&seed));
 }

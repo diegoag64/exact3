@@ -30,7 +30,7 @@ final class AppDelegate: LaunchAppDelegate, UIApplicationDelegate {
     options: UIScene.ConnectionOptions
   ) -> UISceneConfiguration {
     let configuration = UISceneConfiguration(name: "Exact", sessionRole: session.role)
-    configuration.delegateClass = SceneDelegate.self
+    configuration.delegateClass = appSceneDelegate(SceneDelegate.self)
     return configuration
   }
 }
@@ -324,3 +324,6 @@ final class ScreenController: LaunchScreen {
     #endif
   }
 #endif
+
+@inline(__always)
+private func appSceneDelegate<T: UIResponder>(_ ordinary: T.Type) -> AnyClass { ordinary }

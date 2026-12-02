@@ -5,6 +5,9 @@ version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+startup-probe = []
+
 [dependencies]
 exact-apple-session = { path = ".." }
 exact-apple-shown = { path = "../shown" }
@@ -16,4 +19,10 @@ exact-origin-start = { path = "../../engine/origin-start" }
 exact-plan = { path = "../../plan" }
 exact-runner = { path = "../../runner" }
 exact-store-file-host = { path = "../../store/file-host" }
-getrandom = "0.3"
+exact-partition-writer = { path = "../../engine/partition-writer" }
+exact-store-api = { path = "../../store/api" }
+exact-scene = { path = "../../scene" }
+
+[dev-dependencies]
+contract = { path = "../../contract/cli" }
+tempfile = "3"

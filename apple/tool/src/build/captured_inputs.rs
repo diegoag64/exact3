@@ -348,6 +348,7 @@ fn secure_field_text_links_follow_the_compiled_type() {
                 &mut header,
                 &mut swift,
                 FieldEntries {
+                    origin: false,
                     canvas: false,
                     selected: CapturedInputs::for_plan(&plan, false, false, false, false),
                     companion: crate::selection::native(&plan, "Image"),
@@ -378,6 +379,7 @@ fn canvas_capture_requires_the_secure_field_and_shown_text() {
             &mut header,
             &mut swift,
             FieldEntries {
+                origin: false,
                 canvas: true,
                 selected: None,
                 companion: false,
@@ -401,6 +403,7 @@ fn canvas_capture_requires_the_secure_field_and_shown_text() {
 }
 
 pub(super) struct FieldEntries {
+    pub origin: bool,
     pub canvas: bool,
     pub selected: Option<CapturedInputs>,
     pub companion: bool,
@@ -416,6 +419,7 @@ pub(super) fn emit_field_entries(
     header: &mut String,
     swift: &mut String,
     FieldEntries {
+        origin,
         canvas,
         selected,
         companion,
@@ -431,7 +435,9 @@ pub(super) fn emit_field_entries(
     if submit {
         sources.push(root.join("apple/swift/FieldSubmit.swift"));
     }
-    let prefix = if canvas {
+    let prefix = if origin {
+        "exact_origin_view_"
+    } else if canvas {
         "exact_canvas_"
     } else {
         let inputs = selected.expect("a UIKit field selects the shown-input session");
@@ -855,6 +861,7 @@ mod field_observation_selection {
                         &mut header,
                         &mut swift,
                         FieldEntries {
+                            origin: false,
                             canvas: false,
                             selected: Some(selected),
                             companion,

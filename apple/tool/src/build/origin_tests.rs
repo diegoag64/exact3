@@ -8,7 +8,7 @@ const OPTIONS: Options = Options {
 };
 
 const STORE_LINK: &str =
-    "Apple admits the origin collection `notes`. The store links. This build cannot yet open the window that shows it.";
+    "Apple admits the origin collection `notes`. The window opens in qualification. Apple edits are not yet qualified.";
 
 const ORIGIN: &str = r#"shape Note
   id: string

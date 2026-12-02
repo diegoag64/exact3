@@ -7,6 +7,7 @@ const RELEASE: Options = Options {
 };
 
 const CONSTRUCTOR: &[u8] = b"18exact_apple_origin11open_styled";
+const IDENTIFIERS: &[u8] = b"_exact_origin_view_identifiers";
 const ORDINARY_CONSTRUCTORS: &[&[u8]] = &[b"_exact_clock_shown_create", b"_exact_session_create"];
 
 pub(super) type LinkEdit<'a> = dyn Fn(&mut Vec<String>) -> Result<()> + 'a;
@@ -39,10 +40,21 @@ fn check_map(app: &str, map: &[u8], origin: bool) -> Result<()> {
             .into());
         }
     }
+    if let Some(name) = names.iter().find(|name| {
+        name.starts_with(b"_exact_origin_probe_")
+            || (!origin && name.starts_with(b"_exact_origin_view_"))
+    }) {
+        return Err(format!(
+            "{app}: unselected origin entry {}",
+            String::from_utf8_lossy(name)
+        )
+        .into());
+    }
     if origin && !names.iter().any(|name| scroll_input(name)) {
         return Err(format!("{app}: selected origin constructor has no scroll input").into());
     }
     let registry = [
+        IDENTIFIERS,
         b"_exact_apple_origin_product_links".as_slice(),
         b"_exact_origin_links_create",
         b"_exact_origin_links_lists",
@@ -79,7 +91,20 @@ fn contains(bytes: &[u8], part: &[u8]) -> bool {
 }
 
 fn check_origin(product: &Product) -> Result<()> {
-    check_map("notebook", &ledger::product_link_map(product)?, true)?;
+    let map = ledger::product_link_map(product)?;
+    check_map("notebook", &map, true)?;
+    let (removed, retained): (Vec<_>, Vec<_>) = map
+        .split_inclusive(|&byte| byte == b'\n')
+        .partition(|line| {
+            line.strip_suffix(b"\n")
+                .unwrap_or(line)
+                .ends_with(IDENTIFIERS)
+        });
+    assert_eq!(removed.len(), 1, "remove the selected identifier entry");
+    refuse(
+        check_map("notebook", &retained.concat(), true),
+        "notebook: 0 live _exact_origin_view_identifiers entries",
+    );
     let envelope =
         fs::read(product.bundle.join(origin_product::RESOURCE)).map_err(|e| e.to_string())?;
     let source = root().join("apps/notebook/app.contract");
@@ -266,8 +291,13 @@ fn origin_product_links_once_and_ordinary_products_keep_their_bytes() -> Result<
         .parent()
         .ok_or("product has no build directory")?;
     // Cargo names the archive it already built.
-    let archive =
-        origin_product::archive(out, catalogue::target(RELEASE.simulator), "rust", "shown")?;
+    let archive = origin_product::archive(
+        out,
+        catalogue::target(RELEASE.simulator),
+        "rust",
+        "shown",
+        false,
+    )?;
     assert!(archive.is_file());
     let seed = SeedDirectory::new("wrong-archive")?;
     let control = build_seed("notes", false, &seed.0, &|_| Ok(()))?;

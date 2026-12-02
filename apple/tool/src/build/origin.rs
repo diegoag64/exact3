@@ -101,7 +101,7 @@ impl Origin {
             source,
             self.range,
             format!(
-                "Apple admits the origin collection `{}`. The store links. This build cannot yet open the window that shows it.",
+                "Apple admits the origin collection `{}`. The window opens in qualification. Apple edits are not yet qualified.",
                 self.declaration
             ),
         )

@@ -378,16 +378,25 @@ impl Simulator {
         Self::named(&format!("applier-{}", std::process::id()))
     }
     pub fn named(session: &str) -> Result<Self> {
-        let mut simulator = Self::unbooted(session)?;
+        let mut simulator = Self::unbooted(session, true)?;
         if simulator.id.is_empty() {
             simulator.fresh_boot(2)?;
         }
         Ok(simulator)
     }
 
+    /// Own one newly created device, with no borrowed-device or boot-retry path.
+    pub fn fresh_named(session: &str) -> Result<Self> {
+        let mut simulator = Self::unbooted(session, false)?;
+        simulator.create_device()?;
+        eprintln!("created {} ({})", simulator.name, simulator.id);
+        simulator.boot()?;
+        Ok(simulator)
+    }
+
     /// UI tests can start once SpringBoard runs, while a cold device finishes migration.
     pub fn named_for_automation(session: &str) -> Result<Self> {
-        let mut simulator = Self::unbooted(session)?;
+        let mut simulator = Self::unbooted(session, true)?;
         if !simulator.id.is_empty() {
             return Ok(simulator);
         }
@@ -419,19 +428,21 @@ impl Simulator {
         }
     }
 
-    fn unbooted(session: &str) -> Result<Self> {
+    fn unbooted(session: &str, allow_borrowed: bool) -> Result<Self> {
         let pin = pin();
         let selection = pin.validate(&simctl(INVENTORY_ARGS)?)?;
         eprintln!("{selection}");
-        let id = match std::env::var("EXACT_TEST_BOOTED_SIMULATOR") {
-            Ok(id) => {
+        let id = match allow_borrowed.then(|| std::env::var("EXACT_TEST_BOOTED_SIMULATOR")) {
+            Some(Ok(id)) => {
                 let raw = simctl(&["list", "devices", "-j"])?;
                 let inventory: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
                 pin.validate_booted(&inventory, &id)?;
                 id
             }
-            Err(std::env::VarError::NotPresent) => String::new(),
-            Err(error) => return Err(format!("EXACT_TEST_BOOTED_SIMULATOR: {error}").into()),
+            None | Some(Err(std::env::VarError::NotPresent)) => String::new(),
+            Some(Err(error)) => {
+                return Err(format!("EXACT_TEST_BOOTED_SIMULATOR: {error}").into());
+            }
         };
         Ok(Self {
             id,
@@ -473,6 +484,7 @@ impl Simulator {
     fn discard(&mut self) -> Result<()> {
         if self.owns_device && !self.id.is_empty() {
             dispose(&self.id)?;
+            eprintln!("deleted {} ({})", self.name, self.id);
             self.id.clear();
         }
         Ok(())

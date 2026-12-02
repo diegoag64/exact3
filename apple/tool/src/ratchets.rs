@@ -1,3 +1,5 @@
+include!("../../applier_scope.rs");
+
 use crate::{
     build::Product,
     failure::check_failed,
@@ -228,18 +230,6 @@ pub fn check(evidence: &mut Value, products: &[&str]) -> Result<()> {
             Err(error) => failures.push(error.to_string()),
         }
     }
-    const NON_APPLIER: &[&str] = &[
-        "App.swift",
-        "AppliedTree.swift",
-        "Observation.swift",
-        "Reference.swift",
-        "ImageView.swift",
-        "ImageLoader.swift",
-        "Accessibility.swift",
-        "TestIdentifiers.swift",
-        "Reports.swift",
-        "Wake.swift",
-    ];
     let swift_files: Vec<_> = std::fs::read_dir(root().join("apple/swift"))
         .map_err(|e| e.to_string())?
         .collect::<std::io::Result<Vec<_>>>()

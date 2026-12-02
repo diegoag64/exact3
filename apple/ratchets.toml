@@ -1,6 +1,7 @@
 # Raise a formatted source-line ceiling in steps of 500 and give a reason.
 applier_lines = 7000
-swift_lines = 9000
+# The origin startup owner is linked only into a product with an origin collection.
+swift_lines = 9500
 
 [device.hello]
 owed = 3781968
