@@ -1,0 +1,78 @@
+// Every shape the launch set refuses, one resource each, beside one it admits (`ok`). On the
+// item route `bad` asks with a non-finite argument, so `Open` there is refused.
+routes nav
+  home "/"
+    item "/items/:id"
+  notfound
+
+shape Item
+  id: string
+  title: string
+
+shape Media
+  prefersReducedMotion: bool
+
+source plain() as shape Item
+  url "https://x.example/plain"
+
+source patched(id: string) as shape Item
+  url "https://x.example/patched/{id}"
+  method "PATCH"
+
+source posted(id: string) as shape Item
+  url "https://x.example/posted"
+  method "POST"
+  body json
+
+source keyed() as shape Item
+  url "https://x.example/keyed"
+  header "Authorization" "Bearer {secret:api.token}"
+
+source gated() as shape Item
+  url "https://x.example/gated"
+
+source echo(t: string) as shape Item
+  url "https://x.example/echo/{t}"
+
+source timed(n: number) as shape Item
+  url "https://x.example/timed/{n}"
+
+source halved(n: number) as shape Item
+  url "https://x.example/halved/{n}"
+
+source doubled() as shape Item
+  url "https://x.example/doubled"
+
+source each(id: string) as shape Item
+  url "https://x.example/each/{id}"
+
+source twice() as shape Item
+  url "https://x.example/twice"
+
+source shout(t: string) as shape Item
+  url "https://x.example/shout/{t}"
+
+source inked(t: string) as shape Item
+  url "https://x.example/inked/{t}"
+
+fn twice(x: bool): bool = x == x
+
+component App
+  state flag = false
+  resource ok = plain() as shape Item else empty()
+  resource nonGet = patched("1") as shape Item else empty()
+  resource withBody = posted("1") as shape Item else empty()
+  resource secret = keyed() as shape Item else empty()
+  resource stateGate = gated() when flag as shape Item else empty()
+  resource reply = echo(ok.title) as shape Item else empty()
+  resource clock = timed(performanceNow()) as shape Item else empty()
+  resource rows = each(x) for x in ["1", "2"] as shape Item
+  resource platform = exactViewport() as shape Media
+  resource first = twice() as shape Item else empty()
+  resource second = twice() as shape Item else empty()
+  resource token = inked("note.ink") as shape Item else empty()
+  resource computed = shout(`${top(nav).params.id}!`) as shape Item else empty()
+  resource bad = halved(1 / (top(nav).name == "item" ? 0 : 1)) as shape Item else empty()
+  resource deep = doubled() when twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(top(nav).name == "home")))))))))))))))))))) as shape Item else empty()
+  view
+    text "probe"

@@ -8,6 +8,10 @@ publish = false
 [dependencies]
 exact-engine-api = { path = "../engine/api" }
 exact-model = { path = "../model" }
+exact-location = { path = "../location" }
+exact-num = { path = "../num" }
+exact-plan = { path = "../plan" }
+exact-route = { path = "../route" }
 
 [dev-dependencies]
 toml = "0.8"

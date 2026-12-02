@@ -1188,3 +1188,4 @@ impl Plan {
 }
 
 pub mod collection;
+pub mod launch_set;

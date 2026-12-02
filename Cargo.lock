@@ -1987,7 +1987,11 @@ dependencies = [
  "exact-engine-interim",
  "exact-engine-slice",
  "exact-kernel",
+ "exact-location",
  "exact-model",
+ "exact-num",
+ "exact-plan",
+ "exact-route",
  "exact-runner",
  "toml 0.8.23",
 ]

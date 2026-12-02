@@ -58,5 +58,6 @@ impl<C> Drop for Loader<C> {
 }
 #[cfg(test)]
 mod cases_tests;
+pub mod launch;
 #[cfg(test)]
 mod tests;
