@@ -400,3 +400,43 @@ fn a_pin_must_occur_and_every_occurrence_must_be_pinned() {
     assert!(failures[0].starts_with("new finding: images | panic | no such group"));
     assert!(failures[1].ends_with("no longer occurs: remove this finding"));
 }
+
+/// The first strict append following a read-only successor places both old-session
+/// floor copies before its sole log barrier.
+#[test]
+fn the_successors_first_append_writes_the_previous_floor_before_its_barrier() {
+    use exact_store_api::{Batch, Durability, Operation, Store, StoreDirectory};
+    use exact_store_faults::NativeOp;
+    let host = super::NativeDirectory::new(7, Default::default());
+    let root = tempfile::tempdir().unwrap();
+    let mut h = host.create(root.path(), 0, 1).unwrap();
+    let put = |n| Batch::new([Operation::Put(vec![n], vec![n; 50])]).unwrap();
+    h.commit(&put(1), Durability::Strict).unwrap();
+    drop(h);
+    super::clean_tests::take(&host);
+    let (mut h, epoch) = host.open_next(root.path()).unwrap();
+    assert_eq!(epoch, 2);
+    let open = super::clean_tests::take(&host);
+    assert_eq!(super::clean_tests::count(&open).barriers, 2);
+    h.commit(&put(2), Durability::Strict).unwrap();
+    let ops = super::clean_tests::take(&host);
+    let (at, ino) = ops
+        .iter()
+        .enumerate()
+        .find_map(|(i, op)| match op {
+            NativeOp::Write(ino, _, bytes)
+                if bytes.starts_with(b"ExFloor2")
+                    && bytes
+                        .get(super::UNIT..)
+                        .is_some_and(|copy| copy.starts_with(b"ExFloor2")) =>
+            {
+                Some((i, *ino))
+            }
+            _ => None,
+        })
+        .expect("both previous-session floor copies");
+    assert_eq!(super::clean_tests::count(&ops).barriers, 1);
+    assert!(ops[at + 1..]
+        .iter()
+        .any(|op| matches!(op, NativeOp::Sync(i) if *i == ino)));
+}

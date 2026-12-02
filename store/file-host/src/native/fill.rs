@@ -99,7 +99,7 @@ impl Volume {
             && self.log(self.live_file()).is_some_and(|log| {
                 let start = log.fill_start();
                 !log.fill_refused
-                    && log.repair.is_none()
+                    && log.chain().is_none()
                     && log.durable == log.physical
                     && start < WAIT
                     && (log.physical + ahead).saturating_sub(start) >= FILL

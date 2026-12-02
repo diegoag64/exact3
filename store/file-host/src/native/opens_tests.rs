@@ -27,13 +27,15 @@ fn live(root: &Path, host: &NativeDirectory) -> PathBuf {
 }
 
 /// A torn write in the unused tail requires recovery into a fresh log.
-pub(super) fn dirty_tail(root: &Path, host: &NativeDirectory) {
+pub(super) fn dirty_tail(root: &Path, host: &NativeDirectory) -> NativeOp {
     let file = OpenOptions::new()
         .write(true)
         .open(live(root, host))
         .unwrap();
-    file.write_all_at(&[0x5a], file.metadata().unwrap().len() - 1)
-        .unwrap();
+    let metadata = file.metadata().unwrap();
+    let last = metadata.len() - 1;
+    file.write_all_at(&[0x5a], last).unwrap();
+    NativeOp::Write(metadata.ino(), last as usize, vec![0x5a])
 }
 
 fn two_strict(host: &NativeDirectory) -> (tempfile::TempDir, Handle) {
@@ -51,10 +53,10 @@ fn killed(host: &NativeDirectory) -> tempfile::TempDir {
     root
 }
 
-/// A stopped writer whose complete final group is covered by its head can be closed on
-/// the same file. The first group of the new session follows that floor.
+/// The old log barrier covers the rows. The open protects the reader’s head and
+/// a session that only serves reads closes without placing another floor.
 #[test]
-fn an_open_seals_the_synced_group_before_resuming() {
+fn a_synced_group_serves_reads_before_the_next_session_writes() {
     for bytes in [50, 20_000] {
         let root = tempfile::tempdir().unwrap();
         let host = NativeDirectory::new(7, Default::default());
@@ -65,8 +67,16 @@ fn an_open_seals_the_synced_group_before_resuming() {
         let mut h = host.open(root.path(), 1).unwrap();
         let c = count(&take(&host));
         assert_eq!((c.made, c.unlinks, c.directories), (0, 0, 0), "{c:?}");
-        assert_eq!((c.barriers, c.writes), (2, 3), "{c:?}");
+        assert_eq!((c.barriers, c.writes), (1, 2), "{c:?}");
         assert_eq!(h.get(&[1]).unwrap(), Some(vec![1; bytes]));
+        if bytes == 50 {
+            host.close(h).unwrap();
+            let c = count(&take(&host));
+            assert_eq!((c.barriers, c.writes), (0, 0), "{c:?}");
+            h = host.open(root.path(), 1).unwrap();
+            let c = count(&take(&host));
+            assert_eq!((c.barriers, c.writes), (0, 0), "{c:?}");
+        }
         h.commit(&put(2, 37), Durability::Strict).unwrap();
         host.close(h).unwrap();
         let h = host.open(root.path(), 1).unwrap();
@@ -272,7 +282,57 @@ fn a_failed_open_next_may_leave_its_epoch_recorded() {
     let mut store = host.create(&path, 0, 1).unwrap();
     store.commit(&put(1, 50), Durability::Strict).unwrap();
     drop(store);
-    let slots = host.active(&path).unwrap().join("0");
+    interrupt_the_certifying_head(&host, &path);
+    let failed = host.open_next(&path).map(drop);
+    assert!(matches!(failed, Err(Refusal::HostFailure(_))), "{failed:?}");
+    *host.fault.borrow_mut() = None;
+    assert_eq!(
+        host.open(&path, 1).map(drop),
+        Err(Refusal::Superseded {
+            requested: 1,
+            recorded: 2
+        })
+    );
+    let base = Base::take(path.to_owned());
+    host.medium.borrow_mut().free = Some(0);
+    take(&host);
+    let (next, epoch) = host.open_next(&path).unwrap();
+    assert_eq!(epoch, 3);
+    let rows = vec![row(1, 50)];
+    assert_eq!(all_rows(&next).unwrap(), rows);
+    let ops = take(&host);
+    let cost = count(&ops);
+    assert_eq!((cost.made, cost.directories, cost.barriers), (0, 0, 2));
+    let mut model = base.model();
+    for op in ops.iter().map(Some).chain([None]) {
+        model.images(&base.root, |image| {
+            let (selector, files) = super::cuts_tests::selected(&image).unwrap();
+            for outcome in [
+                exact_store_reader::read_native(7, &selector, &files),
+                exact_store_reader::read_native_synced(7, &selector, &files),
+            ] {
+                let exact_store_reader::Outcome::Store(view) = outcome else {
+                    panic!("retry lost the store")
+                };
+                assert_eq!(view.rows, rows);
+                if op.is_none() {
+                    assert_eq!(view.epoch, 3);
+                }
+            }
+            let copy = materialize(&image);
+            let host = NativeDirectory::new(7, Default::default());
+            let (h, e) = host.open_next(copy.path()).unwrap();
+            assert!(e >= 3);
+            assert_eq!(all_rows(&h).unwrap(), rows);
+        });
+        if let Some(op) = op {
+            model.step(op);
+        }
+    }
+}
+
+fn interrupt_the_certifying_head(host: &NativeDirectory, path: &Path) {
+    let slots = host.active(path).unwrap().join("0");
     let ino = fs::metadata(slots).unwrap().ino();
     let mut seen_root = false;
     *host.fault.borrow_mut() = Some(Box::new(move |op| match op {
@@ -285,19 +345,80 @@ fn a_failed_open_next_may_leave_its_epoch_recorded() {
         }
         _ => None,
     }));
-    let failed = host.open_next(&path).map(drop);
-    assert!(matches!(failed, Err(Refusal::HostFailure(_))), "{failed:?}");
-    *host.fault.borrow_mut() = None;
-    assert_eq!(
-        host.open(&path, 1).map(drop),
-        Err(Refusal::Superseded {
-            requested: 1,
-            recorded: 2
-        })
-    );
-    let (next, epoch) = host.open_next(&path).unwrap();
+}
+
+/// Certification clamps an older head to the surviving chain. That new head
+/// cannot prove this shorter group had been the stopped writer's last synced group.
+#[test]
+fn a_clamped_retry_head_cannot_prove_the_previous_group() {
+    let host = NativeDirectory::new(7, Default::default());
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path();
+    let mut h = host.create(path, 0, 1).unwrap();
+    h.commit(&put(1, 50), Durability::Strict).unwrap();
+    let log = live(path, &host);
+    let first = fs::read(&log).unwrap();
+    h.commit(&put(2, 50), Durability::Strict).unwrap();
+    drop(h);
+    interrupt_the_certifying_head(&host, path);
+    assert!(matches!(host.open_next(path), Err(Refusal::HostFailure(_))));
+    host.fault.borrow_mut().take();
+    let file = OpenOptions::new().write(true).open(log).unwrap();
+    file.write_all_at(&first, 0).unwrap();
+    take(&host);
+    let (h, epoch) = host.open_next(path).unwrap();
     assert_eq!(epoch, 3);
-    assert_eq!(all_rows(&next).unwrap(), [row(1, 50)]);
+    assert_eq!(all_rows(&h).unwrap(), [row(1, 50)]);
+    assert_eq!(count(&take(&host)).made, 1);
+}
+
+/// A process drop leaves a completed relaxed write visible. A cut may instead
+/// discard it. Planting it after a later opener saw the cut image requires an
+/// external write outside both histories. Pin what each reader sees on that image.
+#[test]
+fn an_external_write_can_plant_a_stopped_sessions_frame_beyond_the_head() {
+    let host = NativeDirectory::new(7, Default::default());
+    let (root, mut h) = two_strict(&host);
+    let path = root.path();
+    let log = live(path, &host);
+    let strict = fs::read(&log).unwrap();
+    h.commit(&put(3, 50), Durability::Relaxed).unwrap();
+    let relaxed = fs::read(&log).unwrap();
+    drop(h);
+    assert_eq!(fs::read(&log).unwrap(), relaxed);
+    assert_ne!(strict, relaxed);
+    let dropped = Tree::take(path).image();
+    let ordinary = materialize(&dropped);
+    let (seen, _) = host.open_next(ordinary.path()).unwrap();
+    assert_eq!(all_rows(&seen).unwrap().len(), 3);
+    let file = OpenOptions::new().write(true).open(&log).unwrap();
+    file.write_all_at(&strict, 0).unwrap();
+    let (h, epoch) = host.open_next(path).unwrap();
+    assert_eq!(epoch, 2);
+    assert_eq!(all_rows(&h).unwrap(), [row(1, 50), row(2, 50)]);
+    for (i, (&a, &b)) in strict.iter().zip(&relaxed).enumerate() {
+        if a != b {
+            file.write_all_at(&[b], i as u64).unwrap();
+        }
+    }
+    let image = Tree::take(path).image();
+    let (selector, files) = super::cuts_tests::selected(&image).unwrap();
+    for (view, n) in [
+        (exact_store_reader::read_native(7, &selector, &files), 3),
+        (
+            exact_store_reader::read_native_synced(7, &selector, &files),
+            2,
+        ),
+    ] {
+        let exact_store_reader::Outcome::Store(view) = view else {
+            panic!("missing reader view")
+        };
+        assert_eq!((view.epoch, view.rows.len()), (2, n));
+    }
+    drop(h);
+    let (h, epoch) = host.open_next(path).unwrap();
+    assert_eq!(epoch, 3);
+    assert_eq!(all_rows(&h).unwrap(), [row(1, 50), row(2, 50), row(3, 50)]);
 }
 
 /// A store whose live log holds a dead session's torn bytes and no group: the open keeps
@@ -800,3 +921,186 @@ fn an_open_over_a_root_with_no_head_is_not_clean() {
 
 #[path = "next_tests.rs"]
 mod next_tests;
+/// Reproduce an equal generator draw after the log has been decoded.
+fn repeated_session(
+    host: &NativeDirectory,
+    path: &Path,
+    epoch: Epoch,
+) -> Result<(Handle, Opened), Refusal> {
+    let lease = host.lock(path)?;
+    let selector = host.selected(path)?;
+    let mut v = Volume::load(
+        active_path(path, selector),
+        selector,
+        lease,
+        host.names(),
+        epoch,
+    )?;
+    let file = v.live_file();
+    let super::volume::Contents::Log(log) = &mut v.files.get_mut(&file).unwrap().contents else {
+        unreachable!()
+    };
+    let (old_session, _) = log.chain().unwrap().copied_end.unwrap();
+    log.ids.session = old_session;
+    v.session = old_session;
+    host.attach(v, epoch, false)
+}
+
+/// The old session's floor must survive before a writer with its same identity starts.
+/// The already allocated log also has room when no new inode or extent is available.
+#[test]
+fn a_repeated_session_identity_seals_the_existing_log_before_return() {
+    for epoch in [1, 2] {
+        let host = NativeDirectory::new(7, Default::default());
+        let (root, h) = two_strict(&host);
+        drop(h);
+        let base = Base::take(root.path().to_owned());
+        let mut model = base.model();
+        host.medium.borrow_mut().free = Some(0);
+        take(&host);
+        let (mut h, opened) = repeated_session(&host, root.path(), epoch).unwrap();
+        assert!(matches!(opened, Opened::Read));
+        let ops = take(&host);
+        let cost = count(&ops);
+        assert_eq!(
+            (cost.made, cost.directories, cost.barriers),
+            (0, 0, if epoch == 1 { 2 } else { 3 })
+        );
+        let ino = fs::metadata(live(root.path(), &host)).unwrap().ino();
+        assert!(ops
+            .iter()
+            .any(|op| matches!(op, NativeOp::Sync(i) if *i==ino)));
+        let floor = ops
+            .iter()
+            .find_map(|op| match op {
+                NativeOp::Write(i, at, b) if *i == ino && b.starts_with(b"ExFloor2") => Some(*at),
+                _ => None,
+            })
+            .unwrap();
+        let image = Tree::take(root.path()).image();
+        let (selector, files) = super::cuts_tests::selected(&image).unwrap();
+        let head = exact_store_reader::native_head(&selector, &files["0"]).unwrap();
+        assert_eq!(head.ends[1], (floor + 2 * UNIT) as u64);
+        for op in &ops {
+            model.step(op)
+        }
+        let expected = [row(1, 50), row(2, 50), row(3, 50)];
+        h.commit(&put(3, 50), Durability::Strict).unwrap();
+        let commit = take(&host);
+        assert_eq!(count(&commit).barriers, 1);
+        for op in commit.iter().map(Some).chain([None]) {
+            model.images(root.path(), |image| {
+                let (sel, files) = super::cuts_tests::selected(&image).unwrap();
+                let full = exact_store_reader::read_native(7, &sel, &files);
+                let head = exact_store_reader::read_native_synced(7, &sel, &files);
+                for (view, least) in [(full, if op.is_none() { 3 } else { 2 }), (head, 2)] {
+                    let exact_store_reader::Outcome::Store(view) = view else {
+                        panic!("lost equal-session prefix: {view:?}")
+                    };
+                    let n = view.rows.len();
+                    assert_eq!(view.epoch, epoch);
+                    assert!((least..=3).contains(&n));
+                    assert_eq!(view.rows, expected[..n]);
+                }
+            });
+            if let Some(op) = op {
+                model.step(op)
+            }
+        }
+        drop(h);
+        let h = host.open(root.path(), epoch).unwrap();
+        assert_eq!(all_rows(&h).unwrap(), expected);
+    }
+}
+
+#[test]
+fn the_successor_resumes_only_with_room_for_both_floor_units() {
+    for spare in [1, 2, 5, 6] {
+        let host = NativeDirectory::new(7, Default::default());
+        let (root, h) = two_strict(&host);
+        let Disk::Two(v) = &h.disk else {
+            unreachable!()
+        };
+        let end = v.borrow().ends().unwrap()[1];
+        drop(h);
+        let path = live(root.path(), &host);
+        OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_len(end + spare * UNIT as u64)
+            .unwrap();
+        take(&host);
+        let (mut h, epoch) = host.open_next(root.path()).unwrap();
+        assert_eq!(epoch, 2);
+        let cost = count(&take(&host));
+        assert_eq!(cost.made, usize::from(spare < 2));
+        if spare >= 2 {
+            assert_eq!(cost.barriers, 2);
+            host.medium.borrow_mut().free = Some(0);
+            if spare < 6 {
+                assert_eq!(
+                    h.commit(&put(3, 50), Durability::Strict),
+                    Err(Refusal::Full)
+                );
+                assert_eq!(count(&take(&host)), Default::default());
+                host.medium.borrow_mut().free = None;
+            }
+        }
+        assert_eq!(all_rows(&h).unwrap(), [row(1, 50), row(2, 50)]);
+        h.commit(&put(3, 50), Durability::Strict).unwrap();
+        drop(h);
+        let (h, _) = host.open_next(root.path()).unwrap();
+        assert_eq!(all_rows(&h).unwrap(), [row(1, 50), row(2, 50), row(3, 50)]);
+    }
+}
+
+/// A log barrier before the first appended record must cover actual floor bytes
+/// before advancing the end a head may publish.
+#[test]
+fn the_first_cover_without_a_new_frame_places_the_reserved_floor() {
+    let host = NativeDirectory::new(7, Default::default());
+    let (root, h) = two_strict(&host);
+    drop(h);
+    let (mut h, epoch) = host.open_next(root.path()).unwrap();
+    let Disk::Two(volume) = &h.disk else {
+        unreachable!()
+    };
+    let mut v = volume.borrow_mut();
+    let segment = v.live_number();
+    let previous = v.ends().unwrap()[1];
+    let path = v.files[&v.live_file()].path.clone();
+    v.flush_segment(segment).unwrap();
+    assert_eq!(v.ends().unwrap()[1], previous + 2 * UNIT as u64);
+    let file = File::open(path).unwrap();
+    for at in [previous, previous + UNIT as u64] {
+        let mut tag = [0; 8];
+        file.read_exact_at(&mut tag, at).unwrap();
+        assert_eq!(&tag, b"ExFloor2");
+    }
+    drop(v);
+    h.commit(&put(3, 50), Durability::Strict).unwrap();
+    drop(h);
+    let h = host.open(root.path(), epoch).unwrap();
+    assert_eq!(all_rows(&h).unwrap(), [row(1, 50), row(2, 50), row(3, 50)]);
+}
+
+#[test]
+fn a_failed_first_floor_write_stops_the_successor() {
+    let host = NativeDirectory::new(7, Default::default());
+    let (root, h) = two_strict(&host);
+    drop(h);
+    let (mut h, epoch) = host.open_next(root.path()).unwrap();
+    *host.fault.borrow_mut() = Some(Box::new(|op| {
+        matches!(op, NativeOp::Write(_, _, b) if b.starts_with(b"ExFloor2"))
+            .then_some(io::ErrorKind::StorageFull)
+    }));
+    let failure = h.commit(&put(3, 50), Durability::Strict).unwrap_err();
+    assert!(matches!(failure, Refusal::HostFailure(_)));
+    assert_eq!(h.get(&[1]), Err(failure.clone()));
+    assert_eq!(host.close(h), Err(failure));
+    host.fault.borrow_mut().take();
+    let mut h = host.open(root.path(), epoch).unwrap();
+    assert_eq!(all_rows(&h).unwrap(), [row(1, 50), row(2, 50)]);
+    h.commit(&put(3, 50), Durability::Strict).unwrap();
+}

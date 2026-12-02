@@ -5,7 +5,7 @@ use super::super::*;
 use exact_store_conformance::next::{files, two_call_next, write_row};
 use exact_store_faults::NativeOp;
 use exact_store_reader::{read_native, read_native_synced, Outcome};
-use std::{collections::BTreeSet, process::Command};
+use std::{collections::BTreeSet, os::unix::fs::MetadataExt, process::Command};
 
 const OLD: Epoch = 7;
 const STOP_DIR: &str = "EXACT_NEXT_STOP_DIR";
@@ -425,4 +425,123 @@ fn next_writer_refuses_an_unnamed_partition_before_waiting_on_its_parent() {
         host.open_next(Path::new(".")).err(),
         Some(damage("a partition directory needs a name"))
     );
+}
+
+/// The two slots barriers protect different images. Before the root's barrier a
+/// surviving head can outrun its root. After return the head must carry the grant.
+#[test]
+fn the_successor_needs_both_slots_barriers() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("p");
+    let host = host();
+    let rows = prepare(&host, &path, OLD, false, 2);
+    let base = Base::take(root.path().to_owned());
+    drop(host.open_next(&path).unwrap());
+    let ops = take(&host);
+    let slots = fs::metadata(host.active(&path).unwrap().join("0"))
+        .unwrap()
+        .ino();
+    let syncs: Vec<_> = ops
+        .iter()
+        .enumerate()
+        .filter_map(|(i, op)| matches!(op, NativeOp::Sync(id) if *id == slots).then_some(i))
+        .collect();
+    assert_eq!(syncs.len(), 2);
+    for skipped in syncs {
+        let mut shortened = ops.clone();
+        shortened.remove(skipped);
+        let failure = power_cuts(&base, &shortened, true, &rows)
+            .err()
+            .expect("one slots barrier lost a promise");
+        println!("omitting operation {skipped}: {failure}");
+    }
+}
+
+/// A reader can inspect the published head while the writer holds its lease.
+#[test]
+fn successor_head_reader_child() {
+    let Some(path) = std::env::var_os("EXACT_SUCCESSOR_READ") else {
+        return;
+    };
+    let expected: Vec<u64> = std::env::var("EXACT_SUCCESSOR_VIEW")
+        .unwrap()
+        .split(',')
+        .map(|s| s.parse().unwrap())
+        .collect();
+    let path = Path::new(&path);
+    let image = super::super::explore_tests::Tree::take(path).image();
+    let (selector, files) = selected(&image).unwrap();
+    let Outcome::Store(view) = read_native_synced(7, &selector, &files) else {
+        panic!("no published head");
+    };
+    assert_eq!(
+        (view.epoch, view.rows.len() as u64),
+        (expected[0], expected[1])
+    );
+    for (key, value) in view.rows {
+        assert_eq!(value, vec![key[0]; 50]);
+    }
+    assert_eq!(host().open(path, OLD).err(), Some(Refusal::Busy));
+    std::process::exit(41);
+}
+
+#[test]
+fn successive_read_only_starts_fence_the_old_writer_and_reserve_the_first_floor() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("p");
+    let host = host();
+    let mut store = host.create(&path, 0, OLD).unwrap();
+    store
+        .commit(&super::put(1, 50), Durability::Strict)
+        .unwrap();
+    drop(store);
+    let reader = |epoch, rows| {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "native::opens_tests::next_tests::successor_head_reader_child",
+            ])
+            .env("EXACT_SUCCESSOR_READ", &path)
+            .env("EXACT_SUCCESSOR_VIEW", format!("{epoch},{rows}"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.code() == Some(41),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    };
+    for epoch in OLD + 1..=OLD + 3 {
+        take(&host);
+        let (mut h, grant) = host.open_next(&path).unwrap();
+        assert_eq!(grant, epoch);
+        let cost = count(&take(&host));
+        assert_eq!((cost.writes, cost.barriers, cost.directories), (3, 2, 0));
+        assert_eq!(h.get(&[1]).unwrap(), Some(vec![1; 50]));
+        reader(grant, 1);
+        if grant == OLD + 3 {
+            host.medium.borrow_mut().free = Some(0);
+            take(&host);
+            assert_eq!(
+                h.commit(&super::put(2, 1_100_000), Durability::Strict),
+                Err(Refusal::Full)
+            );
+            assert_eq!(count(&take(&host)), Count::default());
+            reader(grant, 1);
+            h.commit(&super::put(2, 50), Durability::Relaxed).unwrap();
+            assert_eq!(count(&take(&host)).barriers, 0);
+            reader(grant, 1);
+            h.commit(&super::put(3, 50), Durability::Strict).unwrap();
+            assert_eq!(count(&take(&host)).barriers, 1);
+            reader(grant, 3);
+        }
+        drop(h);
+        assert_eq!(
+            host.open(&path, epoch - 1).err(),
+            Some(Refusal::Superseded {
+                requested: epoch - 1,
+                recorded: epoch
+            })
+        );
+    }
 }

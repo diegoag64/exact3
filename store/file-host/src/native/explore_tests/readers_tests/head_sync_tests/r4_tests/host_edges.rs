@@ -386,6 +386,9 @@ fn file_retirement(visits: &mut Visits) {
     let mut writer = h.continue_open(visits, End);
     h.offer(&mut writer, 2, Durability::Strict, visits, End);
     drop(writer);
+    // A nonzero tail makes recovery replace the log holding both strict rows.
+    let torn = crate::native::opens_tests::dirty_tail(h.root.path(), &h.host);
+    h.medium.step(&torn);
     let writer = h.host.open(h.root.path(), 1).unwrap();
     let recovered = changes(&h.host);
     let at = recovered

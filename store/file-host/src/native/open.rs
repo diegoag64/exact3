@@ -1,8 +1,8 @@
 //! What an open writes (LLP 1172.026.004.002.001 §3): nothing on a clean store; a
 //! certification where no head is under the selected root, the epoch is raised or the
-//! selector is unrecorded; a closing floor for a synced copied group. Other unclean
+//! selector is unrecorded; a durable reader head for a synced copied group. Other unclean
 //! ends recover into a fresh log, certified before retiring the replaced file.
-use super::log::Log;
+use super::log::{Chained, Log, Tail, FLOOR_RESERVE};
 use super::volume::{opened, own_name, Contents, Volume};
 use super::*;
 use exact_store_files::NativeNames;
@@ -51,7 +51,7 @@ impl Volume {
             let (n, id) = (root.files[i], root.ids[i]);
             let names = |s: &Slot| (0..2).find(|&j| s.files[j] == n && s.ids[j] == id);
             let Some(l) = self.log(n) else { continue };
-            let chain = l.repair.as_ref().map_or(l.physical, |r| r.end);
+            let chain = l.chain().map_or(l.physical, |r| r.end);
             let older = self.roots.iter().flatten();
             let introduced = !older
                 .filter(|r| r.generation != root.generation)
@@ -61,11 +61,7 @@ impl Volume {
             ends[i] = match newer.and_then(|h| names(&h).map(|j| h.ends[j])) {
                 _ if apart => chain,
                 Some(end) => end.min(chain),
-                None if introduced => l
-                    .repair
-                    .as_ref()
-                    .and_then(|r| r.floor)
-                    .unwrap_or(UNIT as u64),
+                None if introduced => l.chain().and_then(|r| r.floor).unwrap_or(UNIT as u64),
                 None => UNIT as u64,
             }
             .max(root.frames[i])
@@ -90,17 +86,13 @@ impl Volume {
                 l.synced = ends[i];
             }
         }
-        let root = self.certification_root()?;
-        let layout = self.layout.clone();
-        #[cfg(any(test, feature = "observe"))]
-        if self.seeded("UnsyncedCertification") {
-            return self.write_root_unsynced(root, &layout);
-        }
-        self.write_root_then(root, &layout, sync_head)
+        self.publish_certification(sync_head)
     }
-    fn certification_root(&self) -> io::Result<Slot> {
+
+    /// The log ends are already established, including any floor this open synced.
+    fn publish_certification(&mut self, sync_head: bool) -> io::Result<()> {
         let r = self.root;
-        Ok(Slot {
+        let root = Slot {
             generation: r
                 .generation
                 .checked_add(1)
@@ -108,61 +100,66 @@ impl Volume {
             epoch: r.epoch.max(self.epoch),
             flags: r.flags | SELECTED,
             ..r
-        })
+        };
+        let layout = self.layout.clone();
+        #[cfg(any(test, feature = "observe"))]
+        if self.seeded("UnsyncedCertification") {
+            return self.write_root_unsynced(root, &layout);
+        }
+        self.write_root_then(root, &layout, sync_head)
     }
     /// A zero-tailed chain whose end the newer head certifies under the selected root.
     /// No segment lost a record during engine validation.
-    fn covered_chain(&self) -> Option<super::log::Chained> {
+    fn covered_chain(&self) -> Option<Chained> {
+        let h = self.newer()?;
+        if h.root != self.root.generation && !self.seeded("AnyRootsHead") {
+            return None;
+        }
+        self.chain_named_by(h)
+    }
+
+    /// The original head must name these exact bytes before a retry certifies its root.
+    /// Certification can clamp its end and therefore cannot supply this proof itself.
+    fn chain_named_by(&self, h: Slot) -> Option<Chained> {
         let root = self.root;
         let live = root.files[1];
-        let r = self.log(live)?.repair?;
-        let h = self.newer()?;
+        let r = self.log(live)?.chain()?;
         let cut = self
             .files
             .values()
             .any(|e| matches!(&e.contents, Contents::Log(l) if l.cut));
-        ((h.root == root.generation || self.seeded("AnyRootsHead"))
-            && (h.files[1], h.ids[1]) == (live, root.ids[1])
-            && h.ends[1] == r.end
-            && r.zero
-            && !cut)
+        ((h.files[1], h.ids[1]) == (live, root.ids[1]) && h.ends[1] == r.end && r.zero && !cut)
             .then_some(r)
     }
     fn clean(&self) -> bool {
         self.covered_chain().is_some_and(|r| r.fresh)
     }
 
-    /// The head was written after the log barrier. Finish the previous writer's copied
-    /// group exactly as its close would, then publish the floor before a new session starts.
-    fn seal_covered_group(
+    /// The head followed the log barrier. Protect its reader view before returning.
+    /// The next append places the old floor. Certification protects a raised epoch’s head.
+    fn resume_covered_group(
         &mut self,
-        chain: super::log::Chained,
+        chain: Chained,
         session: u64,
         logical: u64,
     ) -> io::Result<bool> {
-        let raised = (self.root.epoch < self.epoch)
-            .then(|| self.certification_root())
-            .transpose()?;
         let live = self.root.files[1];
         let entry = self.files.get_mut(&live).ok_or(io::ErrorKind::NotFound)?;
         let Contents::Log(l) = &mut entry.contents else {
             return Err(io::ErrorKind::InvalidData.into());
         };
-        if chain.end + 2 * UNIT as u64 > l.allocated {
+        if chain.end + FLOOR_RESERVE > l.allocated {
             return Ok(false);
         }
-        let old = Ids { session, ..l.ids };
-        l.stream = Group::after_group(old, chain.end);
-        l.close(opened(&entry.file, &entry.path)?, &mut self.names, logical)?;
-        l.repair = Some(super::log::Chained {
-            end: l.synced,
-            fresh: true,
-            copied_end: None,
-            ..chain
-        });
-        if let Some(root) = raised {
-            self.write_root(root, &self.layout.clone())?;
-        } else {
+        let repeated = session == l.ids.session;
+        l.resume_after_group(chain.end, session, logical);
+        if repeated {
+            self.cover_file(live)?;
+            if self.root.epoch < self.epoch {
+                self.publish_certification(true)?;
+            }
+        }
+        if self.root.epoch == self.epoch && !self.durable_covers(self.ends()?) {
             self.sync_head(self.head_slot())?;
         }
         Ok(true)
@@ -199,14 +196,23 @@ impl Volume {
             }
         }
         let mut certified = false;
+        let mut previously_copied = None;
         if !under {
+            previously_copied = self
+                .newer()
+                .and_then(|h| self.chain_named_by(h))
+                .and_then(|r| r.copied_end);
             self.certify()?;
             certified = true;
         }
         let ready = match self.covered_chain() {
             Some(chain) if chain.fresh => true,
-            Some(chain) if !certified && !unrecorded && !rested => match chain.copied_end {
-                Some((session, logical)) => self.seal_covered_group(chain, session, logical)?,
+            Some(chain) if !unrecorded && !rested => match if certified {
+                previously_copied
+            } else {
+                chain.copied_end
+            } {
+                Some((session, logical)) => self.resume_covered_group(chain, session, logical)?,
                 _ => false,
             },
             _ => false,
@@ -356,7 +362,7 @@ impl Volume {
         self.names.barrier(&file)?;
         log.settled();
         log.synced = log.physical;
-        log.repair = Some(super::log::Chained {
+        log.tail = Tail::Scanned(Chained {
             end: log.physical,
             zero: true,
             fresh: true,

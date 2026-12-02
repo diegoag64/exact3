@@ -251,7 +251,7 @@ fn reopen_without_space_writes_no_head_and_no_selector() {
                 l.physical,
                 v.segs[&number].logical,
                 v.segs[&number].view().to_vec(),
-                l.repair.is_some(),
+                l.chain().is_some(),
             ),
             _ => unreachable!(),
         };

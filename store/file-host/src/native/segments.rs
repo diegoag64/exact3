@@ -54,7 +54,7 @@ impl Volume {
         f(l, file, &mut self.names)
     }
     /// A barrier on log file `n` after its open group's copy.
-    fn cover_file(&mut self, n: u32) -> io::Result<()> {
+    pub(super) fn cover_file(&mut self, n: u32) -> io::Result<()> {
         self.with_log(n, true, |l, file, names| {
             l.cover(file, names)?;
             names.barrier(file)?;
@@ -86,7 +86,7 @@ impl Volume {
                 return Err(io::ErrorKind::InvalidData.into());
             };
             root.end = l
-                .repair
+                .chain()
                 .map_or_else(|| l.stream.covered_end(), |chain| chain.end);
         }
         Ok(root)
@@ -106,7 +106,7 @@ impl Volume {
             .map_or(0, |f| f + 2 * UNIT as u64)
             .max(root.frames[1]);
         let l = self.log(live).ok_or(io::ErrorKind::NotFound)?;
-        if l.repair.is_some() || l.synced >= need {
+        if l.chain().is_some() || l.synced >= need {
             return Ok(());
         }
         self.cover_file(live)
@@ -465,7 +465,7 @@ impl Volume {
         let file = s.file;
         let l = self.log(file).ok_or(io::ErrorKind::NotFound)?;
         // The engine's open certifies its live log; the open decides what that writes.
-        if l.repair.is_some() {
+        if l.chain().is_some() {
             return match self.opening {
                 true => Ok(()),
                 false => Err(io::ErrorKind::InvalidData.into()),

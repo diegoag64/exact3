@@ -1270,3 +1270,181 @@ fn seeded_job_making_its_file_inline_is_refused() {
     assert!(refusal.contains("renames"), "{refusal}");
     println!("{refusal}");
 }
+
+/// The head reader may lag a later strict reply if its unsynced head vanishes,
+/// but it must keep both rows and the epoch the successor returned.
+fn resumed_prefix(
+    base: &Base,
+    model: &NativeCut,
+    acknowledged: usize,
+    submitted: usize,
+    seen: &mut BTreeSet<u64>,
+) -> Result<(), String> {
+    let mut result = Ok(());
+    model.images(&base.root, |image| {
+        if result.is_err() {
+            return;
+        }
+        let (selector, files) = selected(&image).unwrap();
+        let outcomes = [
+            (read_native(7, &selector, &files), acknowledged),
+            (
+                exact_store_reader::read_native_synced(7, &selector, &files),
+                2,
+            ),
+        ];
+        for (index, (outcome, floor)) in outcomes.into_iter().enumerate() {
+            let Outcome::Store(view) = outcome else {
+                result = Err(format!("reader {index} refused: {outcome:?}"));
+                return;
+            };
+            let n = view.rows.len();
+            let expected: Vec<_> = (1..=n)
+                .map(|k| (vec![k as u8], vec![k as u8; 50]))
+                .collect();
+            if view.epoch != 2
+                || !(floor..=submitted).contains(&n)
+                || view.last_commit != n as u64
+                || view.rows != expected
+            {
+                result = Err(format!(
+                    "reader {index} at epoch {} commit {}, expected {floor}..={submitted}",
+                    view.epoch, view.last_commit
+                ));
+                return;
+            }
+            if index == 0 && seen.insert(digest(&image)) {
+                let root = super::explore_tests::materialize(&image);
+                let host = NativeDirectory::new(7, Default::default());
+                assert_eq!(
+                    host.open(root.path(), 1).err(),
+                    Some(Refusal::Superseded {
+                        requested: 1,
+                        recorded: 2
+                    })
+                );
+                let writer = host.open(root.path(), 2).unwrap();
+                assert_eq!(super::explore_tests::all_rows(&writer).unwrap(), expected);
+            }
+        }
+    });
+    result
+}
+
+/// Both writers' operations are applied to the same cut model. Even if the
+/// first writer's unsynced head vanishes, a returned prefix remains durable.
+/// Between the new floor and the first strict reply, parts of either may survive.
+#[test]
+fn the_next_log_barrier_can_cover_a_previous_writers_closing_floor() {
+    for mode in [Durability::Strict, Durability::Relaxed] {
+        let host = NativeDirectory::new(7, Default::default());
+        let root = tempfile::tempdir().unwrap();
+        let h = host.create(root.path(), 11, 1).unwrap();
+        host.close(h).unwrap();
+        let base = Base::take(root.path().to_owned());
+        let mut model = base.model();
+        let mut missing_floor = base.model();
+        super::clean_tests::take(&host);
+        let mut h = host.open(root.path(), 1).unwrap();
+        put(&mut h, 1, Durability::Strict);
+        put(&mut h, 2, Durability::Strict);
+        for op in events(&h) {
+            model.step(&op);
+            missing_floor.step(&op);
+        }
+        drop(h);
+        let (mut h, epoch) = host.open_next(root.path()).unwrap();
+        assert_eq!(epoch, 2);
+        let opened = events(&h);
+        let cost = super::clean_tests::count(&opened);
+        assert_eq!((cost.writes, cost.barriers), (3, 2), "open cost: {cost:?}");
+        for op in opened {
+            model.step(&op);
+            missing_floor.step(&op);
+        }
+        let mut seen = BTreeSet::new();
+        resumed_prefix(&base, &model, 2, 2, &mut seen).unwrap();
+        put(&mut h, 3, mode);
+        let first = events(&h);
+        let cost = super::clean_tests::count(&first);
+        assert_eq!(cost.barriers, usize::from(mode == Durability::Strict));
+        let mut removed = 0;
+        for op in first {
+            if matches!(&op, NativeOp::Write(_, _, b) if b.starts_with(b"ExFloor2")) {
+                removed += 1;
+            } else {
+                missing_floor.step(&op);
+            }
+            resumed_prefix(&base, &model, 2, 3, &mut seen).unwrap();
+            model.step(&op);
+        }
+        assert_eq!(
+            removed, 1,
+            "the first group places the old floor and its copy"
+        );
+        let floor = if mode == Durability::Strict { 3 } else { 2 };
+        resumed_prefix(&base, &model, floor, 3, &mut seen).unwrap();
+        put(&mut h, 4, Durability::Strict);
+        for op in events(&h) {
+            missing_floor.step(&op);
+            resumed_prefix(&base, &model, floor, 4, &mut seen).unwrap();
+            model.step(&op);
+        }
+        resumed_prefix(&base, &model, 4, 4, &mut seen).unwrap();
+        assert!(resumed_prefix(&base, &missing_floor, 4, 4, &mut seen).is_err());
+        host.close(h).unwrap();
+    }
+}
+
+/// A second power cut after a returned recovery can take every unsynced head
+/// of the previous writer. The reader under its surviving head still sees the
+/// two rows a completed recovery published.
+#[test]
+fn the_reader_keeps_the_recovered_rows_through_a_second_cut() {
+    for last in [Durability::Strict, Durability::Relaxed] {
+        let host = NativeDirectory::new(7, Default::default());
+        let root = tempfile::tempdir().unwrap();
+        let h = host.create(root.path(), 11, 1).unwrap();
+        host.close(h).unwrap();
+        let base = Base::take(root.path().to_owned());
+        let mut model = base.model();
+        super::clean_tests::take(&host);
+        let mut h = host.open(root.path(), 1).unwrap();
+        put(&mut h, 1, Durability::Strict);
+        put(&mut h, 2, last);
+        let mut unprotected = base.model();
+        for op in events(&h) {
+            model.step(&op);
+            unprotected.step(&op);
+        }
+        drop(h);
+        let h = match last {
+            Durability::Strict => host.open(root.path(), 1).unwrap(),
+            Durability::Relaxed => host.open_next(root.path()).unwrap().0,
+        };
+        assert!(h.opened_durable());
+        assert_eq!(h.get(&[2]).unwrap(), Some(vec![2; 50]));
+        // Without the open's publication the durable reader can still be behind.
+        for op in events(&h) {
+            model.step(&op);
+        }
+        let views = |m: &NativeCut| {
+            let mut observed = BTreeSet::new();
+            m.images(&base.root, |image| {
+                let (selector, files) = selected(&image).unwrap();
+                let Outcome::Store(s) =
+                    exact_store_reader::read_native_synced(7, &selector, &files)
+                else {
+                    panic!("a second cut left no reader view");
+                };
+                observed.insert((s.last_commit, s.rows.len()));
+            });
+            observed
+        };
+        if last == Durability::Relaxed {
+            resumed_prefix(&base, &model, 2, 2, &mut BTreeSet::new()).unwrap();
+        }
+        assert_eq!(views(&model), BTreeSet::from([(2, 2)]));
+        assert!(views(&unprotected).iter().any(|&(commit, _)| commit < 2));
+    }
+}

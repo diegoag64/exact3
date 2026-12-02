@@ -27,12 +27,21 @@ pub(super) struct Log {
     /// The end of the written room in this inode, and whether space refused more.
     pub fill_end: u64,
     pub fill_refused: bool,
-    /// The chain as an open read it, until the open settles the log: where it ended,
-    /// whether all after it reads zero, whether a session may begin there, and the end of
-    /// its first floor's copy.
-    pub repair: Option<Chained>,
+    pub tail: Tail,
     /// The engine's open cut a record the chain holds.
     pub cut: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Tail {
+    /// The decoder's chain until the open settles it.
+    Scanned(Chained),
+    /// The first append places the preceding session’s floor in its reserved units.
+    PendingFloor {
+        session: u64,
+        logical: u64,
+    },
+    Ready,
 }
 
 #[derive(Clone, Copy)]
@@ -109,7 +118,7 @@ impl Log {
             allocated: 0,
             fill_end: 0,
             fill_refused: false,
-            repair: None,
+            tail: Tail::Ready,
             cut: false,
         }
     }
@@ -125,7 +134,7 @@ impl Log {
         let mut l = Self::new(ids);
         let end = r.end as u64;
         (l.physical, l.synced, l.durable, l.allocated) = (end, end, end, b.len() as u64);
-        l.repair = Some(Chained {
+        l.tail = Tail::Scanned(Chained {
             end,
             zero: r.zero,
             fresh: r.fresh,
@@ -134,15 +143,48 @@ impl Log {
         });
         Ok((l, r))
     }
+    pub fn chain(&self) -> Option<Chained> {
+        match self.tail {
+            Tail::Scanned(chain) => Some(chain),
+            _ => None,
+        }
+    }
     /// The open found the log clean: its session appends after the chain's end, which a
     /// head names as synced.
     pub fn resume(&mut self) {
-        if let Some(r) = self.repair.take() {
+        if let Tail::Scanned(r) = self.tail {
+            self.tail = Tail::Ready;
             self.stream = Group::at(self.ids, r.end);
             (self.physical, self.synced, self.durable) = (r.end, r.end, r.end);
         }
     }
+    pub fn resume_after_group(&mut self, end: u64, session: u64, logical: u64) {
+        self.tail = Tail::PendingFloor { session, logical };
+        self.physical = end + FLOOR_RESERVE;
+        self.stream = Group::at(self.ids, self.physical);
+    }
+
+    /// The whole old group, including both copies, is already durable. A cut
+    /// before this floor survives cannot admit a frame of the new session.
+    fn place_floor(&mut self, file: &File, io: &mut Names) -> io::Result<()> {
+        let Tail::PendingFloor { session, logical } = self.tail else {
+            return Ok(());
+        };
+        let mut old = Group::after_group(
+            Ids {
+                session,
+                ..self.ids
+            },
+            self.synced,
+        );
+        let (at, floor) = old.close(logical).ok_or(io::ErrorKind::InvalidData)?;
+        io.put(file, at, &floor)?;
+        self.tail = Tail::Ready;
+        Ok(())
+    }
+
     fn put(&mut self, file: &File, io: &mut Names, at: u64, b: &[u8]) -> io::Result<()> {
+        self.place_floor(file, io)?;
         io.put(file, at, b)?;
         self.physical = at + b.len() as u64;
         self.allocated = self.allocated.max(self.physical);
@@ -173,6 +215,7 @@ impl Log {
         Ok(primary)
     }
     pub fn cover(&mut self, file: &File, io: &mut Names) -> io::Result<()> {
+        self.place_floor(file, io)?;
         if let Some((at, bytes)) = self.stream.barrier() {
             self.put(file, io, at, &bytes)?;
         }
