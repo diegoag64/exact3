@@ -7,6 +7,9 @@
 use super::*;
 use std::collections::BTreeMap;
 
+#[path = "origin_styled.rs"]
+mod styled;
+
 /// What only an origin collection reaches: the collection plan's admission (a set's
 /// argument check among it) and the runner's origin capture and fold.
 const ORIGIN_PATH: &[&str] = &["exact_plan::collection::", "exact_runner::runner::origin::"];

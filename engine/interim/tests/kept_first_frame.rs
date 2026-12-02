@@ -375,3 +375,79 @@ fn seeded_the_shown_source_opened_with_no_image_is_refused() {
     let refused = first_frame_over(&notes(), &[], shown, press_first_row).unwrap_err();
     assert!(refused.contains("not A's kept titles"), "{refused}");
 }
+
+/// The kept witness's paragraph: the styled platform answers 47 points tall, the unstyled one 35.
+fn kept_witness_height(
+    construct: impl FnOnce(&[u8]) -> Result<Shown, String>,
+) -> Result<(), String> {
+    let plan = contract::compile(
+        "component App\n  view\n    column\n      text \"Styled witness\" font-size=31 font-weight=800 testId=\"witness\"\n",
+    )
+    .unwrap();
+    let mut engine = construct(&plan.encode())?;
+    engine.open_kept("/", &[]).map_err(|e| e.detail)?;
+    let Ok(Answered::Node(Some(witness))) = engine.sync(Question::Find {
+        test_id: "witness".into(),
+    }) else {
+        return Err("the witness is not shown".into());
+    };
+    let mut shown = Snapshot::default();
+    shown
+        .apply(&engine.take_revision().unwrap().unwrap())
+        .unwrap();
+    match shown.item(witness).map(|item| item.node.height) {
+        Some(47.) => Ok(()),
+        height => Err(format!(
+            "the witness was laid out at {height:?} points, not the styled 47"
+        )),
+    }
+}
+
+/// A host whose text is the platform's constructs the kept engine with its styled measurer and
+/// the registry's selection; the paragraph lays out by the styled measure.
+#[test]
+fn the_kept_styled_selected_engine_lays_out_by_the_styled_measure() {
+    use exact_engine_interim::{Links, ReplyEntry, SelectedLinks, DEFAULT_VIEWPORT};
+    struct Styled;
+    impl StyledPlatform for Styled {
+        fn measure(&self, request: &Measurement<'_>) -> Metrics {
+            let witness = request.runs.iter().any(|run| run.text == "Styled witness");
+            assert!(!witness || request.runs[0].style.font_weight == 800);
+            Metrics {
+                width: 67.,
+                height: 47.,
+                baseline: 24.,
+            }
+        }
+    }
+    struct Plain;
+    impl Platform for Plain {
+        fn measure(&self, _: &str, _: f32, _: f32) -> Metrics {
+            Metrics {
+                width: 67.,
+                height: 35.,
+                baseline: 24.,
+            }
+        }
+    }
+    let selected =
+        || SelectedLinks::from_registry(Links::ALL.into(), Some(ReplyEntry::LINKED), None, None);
+    kept_witness_height(|plan| {
+        Shown::from_kept_styled_selected::<true>(
+            plan,
+            7,
+            Box::new(Styled),
+            DEFAULT_VIEWPORT,
+            selected(),
+        )
+    })
+    .unwrap();
+    // Seed: the unstyled sibling over the same plan lays the paragraph out by its own measure.
+    let unstyled = kept_witness_height(|plan| {
+        Shown::from_kept_selected(plan, 7, Box::new(Plain), DEFAULT_VIEWPORT, selected())
+    });
+    assert_eq!(
+        unstyled.unwrap_err(),
+        "the witness was laid out at Some(35.0) points, not the styled 47"
+    );
+}

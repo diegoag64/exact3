@@ -1,8 +1,10 @@
 //! The link check names the declared kept path absent from a core product (LLP 1162.000 D2),
 //! and refuses a product that links its rule or its door.
 use super::{absent, cargo_at, demangled_symbols, scratch_parent, stripped_bytes, tools};
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use tempfile::TempDir;
 
 /// A declared source's kept answers: a plan with no `keep` row links none of the rule, the
 /// image or the door.
@@ -60,51 +62,9 @@ fn the_kept_allowance_refuses_a_keeping_product_that_links_the_list_commit() {
 #[test]
 #[ignore = "builds Notes over the captured and the kept source, optimized"]
 fn notes_over_the_kept_source_costs_at_most_its_allowance_over_the_captured_source() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .unwrap();
-    let target = scratch_parent(&root);
-    let mut build = cargo_at(&root, &target, false);
-    build.args([
-        "build",
-        "-p",
-        "exact-engine-interim",
-        "--release",
-        "--config",
-        "profile.release.lto=\"fat\"",
-        "--config",
-        "profile.release.opt-level=\"z\"",
-        "--config",
-        "profile.release.strip=false",
-    ]);
-    for package in ["exact-kernel", "exact-runner", "taffy"] {
-        build.args([
-            "--config",
-            &format!("profile.release.package.{package}.opt-level=3"),
-        ]);
-    }
     let products = ["notes-captured-host", "notes-kept-host", "notes-kept-seed"];
-    let binaries = tools::artifacts(build.args(products.map(|p| ["--example", p]).concat()));
-    let output = tempfile::tempdir().unwrap();
-    let plan = output.path().join("notes.plan");
-    let notes = contract::compile_path(&root.join("apps/notes/app.contract")).unwrap();
-    std::fs::write(&plan, notes.encode()).unwrap();
-    let run = |name: &str, image: &[u8]| -> Vec<u8> {
-        let given = output.path().join(format!("{name}.kept"));
-        std::fs::write(&given, image).unwrap();
-        let out = Command::new(&binaries[name])
-            .arg(&plan)
-            .arg(&given)
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(out.status.success(), "{name}: {stderr}");
-        let image = out.stdout.strip_prefix(b"/notes/1\n");
-        image
-            .unwrap_or_else(|| panic!("{name} did not open the note: {stderr}"))
-            .to_vec()
-    };
+    let (binaries, output, plan) = notes_products(&products);
+    let run = |name: &str, image: &[u8]| run_notes(&binaries[name], &plan, image, output.path());
     assert_eq!(run("notes-captured-host", &[]), b"");
     let image = run("notes-kept-host", &[]);
     assert!(!image.is_empty(), "the landed list gives an image");
@@ -150,4 +110,112 @@ fn notes_over_the_kept_source_costs_at_most_its_allowance_over_the_captured_sour
         "the seed costs {} B and must be refused",
         seed - captured
     );
+}
+
+/// Notes over the kept source measured by a styled platform against the unstyled sibling, the
+/// same plan, selection and press: it opens the note from its image, links no staged commit
+/// through `Interim::from_kept_styled_selected`, and prints both stripped sizes and the
+/// symbols the styled one adds. The seed, given a constant full link set, is refused.
+#[test]
+#[ignore = "builds Notes over the kept source, styled and unstyled, optimized"]
+fn notes_over_the_styled_kept_source_links_no_staged_commit() {
+    let products = [
+        "notes-kept-host",
+        "notes-kept-styled-host",
+        "notes-kept-styled-seed",
+    ];
+    let (binaries, output, plan) = notes_products(&products);
+    let out = output.path();
+    let image = run_notes(&binaries["notes-kept-styled-host"], &plan, &[], out);
+    assert!(!image.is_empty(), "the landed list gives an image");
+    run_notes(&binaries["notes-kept-styled-host"], &plan, &image, out);
+    run_notes(&binaries["notes-kept-styled-seed"], &plan, &image, out);
+    let [unstyled, styled, seed] = products.map(|name| {
+        let bytes = stripped_bytes(&binaries[name], &out.join(format!("{name}.stripped")));
+        (bytes, demangled_symbols(&binaries[name]))
+    });
+    let added = added_symbols(&unstyled.1, &styled.1);
+    println!(
+        "Notes kept stripped: unstyled {} B, styled {} B ({:+}), seed {} B ({:+}); the styled adds {} symbols:\n{}",
+        unstyled.0,
+        styled.0,
+        styled.0 as i64 - unstyled.0 as i64,
+        seed.0,
+        seed.0 as i64 - unstyled.0 as i64,
+        added.len(),
+        added.join("\n"),
+    );
+    assert_eq!(super::rollback::linked(&styled.1), Vec::<&str>::new());
+    let refused = super::rollback::check("notes-kept-styled-seed", false, &seed.1);
+    assert!(refused.is_err(), "the seed links no staged commit");
+}
+
+/// The code symbols `after` defines that `before` does not, by demangled name.
+pub fn added_symbols(before: &str, after: &str) -> Vec<String> {
+    let names = |symbols: &str| -> std::collections::BTreeSet<String> {
+        let code = symbols.lines().filter_map(|line| {
+            let (_, rest) = line.split_once(' ')?;
+            let (kind, name) = rest.split_once(' ')?;
+            matches!(kind, "t" | "T").then(|| name.to_owned())
+        });
+        code.collect()
+    };
+    let before = names(before);
+    names(after).difference(&before).cloned().collect()
+}
+
+/// Run a Notes product over `plan` with `image`, and give the image it wrote after opening the
+/// note.
+fn run_notes(binary: &Path, plan: &Path, image: &[u8], output: &Path) -> Vec<u8> {
+    let name = binary.file_name().unwrap().to_string_lossy();
+    let given = output.join(format!("{name}.kept"));
+    std::fs::write(&given, image).unwrap();
+    let out = Command::new(binary).arg(plan).arg(&given).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{name}: {stderr}");
+    let image = out.stdout.strip_prefix(b"/notes/1\n");
+    image
+        .unwrap_or_else(|| panic!("{name} did not open the note: {stderr}"))
+        .to_vec()
+}
+
+/// Build `products` with the products' settings, and compile Notes' plan beside them.
+fn notes_products(products: &[&str]) -> (BTreeMap<String, PathBuf>, TempDir, PathBuf) {
+    let (root, binaries) = release_examples("exact-engine-interim", products);
+    let output = tempfile::tempdir().unwrap();
+    let plan = output.path().join("notes.plan");
+    let notes = contract::compile_path(&root.join("apps/notes/app.contract")).unwrap();
+    std::fs::write(&plan, notes.encode()).unwrap();
+    (binaries, output, plan)
+}
+
+/// Build `package`'s example `products` with the products' settings; the repository root
+/// and each product's binary.
+pub fn release_examples(package: &str, products: &[&str]) -> (PathBuf, BTreeMap<String, PathBuf>) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let target = scratch_parent(&root);
+    let mut build = cargo_at(&root, &target, false);
+    build.args([
+        "build",
+        "-p",
+        package,
+        "--release",
+        "--config",
+        "profile.release.lto=\"fat\"",
+        "--config",
+        "profile.release.opt-level=\"z\"",
+        "--config",
+        "profile.release.strip=false",
+    ]);
+    for package in ["exact-kernel", "exact-runner", "taffy"] {
+        build.args([
+            "--config",
+            &format!("profile.release.package.{package}.opt-level=3"),
+        ]);
+    }
+    let binaries = tools::artifacts(build.args(products.iter().flat_map(|p| ["--example", p])));
+    (root, binaries)
 }

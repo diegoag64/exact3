@@ -219,3 +219,6 @@ impl Links {
 #[cfg(test)]
 #[path = "links_tests.rs"]
 mod tests;
+
+// A module of its own: an impl here would renumber the derived ones above.
+mod selection;

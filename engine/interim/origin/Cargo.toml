@@ -27,3 +27,15 @@ contract-types = { path = "../../../contract/types" }
 contract-analyze = { path = "../../../contract/analyze" }
 contract-lower = { path = "../../../contract/lower" }
 exact-engine-shell = { path = "../../shell" }
+
+[[example]]
+name = "notebook-origin-host"
+path = "tests/fixtures/notebook_origin_host.rs"
+
+[[example]]
+name = "notebook-origin-styled-host"
+path = "tests/fixtures/notebook_origin_styled_host.rs"
+
+[[example]]
+name = "notebook-origin-styled-seed"
+path = "tests/fixtures/notebook_origin_styled_seed.rs"

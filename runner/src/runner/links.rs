@@ -591,3 +591,6 @@ mod tests {
         }
     }
 }
+
+// A module of its own: an impl here would renumber the derived ones above.
+mod selection;

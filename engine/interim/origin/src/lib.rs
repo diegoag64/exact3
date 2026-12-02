@@ -1009,3 +1009,6 @@ impl Collections for Collecting {
             .selected_delivery(capability.ticket, |runner| runner.origin_answer(answer))
     }
 }
+
+// A module of its own: an impl here would renumber the derived ones above.
+mod styled;

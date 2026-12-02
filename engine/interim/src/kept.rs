@@ -444,3 +444,7 @@ mod tests {
         );
     }
 }
+
+// In a module of its own: an impl added beside the macro-made impls above would renumber
+// theirs and reorder the code of products that never call it.
+mod styled;
