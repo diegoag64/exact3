@@ -29,6 +29,7 @@ pub(super) struct Observed {
     pub(super) opened_durable: Cell<Option<bool>>,
     pub(super) lose_commit: Cell<Option<bool>>,
     pub(super) refuse_commit: Cell<Option<Refusal>>,
+    pub(super) refuse_get_many: Cell<Option<Refusal>>,
     pub(super) refuse_get: Cell<Option<Refusal>>,
     pub(super) refuse_open: Cell<Option<Refusal>>,
     pub(super) refuse_maintain: Cell<Option<Refusal>>,
@@ -119,7 +120,10 @@ impl<S: Store> Store for Handle<S> {
 
     fn get_many(&self, keys: &[&[u8]]) -> Result<Vec<Option<Value>>, Refusal> {
         self.observed.record(Call::GetMany);
-        self.inner.get_many(keys)
+        match self.observed.refuse_get_many.take() {
+            Some(reason) => Err(reason),
+            None => self.inner.get_many(keys),
+        }
     }
 
     fn range(

@@ -25,7 +25,9 @@ use std::path::{Path, PathBuf};
 
 mod served;
 mod worker;
-pub use worker::{Report, Start, Worker};
+pub use worker::{
+    Report, Run, Serve, Served as ServedStep, ServedReport, ServedWork, SlotKind, Start, Worker,
+};
 
 /// Work posted to the partition's writer. An origin collection's is the only kind so far;
 /// another kind is a new variant, so a host matches it with a wildcard arm.
@@ -94,9 +96,7 @@ pub enum Refused {
     Origin(OriginRefusal),
     /// A read asks for more rows than a presented run holds.
     ReadLimit(usize),
-    /// An open or an edit is posted and not yet answered; post the next after its answer.
-    /// The door releases the next edit only after the last one's answer is delivered and
-    /// opens once, so it never meets this.
+    /// Work of this kind is unanswered. Post the next after its answer.
     Full,
     /// The worker takes no work: its launch has not succeeded, or it stopped.
     Ended,
@@ -144,10 +144,12 @@ pub enum Step<C> {
 
 /// Work the writer did not take, given back with the reason.
 #[derive(Clone, Debug, PartialEq)]
-pub struct NotPosted<C> {
+pub struct PostRefused<W> {
     pub why: Refused,
-    pub work: Posted<C>,
+    pub work: W,
 }
+
+pub type NotPosted<C> = PostRefused<Posted<C>>;
 
 /// The posted edit until it is answered.
 struct Pending<C> {
@@ -316,41 +318,46 @@ impl<'a, D: StoreDirectory, C> Writer<'a, D, C> {
             return Err(NotPosted { why, work });
         }
         let Posted::Origin(work) = work;
-        let free = match &work.op {
-            CollectionOp::Read { .. } => true,
-            CollectionOp::Open { .. } => self.open.is_none(),
-            CollectionOp::Replace { .. } => self.replace.is_none(),
-            CollectionOp::Edit(_) => self.edit.is_none(),
+        let free = match work.op.kind().into() {
+            SlotKind::Read => true,
+            SlotKind::Open => self.open.is_none(),
+            SlotKind::Edit => self.edit.is_none() && self.replace.is_none(),
+            _ => unreachable!("a collection operation has a collection slot"),
         };
-        #[cfg(test)]
-        let free = free || self.seed == tests::Seed::CountedBeforeFull;
         // A unit given back leaves the count of the one in its slot as it was.
-        if let Some(part) = self.served.as_mut().filter(|_| free) {
+        #[cfg(test)]
+        if !free && self.seed == tests::Seed::CountedBeforeFull {
+            if let Some(part) = self.served.as_mut() {
+                part.posted(&work.op);
+            }
+        }
+        if !free {
+            return Err(NotPosted {
+                why: Refused::Full,
+                work: Posted::Origin(work),
+            });
+        }
+        if let Some(part) = self.served.as_mut() {
             part.posted(&work.op);
         }
         match work.op {
             CollectionOp::Read { .. } => return Ok(self.read.replace(work).map(retired)),
-            CollectionOp::Open { .. } if self.open.is_none() => self.open = Some(work),
+            CollectionOp::Open { .. } => self.open = Some(work),
             // A replace posted behind an open waits for that open's answer and is admitted
             // on it.
-            CollectionOp::Replace { .. } if self.replace.is_none() => {
+            CollectionOp::Replace { .. } => {
                 let behind = self.open.is_some();
                 #[cfg(test)]
                 let behind = behind && self.seed != tests::Seed::AheadOfTheOpen;
                 self.replace = Some((work, self.opened || behind))
             }
-            CollectionOp::Edit(edit) if self.edit.is_none() => {
+            CollectionOp::Edit(edit) => {
                 self.edit = Some(Pending {
                     capability: work.capability,
                     edit,
                     tending: None,
                     passed: false,
                 })
-            }
-            op => {
-                let work = Posted::Origin(CollectionWork { op, ..work });
-                let why = Refused::Full;
-                return Err(NotPosted { why, work });
             }
         }
         Ok(None)
@@ -683,9 +690,15 @@ impl<'a, D: StoreDirectory, C> Writer<'a, D, C> {
 
 /// The answer to a read a newer one replaced before it ran.
 fn retired<C>(CollectionWork { capability, .. }: CollectionWork<C>) -> Answer<C> {
-    let why = OriginRefusal::Store(StoreWhy::RetryWhenAvailable);
-    let reply = CollectionReply::Read(Err(why));
-    Answer::Origin { capability, reply }
+    Answer::Origin {
+        capability,
+        reply: replaced_read(),
+    }
+}
+
+/// The collection reply for a waiting read superseded by a newer demand.
+pub fn replaced_read() -> CollectionReply {
+    CollectionReply::Read(Err(OriginRefusal::Store(StoreWhy::RetryWhenAvailable)))
 }
 
 /// One slice the engine owes: whether more is owed, false also when the engine refused
@@ -702,10 +715,7 @@ fn slice<S: Store>(engine: &mut Engine<'_, S>) -> Option<bool> {
 
 /// Why `work` cannot be posted to any writer.
 fn admissible<C>(Posted::Origin(work): &Posted<C>) -> Result<(), Refused> {
-    match work.op {
-        CollectionOp::Read { limit, .. } if limit > READ_LIMIT => Err(Refused::ReadLimit(limit)),
-        _ => Ok(()),
-    }
+    SlotKind::collection(&work.op).map(|_| ())
 }
 
 /// Whether `reply` carries the store's host failure: a commit's lost result, or the
@@ -770,6 +780,9 @@ mod session_tests;
 
 #[cfg(test)]
 mod worker_tests;
+
+#[cfg(test)]
+mod worker_order_tests;
 
 #[cfg(test)]
 mod law_tests;

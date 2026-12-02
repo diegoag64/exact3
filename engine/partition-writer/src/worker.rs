@@ -6,20 +6,21 @@
 //! once for every answer the owner has not yet pumped. The owner delivers each on the
 //! engine's thread.
 
-use crate::{Answer, NotPosted, Partition, Posted, Refused, Step, Writer};
+use crate::{Answer, Partition, PostRefused, Posted, Refused, Step, Writer};
 use exact_collection_api::Descriptor;
-use exact_collection_door::{CollectionKind, CollectionWork};
+use exact_collection_door::{CollectionKind, CollectionOp};
 use exact_store_api::{Epoch, Refusal, StoreDirectory};
-use std::path::PathBuf;
+use std::marker::PhantomData;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-/// Consecutive idle slices that each report more owed before the thread rests.
+/// Consecutive steps that report more owed before the thread rests.
 const RESTLESS: usize = 16;
 
-/// How long the thread rests, unless a post or a stop comes first.
+/// How long the thread rests, unless it can take a post or is stopped first.
 const REST: Duration = Duration::from_millis(50);
 
 /// What a launch needs, moved to the worker's thread: the writer's partition borrows it.
@@ -35,19 +36,130 @@ pub struct Start<F> {
     pub name: String,
 }
 
+/// The kinds of work a worker can hold. Reads replace and requests coalesce.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlotKind {
+    Open,
+    Edit,
+    Read,
+    Install,
+    Dismiss,
+    Request,
+}
+
+const SLOT_COUNT: usize = SlotKind::Request as usize + 1;
+
+impl SlotKind {
+    /// Validate a collection operation and identify its slot.
+    pub fn collection(op: &CollectionOp) -> Result<Self, Refused> {
+        match op {
+            CollectionOp::Read { limit, .. } if *limit > crate::READ_LIMIT => {
+                Err(Refused::ReadLimit(*limit))
+            }
+            _ => Ok(op.kind().into()),
+        }
+    }
+}
+
+impl From<CollectionKind> for SlotKind {
+    fn from(kind: CollectionKind) -> Self {
+        match kind {
+            CollectionKind::Open => Self::Open,
+            CollectionKind::Edit | CollectionKind::Replace => Self::Edit,
+            CollectionKind::Read => Self::Read,
+        }
+    }
+}
+
+/// Owned work and reports that can cross the worker's thread boundary.
+pub trait ServedWork: Send + 'static {
+    type Answer: Send + 'static;
+    type LaunchError: Send + 'static;
+
+    /// Validate the work and select its slot before admission.
+    fn kind(&self) -> Result<SlotKind, Refused>;
+
+    /// Answer a read superseded in the worker's inbox.
+    fn replace_read(self) -> Self::Answer;
+
+    /// Identify the slot freed by this answer.
+    fn answered(answer: &Self::Answer) -> SlotKind;
+}
+
 /// What the worker reports through its reply closure.
 #[derive(Debug)]
+pub enum ServedReport<A, E> {
+    /// First, once: the launch's epoch, or the refusal that ended the thread.
+    Launched(Result<Epoch, E>),
+    /// One posted item's answer, in the order the worker ran it.
+    Answered(A),
+}
+
+/// What the device-only worker reports through its reply closure.
+#[derive(Debug)]
 pub enum Report<C> {
-    /// First, once: the launch's epoch, or why the store refused it, after which the
-    /// worker has ended.
+    /// First, once: the launch's epoch, or the refusal that ended the thread.
     Launched(Result<Epoch, Refused>),
-    /// One posted item's answer, with its capability, in the order the worker ran them.
+    /// An answer with its capability, in the order the worker ran it.
     Answered(Answer<C>),
+}
+
+/// The result of one served unit.
+#[derive(Debug, PartialEq)]
+pub enum Served<A> {
+    Answered(A),
+    /// A store call ran. Step again.
+    Ran,
+    /// A store call ran and more is owed. Rest after sixteen consecutive owed steps.
+    Owed,
+    /// The store refused for now. Rest, then retry the waiting unit.
+    Waiting,
+    /// Wait for a post.
+    Idle,
+}
+
+/// A writer built and used only on the worker's thread. It may borrow its launch data.
+/// Only the work and answers cross threads. No step returns `Ran` or `Owed` without
+/// a store call. A transport sends request bytes from the owner, off this thread.
+pub trait Serve {
+    type Work: ServedWork;
+
+    fn epoch(&self) -> Epoch;
+    /// Whether a waiting open is offered before work posted ahead of it. The partition's
+    /// writer admits a replace by the open posted before it, so it takes the open first; a
+    /// writer that answers in posting order (LLP 1203.000 §6.1) leaves this false.
+    const OPEN_FIRST: bool = false;
+    /// Whether this kind can be handed to the writer before its next step.
+    fn accepts(&self, kind: SlotKind) -> bool;
+    /// Take admitted work. Return the answer of a read it replaced, if any.
+    fn post(&mut self, work: Self::Work) -> Option<<Self::Work as ServedWork>::Answer>;
+    fn step(&mut self) -> Served<<Self::Work as ServedWork>::Answer>;
+    /// Work taken from the inbox and still awaiting an answer.
+    fn unanswered(&self) -> usize;
+    /// Close the store on its owning thread.
+    fn close(self) -> Result<(), Refused>;
+}
+
+/// The thread's entry into the worker loop. The launch builds borrowed data before
+/// handing its writer (or its launch refusal) here.
+pub struct Run<'a, W: ServedWork, F, N> {
+    inbox: &'a Inbox<W>,
+    callbacks: &'a (F, N),
+}
+
+impl<W: ServedWork, F, N> Run<'_, W, F, N>
+where
+    F: Fn(Message<W>) -> Result<(), Message<W>>,
+    N: Fn(),
+{
+    pub fn serve(self, launched: Result<impl Serve<Work = W>, W::LaunchError>) {
+        self.inbox.run(launched, self.callbacks);
+    }
 }
 
 /// The partition's one writer, running on the thread `exact.partition`.
 ///
-/// Posted work waits in three slots, one a kind: open, edit and read. An open or an edit
+/// Origin work waits in three slots, one a kind: open, edit and read. An open or an edit
 /// posted while one of its kind is unanswered is given back [`Refused::Full`]; the door
 /// opens once and releases the next edit only after the last one's answer is delivered,
 /// so it never meets that. A read posted while another waits takes its place, and the
@@ -57,6 +169,13 @@ pub enum Report<C> {
 /// new one waits. So at most one open, one edit and two reads are unanswered, and a read
 /// is never given back for want of room. Every accepted item is answered once, in the
 /// order the thread ran them; a replaced read counts as run when it is replaced.
+/// Served writers can also use one install, one dismissal and one request slot.
+/// The thread offers waiting slots in posting order, for this writer a waiting open ahead
+/// of them, and the writer decides which it can take before its next step.
+/// Installs and dismissals are given back full while their kind is unanswered.
+/// Another request due coalesces with the outstanding demand.
+/// The thread rests after sixteen consecutive owed steps, until it can take a post,
+/// it is stopped or a short wait elapses.
 ///
 /// Admission opens when the launch has succeeded, under the lock that publishes the
 /// `Launched(Ok)` report: a post the instant before the owner has read that report is
@@ -66,52 +185,51 @@ pub enum Report<C> {
 ///
 /// Each report goes to the reply closure under the worker's lock, on the worker's thread
 /// or, for a replaced read, on the poster's; the reply closure and the wake must not
-/// block or post. The wake rule a host is built against: at the start of a pump the host
-/// clears its own "turn scheduled" mark, then calls [`Worker::pumped`], then drains the
+/// block or post. A report the reply closure gives back is dropped after releasing the
+/// lock. At the start of a pump the host clears its own "turn scheduled" mark, then calls
+/// [`Worker::pumped`], then drains the
 /// reports to empty. A wake that arrives during the drain must schedule another turn,
 /// even though one is running. A host that keeps its mark set until the turn ends strands
 /// an answer: the wake for it came while the mark was set, and no other comes.
 ///
-/// [`Worker::close`] is the orderly end: the thread ends after the unit it is running and
-/// closes the store's handle before it drops it, so the next launch finds the store clean.
-/// Dropping the worker without it is a stop without a close: the thread ends after the
-/// unit it is running and drops the handle, and the next launch recovers what a stopped
-/// process leaves. Either way the store's handle is released before the call returns,
-/// and accepted work not yet answered is discarded. That relies on one rule: a worker is
-/// closed or dropped only together with the engine whose capabilities it holds, so no one
-/// waits for those answers. A worker whose handle
+/// Dropping the worker ends the thread after the unit it is running and joins it: the
+/// store's handle is released before `drop` returns. Accepted work not yet answered is
+/// discarded. That relies on one rule: a worker is dropped only together with the engine
+/// whose capabilities it holds, so no one waits for those answers. A worker whose handle
 /// a host failure fenced answers every item recovery required; the process launches a
 /// new worker to recover.
-pub struct Worker<C> {
-    inbox: Arc<Inbox<C>>,
+pub struct Worker<C, W = Posted<C>> {
+    inbox: Arc<Inbox<W>>,
     thread: Option<JoinHandle<()>>,
+    poster: Box<Poster<W>>,
+    marker: PhantomData<fn(C)>,
 }
 
-struct Inbox<C> {
-    state: Mutex<State<C>>,
+struct Inbox<W> {
+    state: Mutex<Slots<W>>,
     changed: Condvar,
     /// Set when a report wakes the owner; cleared by [`Worker::pumped`].
     unpumped: AtomicBool,
-    reply: Box<dyn Fn(Report<C>) + Send + Sync>,
-    wake: Box<dyn Fn() + Send + Sync>,
 }
 
+type Message<W> = ServedReport<<W as ServedWork>::Answer, <W as ServedWork>::LaunchError>;
+
+// The owner has a legacy concrete Worker<C> type. Only its immediate read replacement
+// callback erases the closure type; the worker's thread uses the original closures.
+type Poster<W> = dyn Fn(&Inbox<W>, MutexGuard<'_, Slots<W>>, W) + Send + Sync;
+
 /// One kind's place: free, posted and not yet taken by the thread, or taken and not yet
-/// answered.
-enum Slot<C> {
+/// answered. A read releases the slot when it is taken, so a newer demand can wait.
+enum Slot<W> {
     Free,
-    Posted(Posted<C>),
+    Posted(W),
     Taken,
 }
 
-struct State<C> {
-    open: Slot<C>,
-    /// An origin's edit or a served collection's replace: a partition takes one kind or
-    /// the other, never both.
-    edit: Slot<C>,
-    /// The read posted and not yet taken. One the thread took and has not run waits in
-    /// the writer, which a newer one replaces when it is taken.
-    read: Option<Posted<C>>,
+struct Slots<W> {
+    slots: [Slot<W>; SLOT_COUNT],
+    /// Posted kinds in order, followed by empty entries.
+    waiting: [Option<SlotKind>; SLOT_COUNT],
     /// Whether posts are taken: from a successful launch until the thread ends.
     admitting: bool,
     stop: bool,
@@ -119,7 +237,7 @@ struct State<C> {
     close: bool,
     /// The close's answer, once the thread has given it.
     closed: Option<Result<usize, Refused>>,
-    /// The thread has ended, however it ended, and released the store's handle.
+    /// The thread has ended and released the store's handle.
     ended: bool,
     #[cfg(test)]
     seed: crate::tests::Seed,
@@ -133,10 +251,58 @@ struct State<C> {
     rests: usize,
 }
 
-impl<C> State<C> {
+impl<W> Slots<W> {
     fn occupied(&self) -> bool {
-        let waiting = |slot: &Slot<C>| matches!(slot, Slot::Posted(_));
-        waiting(&self.open) || waiting(&self.edit) || self.read.is_some()
+        self.waiting[0].is_some()
+    }
+
+    /// The kind the thread offers the writer next: the earliest posted, or with
+    /// `open_first` ([`Serve::OPEN_FIRST`]) a waiting open ahead of it.
+    fn next(&self, open_first: bool) -> Option<SlotKind> {
+        let open = Some(SlotKind::Open);
+        if open_first && self.waiting.contains(&open) {
+            open
+        } else {
+            self.waiting[0]
+        }
+    }
+
+    fn slot(&mut self, kind: SlotKind) -> &mut Slot<W> {
+        &mut self.slots[kind as usize]
+    }
+
+    fn place(&mut self, kind: SlotKind, work: W) -> Slot<W> {
+        let previous = self.replace_slot(kind, Slot::Posted(work));
+        let place = self
+            .waiting
+            .iter_mut()
+            .find(|entry| entry.is_none())
+            .expect("one waiting place per kind");
+        *place = Some(kind);
+        previous
+    }
+
+    fn replace_slot(&mut self, kind: SlotKind, slot: Slot<W>) -> Slot<W> {
+        let previous = std::mem::replace(self.slot(kind), slot);
+        if matches!(previous, Slot::Posted(_)) {
+            let index = self
+                .waiting
+                .iter()
+                .position(|entry| *entry == Some(kind))
+                .expect("a posted kind is waiting");
+            self.waiting.copy_within(index + 1.., index);
+            self.waiting[SLOT_COUNT - 1] = None;
+        }
+        previous
+    }
+
+    /// Stop admission and take the inbox's waiting work.
+    fn stop(&mut self) -> ([Slot<W>; SLOT_COUNT], [Option<SlotKind>; SLOT_COUNT]) {
+        self.stop = true;
+        self.admitting = false;
+        let slots = std::mem::replace(&mut self.slots, std::array::from_fn(|_| Slot::Free));
+        let waiting = std::mem::replace(&mut self.waiting, [None; SLOT_COUNT]);
+        (slots, waiting)
     }
 }
 
@@ -162,15 +328,80 @@ impl<C: Send + 'static> Worker<C> {
         D: StoreDirectory,
         F: FnOnce() -> D + Send + 'static,
     {
-        if !launch.path.is_absolute() {
-            let why = format!("{} is not absolute", launch.path.display());
+        Self::start_reporting(
+            launch,
+            move |report| {
+                reply(report);
+                Ok(())
+            },
+            wake,
+        )
+    }
+
+    /// Start a worker whose reply closure gives back a report it could not deliver.
+    pub fn start_reporting<D, F>(
+        launch: Start<F>,
+        reply: impl Fn(Report<C>) -> Result<(), Report<C>> + Send + Sync + 'static,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Self, Refused>
+    where
+        D: StoreDirectory,
+        F: FnOnce() -> D + Send + 'static,
+    {
+        let Start {
+            directory,
+            path,
+            schema,
+            app_id,
+            name,
+        } = launch;
+        Self::start_serving(
+            path,
+            move |path, run| {
+                let partition = Partition {
+                    schema: &schema,
+                    app_id: &app_id,
+                    name: &name,
+                };
+                run.serve(Writer::launch(directory(), path, partition));
+            },
+            move |report| {
+                reply(match report {
+                    ServedReport::Launched(outcome) => Report::Launched(outcome),
+                    ServedReport::Answered(answer) => Report::Answered(answer),
+                })
+                .map_err(|report| match report {
+                    Report::Launched(outcome) => ServedReport::Launched(outcome),
+                    Report::Answered(answer) => ServedReport::Answered(answer),
+                })
+            },
+            wake,
+        )
+    }
+}
+
+impl<C, W: ServedWork> Worker<C, W> {
+    /// Start a writer built inside the launch closure on the worker's thread.
+    /// The closure calls [`Run::serve`] with the launch outcome. The reply closure
+    /// gives back a report it could not deliver.
+    pub fn start_serving<F, N>(
+        path: PathBuf,
+        launch: impl FnOnce(&Path, Run<'_, W, F, N>) + Send + 'static,
+        reply: F,
+        wake: N,
+    ) -> Result<Self, Refused>
+    where
+        F: Fn(Message<W>) -> Result<(), Message<W>> + Send + Sync + 'static,
+        N: Fn() + Send + Sync + 'static,
+    {
+        if !path.is_absolute() {
+            let why = format!("{} is not absolute", path.display());
             return Err(Refused::Store(Refusal::HostFailure(why)));
         }
         let inbox = Arc::new(Inbox {
-            state: Mutex::new(State {
-                open: Slot::Free,
-                edit: Slot::Free,
-                read: None,
+            state: Mutex::new(Slots {
+                slots: std::array::from_fn(|_| Slot::Free),
+                waiting: [None; SLOT_COUNT],
                 admitting: false,
                 stop: false,
                 close: false,
@@ -187,55 +418,62 @@ impl<C: Send + 'static> Worker<C> {
             }),
             changed: Condvar::new(),
             unpumped: AtomicBool::new(false),
-            reply: Box::new(reply),
-            wake: Box::new(wake),
         });
+        let callbacks = Arc::new((reply, wake));
         let shared = inbox.clone();
+        let owner = callbacks.clone();
         let spawned = std::thread::Builder::new()
             .name("exact.partition".into())
-            .spawn(move || shared.run(launch));
+            .spawn(move || {
+                let _closing = Closing(&shared);
+                launch(
+                    &path,
+                    Run {
+                        inbox: &shared,
+                        callbacks: &callbacks,
+                    },
+                );
+            });
         let thread = spawned.map_err(|e| Refused::Store(Refusal::HostFailure(e.to_string())))?;
         Ok(Self {
             inbox,
             thread: Some(thread),
+            poster: Box::new(move |inbox, state, read: W| {
+                inbox.report(state, ServedReport::Answered(read.replace_read()), &owner);
+            }),
+            marker: PhantomData,
         })
     }
 
-    /// Take `work` into its kind's slot (see [`Worker`]) without waiting on the store:
-    /// the call waits at most for one report's reply closure and wake, which run under
-    /// the same lock. It is given back with the reason when the worker is not admitting,
-    /// when an open or an edit of its kind is unanswered, or for a read of more than
-    /// [`crate::READ_LIMIT`] rows.
-    pub fn post(&self, work: Posted<C>) -> Result<(), NotPosted<C>> {
+    /// Take `work` into its kind's slot without waiting on the store. It is given
+    /// back with the reason if it is invalid, admission is closed or its slot is full.
+    pub fn post(&self, work: W) -> Result<(), PostRefused<W>> {
         let mut state = self.inbox.lock();
-        let why = match crate::admissible(&work) {
+        let why = match work.kind() {
             Err(why) => why,
-            Ok(()) if !state.admitting => Refused::Ended,
-            Ok(()) => {
-                let Posted::Origin(CollectionWork { op, .. }) = &work;
-                let slot = match op.kind() {
-                    CollectionKind::Open => &mut state.open,
-                    CollectionKind::Edit | CollectionKind::Replace => &mut state.edit,
-                    CollectionKind::Read => {
-                        if let Some(Posted::Origin(replaced)) = state.read.replace(work) {
-                            let answer = crate::retired(replaced);
-                            self.inbox.report(&mut state, Report::Answered(answer));
-                        }
-                        self.inbox.changed.notify_all();
-                        return Ok(());
-                    }
-                };
-                if let Slot::Free = slot {
-                    *slot = Slot::Posted(work);
+            Ok(_) if !state.admitting => Refused::Ended,
+            Ok(kind) => match (kind, state.slot(kind)) {
+                (_, Slot::Free) => {
+                    state.place(kind, work);
                     self.inbox.changed.notify_all();
                     return Ok(());
                 }
-                Refused::Full
-            }
+                (SlotKind::Read, _) => {
+                    if let Slot::Posted(replaced) = state.place(kind, work) {
+                        (self.poster)(&self.inbox, state, replaced);
+                    }
+                    self.inbox.changed.notify_all();
+                    return Ok(());
+                }
+                (SlotKind::Request, _) => return Ok(()),
+                _ => Refused::Full,
+            },
         };
-        Err(NotPosted { why, work })
+        Err(PostRefused { why, work })
     }
+}
 
+impl<C, W> Worker<C, W> {
     /// The owner calls this at the start of each pump, before it drains the answers its
     /// reply closure queued: the next answer after it wakes the owner again.
     pub fn pumped(&self) {
@@ -253,14 +491,15 @@ impl<C: Send + 'static> Worker<C> {
     pub fn close(&self) -> Result<usize, Refused> {
         let mut state = self.inbox.lock();
         state.close = !state.ended;
-        let slots = state.stop();
-        let posted = |slot: &Slot<C>| usize::from(matches!(slot, Slot::Posted(_)));
-        let waiting = posted(&slots.0) + posted(&slots.1) + usize::from(slots.2.is_some());
+        let (slots, waiting) = state.stop();
         #[cfg(test)]
-        let waiting = waiting * usize::from(state.seed != crate::tests::Seed::Uncounted);
+        let counted = state.seed != crate::tests::Seed::Uncounted;
         drop(state);
         // Their capabilities' drops run outside the lock.
         drop(slots);
+        let waiting = waiting.into_iter().flatten().count();
+        #[cfg(test)]
+        let waiting = waiting * usize::from(counted);
         self.inbox.changed.notify_all();
         let state = self.inbox.lock();
         let mut state = (self.inbox.changed)
@@ -288,27 +527,15 @@ impl<C: Send + 'static> Worker<C> {
     }
 }
 
-impl<C> State<C> {
-    /// Stop admission and the thread, and give back what was posted and not yet taken.
-    #[allow(clippy::type_complexity)]
-    fn stop(&mut self) -> (Slot<C>, Slot<C>, Option<Posted<C>>) {
-        self.stop = true;
-        self.admitting = false;
-        let open = std::mem::replace(&mut self.open, Slot::Free);
-        let edit = std::mem::replace(&mut self.edit, Slot::Free);
-        (open, edit, self.read.take())
-    }
-}
-
-impl<C> Drop for Worker<C> {
+impl<C, W> Drop for Worker<C, W> {
     fn drop(&mut self) {
         let mut state = self.inbox.lock();
-        let slots = state.stop();
+        let waiting = state.stop();
         #[cfg(test)]
         let detach = state.seed == crate::tests::Seed::Detach;
         drop(state);
         // Their capabilities' drops run outside the lock.
-        drop(slots);
+        drop(waiting);
         self.inbox.changed.notify_all();
         #[cfg(test)]
         if detach {
@@ -321,9 +548,9 @@ impl<C> Drop for Worker<C> {
 }
 
 /// Closes admission when the thread ends, however it ends, unwinding included.
-struct Closing<'a, C>(&'a Inbox<C>);
+struct Closing<'a, W>(&'a Inbox<W>);
 
-impl<C> Drop for Closing<'_, C> {
+impl<W> Drop for Closing<'_, W> {
     fn drop(&mut self) {
         let mut state = self.0.lock();
         state.ended = true;
@@ -336,79 +563,72 @@ impl<C> Drop for Closing<'_, C> {
     }
 }
 
-impl<C> Inbox<C> {
-    fn lock(&self) -> MutexGuard<'_, State<C>> {
+impl<W> Inbox<W> {
+    fn lock(&self) -> MutexGuard<'_, Slots<W>> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
 
-    /// Hand `report` to the owner, and wake it unless a wake it has not pumped covers it.
-    /// The caller holds the lock, so reports keep the order of the units they answer.
-    fn report(&self, state: &mut State<C>, report: Report<C>) {
+impl<W: ServedWork> Inbox<W> {
+    /// Deliver in order under the lock. A rejected report is released after the lock.
+    fn report(
+        &self,
+        mut state: MutexGuard<'_, Slots<W>>,
+        report: Message<W>,
+        (reply, wake): &(impl Fn(Message<W>) -> Result<(), Message<W>>, impl Fn()),
+    ) {
         #[cfg(test)]
         {
-            state.answers += usize::from(matches!(report, Report::Answered(_)));
+            state.answers += usize::from(matches!(report, ServedReport::Answered(_)));
         }
         #[cfg(not(test))]
-        let _ = state;
-        (self.reply)(report);
-        if !self.unpumped.swap(true, Ordering::AcqRel) {
-            (self.wake)();
+        let _ = &mut state;
+        let rejected = reply(report).err();
+        if rejected.is_none() && !self.unpumped.swap(true, Ordering::AcqRel) {
+            wake();
         }
+        drop(state);
+        drop(rejected);
     }
 
-    /// The thread: build the directory, launch, then take, step and report until the
-    /// worker is dropped.
-    fn run<D: StoreDirectory, F: FnOnce() -> D>(&self, launch: Start<F>) {
-        let _closing = Closing(self);
-        let Start {
-            directory,
-            path,
-            schema,
-            app_id,
-            name,
-        } = launch;
-        let partition = Partition {
-            schema: &schema,
-            app_id: &app_id,
-            name: &name,
-        };
-        let launched = Writer::launch(directory(), &path, partition);
+    fn run(
+        &self,
+        launched: Result<impl Serve<Work = W>, W::LaunchError>,
+        callbacks: &(impl Fn(Message<W>) -> Result<(), Message<W>>, impl Fn()),
+    ) {
         let mut state = self.lock();
         let mut writer = match launched {
             Ok(writer) => writer,
-            Err(why) => return self.report(&mut state, Report::Launched(Err(why))),
+            Err(why) => return self.report(state, ServedReport::Launched(Err(why)), callbacks),
         };
         // A close asked during the launch keeps admission closed.
         state.admitting = !state.stop;
-        self.report(&mut state, Report::Launched(Ok(writer.epoch())));
-        drop(state);
+        self.report(state, ServedReport::Launched(Ok(writer.epoch())), callbacks);
         let (mut wait, mut owed) = (Wait::No, 0);
-        while self.take(wait, &mut writer) {
+        while self.take(wait, &mut writer, callbacks) {
             let step = writer.step();
-            // An idle slice that reports more owed without progress (another process
-            // holding a read on the SQLite file) would spin: the store contract has no
-            // answer for "owed, call later" yet, so after RESTLESS of them the thread
-            // rests before the next.
-            owed = if let Step::Owed = step { owed + 1 } else { 0 };
+            // A store may keep reporting work owed without making progress. Rest
+            // after RESTLESS of those units before trying again.
+            owed = if let Served::Owed = step { owed + 1 } else { 0 };
             wait = match step {
-                Step::Answered(answer) => {
-                    self.answered(answer);
+                Served::Answered(answer) => {
+                    self.answered(answer, callbacks);
                     Wait::No
                 }
-                Step::Ran => Wait::No,
+                Served::Ran => Wait::No,
                 #[cfg(test)]
-                Step::Waiting if self.lock().seed == crate::tests::Seed::BlockOwed => Wait::Post,
-                Step::Waiting => Wait::Rest,
+                Served::Waiting if self.lock().seed == crate::tests::Seed::BlockOwed => Wait::Post,
+                Served::Waiting => Wait::Rest,
                 #[cfg(test)]
-                Step::Owed if self.lock().seed == crate::tests::Seed::BlockOwed => Wait::Post,
+                Served::Owed if self.lock().seed == crate::tests::Seed::BlockOwed => Wait::Post,
                 #[cfg(test)]
-                Step::Owed if self.lock().seed == crate::tests::Seed::Restless => Wait::No,
-                Step::Owed if owed == RESTLESS => {
+                Served::Owed if self.lock().seed == crate::tests::Seed::Restless => Wait::No,
+                Served::Owed if owed == RESTLESS => {
                     owed = 0;
                     Wait::Rest
                 }
-                Step::Owed => Wait::No,
-                Step::Idle => Wait::Post,
+                Served::Owed => Wait::No,
+                Served::Idle => Wait::Post,
             };
         }
         // After the last unit: an orderly close closes the handle here, on its owner's
@@ -427,11 +647,17 @@ impl<C> Inbox<C> {
     }
 
     /// Hand what is posted to `writer`, first waiting as `wait` says. A read that
-    /// replaces one waiting in the writer has the replaced one answered first. False once
-    /// the worker is dropped.
-    fn take<D: StoreDirectory>(&self, wait: Wait, writer: &mut Writer<'_, D, C>) -> bool {
+    /// replaces one waiting in the writer has it answered after the handover and before
+    /// the next step. False once the worker is dropped.
+    fn take<S: Serve<Work = W>>(
+        &self,
+        wait: Wait,
+        writer: &mut S,
+        callbacks: &(impl Fn(Message<W>) -> Result<(), Message<W>>, impl Fn()),
+    ) -> bool {
+        let first = S::OPEN_FIRST;
         let mut state = self.lock();
-        let idle = |s: &mut State<C>| !s.occupied() && !s.stop;
+        let idle = |s: &mut Slots<W>| !s.occupied() && !s.stop;
         state = match wait {
             Wait::No => state,
             Wait::Post => {
@@ -450,42 +676,114 @@ impl<C> Inbox<C> {
                 {
                     state.rests += 1;
                 }
+                let resting = |s: &mut Slots<W>| {
+                    !s.stop && !s.next(first).is_some_and(|kind| writer.accepts(kind))
+                };
                 self.changed
-                    .wait_timeout_while(state, REST, idle)
+                    .wait_timeout_while(state, REST, resting)
                     .unwrap_or_else(PoisonError::into_inner)
                     .0
             }
         };
-        let State { open, edit, .. } = &mut *state;
-        for slot in [open, edit] {
-            match std::mem::replace(slot, Slot::Taken) {
-                Slot::Posted(work) => {
-                    let taken = writer.post(work);
-                    assert!(taken.is_ok(), "the writer's slot of this kind is free");
-                }
-                Slot::Taken => {}
-                Slot::Free => *slot = Slot::Free,
+        if state.stop {
+            return false;
+        }
+        let mut replaced = None;
+        while let Some(kind) = state.next(first) {
+            if !writer.accepts(kind) {
+                break;
+            }
+            let taken = if kind == SlotKind::Read {
+                Slot::Free
+            } else {
+                Slot::Taken
+            };
+            let Slot::Posted(work) = state.replace_slot(kind, taken) else {
+                unreachable!("only posted slots are taken");
+            };
+            if let Some(answer) = writer.post(work) {
+                debug_assert!(replaced.is_none(), "only one read can be replaced per take");
+                replaced = Some(answer);
             }
         }
-        if let Some(read) = state.read.take() {
-            if let Ok(Some(replaced)) = writer.post(read) {
-                self.report(&mut state, Report::Answered(replaced));
-            }
+        if let Some(answer) = replaced {
+            self.report(state, ServedReport::Answered(answer), callbacks);
         }
-        !state.stop
+        true
     }
 
     /// Free the answered item's slot and report the answer, under one lock, so a post
     /// after the report is taken.
-    fn answered(&self, answer: Answer<C>) {
+    fn answered(
+        &self,
+        answer: W::Answer,
+        callbacks: &(impl Fn(Message<W>) -> Result<(), Message<W>>, impl Fn()),
+    ) {
         let mut state = self.lock();
-        let Answer::Origin { reply, .. } = &answer;
-        match reply.kind() {
-            CollectionKind::Open => state.open = Slot::Free,
-            CollectionKind::Edit | CollectionKind::Replace => state.edit = Slot::Free,
-            CollectionKind::Read => {}
+        let kind = W::answered(&answer);
+        if kind != SlotKind::Read {
+            state.replace_slot(kind, Slot::Free);
         }
-        self.report(&mut state, Report::Answered(answer));
+        self.report(state, ServedReport::Answered(answer), callbacks);
+    }
+}
+
+impl<C: Send + 'static> ServedWork for Posted<C> {
+    type Answer = Answer<C>;
+    type LaunchError = Refused;
+
+    fn kind(&self) -> Result<SlotKind, Refused> {
+        let Posted::Origin(work) = self;
+        SlotKind::collection(&work.op)
+    }
+
+    fn replace_read(self) -> Self::Answer {
+        let Posted::Origin(work) = self;
+        crate::retired(work)
+    }
+
+    fn answered(answer: &Self::Answer) -> SlotKind {
+        let Answer::Origin { reply, .. } = answer;
+        reply.kind().into()
+    }
+}
+
+impl<D: StoreDirectory, C: Send + 'static> Serve for Writer<'_, D, C> {
+    type Work = Posted<C>;
+
+    const OPEN_FIRST: bool = true;
+
+    fn epoch(&self) -> Epoch {
+        self.epoch()
+    }
+
+    fn accepts(&self, _kind: SlotKind) -> bool {
+        true
+    }
+
+    fn post(&mut self, work: Self::Work) -> Option<Answer<C>> {
+        match self.post(work) {
+            Ok(replaced) => replaced,
+            Err(_) => panic!("the writer's slot of this kind is free"),
+        }
+    }
+
+    fn step(&mut self) -> Served<Answer<C>> {
+        match self.step() {
+            Step::Answered(answer) => Served::Answered(answer),
+            Step::Ran => Served::Ran,
+            Step::Owed => Served::Owed,
+            Step::Waiting => Served::Waiting,
+            Step::Idle => Served::Idle,
+        }
+    }
+
+    fn unanswered(&self) -> usize {
+        self.unanswered()
+    }
+
+    fn close(self) -> Result<(), Refused> {
+        self.close()
     }
 }
 

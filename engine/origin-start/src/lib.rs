@@ -182,8 +182,10 @@ where
         app_id: app_id.clone(),
         name: name.clone(),
     };
-    let reply = move |report| drop(send.send(report));
-    let worker = Worker::start(launch, reply, wake);
+    // A report the owner no longer receives goes back to the worker, which drops it
+    // outside its inbox's lock.
+    let reply = move |report| send.send(report).map_err(|error| error.0);
+    let worker = Worker::start_reporting(launch, reply, wake);
     let worker = worker.map_err(|why| refused(&name, Why::Store(why)))?;
     Ok(Starting {
         phase: Some(Phase::Launching(Box::new(open))),

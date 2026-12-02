@@ -2,9 +2,10 @@
 //! thread waits for a post, when the worker is being dropped, a seed, and admission
 //! opened early.
 
-use super::{State, Worker};
+use super::{Slots, Worker};
 use crate::session_tests::BOUND;
 use crate::tests::Seed;
+use crate::Posted;
 
 impl<C> Worker<C> {
     /// A wait, within [`BOUND`], until the worker is being dropped; true if it was.
@@ -15,7 +16,7 @@ impl<C> Worker<C> {
         let inbox = self.inbox.clone();
         move || {
             let state = inbox.lock();
-            let wait = |s: &mut State<C>| !s.stop;
+            let wait = |s: &mut Slots<Posted<C>>| !s.stop;
             let waited = inbox.changed.wait_timeout_while(state, BOUND, wait);
             !waited.unwrap().1.timed_out()
         }
@@ -25,7 +26,7 @@ impl<C> Worker<C> {
     /// [`BOUND`], a bound that only ends a test that would otherwise hang.
     pub(crate) fn parked_after(&self, answers: usize) -> bool {
         let state = self.inbox.lock();
-        let wait = |s: &mut State<C>| !s.parks.contains(&answers);
+        let wait = |s: &mut Slots<Posted<C>>| !s.parks.contains(&answers);
         let waited = self.inbox.changed.wait_timeout_while(state, BOUND, wait);
         !waited.unwrap().1.timed_out()
     }
@@ -56,6 +57,21 @@ impl<C> Worker<C> {
             }
             false
         }
+    }
+
+    /// Place two units under one lock, as two posts the thread finds waiting at one take.
+    pub(crate) fn post_both(&self, first: Posted<C>, second: Posted<C>)
+    where
+        C: Send + 'static,
+    {
+        use super::ServedWork;
+        let mut state = self.inbox.lock();
+        for work in [first, second] {
+            let kind = work.kind().expect("a unit with a slot");
+            state.place(kind, work);
+        }
+        drop(state);
+        self.inbox.changed.notify_all();
     }
 
     /// How many times the thread rested between idle slices.

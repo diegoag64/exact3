@@ -811,6 +811,7 @@ grow = [
   [70, "A close that drops a served reply unstored says so: the end's `unstored_replies` (api +5, origin.rs +7 with its seed, lib.rs 0), its check and the seed's re-run (src/origin_tests: closed/dropped.rs 55, closed.rs +3)."],
   [309, "The end counts a served replace refused while it ran, closes the writer's store through the door (Worker::close) and says a refused store close; exact close and a run's teardown say a reply not known stored as a warning (cli.rs +43, lib.rs +9, origin.rs +34, api +2); the closed checks' door holds the writer's answer and refuses a replace, with the refused-during-the-end, late-answer, readers' and native-close checks (origin_tests/closed +221)."],
   [127, "The end counts a served replace refused before it whose failure no turn that stood showed, read as it begins (origin.rs +3); the checks of that count with a view that traps and one that shows it, and of a refused store close said by each reader with the seed that drops it (origin_tests/closed: dropped.rs +57, store_close.rs +58, closed.rs +9)."],
+  [1, "Return an undeliverable collection report to the worker for release outside the inbox lock."],
 ]
 # +4 buys `scroll --to <px>` (session/src/cli.rs).
 ceiling = 5202 # 3897: +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.
@@ -1147,6 +1148,7 @@ grow = [
   [12, "The close's Ok counts the accepted work it discarded unanswered (posted and not taken, or held by the writer), zero when every item was answered first, and a seed arm that drops the count (1,071 to 1,083 counted lines)."],
   [47, "Each served unit counts its own refusals (one count a slot, from its post or its answer); a replace posted behind an open is admitted on its answer; any terminal answer to a replace ends its unknown record, and one not admitted is settled from the head first; three seed arms (served.rs 275 to 302, lib.rs +20; 1,177 to 1,224 counted lines)."],
   [10, "A post given back as full leaves the refusal count of the unit in its slot as it was: the slot is checked free before the count starts again, and one seed arm (lib.rs +10; 1,224 to 1,234 counted lines)."],
+  [232, "Serve either writer on one partition thread with six slots in posting order, count the work an orderly close discards, and release undeliverable reports outside the inbox lock (1,234 to 1,466 counted lines)."],
   [9, "Worker::close_and_detach: the orderly close for an owner that may not wait, which marks the close, wakes the thread and lets it end unjoined, so a dropped origin start makes no thread (worker.rs +9; 1,234 to 1,243 counted lines)."],
 ]
 
@@ -4113,7 +4115,12 @@ seeded = "cargo test -p exact-sync-writer"
 interface = "sync/writer/src/lib.rs"
 # A synced partition's one writer (LLP 1203.000 §6.1).
 ceiling = 535
-grow = [[34, "A bound on the slices one step runs after a busy commit, the refusal of an idle slice shown to the host, retirement that is only ever set, and answer types that admit later fields"], [41, "One unit a step: a call refused as busy kept active across steps, its slices bounded, and a definite answer when a slice costs the writer its store"], [1, "Launch refuses a notes table not ordered by its key alone"]]
+grow = [
+  [34, "A bound on the slices one step runs after a busy commit, the refusal of an idle slice shown to the host, retirement that is only ever set, and answer types that admit later fields"],
+  [41, "One unit a step: a call refused as busy kept active across steps, its slices bounded, and a definite answer when a slice costs the writer its store"],
+  [1, "Launch refuses a notes table not ordered by its key alone"],
+  [15, "Retire at a superseded resume read and close the live handle through its directory on an orderly stop."],
+]
 
 [[piece]]
 path = "sync/door"
@@ -4129,6 +4136,7 @@ grow = [
   [13, "An origin set of the title alone is the door's replace; any other set is refused as a write the binding cannot hold (623 to 636 counted)."],
   [3, "The door makes each Damaged refusal where it gives it, as an origin refusal that carries an app id is not Copy (636 to 639 counted)."],
   [8, "A replace posted to a synced partition is refused by name: its rows are its server's (639 to 647 counted)."],
+  [252, "Serve the synced door on the partition worker, bound its recovery through certification, report request bytes on demand, and account for work taken by the door at close (647 to 899 counted)."],
 ]
 
 [[piece]]

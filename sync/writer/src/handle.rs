@@ -16,6 +16,10 @@ impl<S> Handle<S> {
     pub(crate) fn tending(&self) -> Option<Refusal> {
         self.tending.clone()
     }
+
+    pub(crate) fn into_store(self) -> S {
+        self.store
+    }
 }
 
 impl<S: Store> Store for Handle<S> {

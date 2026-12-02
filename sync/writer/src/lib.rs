@@ -469,6 +469,11 @@ impl<'a, D: StoreDirectory, C> Writer<'a, D, C> {
         self.grant.retired()
     }
 
+    /// Close the live store handle and release it. A fenced writer has no handle.
+    pub fn close(self) -> Option<Result<(), Refusal>> {
+        self.grant.close()
+    }
+
     /// The session's reason for stopping exchanges.
     pub fn stopped(&self) -> Stopped {
         self.session.stopped()

@@ -596,6 +596,44 @@ fn a_dropped_worker_releases_waiting_work_outside_its_lock() {
     drop((opened, reports));
 }
 
+#[test]
+fn rejected_reports_release_capabilities_outside_the_inbox_lock() {
+    let (_root, path) = directory();
+    let dir = <Dir>::default();
+    let (send, reports) = mpsc::channel();
+    let launch = start(&dir, &path, &envelope(NOTES));
+    let reply = move |report| send.send(report).map_err(|error| error.0);
+    let worker = Worker::start_reporting(launch, reply, || {}).unwrap();
+    assert!(matches!(
+        reports.recv_timeout(BOUND),
+        Ok(Report::Launched(Ok(_)))
+    ));
+    let seen = Arc::default();
+    let locked: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(worker.locked());
+    let capability = || Dropped {
+        locked: locked.clone(),
+        seen: Arc::clone(&seen),
+    };
+    let post = |capability, op| worker.post(Posted::Origin(CollectionWork { capability, op }));
+    post(None, open()).unwrap();
+    assert!(matches!(
+        reports.recv_timeout(BOUND),
+        Ok(Report::Answered(_))
+    ));
+    let gate = dir.hold('g');
+    post(None, read(16)).unwrap();
+    assert!(gate.entered(), "the read did not start");
+    drop(reports);
+    post(Some(capability()), read(16)).unwrap();
+    post(Some(capability()), read(16)).unwrap();
+    drop(gate);
+    assert!(
+        worker.parked_after(4),
+        "the worker did not report all answers"
+    );
+    assert_eq!(*seen.lock().unwrap(), [false, false]);
+}
+
 /// Slots. While an edit is unanswered, a second edit and a second open are given back
 /// full, capability and all, without waiting; every item taken is answered once.
 #[test]
@@ -623,6 +661,30 @@ fn an_edit_posted_while_one_is_unanswered_is_given_back() {
     owner.parked();
     let answered: Vec<_> = owner.pump().into_iter().map(|(c, _)| c).collect();
     assert_eq!(answered, [1, 2]);
+}
+
+#[test]
+fn an_edit_and_a_replace_share_one_worker_slot() {
+    let (_root, path) = directory();
+    let dir = <Dir>::default();
+    let mut owner = Owner::new(&dir, &path, Seed::None).unwrap();
+    let head = owner.opened().unwrap();
+    let gate = dir.hold('c');
+    let edit = edit(head, owner.epoch, 1, vec![put(shape(), "a", "title")]);
+    owner.post(1, edit).unwrap();
+    assert!(gate.entered(), "the edit did not start");
+    let replace = work(2, CollectionOp::Replace { rows: vec![] });
+    assert_eq!(
+        owner.worker.post(replace.clone()),
+        Err(NotPosted {
+            why: Refused::Full,
+            work: replace,
+        })
+    );
+    drop(gate);
+    owner.parked();
+    let reply = once(owner.pump(), 1).unwrap();
+    assert!(committed(&reply).is_some());
 }
 
 /// The reply a replaced read is given.

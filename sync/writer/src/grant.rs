@@ -86,6 +86,12 @@ impl<'a, D: StoreDirectory> Grant<'a, D> {
         self.lease().retired
     }
 
+    pub(crate) fn close(&self) -> Option<Result<(), StoreRefusal>> {
+        let mut lease = self.lease();
+        let engine = lease.engine.take()?;
+        Some(lease.directory.close(engine.into_store().into_store()))
+    }
+
     pub(crate) fn maintain(&self) -> Result<bool, Refusal> {
         let mut lease = self.lease();
         if lease.engine.is_none() {
@@ -211,7 +217,11 @@ impl<D: StoreDirectory> Port for SessionPort<'_, D> {
     type Error = Error;
 
     fn load(&mut self) -> Result<(Stored, bool), Error> {
-        self.device.load()
+        let result = self.device.load();
+        if matches!(result, Err(Error::Collection(Refusal::LostAuthority))) {
+            self.grant.lease().retired = true;
+        }
+        result
     }
 
     fn commit(&mut self, batch: &SyncBatch) -> Commit<Error> {

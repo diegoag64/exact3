@@ -1,6 +1,6 @@
 //! The runner's collection door for a synced Notes partition (LLP 1203.000 §6.1).
 //!
-//! Step active calls and pace recovery rounds for held calls or store failures.
+//! Step active calls and pace recovery rounds while `Door::recovery_owed` is true.
 //! After a recovery answer, keep stepping until a step returns none. Work behind
 //! the held call had no wake of its own. The host keeps any edit returned by
 //! `post` and posts it again after the slot opens.
@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 mod refusals;
+pub mod served;
 
 use exact_collection_api::{Collection, Cut, Identity, Invalid, Located, Presented, Row, Value};
 use exact_collection_door::{
@@ -207,6 +208,29 @@ impl<'a, D: StoreDirectory, C> Door<'a, D, C> {
         !self.retired_by_host && self.writer.active()
     }
 
+    /// Whether a call has entered the writer and still needs an answer.
+    pub fn call_in_flight(&self) -> bool {
+        self.in_flight.is_some()
+    }
+
+    /// Whether the next step would run a newly queued read.
+    pub fn would_run_read(&self) -> bool {
+        self.queue.is_empty()
+            && (!self.call_in_flight() || (!self.retired() && self.read_can_pass_retry()))
+    }
+
+    /// Whether the host should run another recovery round, including certification
+    /// after a reopen of a door the runner has already opened.
+    pub fn recovery_owed(&self) -> bool {
+        if self.retired() {
+            return false;
+        }
+        let state = self.availability();
+        matches!(state, Availability::Unsettled | Availability::Failed(_))
+            || (self.opened && state != Availability::Ready)
+            || self.held().is_some()
+    }
+
     /// The writer's call whose outcome is unknown, including after retirement.
     pub fn held(&self) -> Option<Held> {
         self.writer.held()
@@ -305,8 +329,19 @@ impl<'a, D: StoreDirectory, C> Door<'a, D, C> {
         ))
     }
 
+    fn read_can_pass_retry(&self) -> bool {
+        self.active()
+            && matches!(
+                self.in_flight,
+                Some(InFlight::Edit {
+                    read_passed: false,
+                    ..
+                })
+            )
+    }
+
     fn admit_read_during_retry(&mut self) -> bool {
-        if !self.active()
+        if !self.read_can_pass_retry()
             || !matches!(
                 self.queue.front(),
                 Some(Queued::Collection(CollectionWork {
@@ -317,13 +352,11 @@ impl<'a, D: StoreDirectory, C> Door<'a, D, C> {
         {
             return false;
         }
-        match &mut self.in_flight {
-            Some(InFlight::Edit { read_passed, .. }) if !*read_passed => {
-                *read_passed = true;
-                true
-            }
-            _ => false,
-        }
+        let Some(InFlight::Edit { read_passed, .. }) = &mut self.in_flight else {
+            unreachable!("only a retrying edit can let a read pass");
+        };
+        *read_passed = true;
+        true
     }
 
     fn run_collection(&mut self, work: CollectionWork<C>) -> Option<Stepped<C>> {

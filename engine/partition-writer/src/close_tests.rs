@@ -319,3 +319,52 @@ fn a_close_counts_the_queued_work_it_discards() {
 fn seeded_a_close_that_does_not_count_what_it_discards() {
     let _ = queued::<Lite>(Queued::Posted, Seed::Uncounted);
 }
+
+#[test]
+fn a_close_during_launch_keeps_admission_closed() {
+    use crate::session_tests::{start, BOUND};
+    use crate::worker_tests::open;
+    use std::sync::mpsc;
+
+    let (_root, path) = directory();
+    let dir = Dir::<Lite>::default();
+    let launching = dir.hold('n');
+    let (closing, at_close) = mpsc::channel();
+    let (resume, resumed) = mpsc::channel();
+    let resumed = std::sync::Mutex::new(Some(resumed));
+    let hook = dir.between.clone();
+    let reply = move |report| {
+        assert!(matches!(report, Report::Launched(Ok(_))));
+        let resumed = resumed.lock().unwrap().take().unwrap();
+        let closing = closing.clone();
+        *hook.lock().unwrap() = Some(Box::new(move || {
+            closing.send(()).unwrap();
+            resumed.recv_timeout(BOUND).unwrap();
+        }));
+    };
+    let launch = start(&dir, &path, &envelope(NOTES));
+    let worker = Worker::start(launch, reply, || {}).unwrap();
+    assert!(launching.entered(), "the launch did not start");
+    let stopping = worker.stopping();
+    std::thread::scope(|scope| {
+        let closing = scope.spawn(|| worker.close());
+        let stopped = stopping();
+        drop(launching);
+        assert!(stopped, "the close did not stop admission");
+        at_close.recv_timeout(BOUND).unwrap();
+        let work = Posted::Origin(CollectionWork {
+            capability: 1,
+            op: open(),
+        });
+        let posted = worker.post(work.clone());
+        resume.send(()).unwrap();
+        assert_eq!(
+            posted,
+            Err(NotPosted {
+                why: Refused::Ended,
+                work,
+            })
+        );
+        assert_eq!(closing.join().unwrap(), Ok(0));
+    });
+}

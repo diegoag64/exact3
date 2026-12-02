@@ -158,6 +158,51 @@ fn unavailable<D: StoreDirectory>(
 }
 
 #[test]
+fn superseded_resume_read_retires_the_writer() {
+    let root = root();
+    let observed = Rc::new(Observed::default());
+    let mut writer = Writer::launch(
+        observed.directory(native()),
+        &root.path().join("notes"),
+        partition(1),
+    )
+    .unwrap();
+    observed
+        .lose_commit
+        .set(Some(LostCommit { applied: false }));
+    assert!(matches!(
+        step(&mut writer, 0, Work::Certify),
+        Reply::Certified(Availability::Failed(_))
+    ));
+    let epoch = writer.epoch();
+    observed
+        .fail_load_on_open
+        .set(Some(StoreRefusal::Superseded {
+            requested: epoch,
+            recorded: epoch + 1,
+        }));
+    observed.take_calls();
+    assert!(writer.recover().is_none());
+    let calls = observed.take_calls();
+    assert!(calls.contains(&Call::Open(epoch)) && calls.contains(&Call::GetMany));
+    assert_eq!(writer.availability(), lost_authority());
+    assert!(
+        writer.retired(),
+        "a superseded resume read must retire the writer"
+    );
+
+    unavailable(
+        &mut writer,
+        Handle {
+            installation: [1; 16],
+            number: 1,
+        },
+        lost_authority(),
+    );
+    assert!(observed.take_calls().is_empty());
+}
+
+#[test]
 fn native_superseded_writer_never_reenters() {
     let root = root();
     let path = root.path().join("notes");

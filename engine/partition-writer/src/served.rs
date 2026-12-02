@@ -9,7 +9,7 @@
 //! what the store holds. A replace whose commit's answer was lost is settled only by the
 //! head on a later handle.
 
-use crate::Engine;
+use crate::{Engine, SlotKind};
 use exact_collection_api::origin::{collection_id, StoreWhy};
 use exact_collection_api::{
     Anchor, ApplyReply, Batch, CollectionId, Cut, Delta, DeltaEdit, Demand, Descriptor, Durability,
@@ -41,7 +41,7 @@ pub(crate) struct Part {
     pub(crate) tending: usize,
     /// Attempts in a row the store refused for now, up to [`PASSES`], one count a slot
     /// (open, read, replace): each unit's own, from its post or its slot's last answer.
-    waits: [u32; 3],
+    waits: [u32; SlotKind::Read as usize + 1],
     /// A reopen was refused as superseded: another writer owns the directory.
     pub(crate) superseded: bool,
     #[cfg(test)]
@@ -91,7 +91,7 @@ impl Part {
             grants: 1,
             unknown: None,
             tending: 0,
-            waits: [0; 3],
+            waits: Default::default(),
             superseded: false,
             #[cfg(test)]
             seed: crate::tests::Seed::None,
@@ -100,17 +100,13 @@ impl Part {
         }
     }
 
-    /// The count `op` keeps: one an open, a read and a replace.
+    /// The refusal count for this operation's slot.
     fn slot(&self, op: &CollectionOp) -> usize {
         #[cfg(test)]
         if self.seed == crate::tests::Seed::SharedCount {
             return 0;
         }
-        match op {
-            CollectionOp::Open { .. } => 0,
-            CollectionOp::Read { .. } => 1,
-            _ => 2,
-        }
+        SlotKind::from(op.kind()) as usize
     }
 
     /// A new unit posted in `op`'s slot: its count starts again.

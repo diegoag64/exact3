@@ -1,5 +1,5 @@
 # Each section is an independent patch. Apply and reverse one section at a time.
-# Run cargo test --locked -p exact-sync-writer <filter> -- --test-threads=1.
+# Run cargo test --locked --offline -p exact-sync-writer <filter> -- --test-threads=1.
 # M07 uses -p exact-sync-conformance.
 # M39 through M41, M62 and M63 use --doc and the indicated filter.
 
@@ -120,7 +120,7 @@ diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
 +++ b/sync/writer/src/lib.rs
 @@ -275,6 +275,9 @@
 
-     /// The loaded or certified session's folded view.
+     /// The whole folded view of the loaded or certified in-memory holding.
      pub fn window(&self) -> Option<Vec<ViewRow>> {
 +        if self.availability() == Availability::Opened {
 +            return Some(Vec::new());
@@ -346,7 +346,7 @@ diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
 diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
 --- a/sync/writer/src/lib.rs
 +++ b/sync/writer/src/lib.rs
-@@ -312,7 +312,7 @@
+@@ -466,7 +466,7 @@
      /// Whether the grant has permanently lost this launch's epoch. Once true,
      /// it stays true. Stop scheduling recovery for this writer.
      pub fn retired(&self) -> bool {
@@ -354,7 +354,7 @@ diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
 +        false
      }
 
-     /// The session's reason for stopping exchanges.
+     /// Close the live store handle and release it. A fenced writer has no handle.
 # END M19_hide_retirement
 
 # BEGIN M20_busy_means_terminal_loss native_superseded_writer_never_reenters
@@ -1094,7 +1094,7 @@ diff --git a/sync/writer/src/grant.rs b/sync/writer/src/grant.rs
 +        self.lease().engine = None;
      }
 
-     pub(crate) fn maintain(&self) -> Result<bool, Refusal> {
+     pub(crate) fn close(&self) -> Option<Result<(), StoreRefusal>> {
 # END M64_reopen_before_retry
 
 # BEGIN M65_take_the_busy_write_number busy_preserves_image_and_batch
@@ -1280,3 +1280,22 @@ diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
 
      /// The certified session's pending writes and kept refusals in number order.
 # END WriterReadAnswersWhileHeld
+
+# BEGIN WriterResumeLeavesGrantLive support::authority::superseded_resume_read_retires_the_writer
+diff --git a/sync/writer/src/grant.rs b/sync/writer/src/grant.rs
+--- a/sync/writer/src/grant.rs
++++ b/sync/writer/src/grant.rs
+@@ -211,11 +211,7 @@
+     type Error = Error;
+
+     fn load(&mut self) -> Result<(Stored, bool), Error> {
+-        let result = self.device.load();
+-        if matches!(result, Err(Error::Collection(Refusal::LostAuthority))) {
+-            self.grant.lease().retired = true;
+-        }
+-        result
++        self.device.load()
+     }
+
+     fn commit(&mut self, batch: &SyncBatch) -> Commit<Error> {
+# END WriterResumeLeavesGrantLive
