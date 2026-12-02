@@ -16,7 +16,7 @@ test('root derive validation precedes command preparation and native release',as
    html=readFileSync(resolve(temp,`${mode}.html`),'utf8');
    // Preserve the code under test and move only command validation ahead of derives.
    if(seed){
-    const stage='if(dialogCommands.length){const _dp=prepared;_df=document.activeElement;dialogBusy=[];try{prepareDialogs(_d,_po);}finally{prepared=_dp;}}';
+    const stage='if(dialogCommands.length){const _dp=prepared;_df=document.activeElement;dialogBusy=[];try{prepareDialogs(_d);}finally{prepared=_dp;}}';
     html=once(html,stage+'commitView();','commitView();');
     html=once(html,"d0('');prepared=view();",stage+"d0('');prepared=view();");
    }

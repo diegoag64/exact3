@@ -6,12 +6,13 @@ import {suiteBrowser} from '../../../tools/browser/launch.mjs';
 import {tool} from '../../../tools/browser/paths.mjs';
 import awaited from './awaited.json';
 import {dialogStaging} from './dialog-staging.mjs';
+import {popoverStack, stack} from './popover-stack.mjs';
 import {interceptPublication} from '../caltrain-home/support.mjs';
 
 const root = resolve(import.meta.dir, '../../..');
 const modes = ['release', 'development'];
 const failures = ['failure-local', 'failure-late', 'failure-kept', 'failure-keyed', 'failure-refresh', 'failure-viewport'];
-const fixtures = ['interaction', 'route', 'admitted', 'delivery', 'scalar-delivery', 'handoff',
+const fixtures = ['interaction', 'popover', 'route', 'admitted', 'delivery', 'scalar-delivery', 'handoff',
   'dialog-cache', 'dialog-rows', 'dialog-order', 'dialog-clock', ...failures];
 const sites = new Map();
 const caseIds = new Set();
@@ -277,14 +278,13 @@ add('two-command dialog rollback', 'interaction', async (page, url, mode) => {
   };
 });
 
-add('releaseDialogs open then throw', 'interaction', async (page, url, mode) => {
+// A page that authors a popover ships the stack that saves the popovers `showModal()` hides.
+add('releaseDialogs open then throw', 'popover', async (page, url, mode) => {
   await ready(page, url);
+  expect(await stack(page)).toEqual(['_po', 'beforetoggle', 'pStack']);
   const before = await draft(page);
   await page.evaluate(() => {
-    const pop = document.createElement('div');
-    pop.setAttribute('popover', 'auto');
-    pop.setAttribute('data-testid', 'auto-popover');
-    document.body.append(pop);
+    const pop = probe.by('authored-popover');
     pop.showPopover();
     if (!pop.matches(':popover-open')) throw Error('Expected open auto popover');
     const dialog = probe.by('dialog');
@@ -303,7 +303,7 @@ add('releaseDialogs open then throw', 'interaction', async (page, url, mode) => 
   expect(await page.evaluate(() => ({
     dialogOpen: probe.by('dialog').open,
     dismissed: probe.popoverDismissedByModal,
-    popoverRestored: probe.by('auto-popover').matches(':popover-open'),
+    popoverRestored: probe.by('authored-popover').matches(':popover-open'),
   }))).toEqual({dialogOpen: false, dismissed: true, popoverRestored: true});
   const after = await page.evaluate(() => probe.snapshot());
   const recovery = await recover(page, before);
@@ -600,7 +600,7 @@ add('releaseDialogs re-entrant focus throw', 'interaction', async (page, url, mo
   };
 });
 
-add('releaseDialogs modal open then patch throw restores auto popover', 'interaction', async (page, url, mode) => {
+add('releaseDialogs modal open then patch throw restores auto popover', 'popover', async (page, url, mode) => {
   await ready(page, url);
   const before = await draft(page);
   await page.evaluate(() => {
@@ -730,11 +730,13 @@ async function detachedPopoverRollback(page, url, mode) {
 }
 
 const detachedPopover = 'releaseDialogs detached popover restored after dom rollback';
-add(detachedPopover, 'interaction', detachedPopoverRollback);
+add(detachedPopover, 'popover', detachedPopoverRollback);
 const abortGuard = '_df=null;dialogBusy=0;dialogCommands=_dc;';
-add(detachedPopover + ' rejects a stuck dialog guard', 'interaction', detachedPopoverRollback, modes, {
+add(detachedPopover + ' rejects a stuck dialog guard', 'popover', detachedPopoverRollback, modes, {
   from: abortGuard, to: '_df=null;dialogCommands=_dc;', failures: ['next'],
 });
+
+popoverStack(add, {ready, draft, recover, settled, developmentVerdict, modes});
 
 add('releaseDialogs post-commit earlier enabled button moves focus forward', 'interaction', async (page, url, mode) => {
   await ready(page, url);
@@ -875,7 +877,7 @@ add('tick clock release', 'interaction', async (page, url, mode) => {
     detail: {verdict, retry}};
 });
 
-add('releaseDialogs clock throw after reconcileDialogs rolls back modal', 'interaction', async (page, url, mode) => {
+add('releaseDialogs clock throw after reconcileDialogs rolls back modal', 'popover', async (page, url, mode) => {
   await page.addInitScript(() => {
     const original = setTimeout.bind(window);
     globalThis.exactClock = {

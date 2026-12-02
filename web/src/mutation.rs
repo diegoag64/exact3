@@ -25,6 +25,7 @@ pub(crate) fn script(
         .length_stops
         .get_or_init(|| census.length_stops.clone());
     let plan_hover = events::hover(authored.unwrap_or(plan));
+    let popovers = crate::commands::popovers(authored.unwrap_or(plan), census.fragment.is_some());
     let cold = plan.facts.cold_region.is_some();
     let detached = census.literal_regions && !census.split_regions;
     let kinds = if cold {
@@ -422,7 +423,7 @@ pub(crate) fn script(
     } else {
         let template = reply_recovery(include_str!("mutation.js"), reply_source, reply_cause)?;
         let template = crate::resource::request_mount(&template, plan)?;
-        let template = crate::commands::turn_template(plan, &template)?;
+        let template = crate::commands::turn_template(plan, &template, popovers)?;
         let template = late_checkpoint(&template, late)?;
         transaction_with_requests(
             &template,
@@ -549,7 +550,7 @@ pub(crate) fn script(
     )?;
     let runtime = crate::commands::scheme_turn(plan, runtime, census.scheme_cookie.as_ref())?;
     let runtime = crate::number_rows::wire(plan, runtime, true)?;
-    let runtime = crate::commands::wire(plan, runtime, development)?;
+    let runtime = crate::commands::wire(plan, runtime, development, popovers)?;
     let delivery = !cold && !local;
     let runtime = if delivery {
         crate::resource::sources::wire(plan, runtime, &instance_slots, late)?

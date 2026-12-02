@@ -1,11 +1,27 @@
 //! Browser commands validate their declared target before a turn commits.
 use crate::plan::Plan;
-use crate::projection::props::idref;
+use crate::projection::props::{self, idref};
 use exact_plan::{Code, Opcode};
 use std::{cell::Cell, rc::Rc};
 
 const ROWS: &[(&str, &str)] = &[("showModal", "dialog")];
-const HELPER: &str = "let dialogCommands=[],dialogBusy=0;const pStack=new Map();document.addEventListener('beforetoggle',e=>{const t=e.target;if(t?.popover&&t.popover!=='manual'){pStack.delete(t);if(e.newState==='open'){pStack.set(t,e.source??null);queueMicrotask(()=>{if(!t.isConnected||!t.matches(':popover-open'))pStack.delete(t);});}}},true);function prepareDialogs(o,p){const list=dialogCommands.splice(0).map(id=>{const e=[...r.querySelectorAll('[id]')].find(e=>e.id===id);if(!e||typeof e.showModal!=='function')throw Error('showModal target '+id+' needs a live dialog');return e;});for(const e of list)if(!e.matches(':modal')){if(!o.length&&globalThis.CSS?.supports?.('selector(:popover-open)')){const seen=new Set();for(const [q,s]of [...pStack])if(!q.isConnected||!q.matches(':popover-open'))pStack.delete(q);else if(q.popover!=='manual'){seen.add(q);p.push([q,s]);}for(const q of document.querySelectorAll('[popover]:popover-open'))if(q.popover!=='manual'&&!seen.has(q))p.push([q,undefined]);}const w=e.open;if(!w)o.push(e);e.showModal();}}function reconcileDialogs(o){const e=[...o].reverse().find(d=>d?.open);if(!e)return;if(e.hasAttribute('autofocus')){if(document.activeElement!==e)try{e.focus({preventScroll:true});}catch{}if(document.activeElement===e)return;}const ok=c=>{const x=c.closest('[inert]');return !x||!e.contains(x);};const seq=[...e.querySelectorAll(':is(input:not([type=hidden]),button,select,textarea,a[href],area[href],iframe,audio[controls],video[controls],summary,[contenteditable]:not([contenteditable=\"false\"]),[tabindex]):not(:disabled)')].filter(c=>{const ti=c.getAttribute('tabindex');return ti===null||!(parseInt(ti,10)<0);});for(const c of [...e.querySelectorAll('[autofocus]:not(:disabled)'),...seq]){if(!ok(c))continue;if(document.activeElement===c)return;try{c.focus({preventScroll:true});}catch{}if(document.activeElement===c)return;}if(document.activeElement!==e)try{e.focus({preventScroll:true});}catch{}}function closeDialogs(o){for(let i=o.length;i--;)if(o[i].open)try{o[i].close();}catch{}}function restoreDialogs(f,p){p.sort((a,b)=>(a[0].popover==='hint')-(b[0].popover==='hint'));let prev=null;for(const [q,s]of p)try{if(q.isConnected&&!q.matches(':popover-open')){if(s===null)q.showPopover();else if(s?.isConnected)q.showPopover({source:s});else if(prev?.isConnected)q.showPopover({source:prev});else q.showPopover();}if(q.isConnected&&q.matches(':popover-open')&&q.popover!=='hint')prev=q;}catch{}if(f?.isConnected&&document.activeElement!==f)try{f.focus({preventScroll:true});}catch{}}";
+/// The dialog transaction's helper, in order. A part marked `true` is the popover stack: it
+/// records each auto and hint popover as it opens, saves the open ones before the turn's first
+/// `showModal()` hides them, and reopens them when the turn is refused. Only a page that can hold
+/// an open popover (`popovers`) ships it.
+const HELPER: [(bool, &str); 11] = [
+    (false, "let dialogCommands=[],dialogBusy=0;"),
+    (true, "const pStack=new Map();document.addEventListener('beforetoggle',e=>{const t=e.target;if(t?.popover&&t.popover!=='manual'){pStack.delete(t);if(e.newState==='open'){pStack.set(t,e.source??null);queueMicrotask(()=>{if(!t.isConnected||!t.matches(':popover-open'))pStack.delete(t);});}}},true);"),
+    (false, "function prepareDialogs(o"),
+    (true, ",p"),
+    (false, "){const list=dialogCommands.splice(0).map(id=>{const e=[...r.querySelectorAll('[id]')].find(e=>e.id===id);if(!e||typeof e.showModal!=='function')throw Error('showModal target '+id+' needs a live dialog');return e;});for(const e of list)if(!e.matches(':modal')){"),
+    (true, "if(!o.length&&globalThis.CSS?.supports?.('selector(:popover-open)')){const seen=new Set();for(const [q,s]of [...pStack])if(!q.isConnected||!q.matches(':popover-open'))pStack.delete(q);else if(q.popover!=='manual'){seen.add(q);p.push([q,s]);}for(const q of document.querySelectorAll('[popover]:popover-open'))if(q.popover!=='manual'&&!seen.has(q))p.push([q,undefined]);}"),
+    (false, "const w=e.open;if(!w)o.push(e);e.showModal();}}function reconcileDialogs(o){const e=[...o].reverse().find(d=>d?.open);if(!e)return;if(e.hasAttribute('autofocus')){if(document.activeElement!==e)try{e.focus({preventScroll:true});}catch{}if(document.activeElement===e)return;}const ok=c=>{const x=c.closest('[inert]');return !x||!e.contains(x);};const seq=[...e.querySelectorAll(':is(input:not([type=hidden]),button,select,textarea,a[href],area[href],iframe,audio[controls],video[controls],summary,[contenteditable]:not([contenteditable=\"false\"]),[tabindex]):not(:disabled)')].filter(c=>{const ti=c.getAttribute('tabindex');return ti===null||!(parseInt(ti,10)<0);});for(const c of [...e.querySelectorAll('[autofocus]:not(:disabled)'),...seq]){if(!ok(c))continue;if(document.activeElement===c)return;try{c.focus({preventScroll:true});}catch{}if(document.activeElement===c)return;}if(document.activeElement!==e)try{e.focus({preventScroll:true});}catch{}}function closeDialogs(o){for(let i=o.length;i--;)if(o[i].open)try{o[i].close();}catch{}}function restoreDialogs(f"),
+    (true, ",p"),
+    (false, "){"),
+    (true, "p.sort((a,b)=>(a[0].popover==='hint')-(b[0].popover==='hint'));let prev=null;for(const [q,s]of p)try{if(q.isConnected&&!q.matches(':popover-open')){if(s===null)q.showPopover();else if(s?.isConnected)q.showPopover({source:s});else if(prev?.isConnected)q.showPopover({source:prev});else q.showPopover();}if(q.isConnected&&q.matches(':popover-open')&&q.popover!=='hint')prev=q;}catch{}"),
+    (false, "if(f?.isConnected&&document.activeElement!==f)try{f.focus({preventScroll:true});}catch{}}"),
+];
 
 #[derive(Default)]
 pub(crate) struct Selection {
@@ -256,28 +272,69 @@ pub(crate) fn share_dialog_copies(plan: &Plan, authored: Option<&Plan>) -> Resul
     Ok(())
 }
 
-pub(crate) fn turn_template(plan: &Plan, template: &str) -> Result<String, String> {
+pub(crate) fn turn_template(plan: &Plan, template: &str, popovers: bool) -> Result<String, String> {
     let selection = selected(plan);
     // Focus can dispatch actions synchronously while opening or restoring a dialog.
     // Hold those actions until the turn accepts, and discard them on rollback.
     let hooks = match (selection.dialog, transactional(plan)) {
-        (true, false) => ["", "", "prepareBrowserDialogs();", "", "", "", ""],
-        (true, true) => [
-            "if(dialogBusy){dialogBusy.push(body);return;}",
-            "const _dc=dialogCommands,_d=[],_po=[];dialogCommands=[];let _df;",
-            "if(dialogCommands.length){const _dp=prepared;_df=document.activeElement;dialogBusy=[];try{prepareDialogs(_d,_po);}finally{prepared=_dp;}}",
-            "if(_d.length)try{reconcileDialogs(_d);}catch{}",
-            "_d.length=0;_po.length=0;_df=null;dialogCommands=_dc;const due=dialogBusy;dialogBusy=0;if(due)for(const body of due)queueMicrotask(()=>turn(body));",
-            "try{if(_d.length){dialogBusy=[];try{closeDialogs(_d);}catch{}}",
-            "}finally{if(_d.length){try{restoreDialogs(_df,_po);}catch{}_d.length=0;_po.length=0;}_df=null;dialogBusy=0;dialogCommands=_dc;}",
-        ],
-        (false, _) => [""; 7],
+        (true, false) => ["", "", "prepareBrowserDialogs();", "", "", "", ""].map(String::from),
+        (true, true) => TRANSACTION.map(|parts| stack(parts, popovers)),
+        (false, _) => Default::default(),
     };
     let mut template = template.to_owned();
     for (marker, code) in TURN_MARKERS.into_iter().zip(hooks) {
-        template = crate::active::events::replace_once(&template, marker, code)?;
+        template = crate::active::events::replace_once(&template, marker, &code)?;
     }
     Ok(template)
+}
+
+/// The dialog transaction's turn hooks, one per marker in `TURN_MARKERS`. A part marked `true`
+/// carries the popover stack's list.
+const TRANSACTION: [&[(bool, &str)]; 7] = [
+    &[(false, "if(dialogBusy){dialogBusy.push(body);return;}")],
+    &[
+        (false, "const _dc=dialogCommands,_d=[]"),
+        (true, ",_po=[]"),
+        (false, ";dialogCommands=[];let _df;"),
+    ],
+    &[
+        (false, "if(dialogCommands.length){const _dp=prepared;_df=document.activeElement;dialogBusy=[];try{prepareDialogs(_d"),
+        (true, ",_po"),
+        (false, ");}finally{prepared=_dp;}}"),
+    ],
+    &[(false, "if(_d.length)try{reconcileDialogs(_d);}catch{}")],
+    &[
+        (false, "_d.length=0;"),
+        (true, "_po.length=0;"),
+        (false, "_df=null;dialogCommands=_dc;const due=dialogBusy;dialogBusy=0;if(due)for(const body of due)queueMicrotask(()=>turn(body));"),
+    ],
+    &[(false, "try{if(_d.length){dialogBusy=[];try{closeDialogs(_d);}catch{}}")],
+    &[
+        (false, "}finally{if(_d.length){try{restoreDialogs(_df"),
+        (true, ",_po"),
+        (false, ");}catch{}_d.length=0;"),
+        (true, "_po.length=0;"),
+        (false, "}_df=null;dialogBusy=0;dialogCommands=_dc;}"),
+    ],
+];
+
+/// The parts of the dialog transaction a page ships: the popover stack's only with `popovers`.
+fn stack(parts: &[(bool, &str)], popovers: bool) -> String {
+    parts
+        .iter()
+        .filter(|(stack, _)| popovers || !stack)
+        .map(|(_, part)| *part)
+        .collect()
+}
+
+/// Whether the page can hold an open popover when its dialog opens: a node with a `popover`
+/// (a menu, an invoker's target, a dialog shown as a popover), or a fragment, whose host
+/// document's own popovers `showModal()` hides. Nothing else puts a popover in the document:
+/// the command table has no `showPopover`, and no emitted script sets `popover`.
+pub(crate) fn popovers(authored: &Plan, fragment: bool) -> bool {
+    fragment
+        || (0..authored.nodes.len())
+            .any(|site| props::has_prop(authored, site, exact_kernel::PropId::Popover))
 }
 
 const TURN_MARKERS: [&str; 7] = [
@@ -296,7 +353,12 @@ pub(crate) fn transactional(plan: &Plan) -> bool {
     selection.dialog && !(selection.ordered() || plan.facts.scoped_dialog.get())
 }
 
-pub(crate) fn wire(plan: &Plan, runtime: String, development: bool) -> Result<String, String> {
+pub(crate) fn wire(
+    plan: &Plan,
+    runtime: String,
+    development: bool,
+    popovers: bool,
+) -> Result<String, String> {
     let selection = selected(plan);
     let scoped = plan.facts.scoped_dialog.get();
     if selection.dialog && plan.facts.cold_region.is_some() {
@@ -321,7 +383,7 @@ pub(crate) fn wire(plan: &Plan, runtime: String, development: bool) -> Result<St
                 script.push_str("const dialogCommands={push(id){browserCommands.push([openBrowserDialog,id]);}};");
             }
         } else {
-            script.push_str(HELPER);
+            script.push_str(&stack(&HELPER, popovers));
         }
     }
     if selection.focus {
@@ -446,6 +508,10 @@ pub(crate) fn scheme_turn(
 }
 
 #[cfg(test)]
+#[path = "dialog_popover_tests.rs"]
+mod popover_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -453,8 +519,8 @@ mod tests {
         let plan=contract::compile("component App\n  action reveal\n    showModal(\"confirm\")\n  view\n    button press=reveal\n      text \"Reveal\"\n").unwrap();
         let plan = crate::plan::Plan::new(&plan);
         let runtime = include_str!("mutation.js");
-        let template = turn_template(&plan, runtime).unwrap();
-        let wired = wire(&plan, template, false).unwrap();
+        let template = turn_template(&plan, runtime, true).unwrap();
+        let wired = wire(&plan, template, false, true).unwrap();
         assert!(wired.contains("queueMicrotask(()=>complete(capability,reply))"));
         assert!(wired.contains("queueMicrotask(()=>deliver(capability,reply))"));
         assert!(wired.contains("queueMicrotask(land)"));
@@ -479,7 +545,9 @@ mod tests {
                 runtime.replace(from, ""),
                 runtime.replace(from, &from.repeat(2)),
             ] {
-                assert!(turn_template(&plan, &changed).unwrap_err().contains(from));
+                assert!(turn_template(&plan, &changed, true)
+                    .unwrap_err()
+                    .contains(from));
             }
         }
     }
@@ -499,16 +567,18 @@ mod tests {
                 && compressed(source)
                     <= limits["browser_commands"]["brotli"].as_integer().unwrap() as usize
         };
+        // The helper with its popover stack is the largest a page ships.
+        let helper = stack(&HELPER, true);
         println!(
             "browser command helper: raw={} Brotli={}",
-            HELPER.len(),
-            compressed(HELPER)
+            helper.len(),
+            compressed(&helper)
         );
-        assert!(accepts(HELPER));
+        assert!(accepts(&helper));
         let seed = format!(
-            "{HELPER}{}",
+            "{helper}{}",
             "x".repeat(
-                limits["browser_commands"]["raw"].as_integer().unwrap() as usize + 1 - HELPER.len()
+                limits["browser_commands"]["raw"].as_integer().unwrap() as usize + 1 - helper.len()
             )
         );
         assert!(!accepts(&seed));

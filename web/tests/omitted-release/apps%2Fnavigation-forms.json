@@ -2,24 +2,24 @@
   "apps/navigation-forms": {
     "files": {
       "404.html": {
-        "raw": 80806,
-        "sha256": "acaadbb675fa0e0af1e0843b8dba2fb8f670a3d06ca63f1a01f15569994c2582"
+        "raw": 79721,
+        "sha256": "dfab7986927f503792ffad4c46fde0de47767f91ede658464ed92ed4bec42b8c"
       },
       "index.html": {
-        "raw": 79239,
-        "sha256": "ea6824425b059e2016dc0c52a1d3d399276dd50865d7eafab9ad01823ce18269"
+        "raw": 78154,
+        "sha256": "9e4bfc43e609bc2b700af957a0bb53215813a815535fb8baf06f4b8fb9fa6786"
       },
       "routes.json": {
         "raw": 259,
         "sha256": "fa6af32f460e24bbb94d83cbf901b73254334decf5497e9dff9618c312793938"
       },
       "routes/1.html": {
-        "raw": 80390,
-        "sha256": "1037a9ca51f06f370b98c2a140035f4d2c903534535cf21551dfa34059175f5e"
+        "raw": 79305,
+        "sha256": "01d1d8c3d8b3d677e05c7da3370921b90d2d925eec70d5a10518b087c730c13b"
       },
       "settings/index.html": {
-        "raw": 79435,
-        "sha256": "451e4c8042383b54683fac98b315c00af8b331ffa6bfd380d592e3fbb4104c98"
+        "raw": 78350,
+        "sha256": "b0b5958bf0a0d9005f4fe742e91fbcb2e281a03f06ed4558ffeab75e47f28c4c"
       }
     },
     "inputs_sha256": "723e94a156f72f2b45dbc750bf2dab11a14b104ab66ae0c2a830dd03edc1db0d"
