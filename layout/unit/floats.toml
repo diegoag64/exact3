@@ -165,6 +165,11 @@ reason = "A line's content area projects the font's ascent toward negative infin
 "font_extents" = "arithmetic 1, call 4, field 2"
 "impl" = "named 2"
 
+["layout/block/src/clamp.rs"]
+class = "advance"
+reason = "An ellipsis is placed when its one glyph has an advance, as the shaper states it, that is positive and fits the room left on the line. The advance is compared and is not converted here."
+"step" = "named 1, comparison 2, call 2, constant 1, field 2"
+
 ["layout/columns/src/lib.rs"]
 class = "conversion"
 reason = "A column gap is kept as its pixel, binary-fraction and authored-percentage terms until Gap::sum resolves the sum of several gaps once, toward zero: the percentage is multiplied by the count before its one division (LLP 1186 §1.2, column track width)."
