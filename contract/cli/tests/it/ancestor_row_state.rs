@@ -2,8 +2,8 @@
 //! it: one in the row itself, one in a keyed row nested inside it, one in an
 //! arm, one in a child component given it as a prop — and an event inside a
 //! nested row writing the outer row's state, with sibling rows untouched.
-//! Incremental evaluation answers what full evaluation does. c39fc7ffc fixed
-//! the nested rows; these are the shapes the Brooks port found it in.
+//! Incremental evaluation answers what full evaluation does. The nested rows
+//! once failed; these are the shapes an app's port met it in.
 
 use exact_kernel::{Kernel, PropValue};
 use exact_plan::Value;

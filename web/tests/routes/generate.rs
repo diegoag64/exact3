@@ -74,7 +74,7 @@ pub fn punctuation(dir: &Path) -> (String, Vec<String>) {
     let urls = admitted.iter().map(|c| format!("/a{c}b")).collect();
     (app.to_str().unwrap().into(), urls)
 }
-/// Named shapes the reviewers found, each on the list until its fix retires it.
+/// Named shapes that once failed, each on the list until its fix retires it.
 pub fn shapes(label: &str, subject: &str) -> Vec<Case> {
     match label {
         FIXTURE => vec![
