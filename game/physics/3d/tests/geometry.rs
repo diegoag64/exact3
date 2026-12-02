@@ -174,6 +174,44 @@ fn cold_mesh_rebuild_splits_clusters_and_reconciles_once() {
     assert_eq!(sim.save(), twin.save());
 }
 
+/// Terrain is static (LLP 1188 D1). The typed call refuses a moving mesh before it
+/// writes, and the step refuses a raw row that moves one by the same name, writes
+/// nothing, and leaves an index a loaded world would build.
+#[test]
+fn a_raw_row_that_moves_terrain_is_refused_by_the_name_the_typed_calls_give() {
+    let name = StepError::Invalid("static terrain body");
+    for motion in [Motion::Kinematic, Motion::Dynamic] {
+        let mut sim = scene();
+        let mesh = sim.edit(|w| {
+            populate(w, vec![], vec![terrain(false)]);
+            let mesh = body(w, 0., 0., 0, circle(1.));
+            reference(w, mesh, 2);
+            body(w, 0.3, 0.3, 2, circle(0.25));
+            mesh
+        });
+        sim.step(2);
+        let before = sim.save();
+        assert_eq!(sim.edit(|w| set_motion(w, mesh, motion)), Err(name));
+        assert_eq!(sim.save(), before);
+        let write = |w: &mut World, kind: u8| {
+            let mut row = *w.require::<RigidBody3D>(mesh);
+            row.motion_kind = kind;
+            set(w, mesh, row);
+        };
+        sim.edit(|w| write(w, motion as u8));
+        let raw = sim.save();
+        assert_eq!(sim.edit(step).map(|_| ()), Err(name));
+        assert_eq!(sim.save(), raw);
+        sim.edit(|w| write(w, 0));
+        let mut twin = Sim::load::<Scene>(&sim.save()).unwrap();
+        for _ in 0..10 {
+            sim.step(1);
+            twin.step(1);
+            assert_eq!(sim.save(), twin.save());
+        }
+    }
+}
+
 #[test]
 fn rounded_cores_use_segment_endpoints_and_sides_in_three_dimensions() {
     let capsule = Shape::Capsule {

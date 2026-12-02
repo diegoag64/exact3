@@ -1,5 +1,7 @@
 mod common;
 use common::*;
+#[path = "../../core/tests/shared/refused_tick.rs"]
+mod refused_tick;
 #[test]
 fn drop_settle_and_reload() {
     let mut sim = scene();

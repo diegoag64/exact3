@@ -76,6 +76,14 @@ pub fn block(x: f32, y: f32) -> Shape {
 pub fn floor(w: &mut World) -> Entity {
     body(w, 0., -0.5, 0, block(100., 0.5))
 }
+/// Moves a pile's floor through its 60-tick triangular sweep of 1/1024 either way.
+pub fn pile_floor(w: &mut World, floor: Entity, tick: usize) {
+    let mut pose = w.require::<Transform>(floor).0;
+    let phase = (tick + 1) % 60;
+    pose.translation.x = (1. - (phase as f32 - 30.).abs() / 15.) / 1024.;
+    w.insert(floor, KinematicTarget { active: 1, pose });
+}
+
 pub fn stack(w: &mut World, width: usize, height: usize, pile: bool) -> (Entity, Vec<Entity>) {
     let floor = body(w, 0., -0.5, if pile { 1 } else { 0 }, block(200., 0.5));
     let mut boxes = Vec::new();

@@ -110,12 +110,7 @@ impl Pile {
         let held = sim.checkpoint();
         let mut start = Instant::now();
         if self.moving_floor {
-            sim.edit(|w| {
-                let mut pose = w.require::<Transform>(self.floor).0;
-                let phase = (tick + 1) % 60;
-                pose.translation.x = (1. - (phase as f32 - 30.).abs() / 15.) / 1024.;
-                w.insert(self.floor, KinematicTarget { active: 1, pose });
-            });
+            sim.edit(|w| pile_floor(w, self.floor, tick));
         }
         let mut elapsed = 0;
         let mut rows = 0;

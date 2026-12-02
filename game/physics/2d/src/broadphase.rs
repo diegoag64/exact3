@@ -67,6 +67,9 @@ impl Proxy {
         };
         valid(check_finite(rolling)? >= 0., "rolling resistance")?;
         let mut parts = Geometry::read(collider, w, e, tables)?;
+        // Terrain is static (LLP 1188 D1); the typed calls refuse a moving chain by this name.
+        let fixed = body.rigid.motion_kind == MotionKind::STATIC;
+        valid(fixed || !parts.chain, "static terrain body")?;
         let source = (e != root).then(|| Box::new(parts.clone()));
         if e != root {
             // A compound child moves with its root alone (LLP 1188 D1).

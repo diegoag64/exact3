@@ -11,23 +11,34 @@ import { brotliCompressSync } from 'node:zlib';
 import { assertNoOrderedMap, demangle, ledger, stripNames } from '../../../web/build-ledger.mjs';
 import { inspectWasm } from '../../../../gpu/ring/tests/wasm-bytes.mjs';
 
-// The example's workspace-dependent crate identity affects function order and
-// compressed bytes. Give the linked fixtures one identity in every checkout.
+// A crate's identity (-C metadata) is hashed into each of its symbols, and so decides
+// function order, inlining and compressed bytes. Cargo identifies a path dependency
+// outside the workspace (gpu/device, gpu/manifest) by its absolute path, and every
+// crate above one inherits it: tiles, the sources and both tiers. Each crate of the
+// repository takes its directory below the root as its identity, and the linked
+// fixtures take one, so every checkout reads the same bytes.
 const scratch = mkdtempSync(resolve(tmpdir(), 'sweep-bytes-'));
 process.on('exit', () => rmSync(scratch, { recursive: true, force: true }));
 const compilerWrapper = resolve(scratch, 'compiler');
+const quoted = text => `'${text.replaceAll("'", `'\\''`)}'`;
 writeFileSync(compilerWrapper, `#!/bin/sh
 compiler=$1
 shift
-case "$CARGO_CRATE_NAME" in physics_*)
+root=${quoted(resolve('.'))}
+identity=
+case "$CARGO_CRATE_NAME" in
+  physics_*) identity=physics-ledger ;;
+  *) case "$CARGO_MANIFEST_DIR" in "$root"/*) identity=ledger/\${CARGO_MANIFEST_DIR#"$root"/} ;; esac ;;
+esac
+if [ -n "$identity" ]; then
   previous=
   for arg do
     shift
-    case "$previous:$arg" in -C:metadata=*) arg=metadata=physics-ledger ;; esac
+    case "$previous:$arg" in -C:metadata=*) arg=metadata=$identity ;; esac
     set -- "$@" "$arg"
     previous=$arg
-  done ;;
-esac
+  done
+fi
 exec "$compiler" "$@"
 `, { mode: 0o755 });
 
@@ -37,6 +48,9 @@ const explain = process.argv.includes('--ledger');
 const seeded = process.argv.includes('--seeded-symbol');
 const sysroot = execFileSync('rustc', ['--print', 'sysroot'], { encoding: 'utf8' }).trim();
 const roots = [[resolve('.'), '/src'], [resolve(process.env.CARGO_HOME ?? resolve(homedir(), '.cargo')), '/cargo'], [sysroot, '/rust/sysroot']];
+// Cargo fingerprints these flags and not the wrapper. The last remap matches no path
+// and names the identity rule, so a build directory made under another rule is rebuilt.
+roots.push(['/crate-identity/directory-below-the-root', '/crate-identity/directory-below-the-root']);
 const env = { ...process.env, RUSTC_WRAPPER: compilerWrapper, CARGO_ENCODED_RUSTFLAGS: roots.map(([path, to]) => `--remap-path-prefix=${path}=${to}`).join('\x1f'),
   CARGO_PROFILE_RELEASE_LTO: 'fat', CARGO_PROFILE_RELEASE_OPT_LEVEL: 'z',
   CARGO_PROFILE_RELEASE_STRIP: 'debuginfo' };

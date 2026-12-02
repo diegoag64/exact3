@@ -86,7 +86,7 @@ pub(crate) struct Geometry {
     sealed: Option<Box<[V]>>,
     inner_radius: f32,
     count: usize,
-    chain: bool,
+    pub(super) chain: bool,
     interior_ends: [bool; 2],
     radius: f32,
     axis: Option<V>,

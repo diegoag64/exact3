@@ -266,6 +266,153 @@ fn reversed_disjoint_islands_have_identical_continuations() {
     assert_eq!(run(false), run(true));
 }
 
+/// A difference seeded into one of two worlds the reverse-order check compares.
+#[derive(Clone, Copy, PartialEq)]
+enum StruckSeed {
+    None,
+    /// The second island's ball is not swept, so its strike publishes no impact.
+    Unswept,
+    /// The refused step names the first island's ball.
+    OtherBall,
+}
+
+/// Two stacks of two, each struck from outside by a swept ball, with the islands made
+/// in either order. The bodies are listed floor first and then island by island as the
+/// first order makes them, so a body is known by its place whichever order made it.
+fn struck_islands(reverse: bool, seed: StruckSeed) -> (Sim, Vec<Entity>) {
+    let mut sim = scene();
+    let roles = sim.edit(|w| {
+        let floor = floor(w);
+        let mut islands = Vec::new();
+        for i in 0..2 {
+            let x = if (i == 0) == reverse { 8. } else { 0. };
+            let low = body(w, x, 0.5, 2, block(0.5, 0.5));
+            let high = body(w, x, 1.5, 2, block(0.5, 0.5));
+            islands.push((x, vec![low, high]));
+        }
+        for (x, members) in &mut islands {
+            // Each ball drives its box away from the other island.
+            let side = if *x == 0. { 1. } else { -1. };
+            let ball = body(w, *x + side * 2., 1.5, 2, circle(0.25));
+            select_sweep(w, ball, *x == 0. || seed != StruckSeed::Unswept);
+            velocity(w, ball, side * -30., 0.);
+            members.push(ball);
+        }
+        if reverse {
+            islands.reverse();
+        }
+        let mut roles = vec![floor];
+        roles.extend(islands.into_iter().flat_map(|(_, members)| members));
+        roles
+    });
+    (sim, roles)
+}
+
+/// What 40 struck ticks and a refused one show, with every key read as its body's place.
+fn struck_trace(reverse: bool, seed: StruckSeed) -> Vec<String> {
+    let (mut sim, roles) = struck_islands(reverse, seed);
+    let place = |e: Entity| roles.iter().position(|role| *role == e).unwrap();
+    let mut trace = Vec::new();
+    let mut strikes = 0;
+    for tick in 0..40 {
+        sim.step(1);
+        {
+            let w = sim.world();
+            // Poses, speeds, quiet counters and flags.
+            for e in &roles[1..] {
+                trace.push(format!(
+                    "{tick} {:?} {:?}",
+                    w.get::<Transform>(*e).unwrap().0,
+                    *w.get::<Velocity3D>(*e).unwrap()
+                ));
+            }
+            let mut events: Vec<_> = w
+                .resource::<PublishedContacts>()
+                .0
+                .iter()
+                .map(|c| {
+                    format!(
+                        "{tick} contact {} {} {:?}",
+                        place(c.low),
+                        place(c.high),
+                        c.phase
+                    )
+                })
+                .collect();
+            let impacts = w.resource::<Impacts>();
+            strikes += impacts.as_slice().len();
+            events.extend(impacts.iter().map(|i| {
+                format!(
+                    "{tick} impact {} {} {} {} {} {} {:?} {}",
+                    place(i.low.to_entity()),
+                    place(i.high.to_entity()),
+                    i.substep,
+                    i.toi_bits,
+                    i.low_subshape,
+                    i.high_subshape,
+                    i.normal.map(f32::to_bits),
+                    i.impulse.to_bits()
+                )
+            }));
+            // Publication follows the keys; the places order it alike in both worlds.
+            events.sort();
+            trace.extend(events);
+        }
+        trace.push(format!("{tick} {:?}", tool_report(&mut sim).report));
+    }
+    assert!(
+        strikes >= 2 || seed == StruckSeed::Unswept,
+        "each island is struck"
+    );
+    // A refusal that names a body: the second island's ball past the swept domain.
+    let ball = roles[if seed == StruckSeed::OtherBall { 3 } else { 6 }];
+    sim.edit(|w| velocity(w, ball, 3e7, 0.));
+    let before = sim.save();
+    match sim.edit(step) {
+        Err(StepError::SweepDomain {
+            body,
+            bound,
+            value_bits,
+        }) => trace.push(format!(
+            "refused {} {bound:?} {value_bits}",
+            place(body.to_entity())
+        )),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(sim.save(), before);
+    trace
+}
+
+#[test]
+fn reversed_disjoint_islands_have_identical_continuations_through_strikes_and_a_refusal() {
+    let first = struck_trace(false, StruckSeed::None);
+    let second = struck_trace(true, StruckSeed::None);
+    for (a, b) in first.iter().zip(&second) {
+        assert_eq!(a, b);
+    }
+    assert_eq!(first.len(), second.len());
+}
+
+#[test]
+fn seeded_reversed_islands_differ_by_an_unpublished_strike_and_by_the_refused_body() {
+    let first = struck_trace(false, StruckSeed::None);
+    let unswept = struck_trace(true, StruckSeed::Unswept);
+    let strikes = |trace: &[String]| {
+        trace
+            .iter()
+            .filter(|line| line.contains(" impact "))
+            .count()
+    };
+    assert!(strikes(&unswept) < strikes(&first));
+    // Every accepted tick agrees, and the refusal alone names another body.
+    let other = struck_trace(true, StruckSeed::OtherBall);
+    let (refused, ticks) = first.split_last().unwrap();
+    assert_eq!(ticks, &other[..ticks.len()]);
+    let rate = f64::from(3e7_f32).to_bits();
+    assert_eq!(refused, &format!("refused 6 Rate {rate}"));
+    assert_ne!(refused, other.last().unwrap());
+}
+
 #[test]
 fn capsule_with_offset_centre_preserves_com_under_spin() {
     let mut sim = scene();

@@ -108,11 +108,14 @@ impl Geometry {
             let table = table.ok_or(StepError::Invalid("shape reference"))?;
             match r.table_kind {
                 1 => table.hulls.get(r.ordinal as usize).cloned().map(Kind::Hull),
-                2 if motion == MotionKind::STATIC => table
-                    .meshes
-                    .get(r.ordinal as usize)
-                    .cloned()
-                    .map(Kind::Mesh),
+                2 => {
+                    valid(motion == MotionKind::STATIC, "static terrain body")?;
+                    table
+                        .meshes
+                        .get(r.ordinal as usize)
+                        .cloned()
+                        .map(Kind::Mesh)
+                }
                 _ => None,
             }
             .ok_or(StepError::Invalid("shape reference"))?
