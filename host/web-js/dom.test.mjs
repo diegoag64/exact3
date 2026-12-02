@@ -41,6 +41,21 @@ test('the render DOM reflects link relations and image alternatives in both dire
   }
 });
 
+// navigation.js reads a route's outlet by `closest` and leaves out a header the page hides by its computed `visibility`
+// (`markBars`, `routeTitle`), on a page rendered ahead of time as in the browser.
+test('the render DOM finds the closest match and computes inherited visibility as a browser does', () => {
+  const doc = createDocument('<style>.c1{visibility:hidden}.c2{visibility:visible}</style>'), root = doc.getElementById('exact-root');
+  const nav = doc.createElement('div'), route = doc.createElement('div'), header = doc.createElement('header'), shown = doc.createElement('span');
+  nav.setAttribute('navigationBack', ''); route.setAttribute('navigationKey', 'home');
+  header.setAttribute('class', 'c1'); shown.setAttribute('class', 'c2');
+  header.append(shown); route.append(header); nav.append(route); root.append(nav);
+  expect([header.closest('[navigationKey]'), route.closest('[navigationKey]'), route.parentElement.closest('[navigationBack]'), root.closest('[navigationBack]')]).toEqual([route, route, nav, null]);
+  expect([route, header, shown].map(doc.visibilityOf)).toEqual(['visible', 'hidden', 'visible']);
+  header.style.setProperty('visibility', 'unset');
+  route.style.setProperty('visibility', 'collapse');
+  expect([route, header, shown].map(doc.visibilityOf)).toEqual(['collapse', 'collapse', 'visible']);
+});
+
 test('the render DOM marks its hero first among its attributes and preloads it by the same request, past a hidden image', () => {
   // `visibility` is inherited: the hidden class's image is skipped, and the image whose class sets it back to `visible` is
   // the hero.

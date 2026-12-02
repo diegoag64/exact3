@@ -88,6 +88,8 @@ class Element extends Node {
   get firstElementChild() { return this.childNodes.find(c => c.nodeType === 1) ?? null; }
   getElementsByTagName(tag) { return this.childNodes.flatMap(c => c.nodeType === 1 ? [...(tag === '*' || c.localName === tag ? [c] : []), ...c.getElementsByTagName(tag)] : []); }
   querySelectorAll() { return []; } querySelector() { return null; } contains() { return false; }
+  // The nearest inclusive ancestor `sel` matches (DOM §4.2.6): navigation.js finds a route's outlet and a node's route by it.
+  closest(sel) { for (let el = this; el; el = el.parentElement) if (el.matches(sel)) return el; return null; }
   // A tag and attributes only (`[a]`, `[a=v]`, `[a~=v]`, the value quoted or not), comma-separated: rt.js `on` asks
   // whether a press is native, and navigation.js `markBars` reads a header as `barItems` does.
   matches(sel) {
@@ -210,6 +212,9 @@ export function createDocument(shell = '') {
     querySelector: sel => (/meta\[name="description"\]/.test(sel) ? head.childNodes.find(m => m.getAttribute?.('name') === 'description') ?? null : null),
     querySelectorAll: () => [],
     root, rootHTML: () => root.childNodes.map(c => c.html()).join(''),
+    /** The `visibility` CSS computes for `el`, which inherits: its own (`ownVisibility`), else its nearest ancestor's,
+     * else `visible`. navigation.js `unseen` reads it through `getComputedStyle` to leave out what the page hides. */
+    visibilityOf: el => { for (let at = el; at?.nodeType === 1; at = at.parentNode) { const own = ownVisibility(at); if (own) return own; } return 'visible'; },
     /** Marks the hero `<img>` (`heroIn`) at high priority, first among its attributes as document.rs writes it, and
      * returns its preload, which makes the `<img>`'s request: its URL, `crossorigin` and priority, as
      * `HeroImage::preload` writes them. A page's likely largest paint is fetched early, as web.dev's LCP guidance has

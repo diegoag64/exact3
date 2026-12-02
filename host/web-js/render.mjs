@@ -270,7 +270,7 @@ export function renderer(dist, { closed = false, read = path => readFileSync(res
       // The locale a runner has before a host reports the reader's (runner/src/time.rs), as `exactTime` answers in a
       // render: the page is not the reader's, and its strings read the base (rt.js `locale`).
       navigator: { onLine: true, language: 'en-US' },
-      getComputedStyle: () => ({ fontSize: '16px' }), devicePixelRatio: 1,
+      getComputedStyle: el => ({ fontSize: '16px', visibility: document.visibilityOf(el) }), devicePixelRatio: 1,
       history: { replaceState() {}, pushState() {}, go() {} }, localStorage: { length: 0, key() {}, getItem() { return null; } },
       addEventListener() {}, removeEventListener() {}, requestAnimationFrame: () => 0,
       // No reader's device facts: use runner/src/viewport.rs's default size and media bits.
