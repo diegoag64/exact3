@@ -9,6 +9,12 @@ mod coordinate;
 #[path = "../tests/comparison/scene.rs"]
 mod scene;
 
+/// Every side table of the selected scene catalogue, as the build script lists them.
+fn sides(scene: &mut scene::Scene, identities: &scene::Identities, sides: exact_scene::Sides) {
+    use scene::add;
+    include!(concat!(env!("OUT_DIR"), "/sides_visit.rs"));
+}
+
 /// A refused turn is compared with its unchanged control, which requires exact
 /// restoration even for a difference the cross-engine comparison calls one unit.
 fn restored_frames(a: &Snapshot, b: &Snapshot) -> Result<(), (coordinate::Class, String)> {

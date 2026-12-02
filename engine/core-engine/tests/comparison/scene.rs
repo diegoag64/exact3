@@ -3,7 +3,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Identities(BTreeMap<u32, u32>);
 
 impl Identities {
@@ -85,12 +85,8 @@ impl Scene {
                 scene.geometry.insert((node, name.into()), value.into());
             }
         }
-        let sides = tables.sides;
-        let scene_ref = &mut scene;
-        {
-            let scene = &mut *scene_ref;
-            include!(concat!(env!("OUT_DIR"), "/sides_visit.rs"));
-        }
+        // The includer lists the side tables: each build knows its own scene catalogue.
+        super::sides(&mut scene, identities, tables.sides);
         scene
     }
 
@@ -114,7 +110,7 @@ impl Scene {
     }
 }
 
-fn add<R: Side + Serialize>(scene: &mut Scene, identities: &Identities, rows: Rows<R>) {
+pub fn add<R: Side + Serialize>(scene: &mut Scene, identities: &Identities, rows: Rows<R>) {
     for (key, (row, text)) in rows {
         let (node, name) = if R::BY_NODE {
             let node = identities.get(key as u32);

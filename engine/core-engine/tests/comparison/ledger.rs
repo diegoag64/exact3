@@ -2,52 +2,7 @@
 //! and classed against the host ledger recorded for the selected admission catalogue.
 use super::*;
 
-/// The recorded file of the selected catalogue: default, native, native with field
-/// events, or image nodes.
-fn catalogue(
-    default: &'static str,
-    native: &'static str,
-    fields: &'static str,
-    images: &'static str,
-) -> &'static str {
-    match exact_core_plan::CATALOGUE {
-        "" => default,
-        "-native" => native,
-        "-fields" => fields,
-        "-images" => images,
-        other => panic!("record a census and a ledger for the catalogue {other:?}"),
-    }
-}
-
-pub(super) fn compile_entry(apps: &Path, app: &str, entry: &str) -> Plan {
-    let dir = apps.join(app);
-    if entry == "app" || entry.ends_with(".contract") {
-        let path = dir.join(if entry == "app" {
-            "app.contract"
-        } else {
-            entry
-        });
-        Plan::decode(&contract::compile_path(&path).unwrap().encode()).unwrap()
-    } else {
-        let manifest = contract::Manifest::read(&dir).unwrap();
-        let entries = contract::snapshot::compile_entries(&dir, &manifest).unwrap();
-        let plan = &entries.get(entry).unwrap().plan;
-        if plan.snapshot_entry.is_empty() {
-            Plan::decode(&plan.encode()).unwrap()
-        } else {
-            Plan::decode_snapshot(&plan.encode(), entry).unwrap()
-        }
-    }
-}
-
-pub(super) fn plan_census() -> &'static str {
-    catalogue(
-        include_str!("../../../core-plan/tests/census.tsv"),
-        include_str!("../../../core-plan/tests/census-native.tsv"),
-        include_str!("../../../core-plan/tests/census-fields.tsv"),
-        include_str!("../../../core-plan/tests/census-images.tsv"),
-    )
-}
+include!("census.rs");
 
 pub(super) fn census_plans() -> Vec<(String, Run)> {
     let apps = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps");
@@ -225,17 +180,20 @@ fn host_comparison_matches_its_ledger() {
         include_str!("../ledger-images.tsv"),
     );
     check_ledger(&actual, expected).unwrap();
-    // A program of several measured texts may sum their units, and differs by nothing
-    // else.
+    // A program of several measured texts may sum their units. One program differs
+    // otherwise and is held by name: both engines refuse its document at boot for one
+    // reason, and word the refusal's detail and repair apart.
     let differing = actual
         .lines()
         .filter(|l| l.split('\t').nth(2) == Some("differs"));
     let other: Vec<_> = differing
         .filter(|l| !l.ends_with(coordinate::SUMMED))
+        .map(|l| l.split('\t').nth(1).unwrap())
         .collect();
-    assert!(
-        other.is_empty(),
-        "reference programs differ between hosts: {other:?}"
+    assert_eq!(
+        other,
+        ["corpus/edge/boot-refused-with-source.contract: boot refused"],
+        "reference programs differ between hosts"
     );
     let _ = counts;
 }

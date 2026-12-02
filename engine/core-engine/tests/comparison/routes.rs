@@ -617,7 +617,7 @@ fn generated_routes_agree_with_the_current_engine() {
             facts.push(format!("seed {seed}: {fact}\n{}", case.source));
         }
         for (step, kind, detail) in &run.every {
-            if !matches!(*kind, "summed" | "geometry") {
+            if !matches!(*kind, "summed" | "geometry" | "unit hit" | "summed hit") {
                 scenes.push(format!(
                     "seed {seed}: {step}\t{kind}\t{detail}\n{}",
                     case.source
@@ -716,7 +716,8 @@ fn the_last_router_write_of_an_action_is_the_one_committed() {
         };
         let compared = run(&drawn).unwrap();
         assert_eq!(compared.facts, None, "{first}");
-        let other = (compared.run.every.iter()).find(|(_, kind, _)| *kind != "geometry");
+        let unit = |kind: &str| matches!(kind, "geometry" | "unit hit");
+        let other = (compared.run.every.iter()).find(|(_, kind, _)| !unit(kind));
         assert_eq!(other, None, "{first}");
         assert_eq!(compared.accepted, 2, "{first}: the action is refused");
     }

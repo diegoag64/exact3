@@ -9,6 +9,7 @@ paths = [
     "engine/api/Cargo.toml",
     "engine/core-eval/Cargo.toml",
     "engine/core-fetch/Cargo.toml",
+    "engine/core/Cargo.toml",
     "engine/host/Cargo.toml",
     "engine/interim/Cargo.toml",
     "engine/interim/origin/Cargo.toml",

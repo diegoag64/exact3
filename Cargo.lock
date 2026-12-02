@@ -1059,9 +1059,22 @@ dependencies = [
 name = "exact-core"
 version = "0.1.0"
 dependencies = [
+ "contract",
+ "contract-difftest",
+ "exact-apple-session",
+ "exact-core-engine",
  "exact-core-layout",
+ "exact-core-link",
+ "exact-core-plan",
+ "exact-engine-api",
+ "exact-engine-interim",
  "exact-kernel",
+ "exact-location",
  "exact-model",
+ "exact-plan",
+ "exact-scene",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 

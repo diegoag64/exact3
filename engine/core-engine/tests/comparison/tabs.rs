@@ -1106,7 +1106,9 @@ fn a_nested_panel_list_costs_a_turn_nothing_for_a_panel_it_does_not_touch() {
 /// texts stays within the layout unit, which keeps the family about selection. One drawn
 /// plan with those texts at their intrinsic height shows what that sets aside: it reads the
 /// recorded layout difference of a summed column (`layout.difference.intrinsic-column-sum`)
-/// and nothing else, every answer, scene property and `Find` agreeing at every step.
+/// and nothing else, every answer, scene property and `Find` agreeing at every step. A
+/// tap between the two positions of an edge that column places is of the column's class
+/// and is recorded with its edge; one that no such edge explains would be `other`.
 #[test]
 fn a_drawn_plan_at_intrinsic_height_reads_the_summed_column_alone() {
     let mut drawn = family().nth(15).unwrap();
@@ -1117,7 +1119,7 @@ fn a_drawn_plan_at_intrinsic_height_reads_the_summed_column_alone() {
     assert_eq!(run.other, None, "{}", drawn.source);
     assert!(run.summed.is_some(), "{}", drawn.source);
     let past: Vec<_> = (run.every.iter())
-        .filter(|(_, kind, _)| !matches!(*kind, "summed" | "geometry"))
+        .filter(|(_, kind, _)| !matches!(*kind, "summed" | "geometry" | "summed hit" | "unit hit"))
         .collect();
     assert!(past.is_empty(), "{past:?}");
 }

@@ -113,10 +113,15 @@ pub(super) fn explain(core: &Scene, interim: &Scene) -> Result<Vec<Sum>, String>
             }
             texts.push((text, c, i));
         }
-        // The current engine sums its column in binary32: allow its rounding of each sum.
+        // The current engine sums its column in binary32 and each addition rounds: over n
+        // texts in a column of b points that is allowed (n + 1) · 2⁻²³ · b points, which
+        // is 64 (n + 1) 2⁻²³ b units and passes one unit at 82 one-line texts of the
+        // 16-point body. A unit that no text explains is not rounding: what the texts
+        // leave over stays under half a unit whatever the column's length.
         let summed: f64 = texts.iter().map(|(_, c, i)| c - i).sum();
         let rounding = (texts.len() + 1) as f64 * f64::from(f32::EPSILON) * b.abs().max(1.);
-        if ((a - b) - summed).abs() > rounding {
+        let left = ((a - b) - summed).abs();
+        if left > rounding || left >= UNIT / 2. {
             return Err(format!(
                 "{at}: {:.3} units, its {} measured texts sum to {:.3}",
                 (a - b) / UNIT,
@@ -138,13 +143,24 @@ pub(super) fn explain(core: &Scene, interim: &Scene) -> Result<Vec<Sum>, String>
 /// Ten one-line texts in a column, with each text's height and the column's on each side.
 #[cfg(test)]
 fn column(texts: (f64, f64), core_column: f64, interim_column: f64) -> (Scene, Scene) {
+    column_of(10, texts, core_column, interim_column)
+}
+
+/// The same column of `rows` texts.
+#[cfg(test)]
+fn column_of(
+    rows: u32,
+    texts: (f64, f64),
+    core_column: f64,
+    interim_column: f64,
+) -> (Scene, Scene) {
     let scene = |text: f64, column: f64| {
         let mut scene = Scene {
-            count: 11,
+            count: rows as usize + 1,
             geometry: Default::default(),
             properties: Default::default(),
         };
-        let ids: Vec<u32> = (2..12).collect();
+        let ids: Vec<u32> = (2..rows + 2).collect();
         scene.properties.insert((1, "kind".into()), 0.into());
         scene
             .properties
@@ -188,6 +204,32 @@ fn a_summed_coordinate_needs_its_texts_to_sum_to_it() {
     let refused = explain(&core, &interim).unwrap_err();
     assert!(
         refused.contains("its 10 measured texts sum to 2.000"),
+        "{refused}"
+    );
+}
+
+/// A column long enough that its allowance for rounding passes a unit keeps no unit that
+/// its texts do not sum to.
+#[test]
+fn a_long_column_is_lent_no_unit_for_rounding() {
+    // 128 texts of 10.15 points in the current engine, each brought up to the grid in the
+    // core: 1,300 points, where 129 roundings of binary32 are allowed 1.28 units.
+    let texts = (10.15625, f64::from(10.15f32));
+    let interim_column = f64::from((0..128).fold(0f32, |sum, _| sum + 10.15));
+    let (core, interim) = column_of(128, texts, 1300., interim_column);
+    let sums = explain(&core, &interim).unwrap();
+    let height = sums.iter().find(|s| s.field == "height").unwrap();
+    assert!(
+        height.detail().starts_with("node 1 height +51."),
+        "{}",
+        height.detail()
+    );
+    assert_eq!(height.texts.len(), 128);
+    // The same column one unit taller, which its texts do not sum to.
+    let (core, interim) = column_of(128, texts, 1300.015625, interim_column);
+    let refused = explain(&core, &interim).unwrap_err();
+    assert!(
+        refused.contains("its 128 measured texts sum to 51."),
         "{refused}"
     );
 }

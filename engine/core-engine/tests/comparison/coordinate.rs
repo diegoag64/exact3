@@ -35,28 +35,77 @@ pub struct Difference {
     pub other: Option<String>,
     /// The scene's measured texts.
     pub measured: usize,
-    /// Every difference of every kind, in the order found, each with its kind.
+    /// Every difference of every kind, in the order found, each with its kind. A point
+    /// at which the two scenes select unlike is `unit hit` or `summed hit` where an edge
+    /// of that class explains it, and `other` where none does.
     pub every: Vec<(&'static str, String)>,
+    /// Every point asked at which the two scenes select different nodes.
+    pub hits: Vec<Hit>,
+}
+
+/// The points at which the two scenes select one pair of different nodes for one reason:
+/// every such point asked is held, none is dropped.
+#[derive(Debug, PartialEq)]
+pub struct Hit {
+    pub at: Vec<(f32, f32)>,
+    /// The node the core's scene selects there and the current engine's: 0 for none.
+    pub selected: [u32; 2],
+    /// The edge whose two positions the points lie between, with the kind of the
+    /// coordinates that place it; none where no edge of either node does.
+    pub edge: Option<(String, Kind)>,
 }
 
 impl Difference {
+    /// The kind of one coordinate's difference: none where the two are equal.
+    pub fn kind(&self, core: f64, interim: f64) -> Option<Kind> {
+        match coordinate(core, interim) {
+            Class::Equal => None,
+            Class::Unit => Some(Kind::Geometry),
+            _ if on_grid(core) && (core - interim).abs() <= UNIT * self.measured as f64 => {
+                Some(Kind::Summed)
+            }
+            _ => Some(Kind::Other),
+        }
+    }
+
     /// The class applies independently to every coordinate, and the first difference
     /// of each kind is kept.
     pub fn coordinate(&mut self, field: impl FnOnce() -> String, core: f64, interim: f64) {
-        let class = coordinate(core, interim);
-        if class == Class::Equal {
+        let Some(kind) = self.kind(core, interim) else {
             return;
-        }
-        let summed = class == Class::Differs
-            && on_grid(core)
-            && (core - interim).abs() <= UNIT * self.measured as f64;
-        let mark = if summed { SUMMED } else { "" };
+        };
+        let mark = if kind == Kind::Summed { SUMMED } else { "" };
         let detail = format!("{}: core {core:?}, interim {interim:?}{mark}", field());
-        match class {
-            Class::Unit => self.note(Kind::Geometry, detail),
-            _ if summed => self.note(Kind::Summed, detail),
-            _ => self.note(Kind::Other, detail),
+        self.note(kind, detail);
+    }
+
+    /// Record one point at which the scenes select unlike. Explained by an edge, it is
+    /// of that edge's class and stands beside the coordinates of that class, which
+    /// named the class first; explained by none, or by an edge that differs, it is a
+    /// difference of its own.
+    pub fn hit(&mut self, hit: Hit) {
+        let [core, interim] = hit.selected;
+        let points: Vec<_> = hit.at.iter().map(|at| format!("{at:?}")).collect();
+        let points = points.join(" ");
+        let at = format!("hit: at {points} core selects {core}, interim {interim}");
+        match &hit.edge {
+            Some((edge, Kind::Geometry)) => {
+                let detail = format!("{at}, between {edge}, within the unit");
+                self.every.push(("unit hit", detail));
+            }
+            Some((edge, Kind::Summed)) => {
+                self.every
+                    .push(("summed hit", format!("{at}, between {edge}{SUMMED}")));
+            }
+            Some((edge, Kind::Other)) => {
+                self.note(Kind::Other, format!("{at}, between {edge}, which differ"));
+            }
+            None => {
+                let detail = format!("{at}, and no edge of either node lies between");
+                self.note(Kind::Other, detail);
+            }
         }
+        self.hits.push(hit);
     }
 
     /// Record one difference: every one is kept, and the first of its kind is named.
@@ -71,8 +120,8 @@ impl Difference {
     }
 }
 
-/// The kind of one difference.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The kind of one difference, the least first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     Geometry,
     Summed,

@@ -153,7 +153,7 @@ fn the_routes_table_sequences_agree_with_the_current_engine() {
                 failures.push(format!("{name}: {fact}"));
             }
             for (step, kind, detail) in &compared.run.every {
-                if !matches!(*kind, "summed" | "geometry") {
+                if !matches!(*kind, "summed" | "geometry" | "unit hit" | "summed hit") {
                     failures.push(format!("{name}: scene {step}\t{kind}\t{detail}"));
                 }
             }

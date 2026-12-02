@@ -302,9 +302,14 @@ fn a_request_rendered_route_opens_pending_then_publishes_its_answer() {
 }
 
 /// The interactive part of a served route. Page admission additionally requires the
-/// server to produce the initial document and its resumable checkpoint.
+/// server to produce the initial document and its resumable checkpoint. The row of
+/// control 230 stands as far from the current engine's as the texts stacked above it
+/// sum to, so between the two positions of the control's top edge a tap selects the
+/// control in one scene and nothing in the other. That tap is recorded and is the
+/// row's own difference: the point, both selections and the edge are pinned, and no tap
+/// differs that an edge of its class does not explain.
 #[test]
-fn the_arrival_client_still_has_a_hit_difference_without_its_page_policy() {
+fn the_arrival_client_is_past_the_unit_by_its_stacked_texts_alone_without_its_page_policy() {
     use Input::{Drain, Open, Reply};
     let mut plan = app("delivery-turn/startup/app.contract");
     for route in &mut plan.routes {
@@ -326,15 +331,50 @@ fn the_arrival_client_still_has_a_hit_difference_without_its_page_policy() {
         Open(at),
         Drain(false, answer),
     ];
-    let Ran::Class("differs", Some(detail)) =
+    let Ran::Class("summed", Some(detail)) =
         run_named(&fixture, "client", &away, true, strict::Seed::None)
     else {
         panic!("the full client comparison changed");
     };
-    assert!(
-        detail.contains("hit around control 230: core selects 0") && detail.contains("interim 230"),
-        "{detail}"
+    let found: Vec<&str> = detail.split(" | ").collect();
+    let row = "0 Open(\"/\")\tnode 229 y +11.09 units over 109 measured texts (core 2892.171875, current 2891.99853515625), a unit a measured text";
+    // Node 229 is a text; the control below it, node 230, stands as much lower, and a tap
+    // between the two positions of its top edge or of its bottom edge selects it in one
+    // engine alone. Every point asked there is held with both selections and the edge.
+    // The rows take input at the first turn; with the native carrier they take it from
+    // the turn at the other location on, and the same two entries stand there.
+    let step = if cfg!(exact_native) {
+        "2 Open(\"/other\")"
+    } else {
+        "0 Open(\"/\")"
+    };
+    let points = |y: [&str; 4]| {
+        let [under, low, over, middle] = y;
+        let xs = ["0.0078125", "160.0", "319.9922"];
+        let pair = |x: &&str| format!("({x}, {low}) ({x}, {over})");
+        let edge = xs.map(|x| format!("({x}, {under})")).join(" ");
+        let between = xs.iter().map(pair).collect::<Vec<_>>().join(" ");
+        let strip = ["160.0", "32.0", "192.0"].map(|x| format!("({x}, {middle})"));
+        format!("{step}\thit: at {edge} {between} {}", strip.join(" "))
+    };
+    let top = points(["2998.5703", "2998.3984", "2998.414", "2998.4883"])
+        + " core selects 0, interim 230, between node 230's top edges, core 2998.5781 and interim 2998.3984, a unit a measured text";
+    let bottom = points(["3032.5703", "3032.3984", "3032.414", "3032.4883"])
+        + " core selects 230, interim 0, between node 230's bottom edges, core 3032.5781 and interim 3032.3984, a unit a measured text";
+    assert!(found.contains(&row), "node 229's position moved");
+    let taps: Vec<_> = (found.iter())
+        .filter(|part| part.contains("\thit: ") && part.contains("node 230's"))
+        .take(2)
+        .collect();
+    assert_eq!(
+        taps,
+        [&top.as_str(), &bottom.as_str()],
+        "what a tap selects between the positions of control 230's edges changed"
     );
+    let unexplained: Vec<_> = (found.iter())
+        .filter(|part| part.contains("hit: ") && !part.ends_with(coordinate::SUMMED))
+        .collect();
+    assert!(unexplained.is_empty(), "{unexplained:?}");
 }
 
 #[test]
@@ -606,267 +646,7 @@ component App
     }
 }
 
-pub(super) fn authored_schedules(name: &str) -> Option<Vec<(&'static str, Vec<Input>)>> {
-    use Input::{Drain, Open, Press, Reply};
-    let text = Answer::Bytes(br#""answer""#);
-    let fail = Answer::Failure(FailureKind::Network);
-    match name {
-        "web-fixture/counter/app" => Some(vec![(
-            "reopen-counter",
-            vec![
-                Open("/counter"),
-                Press("counter-increment"),
-                Open("/"),
-                Open("/counter"),
-            ],
-        )]),
-        "web-fixture/layout-defaults/app" => Some(vec![(
-            "rebuild-after-edit",
-            vec![
-                Input::Type("change", "First"),
-                Open("/rebuilt"),
-                Input::Type("resize", "64"),
-                Open("/"),
-            ],
-        )]),
-        "web-fixture/routes/navigate/app" => Some(vec![(
-            "deep-link-and-return",
-            vec![Open("/items/7"), Open("/about"), Open("/")],
-        )]),
-        "web-fixture/turn-shop/push-retained/app" => Some(vec![(
-            "edit-and-revisit",
-            vec![
-                Input::Type("note-1", "kept"),
-                Press("row-1"),
-                Open("/other"),
-                Open("/detail/1"),
-                Open("/"),
-            ],
-        )]),
-        "web-fixture/turn-startup/independent/app" => Some(vec![(
-            "edit-beside-a-tab",
-            vec![Press("away"), Press("change-siblings"), Press("home")],
-        )]),
-        "web-fixture/turn-startup/owned-visit/app" => Some(vec![(
-            "choose-and-revisit",
-            vec![
-                Press("open-a"),
-                Press("choose-a"),
-                Open("/away"),
-                Press("open-b"),
-                Press("choose-b"),
-            ],
-        )]),
-        "web-fixture/reach/app" => {
-            let page = Answer::Bytes(br#"[{"id":"a","title":"first","final":false},{"id":"b","title":"last","final":true}]"#);
-            Some(vec![
-                ("first-page", vec![Reply(0, page)]),
-                ("empty-page", vec![Reply(0, Answer::Bytes(b"[]"))]),
-                ("failed-page", vec![Reply(0, fail)]),
-                ("duplicate-page", vec![Reply(0, page), Reply(0, fail)]),
-            ])
-        }
-        "web-fixture/routed-items/app" => {
-            let header = Answer::Bytes(br#"{"value":"heading"}"#);
-            let a = Answer::Bytes(br#"{"value":"first"}"#);
-            let b = Answer::Bytes(br#"{"value":"second"}"#);
-            Some(vec![
-                (
-                    "answer-members",
-                    vec![Reply(0, header), Reply(1, a), Reply(2, b)],
-                ),
-                (
-                    "remove-pending",
-                    vec![Press("remove"), Reply(1, a), Reply(2, b), Reply(0, header)],
-                ),
-                (
-                    "reload-members",
-                    vec![
-                        Reply(2, b),
-                        Reply(1, a),
-                        Reply(0, header),
-                        Press("reload"),
-                        Drain(true, fail),
-                    ],
-                ),
-                (
-                    "revisit-members",
-                    vec![
-                        Open("/other"),
-                        Reply(2, b),
-                        Open("/"),
-                        Reply(1, a),
-                        Reply(0, header),
-                    ],
-                ),
-            ])
-        }
-        "web-fixture/feed/app" => {
-            let rows = Answer::Bytes(br#"[{"id":"a","title":"A"},{"id":"b","title":"B"}]"#);
-            let moved = Answer::Bytes(br#"[{"id":"b","title":"moved"},{"id":"c","title":"C"}]"#);
-            Some(vec![
-                (
-                    "replace-rows",
-                    vec![
-                        Reply(0, rows),
-                        Press("refresh"),
-                        Reply(1, moved),
-                        Press("refresh"),
-                        Reply(2, fail),
-                        Press("refresh"),
-                        Reply(3, rows),
-                    ],
-                ),
-                (
-                    "gate-pending",
-                    vec![
-                        Press("toggle"),
-                        Press("toggle"),
-                        Reply(1, fail),
-                        Press("toggle"),
-                        Reply(2, rows),
-                        Reply(0, moved),
-                    ],
-                ),
-            ])
-        }
-        "web-fixture/sources/app" => {
-            let nested = Answer::Bytes(br#"[{"number":7,"bool":true,"string":"row","optional":null,"list_option":["a"],"record_option":{"name":"kept"},"list":["b"],"record":{"name":"tag"}}]"#);
-            Some(vec![
-                ("nested-answer", vec![Reply(0, nested), Reply(0, fail)]),
-                (
-                    "field-failure",
-                    vec![Reply(0, Answer::Bytes(br#"[{"number":"bad"}]"#))],
-                ),
-            ])
-        }
-        "web-fixture/saves/app" => {
-            let list = Answer::Bytes(br#"[{"id":"a","title":"A"}]"#);
-            let saved = Answer::Bytes(br#"{"id":"a","title":"saved"}"#);
-            Some(vec![
-                (
-                    "queue-retry",
-                    vec![
-                        Reply(0, list),
-                        Press("save"),
-                        Press("save"),
-                        Reply(1, fail),
-                        Drain(false, saved),
-                        Drain(false, list),
-                    ],
-                ),
-                (
-                    "assign-pending",
-                    vec![
-                        Press("save"),
-                        Press("assign"),
-                        Reply(1, saved),
-                        Drain(false, list),
-                    ],
-                ),
-            ])
-        }
-        "web-fixture/requests/scalar.contract" => {
-            let saved = Answer::Bytes(br#"{"title":"saved"}"#);
-            let loaded = Answer::Bytes(br#"[{"title":"received"}]"#);
-            Some(vec![
-                (
-                    "failed-refresh",
-                    vec![
-                        Reply(0, fail),
-                        Press("save"),
-                        Reply(1, saved),
-                        Reply(2, loaded),
-                    ],
-                ),
-                (
-                    "refresh-pending",
-                    vec![
-                        Press("save"),
-                        Reply(1, saved),
-                        Reply(0, fail),
-                        Reply(2, Answer::Status),
-                    ],
-                ),
-                (
-                    "shape-retry",
-                    vec![
-                        Reply(0, Answer::Mistyped),
-                        Press("save"),
-                        Reply(1, saved),
-                        Reply(2, loaded),
-                    ],
-                ),
-            ])
-        }
-        "web-fixture/src3-items/app" => Some(vec![
-            (
-                "remove-pending",
-                vec![
-                    Reply(1, text),
-                    Press("remove"),
-                    Reply(0, fail),
-                    Press("restore"),
-                    Drain(false, text),
-                ],
-            ),
-            (
-                "retry",
-                vec![Drain(true, fail), Press("refresh"), Drain(false, text)],
-            ),
-        ]),
-        "web-fixture/turn-shop/back-members/app" => Some(vec![
-            (
-                "leave-pending",
-                vec![
-                    Press("home"),
-                    Open("/other"),
-                    Reply(0, text),
-                    Open("/detail"),
-                    Drain(false, text),
-                ],
-            ),
-            (
-                "answered-detail",
-                vec![
-                    Press("home"),
-                    Drain(false, text),
-                    Open("/"),
-                    Open("/detail"),
-                    Drain(true, fail),
-                ],
-            ),
-        ]),
-        "web-fixture/requests/app" | "web-fixture/requests/branches.contract" => {
-            let answer = Answer::Bytes(br#"{"data":{"answer":{"title":"received"}}}"#);
-            Some(vec![
-                (
-                    "read-save-refresh",
-                    vec![Reply(0, answer), Press("save"), Drain(false, answer)],
-                ),
-                (
-                    "failure-retry",
-                    vec![
-                        Press("save"),
-                        Reply(1, Answer::Failure(FailureKind::Timeout)),
-                        Press("save"),
-                        Drain(true, answer),
-                    ],
-                ),
-                (
-                    "replacement",
-                    vec![
-                        Press("save"),
-                        Press("save"),
-                        Reply(1, fail),
-                        Drain(false, answer),
-                    ],
-                ),
-            ])
-        }
-        _ => None,
-    }
-}
+include!("requests/authored.rs");
 
 #[test]
 fn a_member_call_publishes_the_aggregate_write_in_list_order() {
