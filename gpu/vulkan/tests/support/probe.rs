@@ -12,11 +12,28 @@
 //! `EXACT_VULKAN_PROBE_NO_CACHE` makes the Vulkan executor's pipelines with no pipeline cache.
 //!
 //! `EXACT_VULKAN_PROBE_MATCH=<knob>[,<knob>...]` makes what the Vulkan executor's probes hand
-//! the driver match what the reference hands it, one respect a knob (`KNOBS`), or in every one
-//! with `all`; `EXACT_VULKAN_PROBE_LOG` prints each structure handed. Both are read here and
-//! nowhere else, and reach the device through `model::match_reference` on this thread.
+//! the driver match what the reference hands it, one respect a knob (`KNOBS`); `all` is the
+//! first eight, the creation settings the phones have read under that name, and `modules`
+//! and `layout` are named beside it. `EXACT_VULKAN_PROBE_LOG` prints each structure handed.
+//! Both are read here and nowhere else, and reach the device through
+//! `model::match_reference` on this thread.
+//!
+//! `EXACT_VULKAN_PROBE_THREADS=<word>[,kept]` has the Vulkan executor's probes make their
+//! native pipeline calls where it says, and nothing else differently: `inline` makes every
+//! pipeline on the thread that asked for it, one after another, and `1`, `2`, `4` or `8`
+//! makes each on a compile thread made for it, at most that many at once. With `kept` those
+//! threads are made once for the frame's run of pipelines and each makes every pipeline that
+//! falls to it. Unset, the executor decides, as it ships: a batch's first pipeline on the
+//! calling thread and each other on a thread made for it. A last word `warm`, alone or after
+//! any of those, has the asking thread make and destroy one small pipeline that is none of
+//! the fixture's before the timed submission, and each kept thread do the same before it
+//! makes any of the frame's (`threads` below). It is read here and nowhere else, and reaches
+//! the device through its test record. Each native call is printed as a `call` row, and each
+//! timed submission's own thread as a `submit` row.
 use super::{generated_frames::sequence, *};
 use std::collections::BTreeSet;
+#[path = "probe_threads.rs"]
+mod threads;
 
 struct Probe {
     name: String,
@@ -223,8 +240,10 @@ fn probe_names() {
 /// `VK_KHR_maintenance5`, render passes with the dynamic rendering feature off,
 /// first-generation barriers with the second synchronization feature off, the reference's
 /// further device features, no creation feedback, the reference's dynamic states and sample
-/// mask, and no pipeline cache.
-const KNOBS: [&str; 8] = [
+/// mask, and no pipeline cache: the eight `all` names. Then each stage's module made afresh
+/// at its pipeline's creation, and a set layout made unqueried with zero binding flags
+/// chained.
+const KNOBS: [&str; 10] = [
     "engine",
     "maintenance5",
     "rendering",
@@ -233,15 +252,31 @@ const KNOBS: [&str; 8] = [
     "feedback",
     "states",
     "cache",
+    "modules",
+    "layout",
 ];
 
 /// What the variables ask the Vulkan executor's probes to match, whether they also make
 /// pipelines with no cache, and the name the readings are printed under.
 fn matched() -> (crate::model::Matched, bool, String) {
     let asked = std::env::var("EXACT_VULKAN_PROBE_MATCH").unwrap_or_default();
+    let (matched, no_cache) = knobs(&asked);
+    let no_cache = no_cache || std::env::var_os("EXACT_VULKAN_PROBE_NO_CACHE").is_some();
+    let threads = std::env::var("EXACT_VULKAN_PROBE_THREADS").unwrap_or_default();
+    let label = match (asked.is_empty(), threads.is_empty()) {
+        (true, true) => "shipped".into(),
+        (false, true) => asked,
+        (true, false) => threads,
+        (false, false) => format!("{asked} {threads}"),
+    };
+    (matched, no_cache, label)
+}
+
+/// What a list of knobs asks the probes to match, and whether it asks for no pipeline cache.
+fn knobs(asked: &str) -> (crate::model::Matched, bool) {
     let mut names: Vec<&str> = asked.split(',').filter(|name| !name.is_empty()).collect();
-    if names == ["all"] {
-        names = KNOBS.to_vec();
+    if let Some(all) = names.iter().position(|name| *name == "all") {
+        names.splice(all..=all, KNOBS[..8].iter().copied());
     }
     let has = |knob: &str| names.contains(&knob);
     for name in &names {
@@ -255,15 +290,11 @@ fn matched() -> (crate::model::Matched, bool, String) {
         features: has("features"),
         feedback: has("feedback"),
         states: has("states"),
+        modules: has("modules"),
+        layout: has("layout"),
         log: std::env::var_os("EXACT_VULKAN_PROBE_LOG").is_some(),
     };
-    let no_cache = has("cache") || std::env::var_os("EXACT_VULKAN_PROBE_NO_CACHE").is_some();
-    let label = if asked.is_empty() {
-        "shipped".into()
-    } else {
-        asked
-    };
-    (matched, no_cache, label)
+    (matched, has("cache"))
 }
 
 /// Opens a device as the variables ask. The match stays on this thread for the pipelines the
@@ -274,6 +305,8 @@ fn open_matched(capabilities: Capabilities) -> Result<VulkanDevice, String> {
     let validation = std::env::var_os("EXACT_VULKAN_VALIDATION").is_some();
     let d = VulkanDevice::open(capabilities, validation, true)?;
     d.cx.trace.borrow_mut().no_cache = no_cache;
+    let asked = std::env::var("EXACT_VULKAN_PROBE_THREADS").unwrap_or_default();
+    d.cx.trace.borrow_mut().threads = threads::setting(&asked).0;
     matched.log(|| format!("pipeline cache argument: none {no_cache}"));
     Ok(d)
 }
@@ -291,21 +324,44 @@ fn open(probe: &Probe) -> VulkanDevice {
         .unwrap()
 }
 
-/// Replays a pipeline-creating frame and prints how long its submission took to commit.
-fn timed(d: &mut impl Device, name: &str, frame: &Frame) {
+/// Replays a pipeline-creating frame as the submission `id` and prints how long it took to
+/// commit, less the milliseconds `apart` says were spent warming inside it, and where the
+/// submitting thread was before and after it.
+fn timed<D: Device>(d: &mut D, name: &str, frame: &Frame, id: u64, apart: impl Fn(&D) -> f64) {
+    let from = crate::ffi::cpu();
     let start = Instant::now();
-    replay(d, SubmissionId(1), frame);
-    let ms = start.elapsed().as_secs_f64() * 1000.;
+    replay(d, SubmissionId(id), frame);
+    let ms = start.elapsed().as_secs_f64() * 1000. - apart(d);
     eprintln!("{name}: pipeline made in {ms:.3} ms");
+    threads::submitted(name, ms, from.zip(crate::ffi::cpu()));
 }
 
 /// The same on the Vulkan executor, under the name of what it matched of the reference, with
-/// the time the native pipeline calls took, summed over the threads that made them.
+/// the time the native pipeline calls took, summed over the threads that made them. Under
+/// `warm` the asking thread is warmed before the submission, and what the kept threads took
+/// to start and warm inside it is taken out of its time and printed beside it.
 fn timed_matched(d: &mut VulkanDevice, name: &str, frame: &Frame) {
     let label = format!("{name} {}", matched().2);
-    timed(d, &label, frame);
+    let asked = std::env::var("EXACT_VULKAN_PROBE_THREADS").unwrap_or_default();
+    let warm = threads::setting(&asked).1;
+    if warm {
+        threads::warm(d);
+    }
+    let inside = |d: &VulkanDevice| d.cx.trace.borrow().warming.as_secs_f64() * 1000.;
+    timed(d, &label, frame, 1, inside);
+    threads::warmed(d);
     let native = d.cx.pipeline_call_ms();
     eprintln!("{label}: {native:.3} ms in the native pipeline calls, summed over their threads");
+    let calls = d.cx.pipeline_calls();
+    if warm {
+        let warming: u64 = calls.iter().filter(|c| c.warm).map(|c| c.nanos).sum();
+        eprintln!(
+            "{label}: {:.3} ms in the warming pipeline calls, summed over their threads, and {:.3} ms starting and warming kept threads inside the submission, both outside its time",
+            warming as f64 / 1e6,
+            inside(d)
+        );
+    }
+    threads::print(&label, &calls);
 }
 
 /// Times the first frame of a baked launch fixture on the Vulkan executor.
@@ -338,6 +394,21 @@ fn probe_launch_on_this_executor() {
     unmatched();
     eprintln!("launch: {:?}", d.pipeline_cache());
     assert_clean(d, "launch probe");
+}
+
+/// Times the first frame of the same launch fixture on the reference executor, which
+/// translates each shader's source itself: the reading's `cold0.wgpu`.
+#[test]
+fn probe_launch_on_the_reference() {
+    let Some(fixture) = std::env::var_os("EXACT_VULKAN_LAUNCH") else {
+        eprintln!("EXACT_VULKAN_LAUNCH names no launch fixture; nothing timed");
+        return;
+    };
+    let path = std::path::Path::new(&fixture).with_extension("wgpu");
+    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let frame = decode(&bytes).unwrap();
+    let mut reference = oracle(Capabilities::default());
+    timed(&mut reference, "launch reference", &frame, 1, |_| 0.);
 }
 
 /// Renames a probe's entries, in its frame and its shader's reflection.
@@ -438,10 +509,101 @@ fn probe_pipelines_on_the_reference() {
             .register_shaders(vec![source(wgsl, shader)])
             .unwrap();
         eprintln!("{}: shader s{} registered", probe.name, probe.shader);
-        timed(
-            &mut reference,
-            &format!("{} reference", probe.name),
-            &probe.frame,
-        );
+        let name = format!("{} reference", probe.name);
+        timed(&mut reference, &name, &probe.frame, 1, |_| 0.);
     }
+}
+
+/// A probe's frame with every handle's index raised, so it can follow another probe's frame
+/// on one device.
+fn raised(frame: &Frame, by: u32) -> Frame {
+    fn raise<K>(h: &Handle<K>, by: u32) -> Handle<K> {
+        Handle::new(h.index + by, h.generation)
+    }
+    let commands = frame.commands.iter().map(|command| match command {
+        Command::CreateBakedShaderModule(h, key, requires) => {
+            Command::CreateBakedShaderModule(raise(h, by), *key, *requires)
+        }
+        Command::CreateBindGroupLayout(h, entries) => {
+            Command::CreateBindGroupLayout(raise(h, by), entries.clone())
+        }
+        Command::CreatePipelineLayout(h, sets) => Command::CreatePipelineLayout(
+            raise(h, by),
+            sets.iter().map(|set| raise(set, by)).collect(),
+        ),
+        Command::CreateRenderPipeline(h, desc) => {
+            let mut desc = desc.clone();
+            (desc.layout, desc.shader) = (raise(&desc.layout, by), raise(&desc.shader, by));
+            Command::CreateRenderPipeline(raise(h, by), desc)
+        }
+        other => panic!("a probe's frame holds no {other:?}"),
+    });
+    Frame {
+        commands: commands.collect(),
+        bytes: frame.bytes.clone(),
+    }
+}
+
+/// The selected probe and the first probe of another shader: two unlike pipelines.
+fn first_and_second() -> [Probe; 2] {
+    let mut first = selected();
+    assert_eq!(
+        first.len(),
+        1,
+        "EXACT_VULKAN_PROBE names the first pipeline"
+    );
+    let first = first.remove(0);
+    let mut second = probes()
+        .into_iter()
+        .find(|probe| probe.shader != first.shader && probe.capabilities == Capabilities::default())
+        .expect("a probe of another shader");
+    second.frame = raised(&second.frame, 8);
+    [first, second]
+}
+
+/// Makes two unlike pipelines one after the other on one reference device, each in a timed
+/// submission of its own, so the price of the reference's first pipeline is read against its
+/// second: the probe `EXACT_VULKAN_PROBE` names, then the first probe of another shader.
+/// Unset, there is nothing to time.
+#[test]
+fn probe_first_and_second_on_the_reference() {
+    if std::env::var_os("EXACT_VULKAN_PROBE").is_none() {
+        eprintln!("EXACT_VULKAN_PROBE names no first pipeline; nothing timed");
+        return;
+    }
+    let shaders = baked();
+    let pair = first_and_second();
+    let mut reference = oracle(Capabilities::default());
+    let sources = pair.iter().map(|probe| {
+        let (wgsl, shader) = &shaders[probe.shader];
+        source(wgsl, shader)
+    });
+    reference.register_shaders(sources.collect()).unwrap();
+    for (n, (probe, place)) in pair.iter().zip(["first", "second"]).enumerate() {
+        let name = format!("{} reference {place}", probe.name);
+        timed(&mut reference, &name, &probe.frame, n as u64 + 1, |_| 0.);
+    }
+}
+
+/// The same two pipelines on the Vulkan executor, as the variables ask: the second is made
+/// by a thread that has made the first.
+#[test]
+fn probe_first_and_second_on_this_executor() {
+    if std::env::var_os("EXACT_VULKAN_PROBE").is_none() {
+        eprintln!("EXACT_VULKAN_PROBE names no first pipeline; nothing timed");
+        return;
+    }
+    let shaders = baked();
+    let pair = first_and_second();
+    let mut d = open(&pair[0]);
+    let both = pair.iter().map(|probe| shaders[probe.shader].1.clone());
+    d.register(both.collect()).unwrap();
+    for (n, (probe, place)) in pair.iter().zip(["first", "second"]).enumerate() {
+        let label = format!("{} {} {place}", probe.name, matched().2);
+        timed(&mut d, &label, &probe.frame, n as u64 + 1, |_| 0.);
+    }
+    unmatched();
+    let label = format!("{}+{} {}", pair[0].name, pair[1].name, matched().2);
+    threads::print(&label, &d.cx.pipeline_calls());
+    assert_clean(d, "first and second");
 }

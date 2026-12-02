@@ -266,6 +266,58 @@ elif [[ "$mode" = launch ]]; then
             on_phone "EXACT_VULKAN_LAUNCH=fixtures/cold$i EXACT_VULKAN_PROBE_MATCH=$knob ${run}_launch_on_this_executor" || status=1
         done
     done
+    # Where the native pipeline call runs (EXACT_VULKAN_PROBE_THREADS, read by the probe's
+    # tests alone), each reading in a process of its own, with a `call` row for each native
+    # call: its time, its thread, the processor it ran on and that processor's capacity. One
+    # pipeline as it ships, which the thread that asked for it makes; under `inline`, which
+    # is that thread by the setting; and under `1`, on a thread made for it: three rounds,
+    # nine processes. Then the launch fixture's first frame, a round for each of the three
+    # fixtures: as it ships, under `inline`, under 1, 2, 4 and 8 compile threads at once,
+    # each thread made for its call and then each kept for the frame, and on the reference:
+    # eleven processes a round, 33. These 42 processes follow the 45 above and take a phone
+    # about two minutes more, four in all, when no reading waits for it to cool.
+    for round in 0 1 2; do
+        for threads in '' inline 1; do
+            cool
+            on_phone "EXACT_VULKAN_PROBE=$probe EXACT_VULKAN_PROBE_THREADS=$threads ${run}_pipelines_on_this_executor" || status=1
+        done
+    done
+    for i in 0 1 2; do
+        for threads in '' inline 1 2 4 8 1,kept 2,kept 4,kept 8,kept; do
+            cool
+            on_phone "EXACT_VULKAN_LAUNCH=fixtures/cold$i EXACT_VULKAN_PROBE_THREADS=$threads ${run}_launch_on_this_executor" || status=1
+        done
+        cool
+        on_phone "EXACT_VULKAN_LAUNCH=fixtures/cold$i ${run}_launch_on_the_reference" || status=1
+    done
+    # What a first pipeline call pays for: the words that take away one difference from the
+    # reference at a time, each reading in a process of its own under the same cooling and
+    # limits. One pipeline with each stage's module made afresh at its creation (`modules`),
+    # with its set layout made as the reference makes one (`layout`), on an asking thread
+    # that has made and destroyed one small pipeline of no fixture (`warm`), and under all
+    # three; then the reference's first pipeline and a second, unlike one, timed apart in one
+    # process, and the same two on this executor: three rounds, 18 processes. Then the launch
+    # fixture's first frame, a round for each of the three fixtures, with every call on the
+    # asking thread under each word, and on eight and on four kept threads that each warm
+    # before the frame's pipelines: five processes a round, 15. These 33 processes follow the
+    # 87 above and take a phone about a minute and a half more, five and a half in all, when
+    # no reading waits for it to cool.
+    for round in 0 1 2; do
+        for words in MATCH=modules MATCH=layout THREADS=warm 'MATCH=modules,layout EXACT_VULKAN_PROBE_THREADS=warm'; do
+            cool
+            on_phone "EXACT_VULKAN_PROBE=$probe EXACT_VULKAN_PROBE_$words ${run}_pipelines_on_this_executor" || status=1
+        done
+        for executor in the_reference this_executor; do
+            cool
+            on_phone "EXACT_VULKAN_PROBE=$probe ${run}_first_and_second_on_$executor" || status=1
+        done
+    done
+    for i in 0 1 2; do
+        for words in 'MATCH=modules EXACT_VULKAN_PROBE_THREADS=inline' 'MATCH=layout EXACT_VULKAN_PROBE_THREADS=inline' THREADS=inline,warm THREADS=8,kept,warm THREADS=4,kept,warm; do
+            cool
+            on_phone "EXACT_VULKAN_LAUNCH=fixtures/cold$i EXACT_VULKAN_PROBE_$words ${run}_launch_on_this_executor" || status=1
+        done
+    done
     # One pipeline from its baked modules, from the modules the reference generated for it, and
     # on the reference: EXACT_VULKAN_PROBE names it, and EXACT_VULKAN_REFERENCE_WORDS lists the
     # reference's SPIR-V files on this host, one for each entry in order.

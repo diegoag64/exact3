@@ -314,3 +314,252 @@ fn a_phone_that_stays_hot_ends_the_reading_by_name() {
     assert_eq!(walk.matches(" -> 0").count(), 2, "{walk}");
     assert!(!record.contains("launch\t"), "{record}");
 }
+
+/// What `android-reading launch` printed on each phone, whole: every `submit` and `call` row
+/// and every summary line of its 87 processes (`launch-adreno-722.txt`, `launch-pixel-5.txt`).
+const LAUNCHES: [(&str, &str); 2] = [
+    ("Adreno 722", include_str!("../launch-adreno-722.txt")),
+    ("Pixel 5", include_str!("../launch-pixel-5.txt")),
+];
+
+/// One process of the launch probe: its `submit` row, the native time it summed, and its
+/// `call` rows.
+struct Process<'a> {
+    reading: &'a str,
+    elapsed: &'a str,
+    native: Option<&'a str>,
+    calls: Vec<Call<'a>>,
+}
+
+struct Call<'a> {
+    micros: u64,
+    caller: bool,
+    first: bool,
+    capacity: &'a str,
+    beside: usize,
+}
+
+/// A row's milliseconds, which every row gives to the microsecond.
+fn micros(ms: &str) -> u64 {
+    let (whole, part) = ms.split_once('.').unwrap();
+    assert_eq!(part.len(), 3, "{ms}");
+    whole.parse::<u64>().unwrap() * 1000 + part.parse::<u64>().unwrap()
+}
+
+/// The median in milliseconds, exact: two middle readings can give half a microsecond.
+fn median(mut micros: Vec<u64>) -> String {
+    micros.sort_unstable();
+    let twice = micros[(micros.len() - 1) / 2] + micros[micros.len() / 2];
+    let half = if twice % 2 == 1 { "5" } else { "" };
+    format!("{}.{:03}{half}", twice / 2000, twice / 2 % 1000)
+}
+
+fn processes(rows: &str) -> Vec<Process<'_>> {
+    let summed = " ms in the native pipeline calls, summed over their threads";
+    let mut all: Vec<Process<'_>> = vec![];
+    for line in rows.lines() {
+        let fields: Vec<&str> = line.split('\t').collect();
+        if fields[0] == "submit" {
+            all.push(Process {
+                reading: fields[1],
+                elapsed: fields[2],
+                native: None,
+                calls: vec![],
+            });
+        } else if fields[0] == "call" {
+            let process = all.last_mut().unwrap();
+            assert_eq!(process.reading, fields[1]);
+            process.calls.push(Call {
+                micros: micros(fields[3]),
+                caller: fields[4] == "caller",
+                first: fields[5] == "first",
+                capacity: fields[8],
+                beside: fields[11].parse().unwrap(),
+            });
+        } else if let Some(native) = line.strip_suffix(summed) {
+            let process = all.last_mut().unwrap();
+            let (reading, ms) = native.rsplit_once(": ").unwrap();
+            assert_eq!(process.reading, reading);
+            process.native = Some(ms);
+        }
+    }
+    all
+}
+
+/// The settings a subject (`launch`, or the pipeline `p0`) was read under, in the order each
+/// was first read.
+fn settings<'a>(all: &[Process<'a>], subject: &str) -> Vec<&'a str> {
+    let mut seen = vec![];
+    for process in all {
+        let named = process.reading.split_once(' ');
+        if let Some((_, setting)) = named.filter(|(of, _)| *of == subject)
+            && !seen.contains(&setting)
+        {
+            seen.push(setting);
+        }
+    }
+    seen
+}
+
+fn under<'p, 'a>(all: &'p [Process<'a>], subject: &str, setting: &str) -> Vec<&'p Process<'a>> {
+    let reading = format!("{subject} {setting}");
+    all.iter().filter(|p| p.reading == reading).collect()
+}
+
+/// The README's table of a subject's readings: a row for each three processes of a setting
+/// in the order they ran, each cell the elapsed time and, in brackets, the time inside the
+/// native pipeline calls summed over their threads, then the median of the three elapsed.
+fn readings(all: &[Process<'_>], subject: &str) -> String {
+    let mut table = format!("| `{subject}` under | 1 | 2 | 3 | Median |\n");
+    table += "| --- | --- | --- | --- | --- |\n";
+    for setting in settings(all, subject) {
+        for (n, three) in under(all, subject, setting).chunks(3).enumerate() {
+            let cell = |p: &&Process<'_>| match p.native {
+                Some(native) => format!("{} ({native})", p.elapsed),
+                None => p.elapsed.to_owned(),
+            };
+            let cells: Vec<_> = three.iter().map(cell).collect();
+            let later = if n == 0 {
+                ""
+            } else {
+                ", beside the thread settings"
+            };
+            let middle = median(three.iter().map(|p| micros(p.elapsed)).collect());
+            table += &format!(
+                "| `{setting}`{later} | {} | {middle} |\n",
+                cells.join(" | ")
+            );
+        }
+    }
+    table
+}
+
+/// The median and, in brackets, the count of the calls a test keeps; nothing where none.
+fn part(calls: &[&Call<'_>], keep: impl Fn(&Call<'_>) -> bool) -> String {
+    let kept: Vec<u64> = calls.iter().filter(|c| keep(c)).map(|c| c.micros).collect();
+    if kept.is_empty() {
+        return String::new();
+    }
+    format!("{} ({})", median(kept.clone()), kept.len())
+}
+
+/// The README's table of the launch fixture's native calls, a row for each setting over
+/// every launch under it: the calls; the median of a thread's first call on the asking
+/// thread and on a compile thread and of its later calls, each with its count; the calls by
+/// the capacity of the processor each began on; and the most calls in flight as one began,
+/// with the calls that began so.
+fn native_calls(all: &[Process<'_>]) -> String {
+    let mut table = "| `launch` under | Calls | First on the asking thread | First on a compile thread | Later on its thread | By capacity | Most in flight |\n".to_owned();
+    table += "| --- | --- | --- | --- | --- | --- | --- |\n";
+    for setting in settings(all, "launch") {
+        let launches = under(all, "launch", setting);
+        let calls: Vec<&Call<'_>> = launches.iter().flat_map(|p| &p.calls).collect();
+        if calls.is_empty() {
+            continue;
+        }
+        let mut capacities = std::collections::BTreeMap::new();
+        for call in &calls {
+            *capacities
+                .entry(call.capacity.parse::<u32>().unwrap())
+                .or_insert(0) += 1;
+        }
+        let capacities: Vec<_> = capacities
+            .iter()
+            .map(|(c, n)| format!("{c}: {n}"))
+            .collect();
+        let most = calls.iter().map(|c| c.beside).max().unwrap();
+        let so = calls.iter().filter(|c| c.beside == most).count();
+        table += &format!(
+            "| `{setting}` | {} | {} | {} | {} | {} | {most} ({so}) |\n",
+            calls.len(),
+            part(&calls, |c| c.first && c.caller),
+            part(&calls, |c| c.first && !c.caller),
+            part(&calls, |c| !c.first),
+            capacities.join(", "),
+        );
+    }
+    table
+}
+
+/// The README's three tables for each phone are what the phone's rows give, cell for cell,
+/// and each number its three statements rest on is the rows' own.
+#[test]
+fn the_launch_tables_are_the_phones_rows() {
+    let readme = include_str!("../README.md");
+    for (phone, rows) in LAUNCHES {
+        let all = processes(rows);
+        assert_eq!(all.len(), 87, "{phone}");
+        assert_eq!(all.iter().map(|p| p.calls.len()).sum::<usize>(), 1047);
+        for table in [
+            readings(&all, "launch"),
+            readings(&all, "p0"),
+            native_calls(&all),
+        ] {
+            assert!(
+                readme.contains(&table),
+                "{phone}: the README lacks\n{table}"
+            );
+        }
+    }
+    let [adreno, pixel] = LAUNCHES.map(|(_, rows)| processes(rows));
+    let elapsed = |all: &[Process<'_>], subject: &str, setting: &str| {
+        let of = under(all, subject, setting);
+        median(of.iter().map(|p| micros(p.elapsed)).collect())
+    };
+    let call = |all: &[Process<'_>], setting: &str, first: bool, caller: Option<bool>| {
+        let launches = under(all, "launch", setting);
+        let calls: Vec<&Call<'_>> = launches.iter().flat_map(|p| &p.calls).collect();
+        part(&calls, |c| {
+            c.first == first && caller.is_none_or(|on| c.caller == on)
+        })
+    };
+    let stated = [
+        (elapsed(&adreno, "launch", "reference"), "71.858"),
+        (elapsed(&adreno, "launch", "shipped"), "97.0335"),
+        (elapsed(&adreno, "launch", "inline"), "85.074"),
+        (elapsed(&adreno, "launch", "4,kept"), "100.904"),
+        (elapsed(&adreno, "launch", "8,kept"), "100.339"),
+        (elapsed(&adreno, "launch", "8"), "146.408"),
+        (call(&adreno, "inline", false, None), "3.083 (69)"),
+        (call(&adreno, "inline", true, Some(true)), "13.235 (3)"),
+        (call(&adreno, "shipped", true, Some(false)), "20.8755 (126)"),
+        (call(&adreno, "4,kept", true, None), "38.2795 (12)"),
+        (call(&adreno, "8,kept", true, None), "68.170 (24)"),
+        (elapsed(&adreno, "p0", "shipped"), "15.450"),
+        (elapsed(&adreno, "p0", "reference"), "6.557"),
+        (elapsed(&pixel, "launch", "reference"), "85.029"),
+        (elapsed(&pixel, "launch", "shipped"), "76.6535"),
+        (elapsed(&pixel, "launch", "inline"), "98.443"),
+        (elapsed(&pixel, "launch", "8,kept"), "63.272"),
+        (elapsed(&pixel, "launch", "8"), "83.917"),
+        (call(&pixel, "inline", true, None), "5.740 (3)"),
+        (call(&pixel, "inline", false, None), "4.007 (69)"),
+        (call(&pixel, "2", true, None), "6.965 (72)"),
+        (call(&pixel, "4", true, None), "14.3835 (72)"),
+        (call(&pixel, "8,kept", false, None), "17.546 (48)"),
+        (call(&pixel, "8", true, None), "21.0985 (72)"),
+    ];
+    for (read, said) in stated {
+        assert_eq!(read, said);
+        let said = said.split(' ').next().unwrap();
+        assert!(readme.contains(said), "the README states no {said}");
+    }
+}
+
+/// A table that misstates one reading is not the rows'.
+#[test]
+#[should_panic(expected = "the README lacks")]
+fn seeded_changed_reading_is_refused_as_the_rows_table() {
+    let (phone, rows) = LAUNCHES[0];
+    let changed = rows.replacen(
+        "submit\tlaunch inline\t83.089",
+        "submit\tlaunch inline\t83.090",
+        1,
+    );
+    assert_ne!(changed, rows);
+    let table = readings(&processes(&changed), "launch");
+    assert!(
+        include_str!("../README.md").contains(&table),
+        "{phone}: the README lacks\n{table}"
+    );
+}

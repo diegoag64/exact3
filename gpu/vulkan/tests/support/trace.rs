@@ -170,6 +170,82 @@ pub(super) fn injected() {
     );
 }
 
+/// Where a probe has a batch's native pipeline calls run, in place of the executor's own
+/// choice: the first on the calling thread and each other on a thread made for it.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Threads {
+    /// The most compile threads at once, each call on one; none makes every pipeline on the
+    /// calling thread, one after another.
+    pub most: Option<usize>,
+    /// The threads are made once and each makes every pipeline that falls to it in turn. The
+    /// batch is then a frame's whole run of pipelines, so its threads are kept for the run.
+    pub kept: bool,
+}
+
+#[cfg(test)]
+impl Threads {
+    /// Makes `count` pipelines with `make` and returns them in order. `spawned` is told of
+    /// each thread before it is made. Each kept thread first runs `warm`, where there is
+    /// one, and none begins its pipelines until all have: beside the pipelines is the time
+    /// from here until then, which is nothing where no thread warms.
+    pub fn run<T: Send>(
+        self,
+        count: usize,
+        mut spawned: impl FnMut(),
+        warm: Option<&(dyn Fn() + Sync)>,
+        make: &(impl Fn(usize) -> T + Sync),
+    ) -> (Vec<T>, std::time::Duration) {
+        let mut warming = std::time::Duration::ZERO;
+        let Some(most) = self.most else {
+            return ((0..count).map(make).collect(), warming);
+        };
+        let mut thread = || {
+            spawned();
+            std::thread::Builder::new().name("exact-gpu-pipeline".into())
+        };
+        let warmed = &std::sync::Barrier::new(most.min(count) + 1);
+        let made = std::thread::scope(|scope| {
+            if self.kept {
+                let began = warm.map(|_| std::time::Instant::now());
+                let lanes: Vec<_> = (0..most.min(count))
+                    .map(|lane| {
+                        let turns = move || {
+                            if let Some(warm) = warm {
+                                warm();
+                                warmed.wait();
+                            }
+                            (lane..count).step_by(most).map(make).collect::<Vec<T>>()
+                        };
+                        thread().spawn_scoped(scope, turns).unwrap()
+                    })
+                    .collect();
+                if let Some(began) = began {
+                    warmed.wait();
+                    warming = began.elapsed();
+                }
+                let mut lanes: Vec<std::vec::IntoIter<T>> = lanes
+                    .into_iter()
+                    .map(|lane| lane.join().unwrap().into_iter())
+                    .collect();
+                return (0..count)
+                    .map(|i| lanes[i % most].next().unwrap())
+                    .collect();
+            }
+            let mut made = Vec::new();
+            for wave in (0..count).collect::<Vec<_>>().chunks(most) {
+                let threads: Vec<_> = wave
+                    .iter()
+                    .map(|&i| thread().spawn_scoped(scope, move || make(i)).unwrap())
+                    .collect();
+                made.extend(threads.into_iter().map(|thread| thread.join().unwrap()));
+            }
+            made
+        });
+        (made, warming)
+    }
+}
+
 pub(super) struct Trace {
     pub seed: Seed,
     #[cfg(feature = "surface-tests")]
@@ -188,6 +264,20 @@ pub(super) struct Trace {
     pub losses_observed: u64,
     /// Pipelines are created with no pipeline cache.
     pub no_cache: bool,
+    /// Where a probe has the native pipeline calls run; unset, where the executor has them.
+    #[cfg(test)]
+    pub threads: Option<Threads>,
+    /// What a probe's kept threads each make a warming pipeline from before the frame's.
+    #[cfg(all(test, feature = "corpus"))]
+    pub warm: Option<std::rc::Rc<crate::resources::probe::Kit>>,
+    /// The time a probe's kept threads took to start and warm, inside its submissions.
+    #[cfg(all(test, feature = "corpus"))]
+    pub warming: std::time::Duration,
+    /// Shader modules a probe made afresh for a pipeline, and set layouts it made unqueried.
+    #[cfg(all(test, feature = "corpus"))]
+    pub fresh_modules: u64,
+    #[cfg(all(test, feature = "corpus"))]
+    pub unqueried_layouts: u64,
     /// A test double of the signalled value: serials above it read as pending, and each wait
     /// for one times out, until the given number of waits has passed.
     pub held: Option<(u64, u32)>,
@@ -217,6 +307,16 @@ impl Default for Trace {
             spawns_asked: 0,
             losses_observed: 0,
             no_cache: false,
+            #[cfg(test)]
+            threads: None,
+            #[cfg(all(test, feature = "corpus"))]
+            warm: None,
+            #[cfg(all(test, feature = "corpus"))]
+            warming: std::time::Duration::ZERO,
+            #[cfg(all(test, feature = "corpus"))]
+            fresh_modules: 0,
+            #[cfg(all(test, feature = "corpus"))]
+            unqueried_layouts: 0,
             held: None,
             hold: false,
             late: Late {

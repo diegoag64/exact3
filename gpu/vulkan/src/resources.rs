@@ -7,6 +7,10 @@ use ash::vk;
 use ash::vk::PipelineCreationFeedbackFlags as FeedbackFlags;
 use std::ffi::CString;
 
+#[cfg(all(test, feature = "corpus"))]
+#[path = "../tests/support/probe_pipeline.rs"]
+pub(crate) mod probe;
+
 pub(super) type Objects = BTreeMap<(u32, u32), Object>;
 
 pub(super) struct Resources<'a> {
@@ -218,6 +222,10 @@ impl GroupLayout {
                     .stage_flags(cv::stages(e.visibility))
             })
             .collect();
+        #[cfg(all(test, feature = "corpus"))]
+        if crate::model::matched().layout {
+            return Self::flagged(cx, entries, &slots);
+        }
         #[cfg(test)]
         crate::model::matched()
             .log(|| format!("set layout: flags none, nothing chained, {slots:?}"));
@@ -391,6 +399,9 @@ struct Prepared<'a> {
     /// What a probe makes this pipeline's record match of the reference's.
     #[cfg(test)]
     matched: crate::model::Matched,
+    /// Each stage's words, where a probe makes the stages' modules afresh.
+    #[cfg(all(test, feature = "corpus"))]
+    fresh: Vec<Vec<u32>>,
 }
 
 /// A prepared pipeline that waits for the pipelines beside it.
@@ -433,6 +444,8 @@ impl<'a> Prepared<'a> {
             ));
         }
         let minimums = crate::preflight::minimums(&entries);
+        #[cfg(all(test, feature = "corpus"))]
+        let fresh = probe::words(&stages, shader);
         let prepared = Self {
             desc,
             stages,
@@ -441,6 +454,8 @@ impl<'a> Prepared<'a> {
             feedback,
             #[cfg(test)]
             matched: crate::model::matched(),
+            #[cfg(all(test, feature = "corpus"))]
+            fresh,
         };
         #[cfg(test)]
         prepared.with_record(|info, formats| {
@@ -781,6 +796,11 @@ impl VulkanDevice {
                             return Err(fail(e));
                         }
                     }
+                    // A probe that keeps its compile threads makes the run as one batch.
+                    #[cfg(test)]
+                    if cx.trace.borrow().threads.is_some_and(|t| t.kept) {
+                        continue;
+                    }
                     if pending.len() == PIPELINE_BATCH {
                         finish_pipelines(
                             cx,
@@ -845,7 +865,39 @@ fn finish_pipelines(
         let made = catch_unwind(AssertUnwindSafe(|| job.compile(compiler, dealt)));
         made.unwrap_or_else(|_| (Err(panicked()), Feedback::default()))
     };
+    // A probe's setting has the batch's native calls run where it says, in place of below.
+    #[cfg(test)]
+    let probed = cx.trace.borrow().threads;
     let made: Vec<Compiled<'_>> = std::thread::scope(|scope| {
+        #[cfg(all(test, feature = "corpus"))]
+        if jobs.iter().any(|p| !p.job.fresh.is_empty()) {
+            return probe::afresh(cx, probed, &jobs, compiler, &dealt);
+        }
+        #[cfg(test)]
+        if let Some(threads) = probed {
+            let work: Vec<_> = jobs.iter().map(|p| &p.job).collect();
+            let spawned = || cx.spawn_fault().expect("a probe is dealt no refusal");
+            #[cfg(all(test, feature = "corpus"))]
+            let kit = cx.trace.borrow().warm.clone();
+            #[cfg(all(test, feature = "corpus"))]
+            let job = kit.as_ref().map(|kit| kit.job());
+            #[cfg(all(test, feature = "corpus"))]
+            let warm = job.as_ref().map(|job| move || job.warm(compiler));
+            #[cfg(all(test, feature = "corpus"))]
+            let warm = warm.as_ref().map(|warm| warm as &(dyn Fn() + Sync));
+            #[cfg(not(feature = "corpus"))]
+            let warm = None;
+            let (made, warming) = threads.run(work.len(), spawned, warm, &|i| {
+                work[i].compile(compiler, dealt[i])
+            });
+            #[cfg(all(test, feature = "corpus"))]
+            {
+                cx.trace.borrow_mut().warming += warming;
+            }
+            #[cfg(not(feature = "corpus"))]
+            let _ = warming;
+            return made;
+        }
         let mut work = jobs.iter().map(|p| &p.job).zip(dealt);
         let first = work.next();
         let rest: Vec<_> = work

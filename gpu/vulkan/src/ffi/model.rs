@@ -68,6 +68,11 @@ pub struct Matched {
     pub feedback: bool,
     /// The reference's four dynamic states and its explicit sample mask.
     pub states: bool,
+    /// Each stage's shader module is made afresh at its pipeline's creation, on the thread
+    /// that makes the pipeline, and destroyed after it.
+    pub modules: bool,
+    /// A set layout is made with its binding flags chained, all zero, and no support query.
+    pub layout: bool,
     /// What the driver is handed is printed.
     pub log: bool,
 }
@@ -81,6 +86,8 @@ impl Matched {
         features: false,
         feedback: false,
         states: false,
+        modules: false,
+        layout: false,
         log: false,
     };
 

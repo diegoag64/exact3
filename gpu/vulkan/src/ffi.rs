@@ -8,7 +8,7 @@ mod layer_fault;
 mod legacy_barriers;
 mod pipelines;
 #[cfg(all(test, feature = "corpus"))]
-pub(crate) use pipelines::Turn;
+pub(crate) use pipelines::{Call, Turn, cpu};
 pub(crate) use pipelines::{Compiler, Dealt, Made};
 #[cfg(test)]
 pub(crate) mod model;
@@ -260,6 +260,8 @@ pub(super) struct Context {
     first_returned: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     pipeline_nanos: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pipeline_calls: pipelines::Calls,
 }
 
 impl Drop for Context {
@@ -418,6 +420,8 @@ impl Context {
             first_returned: Default::default(),
             #[cfg(test)]
             pipeline_nanos: Default::default(),
+            #[cfg(test)]
+            pipeline_calls: Default::default(),
             pool: vk::CommandPool::null(),
             cache: vk::PipelineCache::null(),
             semaphore: vk::Semaphore::null(),
@@ -1189,6 +1193,13 @@ impl Context {
         self.inject(Point::DescriptorSetLayout)?;
         // SAFETY: The info points to typed bindings on this device, and support is queried first.
         unsafe {
+            // A probe's `layout` word makes the layout unqueried, as the reference does.
+            #[cfg(all(test, feature = "corpus"))]
+            if crate::model::matched().layout {
+                self.trace.borrow_mut().unqueried_layouts += 1;
+                let made = self.raw.create_descriptor_set_layout(info, None);
+                return made.map(|raw| Owned::new(raw, self));
+            }
             self.raw
                 .get_descriptor_set_layout_support(info, &mut support);
             if support.supported == vk::FALSE {

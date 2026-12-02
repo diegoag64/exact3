@@ -158,7 +158,7 @@ Two phones have been read, each from its shell, offscreen, at head `595a46795`, 
 
 The first reading of the A069P gave a 2,000-draw paired ratio of 1.074 to 1.085 and a cold launch of 82.4 to 84.9 ms against 75.2 to 76.8 ms. Those cold rows came from a harness that ran both executors in one process, so they stand beside no row above.
 
-**Where the cold launch goes.** On the A069P one pipeline of the launch fixture, `p0`, takes 12.4 to 13.1 ms on this executor from its baked modules, 12.7 to 15.7 ms on this executor from the modules the reference generated for the same source, and 5.1 to 5.5 ms on the reference. The baked shaders are not the cost: the same pipeline costs that driver about 2.5 times as much through this executor, and a batch of eight threads recovers about a factor of three. [What the driver is handed](#what-the-driver-is-handed) lists every difference between the two executors for `p0` and the knob that removes each. The Pixel 5 has read every knob; the A069P has read none.
+**Where the cold launch goes.** On the A069P one pipeline of the launch fixture, `p0`, takes 12.4 to 13.1 ms on this executor from its baked modules, 12.7 to 15.7 ms on this executor from the modules the reference generated for the same source, and 5.1 to 5.5 ms on the reference. The baked shaders are not the cost: the same pipeline costs that driver about 2.5 times as much through this executor, and a batch of eight threads recovers about a factor of three. [What the driver is handed](#what-the-driver-is-handed) lists every difference between the two executors for `p0` and the knob that removes each. Both phones have read every knob.
 
 **The Pixel 5's launch reading.** `gpu/vulkan/android-reading launch` at head `3041601f8`, each cell a process of its own, at thermal status 0 before and after. The probe made the same `p0` shader in every round and the same three fixture variants under every knob. A fresh process empties the application's cache, but nothing here establishes that the system's shader cache had never seen that source, which a cold launch requires (LLP 1187 §3). So each reading below is of pipelines made in a fresh process, not of a cold launch in that sense. One pipeline, `p0`, was made as shipped, under each knob and on the reference, in three rounds: a cell is the time to make it in ms and, in brackets, the part of that inside the native pipeline call. The 24-pipeline launch fixture's first frame was read in three processes under four knobs: a cell is the time to make the 24 pipelines, the time inside their native pipeline calls summed over their threads, and the time to register the modules before the interval, in ms. Each median is of the first number of its three cells.
 
@@ -182,6 +182,120 @@ By the medians one pipeline takes 6.812 ms as shipped, 5.546 ms made without the
 
 Of the settings tried, only making pipelines without the device's pipeline cache moved the median (6.812 to 5.546 ms). A launch's wall time was under a fifth of the time inside its native pipeline calls summed over their threads in each of the twelve launches (from 69.620 ms of 452.423 to 96.126 ms of 514.463; 74.774 ms of 469.235 for the median launch as shipped), and at most eight of those calls run at once. These are observations of pipelines made in fresh processes. They do not show what makes a cold launch differ from the reference's.
 
+**Both phones under every setting.** A later sitting of `gpu/vulkan/android-reading launch` read both phones under every knob and under every thread setting of [Where the native call runs](#where-the-native-call-runs), 87 processes a phone, the reference's among them. [launch-adreno-722.txt](launch-adreno-722.txt) and [launch-pixel-5.txt](launch-pixel-5.txt) hold what each sitting printed, whole: every `submit` and `call` row and every summary line. As above, the probe makes the same `p0` and the same three fixture variants in every process and bakes none afresh for a launch, so these are readings of pipelines made in fresh processes and not of cold launches. In the first two tables of a phone a cell is the elapsed time in ms and, in brackets, the time inside the native pipeline calls summed over their threads. A setting's three processes are the three fixture variants for `launch` and three rounds for `p0`, and `shipped` was read twice, beside the knobs and beside the thread settings. The third table is over every launch under a setting: the median ms of each kind of call and, in brackets, how many there were (a thread's first call on the asking thread, its first on a compile thread, and its later calls), then the calls by the capacity of the processor each began on, of 1024, and the most calls in flight as one began, with the calls that began so. `cargo test --manifest-path gpu/vulkan/Cargo.toml --test admission the_launch_tables` holds every table to its file cell for cell, and to the files each number of the three statements after them.
+
+The A069P (Adreno 722):
+
+| `launch` under | 1 | 2 | 3 | Median |
+| --- | --- | --- | --- | --- |
+| `shipped` | 88.475 (552.114) | 91.852 (524.757) | 96.586 (517.949) | 91.852 |
+| `shipped`, beside the thread settings | 97.481 (603.420) | 106.688 (600.254) | 126.356 (784.177) | 106.688 |
+| `cache` | 95.198 (507.519) | 80.299 (452.424) | 86.195 (530.967) | 86.195 |
+| `rendering` | 108.318 (622.172) | 97.654 (582.708) | 92.646 (595.139) | 97.654 |
+| `all` | 97.255 (592.960) | 83.458 (531.602) | 103.099 (622.254) | 97.255 |
+| `inline` | 83.089 (82.765) | 85.074 (84.679) | 101.694 (101.270) | 85.074 |
+| `1` | 522.331 (494.508) | 503.066 (475.047) | 580.268 (549.071) | 522.331 |
+| `2` | 246.559 (449.134) | 281.102 (493.373) | 281.968 (511.114) | 281.102 |
+| `4` | 168.877 (577.819) | 195.128 (666.318) | 192.915 (645.827) | 192.915 |
+| `8` | 84.031 (503.104) | 146.408 (971.053) | 157.754 (1051.982) | 146.408 |
+| `1,kept` | 96.226 (94.915) | 164.148 (162.778) | 162.373 (161.088) | 162.373 |
+| `2,kept` | 86.982 (152.159) | 126.754 (251.252) | 129.401 (255.967) | 126.754 |
+| `4,kept` | 64.118 (239.774) | 115.367 (418.753) | 100.904 (368.160) | 100.904 |
+| `8,kept` | 76.085 (540.521) | 100.339 (738.996) | 121.481 (908.804) | 100.339 |
+| `reference` | 70.987 | 72.980 | 71.858 | 71.858 |
+
+| `p0` under | 1 | 2 | 3 | Median |
+| --- | --- | --- | --- | --- |
+| `shipped` | 18.103 (18.028) | 13.796 (13.736) | 21.067 (21.001) | 18.103 |
+| `shipped`, beside the thread settings | 16.477 (16.414) | 13.940 (13.882) | 14.423 (14.367) | 14.423 |
+| `engine` | 15.927 (15.867) | 15.615 (15.552) | 14.475 (14.422) | 15.615 |
+| `maintenance5` | 12.776 (12.720) | 15.824 (15.767) | 12.769 (12.717) | 12.776 |
+| `rendering` | 12.657 (12.570) | 12.448 (12.388) | 14.109 (14.038) | 12.657 |
+| `barriers` | 12.136 (12.075) | 17.115 (17.048) | 12.421 (12.374) | 12.421 |
+| `features` | 12.836 (12.779) | 16.849 (16.770) | 13.618 (13.563) | 13.618 |
+| `feedback` | 11.259 (11.211) | 15.413 (15.363) | 17.186 (17.121) | 15.413 |
+| `states` | 14.401 (14.270) | 15.405 (15.346) | 15.354 (15.293) | 15.354 |
+| `cache` | 14.942 (14.871) | 19.420 (19.353) | 13.115 (13.060) | 14.942 |
+| `all` | 16.163 (16.082) | 15.868 (15.792) | 19.708 (19.644) | 16.163 |
+| `reference` | 7.040 | 6.557 | 5.494 | 6.557 |
+| `inline` | 11.026 (10.976) | 17.447 (17.383) | 14.332 (14.278) | 14.332 |
+| `1` | 27.750 (26.770) | 26.839 (25.731) | 31.138 (29.970) | 27.750 |
+
+| `launch` under | Calls | First on the asking thread | First on a compile thread | Later on its thread | By capacity | Most in flight |
+| --- | --- | --- | --- | --- | --- | --- |
+| `shipped` | 144 | 27.298 (6) | 20.8755 (126) | 13.378 (12) | 429: 103, 854: 28, 1024: 13 | 8 (17) |
+| `cache` | 72 | 19.659 (3) | 21.274 (63) | 6.4085 (6) | 429: 59, 854: 7, 1024: 6 | 8 (8) |
+| `rendering` | 72 | 40.648 (3) | 17.081 (63) | 13.7905 (6) | 429: 49, 854: 15, 1024: 8 | 8 (9) |
+| `all` | 72 | 37.689 (3) | 15.833 (63) | 16.2035 (6) | 429: 52, 854: 9, 1024: 11 | 8 (9) |
+| `inline` | 72 | 13.235 (3) |  | 3.083 (69) | 854: 16, 1024: 56 | 1 (72) |
+| `1` | 72 |  | 21.344 (72) |  | 429: 61, 854: 8, 1024: 3 | 1 (72) |
+| `2` | 72 |  | 19.1265 (72) |  | 429: 57, 854: 11, 1024: 4 | 2 (36) |
+| `4` | 72 |  | 21.5485 (72) |  | 429: 47, 854: 24, 1024: 1 | 4 (18) |
+| `8` | 72 |  | 26.539 (72) |  | 429: 57, 854: 12, 1024: 3 | 8 (8) |
+| `1,kept` | 72 |  | 55.844 (3) | 3.662 (69) | 429: 7, 854: 27, 1024: 38 | 1 (72) |
+| `2,kept` | 72 |  | 57.3015 (6) | 5.0315 (66) | 429: 15, 854: 41, 1024: 16 | 2 (46) |
+| `4,kept` | 72 |  | 38.2795 (12) | 5.950 (60) | 429: 22, 854: 45, 1024: 5 | 4 (47) |
+| `8,kept` | 72 |  | 68.170 (24) | 10.172 (48) | 429: 31, 854: 38, 1024: 3 | 8 (43) |
+
+The Pixel 5 (Adreno 620):
+
+| `launch` under | 1 | 2 | 3 | Median |
+| --- | --- | --- | --- | --- |
+| `shipped` | 74.746 (469.248) | 84.558 (522.176) | 78.561 (491.142) | 78.561 |
+| `shipped`, beside the thread settings | 81.562 (485.365) | 67.839 (418.077) | 71.160 (438.597) | 71.160 |
+| `cache` | 71.891 (448.418) | 77.657 (453.751) | 74.160 (440.675) | 74.160 |
+| `rendering` | 72.697 (438.828) | 70.008 (461.736) | 79.860 (491.764) | 72.697 |
+| `all` | 73.323 (426.940) | 68.868 (427.876) | 77.878 (445.834) | 73.323 |
+| `inline` | 97.504 (96.963) | 98.443 (97.947) | 268.098 (266.600) | 98.443 |
+| `1` | 179.839 (153.556) | 167.557 (147.270) | 188.273 (165.229) | 179.839 |
+| `2` | 152.947 (224.270) | 104.242 (181.225) | 146.066 (219.363) | 146.066 |
+| `4` | 105.688 (313.075) | 96.859 (298.617) | 105.875 (300.094) | 105.688 |
+| `8` | 83.917 (504.243) | 74.375 (470.284) | 87.987 (514.100) | 83.917 |
+| `1,kept` | 150.882 (149.635) | 95.766 (94.414) | 152.205 (150.950) | 150.882 |
+| `2,kept` | 103.307 (162.636) | 138.663 (195.670) | 82.881 (140.720) | 103.307 |
+| `4,kept` | 90.509 (279.872) | 86.583 (283.989) | 116.352 (457.964) | 90.509 |
+| `8,kept` | 63.232 (444.570) | 63.272 (413.247) | 79.073 (470.232) | 63.272 |
+| `reference` | 83.052 | 85.029 | 145.504 | 85.029 |
+
+| `p0` under | 1 | 2 | 3 | Median |
+| --- | --- | --- | --- | --- |
+| `shipped` | 6.752 (6.663) | 6.141 (6.063) | 6.681 (6.574) | 6.681 |
+| `shipped`, beside the thread settings | 6.706 (6.612) | 6.519 (6.434) | 6.697 (6.593) | 6.697 |
+| `engine` | 6.391 (6.299) | 6.506 (6.407) | 6.387 (6.300) | 6.391 |
+| `maintenance5` | 6.727 (6.624) | 16.837 (16.590) | 7.032 (6.927) | 7.032 |
+| `rendering` | 6.619 (6.526) | 7.649 (7.532) | 6.387 (6.304) | 6.619 |
+| `barriers` | 7.076 (6.972) | 6.388 (6.299) | 6.409 (6.319) | 6.409 |
+| `features` | 6.843 (6.740) | 8.313 (8.182) | 6.423 (6.335) | 6.843 |
+| `feedback` | 8.034 (7.919) | 6.805 (6.710) | 7.464 (7.349) | 7.464 |
+| `states` | 7.381 (7.270) | 6.483 (6.392) | 6.200 (6.117) | 6.483 |
+| `cache` | 5.429 (5.342) | 5.684 (5.554) | 5.913 (5.821) | 5.684 |
+| `all` | 5.569 (5.492) | 5.600 (5.509) | 5.375 (5.287) | 5.569 |
+| `reference` | 4.957 | 4.812 | 4.916 | 4.916 |
+| `inline` | 16.615 (16.385) | 6.951 (6.842) | 6.284 (6.199) | 6.951 |
+| `1` | 10.023 (8.846) | 9.115 (8.104) | 7.747 (6.789) | 9.115 |
+
+| `launch` under | Calls | First on the asking thread | First on a compile thread | Later on its thread | By capacity | Most in flight |
+| --- | --- | --- | --- | --- | --- | --- |
+| `shipped` | 144 | 14.3145 (6) | 21.490 (126) | 10.927 (12) | 452: 94, 942: 23, 1024: 27 | 8 (18) |
+| `cache` | 72 | 11.718 (3) | 20.996 (63) | 9.5075 (6) | 452: 35, 942: 16, 1024: 21 | 8 (9) |
+| `rendering` | 72 | 14.072 (3) | 21.215 (63) | 12.7185 (6) | 452: 44, 942: 13, 1024: 15 | 8 (9) |
+| `all` | 72 | 10.780 (3) | 19.800 (63) | 13.283 (6) | 452: 44, 942: 14, 1024: 14 | 8 (9) |
+| `inline` | 72 | 5.740 (3) |  | 4.007 (69) | 452: 24, 942: 48 | 1 (72) |
+| `1` | 72 |  | 5.273 (72) |  | 452: 7, 1024: 65 | 1 (72) |
+| `2` | 72 |  | 6.965 (72) |  | 452: 17, 942: 22, 1024: 33 | 2 (36) |
+| `4` | 72 |  | 14.3835 (72) |  | 452: 36, 942: 18, 1024: 18 | 4 (18) |
+| `8` | 72 |  | 21.0985 (72) |  | 452: 44, 942: 12, 1024: 16 | 8 (9) |
+| `1,kept` | 72 |  | 17.761 (3) | 3.984 (69) | 452: 14, 942: 34, 1024: 24 | 1 (72) |
+| `2,kept` | 72 |  | 11.960 (6) | 4.854 (66) | 452: 22, 942: 14, 1024: 36 | 2 (51) |
+| `4,kept` | 72 |  | 19.912 (12) | 13.720 (60) | 452: 53, 942: 7, 1024: 12 | 4 (28) |
+| `8,kept` | 72 |  | 23.2205 (24) | 17.546 (48) | 452: 52, 942: 7, 1024: 13 | 8 (21) |
+
+On the Adreno 722 the launch takes 71.858 ms on the reference by the median of three and 97.0335 ms as shipped by the median of its six launches: 85.074 ms with every call on the asking thread (`inline`), 100.904 ms on four kept threads, 100.339 ms on eight kept, and 146.408 ms on eight threads each made for its call. A native call there takes 3.083 ms on a thread that has made a pipeline (the 69 later calls under `inline`) and 13.235 ms the first time on the asking thread. The first time on a thread made for it as shipped it takes 20.8755 ms, and 103 of the 144 shipped calls began on the smallest processors, capacity 429 of 1024. The first time on a kept thread it takes 38.2795 ms under `4,kept` and 68.170 ms under `8,kept` (55.844 and 57.3015 under `1,kept` and `2,kept`). One pipeline alone, which the asking thread makes, on the largest processor in five rounds of six, takes 15.450 ms as shipped by the median of six, against 5.494 to 7.040 ms on the reference (median 6.557).
+
+On the Pixel 5 the launch takes 85.029 ms on the reference and 76.6535 ms as shipped: 98.443 ms under `inline`, 63.272 ms on eight kept threads and 83.917 ms on eight made. A thread's first call costs little there, 5.740 ms against 4.007 ms for a later one under `inline`, and the calls in flight decide: a call takes 4.007 ms alone, 6.965 ms with two in flight (`2`), 14.3835 ms with four (`4`), and 17.546 to 21.0985 ms with eight (the later calls under `8,kept`, and every call under `8`).
+
+So no one placement is shortest on both phones. `inline` is the shortest launch read on the Adreno 722 and longer than the shipped one on the Pixel 5, and eight kept threads are the shortest read on the Pixel 5 and no shorter than the shipped launch on the Adreno 722. On the Adreno 722 what is left of one pipeline's distance from the reference is the first call on the asking thread: a later call there takes 3.083 ms, less than the reference's whole first pipeline, and the first takes 13.235 ms in the launch and 12.421 to 16.163 ms for `p0` by the median under each knob. [What a first call pays for](#what-a-first-call-pays-for) holds the settings that ask why.
+
 **The Pixel 5's wait.** On the Pixel 5 the 2,000-draw frame is off the processor 335 to 355 µs of every frame, with an elapsed time of 1,404 µs whose minimum is 1,400.7, where the A069P shows 31 to 49 µs and the reference 8 µs on both. Neither completion path waits for a frame: `poll` asks the oldest submission's fence or the timeline's counter with no timeout. The one wait is the rule of §9, in `submit`, on both paths: a fourth frame waits for the oldest of three in flight, by its fence on the legacy path and by the timeline on the core path. On the Pixel 5 the GPU takes 1,404 µs for the frame and recording it takes 1,050 µs, so three frames are always in flight and every submission waits the difference. On the A069P the GPU keeps ahead of the recording (599 µs elapsed against 551 µs of CPU). The reference does not wait because it queues without bound inside a block of 100 submissions (its `poll` never waits and its `submit` only queues): if its frame costs the GPU the same 1,404 µs, at 1,190 µs of CPU it ends a block about 21 ms behind the GPU, and the block's drain, which is outside the timed interval, takes that up. The wait is the back-pressure §9 asks for, the same on both completion paths, and is not repaired. A phone pass confirms it on the Pixel 5 by two readings: the drain after each of the reference's blocks (it should take about 100 times the difference between the GPU's frame time and the reference's CPU time, some 21 ms), and this executor's elapsed time with half the draws (it should follow the GPU's time down, with the time off the processor still the difference).
 
 The A069P's other readings. Rows the second reading took are marked; the others are the first reading's:
@@ -203,7 +317,7 @@ The A069P's other readings. Rows the second reading took are marked; the others 
 
 In the first reading each test ran in a process of its own, in the development and the release build. They passed, with these exceptions. Eleven tests need the validation layer, and instance creation returned `ERROR_LAYER_NOT_PRESENT`, also with the arm64 Khronos 1.4.328.1 layer in the shell directory. The adapter identity test failed: this executor reported backend tag 3 on Android where the reference reports 1. The corpus parity test and the model sweep failed on the reference's indirect readback, and so did the indirect fixture, which found where: this executor's indirect draws equal its direct draws and the reference's direct draws, and the reference's indirect draws differ from the reference's own direct draws, in every pixel of the strip and of the twelve vertex cases. Three fresh runs gave the same differences, and so did the second reading. The 23 records baked from the corpus share no seal with the 15 game records in `baked-shaders.txt`, so no game shader has reached this driver.
 
-Not read on either phone, and so given no outcome here: the adapter identity test since the tag became 1 on every platform; the knobs of the next section on the A069P; attachment memory, which these profiles' ungranted transient attachments leave undefined; any surface. On the Pixel 5 only the bars, the launch probe, the generated frames (103 frames, 90 served, each served frame's bytes the reference's) and the command-buffer count were read.
+Not read on either phone, and so given no outcome here: the adapter identity test since the tag became 1 on every platform; attachment memory, which these profiles' ungranted transient attachments leave undefined; any surface. On the Pixel 5 only the bars, the launch probe, the generated frames (103 frames, 90 served, each served frame's bytes the reference's) and the command-buffer count were read.
 
 ### The reference's indirect draws
 
@@ -253,7 +367,7 @@ Each command reads the one connected phone, or the one `ANDROID_SERIAL` names, a
 
 `bars` bakes fresh 24-pipeline variants and pins each manifest into its matching executable, `examples/reading`. It checks the recorded quad counts on both executors, reads unstripped ELF symbols with the NDK tools, and then takes each reading in a process of its own: `cold`, `wgpu` and `warm` launches, the submission counts, and the paired frames. Which executor launches first alternates. A launch row is the load before and after and the time to 24 `PipelineReady` replies and the commit. The time this executor spends registering its shader modules, which is outside that interval, is printed beside it. A cold launch saves the pipeline cache, and the warm launch after it loads that file. A warm launch whose pipelines did not all come from the cache whole is no reading: the process says why (the driver's count, or a device below Vulkan 1.3 that offers no `VK_EXT_pipeline_creation_feedback`) and exits 78, and the row stays unread. Frame times use the submitting thread’s CPU clock and elapsed clock. Load and thermal-service checks run outside the timed blocks. A sample reaching moderate thermal status is discarded with exit 77 and taken again after the phone cools. A launch's load is read before the driver is given any of the fixture's shaders, so a launch that is not started is taken again as it is. A cold or reference launch discarded after its pipelines compiled exits 79: the system's shader cache has seen that variant. The script therefore holds a variant's launch rows until its three launches have all been taken and prints them only then; on 79 it drops the rows the variant gave, bakes the variant afresh (a bake folds the nanosecond it starts and the pipeline's number into the function every entry calls), carries it with its pinned executable and takes its three launches again, so the record has one row for each launch. A warm launch that exits 78 is no discard: its variant's other rows are printed and the script returns failure. Both repeats are bounded, and the script stops by the limit's name: a launch discarded for load or temperature more than five times is `its retake limit` (exit 75), and a variant baked afresh three times and discarded again is `its rebake limit` (exit 76). A fresh bake removes no saved cache: the variant's cold launch writes it whole, through the directory the reading checks, before its warm launch reads it. Before each reading the script waits for the phone to cool to thermal status 0 or 1, 30 seconds at a time and for at most ten minutes; a phone still hot then is `its cooling limit` (exit 74), met between readings, with nothing of the run left on the phone. `gpu/vulkan/android-reading dry [status...] [thermal status...]` walks the launches on any host with nothing built or run, each reading exiting with the next status given, and each thermal check reading the next status given after the word `thermal`: `dry 0 79` shows the dropped rows, `dry 79 79 79 79` the rebake limit, `dry 77 77 77 77 77 77` the retake limit, and `dry thermal` with 21 words `2` the cooling limit.
 
-`launch` is the cold launch's probe, and needs nothing but the script. It makes the same pipeline in every round and the same fixture variants under every knob, so it reads pipelines made in a fresh process, not a cold launch (LLP 1187 §3), whose source the system's shader cache has never seen. With one phone connected, `gpu/vulkan/android-reading launch` takes under two minutes of the phone. It makes the pipeline `EXACT_VULKAN_PROBE` names (`p0` unless set) once in a process of its own for each knob below and once on the reference, three rounds of each, and prints `p0 <knob>: pipeline made in … ms` and the time inside the native pipeline calls, which for a batch is summed over its threads (`p0 shipped` is this executor as it ships, `p0 reference` the reference). It then times the launch fixture's first frame, three processes each, as it ships and under the knobs `cache`, `rendering` and `all`. With `EXACT_VULKAN_REFERENCE_WORDS` set it also makes the probe pipeline from the modules the reference generated for the same source:
+`launch` is the cold launch's probe, and needs nothing but the script. It makes the same pipeline in every round and the same fixture variants under every knob, so it reads pipelines made in a fresh process, not a cold launch (LLP 1187 §3), whose source the system's shader cache has never seen. With one phone connected, `gpu/vulkan/android-reading launch` takes about five and a half minutes of the phone, in 120 processes. It makes the pipeline `EXACT_VULKAN_PROBE` names (`p0` unless set) once in a process of its own for each knob below and once on the reference, three rounds of each, and prints `p0 <knob>: pipeline made in … ms` and the time inside the native pipeline calls, which for a batch is summed over its threads (`p0 shipped` is this executor as it ships, `p0 reference` the reference). It then times the launch fixture's first frame, three processes each, as it ships and under the knobs `cache`, `rendering` and `all`. It then reads where the native call runs (below): the pipeline as it ships, under `inline` and under `1`, three rounds, and each of the three launch fixtures as it ships, under each of the nine thread settings and on the reference. Last, in 33 processes that take about a minute and a half, it reads [what a first call pays for](#what-a-first-call-pays-for): the pipeline under `modules`, under `layout`, under `warm` and under all three, then the reference's first pipeline and a second timed apart in one process and the same two on this executor, three rounds of each (18 processes); and each of the three launch fixtures under `inline` with `modules`, with `layout` and with `warm`, and under `8,kept,warm` and `4,kept,warm` (15). With `EXACT_VULKAN_REFERENCE_WORDS` set it also makes the probe pipeline from the modules the reference generated for the same source:
 
 ```sh
 # On Linux with the pinned driver, which writes each module it is handed:
@@ -265,7 +379,7 @@ EXACT_VULKAN_PROBE=p0 EXACT_VULKAN_REFERENCE_WORDS=spirv-2.spirv,spirv-3.spirv g
 
 #### What the driver is handed
 
-Every difference between the two executors in what the driver is handed for `p0` on a Vulkan 1.3 device. This executor's side is its own structures as `EXACT_VULKAN_PROBE_LOG=1` prints them on the Linux software driver; the reference's is its source (wgpu-hal 30.0.2). A knob is a word of `EXACT_VULKAN_PROBE_MATCH` (comma-separated, or `all`), which only `corpus::probe` reads: it makes this executor match the reference in that one respect, on a device the probe opens for itself. No product path reads it.
+Every difference between the two executors in what the driver is handed for `p0` on a Vulkan 1.3 device. This executor's side is its own structures as `EXACT_VULKAN_PROBE_LOG=1` prints them on the Linux software driver; the reference's is its source (wgpu-hal 30.0.2). A knob is a word of `EXACT_VULKAN_PROBE_MATCH` (comma-separated; `all` is the first eight, the creation settings the phones read under that name, and `modules` and `layout` are named beside it), which only `corpus::probe` reads: it makes this executor match the reference in that one respect, on a device the probe opens for itself. No product path reads it.
 
 | Field | This executor | The reference | Knob |
 | --- | --- | --- | --- |
@@ -273,8 +387,8 @@ Every difference between the two executors in what the driver is handed for `p0`
 | Device extensions | `VK_KHR_maintenance5`, `VK_EXT_robustness2` | `VK_EXT_robustness2` and, where present, the swapchain, memory and other extensions its features need; never maintenance5 or dynamic rendering | `maintenance5` |
 | Core features | `robustBufferAccess`, `independentBlend`, `drawIndirectFirstInstance`, `fullDrawIndexUint32` | `robustBufferAccess`, `independentBlend`, `drawIndirectFirstInstance`, and `sampleRateShading`, `imageCubeArray`, `multiDrawIndirect`, `samplerAnisotropy`, `fragmentStoresAndAtomics`; not `fullDrawIndexUint32` | `features` |
 | Chained features | `dynamicRendering`, `synchronization2`, `timelineSemaphore`, `maintenance5`, `robustBufferAccess2` | `timelineSemaphore`, `robustBufferAccess2`, `robustImageAccess`, `robustImageAccess2`, `subgroupSizeControl`, `shaderZeroInitializeWorkgroupMemory`, `shaderIntegerDotProduct`; neither executor asks for `nullDescriptor` or pipeline robustness | `rendering`, `barriers`, `maintenance5`, `features` |
-| Shader modules | one for each baked entry, made at registration and kept (318 and 130 words) | one for each stage of each pipeline, generated and made at pipeline creation and destroyed after it; flags and chain empty in both | none: the probe's reference-words reading |
-| Set layout | the shader's binding numbers, nothing chained, after `vkGetDescriptorSetLayoutSupport` | bindings renumbered densely, binding flags chained and all zero | none |
+| Shader modules | one for each baked entry, made at registration and kept (318 and 130 words) | one for each stage of each pipeline, generated and made at pipeline creation and destroyed after it; flags and chain empty in both | `modules`, and the probe's reference-words reading |
+| Set layout | the shader's binding numbers, nothing chained, after `vkGetDescriptorSetLayoutSupport` | bindings renumbered densely, binding flags chained and all zero, no support query | `layout` |
 | Pipeline layout | one set layout, no push-constant range | the same | |
 | Pipeline `pNext` and pass | `VkPipelineRenderingCreateInfo`, no render pass; `VkPipelineCreationFeedbackCreateInfo` | nothing chained; a compatible render pass | `rendering`, `feedback` |
 | Dynamic state | viewport and scissor, and the blend constants only when a target reads them | viewport, scissor, blend constants and stencil reference, always | `states` |
@@ -282,7 +396,53 @@ Every difference between the two executors in what the driver is handed for `p0`
 | Pipeline cache argument | the device's cache | none | `cache` |
 | Flags, stages, vertex input, assembly, raster, depth, blend | flags zero; equal for `p0` | the same; one pipeline for each native call in both | |
 
-Below Vulkan 1.3 this executor also enables `VK_EXT_pipeline_creation_feedback` where the device offers it, which the reference does not, and chains the same feedback record; `feedback` removes both. Nothing in the table is work requested that nothing uses: creation feedback is how a warm launch is read, `fullDrawIndexUint32` is what serves 32-bit indices over their whole range, `maintenance5` with robustness2 is the sized robust index fetch an indexed indirect draw needs, and the cache argument is the launch's cache. On the software driver `p0` reads 0.6 to 1.3 ms under every knob and 1.7 to 3.2 ms on the reference, and the launch fixture 5.9 to 7.3 ms under each of its four, which says only that each knob runs; a phone decides which matters. On the Pixel 5 (above) only `cache` moved the pipeline's median, in a fresh process and not in a cold launch, and the cache argument is the launch's cache, so that reading changes nothing of the product's pipeline creation. The four knobs that change nothing on its profile are unread: the A069P, whose profile has what they remove, has read no knob.
+Below Vulkan 1.3 this executor also enables `VK_EXT_pipeline_creation_feedback` where the device offers it, which the reference does not, and chains the same feedback record; `feedback` removes both. Nothing in the table is work requested that nothing uses: creation feedback is how a warm launch is read, `fullDrawIndexUint32` is what serves 32-bit indices over their whole range, `maintenance5` with robustness2 is the sized robust index fetch an indexed indirect draw needs, and the cache argument is the launch's cache. On the software driver `p0` reads 0.6 to 1.3 ms under every knob and 1.7 to 3.2 ms on the reference, and the launch fixture 5.9 to 7.3 ms under each of its four, which says only that each knob runs; a phone decides which matters. On the Pixel 5 (above) only `cache` moved the pipeline's median, in a fresh process and not in a cold launch, and the cache argument is the launch's cache, so that reading changes nothing of the product's pipeline creation. The A069P's profile has what the four knobs that change nothing on the Pixel 5 remove, and it has read every knob since (the tables above): `p0` takes 12.421 to 16.163 ms by the median under each, 15.450 ms as shipped and 6.557 ms on the reference, so no knob closes that distance.
+
+#### Where the native call runs
+
+As it ships, the executor makes the first pipeline of each batch of eight on the thread that asked for it and each other on a thread made for that call (`finish_pipelines` in `src/resources.rs`), so a lone pipeline such as `p0` is made on the asking thread, as the reference makes every pipeline, and a launch of 24 makes 21 threads and has up to eight calls in flight. `EXACT_VULKAN_PROBE_THREADS`, which only `corpus::probe` reads, has the calls run elsewhere and changes nothing else. No product path reads it.
+
+| Setting | Where each native call runs | Threads made for 24 pipelines |
+| --- | --- | --- |
+| unset | as shipped: batches of eight, the first on the asking thread and seven on threads made for them | 21 |
+| `inline` | on the asking thread, one after another | 0 |
+| `1`, `2`, `4`, `8` | each batch of eight in waves of that many, every call on a thread made for it | 24 |
+| `1,kept` to `8,kept` | that many threads made once for the frame's run of pipelines, which is then one batch; each thread makes every pipeline that falls to it | the number |
+| `warm`, alone or last after any of those | the same place; the asking thread, and each kept thread, first makes and destroys one small pipeline of no fixture | the same |
+
+Under `8` a batch differs from the shipped one only in its first call, which is on a made thread too. Each native call prints one tab-separated `call` row and each timed submission one `submit` row for its own thread, on the reference as well:
+
+| `call` | reading | place in the order they returned | ms | thread | thread had made a pipeline | processor at start | at return | capacity at start | at return | device's largest | in flight at start |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `call` | `launch 2,kept` | 1 | 0.459 | `t1` | `first` | 91 | 91 | - | - | - | 1 |
+| `call` | `launch 2,kept` | 2 | 0.356 | `t1` | `again` | 91 | 91 | - | - | - | 2 |
+| `call` | `p0 shipped` | 1 | 0.402 | `caller` | `first` | 95 | 95 | - | - | - | 1 |
+| `submit` | `launch reference` | | 40.055 | | | 95 | 95 | - | - | - | |
+
+`caller` is the asking thread and `t1` on are made threads in the order they first returned. The processor is `sched_getcpu` just outside the timed call, and a capacity is `/sys/devices/system/cpu/cpuN/cpu_capacity`, `-` where the system gives none, as on the x86-64 host of the rows above. `corpus::probe::threads` holds the settings to this on any driver: under each of the nine a 24-pipeline frame's replies and pixels are the shipped launch's and its cache report equal, `inline` makes no thread, a number never has one call more in flight than it says though each call waits 5 ms for one, and four seeds are refused. On the software driver the launch fixture reads, over two runs of three fixtures in the development build (elapsed, then summed over the calls): 5.7 to 9.5 and 22.1 to 37.6 ms as shipped, 8.6 to 13.9 and 7.9 to 12.5 under `inline`, 12.4 to 27.7 and 9.3 to 20.4 under `1`, 6.0 to 10.0 and 24.7 to 38.9 under `8`, 4.5 to 9.6 and 13.2 to 28.4 under `4,kept`, and 40.1 to 73.0 ms on the reference, with 24 pipelines made and none reported from the cache in all 60 launches. The second run, on a busier host, read about half as long again. That says each setting runs, on a shared host; a phone decides what the settings mean.
+
+#### What a first call pays for
+
+On the Adreno 722 the reference makes its first pipeline in 5.494 to 7.040 ms where this executor's first call on the same kind of thread takes 13.235 ms, and no knob of the eight closes that. Three more words each take away one thing that is still unlike, and two readings make the reference's own first call a number. Every one is read by `corpus::probe` alone, is unset by default, and is named in the `call` and `submit` rows of its reading (`p0 modules`, `launch inline,warm`).
+
+| Word | In | What it changes |
+| --- | --- | --- |
+| `modules` | `EXACT_VULKAN_PROBE_MATCH` | each stage's shader module is made afresh at its pipeline's creation, on the thread that makes the pipeline, and destroyed after it, in place of the module made once at registration, which is still made. The executor makes a module on the thread that owns the device and on no other, so the word is refused where a pipeline falls to another thread: it is read with `inline`, or for one pipeline alone |
+| `layout` | `EXACT_VULKAN_PROBE_MATCH` | a set layout is made with `VkDescriptorSetLayoutBindingFlagsCreateInfo` chained, every flag zero (from Vulkan 1.2, where the structure is core), and with no `vkGetDescriptorSetLayoutSupport` before it. It renumbers nothing: a baked shader keeps its binding numbers, `p0` has binding 0 alone and the launch fixture has no set, so their bindings are dense already, and a layout whose bindings are not is refused. For the launch fixture the word therefore changes nothing |
+| `warm` | `EXACT_VULKAN_PROBE_THREADS`, alone or last | before the timed submission the asking thread makes and destroys one small pipeline that is none of the fixture's (two modules of its own, no set, one colour target, no pipeline cache), so no call of the frame is the thread's first. With `N,kept` each kept thread does the same before it makes any of the frame's pipelines, and none begins them until all have. Threads made for one call each cannot be warmed, so with a number alone, or unset, only the asking thread warms |
+
+A warming call is a `call` row of the kind `warm`, numbered apart, and the frame's calls on that thread then read `again`. It is outside the time summed over the frame's calls, and the warming calls' own sum is printed beside it. Kept threads are made inside the submission, so their starting and warming is inside it too: the time from the batch's start until the last has warmed is taken out of the submission's time and printed beside it. Under `N,kept,warm` the submission's time therefore leaves out making the threads, which `N,kept` includes.
+
+`corpus::probe::probe_first_and_second_on_the_reference` makes two unlike pipelines on one reference device, each in a timed submission of its own: the probe `EXACT_VULKAN_PROBE` names, then the first probe of another shader (`p1` after `p0`). Its `submit` rows are `p0 reference first` and `p1 reference second`. `probe_first_and_second_on_this_executor` makes the same two here, with a `call` row for each under `p0+p1`.
+
+What the reference's source shows it does before its first render pipeline that this executor does not (wgpu-core and wgpu-hal 30.0.2):
+
+- **It has already made two pipelines on that thread.** Its device creation makes the two compute pipelines of its indirect-call validation, each from a module made there (`indirect_validation::Dispatch::new` and `Draw::new`, from `Device::new`), wherever the adapter has indirect execution, compute shaders and two storage buffers a stage, in every build (`InstanceFlags::from_build_config` keeps `VALIDATION_INDIRECT_CALL` in release). These are the compute passes of [the reference's indirect draws](#the-references-indirect-draws). So the reference's first render pipeline is its thread's third pipeline, made outside any timed interval of the probe, and this executor's is its thread's first. `warm` is the word for this difference; it warms with a render pipeline, because the executor has no compute pipeline to make.
+- It translates each stage to SPIR-V and makes the stage's module inside its pipeline creation, and destroys the module after the native call (`compile_stage`, `create_render_pipeline`): `modules`.
+- It makes its compatible render pass inside the first pipeline creation that needs it (`make_render_pass`), where this executor's legacy profile makes the pass while it prepares the pipeline, on the same thread, and its core profile makes none: `rendering` covers the pass itself, and no word moves when it is made.
+- It makes each set layout as `layout` does, and at device creation an empty set layout, a 512 KiB zero buffer and a small uniform buffer, none of which touches a shader. No word is added for those.
+
+Nothing here has been read on a phone. On the software driver every word runs and changes nothing but what it says: `corpus::probe::threads::a_word_changes_only_what_it_says` holds each word, and all of them, to the shipped launch's replies, pixels and cache report (24 made, as shipped), to the 48 modules `modules` makes afresh for 24 pipelines of two stages and none without it, to the 2 set layouts `layout` makes unqueried and none without it, and to one warming call for each warmed thread, before any of the frame's on that thread, with 24 pipelines left on the device: 1 under `warm` and `inline,warm`, 5 under `4,kept,warm`, 9 under `8,kept,warm`. Five seeds are refused: a launch from its registered modules, one with queried layouts, a cold asking thread, cold kept threads, and `modules` with a pipeline off the asking thread. There, in the development build over three rounds, `p0` reads 0.589 to 0.746 ms as shipped, 0.576 to 0.782 under `modules`, 0.568 to 0.584 under `layout`, 0.410 to 0.546 under `warm` and 0.424 to 0.599 under all three; the reference's first pipeline 1.587 to 2.127 ms and its second 1.083 to 1.424, and this executor's 0.548 to 0.686 and 0.299 to 0.395; and the launch fixture 8.660 to 11.166 ms under `inline`, 8.761 to 9.225 with `modules`, 8.458 to 12.432 with `layout`, 8.246 to 8.501 with `warm`, 4.869 to 5.733 under `8,kept`, 3.850 to 4.571 under `8,kept,warm` and 4.286 to 4.696 under `4,kept,warm`, with 24 pipelines made in all 21 launches. That says each word runs; a phone decides what a first call pays for.
 
 `buffers` requires the pinned Rust toolchain’s LLVM tools. It uses a separate coverage build to count calls to the Vulkan command encoder in wgpu-hal. Each of three fresh pairs runs the same setup, one frame of the chosen kind and the same drains, first with zero extra frames and then with 600. Subtracting the control removes the setup, drain and teardown calls. This build supplies no timing samples. On both phones and on the Linux software driver the build and subtraction give the reference three native command buffers for each draw frame, two for each upload or readback frame and none for an empty or shared-presentation frame, where this executor records one for each frame of every kind but the empty one:
 

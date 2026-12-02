@@ -41,4 +41,4 @@ exact-gpu-device = { path = "../device" }
 raw-window-handle = "0.6"
 
 [target.'cfg(any(target_os = "android", target_os = "linux"))'.dev-dependencies]
-rustix = { version = "1", features = ["fs", "process", "time"] }
+rustix = { version = "1", features = ["fs", "process", "thread", "time"] }

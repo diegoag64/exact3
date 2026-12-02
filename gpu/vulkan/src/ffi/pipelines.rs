@@ -1,7 +1,7 @@
 //! Pipeline creation from several threads, and the pipeline cache's bytes.
 use super::*;
 #[cfg(test)]
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 
 /// Creates pipelines from any thread. A device takes concurrent pipeline creation, and so
 /// does a pipeline cache made without the externally-synchronized flag.
@@ -15,6 +15,77 @@ pub(crate) struct Compiler<'a> {
     first: &'a AtomicBool,
     #[cfg(test)]
     nanos: &'a AtomicU64,
+    #[cfg(test)]
+    calls: &'a Calls,
+    /// A probe's warming call: none of the frame's, and outside its summed time.
+    #[cfg(test)]
+    warm: bool,
+}
+
+/// One native pipeline call, as a probe prints it.
+#[cfg(test)]
+#[cfg_attr(not(feature = "corpus"), allow(dead_code))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Call {
+    pub thread: std::thread::ThreadId,
+    pub nanos: u64,
+    /// The processor the thread was on as the call began and as it returned, where the
+    /// system says.
+    pub cpus: Option<(usize, usize)>,
+    /// The native calls in flight as this one began, itself among them.
+    pub beside: usize,
+    /// A probe's warming call, which made none of the frame's pipelines.
+    pub warm: bool,
+}
+
+/// A device's native pipeline calls, in the order they returned, counted on every thread.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct Calls {
+    flying: AtomicUsize,
+    /// A call that has begun waits for this many in flight, at most this many milliseconds,
+    /// before it is made: a test's hold, which shows how many a setting lets meet.
+    pub meet: (AtomicUsize, AtomicU64),
+    pub made: std::sync::Mutex<Vec<Call>>,
+}
+
+/// The processor the calling thread is on.
+#[cfg(test)]
+pub(crate) fn cpu() -> Option<usize> {
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    return Some(rustix::thread::sched_getcpu());
+    #[cfg(not(any(target_os = "android", target_os = "linux")))]
+    None
+}
+
+#[cfg(test)]
+impl Calls {
+    /// Counts a call in flight, and says how many are and where its thread is.
+    fn begin(&self) -> (usize, Option<usize>) {
+        let beside = self.flying.fetch_add(1, Ordering::AcqRel) + 1;
+        let meet = self.meet.0.load(Ordering::Relaxed);
+        // A reading holds nothing, and reads no clock here.
+        if meet > 0 {
+            let wait = std::time::Duration::from_millis(self.meet.1.load(Ordering::Relaxed));
+            let until = std::time::Instant::now() + wait;
+            while self.flying.load(Ordering::Acquire) < meet && std::time::Instant::now() < until {
+                std::thread::yield_now();
+            }
+        }
+        (beside, cpu())
+    }
+
+    fn end(&self, (beside, from): (usize, Option<usize>), nanos: u64, warm: bool) {
+        let call = Call {
+            thread: std::thread::current().id(),
+            nanos,
+            cpus: from.zip(cpu()),
+            beside,
+            warm,
+        };
+        self.flying.fetch_sub(1, Ordering::AcqRel);
+        self.made.lock().unwrap().push(call);
+    }
 }
 
 /// The order a test holds two compilations of one batch to, whatever threads they run on.
@@ -81,6 +152,8 @@ pub(crate) struct Dealt {
 impl<'a> Compiler<'a> {
     pub fn create(&self, info: vk::GraphicsPipelineCreateInfo<'_>) -> Result<Made<'a>> {
         #[cfg(test)]
+        let began = self.calls.begin();
+        #[cfg(test)]
         let started = std::time::Instant::now();
         // SAFETY: Checked pipeline layout, formats and shader entries belong to this device,
         // which the borrow keeps alive.
@@ -99,12 +172,27 @@ impl<'a> Compiler<'a> {
             }
         };
         #[cfg(test)]
+        let nanos = started.elapsed().as_nanos() as u64;
+        #[cfg(test)]
         self.nanos
-            .fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            .fetch_add(if self.warm { 0 } else { nanos }, Ordering::Relaxed);
+        #[cfg(test)]
+        self.calls.end(began, nanos, self.warm);
         let raw = raw?;
         #[cfg(test)]
         self.live.fetch_add(1, Ordering::Relaxed);
         Ok(Made { raw, by: *self })
+    }
+
+    /// The compiler of a probe's warming calls: each is made with no pipeline cache, so the
+    /// device's cache holds nothing of it, and is counted apart from the frame's calls.
+    #[cfg(all(test, feature = "corpus"))]
+    pub fn warming(self) -> Self {
+        Self {
+            cache: vk::PipelineCache::null(),
+            warm: true,
+            ..self
+        }
     }
 
     /// Holds a compilation to its dealt turn: the second waits here until the first returns.
@@ -141,6 +229,10 @@ impl Context {
             },
             #[cfg(test)]
             nanos: &self.pipeline_nanos,
+            #[cfg(test)]
+            calls: &self.pipeline_calls,
+            #[cfg(test)]
+            warm: false,
         }
     }
 
@@ -194,6 +286,21 @@ impl Context {
     #[cfg(all(test, feature = "corpus"))]
     pub fn pipeline_call_ms(&self) -> f64 {
         self.pipeline_nanos.load(Ordering::Relaxed) as f64 / 1e6
+    }
+
+    /// Each native pipeline call this device has made, in the order they returned.
+    #[cfg(all(test, feature = "corpus"))]
+    pub fn pipeline_calls(&self) -> Vec<Call> {
+        self.pipeline_calls.made.lock().unwrap().clone()
+    }
+
+    /// Holds each native pipeline call that has begun until `count` are in flight, for at
+    /// most `wait`.
+    #[cfg(all(test, feature = "corpus"))]
+    pub fn meet_pipeline_calls(&self, count: usize, wait: std::time::Duration) {
+        self.pipeline_calls.meet.0.store(count, Ordering::Relaxed);
+        let wait = wait.as_millis() as u64;
+        self.pipeline_calls.meet.1.store(wait, Ordering::Relaxed);
     }
 
     /// The cache's bytes, which begin with the driver's header; or, where they are more than
