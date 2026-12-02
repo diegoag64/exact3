@@ -8,6 +8,8 @@ pub(crate) struct Allocation {
     pub(crate) bytes: isize,
     /// The most `bytes` has been.
     pub(crate) peak: isize,
+    /// The longest block allocated.
+    pub(crate) largest: usize,
 }
 
 thread_local! {
@@ -20,6 +22,7 @@ fn change(old: usize, new: usize) {
             count.calls += usize::from(new > 0 && new >= minimum);
             count.bytes += new as isize - old as isize;
             count.peak = count.peak.max(count.bytes);
+            count.largest = count.largest.max(new);
             active.set(Some((minimum, count)));
         }
     });

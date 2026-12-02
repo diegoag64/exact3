@@ -56,6 +56,9 @@ thread_local! {
 }
 
 #[cfg(feature = "observe")]
+pub use values::write_apart_at;
+
+#[cfg(feature = "observe")]
 pub fn take_read_work() -> (usize, [usize; 3]) {
     (
         TABLE_WORK.replace(0),
@@ -167,6 +170,14 @@ pub trait RunFiles {
     /// Holds a run file for a cache hit. If its descriptor closed, the host checks the
     /// file's identity on reopening, as it does on a positioned read.
     fn check_run(&mut self, file: FileNumber) -> Result<(), exact_store_files::Refusal>;
+    /// Reads a run file's bytes from `at` into each of `outs` in turn, as one positioned read
+    /// of their total length would, in one vectored read where the host has it.
+    fn read_into(
+        &mut self,
+        file: FileNumber,
+        at: u64,
+        outs: &mut [&mut [u8]],
+    ) -> Result<(), exact_store_files::Refusal>;
     /// Asks the system to read each extent, a run file, an offset and a length, ahead of
     /// the reads of it that follow. A host without advice does nothing, and a failed
     /// hint leaves the following read to establish whether the file is usable.
@@ -330,9 +341,9 @@ pub struct Counts {
     pub written: [u64; 6],
     /// Parts written, and parts moved.
     pub parts: [u64; 2],
-    /// Table pages read, parts opened for reading (three reads each), values read apart,
-    /// through an open part's window the index pages and row blocks read from the files,
-    /// and those the block cache served.
+    /// Table pages read, parts opened for reading (three reads each, two for a query),
+    /// values read apart, through an open part's window the index pages and row blocks read
+    /// from the files, and those the block cache served.
     pub reads: [u64; 6],
     pub table_visits: u64,
     pub table_peak: usize,
@@ -514,6 +525,29 @@ pub enum Seed {
     UnboundedBlocks,
     /// A range or a gather reads its values apart before it advises them.
     ReadsBeforeAdvising,
+    /// A window reads each value apart with a positioned read of its own.
+    ValuesReadAlone,
+    /// A range's windows keep the first window's bounds.
+    FixedWindows,
+    /// A query opens a part with its footer and root page read apart.
+    FooterAndRootApart,
+    /// A range joins only the reads of values that lie end to end.
+    NoGaps,
+    /// A range's window joins reads across gaps without charging them against its bytes.
+    GapsUncharged,
+    /// A range or a gather reads each value of a joined read the host refused alone.
+    RetriesRefused,
+    /// A range or a gather takes the values of a joined read that read short as read.
+    TrustsShort,
+    /// A range advises a window that holds one value apart.
+    AdvisesLoneValue,
+    /// A range's window holds keys without bound by its bytes.
+    UnboundedKeys,
+    /// A gather compares a window's values in the order its runs found them.
+    WindowOrder,
+    /// A gather answers a value alone that reads short at its read, before the requests
+    /// before it.
+    ShortAtOnce,
     /// A refused read leaves the blocks it read in the block cache.
     KeepsRefusedBlocks,
     /// A read returns a value without comparing its checksum.

@@ -98,3 +98,5 @@ fn native_next_races_in_processes() {
 }
 
 mod sqlite_sync;
+
+mod joined_memory;

@@ -1,4 +1,4 @@
-pub(super) use super::handles::{opened, Descriptor};
+pub(super) use super::handles::{opened, read_vectored_at, Descriptor};
 use super::log::{Log, Seg};
 use super::*;
 use std::os::unix::fs::MetadataExt;
@@ -1011,12 +1011,50 @@ impl Volume {
         }
     }
 
+    /// Reads run file `n`'s bytes from `at` into each of `outs` in turn, as one positioned
+    /// read of their total length would, with one vectored read where they fit in one.
+    pub(crate) fn read_into(
+        &mut self,
+        n: u32,
+        at: u64,
+        outs: &mut [&mut [u8]],
+    ) -> Result<(), FileError> {
+        let total = outs.iter().map(|out| out.len() as u64).sum::<u64>();
+        #[cfg(any(test, feature = "observe"))]
+        {
+            self.names.io.read_calls += 1;
+            self.names.io.read_bytes += total;
+            if let Some(calls) = &mut self.names.calls {
+                calls.extents.push((false, n, at, total));
+            }
+        }
+        self.hold(n).map_err(file_error)?;
+        let e = self.files.get(&n).ok_or(FileError::NotFound)?;
+        if let Contents::Log(_) = e.contents {
+            return Err(FileError::NotFound);
+        }
+        self.names.read(&e.path).map_err(recorded)?;
+        let file = opened(&e.file, &e.path).map_err(file_error)?;
+        read_vectored_at(file, outs, at).map_err(file_error)?;
+        names::tally(&e.path, names::Op::Read(total as usize));
+        Ok(())
+    }
+
     /// Begins recording the run files' reads and advice, or ends it and answers them.
     #[cfg(any(test, feature = "observe"))]
     pub(crate) fn record_reads(&mut self, on: bool) -> crate::ReadTrace {
         let calls = self.names.calls.take().unwrap_or_default();
         self.names.calls = on.then(crate::ReadTrace::default);
         calls
+    }
+}
+
+/// A failure the file layer recorded for an operation is the host's, or a denial under its
+/// own name: a recorded end of file is not a file shorter than its published end.
+fn recorded(error: io::Error) -> FileError {
+    match error.kind() {
+        io::ErrorKind::PermissionDenied => file_error(error),
+        _ => FileError::Host(error.to_string()),
     }
 }
 
@@ -1059,7 +1097,7 @@ impl FileLayer for Volume {
             match &e.contents {
                 Contents::Log(_) => return Err(FileError::NotFound),
                 _ => {
-                    self.names.read(&e.path).map_err(file_error)?;
+                    self.names.read(&e.path).map_err(recorded)?;
                     let file = opened(&e.file, &e.path).map_err(file_error)?;
                     file.read_exact_at(out, at as u64).map_err(file_error)?;
                     names::tally(&e.path, names::Op::Read(out.len()));

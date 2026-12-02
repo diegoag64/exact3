@@ -671,6 +671,17 @@ impl exact_store_web::native::runs::RunFiles for Disk {
             Self::Two(v) => v.borrow_mut().check_run(file),
         }
     }
+    fn read_into(
+        &mut self,
+        file: FileNumber,
+        at: u64,
+        outs: &mut [&mut [u8]],
+    ) -> Result<(), FileError> {
+        match self {
+            Self::One(_) => Err(FileError::Host("format 1 lists no parts".into())),
+            Self::Two(v) => v.borrow_mut().read_into(file, at, outs),
+        }
+    }
     fn advise(&mut self, extents: &[(FileNumber, u64, u64)]) -> Result<(), FileError> {
         if let Self::Two(v) = self {
             v.borrow_mut().advise(extents);

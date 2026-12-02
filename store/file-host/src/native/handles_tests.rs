@@ -596,12 +596,13 @@ fn advice_failure_leaves_range_and_gather_readable() {
         })
         .expect("advice must not refuse a range");
         assert_eq!(range, expected);
-        assert_eq!(h.take_io().advised, 2);
+        // The two values lie end to end in one value file: one extent.
+        assert_eq!(h.take_io().advised, 1);
 
         let keys = [&[1][..], &[2][..]];
         let gathered = h.get_many(&keys).expect("advice must not refuse a gather");
         assert_eq!(gathered, expected.map(|(_, v)| Some(v)));
-        assert_eq!(h.take_io().advised, 2);
+        assert_eq!(h.take_io().advised, 1);
     }
 }
 
@@ -674,14 +675,15 @@ fn a_range_refuses_a_damaged_value_only_when_the_visitor_reaches_it() {
                 .count();
             println!("{rows} rows, stop {stop}, saw {seen:?}, {positioned} value reads, {reply:?}");
             assert_eq!(seen, [1]);
+            // The first window's two values lie end to end: one positioned read takes both,
+            // and the second's checksum is compared only when the visitor reaches it.
+            assert_eq!(positioned, 1);
             if stop {
                 assert_eq!(reply, Ok(()));
-                assert_eq!(positioned, 1);
             } else {
                 assert!(
                     matches!(reply, Err(Refusal::CannotRecover(message)) if message.contains("pointer's checksum"))
                 );
-                assert_eq!(positioned, 2);
             }
         }
     }
@@ -726,10 +728,14 @@ fn range_and_gather_bound_each_window_before_the_next_value() {
                 assert_eq!(expected.next(), None);
             }
             let trace = h.take_reads();
-            let advised: usize = trace.advice.iter().map(|&(extents, _)| extents).sum();
+            let advised: u64 = trace.advice.iter().map(|&(_, bytes)| bytes).sum();
+            // A range's window that holds one value reads it without advice: the 2 MiB value
+            // closes its window alone, and so does the first of 16 KiB, or the one of 1 KiB
+            // before a value too long to join it.
+            let alone = (2 << 20) + u64::from(count == 1 || small >= 16 << 10) * small as u64;
             assert_eq!(
                 advised,
-                usize::from(count) + 1,
+                u64::from(count) * small as u64 + (2 << 20) - u64::from(!gather) * alone,
                 "gather {gather}: missing advice"
             );
             for &(extents, bytes) in &trace.advice {
@@ -988,12 +994,142 @@ fn advice_accounts_for_singletons_across_the_query() {
         [(2, 2048)],
         "the two-run gather's advice: {gather:?}; ranges: {ranges:?}"
     );
+    // One flush wrote the 67 values end to end, so each window advises one extent: a range
+    // of more than 64 rows begins with a window of 16 KiB, then 32 KiB, then the rest.
     assert_eq!(
         ranges,
         [
             vec![],
-            vec![(2, 2048), (63, 63 * 1024)],
-            vec![(2, 2048), (64, 64 * 1024), (1, 1024)]
+            vec![(1, 16 * 1024), (1, 32 * 1024), (1, 17 * 1024)],
+            vec![(1, 16 * 1024), (1, 32 * 1024), (1, 19 * 1024)]
         ]
     );
+}
+
+/// The positioned reads of values apart a range of `count` values of 1,024 B, written end to
+/// end by one flush, makes: one for each window.
+fn value_reads_of_a_range(count: u16, seed: exact_store_web::native::runs::Seed) -> usize {
+    let options = Options {
+        freeze_bytes: 1,
+        ..Options::default()
+    };
+    let host = NativeDirectory::new(7, options).with_seed(seed);
+    let root = tempfile::tempdir().unwrap();
+    let mut h = host.create(root.path(), 11, 1).unwrap();
+    let put = |n: u16| Operation::Put(n.to_be_bytes().to_vec(), vec![n as u8; 1024]);
+    let batch = Batch::new((0..count).map(put)).unwrap();
+    h.commit(&batch, Durability::Strict).unwrap();
+    while h.maintain().unwrap() {}
+    let values: Vec<u32> = h.value_files().iter().map(|f| f.0).collect();
+    h.record_reads();
+    let mut seen = 0u16;
+    h.range(all(), &mut |key, value| {
+        assert_eq!(key, seen.to_be_bytes());
+        assert_eq!(value, [seen as u8; 1024]);
+        seen += 1;
+        true
+    })
+    .unwrap();
+    assert_eq!(seen, count);
+    let trace = h.take_reads();
+    let reads = trace.extents.iter();
+    reads
+        .filter(|&&(advice, n, at, _)| !advice && values.contains(&n) && at >= UNIT as u64)
+        .count()
+}
+
+#[test]
+fn a_range_reads_values_lying_end_to_end_together() {
+    use exact_store_web::native::runs::Seed;
+    // Windows of 16, 32 and then 19 rows.
+    assert_eq!(value_reads_of_a_range(67, Seed::None), 3);
+    // The seed: each value read with a positioned read of its own.
+    assert_eq!(value_reads_of_a_range(67, Seed::ValuesReadAlone), 67);
+}
+
+#[test]
+fn a_range_doubles_its_windows() {
+    use exact_store_web::native::runs::Seed;
+    // Windows of 16, 32, 64, 128 and then 60 rows.
+    assert_eq!(value_reads_of_a_range(300, Seed::None), 5);
+    // The seed: every window of 16 rows.
+    assert_eq!(value_reads_of_a_range(300, Seed::FixedWindows), 19);
+}
+
+/// The positioned reads of part files a get makes on a reopened store of one part: the
+/// part's header, its footer with its root page, and a block.
+fn part_reads_of_a_cold_get(seed: exact_store_web::native::runs::Seed) -> usize {
+    let options = Options {
+        freeze_bytes: 1,
+        ..Options::default()
+    };
+    let host = NativeDirectory::new(7, options).with_seed(seed);
+    let root = tempfile::tempdir().unwrap();
+    let mut h = host.create(root.path(), 11, 1).unwrap();
+    let batch = Batch::new((0..100u8).map(|n| Operation::Put(vec![n], vec![n; 100]))).unwrap();
+    h.commit(&batch, Durability::Strict).unwrap();
+    while h.maintain().unwrap() {}
+    host.close(h).unwrap();
+    let h = host.open(root.path(), 1).unwrap();
+    let parts: Vec<u32> = h.part_files().iter().map(|f| f.0).collect();
+    h.record_reads();
+    assert_eq!(h.get(&[7]).unwrap(), Some(vec![7; 100]));
+    let trace = h.take_reads();
+    let reads = trace.extents.iter();
+    reads
+        .filter(|&&(advice, n, _, _)| !advice && parts.contains(&n))
+        .count()
+}
+
+#[test]
+fn a_query_reads_a_parts_footer_and_root_page_together() {
+    use exact_store_web::native::runs::Seed;
+    let reads = part_reads_of_a_cold_get(Seed::None);
+    // The seed: the footer and the root page read apart.
+    let seeded = part_reads_of_a_cold_get(Seed::FooterAndRootApart);
+    assert_eq!((reads, seeded), (3, 4));
+}
+
+/// The positioned reads of values apart a range of the 32 even keys makes, of 64 values of
+/// 1,024 B written end to end by one flush whose odd keys are then deleted.
+fn value_reads_across_gaps(seed: exact_store_web::native::runs::Seed) -> usize {
+    let options = Options {
+        freeze_bytes: 1,
+        ..Options::default()
+    };
+    let host = NativeDirectory::new(7, options).with_seed(seed);
+    let root = tempfile::tempdir().unwrap();
+    let mut h = host.create(root.path(), 11, 1).unwrap();
+    let batch = Batch::new((0..64u8).map(|n| Operation::Put(vec![n], vec![n; 1024]))).unwrap();
+    h.commit(&batch, Durability::Strict).unwrap();
+    while h.maintain().unwrap() {}
+    let odd = (0..64u8).filter(|n| n % 2 == 1);
+    let batch = Batch::new(odd.map(|n| Operation::Delete(vec![n]))).unwrap();
+    h.commit(&batch, Durability::Strict).unwrap();
+    while h.maintain().unwrap() {}
+    let values: Vec<u32> = h.value_files().iter().map(|f| f.0).collect();
+    h.record_reads();
+    let mut seen = 0u8;
+    h.range(Range { limit: 32, ..all() }, &mut |key, value| {
+        assert_eq!(key, [2 * seen]);
+        assert_eq!(value, [2 * seen; 1024]);
+        seen += 1;
+        true
+    })
+    .unwrap();
+    assert_eq!(seen, 32);
+    let trace = h.take_reads();
+    let reads = trace.extents.iter();
+    reads
+        .filter(|&&(advice, n, at, _)| !advice && values.contains(&n) && at >= UNIT as u64)
+        .count()
+}
+
+#[test]
+fn a_range_joins_reads_across_small_gaps() {
+    use exact_store_web::native::runs::Seed;
+    // One read of the 32 values and the 31 deleted ones between them.
+    assert_eq!(value_reads_across_gaps(Seed::None), 1);
+    // The seed: only values that lie end to end are joined.
+    assert_eq!(value_reads_across_gaps(Seed::NoGaps), 32);
 }

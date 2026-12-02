@@ -353,3 +353,31 @@ impl Volume {
         2 + files as u64
     }
 }
+
+/// Fills each of `outs` in turn from `file`'s bytes at `at`, with one vectored positioned
+/// read where the system reads them whole; the end of the file before the last byte is an
+/// `UnexpectedEof`. A gather names at most 64 buffers, within every system's vector limit.
+pub(super) fn read_vectored_at(file: &File, outs: &mut [&mut [u8]], mut at: u64) -> io::Result<()> {
+    // The first buffer not yet filled, and the bytes of it already read.
+    let (mut first, mut done) = (0, 0);
+    while first < outs.len() {
+        let (head, tail) = outs[first..].split_at_mut(1);
+        let head = io::IoSliceMut::new(&mut head[0][done..]);
+        let mut slices: Vec<_> = std::iter::once(head)
+            .chain(tail.iter_mut().map(|out| io::IoSliceMut::new(out)))
+            .collect();
+        let read = match rustix::io::preadv(file, &mut slices, at) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(read) => read,
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(error) => return Err(error.into()),
+        };
+        at += read as u64;
+        done += read;
+        while first < outs.len() && done >= outs[first].len() {
+            done -= outs[first].len();
+            first += 1;
+        }
+    }
+    Ok(())
+}

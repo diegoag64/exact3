@@ -673,6 +673,10 @@ mod held_tests;
 #[cfg(test)]
 mod hold_tests;
 #[cfg(test)]
+mod joined_tests;
+#[cfg(test)]
+mod keys_tests;
+#[cfg(test)]
 mod laws_tests;
 #[cfg(test)]
 mod list_tests;

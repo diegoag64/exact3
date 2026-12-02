@@ -4,10 +4,10 @@
 //! run's parts in key order.
 #[cfg(test)]
 use crate::checks::Defect;
-use crate::format::{checksum_by, damage, file_error};
+use crate::format::{checksum_by, damage, file_error, UNIT};
 use crate::manifest::FORMAT_RUNS;
 use crate::rows::Rows;
-use crate::run::{Cursor, Run as Image, HELD, POINTED};
+use crate::run::{Cursor, Run as Image, BLOCK_BYTES, FOOTER, HELD, POINTED};
 use exact_store_api::{Bound, Range, Refusal, Value};
 use exact_store_files::{FileLayer, FileNumber, Refusal as FileRefusal};
 use std::cell::RefCell;
@@ -19,7 +19,10 @@ use super::super::parts::table::{
     groups, starting_part, Decoded, Pages, Ref, Sums, Table, Walk, PAGE,
 };
 use super::super::parts::Part;
-use super::values::{value_bytes, WINDOW_BYTES, WINDOW_ROWS};
+use super::values::{
+    value_bytes, EARLY_BYTES, EARLY_ROWS, FIRST_BYTES, RANGE_APART, RANGE_ROWS, WINDOW_BYTES,
+    WINDOW_ROWS,
+};
 use super::{Parts, Run};
 
 /// The bytes of index pages each opened part keeps, and the parts kept open.
@@ -122,6 +125,31 @@ pub(crate) struct Window<'a, F> {
     /// Whether a read goes through the store's block cache: a query's, not a job's.
     pub(crate) cached: bool,
     resident: Option<&'a [u8]>,
+    /// Whether a query opens the part: its footer is read with the 4 KiB units before it
+    /// that hold the root page, kept in `suffix` while the part is opened.
+    ahead: bool,
+    suffix: Option<(u64, Vec<u8>)>,
+}
+
+/// Where within a part at `offset` of `length` bytes its suffix begins: at the start of the
+/// 4 KiB unit holding the earliest its root page may begin, `BLOCK_BYTES` before the footer.
+fn suffix_from(offset: u64, length: u64) -> u64 {
+    let earliest = length.saturating_sub((FOOTER + BLOCK_BYTES) as u64);
+    ((offset + earliest) / UNIT * UNIT).max(offset) - offset
+}
+
+impl<F: FileLayer + super::RunFiles> Window<'_, F> {
+    /// The part's bytes from `suffix_from` to its end: one positioned read that opening the
+    /// part takes in place of two.
+    fn read_suffix(&mut self) -> Result<(), FileRefusal> {
+        let from = suffix_from(self.offset, self.length);
+        let mut bytes = vec![0; (self.length - from) as usize];
+        self.files.read(self.file, self.offset + from, &mut bytes)?;
+        let read = &self.parts.read;
+        read.set(read.get() + bytes.len() as u64);
+        self.suffix = Some((from, bytes));
+        Ok(())
+    }
 }
 
 impl<F: FileLayer + super::RunFiles> FileLayer for Window<'_, F> {
@@ -136,6 +164,17 @@ impl<F: FileLayer + super::RunFiles> FileLayer for Window<'_, F> {
         if let Some(bytes) = self.resident {
             out.copy_from_slice(&bytes[at as usize..at as usize + out.len()]);
             return Ok(());
+        }
+        let opening = self.index_at == 0 && self.ahead;
+        if opening && self.suffix.is_none() && at + out.len() as u64 == self.length {
+            self.read_suffix()?;
+        }
+        if let Some((from, bytes)) = self.suffix.as_ref().filter(|_| opening) {
+            let within = at.checked_sub(*from).map(|i| i as usize);
+            if let Some(held) = within.and_then(|i| bytes.get(i..i + out.len())) {
+                out.copy_from_slice(held);
+                return Ok(());
+            }
         }
         let place = (self.file, self.offset + at);
         let blocks = (self.cached && self.index_at != 0).then_some(&self.parts.blocks);
@@ -424,6 +463,14 @@ impl Parts {
         crate::run::LIFT
     }
 
+    /// Seeded: a query opens a part with the footer and the root page read apart.
+    fn suffix_off(&self) -> bool {
+        #[cfg(any(test, feature = "observe"))]
+        return self.seed == super::Seed::FooterAndRootApart;
+        #[cfg(not(any(test, feature = "observe")))]
+        false
+    }
+
     fn next_at_boundary(&self) -> bool {
         #[cfg(any(test, feature = "observe"))]
         return self.seed == super::Seed::NextAtBoundary;
@@ -437,7 +484,16 @@ impl Parts {
         files: &mut (impl FileLayer + super::RunFiles),
         part: &Part,
     ) -> Result<Rc<Image>, Refusal> {
-        self.open_from(files, part, None)
+        self.open_from(files, part, None, false)
+    }
+
+    /// As `open`, for a query: the footer and the root page are read together.
+    fn open_ahead(
+        &self,
+        files: &mut (impl FileLayer + super::RunFiles),
+        part: &Part,
+    ) -> Result<Rc<Image>, Refusal> {
+        self.open_from(files, part, None, true)
     }
 
     fn open_from(
@@ -445,15 +501,18 @@ impl Parts {
         files: &mut (impl FileLayer + super::RunFiles),
         part: &Part,
         resident: Option<&[u8]>,
+        ahead: bool,
     ) -> Result<Rc<Image>, Refusal> {
         let place = (part.file, part.offset);
         if let Some(run) = self.opened.borrow().get(&place) {
             return Ok(run.clone());
         }
         self.count_read(1);
+        let ahead = ahead && !self.suffix_off();
         self.check(files, part.file, Some(false))?;
         let mut window = window(files, part, self, None, false);
         window.resident = resident;
+        window.ahead = ahead;
         let file = crate::run::File {
             number: part.file,
             length: part.length.into(),
@@ -492,7 +551,7 @@ impl Parts {
             let Some(part) = self.find(files, at, key)? else {
                 continue;
             };
-            let run = self.open(files, &part)?;
+            let run = self.open_ahead(files, &part)?;
             let mut requests = [(key, 0)];
             let mut answer = [None];
             let mut read = window(files, &part, self, Some(&run), true);
@@ -525,7 +584,7 @@ impl Parts {
                 break;
             }
             let mut point = |files: &mut _, part: &Part, group: &mut [(&[u8], usize)]| {
-                let image = self.open(files, part)?;
+                let image = self.open_ahead(files, part)?;
                 let mut read = window(files, part, self, Some(&image), true);
                 read.points(&image, part.values != 0, group, answers)
             };
@@ -551,7 +610,7 @@ impl Parts {
                 if !pending.is_empty() {
                     multiple = true;
                     if pending.len() == WINDOW_ROWS || bytes + next > WINDOW_BYTES {
-                        self.gather_window(files, answers, &pending, multiple)?;
+                        self.gather_window(files, answers, &mut pending, multiple)?;
                         pending.clear();
                         bytes = 0;
                     }
@@ -561,18 +620,27 @@ impl Parts {
             }
             requests.retain(|&(_, position)| position != HELD);
         }
-        self.gather_window(files, answers, &pending, multiple)
+        self.gather_window(files, answers, &mut pending, multiple)
     }
 
+    /// Reads a window's values, its requests in request order, so that the first of them
+    /// that fails answers as a get of each in turn would.
     fn gather_window(
         &self,
         files: &mut (impl FileLayer + super::RunFiles),
         answers: &mut [Option<Value>],
-        window: &[usize],
+        window: &mut [usize],
         multiple: bool,
     ) -> Result<(), Refusal> {
         if window.is_empty() {
             return Ok(());
+        }
+        #[cfg(any(test, feature = "observe"))]
+        let ordered = self.seed != super::Seed::WindowOrder;
+        #[cfg(not(any(test, feature = "observe")))]
+        let ordered = true;
+        if ordered {
+            window.sort_unstable();
         }
         let pointers = window
             .iter()
@@ -657,8 +725,25 @@ impl Parts {
         let mut live = edits(memory[0], range).peekable();
         let mut frozen = edits(memory[1], range).peekable();
         let mut held = Held::default();
-        let mut first_window = true;
-        let mut pointed = 0;
+        #[cfg(any(test, feature = "observe"))]
+        {
+            held.unbounded_keys = self.seed == super::Seed::UnboundedKeys;
+        }
+        // The window's bounds in rows and bytes, doubled after each window it visits. A range
+        // of at most `WINDOW_ROWS` rows reads them in one window; a longer one begins small, so
+        // a visitor that stops early has caused at most `EARLY_BYTES` of reads.
+        let mut window = if range.limit <= WINDOW_ROWS {
+            (WINDOW_ROWS, FIRST_BYTES)
+        } else {
+            (EARLY_ROWS, EARLY_BYTES)
+        };
+        let next = |(rows, bytes): (usize, u64)| {
+            #[cfg(any(test, feature = "observe"))]
+            if self.seed == super::Seed::FixedWindows {
+                return (rows, bytes);
+            }
+            ((rows * 2).min(RANGE_ROWS), (bytes * 2).min(WINDOW_BYTES))
+        };
         while range.limit > 0 {
             let filled = {
                 let mut files = files.try_borrow_mut().map_err(|_| Refusal::Busy)?;
@@ -667,7 +752,7 @@ impl Parts {
                     .try_for_each(|chain| chain.fill(self, &mut *files, bounds))
             };
             if let Err(refusal) = filled {
-                return if self.visit_held(files, &mut held, pointed > 1, visit)? {
+                return if self.visit_held(files, &mut held, window.1, visit)? {
                     Err(refusal)
                 } else {
                     Ok(())
@@ -708,29 +793,30 @@ impl Parts {
                 // A row of a part that holds a pointer returns the value it names: from the
                 // first such row, rows are held and their values read a window at a time.
                 let pointer = won.checked_sub(2).is_some_and(|at| sources[at].pointer());
-                pointed += usize::from(pointer);
                 let bytes = if pointer {
                     value_bytes(value)
                 } else {
                     value.len() as u64
                 };
-                if !held.rows.is_empty() && held.bytes + bytes > WINDOW_BYTES {
-                    if !self.visit_held(files, &mut held, pointed > 1, visit)? {
+                if !held.admits(key.len(), bytes, pointer, window.1) {
+                    if !self.visit_held(files, &mut held, window.1, visit)? {
                         return Ok(());
                     }
-                    first_window = false;
+                    window = next(window);
+                }
+                if held.rows.is_empty() && bytes > window.1 {
+                    // A value longer than the window is held alone: the slots earlier
+                    // windows grew are given back first.
+                    held.rows = Vec::new();
                 }
                 if pointer || !held.rows.is_empty() {
                     held.hold(key, value, pointer, bytes);
                     range.limit -= 1;
-                    let two_values = first_window && pointed == 2;
-                    let full = held.rows.len() == WINDOW_ROWS
-                        || (!first_window && held.bytes >= WINDOW_BYTES);
-                    if two_values || full {
-                        if !self.visit_held(files, &mut held, pointed > 1, visit)? {
+                    if held.rows.len() >= window.0 || held.full(window.1) {
+                        if !self.visit_held(files, &mut held, window.1, visit)? {
                             return Ok(());
                         }
-                        first_window = false;
+                        window = next(window);
                     }
                 } else {
                     if !visit(key, value) {
@@ -751,74 +837,111 @@ impl Parts {
                 }
             }
         }
-        self.visit_held(files, &mut held, pointed > 1, visit)?;
+        self.visit_held(files, &mut held, window.1, visit)?;
         Ok(())
     }
 
-    /// Visits the rows a range holds, in key order, each pointer's value read after the host
-    /// was asked to read them all ahead. Answers whether the visitor goes on.
+    /// Visits the rows a range holds in a window of `window` bytes, in key order, each
+    /// pointer's value read after the host was asked to read them all ahead where the window
+    /// holds two or more. Answers whether the visitor goes on.
     fn visit_held(
         &self,
         files: &RefCell<impl FileLayer + super::RunFiles>,
         held: &mut Held,
-        multiple: bool,
+        window: u64,
         visit: &mut dyn FnMut(&[u8], &[u8]) -> bool,
     ) -> Result<bool, Refusal> {
         if held.rows.is_empty() {
             return Ok(true);
         }
-        let advise = |rows: &[(Vec<u8>, Vec<u8>, bool)]| {
-            if !multiple {
-                return;
-            }
+        (held.bytes, held.keys, held.apart) = (0, 0, 0);
+        let pointers: Vec<&[u8]> = (held.rows.iter())
+            .filter(|row| row.2)
+            .map(|row| row.1.as_slice())
+            .collect();
+        let multiple = pointers.len() > 1;
+        #[cfg(any(test, feature = "observe"))]
+        let multiple = multiple || self.seed == super::Seed::AdvisesLoneValue;
+        let mut gather = self.plan_reads(&pointers, Some(window));
+        let extents = gather.extents.clone();
+        let advise = || {
             if let Ok(mut files) = files.try_borrow_mut() {
-                let pointers: Vec<_> = rows
-                    .iter()
-                    .filter(|row| row.2)
-                    .map(|row| row.1.as_slice())
-                    .collect();
-                self.advise(&mut *files, &pointers, multiple);
+                self.advise(&mut *files, &extents, multiple);
             }
         };
         let mut late = self.advice_late();
         if !late {
-            advise(&held.rows);
+            advise();
         }
-        held.bytes = 0;
+        let mut next = 0;
         for (key, bytes, pointer) in &held.rows {
-            let value;
+            let got;
             let bytes = if *pointer {
                 let mut files = files.try_borrow_mut().map_err(|_| Refusal::Busy)?;
-                value = self.value(&mut *files, bytes)?;
-                &value
+                got = self.resolve(&mut *files, &mut gather, next, bytes)?;
+                next += 1;
+                got.as_slice()
             } else {
-                bytes
+                bytes.as_slice()
             };
             if late && *pointer {
-                advise(&held.rows);
+                advise();
                 late = false;
             }
             if !visit(key, bytes) {
                 return Ok(false);
             }
+            gather.free_spent();
         }
+        drop(pointers);
         held.rows.clear();
         Ok(true)
     }
 }
 
 /// The rows a range holds from its first value apart until a window fills: each key, its
-/// inline value or pointer, and whether a pointer; and the bytes of values they hold.
+/// inline value or pointer, and whether a pointer; and the bytes of values and of keys they
+/// hold, each bounded by the window's bytes.
 #[derive(Default)]
 struct Held {
     rows: Vec<(Vec<u8>, Vec<u8>, bool)>,
     bytes: u64,
+    keys: u64,
+    /// The pointers among `rows`.
+    apart: usize,
+    #[cfg(any(test, feature = "observe"))]
+    unbounded_keys: bool,
 }
 
 impl Held {
     fn hold(&mut self, key: &[u8], value: &[u8], pointer: bool, bytes: u64) {
         self.bytes += bytes;
+        self.keys += key.len() as u64;
+        self.apart += usize::from(pointer);
         self.rows.push((key.to_vec(), value.to_vec(), pointer));
+    }
+
+    /// Whether a row of a `key` this long and a value of `bytes`, apart where `pointer`, fits
+    /// beside those held in a window of `window` bytes, with at most `RANGE_APART` values
+    /// apart: the first always does.
+    fn admits(&self, key: usize, bytes: u64, pointer: bool, window: u64) -> bool {
+        #[cfg(any(test, feature = "observe"))]
+        let unbounded = self.unbounded_keys;
+        #[cfg(not(any(test, feature = "observe")))]
+        let unbounded = false;
+        self.rows.is_empty()
+            || (self.bytes + bytes <= window
+                && (unbounded || self.keys + key as u64 <= window)
+                && (!pointer || self.apart < RANGE_APART))
+    }
+
+    /// Whether its values or its keys reach the window's `bytes`.
+    fn full(&self, bytes: u64) -> bool {
+        #[cfg(any(test, feature = "observe"))]
+        if self.unbounded_keys {
+            return self.bytes >= bytes;
+        }
+        self.bytes >= bytes || self.keys >= bytes
     }
 }
 
@@ -880,6 +1003,8 @@ pub(crate) fn window<'a, F>(
         index_at: image.map_or(0, |image| crate::run::HEADER + image.data_bytes()),
         cached,
         resident: None,
+        ahead: false,
+        suffix: None,
     }
 }
 
@@ -1045,7 +1170,7 @@ impl Chain {
                 } else {
                     None
                 };
-                let run = parts.open_from(files, &part, resident)?;
+                let run = parts.open_from(files, &part, resident, !bounded)?;
                 let wide = Some(parts.wide.clone());
                 let cursor =
                     Cursor::new(self.reverse, self.cached, [wide.clone(), wide], self.most);
