@@ -31,6 +31,9 @@ mod ffi {
 #[allow(dead_code)]
 #[path = "../../../measurements/frame_blocks.rs"]
 mod blocks;
+#[allow(dead_code)]
+#[path = "processor.rs"]
+mod processor;
 
 /// The record's rounds, and the frames of a block.
 const ROUNDS: usize = 24;
@@ -264,6 +267,44 @@ fn probe_frame_phases() {
     let usage = "EXACT_VULKAN_FRAME=<draws>[,<process>]";
     let (draws, process): (u32, usize) =
         (draws.parse().expect(usage), process.parse().expect(usage));
+    read((draws, process), ROUNDS, FRAMES, sources());
+}
+
+/// What this reading reads its blocks from. A test executable holds no call outside the
+/// executor's own, so it opens no counter.
+fn sources() -> processor::Sources {
+    let unopened = || Err("unopened by this reading".to_owned());
+    processor::Sources::new([unopened(), unopened()])
+}
+
+/// What a set of rounds read: each kind's times, drains and blocks, and each record.
+struct Rounds {
+    times: [Vec<[f64; 3]>; 3],
+    drains: [Vec<f64>; 3],
+    records: Vec<Sums>,
+    blocks: [Vec<processor::Block>; 3],
+}
+
+/// The frame reading of one process: `rounds` rounds of blocks of `frames` frames, and
+/// then, with the thread held to its most capable core, the same rounds again; where the
+/// thread is not held, a row that says why in their place. It prints each row and returns
+/// them.
+///
+/// A block is read one frame at a time, each by the frame rows' own timed code, and what
+/// the processor was doing through it is read between two frames and at its two ends
+/// (`processor.rs`): a `# block` row for each block and a `# processor` row for each kind
+/// of block. The held rounds print their `time`, `drain` and `phase` rows under `held`.
+fn read(
+    (draws, process): (u32, usize),
+    rounds: usize,
+    frames: u64,
+    sources: processor::Sources,
+) -> Vec<String> {
+    let mut rows = vec![];
+    let mut say = |row: String| {
+        eprintln!("{row}");
+        rows.push(row);
+    };
     let mut d = native(Capabilities::default());
     d.cx.laps.product.set(true);
     let mut reference = oracle(Capabilities::default());
@@ -274,94 +315,133 @@ fn probe_frame_phases() {
     let work = case(1, 16, draws);
     let profile = d.profile();
     let late = d.cx.trace.borrow().late.delays();
-    eprintln!(
+    say(format!(
         "frame\t{}\t{draws} draws\t{}\t{profile:?}",
         process + 1,
         d.name()
-    );
+    ));
+    sources.rows(process + 1).into_iter().for_each(&mut say);
     let before = load();
     // One block of a kind and the wait that drains it: this executor with its record off
     // and on, and the reference.
     let mut block = |kind: usize, frames: u64, serial: &mut u64| {
-        let (times, sums) = match kind {
-            0 => (blocks::block(&mut d, &work, frames, serial), None),
-            1 => {
-                let (times, sums) = split(&mut d, &work, frames, serial);
-                (times, Some(sums))
-            }
-            _ => (blocks::block(&mut reference, &work, frames, serial), None),
-        };
+        if kind == 1 {
+            d.cx.laps.start();
+        }
+        let mut block = sources.begin();
+        for _ in 0..frames {
+            block.frame(match kind {
+                2 => blocks::block(&mut reference, &work, 1, serial),
+                _ => blocks::block(&mut d, &work, 1, serial),
+            });
+        }
+        let ended = block.end();
+        let sums = (kind == 1).then(|| d.cx.laps.stop());
         let start = Instant::now();
         if kind == 2 {
             blocks::drain(&mut reference, serial);
         } else {
             blocks::drain(&mut d, serial);
         }
-        (times, sums, start.elapsed().as_secs_f64() * 1000.)
+        let drain = start.elapsed().as_secs_f64() * 1000.;
+        (ended.drained(), sums, drain)
     };
-    for kind in 0..3 {
-        block(kind, 200, &mut serial);
-    }
-    let mut times = [vec![], vec![], vec![]];
-    let mut drains = [vec![], vec![], vec![]];
-    let mut records = vec![];
-    for round in 0..ROUNDS {
-        for turn in 0..3 {
-            let kind = (round + process + turn) % 3;
-            let (read, sums, drain) = block(kind, FRAMES, &mut serial);
-            times[kind].push(read);
-            drains[kind].push(drain);
-            if let Some(sums) = sums {
-                held(&sums, read, (FRAMES, u64::from(draws)), &profile, late).unwrap();
-                records.push(sums);
+    let mut set = |serial: &mut u64| {
+        for kind in 0..3 {
+            block(kind, 2 * frames, serial);
+        }
+        let mut read = Rounds {
+            times: [vec![], vec![], vec![]],
+            drains: [vec![], vec![], vec![]],
+            records: vec![],
+            blocks: [vec![], vec![], vec![]],
+        };
+        for round in 0..rounds {
+            for turn in 0..3 {
+                let kind = (round + process + turn) % 3;
+                let (block, sums, drain) = block(kind, frames, serial);
+                read.times[kind].push(block.times);
+                read.drains[kind].push(drain);
+                if let Some(sums) = sums {
+                    held(
+                        &sums,
+                        block.times,
+                        (frames, u64::from(draws)),
+                        &profile,
+                        late,
+                    )
+                    .unwrap();
+                    read.records.push(sums);
+                }
+                read.blocks[kind].push(block);
             }
         }
-    }
+        read
+    };
+    let Rounds {
+        times,
+        drains,
+        records,
+        blocks: free,
+    } = set(&mut serial);
     let after = load();
     let columns = |rows: &[[f64; 3]]| {
         let column = |c: usize| triple(blocks::spread(rows.iter().map(|r| r[c])));
         format!("{}\t{}\t{}", column(0), column(1), column(2))
     };
-    let micros = |nanos: u64| nanos as f64 / (1000 * FRAMES) as f64;
+    let micros = |nanos: u64| nanos as f64 / (1000 * frames) as f64;
     // Each record's phases summed, as a frame's CPU, elapsed and waiting microseconds.
-    let summed: Vec<[f64; 3]> = records
-        .iter()
-        .map(|sums| {
+    let sums = |records: &[Sums]| -> Vec<[f64; 3]> {
+        let summed = records.iter().map(|sums| {
             let sum = |clock: usize| micros(sums.phases.iter().map(|p| p[clock]).sum());
             [sum(0), sum(1), sum(1) - sum(0)]
-        })
-        .collect();
+        });
+        summed.collect()
+    };
+    let summed = sums(&records);
     let names = ["unsplit", "split", "phases", "reference"];
-    for (name, rows) in names
+    let time_rows = |held: &str, times: &[Vec<[f64; 3]>; 3], summed: &Vec<[f64; 3]>| {
+        let of = [&times[0], &times[1], summed, &times[2]];
+        let rows = names.into_iter().zip(of);
+        rows.map(|(name, rows)| format!("{held}time\t{name}\t{}", columns(rows)))
+            .collect::<Vec<_>>()
+    };
+    time_rows("", &times, &summed)
         .into_iter()
-        .zip([&times[0], &times[1], &summed, &times[2]])
-    {
-        eprintln!("time\t{name}\t{}", columns(rows));
-    }
+        .for_each(&mut say);
     let median = |rows: &[[f64; 3]], c: usize| blocks::spread(rows.iter().map(|r| r[c]))[0];
-    eprintln!(
+    say(format!(
         "cost\tsplit over unsplit\t{:.4}\t{:.4}",
         median(&times[1], 0) / median(&times[0], 0),
         median(&times[1], 1) / median(&times[0], 1)
-    );
+    ));
     let over = |c: usize| {
         triple(blocks::spread(
             summed.iter().zip(&times[1]).map(|(s, t)| s[c] / t[c]),
         ))
     };
-    eprintln!("cost\tphases over split\t{}\t{}", over(0), over(1));
-    for (name, drain) in ["unsplit", "split", "reference"].into_iter().zip(&drains) {
-        let spread = blocks::spread(drain.iter().copied());
-        eprintln!("drain\t{name}\t{} ms", triple(spread));
-    }
-    for phase in Phase::ALL {
-        let rows: Vec<[f64; 3]> = records
-            .iter()
-            .map(|sums| sums.phases[phase as usize].map(micros))
-            .map(|[cpu, wall]| [cpu, wall, wall - cpu])
-            .collect();
-        eprintln!("phase\t{}\t{}", phase.name(), columns(&rows));
-    }
+    say(format!("cost\tphases over split\t{}\t{}", over(0), over(1)));
+    let drain_rows = |held: &str, drains: &[Vec<f64>; 3]| {
+        let rows = ["unsplit", "split", "reference"].into_iter().zip(drains);
+        rows.map(|(name, drain)| {
+            let spread = blocks::spread(drain.iter().copied());
+            format!("{held}drain\t{name}\t{} ms", triple(spread))
+        })
+        .collect::<Vec<_>>()
+    };
+    drain_rows("", &drains).into_iter().for_each(&mut say);
+    let phase_rows = |held: &str, records: &[Sums]| {
+        let row = |phase: Phase| {
+            let rows: Vec<[f64; 3]> = records
+                .iter()
+                .map(|sums| sums.phases[phase as usize].map(micros))
+                .map(|[cpu, wall]| [cpu, wall, wall - cpu])
+                .collect();
+            format!("{held}phase\t{}\t{}", phase.name(), columns(&rows))
+        };
+        Phase::ALL.map(row)
+    };
+    phase_rows("", &records).into_iter().for_each(&mut say);
     let empty = bracket();
     let mut inside = 0.;
     for call in Call::ALL {
@@ -371,41 +451,132 @@ fn probe_frame_phases() {
         }
         let each = records
             .iter()
-            .map(|sums| sums.calls[call as usize] as f64 / FRAMES as f64);
+            .map(|sums| sums.calls[call as usize] as f64 / frames as f64);
         let [timed, nanos] = [0, 1].map(|part| {
             let parts = records.iter().map(|sums| sums.timed[call as usize][part]);
             parts.sum::<u64>()
         });
         // What one call took, less the empty bracket, and all of a frame's at that.
         let one = (nanos as f64 / timed.max(1) as f64 - empty).max(0.);
-        let frame = one * made as f64 / (records.len() as u64 * FRAMES * 1000) as f64;
+        let frame = one * made as f64 / (records.len() as u64 * frames * 1000) as f64;
         let phase = call.phase();
         if phase == Some(Phase::Commands) {
             inside += frame;
         }
-        eprintln!(
+        say(format!(
             "native\t{}\t{}\t{}\t{timed}\t{one:.1}\t{frame:.3}",
             call.name(&profile),
             phase.map_or("-", Phase::name),
             triple(blocks::spread(each))
-        );
+        ));
     }
     let commands = blocks::spread(
         records
             .iter()
             .map(|sums| micros(sums.phases[Phase::Commands as usize][1])),
     );
-    eprintln!(
+    say(format!(
         "inside\t{}\t{inside:.3} native\t{:.3} the executor's own",
         Phase::Commands.name(),
         commands[0] - inside
-    );
+    ));
     let [cpu, elapsed] = lap();
-    eprintln!(
+    say(format!(
         "bracket\t{empty:.1} ns\tlap\t{cpu:.1} ns CPU\t{elapsed:.1} ns\tload\t{before}\t{after}"
-    );
+    ));
+    let processor_rows = |set: &str, read: &[Vec<processor::Block>; 3]| {
+        let mut rows = vec![];
+        for (name, blocks) in ["unsplit", "split", "reference"].into_iter().zip(read) {
+            let of = format!("{}\t{draws} draws\t{set}\t{name}", process + 1);
+            let each = blocks.iter().enumerate();
+            rows.extend(each.map(|(n, block)| block.row(&of, n + 1)));
+            rows.push(processor::summary(&of, blocks));
+        }
+        rows
+    };
+    processor_rows("free", &free).into_iter().for_each(&mut say);
+    // The same rounds again, the thread held to its most capable core.
+    match sources.hold() {
+        Ok(_held) => {
+            let held = set(&mut serial);
+            let summed = sums(&held.records);
+            let rows = time_rows("held ", &held.times, &summed).into_iter();
+            let rows = rows.chain(drain_rows("held ", &held.drains));
+            let rows = rows.chain(phase_rows("held ", &held.records));
+            rows.chain(processor_rows("held", &held.blocks))
+                .for_each(&mut say);
+        }
+        Err(why) => say(format!("# frame held\t{}\tnot read: {why}", process + 1)),
+    }
     drop(reference);
     assert_clean(d, "frame reading");
+    rows
+}
+
+/// The sets of a reading's rows, read back whole (`processor::checked`): each kind of
+/// block and its count, free and then held.
+fn sets_of(rows: &[String], frames: u32) -> [Vec<(String, usize)>; 2] {
+    let sets = processor::checked(&rows.join("\n"), frames).unwrap();
+    [false, true].map(|held| {
+        let of = sets.iter().filter(|set| set.held == held);
+        of.map(|set| (set.executor.clone(), set.blocks.len()))
+            .collect()
+    })
+}
+
+/// On any driver the reading's rows of what the processor was doing are read back whole
+/// (`processor::checked`): each block is held to its frames and its cores, each
+/// `# processor` row and each `time` row to its blocks, and a held block to the one core
+/// its process named. A host that will not hold the thread says so in one row, and the
+/// reading holds no held set. Two rounds of ten frames, which is no reading.
+#[test]
+fn the_frame_reading_s_processor_rows_are_read_back_and_a_held_block_stays_on_its_core() {
+    let (rounds, frames) = (2, 10);
+    let rows = read((2000, 0), rounds, u64::from(frames), sources());
+    let each = ["unsplit", "split", "reference"].map(|kind| (kind.to_owned(), rounds));
+    let [free, held] = sets_of(&rows, frames);
+    assert_eq!(free, each);
+    let said = |row: &str| rows.iter().filter(|r| r.starts_with(row)).count();
+    assert_eq!(said("time\t"), 4);
+    assert_eq!(
+        said("# counters\t1\tcycles none: unopened by this reading\t"),
+        1
+    );
+    if said("# frame held\t1\tnot read: ") == 1 {
+        assert_eq!((held, said("held time\t")), (vec![], 0));
+        return;
+    }
+    assert_eq!((held, said("held time\t")), (each.to_vec(), 4));
+    let read = processor::checked(&rows.join("\n"), frames).unwrap();
+    let held: Vec<_> = read.iter().filter(|set| set.held).collect();
+    let core = held[0].blocks[0].ends[0].expect("the thread's core");
+    for block in held.iter().flat_map(|set| &set.blocks) {
+        assert_eq!(block.cores, [(core, frames)]);
+    }
+}
+
+/// A reading whose thread's allowed cores could not be read holds no set: it says so in
+/// its `# cores` row, with the error, and in a row in place of the held rounds, and its
+/// free rounds are read as on any host.
+#[test]
+fn seeded_reading_whose_allowed_cores_are_unread_holds_no_set_and_says_why() {
+    let (rounds, frames) = (1, 10);
+    let unopened = || Err("unopened by this reading".to_owned());
+    let system = processor::System {
+        allowed: Some(Err("errno 22".into())),
+        ..processor::System::read()
+    };
+    let sources = processor::Sources::of(system, [unopened(), unopened()]);
+    let rows = read((2000, 0), rounds, u64::from(frames), sources);
+    let cores =
+        "# cores\t1\tallowed none: errno 22\tnone: its allowed cores were not read\theld to -";
+    assert!(rows.iter().any(|row| row == cores), "{rows:?}");
+    let unheld = "# frame held\t1\tnot read: its allowed cores were not read: errno 22";
+    assert_eq!(rows.last().map(String::as_str), Some(unheld));
+    let [free, held] = sets_of(&rows, frames);
+    assert_eq!(free.len(), 3);
+    assert_eq!(held, []);
+    assert!(!rows.iter().any(|row| row.starts_with("held ")));
 }
 
 const _: () = assert!(PHASES == 15 && CALLS == 25);

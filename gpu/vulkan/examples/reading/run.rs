@@ -4,6 +4,23 @@
 //! the executor is asked for its instance, and the device creation's own. A cold launch saves
 //! its pipeline cache, after the frame has committed, in a directory the reading makes for
 //! its owner alone (`private.rs`), and the warm launch of the same fixture begins with it.
+//!
+//! The frame bar counts work (LLP 1187 §3): a frame is held to the reference's by the cycles
+//! its thread was counted for, both executors held to the most capable core. So after the
+//! frame rows the reading takes the same blocks again with the thread held to that core, a
+//! `held` row for each workload, and beside the `frame` and the `held` row of a workload it
+//! prints a `counted` row, the thread's cycles over that set's blocks, and what the
+//! processor was doing through each block (`tests/support/processor.rs`): where the frame
+//! thread ran, how fast those cores were clocked, what a frame took through its drain, and
+//! each counter's whole numbers. A held set is qualified as a frame row is, by load and by
+//! temperature, and a set that could not be read or counted prints a row that says why.
+//!
+//! A frame process prints its rows once, when its attempt is accepted. An attempt
+//! discarded for load or temperature prints what it had read as `# discarded` lines and
+//! exits with the status of a reading to take again, so that the process taken again under
+//! the same number leaves the record one row of each kind. The last row of a process that
+//! finished is its completion row, printed once its devices are gone: a process that
+//! stops before then leaves none, and the judge reads no bar from its rows.
 use exact_gpu_device::*;
 use exact_gpu_ring_fixture::case;
 use exact_gpu_vulkan::{VulkanAdapter, VulkanDevice, read_saved_pipeline_cache};
@@ -31,11 +48,78 @@ mod ffi {
             exact_gpu_vulkan::VulkanDevice::with_trusted_pipeline_cache(Default::default(), saved)
         }
     }
+
+    /// Opens a counter of one kind of hardware event on the calling thread, in user mode
+    /// alone, on whichever processor it runs: `perf_event_open`, through the C library's
+    /// `syscall`. A read gives the count and the nanoseconds the counter was enabled and
+    /// running. It asks for nothing a thread may not ask of itself, and a system that
+    /// refuses it gives its error number.
+    pub fn counter(event: u64) -> Result<std::fs::File, i32> {
+        use std::ffi::{c_long, c_ulong};
+        /// The first 64 bytes of `perf_event_attr`, which every kernel that has the call
+        /// reads: `PERF_TYPE_HARDWARE` is type 0.
+        #[repr(C)]
+        struct Attributes {
+            kind: u32,
+            size: u32,
+            config: u64,
+            sample: [u64; 2],
+            read_format: u64,
+            flags: u64,
+            rest: [u64; 2],
+        }
+        unsafe extern "C" {
+            fn syscall(number: c_long, ...) -> c_long;
+        }
+        let number: c_long = if cfg!(target_arch = "aarch64") {
+            241
+        } else if cfg!(target_arch = "x86_64") {
+            298
+        } else {
+            // ENOSYS: the call's number is not known here.
+            return Err(38);
+        };
+        let attributes = Attributes {
+            kind: 0,
+            size: size_of::<Attributes>() as u32,
+            config: event,
+            sample: [0; 2],
+            // The total time enabled, then the total time running.
+            read_format: 1 | 2,
+            // Kernel and hypervisor excluded; enabled from the start; not inherited.
+            flags: 1 << 5 | 1 << 6,
+            rest: [0; 2],
+        };
+        let (this_thread, any_cpu, no_group): (c_long, c_long, c_long) = (0, -1, -1);
+        let flags: c_ulong = 0;
+        // SAFETY: The attributes are a live, initialized structure of the size they state,
+        // which the kernel reads and does not keep, and the other arguments are integers.
+        // The call returns a new descriptor that nothing else owns, or -1, so the file made
+        // from a result that is not negative is the descriptor's one owner.
+        unsafe {
+            let fd = syscall(
+                number,
+                &raw const attributes,
+                this_thread,
+                any_cpu,
+                no_group,
+                flags,
+            );
+            if fd < 0 {
+                let refused = std::io::Error::last_os_error();
+                return Err(refused.raw_os_error().unwrap_or(0));
+            }
+            Ok(std::os::fd::FromRawFd::from_raw_fd(fd as i32))
+        }
+    }
 }
 #[path = "../../../measurements/frame_blocks.rs"]
 mod blocks;
 #[path = "private.rs"]
 mod private;
+#[allow(dead_code)]
+#[path = "../../tests/support/processor.rs"]
+mod processor;
 
 const MAX_LOAD: f64 = 40.;
 /// The exit status of a reading that is discarded and taken again.
@@ -113,57 +197,113 @@ fn setup(native: &mut VulkanDevice, oracle: &mut WgpuDevice, serial: &mut u64, s
     blocks::block(native, &setup, 1, serial);
 }
 
-/// A phone that reaches moderate thermal status discards the reading.
+/// The phone's thermal status, which is moderate from 2.
 #[cfg(target_os = "android")]
-fn check_temperature(discarded: i32) {
+fn thermal_status() -> u32 {
     let out = std::process::Command::new("dumpsys")
         .arg("thermalservice")
         .output()
         .unwrap();
     assert!(out.status.success());
-    let status: u32 = std::str::from_utf8(&out.stdout)
+    std::str::from_utf8(&out.stdout)
         .unwrap()
         .lines()
         .find_map(|line| line.trim().strip_prefix("Thermal Status: "))
         .unwrap()
         .parse()
-        .unwrap();
+        .unwrap()
+}
+
+#[cfg(not(target_os = "android"))]
+fn thermal_status() -> u32 {
+    0
+}
+
+/// A phone that reaches moderate thermal status discards the reading.
+fn check_temperature(discarded: i32) {
+    discard_warm(thermal_status(), discarded);
+}
+
+fn discard_warm(status: u32, discarded: i32) {
     if status >= 2 {
         eprintln!("discard reading at thermal status {status}");
         std::process::exit(discarded);
     }
 }
 
-#[cfg(not(target_os = "android"))]
-fn check_temperature(_discarded: i32) {}
+/// The frames of a measured block.
+const FRAMES: u64 = 100;
 
+/// A frame process's reading so far: its sources, its place among the three, and the rows
+/// of its attempt.
+struct Cpu<'a> {
+    sources: &'a processor::Sources,
+    process: usize,
+    attempt: processor::Attempt,
+}
+
+/// One workload's frame row, the count of its blocks and, after them, what the processor
+/// was doing through each. A block is read one frame at a time, each by the frame rows' own
+/// timed code, with the frame thread's core read between two frames.
+///
+/// With `held` the thread is held to that core and the row is `held`, which the frame bar
+/// reads with its `counted` row and its blocks' rows. Either set is qualified alike: not
+/// started over the load limit, and discarded where it ends over it or the phone grows
+/// warm. A discarded set returns why, and its process's attempt is discarded with it.
 fn timed(
+    cpu: &mut Cpu,
     devices: &mut [&mut dyn Device; 2],
     serial: &mut u64,
-    name: &str,
-    work: Frame,
-    process: usize,
-) {
-    check_temperature(UNQUALIFIED);
-    let before = start_load(name);
+    (name, work): (&str, Frame),
+    held: Option<usize>,
+) -> Result<(), String> {
+    let (row, set) = match held {
+        Some(_) => ("held", "held"),
+        None => ("frame", "free"),
+    };
+    let (sources, process) = (cpu.sources, cpu.process);
+    let cool = || match thermal_status() {
+        status if status >= 2 => Err(format!("{set} {name} at thermal status {status}")),
+        _ => Ok(()),
+    };
+    cool()?;
+    let mut before = load();
+    if before[0] > MAX_LOAD {
+        std::thread::sleep(Duration::from_secs(300));
+        before = load();
+    }
+    if before[0] > MAX_LOAD {
+        return Err(format!("{set} {name} not started at load {before:?}"));
+    }
     for d in devices.iter_mut() {
         blocks::block(*d, &work, 200, serial);
         blocks::drain(*d, serial);
     }
     let mut samples = [vec![], vec![]];
+    let mut read = [vec![], vec![]];
     for pair in 0..24 {
-        check_temperature(UNQUALIFIED);
+        cool()?;
         let first = (pair + process) % 2;
         for i in [first, 1 - first] {
-            samples[i].push(blocks::block(devices[i], &work, 100, serial));
+            let mut block = sources.begin();
+            for _ in 0..FRAMES {
+                block.frame(blocks::block(devices[i], &work, 1, serial));
+            }
+            let ended = block.end();
             blocks::drain(devices[i], serial);
+            let block = ended.drained();
+            samples[i].push(block.times);
+            read[i].push(block);
         }
     }
-    check_temperature(UNQUALIFIED);
-    let after = finish_load(name, UNQUALIFIED);
+    cool()?;
+    let after = load();
+    if after[0] > MAX_LOAD {
+        return Err(format!("{set} {name} ended at load {after:?}"));
+    }
     let paired = blocks::spread(samples[0].iter().zip(&samples[1]).map(|(v, w)| v[0] / w[0]));
     let mut row = format!(
-        "frame\t{}\t{name}\t{}\t{}\t{}",
+        "{row}\t{}\t{name}\t{}\t{}\t{}",
         process + 1,
         triple(before, 2),
         triple(after, 2),
@@ -176,7 +316,70 @@ fn timed(
             row += &format!("\t{}", triple(spread, 5));
         }
     }
-    println!("{row}");
+    if let Some(core) = held {
+        row += &format!("\tcore {core}");
+    }
+    cpu.attempt.say(row);
+    let of = format!("{}\t{name}\t{set}", process + 1);
+    let counted = processor::counted_row(&of, [&read[0], &read[1]], sources.uncounted());
+    cpu.attempt.say(counted);
+    for (executor, blocks) in processor::EXECUTORS.into_iter().zip(&read) {
+        let of = format!("{of}\t{executor}");
+        for (n, block) in blocks.iter().enumerate() {
+            cpu.attempt.say(block.row(&of, n + 1));
+        }
+        cpu.attempt.say(processor::summary(&of, blocks));
+    }
+    Ok(())
+}
+
+/// The clock reads the frame rows' timed code makes around a frame, around nothing.
+fn clocks() -> u64 {
+    let start = Instant::now();
+    let t = ffi::thread_cpu_ns();
+    let cpu = ffi::thread_cpu_ns() - t;
+    std::hint::black_box(cpu + start.elapsed().as_nanos() as u64)
+}
+
+/// The `# sampling` row: what the reading's sampling of the clocks and the core costs a
+/// frame's count. Every counted frame holds that sampling once: the four clock reads of
+/// the frame rows' timed code and the read of the thread's core. The check of a frame's
+/// replies is counted with the frame too and is not repeated here, so the row does not
+/// give its cost. Here eight pairs of blocks of this executor's
+/// steady frame are taken with the thread still held, one of each pair as every block is
+/// and one that takes the sampling `MORE` times more each frame, in turning order. The
+/// difference of the two medians over those times is one sampling's cycles a frame, which
+/// doubling alone would leave inside the spread of two blocks.
+fn sampling(cpu: &mut Cpu, device: &mut dyn Device, serial: &mut u64, work: &Frame) {
+    const MORE: u64 = 16;
+    let sources = cpu.sources;
+    let mut read = [vec![], vec![]];
+    for pair in 0..8 {
+        for more in [pair % 2, 1 - pair % 2] {
+            let mut block = sources.begin();
+            for _ in 0..FRAMES {
+                block.frame(blocks::block(device, work, 1, serial));
+                for _ in 0..MORE * more {
+                    clocks();
+                    block.again();
+                }
+            }
+            let ended = block.end();
+            blocks::drain(device, serial);
+            read[more as usize].push(ended.drained().counted[0]);
+        }
+    }
+    // One sampling's processor time, outside every block.
+    let mut block = sources.begin();
+    let (times, from) = (10_000, ffi::thread_cpu_ns());
+    for _ in 0..times {
+        clocks();
+        block.again();
+    }
+    let nanos = (ffi::thread_cpu_ns() - from) as f64 / f64::from(times);
+    let of = format!("{}\tsteady\t{}", cpu.process + 1, processor::EXECUTORS[0]);
+    let row = processor::sampling_row(&of, [&read[0], &read[1]], (MORE, FRAMES), nanos);
+    cpu.attempt.say(row);
 }
 
 /// What a launch is read over (LLP 1187 §3), in milliseconds: the submission, from the
@@ -416,11 +619,61 @@ pub fn run() {
         .unwrap();
     let mut serial = 0;
     setup(&mut native, &mut oracle, &mut serial, mode == "counts");
-    match mode.as_str() {
+    // A frame process's completion row, where the mode is one and its attempt was accepted.
+    let complete = match mode.as_str() {
         "cpu" => {
+            // The thread's cycles and its instructions, each a counter by itself:
+            // `PERF_COUNT_HW_CPU_CYCLES` and `PERF_COUNT_HW_INSTRUCTIONS`. A thread refused
+            // one keeps the other.
+            let sources = processor::Sources::new(processor::counters(ffi::counter));
+            let mut cpu = Cpu {
+                sources: &sources,
+                process,
+                attempt: Default::default(),
+            };
+            sources
+                .rows(process + 1)
+                .into_iter()
+                .for_each(|row| cpu.attempt.say(row));
             let mut devices: [&mut dyn Device; 2] = [&mut native, &mut oracle];
-            for (name, work) in [("steady", case(1, 17, 4)), ("heavy", case(1, 16, 2000))] {
-                timed(&mut devices, &mut serial, name, work, process);
+            let workloads = || [("steady", case(1, 17, 4)), ("heavy", case(1, 16, 2000))];
+            let mut read = || -> Result<(), String> {
+                for workload in workloads() {
+                    timed(&mut cpu, &mut devices, &mut serial, workload, None)?;
+                }
+                // The same blocks again, the thread held to its most capable core.
+                let held = match sources.hold() {
+                    Ok(held) => held,
+                    Err(why) => {
+                        for (name, _) in workloads() {
+                            let row = format!("held\t{}\t{name}\tnot read: {why}", process + 1);
+                            cpu.attempt.say(row);
+                        }
+                        return Ok(());
+                    }
+                };
+                for workload in workloads() {
+                    let core = Some(held.core());
+                    timed(&mut cpu, &mut devices, &mut serial, workload, core)?;
+                }
+                let [(_, steady), _] = workloads();
+                sampling(&mut cpu, devices[0], &mut serial, &steady);
+                Ok(())
+            };
+            // The rows are a record's only once every set of the process is qualified.
+            let read = read();
+            match read {
+                Ok(()) => {
+                    let rows = cpu.attempt.accepted();
+                    rows.iter().for_each(|row| println!("{row}"));
+                    Some(processor::complete_row(process + 1))
+                }
+                Err(why) => {
+                    eprintln!("discard reading: {why}");
+                    let said = cpu.attempt.discarded(&why);
+                    said.iter().for_each(|row| println!("{row}"));
+                    std::process::exit(UNQUALIFIED);
+                }
             }
         }
         #[cfg(debug_assertions)]
@@ -433,8 +686,15 @@ pub fn run() {
                 &mut serial,
                 kind.as_deref(),
                 frames,
-            )
+            );
+            None
         }
         _ => panic!("unknown mode {mode}"),
+    };
+    // The row is the process's last, printed once its devices are gone.
+    drop(oracle);
+    drop(native);
+    if let Some(row) = complete {
+        println!("{row}");
     }
 }

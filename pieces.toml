@@ -1963,6 +1963,7 @@ grow = [
   [-10, "Use the canonical manifest constructor in the matched GPU measurements."],
   [14, "Persist the bake-produced digests in the matched fixture inputs and include their sidecars in the size reading."],
   [41, "The admission judge reads a record by its executor's bars: the Vulkan executor's cold launch is held to the reference's, with a seeded test of each of its thresholds."],
+  [821, "The frame bar's judge holds a Vulkan frame by its thread's counted cycles on the evidence its record carries, states what it trusts, and says unread with the reason for a record that is incomplete, interrupted or contradictory (690). The admission judge reads the bar's rows through it, holds no Vulkan frame to processor time, and takes a malformed row of the bar's kinds without a panic (131)."],
 ]
 
 # The backend-neutral GPU command stream and its validation.
@@ -3092,6 +3093,7 @@ grow = [
   [72, "A chain's pre-transform comes from one rule: the identity and inherit declared, a turn left to the presentation engine off Android, and a refusal on Android, without the identity, or once that chain is answered suboptimal; the last capability query decides, and a missing window-system extension is named. The test build's seams for the transforms a window supports, a mode's capability query, a turn between two queries and surplus images."],
   [14, "A bind and a draw are answered where the validator's loop calls the preflight, the other commands in a function of their own (11); a test build holds each frame it checks to the check of every draw (3)."],
   [7, "The development counters carry the entries a run's answer stood for beside the total, and the entries read are their difference."],
+  [192, "The bars' reading takes each workload again with its thread held to its most capable core, counts the thread's cycles and its instructions with a counter each, prints a process's rows once its attempt is accepted and a completion row last, and measures what its sampling of the clocks and the core costs."],
 ]
 
 [[piece]]

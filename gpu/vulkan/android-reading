@@ -107,7 +107,10 @@ cool() {
 # executor, by phase and by native call, beside the same frame unread and the reference's, in
 # three processes; then once with half the draws, where a wait for the GPU follows the
 # GPU's time down and a cost of recording does not. Each process waits for the phone to cool
-# first and takes the blocks of the frame rows three times over, about half a minute.
+# first and takes the blocks of the frame rows three times over, then three times more with
+# its thread held to the phone's most capable core: about a minute. Beside each block it
+# prints what the processor was doing (README, "What the processor was doing"), and sets
+# nothing of the phone.
 frames() {
     local asked
     for asked in 2000,0 2000,1 2000,2 1000,0; do

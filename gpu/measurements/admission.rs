@@ -9,9 +9,15 @@
 //! commit, and of the whole the time until the device was returned. Every launch is judged on
 //! its submission but the Vulkan executor's cold launch, which is judged on the whole, each
 //! process by itself and by the medians of the three (`vulkan`).
+//!
+//! The Vulkan executor's frame bar counts work and not time (§3): `frame_bar.rs` judges it,
+//! from rows of its own, and no bar here reads a Vulkan frame's processor time.
+#[path = "frame_bar.rs"]
+pub mod frame_bar;
+pub use frame_bar::Work;
 
-/// Each bar and the share of its control the native reading may reach.
-pub type Bars = [(&'static str, f64); 5];
+/// Bars, each with the share of its control the native reading may reach.
+pub type Bars<const N: usize = 5> = [(&'static str, f64); N];
 
 /// Every executor's bars but the Vulkan executor's.
 pub const BARS: Bars = [
@@ -22,19 +28,23 @@ pub const BARS: Bars = [
     ("warm pipelines (ms)", 0.5),
 ];
 
-/// The Vulkan executor's bars: its cold launch may take as long as the reference's, each read
-/// from just before the executor is asked for its device (§3), and every other bar is
-/// `BARS`'s.
-pub const VULKAN_BARS: Bars = {
-    let mut bars = BARS;
-    bars[3] = ("cold launch from before its device (ms)", 1.0);
-    bars
-};
+/// The Vulkan executor's two frames, which its frame bar holds by their thread's counted
+/// cycles (`frame_bar.rs`): no share of a time stands for either.
+pub const VULKAN_FRAMES: [&str; 2] = ["2,000-draw frame", "steady frame"];
 
-/// One process's native reading and its control for each bar, in the order of `BARS`: wgpu
-/// for the first four, and the same process's cold launch for the warm one. `None` is a
-/// reading the record does not hold.
-pub type Reading = [Option<[f64; 2]>; 5];
+/// The Vulkan executor's other bars (§3): the steady frame's elapsed time, which is the
+/// free set's; its cold launch, which may take as long as the reference's, each read from
+/// just before the executor is asked for its device; and its warm launch.
+pub const VULKAN_BARS: Bars<3> = [
+    BARS[2],
+    ("cold launch from before its device (ms)", 1.0),
+    BARS[4],
+];
+
+/// One process's native reading and its control for each bar, in the order of the bars:
+/// under `BARS`, wgpu for the first four and the same process's cold launch for the warm
+/// one. `None` is a reading the record does not hold.
+pub type Reading<const N: usize = 5> = [Option<[f64; 2]>; N];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Finding {
@@ -51,12 +61,13 @@ pub struct Launch {
 }
 
 /// A record's rows by process: the two executors' medians of each frame workload's CPU and
-/// elapsed time; the cold, the reference's and the warm launch; and the launch rows whose
-/// loads were not read (`-`).
+/// elapsed time; the cold, the reference's and the warm launch; the launch rows whose
+/// loads were not read (`-`); and the frame bar's rows.
 struct Rows {
     frames: [[[Option<[f64; 2]>; 2]; 2]; 3],
     launches: [[Option<Launch>; 3]; 3],
     unread: Vec<String>,
+    work: frame_bar::Evidence,
 }
 
 impl Rows {
@@ -82,6 +93,16 @@ impl Rows {
     }
 }
 
+impl Rows {
+    /// Each process's readings of the Vulkan executor's other bars: the steady frame's
+    /// elapsed time and the warm launch as every executor's are read, and the cold launch
+    /// on the whole.
+    fn vulkan(&self) -> [Reading<3>; 3] {
+        self.readings(whole)
+            .map(|[_, _, wall, cold, warm]| [wall, cold, warm])
+    }
+}
+
 /// The record's three processes, each launch by its submission, and the launch rows whose
 /// loads were not read (`-`).
 pub fn readings(record: &str) -> ([Reading; 3], Vec<String>) {
@@ -89,11 +110,18 @@ pub fn readings(record: &str) -> ([Reading; 3], Vec<String>) {
     (rows.readings(|launch| Some(launch.submission)), rows.unread)
 }
 
-/// A Vulkan record's three processes by its bars, the cold launch of each read on the whole
-/// beside the reference's, and the launch rows whose loads were not read.
-pub fn vulkan_readings(record: &str) -> ([Reading; 3], Vec<String>) {
+/// A Vulkan record's three processes by its bars but the frame bar, the cold launch of each
+/// read on the whole beside the reference's, and the launch rows whose loads were not read.
+pub fn vulkan_readings(record: &str) -> ([Reading<3>; 3], Vec<String>) {
     let rows = rows(record);
-    (rows.readings(whole), rows.unread)
+    (rows.vulkan(), rows.unread)
+}
+
+/// What the frame bar finds in a Vulkan record: for each process, its 2,000-draw frame and
+/// then its steady frame.
+pub fn work(record: &str) -> [[Work; 2]; 3] {
+    let rows = rows(record);
+    std::array::from_fn(|process| std::array::from_fn(|workload| rows.work.work(process, workload)))
 }
 
 /// The milliseconds from just before a launch's device to its commit, where its row holds
@@ -107,12 +135,24 @@ pub fn launches(record: &str) -> [[Option<Launch>; 3]; 3] {
     rows(record).launches
 }
 
+/// A frame workload's place among the bars: the 2,000-draw frame's, then the steady one's.
+fn workload(named: &str) -> usize {
+    match named {
+        "heavy" => 0,
+        "steady" => 1,
+        _ => panic!("unknown frame workload {named}"),
+    }
+}
+
 fn rows(record: &str) -> Rows {
-    let mut frames = [[[None; 2]; 2]; 3];
-    let mut launches = [[None; 3]; 3];
-    let mut unread = Vec::new();
+    let mut rows = Rows {
+        frames: [[[None; 2]; 2]; 3],
+        launches: [[None; 3]; 3],
+        unread: Vec::new(),
+        work: Default::default(),
+    };
     for line in record.lines() {
-        if line.starts_with('#') || line.is_empty() {
+        if rows.work.row(line) || line.starts_with('#') || line.is_empty() {
             continue;
         }
         let fields = line.split_whitespace().collect::<Vec<_>>();
@@ -155,15 +195,17 @@ fn rows(record: &str) -> Rows {
                     let [median, min, max] = triple(spread);
                     assert!(min <= median && median <= max, "{spread}");
                 }
-                let slot = match *workload {
-                    "heavy" => 0,
-                    "steady" => 1,
-                    _ => panic!("unknown frame workload {workload}"),
-                };
+                let slot = self::workload(workload);
                 let [cpu, wall] = [[native_cpu, wgpu_cpu], [native_wall, wgpu_wall]]
                     .map(|pair| pair.map(|s| triple(s)[0]));
-                assert!(frames[process][slot][0].replace(cpu).is_none(), "{line}");
-                assert!(frames[process][slot][1].replace(wall).is_none(), "{line}");
+                assert!(
+                    rows.frames[process][slot][0].replace(cpu).is_none(),
+                    "{line}"
+                );
+                assert!(
+                    rows.frames[process][slot][1].replace(wall).is_none(),
+                    "{line}"
+                );
             }
             ["launch", _, mode, before, after, time, spans @ ..] => {
                 let slot = match *mode {
@@ -187,9 +229,12 @@ fn rows(record: &str) -> Rows {
                     _ => panic!("malformed admission record: {line}"),
                 };
                 let launch = Launch { submission, whole };
-                assert!(launches[process][slot].replace(launch).is_none(), "{line}");
+                assert!(
+                    rows.launches[process][slot].replace(launch).is_none(),
+                    "{line}"
+                );
                 if [before, after].contains(&&"-") {
-                    unread.push(format!(
+                    rows.unread.push(format!(
                         "process {}: {mode} launch load unread",
                         process + 1
                     ));
@@ -198,11 +243,7 @@ fn rows(record: &str) -> Rows {
             _ => panic!("malformed admission record: {line}"),
         }
     }
-    Rows {
-        frames,
-        launches,
-        unread,
-    }
+    rows
 }
 
 fn number(text: &str) -> f64 {
@@ -223,8 +264,8 @@ pub fn judge(reading: Reading) -> Vec<Finding> {
     judge_by(BARS, reading)
 }
 
-/// One process's findings under an executor's bars.
-pub fn judge_by(bars: Bars, reading: Reading) -> Vec<Finding> {
+/// One process's findings under bars of time.
+pub fn judge_by<const N: usize>(bars: Bars<N>, reading: Reading<N>) -> Vec<Finding> {
     let found = bars.into_iter().zip(reading);
     found.filter_map(|(bar, pair)| held(bar, pair)).collect()
 }
@@ -252,34 +293,30 @@ fn said(of: &str, finding: Finding) -> String {
     }
 }
 
-/// Every miss and every unread reading of the record, by process.
+/// Every miss and every unread reading of the record, by process, under every executor's
+/// bars but the Vulkan executor's: bars of time, which are none of a Vulkan record's
+/// frames (`vulkan`).
 pub fn findings(record: &str) -> Vec<String> {
-    findings_by(BARS, record)
-}
-
-/// The same under an executor's bars.
-pub fn findings_by(bars: Bars, record: &str) -> Vec<String> {
     let (readings, unread_loads) = readings(record);
-    let mut out = by_process(bars, readings);
-    out.extend(unread_loads);
-    out
-}
-
-fn by_process(bars: Bars, readings: [Reading; 3]) -> Vec<String> {
     let mut out = Vec::new();
     for (i, reading) in readings.into_iter().enumerate() {
-        let found = judge_by(bars, reading).into_iter();
+        let found = judge(reading).into_iter();
         out.extend(found.map(|finding| said(&format!("process {}", i + 1), finding)));
     }
+    out.extend(unread_loads);
     out
 }
 
 /// What the judge says of a Vulkan record.
 pub struct Judged {
-    /// Every miss and every unread reading by process, the cold launch read on the whole;
-    /// then that bar's finding by the medians of the three processes; then the launch rows
-    /// whose loads were not read.
+    /// Every miss and every unread reading by process, each frame by its counted cycles and
+    /// the cold launch read on the whole; then that launch's finding by the medians of the
+    /// three processes; then the launch rows whose loads were not read.
     pub findings: Vec<String>,
+    /// The frame bar, whatever it finds: each process's 2,000-draw frame and then its steady
+    /// frame, met or missed with this executor's cycles over the reference's, or unread with
+    /// the reason.
+    pub frames: Vec<String>,
     /// What the record holds beside the bar, held to none: each process's cold submission
     /// against the reference's, and the medians of the three.
     pub readings: Vec<String>,
@@ -296,16 +333,31 @@ pub fn medians(pairs: [Option<[f64; 2]>; 3]) -> Option<[f64; 2]> {
     }))
 }
 
-/// A Vulkan record under its bars (§3). Its cold launch is held on the whole, from just
-/// before each executor is asked for its device, each process by itself and by the medians
-/// of the three; a record whose rows hold only the submission is unread there. The cold
-/// submission is printed beside the reference's as a reading, with no finding. The warm
-/// launch is held on the submission, to half its own cold launch's.
+/// A Vulkan record under its bars (§3). Each frame is held by the cycles its thread was
+/// counted for with both executors held to the most capable core, in each process; a frame
+/// whose held set, count or core the record does not establish is unread, with the reason.
+/// Its cold launch is held on the whole, from just before each executor is asked for its
+/// device, each process by itself and by the medians of the three; a record whose rows hold
+/// only the submission is unread there. The cold submission is printed beside the
+/// reference's as a reading, with no finding. The warm launch is held on the submission, to
+/// half its own cold launch's.
 pub fn vulkan(record: &str) -> Judged {
     let rows = rows(record);
-    let whole = rows.readings(whole);
-    let mut findings = by_process(VULKAN_BARS, whole);
-    let by_medians = held(VULKAN_BARS[3], medians(whole.map(|reading| reading[3])));
+    let whole = rows.vulkan();
+    let (mut findings, mut frames) = (vec![], vec![]);
+    for (process, reading) in whole.into_iter().enumerate() {
+        let of = format!("process {}", process + 1);
+        for (workload, frame) in VULKAN_FRAMES.iter().enumerate() {
+            let work = rows.work.work(process, workload);
+            frames.push(work.said(&of, frame));
+            if work.met() != Some(true) {
+                findings.push(work.said(&of, frame));
+            }
+        }
+        let found = judge_by(VULKAN_BARS, reading).into_iter();
+        findings.extend(found.map(|finding| said(&of, finding)));
+    }
+    let by_medians = held(VULKAN_BARS[1], medians(whole.map(|reading| reading[1])));
     findings.extend(by_medians.map(|finding| said("medians", finding)));
     let submitted = rows.readings(|launch| Some(launch.submission));
     let submitted = submitted.map(|reading| reading[3]);
@@ -325,7 +377,11 @@ pub fn vulkan(record: &str) -> Judged {
         .collect();
     readings.push(reading("medians".into(), medians(submitted)));
     findings.extend(rows.unread);
-    Judged { findings, readings }
+    Judged {
+        findings,
+        frames,
+        readings,
+    }
 }
 
 #[test]
@@ -351,26 +407,27 @@ fn seeded_readings_over_each_admission_threshold_are_refused() {
     }
 }
 
-/// The Vulkan executor's cold launch is held to the reference's own time and no less, and
-/// its every other reading to the bar every executor's is held to.
+/// The Vulkan executor's bars of time are three: the steady frame's elapsed time and the
+/// warm launch as every executor's, and the cold launch held to the reference's own time
+/// and no less. No bar of time holds either of its frames.
 #[test]
 fn seeded_vulkan_readings_over_each_of_its_thresholds_are_refused() {
-    for (i, ((bar, share), vulkan)) in BARS.into_iter().zip(VULKAN_BARS).enumerate() {
-        let cold = ("cold launch from before its device (ms)", 1.0);
-        assert_eq!(vulkan, if i == 3 { cold } else { (bar, share) });
-    }
-    // A cold launch as long as the reference's, and a warm one half as long as that.
-    let at_limit: Reading = [
-        Some([85., 100.]),
-        Some([105., 100.]),
-        Some([100., 100.]),
-        Some([100., 100.]),
-        Some([50., 100.]),
-    ];
+    let cold = ("cold launch from before its device (ms)", 1.0);
+    assert_eq!(VULKAN_BARS, [BARS[2], cold, BARS[4]]);
+    assert_eq!(VULKAN_FRAMES, ["2,000-draw frame", "steady frame"]);
+    // An elapsed time and a cold launch as long as the reference's, and a warm launch
+    // half as long as that.
+    let at_limit: Reading<3> = [Some([100., 100.]), Some([100., 100.]), Some([50., 100.])];
     assert!(judge_by(VULKAN_BARS, at_limit).is_empty());
     // Every other executor's bars refuse that cold launch.
-    let cold = BARS[3].0;
-    assert_eq!(judge(at_limit), [Finding::Miss(cold, 100., 50.)]);
+    let other: Reading = [
+        Some([85., 100.]),
+        Some([105., 100.]),
+        at_limit[0],
+        at_limit[1],
+        at_limit[2],
+    ];
+    assert_eq!(judge(other), [Finding::Miss(BARS[3].0, 100., 50.)]);
     for (i, (bar, share)) in VULKAN_BARS.into_iter().enumerate() {
         let mut over = at_limit;
         let [native, control] = over[i].as_mut().unwrap();
@@ -454,7 +511,8 @@ fn seeded_changes_to_a_complete_record_are_each_one_finding() {
 /// A complete Vulkan record whose launch rows hold both spans, at its limits on the frames
 /// and under them on the launches: each cold launch takes 150 ms from before its device
 /// against the reference's 200 and its submission 50 against 100, and each warm submission
-/// 25. A change names a process, a launch and that row's three times.
+/// 25. A change names a process, a launch and that row's three times. Its frame bar's rows
+/// are `frame_bar::tests::complete`'s, each frame counted at 85 of the reference's 100.
 #[cfg(test)]
 fn whole_record(changes: &[(usize, &str, [f64; 3])]) -> String {
     let spread = |v: f64| format!("{v},{v},{v}");
@@ -467,6 +525,7 @@ fn whole_record(changes: &[(usize, &str, [f64; 3])]) -> String {
             }
             rows.push(row);
         }
+        rows.extend(frame_bar::tests::complete(process));
         let launches = [
             ("cold", [50., 150., 90.]),
             ("wgpu", [100., 200., 90.]),
@@ -502,7 +561,7 @@ fn seeded_vulkan_cold_launch_is_judged_on_the_whole_and_its_submission_is_a_read
     assert_eq!(held.readings, no_longer);
     // The bar reads each process's whole beside the reference's, and no submission.
     let (read, loads) = vulkan_readings(&whole_record(&[]));
-    assert_eq!(read.map(|reading| reading[3]), [Some([150., 200.]); 3]);
+    assert_eq!(read.map(|reading| reading[1]), [Some([150., 200.]); 3]);
     assert_eq!(loads, [""; 0]);
 
     // The whole misses and the submission meets: found missing, in that process.
@@ -587,4 +646,120 @@ fn seeded_launch_whose_parts_exceed_its_whole_is_refused() {
         [""; 0]
     );
     vulkan(&whole_record(&[(2, "cold", [50.000001, 140., 90.])]));
+}
+
+/// A record that holds no count reads unread on both frames of every process through every
+/// entry that judges a Vulkan record, whatever its processor times: the findings, the
+/// frame bar's lines and its verdicts. No entry holds a Vulkan frame to a share of a time:
+/// the Vulkan executor's bars of time name neither frame, and the judge of every other
+/// executor's record, which reads processor time, says nothing of a count.
+#[test]
+fn seeded_record_with_no_count_is_unread_through_every_entry_that_judges_a_vulkan_frame() {
+    let complete = whole_record(&[]);
+    assert_eq!(vulkan(&complete).findings, [""; 0]);
+    let counted: Vec<&str> = complete
+        .lines()
+        .filter(|row| row.starts_with("counted\t"))
+        .collect();
+    assert_eq!(counted.len(), 12);
+    let mut record = complete.clone();
+    for row in counted {
+        let cells: Vec<&str> = row.split('\t').collect();
+        let none = format!("{}\tnone: errno 13", cells[..4].join("\t"));
+        record = record.replacen(row, &none, 1);
+    }
+    let unread = |of: usize, frame: &str| {
+        format!("process {of}: {frame} unread: the thread's cycles were not counted: errno 13")
+    };
+    let every = [1, 2, 3].map(|of| VULKAN_FRAMES.map(|frame| unread(of, frame)));
+    let judged = vulkan(&record);
+    assert_eq!(judged.findings, every.concat());
+    assert_eq!(judged.frames, every.concat());
+    for of in work(&record).as_flattened() {
+        assert_eq!((of.met(), of.ratio()), (None, None), "{of:?}");
+    }
+    // The bars of time read the same of both records, and neither names a frame.
+    assert_eq!(vulkan_readings(&record), vulkan_readings(&complete));
+    assert!(judge_by(VULKAN_BARS, vulkan_readings(&record).0[0]).is_empty());
+    assert!(VULKAN_BARS.iter().all(|(bar, _)| !bar.contains("frame")));
+    // The judge of another executor's record: processor time, its steady bar met at 100
+    // against 100. It is not this record's, and a count is nothing to it.
+    assert_eq!(findings(&record), findings(&complete));
+    assert_eq!(findings(&record), [""; 0]);
+    eprintln!("{}", every.concat().join("\n"));
+}
+
+/// A row of the frame bar's own kinds that is not of its form makes what it is of unread and
+/// never a panic, through the entry that reads a record: spaces where its tabs belong, a space
+/// before it, or too few cells, in a `counted`, `held`, `# cores`, `# counters`, `# complete`
+/// or `# block` row. A row that names its set leaves that frame unread, one that names its
+/// process alone both of its frames, and one that names no process every frame.
+#[test]
+fn seeded_malformed_row_of_the_frame_bar_s_kinds_is_unread_and_never_a_panic() {
+    let complete = whole_record(&[]);
+    assert_eq!(vulkan(&complete).findings, [""; 0]);
+    let row = |starts: &str| {
+        let found = complete.lines().find(|row| row.starts_with(starts));
+        found.unwrap_or_else(|| panic!("{starts}")).to_owned()
+    };
+    let not = "a row of the frame bar is not of its form";
+    // The row as it is, what it becomes, and the frames it leaves unread.
+    let spaced = |starts: &str| (row(starts), row(starts).replace('\t', " "));
+    let short = |starts: &str, cells: usize| {
+        let whole = row(starts);
+        let kept: Vec<&str> = whole.split('\t').take(cells).collect();
+        (whole.clone(), kept.join("\t"))
+    };
+    // A space before the row's first cell.
+    let indented = |starts: &str| (row(starts), format!(" {}", row(starts)));
+    let seeds = [
+        (indented("counted\t2\theavy\theld"), 2..3),
+        (indented("# cores\t2"), 2..4),
+        (spaced("counted\t2\theavy\theld"), 2..3),
+        (
+            (
+                row("counted\t2\theavy\theld"),
+                "counted 2 heavy held".into(),
+            ),
+            2..3,
+        ),
+        (short("counted\t2\theavy\theld", 4), 2..3),
+        (short("counted\t2\theavy\theld", 3), 2..3),
+        (short("counted\t2\theavy\theld", 2), 2..4),
+        (short("counted\t2\theavy\theld", 1), 0..6),
+        (spaced("held\t2\tsteady"), 3..4),
+        (short("held\t2\tsteady", 5), 3..4),
+        (short("held\t2\tsteady", 3), 3..4),
+        ((row("held\t2\tsteady"), "held".into()), 0..6),
+        (spaced("# cores\t2"), 2..4),
+        (short("# cores\t2", 3), 2..4),
+        (short("# cores\t2", 2), 2..4),
+        (short("# cores\t2", 1), 0..6),
+        (spaced("# counters\t2"), 2..4),
+        (short("# counters\t2", 3), 2..4),
+        (spaced("# complete\t2"), 2..4),
+        (short("# complete\t2", 1), 0..6),
+        (spaced("# block\t2\theavy\theld\twgpu\t7\t"), 2..3),
+        (short("# block\t2\theavy\theld\twgpu\t7\t", 9), 2..3),
+        (short("# block\t2\theavy\theld\twgpu\t7\t", 3), 2..3),
+        (short("# block\t2\theavy\theld\twgpu\t7\t", 2), 2..4),
+    ];
+    let met = vulkan(&complete).frames;
+    for ((from, to), unread) in seeds {
+        let changed = complete.replacen(&from, &to, 1);
+        assert_ne!(changed, complete, "{to:?}");
+        let judged = vulkan(&changed).frames;
+        for (at, line) in judged.iter().enumerate() {
+            match unread.contains(&at) {
+                true => assert!(line.contains(" unread: "), "{to:?}: {line}"),
+                false => assert_eq!(*line, met[at], "{to:?}"),
+            }
+        }
+        // The first frame it leaves unread says so by the row.
+        let said = &judged[unread.start];
+        let named = [not, "a row names n", "a block row holds "];
+        let named = named.iter().any(|reason| said.contains(reason));
+        assert!(named, "{to:?}: {said}");
+        eprintln!("{said}");
+    }
 }
