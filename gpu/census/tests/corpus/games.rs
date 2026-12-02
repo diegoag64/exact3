@@ -26,7 +26,13 @@ pub fn fixtures(census: &mut Census) {
         .status()
         .unwrap();
     assert!(status.success(), "game workspace fixture capture failed");
-    let mut files = fs::read_dir(&dir)
+    read(census, &dir);
+}
+
+/// Reads each launch a capture wrote into `dir`.
+pub fn read(census: &mut Census, dir: &std::path::Path) {
+    use std::fs;
+    let mut files = fs::read_dir(dir)
         .unwrap()
         .map(|file| file.unwrap().path())
         .collect::<Vec<_>>();
@@ -42,11 +48,11 @@ pub fn fixtures(census: &mut Census) {
         // A case no place names is an engine option the sweep registers for no game.
         let games = fs::read_to_string(path.with_extension("games")).unwrap_or_default();
         let frame = exact_gpu_device::decode(&fs::read(&path).unwrap()).unwrap();
-        census.read(
-            case,
-            &names.lines().map(str::to_owned).collect::<Vec<_>>(),
-            &games.lines().collect::<Vec<_>>(),
-            &frame,
-        );
+        // The capture states the format its mount gave the frame's target.
+        let stated = fs::read_to_string(path.with_extension("mount")).unwrap_or_default();
+        let mount = super::mounts::stated(case, &stated).unwrap();
+        let names = names.lines().map(str::to_owned).collect::<Vec<_>>();
+        let games = games.lines().collect::<Vec<_>>();
+        census.launch(case, &mount, &names, &games, &frame).unwrap();
     }
 }

@@ -50,9 +50,10 @@ pub fn capture(renderer: &mut Renderer, linear_clear: bool) -> Frame {
     renderer.frame_scheduled(&world, &view, 1., target, &passes)
 }
 
-/// Writes the frame and the name of each module it creates, in order: the producers'
-/// and, when a pixel view is attached, the renderer's pixel clear for each kind of target
-/// the frame clears (encoded, and linear when the frame has a linear pass).
+/// Writes the frame, the format its mount states for its target, and the name of each
+/// module it creates, in order: the producers' and, when a pixel view is attached, the
+/// renderer's pixel clear for each kind of target the frame clears (encoded, and linear
+/// when the frame has a linear pass).
 ///
 /// Beside them, each module's selection, in the same order, as a record of lengths
 /// (`selections`). A renderer whose producers attach pixel views and whose frame
@@ -112,6 +113,8 @@ pub fn record(out: &std::path::Path, case: &str, r: &mut Renderer, linear: bool,
         write("clear.names", names.join("\n").as_bytes());
     }
     let frame = creations(capture(r, linear));
+    // The format the mount states for the frame's target (LLP 1187.000 A13).
+    write("mount", format!("{:?}", exact_game_render_core::TARGET_FORMAT).as_bytes());
     write("names", names.join("\n").as_bytes());
     write("frame", &exact_gpu_device::encode(&frame));
 }

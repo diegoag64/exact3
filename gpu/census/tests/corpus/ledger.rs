@@ -3,7 +3,7 @@
 use super::{Census, Digest, Variant, hex, join, short, sources};
 use exact_gpu_device::*;
 use exact_gpu_manifest::sha256;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A set of references, by the reference of its sorted, comma-joined members.
 #[derive(Default)]
@@ -135,9 +135,11 @@ impl Census {
         let mut groups = BTreeMap::new();
         let (mut layout_sets, mut pipeline_sets, mut source_sets) =
             (Sets::default(), Sets::default(), Sets::default());
+        // Each pipeline set under each mount format it is recorded for.
+        let mut recorded_for = BTreeSet::new();
         let mut shaders = String::new();
         for (digest, m) in &self.0 {
-            let mut by_layouts = BTreeMap::new();
+            let mut by_mount = BTreeMap::<&str, BTreeMap<String, Vec<String>>>::new();
             let mut requests = Vec::new();
             for (id, v) in &m.variants {
                 pipelines.entry(short(id)).or_insert_with(|| descriptor(v));
@@ -162,16 +164,25 @@ impl Census {
                     }
                 }
                 let set = layout_sets.of(v.layouts.keys().map(|l| short(l)).collect());
-                by_layouts
-                    .entry(set)
-                    .or_insert_with(Vec::new)
-                    .push(short(id));
+                for mount in &v.mounts {
+                    let by_layouts = by_mount.entry(mount.as_str()).or_default();
+                    by_layouts.entry(set.clone()).or_default().push(short(id));
+                }
             }
-            // Each layout set, then the descriptors that use it.
-            let members = by_layouts
-                .into_iter()
-                .map(|(set, descs)| format!("{set}={}", descs.join(" ")))
-                .collect();
+            // A set for each mount format the module was launched on: each layout set,
+            // then the descriptors that use it. Mounts that made the same share a set.
+            let mut sets = Vec::new();
+            for (mount, by_layouts) in by_mount {
+                let members = by_layouts
+                    .into_iter()
+                    .map(|(set, descs)| format!("{set}={}", descs.join(" ")))
+                    .collect();
+                let set = pipeline_sets.of(members);
+                recorded_for.insert((mount, set.clone()));
+                if !sets.contains(&set) {
+                    sets.push(set);
+                }
+            }
             let paths = sources::paths(m).split('+').map(str::to_owned).collect();
             requests.sort();
             shaders.push_str(&format!(
@@ -186,7 +197,7 @@ impl Census {
                     join(&m.games)
                 },
                 source_sets.of(paths),
-                pipeline_sets.of(members),
+                sets.join("+"),
                 if requests.is_empty() {
                     "-".into()
                 } else {
@@ -200,14 +211,16 @@ impl Census {
                 .collect()
         };
         let mut sets = String::new();
-        for (kind, s) in [
-            ("layouts", layout_sets),
-            ("pipelines", pipeline_sets),
-            ("sources", source_sets),
-        ] {
-            for (id, members) in s.0 {
-                sets.push_str(&format!("{kind}\t{id}\t{members}\n"));
-            }
+        for (id, members) in layout_sets.0 {
+            sets.push_str(&format!("layouts\t{id}\t{members}\n"));
+        }
+        // A pipeline set names the mount format it is recorded for; a mount's are together.
+        for (mount, id) in recorded_for {
+            let members = &pipeline_sets.0[&id];
+            sets.push_str(&format!("pipelines\t{mount}\t{id}\t{members}\n"));
+        }
+        for (id, members) in source_sets.0 {
+            sets.push_str(&format!("sources\t{id}\t{members}\n"));
         }
         let layouts = groups
             .into_iter()

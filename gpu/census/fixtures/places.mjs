@@ -70,8 +70,8 @@ export const notGames = ['fixtures/arena-shooter example:arena_pins', 'fixtures/
   'fixtures/wharf example:schema', 'fixtures/wharf example:wharf_hashes',
   'fixtures/wharf example:wharf_hashes_wasm', 'fixtures/cairn example:cairn_hashes',
   'fixtures/cairn example:cairn_hashes_wasm', 'fixtures/cairn example:schema',
-  'fixtures/greybox example:architecture_hash', 'fixtures/greybox example:schema',
-  'fixtures/greybox example:sounds',
+  'fixtures/greybox example:architecture_hash', 'fixtures/greybox example:motion_hash',
+  'fixtures/greybox example:schema', 'fixtures/greybox example:sounds',
   'starter/2d example:drive', 'starter/2d example:schema',
   'web cdylib', 'web/fixture example:kept', 'web/fixture example:refusal_probes',
   'web/fixture example:schema', 'web/sounding example:kept', 'web/sounding example:rollback',
@@ -80,7 +80,7 @@ export const notGames = ['fixtures/arena-shooter example:arena_pins', 'fixtures/
   'trials/compare/browser example:arguments'];
 // Engine and tool packages: their examples and binaries are pages of their own checks.
 export const engine = ['2d', '3d', 'asset', 'asset-bake', 'audio', 'audio/web', 'bench', 'camera',
-  'clips', 'clips/indexed', 'collide', 'collide/rigid', 'core', 'data', 'derive', 'durable', 'fx', 'input', 'kinematic', 'math',
+  'clips', 'clips/indexed', 'collide', 'collide/rigid', 'core', 'data', 'derive', 'durable', 'fx', 'host', 'hosted', 'input', 'kinematic', 'math',
   'mesh', 'native/pictures', 'physics/2d', 'physics/3d', 'physics/core', 'physics/heightfields', 'physics/hulls', 'physics/sources', 'player', 'post', 'render-core', 'replay',
   'replay/page', 'save-check', 'scenario', 'scene', 'scene-text', 'session', 'sound', 'spatial',
   'steer', 'store', 'tiles', 'web/pictures', 'web/sound', 'web/store'];

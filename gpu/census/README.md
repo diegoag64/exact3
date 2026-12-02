@@ -62,8 +62,9 @@ A reference is the first four bytes of a SHA-256, unique within the census.
 - `layouts.tsv`: each bind group (`0uvf`: binding 0, uniform, vertex and fragment;
   `s` storage, `t` texture, `a` texture array, `d` depth texture, `p` sampler, `c`
   comparison sampler) and each pipeline layout as its groups.
-- `sets.tsv`: each set of layouts, each module's pipelines (a layout set, then the
-  descriptors that use it) and each set of source paths.
+- `sets.tsv`: each set of layouts, each module's pipelines on one mount format (the
+  format, the set's reference, then each layout set and the descriptors that use it) and
+  each set of source paths.
 - `preflight.tsv`: how many recorded pipelines the Vulkan executor accepted and refused,
   then each refusal with its reason.
 - `parity.tsv`: a module per line: each drawn entry pair's descriptor and its readback's
@@ -78,6 +79,28 @@ A reference is the first four bytes of a SHA-256, unique within the census.
   the Metal executor from each pair's baked libraries, on a Mac's GPU.
 
 `EXACT_REFRESH_SHADER_CENSUS=1` replaces a ledger with what was observed; review the diff.
+
+## A pipeline set is one mount format's
+
+A world's target has one format, the surface's, stated once at the mount (LLP 1187.000
+A13): `Rgba8Unorm` or `Bgra8Unorm`. A launch makes its pipelines once, for that format, so
+a module's pipelines are recorded as one set for each mount format: what the module's
+launches made on mounts that state it. A `pipelines` row of `sets.tsv` holds the mount
+format, the set's reference (the digest of its members) and the members, a mount's rows
+together; a module's row in `shaders.tsv` names its sets by reference, joined by `+` where
+its mounts made different pipelines. A launch prepares the set of the format its mount
+states and no other. A descriptor that draws to a mount's format is in that format's set
+alone. One that draws linear light (`Rgba16Float`) or depth alone is made on every mount
+and is repeated in each format's set, not kept in a set of its own: a set is then a whole
+launch, its length is what that launch compiles, and nothing is joined to it. A reader
+checks a row by each member's targets in `pipelines.tsv`: the row's format, the linear
+format, or none. Requests and bundles name no format, since a module and its vertex
+layouts are the same on every mount.
+
+The capture states the format its mount gave each frame's target (`<case>.mount`), and
+the census reads the frame as one launch on that mount (`Census::launch`).
+`the_recorded_sets_are_one_mount_s_launches` holds the recorded tables to the rule and to
+the pipelines the two preflights create, and names the formats this tree records.
 
 ## What preflight and the one-draw comparison show
 
@@ -115,7 +138,11 @@ development files:
 - `cargo test --manifest-path gpu/Cargo.toml -p exact-gpu-census --test census game_shader_ledger -- --ignored --exact`
 - `... game_shader_bakes ...`, with SPIRV-Tools 2025.1 as `spirv-val`
 - `... game_shader_bundles ...`
-- `... game_shader_parity ...`, on Linux with Vulkan and the Khronos validation layer
+- `... game_shader_parity ...`, on Linux with Vulkan and the Khronos validation layer. It
+  starts at most eight processes, each this test again taking the next module no other has
+  taken, and holds what they observed together to the ledgers: a process's validated devices keep to one
+  thread, and the software driver compiles a pipeline's entries on the thread that asks,
+  again for every pipeline that names them.
 - `game_shader_metal`, on a Mac with Xcode: compiles every repository game's Metal
   libraries through `bake_game`, decodes each manifest, holds its entries to the game's
   module and layout pairs, prints each bake's time and holds its bytes to `metal-bundles.tsv`:
@@ -131,8 +158,9 @@ development files:
   selection to key installed, and its seed (a stale key for one selection)
 - `game_shader_keyed_bundles`, on a Mac with Xcode: every classified game's bundle,
   from its recorded selections through `bake_game`, with each bake's time; then each
-  game's case run with that game's own table installed, its first frame's modules and
-  pipelines created from the bundle on Metal
+  game's case run with that game's own table installed, its first frame held to the
+  pipelines its mount's sets hold for the game, and that frame's modules and pipelines
+  created from the bundle on Metal
 - `cargo test --manifest-path gpu/Cargo.toml -p exact-gpu-census --test selections -- --include-ignored`:
   every producer registered through a generated family of its options and development
   seeds, grouped by recorded selection; a group of two texts is refused
@@ -149,7 +177,8 @@ development files:
   grouped by the compiler's first diagnostic, each with one module that shows it
 
 The census crate's own tests (`cargo test -p exact-gpu-census`) are its seeds: a widened
-engine method, a widened probe bound, a missing or extra module, and the awaited record.
+engine method, a widened probe bound, a missing or extra module, the awaited record, a
+launch that makes another mount's pipeline, and a descriptor in the other mount's set.
 
 ## A game's shader bundle
 
@@ -205,7 +234,12 @@ What the census refuses, every row at once, until it is classified:
 - a module a frame creates that its fixture does not name: `<case>: module <n> has no name;
   fix: name it in the fixture`;
 - a ledger that differs from what was observed: `shader ledger differs at line <n> (<a>
-  observed, <b> recorded); review and refresh`.
+  observed, <b> recorded); review and refresh`;
+- a frame that makes a pipeline for a format its mount does not state: `<case>: a launch
+  on a Rgba8Unorm mount makes a pipeline for Bgra8Unorm`;
+- a colour target no mount states that is not the linear format: `<case>: a pipeline
+  draws to R8Unorm, neither a mount's format nor the linear one; fix: say in
+  gpu/census/tests/corpus/mounts.rs whether a mount states it`.
 
 **A method.** Add `("name", "<class>")` under its type in `tests/corpus/axes.rs`, with the
 class the comment there defines. A method that selects text is `swept` (add its choices to
@@ -228,6 +262,12 @@ labels and cases come from the table and the package from the case; the producer
 is the part no metadata holds. A game whose producers are not public cannot be driven; it
 waits on the engine making them public. A game whose producers read baked assets bakes
 them as Easel's and Plant Life's are, in `fixtures/record.mjs`.
+
+**A mount format.** Capture each case once more on a mount that states it: `record` in
+`fixtures/frame.rs` writes a launch's frame and its `.mount`, and `read` in
+`tests/corpus/games.rs` reads each as a launch of its case, as `launches` in
+`tests/corpus/keys.rs` reads each game's keyed one. Each module then has a set for each
+format, and `the_recorded_sets_are_one_mount_s_launches` names the formats.
 
 **Refreshing.** From the repository root, with the environment of the rows above, each
 command replaces its ledgers with what it observed; review the diff:

@@ -513,6 +513,41 @@ pub fn record_games(dir: &Path, bundles: &[Bundle]) {
     assert!(status.success(), "the games' keyed capture failed");
 }
 
+/// Each game's first frame from its own bundle, a launch on the mount its case's
+/// capture states, makes the pipelines that mount's sets hold for the game and no
+/// other: each failure, by game. A game that registers no producer has no frame.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn launches(dir: &Path, bundles: &[Bundle], census: &super::Census) -> Vec<String> {
+    use super::mounts::{name, prepares, stated};
+    let mut failures = Vec::new();
+    let keyed = cases(dir, "keyed");
+    for b in bundles {
+        let suffix = format!(".{}", b.game);
+        let Some(case) = keyed.iter().find_map(|k| k.strip_suffix(&suffix)) else {
+            if !b.rows.0.is_empty() {
+                failures.push(format!("{}: no launch from its own bundle", b.game));
+            }
+            continue;
+        };
+        let frame = fs::read(dir.join(format!("{case}{suffix}.keyed"))).unwrap();
+        let frame = decode(&frame).unwrap();
+        let mount = fs::read_to_string(dir.join(format!("{case}.mount"))).unwrap_or_default();
+        let made = stated(case, &mount).and_then(|m| {
+            let count = prepares(&b.game, &m, &frame, &census.prepared(&b.game, &m))?;
+            Ok(format!(
+                "{}\t{count} pipelines on a {} mount",
+                b.game,
+                name(&m)
+            ))
+        });
+        match made {
+            Ok(line) => println!("{line}"),
+            Err(e) => failures.push(e),
+        }
+    }
+    failures
+}
+
 /// Every game installs its own bundle on its own renderer, and its first frame's
 /// modules and pipelines are created from that bundle on the native executor
 /// with its manifest registered: each failure, by game.

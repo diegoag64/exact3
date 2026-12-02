@@ -37,6 +37,8 @@ fn check_ledger(c: &corpus::Census, baked: Option<std::collections::BTreeMap<Str
         })
         .collect();
     let ledger = c.ledgers();
+    // Each observed set is one mount format's, before any is compared or kept.
+    corpus::mounts::check(&ledger.sets, &ledger.pipelines).unwrap();
     let mut result = String::new();
     for r in ledger.shaders.lines() {
         let digest = r.split('\t').next().unwrap();
@@ -225,7 +227,53 @@ fn seeded_missing_or_extra_module_changes_the_ledger() {
 #[test]
 #[ignore = "requires offscreen Vulkan, validation layers and the pinned SPIR-V validator"]
 fn game_shader_parity() {
-    native::parity::run(&corpus::collect()).unwrap();
+    match native::parity::share() {
+        Some(share) => native::parity::run(&corpus::collect(), &share).unwrap(),
+        None => native::parity::spread("game_shader_parity").unwrap(),
+    }
+}
+
+/// A module is taken by one process, the pieces join in the census's order whichever
+/// process took a module, and their counts sum. The seeds: a line no kind reads, and a run
+/// in which no process ran the missing-record seeds.
+#[cfg(target_os = "linux")]
+#[test]
+fn parity_shares_join_in_the_census_s_order() {
+    let piece = |lines: &[&str]| lines.iter().map(|l| format!("{l}\n")).collect::<String>();
+    let first = piece(&[
+        "drawn\t0\ta\tx=1",
+        "refusal\t2\tc\tz\tno",
+        "drawn\t2\tc\tz=3",
+        "accepted\t2\t",
+        "seeded\t0\t",
+        "refused\t1\tno",
+        "class\t2\tequal",
+    ]);
+    let second = piece(&[
+        "refusal\t1\tb\ty\tno",
+        "drawn\t1\tb\ty=2",
+        "accepted\t1\t",
+        "seeded\t1\t",
+        "refused\t1\tno",
+        "class\t1\tequal",
+    ]);
+    let [summary, preflight, parity] =
+        native::parity::join(&[first.clone(), second.clone()]).unwrap();
+    assert_eq!(preflight, "accepted\t3\nrefused\t2\nb\ty\tno\nc\tz\tno\n");
+    assert_eq!(parity, "a\tx=1\nb\ty=2\nc\tz=3\n");
+    assert_eq!(
+        summary,
+        r#"preflight accepted 3, refused 2 {"no": 2}; drawn {"equal": 3}; validation warnings {}"#
+    );
+    let unread = native::parity::join(&[second, piece(&["drawn\tb\ty=2"])]).unwrap_err();
+    assert!(unread.contains("no kind reads"), "{unread}");
+    let unseeded = native::parity::join(&[first]).unwrap_err();
+    assert!(unseeded.contains("never exercised"), "{unseeded}");
+    let dir = temporary("parity-takes");
+    let shares = [0, 1].map(|index| native::parity::Share::new(index, &dir));
+    let taken = [(0, 3), (1, 3), (1, 4), (0, 4)].map(|(share, at)| shares[share].takes(at));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(taken, [true, false, true, false]);
 }
 
 #[test]
@@ -356,6 +404,9 @@ fn game_shader_keyed_bundles() {
     }
     // Every game installs its own bundle and its first frame is created from it.
     corpus::keys::record_games(&dir, &bundles);
+    // Each game's launch prepares its mount's pipeline sets for it and no other pipeline.
+    let failures = corpus::keys::launches(&dir, &bundles, &corpus::captured(&dir));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
     #[cfg(target_os = "macos")]
     {
         let failures = corpus::keys::installs(&dir, &bundles);

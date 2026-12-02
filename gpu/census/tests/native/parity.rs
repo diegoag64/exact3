@@ -3,6 +3,11 @@
 //! the reference. Each module preflights on a device of its own and each draw has one:
 //! the pinned layer does not follow host waits on a timeline semaphore, which the
 //! executor's public devices complete on (gpu/vulkan/awaited.toml, timeline_host_waits).
+//!
+//! The modules are spread over processes, each this test again, taking the next module no
+//! other has taken. A process's validated devices keep to one thread (gpu/vulkan/README.md),
+//! and the software driver compiles a pipeline's entries on the thread that asks, again for
+//! every pipeline that names them: one process would draw the corpus on one processor.
 use super::draw::{Outcome, make, parity, pipeline_only, priority, submit};
 use super::{layouts, validator};
 use crate::corpus::{Census, Variant, short};
@@ -12,6 +17,46 @@ use exact_gpu_manifest::vulkan::BakedVulkanShader;
 use exact_gpu_vulkan::VulkanDevice;
 use exact_gpu_wgpu::WgpuDevice;
 use std::collections::BTreeMap;
+
+/// The most processes the modules are spread over.
+const MOST: usize = 8;
+/// Names its share to a process the test starts: `<index>/<the directory they share>`.
+const SHARE: &str = "EXACT_PARITY_SHARE";
+
+/// One of the processes the modules are spread over: its number, and the directory they
+/// share, where a module is taken by making the file of its place and each process leaves
+/// what it observed in the file of its own number.
+pub struct Share {
+    index: usize,
+    dir: std::path::PathBuf,
+}
+
+impl Share {
+    pub fn new(index: usize, dir: &std::path::Path) -> Self {
+        let dir = dir.to_path_buf();
+        Self { index, dir }
+    }
+
+    /// Takes the module at a place in the census, unless another process has.
+    pub fn takes(&self, at: usize) -> bool {
+        match std::fs::File::create_new(self.dir.join(format!("module-{at}"))) {
+            Ok(_) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+            Err(e) => panic!("take module {at}: {e}"),
+        }
+    }
+
+    fn piece(&self) -> std::path::PathBuf {
+        self.dir.join(format!("piece-{}", self.index))
+    }
+}
+
+/// The share this process was started for, where the test started it.
+pub fn share() -> Option<Share> {
+    let named = std::env::var(SHARE).ok()?;
+    let (index, dir) = named.split_once('/').expect("a share is <index>/<dir>");
+    Some(Share::new(index.parse().unwrap(), dir.as_ref()))
+}
 
 fn device(shader: &BakedVulkanShader) -> Result<VulkanDevice, String> {
     let mut vk = VulkanDevice::with_validation(Default::default())?;
@@ -126,7 +171,10 @@ fn seeds(
     Ok(())
 }
 
-pub fn run(c: &Census) -> Result<(), String> {
+/// Preflights and draws the modules this process takes, and leaves what it observed as a
+/// piece: each line a kind, a number and a text. A row's number is its module's place in the
+/// census, and any other line's is a count.
+pub fn run(c: &Census, share: &Share) -> Result<(), String> {
     let validator = validator();
     let vk = VulkanDevice::with_validation(Default::default())?;
     let mut reference = pollster::block_on(WgpuDevice::new_native_comparison(Default::default()))?;
@@ -136,13 +184,14 @@ pub fn run(c: &Census) -> Result<(), String> {
         (adapter.vendor, adapter.device),
         (vk.adapter_identity().vendor, vk.adapter_identity().device)
     );
-    println!(
-        "adapter {} driver {} {}",
-        adapter.name, adapter.driver, adapter.driver_info
-    );
+    if share.index == 0 {
+        println!(
+            "adapter {} driver {} {}",
+            adapter.name, adapter.driver, adapter.driver_info
+        );
+    }
     drop(vk);
-    let mut drawn = String::new();
-    let mut refusals = String::new();
+    let mut piece = String::new();
     let mut classes = BTreeMap::<&str, usize>::new();
     let mut accepted = 0usize;
     let mut refused_by = BTreeMap::<String, usize>::new();
@@ -152,7 +201,10 @@ pub fn run(c: &Census) -> Result<(), String> {
     };
     let mut sequence = 0u32;
     let mut seeded = false;
-    for (digest, m) in &c.0 {
+    for (at, (digest, m)) in c.0.iter().enumerate() {
+        if !share.takes(at) {
+            continue;
+        }
         let key = short(digest);
         let layouts = layouts(m);
         let shader = match bake_vulkan(
@@ -163,7 +215,7 @@ pub fn run(c: &Census) -> Result<(), String> {
             Ok(baked) => baked,
             Err(reason) => {
                 let reason = super::failure(&reason);
-                drawn.push_str(&format!("{key}\tbake-refused {reason}\n"));
+                piece.push_str(&format!("drawn\t{at}\t{key}\tbake-refused {reason}\n"));
                 *classes.entry("bake-refused").or_default() += 1;
                 continue;
             }
@@ -188,12 +240,12 @@ pub fn run(c: &Census) -> Result<(), String> {
                     let class = reason.split_once(": ").map_or(&*reason, |(_, r)| r);
                     let class = class.split(';').next().unwrap().to_string();
                     *refused_by.entry(class).or_default() += 1;
-                    refusals.push_str(&format!("{key}\t{}\t{reason}\n", short(id)));
+                    let id = short(id);
+                    piece.push_str(&format!("refusal\t{at}\t{key}\t{id}\t{reason}\n"));
                     if !v.games.is_empty() {
                         let games = crate::corpus::join(&v.games);
                         diagnostics.failures.push(format!(
-                            "{key} {}: {games} request a refused variant: {reason}",
-                            short(id)
+                            "{key} {id}: {games} request a refused variant: {reason}"
                         ));
                     }
                 }
@@ -263,22 +315,109 @@ pub fn run(c: &Census) -> Result<(), String> {
                 seeded = true;
             }
         }
-        drawn.push_str(&format!("{key}\t{}\n", row.join(" ")));
+        piece.push_str(&format!("drawn\t{at}\t{key}\t{}\n", row.join(" ")));
     }
-    let refused: usize = refused_by.values().sum();
-    println!(
-        "preflight accepted {accepted}, refused {refused} {refused_by:?}; drawn {classes:?}; \
-         validation warnings {:?}",
-        diagnostics.warnings
+    if !diagnostics.failures.is_empty() {
+        return Err(diagnostics.failures.join("\n"));
+    }
+    let mut count = |kind, n, text| piece.push_str(&format!("{kind}\t{n}\t{text}\n"));
+    count("accepted", accepted, "");
+    count("seeded", seeded.into(), "");
+    for (class, n) in &refused_by {
+        count("refused", *n, class);
+    }
+    for (class, n) in &classes {
+        count("class", *n, class);
+    }
+    for (category, n) in &diagnostics.warnings {
+        count("warning", *n, category);
+    }
+    std::fs::write(share.piece(), piece).map_err(|e| e.to_string())
+}
+
+/// Joins the shares' pieces, the counts summed and the rows in the census's order, into
+/// the summary and the two ledgers. A line no kind reads is refused, and so is a run in
+/// which no share ran the seeds.
+pub fn join(pieces: &[String]) -> Result<[String; 3], String> {
+    let mut counts = BTreeMap::<&str, BTreeMap<&str, usize>>::new();
+    let mut rows = BTreeMap::<&str, Vec<(usize, &str)>>::new();
+    for line in pieces.iter().flat_map(|piece| piece.lines()) {
+        let mut parts = line.splitn(3, '\t');
+        let read = (
+            parts.next(),
+            parts.next().map(str::parse::<usize>),
+            parts.next(),
+        );
+        match read {
+            (Some(kind @ ("refusal" | "drawn")), Some(Ok(at)), Some(row)) => {
+                rows.entry(kind).or_default().push((at, row));
+            }
+            (
+                Some(kind @ ("accepted" | "seeded" | "refused" | "class" | "warning")),
+                Some(Ok(n)),
+                Some(text),
+            ) => *counts.entry(kind).or_default().entry(text).or_default() += n,
+            _ => return Err(format!("a share left a line no kind reads: {line}")),
+        }
+    }
+    let none = BTreeMap::new();
+    let by = |kind| counts.get(kind).unwrap_or(&none);
+    let total = |kind| by(kind).values().sum::<usize>();
+    if total("seeded") == 0 {
+        return Err("the missing-record and omitted-draw seeds were never exercised".into());
+    }
+    let summary = format!(
+        "preflight accepted {}, refused {} {:?}; drawn {:?}; validation warnings {:?}",
+        total("accepted"),
+        total("refused"),
+        by("refused"),
+        by("class"),
+        by("warning")
     );
-    let mut failures = diagnostics.failures;
-    if !seeded {
-        failures.push("the missing-record and omitted-draw seeds were never exercised".into());
+    let mut ledger = |kind| {
+        let mut rows = rows.remove(kind).unwrap_or_default();
+        rows.sort_by_key(|(at, _)| *at);
+        let lines = rows.iter().map(|(_, row)| format!("{row}\n"));
+        lines.collect::<String>()
+    };
+    let refusals = ledger("refusal");
+    let preflight = format!(
+        "accepted\t{}\nrefused\t{}\n{refusals}",
+        total("accepted"),
+        total("refused")
+    );
+    Ok([summary, preflight, ledger("drawn")])
+}
+
+/// Starts the processes, waits for every one, and holds what they observed together to
+/// the ledgers.
+pub fn spread(test: &str) -> Result<(), String> {
+    let of = std::thread::available_parallelism().map_or(1, |n| n.get().min(MOST));
+    let dir = crate::temporary("parity-shares");
+    let piece = |index| Share::new(index, &dir).piece();
+    let start = |index: usize| {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args([test, "--ignored", "--exact", "--nocapture"])
+            .env(SHARE, format!("{index}/{}", dir.display()))
+            .spawn()
+    };
+    let started = (0..of).map(start).collect::<Vec<_>>();
+    // Every process has ended before any is judged: none outlives the test.
+    let ended = started
+        .into_iter()
+        .map(|child| child.and_then(|mut child| child.wait()));
+    let ended = ended.collect::<Vec<_>>();
+    let pieces = (0..of).map(|index| std::fs::read_to_string(piece(index)));
+    let pieces = pieces.collect::<Vec<_>>();
+    let _ = std::fs::remove_dir_all(&dir);
+    let failed = |index: &usize| !ended[*index].as_ref().is_ok_and(|status| status.success());
+    let failed = (0..of).filter(failed).collect::<Vec<_>>();
+    if !failed.is_empty() {
+        return Err(format!("of {of} processes, {failed:?} failed"));
     }
-    if !failures.is_empty() {
-        return Err(failures.join("\n"));
-    }
-    let preflight = format!("accepted\t{accepted}\nrefused\t{refused}\n{refusals}");
+    let pieces = pieces.into_iter().collect::<Result<Vec<_>, _>>();
+    let [summary, preflight, parity] = join(&pieces.map_err(|e| e.to_string())?)?;
+    println!("{summary}");
     crate::checked_file("preflight.tsv", &preflight)?;
-    crate::checked_file("parity.tsv", &drawn)
+    crate::checked_file("parity.tsv", &parity)
 }
