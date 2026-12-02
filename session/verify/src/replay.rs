@@ -76,7 +76,8 @@ pub(crate) fn with_session<T>(
     if closed.is_ok() {
         handle.join();
     }
-    exact_session::after_close(reached.map(|(reached, _)| reached), closed)
+    // A check's own session: what its end said that fails nothing is not its finding.
+    exact_session::after_close(reached.map(|(reached, _)| reached), closed).map(|(value, _)| value)
 }
 
 /// A directory no other replay holds: claimed by creating it, which fails if it exists, so

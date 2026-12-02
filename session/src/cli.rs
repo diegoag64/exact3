@@ -103,8 +103,8 @@ pub fn authored_test(request: &Request) -> Outcome {
                     .collect();
                 Ok((result, inputs, client.checkpoint()))
             });
-        let (failures, hits, carrier_asks, inputs, checkpoint) = match result {
-            Ok((result, inputs, checkpoint)) => {
+        let (failures, hits, carrier_asks, inputs, checkpoint, said) = match result {
+            Ok(((result, inputs, checkpoint), said)) => {
                 let hits: Vec<_> = result
                     .hits
                     .into_iter()
@@ -121,20 +121,32 @@ pub fn authored_test(request: &Request) -> Outcome {
                     result.carrier_asks,
                     inputs,
                     Some(checkpoint),
+                    said,
                 )
             }
-            Err(why) => (vec![why], vec![], 0, vec![], None),
+            Err(why) => (vec![why], vec![], 0, vec![], None, vec![]),
         };
+        // What the session's end said that fails nothing: beside the test's row, and a
+        // warning.
+        for sentence in &said {
+            let mut finding = explained(ids::SESSION_REFUSED, format!("{}: {sentence}", test.name));
+            finding.severity = exact_diag::Severity::Warning;
+            findings.push(finding);
+        }
         for why in &failures {
             findings.push(explained(
                 ids::VERIFY_FALSE,
                 format!("{}: {why}", test.name),
             ));
         }
-        rows.push(json!({
+        let mut row = json!({
             "name": test.name, "failures": failures, "injected": hits,
             "carrier_asks": carrier_asks, "inputs": inputs, "checkpoint": checkpoint,
-        }));
+        });
+        if !said.is_empty() {
+            row["closed"] = json!(said);
+        }
+        rows.push(row);
     }
     let failed = rows
         .iter()
@@ -1090,6 +1102,12 @@ pub fn close(request: &Request) -> Outcome {
         closed.extend(engine);
         let text = format!("closed {:?}; the session is {session}\n", closed);
         let mut result = json!({ "closed": closed, "session": session, "unsaved": left.unsaved });
+        if left.unstored_replies > 0 {
+            result["unstored_replies"] = json!(left.unstored_replies);
+        }
+        if let Some(why) = &left.store_close {
+            result["store_close"] = json!(why);
+        }
         refused.extend(not_saved(&left));
         if refused.is_empty() {
             return Ok(Outcome::new(result, text));
@@ -1103,8 +1121,38 @@ pub fn close(request: &Request) -> Outcome {
 /// The edits the app took that its origin collection did not save as the session ended,
 /// one finding for each way: refused by the writer (during the end, or before it and still
 /// shown), answered by a writer that could not confirm them, and not answered within the
-/// end's wait.
+/// end's wait. Then, as warnings, since nothing the person did is lost: the served replies
+/// not known stored, and the store's refusal of its close.
 pub(crate) fn not_saved(left: &api::Ended) -> Vec<Diagnostic> {
+    let mut findings = edits_not_saved(left);
+    let warning = |message: String, lost: &str| {
+        let mut finding = Diagnostic::new(ids::SESSION_REFUSED, message).lost(lost);
+        finding.severity = exact_diag::Severity::Warning;
+        finding
+    };
+    if left.unstored_replies > 0 {
+        let n = left.unstored_replies;
+        let (replies, was) = if n == 1 {
+            ("reply", "was")
+        } else {
+            ("replies", "were")
+        };
+        findings.push(warning(
+            format!("{n} {replies} of the collection's source {was} not known stored when the session ended"),
+            "A reply is not an edit the app took: the next launch shows what the store holds and asks the source again.",
+        ));
+    }
+    if let Some(why) = &left.store_close {
+        findings.push(warning(
+            format!("the collection's store refused its close: {why}"),
+            "What the writer answered as saved stays saved; the next launch recovers the store.",
+        ));
+    }
+    findings
+}
+
+/// The edits the app took that its origin collection did not save, one finding a way.
+fn edits_not_saved(left: &api::Ended) -> Vec<Diagnostic> {
     let unanswered = left.unsaved - left.refused - left.unconfirmed;
     let within = match left.within_ms % 1000 {
         0 => format!("{} s", left.within_ms / 1000),

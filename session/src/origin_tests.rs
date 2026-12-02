@@ -77,6 +77,9 @@ impl Door for Counting {
         bump(&self.1, |c| c.pumps += 1);
         self.0.pumped()
     }
+    fn close(&self) -> Result<usize, exact_partition_writer::Refused> {
+        self.0.close()
+    }
 }
 
 /// The seed: a writer the session never drops, so its thread keeps the directory's lease.
@@ -92,6 +95,10 @@ impl Door for Leaked {
     }
     fn pumped(&self) {
         self.0.pumped()
+    }
+    /// Nothing: a close would end the thread and give up the lease this seed keeps.
+    fn close(&self) -> Result<usize, exact_partition_writer::Refused> {
+        Ok(0)
     }
 }
 
@@ -324,6 +331,9 @@ impl Door for Held {
         for work in self.held.take() {
             self.worker.post(work).unwrap();
         }
+    }
+    fn close(&self) -> Result<usize, exact_partition_writer::Refused> {
+        self.worker.close()
     }
 }
 

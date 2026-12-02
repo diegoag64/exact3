@@ -1273,10 +1273,12 @@ fn serve<E: Carries + Resolved + Provenance>(
     drop(inbox);
     drop(handles);
     let result = match state.engine.end() {
-        left if left.unsaved > 0 => api::Answer::Unsaved {
-            hosts: ended,
-            ended: left,
-        },
+        left if left.unsaved > 0 || left.unstored_replies > 0 || left.store_close.is_some() => {
+            api::Answer::Unsaved {
+                hosts: ended,
+                ended: left,
+            }
+        }
         _ => api::Answer::Closed(ended),
     };
     // The checkpoint after the end: the record's last turn, which the end's deliveries to
@@ -1372,20 +1374,29 @@ pub fn close(dir: &Path) -> Result<api::Ended, Refused> {
 
 /// What a run on a session gives once [`close`] ended it: the run's own failure first, then
 /// the close's refusal, then one failure if the end left an edit unsaved, which gives the
-/// count and says each way as `exact close` says it.
+/// count and says each way as `exact close` says it. Beside a value, what the end said that
+/// loses nothing the person did (a served reply not known stored, a store that refused its
+/// close), each sentence as `exact close` says it, for the run's output: it fails nothing.
 pub fn after_close<T>(
     run: Result<T, String>,
     closed: Result<api::Ended, String>,
-) -> Result<T, String> {
+) -> Result<(T, Vec<String>), String> {
     let value = run?;
     let left = closed?;
-    if left.unsaved == 0 {
-        return Ok(value);
-    }
-    let ways: Vec<_> = cli::not_saved(&left)
+    let (warnings, ways): (Vec<_>, Vec<_>) = cli::not_saved(&left)
         .into_iter()
-        .map(|d| d.message)
-        .collect();
+        .partition(|d| d.severity == exact_diag::Severity::Warning);
+    let said = |findings: Vec<exact_diag::Diagnostic>| -> Vec<String> {
+        let each = |d: exact_diag::Diagnostic| match d.lost {
+            Some(lost) => format!("{}: {lost}", d.message),
+            None => d.message,
+        };
+        findings.into_iter().map(each).collect()
+    };
+    if left.unsaved == 0 {
+        return Ok((value, said(warnings)));
+    }
+    let ways: Vec<_> = ways.into_iter().map(|d| d.message).collect();
     let edits = if left.unsaved == 1 { "edit" } else { "edits" };
     let count = format!("{} {edits}", left.unsaved);
     Err(format!(

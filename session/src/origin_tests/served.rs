@@ -105,6 +105,9 @@ impl Door for Tallied {
         self.tally.pumps.fetch_add(1, SeqCst);
         self.worker.pumped()
     }
+    fn close(&self) -> Result<usize, exact_partition_writer::Refused> {
+        self.worker.close()
+    }
 }
 
 /// The node `test_id` names. A synchronous question: it drains every queued event first.

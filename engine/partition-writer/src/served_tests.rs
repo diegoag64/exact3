@@ -72,6 +72,16 @@ pub(super) fn launch_source(dir: &Dir, path: &Path, door: Door, source: &str) ->
 
 /// [`launch_source`] before its first work is served.
 pub(super) fn launch_held(dir: &Dir, path: &Path, door: Door, source: &str) -> Served {
+    try_launch_held(dir, path, door, source).unwrap()
+}
+
+/// [`launch_held`], or why the writer's launch was refused.
+pub(super) fn try_launch_held(
+    dir: &Dir,
+    path: &Path,
+    door: Door,
+    source: &str,
+) -> Result<Served, Refused> {
     let bytes = envelope(source);
     let opened = CollectionPlan::decode(&bytes, Admission::Open).unwrap();
     let schema = Box::leak(Box::new(descriptor(&opened, APP_ID).unwrap()));
@@ -80,7 +90,7 @@ pub(super) fn launch_held(dir: &Dir, path: &Path, door: Door, source: &str) -> S
         app_id: APP_ID,
         name: "items",
     };
-    let writer = Writer::launch(dir.clone(), path, partition).unwrap();
+    let writer = Writer::launch(dir.clone(), path, partition)?;
     let origin = Origin {
         app_id: APP_ID.into(),
         epoch: writer.epoch(),
@@ -90,14 +100,14 @@ pub(super) fn launch_held(dir: &Dir, path: &Path, door: Door, source: &str) -> S
         Collecting::new(&bytes, 7, Box::new(Fixed), VIEWPORT, Links::ALL, origin).unwrap();
     engine.open("/").unwrap();
     present(&mut engine);
-    Served {
+    Ok(Served {
         engine,
         writer,
         door,
         dir: dir.clone(),
         read_by_reads: 0,
         read_by_replaces: 0,
-    }
+    })
 }
 
 impl Served {
@@ -160,6 +170,23 @@ impl Served {
         present(&mut self.engine);
         self.serve();
         verdict
+    }
+
+    /// The presented rows' keys and titles, in order.
+    pub(super) fn shown_rows(&self) -> Vec<(f64, String)> {
+        let runner = self.engine.runner().expect("open");
+        let Some(PlanValue::List(rows)) = runner.slot("items") else {
+            panic!("the window is a list");
+        };
+        (rows.iter())
+            .map(|row| match row {
+                PlanValue::Record(fields) => match (&fields[0], &fields[1]) {
+                    (PlanValue::Number(key), title) => (*key, title.as_str().unwrap().to_owned()),
+                    other => panic!("a key and a title: {other:?}"),
+                },
+                _ => panic!("a row"),
+            })
+            .collect()
     }
 
     /// The presented rows' titles, in order.

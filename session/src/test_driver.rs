@@ -48,7 +48,7 @@ pub fn run<T>(
     carrying: Carrying,
     test: &TestDecl,
     read: impl FnOnce(&mut Client, TestResult) -> Result<T, String>,
-) -> Result<T, String> {
+) -> Result<(T, Vec<String>), String> {
     if !test.hosts.is_empty() {
         return Err(format!(
             "{:?} names hosts; exact test drives a hostless session",

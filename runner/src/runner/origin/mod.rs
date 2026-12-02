@@ -153,6 +153,10 @@ pub enum OriginWork {
     },
 }
 
+/// The failure code of a collection whose stored rows this session no longer knows: an edit
+/// or a served reply whose outcome is unknown, or a store another writer took.
+pub const RECOVERY: &str = "collection-recovery";
+
 /// A port refusal or remedy as the app reads it: `failure(x)`'s code, message and reason.
 #[derive(Clone, PartialEq, Eq)]
 #[allow(missing_docs)]
@@ -362,8 +366,20 @@ enum Ask {
     None,
     /// The source's request is out: `pending` stays set.
     Out,
+    /// Its reply's rows are released as a replace, unanswered: no window shows the store.
+    Replacing,
     /// Its rows are committed at this sequence: the window at it clears `pending`.
     Landed(u64),
+}
+
+/// The read a served unit's give-up leaves owed, so the rows shown do not stay older than
+/// the store's for the rest of the session: none, owed until the next viewport demand or the
+/// next answer that succeeds, or taken as this read. Nothing is scheduled at rest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Retake {
+    None,
+    Owed,
+    Taken(u64),
 }
 
 /// A row's key as a window's order compares it: an origin's text, or a served number.
@@ -408,6 +424,9 @@ pub struct OriginState {
     reading: Option<(u64, usize)>,
     /// Reads demanded so far.
     reads: u64,
+    /// The reads demanded when a reply's rows were last released as a replace: a window of
+    /// one of them, read before the replace settled, never sets `current`.
+    fence: u64,
     /// A publication of what is owed was refused, and no turn since owed anything new or
     /// wrote a slot: the same refusal is certain, so none is attempted.
     refused_publication: bool,
@@ -416,6 +435,28 @@ pub struct OriginState {
     rollbacks_owed: usize,
     /// A served collection's request.
     ask: Ask,
+    /// An answer settled the served request and its publication is still owed: the
+    /// `pending` it cleared stands through a refused publication.
+    settled: bool,
+    /// The read a give-up left owed.
+    retake: Retake,
+    /// The failure slot holds a window's refusal, which a window that shows ends.
+    read_failed: bool,
+    /// A replace was refused with its rows unstored, and no publication that stood has
+    /// shown its failure since.
+    unshown_refusal: bool,
+    /// The seed (tests only): the release of a reply's rows leaves `current` as it was.
+    #[cfg(test)]
+    pub(crate) kept_current: bool,
+    /// The seed (tests only): a window read before a replace settled may set `current`.
+    #[cfg(test)]
+    pub(crate) unfenced: bool,
+    /// The seed (tests only): a give-up leaves no read owed.
+    #[cfg(test)]
+    pub(crate) no_retake: bool,
+    /// The seed (tests only): the owed read stays owed after it is taken.
+    #[cfg(test)]
+    pub(crate) retake_kept: bool,
 }
 
 /// The most rows one window holds (LLP 1172.026.006 §5).
@@ -477,6 +518,19 @@ impl OriginState {
             refused_publication: false,
             rollbacks_owed: 0,
             ask: Ask::None,
+            fence: 0,
+            settled: false,
+            retake: Retake::None,
+            read_failed: false,
+            unshown_refusal: false,
+            #[cfg(test)]
+            unfenced: false,
+            #[cfg(test)]
+            no_retake: false,
+            #[cfg(test)]
+            retake_kept: false,
+            #[cfg(test)]
+            kept_current: false,
         };
         if state.declaration.authority == SERVED {
             state.ask = Ask::Out;
@@ -495,11 +549,37 @@ impl OriginState {
         let len = self.presented.rows.len();
         let changed = len.min(limit) != len.min(self.limit);
         self.limit = limit;
+        self.take_owed_read();
         if changed {
             let window = (self.window, self.presented_value());
             self.owe(vec![window]);
         }
         changed
+    }
+
+    /// A demand of the window (a viewport, a scroll): the read a give-up left owed is
+    /// taken now, once. `true` when it was.
+    #[inline]
+    pub fn take_owed_read(&mut self) -> bool {
+        let owed = self.retake == Retake::Owed;
+        #[cfg(test)]
+        let taken = owed && !self.retake_kept;
+        #[cfg(not(test))]
+        let taken = owed;
+        if owed {
+            self.demand_read();
+        }
+        if taken {
+            self.retake = Retake::Taken(self.reads);
+        }
+        owed
+    }
+
+    /// How many replaces were refused with their rows unstored and no publication that
+    /// stood has shown the failure: zero or one, as one reply is asked for.
+    #[inline]
+    pub fn unshown_refusals(&self) -> usize {
+        usize::from(self.unshown_refusal)
     }
 
     /// The window limit in force.
@@ -859,6 +939,9 @@ impl<D: DataSource> Runner<D> {
             return newly;
         }
         state.refused_publication &= !wrote;
+        // A turn that stood shows the failure slot, which holds a refused replace's failure
+        // from its own publication on, stood or refused.
+        state.unshown_refusal = false;
         // This attempt is the newest of each named write, and its status replaces what an
         // earlier answer still owes those slots.
         let mut attempts = Vec::new();

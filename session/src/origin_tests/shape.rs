@@ -130,6 +130,9 @@ impl Door for TypeId {
     fn pumped(&self) {
         Door::pumped(&self.0)
     }
+    fn close(&self) -> Result<usize, exact_partition_writer::Refused> {
+        Door::close(&self.0)
+    }
     fn schema(plan: &CollectionPlan, app_id: &str) -> Result<Descriptor<'static>, String> {
         exact_engine_origin::catalog(plan, app_id, plan.declaration().shape.0)
     }

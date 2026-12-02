@@ -100,6 +100,9 @@ impl Door for HoldsEdits {
     fn pumped(&self) {
         Door::pumped(&self.counting)
     }
+    fn close(&self) -> Result<usize, exact_partition_writer::Refused> {
+        Door::close(&self.counting)
+    }
 }
 
 /// A shown add's refusal delivered twice: the first is counted, and the second, to the

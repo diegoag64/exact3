@@ -35,13 +35,27 @@ impl<C> Worker<C> {
         self.inbox.lock().seed = seed;
     }
 
-    /// Whether another thread holds the inbox's lock, asked from wherever it is called.
+    /// Whether the calling thread holds the inbox's lock. Another thread holds it only for
+    /// a moment, so the lock is tried until it is free; one that stays held for the bound is
+    /// the caller's own.
     pub(crate) fn locked(&self) -> impl Fn() -> bool + Send + Sync + 'static
     where
         C: Send + 'static,
     {
         let inbox = self.inbox.clone();
-        move || inbox.state.try_lock().is_err()
+        move || {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while matches!(
+                inbox.state.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ) {
+                if std::time::Instant::now() >= until {
+                    return true;
+                }
+                std::thread::yield_now();
+            }
+            false
+        }
     }
 
     /// How many times the thread rested between idle slices.

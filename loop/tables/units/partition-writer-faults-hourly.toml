@@ -3,4 +3,4 @@ check = "cargo test -p exact-partition-writer -- --ignored every_store_failure_p
 gate = false
 hourly_seconds = 300
 package = "exact-partition-writer"
-reason = "A served replace with each of its 39 store calls failed once and in consecutive pairs, 238 launches, and the same walk under each of four seeded defects."
+reason = "A served collection with each of its 46 store calls failed once and in consecutive pairs, under three schedules of the first window's read and the reply (one by one, together, together with the replace answered first), 1,161 launches, and the same walk under each of seven seeded defects."

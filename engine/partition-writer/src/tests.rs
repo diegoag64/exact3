@@ -251,6 +251,11 @@ pub struct Meter {
     pub trace: String,
     /// Strict commits that wrote since the schedule was set.
     pub landed: usize,
+    /// A [`Injected::Superseded`] was injected: the next open first lets another writer
+    /// take the directory at the next epoch.
+    pub superseded: bool,
+    /// One was injected since the schedule was set.
+    pub taken: bool,
     /// Closes of a handle, refused ones included.
     pub closes: usize,
 }
@@ -265,13 +270,27 @@ pub enum Injected {
     /// A commit's alone: written, then a host failure; the handle refuses every commit
     /// after it.
     Written,
+    /// Another writer took the directory: the call is refused as superseded, and the next
+    /// open first takes the directory at the next epoch, so the store itself refuses it.
+    Superseded,
+    /// `opened_durable` answers false.
+    NotDurable,
+    /// A commit refused as full, writing nothing.
+    Full,
 }
 
 impl Injected {
     fn refusal(self) -> Refusal {
         match self {
             Self::Busy => Refusal::Busy,
-            Self::Lost | Self::Written => Refusal::HostFailure("injected by the schedule".into()),
+            Self::Full => Refusal::Full,
+            Self::Lost | Self::Written | Self::NotDurable => {
+                Refusal::HostFailure("injected by the schedule".into())
+            }
+            Self::Superseded => Refusal::Superseded {
+                requested: 1,
+                recorded: 2,
+            },
         }
     }
 }
@@ -333,7 +352,10 @@ impl Meter {
         self.calls += 1;
         self.trace.push(kind);
         let i = self.schedule.iter().position(|(n, _)| *n == at)?;
-        Some(self.schedule.remove(i).1)
+        let fault = self.schedule.remove(i).1;
+        self.superseded |= fault == Injected::Superseded;
+        self.taken |= self.superseded;
+        Some(fault)
     }
 
     /// Take the armed fault if it is one of `kinds`.
@@ -454,7 +476,7 @@ impl<B> Dir<B> {
     pub fn schedule(&self, faults: &[(usize, Injected)]) {
         let mut meter = self.meter.lock().unwrap();
         meter.schedule = faults.to_vec();
-        (meter.calls, meter.landed) = (0, 0);
+        (meter.calls, meter.landed, meter.taken) = (0, 0, false);
         meter.trace.clear();
     }
 
@@ -546,8 +568,16 @@ impl<B: Backing> StoreDirectory for Dir<B> {
 
     fn open(&self, dir: &Path, epoch: Epoch) -> Result<Self::Handle, Refusal> {
         let mut meter = self.meter.lock().unwrap();
-        if let Some(fault) = meter.injected('o') {
-            return Err(fault.refusal());
+        match meter.injected('o') {
+            Some(Injected::Superseded) | None => {}
+            Some(fault) => return Err(fault.refusal()),
+        }
+        if std::mem::take(&mut meter.superseded) {
+            drop(meter);
+            let directory = self.backing.directory();
+            let (other, _) = directory.open_next(dir)?;
+            directory.close(other)?;
+            meter = self.meter.lock().unwrap();
         }
         meter.counts.opens += 1;
         meter.threads.push(thread_name());
@@ -580,6 +610,9 @@ impl<B: Backing> StoreDirectory for Dir<B> {
     fn open_next(&self, dir: &Path) -> Result<(Self::Handle, Epoch), Refusal> {
         call(&self.meter, 'n');
         let mut meter = self.meter.lock().unwrap();
+        if let Some(fault) = meter.injected('n') {
+            return Err(fault.refusal());
+        }
         meter.counts.nexts += 1;
         meter.threads.push(thread_name());
         meter.fenced = false;
@@ -628,7 +661,12 @@ impl<B: Backing> StoreDirectory for Dir<B> {
 
 impl<H: Store> Store for Handle<H> {
     fn opened_durable(&self) -> bool {
-        self.meter.lock().unwrap().counts.durables += 1;
+        let mut meter = self.meter.lock().unwrap();
+        meter.counts.durables += 1;
+        if meter.injected('d').is_some() {
+            return false;
+        }
+        drop(meter);
         self.inner().opened_durable()
     }
 
@@ -842,6 +880,32 @@ pub enum Seed {
     OpenedSticks,
     /// A served read that waited is run twice when it runs again.
     DoubleAttempt,
+    /// A served replace that commits commits the same rows once more.
+    CommitTwice,
+    /// A served window is delivered with each key one past the key the store holds, its
+    /// other fields as they are.
+    KeyShifted,
+    /// A served open the store refused for now is parked in the replace's slot.
+    ParkedInReplace,
+    /// A served unit the store refuses for now is never answered with the refusal.
+    Unbounded,
+    /// A reopen refused as superseded waits, like a busy one, while a replace's outcome is
+    /// unknown.
+    SupersededWaits,
+    /// A served open whose head read the store refused for now is answered with that
+    /// refusal.
+    AnswerFailedOpen,
+    /// A writer whose reopen was refused as superseded answers the next unit as before.
+    SupersededOnce,
+    /// A served replace's terminal answer keeps the record of an unknown commit, and a
+    /// replace not admitted is refused before the head is read.
+    KeepsUnknown,
+    /// One count of refused attempts serves every unit of a served partition.
+    SharedCount,
+    /// A post given back as full starts its slot's count again.
+    CountedBeforeFull,
+    /// A replace posted behind an open is admitted by the open flag at its post alone.
+    AheadOfTheOpen,
     /// The worker's orderly close drops the store's handle without closing it.
     NoClose,
     /// The worker's close does not count the work it discarded before the thread took it.

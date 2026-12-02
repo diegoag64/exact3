@@ -41,13 +41,21 @@ impl OriginState {
         let limit = self.reading.map_or(0, |(_, limit)| limit);
         let served = self.declaration.authority == SERVED;
         match answer {
-            OriginAnswer::Served(_) | OriginAnswer::Sourced if self.ask != Ask::Out => {
+            OriginAnswer::Sourced | OriginAnswer::Served(Err(_))
+                if !matches!(self.ask, Ask::Out | Ask::Replacing) =>
+            {
                 Err("no source request is out")
+            }
+            OriginAnswer::Sourced if self.ask != Ask::Out => Err("the source already answered"),
+            OriginAnswer::Served(Ok(_)) if self.ask != Ask::Replacing => {
+                Err("no replace of the source's rows is out")
             }
             OriginAnswer::Served(Ok(head)) if head.last_op.is_some() => {
                 Err("a source's head names no operation")
             }
-            OriginAnswer::Served(Ok(head)) if self.head.is_none_or(|h| head.seq <= h.seq) => {
+            // One writer holds the directory: a head a window read while the replace was out
+            // is that replace's commit, so its confirmation at that head fits.
+            OriginAnswer::Served(Ok(head)) if self.head.is_none_or(|h| head.seq < h.seq) => {
                 Err("a source's commit follows the head the collection opened at")
             }
             OriginAnswer::Opened(_) if self.phase != Phase::Opening => {
@@ -86,7 +94,10 @@ impl OriginState {
                 rows: Ok((head, rows)),
                 ..
             } => {
-                if self.head != Some(*head) && !successor(head) {
+                // A served head names no operation: a window past the settled one shows a
+                // replace this session could not confirm, and is the store's.
+                let later = served && self.head.is_some_and(|h| head.seq > h.seq);
+                if self.head != Some(*head) && !successor(head) && !later {
                     Err("the window is neither at the settled head nor at the posted edit's successor")
                 } else if rows.len() > limit {
                     Err("the window holds more rows than its read asked for")
@@ -213,7 +224,32 @@ impl<D: DataSource> Runner<D> {
             } => Some(state.based(*head, rows)),
             _ => None,
         };
+        let shown_current = matches!(self.slots[current.0 as usize], Value::Bool(true));
         let state = self.origin_mut().expect("present");
+        #[cfg(test)]
+        let kept = state.kept_current;
+        #[cfg(not(test))]
+        let kept = false;
+        // `current` holds only while the window shown was read at the head the store holds
+        // (LLP 1172.026.006, "a usable run for the current demand"): it is false from the
+        // turn that releases a reply's rows as a replace until a window at the head that
+        // replace produced is shown, or, after a refusal that left the store as it was, a
+        // window read after it; a refusal of code `RECOVERY` leaves the store's rows unknown
+        // and owes a read, and a failed window clears it until a window at the head is
+        // shown. No read demanded before the replace settled sets it. A publication refused
+        // keeps what stood, and what it cleared stands with it ([`Runner::publish_owed`]).
+        let asked = !matches!(state.ask, Ask::None);
+        let served = state.declaration.authority == SERVED;
+        #[cfg(test)]
+        let retakes = served && !state.no_retake;
+        #[cfg(not(test))]
+        let retakes = served;
+        let succeeded = matches!(
+            answer,
+            OriginAnswer::Opened(Ok(_))
+                | OriginAnswer::Committed { .. }
+                | OriginAnswer::Served(Ok(_))
+        );
         let what = match answer {
             OriginAnswer::Opened(Ok(head)) => {
                 state.head = Some(head);
@@ -279,7 +315,7 @@ impl<D: DataSource> Runner<D> {
                 writes.push((
                     failure,
                     failure_value(
-                        "collection-recovery",
+                        RECOVERY,
                         "reopen and reconcile the pending operation",
                         "RecoveryRequired",
                     ),
@@ -290,38 +326,71 @@ impl<D: DataSource> Runner<D> {
             OriginAnswer::Window { rows: Err(why), .. } => {
                 state.reading = None;
                 // A served collection's request still out keeps it pending.
-                if state.ask != Ask::Out {
+                if !matches!(state.ask, Ask::Out | Ask::Replacing) {
                     writes.push((pending, Value::Bool(false)));
                     state.ask = Ask::None;
                 }
                 writes.push((current, Value::Bool(false)));
                 writes.push((failure, refusal_value(&why)));
+                state.read_failed = true;
                 state.phase = Phase::Failed;
+                if retakes {
+                    state.retake = Retake::Owed;
+                }
                 "collection window refused"
             }
-            OriginAnswer::Sourced => "collection source answered",
+            OriginAnswer::Sourced => {
+                // The rows are released as a replace: the store may hold them before any
+                // answer says so.
+                state.ask = Ask::Replacing;
+                state.fence = state.reads;
+                if !kept {
+                    writes.push((current, Value::Bool(false)));
+                }
+                "collection source answered"
+            }
             OriginAnswer::Served(Ok(head)) => {
                 // The source's rows are committed: the window at that head shows them.
                 state.head = Some(head);
                 state.ask = Ask::Landed(head.seq);
+                state.fence = state.reads;
                 read = true;
                 "collection served"
             }
             OriginAnswer::Served(Err(why)) => {
-                // The rows stay as they are; the failure names why the reply was refused.
+                // The rows stay as they are; the failure names why the reply was refused, and
+                // no read ends it. A replace refused before anything landed leaves the store
+                // at the head that stood: a window read now shows it, and sets `current`
+                // again; until a publication that stands shows the failure, the close counts
+                // the reply unstored. `current` is false from the release. A request refused
+                // before any release fences nothing: the reads out show the store's rows.
+                let released = state.ask == Ask::Replacing;
+                let unstored = released && why.code != RECOVERY;
+                read = unstored;
+                state.unshown_refusal = unstored;
                 state.ask = Ask::None;
+                if released {
+                    state.fence = state.reads;
+                }
                 writes.push((pending, Value::Bool(false)));
+                if why.code == RECOVERY && retakes {
+                    state.retake = Retake::Owed;
+                }
                 writes.push((failure, refusal_value(&why)));
+                state.read_failed = false;
                 "collection source refused"
             }
             OriginAnswer::Window {
                 rows: Ok((head, _)),
-                ..
+                read,
             } => {
                 // Every edit whose stamped head the window is past is in its base: it
                 // leaves the fold, and one that has its reply leaves the queue. A site
                 // stays pending until its own reply.
                 state.reading = None;
+                if served && state.head.is_none_or(|h| head.seq > h.seq) {
+                    state.head = Some(head);
+                }
                 for edit in &mut state.admitted {
                     edit.covered |= edit.posted.is_some_and(|stamped| head.seq > stamped.seq);
                 }
@@ -332,33 +401,50 @@ impl<D: DataSource> Runner<D> {
                 writes.push(state.refold());
                 // An origin is no longer pending at its first window; a served collection
                 // at the window that holds its source's rows.
-                let settles = match state.ask {
-                    Ask::None => state.first_window,
-                    Ask::Out => false,
-                    Ask::Landed(seq) => head.seq >= seq,
+                let (settles, shows) = match state.ask {
+                    Ask::None => (state.first_window, true),
+                    Ask::Out => (false, true),
+                    Ask::Replacing => (false, false),
+                    Ask::Landed(seq) => (head.seq >= seq, head.seq >= seq),
                 };
                 if settles {
                     writes.push((pending, Value::Bool(false)));
                     // A served collection's rows shown: the success is the settled outcome.
                     if matches!(state.ask, Ask::Landed(_)) {
                         writes.push((failure, Value::Option(None)));
-                        if !state.first_window {
-                            writes.push((current, Value::Bool(true)));
-                        }
                     }
                     state.ask = Ask::None;
                 }
-                if state.first_window {
+                #[cfg(test)]
+                let fenced = read <= state.fence && !state.unfenced;
+                #[cfg(not(test))]
+                let fenced = read <= state.fence;
+                if shows && !fenced && !shown_current {
                     writes.push((current, Value::Bool(true)));
+                }
+                // The read a give-up left owed shows what the store holds; a window's failure
+                // ends with it, a replace's stands.
+                if shows && !fenced && state.retake != Retake::None {
+                    if std::mem::take(&mut state.read_failed) {
+                        writes.push((failure, Value::Option(None)));
+                    }
+                    state.retake = Retake::None;
+                }
+                if state.first_window {
                     state.owed_opens = true;
                 }
                 "collection window presented"
             }
         };
         debug_assert!(state.fold_holds(), "an answer keeps fold(base, edits)");
+        state.settled |= asked && state.ask == Ask::None;
         state.owe(writes);
-        if read {
+        let retaken = succeeded && state.retake == Retake::Owed;
+        if read || retaken {
             state.demand_read();
+        }
+        if retaken {
+            state.retake = Retake::Taken(state.reads);
         }
         let result = self.publish_owed(what, journal);
         // A publication committed before a later step failed stands as an accepted one does.
@@ -394,12 +480,41 @@ impl<D: DataSource> Runner<D> {
         self.log_outcome(what, &result);
         let state = self.origin_mut().expect("present");
         if !stood {
+            // What the port settled is a fact of the request, not of the view, as a one-shot
+            // reply whose commit is refused is let go (`Runner::fulfill`): `pending` and
+            // `current` cleared, and the settled request's failure, stand through the
+            // rollback of the turn that failed to show them, and a later turn shows them.
+            // The rest stays owed.
+            let decl = &state.declaration;
+            #[cfg(test)]
+            let kept = state.kept_current;
+            #[cfg(not(test))]
+            let kept = false;
+            let settled = std::mem::take(&mut state.settled);
+            let fact = |(slot, value): &(SlotsId, Value)| {
+                let cleared =
+                    (*slot == decl.pending && settled) || (*slot == decl.current && !kept);
+                (cleared && matches!(value, Value::Bool(false)))
+                    || (*slot == decl.failure && settled)
+            };
+            let (facts, owed): (Vec<_>, Vec<_>) = owed.into_iter().partition(fact);
             let newer = std::mem::replace(&mut state.owed, owed);
             state.owe(newer);
-        } else if std::mem::take(&mut state.owed_opens) {
-            state.first_window = false;
-            state.phase = Phase::Open;
+            for (slot, value) in facts {
+                self.slots[slot.0 as usize] = value;
+            }
+        } else {
+            state.settled = false;
+            state.unshown_refusal = false;
+            if std::mem::take(&mut state.owed_opens) {
+                state.first_window = false;
+                state.phase = Phase::Open;
+            }
         }
         result
     }
 }
+
+#[cfg(test)]
+#[path = "answers_tests.rs"]
+mod tests;

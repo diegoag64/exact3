@@ -36,6 +36,9 @@ impl Door for GivesBack {
     fn pumped(&self) {
         Door::pumped(&self.counting)
     }
+    fn close(&self) -> Result<usize, exact_partition_writer::Refused> {
+        Door::close(&self.counting)
+    }
 }
 
 /// The fixture with its add named and the add's failure shown.

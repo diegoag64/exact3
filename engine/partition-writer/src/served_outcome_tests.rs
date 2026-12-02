@@ -29,19 +29,19 @@ fn pitch_one() -> String {
     source
 }
 
-fn status(served: &Served, subject: &str) -> Option<PlanValue> {
+pub(super) fn status(served: &Served, subject: &str) -> Option<PlanValue> {
     let runner = served.engine.runner().expect("open");
     runner
         .slot(&format!("#collection:{subject}:items"))
         .cloned()
 }
 
-fn pending(served: &Served) -> bool {
+pub(super) fn pending(served: &Served) -> bool {
     status(served, "pending") == Some(PlanValue::Bool(true))
 }
 
 /// The titles a fresh session on `path` shows: what the store holds, up to its window.
-fn stored(dir: &Dir, path: &std::path::Path, source: &str) -> Vec<String> {
+pub(super) fn stored(dir: &Dir, path: &std::path::Path, source: &str) -> Vec<String> {
     let again = launch_source(dir, path, Door::Posts, source);
     again.shown()
 }
@@ -138,7 +138,7 @@ fn a_failed_first_window_is_read_again_and_pending_holds_until_the_reply() {
 }
 
 /// A writer over the fixture's catalog, with `seed`.
-fn writer(dir: &Dir, path: &std::path::Path, seed: Seed) -> Writer<'static, Dir, u32> {
+pub(super) fn writer(dir: &Dir, path: &std::path::Path, seed: Seed) -> Writer<'static, Dir, u32> {
     let bytes = envelope(PRODUCTS);
     let opened = CollectionPlan::decode(&bytes, Admission::Open).unwrap();
     let schema = Box::leak(Box::new(
@@ -152,7 +152,7 @@ fn writer(dir: &Dir, path: &std::path::Path, seed: Seed) -> Writer<'static, Dir,
     seeded(dir.clone(), path, partition, seed).unwrap()
 }
 
-fn open_as(name: &str) -> CollectionOp {
+pub(super) fn open_as(name: &str) -> CollectionOp {
     CollectionOp::Open {
         app_id: "dev.exact.products".into(),
         name: name.into(),
@@ -160,7 +160,7 @@ fn open_as(name: &str) -> CollectionOp {
 }
 
 /// Post `op` and step to its answer.
-fn run(writer: &mut Writer<'_, Dir, u32>, op: CollectionOp) -> CollectionReply {
+pub(super) fn run(writer: &mut Writer<'_, Dir, u32>, op: CollectionOp) -> CollectionReply {
     let work = CollectionWork { capability: 1, op };
     assert!(writer.post(Posted::Origin(work)).unwrap().is_none());
     match answer(writer) {
@@ -170,9 +170,9 @@ fn run(writer: &mut Writer<'_, Dir, u32>, op: CollectionOp) -> CollectionReply {
 }
 
 /// A replace commits only when the collection was open when it was posted and still is:
-/// after a refused open, after a successful open and a later one the store refused busy,
-/// and when it was posted before the open in one step, it is refused `NotOpened` and
-/// commits nothing; after a successful open it commits.
+/// after a refused open, after a successful open and a later one the store refused busy at
+/// every attempt up to the bound, and when it was posted before the open in one step, it
+/// is refused `NotOpened` and commits nothing; after a successful open it commits.
 fn replace_needs_the_open(seed: Seed) -> Result<(), String> {
     let (dir, (_root, path)) = (Dir::default(), directory());
     let mut first = launch(&dir, &path, Door::Posts);
@@ -193,14 +193,15 @@ fn replace_needs_the_open(seed: Seed) -> Result<(), String> {
     );
     not_opened(run(&mut w, replace())).map_err(|e| format!("after a refused open: {e}"))?;
     drop(w);
-    // A successful open, then one the store refuses busy at its head read.
+    // A successful open, then one the store refuses busy at each head read it attempts.
     let mut w = writer(&dir, &path, seed);
     let opened = run(&mut w, open_as("items"));
     assert!(
         matches!(opened, CollectionReply::Opened(Ok(_))),
         "{opened:?}"
     );
-    dir.schedule(&[(0, Injected::Busy)]);
+    let busy = (0..served::PASSES as usize).map(|i| (i, Injected::Busy));
+    dir.schedule(&busy.collect::<Vec<_>>());
     let busy = run(&mut w, open_as("items"));
     assert!(matches!(busy, CollectionReply::Opened(Err(_))), "{busy:?}");
     not_opened(run(&mut w, replace())).map_err(|e| format!("after a busy open: {e}"))?;

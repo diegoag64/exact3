@@ -270,8 +270,10 @@ pub enum Answer {
     /// `exact-session-host` writes it.
     Closed(Vec<(String, serde_json::Value)>),
     /// A close that ended the session with edits the app took and its origin collection
-    /// did not save: the hosts it ended, as [`Answer::Closed`] names them, and what the
-    /// end left. A session sends it only when `ended.unsaved` is over 0.
+    /// did not save, a served reply not known stored, or a store that refused its close:
+    /// the hosts it ended, as [`Answer::Closed`] names them, and what the end left. A
+    /// session sends it only when `ended.unsaved` or `ended.unstored_replies` is over 0, or
+    /// `ended.store_close` is set.
     Unsaved {
         hosts: Vec<(String, serde_json::Value)>,
         ended: Ended,
@@ -289,7 +291,7 @@ pub enum Answer {
 /// What a session's end left of the edits the app took: those it had taken when the end
 /// began and its origin collection had not saved when it finished. An edit is taken when
 /// the app admits it, whether or not it changed what the screen shows.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ended {
     /// Every such edit: `refused` and `unconfirmed` are parts of it, and the rest had no
     /// answer from the writer.
@@ -301,6 +303,21 @@ pub struct Ended {
     pub unconfirmed: usize,
     /// How long the end waited for the writer, in milliseconds: 0 when it did not wait.
     pub within_ms: u64,
+    /// Served replies not known stored when the end stopped: released and unanswered, or
+    /// refused by the writer during the end. One whose commit finished while its answer was
+    /// still on its way is counted too, as the end cannot tell it apart; the next launch
+    /// shows what the store holds and asks the source again. A reply is not an edit the app
+    /// took, so it is not part of `unsaved`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unstored_replies: usize,
+    /// The store's refusal of the writer's orderly close, when it refused: what the writer
+    /// answered as saved stays saved, and the next launch recovers the store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_close: Option<String>,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

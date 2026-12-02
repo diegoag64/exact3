@@ -108,5 +108,7 @@ impl Candidate {
                 .replayed(self.key, observed.key, checkpoint.clone(), inputs.clone())?
                 .with_test_contract(source, &inputs, &checkpoint)
         })
+        // A check's own session: what its end said that fails nothing is not its finding.
+        .map(|(value, _)| value)
     }
 }

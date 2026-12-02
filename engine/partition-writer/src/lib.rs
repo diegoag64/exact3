@@ -316,11 +316,28 @@ impl<'a, D: StoreDirectory, C> Writer<'a, D, C> {
             return Err(NotPosted { why, work });
         }
         let Posted::Origin(work) = work;
+        let free = match &work.op {
+            CollectionOp::Read { .. } => true,
+            CollectionOp::Open { .. } => self.open.is_none(),
+            CollectionOp::Replace { .. } => self.replace.is_none(),
+            CollectionOp::Edit(_) => self.edit.is_none(),
+        };
+        #[cfg(test)]
+        let free = free || self.seed == tests::Seed::CountedBeforeFull;
+        // A unit given back leaves the count of the one in its slot as it was.
+        if let Some(part) = self.served.as_mut().filter(|_| free) {
+            part.posted(&work.op);
+        }
         match work.op {
             CollectionOp::Read { .. } => return Ok(self.read.replace(work).map(retired)),
             CollectionOp::Open { .. } if self.open.is_none() => self.open = Some(work),
+            // A replace posted behind an open waits for that open's answer and is admitted
+            // on it.
             CollectionOp::Replace { .. } if self.replace.is_none() => {
-                self.replace = Some((work, self.opened))
+                let behind = self.open.is_some();
+                #[cfg(test)]
+                let behind = behind && self.seed != tests::Seed::AheadOfTheOpen;
+                self.replace = Some((work, self.opened || behind))
             }
             CollectionOp::Edit(edit) if self.edit.is_none() => {
                 self.edit = Some(Pending {
@@ -410,24 +427,60 @@ impl<'a, D: StoreDirectory, C> Writer<'a, D, C> {
         if let Some(part) = self.served.as_mut() {
             part.waited = matches!(unit, served::Unit::Later { .. });
         }
+        let part = self.served.as_mut().expect("a served unit");
         match unit {
-            served::Unit::Done(reply) => self.answer(capability, reply),
+            served::Unit::Done(reply) => {
+                part.fresh(&op);
+                self.served_answer(capability, reply)
+            }
             served::Unit::Tended => {
                 self.replace = Some((CollectionWork { capability, op }, opened));
                 Step::Ran
             }
             served::Unit::Later { dropped } => {
+                if let Some(reply) = part.gives_up(&op, dropped) {
+                    self.engine = self.engine.take().filter(|_| !dropped);
+                    return self.served_answer(capability, reply);
+                }
                 if dropped {
                     self.engine = None;
                 }
+                // Back to its own kind's slot, which this step emptied: a unit parked for
+                // its retry never takes the place of another posted unit.
                 let work = CollectionWork { capability, op };
                 match work.op {
+                    #[cfg(test)]
+                    CollectionOp::Open { .. } if self.seed == tests::Seed::ParkedInReplace => {
+                        self.replace = Some((work, opened))
+                    }
+                    CollectionOp::Open { .. } => self.open = Some(work),
                     CollectionOp::Read { .. } => self.read = Some(work),
                     _ => self.replace = Some((work, opened)),
                 }
                 Step::Waiting
             }
         }
+    }
+
+    /// A served unit's answer. The open flag is the last open's answer; a replace's answer,
+    /// whatever it is, ends the record of an attempt whose outcome was unknown.
+    fn served_answer(&mut self, capability: C, reply: CollectionReply) -> Step<C> {
+        #[cfg(test)]
+        let keeps = self.seed == tests::Seed::KeepsUnknown;
+        #[cfg(not(test))]
+        let keeps = false;
+        let part = self.served.as_mut().expect("a served answer");
+        if matches!(reply, CollectionReply::Replaced(_)) && !keeps {
+            part.unknown = None;
+        }
+        if let CollectionReply::Opened(opened) = &reply {
+            #[cfg(test)]
+            let sticks = self.opened && self.seed == tests::Seed::OpenedSticks;
+            #[cfg(not(test))]
+            let sticks = false;
+            self.opened = opened.is_ok() || sticks;
+        }
+        self.answer(capability, reply)
     }
 
     fn served_unit(
@@ -439,17 +492,33 @@ impl<'a, D: StoreDirectory, C> Writer<'a, D, C> {
         let replace = matches!(op, CollectionOp::Replace { .. });
         #[cfg(test)]
         let opened = opened || self.seed == tests::Seed::OpenedSticks;
-        if replace && !(opened && self.opened) {
-            return Done(CollectionReply::Replaced(Err(ReplaceRefusal::NotOpened)));
-        }
         if let CollectionOp::Edit(edit) = op {
             let why = OriginRefusal::SourceAssigned;
             let refused = EditReply::Refused { op: edit.op, why };
             return Done(CollectionReply::Edited(EditDelivery::Answer(refused)));
         }
-        // A handle a failure dropped is taken again first. While a replace's outcome is
-        // unknown it waits for the store whatever the reopen answers; otherwise a reopen
-        // the store refuses for now waits, and another refusal is the answer.
+        // Another writer took the directory: this writer answers every unit so, at once.
+        let superseded = OriginRefusal::Store(StoreWhy::OpenAsCurrentWriter);
+        #[cfg(test)]
+        let once = self.served.as_ref().map(|part| part.seed) == Some(tests::Seed::SupersededOnce);
+        #[cfg(not(test))]
+        let once = false;
+        if let Some(part) = self.served.as_mut().filter(|part| part.superseded && !once) {
+            return Done(part.settled(op, superseded));
+        }
+        // A replace not admitted is refused by name, after the head has said whether an
+        // earlier attempt whose outcome was unknown landed.
+        let admitted = opened && self.opened;
+        let unknown = (self.served.as_ref()).is_some_and(|part| part.unknown.is_some());
+        #[cfg(test)]
+        let unknown = unknown && self.seed != tests::Seed::KeepsUnknown;
+        if replace && !admitted && !unknown {
+            return Done(CollectionReply::Replaced(Err(ReplaceRefusal::NotOpened)));
+        }
+        // A handle a failure dropped is taken again first. A store another writer took
+        // answers the unit at once, by name. While a replace's outcome is unknown it waits
+        // for the store whatever else the reopen answers; otherwise a reopen the store
+        // refuses for now waits, and another refusal is the answer.
         if self.engine.is_none() {
             let unknown = self
                 .served
@@ -464,6 +533,17 @@ impl<'a, D: StoreDirectory, C> Writer<'a, D, C> {
                 {
                     let why = OriginRefusal::Store(StoreWhy::ReopenStore);
                     return Done(CollectionReply::Replaced(Err(ReplaceRefusal::Port(why))));
+                }
+                #[cfg(test)]
+                Err(Refused::Store(Refusal::Superseded { .. }))
+                    if unknown && self.seed == tests::Seed::SupersededWaits =>
+                {
+                    return Later { dropped: true }
+                }
+                Err(Refused::Store(Refusal::Superseded { .. })) => {
+                    let part = self.served.as_mut().expect("served");
+                    part.superseded = true;
+                    return Done(part.settled(op, superseded));
                 }
                 Err(why) if unknown || passes(&why) => return Later { dropped: true },
                 Err(_) => return Done(fenced(op.clone())),
@@ -480,16 +560,17 @@ impl<'a, D: StoreDirectory, C> Writer<'a, D, C> {
                     ..
                 } = self.partition;
                 if (app_id.as_str(), name.as_str()) != (ours, our_name) {
-                    self.opened = false;
                     return Done(CollectionReply::Opened(Err(OriginRefusal::Descriptor)));
                 }
-                let opened = part.served.head(engine).map_err(served::port);
-                #[cfg(test)]
-                let sticks = self.opened && self.seed == tests::Seed::OpenedSticks;
-                #[cfg(not(test))]
-                let sticks = false;
-                self.opened = opened.is_ok() || sticks;
-                Done(CollectionReply::Opened(opened))
+                match part.served.head(engine) {
+                    Ok(head) => Done(CollectionReply::Opened(Ok(head))),
+                    #[cfg(test)]
+                    Err(why) if part.seed == tests::Seed::AnswerFailedOpen => {
+                        Done(CollectionReply::Opened(Err(served::port(why))))
+                    }
+                    Err(why) if served::passing(&why) => served::later(&why),
+                    Err(why) => Done(CollectionReply::Opened(Err(served::port(why)))),
+                }
             }
             // A served read starts at the low cut; the runner asks no other.
             CollectionOp::Read { from, .. } if *from != exact_collection_api::Cut::Low => {
@@ -521,7 +602,7 @@ impl<'a, D: StoreDirectory, C> Writer<'a, D, C> {
             }
             CollectionOp::Replace { rows } => {
                 part.tending = 0;
-                match part.replace(engine, rows) {
+                match part.replace(engine, rows, admitted) {
                     Done(replaced) => Done(CollectionReply::Replaced(replaced)),
                     Later { dropped } => Later { dropped },
                     served::Unit::Tended => served::Unit::Tended,
@@ -700,7 +781,16 @@ mod served_tests;
 mod served_outcome_tests;
 
 #[cfg(test)]
+mod served_settles_tests;
+
+#[cfg(test)]
 mod served_faults_tests;
 
 #[cfg(test)]
+mod served_lost_tests;
+
+#[cfg(test)]
 mod close_tests;
+
+#[cfg(test)]
+mod served_refusals_tests;

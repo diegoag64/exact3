@@ -15,7 +15,9 @@ use exact_collection_api::{
     Anchor, ApplyReply, Batch, CollectionId, Cut, Delta, DeltaEdit, Demand, Descriptor, Durability,
     Page, Refusal, Row, SourceId, SourceState, Span,
 };
-use exact_collection_door::{OriginHead, OriginRefusal, OriginWindow, ReplaceRefusal};
+use exact_collection_door::{
+    CollectionOp, CollectionReply, OriginHead, OriginRefusal, OriginWindow, ReplaceRefusal,
+};
 use exact_store_api::Store;
 
 /// The source that serves the partition's one collection, as its catalog names it.
@@ -37,6 +39,11 @@ pub(crate) struct Part {
     /// After the store refused a commit busy: the maintenance slices still allowed before
     /// the next attempt, as for an edit ([`crate::SLICES`]).
     pub(crate) tending: usize,
+    /// Attempts in a row the store refused for now, up to [`PASSES`], one count a slot
+    /// (open, read, replace): each unit's own, from its post or its slot's last answer.
+    waits: [u32; 3],
+    /// A reopen was refused as superseded: another writer owns the directory.
+    pub(crate) superseded: bool,
     #[cfg(test)]
     pub(crate) seed: crate::tests::Seed,
     /// The last unit waited (for a seed).
@@ -58,6 +65,13 @@ impl Lookups {
     }
 }
 
+/// The most units in a row the store may refuse for now (busy, or a failed handle) before
+/// the unit is answered with that refusal: forty, each after the worker's rest of 50 ms, so
+/// two seconds and more of a store that refused every attempt, where a passing fault takes
+/// one or two; inside the session's ten-second close, so a close after it reports the
+/// settled answer. The next launch asks the source again.
+pub(crate) const PASSES: u32 = 40;
+
 /// What one unit of a served read or replace did.
 pub(crate) enum Unit<T> {
     /// Its answer.
@@ -77,10 +91,82 @@ impl Part {
             grants: 1,
             unknown: None,
             tending: 0,
+            waits: [0; 3],
+            superseded: false,
             #[cfg(test)]
             seed: crate::tests::Seed::None,
             #[cfg(test)]
             waited: false,
+        }
+    }
+
+    /// The count `op` keeps: one an open, a read and a replace.
+    fn slot(&self, op: &CollectionOp) -> usize {
+        #[cfg(test)]
+        if self.seed == crate::tests::Seed::SharedCount {
+            return 0;
+        }
+        match op {
+            CollectionOp::Open { .. } => 0,
+            CollectionOp::Read { .. } => 1,
+            _ => 2,
+        }
+    }
+
+    /// A new unit posted in `op`'s slot: its count starts again.
+    pub(crate) fn posted(&mut self, op: &CollectionOp) {
+        #[cfg(test)]
+        if self.seed == crate::tests::Seed::SharedCount {
+            return;
+        }
+        self.fresh(op);
+    }
+
+    /// `op` answered: its slot's count starts again.
+    pub(crate) fn fresh(&mut self, op: &CollectionOp) {
+        let at = self.slot(op);
+        self.waits[at] = 0;
+    }
+
+    /// After a unit the store refused for now (`dropped`: a failed handle, not busy): its
+    /// answer once the store refused [`PASSES`] of its attempts in a row, none before.
+    pub(crate) fn gives_up(&mut self, op: &CollectionOp, dropped: bool) -> Option<CollectionReply> {
+        let at = self.slot(op);
+        self.waits[at] += 1;
+        #[cfg(test)]
+        let waits = match self.seed {
+            crate::tests::Seed::Unbounded => 0,
+            _ => self.waits[at],
+        };
+        #[cfg(not(test))]
+        let waits = self.waits[at];
+        if waits < PASSES {
+            return None;
+        }
+        let why = match dropped {
+            true => StoreWhy::ReopenStore,
+            false => StoreWhy::RetryWhenAvailable,
+        };
+        Some(self.settled(op, OriginRefusal::Store(why)))
+    }
+
+    /// `op` answered with `why`, final. A replace whose commit may have landed is answered
+    /// `RecoveryRequired` unless `why` names another writer: whether the store holds the
+    /// reply is unknown, and the next launch reads what it holds.
+    pub(crate) fn settled(&mut self, op: &CollectionOp, why: OriginRefusal) -> CollectionReply {
+        self.fresh(op);
+        match op {
+            CollectionOp::Open { .. } => CollectionReply::Opened(Err(why)),
+            CollectionOp::Read { .. } => CollectionReply::Read(Err(why)),
+            CollectionOp::Replace { .. } => {
+                let superseded = OriginRefusal::Store(StoreWhy::OpenAsCurrentWriter);
+                let why = match self.unknown.take() {
+                    Some(_) if why != superseded => OriginRefusal::RecoveryRequired,
+                    _ => why,
+                };
+                CollectionReply::Replaced(Err(ReplaceRefusal::Port(why)))
+            }
+            CollectionOp::Edit(_) => unreachable!("a served partition answers an edit at once"),
         }
     }
 
@@ -95,6 +181,7 @@ impl Part {
         &mut self,
         engine: &mut Engine<'_, S>,
         rows: &mut Vec<Row>,
+        admitted: bool,
     ) -> Unit<Result<OriginHead, ReplaceRefusal>> {
         if let Some(seq) = self.unknown {
             match self.served.head(engine) {
@@ -112,6 +199,11 @@ impl Part {
                 Err(why) => return later(&why),
             }
         }
+        // Not open: refused by name, once the head has said whether an earlier attempt
+        // landed.
+        if !admitted {
+            return Unit::Done(Err(ReplaceRefusal::NotOpened));
+        }
         let head = match self.served.head(engine) {
             Ok(head) => head.seq,
             #[cfg(test)]
@@ -128,6 +220,14 @@ impl Part {
         let grant = self.grants;
         self.grants += 1;
         match self.served.commit(engine, grant, seq, rows) {
+            #[cfg(test)]
+            Ok(ack) if self.seed == crate::tests::Seed::CommitTwice => {
+                let grant = self.grants;
+                self.grants += 1;
+                let again = self.served.commit(engine, grant, ack.seq + 1, rows);
+                let seq = again.map_or(ack.seq, |again| again.seq);
+                Unit::Done(Ok(OriginHead { seq, last_op: None }))
+            }
             Ok(ack) => Unit::Done(Ok(OriginHead {
                 seq: ack.seq,
                 last_op: None,

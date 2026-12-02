@@ -15,13 +15,17 @@
 use super::*;
 use crate::api::{Answer, Input, Op, Range, Until};
 use crate::client::Client;
-use exact_collection_door::OriginRefusal;
+use exact_collection_api::origin::StoreWhy;
+use exact_collection_door::{OriginRefusal, ReplaceRefusal};
 use exact_partition_writer::Report;
 use std::process::Command;
 use std::sync::{Arc, Mutex, Weak};
 
+mod dropped;
+mod native;
 mod owed;
 mod refused;
+mod store_close;
 mod unconfirmed;
 mod waiter;
 
@@ -33,6 +37,12 @@ const LONG: Duration = Duration::from_secs(2);
 /// Set in a re-run of this binary: the engine's end returns nothing and leaves its wait to
 /// the engine's drop, as a reply built before the end runs would.
 pub(crate) const REPLY_FIRST: &str = "EXACT_TEST_CLOSE_REPLY_FIRST";
+/// Set in a re-run of this binary: the end counts no served reply it dropped.
+pub(crate) const UNCOUNTED: &str = "EXACT_TEST_CLOSE_UNCOUNTED";
+/// Set in a re-run of this binary: the end counts no replace the writer refused during it.
+pub(crate) const REFUSAL_UNCOUNTED: &str = "EXACT_TEST_CLOSE_REFUSAL_UNCOUNTED";
+/// Set in a re-run of this binary: the end drops the store's refusal of its close.
+pub(crate) const CLOSE_DROPPED: &str = "EXACT_TEST_CLOSE_DROPPED";
 
 /// The count of the close's reply: 0 for `Closed`, `None` for any other answer.
 fn unsaved(answer: &Answer) -> Option<u64> {
@@ -59,6 +69,10 @@ struct Gate {
     answers: Mutex<Option<mpsc::Sender<Report<CollectionCapability>>>>,
     /// The session's wake for the writer's answers.
     wake: Mutex<Option<Box<dyn Fn() + Send>>>,
+    /// The session's hold on the writer's own answers.
+    relay: Mutex<Option<crate::origin::Held>>,
+    /// The writer's close's answer, once the end asked it.
+    closed: Mutex<Option<Result<usize, exact_partition_writer::Refused>>>,
 }
 
 /// What the door sees of a close. Once armed, the next pump is the end's first: nothing
@@ -77,6 +91,14 @@ struct Closing {
     release: bool,
     /// After the first pump's step, give back every later post.
     give_back: bool,
+    /// Give the writer the oldest held post at the end's first pump and keep its answer
+    /// from the session: the pump returns once the writer has answered it.
+    hold_answer: bool,
+    /// The end stops the writer without its close, as a drop does.
+    stop: bool,
+    /// The writer's close runs, and its store refuses it, as a disk that fails the
+    /// close's write does.
+    close_refuses: bool,
     /// The end's first pump.
     began: Option<Instant>,
     /// The end's pumps, its first included.
@@ -131,6 +153,24 @@ impl Gate {
         }
     }
 
+    /// Keep the writer's answers from the session, give it the oldest held post, and return
+    /// once it has answered that post.
+    fn pass_and_hold(&self) {
+        let relay = self
+            .relay
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("the session's hold");
+        *relay.lock().unwrap() = Some(Vec::new());
+        self.pass_first();
+        let began = Instant::now();
+        while relay.lock().unwrap().as_ref().map_or(0, Vec::len) == 0 {
+            assert!(began.elapsed() < BOUND, "the writer answers the post");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     /// Give the writer the oldest held post; later posts are still held.
     fn pass_first(&self) {
         let work = self.held.lock().unwrap().as_mut().unwrap().remove(0);
@@ -143,31 +183,36 @@ impl Gate {
         Door::post(&*worker, work).expect("the writer takes what was held");
     }
 
-    /// Answer the oldest held edit: refused, as the writer answers one it refuses, or with
-    /// `reconcile`, as a writer that cannot confirm it. A held read stays held.
+    /// Answer the oldest held edit or served replace: refused, as the writer answers one it
+    /// refuses, or with `reconcile`, as a writer that cannot confirm an edit. A held read
+    /// stays held.
     fn refuse_first(&self, reconcile: bool) {
         let work = {
             let mut held = self.held.lock().unwrap();
             let held = held.as_mut().unwrap();
-            let edit = |w: &Posted<_>| matches!(w, Posted::Origin(w) if matches!(w.op, CollectionOp::Edit(_)));
+            let edit = |w: &Posted<_>| matches!(w, Posted::Origin(w) if matches!(w.op, CollectionOp::Edit(_) | CollectionOp::Replace { .. }));
             let at = held.iter().position(edit).expect("an edit is held");
             held.remove(at)
         };
         let Posted::Origin(work) = work else {
             unreachable!("the session posts only an origin's work")
         };
-        let CollectionOp::Edit(edit) = work.op else {
-            unreachable!("the held post is an edit")
+        let reply = match work.op {
+            CollectionOp::Edit(edit) => {
+                let refused = EditReply::Refused {
+                    op: edit.op,
+                    why: OriginRefusal::IdCollision,
+                };
+                CollectionReply::Edited(match reconcile {
+                    true => EditDelivery::Reconcile { op: edit.op },
+                    false => EditDelivery::Answer(refused),
+                })
+            }
+            _ => {
+                let busy = OriginRefusal::Store(StoreWhy::RetryWhenAvailable);
+                CollectionReply::Replaced(Err(ReplaceRefusal::Port(busy)))
+            }
         };
-        let refused = EditReply::Refused {
-            op: edit.op,
-            why: OriginRefusal::IdCollision,
-        };
-        let delivery = match reconcile {
-            true => EditDelivery::Reconcile { op: edit.op },
-            false => EditDelivery::Answer(refused),
-        };
-        let reply = CollectionReply::Edited(delivery);
         let answer = exact_partition_writer::Answer::Origin {
             capability: work.capability,
             reply,
@@ -187,6 +232,7 @@ impl Gate {
     }
 }
 
+/// The writer behind the gate.
 struct Gated {
     worker: Arc<Worker<CollectionCapability>>,
     gate: Arc<Gate>,
@@ -223,11 +269,15 @@ impl Door for Gated {
                 reconcile,
                 release,
                 give_back,
+                hold_answer,
                 ..
             } = *closing;
-            first.then_some((pass, refuse, reconcile, release, give_back))
+            first.then_some((pass, refuse, reconcile, release, give_back, hold_answer))
         };
-        if let Some((pass, refuse, reconcile, release, give_back)) = first {
+        if let Some((pass, refuse, reconcile, release, give_back, hold_answer)) = first {
+            if hold_answer {
+                self.gate.pass_and_hold();
+            }
             if pass {
                 self.gate.pass_first();
             }
@@ -241,13 +291,29 @@ impl Door for Gated {
         }
         self.worker.pumped()
     }
+    fn close(&self) -> Result<usize, exact_partition_writer::Refused> {
+        if self.gate.closing.lock().unwrap().stop {
+            return Ok(0);
+        }
+        let closed = self.worker.close();
+        let closed = match self.gate.closing.lock().unwrap().close_refuses {
+            true => closed.and(Err(exact_partition_writer::Refused::Store(
+                exact_store_api::Refusal::HostFailure(store_close::DISK_SAYS.into()),
+            ))),
+            false => closed,
+        };
+        *self.gate.closed.lock().unwrap() = Some(closed.clone());
+        closed
+    }
     fn answers(
         &self,
         answers: mpsc::Sender<Report<CollectionCapability>>,
         wake: Box<dyn Fn() + Send>,
+        relay: crate::origin::Held,
     ) {
         *self.gate.answers.lock().unwrap() = Some(answers);
         *self.gate.wake.lock().unwrap() = Some(wake);
+        *self.gate.relay.lock().unwrap() = Some(relay);
     }
     fn wait(&self) -> Duration {
         self.wait
@@ -647,6 +713,7 @@ fn each_way_an_edit_went_unsaved_has_its_sentence() {
             refused,
             unconfirmed,
             within_ms,
+            ..Default::default()
         };
         let findings = crate::cli::not_saved(&left).into_iter();
         findings.map(|d| d.message).collect::<Vec<_>>()

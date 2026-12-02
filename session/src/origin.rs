@@ -67,10 +67,20 @@ pub(crate) trait Door {
         work: Posted<CollectionCapability>,
     ) -> Result<(), Box<NotPosted<CollectionCapability>>>;
     fn pumped(&self);
+    /// The writer's orderly close, after the end: its store closes on its own thread, so
+    /// the next launch does no recovery ([`Worker::close`]).
+    fn close(&self) -> Result<usize, exact_partition_writer::Refused>;
     /// The writer's answers, and the session's wake for them, for a check's door that
-    /// answers a post itself.
+    /// answers a post itself, and the hold that keeps the writer's own answers from the
+    /// session while it is set.
     #[cfg(test)]
-    fn answers(&self, _: mpsc::Sender<Report<CollectionCapability>>, _: Box<dyn Fn() + Send>) {}
+    fn answers(
+        &self,
+        _: mpsc::Sender<Report<CollectionCapability>>,
+        _: Box<dyn Fn() + Send>,
+        _: Held,
+    ) {
+    }
     /// How long the session's end waits: [`END`], or a check's shorter wait.
     #[cfg(test)]
     fn wait(&self) -> Duration {
@@ -96,7 +106,14 @@ impl Door for Worker<CollectionCapability> {
     fn pumped(&self) {
         Worker::pumped(self)
     }
+    fn close(&self) -> Result<usize, exact_partition_writer::Refused> {
+        Worker::close(self)
+    }
 }
+
+/// The writer's answers a check's door holds back from the session while it is set.
+#[cfg(test)]
+pub(crate) type Held = std::sync::Arc<std::sync::Mutex<Option<Vec<Report<CollectionCapability>>>>>;
 
 /// The app's engine without the collection port, or why not: `None` when the ordinary
 /// compile refuses only for want of the port.
@@ -151,6 +168,8 @@ pub(crate) struct Collected<D: Door = Worker<CollectionCapability>> {
     ended: bool,
     /// Edits refused by the writer, or given back by it, so far.
     pub(crate) refused: usize,
+    /// Served replaces refused by the writer, or given back by it, so far.
+    replies_refused: usize,
 }
 
 /// Start the writer and wait, on the session's inbox, for its launch. The session's loop
@@ -252,8 +271,16 @@ pub(crate) fn launch_compiled<D: Door>(
     }
     let (send, reports) = mpsc::channel();
     #[cfg(test)]
-    let answers = (send.clone(), tell.clone());
-    let reply = move |report| drop(send.send(report));
+    let (answers, held) = ((send.clone(), tell.clone()), Held::default());
+    #[cfg(test)]
+    let holding = held.clone();
+    let reply = move |report| {
+        #[cfg(test)]
+        if let Some(kept) = holding.lock().unwrap().as_mut() {
+            return kept.push(report);
+        }
+        drop(send.send(report))
+    };
     let wake = move || drop(tell.send(Msg::Collected));
     let worker = Worker::start(start, reply, wake).map_err(refused)?;
     let reported = || loop {
@@ -331,13 +358,14 @@ pub(crate) fn launch_compiled<D: Door>(
         wait: END,
         ended: false,
         refused: 0,
+        replies_refused: 0,
     };
     #[cfg(test)]
     {
         engine.wait = engine.door.wait();
         let (answers, tell) = answers;
         let wake = Box::new(move || drop(tell.send(Msg::Collected)));
-        engine.door.answers(answers, wake);
+        engine.door.answers(answers, wake, held);
     }
     engine.post_released();
     Ok(engine)
@@ -471,6 +499,7 @@ impl<D: Door> Collected<D> {
             reply,
             CollectionReply::Edited(EditDelivery::Answer(EditReply::Refused { .. }))
         );
+        let reply_refused = matches!(reply, CollectionReply::Replaced(Err(_)));
         let verdict = self.engine.deliver_collection(capability, reply);
         let untaken = matches!(
             verdict,
@@ -483,6 +512,7 @@ impl<D: Door> Collected<D> {
                 | Verdict::ReplyRefused
         );
         self.refused += usize::from(refusal && !untaken);
+        self.replies_refused += usize::from(reply_refused && !untaken);
     }
 
     /// The wake rule: the loop keeps no mark of its own beyond the message. Mark the
@@ -518,9 +548,12 @@ impl<D: Door> Collected<D> {
     /// showed is committed before the writer is dropped and its unanswered work
     /// discarded. What it leaves of the edits taken when it began: those with no outcome
     /// when it stops, those refused or given back while it ran, and those refused before
-    /// it whose rollback no turn that stood had published when it began. A publication
-    /// during the end shows nothing to the user who closed, so the last are read as it
-    /// begins, and a refusal while it runs is counted once, by [`Collected::hand`].
+    /// it whose rollback no turn that stood had published when it began. Of the served
+    /// replies: those unanswered when it stops, those refused while it ran, and those
+    /// refused before it whose failure no turn that stood had shown when it began. A
+    /// publication during the end shows nothing to the user who closed, so the last of each
+    /// are read as it begins, and a refusal while it runs is counted once, by
+    /// [`Collected::hand`].
     fn close(&mut self) -> api::Ended {
         if std::mem::replace(&mut self.ended, true) {
             return api::Ended::default();
@@ -528,7 +561,8 @@ impl<D: Door> Collected<D> {
         // A served request still out is cancelled: its reply would change nothing.
         self.engine.close_served();
         let (began, refused) = (Instant::now(), self.refused);
-        let owed = self.engine.rollbacks_owed();
+        let replies_refused = self.replies_refused;
+        let (owed, unshown) = (self.engine.rollbacks_owed(), self.engine.unshown_refusals());
         let (waits, mut timed_out) = (self.outstanding > 0, false);
         while self.outstanding > 0 {
             self.door.pumped();
@@ -549,6 +583,29 @@ impl<D: Door> Collected<D> {
             (true, false) => began.elapsed(),
         };
         let (open, refused) = (self.engine.unsaved(), self.refused - refused + owed);
+        // Replies released and unanswered, and those the writer refused while the end ran.
+        let refused_replies = self.replies_refused - replies_refused;
+        // The seed: the end counts only the replaces still unanswered.
+        #[cfg(test)]
+        let refused_replies = match std::env::var_os(super::origin_tests::closed::REFUSAL_UNCOUNTED)
+        {
+            Some(_) => 0,
+            None => refused_replies,
+        };
+        let unstored_replies = self.engine.unstored_replies() + refused_replies + unshown;
+        // The seed: the end counts no reply it dropped.
+        #[cfg(test)]
+        let unstored_replies = match std::env::var_os(super::origin_tests::closed::UNCOUNTED) {
+            Some(_) => 0,
+            None => unstored_replies,
+        };
+        // The writer's orderly close, whether or not the wait timed out: its store is
+        // closed on its own thread, after the unit it is running.
+        let store_close = self.door.close().err().map(|why| why.to_string());
+        // The seed: the end drops the store's refusal of its close.
+        #[cfg(test)]
+        let store_close = store_close
+            .filter(|_| std::env::var_os(super::origin_tests::closed::CLOSE_DROPPED).is_none());
         // Of the open edits, those the writer answered without an outcome; the rest it never
         // answered, or never saw.
         api::Ended {
@@ -556,6 +613,8 @@ impl<D: Door> Collected<D> {
             refused,
             unconfirmed: self.engine.unconfirmed(),
             within_ms: waited.as_millis() as u64,
+            unstored_replies,
+            store_close,
         }
     }
 

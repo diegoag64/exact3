@@ -77,6 +77,8 @@ pub(crate) struct Served {
     cancelled: Vec<Ticket>,
     /// Rows a reply converted, until they are released as one replace.
     rows: Option<Vec<Row>>,
+    /// Replaces released and not yet answered: counted where they are minted and spent.
+    out: usize,
     counts: ServedCounts,
     #[cfg(test)]
     pub(crate) seed: Seed,
@@ -170,6 +172,7 @@ impl Served {
             asked: None,
             cancelled: Vec::new(),
             rows: None,
+            out: 0,
             counts: ServedCounts::default(),
             #[cfg(test)]
             seed: Seed::None,
@@ -447,6 +450,20 @@ impl Collecting {
         }
     }
 
+    /// Served replies whose rows the writer has not answered: released and unanswered, or
+    /// converted and not yet released. Not edits, so not part of [`Collecting::unsaved`].
+    /// An origin collection reads one pointer.
+    pub fn unstored_replies(&self) -> usize {
+        (self.served.as_ref()).map_or(0, |s| s.out + usize::from(s.rows.is_some()))
+    }
+
+    /// A replace's capability was spent by its answer.
+    pub(crate) fn replace_answered(&mut self) {
+        if let Some(served) = self.served.as_mut() {
+            served.out -= 1;
+        }
+    }
+
     /// The served request's work, once, for the carrier.
     pub(crate) fn take_source_work(&mut self) -> Option<Work<SourceCapability>> {
         self.served.as_mut()?.work.take()
@@ -458,7 +475,11 @@ impl Collecting {
 
     /// The replaces a reply's rows release, each with a capability of its own.
     pub(crate) fn take_replaces(&mut self) -> Vec<CollectionWork<CollectionCapability>> {
-        let batches = (self.served.as_mut()).map_or_else(Vec::new, |served| served.take_rows());
+        let batches = (self.served.as_mut()).map_or_else(Vec::new, |served| {
+            let batches = served.take_rows();
+            served.out += batches.len();
+            batches
+        });
         let mut out = Vec::with_capacity(batches.len());
         for rows in batches {
             let capability = self.mint(CollectionKind::Replace, None, 0);

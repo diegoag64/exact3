@@ -27,7 +27,7 @@
 use exact_collection_api::{self as records, Cut, Row};
 use exact_collection_door::{
     collection_id, CollectionKind, CollectionOp, CollectionReply, CollectionWork, Collections,
-    Edit, EditDelivery, EditReply, OperationId, OriginHead, OriginRefusal, Write,
+    Edit, EditDelivery, EditReply, OperationId, OriginHead, OriginRefusal, ReplaceRefusal, Write,
 };
 use exact_engine_api::reply_authority::{ReplyEpoch, ReplyStamp};
 use exact_engine_api::*;
@@ -39,7 +39,7 @@ use exact_plan::collection::{Admission, CollectionPlan, Declaration, SERVED};
 use exact_plan::{Code, Opcode, Plan, SlotsId, SlotsRow, TypeKind, TypesId, TypesRow, Value};
 use exact_runner::runner::{
     DrawRefusal, Draws, Field, Head, Op, OriginAnswer, OriginCounts, OriginHooks, OriginState,
-    OriginWork, Point, PortRefusal, RecordedDraw,
+    OriginWork, Point, PortRefusal, RecordedDraw, RECOVERY,
 };
 use exact_runner::{DataError, DataSource, InFlight, Outcome, RequestOut, Runner, Store};
 use std::collections::BTreeMap;
@@ -360,6 +360,12 @@ impl Collecting {
         self.state().map_or(0, OriginState::rollbacks_owed)
     }
 
+    /// Replaces refused with their rows unstored whose failure no publication that stood
+    /// has shown: the close counts each among the replies not known stored.
+    pub fn unshown_refusals(&self) -> usize {
+        self.state().map_or(0, OriginState::unshown_refusals)
+    }
+
     /// The first window's row limit.
     pub fn window_limit(&self) -> Option<usize> {
         self.state().map(OriginState::limit)
@@ -540,6 +546,16 @@ impl Collecting {
                 read,
                 rows: Err(port_refusal("collection-window", why)),
             },
+            // A replace whose outcome is unknown, whose store another writer took, or whose
+            // handle is gone and could not be taken again: the store's rows are no longer
+            // known to this session.
+            CollectionReply::Replaced(Err(ReplaceRefusal::Port(
+                why @ (OriginRefusal::RecoveryRequired
+                | OriginRefusal::Store(
+                    records::origin::StoreWhy::OpenAsCurrentWriter
+                    | records::origin::StoreWhy::ReopenStore,
+                )),
+            ))) => OriginAnswer::Served(Err(port_refusal(RECOVERY, why))),
             CollectionReply::Replaced(result) => {
                 OriginAnswer::Served(result.map(runner_head).map_err(|why| {
                     let reason = format!("{why:?}");
@@ -735,8 +751,18 @@ impl Engine for Collecting {
             Capability::Source(capability) => capability.info(),
         }
     }
+    /// A scroll the engine takes demands the window: the read a give-up left owed is
+    /// taken with it (one collection an engine, so a scroll of its app is one of it).
     fn post(&mut self, event: Event) -> Verdict {
-        self.engine.post(event)
+        let scroll = matches!(event, Event::Scroll { .. });
+        let verdict = self.engine.post(event);
+        if scroll && matches!(verdict, Verdict::Accepted | Verdict::Queued) {
+            let runner = self.engine.selected_runner();
+            if let Some(state) = runner.and_then(|r| r.data().state.as_deref_mut()) {
+                state.take_owed_read();
+            }
+        }
+        verdict
     }
     fn run(&mut self) -> Verdict {
         let verdict = self.engine.run();
@@ -973,6 +999,9 @@ impl Collections for Collecting {
             .get_mut(&capability.ticket)
             .expect("checked")
             .spent = true;
+        if kind == CollectionKind::Replace {
+            self.replace_answered();
+        }
         if let Some(runner) = self.engine.selected_runner() {
             runner.data().owed_by = capability.ticket;
         }
