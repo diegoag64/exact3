@@ -198,3 +198,104 @@ fn the_origin_notebook_session_links_no_router_its_registry_does_not_select() {
     assert!(routed(&seed.1) > 0, "the seed links no router");
     println!("the seed is refused by {} router symbols", routed(&seed.1));
 }
+
+/// The code only a delivered request's reply runs: the interim's landing and the runner's
+/// fulfilment, append and tool step it calls.
+const FULFILMENT: &[&str] = &[
+    "exact_engine_interim::Interim>::land_reply",
+    "exact_runner::runner::Runner<exact_engine_interim::Declared>>::fulfill_reported",
+    "exact_runner::runner::Runner<exact_engine_interim::Declared>>::fulfill_now",
+    "exact_runner::runner::Runner<exact_engine_interim::Declared>>::fulfill_inner",
+    "exact_runner::runner::Runner<exact_engine_interim::Declared>>::append_request",
+    "exact_runner::runner::Runner<exact_engine_interim::Declared>>::tool_step",
+];
+
+/// The members of [`FULFILMENT`] that `demangled` defines as code; drop glue of their types
+/// and their closures are not members.
+fn fulfilment(demangled: &str) -> Vec<&'static str> {
+    let code = |line: &str| {
+        let mut parts = line.splitn(3, ' ');
+        let kind = parts.nth(1).unwrap_or("");
+        let name = parts.next().unwrap_or("").trim_start_matches('<');
+        (matches!(kind, "t" | "T" | "W")).then(|| name.to_owned())
+    };
+    let names: Vec<String> = demangled.lines().filter_map(code).collect();
+    let defined = |member: &&&str| names.iter().any(|name| name == **member);
+    FULFILMENT.iter().filter(defined).copied().collect()
+}
+
+#[test]
+fn the_fulfilment_check_counts_code_and_not_drop_glue_or_closures() {
+    let code = "1000 t <exact_runner::runner::Runner<exact_engine_interim::Declared>>::fulfill_now";
+    let land = "1001 t <exact_engine_interim::Interim>::land_reply";
+    let glue = "1002 t core::ptr::drop_glue::<exact_runner::runner::Runner<exact_engine_interim::Declared>>::fulfill_now";
+    let closure = "1003 t <exact_engine_interim::Interim>::land_reply::{closure#0}";
+    let data = "1004 r <exact_engine_interim::Interim>::land_reply";
+    let symbols = [code, land, glue, closure, data].join("\n");
+    assert_eq!(fulfilment(&symbols), [FULFILMENT[0], FULFILMENT[2]]);
+    assert_eq!(
+        fulfilment(&[glue, closure, data].join("\n")),
+        Vec::<&str>::new()
+    );
+}
+
+/// Hello's session and Notebook with its notes in state, each over a run-time registry that
+/// selects no reply entry and each linking the session surface (whose `deliver` is the door
+/// a device host calls), link none of the fulfilment; the seed, Hello over a registry that
+/// selects the requests row and its reply entry, links every member and is refused.
+#[test]
+#[ignore = "builds Hello's and Notebook's sessions, optimized"]
+fn a_session_whose_registry_selects_no_reply_entry_links_no_fulfilment() {
+    let products = [
+        "hello-session-host",
+        "notebook-memory-styled-host",
+        "hello-session-reply-seed",
+    ];
+    let (root, binaries) = release_examples("exact-engine-origin", &products);
+    let output = tempfile::tempdir().unwrap();
+    let out = output.path();
+    let hello = root.join("apps/hello/app.contract");
+    let hello_plan = out.join("hello.plan");
+    std::fs::write(
+        &hello_plan,
+        contract::compile_path(&hello).unwrap().encode(),
+    )
+    .unwrap();
+    std::fs::create_dir(out.join("memory")).unwrap();
+    let source = out.join("memory/app.contract");
+    std::fs::write(&source, MEMORY).unwrap();
+    let memory_plan = out.join("memory.plan");
+    let memory = contract::compile_path(&source).unwrap().encode();
+    std::fs::write(&memory_plan, memory).unwrap();
+    let [hello, memory, seed] = products.map(|name| {
+        let plan = if name.contains("notebook") {
+            &memory_plan
+        } else {
+            &hello_plan
+        };
+        let run = Command::new(&binaries[name]).arg(plan).output().unwrap();
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{name}: {stderr}");
+        let bytes = stripped_bytes(&binaries[name], &out.join(format!("{name}.stripped")));
+        (bytes, demangled_symbols(&binaries[name]))
+    });
+    println!(
+        "stripped: Hello's session {} B, Notebook's {} B, the seed {} B ({:+} over Hello's)",
+        hello.0,
+        memory.0,
+        seed.0,
+        seed.0 as i64 - hello.0 as i64,
+    );
+    assert_eq!(fulfilment(&hello.1), Vec::<&str>::new(), "Hello's session");
+    assert_eq!(
+        fulfilment(&memory.1),
+        Vec::<&str>::new(),
+        "Notebook's session"
+    );
+    assert_eq!(
+        fulfilment(&seed.1),
+        FULFILMENT,
+        "the seed links each member"
+    );
+    println!("the seed is refused by:\n{}", FULFILMENT.join("\n"));
+}

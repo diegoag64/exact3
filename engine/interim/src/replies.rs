@@ -5,14 +5,31 @@ use exact_engine_api::reply_authority::ReplyEpoch;
 pub(super) type CollectReplies<S> =
     fn(&mut Interim<S>, Option<Ticket>) -> (Vec<Ticket>, Vec<Ticket>);
 
-pub(super) struct ReplyLinks<S: Answering> {
+/// Lands an admitted reply through the runner's fulfilment, which only this entry links.
+pub(super) type LandReply<S> = fn(&mut Interim<S>, Ticket, Reply, Option<Arrival>) -> Verdict;
+
+pub(super) struct ReplyTable<S: Answering> {
     pub(super) collect: CollectReplies<S>,
+    pub(super) land: LandReply<S>,
 }
 
+/// One reference, so an unselected entry is a null pointer: a pair of functions would leave
+/// `None`'s second slot undefined, and the optimizer fills it with the landing.
+pub(super) struct ReplyLinks<S: Answering>(&'static ReplyTable<S>);
+
 impl<S: Answering> ReplyLinks<S> {
-    pub(super) const LINKED: Self = Self {
+    pub(super) const LINKED: Self = Self(&ReplyTable {
         collect: Interim::collect_replies,
-    };
+        land: Interim::land_observed_reply,
+    });
+}
+
+impl<S: Answering> std::ops::Deref for ReplyLinks<S> {
+    type Target = ReplyTable<S>;
+
+    fn deref(&self) -> &ReplyTable<S> {
+        self.0
+    }
 }
 
 impl<S: Answering> Copy for ReplyLinks<S> {}
@@ -257,12 +274,13 @@ impl<S: Answering> Interim<S> {
         recorded: Option<Arrival>,
         admitted: impl FnOnce(&Reply),
     ) -> Result<Verdict, Verdict> {
-        if self.reply_links.is_none() {
+        // Without the reply entry no ticket was issued: the reply is refused as unknown.
+        let Some(links) = self.reply_links else {
             return Err(self.unknown_reply(capability));
-        }
+        };
         self.admit_reply(capability)?;
         admitted(&reply);
-        Ok(self.land_observed_reply(capability.ticket, reply, recorded))
+        Ok((links.land)(self, capability.ticket, reply, recorded))
     }
 
     fn unknown_reply(&self, capability: &Capability) -> Verdict {

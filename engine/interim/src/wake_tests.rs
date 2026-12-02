@@ -147,7 +147,7 @@ impl<C> TicketHistory for ReplyNow<C> {
     fn visit_ticket(&self) {}
 }
 
-impl<C: ClockStorage> Answering for ReplyNow<C> {
+impl<C: ClockStorage + 'static> Answering for ReplyNow<C> {
     const CALLS: bool = false;
     type Clock = C;
     fn fresh() -> Self {
@@ -165,7 +165,7 @@ impl<C: ClockStorage> Answering for ReplyNow<C> {
     fn wrote(_: &mut Runner<Self>, _: Verdict, _: &mut Vec<Write>) {}
 }
 
-fn resume_held_press<C: ClockStorage>(development: bool, arrival: f64) {
+fn resume_held_press<C: ClockStorage + 'static>(development: bool, arrival: f64) {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../runner/tests/fixtures/held_reply_cycle.contract");
     let mut engine = if development {

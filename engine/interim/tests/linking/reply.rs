@@ -50,20 +50,56 @@ fn a_plan_without_reply_sources_refuses_delivery_without_publishing() {
         headers: vec![],
         body: b"42".to_vec(),
     };
+    // A session whose registry selects no reply entry issued no ticket: it refuses the reply
+    // by the verdict it gave before its fulfilment was linked only through that entry.
     for (session, expected) in [(7, Verdict::StaleGeneration), (8, Verdict::WrongSession)] {
         let mut core = open(
             include_str!("../../../../apps/hello/app.contract"),
             session,
             Links::CORE,
         );
-        let before = core.walk().unwrap();
-        assert_eq!(core.deliver(&work.capability, reply.clone()), expected);
-        assert_eq!(core.walk().unwrap(), before);
-        assert!(core.take_revision().unwrap().is_none());
-        assert!(core.take_work().is_empty());
-        assert!(core.take_cancelled().is_empty());
+        refuses_unissued(&mut core, &work.capability, reply.clone(), expected).unwrap();
     }
-    assert_eq!(source.deliver(&work.capability, reply), Verdict::Accepted);
+    // The seed: the issuing session selects the entry and lands the reply, which the check
+    // refuses by its verdict.
+    let seed = refuses_unissued(
+        &mut source,
+        &work.capability,
+        reply,
+        Verdict::StaleGeneration,
+    );
+    assert!(seed.unwrap_err().starts_with("verdict Accepted,"));
+}
+
+/// Whether `engine` refuses a reply for a ticket it never issued with `expected`, recorded as
+/// the delivery's own turn that writes and releases nothing, and publishes nothing.
+fn refuses_unissued(
+    engine: &mut Interim,
+    capability: &exact_engine_interim::Capability,
+    reply: Reply,
+    expected: Verdict,
+) -> Result<(), String> {
+    let before = engine.walk().unwrap();
+    let verdict = engine.deliver(capability, reply);
+    let turns = engine.turns(0);
+    let turn = turns.last().unwrap();
+    let deliver = matches!(turn.cause, exact_engine_api::Cause::Deliver(_));
+    let recorded = (
+        deliver,
+        turn.verdict,
+        turn.writes.len(),
+        turn.released.len(),
+    );
+    if verdict != expected || recorded != (true, expected, 0, 0) {
+        return Err(format!("verdict {verdict:?}, recorded {recorded:?}"));
+    }
+    let published = engine.take_revision().unwrap().is_some();
+    let unchanged = engine.walk().unwrap() == before;
+    let work = engine.take_work().len() + engine.take_cancelled().len();
+    match (published, unchanged, work) {
+        (false, true, 0) => Ok(()),
+        found => Err(format!("published, unchanged, work: {found:?}")),
+    }
 }
 
 fn check_reply_driver(symbols: &str, selected: bool, clock: bool) -> Result<(), String> {

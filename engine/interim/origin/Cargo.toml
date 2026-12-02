@@ -51,3 +51,11 @@ path = "tests/fixtures/notebook_origin_session.rs"
 [[example]]
 name = "notebook-origin-session-seed"
 path = "tests/fixtures/notebook_origin_session_seed.rs"
+
+[[example]]
+name = "hello-session-host"
+path = "tests/fixtures/hello_session_host.rs"
+
+[[example]]
+name = "hello-session-reply-seed"
+path = "tests/fixtures/hello_session_reply_seed.rs"

@@ -114,7 +114,7 @@ impl DataSource for Declared {
     }
 }
 #[doc = "The interim's data source: [`Declared`] for a plan whose sources the runner answers itself,\nor one for a plan with app sources (LLP 1172.005 E20). A host picks it by constructor, from\nthe plan ([`Interim::app_sources`]), so a host whose plan has none links no other."]
-pub trait Answering: DataSource + Sized + TicketHistory {
+pub trait Answering: DataSource + Sized + TicketHistory + 'static {
     #[doc = "Whether this source issues calls; the hooks below run only where it does, so the engine\nover [`Declared`] compiles to what it was before them."]
     const CALLS: bool;
     #[doc(hidden)]
