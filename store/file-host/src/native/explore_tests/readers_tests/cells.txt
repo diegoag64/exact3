@@ -124,9 +124,11 @@ held appends | first | value relocation root | unlink run | 4
 held appends | first | value relocation root | write head | 4
 held appends | first | value relocation root | write root | 4
 held appends | first | value relocation sync | sync run | 4
+held appends | second | flush append | the end | first job | sync log | 4
 held appends | second | flush append | the end | first job | sync run | 4
 held appends | second | flush append | the end | first job | sync slots | 4
 held appends | second | flush append | the end | first job | write head | 4
+held appends | second | flush append | the end | first job | write log | 4
 held appends | second | flush append | the end | first job | write root | 4
 held appends | second | flush append | the end | first job | write run | 4
 held appends | second | flush append | the end | open | create log | 4
@@ -141,11 +143,14 @@ held appends | second | flush append | the end | open | write log | 4
 held appends | second | flush append | the end | open | write root | 4
 held appends | second | flush append | the end | slice | create run | 4
 held appends | second | flush append | the end | slice | dirsync incarnation | 4
+held appends | second | flush append | the end | slice | unlink run | 4
 held appends | second | flush append | the end | slice | write log | 2
 held appends | second | flush append | the end | the end | after the leg | 4
+held appends | second | flush append | write run | first job | sync log | 4
 held appends | second | flush append | write run | first job | sync run | 4
 held appends | second | flush append | write run | first job | sync slots | 4
 held appends | second | flush append | write run | first job | write head | 4
+held appends | second | flush append | write run | first job | write log | 4
 held appends | second | flush append | write run | first job | write root | 4
 held appends | second | flush append | write run | first job | write run | 4
 held appends | second | flush append | write run | open | create log | 4
@@ -160,11 +165,14 @@ held appends | second | flush append | write run | open | write log | 4
 held appends | second | flush append | write run | open | write root | 4
 held appends | second | flush append | write run | slice | create run | 4
 held appends | second | flush append | write run | slice | dirsync incarnation | 4
+held appends | second | flush append | write run | slice | unlink run | 4
 held appends | second | flush append | write run | slice | write log | 4
 held appends | second | flush append | write run | the end | after the leg | 4
+held appends | second | flush root | sync slots | first job | sync log | 4
 held appends | second | flush root | sync slots | first job | sync run | 4
 held appends | second | flush root | sync slots | first job | sync slots | 4
 held appends | second | flush root | sync slots | first job | write head | 4
+held appends | second | flush root | sync slots | first job | write log | 4
 held appends | second | flush root | sync slots | first job | write root | 4
 held appends | second | flush root | sync slots | first job | write run | 4
 held appends | second | flush root | sync slots | open | create log | 4
@@ -196,9 +204,11 @@ held appends | second | flush root | the end | slice | create run | 4
 held appends | second | flush root | the end | slice | dirsync incarnation | 4
 held appends | second | flush root | the end | slice | unlink run | 4
 held appends | second | flush root | the end | the end | after the leg | 4
+held appends | second | flush sync | sync run | first job | sync log | 4
 held appends | second | flush sync | sync run | first job | sync run | 4
 held appends | second | flush sync | sync run | first job | sync slots | 4
 held appends | second | flush sync | sync run | first job | write head | 4
+held appends | second | flush sync | sync run | first job | write log | 4
 held appends | second | flush sync | sync run | first job | write root | 4
 held appends | second | flush sync | sync run | first job | write run | 4
 held appends | second | flush sync | sync run | open | create log | 4
@@ -213,6 +223,7 @@ held appends | second | flush sync | sync run | open | write log | 4
 held appends | second | flush sync | sync run | open | write root | 4
 held appends | second | flush sync | sync run | slice | create run | 4
 held appends | second | flush sync | sync run | slice | dirsync incarnation | 4
+held appends | second | flush sync | sync run | slice | unlink run | 4
 held appends | second | flush sync | sync run | slice | write log | 4
 held appends | second | flush sync | sync run | the end | after the leg | 4
 held appends | second | idle | dirsync incarnation | first job | sync run | 4
@@ -429,9 +440,11 @@ held appends | second | part cleaning sync | sync run | slice | create run | 4
 held appends | second | part cleaning sync | sync run | slice | dirsync incarnation | 4
 held appends | second | part cleaning sync | sync run | slice | unlink run | 4
 held appends | second | part cleaning sync | sync run | the end | after the leg | 4
+held appends | second | staging | create run | first job | sync log | 4
 held appends | second | staging | create run | first job | sync run | 4
 held appends | second | staging | create run | first job | sync slots | 4
 held appends | second | staging | create run | first job | write head | 4
+held appends | second | staging | create run | first job | write log | 4
 held appends | second | staging | create run | first job | write root | 4
 held appends | second | staging | create run | first job | write run | 4
 held appends | second | staging | create run | open | create log | 4
@@ -449,9 +462,11 @@ held appends | second | staging | create run | slice | dirsync incarnation | 4
 held appends | second | staging | create run | slice | unlink run | 4
 held appends | second | staging | create run | slice | write log | 1
 held appends | second | staging | create run | the end | after the leg | 4
+held appends | second | staging | dirsync incarnation | first job | sync log | 4
 held appends | second | staging | dirsync incarnation | first job | sync run | 4
 held appends | second | staging | dirsync incarnation | first job | sync slots | 4
 held appends | second | staging | dirsync incarnation | first job | write head | 4
+held appends | second | staging | dirsync incarnation | first job | write log | 4
 held appends | second | staging | dirsync incarnation | first job | write root | 4
 held appends | second | staging | dirsync incarnation | first job | write run | 4
 held appends | second | staging | dirsync incarnation | open | create log | 4
@@ -488,9 +503,11 @@ held appends | second | strict reply | sync log | slice | create run | 4
 held appends | second | strict reply | sync log | slice | dirsync incarnation | 4
 held appends | second | strict reply | sync log | slice | write log | 4
 held appends | second | strict reply | sync log | the end | after the leg | 4
+held appends | second | strict reply | the end | first job | sync log | 4
 held appends | second | strict reply | the end | first job | sync run | 4
 held appends | second | strict reply | the end | first job | sync slots | 4
 held appends | second | strict reply | the end | first job | write head | 4
+held appends | second | strict reply | the end | first job | write log | 4
 held appends | second | strict reply | the end | first job | write root | 4
 held appends | second | strict reply | the end | first job | write run | 4
 held appends | second | strict reply | the end | open | create log | 4
@@ -505,6 +522,7 @@ held appends | second | strict reply | the end | open | write log | 4
 held appends | second | strict reply | the end | open | write root | 4
 held appends | second | strict reply | the end | slice | create run | 4
 held appends | second | strict reply | the end | slice | dirsync incarnation | 4
+held appends | second | strict reply | the end | slice | unlink run | 4
 held appends | second | strict reply | the end | slice | write log | 4
 held appends | second | strict reply | the end | the end | after the leg | 4
 held appends | second | strict reply | write log | first job | sync run | 4
@@ -652,9 +670,11 @@ layout | first | strict reply | sync log | 4
 layout | first | strict reply | the end | 4
 layout | first | strict reply | write head | 4
 layout | first | strict reply | write log | 4
+layout | second | flush append | write run | first job | sync log | 4
 layout | second | flush append | write run | first job | sync run | 4
 layout | second | flush append | write run | first job | sync slots | 4
 layout | second | flush append | write run | first job | write head | 4
+layout | second | flush append | write run | first job | write log | 4
 layout | second | flush append | write run | first job | write root | 4
 layout | second | flush append | write run | first job | write run | 4
 layout | second | flush append | write run | open | create log | 4
@@ -669,11 +689,14 @@ layout | second | flush append | write run | open | write log | 4
 layout | second | flush append | write run | open | write root | 4
 layout | second | flush append | write run | slice | create run | 4
 layout | second | flush append | write run | slice | dirsync incarnation | 4
+layout | second | flush append | write run | slice | unlink run | 4
 layout | second | flush append | write run | slice | write log | 4
 layout | second | flush append | write run | the end | after the leg | 4
+layout | second | flush root | sync slots | first job | sync log | 4
 layout | second | flush root | sync slots | first job | sync run | 4
 layout | second | flush root | sync slots | first job | sync slots | 4
 layout | second | flush root | sync slots | first job | write head | 4
+layout | second | flush root | sync slots | first job | write log | 4
 layout | second | flush root | sync slots | first job | write root | 4
 layout | second | flush root | sync slots | first job | write run | 4
 layout | second | flush root | sync slots | open | create log | 4
@@ -705,9 +728,11 @@ layout | second | flush root | the end | slice | create run | 4
 layout | second | flush root | the end | slice | dirsync incarnation | 4
 layout | second | flush root | the end | slice | unlink run | 4
 layout | second | flush root | the end | the end | after the leg | 4
+layout | second | flush sync | sync run | first job | sync log | 4
 layout | second | flush sync | sync run | first job | sync run | 4
 layout | second | flush sync | sync run | first job | sync slots | 4
 layout | second | flush sync | sync run | first job | write head | 4
+layout | second | flush sync | sync run | first job | write log | 4
 layout | second | flush sync | sync run | first job | write root | 4
 layout | second | flush sync | sync run | first job | write run | 4
 layout | second | flush sync | sync run | open | create log | 4
@@ -722,6 +747,7 @@ layout | second | flush sync | sync run | open | write log | 4
 layout | second | flush sync | sync run | open | write root | 4
 layout | second | flush sync | sync run | slice | create run | 4
 layout | second | flush sync | sync run | slice | dirsync incarnation | 4
+layout | second | flush sync | sync run | slice | unlink run | 4
 layout | second | flush sync | sync run | slice | write log | 4
 layout | second | flush sync | sync run | the end | after the leg | 4
 layout | second | idle | dirsync incarnation | open | create log | 4
@@ -924,9 +950,11 @@ layout | second | part cleaning sync | sync run | slice | create run | 4
 layout | second | part cleaning sync | sync run | slice | dirsync incarnation | 4
 layout | second | part cleaning sync | sync run | slice | unlink run | 4
 layout | second | part cleaning sync | sync run | the end | after the leg | 4
+layout | second | staging | create run | first job | sync log | 4
 layout | second | staging | create run | first job | sync run | 4
 layout | second | staging | create run | first job | sync slots | 4
 layout | second | staging | create run | first job | write head | 4
+layout | second | staging | create run | first job | write log | 4
 layout | second | staging | create run | first job | write root | 4
 layout | second | staging | create run | first job | write run | 4
 layout | second | staging | create run | open | create log | 4
@@ -944,9 +972,11 @@ layout | second | staging | create run | slice | dirsync incarnation | 4
 layout | second | staging | create run | slice | unlink run | 4
 layout | second | staging | create run | slice | write log | 1
 layout | second | staging | create run | the end | after the leg | 4
+layout | second | staging | dirsync incarnation | first job | sync log | 4
 layout | second | staging | dirsync incarnation | first job | sync run | 4
 layout | second | staging | dirsync incarnation | first job | sync slots | 4
 layout | second | staging | dirsync incarnation | first job | write head | 4
+layout | second | staging | dirsync incarnation | first job | write log | 4
 layout | second | staging | dirsync incarnation | first job | write root | 4
 layout | second | staging | dirsync incarnation | first job | write run | 4
 layout | second | staging | dirsync incarnation | open | create log | 4
@@ -983,9 +1013,11 @@ layout | second | strict reply | sync log | slice | create run | 4
 layout | second | strict reply | sync log | slice | dirsync incarnation | 4
 layout | second | strict reply | sync log | slice | write log | 4
 layout | second | strict reply | sync log | the end | after the leg | 4
+layout | second | strict reply | the end | first job | sync log | 4
 layout | second | strict reply | the end | first job | sync run | 4
 layout | second | strict reply | the end | first job | sync slots | 4
 layout | second | strict reply | the end | first job | write head | 4
+layout | second | strict reply | the end | first job | write log | 4
 layout | second | strict reply | the end | first job | write root | 4
 layout | second | strict reply | the end | first job | write run | 4
 layout | second | strict reply | the end | open | create log | 4
@@ -1000,6 +1032,7 @@ layout | second | strict reply | the end | open | write log | 4
 layout | second | strict reply | the end | open | write root | 4
 layout | second | strict reply | the end | slice | create run | 4
 layout | second | strict reply | the end | slice | dirsync incarnation | 4
+layout | second | strict reply | the end | slice | unlink run | 4
 layout | second | strict reply | the end | slice | write log | 4
 layout | second | strict reply | the end | the end | after the leg | 4
 layout | second | strict reply | write log | first job | sync run | 4
@@ -1185,9 +1218,11 @@ relocation | first | value relocation root | unlink run | 4
 relocation | first | value relocation root | write head | 4
 relocation | first | value relocation root | write root | 4
 relocation | first | value relocation sync | sync run | 4
+relocation | second | flush append | write run | first job | sync log | 4
 relocation | second | flush append | write run | first job | sync run | 4
 relocation | second | flush append | write run | first job | sync slots | 4
 relocation | second | flush append | write run | first job | write head | 4
+relocation | second | flush append | write run | first job | write log | 4
 relocation | second | flush append | write run | first job | write root | 4
 relocation | second | flush append | write run | first job | write run | 4
 relocation | second | flush append | write run | open | create log | 4
@@ -1202,11 +1237,14 @@ relocation | second | flush append | write run | open | write log | 4
 relocation | second | flush append | write run | open | write root | 4
 relocation | second | flush append | write run | slice | create run | 4
 relocation | second | flush append | write run | slice | dirsync incarnation | 4
+relocation | second | flush append | write run | slice | unlink run | 4
 relocation | second | flush append | write run | slice | write log | 4
 relocation | second | flush append | write run | the end | after the leg | 4
+relocation | second | flush root | sync slots | first job | sync log | 4
 relocation | second | flush root | sync slots | first job | sync run | 4
 relocation | second | flush root | sync slots | first job | sync slots | 4
 relocation | second | flush root | sync slots | first job | write head | 4
+relocation | second | flush root | sync slots | first job | write log | 4
 relocation | second | flush root | sync slots | first job | write root | 4
 relocation | second | flush root | sync slots | first job | write run | 4
 relocation | second | flush root | sync slots | open | create log | 4
@@ -1238,9 +1276,11 @@ relocation | second | flush root | the end | slice | create run | 4
 relocation | second | flush root | the end | slice | dirsync incarnation | 4
 relocation | second | flush root | the end | slice | unlink run | 4
 relocation | second | flush root | the end | the end | after the leg | 4
+relocation | second | flush sync | sync run | first job | sync log | 4
 relocation | second | flush sync | sync run | first job | sync run | 4
 relocation | second | flush sync | sync run | first job | sync slots | 4
 relocation | second | flush sync | sync run | first job | write head | 4
+relocation | second | flush sync | sync run | first job | write log | 4
 relocation | second | flush sync | sync run | first job | write root | 4
 relocation | second | flush sync | sync run | first job | write run | 4
 relocation | second | flush sync | sync run | open | create log | 4
@@ -1255,6 +1295,7 @@ relocation | second | flush sync | sync run | open | write log | 4
 relocation | second | flush sync | sync run | open | write root | 4
 relocation | second | flush sync | sync run | slice | create run | 4
 relocation | second | flush sync | sync run | slice | dirsync incarnation | 4
+relocation | second | flush sync | sync run | slice | unlink run | 4
 relocation | second | flush sync | sync run | slice | write log | 4
 relocation | second | flush sync | sync run | the end | after the leg | 4
 relocation | second | idle | dirsync incarnation | open | create log | 4
@@ -1471,9 +1512,11 @@ relocation | second | retirement | unlink run | slice | create run | 4
 relocation | second | retirement | unlink run | slice | dirsync incarnation | 4
 relocation | second | retirement | unlink run | slice | unlink run | 4
 relocation | second | retirement | unlink run | the end | after the leg | 4
+relocation | second | staging | create run | first job | sync log | 4
 relocation | second | staging | create run | first job | sync run | 4
 relocation | second | staging | create run | first job | sync slots | 4
 relocation | second | staging | create run | first job | write head | 4
+relocation | second | staging | create run | first job | write log | 4
 relocation | second | staging | create run | first job | write root | 4
 relocation | second | staging | create run | first job | write run | 4
 relocation | second | staging | create run | open | create log | 4
@@ -1491,9 +1534,11 @@ relocation | second | staging | create run | slice | dirsync incarnation | 4
 relocation | second | staging | create run | slice | unlink run | 4
 relocation | second | staging | create run | slice | write log | 1
 relocation | second | staging | create run | the end | after the leg | 4
+relocation | second | staging | dirsync incarnation | first job | sync log | 4
 relocation | second | staging | dirsync incarnation | first job | sync run | 4
 relocation | second | staging | dirsync incarnation | first job | sync slots | 4
 relocation | second | staging | dirsync incarnation | first job | write head | 4
+relocation | second | staging | dirsync incarnation | first job | write log | 4
 relocation | second | staging | dirsync incarnation | first job | write root | 4
 relocation | second | staging | dirsync incarnation | first job | write run | 4
 relocation | second | staging | dirsync incarnation | open | create log | 4
@@ -1530,9 +1575,11 @@ relocation | second | strict reply | sync log | slice | create run | 4
 relocation | second | strict reply | sync log | slice | dirsync incarnation | 4
 relocation | second | strict reply | sync log | slice | write log | 4
 relocation | second | strict reply | sync log | the end | after the leg | 4
+relocation | second | strict reply | the end | first job | sync log | 4
 relocation | second | strict reply | the end | first job | sync run | 4
 relocation | second | strict reply | the end | first job | sync slots | 4
 relocation | second | strict reply | the end | first job | write head | 4
+relocation | second | strict reply | the end | first job | write log | 4
 relocation | second | strict reply | the end | first job | write root | 4
 relocation | second | strict reply | the end | first job | write run | 4
 relocation | second | strict reply | the end | open | create log | 4
@@ -1547,6 +1594,7 @@ relocation | second | strict reply | the end | open | write log | 4
 relocation | second | strict reply | the end | open | write root | 4
 relocation | second | strict reply | the end | slice | create run | 4
 relocation | second | strict reply | the end | slice | dirsync incarnation | 4
+relocation | second | strict reply | the end | slice | unlink run | 4
 relocation | second | strict reply | the end | slice | write log | 4
 relocation | second | strict reply | the end | the end | after the leg | 4
 relocation | second | strict reply | write log | first job | sync run | 4
@@ -1694,9 +1742,11 @@ short values apart | first | strict reply | sync log | 4
 short values apart | first | strict reply | the end | 4
 short values apart | first | strict reply | write head | 4
 short values apart | first | strict reply | write log | 4
+short values apart | second | flush append | write run | first job | sync log | 4
 short values apart | second | flush append | write run | first job | sync run | 4
 short values apart | second | flush append | write run | first job | sync slots | 4
 short values apart | second | flush append | write run | first job | write head | 4
+short values apart | second | flush append | write run | first job | write log | 4
 short values apart | second | flush append | write run | first job | write root | 4
 short values apart | second | flush append | write run | first job | write run | 4
 short values apart | second | flush append | write run | open | create log | 4
@@ -1711,11 +1761,14 @@ short values apart | second | flush append | write run | open | write log | 4
 short values apart | second | flush append | write run | open | write root | 4
 short values apart | second | flush append | write run | slice | create run | 4
 short values apart | second | flush append | write run | slice | dirsync incarnation | 4
+short values apart | second | flush append | write run | slice | unlink run | 4
 short values apart | second | flush append | write run | slice | write log | 4
 short values apart | second | flush append | write run | the end | after the leg | 4
+short values apart | second | flush root | sync slots | first job | sync log | 4
 short values apart | second | flush root | sync slots | first job | sync run | 4
 short values apart | second | flush root | sync slots | first job | sync slots | 4
 short values apart | second | flush root | sync slots | first job | write head | 4
+short values apart | second | flush root | sync slots | first job | write log | 4
 short values apart | second | flush root | sync slots | first job | write root | 4
 short values apart | second | flush root | sync slots | first job | write run | 4
 short values apart | second | flush root | sync slots | open | create log | 4
@@ -1747,9 +1800,11 @@ short values apart | second | flush root | the end | slice | create run | 4
 short values apart | second | flush root | the end | slice | dirsync incarnation | 4
 short values apart | second | flush root | the end | slice | unlink run | 4
 short values apart | second | flush root | the end | the end | after the leg | 4
+short values apart | second | flush sync | sync run | first job | sync log | 4
 short values apart | second | flush sync | sync run | first job | sync run | 4
 short values apart | second | flush sync | sync run | first job | sync slots | 4
 short values apart | second | flush sync | sync run | first job | write head | 4
+short values apart | second | flush sync | sync run | first job | write log | 4
 short values apart | second | flush sync | sync run | first job | write root | 4
 short values apart | second | flush sync | sync run | first job | write run | 4
 short values apart | second | flush sync | sync run | open | create log | 4
@@ -1764,6 +1819,7 @@ short values apart | second | flush sync | sync run | open | write log | 4
 short values apart | second | flush sync | sync run | open | write root | 4
 short values apart | second | flush sync | sync run | slice | create run | 4
 short values apart | second | flush sync | sync run | slice | dirsync incarnation | 4
+short values apart | second | flush sync | sync run | slice | unlink run | 4
 short values apart | second | flush sync | sync run | slice | write log | 4
 short values apart | second | flush sync | sync run | the end | after the leg | 4
 short values apart | second | idle | dirsync incarnation | open | create log | 4
@@ -1966,9 +2022,11 @@ short values apart | second | part cleaning sync | sync run | slice | create run
 short values apart | second | part cleaning sync | sync run | slice | dirsync incarnation | 4
 short values apart | second | part cleaning sync | sync run | slice | unlink run | 4
 short values apart | second | part cleaning sync | sync run | the end | after the leg | 4
+short values apart | second | staging | create run | first job | sync log | 4
 short values apart | second | staging | create run | first job | sync run | 4
 short values apart | second | staging | create run | first job | sync slots | 4
 short values apart | second | staging | create run | first job | write head | 4
+short values apart | second | staging | create run | first job | write log | 4
 short values apart | second | staging | create run | first job | write root | 4
 short values apart | second | staging | create run | first job | write run | 4
 short values apart | second | staging | create run | open | create log | 4
@@ -1986,9 +2044,11 @@ short values apart | second | staging | create run | slice | dirsync incarnation
 short values apart | second | staging | create run | slice | unlink run | 4
 short values apart | second | staging | create run | slice | write log | 1
 short values apart | second | staging | create run | the end | after the leg | 4
+short values apart | second | staging | dirsync incarnation | first job | sync log | 4
 short values apart | second | staging | dirsync incarnation | first job | sync run | 4
 short values apart | second | staging | dirsync incarnation | first job | sync slots | 4
 short values apart | second | staging | dirsync incarnation | first job | write head | 4
+short values apart | second | staging | dirsync incarnation | first job | write log | 4
 short values apart | second | staging | dirsync incarnation | first job | write root | 4
 short values apart | second | staging | dirsync incarnation | first job | write run | 4
 short values apart | second | staging | dirsync incarnation | open | create log | 4
@@ -2025,9 +2085,11 @@ short values apart | second | strict reply | sync log | slice | create run | 4
 short values apart | second | strict reply | sync log | slice | dirsync incarnation | 4
 short values apart | second | strict reply | sync log | slice | write log | 4
 short values apart | second | strict reply | sync log | the end | after the leg | 4
+short values apart | second | strict reply | the end | first job | sync log | 4
 short values apart | second | strict reply | the end | first job | sync run | 4
 short values apart | second | strict reply | the end | first job | sync slots | 4
 short values apart | second | strict reply | the end | first job | write head | 4
+short values apart | second | strict reply | the end | first job | write log | 4
 short values apart | second | strict reply | the end | first job | write root | 4
 short values apart | second | strict reply | the end | first job | write run | 4
 short values apart | second | strict reply | the end | open | create log | 4
@@ -2042,6 +2104,7 @@ short values apart | second | strict reply | the end | open | write log | 4
 short values apart | second | strict reply | the end | open | write root | 4
 short values apart | second | strict reply | the end | slice | create run | 4
 short values apart | second | strict reply | the end | slice | dirsync incarnation | 4
+short values apart | second | strict reply | the end | slice | unlink run | 4
 short values apart | second | strict reply | the end | slice | write log | 4
 short values apart | second | strict reply | the end | the end | after the leg | 4
 short values apart | second | strict reply | write log | first job | sync run | 4
@@ -2092,9 +2155,11 @@ sliced merges | first | strict reply | sync log | 4
 sliced merges | first | strict reply | the end | 4
 sliced merges | first | strict reply | write head | 4
 sliced merges | first | strict reply | write log | 4
+sliced merges | second | flush append | write run | first job | sync log | 4
 sliced merges | second | flush append | write run | first job | sync run | 4
 sliced merges | second | flush append | write run | first job | sync slots | 4
 sliced merges | second | flush append | write run | first job | write head | 4
+sliced merges | second | flush append | write run | first job | write log | 4
 sliced merges | second | flush append | write run | first job | write root | 4
 sliced merges | second | flush append | write run | first job | write run | 4
 sliced merges | second | flush append | write run | open | create log | 4
@@ -2109,11 +2174,14 @@ sliced merges | second | flush append | write run | open | write log | 4
 sliced merges | second | flush append | write run | open | write root | 4
 sliced merges | second | flush append | write run | slice | create run | 4
 sliced merges | second | flush append | write run | slice | dirsync incarnation | 4
+sliced merges | second | flush append | write run | slice | unlink run | 4
 sliced merges | second | flush append | write run | slice | write log | 4
 sliced merges | second | flush append | write run | the end | after the leg | 4
+sliced merges | second | flush root | sync slots | first job | sync log | 4
 sliced merges | second | flush root | sync slots | first job | sync run | 4
 sliced merges | second | flush root | sync slots | first job | sync slots | 4
 sliced merges | second | flush root | sync slots | first job | write head | 4
+sliced merges | second | flush root | sync slots | first job | write log | 4
 sliced merges | second | flush root | sync slots | first job | write root | 4
 sliced merges | second | flush root | sync slots | first job | write run | 4
 sliced merges | second | flush root | sync slots | open | create log | 4
@@ -2163,9 +2231,11 @@ sliced merges | second | flush root | unlink run | slice | create run | 4
 sliced merges | second | flush root | unlink run | slice | dirsync incarnation | 4
 sliced merges | second | flush root | unlink run | slice | unlink run | 4
 sliced merges | second | flush root | unlink run | the end | after the leg | 4
+sliced merges | second | flush sync | sync run | first job | sync log | 4
 sliced merges | second | flush sync | sync run | first job | sync run | 4
 sliced merges | second | flush sync | sync run | first job | sync slots | 4
 sliced merges | second | flush sync | sync run | first job | write head | 4
+sliced merges | second | flush sync | sync run | first job | write log | 4
 sliced merges | second | flush sync | sync run | first job | write root | 4
 sliced merges | second | flush sync | sync run | first job | write run | 4
 sliced merges | second | flush sync | sync run | open | create log | 4
@@ -2180,6 +2250,7 @@ sliced merges | second | flush sync | sync run | open | write log | 4
 sliced merges | second | flush sync | sync run | open | write root | 4
 sliced merges | second | flush sync | sync run | slice | create run | 4
 sliced merges | second | flush sync | sync run | slice | dirsync incarnation | 4
+sliced merges | second | flush sync | sync run | slice | unlink run | 4
 sliced merges | second | flush sync | sync run | slice | write log | 4
 sliced merges | second | flush sync | sync run | the end | after the leg | 4
 sliced merges | second | idle | dirsync incarnation | first job | sync run | 4
@@ -2394,9 +2465,11 @@ sliced merges | second | part cleaning sync | sync run | slice | create run | 4
 sliced merges | second | part cleaning sync | sync run | slice | dirsync incarnation | 4
 sliced merges | second | part cleaning sync | sync run | slice | unlink run | 4
 sliced merges | second | part cleaning sync | sync run | the end | after the leg | 4
+sliced merges | second | staging | create run | first job | sync log | 4
 sliced merges | second | staging | create run | first job | sync run | 4
 sliced merges | second | staging | create run | first job | sync slots | 4
 sliced merges | second | staging | create run | first job | write head | 4
+sliced merges | second | staging | create run | first job | write log | 4
 sliced merges | second | staging | create run | first job | write root | 4
 sliced merges | second | staging | create run | first job | write run | 4
 sliced merges | second | staging | create run | open | create log | 4
@@ -2414,9 +2487,11 @@ sliced merges | second | staging | create run | slice | dirsync incarnation | 4
 sliced merges | second | staging | create run | slice | unlink run | 4
 sliced merges | second | staging | create run | slice | write log | 1
 sliced merges | second | staging | create run | the end | after the leg | 4
+sliced merges | second | staging | dirsync incarnation | first job | sync log | 4
 sliced merges | second | staging | dirsync incarnation | first job | sync run | 4
 sliced merges | second | staging | dirsync incarnation | first job | sync slots | 4
 sliced merges | second | staging | dirsync incarnation | first job | write head | 4
+sliced merges | second | staging | dirsync incarnation | first job | write log | 4
 sliced merges | second | staging | dirsync incarnation | first job | write root | 4
 sliced merges | second | staging | dirsync incarnation | first job | write run | 4
 sliced merges | second | staging | dirsync incarnation | open | create log | 4
@@ -2453,9 +2528,11 @@ sliced merges | second | strict reply | sync log | slice | create run | 4
 sliced merges | second | strict reply | sync log | slice | dirsync incarnation | 4
 sliced merges | second | strict reply | sync log | slice | write log | 4
 sliced merges | second | strict reply | sync log | the end | after the leg | 4
+sliced merges | second | strict reply | the end | first job | sync log | 4
 sliced merges | second | strict reply | the end | first job | sync run | 4
 sliced merges | second | strict reply | the end | first job | sync slots | 4
 sliced merges | second | strict reply | the end | first job | write head | 4
+sliced merges | second | strict reply | the end | first job | write log | 4
 sliced merges | second | strict reply | the end | first job | write root | 4
 sliced merges | second | strict reply | the end | first job | write run | 4
 sliced merges | second | strict reply | the end | open | create log | 4
@@ -2470,6 +2547,7 @@ sliced merges | second | strict reply | the end | open | write log | 4
 sliced merges | second | strict reply | the end | open | write root | 4
 sliced merges | second | strict reply | the end | slice | create run | 4
 sliced merges | second | strict reply | the end | slice | dirsync incarnation | 4
+sliced merges | second | strict reply | the end | slice | unlink run | 4
 sliced merges | second | strict reply | the end | slice | write log | 4
 sliced merges | second | strict reply | the end | the end | after the leg | 4
 sliced merges | second | strict reply | write log | first job | sync run | 4
@@ -2501,57 +2579,29 @@ written room | first | strict reply | sync log | 4
 written room | first | strict reply | the end | 4
 written room | first | strict reply | write head | 1
 written room | first | strict reply | write log | 4
-written room | second | fill | sync log | open | create log | 4
-written room | second | fill | sync log | open | dirsync incarnation | 4
-written room | second | fill | sync log | open | sync log | 4
 written room | second | fill | sync log | open | sync slots | 4
-written room | second | fill | sync log | open | truncate log | 4
-written room | second | fill | sync log | open | unlink log | 4
-written room | second | fill | sync log | open | unlink run | 4
 written room | second | fill | sync log | open | write head | 4
-written room | second | fill | sync log | open | write log | 4
-written room | second | fill | sync log | open | write root | 4
 written room | second | fill | sync log | slice | create run | 4
 written room | second | fill | sync log | slice | dirsync incarnation | 4
+written room | second | fill | sync log | slice | unlink run | 4
 written room | second | fill | sync log | the end | after the leg | 4
-written room | second | fill | write log | open | create log | 1
-written room | second | fill | write log | open | dirsync incarnation | 4
-written room | second | fill | write log | open | sync log | 4
 written room | second | fill | write log | open | sync slots | 4
-written room | second | fill | write log | open | truncate log | 2
-written room | second | fill | write log | open | unlink log | 1
-written room | second | fill | write log | open | unlink run | 4
 written room | second | fill | write log | open | write head | 1
-written room | second | fill | write log | open | write log | 4
-written room | second | fill | write log | open | write root | 1
 written room | second | fill | write log | slice | create run | 4
 written room | second | fill | write log | slice | dirsync incarnation | 4
+written room | second | fill | write log | slice | unlink run | 4
 written room | second | fill | write log | the end | after the leg | 1
-written room | second | staging | create run | open | create log | 4
-written room | second | staging | create run | open | dirsync incarnation | 4
-written room | second | staging | create run | open | sync log | 4
 written room | second | staging | create run | open | sync slots | 4
-written room | second | staging | create run | open | truncate log | 4
-written room | second | staging | create run | open | unlink log | 4
-written room | second | staging | create run | open | unlink run | 4
 written room | second | staging | create run | open | write head | 4
-written room | second | staging | create run | open | write log | 4
-written room | second | staging | create run | open | write root | 4
 written room | second | staging | create run | slice | create run | 4
 written room | second | staging | create run | slice | dirsync incarnation | 4
+written room | second | staging | create run | slice | unlink run | 4
 written room | second | staging | create run | the end | after the leg | 4
-written room | second | staging | dirsync incarnation | open | create log | 4
-written room | second | staging | dirsync incarnation | open | dirsync incarnation | 4
-written room | second | staging | dirsync incarnation | open | sync log | 4
 written room | second | staging | dirsync incarnation | open | sync slots | 4
-written room | second | staging | dirsync incarnation | open | truncate log | 4
-written room | second | staging | dirsync incarnation | open | unlink log | 4
-written room | second | staging | dirsync incarnation | open | unlink run | 4
 written room | second | staging | dirsync incarnation | open | write head | 4
-written room | second | staging | dirsync incarnation | open | write log | 4
-written room | second | staging | dirsync incarnation | open | write root | 4
 written room | second | staging | dirsync incarnation | slice | create run | 4
 written room | second | staging | dirsync incarnation | slice | dirsync incarnation | 4
+written room | second | staging | dirsync incarnation | slice | unlink run | 4
 written room | second | staging | dirsync incarnation | the end | after the leg | 4
 written room | second | strict reply | sync log | open | create log | 4
 written room | second | strict reply | sync log | open | dirsync incarnation | 4
@@ -2565,7 +2615,7 @@ written room | second | strict reply | sync log | open | write root | 4
 written room | second | strict reply | sync log | slice | create run | 4
 written room | second | strict reply | sync log | slice | dirsync incarnation | 4
 written room | second | strict reply | sync log | the end | after the leg | 4
-written room | second | strict reply | the end | open | create log | 4
+written room | second | strict reply | the end | open | create log | 3
 written room | second | strict reply | the end | open | dirsync incarnation | 4
 written room | second | strict reply | the end | open | sync log | 4
 written room | second | strict reply | the end | open | sync slots | 4
@@ -2573,7 +2623,7 @@ written room | second | strict reply | the end | open | truncate log | 4
 written room | second | strict reply | the end | open | unlink log | 4
 written room | second | strict reply | the end | open | write head | 4
 written room | second | strict reply | the end | open | write log | 4
-written room | second | strict reply | the end | open | write root | 4
+written room | second | strict reply | the end | open | write root | 3
 written room | second | strict reply | the end | slice | create run | 4
 written room | second | strict reply | the end | slice | dirsync incarnation | 4
 written room | second | strict reply | the end | the end | after the leg | 4
