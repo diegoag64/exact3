@@ -1,7 +1,8 @@
 //! LLP 1187 §3 and §9. The phones' records, read by the judge of the Metal record under the
-//! Vulkan executor's bars: its cold launch may take as long as the reference's. Each record
-//! holds misses, so each test states its record's findings whole; a record that meets every
-//! bar is held to no findings at all.
+//! Vulkan executor's bars: its cold launch may take as long as the reference's, each read
+//! from just before the executor is asked for its device. Each record holds findings, so
+//! each test states its record's findings whole; a record that meets every bar is held to
+//! no findings at all.
 #[path = "../../measurements/admission.rs"]
 mod judge;
 
@@ -10,9 +11,14 @@ const RECORD: &str = include_str!("../admission.tsv");
 /// The Pixel 5's second reading (Adreno 620, Vulkan 1.1, the legacy profile).
 const PIXEL_5: &str = include_str!("../admission-pixel-5.tsv");
 
-/// A Vulkan record's findings, each process by itself.
+/// A Vulkan record's findings: each process by itself, and its cold launch by the medians.
 fn findings(record: &str) -> Vec<String> {
-    judge::findings_by(judge::VULKAN_BARS, record)
+    judge::vulkan(record).findings
+}
+
+/// The cold bar's finding where a record's launch rows hold the submission alone.
+fn unread(of: &str) -> String {
+    format!("{of}: cold launch from before its device (ms) unread")
 }
 
 /// Each process's paired CPU ratios on the 2,000-draw frame, over its 24 pairs of blocks: the
@@ -88,16 +94,26 @@ fn held_to_the_cache(record: &str) -> Result<Vec<[u32; 2]>, String> {
 /// The steady frame and the warm launch are met in every process, and so is the 2,000-draw
 /// frame by the judge, which holds the two medians to each other: the median of each
 /// process's paired ratios is 0.813 to 0.816, against 0.85, and the largest of them is over
-/// it in each (1.227, 1.195 and 1.262). The cold launch is no longer than the reference's in
-/// two processes, which meet, and longer in the first, which misses. Every warm launch is
-/// held to the cache: the driver reported all 24 of its pipelines as served from the cache
-/// whole, and none as served in every stage.
+/// it in each (1.227, 1.195 and 1.262). The cold launch is unread: the record's launches
+/// were read on the submission and none from before its device, so the bar finds each
+/// process and the medians unread, and the submissions are readings, longer than the
+/// reference's in the first process and no longer in the others and by the medians. Every
+/// warm launch is held to the cache: the driver reported all 24 of its pipelines as served
+/// from the cache whole, and none as served in every stage.
 #[test]
-fn the_adreno_722_record_meets_every_bar_but_the_cold_launch_which_it_meets_in_two_processes_of_three()
+fn the_adreno_722_record_meets_every_bar_it_reads_and_its_cold_launch_is_unread_from_before_its_device()
  {
     let found = findings(RECORD);
-    let expected = ["process 1: cold pipelines (ms) 84.84880 exceeds 73.17005"];
+    let expected = ["process 1", "process 2", "process 3", "medians"].map(unread);
     assert_eq!(found, expected);
+    let read = judge::vulkan(RECORD).readings;
+    let expected = [
+        "process 1: cold pipelines (ms) 84.84880 against the reference's 73.17005, longer: a reading, held to no bar",
+        "process 2: cold pipelines (ms) 69.72990 against the reference's 70.73005, no longer: a reading, held to no bar",
+        "process 3: cold pipelines (ms) 65.73969 against the reference's 71.67234, no longer: a reading, held to no bar",
+        "medians: cold pipelines (ms) 69.72990 against the reference's 71.67234, no longer: a reading, held to no bar",
+    ];
+    assert_eq!(read, expected);
     assert_eq!(
         paired(RECORD),
         [[0.81492, 1.22745], [0.81322, 1.19503], [0.81634, 1.26175]]
@@ -105,28 +121,43 @@ fn the_adreno_722_record_meets_every_bar_but_the_cold_launch_which_it_meets_in_t
     assert_eq!(held_to_the_cache(RECORD), Ok(vec![[0, 0]; 3]));
     let readme = include_str!("../README.md");
     assert!(readme.contains(&format!("`{}`", found[0])));
+    assert!(readme.contains(&format!("`{}`", read[0])));
     assert!(
         readme.contains("0.81492, 0.81322 and 0.81634")
             && readme.contains("1.22745, 1.19503 and 1.26175")
     );
-    eprintln!("{}", found.join("\n"));
+    eprintln!("{}\n{}", found.join("\n"), read.join("\n"));
 }
 
-/// The steady frame, the cold launch and the warm launch are met in every process. The
-/// 2,000-draw frame misses in each (the median of its paired ratios is 0.902 to 0.922,
-/// against 0.85). Every warm launch is held to the cache: the driver reported all 24 of its
-/// pipelines as served from the cache whole, and all 24 in every stage. The indirect fixture
-/// did not run on this profile, and the record says so.
+/// The steady frame and the warm launch are met in every process. The 2,000-draw frame
+/// misses in each (the median of its paired ratios is 0.902 to 0.922, against 0.85). The cold
+/// launch is unread, in each process and by the medians: the record's launches were read on
+/// the submission, which is no longer than the reference's in every process, a reading. Every
+/// warm launch is held to the cache: the driver reported all 24 of its pipelines as served
+/// from the cache whole, and all 24 in every stage. The indirect fixture did not run on this
+/// profile, and the record says so.
 #[test]
-fn the_adreno_620_record_meets_every_bar_but_2_000_draws_which_it_misses_in_each_process() {
+fn the_adreno_620_record_misses_2_000_draws_in_each_process_and_its_cold_launch_is_unread_from_before_its_device()
+ {
     let found = findings(PIXEL_5);
     let expected = [
-        "process 1: 2,000-draw CPU (us) 1070.14763 exceeds 1003.97449",
-        "process 2: 2,000-draw CPU (us) 1075.90391 exceeds 1017.52147",
-        "process 3: 2,000-draw CPU (us) 1077.88287 exceeds 1008.75987",
+        "process 1: 2,000-draw CPU (us) 1070.14763 exceeds 1003.97449".to_owned(),
+        unread("process 1"),
+        "process 2: 2,000-draw CPU (us) 1075.90391 exceeds 1017.52147".to_owned(),
+        unread("process 2"),
+        "process 3: 2,000-draw CPU (us) 1077.88287 exceeds 1008.75987".to_owned(),
+        unread("process 3"),
+        unread("medians"),
     ];
     assert_eq!(found, expected);
-    // Held to half the reference's time, as every other executor's is, each process misses.
+    let read = judge::vulkan(PIXEL_5).readings;
+    assert!(read.iter().all(|r| r.contains(", no longer: ")), "{read:?}");
+    assert_eq!(
+        read[3],
+        "medians: cold pipelines (ms) 75.05881 against the reference's 84.76209, no longer: a reading, held to no bar"
+    );
+    // Its submission held to half the reference's, as every other executor's is, misses in
+    // each process.
     let halved = judge::findings(PIXEL_5);
     let cold: Vec<_> = halved.iter().filter(|f| f.contains("cold")).collect();
     let expected = [
@@ -174,7 +205,9 @@ fn verdict(missed: [bool; 3]) -> String {
 /// The README's "§3 bar" table: a row for each bar the judge holds and a cell for each
 /// phone's record. A cell is the judge's verdict over the record's three processes, then
 /// each process's reading and the most its bar allows that process, as the judge prints
-/// them.
+/// them. The cold launch's cell is its verdict on the whole, from just before the device, in
+/// each process and by the medians, or that the record is unread on that clock; either way
+/// the submissions follow as readings, which no bar holds.
 fn bar_table(records: [&str; 2]) -> String {
     let rows = [
         (
@@ -194,32 +227,59 @@ fn bar_table(records: [&str; 2]) -> String {
         ),
         (
             3,
-            "Cold launch of 24 pipelines: no longer than the reference's",
+            "Cold launch of 24 pipelines, from just before the device's creation: no longer than the reference's",
             "ms",
         ),
-        (4, "Warm launch: at most half its cold launch's time", "ms"),
+        (
+            4,
+            "Warm launch, by its submission: at most half its cold launch's",
+            "ms",
+        ),
     ];
     let mut table = "| §3 bar | A069P, Adreno 722 | Pixel 5, Adreno 620 |\n".to_owned();
     table += "| --- | --- | --- |\n";
+    let each = |of: [f64; 3]| format!("{:.5}, {:.5} and {:.5}", of[0], of[1], of[2]);
     for (at, title, unit) in rows {
         let (bar, share) = judge::VULKAN_BARS[at];
         let cells = records.map(|record| {
-            let (readings, unread) = judge::readings(record);
+            let (readings, unread) = judge::vulkan_readings(record);
             assert!(unread.is_empty(), "{unread:?}");
-            let pairs = readings.map(|reading| reading[at].expect("a reading of each bar"));
             let missed = readings.map(|reading| {
                 let found = judge::judge_by(judge::VULKAN_BARS, reading);
-                found.iter().any(|finding| match finding {
-                    judge::Finding::Miss(of, ..) => *of == bar,
-                    judge::Finding::Unread(_) => unreachable!(),
-                })
+                let over = |finding: &judge::Finding| matches!(finding, judge::Finding::Miss(of, ..) if *of == bar);
+                found.iter().any(over)
             });
-            let each = |of: [f64; 3]| format!("{:.5}, {:.5} and {:.5}", of[0], of[1], of[2]);
+            let held = |pairs: [[f64; 2]; 3]| {
+                format!(
+                    "{} {unit} against {}",
+                    each(pairs.map(|[native, _]| native)),
+                    each(pairs.map(|[_, control]| control * share))
+                )
+            };
+            if at != 3 {
+                let pairs = readings.map(|reading| reading[at].expect("a reading of each bar"));
+                return format!("{}: {}", verdict(missed), held(pairs));
+            }
+            let submitted = judge::readings(record).0;
+            let submitted = submitted.map(|reading| reading[at].expect("each cold submission"));
+            let [native, control] = [0, 1].map(|side| each(submitted.map(|pair| pair[side])));
+            let beside = format!(
+                "the submission, which no bar holds, read {native} {unit} against the reference's {control}"
+            );
+            let wholes = readings.map(|reading| reading[at]);
+            let Some([native, control]) = judge::medians(wholes) else {
+                return format!("unread on this clock; {beside}");
+            };
+            let by = if native > control * share {
+                "missed"
+            } else {
+                "met"
+            };
             format!(
-                "{}: {} {unit} against {}",
+                "{}, and {by} by the medians: {}, and {native:.5} against {:.5} by the medians; {beside}",
                 verdict(missed),
-                each(pairs.map(|[native, _]| native)),
-                each(pairs.map(|[_, control]| control * share))
+                held(wholes.map(Option::unwrap)),
+                control * share
             )
         });
         table += &format!("| {title} | {} |\n", cells.join(" | "));
@@ -237,16 +297,17 @@ fn the_bar_table_is_the_judge_s_findings() {
     );
 }
 
-/// A table of other findings is not the records': a cold launch moved over the reference's
-/// is a second process missed, and the table then says so in that cell. Its warm launch's
-/// bar, half that cold launch, moves with it, and no other row does.
+/// A table of other readings is not the records'. A cold submission moved over the
+/// reference's is no finding, since no bar holds it: the judge's reading says it is longer,
+/// and the table's cold cell prints it. Its warm launch's bar, half that cold submission,
+/// moves with it, and no other row does.
 #[test]
-fn seeded_changed_cold_launch_is_refused_as_the_bar_table() {
+fn seeded_changed_cold_submission_is_refused_as_the_bar_table() {
     let changed = RECORD.replacen("\t69.729896\n", "\t70.730062\n", 1);
-    let found = findings(&changed);
+    assert_eq!(findings(&changed), findings(RECORD));
     assert_eq!(
-        found[1],
-        "process 2: cold pipelines (ms) 70.73006 exceeds 70.73005"
+        judge::vulkan(&changed).readings[1],
+        "process 2: cold pipelines (ms) 70.73006 against the reference's 70.73005, longer: a reading, held to no bar"
     );
     let (table, held) = (bar_table([&changed, PIXEL_5]), bar_table([RECORD, PIXEL_5]));
     assert!(!include_str!("../README.md").contains(&table));
@@ -258,16 +319,153 @@ fn seeded_changed_cold_launch_is_refused_as_the_bar_table() {
     assert!(
         warm.starts_with("| Warm launch") && warm.contains(" ms against 42.42440, 35.36503 and ")
     );
-    let cell =
-        |verdict: &str, second: &str| format!("| {verdict}: 84.84880, {second} and 65.73969 ms");
-    assert!(was.contains(&cell(
-        "met in two processes of three and missed in the first",
-        "69.72990"
-    )));
-    assert!(row.contains(&cell(
-        "missed in two processes of three and met in the third",
-        "70.73006"
-    )));
+    let cell = |second: &str| {
+        format!(
+            "| unread on this clock; the submission, which no bar holds, read 84.84880, {second} and 65.73969 ms against the reference's 73.17005, "
+        )
+    };
+    assert!(was.contains(&cell("69.72990")), "{was}");
+    assert!(row.contains(&cell("70.73006")), "{row}");
+}
+
+/// A record with two times more on each launch row, as the reading now prints them: the
+/// milliseconds `whole` gives its process and launch from just before the device, of which
+/// 100 are the device's creation.
+fn widened(record: &str, whole: impl Fn(usize, &str) -> f64) -> String {
+    let rows = record.lines().map(|line| {
+        let fields: Vec<&str> = line.split('\t').collect();
+        match fields[..] {
+            ["launch", process, mode, ..] => {
+                format!("{line}\t{}\t100\n", whole(process.parse().unwrap(), mode))
+            }
+            _ => format!("{line}\n"),
+        }
+    });
+    rows.collect()
+}
+
+/// Once a record's launch rows hold the whole, its cold cell is the judge's verdict on the
+/// whole, with the submission beside it as a reading. The seeds give the A069P's rows wholes
+/// they do not hold. A first process whose submission is longer than the reference's and
+/// whose whole is not is met. A second process whose submission is no longer and whose whole
+/// is longer is missed, there alone; with the third it is missed by the medians too.
+#[test]
+fn seeded_wholes_are_judged_in_the_bar_table_with_the_submissions_beside_them() {
+    let reference = [232., 228., 236.];
+    let with = |ours: [f64; 3]| {
+        let record = widened(RECORD, |process, mode| match mode {
+            "cold" => ours[process - 1],
+            "wgpu" => reference[process - 1],
+            _ => 120.,
+        });
+        assert_eq!(held_to_the_cache(&record), Ok(vec![[0, 0]; 3]));
+        let table = bar_table([&record, PIXEL_5]);
+        let (held, mut differing) = (bar_table([RECORD, PIXEL_5]), vec![]);
+        for (row, was) in table.lines().zip(held.lines()) {
+            if row != was {
+                differing.push(row.to_owned());
+            }
+        }
+        let [cold] = &differing[..] else {
+            panic!("{differing:?}")
+        };
+        (findings(&record), cold.clone())
+    };
+    let beside = "; the submission, which no bar holds, read 84.84880, 69.72990 and 65.73969 ms against the reference's 73.17005, 70.73005 and 71.67234 | unread on this clock; ";
+    let against = " ms against 232.00000, 228.00000 and 236.00000, and ";
+    let (found, cold) = with([190., 186., 200.]);
+    assert_eq!(found, [""; 0]);
+    let met = format!(
+        "| met in each process, and met by the medians: 190.00000, 186.00000 and 200.00000{against}190.00000 against 232.00000 by the medians{beside}"
+    );
+    assert!(cold.contains(&met), "{cold}");
+
+    let (found, cold) = with([190., 228.5, 200.]);
+    let miss = |of: &str, ms: &str, limit: &str| {
+        format!("{of}: cold launch from before its device (ms) {ms} exceeds {limit}")
+    };
+    assert_eq!(found, [miss("process 2", "228.50000", "228.00000")]);
+    let missed = format!(
+        "| met in two processes of three and missed in the second, and met by the medians: 190.00000, 228.50000 and 200.00000{against}200.00000 against 232.00000 by the medians{beside}"
+    );
+    assert!(cold.contains(&missed), "{cold}");
+
+    let (found, cold) = with([190., 228.5, 237.]);
+    let expected = [
+        miss("process 2", "228.50000", "228.00000"),
+        miss("process 3", "237.00000", "236.00000"),
+    ];
+    assert_eq!(found, expected);
+    let (found, cold_by_medians) = with([190., 233., 237.]);
+    assert_eq!(found[2], miss("medians", "233.00000", "232.00000"));
+    assert!(cold.contains(" and met in the first, and met by the medians: "));
+    let missed = "| missed in two processes of three and met in the first, and missed by the medians: 190.00000, 233.00000 and 237.00000";
+    assert!(cold_by_medians.contains(missed), "{cold_by_medians}");
+}
+
+/// What `examples/reading` printed on the Linux software driver in the release build, each
+/// row a process of its own: the cold and the reference's launch of three fixtures baked
+/// afresh, each with its three times; the three warm launches, unread there; and each
+/// executor's instance and adapter asked for alone.
+const READING: &str = include_str!("../reading-software.txt");
+
+/// The README's table of a launch's two clocks: for this executor's cold launch and the
+/// reference's, the ms of each of three processes over the submission, over the whole and
+/// until the device was returned, and the ms each takes to its instance and adapter alone.
+fn two_clocks(reading: &str) -> String {
+    let launches = judge::launches(reading);
+    let each = |of: [f64; 3]| format!("{:.3}, {:.3} and {:.3}", of[0], of[1], of[2]);
+    let cells = |time: usize| {
+        let of = |launch: usize| {
+            each(launches.map(|process| {
+                let read = process[launch].expect("a cold and a reference launch");
+                let [whole, device] = read.whole.expect("each launch's whole");
+                [read.submission, whole, device][time]
+            }))
+        };
+        format!("{} | {}", of(0), of(1))
+    };
+    let alone = |mode: &str| {
+        let rows = reading.lines().filter_map(|line| {
+            let fields: Vec<&str> = line.split('\t').collect();
+            let asked = fields[0] == "# adapter" && fields[2] == mode;
+            asked.then(|| fields[5].split(' ').next().unwrap().parse().unwrap())
+        });
+        each(rows.collect::<Vec<f64>>().try_into().unwrap())
+    };
+    format!(
+        "| On the software driver | This executor, cold | The reference |\n| --- | --- | --- |\n| The submission | {} |\n| The whole, from just before the instance is asked for | {} |\n| Of the whole, until the device is returned | {} |\n| The instance and the adapter, alone in a process and dropped | {} | {} |\n",
+        cells(0),
+        cells(1),
+        cells(2),
+        alone("adapter"),
+        alone("wgpu-adapter")
+    )
+}
+
+/// The README's table of a launch's two clocks is what the reading printed on the software
+/// driver, and the judge reads those rows as it would a phone's: the cold launch on the
+/// whole, which there is longer than the reference's in the second process and no longer by
+/// the medians. A table of another whole is not the reading's.
+#[test]
+fn the_two_clocks_table_is_the_software_drivers_reading() {
+    let readme = include_str!("../README.md");
+    let table = two_clocks(READING);
+    assert!(readme.contains(&table), "the README lacks\n{table}");
+    let cold: Vec<_> = findings(READING)
+        .into_iter()
+        .filter(|found| found.contains("cold launch"))
+        .collect();
+    let expected = ["process 2: cold launch from before its device (ms) 65.81237 exceeds 64.48500"];
+    assert_eq!(cold, expected);
+    assert!(readme.contains(&format!("`{}`", cold[0])));
+    assert!(judge::launches(READING).iter().all(|of| of[2].is_none()));
+    assert_eq!(READING.matches("# warm launch\t").count(), 3);
+    let changed = raised(
+        READING,
+        "launch\t2\tcold\t39.11,47.43,49.64\t39.11,47.43,49.64\t4.539304\t",
+    );
+    assert!(!readme.contains(&two_clocks(&changed)));
 }
 
 /// A warm launch the driver did not report as served from the cache whole in each of its 24
@@ -427,6 +625,8 @@ fn the_frame_reading_s_processes_are_walked_dry_and_run_a_test_that_is_dealt_not
 
 /// A launch discarded after its pipelines compiled (status 79) voids its variant: the rows
 /// the variant had given never reach the record, and the fresh variant's are its only rows.
+/// Each row walked holds the launch's three times, as the reading prints them, so the walk's
+/// record is read on the whole and meets where its launches are equal.
 #[cfg(unix)]
 #[test]
 fn a_variant_baked_afresh_leaves_the_record_one_row_for_each_launch() {
@@ -443,6 +643,16 @@ fn a_variant_baked_afresh_leaves_the_record_one_row_for_each_launch() {
     }
     let rows = record.lines().filter(|line| line.starts_with("launch"));
     assert_eq!(rows.count(), 9, "{record}");
+    for launch in judge::launches(&record).as_flattened() {
+        let read = launch.expect("each launch of each process");
+        assert_eq!((read.submission, read.whole), (1., Some([3., 2.])));
+    }
+    assert_eq!(
+        judge::vulkan_readings(&record).0.map(|r| r[3]),
+        [Some([3.; 2]); 3]
+    );
+    let cold = findings(&record).into_iter().filter(|f| f.contains("cold"));
+    assert_eq!(cold.collect::<Vec<_>>(), [""; 0]);
     for (process, launch) in [(1, "wgpu"), (3, "cold")] {
         let dropped = format!(
             "# process {process}: its {launch} launch was discarded after its pipelines compiled; the rows its variant gave are dropped"
@@ -1014,6 +1224,34 @@ fn the_spans_are_the_phones_rows(readme: &str) {
         for said in said {
             assert!(readme.contains(said), "the README states no {said}");
         }
+    }
+    // What moved on the Adreno 722 between `made` and the executor as it ships, by the
+    // medians: the submission less, the device's creation more, and the whole less.
+    let [made, shipped] =
+        ["made", "shipped"].map(|s| span(&adreno, "launch", s).map(|t| micros(&t)));
+    let moved = [
+        made[0] - shipped[0],
+        shipped[2] - made[2],
+        made[1] - shipped[1],
+    ];
+    assert_eq!(moved.map(ms), ["44.638", "27.243", "14.841"]);
+    // The device creation's own time there, least and most, on the reference and as shipped.
+    let created = |setting: &str| {
+        let of = under(&adreno, "launch", setting);
+        let times = of.iter().map(|p| micros(p.whole.unwrap().1));
+        [times.clone().min(), times.max()].map(|t| ms(t.unwrap()))
+    };
+    assert_eq!(created("reference"), ["158.182", "167.713"]);
+    assert_eq!(created("shipped"), ["107.443", "115.100"]);
+    let said = [
+        "44.638 ms less",
+        "27.243 ms more",
+        "14.841 ms less",
+        "158.182 to 167.713 ms",
+        "107.443 to 115.100 ms",
+    ];
+    for said in said {
+        assert!(readme.contains(said), "the README states no {said}");
     }
     // The launch as shipped beside the reference's, over each span.
     let beside = |phone: &str, all: &[Process<'_>]| {

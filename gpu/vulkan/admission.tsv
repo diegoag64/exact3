@@ -5,6 +5,11 @@
 # frame	process	workload	before	after	paired CPU ratio	Vulkan CPU	Vulkan wall	Vulkan off-CPU	wgpu CPU	wgpu wall	wgpu off-CPU
 # Frame triples are median,min,max of the 24 paired 100-frame blocks.
 # launch	process	mode	before	after	ms to 24 PipelineReady replies and commit
+# These launch rows hold that time alone, the submission's. They were read before the reading
+# printed a launch's whole, from just before the executor is asked for its device to that same
+# commit, on which the cold launch's bar is read (LLP 1187 §3): this record is unread on that
+# bar, and its cold submissions are readings. A launch row of a later reading holds two times
+# more, the ms of the whole and, of those, the ms until the device was returned.
 # Each launch is one executor alone in a process of its own; a warm launch loads the pipeline
 # cache the cold launch of its process saved.
 # Each warm launch is a reading, held to the cache by the driver's own creation feedback: the

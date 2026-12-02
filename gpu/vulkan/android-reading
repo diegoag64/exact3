@@ -54,6 +54,9 @@ read_once() {
 }
 # The three launches of each variant, each one executor alone in its process. Which of the two
 # goes first alternates, and the warm launch follows the cold one whose saved cache it loads.
+# A launch row holds three times (LLP 1187 §3): its submission's, to 24 PipelineReady replies
+# and the commit; the whole's, from just before the executor is asked for its instance to that
+# commit, which the cold launch's bar is read on; and of the whole, the device creation's own.
 # What a variant's launches print is held in `$held` until all three are taken, and printed
 # only then: a record holds one row for each launch of a process. A cold or reference launch
 # discarded after its pipelines compiled has shown that variant's shaders to the system's
@@ -147,12 +150,12 @@ if [[ "$mode" = dry ]]; then
     battery() { :; }
     # The walk goes to standard error. Standard output is what a reading's record would
     # hold: a launch that returns 0 prints its row, for the reading and process `read_once`
-    # was asked for.
+    # was asked for, with a submission of 1 ms inside a whole of 3 whose device took 2.
     on_phone() {
         local rc=${dealt[next]:-0}
         next=$((next + 1))
         echo "$* -> $rc" >&2
-        [[ "$rc" != 0 ]] || printf 'launch\t%s\t%s\t0,0,0\t0,0,0\t1\n' "$((i + 1))" "$reading"
+        [[ "$rc" != 0 ]] || printf 'launch\t%s\t%s\t0,0,0\t0,0,0\t1\t3\t2\n' "$((i + 1))" "$reading"
         return "$rc"
     }
     rebake() { echo "bake cold$1 afresh; carry its manifest, its frames and its executable" >&2; }
@@ -367,6 +370,14 @@ else
         fi
     done
     launches
+    # What a clock started before the device alone would leave out of those launches: each
+    # executor's instance and adapter, asked for alone in a process and dropped, three times.
+    # Each prints an `# adapter` row, which no bar reads.
+    for i in 0 1 2; do
+        for asked in adapter wgpu-adapter; do
+            read_once cold0 "$asked" "$i"
+        done
+    done
     for i in 0 1 2; do
         read_once counts counts "$i"
     done

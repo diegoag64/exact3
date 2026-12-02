@@ -1,13 +1,17 @@
 //! Each row printed is a row of `admission.tsv`: a frame row holds both executors, which
 //! alternate inside one process; a launch row holds one executor, alone in its process. A
-//! cold launch saves its pipeline cache, after the interval, in a directory the reading
-//! makes for its owner alone (`private.rs`), and the warm launch of the same fixture begins
-//! with it.
+//! launch row holds three times (LLP 1187 §3): the submission's, the whole's from just before
+//! the executor is asked for its instance, and the device creation's own. A cold launch saves
+//! its pipeline cache, after the frame has committed, in a directory the reading makes for
+//! its owner alone (`private.rs`), and the warm launch of the same fixture begins with it.
 use exact_gpu_device::*;
 use exact_gpu_ring_fixture::case;
-use exact_gpu_vulkan::{VulkanDevice, read_saved_pipeline_cache};
+use exact_gpu_vulkan::{VulkanAdapter, VulkanDevice, read_saved_pipeline_cache};
 use exact_gpu_wgpu::WgpuDevice;
-use std::{fs, time::Duration};
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
 
 mod ffi {
     pub fn thread_cpu_ns() -> u64 {
@@ -175,64 +179,86 @@ fn timed(
     println!("{row}");
 }
 
+/// What a launch is read over (LLP 1187 §3), in milliseconds: the submission, from the
+/// pipeline-creating submit to the commit after all 24 `PipelineReady` replies; the whole,
+/// from just before the executor is asked for anything, which is before its instance and its
+/// adapter, to that same commit; and of the whole, the time until the device was returned.
+fn spans(opening: Instant, opened: Instant, submission: Duration, committed: Instant) -> [f64; 3] {
+    let ms = |span: Duration| span.as_secs_f64() * 1000.;
+    [submission, committed - opening, opened - opening].map(ms)
+}
+
 /// The first frame of 24 pipelines on one executor, which is alone in this process: unseen
 /// pipelines, or for a warm launch the ones the cold launch's saved cache holds. A reading
 /// that is not started has given no driver the fixture's shaders and is taken again. One
 /// discarded after its pipelines compiled is taken again only when it is the warm launch.
+///
+/// The whole holds nothing of the reading's own. The fixture's files are read and decoded,
+/// the saved cache is read and the load is taken before its clock starts, and nothing is
+/// printed or saved until the frame has committed. Between the device's creation and the
+/// submission this executor registers its shaders; the reference has no such step, and
+/// translates its shaders inside the submission.
 fn launch(mode: &str, process: usize) {
     let fixture = format!("cold{process}");
     let cache = format!("{fixture}.cache");
     let discarded = if mode == "warm" { UNQUALIFIED } else { SPENT };
     check_temperature(UNQUALIFIED);
-    let elapsed;
+    let read;
     let (before, after);
     if mode == "wgpu" {
-        let mut d = oracle();
-        println!("# {mode} on {}", d.adapter().name);
         let work = frame(&format!("{fixture}.wgpu"));
         before = start_load(mode);
-        elapsed = blocks::first(&mut d, &work);
+        let opening = Instant::now();
+        let mut d = oracle();
+        let opened = Instant::now();
+        let submission = blocks::first(&mut d, &work);
+        read = spans(opening, opened, submission, Instant::now());
         after = finish_load(mode, discarded);
+        println!("# {mode} on {}", d.adapter().name);
     } else {
         // The fixture is the one this runner was built against, which is settled before
         // anything saved for it is opened or trusted.
         let manifest = fs::read(format!("{fixture}.exm")).unwrap();
         VulkanDevice::check_manifest(&manifest).unwrap();
         let kept = private::directory(".".as_ref(), mode == "cold").unwrap();
-        let d = if mode == "warm" {
-            // The file is read under the envelope's limit, and the device opens with it.
+        // The file is read under the envelope's limit, and the device opens with it.
+        let saved = (mode == "warm").then(|| {
             let file = private::saved(&kept, &cache, false).unwrap();
-            ffi::warm(&read_saved_pipeline_cache(&file).unwrap())
-        } else {
-            VulkanDevice::new(Default::default())
-        };
-        let mut d = d.unwrap();
-        println!("# {mode} on {} {:?}", d.name(), d.profile());
-        let opened = d.pipeline_cache().clone();
-        assert_eq!(
-            opened.loaded,
-            mode == "warm",
-            "a warm launch begins with the saved cache: {:?}",
-            opened.refusal
-        );
+            read_saved_pipeline_cache(&file).unwrap()
+        });
         let entries = exact_gpu_manifest::decode_vulkan_manifest(&manifest).unwrap();
         let modules = entries.iter().flat_map(|e| &e.modules);
         let (count, words) = modules.fold((0, 0), |(n, w), m| (n + 1, w + m.len()));
+        let work = frame(&format!("{fixture}.vulkan"));
         // The load is read before the driver is given any of the fixture's shaders.
         before = start_load(mode);
-        let start = std::time::Instant::now();
+        let opening = Instant::now();
+        let d = match &saved {
+            Some(saved) => ffi::warm(saved),
+            None => VulkanDevice::new(Default::default()),
+        };
+        let mut d = d.unwrap();
+        let opened = Instant::now();
+        // Shader modules are made here, before the submission, as on Metal.
         d.register_manifest(&manifest).unwrap();
-        // Shader modules are made here, before the launch interval, as on Metal.
+        let registered = opened.elapsed();
+        let submission = blocks::first(&mut d, &work);
+        read = spans(opening, opened, submission, Instant::now());
+        after = finish_load(mode, discarded);
+        println!("# {mode} on {} {:?}", d.name(), d.profile());
+        let made = d.pipeline_cache();
+        assert_eq!(
+            made.loaded,
+            mode == "warm",
+            "a warm launch begins with the saved cache: {:?}",
+            made.refusal
+        );
         println!(
             "# registration\t{}\t{mode}\t{:.6} ms\t{count} modules\t{} B",
             process + 1,
-            start.elapsed().as_secs_f64() * 1000.,
+            registered.as_secs_f64() * 1000.,
             words * 4
         );
-        let work = frame(&format!("{fixture}.vulkan"));
-        elapsed = blocks::first(&mut d, &work);
-        after = finish_load(mode, discarded);
-        let made = d.pipeline_cache();
         println!(
             "# cache\t{}\t{mode}\t{} pipelines\t{} reported\t{} from the cache whole\t{} in every stage",
             process + 1,
@@ -245,9 +271,11 @@ fn launch(mode: &str, process: usize) {
             // LLP 1187 §3: a warm launch is read only when the cache served every pipeline
             // whole, and the record says why this one was not.
             println!(
-                "# warm launch\t{}\tnot read: {unread}\t{:.6} ms",
+                "# warm launch\t{}\tnot read: {unread}\t{:.6} ms\t{:.6} ms from before its device\t{:.6} ms of that to the device",
                 process + 1,
-                elapsed.as_secs_f64() * 1000.
+                read[0],
+                read[1],
+                read[2]
             );
             std::process::exit(UNREAD);
         }
@@ -261,11 +289,44 @@ fn launch(mode: &str, process: usize) {
     }
     check_temperature(discarded);
     println!(
-        "launch\t{}\t{mode}\t{}\t{}\t{:.6}",
+        "launch\t{}\t{mode}\t{}\t{}\t{:.6}\t{:.6}\t{:.6}",
         process + 1,
         triple(before, 2),
         triple(after, 2),
-        elapsed.as_secs_f64() * 1000.
+        read[0],
+        read[1],
+        read[2]
+    );
+}
+
+/// What a clock started before the device alone would leave out of a launch: the instance
+/// and the adapter, asked for by one executor alone in this process and dropped, with no
+/// device made. Each executor asks as its launch does, this one for the adapter its device
+/// opens on and the reference for the adapter a headless device gets. The reference gives
+/// its adapter's name only once both are dropped, so both executors are read to the drop,
+/// and this one also before it.
+fn adapter(mode: &str, process: usize) {
+    check_temperature(UNQUALIFIED);
+    let before = start_load(mode);
+    let opening = Instant::now();
+    let (name, held) = if mode == "wgpu-adapter" {
+        let found = pollster::block_on(exact_gpu_wgpu::find_adapter());
+        (found.expect("an adapter").name, None)
+    } else {
+        let found = VulkanAdapter::select(Default::default(), None).unwrap();
+        let selected = opening.elapsed();
+        (found.name(), Some(selected))
+    };
+    let dropped = opening.elapsed();
+    let after = finish_load(mode, UNQUALIFIED);
+    let ms = |span: Duration| format!("{:.6}", span.as_secs_f64() * 1000.);
+    println!(
+        "# adapter\t{}\t{mode}\t{}\t{}\t{} ms to the instance and the adapter, dropped\t{} ms before the drop\t{name}",
+        process + 1,
+        triple(before, 2),
+        triple(after, 2),
+        ms(dropped),
+        held.map_or("-".into(), ms)
     );
 }
 
@@ -334,11 +395,16 @@ fn counts(
 
 pub fn run() {
     let mut args = std::env::args().skip(1);
-    let mode = args.next().expect("cpu, cold, warm, wgpu or counts");
+    let mode = args
+        .next()
+        .expect("cpu, cold, warm, wgpu, adapter, wgpu-adapter or counts");
     let process: usize = args.next().expect("process 0, 1 or 2").parse().unwrap();
     assert!(process < 3);
     if matches!(mode.as_str(), "cold" | "warm" | "wgpu") {
         return launch(&mode, process);
+    }
+    if matches!(mode.as_str(), "adapter" | "wgpu-adapter") {
+        return adapter(&mode, process);
     }
     let mut native = native();
     let mut oracle = oracle();
