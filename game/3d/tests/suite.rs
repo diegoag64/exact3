@@ -62,6 +62,8 @@ mod cluster_slices;
 mod clusters;
 #[path = "cover.rs"]
 mod cover;
+#[path = "culling.rs"]
+mod culling;
 #[path = "example.rs"]
 mod example;
 #[path = "flip.rs"]

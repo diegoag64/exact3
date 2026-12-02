@@ -619,7 +619,10 @@ impl Renderer {
             );
         }
         let scopes = self.scopes(id);
-        let planned = self.plan::<LIT, MULTI>(passes, &scopes, facts.pixels, lit);
+        let mut planned = self.plan::<LIT, MULTI>(passes, &scopes, facts.pixels, lit);
+        if let Some(hooks) = self.culling {
+            (hooks.plan)(self, passes, math.matrix(), &mut planned);
+        }
         for slot in &mut self.slots {
             for geometry in &mut slot.registered.geometry {
                 geometry.scopes.retain(|scope| !scopes.contains(&scope.0));
@@ -952,7 +955,13 @@ impl Renderer {
             .schedule
             .first()
             .map_or(&SCHEDULE[..], |_| &seat.schedule);
-        self.report_scheduled(sim, view, phase, passes)
+        self.count_schedule(
+            sim,
+            view,
+            phase,
+            passes,
+            self.post.is_some_and(|(_, h)| h.filter.is_some()),
+        )
     }
 
     /// As [`Renderer::report`], of a frame through the passes given: its totals
@@ -965,6 +974,18 @@ impl Renderer {
         phase: f32,
         passes: &[ScheduledPass],
     ) -> LookReport {
+        self.count_schedule(sim, view, phase, passes, true)
+    }
+
+    fn count_schedule(
+        &self,
+        sim: &Sim,
+        view: &View,
+        phase: f32,
+        passes: &[ScheduledPass],
+        lit: bool,
+    ) -> LookReport {
+        let phased = lit && self.blended.is_some();
         let (id, (_, facts)) = (self.id(view), self.seat(sim, view));
         let math = self.view_math(id, &facts, phase);
         let pixel_grid = self
@@ -1010,7 +1031,13 @@ impl Renderer {
                         unchecked: self.fault(RenderFault::UncheckedAllocation),
                         draws: &mut report.totals.draws,
                     };
-                    slot.producer.draw(pass.role, &mut counted);
+                    if let Some(hooks) = self.culling {
+                        (hooks.report)(self, slot, &mut counted, math.matrix(), phased);
+                    } else if let Some((_, blended)) = self.blended.as_ref().filter(|_| lit) {
+                        blended.count(slot, &mut counted);
+                    } else {
+                        slot.producer.draw(pass.role, &mut counted);
+                    }
                 }
                 let mut reported = Reported {
                     store: &slot.store,

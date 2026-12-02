@@ -246,6 +246,15 @@ pub fn prepare(
     faults: &[SolidsFault],
     render: &[RenderFault],
 ) -> (Sim, View, Renderer) {
+    prepare_stage(stage, faults, render, false)
+}
+
+pub(super) fn prepare_stage(
+    stage: Stage,
+    faults: &[SolidsFault],
+    render: &[RenderFault],
+    cull: bool,
+) -> (Sim, View, Renderer) {
     let mut sim = Sim::new::<Play>(stage, 1, Identity::default()).unwrap();
     let size = Size {
         width: SIDE as f32,
@@ -253,7 +262,11 @@ pub fn prepare(
     };
     let mut view = View::new(ViewId(0), size, 1.0).lit();
     let mut renderer = Renderer::new(Capabilities::default(), 1, 1);
-    renderer.add(solids(&stage, faults));
+    let mut producer = solids(&stage, faults);
+    if cull {
+        producer.cull();
+    }
+    renderer.add(producer);
     renderer.add(Post::builtins().lit());
     #[cfg(debug_assertions)]
     for fault in render {
@@ -274,8 +287,19 @@ pub fn scenes(
     ticks: u32,
     phases: &[f32],
 ) -> Option<Vec<Vec<[f32; 3]>>> {
+    draw_scenes(stage, faults, render, ticks, phases, false)
+}
+
+pub fn draw_scenes(
+    stage: Stage,
+    faults: &[SolidsFault],
+    render: &[RenderFault],
+    ticks: u32,
+    phases: &[f32],
+    cull: bool,
+) -> Option<Vec<Vec<[f32; 3]>>> {
     let mut gpu = device::device()?;
-    let (mut sim, mut view, mut renderer) = prepare(stage, faults, render);
+    let (mut sim, mut view, mut renderer) = prepare_stage(stage, faults, render, cull);
     let (mut frames, mut scene) = (Vec::new(), None);
     for tick in 0..=ticks {
         if tick > 0 {
@@ -302,7 +326,7 @@ pub fn scenes(
 
 /// Makes the host's target with the first frame, and reads it and the float
 /// scene back after each.
-fn read_scene(
+pub(super) fn read_scene(
     frame: &mut Frame,
     target: Handle<exact_gpu_device::Texture>,
     scene: &mut Option<Handle<exact_gpu_device::Texture>>,

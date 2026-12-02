@@ -81,7 +81,7 @@ fn seeded_cascade_unsnapped_is_refused() {
 /// A pole twenty metres tall, twenty metres left of a camera that sees eight
 /// either side, under a sun travelling right and down: how many pixels of the
 /// ground on the left half of the row through it are in its shadow.
-fn outside(faults: &[SolidsFault]) -> Option<usize> {
+fn outside(faults: &[SolidsFault], render: &[RenderFault]) -> Option<usize> {
     let mut pole = Item::new(CUBE, GREY, [-20.0, 10.0, 0.0]);
     pole.scale = [0.5, 20.0, 0.5];
     let stage = Stage {
@@ -100,7 +100,7 @@ fn outside(faults: &[SolidsFault]) -> Option<usize> {
         distance: 20.0,
         ..Stage::default()
     };
-    let scene = scenes(stage, faults, &[], 0, &[1.0])?.remove(0);
+    let scene = draw_scenes(stage, faults, render, 0, &[1.0], true)?.remove(0);
     let side = SIDE as usize;
     let row = &scene[side / 2 * side..side / 2 * side + side];
     let lit = row[side - 1][0];
@@ -114,7 +114,7 @@ fn outside(faults: &[SolidsFault]) -> Option<usize> {
 
 #[test]
 fn a_caster_outside_the_view_shadows_what_is_inside() {
-    let Some(dark) = outside(&[]) else {
+    let Some(dark) = outside(&[], &[]) else {
         return eprintln!("not run: no adapter");
     };
     assert!(dark >= 28, "{dark}");
@@ -123,7 +123,15 @@ fn a_caster_outside_the_view_shadows_what_is_inside() {
 #[cfg(debug_assertions)]
 #[test]
 fn seeded_cascade_at_the_view_is_refused() {
-    if let Some(dark) = outside(&[SolidsFault::CascadeAtTheView]) {
+    if let Some(dark) = outside(&[SolidsFault::CascadeAtTheView], &[]) {
+        assert!(dark < 28, "{dark}");
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn camera_planes_drop_the_offscreen_shadow_caster() {
+    if let Some(dark) = outside(&[], &[RenderFault::CameraCullsShadows]) {
         assert!(dark < 28, "{dark}");
     }
 }
@@ -505,5 +513,43 @@ fn shadow_capacity_refusals_keep_a_code_without_float_values() {
             .copied()
             .or_else(|| refused.downcast_ref::<String>().map(String::as_str));
         assert_eq!(text, Some("A-shadow-cascades"));
+    }
+}
+
+fn equal_depth(render: &[RenderFault]) -> Option<Vec<[f32; 2]>> {
+    let mut red = Item::new(PANE, RED_PANE, [-0.75, 1., 0.]);
+    let mut blue = Item::new(PANE, BLUE_PANE, [0.75, 1., 0.]);
+    red.moves = [0.5, 0., 0.];
+    blue.moves = [-0.5, 0., 0.];
+    let stage = Stage {
+        items: [red, blue, Item::default(), Item::default()],
+        count: 2,
+        height: 10.,
+        ..Stage::default()
+    };
+    let centre = (SIDE * SIDE / 2 + SIDE / 2) as usize;
+    Some(
+        draw_scenes(stage, &[], render, 1, &[1.], true)?
+            .iter()
+            .map(|s| {
+                let [r, _, b] = s[centre];
+                [r, b]
+            })
+            .collect(),
+    )
+}
+
+#[test]
+fn crossing_a_cell_keeps_the_owner_order_of_equal_depth_panes() {
+    if let Some(pixels) = equal_depth(&[]) {
+        assert_eq!(pixels, [[250., 500.]; 2]);
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn storage_order_reverses_the_equal_depth_panes() {
+    if let Some(pixels) = equal_depth(&[RenderFault::BlendedStorageTie]) {
+        assert_eq!(pixels, [[250., 500.], [500., 250.]]);
     }
 }

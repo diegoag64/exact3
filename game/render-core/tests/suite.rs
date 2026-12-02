@@ -97,6 +97,10 @@ mod scopes3;
 mod shelf_ready;
 #[path = "shelf_waits.rs"]
 mod shelf_waits;
+#[path = "spatial_bound.rs"]
+mod spatial_bound;
+#[path = "spatial_transition.rs"]
+mod spatial_transition;
 #[path = "told_pose.rs"]
 mod told_pose;
 #[path = "track_text.rs"]

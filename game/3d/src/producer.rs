@@ -26,6 +26,12 @@ use exact_game_render_core::{
     VertexFormat, ViewMath,
 };
 
+#[path = "culling.rs"]
+mod culling;
+#[path = "shape_order.rs"]
+mod shape_order;
+use shape_order::ShapeOrder;
+
 #[path = "models.rs"]
 pub(crate) mod models;
 
@@ -246,6 +252,7 @@ struct Fit {
 /// The producer that draws [`Solid`] looks under the world's [`Sun`], [`Fill`]
 /// and [`Environment`].
 pub struct Solids<M: models::Mode = ()> {
+    shape_order: Box<dyn ShapeOrder>,
     pub(crate) lamps: Option<(crate::lamps::Lamps, &'static crate::lamps::Hooks)>,
     /// The glows, once told it draws them.
     glows: Option<Box<dyn crate::glow::Glowing>>,
@@ -279,6 +286,7 @@ impl Solids {
     /// A producer with no shape and no material.
     pub fn new() -> Solids {
         Solids {
+            shape_order: Box::new(()),
             lamps: None,
             glows: None,
             models: None,
@@ -502,7 +510,7 @@ impl $($generic)* Solids<$mode> {
     /// A colour pipeline of a kind, drawing with the fragment stage `entry`.
     pub(crate) fn colour(&self, kind: usize, entry: &'static str) -> Pipeline {
         let pipeline = Pipeline::new(Role::Color, "lit_vertex", &LAYOUT);
-        self.cull(pipeline.fragment(entry).linear(), kind)
+        self.face_cull(pipeline.fragment(entry).linear(), kind)
     }
 
     /// A depth-only pipeline of one of the first four kinds: a cut-out's
@@ -512,12 +520,12 @@ impl $($generic)* Solids<$mode> {
         if kind >= 2 && !self.fault(SolidsFault::CutOutWholeInDepth) {
             pipeline = pipeline.fragment("lit_cutout_depth");
         }
-        self.cull(pipeline, kind)
+        self.face_cull(pipeline, kind)
     }
 
     /// A pipeline of a kind that culls its back faces unless the kind is
     /// double-sided.
-    fn cull(&self, pipeline: Pipeline, kind: usize) -> Pipeline {
+    fn face_cull(&self, pipeline: Pipeline, kind: usize) -> Pipeline {
         match kind & 1 == 1 && !self.fault(SolidsFault::CullAlways) {
             true => pipeline,
             false => pipeline.cull_back(),
@@ -801,18 +809,15 @@ impl $($generic)* Solids<$mode> {
         };
         let sort = key | class << 56 | (solid.shape.0 as u64) << 32 | index as u64;
         let rule = self.drawn.as_ref().expect("a registered producer").rule;
-        let sort = rule(sort, &changes.pose(owner));
+        let pose = changes.pose(owner);
+        let sort = rule(sort, &pose);
         let mine = (*shared != Some(payload)) as u32 * OWN;
         let mut words = [0, solid.shape.0 | mine];
         if self.fault(SolidsFault::WordZeroScribbled) {
             words[0] = u32::MAX;
         }
-        let same = had
-            .is_some_and(|had| (had.payload, had.words, had.sort) == (Some(payload), words, sort));
-        if !same {
-            let draw = Draw::new(sort).payload(payload).words(words);
-            out.set(owner, part, draw.ordered_by_pose(true));
-        }
+        let draw = Draw::new(sort).payload(payload).words(words).ordered_by_pose(true);
+        self.shape_order.put(out, (owner, part), solid.shape.0, pose, draw, had);
         if let Some(own) = own.filter(|own| *own != payload) {
             out.free_payload(own);
         }
@@ -1194,6 +1199,8 @@ macro_rules! producer {
 impl $($generic)* Producer for Solids<$mode> {
     fn register(&mut self, r: &mut Registrar<'_>) {
         r.name("solids");
+        let sockets = self.sockets();
+        self.shape_order.install(r, &self.shapes, sockets);
         r.look::<Solid>();
         r.look::<Sun>();
         r.look::<Fill>();
@@ -1223,9 +1230,9 @@ impl $($generic)* Producer for Solids<$mode> {
         if let Some(glows) = &self.glows {
             glows.register(r);
         }
-        if let Some((mut models, hooks)) = self.models.take() {
+        if let Some((mut models, mut hooks)) = self.models.take() {
             r.shader_part(2, &[]);
-            (hooks.register)(&mut models, self, r);
+            (hooks.register)(&mut models, self, r, &mut hooks);
             self.models = Some((models, hooks));
         }
         if self.fault(SolidsFault::RewriteEachSync) {

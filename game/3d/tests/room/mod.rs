@@ -153,7 +153,11 @@ pub fn solids() -> Solids {
     s
 }
 pub fn prepare(a: Args, s: impl Producer) -> (Sim, View, Renderer) {
-    let mut sim = Sim::new::<Room>(a, 1, Identity::default()).unwrap();
+    let sim = Sim::new::<Room>(a, 1, Identity::default()).unwrap();
+    prepare_sim(sim, s, 2)
+}
+
+pub fn prepare_sim(mut sim: Sim, s: impl Producer, ticks: u64) -> (Sim, View, Renderer) {
     let mut v = View::new(
         ViewId(0),
         Size {
@@ -166,7 +170,7 @@ pub fn prepare(a: Args, s: impl Producer) -> (Sim, View, Renderer) {
     let mut r = Renderer::new(Capabilities::default(), 1, 1);
     r.add(s);
     r.add(Post::builtins().lit());
-    r.advance(&mut sim, &mut [&mut v], 2, &Settings::default());
+    r.advance(&mut sim, &mut [&mut v], ticks, &Settings::default());
     (sim, v, r)
 }
 pub fn draw(sim: &Sim, v: &View, r: &mut Renderer, phase: f32, first: bool) -> Frame {

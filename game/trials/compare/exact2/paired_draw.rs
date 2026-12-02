@@ -4,7 +4,7 @@ use exact_game::{Color, Environment, Material, Quat, ToneMapping};
 use paired::{Driver, Row};
 
 #[path = "../src/frame/paired.rs"]
-mod paired;
+pub(super) mod paired;
 
 struct Capture {
     scene: Scene<false>,
@@ -172,34 +172,7 @@ fn evidence(s: &Scene<false>) -> Result<(), String> {
     let tick = s.sim.world().tick();
     let mut data = Vec::new();
     for (source, offset, size) in s.renderer.camera_buffers() {
-        let buffer = s.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("submitted cube inputs"),
-            size,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut encoder = s.gpu.device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(source, offset, &buffer, 0, size);
-        s.gpu.queue.submit([encoder.finish()]);
-        let slice = buffer.slice(..);
-        let (send, receive) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |result| {
-            let _ = send.send(result);
-        });
-        s.gpu
-            .device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| e.to_string())?;
-        receive
-            .recv()
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())?;
-        data.push(
-            slice
-                .get_mapped_range()
-                .map_err(|e| e.to_string())?
-                .to_vec(),
-        );
+        data.push(read_buffer(&s.gpu, source, offset, size)?);
     }
     let [slots, poses, materials, indices, vertices] = data.as_slice() else {
         unreachable!()
@@ -228,4 +201,37 @@ fn evidence(s: &Scene<false>) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+pub(super) fn read_buffer(
+    gpu: &exact_gpu::Gpu,
+    source: &wgpu::Buffer,
+    offset: u64,
+    size: u64,
+) -> Result<Vec<u8>, String> {
+    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("submitted cube inputs"),
+        size,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    encoder.copy_buffer_to_buffer(source, offset, &buffer, 0, size);
+    gpu.queue.submit([encoder.finish()]);
+    let slice = buffer.slice(..);
+    let (send, receive) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |result| {
+        let _ = send.send(result);
+    });
+    gpu.device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .map_err(|e| e.to_string())?;
+    receive
+        .recv()
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    Ok(slice
+        .get_mapped_range()
+        .map_err(|e| e.to_string())?
+        .to_vec())
 }

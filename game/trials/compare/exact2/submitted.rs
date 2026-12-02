@@ -1,6 +1,11 @@
 // The trial appends these accessors in the external build. They borrow the active
 // camera draw's buffers after its queue has drained.
 impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
+    pub fn field_poses(&self) -> (&wgpu::Buffer, u64) {
+        let poses = &self.transforms[self.current];
+        (&poses.raw, poses.live)
+    }
+
     /// The camera slot list, poses, materials, indices and vertices for a single culled batch.
     pub fn camera_buffers(&self) -> [(&wgpu::Buffer, u64, u64); 5] {
         assert!(!self.cull.direct && self.cull.groups.len() == 1);

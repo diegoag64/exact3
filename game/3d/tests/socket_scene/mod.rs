@@ -292,7 +292,15 @@ fn setup_record_lamps<const LAMPS: bool>(
     a: Args,
     arm: Vec<u8>,
 ) -> (Sim, View, Renderer, AnimationState) {
-    let (mut r, state, refused) = animation_scene::renderer_options::<LAMPS, true>(
+    setup_for::<LAMPS>(a, arm, false)
+}
+
+pub fn setup_for<const LAMPS: bool>(
+    a: Args,
+    arm: Vec<u8>,
+    cull: bool,
+) -> (Sim, View, Renderer, AnimationState) {
+    let (mut r, state, refused) = animation_scene::renderer_for::<LAMPS, true>(
         animation_scene::Args {
             count: a.count * 2,
             playing: a.playing,
@@ -302,6 +310,7 @@ fn setup_record_lamps<const LAMPS: bool>(
         true,
         a.count * 2 + a.unrelated + 1,
         128,
+        cull,
     );
     assert!(refused.is_none());
     let mut sim = Sim::new::<Scene>(a, 1, Identity::default()).unwrap();

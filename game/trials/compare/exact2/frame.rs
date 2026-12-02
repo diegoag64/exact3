@@ -25,6 +25,7 @@
 //! `one-percent` turns the first n/100 cubes and `still` none, as the example's
 //! modes do; the camera orbits in every cell.
 
+mod field;
 mod paired_draw;
 
 use cubes_logic::{Cubes, CubesArgs, Orbit, Spin};
@@ -262,6 +263,17 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let number = |i: usize| -> u32 { args[i].parse().expect("a count") };
     match args.first().map(String::as_str) {
+        Some("field-250k-forest") => {
+            let probe = match args[2].as_str() {
+                "probe" => true,
+                "samples" => false,
+                _ => panic!("choose probe or samples"),
+            };
+            if let Err(e) = field::cell(number(1), probe) {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
         Some(verb @ ("draw-probe" | "draw-samples" | "draw-split")) => {
             if let Err(error) = paired_draw::cell(number(1), &args[2], verb) {
                 eprintln!("{error}");

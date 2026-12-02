@@ -169,6 +169,21 @@ pub fn renderer_options<const LAMPS: bool, const SOCKETS: bool>(
     Option<AnimationState>,
     Option<exact_game_asset::Missed>,
 ) {
+    renderer_for::<LAMPS, SOCKETS>(args, records, animate, capacity, rows, false)
+}
+
+pub fn renderer_for<const LAMPS: bool, const SOCKETS: bool>(
+    args: Args,
+    records: Vec<(u64, Vec<u8>)>,
+    animate: bool,
+    capacity: u32,
+    rows: u32,
+    cull: bool,
+) -> (
+    Renderer,
+    Option<AnimationState>,
+    Option<exact_game_asset::Missed>,
+) {
     let entries: Vec<_> = records
         .iter()
         .map(|(handle, bytes)| entry(*handle, bytes))
@@ -176,6 +191,9 @@ pub fn renderer_options<const LAMPS: bool, const SOCKETS: bool>(
     let catalogue = exact_game_asset::catalogue::write(256, [0; 2], &entries, &[]);
     let assets = ModelAssets::new(Shelf::default(), &catalogue).unwrap();
     let mut solids = Solids::new();
+    if cull {
+        solids.cull();
+    }
     if LAMPS && !SOCKETS {
         solids.lamps();
     }

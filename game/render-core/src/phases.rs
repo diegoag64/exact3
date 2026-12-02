@@ -118,6 +118,8 @@ pub(crate) trait Blended {
     /// Draws a pass's batches: those not deferred in the order planned, then
     /// each record of the deferred ones, one draw each, in the phase's order.
     fn draw(&mut self, r: &mut Renderer, w: &mut Writer, at: At<'_>, plans: &[Plan]);
+    /// Counts scheduled pane draws in an unfiltered pass.
+    fn count(&self, slot: &crate::renderer::Slot, pass: &mut crate::Pass<'_>);
     /// Drops the orders kept for a view.
     fn forget(&mut self, view: u32);
     /// Records visited to order them, the sorts, the orders kept, and the
@@ -168,6 +170,10 @@ fn deferred(r: &Renderer, plans: &[Plan], (p, b): (u32, u32)) -> Deferred {
 }
 
 impl Blended for Kept {
+    fn count(&self, slot: &crate::renderer::Slot, pass: &mut crate::Pass<'_>) {
+        pass.count_batches(slot, true, |_| {});
+    }
+
     fn draw(&mut self, r: &mut Renderer, w: &mut Writer, at: At<'_>, plans: &[Plan]) {
         let (view, pass, _, _, now) = at;
         for plan in plans {
@@ -180,7 +186,7 @@ impl Blended for Kept {
                     batch.range,
                     &batch.spans,
                 );
-                r.counters.draws += batch.spans.len() as u64;
+                r.counters.draws += batch.draws(false);
             }
         }
         #[cfg(debug_assertions)]
@@ -257,6 +263,28 @@ impl Blended for Kept {
     }
 }
 
+pub(crate) type SpatialSort = fn(&mut Renderer, &[Plan], &[(u32, u32)], &mut [(u32, u32, u32)]);
+
+pub(crate) fn spatial_sort(
+    r: &mut Renderer,
+    plans: &[Plan],
+    deferred: &[(u32, u32)],
+    drawn: &mut [(u32, u32, u32)],
+) {
+    let by_storage = r.fault(RenderFault::BlendedStorageTie);
+    exact_game_core::data::shared_sort_by_with(drawn, &mut r.sort, |a, b| {
+        (a.0, a.1).cmp(&(b.0, b.1)).then_with(|| {
+            let p = deferred[a.1 as usize].0;
+            let store = &r.slots[plans[p as usize].producer].store;
+            if !by_storage && store.spatial().is_some() {
+                store.semantic(a.2).cmp(&store.semantic(b.2))
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+    });
+}
+
 impl Kept {
     /// Whether the order kept at `n` holds for a pass drawn at `at`: by the
     /// batches' descriptors, not their spans.
@@ -286,7 +314,7 @@ impl Kept {
         for (b, &(p, i)) in self.deferred.iter().enumerate() {
             let plan = &plans[p as usize];
             let batch = &plan.batches[i as usize];
-            for instance in batch.spans.iter().flat_map(|&(start, end)| start..end) {
+            for instance in batch.ranges().flatten() {
                 let slot = r.slots[plan.producer].store.watch(instance);
                 let (before, after) = r.poses.pair(slot);
                 moving |= before.translation != after.translation;
@@ -311,7 +339,13 @@ impl Kept {
             }
         }
         if !r.fault(RenderFault::BlendedUnsorted) {
-            exact_game_core::data::shared_sort_by_key_with(&mut drawn, &mut r.sort, |d| d.0 as u64);
+            if let Some(hooks) = r.culling {
+                (hooks.sort)(r, plans, &self.deferred, &mut drawn);
+            } else {
+                exact_game_core::data::shared_sort_by_key_with(&mut drawn, &mut r.sort, |d| {
+                    d.0 as u64
+                });
+            }
             #[cfg(debug_assertions)]
             {
                 self.work[1] += 1;

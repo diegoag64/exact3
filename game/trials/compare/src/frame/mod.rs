@@ -14,6 +14,8 @@
 //! none turning (the camera orbits in each), as exact2's example's modes are.
 
 mod clocks;
+mod field;
+mod field_post;
 pub mod gpu;
 mod lit;
 mod paired;

@@ -80,6 +80,8 @@ mod report;
 mod rows;
 mod shader;
 mod snippet;
+mod spatial;
+pub use spatial::BoundId;
 mod time;
 mod view;
 

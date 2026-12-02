@@ -183,4 +183,10 @@ pub enum RenderFault {
     LitPostUnchecked,
     /// A session with shader keys installed still sends a module's text.
     TextForKeys,
+    /// Shadow passes reject chunks against the eye instead of the fitted sun matrix.
+    CameraCullsShadows,
+    /// Stable storage order breaks equal-depth pane ties.
+    BlendedStorageTie,
+    /// A crossing record covers its destination cell alone.
+    CullCurrentCellOnly,
 }

@@ -6,7 +6,7 @@
 
 mod paired_draw;
 mod submitted;
-pub use paired_draw::paired_cell;
+pub use paired_draw::{field_cell, paired_cell};
 
 use super::{cube, Drawn, DrawnArgs};
 use crate::drive::{line, MEASURED, SEED, WARM};
@@ -132,15 +132,17 @@ fn changing(args: DrawnArgs) -> Option<u64> {
 impl Scene {
     /// The scene of `args` with cubes `side` units across, on a view of `size`.
     pub fn new(args: DrawnArgs, side: f32, size: [u32; 2]) -> Result<Scene, String> {
-        Self::with_sim(sim(args)?, side, size, false, changing(args))
+        Self::with_sim(sim(args)?, size, false, changing(args), |renderer| {
+            renderer.add(cube(side))
+        })
     }
 
     fn with_sim(
         sim: Sim,
-        side: f32,
         [width, height]: [u32; 2],
         lit: bool,
         changing: Option<u64>,
+        producers: impl FnOnce(&mut Renderer),
     ) -> Result<Scene, String> {
         let mut device = pollster::block_on(WgpuDevice::new(Capabilities::default()))?;
         eprintln!("adapter: {:?}", device.adapter());
@@ -148,11 +150,7 @@ impl Scene {
         let extent = Extent { width, height };
         device.attach(SurfaceId(TARGET), Handle::new(TARGET, generation), extent)?;
         let mut renderer = Renderer::new(Capabilities::default(), generation, 1);
-        if lit {
-            super::lit::producers(&mut renderer, side);
-        } else {
-            renderer.add(cube(side));
-        }
+        producers(&mut renderer);
         Scene::from_parts(device, renderer, sim, [width, height], lit, changing)
     }
 }

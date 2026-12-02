@@ -26,8 +26,11 @@ pub fn present(w: &Read, p: &mut Present) {
     });
 }
 
-pub fn producers(renderer: &mut Renderer, side: f32) {
+pub fn producers(renderer: &mut Renderer, side: f32, cull: bool) {
     let mut solids = Solids::new();
+    if cull {
+        solids.cull();
+    }
     solids.shape(Shape::cuboid(Vec3::splat(side * 0.5)));
     solids.material(Material::new([1.; 3]).roughness(0.6));
     renderer.add(solids);

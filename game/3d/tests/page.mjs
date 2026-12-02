@@ -12,11 +12,13 @@ import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 const { chromium: choose } = await import('../../../tools/browser/launch.mjs');
 import { NIGHTLY, NIGHTLY_CARGO, NIGHTLY_RUSTC, assertNoRefusalSentences, assertKindCeilings, functionKind } from '../../web/build.mjs';
+import { assertUnopted } from './cull-link.mjs';
+import { optimizeWasm } from '../../scripts/optimizer.mjs';
 import { ledger, assertNoOrderedMap } from '../../web/build-ledger.mjs';
 import { cargoArtifact } from '../../scripts/artifact.mjs';
 
 const seed = process.argv.includes('--seed') ? process.argv[process.argv.indexOf('--seed') + 1] : '';
-assert(['', 'host-constant'].includes(seed), `unknown seed ${seed}; fix: name host-constant or none`);
+assert(['', 'host-constant', 'linked-culling'].includes(seed), `unknown seed ${seed}; fix: name a page seed`);
 const models = process.argv.includes('--models');
 const animated = process.argv.includes('--animated');
 const clusters = process.argv.includes('--clusters');
@@ -47,7 +49,7 @@ if (models) {
 // Each page is the example's wasm as a delivery builds it: stable as is, and the
 // pinned nightly with the rebuilt library and panics that abort.
 const remaps = [[homedir(), '/home'], [resolve('.'), '/src']].map(([a, b]) => `--remap-path-prefix=${a}=${b}`);
-const cfg = seed ? ['--cfg=exact_3d_seed_host'] : [];
+const cfg = seed === 'linked-culling' ? ['--cfg=exact_3d_linked_culling'] : seed ? ['--cfg=exact_3d_seed_host'] : [];
 const linkageFailures = [];
 const pages = [['stable', [], [], {}], ['nightly', NIGHTLY_CARGO, NIGHTLY_RUSTC, { RUSTUP_TOOLCHAIN: NIGHTLY }]];
 for (const [name, cargo, rustc, more] of pages) {
@@ -57,6 +59,7 @@ for (const [name, cargo, rustc, more] of pages) {
     CARGO_PROFILE_RELEASE_OPT_LEVEL: 'z', CARGO_PROFILE_RELEASE_STRIP: 'debuginfo',
   } });
   await copyFile(module, `${dist}/${name}.wasm`);
+  if (example === 'lit3d_wasm') assertUnopted(ledger(await optimizeWasm(module, false)).functions);
   if (models || animated || socketLamps) assertNoRefusalSentences(await readFile(`${dist}/${name}.wasm`));
   const measured = ledger(await readFile(`${dist}/${name}.wasm`));
   await writeFile(`${dist}/${name}-functions.json`, JSON.stringify(measured, null, 2));

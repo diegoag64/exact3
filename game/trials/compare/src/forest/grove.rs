@@ -3,7 +3,7 @@
 //! `forest.rs`). The terrain's mesh and heightfield and the pine's model are a
 //! renderer's and a physics world's; this port makes neither.
 
-use super::kit::{chance, rand};
+use super::kit::Rng;
 use crate::geom::rotation_y;
 use exact_game_core::math::{ceil, cos, floor, sin, sqrt, Pose, Vec3};
 use exact_game_core::{Data, Entity, Transform, World};
@@ -162,11 +162,21 @@ impl Grove {
 /// The terrain, the trees and the grove: selection sampling places exactly
 /// `trees` trees outside the clearing.
 pub fn grow(w: &mut World, trees: u32) {
+    w.spawn(Transform(Pose::IDENTITY));
+    let mut rng = *w.resource::<Rng>();
+    let grove = plant(trees, &mut rng, |pose, cell| {
+        w.spawn((Transform(pose), Tree { cell }))
+    });
+    *w.resource_mut::<Rng>() = rng;
+    w.insert_resource(grove);
+}
+
+/// Places the forest's trees in cell order and returns the grid that owns them.
+pub fn plant(trees: u32, rng: &mut Rng, mut spawn: impl FnMut(Pose, u32) -> Entity) -> Grove {
     let half = world_half(trees);
     let side = (2.0 * half / CELL) as u32;
     let half = side as f32 * CELL * 0.5;
     let n = (side * side) as usize;
-    w.spawn(Transform(Pose::IDENTITY));
     let mut grove = Grove {
         side,
         half,
@@ -191,17 +201,17 @@ pub fn grow(w: &mut World, trees: u32) {
     let mut turns = vec![0.0; n];
     for (k, &c) in open.iter().enumerate() {
         let remaining = (open.len() - k) as f32;
-        if left == 0 || !chance(w, left as f32 / remaining) {
+        if left == 0 || !rng.chance(left as f32 / remaining) {
             continue;
         }
         left -= 1;
         let (i, j) = ((c as u32 % side) as f32, (c as u32 / side) as f32);
-        grove.x[c] = -half + (i + rand(w, 0.2, 0.8)) * CELL;
-        grove.z[c] = -half + (j + rand(w, 0.2, 0.8)) * CELL;
-        grove.scale[c] = rand(w, 0.75, 1.35);
+        grove.x[c] = -half + (i + rng.range(0.2, 0.8)) * CELL;
+        grove.z[c] = -half + (j + rng.range(0.2, 0.8)) * CELL;
+        grove.scale[c] = rng.range(0.75, 1.35);
         grove.hp[c] = TREE_HP;
         grove.standing += 1;
-        turns[c] = rand(w, 0.0, std::f32::consts::TAU);
+        turns[c] = rng.range(0.0, std::f32::consts::TAU);
     }
     for (c, &turn) in turns.iter().enumerate() {
         if grove.hp[c] == 0 {
@@ -212,9 +222,9 @@ pub fn grow(w: &mut World, trees: u32) {
             rotation: rotation_y(turn),
             scale: Vec3::splat(grove.scale[c]),
         };
-        grove.trunk[c] = w.spawn((Transform(pose), Tree { cell: c as u32 }));
+        grove.trunk[c] = spawn(pose, c as u32);
     }
-    w.insert_resource(grove);
+    grove
 }
 
 /// Fells one tree: its entity goes, and the cell is empty. Returns the stump.

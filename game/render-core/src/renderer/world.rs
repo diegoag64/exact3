@@ -3,6 +3,72 @@
 use super::*;
 
 impl Renderer {
+    pub(crate) fn write_present_run<const SPATIAL: bool>(
+        &mut self,
+        start: u32,
+        values: &[WorldPose],
+        breaks: bool,
+    ) {
+        let (at, len, faults) = (start as usize, values.len(), self.faults);
+        let notify = self.state.sub_count > 0
+            && (at < self.state.world_sub.len() || at < self.state.extra[0].len());
+        if notify && self.state.logical[0].len() < at + len {
+            self.state.logical[0].resize(at + len, Pose::IDENTITY);
+        }
+        let (state, slots, counters) = (&mut self.state, &mut self.slots, &mut self.counters);
+        #[cfg(debug_assertions)]
+        let repeat_first = faults & (1 << RenderFault::PoseRunRepeatsFirst as u32) != 0;
+        let marked = self
+            .poses
+            .write_entity_run(start, len as u32, breaks, |dst| {
+                let poses = values.iter().map(|value| {
+                    #[cfg(debug_assertions)]
+                    let value = if repeat_first { &values[0] } else { value };
+                    &value.0
+                });
+                let mut notify_slot = |k: usize, pose: &Pose| {
+                    let slot = (at + k) as u32;
+                    if state.used(slot) {
+                        let equal = state.logical[0][at + k] == *pose;
+                        if breaks || !equal {
+                            state.notify::<SPATIAL>((slot, equal), pose, slots, counters, faults);
+                        }
+                        state.logical[0][at + k] = *pose;
+                        if cfg!(debug_assertions) {
+                            counters.logical_pose_writes += 1;
+                        }
+                    }
+                };
+                #[cfg(target_arch = "wasm32")]
+                {
+                    crate::poses::encode_run(values, dst);
+                    #[cfg(debug_assertions)]
+                    if repeat_first {
+                        dst.as_chunks_mut::<{ crate::poses::POSE_BYTES }>()
+                            .0
+                            .fill(crate::poses::encode(&values[0].0));
+                    }
+                    if notify {
+                        for (k, pose) in poses.enumerate() {
+                            notify_slot(k, pose);
+                        }
+                    }
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                for (k, (pose, out)) in poses
+                    .zip(dst.chunks_exact_mut(crate::poses::POSE_BYTES))
+                    .enumerate()
+                {
+                    if notify {
+                        notify_slot(k, pose);
+                    }
+                    *out.first_chunk_mut().unwrap() = crate::poses::encode(pose);
+                }
+            });
+        self.counters.bytes_uploaded += marked;
+        self.counters.poses_written += len as u64;
+    }
+
     /// Reads the simulation's poses and looks.
     pub(super) fn read_world(&mut self, sim: &Sim, same: bool) {
         let looks = sim.looks();
@@ -133,11 +199,12 @@ impl Renderer {
                             } else {
                                 end.min(breaks.get(break_at).copied().unwrap_or(end))
                             };
-                            self.write_present_run(
-                                index,
-                                &values[(index - first) as usize..(next - first) as usize],
-                                broken,
-                            );
+                            let run = &values[(index - first) as usize..(next - first) as usize];
+                            if let Some(hooks) = self.culling {
+                                (hooks.write_run)(self, index, run, broken);
+                            } else {
+                                self.write_present_run::<false>(index, run, broken);
+                            }
                             index = next;
                         }
                     }

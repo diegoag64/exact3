@@ -1,7 +1,7 @@
 check = "cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-render-core --tests -- --skip model_limit::the_last_model_draws_and_the_next_is_refused_before_mutation --skip model_limit::seeded_missing_model_limit_is_refused"
-measured_ms = 10267
+measured_ms = 10277
 budget_ms = 20600
-readings_ms = [9803, 9948, 10095, 10200, 10267]
+readings_ms = [10277, 10152, 10188, 10129, 10131]
 
 gate = true
 

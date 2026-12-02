@@ -61,7 +61,9 @@ impl Registrar<'_> {
         r.arrival = true;
         let payloads = r
             .initial
-            .get_or_insert_with(|| Box::new(crate::records::Payloads::new(r.payload)));
+            .get_or_insert_with(Default::default)
+            .payloads
+            .get_or_insert_with(|| crate::records::Payloads::new(r.payload));
         payloads.take(bytes, r.owner, r.renderer).0
     }
 
@@ -316,7 +318,7 @@ impl Waits for Shelves {
                 renderer.state.update(
                     owner as usize,
                     &mut slot.store,
-                    &renderer.poses.entities,
+                    &renderer.poses,
                     &mut renderer.counters,
                 );
                 renderer.epoch += 1;

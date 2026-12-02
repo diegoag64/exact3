@@ -9,7 +9,9 @@
 //! order (`order.rs`).
 
 use crate::mirror::Mirror;
-use crate::order::{Chunks, List, CHUNK};
+#[path = "spatial/store.rs"]
+mod spatial_store;
+use crate::order::{Chunks, List, Observer, CHUNK};
 use crate::poses::{Instances, Scope, ScopeKey};
 use crate::producer::{Draw, PayloadId, PoseRange};
 use crate::renderer::RenderFault;
@@ -252,12 +254,14 @@ pub(crate) enum PoseUse {
     Sync,
     Break,
     Order(u32),
+    Bound(u32),
 }
 
 /// One producer's records. What a frame reads is declared first.
 pub(crate) struct Store {
     rows: Vec<Option<Row>>,
     pub seams: Option<Box<dyn SeamRecords>>,
+    pub(crate) edits: &'static OrderHooks,
     /// Each scope's records, in the order drawn.
     /// Bounded by the world's scope plus the renderer's attached views.
     lists: KeyMap<ScopeKey, List>,
@@ -268,7 +272,7 @@ pub(crate) struct Store {
     pub tie_by_slot: bool,
     pub track_poses: bool,
     pub owner_changes: Vec<OwnerChange>,
-    pub pose_order: Option<fn(u64, &Pose) -> u64>,
+    pub has_pose_order: bool,
     /// Advances when a record is written, removed or moved in its list, or a
     /// watched one's pose moves (counted where the move is ordered).
     pub revision: u64,
@@ -303,6 +307,7 @@ impl Store {
         Store {
             rows: Vec::new(),
             seams: None,
+            edits: &PLAIN_ORDER,
             lists: KeyMap::new(),
             chunks: Chunks::default(),
             records: Mirror::new(&[0; RECORD_BYTES]),
@@ -311,7 +316,7 @@ impl Store {
             tie_by_slot: false,
             track_poses: false,
             owner_changes: Vec::new(),
-            pose_order: None,
+            has_pose_order: false,
             revision: 0,
             #[cfg(debug_assertions)]
             order_keys_evaluated: 0,
@@ -360,7 +365,7 @@ impl Store {
     }
 
     /// The index of a key's record.
-    fn find(&self, key: &Key) -> Option<u32> {
+    pub(crate) fn find(&self, key: &Key) -> Option<u32> {
         let Some(entity) = self.chained(key) else {
             return self.keys.get(key).copied();
         };
@@ -563,6 +568,16 @@ impl Store {
     /// Makes a key's record what `draw` says, adding it when there is none.
     /// Returns the bytes marked. `to_end` is a seeded fault of the order.
     pub fn set(&mut self, key: Key, draw: &Draw, poses: &mut Instances, to_end: bool) -> u64 {
+        (self.edits.set)(self, key, draw, poses, to_end)
+    }
+
+    fn set_ordered<const SPATIAL: bool>(
+        &mut self,
+        key: Key,
+        draw: &Draw,
+        poses: &mut Instances,
+        to_end: bool,
+    ) -> u64 {
         if let Some(install) = draw.install {
             install(self);
         }
@@ -590,7 +605,13 @@ impl Store {
                 let placed = record.sort == draw.sort;
                 if !placed {
                     let entry = entry(record.sort, &key, index, self.tie_by_slot);
-                    marked += list.remove(entry, &mut self.chunks, &mut self.order, to_end);
+                    marked += list.remove(
+                        entry,
+                        &mut self.chunks,
+                        &mut Edits::<SPATIAL>::new(&mut self.seams),
+                        &mut self.order,
+                        to_end,
+                    );
                 }
                 let next = self.rows[index as usize].as_ref().map_or(NONE, |r| r.next);
                 (index, record.pose, placed, next)
@@ -618,7 +639,7 @@ impl Store {
             self.owner_changes
                 .push((key.0, key.1.clone(), pose, PoseUse::Sync, told));
         }
-        let ordered = draw.ordered_by_pose && self.pose_order.is_some();
+        let ordered = draw.ordered_by_pose && self.has_pose_order;
         let was_ordered = self.rows[index as usize]
             .as_ref()
             .is_some_and(|r| r.ordered_by_pose);
@@ -638,7 +659,13 @@ impl Store {
         marked += self.records.set(index, &record.encode());
         if !placed {
             let entry = entry(draw.sort, &key, index, self.tie_by_slot);
-            marked += list.insert(entry, &mut self.chunks, &mut self.order, to_end);
+            marked += list.insert(
+                entry,
+                &mut self.chunks,
+                &mut Edits::<SPATIAL>::new(&mut self.seams),
+                &mut self.order,
+                to_end,
+            );
         }
         if renames {
             self.name(&record, poses, key.0, true);
@@ -676,12 +703,12 @@ impl Store {
 
     /// Queues a subscribed record for pose-order evaluation after look updates.
     /// `eager` evaluates the order rule before look removals and replacements (a seeded fault).
-    pub fn moved(&mut self, scope: Scope, index: u32, pose: &Pose, eager: bool) {
-        if eager {
+    pub fn moved(&mut self, scope: Scope, index: u32, pose: &Pose, eager: Option<PoseOrder>) {
+        if let Some(order) = eager {
             let row = self.rows[index as usize]
                 .as_ref()
                 .expect("a subscribed record");
-            let sort = self.pose_order.expect("a registered pose order")(row.record.sort, pose);
+            let sort = order(row.record.sort, pose);
             if sort == u64::MAX {
                 crate::refusal::pose_key();
             }
@@ -705,10 +732,11 @@ impl Store {
 
     /// Evaluates pose order for surviving queued subscriptions of `scope`; look
     /// removals and replacements supersede queued moves before this runs.
-    pub fn reorder(
+    fn reorder_with<const SPATIAL: bool>(
         &mut self,
         scope: Scope,
         pose: impl Fn(u32) -> Pose,
+        rule: Option<PoseOrder>,
         to_end: bool,
     ) -> (u64, u64) {
         let serial = self.serial;
@@ -717,7 +745,8 @@ impl Store {
             if self.pending_world.is_empty() {
                 return (0, 0);
             }
-            let pose_order = self.pose_order.expect("a registered pose order");
+            let mut edits = Edits::<SPATIAL>::new(&mut self.seams);
+            let pose_order = rule.expect("a registered pose order");
             let (mut bytes, mut writes) = (0, 0);
             let mut list = self.lists.get_mut(ScopeKey(None));
             for (index, current) in self.pending_world.drain(..) {
@@ -741,9 +770,15 @@ impl Store {
                 }
                 let key = (row.scope, row.owner.clone(), row.part);
                 let before = entry(row.record.sort, &key, index, self.tie_by_slot);
-                let after = entry(sort, &key, index, self.tie_by_slot);
                 let list = list.as_deref_mut().expect("a subscribed scope");
-                bytes += list.rekey(before, after, &mut self.chunks, &mut self.order, to_end);
+                bytes += list.rekey(
+                    before,
+                    sort,
+                    &mut self.chunks,
+                    &mut edits,
+                    &mut self.order,
+                    to_end,
+                );
                 row.record.sort = sort;
                 writes += 1;
             }
@@ -757,7 +792,8 @@ impl Store {
         if pending.is_empty() {
             return (0, 0);
         }
-        let pose_order = self.pose_order.expect("a registered pose order");
+        let mut edits = Edits::<SPATIAL>::new(&mut self.seams);
+        let pose_order = rule.expect("a registered pose order");
         let (mut bytes, mut writes) = (0, 0);
         let mut list = self.lists.get_mut(sk);
         for index in pending.drain(..) {
@@ -786,9 +822,15 @@ impl Store {
             }
             let key = (row.scope, row.owner.clone(), row.part);
             let before = entry(row.record.sort, &key, index, self.tie_by_slot);
-            let after = entry(sort, &key, index, self.tie_by_slot);
             let list = list.as_deref_mut().expect("a subscribed scope");
-            bytes += list.rekey(before, after, &mut self.chunks, &mut self.order, to_end);
+            bytes += list.rekey(
+                before,
+                sort,
+                &mut self.chunks,
+                &mut edits,
+                &mut self.order,
+                to_end,
+            );
             row.record.sort = sort;
             writes += 1;
         }
@@ -798,6 +840,15 @@ impl Store {
 
     /// Removes a key's record. Returns it and the bytes marked.
     pub fn remove(
+        &mut self,
+        key: &Key,
+        poses: &mut Instances,
+        to_end: bool,
+    ) -> Option<(Record, u64)> {
+        (self.edits.remove)(self, key, poses, to_end)
+    }
+
+    fn remove_ordered<const SPATIAL: bool>(
         &mut self,
         key: &Key,
         poses: &mut Instances,
@@ -836,7 +887,13 @@ impl Store {
         let sk = ScopeKey(key.0);
         let list = self.lists.get_mut(sk).expect("a keyed row's list");
         let entry = entry(row.record.sort, key, index, self.tie_by_slot);
-        let marked = list.remove(entry, &mut self.chunks, &mut self.order, to_end);
+        let marked = list.remove(
+            entry,
+            &mut self.chunks,
+            &mut Edits::<SPATIAL>::new(&mut self.seams),
+            &mut self.order,
+            to_end,
+        );
         if list.len() == 0 {
             self.lists.erase(sk);
         }
@@ -868,7 +925,61 @@ mod payload_run_tests;
 
 type OwnerChange = (Scope, Owner, u32, PoseUse, bool);
 
+pub(crate) struct OrderHooks {
+    set: fn(&mut Store, Key, &Draw, &mut Instances, bool) -> u64,
+    remove: RemoveRecord,
+    pub(crate) reorder: ReorderScope,
+}
+
+type RemoveRecord = fn(&mut Store, &Key, &mut Instances, bool) -> Option<(Record, u64)>;
+pub(crate) type PoseOrder = fn(u64, &Pose) -> u64;
+type ReorderScope =
+    fn(&mut crate::renderer::Slot, Scope, &crate::renderer::PoseMap, bool) -> (u64, u64);
+
+impl OrderHooks {
+    const fn for_store<const SPATIAL: bool>() -> Self {
+        Self {
+            set: Store::set_ordered::<SPATIAL>,
+            remove: Store::remove_ordered::<SPATIAL>,
+            reorder: |slot, scope, poses, end| {
+                slot.store.reorder_with::<SPATIAL>(
+                    scope,
+                    |i| poses.get(i),
+                    slot.registered.pose_order,
+                    end,
+                )
+            },
+        }
+    }
+}
+
+const PLAIN_ORDER: OrderHooks = OrderHooks::for_store::<false>();
+pub(crate) const SPATIAL_ORDER: OrderHooks = OrderHooks::for_store::<true>();
+
+struct Edits<'a, const SPATIAL: bool>(Option<&'a mut crate::spatial::Spatial>);
+
+impl<'a, const SPATIAL: bool> Edits<'a, SPATIAL> {
+    fn new(seams: &'a mut Option<Box<dyn SeamRecords>>) -> Self {
+        Self(if SPATIAL {
+            seams.as_mut().and_then(|s| s.spatial_mut())
+        } else {
+            None
+        })
+    }
+}
+
+impl<const SPATIAL: bool> Observer for Edits<'_, SPATIAL> {
+    fn touch(&mut self, id: u32, entries: &[crate::order::Entry]) {
+        if SPATIAL {
+            self.0.as_deref_mut().unwrap().touch(id, entries);
+        }
+    }
+}
+
 pub(crate) trait SeamRecords {
+    fn install(&self, renderer: &mut crate::Renderer, store: &mut Store);
+    fn spatial(&self) -> Option<&crate::spatial::Spatial>;
+    fn spatial_mut(&mut self) -> Option<&mut crate::spatial::Spatial>;
     fn set(
         &mut self,
         at: (u32, u32),
@@ -878,13 +989,15 @@ pub(crate) trait SeamRecords {
         changes: &mut Vec<OwnerChange>,
     );
     fn remove(&mut self, index: u32, row: &Row, changes: &mut Vec<OwnerChange>);
+    fn moved_bound(&mut self, index: u32, pose: &Pose);
     fn counts(&self) -> &[u32];
     fn check(&self, store: &Store, scope: Scope, keys: &Range<u64>);
 }
 
 #[derive(Default)]
-struct OptionalRecords {
-    counted: Vec<u32>,
+pub(crate) struct OptionalRecords<T = ()> {
+    pub observer: T,
+    pub counted: Vec<u32>,
 }
 
 pub(crate) fn install_seams(store: &mut Store) {
@@ -893,7 +1006,16 @@ pub(crate) fn install_seams(store: &mut Store) {
     }
 }
 
-impl SeamRecords for OptionalRecords {
+impl<T: Observer> SeamRecords for OptionalRecords<T> {
+    fn install(&self, renderer: &mut crate::Renderer, store: &mut Store) {
+        self.observer.install(renderer, store);
+    }
+    fn spatial(&self) -> Option<&crate::spatial::Spatial> {
+        self.observer.spatial()
+    }
+    fn spatial_mut(&mut self) -> Option<&mut crate::spatial::Spatial> {
+        self.observer.spatial_mut()
+    }
     fn set(
         &mut self,
         (index, pose): (u32, u32),
@@ -902,6 +1024,7 @@ impl SeamRecords for OptionalRecords {
         draw: &Draw,
         changes: &mut Vec<OwnerChange>,
     ) {
+        self.observer.changed(index, before.is_none());
         if draw.told_pose != before.is_some_and(|r| r.told_pose) {
             changes.push((key.0, key.1.clone(), pose, PoseUse::Break, draw.told_pose));
         }
@@ -914,6 +1037,17 @@ impl SeamRecords for OptionalRecords {
         }
     }
     fn remove(&mut self, index: u32, row: &Row, changes: &mut Vec<OwnerChange>) {
+        if let Some(s) = self.observer.spatial_mut() {
+            if s.ids[index as usize] != NONE {
+                changes.push((
+                    row.scope,
+                    row.owner.clone(),
+                    row.record.pose,
+                    PoseUse::Bound(index),
+                    false,
+                ));
+            }
+        }
         if row.record.count.is_some() {
             self.counted.retain(|&i| i != index);
         }
@@ -926,6 +1060,9 @@ impl SeamRecords for OptionalRecords {
                 false,
             ));
         }
+    }
+    fn moved_bound(&mut self, index: u32, pose: &Pose) {
+        self.observer.moved(index, pose);
     }
     fn counts(&self) -> &[u32] {
         &self.counted

@@ -19,6 +19,8 @@ fn check(size: u32, seed: bool) -> Result<(), String> {
     let list = List {
         chunks,
         len: size,
+        #[cfg(debug_assertions)]
+        directory_moves: 0,
         search_full_chunks: seed,
         #[cfg(debug_assertions)]
         span_searches: Default::default(),

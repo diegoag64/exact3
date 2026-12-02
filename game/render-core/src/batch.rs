@@ -88,6 +88,19 @@ pub(crate) struct CheckedBatch {
     pub deferred: bool,
 }
 
+impl CheckedBatch {
+    pub(crate) fn ranges(&self) -> impl Iterator<Item = Range<u32>> + '_ {
+        self.spans.iter().map(|&(a, b)| a..b)
+    }
+    pub(crate) fn draws(&self, phased: bool) -> u64 {
+        if phased && self.deferred {
+            self.ranges().map(|r| u64::from(r.end - r.start)).sum()
+        } else {
+            self.spans.len() as u64
+        }
+    }
+}
+
 /// One pass, as one producer draws into it.
 ///
 /// It draws batches of the producer's own records and issues nothing else: no
@@ -159,6 +172,27 @@ impl Pass<'_> {
             seams.check(self.store, self.scope, &batch.keys);
         }
         self.ordinary(batch);
+    }
+
+    pub(crate) fn count_batches(
+        &mut self,
+        slot: &crate::renderer::Slot,
+        phased: bool,
+        mut filter: impl FnMut(&mut CheckedBatch),
+    ) {
+        let mut batches = Vec::new();
+        slot.producer.draw(
+            self.pass.role,
+            &mut Pass {
+                collected: Some(&mut batches),
+                draws: &mut 0,
+                ..*self
+            },
+        );
+        for mut batch in batches {
+            filter(&mut batch);
+            *self.draws += batch.draws(phased);
+        }
     }
 
     pub(crate) fn ordinary(&mut self, mut batch: Batch) {

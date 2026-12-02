@@ -43,7 +43,7 @@ artifact() {
 
 build() {
 	toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' "$EXACT2/rust-toolchain.toml")
-	mkdir -p "$harness/.cargo" "$harness/cubes"
+	mkdir -p "$harness/.cargo" "$harness/cubes" "$harness/forest"
 	python3 "$here/exact2/renderer_access.py" "$EXACT2/game/render" "$harness/render"
 	# exact2's game workspace builds with these flags (its .cargo/config.toml).
 	cat >"$harness/.cargo/config.toml" <<-EOF
@@ -68,6 +68,7 @@ build() {
 		exact-game-render = { path = "render" }
 		exact-gpu = { path = "$EXACT2/gpu" }
 		cubes_logic = { path = "cubes", package = "compare-cubes-logic" }
+		forest_logic = { path = "forest", package = "compare-forest-logic" }
 
 		[target.'cfg(target_os = "linux")'.dependencies]
 		rustix = { version = "1", features = ["time"] }
@@ -87,7 +88,7 @@ build() {
 		wgpu-hal = { path = "$EXACT2/vendor/wgpu-hal" }
 
 		[workspace]
-		members = ["cubes"]
+		members = ["cubes", "forest"]
 		exclude = ["render"]
 	EOF
 	cat >"$harness/cubes/Cargo.toml" <<-EOF
@@ -101,6 +102,19 @@ build() {
 		path = "$EXACT2/game/bench/cubes/logic/src/lib.rs"
 		[dependencies]
 		exact-game = { path = "$EXACT2/game/engine" }
+	EOF
+	cat >"$harness/forest/Cargo.toml" <<-EOF
+        [package]
+        name = "compare-forest-logic"
+        version = "0.1.0"
+        edition = "2021"
+        publish = false
+        [lib]
+        name = "forest_logic"
+        path = "$EXACT2/game/games/forest/logic/src/lib.rs"
+        [dependencies]
+        exact-game = { path = "$EXACT2/game/engine" }
+        exact-game-physics = { path = "$EXACT2/game/physics" }
 	EOF
 	# The game workspace's lock pins what exact2 resolves for its renderer.
 	[ -f "$harness/Cargo.lock" ] || cp "$EXACT2/game/Cargo.lock" "$harness/Cargo.lock"

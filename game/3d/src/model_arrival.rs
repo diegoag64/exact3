@@ -31,6 +31,8 @@ pub enum ArrivalFault {
     RowAStep,
     /// A picture another group's arrival wrote is written again.
     WrittenAgain,
+    /// The installed mesh keeps its placeholder bounds.
+    StaleBounds,
 }
 
 macro_rules! arrival {
@@ -243,6 +245,11 @@ impl<M: Mode> ModelArrival<M> {
             renderer.write_layer_mip(POOLS[i], 0, 0, [0, 0, 1, 1], &[255; 4]);
             s.unwritten_placeholders &= !(1 << i);
             self.written += 4;
+        }
+        if let Some(bounds) = &s.culling {
+            if !(cfg!(debug_assertions) && self.fault == Some(ArrivalFault::StaleBounds)) {
+                bounds.arrive(renderer, &s, &self.models);
+            }
         }
         for &i in &self.models {
             s.models[i].ready = true;

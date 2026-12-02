@@ -16,7 +16,13 @@ pub extern "C" fn lit3d_frames() -> u32 {
         frames.extend(scene::frames_of::<true>(shaded));
         frames
     };
-    #[cfg(not(exact_3d_empty_clusters))]
+    #[cfg(exact_3d_linked_culling)]
+    let frames = {
+        let mut solids = scene::solids();
+        solids.cull();
+        scene::frames_with(solids)
+    };
+    #[cfg(not(any(exact_3d_linked_culling, exact_3d_empty_clusters)))]
     let frames = scene::frames();
     for frame in frames {
         let frame = exact_gpu_device::encode(&frame);

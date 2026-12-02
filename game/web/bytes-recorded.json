@@ -1,93 +1,118 @@
 {
   "nightly": {
     "total": 160809,
-    "grow": []
+    "grow": [
+      {"bytes": 416, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
+    ]
   },
   "stable": {
     "total": 184723,
-    "grow": [],
+    "grow": [
+      {"bytes": 378, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
+    ],
     "tierAllowance": {"bytes": 21504, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2)"}
   },
   "lantern-field": {
     "total": 237455,
     "grow": [
-      {"bytes": 432, "for": "packed pose runs and exact near-unit quaternion normalization"}
+      {"bytes": 432, "for": "packed pose runs and exact near-unit quaternion normalization"},
+      {"bytes": 302, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
     ],
     "tierAllowance": {"bytes": 13312, "for": "every capability crate the tier admits, linked with Lantern Field's own rules and content, reads over the tier's budget for those crates, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and packed pose runs and exact near-unit quaternion normalization"}
   },
   "lantern-field-stable": {
     "total": 279874,
-    "grow": [],
+    "grow": [
+      {"bytes": 547, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
+    ],
     "tierAllowance": {"bytes": 55296, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, over Lantern Field's own excess on nightly, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2)"}
   },
   "sounding-nightly": {
     "total": 206499,
     "grow": [
       {"bytes": 182, "for": "packed pose runs and exact near-unit quaternion normalization"},
-      {"bytes": 575, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"}
+      {"bytes": 575, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"},
+      {"bytes": 537, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
     ]
   },
   "sounding-stable": {
     "total": 242036,
     "grow": [
       {"bytes": 206, "for": "packed pose runs and exact near-unit quaternion normalization"},
-      {"bytes": 227, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"}
+      {"bytes": 227, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"},
+      {"bytes": 706, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
     ],
-    "tierAllowance": {"bytes": 29696, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2)"}
+    "tierAllowance": {"bytes": 30720, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the record writer and pose notifier a renderer selects at registration (LLP 1183.013)"}
   },
   "belfry-nightly": {
     "total": 286247,
     "grow": [
-      {"bytes": 786, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"}
+      {"bytes": 786, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"},
+      {"bytes": 545, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
     ]
   },
   "belfry-stable": {
     "total": 330244,
     "grow": [
       {"bytes": 219, "for": "packed pose runs and exact near-unit quaternion normalization"},
-      {"bytes": 412, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"}
+      {"bytes": 412, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"},
+      {"bytes": 890, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
     ],
     "tierAllowance": {"bytes": 24576, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and a sound heard through a filter or by a distance model"}
   },
   "easel-nightly": {
     "total": 187931,
-    "grow": []
+    "grow": [
+      {"bytes": 299, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
+    ]
   },
   "easel-stable": {
     "total": 214191,
-    "grow": []
+    "grow": [
+      {"bytes": 735, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
+    ]
   },
   "drift-kept-nightly": {
     "total": 164034,
-    "grow": []
+    "grow": [
+      {"bytes": 707, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
+    ]
   },
   "drift-kept-stable": {
     "total": 188266,
-    "grow": [],
-    "tierAllowance": {"bytes": 22528, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2)"}
+    "grow": [
+      {"bytes": 397, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
+    ],
+    "tierAllowance": {"bytes": 23552, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the record writer and pose notifier a renderer selects at registration (LLP 1183.013)"}
   },
   "sounding-kept-nightly": {
     "total": 209954,
     "grow": [
       {"bytes": 150, "for": "packed pose runs and exact near-unit quaternion normalization"},
-      {"bytes": 646, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"}
+      {"bytes": 646, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"},
+      {"bytes": 333, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
     ]
   },
   "sounding-kept-stable": {
     "total": 245592,
     "grow": [
-      {"bytes": 584, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"}
+      {"bytes": 584, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"},
+      {"bytes": 418, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
     ],
     "tierAllowance": {"bytes": 31744, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and a sound heard through a filter or by a distance model"}
   },
   "host-count-nightly": {
     "total": 167559,
-    "grow": [],
-    "tierAllowance": {"bytes": 1024, "for": "the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2)"}
+    "grow": [
+      {"bytes": 420, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
+    ],
+    "tierAllowance": {"bytes": 2048, "for": "the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the record writer and pose notifier a renderer selects at registration (LLP 1183.013)"}
   },
   "host-count-stable": {
     "total": 190612,
-    "grow": [],
+    "grow": [
+      {"bytes": 399, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
+    ],
     "tierAllowance": {"bytes": 24576, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2)"}
   },
   "plant-life-nightly": {
@@ -96,9 +121,10 @@
       {"bytes": 696, "for": "a model's material draws five pictures from one text and one bind group layout"},
       {"bytes": 150, "for": "the glow's hooks in the lit producer, which a game that draws lit solids links"},
       {"bytes": 273, "for": "packed pose runs and exact near-unit quaternion normalization"},
-      {"bytes": 524, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"}
+      {"bytes": 524, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"},
+      {"bytes": 876, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
     ],
-    "tierAllowance": {"bytes": 6144, "for": "the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and a model's material draws five pictures from one text (LLP 1183.007 L6), and a sound heard through a filter or by a distance model"}
+    "tierAllowance": {"bytes": 7168, "for": "the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and a model's material draws five pictures from one text (LLP 1183.007 L6), and a sound heard through a filter or by a distance model, and the record writer and pose notifier a renderer selects at registration (LLP 1183.013)"}
   },
   "plant-life-stable": {
     "total": 367669,
@@ -106,84 +132,104 @@
       {"bytes": 535, "for": "a model's material draws five pictures from one text and one bind group layout"},
       {"bytes": 176, "for": "the glow's hooks in the lit producer, which a game that draws lit solids links"},
       {"bytes": 141, "for": "packed pose runs and exact near-unit quaternion normalization"},
-      {"bytes": 229, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"}
+      {"bytes": 229, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"},
+      {"bytes": 1095, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
     ],
-    "tierAllowance": {"bytes": 60416, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the bloom and the garden's glow this game registers, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and a sound heard through a filter or by a distance model"}
+    "tierAllowance": {"bytes": 61440, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the bloom and the garden's glow this game registers, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and a sound heard through a filter or by a distance model, and the record writer and pose notifier a renderer selects at registration (LLP 1183.013)"}
   },
   "look-rows-nightly": {
     "total": 146490,
-    "grow": []
+    "grow": [
+      {"bytes": 458, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
+    ]
   },
   "look-rows-plain-nightly": {
     "total": 145561,
     "grow": [
-      {"bytes": 147, "for": "packed pose runs and exact near-unit quaternion normalization"}
+      {"bytes": 147, "for": "packed pose runs and exact near-unit quaternion normalization"},
+      {"bytes": 651, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
     ]
   },
   "look-rows-plain-stable": {
     "total": 168189,
-    "grow": [],
+    "grow": [
+      {"bytes": 365, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
+    ],
     "tierAllowance": {"bytes": 5120, "for": "the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the store's coded fallback refusals, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2)"}
   },
   "look-rows-stable": {
     "total": 168836,
-    "grow": [],
-    "tierAllowance": {"bytes": 5120, "for": "the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2)"}
+    "grow": [
+      {"bytes": 514, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
+    ],
+    "tierAllowance": {"bytes": 6144, "for": "the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the simulation's readers computing from the admitted world pose (LLP 1183.005 P2), which a page links with each reader it uses, and the look index in bands and the crop's fused scope (LLP 1183.008.004), which every page that presents looks links, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the record writer and pose notifier a renderer selects at registration (LLP 1183.013)"}
   },
   "wharf-nightly": {
     "total": 270313,
     "grow": [
-      {"bytes": 250, "for": "packed pose runs and exact near-unit quaternion normalization"}
+      {"bytes": 250, "for": "packed pose runs and exact near-unit quaternion normalization"},
+      {"bytes": 609, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
     ]
   },
   "cairn-nightly": {
     "total": 303664,
     "grow": [
-      {"bytes": 1165, "for": "the rigid-body solver's whole-pack contact paths: planar axes, gaps and arm bounds refreshed in four lanes, and a spatial contact's face chosen from three projections and clipped from four signed distances"}
+      {"bytes": 1165, "for": "the rigid-body solver's whole-pack contact paths: planar axes, gaps and arm bounds refreshed in four lanes, and a spatial contact's face chosen from three projections and clipped from four signed distances"},
+      {"bytes": 510, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
     ]
   },
   "wharf-stable": {
     "total": 303924,
-    "grow": []
+    "grow": [
+      {"bytes": 170, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
+    ]
   },
   "cairn-stable": {
     "total": 336859,
     "grow": [
       {"bytes": 463, "for": "packed pose runs and exact near-unit quaternion normalization"},
-      {"bytes": 1115, "for": "the rigid-body solver's whole-pack contact paths: planar axes, gaps and arm bounds refreshed in four lanes, and a spatial contact's face chosen from three projections and clipped from four signed distances"}
+      {"bytes": 1115, "for": "the rigid-body solver's whole-pack contact paths: planar axes, gaps and arm bounds refreshed in four lanes, and a spatial contact's face chosen from three projections and clipped from four signed distances"},
+      {"bytes": 579, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
     ],
-    "tierAllowance": {"bytes": 31744, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, the spatial physics' free tumble and its sweep, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the rigid tiers' continuous sweep and a held kinematic root's sleepers (LLP 1188 D4), and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and packed pose runs and exact near-unit quaternion normalization, and the rigid-body solver's whole-pack contact paths"}
+    "tierAllowance": {"bytes": 32768, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, the spatial physics' free tumble and its sweep, and the store's Transform fallback and decode budget and the renderer's restored reads, which every page links, and the merged arrival of a whole crop into each index, the one index of ownership and the edited wake of a scope (LLP 1183.008.004), which every page that presents looks links, and the rigid tiers' continuous sweep and a held kinematic root's sleepers (LLP 1188 D4), and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and packed pose runs and exact near-unit quaternion normalization, and the rigid-body solver's whole-pack contact paths, and the record writer and pose notifier a renderer selects at registration (LLP 1183.013)"}
   },
   "lantern-isle-nightly": {
     "total": 316742,
     "grow": [
       {"bytes": 230, "for": "the glow's hooks in the lit producer, which a game that draws lit solids links"},
       {"bytes": 337, "for": "packed pose runs and exact near-unit quaternion normalization"},
-      {"bytes": 1320, "for": "the rigid-body solver's whole-pack contact paths: planar axes, gaps and arm bounds refreshed in four lanes, and a spatial contact's face chosen from three projections and clipped from four signed distances"}
+      {"bytes": 1320, "for": "the rigid-body solver's whole-pack contact paths: planar axes, gaps and arm bounds refreshed in four lanes, and a spatial contact's face chosen from three projections and clipped from four signed distances"},
+      {"bytes": 504, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
     ],
     "tierAllowance": {"bytes": 12288, "for": "Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern exceed the whole-game tier., and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the rigid-body solver's whole-pack contact paths"}
   },
   "lantern-isle-stable": {
     "total": 349410,
     "grow": [
-      {"bytes": 1147, "for": "the rigid-body solver's whole-pack contact paths: planar axes, gaps and arm bounds refreshed in four lanes, and a spatial contact's face chosen from three projections and clipped from four signed distances"}
+      {"bytes": 1147, "for": "the rigid-body solver's whole-pack contact paths: planar axes, gaps and arm bounds refreshed in four lanes, and a spatial contact's face chosen from three projections and clipped from four signed distances"},
+      {"bytes": 584, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
     ],
     "tierAllowance": {"bytes": 44032, "for": "Spatial rigid-body contacts, terrain queries, the baked crate and the falling lantern include stable sorting and panic code., and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and the rigid-body solver's whole-pack contact paths"}
   },
   "starter-2d-stable": {
     "total": 172598,
-    "grow": [],
+    "grow": [
+      {"bytes": 436, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
+    ],
     "tierAllowance": {"bytes": 9216, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds"}
   },
   "starter-2d-nightly": {
     "total": 149915,
-    "grow": []
+    "grow": [
+      {"bytes": 647, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
+    ]
   },
   "greybox-nightly": {
     "total": 284387,
     "grow": [
       {"bytes": 2534, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"},
-      {"bytes": 4308, "for": "captured pointer motion and wheel steps through the device rules, and held controls applied by the page before a replaced world first ticks"}
+      {"bytes": 4308, "for": "captured pointer motion and wheel steps through the device rules, and held controls applied by the page before a replaced world first ticks"},
+      {"bytes": 572, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
     ]
   },
   "greybox-stable": {
@@ -191,8 +237,9 @@
     "grow": [
       {"bytes": 213, "for": "packed pose runs and exact near-unit quaternion normalization"},
       {"bytes": 2726, "for": "a registered sound's filter and distance model: the mixer that filters, loaded by a page whose game can make such a sound, and what the plain mixer keeps of the heard stream"},
-      {"bytes": 3886, "for": "captured pointer motion and wheel steps through the device rules, and held controls applied by the page before a replaced world first ticks"}
+      {"bytes": 3886, "for": "captured pointer motion and wheel steps through the device rules, and held controls applied by the page before a replaced world first ticks"},
+      {"bytes": 387, "for": "the record writer and pose notifier a renderer selects at registration, so that a page that opts in to culling on the processor links it and one that does not links none of it (LLP 1183.013)"}
     ],
-    "tierAllowance": {"bytes": 18432, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and a sound heard through a filter or by a distance model, and captured pointer motion through the device rules"}
+    "tierAllowance": {"bytes": 19456, "for": "the stable toolchain's prebuilt std, with the panic messages, panic locations and formatting that the pinned nightly's delivery leaves out of the std it builds, and the admitted pose in the vertex stage and at the readers that describe what is drawn (LLP 1183.005 P2), and a sound heard through a filter or by a distance model, and captured pointer motion through the device rules, and the record writer and pose notifier a renderer selects at registration (LLP 1183.013)"}
   }
 }

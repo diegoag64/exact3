@@ -99,6 +99,8 @@ pub const TYPES: &[(&str, &str, Methods)] = &[
             ("socket_models", "swept"),
             ("socket_lamps", "swept"),
             ("shape", "data"),
+            ("cull", "data"),
+            ("cull_cell", "data"),
             ("material", "data"),
             ("fitted", "query"),
             ("kept", "query"),

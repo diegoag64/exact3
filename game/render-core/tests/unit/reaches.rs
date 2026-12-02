@@ -150,7 +150,8 @@ fn rekeyed(seed: bool) -> [(Vec<(u32, u32)>, u64); 2] {
     use exact_game_core::math::{Pose, Vec3};
     use exact_game_core::{Entity, Owner};
     let (mut store, mut poses) = (Store::new(8), Instances::default());
-    store.pose_order = Some(|_, pose| pose.translation.x as u64);
+    store.has_pose_order = true;
+    let rule: Option<super::PoseOrder> = Some(|_, pose| pose.translation.x as u64);
     if seed {
         store.faults |= 1 << RenderFault::RekeyUnrevised as u32;
     }
@@ -163,14 +164,14 @@ fn rekeyed(seed: bool) -> [(Vec<(u32, u32)>, u64); 2] {
         store.set((None, owner, 0), &draw, &mut poses, false);
     }
     let read = |store: &Store| (store.spans(None, &(10..21)), store.revision);
-    store.reorder(None, |_| Pose::IDENTITY, false);
+    store.reorder_with::<false>(None, |_| Pose::IDENTITY, rule, false);
     let before = read(&store);
     let moved = Pose {
         translation: Vec3::new(25.0, 0.0, 0.0),
         ..Pose::IDENTITY
     };
-    store.moved(None, 0, &moved, false);
-    store.reorder(None, |_| moved, false);
+    store.moved(None, 0, &moved, None);
+    store.reorder_with::<false>(None, |_| moved, rule, false);
     [before, read(&store)]
 }
 
@@ -210,9 +211,9 @@ fn a_release_store_carries_no_fault_word() {
         + size_of::<Chunks>()
         + 2 * size_of::<Mirror>()
         + size_of::<Payloads>()
-        + 2 * size_of::<bool>()
+        + 3 * size_of::<bool>()
         + size_of::<Vec<OwnerChange>>()
-        + size_of::<Option<fn(u64, &Pose) -> u64>>()
+        + size_of::<&OrderHooks>()
         + 2 * size_of::<u64>()
         + size_of::<Vec<(u32, Pose)>>()
         + size_of::<KeyMap<ScopeKey, Vec<u32>>>()

@@ -96,6 +96,11 @@ pub use bundle::Baked;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn baked(models: u32) -> Baked {
+    baked_with(models, |json| json)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn baked_with(models: u32, edit: impl Fn(String) -> String) -> Baked {
     let mut input = Inputs {
         root: "models".into(),
         files: Vec::new(),
@@ -131,7 +136,7 @@ pub fn baked(models: u32) -> Baked {
         } else {
             json
         };
-        input.files.push((name(i), files::glb(&json, bin)));
+        input.files.push((name(i), files::glb(&edit(json), bin)));
         input.named.push(Named {
             path: name(i),
             kind: Kind::Model,
@@ -163,7 +168,15 @@ pub fn setup_with<P: exact_game_render_core::Producer>(
     arrive: bool,
     wrap: impl FnOnce(Solids) -> P,
 ) -> (Sim, View, Renderer, ModelAssets) {
-    let b = baked(args.models);
+    setup_baked(args, arrive, wrap, &baked(args.models))
+}
+
+pub fn setup_baked<P: exact_game_render_core::Producer>(
+    args: Args,
+    arrive: bool,
+    wrap: impl FnOnce(Solids) -> P,
+    b: &Baked,
+) -> (Sim, View, Renderer, ModelAssets) {
     let assets = ModelAssets::new(Shelf::default(), &b.catalogue).unwrap();
     let mut solids = Solids::new();
     solids.models(assets.clone());
@@ -174,24 +187,7 @@ pub fn setup_with<P: exact_game_render_core::Producer>(
     r.add(wrap(solids));
     r.add(Post::builtins().lit());
     if arrive {
-        let mut arrival = assets.group("start", 65536).unwrap();
-        loop {
-            let waiting: Vec<_> = arrival.wanted().collect();
-            if waiting.is_empty() {
-                break;
-            }
-            for digest in waiting {
-                arrival
-                    .record(
-                        digest,
-                        b.records.iter().find(|r| r.0 == digest).unwrap().1.to_vec(),
-                    )
-                    .unwrap();
-            }
-        }
-        while !arrival.step(&mut r).unwrap() {
-            assert!(arrival.written() <= 65536);
-        }
+        load(&assets, b, &mut r);
     }
     let mut sim = Sim::new::<Scene>(args, 1, Identity::default()).unwrap();
     let mut view = View::new(
@@ -207,9 +203,44 @@ pub fn setup_with<P: exact_game_render_core::Producer>(
     (sim, view, r, assets)
 }
 
+pub fn load(assets: &ModelAssets, b: &Baked, r: &mut Renderer) {
+    load_with(assets, b, r, |_| {});
+}
+
+pub fn load_with(
+    assets: &ModelAssets,
+    b: &Baked,
+    r: &mut Renderer,
+    configure: impl FnOnce(&mut exact_game_3d::ModelArrival),
+) {
+    let mut arrival = assets.group("start", 65536).unwrap();
+    configure(&mut arrival);
+    loop {
+        let waiting: Vec<_> = arrival.wanted().collect();
+        if waiting.is_empty() {
+            break;
+        }
+        for digest in waiting {
+            arrival
+                .record(
+                    digest,
+                    b.records.iter().find(|r| r.0 == digest).unwrap().1.to_vec(),
+                )
+                .unwrap();
+        }
+    }
+    while !arrival.step(r).unwrap() {
+        assert!(arrival.written() <= 65536);
+    }
+}
+
 pub fn frame(sim: &Sim, view: &View, r: &mut Renderer, create: bool) -> Frame {
+    frame_at(sim, view, r, 1., create)
+}
+
+pub fn frame_at(sim: &Sim, view: &View, r: &mut Renderer, phase: f32, create: bool) -> Frame {
     let target = Handle::new(0, 1);
-    let mut f = r.frame(sim, view, 1.0, PresentTarget::SharedTexture(target));
+    let mut f = r.frame(sim, view, phase, PresentTarget::SharedTexture(target));
     if create {
         f.commands.insert(
             0,

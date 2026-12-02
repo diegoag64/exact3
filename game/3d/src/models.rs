@@ -99,7 +99,8 @@ struct HeldModel {
     /// Its owners' stand-ins by class and shape, ordered: what is drawn of them.
     stands: Vec<((u64, usize), u32)>,
 }
-struct State {
+pub(super) struct State {
+    culling: Option<Box<dyn PartBounds>>,
     shelf: Shelf,
     catalogue: Vec<u8>,
     models: Vec<HeldModel>,
@@ -255,6 +256,7 @@ impl ModelAssets {
         }
         Ok(Self(
             Rc::new(RefCell::new(State {
+                culling: None,
                 shelf,
                 catalogue: catalogue.to_vec(),
                 models,
@@ -348,7 +350,7 @@ type PoseOrder = fn(u64, &Pose) -> u64;
 type StandIns = Vec<(Owner, Option<Solid>, u64)>;
 
 pub(crate) struct Hooks<M: Mode> {
-    pub register: fn(&mut Attached<M>, &mut Solids<M>, &mut Registrar<'_>),
+    pub register: fn(&mut Attached<M>, &mut Solids<M>, &mut Registrar<'_>, &mut &'static Hooks<M>),
     pub text: fn(&Attached<M>, &mut String),
     pub sync: fn(&Attached<M>, &Changes<'_>, &mut Records<'_>, PoseOrder, &mut StandIns),
     pub count: fn(&Attached<M>, Option<u64>, Option<u64>),
@@ -360,7 +362,7 @@ pub(crate) struct Hooks<M: Mode> {
 static HOOKS: Hooks<()> = Hooks {
     register: draw::register,
     text: draw::text,
-    sync,
+    sync: sync_parts::<false>,
     count,
     draw: draw::draw,
     report: draw::report,
@@ -504,6 +506,7 @@ impl ModelAssets {
         assert!(!s.registered, "M-owner: animate before registration");
         ModelAssets(
             Rc::new(RefCell::new(State {
+                culling: None,
                 shelf: s.shelf.clone(),
                 catalogue: s.catalogue.clone(),
                 models: s.models.clone(),
@@ -521,6 +524,7 @@ impl ModelAssets {
 impl Solids {
     pub(crate) fn moving_models<M: Moving>(self, assets: ModelAssets<M>) -> Solids<M> {
         let Self {
+            shape_order,
             lamps,
             glows,
             models,
@@ -540,6 +544,7 @@ impl Solids {
         } = self;
         assert!(models.is_none(), "M-pool: attach one model catalogue");
         let mut solids = Solids::<M> {
+            shape_order,
             lamps,
             glows,
             models: None,
@@ -595,7 +600,7 @@ fn count(a: &Attached<()>, old: Option<u64>, new: Option<u64>) {
         }
     }
 }
-fn sync(
+fn sync_parts<const CULL: bool>(
     a: &Attached<()>,
     changes: &Changes<'_>,
     out: &mut Records<'_>,
@@ -700,7 +705,10 @@ fn sync(
                 None => out.payload(&bytes),
             }
         });
-        let m = &mut s.models[i];
+        let State {
+            models, culling, ..
+        } = &mut *s;
+        let m = &mut models[i];
         let tie = match owner {
             Owner::Entity(e) => e.index,
             Owner::Instance { .. } => u32::MAX,
@@ -713,6 +721,8 @@ fn sync(
                 class << 56 | u64::from(m.first + part as u32) << 32 | u64::from(tie),
                 &pose,
             );
+            let bound = CULL.then(|| culling.as_ref().unwrap().id(m.first + part as u32));
+            let sort = bound.map_or(sort, |id| out.spatial_key(id, pose, sort));
             let counted = if part == 0 && turned { TURNED } else { 0 };
             let words = [
                 shared.index(),
@@ -729,6 +739,9 @@ fn sync(
                     || old.words != words
             }) {
                 out.set(owner, part as u32 + 1, draw);
+                if let Some(id) = bound {
+                    out.bound_part(owner, part as u32 + 1, Some(id));
+                }
             }
         }
         if let Some(own) = own.filter(|p| Some(*p) != payload) {
@@ -1013,4 +1026,41 @@ impl Moving for Animated {
     fn animation(&self) -> &Rc<RefCell<dyn Motion>> {
         &self.0
     }
+}
+
+trait PartBounds {
+    fn id(&self, part: u32) -> exact_game_render_core::BoundId;
+    fn arrive(&self, r: &mut exact_game_render_core::Renderer, state: &State, models: &[usize]);
+}
+
+impl PartBounds for Vec<exact_game_render_core::BoundId> {
+    fn id(&self, part: u32) -> exact_game_render_core::BoundId {
+        self[part as usize]
+    }
+    fn arrive(&self, r: &mut exact_game_render_core::Renderer, state: &State, models: &[usize]) {
+        let mut bounds = Vec::new();
+        for &i in models {
+            let m = &state.models[i];
+            for (part, p) in m.parts.iter().enumerate() {
+                let [lo, hi] = p.bounds.map(|[x, y, z]| Vec3::new(x, y, z));
+                bounds.push((self[m.first as usize + part], lo, hi));
+            }
+        }
+        r.set_bounds(&bounds);
+    }
+}
+
+pub(super) fn register_bounds(state: &mut State, r: &mut Registrar<'_>) -> &'static Hooks<()> {
+    let mut bounds = Vec::new();
+    for m in &state.models {
+        for _ in &m.kinds {
+            bounds.push(r.bound(Vec3::splat(-0.5), Vec3::splat(0.5)));
+        }
+    }
+    state.culling = Some(Box::new(bounds));
+    static SPATIAL: Hooks<()> = Hooks {
+        sync: sync_parts::<true>,
+        ..HOOKS
+    };
+    &SPATIAL
 }

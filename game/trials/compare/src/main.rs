@@ -108,14 +108,26 @@ fn main() {
                 }
             }
         }
+        Some("field-250k-forest") => {
+            let probe = match args[2].as_str() { "probe" => true, "samples" => false, _ => panic!("choose probe or samples") };
+            let cull = match args.get(3).map(String::as_str) {
+                None => true,
+                Some("unopted") => false,
+                _ => panic!("choose unopted or omit the field option"),
+            };
+            if let Err(e) = gpu::field_cell(number(1), probe, cull) {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
         Some(verb @ ("draw-probe" | "draw-samples")) => {
             let scene = drawn(number(1), Turning::parse(&args[2]), Seeded::None);
             let lit = match args.get(3).map(String::as_str) {
                 None | Some("unlit") => false,
-                Some("lit") => true,
+                Some("lit" | "lit-cull") => true,
                 _ => panic!("choose lit or unlit"),
             };
-            if let Err(error) = gpu::paired_cell(scene, verb == "draw-probe", lit) {
+            if let Err(error) = gpu::paired_cell(scene, verb == "draw-probe", lit, args.get(3).is_some_and(|a| a == "lit-cull")) {
                 eprintln!("{error}");
                 std::process::exit(1);
             }

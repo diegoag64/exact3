@@ -16,6 +16,7 @@ pub struct Row {
     pub visible: u64,
     pub triangles: u64,
     pub draws: u64,
+    pub cascades: [u64; 3],
     pub upload: u64,
     pub clip: [f32; 16],
 }
@@ -161,4 +162,34 @@ pub fn triangle(tick: u64, vertices: [[f32; 3]; 3]) {
 
 pub fn word(bytes: &[u8], i: usize) -> u32 {
     u32::from_le_bytes(bytes[i * 4..][..4].try_into().unwrap())
+}
+
+/// Compare projections in conventional WebGPU depth, including the far plane.
+pub fn field_projection(tick: u64, mut matrix: [f32; 16], reversed: bool) {
+    if reversed {
+        for c in matrix.chunks_exact_mut(4) {
+            c[2] = c[3] - c[2];
+        }
+    }
+    print!("projection {tick}");
+    for v in matrix {
+        print!(" {v}");
+    }
+    println!();
+}
+
+/// The coverage of each target pixel, eight adjacent pixels per byte.
+pub fn field_coverage(mask: &[u8]) -> Result<(), String> {
+    if mask.len() != 1280 * 720 || !mask.contains(&0) || !mask.contains(&1) {
+        return Err("need a complete field silhouette with foreground and background".into());
+    }
+    for row in mask.chunks_exact(1280) {
+        print!("coverage ");
+        for pixels in row.chunks_exact(8) {
+            let bits = pixels.iter().fold(0u8, |bits, pixel| (bits << 1) | pixel);
+            print!("{bits:02x}");
+        }
+        println!();
+    }
+    Ok(())
 }

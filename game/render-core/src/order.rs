@@ -67,6 +67,21 @@ impl Chunks {
     }
 }
 
+pub(crate) trait Observer {
+    fn install(&self, _renderer: &mut crate::Renderer, _store: &mut crate::records::Store) {}
+    fn touch(&mut self, _chunk: u32, _entries: &[Entry]) {}
+    fn changed(&mut self, _index: u32, _new: bool) {}
+    fn moved(&mut self, _index: u32, _pose: &exact_game_core::math::Pose) {}
+    fn spatial(&self) -> Option<&crate::spatial::Spatial> {
+        None
+    }
+    fn spatial_mut(&mut self) -> Option<&mut crate::spatial::Spatial> {
+        None
+    }
+}
+
+impl Observer for () {}
+
 /// The records of one scope, in the order drawn.
 #[derive(Default)]
 pub(crate) struct List {
@@ -74,6 +89,8 @@ pub(crate) struct List {
     len: u32,
     #[cfg(debug_assertions)]
     span_searches: std::cell::Cell<u64>,
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) directory_moves: u64,
     #[cfg(debug_assertions)]
     planning_steps: std::cell::Cell<u64>,
     #[cfg(test)]
@@ -119,6 +136,11 @@ impl List {
         self.chunks.partition_point(before).saturating_sub(1)
     }
 
+    pub fn bucket(&self, entry: &Entry) -> (u32, &[Entry]) {
+        let chunk = &self.chunks[self.chunk_of(entry)];
+        (chunk.id, &chunk.entries)
+    }
+
     pub fn position(&self, entry: &Entry) -> u32 {
         let chunk = &self.chunks[self.chunk_of(entry)];
         chunk.id * CHUNK
@@ -144,6 +166,7 @@ impl List {
         &mut self,
         entry: Entry,
         chunks: &mut Chunks,
+        edits: &mut impl Observer,
         order: &mut Mirror,
         to_end: bool,
     ) -> u64 {
@@ -165,14 +188,21 @@ impl List {
             };
             let entries = self.chunks[at].entries.split_off(cut);
             let id = chunks.take(order);
+            #[cfg(all(test, debug_assertions))]
+            {
+                self.directory_moves += (self.chunks.len() - at - 1) as u64;
+            }
             self.chunks.insert(at + 1, Chunk { id, entries });
             if place >= cut {
+                edits.touch(self.chunks[at].id, &self.chunks[at].entries);
                 (at, place, from) = (at + 1, place - cut, 0);
             } else {
+                edits.touch(self.chunks[at + 1].id, &self.chunks[at + 1].entries);
                 marked += write(&self.chunks[at + 1], 0, order);
             }
         }
         self.chunks[at].entries.insert(place, entry);
+        edits.touch(self.chunks[at].id, &self.chunks[at].entries);
         marked += write(&self.chunks[at], from, order);
         if to_end {
             marked += self.rewrite(at + 1, order);
@@ -183,17 +213,19 @@ impl List {
     /// Keeps the address in place when the new key still lies between its neighbours.
     pub fn rekey(
         &mut self,
-        before: Entry,
-        after: Entry,
+        mut entry: Entry,
+        sort: u64,
         chunks: &mut Chunks,
+        edits: &mut impl Observer,
         order: &mut Mirror,
         to_end: bool,
     ) -> u64 {
-        let at = self.chunk_of(&before);
+        let at = self.chunk_of(&entry);
         let place = self.chunks[at]
             .entries
-            .binary_search(&before)
+            .binary_search(&entry)
             .expect("an ordered row");
+        entry.0 .0 = sort;
         let previous = if place > 0 {
             self.chunks[at].entries.get(place - 1)
         } else {
@@ -204,11 +236,13 @@ impl List {
             .entries
             .get(place + 1)
             .or_else(|| self.chunks.get(at + 1).and_then(|c| c.entries.first()));
-        if !to_end && previous.is_none_or(|p| p < &after) && next.is_none_or(|n| &after < n) {
-            self.chunks[at].entries[place] = after;
+        if !to_end && previous.is_none_or(|p| p < &entry) && next.is_none_or(|n| &entry < n) {
+            self.chunks[at].entries[place].0 .0 = sort;
+            edits.touch(self.chunks[at].id, &self.chunks[at].entries);
             return 0;
         }
-        self.remove(before, chunks, order, to_end) + self.insert(after, chunks, order, to_end)
+        self.remove_at(at, place, chunks, edits, order, to_end)
+            + self.insert(entry, chunks, edits, order, to_end)
     }
 
     /// Removes an entry. Returns the bytes marked: its chunk from its place to
@@ -217,26 +251,53 @@ impl List {
         &mut self,
         entry: Entry,
         chunks: &mut Chunks,
+        edits: &mut impl Observer,
         order: &mut Mirror,
         to_end: bool,
     ) -> u64 {
         let at = self.chunk_of(&entry);
         let found = self.chunks[at].entries.binary_search(&entry);
         let place = found.expect("an ordered row");
+        self.remove_at(at, place, chunks, edits, order, to_end)
+    }
+
+    fn remove_at(
+        &mut self,
+        at: usize,
+        place: usize,
+        chunks: &mut Chunks,
+        edits: &mut impl Observer,
+        order: &mut Mirror,
+        to_end: bool,
+    ) -> u64 {
         self.chunks[at].entries.remove(place);
         self.len -= 1;
         let mut marked = write(&self.chunks[at], place, order);
         let left = self.chunks[at].entries.len();
         let next = self.chunks.get(at + 1).map(|next| next.entries.len());
         if left == 0 {
-            chunks.give(self.chunks.remove(at).id);
+            #[cfg(all(test, debug_assertions))]
+            {
+                self.directory_moves += (self.chunks.len() - at - 1) as u64;
+            }
+            let gone = self.chunks.remove(at).id;
+            edits.touch(gone, &[]);
+            chunks.give(gone);
         } else if next.is_some_and(|next| left + next <= CHUNK as usize / 2) {
             // Two sparse neighbours become one, so a list that shrinks is not
             // left as a draw for each record.
+            #[cfg(all(test, debug_assertions))]
+            {
+                self.directory_moves += (self.chunks.len() - at - 2) as u64;
+            }
             let next = self.chunks.remove(at + 1);
             self.chunks[at].entries.extend(next.entries);
+            edits.touch(next.id, &[]);
             chunks.give(next.id);
             marked += write(&self.chunks[at], left, order);
+        }
+        if left != 0 {
+            edits.touch(self.chunks[at].id, &self.chunks[at].entries);
         }
         if to_end {
             marked += self.rewrite(at + (left > 0) as usize, order);

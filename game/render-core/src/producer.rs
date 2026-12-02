@@ -355,6 +355,12 @@ impl PoseRange {
 
 pub(crate) type Deadline = fn(&dyn Producer, ViewId) -> Option<exact_game_core::Tick>;
 
+#[derive(Default)]
+pub(crate) struct Initial {
+    pub payloads: Option<crate::records::Payloads>,
+    pub spatial: Option<Box<dyn crate::records::SeamRecords>>,
+}
+
 /// What a producer registered.
 #[derive(Default)]
 pub(crate) struct Registered {
@@ -375,14 +381,14 @@ pub(crate) struct Registered {
     #[cfg(not(target_arch = "wasm32"))]
     pub named: Vec<&'static str>,
     pub payload: usize,
-    pub initial: Option<Box<crate::records::Payloads>>,
+    pub initial: Option<Box<Initial>>,
     pub arrival: bool,
     pub pending: Option<crate::arrival::Pending>,
     pub wants_poses: bool,
     pub deadline: Option<Deadline>,
     pub time: Option<&'static crate::time::Uniform>,
     pub report_empty: bool,
-    pub pose_order: Option<fn(u64, &Pose) -> u64>,
+    pub pose_order: Option<crate::records::PoseOrder>,
     pub pose_order_y: bool,
     /// Each texture: its binding, its size, and its pixels as RGBA bytes.
     pub textures: Vec<(u32, [u32; 2], Vec<u8>)>,
@@ -1352,7 +1358,7 @@ impl Records<'_> {
         if self.faults[0] {
             draw.sort = 0;
         }
-        if draw.ordered_by_pose && self.store.pose_order.is_none() {
+        if draw.ordered_by_pose && !self.store.has_pose_order {
             crate::refusal::pose_rule();
         }
         let key = (self.scope, owner.clone(), part);

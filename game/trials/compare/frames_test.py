@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import math
 import os
 import tempfile
 import unittest
@@ -262,6 +263,44 @@ class ReadingTable(unittest.TestCase):
                         self.assertIn(f"2.0000 / {2*ratio:.4f} | {ratio:.4f} [{ratio:.4f}, {ratio:.4f}] "
                                       f"[{ratio/2:.4f}, {2*ratio:.4f}] g2/g7", cpu)
 
+
+
+class ForestAdmission(unittest.TestCase):
+    def test_forest_probe_refuses_a_different_submission(self):
+        from cull_frames import forest_agreement
+        poses = {tick: [0,0,0,0,0,0,1,1,1,1] for tick in (100, 101, 400)}
+        reference = dict(poses=poses, projection=[(100, *([1.] * 16))], coverage=bytes([1, 2]))
+        forest_agreement(reference, reference)
+        for key, sample in (("poses", {**poses, 100: [64, *poses[100][1:]]}),
+                            ("projection", [(100, *([0.99]*16))]),
+                            ("coverage", bytes([2, 1]))):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                forest_agreement(reference, dict(reference, **{key: sample}))
+
+    def test_driver_that_stops_its_movers_at_101_is_refused(self):
+        from cull_frames import forest_agreement
+        def poses(turn):
+            return [0, 0, 0, 0, math.sin(turn), 0, math.cos(turn), 1, 1, 1] * 16
+        shared = dict(projection=[], coverage=bytes([1]))
+        reference = dict(shared, poses={100: poses(1), 101: poses(1.01), 400: poses(4)})
+        for tick, frozen in [(101, poses(1)), (400, poses(1.01))]:
+            with self.subTest(tick=tick), self.assertRaisesRegex(ValueError, f"tick {tick}"):
+                forest_agreement(reference, dict(reference, poses={**reference["poses"], tick: frozen}))
+
+    def test_eight_failed_groups_exit_unsuccessfully(self):
+        from cull_frames import qualify
+        reading = {"0": {"opted/predecessor Process CPU": {"groups": 8, "reasons": ["repeat_control"]}}}
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+            qualify([reading, reading], True)
+
+    def test_all_retained_pines_fail_the_opted_draw_ceiling(self):
+        import cull_frames
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "probe"
+            path.write_text("equal_pixels 921600\n" + "".join(
+                f"field {t} 250000 250000 250000 250000 250000\n" for t in TICKS))
+            with self.assertRaisesRegex(ValueError, "ceiling"):
+                cull_frames.forest_probe(path, "opted")
 
 if __name__ == "__main__":
     unittest.main()

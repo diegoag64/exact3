@@ -789,12 +789,21 @@ impl Poses {
         (self.admit(before), self.admit(now))
     }
 
-    pub fn pair(&self, slot: u32) -> (Pose, Pose) {
+    fn generations(&self, slot: u32) -> &Generations {
         if slot & INSTANCE == 0 {
-            self.entities.pair(slot)
+            &self.entities
         } else {
-            self.instances.data.pair(slot)
+            &self.instances.data
         }
+    }
+    pub fn latest(&self, slot: u32) -> Pose {
+        if slot & INSTANCE != 0 && self.instances.data.fresh.contains(slot) {
+            return Pose::IDENTITY;
+        }
+        self.generations(slot).latest(slot)
+    }
+    pub fn pair(&self, slot: u32) -> (Pose, Pose) {
+        self.generations(slot).pair(slot)
     }
     pub fn slot(&self, key: &(Scope, Owner)) -> Option<u32> {
         self.instances.slot(key)

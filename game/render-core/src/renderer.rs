@@ -169,6 +169,8 @@ pub struct Renderer {
     pub(crate) identity: u64,
     pub(crate) capabilities: Capabilities,
     pub(crate) slots: Vec<Slot>,
+    pub(crate) notify_pose: NotifyPose,
+    pub(crate) culling: Option<&'static crate::spatial::Hooks>,
     pub(crate) deadlines: Vec<(usize, crate::producer::Deadline)>,
     pub(crate) plain: Option<&'static crate::frame::PlainFrame>,
     /// The optional producer that installs post scheduling.
@@ -258,6 +260,8 @@ impl Renderer {
             identity,
             capabilities,
             slots: Vec::new(),
+            notify_pose: PoseMap::notify::<false>,
+            culling: None,
             deadlines: Vec::new(),
             post: None,
             producer_of: KeyMap::new(),
@@ -490,19 +494,25 @@ impl Renderer {
             self.deadlines.push((self.slots.len(), deadline));
         }
         let mut store = Store::new(registered.payload);
-        if let Some(payloads) = registered.initial.take() {
-            self.counters.bytes_uploaded +=
-                payloads.mirror.len() as u64 * registered.payload as u64;
-            self.counters.payloads_written += payloads.mirror.len() as u64;
-            #[cfg(debug_assertions)]
-            {
-                self.counters.payloads_live += payloads.mirror.len() as u64;
+        if let Some(initial) = registered.initial.take() {
+            if let Some(payloads) = initial.payloads {
+                self.counters.bytes_uploaded +=
+                    payloads.mirror.len() as u64 * registered.payload as u64;
+                self.counters.payloads_written += payloads.mirror.len() as u64;
+                #[cfg(debug_assertions)]
+                {
+                    self.counters.payloads_live += payloads.mirror.len() as u64;
+                }
+                store.payloads = payloads;
             }
-            store.payloads = *payloads;
+            if let Some(spatial) = initial.spatial {
+                spatial.install(self, &mut store);
+                store.seams = Some(spatial);
+            }
         }
         self.arrival |= registered.arrival;
         store.track_poses = registered.wants_poses;
-        store.pose_order = registered.pose_order;
+        store.has_pose_order = registered.pose_order.is_some();
         #[cfg(target_arch = "wasm32")]
         let mut shader = Shader::assemble(name, &registered.shader);
         if let Some(time) = registered.time {
@@ -656,6 +666,9 @@ impl Renderer {
             self.fault(RenderFault::StalePose),
             self.fault(RenderFault::PoseRunSlotBySlot),
         );
+        if let Some(hooks) = self.culling {
+            (hooks.sync)(self);
+        }
         self.last_sync = self.counters.bytes_uploaded - before.bytes_uploaded;
         // A record removed marks no byte of its own and still changes the picture.
         if world != before || self.counters != views {
@@ -685,7 +698,8 @@ impl Renderer {
         if self.fault(RenderFault::ProbeEveryMover) {
             self.moved_entities.push(slot);
         }
-        self.state.notify(
+        (self.notify_pose)(
+            &self.state,
             (slot, equal),
             pose,
             &mut self.slots,
@@ -703,67 +717,6 @@ impl Renderer {
         }
         self.write_pose(index, pose, breaks);
         self.counters.poses_written += 1;
-    }
-
-    fn write_present_run(&mut self, start: u32, values: &[WorldPose], breaks: bool) {
-        let (at, len, faults) = (start as usize, values.len(), self.faults);
-        let notify = self.state.sub_count > 0
-            && (at < self.state.world_sub.len() || at < self.state.extra[0].len());
-        if notify && self.state.logical[0].len() < at + len {
-            self.state.logical[0].resize(at + len, Pose::IDENTITY);
-        }
-        let (state, slots, counters) = (&mut self.state, &mut self.slots, &mut self.counters);
-        #[cfg(debug_assertions)]
-        let repeat_first = faults & (1 << RenderFault::PoseRunRepeatsFirst as u32) != 0;
-        let marked = self
-            .poses
-            .write_entity_run(start, len as u32, breaks, |dst| {
-                let poses = values.iter().map(|value| {
-                    #[cfg(debug_assertions)]
-                    let value = if repeat_first { &values[0] } else { value };
-                    &value.0
-                });
-                let mut notify_slot = |k: usize, pose: &Pose| {
-                    let slot = (at + k) as u32;
-                    if state.used(slot) {
-                        let equal = state.logical[0][at + k] == *pose;
-                        if breaks || !equal {
-                            state.notify((slot, equal), pose, slots, counters, faults);
-                        }
-                        state.logical[0][at + k] = *pose;
-                        if cfg!(debug_assertions) {
-                            counters.logical_pose_writes += 1;
-                        }
-                    }
-                };
-                #[cfg(target_arch = "wasm32")]
-                {
-                    crate::poses::encode_run(values, dst);
-                    #[cfg(debug_assertions)]
-                    if repeat_first {
-                        dst.as_chunks_mut::<{ crate::poses::POSE_BYTES }>()
-                            .0
-                            .fill(crate::poses::encode(&values[0].0));
-                    }
-                    if notify {
-                        for (k, pose) in poses.enumerate() {
-                            notify_slot(k, pose);
-                        }
-                    }
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                for (k, (pose, out)) in poses
-                    .zip(dst.chunks_exact_mut(crate::poses::POSE_BYTES))
-                    .enumerate()
-                {
-                    if notify {
-                        notify_slot(k, pose);
-                    }
-                    *out.first_chunk_mut().unwrap() = crate::poses::encode(pose);
-                }
-            });
-        self.counters.bytes_uploaded += marked;
-        self.counters.poses_written += len as u64;
     }
 
     // The marked-page loop keeps break-only reads out of its instruction path.
@@ -882,7 +835,7 @@ impl Renderer {
         let to_end = self.fault(RenderFault::OrderToItsEnd);
         let state = &self.state;
         for slot in &mut self.slots {
-            let (bytes, writes) = slot.store.reorder(scope, |pose| state.get(pose), to_end);
+            let (bytes, writes) = (slot.store.edits.reorder)(slot, scope, state, to_end);
             self.counters.bytes_uploaded += bytes;
             self.counters.records_written += writes;
             #[cfg(debug_assertions)]
@@ -1027,12 +980,8 @@ impl Renderer {
                 shared: &mut shared,
             };
             slot.producer.sync(&changes, &mut records);
-            self.state.update(
-                producer,
-                &mut slot.store,
-                &self.poses.entities,
-                &mut self.counters,
-            );
+            self.state
+                .update(producer, &mut slot.store, &self.poses, &mut self.counters);
         }
         if !self.fault(RenderFault::SharedAsleep) {
             if !shared.is_empty() && self.fault(RenderFault::OverlayWakesAll) {
@@ -1190,12 +1139,8 @@ impl Renderer {
             for key in slot.store.keys(Some(view)) {
                 slot.store.remove(&key, &mut self.poses.instances, false);
             }
-            self.state.update(
-                producer,
-                &mut slot.store,
-                &self.poses.entities,
-                &mut self.counters,
-            );
+            self.state
+                .update(producer, &mut slot.store, &self.poses, &mut self.counters);
             slot.store.pending.erase(ScopeKey(Some(view)));
         }
         self.counters.bytes_uploaded += self.poses.finish(false, false);
@@ -1301,6 +1246,8 @@ fn break_search(breaks: &[u32], index: u32, linear: bool) -> (bool, u64) {
 #[path = "../tests/unit/counted_membership.rs"]
 mod counted_membership;
 
+type NotifyPose = fn(&PoseMap, (u32, bool), &Pose, &mut [Slot], &mut RenderCounters, u128);
+
 type PoseUser = (usize, Scope, Owner, PoseUse, u32);
 /// Logical poses and subscriptions kept separate from upload-buffer rotation.
 /// A single world-scope pose-ordered record sits inline in `world_sub`.
@@ -1331,7 +1278,7 @@ impl PoseMap {
     }
 
     #[inline]
-    fn notify(
+    pub(crate) fn notify<const SPATIAL: bool>(
         &self,
         (slot, equal): (u32, bool),
         pose: &Pose,
@@ -1359,7 +1306,8 @@ impl PoseMap {
                 c.producer_pose_probes += 1;
                 c.producer_pose_visits += 1 + u64::from(scan) * s[p].store.drawn(sc).count() as u64;
             }
-            s[p].store.moved(sc, r, pose, eager);
+            let rule = s[p].registered.pose_order.filter(|_| eager);
+            s[p].store.moved(sc, r, pose, rule);
         };
         let (range, idx) = ((slot >> 31) as usize, (slot & 0x7fff_ffff) as usize);
         if range == 0 && idx < self.world_sub.len() && self.world_sub[idx].2 != 0 {
@@ -1367,6 +1315,17 @@ impl PoseMap {
             fire(slots, counters, p as usize, None, r);
         }
         for (p, scope, owner, rec, _) in self.extra[range].get(idx).into_iter().flatten() {
+            if SPATIAL {
+                if let PoseUse::Bound(index) = rec {
+                    slots[*p]
+                        .store
+                        .seams
+                        .as_mut()
+                        .unwrap()
+                        .moved_bound(*index, pose);
+                    continue;
+                }
+            }
             if let PoseUse::Order(r) = rec {
                 fire(slots, counters, *p, *scope, *r);
             } else {
@@ -1390,13 +1349,13 @@ impl PoseMap {
         &mut self,
         producer: usize,
         store: &mut Store,
-        entities: &crate::poses::Generations,
+        poses: &Poses,
         counters: &mut RenderCounters,
     ) {
         for (scope, owner, pose, record, added) in store.owner_changes.drain(..) {
             let (r, i) = ((pose >> 31) as usize, (pose & 0x7fff_ffff) as usize);
-            if r == 0 && added && !self.used(pose) {
-                self.set(pose, entities.latest(pose));
+            if added && !self.used(pose) {
+                self.set(pose, poses.latest(pose));
                 if cfg!(debug_assertions) {
                     counters.logical_pose_writes += 1;
                 }

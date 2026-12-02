@@ -13,6 +13,7 @@ pub(super) struct Inputs {
     groups: HashMap<u32, Vec<Binding>>,
     pipelines: HashMap<u32, (usize, Cull, FrontFace)>,
     lit: bool,
+    field: bool,
     views: HashMap<u32, u32>,
     pub depth: Option<u32>,
 }
@@ -22,6 +23,13 @@ impl Inputs {
         Self {
             lit,
             ..Self::default()
+        }
+    }
+
+    pub fn field() -> Self {
+        Self {
+            field: true,
+            ..Self::new(true)
         }
     }
 
@@ -66,6 +74,8 @@ impl Inputs {
     }
 
     pub fn observe(&mut self, tick: u64, frame: &Frame) {
+        let mut pass = 0;
+        let mut camera_seen = false;
         let mut core = None;
         let mut own = None;
         let mut pipeline = None;
@@ -104,7 +114,27 @@ impl Inputs {
                 Command::SetIndexBuffer(h, IndexFormat::Uint32, offset, _) => {
                     index = Some((h.index, *offset as usize))
                 }
-                Command::DrawIndexed(indices, base, instances) if snapshot(tick) => {
+                Command::BeginRenderPass(_) => pass += 1,
+                Command::DrawIndexed(..)
+                    if self.field && pass == 4 && !camera_seen && tick >= 100 =>
+                {
+                    let group = core.expect("pine camera draw");
+                    let uniforms = self.binding(group, 0);
+                    let matrix = std::array::from_fn(|k| f32::from_bits(word(uniforms, k)));
+                    crate::frame::paired::field_projection(tick, matrix, true);
+                    if tick == 100 || snapshot(tick) {
+                        let poses = self.binding(group, 2);
+                        for i in 0..crate::frame::field::TREES as usize {
+                            pose(
+                                tick,
+                                i as u32,
+                                std::array::from_fn(|k| f32::from_bits(word(poses, i * 10 + k))),
+                            );
+                        }
+                    }
+                    camera_seen = true;
+                }
+                Command::DrawIndexed(indices, base, instances) if !self.field && snapshot(tick) => {
                     let core = core.unwrap();
                     let poses = self.binding(core, 2);
                     let records = self.binding(core, 3);
