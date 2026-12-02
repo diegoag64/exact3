@@ -475,6 +475,7 @@ fn routes_tabs_script_cost() {
         "route-kept.js",
         "route_kept.rs",
         "route_moves.rs",
+        "route_fragments.rs",
         "route-dev.js",
         "route-links.js",
         "route-href.js",

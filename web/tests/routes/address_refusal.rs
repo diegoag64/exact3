@@ -1,5 +1,4 @@
 use exact_static_web::{build, Build};
-use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
 
 const REFUSAL: &str = "web.credential-in-address";
@@ -309,38 +308,58 @@ fn seeded_record_slot_is_carried_whole() {
     refuses("record", &form(true), &["next"], "Credential");
 }
 
-fn publication_digest(root: &Path, path: &Path, hash: &mut Sha256) {
-    let mut children = fs::read_dir(path)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect::<Vec<_>>();
-    children.sort();
-    for child in children {
-        if child.is_dir() {
-            publication_digest(root, &child, hash);
-        } else {
-            let bytes = fs::read(&child).unwrap();
-            hash.update(
-                child
-                    .strip_prefix(root)
-                    .unwrap()
-                    .as_os_str()
-                    .as_encoded_bytes(),
-            );
-            hash.update((bytes.len() as u64).to_le_bytes());
-            hash.update(bytes);
+/// Each failure of an ordinary case: a finding, a document whose admission verdict is not
+/// `class`, and an admitted document that does not record early input in the page (`r._log=[]`)
+/// and deliver it at activation (`function drain(`), or one outside admission that does.
+fn verdict_failures(
+    name: &str,
+    class: &str,
+    built: &exact_op::Envelope,
+    out: &Path,
+) -> Vec<String> {
+    let mut failures = Vec::new();
+    if built.exit_code != 0 || !built.findings.is_empty() {
+        failures.push(format!(
+            "{name}: exit {}, {:?}",
+            built.exit_code, built.findings
+        ));
+    }
+    let documents = built.result["control_needs"].as_object();
+    for (file, needs) in documents.into_iter().flatten() {
+        let verdict = &needs["early_input"];
+        if verdict["class"] != class {
+            failures.push(format!("{name}/{file}: verdict {verdict} is not {class}"));
+        }
+        let admitted = verdict.get("awaited").is_none();
+        let html = fs::read_to_string(out.join(file)).unwrap();
+        for part in ["r._log=[]", "function drain("] {
+            if html.contains(part) != admitted {
+                failures.push(format!(
+                    "{name}/{file}: admitted {admitted}, carries `{part}` {}",
+                    !admitted
+                ));
+            }
         }
     }
+    if documents.is_none_or(|documents| documents.is_empty()) {
+        failures.push(format!("{name}: no document has an admission verdict"));
+    }
+    failures
 }
 
 #[test]
 fn ordinary_addresses_publish() {
-    // These admitted publications capture draft values before submit and bind their delivery at activation.
+    // Each case publishes without a finding. Only `body` is admitted to ordered early input
+    // (`editors`): its press sends a request, and the reply's action, not the press, moves the
+    // route. In every other case a press moves the route, so the route around the field reads
+    // state a replay changes (`dependent-presence`); in `unknown-autocomplete` the field's
+    // autocomplete reads the state its toggle changes, the clause checked first
+    // (`dependent-attribute`). The browser rows of `web/tests/adoption/` drive admitted pages.
     let constant = r#"    nav = push(nav, "/items/ordinary")"#;
     let cases = [
         (
             "comparison",
-            ["17b91fa4ccc6dcf41a3b415690b481e9682f9b92d10f72de4d68d09a7b2a852f", "2747ad22f810df23437b2aff5d255ac25ccb6671e8173100660b61927d3cb711"],
+            "dependent-presence",
             route(
                 "  state confirm = \"\"\n",
                 "    draft = value",
@@ -350,7 +369,7 @@ fn ordinary_addresses_publish() {
         ),
         (
             "count",
-            ["17753a90e69e6c3821044f459a253c63c69ce44d3d03f88d782a6050b69326fa", "75b4f906cbdba09c834798493bf977b673993976f473963b426ff5f51ffdc366"],
+            "dependent-presence",
             route(
                 "  derive valid = draft.length >= 8\n",
                 "    draft = value",
@@ -359,15 +378,16 @@ fn ordinary_addresses_publish() {
             ),
         ),
         // Both mutation doors check the live mount and return the original reply verdict.
-        ("body",
-            ["eb980224eb787f10d17e484d45e6266690a0a80733aed14c8cedffcdedb3abc3", "ec572d56b6e96c1ed537a08674f286f9011e941d5c2c46d9e727f5458d6568b1"], mutation("https://requests.example/write")),
-        ("off",
-            ["15f82ec12dc8836a656c41301145fd5998aa7210783a6625094186610b2b7a9c", "5f18c4a869253a48aca633650fb5b2b7720ddd1b5fb542d1ad6708cb6075abbb"], field(QUERY, r#"autocomplete="off""#)),
-        ("amount",
-            ["17534de3055716a56372f82f096701a1320d05112671e6f105b3cea400b10b2c", "acfa6927a182581b94e3e0a399de5429b2421cd3753aa2d4c94008fda933cc53"], field(QUERY, r#"autocomplete="transaction-amount""#)),
+        ("body", "editors", mutation("https://requests.example/write")),
+        ("off", "dependent-presence", field(QUERY, r#"autocomplete="off""#)),
+        (
+            "amount",
+            "dependent-presence",
+            field(QUERY, r#"autocomplete="transaction-amount""#),
+        ),
         (
             "unknown-autocomplete",
-            ["7186fc54e5e823e96ad0f8a25433cd1358d8186b352e0290614be91a978f473a", "13254cd949ed4470250520506c954a0a6060e36f0b3a9df7303e6b6bb3e93754"],
+            "dependent-attribute",
             route(
                 "  state kind = \"name\"\n  action toggle\n    kind = kind == \"name\" ? \"email\" : \"name\"\n",
                 "    draft = value",
@@ -378,25 +398,64 @@ fn ordinary_addresses_publish() {
                 ),
             ),
         ),
-        ("separate-fields",
-            ["9e4e94eb08f081b0cc5996b082df98fefa7404548b6e6fc9ad50c3acc49b6db9", "f67416693042e8c0350ce10fcd29a69c87d8b51a6c5c9fc4bdf00a2c63105d81"], form(false)),
+        ("separate-fields", "dependent-presence", form(false)),
     ];
-    let mut changed = Vec::new();
-    for (name, expected, source) in cases {
+    let mut failures = Vec::new();
+    for (name, class, source) in cases {
         publication(&source, |built, out, development| {
-            assert_eq!(built.exit_code, 0, "{name}: {:?}", built.findings);
-            let mut hash = Sha256::new();
-            publication_digest(out, out, &mut hash);
-            let actual = format!("{:x}", hash.finalize());
-            let recorded = expected[usize::from(development)];
-            if actual != recorded {
-                changed.push(format!(
-                    "{name}/{development} {actual} differs from {recorded}"
-                ));
-            }
+            failures.extend(verdict_failures(
+                &format!("{name}/{development}"),
+                class,
+                built,
+                out,
+            ));
         });
     }
-    assert!(changed.is_empty(), "{}", changed.join("\n"));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn seeded_ordinary_publication_checks() {
+    // A bound field without a reader publishes with a warning.
+    let constant = r#"    nav = push(nav, "/items/ordinary")"#;
+    let unread = route(
+        "",
+        "    draft = value",
+        constant,
+        r#"      input value=draft aria-label="Note""#,
+    );
+    publication(&unread, |built, out, _| {
+        assert_eq!(built.exit_code, 0);
+        let failures = verdict_failures("finding", "foreign-writer", built, out);
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(failures[0].contains("web.control-readonly"), "{failures:?}");
+    });
+    publication(
+        &mutation("https://requests.example/write"),
+        |built, out, _| {
+            assert_eq!(
+                verdict_failures("body", "editors", built, out),
+                Vec::<String>::new()
+            );
+            let swapped = verdict_failures("swapped", "dependent-presence", built, out);
+            assert_eq!(swapped.len(), 3, "{swapped:?}");
+            assert!(
+                swapped
+                    .iter()
+                    .all(|f| f.contains("is not dependent-presence")),
+                "{swapped:?}"
+            );
+            let page = out.join("index.html");
+            let html = fs::read_to_string(&page).unwrap();
+            assert_eq!(html.matches("r._log=[]").count(), 1);
+            fs::write(&page, html.replace("r._log=[]", "r._log=null")).unwrap();
+            let unrecorded = verdict_failures("unrecorded", "editors", built, out);
+            assert_eq!(
+                unrecorded,
+                ["unrecorded/index.html: admitted true, carries `r._log=[]` false"]
+            );
+        },
+    );
 }
 
 #[test]
