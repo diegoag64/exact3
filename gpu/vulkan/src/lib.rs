@@ -2,6 +2,22 @@
 #![cfg(any(target_os = "linux", target_os = "android", target_os = "windows"))]
 #![deny(unsafe_code, unsafe_op_in_unsafe_fn)]
 
+/// Under test, the native call that follows in its block is counted by its kind and, where
+/// the frame reading asks, timed (`tests/support/laps.rs`). Outside a test it is nothing.
+macro_rules! native {
+    ($cx:expr, $call:ident) => {
+        #[cfg(test)]
+        let _native = $cx.laps.native(crate::laps::Call::$call);
+    };
+}
+/// Under test, the phase of a frame that ends here, for the same reading.
+macro_rules! lap {
+    ($cx:expr, $phase:ident) => {
+        #[cfg(test)]
+        $cx.laps.lap(crate::laps::Phase::$phase);
+    };
+}
+
 mod cache;
 mod convert;
 mod encode;
@@ -476,11 +492,13 @@ impl VulkanDevice {
             )
         };
         self.settle();
+        lap!(self.cx, Completion);
         if self.loss.is_none() && self.flight.len() == 3 {
             match self.wait_oldest() {
                 Ok(()) => self.settle(),
                 Err(reason) => self.mark_lost(reason),
             }
+            lap!(self.cx, Wait);
         }
         self.surface_live().map_err(unavailable)?;
         if self.flight.len() == 3 {
@@ -497,6 +515,10 @@ impl VulkanDevice {
         } else {
             self.acquire_surfaces(frame).map_err(|r| (r, false))?
         };
+        #[cfg(test)]
+        if !self.surfaces.is_empty() {
+            self.cx.laps.lap(laps::Phase::Acquire);
+        }
         if !batch.skipped.is_empty() && batch.pictures.is_empty() && !encode::has_work(frame, false)
         {
             return Ok(batch);
@@ -528,6 +550,7 @@ impl VulkanDevice {
         } = recording;
         let hazards = access.changes;
         let ended = recorded.and_then(|()| self.cx.end(&encoder).map_err(|e| (0, e.into())));
+        lap!(self.cx, End);
         if let Err((index, e)) = ended {
             #[cfg(all(test, feature = "surface-tests"))]
             if self.cx.trace.borrow().seed == trace::Seed::ForgetCredit {
@@ -562,6 +585,7 @@ impl VulkanDevice {
                 return Err((self.stopped(0, e.into()), false));
             }
         }
+        lap!(self.cx, Submit);
         self.counters.queue_submissions(1);
         self.counters.completion_signals(1);
         self.serial = serial;
@@ -578,7 +602,15 @@ impl VulkanDevice {
             _unaccepted_passes: None,
             transfers,
         });
+        #[cfg(test)]
+        if !self.surfaces.is_empty() {
+            self.cx.laps.lap(laps::Phase::Commit);
+        }
         self.present(&mut batch);
+        #[cfg(test)]
+        if !self.surfaces.is_empty() {
+            self.cx.laps.lap(laps::Phase::Present);
+        }
         Ok(batch)
     }
 
@@ -587,6 +619,7 @@ impl VulkanDevice {
     fn run(&mut self, id: SubmissionId, frame: &Frame) -> Result<(), Refusal> {
         self.heed();
         let changes = self.check(frame)?;
+        lap!(self.cx, Check);
         #[cfg(debug_assertions)]
         {
             self.counters.validation_entries += changes.entries_visited();
@@ -611,6 +644,7 @@ impl VulkanDevice {
                 return Ok(());
             }
         };
+        lap!(self.cx, Stage);
         let mut batch = present::Presentation::default();
         if encode::has_work(frame, true) {
             match self.submit_work(id, frame, &staged, &mut pass_delta) {
@@ -713,13 +747,17 @@ impl Device for VulkanDevice {
     }
 
     fn submit(&mut self, submission: SubmissionId, frame: &Frame) {
+        #[cfg(test)]
+        self.cx.laps.mark();
         if let Err(refusal) = self.run(submission, frame) {
             self.reply(submission, ReplyBody::Refused(refusal));
         }
+        lap!(self.cx, Commit);
     }
 
     fn poll(&mut self) -> Vec<Reply> {
         self.settle();
+        lap!(self.cx, Poll);
         std::mem::take(&mut self.replies)
     }
 }
@@ -730,6 +768,9 @@ use ffi::model;
 #[doc(hidden)]
 #[path = "../tests/support/host_window.rs"]
 pub mod host_window;
+#[cfg(test)]
+#[path = "../tests/support/laps.rs"]
+mod laps;
 #[cfg(test)]
 #[path = "../tests/support/profile_tests.rs"]
 mod profile_tests;

@@ -12,6 +12,7 @@ pub(super) fn pass(
     passes: &mut legacy::Passes<'_>,
     count: &mut Counters,
 ) -> Result<usize, ffi::Error> {
+    lap!(encoder.cx, Record);
     let view = desc
         .colors
         .first()
@@ -186,6 +187,7 @@ pub(super) fn pass(
     }
     access.flush(encoder, count);
     let area = rect(0, 0, size.width, size.height);
+    lap!(encoder.cx, Scopes);
     if legacy {
         passes.begin(
             encoder,
@@ -217,11 +219,14 @@ pub(super) fn pass(
         1.,
     ));
     encoder.scissor(area);
+    lap!(encoder.cx, PassBegin);
     let mut state = RenderState::default();
     for c in commands {
         state.command(encoder, r, &groups, c, count);
     }
+    lap!(encoder.cx, Commands);
     encoder.end_pass();
+    lap!(encoder.cx, PassEnd);
     for color in &desc.colors {
         let view = r.view(color.view.index);
         access.stored(
@@ -365,10 +370,12 @@ impl RenderState {
                 // marked, and is read only under a layout that marks them all.
                 let all = self.layout.replace(layout) != Some(layout);
                 #[cfg(test)]
-                crate::model::sampling((0..pipeline.groups).map(|slot| {
-                    let (group, ..) = self.groups.get(slot).expect("validated group");
-                    groups[&group].as_ref()
-                }));
+                if !encoder.cx.laps.product.get() {
+                    crate::model::sampling((0..pipeline.groups).map(|slot| {
+                        let (group, ..) = self.groups.get(slot).expect("validated group");
+                        groups[&group].as_ref()
+                    }));
+                }
                 if all || self.unbound_groups {
                     for slot in 0..pipeline.groups {
                         let (group, set, unbound) = self.groups.get(slot).expect("validated group");

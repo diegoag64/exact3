@@ -467,6 +467,62 @@ Which of the two spans the cold-launch bar means is not decided. The bar as writ
 
 **The Pixel 5's wait.** On the Pixel 5 the 2,000-draw frame is off the processor 327 to 333 µs of every frame, with an elapsed time of 1,403 to 1,406 µs whose minimum is 1,400.2, where the A069P shows 32 to 37 µs and the reference 7.6 to 8.7 µs on both. Neither completion path waits for a frame: `poll` asks the oldest submission's fence or the timeline's counter with no timeout. The one wait is the rule of §9, in `submit`, on both paths: a fourth frame waits for the oldest of three in flight, by its fence on the legacy path and by the timeline on the core path. On the Pixel 5 the GPU takes 1,405 µs for the frame and recording it takes 1,076 µs, so three frames are always in flight and every submission waits the difference. On the A069P the GPU keeps ahead of the recording (601 µs elapsed against 571 µs of CPU). The reference does not wait because it queues without bound inside a block of 100 submissions (its `poll` never waits and its `submit` only queues): if its frame costs the GPU the same 1,405 µs, at 1,187 µs of CPU it ends a block about 22 ms behind the GPU, and the block's drain, which is outside the timed interval, takes that up. The wait is the back-pressure §9 asks for, the same on both completion paths, and is not repaired. A phone pass confirms it on the Pixel 5 by two readings: the drain after each of the reference's blocks (it should take about 100 times the difference between the GPU's frame time and the reference's CPU time, some 22 ms), and this executor's elapsed time with half the draws (it should follow the GPU's time down, with the time off the processor still the difference).
 
+**Where the 2,000-draw frame's time goes.** `corpus::probe::frame::probe_frame_phases` reads it, in the release test executable, over the blocks of the frame rows (200 frames discarded, then 24 rounds of drained 100-frame blocks): each round is this executor with its record off (`unsplit`), with it on (`split`) and the reference. On, a device's test record (`tests/support/laps.rs`) takes a lap at the end of each phase of a frame, which gives the phase the thread's CPU and elapsed time since the lap before, counts every native call by its kind, and times one call in 64 of a kind by the elapsed clock, less the empty bracket it prints. `EXACT_VULKAN_FRAME=<draws>[,<process>]` names the frame; `EXACT_VULKAN_PROFILE` restricts the device as in every test, so the legacy path is read on the software driver, though its times are that driver's. The reading's device makes the one check of a draw a product makes: the tests' second, whole check of each draw and their per-draw model check are off for it, and with them off the test build's frame reads within a block's spread of the frame rows' (765.5 µs of CPU from `reading cpu`, 736.8 and 805.8 µs unsplit here). `the_phases_hold_the_frame_s_time_and_its_native_calls` holds a block's record to the frame on any driver (each kind's count, the phases' sum within 5 % under the frame and never over it, each timed call inside its phase) and four seeds are refused: a kind left uncounted, a second submission a frame, a lap not taken after the wait, and a phase given no time.
+
+On the Linux software driver, one process under the unrestricted profile and one under the `adreno620` model (render passes, first-generation barriers and copies, fences), microseconds a frame by the median of 24 blocks, CPU then elapsed:
+
+| Phase | Newest profile | `adreno620` |
+| --- | --- | --- |
+| Check the commands against the table and the device | 418.7, 419.0 | 417.8, 418.2 |
+| Make the objects the frame creates (none) | 13.0, 12.8 | 13.0, 12.7 |
+| Read completion before recording | 13.9, 62.5 | 2.6, 2.6 |
+| Wait for the oldest of three frames in flight | 108.1, 1900.5 | 191.2, 1895.0 |
+| Begin the command buffer and record up to the pass | 2.7, 2.5 | 2.7, 2.5 |
+| Pass: attachments, buffer scopes and barriers | 72.4, 72.5 | 75.1, 75.3 |
+| Pass: begin, viewport and scissor | 2.6, 2.5 | 5.2, 5.1 |
+| Pass: its binds and draws | 111.5, 111.6 | 112.6, 112.7 |
+| Pass: end | 2.2, 2.1 | 2.9, 2.7 |
+| End the command buffer | 3.2, 3.2 | 3.1, 3.0 |
+| Submit to the queue | 3.5, 3.6 | 3.5, 3.5 |
+| Commit the tables and enqueue the replies | 20.0, 20.1 | 20.1, 20.2 |
+| Poll: read completion and release finished frames | 13.8, 63.1 | 2.6, 2.5 |
+| The phases summed | 789.4, 2668.9 | 799.8, 2497.8 |
+| The frame, record on | 793.1, 2674.4 | 803.5, 2503.1 |
+| The frame, record off | 805.8, 3018.3 | 736.8, 2934.1 |
+| The reference | 973.9, 3415.0 | 943.7, 3037.7 |
+
+The phases sum to 0.995 to 0.997 of the split frame's CPU in every block. The record's own cost is 13 laps a frame at 1.82 µs of CPU each on this host (a lap reads the thread's CPU clock, a system call), 23.7 µs or 3.0 % of the frame, about 32 timed brackets of 59 ns and 2,018 counts; a phase of 2 to 3 µs above is mostly its lap. By block medians the split frame read 0.98 and 1.09 of the unsplit one in the two readings, on a shared host whose blocks range from 537 to 937 µs, so the medians of unlike blocks differ by more than the record costs, and the `lap` row is the cost to trust.
+
+Native calls a frame, with the elapsed time of one where it matters:
+
+| Call | Newest profile | `adreno620` |
+| --- | --- | --- |
+| `vkAllocateCommandBuffers`, `vkBeginCommandBuffer`, `vkEndCommandBuffer`, `vkQueueSubmit` | 1 each (submit 1.4 µs) | 1 each (submit 1.0 µs) |
+| Barrier | 1 `vkCmdPipelineBarrier2` | 2 `vkCmdPipelineBarrier` |
+| Pass begin and end | `vkCmdBeginRendering` (0.27 µs), `vkCmdEndRendering` | `vkCmdBeginRenderPass` (1.68 µs), `vkCmdEndRenderPass` |
+| `vkCmdSetViewport`, `vkCmdSetScissor`, `vkCmdBindPipeline`, `vkCmdBindDescriptorSets` | 1 each | 1 each |
+| Vertex buffers | 2 `vkCmdBindVertexBuffers2` | 2 `vkCmdBindVertexBuffers` |
+| `vkCmdDraw` | 2,000 (30.5 ns each, 61.0 µs) | 2,000 (25.0 ns each, 50.1 µs) |
+| `vkResetFences` | 0 | 1 (0.83 µs) |
+| Completion read, no timeout | 3.93 `vkWaitSemaphores` (59.2 µs each) | 3.93 `vkWaitForFences` (0.53 µs each) |
+| Wait for the oldest, one-second bound | 0.97 `vkWaitSemaphores` (1,716 µs each) | 0.97 `vkWaitForFences` (1,770 µs each) |
+| `vkFreeCommandBuffers` | 0.97 (129 µs each) | 0.97 (152 µs each) |
+
+A draw is one native call on both paths, and the frame's 2,000 `SetBindGroup` commands make one `vkCmdBindDescriptorSets`. A frame of the legacy path makes two calls more than the newest: a second barrier call, because the frame's one batch of barriers is lowered by stage pair, and `vkResetFences`; its other differences are a call of another name in the same place (the pass's begin and end, the vertex binding, the completion read and wait), and neither path copies anything. Inside the pass's commands the native calls take 62.1 and 50.6 µs and the executor's own work 49.5 and 62.1 µs.
+
+**The wait, named.** It is `submit`'s wait for the oldest of three frames in flight (LLP 1187 §9), `vkWaitForFences` on the legacy path and `vkWaitSemaphores` on the core path, each with the one-second bound: 0.97 calls a frame here, 1,895 of the legacy frame's 2,498 µs and all of its time off the processor (1,748.6 µs of 1,748.3). It is the executor's and not the reading's: a block reads its clocks around `submit` and `poll` alone, with the same code for both executors, and the drain's wait is outside it (7.8 to 8.1 ms after this executor's blocks here and 3.1 to 3.3 ms after the reference's). So the record's elapsed number is the executor's, and nothing in the reading is to be repaired. On this driver the reference is off the processor too (2,064 to 2,445 µs a frame), so the software driver does not show the Pixel 5's difference between the two; it shows which row holds this executor's waiting. The Pixel 5's 333 µs is this row if the phone's `frame` sitting reads about one wait a frame there, and if the row follows the GPU's time down in the 1,000-draw process. Two other rows wait on this driver and may on a phone: the core path's completion read blocks about 49 µs a call here, where the fence's does not, and the wait's phase holds 108 to 191 µs of CPU, most of it the `vkFreeCommandBuffers` of the frame that finished.
+
+**Candidates, read from the counts; none is made.** A change to the recording path needs its own reading on the phone before and after.
+
+| Candidate | Calls saved a frame on this fixture | The reference (wgpu-core and wgpu-hal 30.0.2) |
+| --- | --- | --- |
+| A bind repeated with the same handle, a dynamic state set again, a constant rewritten | none: the recording already makes 1 set bind for 2,000 `SetBindGroup` commands (1,999 skipped), 1 pipeline bind, 2 vertex binds, 1 viewport and 1 scissor, and no blend constant | drops a `set_bind_group` of the group its slot holds, and a pipeline set again, before it is recorded (`set_and_check_redundant`, `command/render.rs`) |
+| Read completion once where nothing was submitted between two reads: the read as `submit` begins follows the last frame's `poll`, and the read after the wait asks of the serial the wait returned | up to 2 of the 3.93 reads | reads each active fence's status in `maintain`, and waits in no submission |
+| Keep three command buffers and reset them, in place of an allocation and a free a frame | 2 (`vkAllocateCommandBuffers`, `vkFreeCommandBuffers`), for one reset | allocates 16 at a time and returns them to a free list through `vkResetCommandPool` (`vulkan/command.rs`) |
+| Check a run of draws with equal state once: 1,999 of the 2,000 `SetBindGroup` commands set the group their slot holds, and each draw is still visited by the check, the pass's scope walk, the recording and the replies | no native call; the check is 418 µs of the frame's 789 µs of CPU here, 209 ns a draw, and the scope walk 72 µs | not read in its source here |
+
+The last row is where the CPU bar's 6 % would come from if the phone's table has the software driver's shape, which only the phone's sitting says: the native draws are 50 to 61 µs here and may be most of the frame there.
+
 The A069P's other readings. A row is marked with the reading that took it, and an unmarked row is the first reading's:
 
 | Subject | Reading |
@@ -515,6 +571,7 @@ export EXACT_SPIRV_VAL=/path/to/spirv-val
 gpu/vulkan/android-reading corpus
 gpu/vulkan/android-reading bars
 gpu/vulkan/android-reading launch
+gpu/vulkan/android-reading frame
 gpu/vulkan/android-reading buffers
 ```
 
@@ -614,6 +671,8 @@ What the reference's source shows it does before its first render pipeline that 
 - It makes each set layout as `layout` does, and at device creation an empty set layout, a 512 KiB zero buffer and a small uniform buffer, none of which touches a shader. No word is added for those.
 
 Each phone has read every word in three sittings (Four sittings of each phone, above). On the software driver every word runs and changes nothing but what it says: `corpus::probe::threads::a_word_changes_only_what_it_says` holds each word, and all of them, to the shipped launch's replies, pixels and cache report (24 made, as shipped), to the 48 modules `modules` makes afresh for 24 pipelines of two stages and none without it, to the 2 set layouts `layout` makes unqueried and none without it, and to one warming call for each warmed thread, before any of the frame's on that thread, with 24 pipelines left on the device: 8 as shipped and under `warm` alone, 1 under `inline,warm`, 5 under `4,kept,warm`, 9 under `8,kept,warm`, and none under any other thread word. Six seeds are refused: a launch from its registered modules, one with queried layouts, a cold asking thread, cold kept threads, a device opened cold as the shipped one, and `modules` with a pipeline off the asking thread. There, in the development build over three rounds, `p0` reads 0.589 to 0.746 ms unwarmed, 0.576 to 0.782 under `modules`, 0.568 to 0.584 under `layout`, 0.410 to 0.546 under `warm` and 0.424 to 0.599 under all three; the reference's first pipeline 1.587 to 2.127 ms and its second 1.083 to 1.424, and this executor's 0.548 to 0.686 and 0.299 to 0.395; and the launch fixture 8.660 to 11.166 ms under `inline`, 8.761 to 9.225 with `modules`, 8.458 to 12.432 with `layout`, 8.246 to 8.501 with `warm`, 4.869 to 5.733 under `8,kept`, 3.850 to 4.571 under `8,kept,warm` and 4.286 to 4.696 under `4,kept,warm`, with 24 pipelines made in all 21 launches. That says each word runs; a phone decides what a first call pays for.
+
+`frame` is the frame reading (Where the 2,000-draw frame's time goes, above), and needs nothing but the script. It builds and carries the release test executable and runs `corpus::probe::frame::probe_frame_phases` in four processes, each after the phone has cooled: the 2,000-draw frame three times (`EXACT_VULKAN_FRAME=2000,0` to `2000,2`) and the 1,000-draw frame once. A process takes the frame rows' blocks three times over, 7,800 frames and 75 drains, and prints its `time`, `cost`, `drain`, `phase`, `native`, `inside` and `bracket` rows: about a quarter of a minute of a phone whose frame takes 1.4 ms, and a sitting about two minutes when no reading waits for it to cool. It runs no test that is dealt a result: the probe is no test of `injected-tests` and no seed, and `android-reading dry` lists its four processes after the launches (`tests/admission.rs`).
 
 `buffers` requires the pinned Rust toolchain’s LLVM tools. It uses a separate coverage build to count calls to the Vulkan command encoder in wgpu-hal. Each of three fresh pairs runs the same setup, one frame of the chosen kind and the same drains, first with zero extra frames and then with 600. Subtracting the control removes the setup, drain and teardown calls. This build supplies no timing samples. On both phones and on the Linux software driver the build and subtraction give the reference three native command buffers for each draw frame, two for each upload or readback frame and none for an empty or shared-presentation frame, where this executor records one for each frame of every kind but the empty one:
 

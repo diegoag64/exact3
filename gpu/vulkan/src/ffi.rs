@@ -253,6 +253,8 @@ pub(super) struct Context {
     pub driver: vk::PhysicalDeviceDriverProperties<'static>,
     #[cfg(any(test, feature = "surface-tests"))]
     pub trace: Rc<RefCell<crate::trace::Trace>>,
+    #[cfg(test)]
+    pub laps: crate::laps::Laps,
     /// What makes the device's pipelines, on this thread and on its kept threads.
     compiler: Arc<Compiler>,
 }
@@ -406,6 +408,8 @@ impl Context {
             driver: a.driver,
             #[cfg(any(test, feature = "surface-tests"))]
             trace: Default::default(),
+            #[cfg(test)]
+            laps: Default::default(),
             compiler: Arc::new(Compiler::new(raw.clone(), vk::PipelineCache::null())),
             raw,
             pool: vk::CommandPool::null(),
@@ -538,13 +542,17 @@ impl Context {
             .command_buffer_count(1);
         // SAFETY: The executor owns this command pool exclusively. The returned command buffer is new.
         unsafe {
-            let cmd = self.raw.allocate_command_buffers(&info)?[0];
+            let cmd = {
+                native!(self, Allocate);
+                self.raw.allocate_command_buffers(&info)?[0]
+            };
             self.count(true);
             let encoder = Encoder {
                 cmd,
                 cx: self.clone(),
             };
             self.inject(Point::Begin)?;
+            native!(self, BeginBuffer);
             self.raw.begin_command_buffer(
                 cmd,
                 &vk::CommandBufferBeginInfo::default()
@@ -557,6 +565,7 @@ impl Context {
     pub fn end(&self, encoder: &Encoder) -> Result<()> {
         #[cfg(test)]
         self.inject(Point::End)?;
+        native!(self, EndBuffer);
         // SAFETY: The encoder is recording outside rendering on this device.
         unsafe { self.raw.end_command_buffer(encoder.cmd) }
     }
@@ -584,10 +593,14 @@ impl Context {
             if self.semaphore == vk::Semaphore::null() {
                 self.inject(Point::ResetFence)
                     .map_err(SubmitError::Before)?;
-                self.raw
-                    .reset_fences(&[slot])
-                    .map_err(SubmitError::Before)?;
+                {
+                    native!(self, ResetFences);
+                    self.raw
+                        .reset_fences(&[slot])
+                        .map_err(SubmitError::Before)?;
+                }
                 self.inject(Point::Submit).map_err(SubmitError::Queue)?;
+                native!(self, Submit);
                 self.raw
                     .queue_submit(self.queue, &[info.signal_semaphores(&signals)], slot)
             } else {
@@ -607,6 +620,7 @@ impl Context {
                     .wait_semaphore_values(&wait_values)
                     .signal_semaphore_values(values);
                 self.inject(Point::Submit).map_err(SubmitError::Queue)?;
+                native!(self, Submit);
                 self.raw.queue_submit(
                     self.queue,
                     &[info
@@ -638,6 +652,7 @@ impl Context {
             return Ok(false);
         }
         // A successful wait establishes host visibility before the readback is copied.
+        native!(self, Status);
         match self.wait_completion(serial, 0) {
             Ok(()) => Ok(true),
             Err(vk::Result::TIMEOUT) => Ok(false),
@@ -653,6 +668,7 @@ impl Context {
             crate::trace::injected();
             return Err(vk::Result::TIMEOUT);
         }
+        native!(self, Wait);
         self.wait_completion(serial, timeout)
     }
 
@@ -1139,6 +1155,7 @@ pub(super) struct Encoder {
 
 impl Drop for Encoder {
     fn drop(&mut self) {
+        native!(self.cx, Free);
         // SAFETY: Unsubmitted encoders or completed submissions may free their buffer.
         unsafe { self.cx.raw.free_command_buffers(self.cx.pool, &[self.cmd]) };
         self.cx.count(false);
@@ -1241,6 +1258,7 @@ impl Encoder {
         }
         #[cfg(test)]
         let (buffers, images) = &self.cx.trace.borrow_mut().barriers(buffers, images);
+        native!(self.cx, Barrier);
         let info = vk::DependencyInfo::default()
             .buffer_memory_barriers(buffers)
             .image_memory_barriers(images);
@@ -1256,6 +1274,7 @@ impl Encoder {
     }
 
     pub fn zero_buffer(&self, buffer: &Buffer) {
+        native!(self.cx, Clear);
         // SAFETY: The entire buffer is aligned to four bytes and has transfer-destination usage.
         unsafe {
             self.cx
@@ -1266,6 +1285,7 @@ impl Encoder {
 
     pub fn zero_image(&self, image: &Image, range: vk::ImageSubresourceRange) {
         let target = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
+        native!(self.cx, Clear);
         // SAFETY: The range is allocated and tracked as a transfer destination. The aspect determines the clear command.
         unsafe {
             if range.aspect_mask == vk::ImageAspectFlags::DEPTH {
@@ -1293,6 +1313,7 @@ impl Encoder {
         if self.cx.trace.borrow().seed == crate::trace::Seed::ObjectPerPass {
             drop(self.cx.sampler(&vk::SamplerCreateInfo::default()));
         }
+        native!(self.cx, BeginPass);
         // SAFETY: Attachment layouts and hazards were resolved before starting dynamic rendering.
         unsafe {
             if let Some(ext) = &self.cx.extensions.rendering {
@@ -1304,6 +1325,7 @@ impl Encoder {
     }
 
     pub fn start_legacy_pass(&self, info: &vk::RenderPassBeginInfo<'_>) {
+        native!(self.cx, BeginPass);
         // SAFETY: A compatible framebuffer and its attachment views remain live through execution.
         unsafe {
             self.cx
@@ -1313,6 +1335,7 @@ impl Encoder {
     }
 
     pub fn end_pass(&self) {
+        native!(self.cx, EndPass);
         // SAFETY: The validated pass started rendering on this command buffer.
         unsafe {
             if self.cx.profile.rendering == Path::Legacy {
@@ -1326,22 +1349,26 @@ impl Encoder {
     }
 
     pub fn viewport(&self, v: vk::Viewport) {
+        native!(self.cx, Viewport);
         // SAFETY: The viewport was checked against the device limits before encoding.
         unsafe { self.cx.raw.cmd_set_viewport(self.cmd, 0, &[v]) };
     }
 
     pub fn blend_constants(&self, v: [f32; 4]) {
+        native!(self.cx, BlendConstants);
         // SAFETY: The bound pipeline declares blend constants dynamic and each channel was
         // checked finite.
         unsafe { self.cx.raw.cmd_set_blend_constants(self.cmd, &v) };
     }
 
     pub fn scissor(&self, v: vk::Rect2D) {
+        native!(self.cx, Scissor);
         // SAFETY: The rectangle was checked against the active render area before encoding.
         unsafe { self.cx.raw.cmd_set_scissor(self.cmd, 0, &[v]) };
     }
 
     pub fn bind_pipeline(&self, pipeline: vk::Pipeline) {
+        native!(self.cx, BindPipeline);
         // SAFETY: The staged pipeline is live and compatible with this graphics pass.
         unsafe {
             self.cx
@@ -1351,6 +1378,7 @@ impl Encoder {
     }
 
     pub fn bind_set(&self, layout: vk::PipelineLayout, slot: u32, set: vk::DescriptorSet) {
+        native!(self.cx, BindSets);
         // SAFETY: Preflight matched the set with the pipeline layout at this slot.
         unsafe {
             self.cx.raw.cmd_bind_descriptor_sets(
@@ -1365,6 +1393,7 @@ impl Encoder {
     }
 
     pub fn bind_vertex(&self, slot: u32, b: &Buffer, offset: u64, size: u64) {
+        native!(self.cx, BindVertex);
         // SAFETY: Preflight checked the slot and range, and any use of an unsized binding.
         unsafe {
             if self.cx.profile.vertex_binding == Path::Legacy {
@@ -1396,6 +1425,7 @@ impl Encoder {
     pub fn bind_index(&self, b: &Buffer, kind: vk::IndexType, offset: u64, size: u64) {
         #[cfg(test)]
         crate::model::index(kind);
+        native!(self.cx, BindIndex);
         // SAFETY: Direct index spans are checked. Indirect indexed draws require sized, robust index access.
         unsafe {
             if let Some(ext) = &self.cx.extensions.indices {
@@ -1409,6 +1439,7 @@ impl Encoder {
     }
 
     pub fn draw(&self, vertices: &exact_gpu_device::Span, instances: &exact_gpu_device::Span) {
+        native!(self.cx, Draw);
         // SAFETY: A compatible graphics pipeline and its checked resources are bound.
         unsafe {
             self.cx.raw.cmd_draw(
@@ -1427,6 +1458,7 @@ impl Encoder {
         base: i32,
         instances: &exact_gpu_device::Span,
     ) {
+        native!(self.cx, DrawIndexed);
         // SAFETY: The index span fits the bound range and vertex fetch uses device robustness.
         unsafe {
             self.cx.raw.cmd_draw_indexed(
@@ -1441,6 +1473,7 @@ impl Encoder {
     }
 
     pub fn draw_indirect(&self, buffer: &Buffer, offset: u64, indexed: bool) {
+        native!(self.cx, DrawIndirect);
         // SAFETY: The aligned argument fits the buffer. Indexed indirect requires sized robust indices.
         unsafe {
             if indexed {

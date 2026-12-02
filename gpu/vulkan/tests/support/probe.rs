@@ -44,6 +44,8 @@
 //! of its own, which the first span leaves out and this one does not.
 use super::{generated_frames::sequence, *};
 use std::collections::BTreeSet;
+#[path = "probe_frame.rs"]
+mod frame;
 #[path = "probe_threads.rs"]
 mod threads;
 

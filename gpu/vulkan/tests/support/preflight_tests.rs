@@ -115,13 +115,17 @@ fn whole_check(
 }
 
 /// A draw's answer is the whole check's, at every draw the tests make. A seed that keeps a
-/// stale check is left to the test that seeds it.
+/// stale check is left to the test that seeds it, and the frame reading's device makes the
+/// one check of a draw that a product makes (`laps.rs`).
 pub(super) fn compare_with_the_whole_check(
     p: &Preflight<'_>,
     c: &Command,
     view: &ValidationView<'_, '_>,
     answer: &Result<(), String>,
 ) {
+    if p.cx.laps.product.get() {
+        return;
+    }
     let seed = p.cx.trace.borrow().seed;
     if !matches!(
         seed,

@@ -817,6 +817,7 @@ impl Chain {
         if fence.is_some() {
             info = info.push_next(&mut fenced);
         }
+        native!(cx, Present);
         // SAFETY: The image is acquired in PRESENT_SRC. The queue signalled each binary wait after rendering.
         unsafe { cx.wsi().chain.queue_present(cx.queue, &info) }
     }
@@ -840,6 +841,7 @@ impl Chain {
         semaphore: vk::Semaphore,
         fence: vk::Fence,
     ) -> Result<(u32, bool)> {
+        native!(self.cx, Acquire);
         // SAFETY: Only a current, non-retired swapchain is acquired. Its acquire semaphore and fence are idle and unsignalled.
         unsafe {
             self.cx

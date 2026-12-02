@@ -659,18 +659,23 @@ pub fn index(kind: vk::IndexType) {
 /// The boundary of a draw: a linear sampler and an image without linear filtering bound
 /// together for the pipeline.
 pub fn sampling<'a>(groups: impl Iterator<Item = &'a crate::resources::Group>) {
-    let Some(m) = selected() else { return };
+    // The model is asked for at the first image: a draw that samples none reads no
+    // selection, so the frame reading's 2,000 draws read the environment 0 times.
+    let mut model = None;
     let (mut linear, mut unfiltered) = (false, None);
     for g in groups {
         linear |= g.linear_sampler;
         for image in &g.images {
+            let Some(m) = *model.get_or_insert_with(selected) else {
+                return;
+            };
             let format = crate::convert::format(image.format);
             if !has(m, format, F::SAMPLED_IMAGE_FILTER_LINEAR, false) {
                 unfiltered = Some(format);
             }
         }
     }
-    if let (true, Some(format)) = (linear, unfiltered) {
+    if let (true, Some(format), Some(Some(m))) = (linear, unfiltered, model) {
         violation(format!(
             "{m:?}: linear sampler beside {format:?} without linear filtering"
         ));

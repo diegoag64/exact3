@@ -3,6 +3,7 @@ use crate::profile::Path;
 
 impl Encoder {
     pub fn copy_buffer(&self, src: &Buffer, dst: &Buffer, regions: &[vk::BufferCopy]) {
+        native!(self.cx, Copy);
         let (src, dst) = (src.raw(), dst.raw());
         let raw = &self.cx.raw;
         // SAFETY: The belt and destination are different buffers with validated transfer ranges.
@@ -39,6 +40,7 @@ impl Encoder {
     }
 
     pub fn write_image(&self, src: &Buffer, dst: &Image, region: vk::BufferImageCopy) {
+        native!(self.cx, Copy);
         let (src, dst) = (src.raw(), dst.raw());
         let layout = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
         let raw = &self.cx.raw;
@@ -63,6 +65,7 @@ impl Encoder {
     }
 
     pub fn read_image(&self, src: vk::Image, dst: &Buffer, region: vk::BufferImageCopy) {
+        native!(self.cx, Copy);
         let dst = dst.raw();
         let layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
         let raw = &self.cx.raw;
@@ -109,6 +112,7 @@ impl Encoder {
             .src_offsets(offsets)
             .dst_subresource(layers)
             .dst_offsets(offsets);
+        native!(self.cx, Copy);
         // SAFETY: Attachment checked the blit format features. Preflight matched the source
         // extent, and the tracker transitioned the source and acquired image for transfer.
         unsafe {
@@ -125,6 +129,7 @@ impl Encoder {
     }
 
     pub fn copy_image(&self, src: vk::Image, dst: vk::Image, region: vk::ImageCopy) {
+        native!(self.cx, Copy);
         let (from, to) = (
             vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
             vk::ImageLayout::TRANSFER_DST_OPTIMAL,

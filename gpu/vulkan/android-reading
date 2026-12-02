@@ -4,7 +4,7 @@
 mode=${1:-corpus}
 # A second word after `corpus` keeps only the tests whose names contain it.
 only=${2:-}
-case "$mode" in corpus|launch|bars|buffers|dry|list) ;; *) echo 'usage: gpu/vulkan/android-reading [corpus [test]|launch|bars|buffers|dry [status...] [thermal status...]|list [test]]' >&2; exit 2;; esac
+case "$mode" in corpus|launch|frame|bars|buffers|dry|list) ;; *) echo 'usage: gpu/vulkan/android-reading [corpus [test]|launch|frame|bars|buffers|dry [status...] [thermal status...]|list [test]]' >&2; exit 2;; esac
 # A phone runs only tests that drive its real driver unmodified. `injected-tests`, beside this
 # script, names each library test that is dealt a loss, a failure or a refusal in place of the
 # driver's own answer: a native call's result, a wait's timeout, a compilation thread that
@@ -13,8 +13,8 @@ case "$mode" in corpus|launch|bars|buffers|dry|list) ;; *) echo 'usage: gpu/vulk
 # one fails on any host until it is listed, and tests/admission.rs fails when a name of the
 # list is given to a phone or run here by name. `corpus` drops the list from each executable's
 # tests before its name filter, so the default run and a filtered run both leave them out. The
-# `launch`, `bars` and `buffers` modes run none: `launch` runs the probe's tests, which deal
-# nothing, and the other two run examples, which are built with no seam. Nor does a phone run a
+# `launch`, `frame`, `bars` and `buffers` modes run none: `launch` and `frame` run the probe's
+# tests, which deal nothing, and the other two run examples, which are built with no seam. Nor does a phone run a
 # seed, a test whose name's last part begins `seeded_`: a seed hands the driver the executor's
 # own wrong work, or a planted input, to show that a check refuses it.
 injected=$(dirname "$0")/injected-tests
@@ -99,12 +99,25 @@ cool() {
         rested=$((rested + 1))
     done
 }
+# The frame reading: where the time of the frame rows' 2,000-draw frame goes on this
+# executor, by phase and by native call, beside the same frame unread and the reference's, in
+# three processes; then once with half the draws, where a wait for the GPU follows the
+# GPU's time down and a cost of recording does not. Each process waits for the phone to cool
+# first and takes the blocks of the frame rows three times over, about half a minute.
+frames() {
+    local asked
+    for asked in 2000,0 2000,1 2000,2 1000,0; do
+        cool
+        frame_once "EXACT_VULKAN_FRAME=$asked ./exact_gpu_vulkan --nocapture --exact corpus::probe::frame::probe_frame_phases"
+    done
+}
 # `dry` walks those launches with nothing built, carried or run, on any host: each reading's
 # exit status is the next word after `dry`, and 0 once they run out. `dry 0 79` shows the rows
 # of a variant baked afresh, `dry 79 79 79 79` the rebake limit and `dry 77 77 77 77 77 77`
 # the retake limit. After the word `thermal`, each word is the thermal status the phone
 # reports at the next check, and 0 once they run out: `dry thermal` and 21 words `2` shows
-# the cooling limit.
+# the cooling limit. After the launches it lists the frame reading's processes, each by the
+# command a phone would be given.
 if [[ "$mode" = dry ]]; then
     dealt=()
     heat=()
@@ -143,7 +156,9 @@ if [[ "$mode" = dry ]]; then
         return "$rc"
     }
     rebake() { echo "bake cold$1 afresh; carry its manifest, its frames and its executable" >&2; }
+    frame_once() { echo "frame: $1" >&2; }
     launches
+    frames
     exit "$status"
 fi
 [[ $(uname -s) = Darwin ]]
@@ -301,6 +316,10 @@ elif [[ "$mode" = launch ]]; then
             on_phone "${probe}_the_reference" || status=1
         done
     fi
+elif [[ "$mode" = frame ]]; then
+    tests release
+    frame_once() { on_phone "$1" || status=1; }
+    frames
 elif [[ "$mode" = buffers ]]; then
     # The reference's native command buffers, counted as calls in a coverage build: a run of
     # 600 frames of one kind less a control of none.

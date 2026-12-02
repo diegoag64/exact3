@@ -87,6 +87,7 @@ impl Encoder {
                 .trace
                 .borrow_mut()
                 .lowered(src, dst, &mut batch.buffers, &mut batch.images);
+            native!(self.cx, Barrier);
             // SAFETY: Recording is outside the pass. Lowering preserves each tracked scope and subresource.
             unsafe {
                 self.cx.raw.cmd_pipeline_barrier(

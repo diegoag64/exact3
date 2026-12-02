@@ -395,6 +395,36 @@ fn a_phone_is_given_no_test_that_injects_a_fault() {
     }
 }
 
+/// The dry walk lists the frame reading's processes after the launches: the 2,000-draw frame
+/// in three, then half the draws once. Each runs the one probe test, which is dealt nothing:
+/// it is no test of `injected-tests` and no seed, and the script's own list gives it to a
+/// phone, where a seed of its module is given to none.
+#[cfg(unix)]
+#[test]
+fn the_frame_reading_s_processes_are_walked_dry_and_run_a_test_that_is_dealt_nothing() {
+    let (status, record, walk) = dry(&[]);
+    assert_eq!(status, Some(0), "{walk}");
+    let test = "corpus::probe::frame::probe_frame_phases";
+    let listed_frames: Vec<_> = walk.lines().filter(|l| l.starts_with("frame: ")).collect();
+    let asked = ["2000,0", "2000,1", "2000,2", "1000,0"].map(|asked| {
+        format!("frame: EXACT_VULKAN_FRAME={asked} ./exact_gpu_vulkan --nocapture --exact {test}")
+    });
+    assert_eq!(listed_frames, asked, "{walk}");
+    // They follow the last launch, and add no row to the launches' record.
+    let lines: Vec<_> = walk.lines().collect();
+    let last = lines.iter().rposition(|l| l.contains("' -> ")).unwrap();
+    assert!(lines[last + 1..].iter().all(|l| l.starts_with("frame: ")));
+    assert_eq!(record.lines().count(), 9, "{record}");
+    assert!(
+        !include_str!("../injected-tests")
+            .lines()
+            .any(|name| name == test)
+    );
+    let seed = "corpus::probe::frame::seeded_uncounted_draws_are_refused_by_the_call_counts";
+    let list = format!("{seed}: test\n{test}: test\n");
+    assert_eq!(listed(&list, Some("probe::frame")), [test]);
+}
+
 /// A launch discarded after its pipelines compiled (status 79) voids its variant: the rows
 /// the variant had given never reach the record, and the fresh variant's are its only rows.
 #[cfg(unix)]
