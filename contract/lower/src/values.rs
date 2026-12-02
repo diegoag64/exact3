@@ -356,6 +356,7 @@ fn refused_keyword(row: StyleId, name: &str, v: &str, span: Span) -> Result<(), 
         // host has text selection (the web, macOS, iOS).
         StyleId::UserSelect => ("lower-css-user-select", "it keeps a selection from leaving its element, and the native presenters' text selection ownership has no such bound"),
         StyleId::WrapFlow => ("lower-attr-value", "CSS Exclusions defines it, and exact3 v1 builds `both` (an exclusion) and `auto` (none)"),
+        StyleId::ContentVisibility => ("lower-attr-value", "it removes content from find-in-page and the accessibility tree"),
         _ => ("lower-attr-value", "no presenter builds it"),
     };
     err(
@@ -431,6 +432,9 @@ fn style_value(
     scope: &Scope,
     shapes: &Shapes,
 ) -> Result<(), LowerError> {
+    if rows.contains(&StyleId::ContentVisibility) {
+        crate::containment::check_content_visibility(&a.value, &a.name, a.span)?;
+    }
     if rows
         .iter()
         .any(|r| matches!(r, StyleId::Resize | StyleId::UserSelect))
@@ -523,6 +527,21 @@ fn style_value(
                     span,
                 );
             }
+        }
+        if rows == [StyleId::ContainIntrinsicHeight]
+            && !matches!(
+                value,
+                Expr::Ternary(..) | Expr::Match { .. } | Expr::Let { .. }
+            )
+        {
+            crate::containment::check_contain_intrinsic_height_leaf(value, &a.name, span)?;
+            let Some(next) = pending.pop() else {
+                return Ok(());
+            };
+            current = next;
+            continue;
+        }
+        if let Expr::Str(v, _) = value {
             // @ref LLP 1043.000 §3 D1 — the schema's `refused` keywords, which
             // the wire keeps and `contract vocab` leaves out.
             if let Some(row) = rows

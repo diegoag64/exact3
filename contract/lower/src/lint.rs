@@ -841,6 +841,18 @@ fn lint_components(file: &File, checked: impl Fn(usize) -> bool) -> Vec<LowerErr
 pub(crate) fn css_hint(name: &str) -> Option<String> {
     match name {
         "writing-mode" => Some("; Contract supports horizontal writing only. Omit `writing-mode` for horizontal layout. Vertical and sideways layout are unavailable".into()),
+        "contain-intrinsic-size" => Some(
+            "; `contain-intrinsic-size` is not admitted because one value estimates the width as well as the height; write `contain-intrinsic-height=\"auto <n>px\"` (or `\"none\"`) instead"
+                .into(),
+        ),
+        "contain-intrinsic-width" | "contain-intrinsic-inline-size" => Some(
+            "; only vertical intrinsic sizing is admitted; write `contain-intrinsic-height=\"auto <n>px\"` (or `\"none\"`) instead"
+                .into(),
+        ),
+        "contain-intrinsic-block-size" => Some(
+            "; Contract supports horizontal writing only; write `contain-intrinsic-height=\"auto <n>px\"` (or `\"none\"`) instead"
+                .into(),
+        ),
         // CSS 2.1 §17.6.2's collapsing model is not implemented; the separated one with no spacing
         // is what a table drawn with rules between its rows needs.
         "border-collapse" => Some(

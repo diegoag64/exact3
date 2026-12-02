@@ -316,32 +316,8 @@ fn seeded_data_resource_writer_requires_one_hook() {
     assert!(data_resource_patch(&plan, &template.repeat(2)).is_err());
 }
 
-pub(crate) fn runtime_id(plan: &Plan, id: BindingsId) -> usize {
-    let index = id.0 as usize;
-    if plan.hatches.is_empty() {
-        return index;
-    }
-    let hatches = plan.facts.hatch_bindings.get_or_init(|| {
-        plan.bindings
-            .iter()
-            .enumerate()
-            .filter_map(|(index, binding)| {
-                crate::projection::props::hatch(&binding).then_some(index)
-            })
-            .collect()
-    });
-    index - hatches.partition_point(|&hatch| hatch < index)
-}
-
-pub(crate) fn value(
-    plan: &Plan,
-    code: Code,
-    scope: &Scope,
-    id: BindingsId,
-    value: String,
-    census: &mut crate::census::Census,
-) -> Result<String, String> {
-    let dynamic = crate::active::walk(plan, vec![code]).iter().any(|i| {
+fn is_dynamic(plan: &Plan, code: Code) -> bool {
+    crate::active::walk(plan, vec![code]).iter().any(|i| {
         matches!(
             i.op,
             Opcode::LoadSlot
@@ -357,8 +333,43 @@ pub(crate) fn value(
                 | Opcode::FailedMutation
                 | Opcode::FailureMutation
         )
+    })
+}
+
+fn skipped_runtime_binding(plan: &Plan, binding: &exact_plan::BindingsRow) -> bool {
+    crate::projection::props::hatch(binding)
+        || (binding.kind == exact_plan::BindingKind::Style
+            && matches!(
+                exact_kernel::StyleId::from_bit(u32::from(binding.id)),
+                Some(
+                    exact_kernel::StyleId::ContentVisibility
+                        | exact_kernel::StyleId::ContainIntrinsicHeight
+                )
+            )
+            && !is_dynamic(plan, binding.expr))
+}
+
+pub(crate) fn runtime_id(plan: &Plan, id: BindingsId) -> usize {
+    let index = id.0 as usize;
+    let skipped = plan.facts.hatch_bindings.get_or_init(|| {
+        plan.bindings
+            .iter()
+            .enumerate()
+            .filter_map(|(index, binding)| skipped_runtime_binding(plan, &binding).then_some(index))
+            .collect()
     });
-    if !dynamic {
+    index - skipped.partition_point(|&skip| skip < index)
+}
+
+pub(crate) fn value(
+    plan: &Plan,
+    code: Code,
+    scope: &Scope,
+    id: BindingsId,
+    value: String,
+    census: &mut crate::census::Census,
+) -> Result<String, String> {
+    if !is_dynamic(plan, code) {
         return Ok(value);
     }
     let value = if census.development {

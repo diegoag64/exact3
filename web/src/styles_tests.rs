@@ -124,6 +124,14 @@ fn values(id: StyleId, printer: Printer) -> Vec<(String, String)> {
         StrokeMiterlimit => return pairs(&[("0", "1"), ("1", "1"), ("4", "4")]),
         Perspective => return pairs(&[("0", "none"), ("100", "100px"), ("300", "300px")]),
         FontStretch => return pairs(&[("\"75%\"", "75%"), ("\"125%\"", "125%")]),
+        ContentVisibility => return quoted(&["visible", "auto"]),
+        ContainIntrinsicHeight => {
+            return pairs(&[
+                ("\"none\"", "none"),
+                ("\"auto 36px\"", "auto 36px"),
+                ("\"auto 36.5px\"", "auto 36.5px"),
+            ])
+        }
         _ => {}
     }
     match printer {

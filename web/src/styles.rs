@@ -340,6 +340,7 @@ pub(crate) const fn disposition(id: StyleId) -> Disposition {
         | S::AspectRatio | S::GridTemplateColumns | S::GridTemplateRows | S::GridColumn | S::GridRow
         | S::Transform | S::TransformOrigin | S::PerspectiveOrigin => Print(Text),
         S::Cx | S::Cy | S::R | S::X | S::Y | S::Rx | S::Ry | S::ColumnWidth
+        | S::ContainIntrinsicHeight
         | S::ScrollPaddingTop | S::ScrollPaddingRight | S::ScrollPaddingBottom | S::ScrollPaddingLeft
         | S::ScrollMarginTop | S::ScrollMarginRight | S::ScrollMarginBottom | S::ScrollMarginLeft
         => Print(Length),
@@ -356,7 +357,7 @@ pub(crate) const fn disposition(id: StyleId) -> Disposition {
         | S::ClipRule | S::TextAnchor | S::DominantBaseline | S::MaskType | S::ColorInterpolationFilters
         | S::AlignContent | S::GridAutoFlow | S::JustifyItems | S::Direction | S::TextDecorationLine
         | S::TextOverflow | S::OverscrollBehaviorX | S::OverscrollBehaviorY | S::FieldSizing
-        | S::ScrollSnapType | S::ScrollSnapAlign | S::ScrollbarWidth | S::InterpolateSize
+        | S::ScrollSnapType | S::ScrollSnapAlign | S::ScrollbarWidth | S::ContentVisibility | S::InterpolateSize
         | S::ScrollBehavior | S::Visibility | S::PointerEvents | S::MixBlendMode | S::Isolation
         | S::TextTransform | S::BackgroundClip | S::BackfaceVisibility | S::BackgroundAttachment
         | S::Cursor | S::Resize | S::UserSelect | S::ColumnFill | S::ColumnRuleStyle | S::BreakBefore
@@ -453,6 +454,15 @@ pub(crate) fn declaration(
     // Symbol ink already reads the computed colour; currentcolor must not reset it.
     if id == StyleId::TintColor && (text.eq_ignore_ascii_case("currentcolor") || text == "unset") {
         return Ok(String::new());
+    }
+    if id == StyleId::ContentVisibility && (text == "visible" || text == "unset") {
+        return Ok(String::new());
+    }
+    if id == StyleId::ContainIntrinsicHeight {
+        if text == "auto" || text == "unset" {
+            return Ok(String::new());
+        }
+        return Ok(format!("{}:auto {text};", css_name(id)));
     }
     // CSS Overflow 4 §5.1.1's legacy-compatible clamp requires both box properties.
     // Chrome exposes -webkit-line-clamp; the standard property is not enabled.

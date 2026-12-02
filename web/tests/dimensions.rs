@@ -396,6 +396,8 @@ fn excluded(field: &str) -> Option<&'static str> {
         Some("local inset overrides need an inherited content-owner projection")
     } else if field == "baseline_shift" {
         Some("inline atoms need the paragraph atom projection")
+    } else if field == "contain_intrinsic_height" {
+        Some("authored grammar requires `none` or `auto <n>px`, not bare lengths")
     } else {
         None
     }

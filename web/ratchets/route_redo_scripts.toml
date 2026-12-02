@@ -100,10 +100,10 @@
 # The routed script keeps ordered argument checks and cancelled composition settlement where selected.
 "member-deep-tabs-twice-dev" = [20902]
 "member-equal-dev" = [19374] # The script checks arguments in bytecode order and settles cancelled edits.
-# +109 / +30 Brotli bytes by script for the selected root observer and the activation code that drains it.
-"member-gates-1-dev" = [109, 16527]
-# +109 / +39 Brotli bytes by script for the selected root observer and the activation code that drains it.
-"member-gates-16-dev" = [109, 18124]
+# +109 / +30 Brotli bytes by script for the selected root observer and the activation code that drains it; +27 Brotli bytes in hostStyleSchema for content-visibility and contain-intrinsic-height.
+"member-gates-1-dev" = [109, 16554]
+# +109 / +39 Brotli bytes by script for the selected root observer and the activation code that drains it; +44 Brotli bytes in hostStyleSchema for content-visibility and contain-intrinsic-height.
+"member-gates-16-dev" = [109, 18168]
 "member-ordinary-panels-dev" = [20196]
 "member-owned-version-64-dev" = [17874]
 "member-owned-version-8-dev" = [17890]

@@ -389,6 +389,10 @@ pub fn default(row: StyleId) -> Option<&'static str> {
     if matches!(row, StyleId::PressBackgroundColor | StyleId::PressColor) {
         return Some("none (the node's own)");
     }
+    // Wire `auto` is authored `none` (CSS Sizing 4 `contain-intrinsic-height`).
+    if row == StyleId::ContainIntrinsicHeight {
+        return Some("none");
+    }
     let colour = matches!(row.codec(), StyleCodec::ColorValue);
     Some(if colour && default == "0" {
         "transparent"

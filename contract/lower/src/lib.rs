@@ -32,6 +32,7 @@ mod collection;
 pub use collection::check_collection_port;
 mod color_profile;
 mod contain;
+mod containment;
 mod control_roles;
 pub mod controls;
 pub mod dataset;
@@ -1341,8 +1342,19 @@ impl<'a> Lowerer<'a> {
                     .flatten()
                     .or_else(|| values::grid_tokens(a, rows).map(|g| vec![g]));
                 let a = written.as_ref().map_or(a, |m| &m[0]);
-                let (code, ty) = self.typed_code(&a.value, scope, locals)?;
-                self.check_style(a, rows, &ty, font, scope)?;
+                let code = if rows == [StyleId::ContainIntrinsicHeight] {
+                    let ty = contract_types::infer(&a.value, scope, &self.types.shapes)
+                        .unwrap_or(Ty::Unknown);
+                    self.check_style(a, rows, &ty, font, scope)?;
+                    let wire_value = crate::containment::contain_intrinsic_height_wire(
+                        &a.value, &a.name, a.span,
+                    )?;
+                    self.typed_code(&wire_value, scope, locals)?.0
+                } else {
+                    let (code, ty) = self.typed_code(&a.value, scope, locals)?;
+                    self.check_style(a, rows, &ty, font, scope)?;
+                    code
+                };
                 for &row in rows {
                     bindings.push(style_row(row, code, a.written));
                 }

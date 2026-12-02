@@ -6203,6 +6203,48 @@
    "same": true,
    "absent": true,
    "inherited": false
+  },
+  "content_visibility=\"visible\"": {
+   "generated": "position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "content_visibility=\"auto\"": {
+   "generated": "position:relative;display:flex;content-visibility:auto;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "content_visibility=<absent>": {
+   "generated": "position:relative;display:flex;",
+   "same": true,
+   "absent": true,
+   "inherited": false
+  },
+  "contain_intrinsic_height=\"none\"": {
+   "generated": "position:relative;display:flex;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "contain_intrinsic_height=\"auto 36px\"": {
+   "generated": "position:relative;display:flex;contain-intrinsic-height:auto 36px;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "contain_intrinsic_height=\"auto 36.5px\"": {
+   "generated": "position:relative;display:flex;contain-intrinsic-height:auto 36.5px;",
+   "same": true,
+   "absent": false,
+   "inherited": false
+  },
+  "contain_intrinsic_height=<absent>": {
+   "generated": "position:relative;display:flex;",
+   "same": true,
+   "absent": true,
+   "inherited": false
   }
  }
 }

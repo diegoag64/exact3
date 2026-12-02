@@ -884,3 +884,462 @@ fn logical_insets_size_scrollports_and_empty_press_targets() {
         contract::compile(&source).unwrap_or_else(|e| panic!("{bounds}: {e}"));
     }
 }
+
+#[test]
+fn content_visibility_and_contain_intrinsic_height_lower_admitted_values() {
+    use exact_kernel::{ContentVisibility, Dimension, StyleId};
+    let source = r#"style FastRow
+  content-visibility="auto"
+  contain-intrinsic-height="auto 36px"
+
+component App
+  state active = true
+  action flip
+    active = not active
+  view
+    column
+      view testId="cv-visible" content-visibility="visible" contain-intrinsic-height="none"
+      view testId="cv-auto" class=FastRow
+      view testId="cih-zero" contain-intrinsic-height="auto 0px"
+      view testId="cih-frac" contain-intrinsic-height="auto 36.5px"
+      view testId="cv-unset" content-visibility="unset" contain-intrinsic-height="unset"
+      view testId="bound" content-visibility=(active ? "auto" : "visible") contain-intrinsic-height=(active ? "auto 48px" : "none")
+"#;
+    let plan = contract::compile(source).unwrap();
+    let mut r = Runner::boot(
+        plan,
+        NoData,
+        Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
+    let style_of = |r: &Runner<NoData>, id: &str| {
+        let k = r.kernel();
+        k.node_by_key(k.find_by_test_id(id)[0])
+            .unwrap()
+            .style
+            .clone()
+    };
+
+    let visible = style_of(&r, "cv-visible");
+    assert!(visible.mask.has(StyleId::ContentVisibility));
+    assert_eq!(visible.rare.content_visibility, ContentVisibility::Visible);
+    assert!(visible.mask.has(StyleId::ContainIntrinsicHeight));
+    assert_eq!(visible.rare.contain_intrinsic_height, Dimension::Auto);
+
+    let auto = style_of(&r, "cv-auto");
+    assert_eq!(auto.rare.content_visibility, ContentVisibility::Auto);
+    assert_eq!(auto.rare.contain_intrinsic_height, Dimension::Points(36.0));
+
+    let zero = style_of(&r, "cih-zero");
+    assert_eq!(zero.rare.contain_intrinsic_height, Dimension::Points(0.0));
+
+    let frac = style_of(&r, "cih-frac");
+    assert_eq!(frac.rare.contain_intrinsic_height, Dimension::Points(36.5));
+
+    let unset = style_of(&r, "cv-unset");
+    assert!(!unset.mask.has(StyleId::ContentVisibility));
+    assert!(!unset.mask.has(StyleId::ContainIntrinsicHeight));
+
+    let bound_on = style_of(&r, "bound");
+    assert_eq!(bound_on.rare.content_visibility, ContentVisibility::Auto);
+    assert_eq!(
+        bound_on.rare.contain_intrinsic_height,
+        Dimension::Points(48.0)
+    );
+
+    r.act("flip", vec![]).unwrap();
+    let bound_off = style_of(&r, "bound");
+    assert_eq!(
+        bound_off.rare.content_visibility,
+        ContentVisibility::Visible
+    );
+    assert_eq!(bound_off.rare.contain_intrinsic_height, Dimension::Auto);
+}
+
+#[test]
+fn content_visibility_and_contain_intrinsic_height_refusals_name_rule_and_location() {
+    for named_style in [false, true] {
+        let wrap = |decl: &str| {
+            if named_style {
+                format!("style Row\n  {decl}\ncomponent App\n  view\n    view class=Row\n")
+            } else {
+                format!("component App\n  view\n    view {decl}\n")
+            }
+        };
+        let line = if named_style { 2 } else { 3 };
+
+        for hidden_decl in [
+            "content-visibility=\"hidden\"",
+            "content-visibility=\"HIDDEN\"",
+        ] {
+            let hidden = contract::compile(&wrap(hidden_decl)).unwrap_err();
+            assert_eq!(hidden.id, "lower-attr-value", "{hidden_decl}");
+            assert_eq!(hidden.span.line, line, "{hidden_decl}");
+            assert!(
+                hidden.message.to_ascii_lowercase().contains("hidden"),
+                "{hidden}"
+            );
+            assert!(hidden.message.contains("find-in-page"), "{hidden}");
+            assert!(hidden.message.contains("accessibility tree"), "{hidden}");
+        }
+
+        let bogus = contract::compile(&wrap("content-visibility=\"bogus\"")).unwrap_err();
+        assert_eq!(bogus.id, "lower-attr-value");
+        assert_eq!(bogus.span.line, line);
+        assert!(
+            bogus.message.contains("\"visible\", \"auto\"") && !bogus.message.contains("hidden"),
+            "{bogus}"
+        );
+
+        for bare in [
+            "contain-intrinsic-height=\"36px\"",
+            "contain-intrinsic-height=36",
+            "contain-intrinsic-height=\"2rem\"",
+        ] {
+            let err = contract::compile(&wrap(bare)).unwrap_err();
+            assert_eq!(err.id, "lower-attr-value", "{bare}: {err}");
+            assert_eq!(err.span.line, line, "{bare}: {err}");
+            assert!(err.message.contains("auto <n>px"), "{bare}: {err}");
+            assert!(
+                err.message.contains("forgets a row's real height")
+                    && err.message.contains("scroll position"),
+                "{bare}: {err}"
+            );
+        }
+
+        for invalid in [
+            "contain-intrinsic-height=\"auto\"",
+            "contain-intrinsic-height=\"auto auto\"",
+            "contain-intrinsic-height=\"auto none\"",
+            "contain-intrinsic-height=\"auto -36px\"",
+            "contain-intrinsic-height=\"auto -1rem\"",
+            "contain-intrinsic-height=\"auto -10vh\"",
+            "contain-intrinsic-height=\"auto 50%\"",
+            "contain-intrinsic-height=\"auto calc(50% + 4px)\"",
+            "contain-intrinsic-height=\"auto 36px 48px\"",
+            "contain-intrinsic-height=\"36px 48px\"",
+        ] {
+            let err = contract::compile(&wrap(invalid)).unwrap_err();
+            assert_eq!(err.id, "lower-attr-value", "{invalid}: {err}");
+            assert_eq!(err.span.line, line, "{invalid}: {err}");
+        }
+
+        let size = contract::compile(&wrap("contain-intrinsic-size=\"auto 36px\"")).unwrap_err();
+        assert_eq!(size.id, "lower-unknown-attr");
+        assert_eq!(size.span.line, line);
+        assert!(
+            size.message.contains("contain-intrinsic-height") && size.message.contains("width"),
+            "{size}"
+        );
+
+        for sibling in [
+            "contain-intrinsic-width=\"auto 100px\"",
+            "contain-intrinsic-block-size=\"auto 36px\"",
+            "contain-intrinsic-inline-size=\"auto 100px\"",
+        ] {
+            let err = contract::compile(&wrap(sibling)).unwrap_err();
+            assert_eq!(err.id, "lower-unknown-attr", "{sibling}: {err}");
+            assert_eq!(err.span.line, line, "{sibling}: {err}");
+            assert!(
+                err.message.contains("contain-intrinsic-height"),
+                "{sibling}: {err}"
+            );
+        }
+    }
+
+    // Hidden inside an inactive ternary branch is still refused.
+    let branch_hidden = contract::compile(
+        "component App\n  state flag = false\n  view\n    view content-visibility=(flag ? \"hidden\" : \"auto\")\n",
+    )
+    .unwrap_err();
+    assert_eq!(branch_hidden.id, "lower-attr-value");
+    assert_eq!(branch_hidden.span.line, 4);
+    assert!(
+        branch_hidden.message.contains("accessibility tree"),
+        "{branch_hidden}"
+    );
+
+    // Non-literal bound expressions are refused by name.
+    for (decl, name) in [
+        ("content-visibility=v", "content-visibility"),
+        ("contain-intrinsic-height=v", "contain-intrinsic-height"),
+    ] {
+        let err = contract::compile(&format!(
+            "component App\n  state v = \"auto\"\n  view\n    view {decl}\n"
+        ))
+        .unwrap_err();
+        assert_eq!(err.id, "lower-attr-value", "{decl}: {err}");
+        assert_eq!(err.span.line, 4, "{decl}: {err}");
+        assert!(err.message.contains(name), "{decl}: {err}");
+    }
+}
+
+#[test]
+fn vocab_answers_for_content_visibility_and_contain_intrinsic_height() {
+    for (name, expected) in [
+        ("content-visibility", &["visible", "auto", "hidden"][..]),
+        (
+            "contain-intrinsic-height",
+            &["none", "auto <n>px", "default none"][..],
+        ),
+    ] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_contract"))
+            .args(["vocab", name])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{name}: {:?}", out.status);
+        let text = String::from_utf8(out.stdout).unwrap();
+        for needle in expected {
+            assert!(
+                text.contains(needle),
+                "{name}: missing `{needle}` in:\n{text}"
+            );
+        }
+        if name == "contain-intrinsic-height" {
+            assert!(
+                !text.contains("default auto"),
+                "{name}: must not advertise wire default `auto`:\n{text}"
+            );
+        }
+    }
+    let json_out = std::process::Command::new(env!("CARGO_BIN_EXE_contract"))
+        .args(["vocab", "--json", "contain-intrinsic-height"])
+        .output()
+        .unwrap();
+    assert!(json_out.status.success(), "{:?}", json_out.status);
+    let doc: serde_json::Value = serde_json::from_slice(&json_out.stdout).unwrap();
+    assert_eq!(doc["attribute"]["rows"][0]["default"], "none", "{doc}");
+}
+
+#[test]
+fn contain_intrinsic_height_malformed_utf8_and_empty_refuse_without_panic() {
+    for named_style in [false, true] {
+        let wrap = |decl: &str| {
+            if named_style {
+                format!("style Row\n  {decl}\ncomponent App\n  view\n    view class=Row\n")
+            } else {
+                format!("component App\n  view\n    view {decl}\n")
+            }
+        };
+        let line = if named_style { 2 } else { 3 };
+        for bad in [
+            "contain-intrinsic-height=\"ab€cd\"",
+            "contain-intrinsic-height=\"\"",
+            "contain-intrinsic-height=\"   \"",
+        ] {
+            let err = contract::compile(&wrap(bad)).unwrap_err();
+            assert_eq!(err.id, "lower-attr-value", "{bad}: {err}");
+            assert_eq!(err.span.line, line, "{bad}: {err}");
+        }
+    }
+}
+
+#[test]
+fn contain_intrinsic_height_admits_only_pixels_and_none() {
+    use exact_kernel::{Dimension, StyleId};
+    let ok = r#"component App
+  view
+    column
+      view testId="px-int" contain-intrinsic-height="auto 36px"
+      view testId="px-frac" contain-intrinsic-height="auto 36.5px"
+      view testId="px-zero" contain-intrinsic-height="auto 0px"
+      view testId="none" contain-intrinsic-height="none"
+"#;
+    let plan = contract::compile(ok).unwrap();
+    let r = Runner::boot(
+        plan,
+        NoData,
+        Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
+    let cih = |id: &str| {
+        let k = r.kernel();
+        k.node_by_key(k.find_by_test_id(id)[0])
+            .unwrap()
+            .style
+            .rare
+            .contain_intrinsic_height
+            .clone()
+    };
+    assert_eq!(cih("px-int"), Dimension::Points(36.0));
+    assert_eq!(cih("px-frac"), Dimension::Points(36.5));
+    assert_eq!(cih("px-zero"), Dimension::Points(0.0));
+    assert_eq!(cih("none"), Dimension::Auto);
+    assert!(r
+        .kernel()
+        .node_by_key(r.kernel().find_by_test_id("px-frac")[0])
+        .unwrap()
+        .style
+        .relative
+        .get(StyleId::ContainIntrinsicHeight)
+        .is_none());
+
+    for non_px in [
+        "auto 2lh",
+        "auto 4ch",
+        "auto 1.5em",
+        "auto 2.5rem",
+        "auto 10vh",
+        "auto 10vw",
+        "auto 10dvh",
+        "auto calc(2rem + 4px)",
+        "auto calc(36px + 4px)",
+        "auto 50%",
+        "auto 0",
+        "auto 12pt",
+    ] {
+        let err = contract::compile(&format!(
+            "component App\n  view\n    view contain-intrinsic-height=\"{non_px}\"\n"
+        ))
+        .unwrap_err();
+        assert_eq!(err.id, "lower-attr-value", "{non_px}: {err}");
+        assert_eq!(err.span.line, 3, "{non_px}: {err}");
+        assert!(
+            err.message.contains("auto <n>px"),
+            "{non_px}: expected `auto <n>px` in: {err}"
+        );
+    }
+}
+
+#[test]
+fn non_web_hosts_accept_and_ignore_containment_properties() {
+    use exact_kernel::{Offer, StyleId};
+    assert_eq!(
+        contract::terminal::admission(StyleId::ContentVisibility),
+        Some(contract::terminal::Admission::Admit)
+    );
+    assert_eq!(
+        contract::terminal::admission(StyleId::ContainIntrinsicHeight),
+        Some(contract::terminal::Admission::Admit)
+    );
+    assert!(contract::watch::admits(StyleId::ContentVisibility));
+    assert!(contract::watch::admits(StyleId::ContainIntrinsicHeight));
+    assert!(contract::snapshot::admits(StyleId::ContentVisibility));
+    assert!(contract::snapshot::admits(StyleId::ContainIntrinsicHeight));
+
+    let plain = "component App\n  view\n    column padding=\"1lh\"\n      view testId=\"row\" height=\"2lh\"\n        text \"Catalog item\" testId=\"label\"\n";
+    let with_decl = plain.replace(
+        "testId=\"row\" height=\"2lh\"",
+        "testId=\"row\" height=\"2lh\" content-visibility=\"auto\" contain-intrinsic-height=\"auto 36px\"",
+    );
+    let render = |src: &str| {
+        let plan = contract::compile_terminal(src).unwrap_or_else(|e| panic!("{src}: {e}"));
+        let mut r = Runner::boot(
+            plan,
+            NoData,
+            Kernel::with_monospace(),
+            Default::default(),
+            "/",
+        )
+        .unwrap();
+        let root = r.roots()[0];
+        r.kernel_mut()
+            .compute_layout(root, Offer::definite(640.0, 480.0))
+            .unwrap();
+        let k = r.kernel();
+        let row = k.node_by_key(k.find_by_test_id("row")[0]).unwrap();
+        let label = k.node_by_key(k.find_by_test_id("label")[0]).unwrap();
+        (
+            (row.frame.x, row.frame.y, row.frame.width, row.frame.height),
+            (
+                label.frame.x,
+                label.frame.y,
+                label.frame.width,
+                label.frame.height,
+            ),
+            label
+                .props
+                .str(exact_kernel::PropId::Text)
+                .map(str::to_owned),
+            label.text_color(),
+        )
+    };
+    assert_eq!(render(&with_decl), render(plain));
+}
+
+#[test]
+fn contain_intrinsic_height_keeps_common_style_checks() {
+    // 1. Metric-name check.
+    let metric = contract::compile(
+        "component App\n  view\n    view contain-intrinsic-height=\"-exact-grouped-row-min-height\"\n",
+    )
+    .unwrap_err();
+    assert_eq!(metric.id, "lower-attr-value", "{metric}");
+    assert!(
+        metric.message.contains("metric of the platform's own look"),
+        "{metric}"
+    );
+
+    // 2. `--exact-` name check.
+    let host_var = contract::compile(
+        "component App\n  view\n    view contain-intrinsic-height=\"--exact-row-height\"\n",
+    )
+    .unwrap_err();
+    assert_eq!(host_var.id, "lower-attr-value", "{host_var}");
+    assert!(
+        host_var
+            .message
+            .contains("`--exact-*` names are the host's own"),
+        "{host_var}"
+    );
+
+    // 3. `renamed_token` check.
+    let renamed = contract::compile(
+        "component App\n  view\n    view contain-intrinsic-height=\"-apple-system-fill\"\n",
+    )
+    .unwrap_err();
+    assert_eq!(renamed.id, "lower-attr-value", "{renamed}");
+    assert!(
+        renamed
+            .message
+            .contains("`-apple-system-fill` is spelled `-exact-fill`"),
+        "{renamed}"
+    );
+
+    // 4. Theme token check (Forma colour & length tokens).
+    let dir = std::env::temp_dir().join(format!("exact3-cih-theme-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("app.forma"),
+        "forma t\n\ntheme\n  ink = #111111\n  space.row = 12px\n",
+    )
+    .unwrap();
+    for token in ["ink", "space.row"] {
+        let path = dir.join("app.contract");
+        std::fs::write(
+            &path,
+            format!("component App\n  view\n    view contain-intrinsic-height=\"{token}\"\n"),
+        )
+        .unwrap();
+        let err = contract::compile_path(&path).unwrap_err();
+        assert_eq!(err.id, "forma-kind", "{token}: {err}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn containment_inherit_refusal_names_css_wide_keywords() {
+    for decl in [
+        "contain-intrinsic-height=\"inherit\"",
+        "content-visibility=\"inherit\"",
+        "contain-intrinsic-height=\"initial\"",
+        "content-visibility=\"initial\"",
+    ] {
+        let err =
+            contract::compile(&format!("component App\n  view\n    view {decl}\n")).unwrap_err();
+        assert_eq!(err.id, "lower-attr-value", "{decl}: {err}");
+        assert!(
+            !err.message.contains("does not inherit"),
+            "{decl}: must not falsely say property does not inherit: {err}"
+        );
+        assert!(
+            err.message.contains("CSS-wide"),
+            "{decl}: expected CSS-wide explanation: {err}"
+        );
+    }
+}

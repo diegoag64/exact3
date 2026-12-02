@@ -545,6 +545,12 @@ fn one_text(name: &str, shown: &mut Shown) -> bool {
         if name == "-exact-fit" {
             println!("  on a `text`: \"shrink\" draws a line too wide for its box smaller until it fits, down to half its size, as UIKit's adjustsFontSizeToFitWidth (a timer's readout at the largest text size); with `white-space=\"nowrap\"` the whole line fits, else its longest word (LLP 1116.001 D1.4)");
         }
+        if name == "content-visibility" {
+            println!("  web only (`visible` or `auto`; `hidden` is refused); ignored by native hosts, whose lists lay out only visible rows");
+        }
+        if name == "contain-intrinsic-height" {
+            println!("  web only (`none` or `auto <n>px` with a non-negative pixel length; bare lengths and other units are refused); ignored by native hosts");
+        }
     }
     if !value_of.is_empty() {
         let of: Vec<String> = value_of.iter().map(|n| format!("`{n}`")).collect();

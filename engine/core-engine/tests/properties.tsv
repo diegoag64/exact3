@@ -1,10 +1,10 @@
 property	kind	used	equal	unit	differs	joint_refusal	key_refusal	subject_refusal	host	reference_host	refused_host	detail	words
 loading	Str	1	0	42	0	0	0	6	0	0	0		2
 fetchpriority	Str	1	0	49	0	0	0	7	0	0	0		3
-text	Str	1	12	1730	531	0	2283	570	1703	1703	2	layout.difference.intrinsic-column-sum	566
+text	Str	1	12	1753	540	0	2315	578	1727	1727	2	layout.difference.intrinsic-column-sum	574
 imageSource	Str	1	0	0	0	0	1785	510	0	0	0	prop.imageSource prop.imageSource.non-image-node	251
 placeholder	Str	1	0	119	0	0	7	18	0	0	0	value.prop.placeholder	14
-accessibilityLabel	Str	1	0	707	0	0	7	102	707	707	109	value.prop.accessibilityLabel	98
+accessibilityLabel	Str	1	0	714	0	0	7	103	714	714	110	value.prop.accessibilityLabel	99
 checked	Bool	0	0	21	0	0	0	3	0	0	0		0
 disabled	Bool	1	0	21	0	0	0	3	14	14	2		0
 showsScrollIndicator	Bool	0	0	21	0	0	0	3	0	0	0		0
@@ -12,10 +12,10 @@ selectable	Bool	0	0	21	0	0	0	3	0	0	0		0
 groupedRowSeparator	Bool	1	0	21	0	0	0	3	0	0	0		0
 lang	Str	0	0	21	0	0	0	3	0	0	0		0
 focusable	Bool	0	0	21	0	0	0	3	14	14	2		0
-testId	Str	1	0	5607	0	0	7	802	5604	5604	808	value.prop.testId	798
+testId	Str	1	0	5684	0	0	7	813	5681	5681	819	value.prop.testId	809
 nativeId	Str	0	0	21	0	0	0	3	0	0	0		0
 tabIndex	Int	0	1	14	0	0	0	2	0	0	0		0
-href	Str	1	0	98	0	0	28	18	0	0	0	layout.button-table-item value.prop.href	14
+href	Str	1	0	98	0	0	35	19	0	0	0	layout.button-table-item value.prop.href	15
 type	Str	1	1	187	0	0	58	34	0	0	67	layout.control-metrics layout.native-control-size value.prop.type	31
 editable	Bool	1	0	21	0	0	0	3	0	0	0		0
 value	Str	1	0	77	0	0	7	12	9	9	12	value.prop.value	8

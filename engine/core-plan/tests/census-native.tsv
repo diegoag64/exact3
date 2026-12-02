@@ -1,5 +1,5 @@
-apps	70
-plans	90
+apps	72
+plans	92
 fixtures	16
 plan	apple-alerts	app	10	34	command.preventDefault=1 handlers.event.cancel=1 handlers.event.close=3 opcode.Command=1 prop.alertPart=4 prop.closedby=2 prop.command=9 prop.commandfor=9 prop.destructive=1 value.prop.semanticTag.dialog=3
 plan	apple-appearance	app	6	10	prop.disabledStyled=1 style-binding.control-inheritance=1 style.opacity=2 style.pointer_events=2 style.scroll_snap_align=3 style.scroll_snap_type=1
@@ -44,6 +44,7 @@ plan	web-fixture/form/items	app	0	0
 plan	web-fixture/layout-defaults	app	0	0
 plan	web-fixture/list-default	app	2	2	layout.positioned-paint-order=1 list.window-template=1
 plan	web-fixture/list-window	app	2	2	layout.positioned-paint-order=1 list.window-template=1
+plan	web-fixture/long-list	app	12	13	command.focus=1 layout.button-table-item=1 opcode.Command=1 regions.arm-bindings=1 style.contain_intrinsic_height=1 style.content_visibility=1 style.grid_template_columns=1 style.text_decoration_line=1 style.z_index=1 value.prop.href=2 value.style.position_type=1 value.style.text_color=1
 plan	web-fixture/navigation-shell	app	0	0
 plan	web-fixture/nodes	app	5	5	node.Image=1 node.Svg=1 node.SvgCircle=1 node.SvgPath=1 prop.imageSource=1
 plan	web-fixture/nodes	live.contract	5	5	layout.control-metrics=1 node.Svg=1 node.SvgCircle=1 node.SvgPath=1 regions.arm-shape=1
@@ -84,6 +85,7 @@ plan	web-fixture/turn-startup/slots	app	0	0
 plan	web-fixture/value-projections	app	0	0
 plan	web-fixture/viewport-pointer	app	1	1	style-binding.computed=1
 plan	web-fixture/viewport-pointer/style	app	1	2	style-binding.computed=2
+plan	web-fixture/words-beside-live	app	5	8	layout.button-table-item=1 regions.style-binding.computed=1 style-binding.computed=1 style-binding.control-inheritance=4 value.prop.href=1
 plan	web-fixture/wprops	alerts.contract	4	6	prop.alertPart=3 prop.closedby=1 regions.arm-bindings=1 value.prop.semanticTag.dialog=1
 plan	web-fixture/wprops	app	11	17	layout.image-paint-order=2 layout.positioned-paint-order=2 node.Image=2 prop.alertPart=3 prop.closedby=1 prop.disabledStyled=1 prop.imageSource=2 prop.viewportFit=1 regions.arm-shape=1 style.opacity=1 value.prop.semanticTag.dialog=1
 plan	web-fixture/wprops	navigation.contract	0	0
@@ -100,7 +102,7 @@ app	web-fixture/routes/gates	0	0
 app	web-fixture/wprops	15	31	layout.image-paint-order=2 layout.positioned-paint-order=2 node.Image=4 node.Svg=1 node.SvgPath=1 prop.alertPart=6 prop.closedby=2 prop.disabledStyled=1 prop.imageSource=4 prop.viewportFit=1 regions.arm-bindings=1 regions.arm-shape=2 style.fill=1 style.opacity=1 value.prop.semanticTag.dialog=2
 used	command.blur	2
 used	command.deliveryActivate	1
-used	command.focus	3
+used	command.focus	4
 used	command.haptic	1
 used	command.preventDefault	1
 used	command.reload	1
@@ -111,15 +113,15 @@ used	completion.exactActivities	1
 used	completion.exactDelivery	1
 used	completion.exactTime	2
 used	completion.exactViewport	8
-used	completion.fetches	78
+used	completion.fetches	82
 used	completion.sources	20
 used	completion.startActivity	2
 used	completion.timers.interval_ms	7
 used	completion.updateActivity	1
-used	fetches.body	11
+used	fetches.body	12
 used	fetches.headers	4
-used	fetches.method	18
-used	fetches.params	34
+used	fetches.method	19
+used	fetches.params	36
 used	fetches.pointer	5
 used	handlers.event.blur	9
 used	handlers.event.cancel	1
@@ -130,23 +132,23 @@ used	handlers.event.focusin	2
 used	handlers.event.focusout	2
 used	handlers.event.heightrelease	1
 used	handlers.event.hover	12
-used	handlers.event.input	52
+used	handlers.event.input	53
 used	handlers.event.key	6
 used	handlers.event.keycapture	2
 used	handlers.event.keyup	2
 used	handlers.event.load	2
 used	handlers.event.message	2
 used	handlers.event.navigate	10
-used	handlers.event.press	556
+used	handlers.event.press	559
 used	handlers.event.reachend	4
 used	handlers.event.scroll	2
 used	handlers.event.submit	3
-used	header.app_id	89
-used	header.router	43
+used	header.app_id	91
+used	header.router	44
 used	header.snapshot_entry	3
 used	header.snapshot_refresh	1
-used	header.surface	90
-used	layout.button-table-item	12
+used	header.surface	92
+used	layout.button-table-item	14
 used	layout.control-metrics	3
 used	layout.image-intrinsics	20
 used	layout.image-paint-order	29
@@ -156,96 +158,96 @@ used	list.percentage-box	4
 used	list.row-image	1
 used	list.window-template	6
 used	mutations.assigned	2
-used	mutations.mode.newest	21
+used	mutations.mode.newest	22
 used	mutations.mode.queue	1
-used	mutations.refreshes	14
+used	mutations.refreshes	15
 used	mutations.then	3
 used	navigation.tab-panel	3
 used	node.Canvas	7
-used	node.Control	500
+used	node.Control	503
 used	node.Head	9
 used	node.Image	37
 used	node.List	13
-used	node.Pressable	130
+used	node.Pressable	137
 used	node.ScrollView	30
 used	node.Svg	8
 used	node.SvgCircle	3
 used	node.SvgPath	8
-used	node.Text	1578
-used	node.TextInput	75
-used	node.View	803
+used	node.Text	1604
+used	node.TextInput	76
+used	node.View	807
 used	node.WebView	2
-used	nodes.arm	2381
+used	nodes.arm	2409
 used	nodes.surface	7
 used	opcode.Add	118
-used	opcode.BindLocal	442
-used	opcode.Bool	299
-used	opcode.Call	1202
-used	opcode.Command	19
-used	opcode.Concat	1070
+used	opcode.BindLocal	444
+used	opcode.Bool	303
+used	opcode.Call	1216
+used	opcode.Command	20
+used	opcode.Concat	1079
 used	opcode.Div	118
-used	opcode.DropLocal	720
-used	opcode.Eq	617
-used	opcode.FailedMutation	7
+used	opcode.DropLocal	723
+used	opcode.Eq	629
+used	opcode.FailedMutation	8
 used	opcode.FailedResource	14
 used	opcode.FailureMutation	7
 used	opcode.FailureResource	6
-used	opcode.Field	1611
-used	opcode.Filter	26
+used	opcode.Field	1638
+used	opcode.Filter	27
 used	opcode.Ge	8
 used	opcode.Gt	22
-used	opcode.Jump	840
-used	opcode.JumpIfFalse	789
+used	opcode.Jump	851
+used	opcode.JumpIfFalse	800
 used	opcode.JumpIfNone	51
 used	opcode.Le	1
 used	opcode.List	46
 used	opcode.LoadBound	48
-used	opcode.LoadDerive	956
+used	opcode.LoadDerive	975
 used	opcode.LoadIndex	36
-used	opcode.LoadItem	1222
-used	opcode.LoadLocal	900
-used	opcode.LoadParam	159
-used	opcode.LoadResource	219
-used	opcode.LoadSlot	1289
+used	opcode.LoadItem	1236
+used	opcode.LoadLocal	907
+used	opcode.LoadParam	160
+used	opcode.LoadResource	224
+used	opcode.LoadSlot	1296
 used	opcode.Lt	40
-used	opcode.Map	20
+used	opcode.Map	21
 used	opcode.Mul	57
 used	opcode.NativeProps	21
-used	opcode.Ne	180
+used	opcode.Ne	182
 used	opcode.Neg	61
-used	opcode.None	30
-used	opcode.Not	117
-used	opcode.Number	3188
+used	opcode.None	31
+used	opcode.Not	119
+used	opcode.Number	3209
 used	opcode.PendingMutation	10
-used	opcode.PendingResource	26
+used	opcode.PendingResource	28
 used	opcode.Pop	51
 used	opcode.Record	52
 used	opcode.Refresh	14
 used	opcode.Rem	3
-used	opcode.Return	15259
-used	opcode.Send	27
+used	opcode.Return	15429
+used	opcode.Send	28
 used	opcode.Some	11
-used	opcode.StoreSlot	353
-used	opcode.Str	11458
+used	opcode.StoreSlot	355
+used	opcode.Str	11594
 used	opcode.Sub	52
-used	opcode.Unit	411
+used	opcode.Unit	416
 used	opcode.Unwrap	51
-used	pool.code	73817
-used	pool.data	397
-used	pool.strings	6476
+used	pool.code	74934
+used	pool.data	422
+used	pool.strings	6610
 used	prop.accessibilityBusy	2
 used	prop.accessibilityChecked	19
 used	prop.accessibilityControls	22
 used	prop.accessibilityDescribedBy	3
 used	prop.accessibilityElementsHidden	11
 used	prop.accessibilityHasPopup	4
-used	prop.accessibilityHeadingLevel	71
+used	prop.accessibilityHeadingLevel	73
 used	prop.accessibilityInvalid	5
 used	prop.accessibilityKeyShortcuts	6
-used	prop.accessibilityLabel	201
+used	prop.accessibilityLabel	202
 used	prop.accessibilityLive	1
 used	prop.accessibilityPressed	16
-used	prop.accessibilityRole	775
+used	prop.accessibilityRole	787
 used	prop.accessibilitySelected	12
 used	prop.alertPart	20
 used	prop.autocapitalize	1
@@ -265,7 +267,7 @@ used	prop.enterKeyHint	2
 used	prop.estimatedItemHeight	5
 used	prop.fetchpriority	1
 used	prop.focusGuide	6
-used	prop.fontShorthand	85
+used	prop.fontShorthand	87
 used	prop.groupedAction	6
 used	prop.groupedRowSeparator	18
 used	prop.hatch	12
@@ -273,8 +275,8 @@ used	prop.headDescription	2
 used	prop.headStatus	2
 used	prop.headTitle	8
 used	prop.heightDragFor	1
-used	prop.href	41
-used	prop.id	83
+used	prop.href	48
+used	prop.id	84
 used	prop.imageSource	37
 used	prop.inputMode	2
 used	prop.interactiveWidget	1
@@ -297,56 +299,56 @@ used	prop.sandbox	2
 used	prop.scope	2
 used	prop.semanticTag	146
 used	prop.src	2
-used	prop.testId	1535
-used	prop.text	1568
+used	prop.testId	1558
+used	prop.text	1594
 used	prop.timeFormat	10
-used	prop.type	503
-used	prop.value	57
+used	prop.type	506
+used	prop.value	58
 used	prop.viewBox	8
 used	prop.viewportFit	4
 used	prop.virtualized	8
-used	regions.arm-bindings	6
+used	regions.arm-bindings	7
 used	regions.arm-shape	7
-used	regions.kind.each	156
+used	regions.kind.each	158
 used	regions.kind.match	29
-used	regions.kind.when	339
-used	regions.style-binding.computed	10
+used	regions.kind.when	343
+used	regions.style-binding.computed	11
 used	resource.exactActivities	1
 used	resource.exactDelivery	1
 used	resource.exactTime	2
 used	resource.exactViewport	8
-used	resource.fetches	56
+used	resource.fetches	59
 used	resource.sources	20
-used	resources.args	34
+used	resources.args	35
 used	resources.each	3
-used	resources.gate	18
+used	resources.gate	20
 used	resources.keep	2
-used	resources.placeholder_value	47
-used	routes.activate.inferred	152
+used	resources.placeholder_value	50
+used	routes.activate.inferred	156
 used	routes.navigation-effect	77
-used	routes.notfound	28
-used	routes.paint.settled	152
-used	routes.parent	40
-used	routes.pattern.literal	86
-used	routes.pattern.parameter	21
-used	routes.pattern.root	43
-used	routes.render.build	21
-used	routes.render.client	128
+used	routes.notfound	29
+used	routes.paint.settled	156
+used	routes.parent	42
+used	routes.pattern.literal	88
+used	routes.pattern.parameter	22
+used	routes.pattern.root	44
+used	routes.render.build	23
+used	routes.render.client	130
 used	routes.render.request	3
 used	routes.tab	50
 used	send.endActivity	2
-used	send.fetches	22
+used	send.fetches	23
 used	send.scheduled	5
 used	send.startActivity	2
 used	send.updateActivity	1
-used	slots.init	295
+used	slots.init	300
 used	slots.late	1
 used	slots.owner	18
 used	stdlib.at	6
 used	stdlib.back	7
 used	stdlib.ceil	2
 used	stdlib.concat	8
-used	stdlib.encodeRouteSegment	15
+used	stdlib.encodeRouteSegment	17
 used	stdlib.encodeURIComponent	1
 used	stdlib.endsWith	1
 used	stdlib.first	9
@@ -354,11 +356,11 @@ used	stdlib.flat	1
 used	stdlib.floor	89
 used	stdlib.formatTime	17
 used	stdlib.go	15
-used	stdlib.includes	11
+used	stdlib.includes	13
 used	stdlib.indexOf	3
 used	stdlib.isEmpty	12
 used	stdlib.join	26
-used	stdlib.length	37
+used	stdlib.length	38
 used	stdlib.max	24
 used	stdlib.min	3
 used	stdlib.open	6
@@ -372,26 +374,26 @@ used	stdlib.round	3
 used	stdlib.searchParam	4
 used	stdlib.select	13
 used	stdlib.slice	15
-used	stdlib.sortBy	2
+used	stdlib.sortBy	3
 used	stdlib.split	2
 used	stdlib.stack	10
 used	stdlib.startsWith	2
 used	stdlib.sum	1
 used	stdlib.toFixed	8
-used	stdlib.toLowerCase	1
-used	stdlib.toString	700
+used	stdlib.toLowerCase	4
+used	stdlib.toString	704
 used	stdlib.toUpperCase	1
-used	stdlib.top	72
+used	stdlib.top	73
 used	stdlib.trim	4
-used	style-binding.computed	154
-used	style-binding.control-inheritance	12
-used	style-binding.implied	3741
+used	style-binding.computed	155
+used	style-binding.control-inheritance	16
+used	style-binding.implied	3768
 used	style.accent_color	1
-used	style.align_items	101
+used	style.align_items	103
 used	style.align_self	6
-used	style.appearance	600
-used	style.background_color	88
-used	style.border_color_bottom	26
+used	style.appearance	603
+used	style.background_color	89
+used	style.border_color_bottom	28
 used	style.border_color_left	26
 used	style.border_color_right	26
 used	style.border_color_top	26
@@ -399,36 +401,38 @@ used	style.border_radius_bottom_left	68
 used	style.border_radius_bottom_right	68
 used	style.border_radius_top_left	69
 used	style.border_radius_top_right	69
-used	style.border_style_bottom	28
+used	style.border_style_bottom	30
 used	style.border_style_left	16
 used	style.border_style_right	16
 used	style.border_style_top	16
-used	style.border_width_bottom	30
+used	style.border_width_bottom	32
 used	style.border_width_left	18
 used	style.border_width_right	18
 used	style.border_width_top	18
 used	style.bottom	43
 used	style.box_shadow	1
-used	style.box_sizing	571
+used	style.box_sizing	575
 used	style.color_scheme	3
-used	style.column_gap	193
+used	style.column_gap	195
+used	style.contain_intrinsic_height	1
+used	style.content_visibility	1
 used	style.corner_shape	8
 used	style.cx	1
 used	style.cy	1
-used	style.display	1154
+used	style.display	1162
 used	style.fill	6
 used	style.flex_basis	55
-used	style.flex_direction	644
+used	style.flex_direction	648
 used	style.flex_grow	68
 used	style.flex_shrink	59
 used	style.flex_wrap	9
 used	style.font_family	13
-used	style.font_size	338
+used	style.font_size	340
 used	style.font_style	15
 used	style.font_variant_numeric	23
-used	style.font_weight	200
-used	style.grid_template_columns	2
-used	style.height	172
+used	style.font_weight	204
+used	style.grid_template_columns	3
+used	style.height	173
 used	style.hyphens	13
 used	style.justify_content	32
 used	style.left	61
@@ -448,67 +452,67 @@ used	style.opacity	5
 used	style.overflow_wrap	19
 used	style.overflow_x	24
 used	style.overflow_y	27
-used	style.padding_bottom	178
-used	style.padding_left	170
-used	style.padding_right	167
-used	style.padding_top	185
+used	style.padding_bottom	180
+used	style.padding_left	172
+used	style.padding_right	169
+used	style.padding_top	187
 used	style.placeholder_color	1
 used	style.pointer_events	3
 used	style.position_area	4
-used	style.position_type	173
+used	style.position_type	174
 used	style.r	1
 used	style.right	46
-used	style.row_gap	201
+used	style.row_gap	203
 used	style.scroll_snap_align	5
 used	style.scroll_snap_type	2
 used	style.stroke	3
 used	style.stroke_linecap	3
 used	style.stroke_linejoin	1
 used	style.stroke_width	3
-used	style.text_align	109
-used	style.text_color	243
-used	style.text_decoration_line	2
+used	style.text_align	110
+used	style.text_color	250
+used	style.text_decoration_line	3
 used	style.text_overflow	1
 used	style.tint_color	9
-used	style.top	60
+used	style.top	61
 used	style.touch_action	1
 used	style.transition	1
 used	style.white_space	4
 used	style.width	219
-used	style.z_index	1
+used	style.z_index	2
 used	surfaces.mode.positional	7
-used	table.actions	339
+used	table.actions	343
 used	table.activity_slots	16
-used	table.args	497
-used	table.arms	892
-used	table.bindings	12751
-used	table.derives	287
-used	table.fetch_parts	53
-used	table.fetches	70
-used	table.fields	805
-used	table.handlers	691
+used	table.args	500
+used	table.arms	902
+used	table.bindings	12891
+used	table.derives	293
+used	table.fetch_parts	56
+used	table.fetches	74
+used	table.fields	827
+used	table.handlers	695
 used	table.hatches	4
 used	table.icons	3
 used	table.list_maxima	44
-used	table.mutation_refreshes	15
-used	table.mutations	22
-used	table.nodes	3203
-used	table.params	278
+used	table.mutation_refreshes	16
+used	table.mutations	23
+used	table.nodes	3244
+used	table.params	279
 used	table.query_params	4
-used	table.regions	524
-used	table.resources	88
-used	table.routes	152
-used	table.slots	295
-used	table.source_params	73
-used	table.sources	102
-used	table.stack_members	720
-used	table.stacks	720
+used	table.regions	530
+used	table.resources	91
+used	table.routes	156
+used	table.slots	300
+used	table.source_params	76
+used	table.sources	106
+used	table.stack_members	736
+used	table.stacks	736
 used	table.surface_args	28
 used	table.surfaces	7
 used	table.theme	8
 used	table.timers	7
-used	table.types	687
-used	table.writes	375
+used	table.types	704
+used	table.writes	378
 used	theme.contextual	2
 used	timers.gate	5
 used	timers.gated	5
@@ -516,14 +520,14 @@ used	timers.interval_ms	7
 used	timers.key	5
 used	timers.keyed	5
 used	timers.once	4
-used	types.kind.bool	35
-used	types.kind.list	167
-used	types.kind.number	69
-used	types.kind.option	37
-used	types.kind.record	299
-used	types.kind.string	80
+used	types.kind.bool	37
+used	types.kind.list	171
+used	types.kind.number	71
+used	types.kind.option	38
+used	types.kind.record	305
+used	types.kind.string	82
 used	value.prop.datetime	10
-used	value.prop.href	12
+used	value.prop.href	15
 used	value.prop.semanticTag.dialog	12
 used	value.prop.semanticTag.table	1
 used	value.prop.semanticTag.td	6
@@ -558,42 +562,45 @@ used	value.style.padding_bottom	29
 used	value.style.padding_left	16
 used	value.style.padding_right	16
 used	value.style.padding_top	31
+used	value.style.position_type	1
 used	value.style.row_gap	8
+used	value.style.text_color	1
 used	value.style.top	1
 used	value.style.width	10
-missing	style-binding.computed	13	154
+missing	style-binding.computed	14	155
 missing	node.Image	10	37
 missing	prop.imageSource	10	37
-missing	regions.style-binding.computed	9	10
+missing	regions.style-binding.computed	10	11
 missing	layout.image-paint-order	8	29
 missing	layout.positioned-paint-order	8	27
-missing	opcode.Command	6	19
+missing	opcode.Command	7	20
+missing	regions.arm-bindings	6	7
 missing	regions.arm-shape	6	7
 missing	list.window-template	6	6
 missing	layout.image-intrinsics	5	20
+missing	value.prop.href	5	15
+missing	layout.button-table-item	5	14
 missing	value.prop.semanticTag.dialog	5	12
 missing	prop.closedby	5	11
 missing	completion.timers.interval_ms	5	7
 missing	table.timers	5	7
 missing	timers.interval_ms	5	7
-missing	regions.arm-bindings	5	6
 missing	prop.command	4	22
 missing	prop.commandfor	4	22
 missing	prop.alertPart	4	20
+missing	style-binding.control-inheritance	4	16
 missing	timers.gate	4	5
 missing	timers.gated	4	5
 missing	timers.key	4	5
 missing	timers.keyed	4	5
 missing	prop.viewportFit	4	4
 missing	handlers.event.focus	3	16
-missing	layout.button-table-item	3	12
-missing	style-binding.control-inheritance	3	12
-missing	value.prop.href	3	12
 missing	command.showModal	3	9
 missing	handlers.event.blur	3	9
 missing	node.Svg	3	8
 missing	node.SvgPath	3	8
 missing	style.opacity	3	5
+missing	command.focus	3	4
 missing	timers.once	3	4
 missing	prop.disabledStyled	3	3
 missing	value.style.padding_top	2	31
@@ -610,15 +617,17 @@ missing	prop.destructive	2	5
 missing	style.scroll_snap_align	2	5
 missing	list.percentage-box	2	4
 missing	style.white_space	2	4
-missing	command.focus	2	3
 missing	layout.control-metrics	2	3
 missing	node.SvgCircle	2	3
 missing	prop.autocomplete	2	3
 missing	routes.render.request	2	3
+missing	style.grid_template_columns	2	3
 missing	style.pointer_events	2	3
+missing	style.text_decoration_line	2	3
 missing	prop.enterKeyHint	2	2
 missing	prop.inputMode	2	2
 missing	style.scroll_snap_type	2	2
+missing	style.z_index	2	2
 missing	theme.contextual	2	2
 missing	table.surface_args	1	28
 missing	prop.popovertarget	1	23
@@ -685,8 +694,6 @@ missing	node.WebView	1	2
 missing	resource.exactTime	1	2
 missing	send.endActivity	1	2
 missing	send.startActivity	1	2
-missing	style.grid_template_columns	1	2
-missing	style.text_decoration_line	1	2
 missing	value.prop.semanticTag.th	1	2
 missing	command.deliveryActivate	1	1
 missing	command.haptic	1	1
@@ -706,6 +713,8 @@ missing	resource.exactDelivery	1	1
 missing	send.updateActivity	1	1
 missing	slots.late	1	1
 missing	style.accent_color	1	1
+missing	style.contain_intrinsic_height	1	1
+missing	style.content_visibility	1	1
 missing	style.cx	1	1
 missing	style.cy	1	1
 missing	style.r	1	1
@@ -713,11 +722,12 @@ missing	style.stroke_linejoin	1	1
 missing	style.text_overflow	1	1
 missing	style.touch_action	1	1
 missing	style.transition	1	1
-missing	style.z_index	1	1
 missing	value.prop.semanticTag.table	1	1
 missing	value.prop.type	1	1
 missing	value.style.height	1	1
 missing	value.style.left	1	1
 missing	value.style.margin_top	1	1
+missing	value.style.position_type	1	1
+missing	value.style.text_color	1	1
 missing	value.style.top	1	1
 refused	routes.render.request	2	3

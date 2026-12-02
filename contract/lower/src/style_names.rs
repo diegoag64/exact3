@@ -86,6 +86,8 @@ styles! {
     ("field-sizing", "css CSS Form Control Styling 1", AttrTarget::Styles(&[StyleId::FieldSizing])),
     ("scroll-snap-type", "css CSS Scroll Snap 1", AttrTarget::Styles(&[StyleId::ScrollSnapType])),
     ("scrollbar-width", "css CSS Scrollbars 1", AttrTarget::Styles(&[StyleId::ScrollbarWidth])),
+    ("content-visibility", "css CSS Containment 2", AttrTarget::Styles(&[StyleId::ContentVisibility])),
+    ("contain-intrinsic-height", "css CSS Sizing 4", AttrTarget::Styles(&[StyleId::ContainIntrinsicHeight])),
     ("touch-action", "css Compat Standard", AttrTarget::Styles(&[StyleId::TouchAction])),
     ("clip-path", "css CSS Masking 1", AttrTarget::Styles(&[StyleId::ClipPath])),
     // @ref LLP 1043.000 §3 D1

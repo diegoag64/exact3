@@ -24,6 +24,7 @@ mod drawing;
 #[doc(hidden)]
 pub mod drawing_layout;
 mod focus;
+mod list_hint;
 mod list_window;
 #[doc(hidden)]
 pub use exact_session_host::edit_timing;
@@ -118,6 +119,7 @@ pub(crate) struct Prepared {
     closure: serde_json::Value,
     control_needs: BTreeMap<String, control::Needs>,
     static_route_reasons: BTreeMap<String, native_route::Reason>,
+    long_list_hints: BTreeMap<String, list_hint::Hint>,
     warnings: Vec<Diagnostic>,
     receipt: Option<build_record::Receipt>,
     lowering_witness: Option<witness::LoweringWitness>,
@@ -217,6 +219,7 @@ fn build_for(
                         outcome.result["static_route_reasons"] =
                             json!(prepared.static_route_reasons);
                     }
+                    list_hint::attach(&mut outcome.result, &prepared.long_list_hints);
                     if let Some(regions) = prepared.regions {
                         outcome.result["regions"] = regions;
                     }
@@ -925,6 +928,7 @@ fn prepare_inner(
     census.route_launch = options.fragment.is_none() && snapshot.is_none();
     let mut control_needs = BTreeMap::new();
     let mut route_records = Vec::new();
+    let mut long_list_hints = BTreeMap::new();
     let mut readonly_sites = std::collections::BTreeSet::new();
     let mut region_links = BTreeMap::new();
     let mut region_scripts = BTreeMap::new();
@@ -1040,6 +1044,9 @@ fn prepare_inner(
                         &runner,
                         can_change_route || writes_router || development_open,
                     );
+                }
+                if !options.development && options.fragment.is_none() {
+                    list_hint::collect(&plan, &runner, map, &app, file, &mut long_list_hints);
                 }
                 Ok((page, proof, route_draws))
             })
@@ -1356,6 +1363,7 @@ fn prepare_inner(
         closure: json!(census.emitted),
         control_needs,
         static_route_reasons,
+        long_list_hints,
         warnings,
         files,
         assets: collected.fingerprints,

@@ -374,12 +374,12 @@ pub(super) fn intrinsic(
             .unwrap_or_else(|| panic!("{INTRINSIC} {word:?}: {frames:?}"));
         pins[group] += 1;
     }
-    assert_eq!(pins, [492, 2, 9, 1, 17, 1], "{INTRINSIC}");
+    assert_eq!(pins, [499, 2, 10, 1, 17, 1], "{INTRINSIC}");
     let awaited = include_str!("../../../../core-plan/tests/awaited.tsv");
     assert!(awaited
         .lines()
         .any(|line| line.split('\t').next() == Some(INTRINSIC)));
-    println!("{INTRINSIC}: 521 text literals and one textarea; measured column heights {:.14} and {:.14} points", 189.21875f32, 189.2f32);
+    println!("{INTRINSIC}: 529 text literals and one textarea; measured column heights {:.14} and {:.14} points", 189.21875f32, 189.2f32);
     lines
 }
 
