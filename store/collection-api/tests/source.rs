@@ -1225,3 +1225,38 @@ fn question_pages() {
     assert_eq!(rows.len(), 12);
     assert!(meter.allocations <= 48, "{} allocations", meter.allocations);
 }
+
+#[test]
+fn a_declared_count_reserves_at_most_four_kibibytes() {
+    let collections = [QUESTION];
+    let descriptor = one_source(&collections);
+    let batch = |deltas| Batch {
+        source: 11,
+        seq: 1,
+        state: SourceState::Keep,
+        durability: Durability::Strict,
+        deltas,
+    };
+    let count_at = encode(&descriptor, &batch(Vec::new())).unwrap().len() - 4;
+    let remove = Delta {
+        collection: QUESTION.id,
+        edit: DeltaEdit::Remove(vec![Value::Number(1.0)]),
+    };
+    let honest = encode(&descriptor, &batch(vec![remove])).unwrap();
+    // The same packet declaring a million deltas, with as many bytes after the real one,
+    // so the count passes the length check. The second delta's frame is longer than
+    // what is left.
+    let mut packet = honest.clone();
+    packet[count_at..count_at + 4].copy_from_slice(&1_000_000u32.to_be_bytes());
+    packet.resize(honest.len() + 1_000_000, 0xff);
+
+    let (decoded, real) = measured(|| decode_structure::<Batch>(black_box(&honest)).map(drop));
+    assert_eq!(decoded, Ok(()));
+    let (decoded, declared) = measured(|| decode_structure::<Batch>(black_box(&packet)).map(drop));
+    assert_eq!(decoded, Err(Invalid::Length));
+    // A list's first reservation is bounded at 4 KiB whatever its count declares.
+    assert!(
+        declared.bytes <= real.bytes + 4096,
+        "{declared:?} against {real:?}"
+    );
+}

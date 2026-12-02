@@ -167,19 +167,36 @@ impl<T: Wire> Wire for Vec<T> {
     fn read(input: &mut &[u8]) -> Result<Self, Invalid> {
         let count = u32::read(input)? as usize;
         require(count <= input.len(), Invalid::Length)?;
-        (0..count).map(|_| T::read(input)).collect()
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let first = T::read(input)?;
+        // Never reserve from an untrusted count alone: cap initial allocation at ~4 KiB and by
+        // remaining wire bytes (every wire item consumes at least one byte).
+        let by_bytes = (4096 / std::mem::size_of::<T>().max(1)).max(1);
+        let reserve = count.min(by_bytes).min(input.len().saturating_add(1));
+        let mut items = Vec::with_capacity(reserve);
+        items.push(first);
+        for _ in 1..count {
+            items.push(T::read(input)?);
+        }
+        Ok(items)
     }
 }
 
 impl Wire for String {
     fn write(&self, out: &mut Vec<u8>) -> Result<(), Invalid> {
-        frame(out, |out| {
-            out.extend(self.as_bytes());
-            Ok(())
-        })
+        u32::try_from(self.len())
+            .map_err(|_| Invalid::Length)?
+            .write(out)?;
+        out.extend_from_slice(self.as_bytes());
+        Ok(())
     }
     fn read(input: &mut &[u8]) -> Result<Self, Invalid> {
-        String::from_utf8(framed(input)?.to_vec()).map_err(|_| Invalid::Text)
+        let raw = framed(input)?;
+        std::str::from_utf8(raw)
+            .map(str::to_owned)
+            .map_err(|_| Invalid::Text)
     }
 }
 

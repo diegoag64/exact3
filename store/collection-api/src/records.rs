@@ -9,10 +9,63 @@ pub type Bytes = Vec<u8>;
 pub type Run = Vec<Presented>;
 pub type Edits = Vec<Edit>;
 
-choice! {
-    Value {
-        0 Null, 1 Unsigned(u64), 2 Signed(i64), 3 Number(f64),
-        4 Boolean(bool), 5 Text(String), 6 Bytes(Bytes),
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Null,
+    Unsigned(u64),
+    Signed(i64),
+    Number(f64),
+    Boolean(bool),
+    Text(String),
+    Bytes(Bytes),
+}
+
+impl Wire for Value {
+    fn write(&self, out: &mut Vec<u8>) -> Result<(), Invalid> {
+        match self {
+            Self::Null => out.push(0),
+            Self::Unsigned(v) => {
+                out.push(1);
+                v.write(out)?;
+            }
+            Self::Signed(v) => {
+                out.push(2);
+                v.write(out)?;
+            }
+            Self::Number(v) => {
+                out.push(3);
+                v.write(out)?;
+            }
+            Self::Boolean(v) => {
+                out.push(4);
+                v.write(out)?;
+            }
+            Self::Text(v) => {
+                out.push(5);
+                v.write(out)?;
+            }
+            Self::Bytes(v) => {
+                out.push(6);
+                u32::try_from(v.len())
+                    .map_err(|_| Invalid::Length)?
+                    .write(out)?;
+                out.extend_from_slice(v);
+            }
+        }
+        Ok(())
+    }
+
+    fn read(input: &mut &[u8]) -> Result<Self, Invalid> {
+        match u8::read(input)? {
+            0 => Ok(Self::Null),
+            1 => Ok(Self::Unsigned(u64::read(input)?)),
+            2 => Ok(Self::Signed(i64::read(input)?)),
+            3 => Ok(Self::Number(f64::read(input)?)),
+            4 => Ok(Self::Boolean(bool::read(input)?)),
+            5 => Ok(Self::Text(String::read(input)?)),
+            6 => Ok(Self::Bytes(framed(input)?.to_vec())),
+            _ => Err(Invalid::Tag),
+        }
     }
 }
 choice! { Durability { 0 Strict, 1 Relaxed } }

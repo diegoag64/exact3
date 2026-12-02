@@ -718,3 +718,57 @@ fn refusal_wire_bytes_are_stable() {
         [1, 7, 22, 0, 0, 0, 0, 0, 0, 7, 208, 0, 0, 0, 0, 0, 0, 3, 232, 0, 0, 0, 8, 0, 0, 0, 64]
     );
 }
+
+#[test]
+fn declared_count_exceeding_remaining_bytes_refuses_length_before_decoding_items() {
+    let empty = Batch {
+        source: 8,
+        seq: 1,
+        state: SourceState::Keep,
+        durability: Durability::Strict,
+        deltas: Vec::new(),
+    };
+    let count_offset = encode(&SCHEMA, &empty).unwrap().len() - 4;
+    let remove = Delta {
+        collection: 9,
+        edit: DeltaEdit::Remove(vec![Value::Bytes(vec![1]), Value::Unsigned(2)]),
+    };
+    for valid in [0usize, 1, 128] {
+        let mut packet = encode(
+            &SCHEMA,
+            &Batch {
+                deltas: vec![remove.clone(); valid],
+                ..empty.clone()
+            },
+        )
+        .unwrap();
+        packet[count_offset..count_offset + 4].copy_from_slice(&65_536u32.to_be_bytes());
+        packet.extend([0xff, 0, 0, 0, 9, 0, 0, 0, 0]);
+        assert_eq!(
+            decode_structure::<Batch>(&packet),
+            Err(Invalid::Length),
+            "valid={valid} must refuse impossible count as Length before item 0"
+        );
+    }
+}
+
+#[test]
+fn text_that_is_not_utf8_is_refused_as_text() {
+    let put = Batch {
+        source: 8,
+        seq: 1,
+        state: SourceState::Keep,
+        durability: Durability::Strict,
+        deltas: vec![Delta {
+            collection: 9,
+            edit: DeltaEdit::Put(row(7, "needle", 3)),
+        }],
+    };
+    let mut packet = encode(&SCHEMA, &put).unwrap();
+    let at = packet
+        .windows(6)
+        .position(|window| window == b"needle")
+        .unwrap();
+    packet[at + 2] = 0xff;
+    assert_eq!(decode_structure::<Batch>(&packet), Err(Invalid::Text));
+}
