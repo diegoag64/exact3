@@ -845,7 +845,7 @@ fn private_artifact_preparation_checks_cargo_output_environment() {
             &format!("{variable}={directory} cargo build --offline -p leaf"),
             repo.cache.path(),
             deadline,
-            Some(&root.join("target/private")),
+            (Some(&root.join("target/private")), None),
         )
     };
     assert!(prepare("CARGO_BUILD_BUILD_DIR", "target/private/build").is_ok());

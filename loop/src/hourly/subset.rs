@@ -67,7 +67,9 @@ impl Selection {
         for id in only.iter().flat_map(|ids| ids.split(',')) {
             let refusal = match rows.get(id) {
                 None => "unknown unit".into(),
-                Some(unit) if unit.gate() => "blocking unit (use scripts/gate)".into(),
+                Some(unit) if unit.gate() && unit.workspaces.shell_prepare.is_none() => {
+                    "blocking unit (use scripts/gate)".into()
+                }
                 Some(unit) if !positions.contains_key(id) => {
                     format!("assigned to {}", platform_name(unit.hourly_host()))
                 }

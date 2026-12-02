@@ -575,9 +575,9 @@ traversal and the existing work of discovering inputs and looking up receipts.
 
 Use `scripts/hourly --only <unit>[,<unit>…]` to name hourly units on this
 host. The dispatcher keeps whole commands and their required publishers,
-including the preparation declared on each
-command. It refuses unknown, blocking and other-host unit ids supplied to
-`--only` before starting any command.
+including each command's preparation. A blocking unit with an isolated Cargo
+preparation can also run in a subset. The dispatcher refuses unknown and
+other-host units before starting any command.
 
 A subset run writes `hourly-subset/<revision>-<selection-digest>.json` in
 the cache. Its `subset` object lists the sorted requested units before
@@ -747,13 +747,25 @@ artifact output. Preparations stay attached to their checks: a row that prepares
 inputs runs its preparation and check together under declared build ownership. Identical compilation arguments share one build within the
 invocation; each declared filter still executes. Test filters and harness arguments are retained. Tests run
 from the package manifest directory with its Cargo package variables, Rustup toolchain selection, binary paths and
-library search paths. Executables are copied before subsequent flag sets can replace
-them. Implicit and explicit doctests compile and run during preparation because stable
+library search paths. Test harnesses are copied before a subsequent build can replace
+them. Paths to package binaries still name Cargo's output. Implicit and explicit
+doctests compile and run during preparation because stable
 Cargo does not emit reusable doctest executables. Compilation failures do not stop
 unrelated rows. The record separates `build_seconds` from each row's run seconds.
 
-A shell command that builds, or a command using another manifest or target directory,
-declares `builds = "<reason>"` and names its output directories and platform services
+A parsed `cargo test` with a literal relative `--manifest-path` to a tracked
+manifest in another workspace selects that workspace's private target. Explicit
+doctests, Cargo feature flags and preparation in a different workspace keep shell
+execution. The build key includes the workspace root. If Cargo cannot classify a
+tracked candidate manifest, discovery reports Cargo's error. Standalone declarations
+have no tracked manifests.
+
+An undeclared, plain Cargo build preparation for another tracked workspace and its
+check receive the same private `CARGO_TARGET_DIR`. An opaque check still reserves
+`build-directory`. Declared shell pairs use their configured output directories.
+
+Other shell commands that build or commands that select an explicit target directory
+declare `builds = "<reason>"` and name their output directories and platform services
 in `exclusive`. A copied row's declarations live in `settings.hourly_builds` and
 `settings.hourly_resources`, keyed by its exact check command. The blocking table
 check refuses hourly shell rows without a build declaration. An omission discovered

@@ -83,6 +83,8 @@ pub struct Unit {
     /// The file that declares the unit, if any.
     #[serde(skip)]
     pub(crate) source: Option<String>,
+    #[serde(skip)]
+    pub(crate) workspaces: crate::hourly::artifacts::Workspaces,
 }
 
 /// An hourly row red for a recorded reason until a named event.
@@ -312,7 +314,7 @@ impl Units {
         let start = Instant::now();
         let (packages, target, build) = packages(root, deadline)?;
         let metadata_seconds = start.elapsed().as_secs_f64();
-        let visible = declaration_paths(root, deadline)?;
+        let (visible, in_git) = declaration_paths(root, deadline)?;
         let declaration = |file| if visible.contains(file) { read(root, file) } else { Ok(None) };
         let mut units = Vec::new();
         let rows = declaration(SETTINGS)?.unwrap_or_default();
@@ -415,6 +417,11 @@ impl Units {
             {
                 return Err(format!("{}: set a positive linux_budget_ms before assigning a timed or quiet row to Linux", u.id));
             }
+        }
+        if in_git {
+            crate::hourly::artifacts::identify(root, &mut units, deadline)?;
+        }
+        for u in &mut units {
             if crate::hourly::artifacts::shared_writer(u)
                 && !u.exclusive.iter().any(|r| r == "build-directory")
             {
@@ -656,7 +663,7 @@ fn validate_product_resources(units: &[Unit], simulator_limit: usize) -> Result<
             if unit.prepare.is_some()
                 || unit.build_prepare.is_some()
                 || unit.tool_build.is_some()
-                || crate::hourly::artifacts::Plan::key(&unit.check).is_none()
+                || crate::hourly::artifacts::check_key(unit).is_none()
                 || !name.starts_with("cache:")
                 || !unit.exclusive.contains(name)
                 || !unit.prebuilt.is_empty()
@@ -766,7 +773,7 @@ fn unit(
         *path = path.trim_end_matches('/').to_string();
     }
     let refusal = match (unit.gate, &unit.package) {
-        _ if unit.tool_build.as_ref().is_some_and(|t| !t.starts_with("cargo build ") || crate::hourly::artifacts::Plan::key(t).is_none() || unit.build_prepare.is_some() || unit.gate() || unit.builds.is_none() && !settings.hourly_builds.contains_key(&unit.check)) => Some("tool_build requires a parsed hourly cargo build, a builds reason and no build_prepare"),
+        _ if unit.tool_build.as_ref().is_some_and(|t| !t.starts_with("cargo build ") || crate::hourly::artifacts::Plan::key(t, None).is_none() || unit.build_prepare.is_some() || unit.gate() || unit.builds.is_none() && !settings.hourly_builds.contains_key(&unit.check)) => Some("tool_build requires a parsed hourly cargo build, a builds reason and no build_prepare"),
         _ if unit.prepare.is_some() && unit.build_prepare.is_some() => Some("prepare and build_prepare cannot be combined; move the ordered preparation into one command"),
         _ if unit.hourly_seconds.is_some_and(|s| !s.is_finite() || s <= 0.0) => Some("hourly_seconds needs a positive finite scheduling estimate"),
         _ if unit.build_prepare.as_ref().is_some_and(|p| p.trim().is_empty() || unit.builds.is_none() || unit.gate()) => Some("hourly build_prepare needs a command and a builds reason"),
@@ -863,7 +870,10 @@ fn packages(root: &Path, deadline: Option<Instant>) -> Result<Packages, String> 
     Ok((packages, target, build))
 }
 
-fn declaration_paths(root: &Path, deadline: Option<Instant>) -> Result<BTreeSet<String>, String> {
+fn declaration_paths(
+    root: &Path,
+    deadline: Option<Instant>,
+) -> Result<(BTreeSet<String>, bool), String> {
     let listing = capture(
         root,
         &[
@@ -884,16 +894,17 @@ fn declaration_paths(root: &Path, deadline: Option<Instant>) -> Result<BTreeSet<
         deadline,
     );
     match listing {
-        Ok(listing) => Ok(listing.split_terminator('\0').map(str::to_string).collect()),
-        Err(_)
-            if std::env::var_os("GIT_DIR").is_none()
+        Ok(listing) => Ok((listing.split_terminator('\0').map(str::to_string).collect(), true)),
+        Err(error)
+            if !crate::process::stopped(&error)
+                && std::env::var_os("GIT_DIR").is_none()
                 && root.ancestors().all(|p| {
                     p.join(".git")
                         .symlink_metadata()
                         .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
                 }) =>
         {
-            standalone_declaration_paths(root)
+            standalone_declaration_paths(root).map(|paths| (paths, false))
         }
         Err(error) => Err(error),
     }

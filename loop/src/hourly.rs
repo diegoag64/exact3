@@ -1,6 +1,7 @@
 //! Workspace and unit checks run in place, after warming, under declared resources.
 pub(crate) mod apple_trace;
 pub(crate) mod artifacts;
+pub use artifacts::planned_private_targets;
 mod deadlines;
 mod logs;
 pub(super) mod subset;
@@ -777,7 +778,7 @@ fn prepare_shared(
     commands: &mut [Command],
     storage: &std::path::Path,
     start: Instant,
-    (early, limits): (&[bool], &[Limits]),
+    (early, limits, targets): (&[bool], &[Limits], &[Option<String>]),
 ) -> (Vec<Option<artifacts::Plan>>, bool) {
     let native_artifacts = shared_products(root);
     let mut plans = Vec::new();
@@ -791,6 +792,7 @@ fn prepare_shared(
         }
         let check = unit.map_or(command.command.as_str(), |u| u.check.as_str());
         let declared = unit.is_some_and(|u| u.builds.is_some() && !artifacts::undeclared(u));
+        let workspace = unit.and_then(|u| u.workspaces.check.as_deref());
         let begun = Instant::now();
         let deadline = Deadline::new(begun, limits[i].prepare);
         let build_offset = begun.duration_since(start).as_secs_f64();
@@ -817,20 +819,27 @@ fn prepare_shared(
                 {
                     command.dispatch_work.build_requests += 1;
                 }
+                let private_target = workspace
+                    .and_then(|_| targets[i].as_ref())
+                    .map(|name| root.join("target").join(STORAGE_NAME).join(name));
+                let target =
+                    private_target.as_deref().or(key.0.then_some(native_artifacts.as_path()));
                 let plan = artifacts::Plan::build(
                     root,
                     check,
                     &storage.join(i.to_string()),
                     deadline.end(),
-                    key.0.then_some(native_artifacts.as_path()),
+                    (target, workspace),
                 )?;
                 command.processor_seconds += plan.build_cpu as f64 / 1000.0;
                 Ok(Some(plan))
             } else {
-                command.execution = if declared {
-                    "declared-build"
-                } else if unit.is_some_and(artifacts::undeclared) {
+                command.execution = if unit.is_some_and(artifacts::undeclared) {
                     "undeclared"
+                } else if unit.is_some_and(|u| u.workspaces.shell_prepare.is_some()) {
+                    "artifact-preparation"
+                } else if declared {
+                    "declared-build"
                 } else {
                     "shell"
                 }
@@ -896,14 +905,20 @@ fn prepare_admitted(
                 return Err(PhaseError::failed_output(output.log, "build-prepare: "));
             }
         }
-        if artifacts::Plan::key(&unit.check).is_none() || unit.prepare.is_some() {
+        if artifacts::check_key(unit).is_none() || unit.prepare.is_some() {
             return Ok(None);
         }
         #[cfg(debug_assertions)]
         {
             command.dispatch_work.build_requests += 1;
         }
-        let built = artifacts::Plan::build(root, &unit.check, directory, deadline.end(), target)?;
+        let built = artifacts::Plan::build(
+            root,
+            &unit.check,
+            directory,
+            deadline.end(),
+            (target, unit.workspaces.check.as_deref()),
+        )?;
         command.processor_seconds += built.build_cpu as f64 / 1000.0;
         Ok(Some(built))
     })();
@@ -973,7 +988,9 @@ fn early_row(units: &Units, c: &Command, j: &schedule::Job) -> bool {
     !j.quiet
         && !j.exclusive.iter().any(|r| r == "build-directory")
         && unit_for(units, c).is_some_and(|u| {
-            !product_phase(u) && (u.builds.is_some() || artifact_key(Some(u), &u.check).is_some())
+            u.workspaces.check.is_none()
+                && !product_phase(u)
+                && (u.builds.is_some() || artifact_key(Some(u), &u.check).is_some())
         })
 }
 
@@ -982,11 +999,12 @@ fn product_phase(unit: &crate::units::Unit) -> bool {
 }
 
 fn artifact_key(unit: Option<&crate::units::Unit>, check: &str) -> Option<String> {
-    artifacts::Plan::key(check).filter(|_| {
+    unit.map_or_else(|| artifacts::Plan::key(check, None), artifacts::check_key).filter(|_| {
         unit.is_none_or(|u| {
             u.prepare.is_none()
                 && !artifacts::undeclared(u)
-                && (u.builds.is_none()
+                && (u.workspaces.check.is_some()
+                    || u.builds.is_none()
                     || u.build_prepare.is_some()
                     || u.tool_build.is_some()
                     || product_phase(u))
@@ -1051,36 +1069,29 @@ impl Dispatch {
                 let declared =
                     unit.is_some_and(|u| u.builds.is_some() && !artifacts::undeclared(u));
                 let private = unit.is_some_and(|u| product_phase(u) && u.prepare.is_none())
-                    || early && artifacts::Plan::key(check).is_some()
+                    || unit.is_some_and(|u| u.workspaces.shell_prepare.is_some())
+                    || early && unit.is_some_and(|u| artifacts::check_key(u).is_some())
                     || !declared
                         && shared_preparation(unit, early)
                         && artifact_key(unit, check).is_some();
-                let target = private.then(|| {
-                    let name = row_directory(command, unit);
-                    assert!(names.insert(name.clone()), "duplicate hourly target directory {name}");
-                    name
+                let workspace = unit
+                    .and_then(|u| u.workspaces.check.as_deref())
+                    .filter(|_| artifact_key(unit, check).is_some());
+                let target = workspace.map(artifacts::workspace_directory).or_else(|| {
+                    private.then(|| {
+                        let name = row_directory(command, unit);
+                        assert!(
+                            names.insert(name.clone()),
+                            "duplicate hourly target directory {name}"
+                        );
+                        name
+                    })
                 });
                 (early, target)
             })
             .unzip();
         Self { jobs, early, targets, limits, recorded, label: STORAGE_NAME.into() }
     }
-}
-
-#[doc(hidden)]
-pub fn planned_private_targets(
-    root: &std::path::Path,
-    platform: Platform,
-) -> Result<BTreeMap<String, Vec<String>>, String> {
-    let units = Units::load(root, None)?;
-    let commands = commands_for(&units, platform);
-    let layout = Dispatch::new(&units, &commands);
-    Ok(layout
-        .targets
-        .into_iter()
-        .zip(commands)
-        .filter_map(|(name, row)| name.map(|name| (name, row.units)))
-        .collect())
 }
 
 #[cfg(test)]
@@ -1148,6 +1159,7 @@ fn dispatch(
         let storage_path = storage.path();
         let early_ref = &early;
         let limits_ref = &limits;
+        let targets_ref = &targets;
         scope.spawn(move || {
             let (plans, stopped) = prepare_shared(
                 root,
@@ -1155,7 +1167,7 @@ fn dispatch(
                 &mut building,
                 storage_path,
                 start,
-                (early_ref, limits_ref),
+                (early_ref, limits_ref, targets_ref),
             );
             let _ = build_send.send(Done::Built(building, plans, stopped));
         });
@@ -1255,7 +1267,7 @@ fn dispatch(
                     let result = artifacts::Guard::new(
                         root,
                         storage_path,
-                        unit.is_some_and(|u| u.builds.is_some() && !artifacts::undeclared(u)),
+                        unit.is_some_and(artifacts::guard_declared),
                         test_threads,
                     )
                     .and_then(|mut guard| {
@@ -1280,7 +1292,10 @@ fn dispatch(
                             guard.reserve_caches(unit, &command.resources);
                             guard.prebuilt = unit.map_or_else(Vec::new, |u| u.prebuilt.clone());
                             guard.publishes = unit.and_then(|u| u.publishes.clone());
-                            if let Some(target) = &target {
+                            if let Some(target) = target.as_ref().filter(|_| {
+                                !guard.shared_build_directory
+                                    || unit.is_none_or(|u| u.workspaces.check.is_none())
+                            }) {
                                 guard.own_target(target);
                             }
                             let mut preparation_error = None;
@@ -1295,7 +1310,9 @@ fn dispatch(
                                     &mut guard,
                                     (
                                         &storage_path.join(format!("early-{i}")),
-                                        target.as_deref().filter(|_| is_early),
+                                        target.as_deref().filter(|_| {
+                                            is_early || unit.workspaces.check.is_some()
+                                        }),
                                     ),
                                     &mut command,
                                     deadline,
@@ -1392,7 +1409,8 @@ fn dispatch(
                     plans = ready;
                     for (i, plan) in plans.iter().enumerate().filter(|(i, _)| !early[*i]) {
                         if plan.is_some()
-                            && !unit_for(units, &commands[i]).is_some_and(product_phase)
+                            && !unit_for(units, &commands[i])
+                                .is_some_and(|u| product_phase(u) || u.workspaces.check.is_some())
                         {
                             jobs[i].reads.push("build-directory".into());
                             commands[i].shared_resources = jobs[i].reads.clone();

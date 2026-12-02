@@ -1,6 +1,6 @@
 use crate::{hourly, tests::Repo};
 
-fn fixture() -> Repo {
+pub(super) fn fixture() -> Repo {
     let repo = Repo::new();
     repo.write("Cargo.toml", "[workspace]\nmembers = ['leaf']\nresolver = '2'\n");
     repo.command(&["cargo", "generate-lockfile", "--offline"]);

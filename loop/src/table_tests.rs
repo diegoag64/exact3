@@ -237,7 +237,7 @@ mod budget_work {
 
 fn blocking_checks(name: &str) -> Vec<String> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    super::toml_files(root, "loop/tables/units", &super::declaration_paths(root, None).unwrap())
+    super::toml_files(root, "loop/tables/units", &super::declaration_paths(root, None).unwrap().0)
         .unwrap()
         .into_iter()
         .filter_map(|file| {

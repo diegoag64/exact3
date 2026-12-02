@@ -241,6 +241,68 @@ fn hourly_pruning_preserves_shared_workspace_and_foreign_payloads() {
 }
 
 #[test]
+fn hourly_pruning_unlinks_live_workspace_links_and_removes_stale_workspace_targets() {
+    let fixture = Fixture::with_cargo();
+    let root = fixture.root.path();
+    let platform = std::env::consts::OS;
+    for workspace in ["live", "stale"] {
+        fs::create_dir_all(root.join(workspace).join("src")).unwrap();
+        fs::write(
+            root.join(workspace).join("Cargo.toml"),
+            format!("[package]\nname = '{workspace}'\nversion = '0.1.0'\nedition = '2021'\n[workspace]\n"),
+        ).unwrap();
+        fs::write(root.join(workspace).join("src/lib.rs"), "#[test] fn fixture() {}").unwrap();
+        let output = support::command_in("cargo", root)
+            .args([
+                "generate-lockfile",
+                "--offline",
+                "--manifest-path",
+                &format!("{workspace}/Cargo.toml"),
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        fixture.row(workspace, &format!("platform = '{platform}'\ncheck = 'cargo test --offline --manifest-path {workspace}/Cargo.toml --lib fixture'"));
+    }
+    fixture.commit();
+    let host = if cfg!(target_os = "macos") { Platform::Macos } else { Platform::Linux };
+    let targets = planned_private_targets(root, host).unwrap();
+    let target = |id: &str| {
+        let (name, _) = targets.iter().find(|(_, ids)| ids.iter().any(|row| row == id)).unwrap();
+        fixture.hourly().join(name)
+    };
+    let (live, stale) = (target("live"), target("stale"));
+    assert_ne!(live, stale);
+    fs::remove_file(root.join("loop/tables/units/stale.toml")).unwrap();
+    fixture.commit();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("payload"), b"outside").unwrap();
+    fs::create_dir_all(&stale).unwrap();
+    fs::write(stale.join("payload"), b"stale").unwrap();
+    symlink(outside.path(), &live).unwrap();
+
+    let output = fixture.run(&[]);
+    assert!(
+        !live.is_symlink() && !stale.exists(),
+        "pruning kept a live symlink or stale workspace directory: link={} stale={}",
+        live.is_symlink(),
+        stale.exists()
+    );
+    let record = result(&output);
+    let live_row = record["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["units"].as_array().unwrap().contains(&Value::from("live")))
+        .unwrap();
+    assert_eq!(live_row["status"], "passed", "{live_row}");
+    assert!(!live.is_symlink() && live.join("debug").is_dir(), "live target: {live:?}");
+    assert!(!stale.exists(), "stale target: {stale:?}");
+    assert_eq!(fs::read(outside.path().join("payload")).unwrap(), b"outside");
+    assert!(!outside.path().join("debug").exists(), "Cargo followed the live symlink");
+}
+
+#[test]
 fn hourly_pruning_unlinks_links_and_reports_foreign_names() {
     let fixture = Fixture::with_cargo();
     fixture.cargo_row("cargo test -p hourly-fixture -- first");

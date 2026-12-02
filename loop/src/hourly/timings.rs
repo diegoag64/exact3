@@ -97,6 +97,7 @@ fn changes_replay_input(path: &str) -> bool {
         FILE | REPLAY
             | "loop/src/hourly.rs"
             | "loop/src/hourly/artifacts.rs"
+            | "loop/src/hourly/artifacts/workspaces.rs"
             | "loop/src/hourly/replay.rs"
             | "loop/src/hourly/schedule.rs"
             | "loop/src/hourly/timings.rs"

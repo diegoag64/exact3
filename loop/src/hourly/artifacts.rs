@@ -6,7 +6,29 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
+#[cfg(test)]
+mod workspace_tests;
+mod workspaces;
+pub(crate) use workspaces::{directory as workspace_directory, identify, Workspaces};
+
 type Env = BTreeMap<String, String>;
+
+#[doc(hidden)]
+pub fn planned_private_targets(
+    root: &Path,
+    platform: crate::units::Platform,
+) -> Result<BTreeMap<String, Vec<String>>, String> {
+    let units = crate::units::Units::load(root, None)?;
+    let commands = super::commands_for(&units, platform);
+    let layout = super::Dispatch::new(&units, &commands);
+    let mut targets = BTreeMap::<String, Vec<String>>::new();
+    for (name, row) in layout.targets.into_iter().zip(commands) {
+        if let Some(name) = name {
+            targets.entry(name).or_default().extend(row.units);
+        }
+    }
+    Ok(targets)
+}
 
 fn capture_before(root: &Path, args: &[&str], deadline: Instant) -> Result<String, PhaseError> {
     let mut command = Command::new(args[0]);
@@ -34,7 +56,20 @@ struct Cargo {
     args: Vec<String>,
     build_only: bool,
     run: bool,
+    manifest: Option<String>,
 }
+impl Cargo {
+    fn workspace_test(&self) -> bool {
+        self.words[1] == "test"
+            && !self.words[2..].iter().any(|word| {
+                matches!(
+                    word.split('=').next().unwrap(),
+                    "--doc" | "--features" | "--no-default-features" | "--all-features"
+                ) || word.starts_with("-F")
+            })
+    }
+}
+
 const CARGO_VALUE_FLAGS: &[&str] = &[
     "-p",
     "--manifest-path",
@@ -135,12 +170,9 @@ fn parse(text: &str) -> Option<Cargo> {
     let args = words.get(at + 1..).unwrap_or_default().to_vec();
     words.truncate(at);
     if words.iter().any(|w| {
-        matches!(
-            w.as_str(),
-            "--config" | "--target-dir" | "--help" | "-h" | "--list" | "--manifest-path"
-        ) || w.starts_with("--config=")
+        matches!(w.as_str(), "--config" | "--target-dir" | "--help" | "-h" | "--list")
+            || w.starts_with("--config=")
             || w.starts_with("--target-dir=")
-            || w.starts_with("--manifest-path=")
     }) || ["CARGO_TARGET_DIR", "CARGO", "PATH", "EXACT_HOURLY_PRIVATE_TARGET"]
         .iter()
         .any(|key| env.contains_key(*key))
@@ -153,8 +185,22 @@ fn parse(text: &str) -> Option<Cargo> {
     let mut i = 2;
     let mut args = args;
     let mut filters = 0;
+    let mut manifest = None;
     while i < words.len() {
-        if CARGO_VALUE_FLAGS.contains(&words[i].as_str()) {
+        let manifest_value = if words[i] == "--manifest-path" {
+            Some((words.get(i + 1)?.clone(), 2))
+        } else {
+            words[i].strip_prefix("--manifest-path=").map(|v| (v.to_owned(), 1))
+        };
+        if let Some((path, count)) = manifest_value {
+            if manifest.is_some() || path.is_empty() || path.starts_with('-') {
+                return None;
+            }
+            let argument = format!("--manifest-path={path}");
+            words.splice(i..i + count, [argument]);
+            manifest = Some(path);
+            i += 1;
+        } else if CARGO_VALUE_FLAGS.contains(&words[i].as_str()) {
             i += 2;
         } else if words[i].starts_with('-') {
             i += 1;
@@ -167,22 +213,30 @@ fn parse(text: &str) -> Option<Cargo> {
         }
     }
     let run = words[1] == "run";
-    Some(Cargo { words, env, args, build_only, run })
+    if manifest.as_ref().is_some_and(|path| {
+        path.contains(['*', '?', '[', ']', '~', '{', '}'])
+            || text.contains(['(', ')', '#'])
+            || args.iter().any(|arg| matches!(arg.as_str(), "--help" | "-h" | "--list"))
+    }) {
+        return None;
+    }
+    Some(Cargo { words, env, args, build_only, run, manifest })
 }
-/// Shell hooks and alternate workspaces require an explicit build declaration.
+
+/// Opaque rows retain their shell command and require shared ownership.
 pub(crate) fn undeclared(unit: &crate::units::Unit) -> bool {
     if unit.warm {
         return false;
     }
     match &unit.builds {
         Some(reason) => {
-            reason.trim().is_empty()
-                || unit.exclusive.is_empty() && Plan::key(&unit.check).is_none()
+            reason.trim().is_empty() || unit.exclusive.is_empty() && check_key(unit).is_none()
         }
         None => {
-            unit.prepare.is_some()
-                || Plan::key(&unit.check).is_none()
-                || parse(&unit.check).is_some_and(|c| c.words[1] == "build")
+            check_key(unit).is_none()
+                || unit.prepare.is_some() && unit.workspaces.shell_prepare.is_none()
+                || unit.workspaces.check.is_none()
+                    && parse(&unit.check).is_some_and(|c| c.words[1] == "build")
         }
     }
 }
@@ -192,9 +246,30 @@ pub(crate) fn undeclared(unit: &crate::units::Unit) -> bool {
 pub(crate) fn shared_writer(unit: &crate::units::Unit) -> bool {
     unit.builds.is_some()
         && !unit.exclusive.is_empty()
-        && (Plan::key(&unit.check).is_none()
+        && (check_key(unit).is_none()
             || unit.prepare.is_some()
-            || unit.build_prepare.as_ref().is_some_and(|p| Plan::key(p).is_none()))
+            || unit.build_prepare.as_ref().is_some_and(|p| Plan::key(p, None).is_none()))
+}
+
+pub(crate) fn check_key(unit: &crate::units::Unit) -> Option<String> {
+    if unit.workspaces.mismatched {
+        return None;
+    }
+    Plan::key(&unit.check, unit.workspaces.check.as_deref())
+}
+
+pub(super) fn guard_declared(unit: &crate::units::Unit) -> bool {
+    if unit.builds.is_some() {
+        return !undeclared(unit);
+    }
+    unit.workspaces.shell_prepare.is_some()
+        || !unit.workspaces.mismatched
+            && !unit.exclusive.iter().any(|resource| resource == "build-directory")
+            && unit
+                .prepare
+                .as_deref()
+                .and_then(parse)
+                .is_some_and(|cargo| cargo.words[1] == "build" && cargo.manifest.is_none())
 }
 
 /// Cargo package options share their spelling between receipt and doctest selection.
@@ -253,11 +328,16 @@ impl Plan {
         command
     }
 
-    pub fn key(text: &str) -> Option<String> {
+    pub fn key(text: &str, workspace: Option<&Path>) -> Option<String> {
         let cargo = parse(text)?;
+        if cargo.manifest.is_some() != workspace.is_some()
+            || workspace.is_some() && !cargo.workspace_test()
+        {
+            return None;
+        }
         let docs = cargo.words[1] == "test" && !has_target_selector(&cargo.words);
         let args = if docs || cargo.words[1] == "clippy" { cargo.args } else { vec![] };
-        serde_json::to_string(&(cargo.words, cargo.env, args)).ok()
+        serde_json::to_string(&(workspace, cargo.words, cargo.env, args)).ok()
     }
     pub fn cacheable(&self) -> bool {
         self.documentation.is_none()
@@ -273,10 +353,15 @@ impl Plan {
         text: &str,
         directory: &Path,
         deadline: Instant,
-        target: Option<&Path>,
+        (target, workspace): (Option<&Path>, Option<&Path>),
     ) -> Result<Self, PhaseError> {
         let cargo =
             parse(text).ok_or("artifact-command: declare builds with a reason for this command")?;
+        if cargo.manifest.is_some() != workspace.is_some()
+            || workspace.is_some() && (target.is_none() || !cargo.workspace_test())
+        {
+            return Err("artifact-workspace: use a tracked manifest in another workspace".into());
+        }
         let mut command = Self::cargo(root, target);
         command
             .arg(if cargo.run { "build" } else { &cargo.words[1] })
@@ -307,12 +392,13 @@ impl Plan {
             result.documentation = Some(output);
             return Ok(result);
         }
-        let metadata: serde_json::Value = serde_json::from_str(&capture_before(
-            root,
-            &["cargo", "metadata", "--format-version", "1", "--no-deps"],
-            deadline,
-        )?)
-        .map_err(|e| e.to_string())?;
+        let mut metadata_args = vec!["cargo", "metadata", "--format-version", "1", "--no-deps"];
+        if let Some(manifest) = cargo.manifest.as_deref() {
+            metadata_args.extend(["--manifest-path", manifest]);
+        }
+        let metadata: serde_json::Value =
+            serde_json::from_str(&capture_before(root, &metadata_args, deadline)?)
+                .map_err(|e| e.to_string())?;
         let words: Vec<_> = cargo.words.iter().map(String::as_str).collect();
         let named = option_values(&words, "--package", "-p");
         let excluded = option_values(&words, "--exclude", "--exclude");
@@ -934,10 +1020,11 @@ exec xcrun "$@"
         self.carrier_cache = resources.iter().any(|r| r == "cache:carrier");
     }
     pub fn prepare(&mut self, text: &str, deadline: Instant) -> Result<Output, PhaseError> {
-        if parse(text).is_some_and(|c| c.words[1] == "build") {
+        if parse(text).is_some_and(|c| c.words[1] == "build" && c.manifest.is_none()) {
             let start = Instant::now();
             let target = self.target.as_deref();
-            let plan = Plan::build(&self.root, text, self.directory.path(), deadline, target)?;
+            let plan =
+                Plan::build(&self.root, text, self.directory.path(), deadline, (target, None))?;
             self.tools = Some(serde_json::to_string(&plan.binaries).map_err(|e| e.to_string())?);
             Ok(Output {
                 success: true,

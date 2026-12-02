@@ -160,7 +160,7 @@ impl Projection {
             let starts_early = early_row(units, command, job);
             early.push(starts_early);
             if !starts_early
-                && !unit.is_some_and(product_phase)
+                && !unit.is_some_and(|u| product_phase(u) || u.workspaces.check.is_some())
                 && artifact_key(unit, unit.map_or(command.command.as_str(), |u| &u.check)).is_some()
             {
                 job.reads.push("build-directory".into());
