@@ -1,6 +1,6 @@
 import UIKit
 
-final class SceneScroll: UIScrollView {
+final class SceneScroll: SceneScrollBase {
   weak var host: SessionView?
   override var bounds: CGRect { didSet { host?.clip(UInt32(tag), self) } }
   override func layoutSubviews() {

@@ -941,6 +941,8 @@ fn applier_schema_refuses_zero_border_rounded_corner_mutations() -> Result<()> {
 
     let probe_swift = r#"import UIKit
 
+typealias SceneScrollBase = UIScrollView
+
 func isSceneScrollSurface(_ view: UIView) -> Bool { false }
 
 func exact_snapshot_observe(

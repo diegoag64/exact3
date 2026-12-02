@@ -674,6 +674,8 @@ fn build_at(
         }
         heading = navigation || crate::selection::heading(&plan);
         button = resident.is_some() || crate::selection::native(&plan, "Button");
+        let scroll_touch =
+            scroll && (button || hrefs || crate::selection::native(&plan, "Pressable"));
         if reports {
             sources.push(root().join("apple/swift/Reports.swift"));
         }
@@ -724,6 +726,9 @@ fn build_at(
         );
         if development && app == "apple-fields" {
             sources.push(root().join("apple/tool/tests/fields/Checks.swift"));
+        }
+        if scroll_touch {
+            sources.push(root().join("apple/swift/ScrollTouch.swift"));
         }
         if appearance {
             sources.push(root().join("apple/swift/Style.swift"));
@@ -782,6 +787,7 @@ fn build_at(
             ),
             accessibility,
             scroll,
+            scroll_touch,
             viewport,
             clock,
             alerts,

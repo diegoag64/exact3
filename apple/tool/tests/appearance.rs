@@ -224,6 +224,8 @@ const uint8_t *exact_snapshot_side_text(const void *s, uint32_t t, uint64_t k, s
 
     let probe_swift = r#"import UIKit
 
+typealias SceneScrollBase = SceneTapScroll
+
 func isSceneScrollSurface(_ view: UIView) -> Bool {
     view is SceneScroll && !CommandLine.arguments.contains("--scroll-surface-occludes")
 }
@@ -585,6 +587,10 @@ final class SessionView: UIView {
             dir.join("HitProbe.h").display().to_string(),
             dir.join("Scene.swift").display().to_string(),
             root().join("apple/swift/App.swift").display().to_string(),
+            root()
+                .join("apple/swift/ScrollTouch.swift")
+                .display()
+                .to_string(),
             root().join("apple/swift/Style.swift").display().to_string(),
             root()
                 .join("apple/swift/NativeAppearance.swift")

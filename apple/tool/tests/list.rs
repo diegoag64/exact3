@@ -155,3 +155,6 @@ mod scroll_generation;
 
 #[path = "list/window_work.rs"]
 mod window_work;
+
+#[path = "list/flick.rs"]
+mod flick;

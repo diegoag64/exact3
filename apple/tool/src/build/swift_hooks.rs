@@ -25,6 +25,7 @@ pub(super) struct SwiftHooks {
     pub scroll_only_automation_seed: bool,
     pub accessibility: bool,
     pub scroll: bool,
+    pub scroll_touch: bool,
     pub viewport: bool,
     pub clock: bool,
     pub alerts: bool,
@@ -121,11 +122,15 @@ impl SwiftHooks {
             "typealias PlatformControl = {}\ntypealias PlatformScroll = {}\ntypealias PlatformBox = {}\ntypealias PlatformLabel = {}",
             if self.appearance {
                 "SceneControl"
+            } else if self.scroll_touch {
+                "PlainSceneTapControl"
             } else {
                 "UIControl"
             },
             if self.appearance {
                 "SceneScroll"
+            } else if self.scroll_touch {
+                "SceneTapScroll"
             } else {
                 "UIScrollView"
             },
@@ -142,6 +147,27 @@ impl SwiftHooks {
                 "UILabel"
             }
         );
+        if self.appearance {
+            let base = if self.scroll_touch {
+                "SceneTapScroll"
+            } else {
+                "UIScrollView"
+            };
+            let _ = writeln!(out, "typealias SceneScrollBase = {base}");
+        }
+        if self.scroll_touch {
+            if self.appearance {
+                out.push_str("extension SceneControl: SceneTapTarget {}\n");
+            } else {
+                out.push_str("final class PlainSceneTapControl: UIControl, SceneTapTarget {}\n");
+            }
+            if self.button {
+                out.push_str("extension SceneButton: SceneTapTarget {}\n");
+            }
+            if self.hrefs {
+                out.push_str("extension LinkTextControl: SceneTapTarget {}\n");
+            }
+        }
         out.push_str("extension SessionView {\n");
         let _ = writeln!(
             out,
