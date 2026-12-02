@@ -21,7 +21,17 @@ export class Node {
   contains(n){return n===this||this.children.some(c=>c.contains(n));}
   // No node of this carrier is disabled or inert, which is all the control door asks.
   matches(){return false;}
-  querySelectorAll(selector){const rows=[];const visit=n=>{if(selector==='[data-k]'?n.dataset.k!==undefined:selector.includes('^=')?n.dataset.testid?.startsWith('row-'):n.dataset.testid===selector.match(/=(?:"|')?([^\]"']+)/)?.[1])rows.push(n);n.children.forEach(visit);};this.children.forEach(visit);return rows;}
+  querySelectorAll(selector) {
+    const tags = ['input', 'input,select', 'input,select,textarea'].includes(selector) ? selector.split(',') : null;
+    const matches = tags ? n => tags.includes(n.tagName.toLowerCase())
+      : selector === '[data-k]' ? n => n.dataset.k !== undefined
+      : selector.includes('^=') ? n => n.dataset.testid?.startsWith('row-')
+      : n => n.dataset.testid === selector.match(/=(?:"|')?([^\]"']+)/)?.[1];
+    const rows = [];
+    const visit = n => { if (matches(n)) rows.push(n); n.children.forEach(visit); };
+    this.children.forEach(visit);
+    return rows;
+  }
   querySelector(selector){return this.querySelectorAll(selector)[0]??null;}
   focus(){this.document.activeElement=this;}
   blur(){if(this.document.activeElement===this)this.document.activeElement=this.document.body;}
@@ -35,7 +45,7 @@ export async function compare(payload,mutate=s=>s){
   const original=payload.html,html=mutate(original);assert.ok(html,'mutation publication is awaiting');
   if(mutate.seed)assert.notEqual(html,original,`${mutate.seed}: artifact must change`);
   const document={createElement(tag){return new Node(tag,this)},activeElement:null};
-  const root=document.body=new Node('body',document);document.currentScript={parentElement:root,remove(){}};
+  const root=document.body=new Node('body',document);document.currentScript={parentNode:root,parentElement:root,replaceWith(){},remove(){}};
   document.querySelector=s=>root.querySelector(s);document.querySelectorAll=s=>root.querySelectorAll(s);
   const events=new Map(),tasks=new Map(),fetches=[],hooks=[];let taskId=0,clock=0;
   const context=vm.createContext({document,console,crypto,AbortController,DOMException,structuredClone,
@@ -44,7 +54,7 @@ export async function compare(payload,mutate=s=>s){
     setTimeout(f){const id=++taskId;tasks.set(id,f);return id},clearTimeout(id){tasks.delete(id)},
     fetch(url,options){fetches.push({url,options});hooks.push({value:root.querySelector('[data-testid=saved0-value]')?.textContent,pending:root.querySelector('[data-testid=saved0-pending]')?.textContent});return new Promise((resolve,reject)=>options.signal.addEventListener('abort',()=>reject(new DOMException('scheduled failure','AbortError'))));},
   });
-  vm.runInContext(html.split('<script>')[1].split('</script>')[0],context);
+  for(const [,script] of html.matchAll(/<script>([\s\S]*?)<\/script>/g))vm.runInContext(script,context);
   const x=root.exact;assert.ok(x,'development door');if(!payload.automatic)x.deferLanding=true;
   async function pump(){for(let i=0;i<6;i++){await Promise.resolve();if(payload.automatic){const due=[...tasks];tasks.clear();for(const [,f]of due)f();}}}
   let oldRows=new Map(),at=0,held;

@@ -405,11 +405,11 @@ const STARTUP_BOUNDARY: &str = concat!(
     "let adoption,cold;function startupBoundary(activate){",
     "if(document.hidden||document.prerendering)return;",
     "if(activate)adoption=true;",
-    "let resume=activate;let timer=setTimeout(open);let held;",
+    "/*control.entry*/let resume=activate;let timer=setTimeout(open);let held;",
     "const listener=new AbortController(),options={signal:listener.signal,capture:true};",
-    "function open(event){",
-    "if(timer===null||!hidden&&(document.hidden||event?.persisted===false||event?.isTrusted===false))return;",
-    "const waiting=activate&&adoption?.aborted===false&&!event?.persisted;",
+    "/*control.wake*/function open(event){",
+    "if(timer===null||!hidden&&(document.hidden||event?.persisted===false/*control.show*/||event?.isTrusted===false))return;",
+    "/*control.wait*/const waiting=activate&&adoption?.aborted===false&&!event?.persisted;",
     "if(waiting&&!held){",
     "held=true;clearTimeout(timer);timer=setTimeout(open,250);",
     "addEventListener('pointerdown',open,options);addEventListener('keydown',open,options);return;",
@@ -436,9 +436,34 @@ pub(crate) fn startup_activation(
     development: bool,
     scroll: bool,
     restore_controls: bool,
-    early_controls: bool,
+    cold_press: bool,
+    controls: &crate::control::Hooks,
 ) {
-    js.push_str(STARTUP_BOUNDARY);
+    let (entry, show, wake, wait) = if restore_controls && !controls.ordinary {
+        (
+            "const back=activate&&performance.getEntriesByType('navigation')[0]?.type==='back_forward'&&performance.now()+250;let ready;",
+            "&&!back",
+            concat!(
+                "if(back&&document.readyState!=='complete'){",
+                "const parsed=()=>setTimeout(()=>setTimeout(()=>{ready=true;if(timer===null)controlSnapshot();else if(!controlRestored)open()}));",
+                "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',parsed,{once:true});else parsed();}",
+            ),
+            concat!(
+                "if(back&&!hidden&&!controlRestored){const left=back-performance.now();",
+                "if(left>0&&!ready&&document.readyState!=='complete'){",
+                "clearTimeout(timer);timer=setTimeout(open,left);return;}captureControls();}",
+            ),
+        )
+    } else {
+        ("", "", "", "")
+    };
+    js.push_str(
+        &STARTUP_BOUNDARY
+            .replace("/*control.entry*/", entry)
+            .replace("/*control.show*/", show)
+            .replace("/*control.wake*/", wake)
+            .replace("/*control.wait*/", wait),
+    );
     if scroll {
         js.push_str("let startupScroll;");
     }
@@ -447,19 +472,35 @@ pub(crate) fn startup_activation(
         js.push_str("startupScroll=startupScroll?.();");
     }
     js.push_str("adopt(r,view());adoption=undefined;");
-    if development && early_controls {
+    let early = controls.activates_early() || cold_press;
+    if early && development {
         js.push_str("if(globalThis.exactSessionCold){");
-        js.push_str(crate::control::COLD_MODELS);
+        controls.finish_adoption(js, cold_press, "true");
         js.push_str("return;}");
     } else if development {
         js.push_str("if(globalThis.exactSessionCold)return;");
     }
-    js.push_str("cold=startupBoundary();if(turn(()=>{})==='CommitRefused')throw turn.error;");
-    if early_controls {
-        js.push_str("controlActivate();");
-    }
-    if restore_controls {
-        js.push_str("if(controlRestored)controlSnapshot();");
+    js.push_str("cold=startupBoundary();");
+    if controls.ordinary {
+        js.push_str("if(turn(()=>{})==='CommitRefused')throw turn.error;");
+        if early {
+            js.push_str("controlActivate();");
+        }
+        if restore_controls {
+            js.push_str("if(controlRestored)controlSnapshot();");
+        }
+    } else if early {
+        js.push_str("const refused=turn(()=>{})==='CommitRefused';");
+        if restore_controls {
+            js.push_str("if(!refused&&controlRestored)controlSnapshot();");
+        }
+        controls.finish_adoption(js, cold_press, "refused");
+        js.push_str("if(refused)throw turn.error;");
+    } else {
+        js.push_str("if(turn(()=>{})==='CommitRefused')throw turn.error;");
+        if restore_controls {
+            js.push_str("if(controlRestored)controlSnapshot();");
+        }
     }
     js.push_str("}finally{cold=null;");
     if scroll {

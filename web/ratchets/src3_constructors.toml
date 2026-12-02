@@ -1,6 +1,8 @@
+# The document includes the root observation script and its bound delivery at activation.
 # Local constructor instructions initialize fresh arrays per activation.
 # Own-property validation in field() adds 10 raw / 6 Brotli bytes.
 [src3_constructors]
 # Replies check the connected mount before the ticket changes.
-raw = 12195
-brotli = 3909
+raw = 12150
+# +53 brotli for the observation and delivery code selected for this publication.
+brotli = 3962

@@ -805,13 +805,15 @@ pub(crate) fn lowered_inputs(
                 .flat_map(|node| node.handlers.iter().map(|id| id.0 as usize))
                 .collect::<BTreeSet<_>>()
         });
+        let ordinary = crate::control::admission::outside(plan);
         for (i, h) in lowered.handlers.iter_mut().enumerate() {
             if h.event == exact_plan::EventKind::Input
                 && cold_handlers.as_ref().is_none_or(|ids| ids.contains(&i))
-                && !plan
-                    .nodes
-                    .iter()
-                    .any(|n| n.handlers.len > 1 && n.handlers.iter().any(|h| h.0 as usize == i))
+                && !plan.nodes.iter().any(|n| {
+                    (n.handlers.len > 1
+                        || !ordinary && n.node_type == exact_kernel::NodeType::Control as u8)
+                        && n.handlers.iter().any(|h| h.0 as usize == i)
+                })
             {
                 h.event = exact_plan::EventKind::Press;
                 route_inputs.insert(i);
@@ -827,6 +829,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
     if census.development || stateful(plan) {
         let (lowered, route_inputs) = lowered_inputs(plan, census.development);
         let mut selected = Plan::new(&lowered);
+        crate::control::admission::hand(plan, &selected);
         if scalar_session(plan) {
             selected.facts.transactional.get_or_init(|| true);
         }

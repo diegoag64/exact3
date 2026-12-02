@@ -90,14 +90,15 @@ async function carrier(mode, fixture = 'scalar', mutate) {
     current(i);
     listeners.clear();
     const html = await readFile(join(site, documentFor(table, location.pathname).document), 'utf8');
-    script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(match => match[1]);
+    script = scripts.pop();
     assert.ok(script, 'published route script');
     const document = {
       head:{insertAdjacentHTML(){}}, activeElement:null,
       createElement(tag) { return new RouteNode(tag, this); },
     };
     body = document.body = new RouteNode('body', document);
-    document.currentScript = {parentElement:body};
+    document.currentScript = {parentNode:body, parentElement:body, replaceWith(){}, remove(){}};
     const context = vm.createContext({
       document, location, navigation, history, URL, crypto, console, performance, structuredClone, setTimeout,
       Element:RouteNode, CSS:routeCSS, matchMedia:routeMedia,
@@ -119,6 +120,7 @@ async function carrier(mode, fixture = 'scalar', mutate) {
         });
       };
     }
+    for (const opening of scripts) vm.runInContext(opening, context);
     vm.runInContext(mutate ? mutate(script) : script, context);
   }
   await boot(0);

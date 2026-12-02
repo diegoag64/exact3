@@ -11,10 +11,10 @@ export const byTestId = name => `[data-testid="${name}"]`;
 
 export function registerDialogRegressions({modes, page, publish, publisher, press, replaceOnce}) {
   const finiteDialog = readFileSync('web/tests/fixtures/dialog-finite-id.contract', 'utf8');
-  // The finite target uses the same transactional focus-action buffer.
+  // The finite target binds its observed presses before the first focus action.
   const finiteDialogDigests = {
-    release: '9d2073273e4b6ba313f61df3606c7c5440cc5a2e802ae156a2b8a22303ba4dbd',
-    development: '433fd642dc20783b101a4e6dea5ef9db9bbfb57f48341485f4812a72cd1da08f',
+    release: '8a54ff3591a128bff00eb7ff43669e68199a4e5cc3d9d7361159ffcf22cb0df7',
+    development: '402e9c225eb8961cc999e6a6d1af05cd37c404ba5532267b2d35107964bdd9fa',
   };
 
   for (const mode of modes) {

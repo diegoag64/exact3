@@ -60,12 +60,6 @@ export class RouteNode extends Node {
   }
   getClientRects(){return this.closest()?[]:[{}];}
   querySelectorAll(selector){
-    if (selector === 'input,select') {
-      const rows = [];
-      const visit = n => { const tag = String(n.tagName || '').toLowerCase(); if (tag === 'input' || tag === 'select') rows.push(n); n.children.forEach(visit); };
-      this.children.forEach(visit);
-      return rows;
-    }
     if (selector.startsWith(':is([data-k')) {
       const sections = /^:is\(([^)]*)\):not\((.*),:scope :is\(\2\) \*\)$/.exec(selector);
       assert.ok(sections, 'unsupported shown-scroller selector ' + selector);
@@ -82,7 +76,16 @@ export class RouteNode extends Node {
   }
 }
 const sites=new Map();
-function site(path){if(!sites.has(path)){const table=JSON.parse(readFileSync(join(path,'routes.json'))),scripts=new Map();sites.set(path,{table,html:f=>readFileSync(join(path,f),'utf8'),script(f,html){if(!scripts.has(f))scripts.set(f,new vm.Script(html.split('<script>')[1].split('</script>')[0]));return scripts.get(f);}});}return sites.get(path);}
+function site(path) {
+  if (!sites.has(path)) {
+    const table=JSON.parse(readFileSync(join(path,'routes.json'))), compiled=new Map();
+    sites.set(path,{table,html:file=>readFileSync(join(path,file),'utf8'),scripts(file,html) {
+      if (!compiled.has(file)) compiled.set(file,Array.from(html.matchAll(/<script>([\s\S]*?)<\/script>/g),m=>new vm.Script(m[1])));
+      return compiled.get(file);
+    }});
+  }
+  return sites.get(path);
+}
 export async function compareRoute(p,path){
   assert.ok(!p.unavailable,'reference unavailable: '+p.unavailable);
   const s=site(path),row=documentFor(s.table,p.scenario.entry),html=s.html(row.document);
@@ -106,7 +109,7 @@ export async function compareRoute(p,path){
   entries.push({id:++id,url:location.pathname+location.search});at=0;
   function boot(){events.clear();const row=documentFor(s.table,location.pathname+location.search),html=s.html(row.document);
   document={head:{insertAdjacentHTML(){}},title:html.match(/<title>(.*?)<\/title>/)?.[1],createElement(tag){return new RouteNode(tag,this)},activeElement:null};
-  root=document.body=new RouteNode('body',document);document.currentScript={parentElement:root,remove(){}};
+  root=document.body=new RouteNode('body',document);document.currentScript={parentNode:root,parentElement:root,replaceWith(){},remove(){}};
   // A browser rejects an aborted fetch with AbortError; the reply itself is scheduled by the history.
   context=vm.createContext({document,location,history,navigation,Element:RouteNode,CSS:routeCSS,matchMedia:routeMedia,
     MutationObserver:class{observe(){}disconnect(){}takeRecords(){return [];}},
@@ -115,7 +118,8 @@ export async function compareRoute(p,path){
     fetch(url,options){fetches.push({url,options});return new Promise((_,reject)=>options.signal.addEventListener('abort',()=>reject(new DOMException('aborted','AbortError'))));},
   });
     context.self=context;
-    s.script(row.document,html).runInContext(context);x=root.routeCheck;assert.ok(x,'emitted route hook');
+    for(const script of s.scripts(row.document,html))script.runInContext(context);
+    x=root.routeCheck;assert.ok(x,'emitted route hook');
   }
   compareFrame(row.status??200,served(p.entry),p.name+' document status','document status');
   if(p.entry.refusal?.reason==='UnknownRoute'){compareFrame({scripts:(html.match(/<script/g)||[]).length},{scripts:0},p.name+' stateless document','script');return 1;}

@@ -239,8 +239,10 @@ async function drive(browser, server, q, development, ballast, walkModel, replyU
   if (page.refused) return { refused: page.refused };
   server.resetReplies?.();
   // A page that ships no script has nothing to activate.
-  const [cold, rest] = page.html.split('<script>');
-  let [script, tail] = rest?.split('</script>') ?? ['', ''];
+  const start = page.html.lastIndexOf('<script>');
+  const cold = start < 0 ? page.html : page.html.slice(0, start);
+  const rest = start < 0 ? '' : page.html.slice(start + '<script>'.length);
+  let [script, tail = ''] = rest.split('</script>');
   if (scanSeed && workCases.includes(q))
     script = once(script, 'function turn(body){', "function turn(body){r.querySelectorAll('input,select');");
   if (workSeed && workCases.includes(q)) {

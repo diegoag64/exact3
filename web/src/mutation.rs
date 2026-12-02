@@ -115,12 +115,19 @@ pub(crate) fn script(
         }
     }
     let emitted_start = census.emitted_handlers;
-    let controls = crate::control::Hooks::for_plan(
+    let mut controls = crate::control::Hooks::for_plan(
         authored.unwrap_or(plan),
         plan,
         retire,
         census.fragment.is_some(),
     );
+    controls.continuation = census.split_regions;
+    controls.presses = page.cold.ordered();
+    controls.cold_ime = page.cold.reader;
+    if !census.split_regions {
+        controls.fresh_only(page.cold_control.is_some() && !page.cold.mounted_reader);
+    }
+    controls.adopt_discrete = page.cold.discrete && !controls.activates_early();
     use crate::regions::Edit;
     let mut js = crate::expr::SCRIPT_START.to_owned();
     const ROOT: &str = "const r=document.currentScript.parentElement;";
@@ -167,8 +174,10 @@ pub(crate) fn script(
             js.push_str("r.routeRequestWork=launch.work;");
         }
     }
+    js.push_str(&page.cold.activation());
     let restore_controls = startup && controls.restores_at_startup();
-    let bootstrap = controls.bootstrap(startup)?;
+    controls.startup_restore = restore_controls;
+    let bootstrap = controls.bootstrap(startup, page.cold.actions() && page.cold.choice_reader)?;
     if census.split_regions && !controls.retire().is_empty() {
         page.region_edits.push(Edit::template(
             js.len(),
@@ -189,7 +198,8 @@ pub(crate) fn script(
         .facts
         .shapes
         .get_or_init(|| crate::shapes::Shapes::select(plan, census));
-    if crate::projection::nodes::controlled(plan) {
+    let remove_script = page.cold.actions() || crate::projection::nodes::controlled(plan);
+    if remove_script {
         if census.split_regions {
             page.region_edits
                 .push(Edit::at(js.len(), REMOVE, Some(String::new())));
@@ -433,11 +443,19 @@ pub(crate) fn script(
     };
     let runtime = crate::bindings::cache_turn(plan, &runtime, instances && !cold)?;
     let focus = crate::commands::selected(plan).focus;
-    let mut adopt_site = String::new();
+    let shaped = plan
+        .view_nodes()
+        .any(|(site, _)| shapes.site(site).is_some());
+    let mut adopt_site = page.cold.bind_action(plan, shaped);
+    if !controls.ordinary && controls.activates_early() {
+        adopt_site.push_str("if(row.control)controlRow(node,row,false,true);");
+    } else if !controls.ordinary && controls.adopt_discrete {
+        adopt_site.push_str("if(row.control===1)controlRow(node,row,false);");
+    }
     if focus {
         adopt_site.push_str("rememberFocusRow(node,row);");
     }
-    if restore_controls {
+    if controls.ordinary && restore_controls {
         adopt_site.push_str(
             "if(controlRestored&&row.control)controlRestored.set(node,controlRead(node));",
         );
@@ -457,13 +475,19 @@ pub(crate) fn script(
     } else {
         ""
     });
+    let adopt_rows = crate::viewport_list::adopt_rows(plan, development, startup);
+    // Metadata lives in the document head. It has no cold child in the keyed pane.
+    let adopt_rows = if (page.cold_control == Some(true) || page.cold.actions())
+        && crate::head::enabled(plan)
+    {
+        format!("if(parent.children.length!==rows.length)rows=rows.filter(row=>!row.attrs?.['data-head']);{adopt_rows}")
+    } else {
+        adopt_rows.into()
+    };
     let runtime = crate::control_emission::parts(
         &runtime,
         &[
-            (
-                "adopt-rows",
-                crate::viewport_list::adopt_rows(plan, development, startup),
-            ),
+            ("adopt-rows", &adopt_rows),
             (
                 "window-adopt",
                 if page.window_baked {
@@ -656,6 +680,17 @@ pub(crate) fn script(
         row_hooks.row_input = false;
         row_hooks.attrs.clear();
     }
+    if cold
+        && !plan.view_nodes().any(|(_, node)| {
+            controls.ordinary
+                || crate::regions::included(plan, node.parent, node.arm)
+                    && crate::projection::nodes::plan_element(plan, &node)
+                        .is_ok_and(|(tag, _)| tag == "input")
+        })
+    {
+        row_hooks.row_input = false;
+        row_hooks.click = "";
+    }
     row_hooks.retain_events = plan.facts.visit_resource_inputs.get()
         && !(development && crate::window_mode::bare(plan).is_some());
     if development {
@@ -755,12 +790,23 @@ pub(crate) fn script(
     } else {
         dom
     };
-    let dom = if retire {
-        let dom = events::replace_once(
+    let shared_door = row_hooks.text_input && row_hooks.control_dispatch == Some(true);
+    let dom = if shared_door {
+        events::replace_once(
+            &dom,
+            "r.contains(node)&&node._press?controlRun(node,e,node._press):'Dropped'",
+            "controlRun(node,e,node._press)",
+        )?
+    } else if retire {
+        events::replace_once(
             &dom,
             "r.contains(node)&&node._press?",
             "r.contains(node)&&!node._retired&&node._press?",
-        )?;
+        )?
+    } else {
+        dom
+    };
+    let dom = if retire {
         let anchor = "if(row.text!==undefined){";
         let drop_child = row_hooks.drop_child();
         events::replace_once(
@@ -785,6 +831,12 @@ pub(crate) fn script(
         let hook = crate::active::events::replace_once;
         dom = hook(&dom, ROWS, &format!("{ROWS}$work.patchRows++;"))?;
     }
+    if let Some(rebind) = row_hooks.rebind.take() {
+        page.region_edits
+            .push(Edit::at(head.len(), &row_hooks.binding, Some(rebind)));
+        page.rebind_controls = true;
+    }
+    head.push_str(&row_hooks.binding);
     js.push_str(&dom);
     js.push_str(&row_hooks.listeners);
     if census.list_windows.enabled() {
@@ -844,7 +896,7 @@ pub(crate) fn script(
         )?;
     }
     let mut tail_remove = None;
-    if !crate::projection::nodes::controlled(plan)
+    if !remove_script
         && crate::routes::joined(plan)
         && plan
             .nodes
@@ -948,11 +1000,10 @@ pub(crate) fn script(
         ));
     }
     let platform = crate::resource::sources::platforms(plan);
-    if platform {
-        js.push_str("document.currentScript.remove();");
+    if platform && (controls.ordinary || !remove_script) {
+        js.push_str(REMOVE);
     }
     let adopt = js.len();
-    let early_controls = controls.activates_early();
     if startup {
         crate::routes::requests::startup_activation(
             &mut js,
@@ -960,7 +1011,8 @@ pub(crate) fn script(
             development,
             !crate::route_scroll::scroll_kinds(plan).is_empty(),
             restore_controls,
-            early_controls,
+            page.cold.actions(),
+            &controls,
         );
     } else {
         if !boot_validation.is_empty() {
@@ -968,27 +1020,21 @@ pub(crate) fn script(
                 "try{{{boot_validation}}}catch(error){{verdict='CommitRefused';turn.error=error;return;}}"
             ));
         }
-        js.push_str("adopt(r,view());");
-        if development {
-            js.push_str(if early_controls {
-                "if(!globalThis.exactSessionCold){"
+        // A quiet action-only opening already has its keyed markup.
+        if page.cold.actions()
+            && !crate::projection::nodes::controlled(plan)
+            && !focus
+            && !platform
+            && !routed
+        {
+            js.push_str(if development {
+                "if(r._log?.length||globalThis.exactSessionCold)"
             } else {
-                "if(!globalThis.exactSessionCold)"
+                "if(r._log?.length)"
             });
         }
-        js.push_str(if platform {
-            "platformFirst();r._viewportReveal?.();"
-        } else {
-            "turn(()=>{});"
-        });
-        if early_controls {
-            js.push_str("controlActivate();");
-            if development {
-                js.push_str("}else{");
-                js.push_str(crate::control::COLD_MODELS);
-                js.push('}');
-            }
-        }
+        js.push_str("adopt(r,view());");
+        controls.boot_turn(&mut js, development, platform, page.cold.actions());
         js.push_str("})();</script>");
     }
     let tail_length = js.len();
@@ -1055,11 +1101,7 @@ pub(crate) fn script(
         }
         page.region_edits.push(Edit::at(
             end - (tail_length - adopt),
-            if early_controls {
-                "adopt(r,view());turn(()=>{});controlActivate();"
-            } else {
-                "adopt(r,view());turn(()=>{});"
-            },
+            &js[adopt..tail_length - "})();</script>".len()],
             None,
         ));
     }

@@ -47,7 +47,7 @@ for(const tabs of [false,true])test(`clock ${tabs?'tabs visit':'single root'} br
       ['admits without helper',s=>s.replace(/const T=[\s\S]*?const session=/,'const session=')],
     ];
     for(const [name,mutate]of seeds){expect(mutate(original),name+' must mutate emitted code').not.toBe(original);await expect(compare(mutate),name).rejects.toThrow();console.info('clock seed refused: '+name);}
-    const detached=s=>s.replace('||!r.isConnected','');
+    const detached=s=>s.replace('if(s!==z||hidden||!r.isConnected)', 'if(s!==z||hidden)');
     expect(detached(original),'detached owner must mutate emitted code').not.toBe(original);
     await expect(compare(detached,'mount'),'detached owner').rejects.toThrow();
     console.info('clock seed refused: detached owner');

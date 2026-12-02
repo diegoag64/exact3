@@ -1136,7 +1136,7 @@ fn emitted_script(publication: &Value) -> &str {
     let html = publication["html"]
         .as_str()
         .unwrap_or_else(|| panic!("publication refused: {publication}"));
-    let (_, tail) = html.split_once("<script>").expect("inline action script");
+    let (_, tail) = html.rsplit_once("<script>").expect("inline action script");
     let (script, _) = tail.split_once("</script>").expect("closed action script");
     script
 }
@@ -1185,7 +1185,7 @@ fn standalone_action_settlement_work_follows_the_edited_field() {
                 seeded["event"]["seed"] = json!(true);
                 seeded["publications"].as_array_mut().unwrap().truncate(1);
                 let publication = &mut seeded["publications"][0]["html"];
-                let anchor = "{n.value=n.model;n._shown=null;}";
+                let anchor = "n._heard=undefined;n.value=n.model;";
                 *publication = json!(crate::events::replace_once(
                     publication.as_str().unwrap(),
                     anchor,
@@ -1213,7 +1213,8 @@ fn standalone_action_keeps_the_existing_numeric_argument_script() {
             "const n3=r.querySelector('[data-x=\"3\"]');",
             "n1.onclick=e=>{e.stopPropagation();const v0=(s0+1);",
             "if(!isFinite(v0))return;s0=v0;",
-            "n3.firstChild.data=String(s0);};})();"
+            "n3.firstChild.data=String(s0);};const log=r._log||[];",
+            "r._log=r.onclick=null;for(const [target,e] of log)if(e instanceof Event&&e.isTrusted&&target===n1)n1.onclick(e);})();"
         )
     );
 }

@@ -391,10 +391,20 @@ pub(super) fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String>
         runtime.push_str("true");
     }
     runtime.push_str(PLATFORM_LIFETIME_END);
+    let routed = plan.router.is_some()
+        && !crate::control::admission::outside(plan)
+        && (plan.facts.development || crate::routes::enabled(plan))
+        && plan.facts.cold_region.is_none();
+    // Repaint the rolled-back view without publishing its route a second time.
+    let repaint = if routed {
+        "publishing++;try{commitView()}finally{publishing--;}"
+    } else {
+        "commitView();"
+    };
     runtime = replace(
         &runtime,
         "putBack(saved);forced.clear();",
-        "putBack(saved);prepared=view();commitView();forced.clear();",
+        &format!("putBack(saved);prepared=view();{repaint}forced.clear();"),
     )?;
     Ok(runtime)
 }

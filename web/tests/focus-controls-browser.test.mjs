@@ -838,10 +838,10 @@ test('publications without focus helpers match the base publisher digests', asyn
       '1b505d8423e461b2cda5ff2b4399579b8d153c9f496e790a19f3391fc96c6070',
       'facf9004af5e292eafede43cb903089dd5738eff3ae581535e1dd7a7287ee7d5',
     ]],
-    // Dialog staging buffers focus actions until acceptance (+74 raw in each mode).
+    // The dialog document records clicks at the root and delivers its bound press actions at activation.
     ['apps/web-fixture/dialog-command', [
-      '6234a6763fbde35f6eaa3840f496e40e7a3fd23356de15ddb63d50bdea86ee3b',
-      '716cf1296bf30bb473d88bd9eeeaaa6aec84791475c99549aba42efd53e442d1',
+      '1cf12b738ec64185eda49c05f4c0028b04210cff53b030d9ad347a46ca0a4e7f',
+      'c2b5e9fbed3207be5981d706ce70f9139088de2f1653214ce8ff29bfb147a804',
     ]],
   ];
   for (const [fixture, expected] of fixtures) {

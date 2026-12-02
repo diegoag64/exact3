@@ -27,10 +27,12 @@ component App
     let runner = projection::boot(compiled.clone(), "/").unwrap();
     let plan = Plan::new(&compiled);
     assert_eq!(
-        script(&plan, &runner, false, None, false).unwrap_err(),
+        script(&plan, &runner, false, None, false, false).unwrap_err(),
         "Cannot lower action writeBoth (resource action has several writes)"
     );
-    let script = script(&plan, &runner, false, None, true).unwrap().unwrap();
+    let script = script(&plan, &runner, false, None, true, false)
+        .unwrap()
+        .unwrap();
     assert!(script.contains(r#"write(0,"A");write(1,"B");"#));
 }
 
@@ -63,7 +65,9 @@ component App
     // The publisher currently defers only literal scalar slots. Drive its
     // scalar renderer directly to check the selection it makes when called.
     assert!(!crate::regions::eligible(&plan));
-    let script = script(&plan, &runner, false, None, false).unwrap().unwrap();
+    let script = script(&plan, &runner, false, None, false, false)
+        .unwrap()
+        .unwrap();
     assert!(plan.facts.list_maximum.get());
     let Some(output) = env::var_os("EXACT_COLD_SCALAR_LIST") else {
         return;
@@ -111,7 +115,7 @@ component App
     let compiled = contract::compile(source).unwrap();
     let plan = Plan::new(&compiled);
     let runner = projection::boot(compiled.clone(), "/").unwrap();
-    assert!(script(&plan, &runner, false, None, false)
+    assert!(script(&plan, &runner, false, None, false, false)
         .unwrap()
         .is_none());
 }

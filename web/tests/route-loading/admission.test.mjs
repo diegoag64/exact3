@@ -326,7 +326,8 @@ const leaveEarly = 'patch(r,source);for(const [n,v]of controlEarly)n.model=v;con
 async function adopted(source, scalar, kernelSeed, run) {
   const site = publish(fixture(source));
   assert.ok(site.regions, 'the cold page loads the request kernel');
-  assert.equal(readFileSync(join(site.out, 'index.html'), 'utf8').includes('controlActivate()'), !scalar,
+  const opening=readFileSync(join(site.out, 'index.html'), 'utf8');
+  assert.equal(opening.includes('controlActivate()') || opening.includes('function controlAdopt('), !scalar,
     'the cold page activates its controls early unless it uses the scalar script');
   const path = join(site.out, site.regions.continuation);
   const kernel = readFileSync(path, 'utf8');
@@ -371,7 +372,8 @@ test('the request kernel delivers nothing the cold page delivered', async () => 
     return [before, await page.getByTestId('deliveries').textContent(), await page.getByTestId('counted').inputValue()];
   });
   assert.deepEqual(await delivered(s => s), ['1', '1', 'abc']);
-  // A kernel that runs control activation delivers the typed text again.
-  assert.deepEqual(await delivered(s => s.replace(leaveEarly, 'patch(r,source);controlActivate();')), ['1', '2', 'abc']);
+  // Replaying the adopted input runs the cold document’s reader a second time.
+  const replay='patch(r,source);for(const [n]of controlEarly)if(n._input&&n.value!==n.defaultValue)n._input.call(n,{target:n,stopPropagation(){}});controlEarly=null;';
+  assert.deepEqual(await delivered(s => s.replace(leaveEarly, replay)), ['1', '2', 'abc']);
   console.info('A kernel that delivers again is refused');
 });

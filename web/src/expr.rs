@@ -160,6 +160,7 @@ type Frame = (Option<String>, Option<String>, bool, Option<u32>);
 #[derive(Clone, Default)]
 pub(crate) struct Scope {
     pub turns: bool,
+    pub(crate) gesture: bool,
     pub(crate) ordered: bool,
     pub(crate) timer_clock: bool,
     pub(crate) root_background: bool,
@@ -963,10 +964,18 @@ fn lower_checked(
                         }
                     }
                     let option = typed(plan.slots.get(id as usize).map(|s| s.ty));
+                    let mut value = scope.slot(plan, id, state()?);
+                    if scope.gesture
+                        && crate::control::gesture_values::slots(plan)
+                            .values()
+                            .any(|slot| *slot == id)
+                    {
+                        value = format!("(e._fields?.get({id})??{value})");
+                    }
                     Some(Entry {
                         option,
                         slot: option.then_some(id),
-                        ..entry(scope.slot(plan, id, state()?), false)
+                        ..entry(value, false)
                     })
                 }
                 Opcode::LoadDerive

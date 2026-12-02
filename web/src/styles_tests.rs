@@ -669,7 +669,7 @@ fn guide_examples_publish_logical_insets_and_a_script_free_grid() {
     };
 
     let overlay = publish("corner");
-    let first_paint = overlay.split("<script").next().unwrap();
+    let first_paint = overlay.rsplit_once("<script").unwrap().0;
     let (_, actions) = first_paint
         .split_once("aria-label=\"Open profile\"")
         .unwrap();

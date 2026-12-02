@@ -197,7 +197,9 @@ fn prepare(dir: &Path, manifest: &serde_json::Value, source: &str, development: 
 }
 
 fn cold_markup(html: &str, phase: usize) -> Result<(), &'static str> {
-    let markup = html.split("<script").next().unwrap();
+    let markup = html
+        .rsplit_once("<script")
+        .map_or(html.as_ref(), |(body, _)| body);
     if !markup.contains(" data-raw=\"&quot;&lt;&amp;\n\"") {
         return Err("cold data value must be escaped");
     }
@@ -424,16 +426,10 @@ fn literal_data_selects_no_live_writer() {
             "constant data needs no writer"
         );
         assert_eq!(no_data_removal_hook(&html), Ok(()));
-        let anchor = "</script>";
-        assert_eq!(
-            html.matches(anchor).count(),
-            1,
-            "seed needs one activation script"
+        let (script, end) = html.rsplit_once("</script>").expect("inline activation");
+        let seeded = format!(
+            "{script}function seeded(node,name,value){{while(true){{{REMOVAL_STEP}break;}}}}</script>{end}"
         );
-        let seed = format!(
-            "function seeded(node,name,value){{while(true){{{REMOVAL_STEP}break;}}}}{anchor}"
-        );
-        let seeded = html.replacen(anchor, &seed, 1);
         assert_eq!(
             no_data_removal_hook(&seeded),
             Err("constant data needs no removal hook")
@@ -607,7 +603,10 @@ component App
             let result = build(&request);
             assert_eq!(result.exit_code, 0, "{result:?}");
             let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
-            assert!(!html.split("<script").next().unwrap().contains("data-tone="));
+            assert!(!html
+                .rsplit_once("<script")
+                .map_or(html.as_ref(), |(body, _)| body)
+                .contains("data-tone="));
         }
     }
 }
@@ -1146,7 +1145,7 @@ fn snapshot_constant_data_preserves_delivery() {
         );
     }
     let markup = "404.html eb5f2aad1c9cf15a6be105d41742d75c2365453f7ddd24875623e5d5119b8265";
-    let document = "index.html d724944f48ea5fe31c09a9eedb0e39a71d4e9ced38fce89c5098de598ccf5dd2";
+    let document = "index.html a3f15afb84e41103be4114a43033291ff68fe688da1728813c9821036ebee0ad";
     let routes = "routes.json 1705165c75dd510aa390b77336353efa49e02e699055f4b4690d81c93a49af8a";
     let provenance =
         "provenance.json e7d994e0dd4d900d42b7bd89d3b7e1881d1ddfa29dfe10aa800364cf3ab59e17";

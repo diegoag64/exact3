@@ -297,8 +297,8 @@ ${rowPane}`)});
       if (mutate) html = mutate(html);
       if (beforeScript) {
         const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
-        assert.equal(scripts.length,1,'the delayed fixture publishes one script');
-        const [[element, source]] = scripts;
+        assert.ok(scripts.length,'the delayed fixture publishes an activation script');
+        const [element, source] = scripts.at(-1);
         inlineScript = source;
         html = once(html,element,'<script src="/__activate"></script>');
       }

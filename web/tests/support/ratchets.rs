@@ -33,3 +33,16 @@ pub fn ratchets() -> toml::Value {
     }
     toml::Value::Table(rows)
 }
+
+/// The executable closure of a document can include a recorder before its activation.
+#[allow(dead_code)]
+pub fn inline_scripts(html: &str) -> String {
+    html.split("<script>")
+        .skip(1)
+        .map(|part| {
+            part.split_once("</script>")
+                .expect("closed inline script")
+                .0
+        })
+        .collect()
+}

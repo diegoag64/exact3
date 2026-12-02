@@ -427,6 +427,7 @@ impl Active {
     pub fn script(
         &self,
         plan: &Plan,
+        cold: crate::control::ColdControls,
         census: &mut crate::census::Census,
     ) -> Result<String, String> {
         if self.handlers.is_empty() && self.controls.is_empty() {
@@ -476,12 +477,31 @@ impl Active {
         }
         let mut helpers = crate::expr::Helpers::default();
         let mut js = "const r=document.currentScript.parentElement;".to_string();
-        let control_hooks = (!self.controls.is_empty())
-            .then(|| crate::control::Hooks::for_plan(plan, plan, false, census.fragment.is_some()));
+        let mut buttons = self
+            .handlers
+            .iter()
+            .filter(|(_, h)| h.event == EventKind::Press);
+        let single = buttons
+            .next()
+            .map(|((id, _), _)| *id)
+            .filter(|_| cold.press && !cold.reader && !cold.submit && buttons.next().is_none());
+        if single.is_none() {
+            js.push_str(&cold.activation());
+        }
+        let control_hooks = (!self.controls.is_empty()).then(|| {
+            let mut hooks =
+                crate::control::Hooks::for_plan(plan, plan, false, census.fragment.is_some());
+            hooks.presses = cold.ordered();
+            hooks.cold_ime = cold.reader;
+            if hooks.input_text() && self.controls.len() == 1 {
+                hooks.text_node = self.controls.keys().next().copied();
+            }
+            hooks
+        });
         if let Some(hooks) = &control_hooks {
             js.push_str("const hidden=false;");
             js.push_str(&hooks.activation()?);
-            js.push_str(&hooks.bootstrap(false)?);
+            js.push_str(&hooks.bootstrap(false, false)?);
         }
         if bindings
             .keys()
@@ -602,6 +622,8 @@ impl Active {
             let refusal = || {
                 let verdict = if census.development {
                     " r.exact.verdict='CommitRefused'"
+                } else if control_node && !crate::control::admission::outside(plan) {
+                    " 'CommitRefused'"
                 } else {
                     ""
                 };
@@ -692,12 +714,20 @@ impl Active {
                     refusal()
                 ));
             }
+            let settling_text = control_node
+                && control_hooks
+                    .as_ref()
+                    .is_some_and(crate::control::Hooks::input_text);
+            let delivery_node = node;
             for ((node, prop), value) in &bindings {
                 let mut reads = BTreeSet::new();
                 value.slots(&mut reads);
                 if writes.iter().any(|(id, _)| reads.contains(id)) {
                     value.helpers(&mut helpers);
-                    if *prop == PropId::Value {
+                    if *prop == PropId::Value && settling_text && node == delivery_node {
+                        // The input door repairs its own element when this callback returns.
+                        js.push_str(&format!("n{node}.model=String({});", value.js()));
+                    } else if *prop == PropId::Value {
                         js.push_str(&format!(
                             "{{const v=String({});if(n{node}.model!==v)controlPublish(n{node},v,false);}}",
                             value.js()
@@ -737,6 +767,12 @@ impl Active {
                 }
             }
             js.push_str(if extended { "}});" } else { "};" });
+            if cold.press && single.is_none() && handler.event == EventKind::Press {
+                js.push_str(&format!("acts.set(n{node},n{node}.onclick);"));
+            }
+            if cold.submit && handler.event == EventKind::Submit {
+                js.push_str(&format!("acts.set(n{node},n{node}._submitRun);"));
+            }
             if control_node && handler.event == EventKind::Change {
                 js.push_str(&format!(
                     "n{node}.onchange=e=>controlRun(n{node},e,n{node}._change);"
@@ -767,17 +803,35 @@ impl Active {
                 };
                 if early {
                     let value = init.as_deref().unwrap_or("undefined");
-                    js.push_str(&format!("controlEarly.push([n{node},{value},false]);"));
+                    if hooks.ordinary {
+                        js.push_str(&format!("controlEarly.push([n{node},{value},false]);"));
+                    } else if hooks.text_node.is_some() {
+                        js.push_str(&format!("n{node}.model={value};"));
+                    } else if hooks.input_text() {
+                        js.push_str(&format!("controlAdopt(n{node},{value});"));
+                    } else {
+                        js.push_str(&format!("controlAdopt(n{node},{value},false);"));
+                    }
                 } else if let Some(value) = init {
                     js.push_str(&format!("controlPublish(n{node},{value},false);"));
                 }
             }
-            if early {
+            if let Some(node) = hooks.text_node {
+                js.push_str(&format!("textSync(n{node},true);"));
+            } else if early && !hooks.presses {
                 js.push_str("controlActivate();");
             }
         }
         if census.development && crate::resource::guarded(plan, None) {
             js.push_str("r.exact={verdict:'Accepted',deliveries:[],work:[],cancelled:[]};");
+        }
+        if let Some(node) = single {
+            js.push_str(&crate::control::drain_button(
+                &format!("n{node}"),
+                &format!("n{node}.onclick"),
+            ));
+        } else if cold.actions() {
+            js.push_str("drain();");
         }
         js.push_str("})();</script>");
         Ok(crate::expr::SCRIPT_START.to_string()

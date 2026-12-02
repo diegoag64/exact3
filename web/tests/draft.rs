@@ -21,13 +21,7 @@ fn draft_is_emitted_before_publication() {
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
     let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
     assert!(html.contains("<input"));
-    let script = html
-        .split_once("<script>")
-        .unwrap()
-        .1
-        .split_once("</script>")
-        .unwrap()
-        .0;
+    let script = recorded::inline_scripts(&html);
     check_bytes(html.as_bytes(), script.as_bytes());
 }
 

@@ -447,8 +447,11 @@ component App
         !script.contains(DESCRIPTION),
         "the form entry carries the home view"
     );
+    // The form records the values shown at a gesture before its route view arrives.
     assert!(
-        script.len() <= 16_589,
+        // The routed editor samples gesture arguments and settles its opening once (+496 bytes). Enter shares the keyboard observation with submit (+124 bytes).
+        // The list of field nodes a gesture reads replaces the query at each event (+254 bytes).
+        script.len() <= 21_423,
         "the form script with cold address validation, document recovery and the control writer is {} B",
         script.len()
     );

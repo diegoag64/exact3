@@ -83,7 +83,14 @@ fn scalar_typing_publications() {
                 &format!("{source}{extra}{control}"),
             );
             assert!(pages[0].contains("function controlEditor(n){"));
-            assert!(pages[0].contains("n.onbeforeinput=()=>{n._ending=false;};"));
+            // One editor alone is plain; a second control on its slot or a press that
+            // assigns it puts the page outside admission, which keeps the ordinary editor.
+            let editor = if count == "single" && sibling == "alone" {
+                "n.oninput=e=>{if(n.composing&&!e.isComposing)return finish(e);"
+            } else {
+                "n.onbeforeinput=()=>{n._ending=false;};"
+            };
+            assert!(pages[0].contains(editor), "typing-{count}-{sibling}");
         }
     }
 }

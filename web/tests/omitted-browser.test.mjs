@@ -13,7 +13,11 @@ beforeAll(async()=>{
   if(new URL(request.url).pathname==='/activation.js'){await activationGate;return new Response(activationCode,{headers:{'content-type':'text/javascript'}})}
   const path=resolve(temp,mode,'.'+new URL(request.url).pathname.replace(/\/$/,'/index.html'));
   let body=readFileSync(path);
-  if(activationGate&&!path.endsWith('.js')){const text=body.toString(),script=[...text.matchAll(/<script>([\s\S]*?)<\/script>/g)];expect(script.length,'one activation script').toBe(1);activationCode=script[0][1];body=text.replace(script[0][0],'<script src="/activation.js"></script>');}
+  if(activationGate&&!path.endsWith('.js')){
+   const text=body.toString(),script=[...text.matchAll(/<script>([\s\S]*?)<\/script>/g)].at(-1);
+   expect(script,'the published activation').toBeDefined();
+   activationCode=script[1];body=text.replace(script[0],'<script src="/activation.js"></script>');
+  }
   if(staleSeed&&!path.endsWith('.js')){const text=body.toString(),anchor='if(changed)hostIndex();';expect(text.split(anchor).length-1,'stale index seed anchor').toBe(1);body=text.replace(anchor,'if(changed){}');}
   if(indexSeed&&!path.endsWith('.js')){const text=body.toString(),anchor='if(changed)hostIndex();';expect(text.split(anchor).length-1,'index seed anchor').toBe(1);body=text.replace(anchor,'hostIndex();');}
   if(observerSeed&&!path.endsWith('.js')){

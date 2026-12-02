@@ -100,8 +100,10 @@
 # The routed script keeps ordered argument checks and cancelled composition settlement where selected.
 "member-deep-tabs-twice-dev" = [20902]
 "member-equal-dev" = [19374] # The script checks arguments in bytecode order and settles cancelled edits.
-"member-gates-1-dev" = [16497]
-"member-gates-16-dev" = [18085]
+# +109 / +30 Brotli bytes by script for the selected root observer and the activation code that drains it.
+"member-gates-1-dev" = [109, 16527]
+# +109 / +39 Brotli bytes by script for the selected root observer and the activation code that drains it.
+"member-gates-16-dev" = [109, 18124]
 "member-ordinary-panels-dev" = [20196]
 "member-owned-version-64-dev" = [17874]
 "member-owned-version-8-dev" = [17890]
@@ -168,8 +170,10 @@
 "member-deep-tabs-twice-release" = [13032]
 # The routed script keeps ordered argument checks and cancelled composition settlement where selected.
 "member-equal-release" = [11778]
-"member-gates-1-release" = [9162]
-"member-gates-16-release" = [10135]
+# +109 / +0 Brotli bytes by script for the selected root observer and the activation code that drains it.
+"member-gates-1-release" = [109, 9162]
+# +109 / -32 Brotli bytes by script for the selected root observer and the activation code that drains it.
+"member-gates-16-release" = [109, 10103]
 # The routed script keeps ordered argument checks and cancelled composition settlement where selected.
 "member-ordinary-panels-release" = [12379]
 "member-owned-version-64-release" = [10778]

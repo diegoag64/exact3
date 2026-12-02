@@ -1,3 +1,4 @@
+# The document includes the root observation script and its bound delivery at activation.
 # Mutation pages pay for transactional sends, continuations, refreshes and request policy.
 # Composition ownership, retired-row doors, send ordering and structural equality
 # and idle assignment settlement add 442 raw / 94 Brotli document bytes.
@@ -17,7 +18,11 @@
 # Failure settlement returns the reply's original verdict.
 # The title field is bound and read, so the page links the single control writer in place of
 # the row text writer (LLP 1172.011.000 §7): document and script +3038 raw, +840 / +872 Brotli.
-raw = 34158
-brotli = 8047
-script = 31057
-script_brotli = 7640
+# +1217 raw for the observation and delivery code selected for this publication.
+raw = 35375
+# +453 brotli for the observation and delivery code selected for this publication.
+brotli = 8500
+# +1200 script for the observation and delivery code selected for this publication.
+script = 32257
+# +395 script_brotli for the observation and delivery code selected for this publication.
+script_brotli = 8035

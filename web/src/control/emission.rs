@@ -50,6 +50,8 @@ pub(crate) fn routed_payload(index: u32, body: &str) -> String {
 pub(crate) struct RowHooks {
     pub attrs: String,
     pub record: String,
+    pub binding: String,
+    pub rebind: Option<String>,
     pub listeners: String,
     pub retire: String,
     pub retired_events: bool,
@@ -65,6 +67,9 @@ pub(crate) struct RowHooks {
     pub(crate) row_input: bool,
     pub(crate) unbound_multi_input: bool,
     pub(crate) settle_cancelled_input: bool,
+    pub(crate) text_input: bool,
+    /// An admitted document's rows (LLP 1172.011.000 §9); otherwise the reference bodies.
+    pub(crate) ordered: bool,
     /// The route commit blurs a focused node that listens for `blur` (`events::focused_blur`).
     pub(crate) route_blur: bool,
     /// A removed row retires the managed controls inside it.
@@ -81,6 +86,8 @@ impl Default for RowHooks {
         Self {
             attrs: String::new(),
             record: String::new(),
+            binding: String::new(),
+            rebind: None,
             listeners: String::new(),
             retire: String::new(),
             retired_events: false,
@@ -96,6 +103,8 @@ impl Default for RowHooks {
             row_input: true,
             unbound_multi_input: false,
             settle_cancelled_input: false,
+            text_input: false,
+            ordered: false,
             route_blur: false,
             control_drop: false,
             after_patch: "",

@@ -462,15 +462,21 @@ test('a reader removed or adopted away takes the current style when it returns',
   }
 });
 
+function activatePublication(mount) {
+  for (const old of mount.querySelectorAll(':scope > script')) {
+    const script = document.createElement('script');
+    script.textContent = old.textContent;
+    old.replaceWith(script);
+  }
+}
+
 async function nestedRoundness(offer, mutate) {
   const fixture = 'nested-roundness';
   const nested = readFileSync(resolve(temp,fixture,'development','index.html'),'utf8');
   return page(fixture, 'development', evaluate => evaluate(`(()=>{${host}
       const inner=document.createElement('section'), outer=host.node('increment');
       const source=new DOMParser().parseFromString(${JSON.stringify(nested)},'text/html');
-      const script=document.createElement('script');script.textContent=source.body.querySelector('script').textContent;
-      source.body.querySelector('script').remove();
-      inner.append(...source.body.children);host.node('main').append(inner);inner.append(script);
+      inner.append(...source.body.children);host.node('main').append(inner);(${activatePublication})(inner);
       const reader=inner.sessionHost.node('increment');
       if(reader.dataset.site!==outer.dataset.site)throw Error('Expected the same style site in both publications');
       const snapshot=node=>({
@@ -592,10 +598,8 @@ async function keepsGates(region) {
       let mount;
       if(region){
         mount=document.createElement('section');
-        const source=new DOMParser().parseFromString(region,'text/html'),script=document.createElement('script');
-        const boot=source.body.querySelector('script');
-        script.textContent=boot.textContent;boot.remove();
-        mount.append(...source.body.children);surface.parentNode.append(mount);mount.append(script);
+        const source=new DOMParser().parseFromString(region,'text/html');
+        mount.append(...source.body.children);surface.parentNode.append(mount);(${activatePublication})(mount);
         mount.querySelector('[data-testid=region-add]').click();
       }else host.node('flip').click();
       const mode=document.body.dataset.exactMode;

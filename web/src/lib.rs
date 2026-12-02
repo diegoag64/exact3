@@ -206,6 +206,10 @@ fn build_for(
                     outcome.result["closure"] = prepared.closure;
                     outcome.findings = prepared.warnings;
                     if !prepared.control_needs.is_empty() {
+                        outcome.text +=
+                            &control::admission::notes(prepared.control_needs.iter().filter_map(
+                                |(file, needs)| Some((file.as_str(), needs.early_input.as_ref()?)),
+                            ));
                         outcome.result["control_needs"] = json!(prepared.control_needs);
                     }
                     if let Some(regions) = prepared.regions {
@@ -1184,7 +1188,7 @@ fn prepare_inner(
         {
             readonly_sites.extend(page.control_needs.readonly_sites());
         }
-        if !page.control_needs.union.is_empty() {
+        if page.control_needs.early_input.is_some() || !page.control_needs.union.is_empty() {
             control_needs.insert(file.clone(), page.control_needs);
         }
         for (path, range) in page.elements {
@@ -1198,6 +1202,8 @@ fn prepare_inner(
                 region_scripts.insert(
                     file.clone(),
                     regions::Document {
+                        cold: page.cold,
+                        rebind_controls: page.rebind_controls,
                         activation: html.len() - page.activation.len()..html.len(),
                         shape_bytes: if literal_regions {
                             page.shape_data.len()

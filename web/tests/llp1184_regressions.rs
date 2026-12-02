@@ -131,7 +131,7 @@ component App
     assert_eq!(built.exit_code, 0, "{:?}", built.findings);
     let html = fs::read_to_string(request.out.join("index.html")).unwrap();
     let script = html
-        .split_once("<script>")
+        .rsplit_once("<script>")
         .and_then(|(_, rest)| rest.split_once("</script>"))
         .map(|(body, _)| body)
         .expect("live markdown emits inline script");
@@ -237,7 +237,7 @@ component App
     );
 
     let script = html2
-        .split_once("<script>")
+        .rsplit_once("<script>")
         .and_then(|(_, rest)| rest.split_once("</script>"))
         .map(|(body, _)| body)
         .unwrap();
@@ -288,7 +288,7 @@ component App
     assert_eq!(built.exit_code, 0, "{:?}", built.findings);
     let html = fs::read_to_string(request.out.join("index.html")).unwrap();
     let script = html
-        .split_once("<script>")
+        .rsplit_once("<script>")
         .and_then(|(_, rest)| rest.split_once("</script>"))
         .map(|(body, _)| body)
         .expect("live page emits script");
@@ -509,7 +509,7 @@ component App
     assert_eq!(built.exit_code, 0, "{:?}", built.findings);
     let html = fs::read_to_string(request.out.join("index.html")).unwrap();
     let script = html
-        .split_once("<script>")
+        .rsplit_once("<script>")
         .and_then(|(_, rest)| rest.split_once("</script>"))
         .map(|(body, _)| body)
         .expect("live markdown emits inline script");
@@ -855,7 +855,7 @@ component App
             }});
             const root = makeEl('body');
             let fetches = 0;
-            globalThis.document = {{ currentScript: {{ parentElement: root }}, createElement: makeEl }};
+            globalThis.document = {{ currentScript: {{ parentElement: root, remove() {{}} }}, createElement: makeEl }};
             globalThis.addEventListener = () => {{}};
             globalThis.fetch = () => {{ fetches++; return new Promise(() => {{}}); }};
             const find = (el, id) => {{
@@ -1292,7 +1292,7 @@ component App
     let mono_html = fs::read_to_string(mono_req.out.join("index.html")).unwrap();
     let extract_prelude = |doc: &str| {
         let script = doc
-            .split_once("<script>")
+            .rsplit_once("<script>")
             .and_then(|(_, rest)| rest.split_once("</script>"))
             .map(|(body, _)| body)
             .expect("script");

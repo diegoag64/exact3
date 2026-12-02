@@ -1,3 +1,4 @@
+# The document includes the root observation script and its bound delivery at activation.
 # Exact Studio's canvas (apps/studio): the board's cards from a live list resource, two
 # mutations that refresh it, and a text input. Set at the first measured size.
 # The `main` landmark and the expression and node tables' printing: raw falls, Brotli +8 / +10.
@@ -18,7 +19,10 @@
 # The board resource and mutation replies preserve the original commit refusal after settlement.
 # The colour field is bound and read, so the page links the single control writer in place
 # of the row text writer (LLP 1172.011.000 §7): document and script +3028 raw, +818 / +832 Brotli.
-raw = 36600
-brotli = 8556
-script = 35423
-script_brotli = 8294
+# The page's one editor and its buttons are plain, so the page is admitted to ordered early
+# input: the root observation script and its bound delivery at activation add 1217 raw and
+# 456 Brotli bytes to the document, and 1200 raw and 446 Brotli bytes to its scripts.
+raw = 37817
+brotli = 9012
+script = 36623
+script_brotli = 8740

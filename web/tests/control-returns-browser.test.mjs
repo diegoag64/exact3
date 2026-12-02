@@ -113,7 +113,8 @@ function publish(name, mode, source) {
     const build = spawnSync(exact, ['--static-web','build',app,'--out',out,'--json',...(mode === 'development' ? ['--dev'] : [])], {encoding:'utf8'});
     expect(build.status, build.stdout + build.stderr).toBe(0);
     publications.set('/' + name + '-' + mode, join(out, 'index.html'));
-    return {url:new URL('/' + name + '-' + mode, server.url).href, findings:JSON.parse(build.stdout).findings};
+    const built = JSON.parse(build.stdout);
+    return {url:new URL('/' + name + '-' + mode, server.url).href, findings:built.findings, needs:built.result.control_needs};
   }
   return {url:new URL('/' + name + '-' + mode, server.url).href};
 }
@@ -543,7 +544,11 @@ ${rows}`;
       input change=commit aria-label="Name" testId="field"
       text committed testId="committed"
 `;
-    const holdScript = holdActivation;
+    const holdScript = html => {
+      const i = html.lastIndexOf('<script>');
+      expect(i).toBeGreaterThan(-1);
+      return html.slice(0, i) + `<script>const __s=document.currentScript;window.__holdActivation=()=>{Object.defineProperty(document,'currentScript',{configurable:true,get:()=>__s});try{${html.slice(i + 8, html.lastIndexOf('</script>'))}}finally{delete document.currentScript;}};</script>` + html.slice(html.lastIndexOf('</script>') + 9);
+    };
     for (const [label, src] of [['scalar', scalar], ['row', fixture('change', 'reader')], ['both', both], ['unbound-in', unboundIn], ['unbound-ch', unboundCh]]) {
       await drive(chromium, publish(`early-keyup-${label}`, mode, src), async page => {
         const input = field(page);
@@ -713,6 +718,30 @@ ${rows}`;
       const rowRead = html => seed(html, read, "||document.activeElement?._row?.event?.[0]==='blur'");
       await drive(chromium, page, page => leave(page, shape === 'handlers' ? 'Bwaiting' : 'waiting'), rowRead);
     });
+  }
+  // A page of plain controls is admitted to ordered early input, where no press assigns the
+  // route: a timer changes it while the node that listens for `blur` keeps focus. Every page
+  // has the one listener attachment, so the commit reads the same entry or mark there.
+  for (const shape of ['handlers', 'button']) {
+    test(`14 ${mode} a route change blurs a focused ${shape === 'handlers' ? 'plain field with blur among its handlers' : 'button that listens for blur'} on an admitted page`, async () => {
+      const name = `route-blur-plain-${shape}`, path = `/${name}-${mode}`;
+      const page = publish(name, mode, routeBlurPlain(path, shape));
+      expect(Object.values(page.needs).map(need => need.early_input), 'every document is admitted').toEqual(Array(3).fill({class:'editors'}));
+      publications.set(path, join(root, `${name}-${mode}`, 'site', path, 'index.html'));
+      const leave = async (page, message) => {
+        await field(page).focus();
+        if (shape === 'handlers') await page.keyboard.type('B');
+        expect(new URL(page.url()).pathname, 'the node has focus before the timer runs').toBe(path);
+        await page.waitForURL(/\/other$/);
+        expect([await text(page, 'message'), await text(page, 'draft')]).toEqual([message, shape === 'handlers' ? 'B' : '']);
+      };
+      await drive(chromium, page, page => leave(page, 'blurred'));
+      // Seed: the commit reads the focused node's row, which a row of several handlers and a
+      // node with no binding do not have.
+      const read = shape === 'handlers' ? "||document.activeElement._events?.['blur:Listener']" : '||document.activeElement._retireBlur';
+      const rowRead = html => seed(html, read, "||document.activeElement?._row?.event?.[0]==='blur'");
+      await drive(chromium, page, page => leave(page, 'waiting'), rowRead);
+    }, 20000);
   }
   test(`14 ${mode} a field its pane covers while composing delivers nothing`, async () => {
     await drive(chromium, publish('pane-inert', mode, paneInert), async page => {
@@ -1070,6 +1099,33 @@ component App
       text message testId="message"
       button press=next retainFocus=true testId="next"
         text "Other"
+`;
+}
+function routeBlurPlain(path, shape) {
+  const listener = shape === 'handlers'
+    ? 'input value=draft input=store blur=leave aria-label="Field" testId="field"'
+    : 'input value=draft input=store aria-label="Draft"\n      button blur=leave testId="field"\n        text "Hold"';
+  return `routes nav
+  tab home "${path}"
+  tab other "${path}/other"
+  notfound
+
+component App
+  state message = "waiting"
+  state draft = ""
+  action store(v: string)
+    draft = v
+  action leave
+    message = "blurred"
+  action next
+    nav = select(nav, "other")
+  task once mount
+    after(1500,next)
+  view
+    column
+      ${listener}
+      text message testId="message"
+      text draft testId="draft"
 `;
 }
 // A pane whose navigation key leaves the outlet's is made inert by the row patcher, with no router.

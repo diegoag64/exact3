@@ -75,13 +75,7 @@ fn feed_closure_and_handwritten_bytes() {
     let result = exact_static_web::build(&options);
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
     let html = std::fs::read_to_string(options.out.join("index.html")).unwrap();
-    let script = html
-        .split_once("<script>")
-        .unwrap()
-        .1
-        .split_once("</script>")
-        .unwrap()
-        .0;
+    let script = recorded::inline_scripts(&html);
     feed_bytes(html.as_bytes(), script.as_bytes());
     let handwritten = include_str!("../src/resource.js");
     let (door, rest) = handwritten.split_once("function carry(").unwrap();

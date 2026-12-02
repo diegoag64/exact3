@@ -17,7 +17,7 @@ export async function fixtureReady(page, fixture, signal) {
     while (active) {
       try { if (await page.evaluate(signal)) return; }
       catch (error) {
-        if (!/Execution context was destroyed|Cannot find context/.test(error.message)) throw error;
+        if (!/Execution context was destroyed|Cannot find context|Inspected target navigated or closed/.test(error.message)) throw error;
       }
       await new Promise(resolve => setTimeout(resolve, 10));
     }

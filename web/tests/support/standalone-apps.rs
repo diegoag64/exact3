@@ -729,13 +729,13 @@ fn standalone_action_reader_refusal_order() {
         // left, so the timer's postponed write lands instead.
         (
             "timer-composition-cancellation",
-            "if(n.composing){if(n._heard===p.value)return;n._heard=p.value;}",
+            "if(n.composing)n._heard=p.value;",
             "if(n.composing)return;",
             r#"turn ["out","A","B"]"#,
         ),
         (
             "timer-selection-cancellation",
-            "if(n.composing){if(n._heard===p.value)return;n._heard=p.value;}",
+            "if(n.composing)n._heard=p.value;",
             "if(n.composing)return;",
             r#"turn ["out","AD","B"]"#,
         ),

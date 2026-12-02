@@ -798,8 +798,8 @@ test('pre-activation, rollback and retirement checks reject seeded defects', asy
   const seeds = [
     [guardAcceptance, html => once(html, 'document.head.append(guard);', 'guard.remove();'),
       'different topology stayed visible before activation'],
-    [refusalAcceptance, html => once(html, 'putBack(saved);prepared=view();commitView();forced.clear();',
-      'putBack(saved);resources[platformRows[0]].platform.sequence++;prepared=view();commitView();forced.clear();'),
+    [refusalAcceptance, html => once(html, 'putBack(saved);prepared=view();',
+      'putBack(saved);resources[platformRows[0]].platform.sequence++;prepared=view();'),
       'refused observation changed the accepted record'],
     [navigationAcceptance, html => once(html, 'if(platformFrame!==null)cancelAnimationFrame(platformFrame);', ''),
       'a retired document kept its pending frame'],

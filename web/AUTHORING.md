@@ -88,6 +88,12 @@ A region can display a value in text or a field and update it in response to a p
 
 Routes with parameters, live URL bindings and actions that handle navigation use a browser session that tracks the route. Supported visit state, live resources and controls can also use that session. The app's bindings and actions determine which code Exact ships. Build errors point to the source when available.
 
+A person can type, tick or press before a page's script has run. On an admitted page Exact records those acts as early input and delivers them in order once the script runs: each action receives the values its controls showed when it was pressed, and each change reaches its reader once.
+
+A page is admitted only when every control and every button on it is plain. A control is plain when: (1) its `value` or `checked` reads one state directly, that state is the page's own (a state of the root component, or of a component placed once and not inside a `for`), and no other control reads it; (2) its `input` or `change` action only stores its argument in that state, with no branch, call or second assignment, nothing else assigns that state, and a text field has an `input` action, not `change` alone; (3) nothing else about it reads a state that a control or a press changes: not `disabled` or any other attribute or style, not an option or child, not an `if`, `match` or `for` around it, not an element around it, and not the route when a press navigates; (4) it is not inside a `for`. A `button`, and a checkbox, range or `select` with a `press`, is plain by (3), and its action reads controls' states directly, not through a `derive`. A `press` on a text field or another element is not plain, nor is a checkbox, range or `select` with a reader on a page with no `press` or `submit`.
+
+A page outside these conditions still builds and works, without the recorder: a press made before the script runs is not replayed and no control is repaired early. The build says so in a `note:` line after `pass: Built N files`, naming the row `early-control-interference`, the pages and the condition that failed; the `--json` result carries the same in `control_needs`. Bind each control's `value` or `checked` to its own state, make its reader only store its argument there, read a text field with `input`, let nothing else about a control or a button read state a control or a press changes, and read state directly in a button's action.
+
 ## Elements and styles
 
 - For a static list, use `column role="list"` and give each row `role="listitem"`.

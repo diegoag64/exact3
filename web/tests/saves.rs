@@ -334,19 +334,13 @@ fn seeded_saves_product_history_alias_is_refused() {
 
 fn saves_byte_refusals(html: &str) -> Vec<String> {
     use std::io::Write;
-    let script = html
-        .split_once("<script>")
-        .unwrap()
-        .1
-        .split_once("</script>")
-        .unwrap()
-        .0;
+    let script = recorded::inline_scripts(&html);
     let mut child=std::process::Command::new("bun").args(["-e", "const {brotliCompressSync,constants:c}=require('node:zlib');const rows=await Bun.stdin.json();console.log(JSON.stringify(rows.map(s=>brotliCompressSync(Buffer.from(s),{params:{[c.BROTLI_PARAM_QUALITY]:11,[c.BROTLI_PARAM_LGWIN]:22}}).length)))"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
     child
         .stdin
         .take()
         .unwrap()
-        .write_all(&serde_json::to_vec(&[html, script]).unwrap())
+        .write_all(&serde_json::to_vec(&[html, &script]).unwrap())
         .unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());

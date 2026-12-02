@@ -27,11 +27,11 @@ const pages=JSON.parse(await Bun.stdin.text()),traces=[];
 for(const html of pages){
   const root=new Node('body'),frames=[];root.isConnected=true;
   let requests=0;
-  const document={activeElement:null,currentScript:{parentElement:root,remove(){}},createElement:tag=>new Node(tag)};
+  const document={activeElement:null,currentScript:{parentElement:root,parentNode:root,replaceWith(){},remove(){}},createElement:tag=>new Node(tag)};
   const context=vm.createContext({document,crypto,AbortController,console,performance,queueMicrotask,setTimeout,clearTimeout,addEventListener(){},requestAnimationFrame:f=>frames.push(f),fetch:async()=>{requests++;return {status:200,ok:true,headers:new Headers({'content-type':'application/json'}),text:async()=>'[]'};}});
   const scripts=[...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
-  if(scripts.length!==1)throw Error('fixture must exercise one emitted activation script');
-  vm.runInContext(scripts[0][1],context);
+  if(scripts.filter(([,js])=>js.includes('const r=document.currentScript.parentElement;')).length!==1)throw Error('fixture must exercise one emitted activation script');
+  for(const [,js] of scripts)vm.runInContext(js,context);
   for(let i=0;i<5;i++)await new Promise(done=>setTimeout(done,0));
   if(requests!==1)throw Error(`the real page script must request once, got ${requests}`);
   const state=()=>root.find('state').textContent;

@@ -44,6 +44,11 @@ pub(crate) struct Page {
     pub startup_boundary: bool,
     pub shape_data: String,
     pub control_needs: crate::control::Needs,
+    pub(crate) cold_control: Option<bool>,
+    pub(crate) cold: crate::control::ColdControls,
+    cold_unread: Vec<u32>,
+    pub(crate) inline_press: bool,
+    pub(crate) rebind_controls: bool,
     pub control_hooks: Option<crate::control::Hooks>,
     pub(crate) view_helpers: crate::expr::Helpers,
     pub viewport_activation: bool,
@@ -303,11 +308,13 @@ fn project_plan<'p>(
             provenance::sites(plan, map, app).map_err(unsupported)?;
     }
     let mut page = Page {
+        cold_control: Some(false),
         head: runner.head(),
         root_mode: crate::window_mode::initial(plan, runner),
         scheme_head: crate::commands::scheme_head(census.scheme_cookie.as_ref()),
         ..Page::default()
     };
+    page.cold.routed = plan.router.is_some();
     census.layout_defaults = styles::LayoutDefaults::default();
     census.editable_button_layout = false;
     census.root_height = false;
@@ -392,7 +399,17 @@ fn project_plan<'p>(
             &mut page,
             &mut context,
             collect_links,
+            true,
         )?;
+    }
+    if crate::control::admission::outside(plan) {
+        page.cold_control = Some(false);
+        page.cold = crate::control::ColdControls {
+            routed: page.cold.routed,
+            discrete: page.cold.discrete,
+            mounted_reader: page.cold.mounted_reader,
+            ..Default::default()
+        };
     }
     if live {
         let (ink, unreachable) = props::destructive::live(plan, runner);
@@ -433,10 +450,16 @@ fn project_plan<'p>(
     } else if literal_mode.is_none() {
         page.activation = page
             .active
-            .script(plan, context.census)
+            .script(plan, page.cold, context.census)
             .map_err(unsupported)?;
     }
-    page.html.push_str(crate::control::retain_focus(plan));
+    crate::control::cold_doors(
+        &mut page.html,
+        page.cold,
+        &page.cold_unread,
+        !page.activation.is_empty() || page.inline_press,
+        crate::control::retain_focus(plan),
+    );
     if !page.shape_data.is_empty() {
         page.html.push_str(&page.shape_data);
     }
@@ -619,8 +642,17 @@ fn emit(
     page: &mut Page,
     context: &mut Context<'_>,
     collect_links: bool,
+    interactive: bool,
 ) -> Result<(), Box<Diagnostic>> {
-    match emit_checked(node, path, runner, page, context, collect_links) {
+    match emit_checked(
+        node,
+        path,
+        runner,
+        page,
+        context,
+        collect_links,
+        interactive,
+    ) {
         Ok(()) => Ok(()),
         Err(d) => {
             if let Some((site, _)) = runner.site_of(node.id) {
@@ -645,6 +677,7 @@ fn emit(
                     page,
                     context,
                     collect_links,
+                    interactive,
                 )?;
             }
             Ok(())
@@ -659,6 +692,7 @@ fn emit_checked(
     page: &mut Page,
     context: &mut Context<'_>,
     mut collect_links: bool,
+    mut interactive: bool,
 ) -> Result<(), Box<Diagnostic>> {
     let Context {
         row_markup,
@@ -783,6 +817,49 @@ fn emit_checked(
             == Some(true)
         && props::destructive::uses_ink(plan, site.0 as usize);
     let pressable = node.node_type == NodeType::Pressable && tag == "button";
+    interactive &= node.props.bool(PropId::Inert) != Some(true);
+    let enabled = interactive && node.props.bool(PropId::Disabled) != Some(true);
+    let authored = plan.node(site);
+    let kind = crate::control::row_kind(plan, site.0 as usize, &authored);
+    let reader = authored.handlers.iter().any(|h| {
+        matches!(
+            plan.handler(h).event,
+            exact_plan::EventKind::Input | exact_plan::EventKind::Change
+        )
+    });
+    let text_reader = kind == 2 && matches!(tag, "input" | "textarea") && reader;
+    if plan.router.is_some()
+        && enabled
+        && kind == 1
+        && !reader
+        && nodes::bound_value(plan, &authored)
+    {
+        page.cold.unread = true;
+        page.cold_unread.push(site.0);
+    }
+    page.cold.choice_reader |= enabled && kind == 1 && reader;
+    page.cold.select_reader |= enabled && kind == 1 && reader && tag == "select";
+    page.cold.checked_reader |= enabled
+        && kind == 1
+        && reader
+        && node
+            .props
+            .str(PropId::Type)
+            .is_some_and(|kind| matches!(kind, "checkbox" | "switch"));
+    page.cold.range_reader |=
+        enabled && kind == 1 && reader && node.props.str(PropId::Type) == Some("range");
+    page.cold.mounted_reader |= text_reader;
+    page.cold.reader |= enabled && text_reader;
+    let control_press = plan.router.is_some() && kind == 1;
+    let records_press = enabled
+        && (tag == "button" || control_press)
+        && plan
+            .node(site)
+            .handlers
+            .iter()
+            .any(|h| plan.handler(h).event == exact_plan::EventKind::Press);
+    page.cold.press |= records_press;
+    page.cold.control_press |= records_press && control_press;
     let reset = if pressable { RESET } else { "" };
     let css = styles(
         &node,
@@ -800,6 +877,10 @@ fn emit_checked(
         .any(|id| styles::paired_value(node.style.get(id)));
     if *live && !page.paired_paint {
         census.mounted_shadows.insert(site.0 as usize);
+    }
+    if *live && matches!(node.node_type, NodeType::Control | NodeType::TextInput) && kind != 0 {
+        page.cold_control = Some(true);
+        page.cold.discrete |= kind == 1;
     }
     let mut attrs = if *live {
         if census.split_regions {
@@ -829,6 +910,13 @@ fn emit_checked(
     ) {
         attrs.push_str(&format!(" data-exact-layout=\"{marker}\""));
     }
+    if records_press && control_press && !crate::control::admission::outside(plan) {
+        attrs.push_str(" data-control-press");
+    }
+    if let Some(slot) = crate::control::gesture_values::slots(plan).get(&(site.0 as usize)) {
+        page.cold.gesture_values = true;
+        attrs.push_str(&format!(" data-gesture-slot=\"{slot}\""));
+    }
     if crate::control::readonly(plan, site.0 as usize, &plan.node(site)) {
         attrs.push_str(" readonly");
     }
@@ -855,6 +943,7 @@ fn emit_checked(
         if !top {
             collect_links = false;
             if node.props.bool(PropId::Inert) != Some(true) {
+                interactive = false;
                 attrs.push_str(" inert");
             }
         }
@@ -906,6 +995,7 @@ fn emit_checked(
                                 attrs.push_str(" data-route-pane");
                             }
                             if node.props.bool(PropId::Inert) != Some(true) {
+                                interactive = false;
                                 attrs.push_str(" inert");
                             }
                         }
@@ -1038,6 +1128,10 @@ fn emit_checked(
     }
     let form = crate::active::events::form(plan, &plan.node(site));
     if form {
+        if enabled && !crate::control::admission::outside(plan) {
+            page.cold.submit = true;
+            attrs.push_str(" data-submit");
+        }
         page.html.push_str(&format!(
             "<form novalidate{}>",
             if *live {
@@ -1140,6 +1234,7 @@ fn emit_checked(
                 page,
                 context,
                 collect_links,
+                interactive,
             )?;
             page.html.push_str("</div>");
         }
@@ -1171,10 +1266,12 @@ fn emit_checked(
             page,
             context,
             collect_links,
+            interactive,
         )?;
     }
     page.html.push_str(&format!("</{tag}>"));
     if let Some(script) = literal_press {
+        page.inline_press |= enabled && !script.is_empty();
         page.html.push_str(&script);
     }
     Ok(())

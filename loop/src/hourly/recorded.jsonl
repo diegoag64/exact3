@@ -1163,6 +1163,7 @@
 {"command":"cargo test --locked -p exact-layout-flex --test share_edges -- --include-ignored --nocapture","seconds":0.775,"build_seconds":0.236,"evidence":"measured"}
 {"command":"cargo test --locked -p exact-layout-corpus --test flex_draw_removals -- --ignored --nocapture","seconds":203.729,"build_seconds":0.233,"evidence":"measured"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-rigid-source","seconds":1.07,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"CARGO_NET_OFFLINE=true bun web/tests/adoption/sequences/replay.mjs --hourly","seconds":316.3,"build_seconds":0.0,"evidence":"measured"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-3d --test material_maps each_material_fault_is_refused_by_the_processor -- --ignored --exact","seconds":1.66,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --release --manifest-path game/Cargo.toml -p exact-game-physics-2d -p exact-game-physics-3d --test source_ground","seconds":1.995,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-physics-2d -p exact-game-physics-3d --test source_ground -- --ignored --exact judge::rest::wide --nocapture","seconds":28.18,"build_seconds":0.0,"evidence":"measured"}

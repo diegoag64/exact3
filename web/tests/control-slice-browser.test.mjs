@@ -109,10 +109,16 @@ for (const mode of ['release', 'development']) {
    test(`${mode} ${writer} accepts keys`, () => page(`typing-${writer}`, mode, typing, undefined, ready));
  }
 }
+// The single field is an admitted page (LLP 1172.011.000 section 9) and carries the admitted
+// editor; two fields on one slot are outside admission and publish the ordinary editor.
+const cancellations = {
+ single: ['n.oninput=e=>{if(n.composing&&!e.isComposing)return finish(e);', anchor => 'n.onbeforeinput=()=>false;' + anchor],
+ shared: ['n.onbeforeinput=()=>{n._ending=false;};', () => 'n.onbeforeinput=()=>n._ending=false;'],
+};
 for (const count of ['single', 'shared']) {
  test(`release typing-${count} refuses the cancellation seed`, async () => {
-   const anchor = 'n.onbeforeinput=()=>{n._ending=false;};';
-   const cancel = html => once(html, anchor, 'n.onbeforeinput=()=>n._ending=false;');
+   const [anchor, seeded] = cancellations[count];
+   const cancel = html => once(html, anchor, seeded(anchor));
    await expect(page(`typing-${count}-alone`, 'release', typing, cancel))
      .rejects.toThrow('typed field and published value');
  });

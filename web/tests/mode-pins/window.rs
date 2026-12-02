@@ -68,7 +68,7 @@ fn window_mode_script_bytes() {
                         .collect::<String>();
                     let grown = format!("{html}<script>/*{seed}*/</script>");
                     let seeded = script_bytes(&grown).1 as isize - readings[0].1 as isize;
-                    assert!(!accepts(seeded, 110), "seeded script fits: {seeded} bytes");
+                    assert!(!accepts(seeded, 257), "seeded script fits: {seeded} bytes");
                     println!("seeded literal script refused {seeded} more Brotli bytes");
                 }
                 readings.push(script_bytes(&html));
@@ -78,20 +78,41 @@ fn window_mode_script_bytes() {
             };
             let delta = dynamic.1 as isize - literal.1 as isize;
             println!("window script fixture={kind} development={development} literal={literal:?} dynamic={dynamic:?} brotli_delta={delta}");
+            // A linked button records each checkbox change before its handler attaches, and
+            // keeps the list of the fields its gesture reads (+41 and +29 Brotli bytes). The
+            // literal page has no press beside its checkbox, so it is outside admission and
+            // links only the writer parts its structure can reach; the dynamic page is
+            // admitted, and its writer is not cut by those facts (+97 and +112).
             let limit = if development {
                 20
             } else if kind == "static" {
-                110
+                257
+            } else if kind == "controls" {
+                620
             } else {
-                105
+                602
             };
             if !accepts(delta, limit) {
                 failures.push((kind, development, "script", delta, limit));
             }
             let document_delta = documents[1] - documents[0];
             println!("window document fixture={kind} development={development} brotli={documents:?} delta={document_delta}");
-            if (development || kind != "controls") && !accepts(document_delta, limit) {
-                failures.push((kind, development, "document", document_delta, limit));
+            // The dynamic pin also exposes a button before the mode handler is ready.
+            let document_limit = if !development && kind == "static" {
+                271
+            } else if !development && kind == "changing-pin" {
+                616
+            } else {
+                limit
+            };
+            if (development || kind != "controls") && !accepts(document_delta, document_limit) {
+                failures.push((
+                    kind,
+                    development,
+                    "document",
+                    document_delta,
+                    document_limit,
+                ));
             }
         }
     }

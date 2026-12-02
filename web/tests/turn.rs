@@ -58,13 +58,7 @@ fn turn_mechanisms_are_priced() {
     });
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
     let html = std::fs::read_to_string(temp.path().join("site/index.html")).unwrap();
-    let script = html
-        .split_once("<script>")
-        .unwrap()
-        .1
-        .split_once("</script>")
-        .unwrap()
-        .0;
+    let script = recorded::inline_scripts(&html);
     println!(
         "TURN_BYTES=document {}/{}; script {}/{}",
         html.len(),
@@ -176,14 +170,12 @@ fn turn_capture_publication_costs() {
             }
             let text = String::from_utf8_lossy(&bytes);
             let script = if name.ends_with(".js") {
-                text.as_ref()
+                text.into_owned()
             } else {
-                text.split_once("<script>")
-                    .and_then(|(_, s)| s.split_once("</script>"))
-                    .map_or("", |(s, _)| s)
+                recorded::inline_scripts(&text)
             };
             rows.push(serde_json::json!({"app":app,"file":name,"raw":file["raw"],"brotli":file["brotli"],"script":script.len()}));
-            scripts.push(script.to_owned());
+            scripts.push(script);
         }
     }
     assert_eq!(

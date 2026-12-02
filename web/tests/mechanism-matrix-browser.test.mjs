@@ -58,7 +58,7 @@ test('every published mechanism pair boots in Chrome and retains both standalone
   for(const [name,seed]of [
    ['wrong value',s=>once(s,'finite((10/s0)','finite((11/s0)')],
    ['missing half',s=>s.replaceAll('data-testid="m3"','data-removed="m3"').replaceAll("'data-testid':\"m3\"","'data-removed':\"m3\"")],
-   ['boot error',s=>once(s,'<script>','<script>throw Error("matrix boot seed");')],
+   ['boot error',s=>s.replace(/<script>(?![\s\S]*<script>)/,'<script>throw Error("matrix boot seed");')],
   ]){const {observed,errors}=await read(pair,seed);expect(differences(expected,observed,errors).length,name).toBeGreaterThan(0);console.info('MATRIX_SEED_REFUSED='+name);}
   for(const [name,pairName,seed]of [
    ['fragment selection','routed-href',s=>once(s,"(i=r.indexOf('#'))","(i=-1)")],

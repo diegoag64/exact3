@@ -12,6 +12,8 @@ bun test web/tests/caltrain-home/*.test.mjs
 bun web/tests/caltrain-home/mobile.mjs
 ```
 
+The station search is under the route stack's `for`, so Home is outside admission to ordered early input: `search.test.mjs` holds the refusal by its clause's name, `repeated-control`. Set `EXACT_CALTRAIN_REFERENCE` to the reference publisher's `exact` binary and it also compares the publication with that publisher's, byte for byte, in both modes; without it that row is skipped.
+
 The runner boots the native Caltrain app. The web fixture stages a Rust crate with four fixed answers from the app's timetable. Each release and development document has its own ceiling. The mobile lab interleaves 41 cold navigations per publication at 390 × 844, 4× CPU slowdown, 150 ms latency, 1,600 kb/s down and 750 kb/s up. It compares the worker, a page-thread trial and the fixture with a plain view in place of the drawing, in both build modes.
 
 The drawing check uses the authored map drawer compiled to a separate Wasm

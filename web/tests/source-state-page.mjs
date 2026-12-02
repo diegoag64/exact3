@@ -24,10 +24,10 @@ class Node {
 }
 const {html,steps,ids,copies=1,inspect=false,inspectCommands=false}=JSON.parse(await Bun.stdin.text());
 const roots=Array.from({length:copies},()=>new Node('body')),requests=[],pending=[],cancelled=[];
-const document={currentScript:{parentElement:roots[0]},createElement:tag=>new Node(tag),addEventListener(){}};
+const document={currentScript:null,createElement:tag=>new Node(tag),addEventListener(){}};
 const context=vm.createContext({document,crypto,AbortController,console,performance,structuredClone,queueMicrotask,setTimeout,clearTimeout,addEventListener(){},
   fetch:(url,options)=>{const index=requests.length;requests.push(url);options.signal.addEventListener('abort',()=>cancelled.push(index));return new Promise(resolve=>pending[index]=resolve);}});
-for(const root of roots){document.currentScript.parentElement=root;for(const [,script]of html.matchAll(/<script>([\s\S]*?)<\/script>/g))vm.runInContext(script,context);}
+for(const root of roots){document.currentScript={parentNode:root,parentElement:root,replaceWith(){},remove(){}};for(const [,script]of html.matchAll(/<script>([\s\S]*?)<\/script>/g))vm.runInContext(script,context);}
 const settle=async()=>{for(let i=0;i<4;i++)await new Promise(done=>setTimeout(done,0));};
 const capture=()=>{const frames=roots.map(root=>Object.fromEntries(ids.map(id=>[id,root.find(id)?.textContent??'missing'])));return copies===1?frames[0]:frames;};
 await settle();const frames=[capture()],effects=[modalEffects];

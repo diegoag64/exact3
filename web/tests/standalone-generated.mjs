@@ -16,7 +16,7 @@ function run(row) {
     return [id, {firstChild: {data: type === 'number' && value === '-0' ? -0 : value}}];
   }));
   values.set(row.inputNode, field);
-  const root = {contains: () => true, querySelector: selector => values.get(+selector.match(/"([0-9]+)"/)[1])};
+  const root = {isConnected: true, contains: () => true, querySelector: selector => values.get(+selector.match(/"([0-9]+)"/)[1])};
   const document = {currentScript: {parentElement: root}};
   const reasons = [];
   const observeError = message => {

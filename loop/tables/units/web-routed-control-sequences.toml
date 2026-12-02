@@ -1,0 +1,10 @@
+check = "CARGO_NET_OFFLINE=true bun web/tests/adoption/sequences/replay.mjs --hourly"
+builds = "The replay builds the publisher and serves its recorded pages in both publication modes."
+exclusive = ["build-directory", "browser"]
+gate = false
+hourly_seconds = 316.3
+platform = "linux"
+package = "exact-static-web"
+paths = ["web/src", "web/tests/adoption", "tools/browser", "package.json", "bun.lock"]
+requires = ["command -v bun"]
+reason = "Recreated and retained entries run the saved gestures and restoration schedules against the displayed controls. Five changes to the executed script must break their designated clauses."

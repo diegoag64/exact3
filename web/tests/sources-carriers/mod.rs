@@ -315,13 +315,7 @@ fn requests_scalar_spent_once_cost() {
             let raw = html.len();
             let brotli = file["brotli"].as_u64().unwrap() as usize;
             let before = row["before_brotli"].as_u64().unwrap() as usize;
-            let script = html
-                .split_once("<script>")
-                .unwrap()
-                .1
-                .split_once("</script>")
-                .unwrap()
-                .0;
+            let script = recorded::inline_scripts(&html);
             let (script_raw, script_brotli) = cost(script.as_bytes());
             if spent_growth(
                 before

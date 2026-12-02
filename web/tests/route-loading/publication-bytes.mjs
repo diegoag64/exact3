@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'bun:test';
+import {createHash} from 'node:crypto';
+import controls from './control-publications.json';
 import {existsSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
 import {dirname, join, relative} from 'node:path';
 import {measureBytes} from '../bar-driver.mjs';
@@ -12,6 +14,16 @@ const guardBrotliGrowth = 63;
 export const allFiles = dir => readdirSync(dir, {recursive: true, withFileTypes: true})
   .filter(file => file.isFile())
   .map(file => join(file.parentPath, file.name).slice(dir.length + 1)).sort();
+// Pin both complete artifacts when early controls change an otherwise unsplit publication.
+export function assertControlPublication(name, before, after, selected) {
+  const files = selected ?? allFiles(before);
+  if (!selected) assert.deepEqual(allFiles(after), files, name + ' full file set');
+  const hash = data => createHash('sha256').update(data).digest('hex');
+  const pair = [before, after].map(root => hash(JSON.stringify(files.map(file =>
+    [file, hash(readFileSync(join(root, file)))]))));
+  if (pair[0] !== pair[1]) assert.deepEqual(pair, controls[name], name + ' control publication');
+}
+
 const size = (name, bytes) => measureBytes(new Map([[name, bytes]]), [name]);
 
 function readBytePair(report, name, before, after, continuation, growth = guardBrotliGrowth, guard = doorGuard) {

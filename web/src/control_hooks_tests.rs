@@ -114,6 +114,43 @@ fn seeded_writer_is_linked_only_by_a_control_that_writes() {
     assert!(needs.iter().any(|p| p == "readonly"), "{needs:?}");
 }
 
+#[test]
+fn single_line_writer_follows_managed_controls() {
+    let actions = "  state draft = \"\"\n  action edit(v: string)\n    draft = v\n";
+    for (fields, single, direct) in [
+        ("input value=draft input=edit", true, true),
+        // A text field read only by `change` is outside admission: the reference writer.
+        ("input value=draft change=edit", false, false),
+        ("input value=draft input=edit\n      textarea", true, true),
+        (
+            "input value=draft input=edit\n      textarea value=draft input=edit",
+            false,
+            false,
+        ),
+        (
+            "input value=draft input=edit\n      input type=\"checkbox\" checked=(draft == \"\")",
+            false,
+            false,
+        ),
+    ] {
+        let fields = fields
+            .lines()
+            .map(|line| format!(r#"{line} aria-label="Field""#))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let source = format!("component App\n{actions}  view\n    column\n      {fields}\n");
+        let plan = contract::compile(&source).unwrap();
+        let plan = Plan::new(&plan);
+        let hooks = Hooks::for_plan(&plan, &plan, false, false);
+        assert_eq!(hooks.single_line(), single, "{fields}");
+        assert_eq!(
+            hooks.activation().unwrap().contains("function textSync("),
+            direct,
+            "{fields}"
+        );
+    }
+}
+
 /// Every part of the writer only one fact a page's fields declare can reach, by the fact that
 /// selects it (LLP 1172.011.000 §7), as a text field's writer prints it. A part another fact
 /// respells lists each spelling.
@@ -197,30 +234,35 @@ fn fixture(name: &str) -> (String, exact_plan::Plan) {
     (html, contract::compile(&source).unwrap())
 }
 
-/// saves has one field, never removed, disabled or made inert, and read by `input`. Its page
-/// links none of the gated parts. Each seed forces one fact true on saves's own plan, and the
-/// same check finds every one of that fact's parts, and no other fact's, in the writer the
-/// hooks then render.
+/// saves has one field, never removed, disabled or made inert, and read by `input`. The
+/// reference writer, which a page outside admission takes, links none of the gated parts for
+/// its plan. Each seed forces one fact true on saves's own plan, and the same check finds every
+/// one of that fact's parts, and no other fact's, in the writer the hooks then render. saves
+/// itself is admitted to ordered early input (LLP 1172.011.000 §9): the admitted writer is not
+/// cut by these facts, and its page links retirement and the closed field's door.
 #[test]
 fn seeded_saves_links_no_part_its_field_cannot_reach() {
     let (html, compiled) = fixture("saves");
-    assert_eq!(gated(&html), Vec::<&str>::new());
+    assert_eq!(gated(&html), ["removable", "disabled", "inert"]);
     let plan = Plan::new(&compiled);
+    let reference = || {
+        let mut hooks = Hooks::for_plan(&plan, &plan, false, false);
+        assert!(!hooks.ordinary, "saves is admitted");
+        hooks.ordinary = true;
+        hooks
+    };
     let writer = |hooks: &Hooks| {
         let rows = hooks.rows("", false);
         [
             hooks.activation().unwrap(),
-            hooks.bootstrap(true).unwrap(),
+            hooks.bootstrap(true, false).unwrap(),
             rows.listeners.clone(),
             rows.remove(),
             rows.drop_child().to_owned(),
         ]
         .concat()
     };
-    assert_eq!(
-        gated(&writer(&Hooks::for_plan(&plan, &plan, false, false))),
-        Vec::<&str>::new()
-    );
+    assert_eq!(gated(&writer(&reference())), Vec::<&str>::new());
     let seeds: [(&str, fn(&mut Hooks)); 6] = [
         ("removable", |hooks| hooks.removable = true),
         ("disabled", |hooks| hooks.disabled = true),
@@ -230,7 +272,7 @@ fn seeded_saves_links_no_part_its_field_cannot_reach() {
         ("many", |hooks| hooks.many = true),
     ];
     for (fact, force) in seeds {
-        let mut hooks = Hooks::for_plan(&plan, &plan, false, false);
+        let mut hooks = reference();
         force(&mut hooks);
         let script = writer(&hooks);
         assert_eq!(
@@ -245,7 +287,7 @@ fn seeded_saves_links_no_part_its_field_cannot_reach() {
         );
     }
     // With `change` also true, the finally-repair keeps an awaited offer: its second spelling.
-    let mut hooks = Hooks::for_plan(&plan, &plan, false, false);
+    let mut hooks = reference();
     (hooks.removable, hooks.change) = (true, true);
     let script = writer(&hooks);
     assert!(script.contains("if(r.contains(n)&&!(n._offer&&!run))controlRepair(n);"));
@@ -369,7 +411,10 @@ fn structural_facts_read_each_page_shape() {
         ("an inert property", page("", &format!("      column inert=locked\n        {FIELD}\n"), ""), false, false, [false, false, false, true, false]),
         ("an unread editable field", page("", unread, ""), false, false, [false, false, false, false, true]),
         ("a routed text field, release", page(tabs, &one, ""), false, false, [true, true, false, true, false]),
-        ("a routed select, release", page(tabs, select, ""), false, false, [true, true, false, true, true]),
+        // One routed select is admitted (LLP 1172.011.000 §9) and keeps its reader. Beside a
+        // second control on its slot the page is outside admission, and release lowers both.
+        ("a routed select, release", page(tabs, select, ""), false, false, [true, true, false, true, false]),
+        ("two routed selects on one slot, release", page(tabs, &format!("{select}{select}"), ""), false, false, [true, true, false, true, true]),
         ("a routed select, development", page(tabs, select, ""), false, true, [true, true, false, true, false]),
     ];
     let mut wrong = vec![];

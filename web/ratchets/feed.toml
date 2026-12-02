@@ -1,3 +1,4 @@
+# The document includes the root observation script and its bound delivery at activation.
 # Live resource pages retain duplicate-key ordinals and fixed-point gate settlement.
 # Waking uses the prior gate state: -6 raw/-3 Brotli script, -6 raw/+4 Brotli document.
 # An absent initial gate state distinguishes a first evaluation from a closed gate.
@@ -6,7 +7,11 @@
 [feed]
 # A decoded record is checked to be a plain object with its own fields: document and script
 # +207 raw, +70 / +50 Brotli. The page has no control and links no control writer.
-raw = 7939
-brotli = 2275
-script = 6798
-script_brotli = 2019
+# +444 raw for the observation and delivery code selected for this publication.
+raw = 8383
+# +170 brotli for the observation and delivery code selected for this publication.
+brotli = 2445
+# +427 script for the observation and delivery code selected for this publication.
+script = 7225
+# +171 script_brotli for the observation and delivery code selected for this publication.
+script_brotli = 2190

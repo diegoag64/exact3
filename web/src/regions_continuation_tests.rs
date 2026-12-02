@@ -27,6 +27,8 @@ fn seeded_final_continuation_checks_omitted_identifiers() {
             "})();</script>"
         );
         let document = Document {
+            cold: Default::default(),
+            rebind_controls: false,
             shape_bytes: 0,
             activation: 0..script.len(),
             view: start + "const view=".len()..start + definition.len(),

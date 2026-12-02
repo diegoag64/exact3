@@ -1,7 +1,7 @@
 function controlRead(n){return /*control.checked*/{value:n.value/*control.bounds*/}}
 /*control.retire*/
 function controlRun(n,e/*control.argument*/){
-  /*control.live*//*control.door*/
+  /*control.door*/
   /*control.input*/
   /*control.payload*/
   /*control.compose*/

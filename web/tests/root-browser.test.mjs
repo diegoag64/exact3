@@ -243,7 +243,7 @@ test('Enter and requestSubmit deliver the native form submit event exactly once'
       expect(await evaluate('self.submitDocument')).toBe('retained');expect(documents).toBe(count);expect(await evaluate('submits.map(e=>[e.isTrusted,e.defaultPrevented,e.target.localName])')).toEqual([[true,true,'form'],[true,true,'form'],[true,true,'form']]);expect(frame).toBe(6);
     }finally{await browser.cdp.send('Target.closeTarget',{targetId});}}
     expect(data.frames.length).toBe(6);await compare();
-    for(const[name,mutate]of [['native form owner',s=>s.replaceAll("tag:'form'","tag:'div'").replaceAll('<form','<div').replaceAll('</form>','</div>')],['submit cancellation',s=>s.replace('e.preventDefault();n._submitRun(e)','n._submitRun(e)')]]){const seed=mutate(data.html);expect(seed,name+' applies').not.toBe(data.html);await expect(compare(mutate),name+' is refused').rejects.toThrow();console.info('submit seed refused: '+name);}
+    for(const[name,mutate]of [['native form owner',s=>s.replaceAll("tag:'form'","tag:'div'").replaceAll('<form','<div').replaceAll('</form>','</div>')],['submit cancellation',s=>s.replace(/e\.preventDefault\(\);(?=n\._submitRun\(e\)|run\.call\(n,e\))/,'')]]){const seed=mutate(data.html);expect(seed,name+' applies').not.toBe(data.html);await expect(compare(mutate),name+' is refused').rejects.toThrow();console.info('submit seed refused: '+name);}
   }finally{await browser?.close();server?.stop(true);rmSync(dir,{recursive:true,force:true});}
 },120000);
 

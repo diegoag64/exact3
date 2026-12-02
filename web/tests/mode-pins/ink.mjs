@@ -1,5 +1,13 @@
 import { expect, test } from 'bun:test';
 
+function activateScripts(scripts) {
+  for (const old of scripts) {
+    const script = document.createElement('script');
+    script.textContent = old.textContent;
+    old.replaceWith(script);
+  }
+}
+
 function paint(page, ids) {
   return page.evaluate(ids => ids.map(id => {
     const node = document.querySelector(`[data-testid="${id}"]`);
@@ -420,11 +428,7 @@ export function modeInkTests({ publish, inBrowsers, fixture, address }) {
             await live.goto(address('away'));
             await live.setContent(`<!doctype html><head><style>${layerHover(order)}</style></head><body><main id="layer-mount"></main>`);
             await live.locator('#layer-mount').evaluate((node, html) => { node.innerHTML = html; }, html);
-            await live.locator('#layer-mount > script').evaluate(old => {
-              const script = document.createElement('script');
-              script.textContent = old.textContent;
-              old.replaceWith(script);
-            });
+            await live.locator('#layer-mount > script').evaluateAll(activateScripts);
             await live.mouse.move(0, 700);
             expect(await read()).toBe(on);
             await pin.hover();
@@ -520,11 +524,7 @@ export function modeInkTests({ publish, inBrowsers, fixture, address }) {
             expect(css).toContain('color-scheme:dark');
             expect(css).not.toContain('data-exact-mode');
             const cold = await read();
-            await mount.locator(':scope > script').evaluate(old => {
-              const script = document.createElement('script');
-              script.textContent = old.textContent;
-              old.replaceWith(script);
-            });
+            await mount.locator(':scope > script').evaluateAll(activateScripts);
             const live = await read();
             await page.getByTestId('flip').click();
             const flipped = await read(), remainingSheets = await sheet.count();

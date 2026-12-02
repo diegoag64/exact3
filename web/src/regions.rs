@@ -15,6 +15,8 @@ type Files = BTreeMap<String, Vec<u8>>;
 pub(crate) struct Document {
     pub activation: std::ops::Range<usize>,
     pub shape_bytes: usize,
+    pub cold: crate::control::ColdControls,
+    pub rebind_controls: bool,
     pub view: std::ops::Range<usize>,
     pub edits: Vec<Edit>,
     pub sites: BTreeMap<exact_plan::NodesId, bool>,
@@ -151,8 +153,12 @@ fn continuation(
     js.push_str(concat!(
         "regionViews.set(routeTop()[1],regionFactory(regionInitial[1]));",
         "regionViews.set(routeURL(destination).row.name,regionFactory(regionInitial[0]));",
-        "const source=view();",
     ));
+    js.push_str(if document.rebind_controls {
+        "let source=view();"
+    } else {
+        "const source=view();"
+    });
     if literal_build {
         js.push_str(literal::PREPARE_CONTINUATION);
         js.push_str("signal.throwIfAborted();");
@@ -176,6 +182,9 @@ fn continuation(
     ));
     if document.early_controls {
         js.push_str(crate::control::COLD_MODELS);
+    }
+    if document.rebind_controls {
+        js.push_str("source=null;");
     }
     if literal_build {
         // The full literal session scopes its record at the first stamp.
@@ -436,6 +445,7 @@ pub(crate) fn split(
             projection::boot(exact_plan::Plan::clone(plan), &sample.0).map_err(|d| d.message)?;
         let selected = selection(plan, &runner);
         let mut selected_plan = Plan::new(plan);
+        crate::control::admission::hand(plan, &selected_plan);
         let mut template_arms = selected.clone();
         if !literal_build {
             // Preserve the delivered request template addresses.
@@ -575,6 +585,7 @@ pub(crate) fn split(
             .ok_or("region name")?
             .to_string();
         let mut selected_plan = Plan::new(plan);
+        crate::control::admission::hand(plan, &selected_plan);
         selected_plan.facts.route_arms = Some(selections[&name].clone());
         selected_plan
             .facts
@@ -606,8 +617,17 @@ pub(crate) fn split(
                 .get_or_insert_with(|| press_rows(plan, &templates, redirects))
                 .sources[&name]
         });
-        let emit_dynamic =
-            |dynamic_url| dynamic(&selected_plan, &runner, dynamic_url, &timers, census, press);
+        let emit_dynamic = |dynamic_url| {
+            dynamic(
+                &selected_plan,
+                &runner,
+                dynamic_url,
+                &timers,
+                census,
+                press,
+                document,
+            )
+        };
         let cold = if dynamic_url {
             None
         } else {
@@ -617,6 +637,7 @@ pub(crate) fn split(
                 !timers.is_empty(),
                 Some(&document.sites),
                 literal_build,
+                document.cold.press,
             )?
         };
         if cold.is_none() && !stack_views.is_empty() {
@@ -632,8 +653,14 @@ pub(crate) fn split(
             Some(js) if js.is_empty() && (stack_views.is_empty() || !press) => None,
             Some(js) => {
                 let origin = crate::admission::clock::cold_origin(&selected_plan, &timers);
+                let recorder = document.cold.activation();
+                let finish = if document.cold.actions() {
+                    "drain();"
+                } else {
+                    ""
+                };
                 Some(format!(
-                    "<script>(()=>{{const r=document.currentScript.parentElement,regionState={{slots:[]{entry}}};{origin}{js}"
+                    "<script>(()=>{{const r=document.currentScript.parentElement,regionState={{slots:[]{entry}}};{origin}{recorder}{js}{finish}"
                 ))
             }
             None => Some(emit_dynamic(dynamic_url)?),
@@ -774,7 +801,7 @@ pub(crate) fn continues(plan: &Plan, runner: &Runner<()>) -> Result<bool, String
     let stack_views = stack_views(&selected);
     Ok(!stack_views.is_empty()
         || needs_router(&selected, &timers, &stack_views)
-        || !scalar::script(&selected, runner, !timers.is_empty(), None, false)?
+        || !scalar::script(&selected, runner, !timers.is_empty(), None, false, false)?
             .is_some_and(|js| js.is_empty()))
 }
 
@@ -1196,10 +1223,12 @@ fn dynamic(
     timers: &[usize],
     census: &Census,
     press: bool,
+    document: &Document,
 ) -> Result<String, String> {
     let mut cold_plan = exact_plan::Plan::clone(plan);
     cold_plan.timers = timers.iter().map(|&i| plan.timers[i].clone()).collect();
     let mut cold_plan = Plan::new(&cold_plan);
+    crate::control::admission::hand(plan, &cold_plan);
     cold_plan.facts.route_arms = plan.facts.route_arms.clone();
     cold_plan
         .facts
@@ -1265,6 +1294,7 @@ fn dynamic(
     local.row_markup.clone_from(&census.row_markup);
     local.scheme_cookie.clone_from(&census.scheme_cookie);
     let mut page = projection::Page::default();
+    page.cold = document.cold;
     crate::routes::script(&cold_plan, &mut page, &mut local)?;
     crate::control::activate(&cold_plan, &mut page)?;
     projection::nodes::runtime(&cold_plan, &mut page.activation, false)?;
@@ -1295,9 +1325,14 @@ fn dynamic(
     if let Some(hooks) = &page.control_hooks {
         retire.push_str(hooks.retire());
     }
+    if crate::control::admission::outside(&cold_plan)
+        || handlers(&cold_plan).contains(&exact_plan::EventKind::Submit)
+    {
+        retire.push_str("r.removeEventListener('submit',regionState.submit);");
+    }
     let entry = cold_entry(press);
     Ok(format!(
-        "<script>(()=>{{const regionState={{slots:[]{entry}}};{body}{bridge}regionState.retire=()=>{{{retire}r.removeEventListener('submit',regionState.submit);}};"
+        "<script>(()=>{{const regionState={{slots:[]{entry}}};{body}{bridge}regionState.retire=()=>{{{retire}}};"
     ))
 }
 

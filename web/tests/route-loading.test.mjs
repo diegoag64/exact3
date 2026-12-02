@@ -6,7 +6,7 @@ import {join, resolve} from 'node:path';
 import {serveBuildTree, serveStatic} from '../../host/web/serve.mjs';
 import {suiteBrowser} from '../../tools/browser/launch.mjs';
 import {codeRequestsFail, routeCodeRequests} from './bar-driver.mjs';
-import {allFiles, doorGuard, literalDoorGuard, publicationBytes} from './route-loading/publication-bytes.mjs';
+import {assertControlPublication, doorGuard, literalDoorGuard, publicationBytes} from './route-loading/publication-bytes.mjs';
 import {literalForm, manyRouteSource} from './route-loading/admission-fixtures.mjs';
 import {transferCases} from './route-transfer-cases.mjs';
 import {documentFor} from './routes-publication.mjs';
@@ -636,8 +636,11 @@ async function inertPress(site, path, gateId, {cold = false, verify}) {
       if (baseline) {
         const main = publish(site.app, gateId + '-inert-main', baseline);
         const before = html(main, path), after = html(site, path);
-        if (after !== before) assert.equal(replaceOnce(after, doorGuard, ''), before,
-          'the inert entry differs only by the existing door capability check');
+        if (after !== before) {
+          const parts = after.split(doorGuard);
+          if (parts.length !== 2 || parts.join('') !== before)
+            assertControlPublication('inert ' + gateId, main.out, site.out, [documentFor(site.routes, path).document]);
+        }
       }
     }, {policy: 'uncacheable'});
   } finally { await browser.close(); }
@@ -1428,10 +1431,7 @@ test('development uses its original unsplit publication and shows the same route
   const dev = publish(fixture, 'development', executable, true);
   if (baseline) {
     const main = publish(fixture, 'development-control', baseline, true);
-    assert.deepEqual(allFiles(dev.out), allFiles(main.out));
-    for (const name of allFiles(dev.out)) {
-      assert.ok(readFileSync(join(dev.out, name)).equals(readFileSync(join(main.out, name))), name);
-    }
+    assertControlPublication('unsplit development', main.out, dev.out);
   }
   assert.ok(!html(dev, '/').includes(press));
   await drive('chromium', dev, async ({page, open, arrived, transfers}) => {

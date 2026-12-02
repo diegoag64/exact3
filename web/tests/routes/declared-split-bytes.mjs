@@ -9,8 +9,8 @@ const window = 22;
 
 function activation(html) {
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
-  assert.equal(scripts.length, 1, 'the fixture publishes one inline activation script');
-  const [script] = scripts;
+  const script = scripts.at(-1);
+  assert.ok(script, 'the fixture publishes an inline activation script');
   const { body } = parseAst(script[1]);
   const fn = body[0]?.expression?.callee;
   assert.ok(body.length === 1 && fn?.type === 'ArrowFunctionExpression' && fn.body.type === 'BlockStatement',

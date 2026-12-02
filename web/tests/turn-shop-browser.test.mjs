@@ -40,7 +40,7 @@ describe('routed source turn costs',()=>{
   // Count setters independently of MutationObserver, including native properties.
   const probe=`globalThis.shopWrites=0;globalThis.domCalls=0;for(const [type,name]of [[Node,'textContent'],[CharacterData,'data'],[HTMLInputElement,'value'],[HTMLElement,'inert'],...["onclick","oninput","onbeforeinput"].map(name=>[HTMLElement,name])]){const d=Object.getOwnPropertyDescriptor(type.prototype,name);if(!d?.get||!d?.set)throw Error('DOM probe needs '+name);Object.defineProperty(type.prototype,name,{...d,set(v){domCalls++;if(!Object.is(d.get.call(this),v))shopWrites++;return d.set.call(this,v)}})}for(const [type,name]of [[Element,'setAttribute'],[Node,'insertBefore'],[Element,'remove'],[Element,'addEventListener'],[HTMLInputElement,'setSelectionRange']]){const f=type.prototype[name];type.prototype[name]=function(...a){domCalls++;shopWrites++;return f.apply(this,a)}};`;
   s=once(s,'node=document.createElement(row.tag);node.dataset.k=row.key;','node=document.createElement(row.tag);node.dataset.k=row.key;shopWrites++;domCalls+=2;');
-  return once(s,'<script>',`<script>${probe}`);
+  return once(s,'const r=document.currentScript.parentElement;',`${probe}const r=document.currentScript.parentElement;`);
  }
  async function run(size,action,{seed=s=>s,releasing=false,hide=false,retry=false,invalid=false,releaseSource=release}={}){
   n=size;invalidRow=invalid;served=seed(releasing?releaseSource:instrument(html));

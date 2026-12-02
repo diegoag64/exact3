@@ -287,7 +287,7 @@ export function orderedPage(site, seed) {
     root = document.body = new OrderedPane('body', document);
     document.querySelector = () => null;
     document.getElementById = id => root.querySelector('[data-testid='+id+']');
-    document.currentScript = { parentElement: root, remove() {} };
+    document.currentScript = { parentNode: root, parentElement: root, replaceWith() {}, remove() {} };
     const context = vm.createContext({
       document, location, history, navigation, console, crypto, URL, AbortController, DOMException, structuredClone,
       performance: {now: () => time},

@@ -253,12 +253,15 @@ export function site(out, prepareScript, variant = '') {
         && r.pattern.split('/').every((p, i) => (p.startsWith(':') ? !!segments[i] : p === segments[i])));
       if (!row) throw Error('no published document at ' + path);
       if (!scripts.has(row.document)) {
-        const source = readFileSync(join(out, row.document), 'utf8').split('<script>')[1].split('</script>')[0];
-        scripts.set(row.document, prepareScript ? prepareScript(source) : source);
+        const html = readFileSync(join(out, row.document), 'utf8');
+        const blocks = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(match => match[1]);
+        const activation = blocks.pop();
+        if (!activation) throw Error('no activation in ' + row.document);
+        scripts.set(row.document, { prefix: blocks.join('\n') + '\n', activation: prepareScript ? prepareScript(activation) : activation });
       }
-      const source = scripts.get(row.document);
-      if (mutate) return new vm.Script(mutate(source));
-      if (!compiled.has(row.document)) compiled.set(row.document, new vm.Script(source));
+      const { prefix, activation } = scripts.get(row.document);
+      if (mutate) return new vm.Script(prefix + mutate(activation));
+      if (!compiled.has(row.document)) compiled.set(row.document, new vm.Script(prefix + activation));
       return compiled.get(row.document);
     };
     sites.set(key, { script });
@@ -456,7 +459,7 @@ function emitted(site, seed, mutate, walk = false, trip = false, authored = fals
       return pane;
     }, activeElement: null };
     root = document.body = new Pane('body', document);
-    document.currentScript = { parentElement: root, remove() {} };
+    document.currentScript = { parentNode: root, parentElement: root, replaceWith() {}, remove() {} };
     const context = vm.createContext({
       document, location, history, navigation, console, crypto, URL, AbortController, DOMException, structuredClone, performance, setTimeout: f => timers.push(f), clearTimeout() {},
       Element: RouteNode, CSS: routeCSS, matchMedia: routeMedia,

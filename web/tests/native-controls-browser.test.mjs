@@ -9,13 +9,15 @@ const seedFailures=[];
 function test(name,check){for(const mode of ['release','development'])browserTest(`${mode} ${name}`,async()=>{publicationMode=mode;await check()})}
 function once(s,a,b){const count=s.split(a).length-1;if(count!==1){seedFailures.push({anchor:a,count});throw Error('seed needs one anchor: '+a)}return s.replace(a,b)}
 beforeAll(async()=>{
- temp=mkdtempSync(resolve(tmpdir(),'exact-native-controls-'));
- const child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','native_controls'],{env:{...process.env,EXACT_NATIVE_CONTROLS:temp},stdout:'inherit',stderr:'inherit'});
- expect(await child.exited).toBe(0);
+ temp=process.env.EXACT_NATIVE_CONTROLS ?? mkdtempSync(resolve(tmpdir(),'exact-native-controls-'));
+ if(!process.env.EXACT_NATIVE_CONTROLS){
+  const child=Bun.spawn(['cargo','test','-q','-p','exact-static-web','--test','native_controls'],{env:{...process.env,EXACT_NATIVE_CONTROLS:temp},stdout:'inherit',stderr:'inherit'});
+  expect(await child.exited).toBe(0);
+ }
  server=Bun.serve({hostname:'127.0.0.1',port:0,fetch:async request=>{const path=new URL(request.url).pathname;if(path==='/leave')return new Response('<!doctype html><title>Away</title><p>Away</p>',{headers:{'content-type':'text/html'}});if(site&&path.endsWith('.js')){return new Response(Bun.file(resolve(site,'.'+path)),{headers:{'content-type':'text/javascript'}});}return new Response(html,{headers:{'content-type':'text/html'}})}});
  browser=await cdpBrowser({needs:['bfcache']});
 },120000);
-afterAll(async()=>{await browser?.close();server?.stop(true);if(temp)rmSync(temp,{recursive:true,force:true});expect(seedFailures).toEqual([])});
+afterAll(async()=>{await browser?.close();server?.stop(true);if(temp&&!process.env.EXACT_NATIVE_CONTROLS)rmSync(temp,{recursive:true,force:true});expect(seedFailures).toEqual([])});
 async function page(name,check,mutate=s=>s,ready=`document.readyState==='complete'`){
  let result;for(const mode of [publicationMode]){
  html=mutate(readFileSync(resolve(temp,name+'-'+mode+'.html'),'utf8'));

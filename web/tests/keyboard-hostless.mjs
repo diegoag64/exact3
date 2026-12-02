@@ -44,7 +44,7 @@ class Element extends Node{
 async function open(c,site){
   const html=readFileSync(join(site,documentOf(site,c.entry)),'utf8');
   const document={head:{insertAdjacentHTML(){}},title:'',createElement(tag){return new Element(tag,this)},activeElement:null};
-  const root=document.body=new Element('body',document);document.currentScript={parentElement:root,remove(){}};
+  const root=document.body=new Element('body',document);document.currentScript={parentNode:root,parentElement:root,replaceWith(){},remove(){}};
   const location=new URL('https://keyboard.invalid'+c.entry),entries=[];let at=-1;
   const move=url=>{location.href=new URL(url,location).href;};
   const history={get state(){return entries[at]?.state},replaceState(state,_,url){move(url);entries[at<0?at=0:at]={state};},pushState(state,_,url){move(url);entries.length=++at;entries.push({state});},go(){}};
@@ -53,8 +53,9 @@ async function open(c,site){
     exactClockNow:()=>0,addEventListener(){},
     fetch(url){const body=c.replies[url];return body===undefined?new Promise(()=>{}):Promise.resolve(new Response(JSON.stringify(body),{status:200}));},
   });
-  const script=html.split('<script>')[1]?.split('</script>')[0];if(!script)throw Error(`${c.name}: the document has no script`);
-  vm.runInContext(script,context);
+  const scripts=[...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  if(!scripts.length)throw Error(`${c.name}: the document has no script`);
+  for(const [,script] of scripts)vm.runInContext(script,context);
   for(let n=0;n<20;n++){await new Promise(r=>setTimeout(r,0));}
   return root;
 }

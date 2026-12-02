@@ -1,0 +1,170 @@
+import {beforeAll, afterAll, expect, test} from 'bun:test';
+import {mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync} from 'node:fs';
+import {join, resolve} from 'node:path';
+import {tmpdir} from 'node:os';
+import {tool} from '../../../tools/browser/paths.mjs';
+import {observedBrowser as suiteBrowser} from './observed-browser.mjs';
+
+const root = resolve(import.meta.dir, '../../..');
+const shop = readFileSync(join(root,'apps/web-fixture/turn-shop/app.contract'),'utf8');
+const withoutRefresh = shop.replace('      button press=refresh testId="refresh"\n        text "Refresh"\n','');
+const outside = shop.replace('  state quantity','  state visible = false\n  action show\n    visible = true\n  state quantity')
+  .replace('      column testId="rows"', '      button press=show testId="show"\n        text "Show"\n      if visible\n        input value=quantity input=edit testId="outside" aria-label="Outside quantity"\n      column testId="rows"');
+const sources = {
+  requested:shop.replace(/^(  tab [^\n]+|    (?:collection|product|other) "[^"]+"|  notfound)$/gm,'$1 render=request')
+    .replace('      button press=refresh','      button press=edit("7") testId="seven"\n        text "Seven"\n      button press=refresh'),
+  refresh:shop, dead:withoutRefresh, absent:withoutRefresh.replace('  action refresh\n    refresh products\n',''),
+  mutation:withoutRefresh.replace('as shape Product then added','as shape Product refreshes products'),
+  outside, mixed:shop.replace('      column testId="rows"', '      input type="checkbox" checked=(quantity == "1") testId="check" aria-label="Quantity equals one"\n      column testId="rows"'),
+};
+let temp;
+const html = new Map();
+beforeAll(() => {
+  temp = mkdtempSync(join(tmpdir(),'web-mount-'));
+  const cmd = tool(root,'exact',['-p','exact-cli','--bin','exact']);
+  for (const [name, contract] of Object.entries(sources)) {
+    const dir = join(temp,name);
+    mkdirSync(dir);
+    writeFileSync(join(dir,'app.contract'),contract);
+    writeFileSync(join(dir,'app.json'),readFileSync(join(root,'apps/web-fixture/turn-shop/app.json')));
+    for (const mode of ['release','development']) {
+      const out = join(dir,mode);
+      const args = ['--static-web','build',dir,'--out',out];
+      if (mode === 'development') args.push('--dev');
+      const result = Bun.spawnSync([cmd,...args]);
+      if (result.exitCode) throw Error(name+' '+result.stdout+result.stderr);
+      html.set(name+mode,readFileSync(join(out,'index.html'),'utf8'));
+    }
+  }
+},120000);
+afterAll(() => { if (temp) rmSync(temp,{recursive:true}); });
+
+function observe() {
+  window.mounts = [];
+  const listen = EventTarget.prototype.addEventListener;
+  EventTarget.prototype.addEventListener = function(type,...args) {
+    if (this instanceof HTMLInputElement && ['keyup','blur'].includes(type))
+      mounts.push([this,type]);
+    return listen.call(this,type,...args);
+  };
+  const value = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');
+  Object.defineProperty(HTMLInputElement.prototype,'value',{...value,set(text) {
+    if (this.value===text) mounts.push([this,'equal write']);
+    value.set.call(this,text);
+  }});
+}
+
+test('a page with only fresh editors ships no cold input queue', () => {
+  for (const shape of ['refresh','mutation','outside','mixed']) for (const mode of ['development','release']) {
+    const document = html.get(shape+mode);
+    expect(document.includes('const staged=new Map()')).toBe(false);
+    expect(document.includes('function controlAdopt(')).toBe(false);
+  }
+});
+
+test('an unreachable refresh selects no release writer bytes', () => {
+  expect(html.get('deadrelease')===html.get('absentrelease')).toBe(true);
+});
+
+for (const engine of ['chromium','firefox']) for (const mode of ['release','development']) {
+  for (const shape of ['refresh','mutation','outside','mixed']) test([engine,mode,'mount',shape].join('/'), async () => {
+    let rows = [], paths = [];
+    const server = Bun.serve({hostname:'127.0.0.1',port:0,fetch(req) {
+      const path = new URL(req.url).pathname;
+      if (path === '/products' || path === '/cart') {
+        paths.push(path);
+        return Response.json(path === '/products' ? rows : rows[0]);
+      }
+      return new Response(html.get(shape+mode).replaceAll('https://turn.example',server.url.origin),
+        {headers:{'content-type':'text/html'}});
+    }});
+    const browser = await suiteBrowser(engine), page = await browser.newPage();
+    try {
+      await page.addInitScript(observe);
+      await page.goto(server.url.href);
+      await page.waitForFunction(() => document.querySelector('[data-testid=loading]')?.textContent==='false');
+      rows = [{id:0,price:'0.50'}];
+      await page.getByTestId(shape === 'mutation' ? 'save' : 'refresh').click();
+      const row = page.getByTestId('quantity');
+      await row.waitFor();
+      const operations = n => mounts.filter(([target])=>target===n).map(([,op])=>op);
+      const quantity = await row.evaluate(operations);
+      await row.fill('9');
+      expect(await page.getByTestId('accepted').textContent()).toBe('9');
+      if (shape === 'outside') {
+        await page.getByTestId('show').click();
+        const field = page.getByTestId('outside');
+        expect(await field.inputValue()).toBe('9');
+        expect(await field.evaluate(operations)).toEqual(['equal write','keyup','blur']);
+      }
+      expect(paths).toEqual(shape==='mutation'?['/products','/cart','/products']:['/products','/products']);
+      expect(quantity).toEqual(['equal write','keyup','blur']);
+    } finally { await page.context().close(); await browser.close(); server.stop(true); }
+  });
+}
+
+for (const engine of ['chromium','firefox']) for (const mode of ['release','development']) {
+  for (const history of ['none','recreated','cached']) {
+    test([engine,mode,'resource reply',history].join('/'), async () => {
+      const request = Promise.withResolvers(), release = Promise.withResolvers(), returned=Promise.withResolvers();
+      let reads = 0, chunks = 0;
+      const server = Bun.serve({hostname:'127.0.0.1',port:0,async fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path === '/products') {
+          if (++reads === 2) { request.resolve(); await release.promise; }
+          return Response.json([{id:0,price:'0.50'}]);
+        }
+        if (path.startsWith('/regions/')) { chunks++; return new Response(null,{status:404}); }
+        if (path === '/returned') { returned.resolve(await req.json()); return new Response(null,{status:204}); }
+        if (path === '/outside') return new Response('Outside',{headers:{'content-type':'text/html'}});
+        return new Response(html.get('requested'+mode).replaceAll('https://turn.example',server.url.origin),
+          {headers:{'content-type':'text/html'}});
+      }});
+      const cached = history==='cached';
+      const options = engine==='firefox' ? {firefoxUserPrefs:{'browser.sessionhistory.max_total_viewers':cached?8:0,'fission.bfcacheInParent':cached}} : cached?{needs:['bfcache'],ignoreDefaultArgs:['--disable-back-forward-cache']}:{};
+      const browser = await suiteBrowser(engine,options);
+      const page = await browser.newPage(), field=page.getByTestId('quantity');
+      const frame = () => field.evaluate(n=>[n.value,n.model,document.querySelector('[data-testid=accepted]').textContent]);
+      try {
+        await page.addInitScript(()=>{
+          window.shown=[];
+          addEventListener('pageshow',e=>{
+            shown.push(e.persisted);
+            if (sessionStorage.returning && location.pathname === '/') setTimeout(()=>{
+              const n=document.querySelector('[data-testid=quantity]'), value=document.querySelector('[data-testid=accepted]');
+              navigator.sendBeacon('/returned',JSON.stringify({cached:e.persisted,frame:[n?.value,n?.model,value?.textContent]}));
+            },0);
+          });
+        });
+        await page.goto(server.url.href);
+        await field.fill('9');
+        expect(await frame()).toEqual(['9','9','9']);
+        if (history==='none') {
+          await page.getByTestId('refresh').click();
+          await request.promise;
+          await field.fill('8');
+          release.resolve();
+          await page.waitForFunction(()=>document.querySelector('[data-testid=loading]').textContent==='false');
+          expect(await frame()).toEqual(['8','8','8']);
+          await page.getByTestId('seven').click();
+          expect(await frame()).toEqual(['7','7','7']);
+        } else {
+          release.resolve();
+          if (cached) await page.evaluate(()=>sessionStorage.returning='1');
+          await page.goto(new URL('/outside',server.url).href);
+          if (cached) {
+            await page.evaluate(()=>setTimeout(()=>history.back(),0));
+            expect(await returned.promise).toEqual({cached:true,frame:['9','9','9']});
+          } else {
+            await page.goBack({waitUntil:'commit'});
+            await field.waitFor();
+            await page.waitForFunction(()=>shown.length>0);
+            expect(await page.evaluate(()=>shown.at(-1))).toBe(false);
+            expect(await frame()).toEqual(['1','1','1']);
+          }
+        }
+        expect(chunks).toBe(0);
+      } finally { release.resolve(); await page.context().close(); await browser.close(); server.stop(true); }
+    },12000);
+  }
+}

@@ -46,7 +46,8 @@ fn cold_routes_omit_unreachable_shop_arms() {
     let output = tempfile::tempdir().unwrap();
     let output = output.path().join("site");
     fixture_publication(&output);
-    for (file, main_raw) in [("form/index.html", 20736), ("live/index.html", 20431)] {
+    // The form records composition and samples its draft before a gesture.
+    for (file, limit) in [("form/index.html", 21605), ("live/index.html", 20431)] {
         let html = std::fs::read_to_string(output.join(file)).unwrap();
         let script = html.split_once("<script>").unwrap().1;
         for code in [
@@ -57,11 +58,7 @@ fn cold_routes_omit_unreachable_shop_arms() {
         ] {
             assert!(!script.contains(code), "{file}: emitted {code}");
         }
-        assert!(
-            html.len() < main_raw,
-            "{file}: {} >= {main_raw}",
-            html.len()
-        );
+        assert!(html.len() < limit, "{file}: {} >= {limit}", html.len());
     }
 }
 

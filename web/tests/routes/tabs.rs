@@ -414,13 +414,7 @@ fn routes_tabs_script_cost() {
     });
     assert_eq!(r.exit_code, 0, "{:?}", r.findings);
     let html = std::fs::read_to_string(site.join("index.html")).unwrap();
-    let script = html
-        .split_once("<script>")
-        .unwrap()
-        .1
-        .split_once("</script>")
-        .unwrap()
-        .0;
+    let script = recorded::inline_scripts(&html);
     use std::{
         io::Write,
         process::{Command, Stdio},

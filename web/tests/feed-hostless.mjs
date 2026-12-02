@@ -5,11 +5,11 @@ import {compareFrame} from './comparison.mjs';
 
 async function compare(p,mutate=s=>s){
   const document={createElement(tag){return new Node(tag,this)}};
-  const root=document.body=new Node('body',document);document.currentScript={parentElement:root};
+  const root=document.body=new Node('body',document);document.currentScript={parentNode:root,parentElement:root,replaceWith(){},remove(){}};
   const fetches=[];
   const context=vm.createContext({document,crypto,console,AbortController,DOMException,addEventListener(){},
     fetch(url,options){fetches.push({url,options});return new Promise((_,reject)=>options.signal.addEventListener('abort',()=>reject(new DOMException('scheduled failure','AbortError'))));}});
-  const html=mutate(p.html);vm.runInContext(html.split('<script>')[1].split('</script>')[0],context);
+  for(const [,script] of mutate(p.html).matchAll(/<script>([\s\S]*?)<\/script>/g))vm.runInContext(script,context);
   const x=root.exact;let at=0,oldRows=new Map();
   async function check(verdict){for(let i=0;i<6;i++)await Promise.resolve();const target=p.expected[at++];
     const actual={verdict,released:x.work.splice(0),cancelled:x.cancelled.splice(0),deliveries:x.deliveries.splice(0).map(({ticket,verdict})=>({ticket,verdict})),texts:Object.fromEntries(p.ids.map(id=>[id,root.querySelector(`[data-testid=${id}]`).textContent]))};

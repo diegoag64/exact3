@@ -237,8 +237,15 @@ pub(crate) fn bare_script(plan: &Plan, tuple: u32, initial: &str) -> String {
     if word == initial {
         return String::new();
     }
+    if crate::control::admission::outside(plan) {
+        return format!(
+            r#"<script>{{let m;document.currentScript.previousSibling.addEventListener("click",()=>m||=document.body.dataset.exactMode={});addEventListener("pagehide",e=>m||=!e.persisted)}}</script>"#,
+            quote(&word)
+        );
+    }
     format!(
-        r#"<script>{{let m;document.currentScript.previousSibling.addEventListener("click",()=>m||=document.body.dataset.exactMode={});addEventListener("pagehide",e=>m||=!e.persisted)}}</script>"#,
-        quote(&word)
+        r#"<script>{{let m;const n=document.currentScript.previousSibling,r=document.body,press=()=>m||=r.dataset.exactMode={};n.addEventListener("click",press);addEventListener("pagehide",e=>m||=!e.persisted);{}}}</script>"#,
+        quote(&word),
+        crate::sanitize::escape_inline_script(&crate::control::drain_button("n", "press"))
     )
 }

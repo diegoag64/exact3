@@ -35,7 +35,7 @@ const find=id=>{let found;const walk=n=>{if(n.attrs['data-testid']===id)found=n;
 const capture=()=>Object.fromEntries((ids??['draft','answer','reading','busy','broken','failure','saved']).map(id=>[id,find(id)?.textContent??'missing']));
 const settle=async()=>{for(let i=0;i<4;i++)await new Promise(r=>setTimeout(r,0));};
 for(const [,script]of html.matchAll(/<script>([\s\S]*?)<\/script>/g)){
-  document.currentScript={parentElement:root,remove(){this.parentElement=null;}};
+  document.currentScript={parentNode:root,parentElement:root,replaceWith(){this.parentElement=null;},remove(){this.parentElement=null;}};
   vm.runInContext(script,context);
 }
 document.currentScript=null;

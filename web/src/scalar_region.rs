@@ -29,6 +29,7 @@ pub(super) fn script(
     has_timers: bool,
     emitted: Option<&BTreeMap<NodesId, bool>>,
     literal_build: bool,
+    presses: bool,
 ) -> Result<Option<String>, String> {
     if has_timers {
         return Ok(None);
@@ -223,19 +224,36 @@ pub(super) fn script(
             site.0, site.0
         ));
     }
-    let values = locals
-        .iter()
-        .map(|(i, _)| format!("s{i}"))
-        .collect::<Vec<_>>()
-        .join(",");
-    js.push_str(&format!(
-        "const read=()=>[{values}],restore=v=>{{[{values}]=v}};"
-    ));
-    js.push_str("let edits=[];const write=(i,v)=>edits.push([i,v]);function turn(body){const saved=read();edits=[];try{body();for(const [i,v]of edits){switch(i){");
-    for (i, _) in &locals {
-        js.push_str(&format!("case {i}:s{i}=v;break;"));
+    let single = match locals.as_slice() {
+        [(i, _)] if !crate::control::admission::outside(plan) => Some(i),
+        _ => None,
+    };
+    if let Some(i) = single {
+        if scope.turns || resource::transactional(plan) {
+            js.push_str(&format!(
+                "let next;const write=(_,v)=>{{next=v;}};function turn(body){{const saved=s{i};next=saved;try{{body();if(next!==saved){{s{i}=next;render();}}return 'Accepted';}}catch(error){{s{i}=saved;turn.error=error;return 'CommitRefused';}}}}"
+            ));
+        } else {
+            js.push_str(&format!(
+                "function turn(body){{const saved=s{i};try{{body();if(s{i}!==saved)render();return 'Accepted';}}catch(error){{s{i}=saved;turn.error=error;return 'CommitRefused';}}}}"
+            ));
+        }
+    } else {
+        let values = locals
+            .iter()
+            .map(|(i, _)| format!("s{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        js.push_str(&format!(
+            "const read=()=>[{values}],restore=v=>{{[{values}]=v}};"
+        ));
+        js.push_str("let edits=[];const write=(i,v)=>edits.push([i,v]);function turn(body){const saved=read();edits=[];try{body();for(const [i,v]of edits){switch(i){");
+        for (i, _) in &locals {
+            js.push_str(&format!("case {i}:s{i}=v;break;"));
+        }
+        js.push_str("}}if(read().some((v,i)=>v!==saved[i]))render();return 'Accepted';}catch(error){restore(saved);turn.error=error;return 'CommitRefused';}}");
     }
-    js.push_str("}}if(read().some((v,i)=>v!==saved[i]))render();return 'Accepted';}catch(error){restore(saved);turn.error=error;return 'CommitRefused';}}function render(){");
+    js.push_str("function render(){");
     for (index, (site, code)) in bindings.iter().enumerate() {
         let value = crate::expr::lower(plan, *code, &scope)
             .map_err(|why| format!("Cannot lower the text binding on node {} ({why})", site.0))?;
@@ -248,6 +266,10 @@ pub(super) fn script(
     for (site, action) in handlers {
         let body = crate::expr::lower(plan, action.body, &scope)
             .map_err(|why| format!("Cannot lower action {} ({why})", plan.str(action.name)))?;
+        if presses {
+            js.push_str(&format!("{{const n=r.querySelector('[data-k=\"n{}\"]');acts.set(n,n.onclick=e=>{{e.stopPropagation();turn(()=>{{{body}}});}});}}",site.0));
+            continue;
+        }
         js.push_str(&format!("r.querySelector('[data-k=\"n{}\"]').onclick=e=>{{e.stopPropagation();turn(()=>{{{body}}});}};",site.0));
     }
     let finite = crate::expr::finite_helper(plan);

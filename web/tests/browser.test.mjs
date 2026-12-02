@@ -459,7 +459,7 @@ test('counter mounts own independent state', async () => {
 
 for (const [name, mutate, two, path, accept, failure] of [
   ['seeded_counter_nested_press_bubbles', html=>html.replaceAll('e.stopPropagation();', ''), false, '/nested/counter', nestedPress, 'innermost press matches engine'],
-  ['seeded_counter_emitter_prints_every_action', html=>html.replace('</script>', 'function unused(){focus("unused")}</script>'), false, '/variant/counter', variantSteps, 'unreachable action'],
+  ['seeded_counter_emitter_prints_every_action', html=>html.replace(/<\/script>(?![\s\S]*<\/script>)/, 'function unused(){focus("unused")}</script>'), false, '/variant/counter', variantSteps, 'unreachable action'],
   ['seeded_counter_handler_adds_two', html=>html.replaceAll('+1)', '+2)'), false],
   ['seeded_counter_binding_targets_another_node', html=>html.replace('.firstChild.data=', `.ownerDocument.querySelector('[data-testid="counter-heading"]').firstChild.data=`), false],
   ['seeded_counter_module_state', html=>html.replace(/let s(\d+)=0;/g, 'window.shared??=0;').replace(/s\d+/g, 'window.shared'), true],
@@ -737,7 +737,7 @@ test('repeated per-row listeners cost fewer bytes than delegation',async()=>{
   const original=await(await fetch(`${site}/repeated`)).text();
   const delegated=s=>{s=s.replace('node.onclick=row.press?node._door:null;', '');const at=s.lastIndexOf('gates();render();');return s.slice(0,at)+"r.addEventListener('click',e=>{for(let n=e.target;n&&n!==r;n=n.parentElement)if(n._press){n._door(e);break}});"+s.slice(at);};
   const {brotliCompressSync,constants}=await import('node:zlib');
-  const measure=s=>{const script=s.split('<script>')[1].split('</script>')[0];return [script.length,brotliCompressSync(script,{params:{[constants.BROTLI_PARAM_QUALITY]:11,[constants.BROTLI_PARAM_LGWIN]:22}}).length]};
+  const measure=s=>{const script=[...s.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m=>m[1]).join('');return [script.length,brotliCompressSync(script,{params:{[constants.BROTLI_PARAM_QUALITY]:11,[constants.BROTLI_PARAM_LGWIN]:22}}).length]};
   await repeatedSteps();await repeatedSteps(delegated);
   const perRow=measure(original),region=measure(delegated(original));
   expect(perRow[0]).toBeLessThan(region[0]);expect(perRow[1]).toBeLessThan(region[1]);

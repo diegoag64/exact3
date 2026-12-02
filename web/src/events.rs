@@ -352,17 +352,25 @@ fn runtime_for(
     if rows.is_empty() {
         return removal;
     }
-    let mut out = if multi {
-        "function attachEvent(n,row){const id=row.event.join(':');(n._events??={})[id]=row.press;"
-    } else {
-        "function attachEvent(n,row){n._eventRun=row.press;"
+    let mut out = String::from("function attachEvent(n,row){");
+    if hooks.text_input {
+        out.push_str("if(n._control&&row.event[0]==='input')return;");
     }
-    .to_string();
+    out.push_str(if multi {
+        "const id=row.event.join(':');(n._events??={})[id]=row.press;"
+    } else {
+        "n._eventRun=row.press;"
+    });
     let live = if retire { "!n._retired&&" } else { "" };
     if rows.iter().any(|row| row.attachment == Attachment::Form) {
         let form_live = if retire { "&&!n._retired" } else { "" };
+        let submit = if routed && hooks.ordered {
+            "const run=n._submitRun;if(run){e.preventDefault();run.call(n,e)}"
+        } else {
+            "e.preventDefault();n._submitRun(e)"
+        };
         let owner = if owned { "regionState.submit=" } else { "" };
-        out=format!("r.addEventListener('submit',{owner}e=>{{const n=e.target.matches('[data-submit]')?e.target:e.target.querySelector('[data-submit]');if(n&&r.isConnected&&r.contains(n){form_live}){{e.preventDefault();n._submitRun(e)}}}});")+&out;
+        out=format!("r.addEventListener('submit',{owner}e=>{{const n=e.target.matches('[data-submit]')?e.target:e.target.querySelector('[data-submit]');if(n&&r.isConnected&&r.contains(n){form_live}){{{submit}}}}});")+&out;
         out.push_str("if(row.event[1]==='Form'){n._submitRun=row.press;n.setAttribute('data-submit','');return;}");
     }
     if rows
@@ -403,7 +411,9 @@ fn runtime_for(
             "n._eventRun",
         )
     };
-    let dispatch = if controls == Some(true) {
+    let dispatch = if hooks.text_input && controls == Some(true) {
+        format!("controlRun(n,e,{call})")
+    } else if controls == Some(true) {
         format!("controlRun(n,e,e=>{call}(e))")
     } else {
         format!("{call}(e)")
@@ -411,12 +421,16 @@ fn runtime_for(
     if kinds.contains(&EventKind::Blur) && (retire || route_blur && !multi) {
         out.push_str("if(row.event[0]==='blur')n._retireBlur=row.press;");
     }
-    out.push_str(&format!(
-        "{attach}const run=e=>{{if(r.isConnected&&r.contains(n)&&{live}{call}){dispatch}}};"
-    ));
-    if controls.is_some() {
+    if hooks.text_input && controls == Some(true) {
+        out.push_str(&format!("{attach}const run=e=>{dispatch};"));
+    } else {
+        out.push_str(&format!(
+            "{attach}const run=e=>{{if(r.isConnected&&r.contains(n)&&{live}{call}){dispatch}}};"
+        ));
+    }
+    if controls.is_some() && !hooks.text_input {
         out.push_str("if(n._control&&(row.event[0]==='input'||row.event[0]==='change'))return;");
-    } else if (input || multi) && kinds.contains(&EventKind::Input) {
+    } else if controls.is_none() && (input || multi) && kinds.contains(&EventKind::Input) {
         let selection_edit = hooks.settle_cancelled_input && multi;
         out.push_str(INPUT_START);
         if selection_edit && hooks.unbound_multi_input {
@@ -455,7 +469,11 @@ fn runtime_for(
         removal.push_str(include_str!("height-drag.js"));
         out.push_str("if(row.event[1]==='HeightDrag'){attachHeightDrag(n,run);return;}");
     }
-    out.push_str("n.addEventListener(row.event[0],e=>{run(e)},row.event[1]==='Capture');}");
+    out.push_str(if hooks.text_input {
+        "n.addEventListener(row.event[0],run,row.event[1]==='Capture');}"
+    } else {
+        "n.addEventListener(row.event[0],e=>{run(e)},row.event[1]==='Capture');}"
+    });
     if hover {
         removal.push_str(include_str!("hover.js"));
     }

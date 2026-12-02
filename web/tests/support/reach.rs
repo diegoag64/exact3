@@ -335,13 +335,7 @@ fn reach_fixture_and_helper_cost() {
     let (temp, result) = build_source(REACH);
     assert_eq!(result.exit_code, 0);
     let html = std::fs::read_to_string(temp.path().join("site/index.html")).unwrap();
-    let script = html
-        .split_once("<script>")
-        .unwrap()
-        .1
-        .split_once("</script>")
-        .unwrap()
-        .0;
+    let script = recorded::inline_scripts(&html);
     let raw = html.len();
     let brotli = compressed(html.as_bytes());
     let script_brotli = compressed(script.as_bytes());

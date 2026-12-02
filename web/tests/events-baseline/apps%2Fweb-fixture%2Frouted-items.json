@@ -1,8 +1,8 @@
 {
   "apps/web-fixture/routed-items": {
-    "404.html": "ad9d2295ea96fe1ef7012e199282f3746e45f081270312788bac4b16f6a6bf0b",
-    "index.html": "ad9d2295ea96fe1ef7012e199282f3746e45f081270312788bac4b16f6a6bf0b",
-    "other/index.html": "ad9d2295ea96fe1ef7012e199282f3746e45f081270312788bac4b16f6a6bf0b",
+    "404.html": "5356cea5c5bd2c84e4835c2daec2b3e448b39e193780b836852b3b94e7dc3a59",
+    "index.html": "5356cea5c5bd2c84e4835c2daec2b3e448b39e193780b836852b3b94e7dc3a59",
+    "other/index.html": "5356cea5c5bd2c84e4835c2daec2b3e448b39e193780b836852b3b94e7dc3a59",
     "routes.json": "ba32cb4d150236e621f186438dfea8f9dd47371f62752d7000225fb9a42baedf"
   }
 }

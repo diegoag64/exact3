@@ -1049,20 +1049,11 @@ fn native_control_publications_stay_under_their_byte_rows() {
         ("control_mixed", CONTROL_MIXED),
     ] {
         let html = publish(name, source, false);
-        check_helper(name, script(&html).as_bytes());
+        check_helper(name, recorded::inline_scripts(&html).as_bytes());
     }
 }
 
 const CONTROL_MIXED: &str = include_str!("fixtures/control-mixed-bytes.contract");
-
-fn script(html: &str) -> &str {
-    html.split_once("<script>")
-        .unwrap()
-        .1
-        .split_once("</script>")
-        .unwrap()
-        .0
-}
 
 #[test]
 fn one_checkbox_whole_script_stays_under_its_byte_row() {
@@ -1071,12 +1062,6 @@ fn one_checkbox_whole_script_stays_under_its_byte_row() {
     assert!(plan.fetches.is_empty() && plan.resources.is_empty() && plan.mutations.is_empty());
     assert!(plan.router.is_none() && plan.timers.is_empty());
     let html = publish("one-checkbox-bytes", source, false);
-    let script = html
-        .split_once("<script>")
-        .unwrap()
-        .1
-        .split_once("</script>")
-        .unwrap()
-        .0;
+    let script = recorded::inline_scripts(&html);
     check_helper("native_checkbox_page", script.as_bytes());
 }

@@ -307,6 +307,8 @@ pub(crate) const ACTIVE_SITE_WORD: &str = "x";
 
 const DATA_MARKERS: &[&str] = &[
     "control-blank",
+    "control-press",
+    "gesture-slot",
     "head",
     "k",
     "route-frame",

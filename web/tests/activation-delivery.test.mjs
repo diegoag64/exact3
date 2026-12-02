@@ -48,8 +48,8 @@ function fixture(publisher, dir, rows, routed) {
   writeFileSync(join(dir, 'app.json'), JSON.stringify({...manifest, web_activation: 'inline'}));
   const out = join(dir, 'publication');
   const html = build(publisher, dir, out);
-  const match = /<script>([\s\S]*?)<\/script>/.exec(html);
-  expect(match).not.toBeNull();
+  const match = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].at(-1);
+  expect(match).toBeDefined();
   const body = match[1];
   const previous = process.env.EXACT_WEB_DEFER_PUBLISHER;
   let deferred;

@@ -18,9 +18,12 @@ function exactlyOne(items, subject) {
 }
 
 function omitInput(html, testId, chooseKept, chooseInput) {
-  const script = exactlyOne([...html.matchAll(/<script>([\s\S]*?)<\/script>/g)], 'activation script');
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(script => ({
+    script, nodes:[...syntax(parseAst(script[1]))],
+  }));
+  const {script, nodes} = exactlyOne(scripts.filter(({nodes}) => nodes.some(node =>
+    node.type === 'FunctionDeclaration' && node.id?.name === 'kept')), 'activation script');
   const source = script[1];
-  const nodes = [...syntax(parseAst(source))];
   const property = (record, name) => record.properties?.find(p => p.key?.name === name || p.key?.value === name)?.value;
   const rows = nodes.filter(node => node.type === 'ObjectExpression' &&
     property(property(node,'attrs') ?? {}, 'data-testid')?.value === testId);

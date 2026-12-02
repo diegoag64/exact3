@@ -94,7 +94,7 @@ fn form(shared: bool) -> String {
     }
 }
 
-fn publication(source: &str, check: impl Fn(&exact_op::Envelope, &Path, bool)) {
+fn publication(source: &str, mut check: impl FnMut(&exact_op::Envelope, &Path, bool)) {
     let temp = tempfile::tempdir().unwrap();
     let app = temp.path().join("app");
     fs::create_dir(&app).unwrap();
@@ -335,12 +335,12 @@ fn publication_digest(root: &Path, path: &Path, hash: &mut Sha256) {
 
 #[test]
 fn ordinary_addresses_publish() {
-    // These admitted publications include the selected editor settlement and path refusal code.
+    // These admitted publications capture draft values before submit and bind their delivery at activation.
     let constant = r#"    nav = push(nav, "/items/ordinary")"#;
     let cases = [
         (
             "comparison",
-            ["f538cd135e5e5b758c7c43225e19042e8d0d4abe8dcf05ca47d8bf7a7fadc865", "cf5676b9e8641230495aaff5724f1f3a4c497d80408fea436df3e7d77c1681dc"],
+            ["17b91fa4ccc6dcf41a3b415690b481e9682f9b92d10f72de4d68d09a7b2a852f", "2747ad22f810df23437b2aff5d255ac25ccb6671e8173100660b61927d3cb711"],
             route(
                 "  state confirm = \"\"\n",
                 "    draft = value",
@@ -350,7 +350,7 @@ fn ordinary_addresses_publish() {
         ),
         (
             "count",
-            ["31551fdfdcd0ef8a68c79348d9a8b86cdd020bae6c2b0447d1d8ef8378a646fd", "40f087268bbf86fc8c377604835749d55286d0ee587269ff3ac23827791b68c2"],
+            ["17753a90e69e6c3821044f459a253c63c69ce44d3d03f88d782a6050b69326fa", "75b4f906cbdba09c834798493bf977b673993976f473963b426ff5f51ffdc366"],
             route(
                 "  derive valid = draft.length >= 8\n",
                 "    draft = value",
@@ -360,14 +360,14 @@ fn ordinary_addresses_publish() {
         ),
         // Both mutation doors check the live mount and return the original reply verdict.
         ("body",
-            ["9600d4585c3d8bc6bb5d3e328e11b1879d9904888df2187b0d00c483157fe59d", "e14dee42afd80e13cfd685544b3c30e7aa9fbd339d5c4a1aaf2aa2ad44970754"], mutation("https://requests.example/write")),
+            ["eb980224eb787f10d17e484d45e6266690a0a80733aed14c8cedffcdedb3abc3", "ec572d56b6e96c1ed537a08674f286f9011e941d5c2c46d9e727f5458d6568b1"], mutation("https://requests.example/write")),
         ("off",
-            ["051b79557229e56f2e2953ca1814205aa095974633214ce1c5bb898eb1359d55", "38fab5a2702b0ce72a7bd9ab523987d7f0c9e14ec4f280f159818223d5f70b8d"], field(QUERY, r#"autocomplete="off""#)),
+            ["15f82ec12dc8836a656c41301145fd5998aa7210783a6625094186610b2b7a9c", "5f18c4a869253a48aca633650fb5b2b7720ddd1b5fb542d1ad6708cb6075abbb"], field(QUERY, r#"autocomplete="off""#)),
         ("amount",
-            ["31a1df8ef02207d0d08159d9f9c747a50c5f4e75d51bf025fb1b39f5018590e3", "debd81a64a175ebe15a8425f8b44f32200d26e511e8e5f44565004c6022b49e7"], field(QUERY, r#"autocomplete="transaction-amount""#)),
+            ["17534de3055716a56372f82f096701a1320d05112671e6f105b3cea400b10b2c", "acfa6927a182581b94e3e0a399de5429b2421cd3753aa2d4c94008fda933cc53"], field(QUERY, r#"autocomplete="transaction-amount""#)),
         (
             "unknown-autocomplete",
-            ["d3cd5c1a2e0d73102974f712a6a2be1a579dcf286b97730bb15243c7f515baa9", "2e7d8b52c691fd676d69eecd506a9f9d64db2d11ce5ba573ee9c5a0bf3fbb1ab"],
+            ["7186fc54e5e823e96ad0f8a25433cd1358d8186b352e0290614be91a978f473a", "13254cd949ed4470250520506c954a0a6060e36f0b3a9df7303e6b6bb3e93754"],
             route(
                 "  state kind = \"name\"\n  action toggle\n    kind = kind == \"name\" ? \"email\" : \"name\"\n",
                 "    draft = value",
@@ -379,20 +379,24 @@ fn ordinary_addresses_publish() {
             ),
         ),
         ("separate-fields",
-            ["6531a8b59d7e154f85026225551e7fab24af9b62da5fac330d71bebc1aff16fc", "1c9f069584d418d003502179afe3b4b9e17e2f1af7fa98b36cf2b13222adfda2"], form(false)),
+            ["9e4e94eb08f081b0cc5996b082df98fefa7404548b6e6fc9ad50c3acc49b6db9", "f67416693042e8c0350ce10fcd29a69c87d8b51a6c5c9fc4bdf00a2c63105d81"], form(false)),
     ];
+    let mut changed = Vec::new();
     for (name, expected, source) in cases {
         publication(&source, |built, out, development| {
             assert_eq!(built.exit_code, 0, "{name}: {:?}", built.findings);
             let mut hash = Sha256::new();
             publication_digest(out, out, &mut hash);
-            assert_eq!(
-                format!("{:x}", hash.finalize()),
-                expected[usize::from(development)],
-                "{name}, development={development}"
-            );
+            let actual = format!("{:x}", hash.finalize());
+            let recorded = expected[usize::from(development)];
+            if actual != recorded {
+                changed.push(format!(
+                    "{name}/{development} {actual} differs from {recorded}"
+                ));
+            }
         });
     }
+    assert!(changed.is_empty(), "{}", changed.join("\n"));
 }
 
 #[test]

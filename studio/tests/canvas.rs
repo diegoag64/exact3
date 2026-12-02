@@ -232,10 +232,11 @@ fn the_whole_canvas_stops_where_the_emitter_does() {
 
 /// The page's and its script's bytes, raw and Brotli at quality 11, window 22.
 fn weigh(page: &str) -> Vec<(&'static str, usize)> {
-    let script = page
-        .split_once("<script>")
-        .and_then(|(_, s)| s.split_once("</script>"));
-    let script = script.map_or("", |(s, _)| s);
+    let script: String = page
+        .split("<script>")
+        .skip(1)
+        .map(|s| s.split_once("</script>").expect("closed inline script").0)
+        .collect();
     let brotli = |bytes: &str| {
         use std::io::Write;
         let mut child = std::process::Command::new("bun")
@@ -261,7 +262,7 @@ fn weigh(page: &str) -> Vec<(&'static str, usize)> {
         ("raw", page.len()),
         ("brotli", brotli(page)),
         ("script", script.len()),
-        ("script_brotli", brotli(script)),
+        ("script_brotli", brotli(&script)),
     ]
 }
 
@@ -300,8 +301,8 @@ fn seeded_canvas_byte_growth_is_refused() {
 
     let page = build(&source("app.contract")).expect("the canvas builds");
     let (head, script) = page
-        .split_once("<script>")
-        .expect("the canvas has a script");
+        .rsplit_once("<script>")
+        .expect("the canvas has an activation script");
     let mut grown = format!("{head}<script>/*");
     // A short comment can fit below a raw ceiling and compress to fewer bytes.
     let hashes = BuildHasherDefault::<DefaultHasher>::default();

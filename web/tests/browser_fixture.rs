@@ -872,14 +872,8 @@ fn counter_closure_ratchet() {
     assert!(compressed.len() < 3072);
     let closure_brotli = compressed.len();
     let html = String::from_utf8(bytes).unwrap();
-    assert_eq!(html.matches("<script>").count(), 1);
-    let script = html
-        .split_once("<script>")
-        .unwrap()
-        .1
-        .split_once("</script>")
-        .unwrap()
-        .0;
+    assert_eq!(html.matches("<script>").count(), 2);
+    let script = recorded::inline_scripts(&html);
     let mut compressed = Vec::new();
     brotli::CompressorWriter::new(&mut compressed, 4096, 11, 22)
         .write_all(script.as_bytes())

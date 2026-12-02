@@ -90,6 +90,7 @@ fn transactional_fact(plan: &Plan) -> bool {
         || plan.facts.local_style_turn()
         || crate::window_mode::enabled(plan)
         || turns(plan)
+        || (crate::projection::nodes::controlled(plan) && !crate::control::admission::outside(plan))
         || sources::platforms(plan)
         || sources::keyed(plan)
         || plan
@@ -657,8 +658,14 @@ fn nested(
                 continue;
             }
             let site = format!("handler:{}", id.0);
+            let gesture = matches!(
+                h.event,
+                exact_plan::EventKind::Press | exact_plan::EventKind::Submit
+            ) && !crate::control::gesture_values::slots(plan).is_empty();
+            let mut action_scope = scope.clone();
+            action_scope.gesture = gesture;
             let (mut body, captures_row) =
-                crate::commands::handler_body(plan, census, scope, h, node_site, &site);
+                crate::commands::handler_body(plan, census, &action_scope, h, node_site, &site);
             use exact_plan::EventKind::{Intersect, Reachstart};
             let in_window = match h.event {
                 Reachstart => crate::list_window::pitch(plan, node_site).is_some(),
@@ -715,7 +722,7 @@ fn nested(
                 mounted_action = Some(shapes.action(h, &body, mode_arg));
                 "shapeDoor".into()
             } else {
-                body = crate::expr::event_arguments(plan, census, scope, h, &site, body);
+                body = crate::expr::event_arguments(plan, census, &action_scope, h, &site, body);
                 if !(census.development || transactional(plan)) {
                     if scope.guarded_resource
                         || guarded(plan, None)
@@ -740,14 +747,20 @@ fn nested(
                         body
                     };
                     let turn = format!("turn(({mode_arg})=>{{{body}}})");
+                    let control_result = matches!(
+                        h.event,
+                        exact_plan::EventKind::Input | exact_plan::EventKind::Change
+                    ) && !crate::control::admission::outside(plan);
                     format!(
                         "e=>{{e.stopPropagation();{}{turn}}}",
-                        if matches!(
-                            h.event,
-                            exact_plan::EventKind::Reachstart
-                                | exact_plan::EventKind::Reachend
-                                | exact_plan::EventKind::Hover
-                        ) {
+                        if control_result
+                            || matches!(
+                                h.event,
+                                exact_plan::EventKind::Reachstart
+                                    | exact_plan::EventKind::Reachend
+                                    | exact_plan::EventKind::Hover
+                            )
+                        {
                             "return "
                         } else {
                             ""
@@ -1331,6 +1344,11 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
     if turned {
         runtime = crate::expr::dataset::guard_resource_turn(plan, &mut js, runtime, guarded)?;
     }
+    js.push_str(&page.cold.activation());
+    let runtime = runtime.replace(
+        "node.onclick=row.press||null;",
+        &(page.cold.bind_action(plan, false) + "node.onclick=row.press||null;"),
+    );
     let runtime = crate::number_rows::wire(plan, runtime, false)?;
     let runtime = crate::active::events::wire(plan, &runtime, "node.onclick=row.press||null;")?;
     let runtime = runtime.as_str();
@@ -1345,6 +1363,13 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
         ));
     } else {
         js.push_str(runtime);
+    }
+    if page.cold.actions() {
+        js.push_str(if turned {
+            "drain(verdict!=='Accepted');"
+        } else {
+            "drain();"
+        });
     }
     js.push_str("})();</script>");
     census.handler_count(plan, census.emitted_handlers)?;

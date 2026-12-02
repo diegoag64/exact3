@@ -8,7 +8,7 @@ cargo test --locked -p exact-static-web --test caltrain-home -- --include-ignore
 bun test --concurrent web/tests/caltrain-home/*.test.mjs || status=$?
 exit "$status"
 '''
-builds = "The Home fixture publishes release and development documents and builds its selected evaluator."
+builds = "The Home fixture publishes release and development documents and builds its selected evaluator. The search rows build the publisher to read each document's admission verdict."
 exclusive = ["build-directory", "browser", "bun-install"]
 gate = false
 platform = "linux"

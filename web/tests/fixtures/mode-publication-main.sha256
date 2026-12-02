@@ -1,13 +1,10 @@
-# The two release pages with no patched rows keep their recorded publications.
-# The other rows are this tree's: a row page with no control carries no text input writer
-# (770 bytes less on each release page), and the development surface reads own properties
-# and cleared styles (246 or 447 bytes less on each development page).
-86e231e4a4804c7a0305f080bd8c3669440378ed49209210d2b5bf0cc6c68f2e  selection-axes-false
-f96a6cbeffa3aaa04ccd6fe3959a2de3452ae2a2a669b828311271276defd0d8  selection-axes-true
-6592084deee4f875eae743c907c41e9c136ce6d22ae53ee3d49579c56e43db6d  selection-literal-false
-f69d379a5d45a6f064a05c77e79db2821547011a304931e03f4906da0ecf3a6a  selection-literal-true
-3246c616b8282704022444c13e6ac3908677865b9c0e0c4d93a6fac3f66d7c04  selection-mixed-false
-49072ba9acc8bb52404527a79d70f4221673be83a04b04e78abf78916aa54a36  total-equal-false
-d88161b8cc59f64105c1037e66f7362a816b356a253fb7510747dbd3a3af1e2d  total-equal-true
-a510ad3ed4f0c51a6562ae8516d2e242b72c64fc37697826213ae8b88d905ec5  total-greater-false
-9b50c1450a2cc4b3164d2c03da2be726c94d4f1116d7bbc04a5403da6ae2a67e  total-greater-true
+# Each active mode page includes the root click recorder and its bound delivery at activation.
+ffbf6947eac93cee7969eee5f33a232f5068f36abcd691559b57f79a63ead46b  selection-axes-false
+4adea8836c1b9b378c3aff3b2f100efcbe6f66da32152368fe3c7da10ee24fcb  selection-axes-true
+5fb76fa4426f50f76f39f7a5da3f1180bf193225ea07cf9ba8eaca7e3a330fa7  selection-literal-false
+0b211a8933deb8175f7467b9901a81eea59063a7f3c2db13ffc9d349d9b35597  selection-literal-true
+dcc77031865093a6a5667667ec1accc04593deee2fa918bc8d736d76e9c6e8b3  selection-mixed-false
+bd5829b3dac129f8d3f6e1c12ca2f989542e94bffe47d0e64a888287513ca510  total-equal-false
+7f1e21a178286de6da293e5ebb25e5a241414c90b847435ae3bda67f493af4cb  total-equal-true
+fbb8ced1574a6257e5eb069b3459e756a18c034358890919ca5e7a00b0cb602e  total-greater-false
+d20582a6be58e61debdeef8ae16c26a663c6f782e14ac52b44974e0a286ffd85  total-greater-true

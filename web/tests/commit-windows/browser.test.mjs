@@ -11,7 +11,7 @@ import {interceptPublication} from '../caltrain-home/support.mjs';
 const root = resolve(import.meta.dir, '../../..');
 const modes = ['release', 'development'];
 const failures = ['failure-local', 'failure-late', 'failure-kept', 'failure-keyed', 'failure-refresh', 'failure-viewport'];
-const fixtures = ['interaction', 'route', 'delivery', 'scalar-delivery', 'handoff',
+const fixtures = ['interaction', 'route', 'admitted', 'delivery', 'scalar-delivery', 'handoff',
   'dialog-cache', 'dialog-rows', 'dialog-order', 'dialog-clock', ...failures];
 const sites = new Map();
 const caseIds = new Set();
@@ -1148,7 +1148,16 @@ add('drawing commitView wrapper', 'drawing', async (page, url) => {
     detail: {verdict, recovery, faults}};
 });
 
-todo('a refused first routed turn still delivers its staged controls', 'route', async (page, url) => {
+// What a refused first turn leaves depends on whether the plan admits ordered early input
+// (LLP 1172.011.000 section 9). An admitted page declines the staged draft with the boot:
+// one history write, the draft on screen and out of the model. The route fixture binds its
+// draft to a component's state (the awaited class `indirect-binding`), so it keeps ordinary
+// activation: the refusal does not reach the early draft, whose own delivery is a second,
+// accepted turn and a second history write that saves the draft.
+for (const [name, fixture, writes, model] of [
+  ['a refused first routed turn discards its staged controls', 'admitted', 1, ''],
+  ['a refused first routed turn outside admission delivers its early draft', 'route', 2, 'typed draft'],
+]) add(name, fixture, async (page, url) => {
   const html = await (await fetch(url)).text();
   const activation = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
     .filter(([, script]) => script.includes('function commitView()'));
@@ -1188,14 +1197,19 @@ todo('a refused first routed turn still delivers its staged controls', 'route', 
     await page.evaluate(() => probe.restoreHistory());
   }
   expect(observed.faults).toEqual(['DataCloneError']);
-  expect(observed.attempts, 'the refused first turn attempts one history write').toBe(1);
+  expect(observed.attempts, 'history writes after the refused first turn').toBe(writes);
+  // The second turn of an ordinary page saves its record; nothing else may move.
+  if (writes === 2) before.history = observed.after.history;
   expect(observed.after).toEqual(before);
   const recovery = await recover(page, before);
   expect(recovery.fromSavedCount).toBe(true);
   const record = await page.evaluate(() => navigation.currentEntry.getState());
   const [visit, , address] = record.router.stack.at(-1);
   expect(address).toBe('/');
-  expect(record.kept[visit]).toEqual(['']);
+  expect(fixture === 'route' ? record.kept[visit] : [await page.getByTestId('model').textContent()])
+    .toEqual([model]);
+  expect(await page.getByTestId('draft').inputValue()).toBe('typed draft');
+  return {before, after:observed.after};
 });
 
 add('handoff install stamp', 'handoff', async (page, url, mode) => {
@@ -1262,8 +1276,8 @@ function failureProbe(html, fixture, mode, seed) {
     viewportRemember=key=>{if(counts)counts.writes++;remember(key)};
     const takeCounts=()=>{const {frames,writes,start}=counts;counts=undefined;return {frames,writes,ms:performance.now()-start}};
   ` : '';
-  const adopt = 'adopt(r,view());';
-  once(adopt, `${countViewport}const recoverFailure=failedTurn;failedTurn=(...args)=>{
+  const failure = 'function failedTurn(';
+  once(failure, `${countViewport}function failedTurn(...args){
     const before=${rows}, deliveryError=turn.error?.message;
     ${viewport ? `const regions=[...viewportRegions],window=windowLists.get(probe.by('windowed'));
       const measured=()=>[...window.slots.keys()].map(i=>[window.next[i].key,window.measured(window.next[i].key),window.offsetAt(i)]);
@@ -1278,7 +1292,7 @@ function failureProbe(html, fixture, mode, seed) {
       ${viewport ? ',sameMeasurements:measurements===JSON.stringify(measured()),measured:JSON.parse(measurements).filter(row=>row[1]).length' : ''}
       ${countViewport ? ',counts:takeCounts()' : ''}});
     return result;
-  };${adopt}`);
+  }function recoverFailure(`);
   if (seed === 'never-restore') once('if(saved)', 'if(false)');
   if (seed === 'no-viewport-frame') once('viewportBegin();try{', 'try{');
   if (seed === 'extra-viewport-frame') once('viewportBegin();try{', 'viewportBegin();viewportEnd();viewportBegin();try{');
@@ -1467,3 +1481,10 @@ for (const mode of modes) {
     }, 'native');
   });
 }
+
+import '../adoption/browser.test.mjs';
+import '../adoption/mount.test.mjs';
+
+import '../adoption/document.test.mjs';
+import '../adoption/order.test.mjs';
+import '../adoption/field-order.test.mjs';

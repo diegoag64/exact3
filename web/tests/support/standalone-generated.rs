@@ -431,7 +431,12 @@ fn generated_standalone_handlers_match_the_runner() {
                 .insert((node, PropId::Text), Expr::Slot(id as u32));
         }
         let script = if census.refusals.is_empty() {
-            let html = active.script(&plan, &mut census).unwrap();
+            let cold = crate::control::ColdControls {
+                reader: true,
+                mounted_reader: true,
+                ..Default::default()
+            };
+            let html = active.script(&plan, cold, &mut census).unwrap();
             json!({"html":html})
         } else {
             json!({"refusal":format!("{:?}", census.refusals)})

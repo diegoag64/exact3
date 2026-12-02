@@ -220,7 +220,7 @@ test('paint, reveal, fallback, print and guard-removal seeds fail their unchange
  const seeds=[
   ['agree',s=>once(s,'if((v[0]>=640)!==false)document.head.append(guard);','if(true)document.head.append(guard);')],
   ['differ',s=>once(s,'visibility:hidden!important','visibility:visible!important')],
-  ['refused',s=>once(once(s,"r._viewportReveal?.();addEventListener('resize',platformChanged);","addEventListener('resize',platformChanged);"),'r._viewportReveal?.();})();','})();')],
+  ['refused',s=>once(once(s,"r._viewportReveal?.();addEventListener('resize',platformChanged);","addEventListener('resize',platformChanged);"),'platformFirst();r._viewportReveal?.();','platformFirst();')],
   ['error',s=>once(s,"addEventListener('error',reveal);",'')],
   ['missing',s=>once(s,'timer=setTimeout(reveal,1000)','timer=setTimeout(()=>{},1000)')],
   ['noscript',s=>s.replace('<body>','<body style="visibility:hidden">')],

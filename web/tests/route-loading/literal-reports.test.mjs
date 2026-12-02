@@ -4,7 +4,7 @@ import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {suiteBrowser} from '../../../tools/browser/launch.mjs';
 import {flattenedSource, literalSource} from './admission-fixtures.mjs';
-import {allFiles, byteReport, compareLiteralPublication} from './publication-bytes.mjs';
+import {assertControlPublication, byteReport, compareLiteralPublication} from './publication-bytes.mjs';
 import {clickRoute, inBrowser, publicationCLI, publishLiteral} from './literal-browser.mjs';
 
 const root = resolve(import.meta.dir, '../../..');
@@ -66,12 +66,7 @@ async function read(source, name, mode, journey, expected, options) {
   assert.equal(publication.ok, true, JSON.stringify(publication.findings));
   if (options?.admitted !== undefined) assert.equal(!!publication.regions, options.admitted, name + ' admission');
   if (reference && options?.admitted === false) {
-    const files = allFiles(reference.out);
-    assert.deepEqual(allFiles(publication.out), files, name + ' full file set');
-    for (const file of files) {
-      assert.ok(readFileSync(join(publication.out, file)).equals(readFileSync(join(reference.out, file))),
-        name + ' full artifact ' + file);
-    }
+    assertControlPublication(name, reference.out, publication.out);
   }
   const actual = await inBrowser(browser, publication, mode, journey, options);
   assert.deepEqual(actual, expected, name);
@@ -368,9 +363,10 @@ test('a tab-list marker keeps the full publication', () => {
   if (control) {
     const reference = build(code, control);
     assert.equal(reference.ok, true);
-    assert.deepEqual(allFiles(result.out), allFiles(reference.out));
-    for (const file of allFiles(reference.out)) {
-      assert.ok(readFileSync(join(result.out, file)).equals(readFileSync(join(reference.out, file))));
-    }
+    assertControlPublication('tab-list', reference.out, result.out);
+    const entry = join(result.out, 'index.html');
+    writeFileSync(entry, readFileSync(entry, 'utf8') + ' ');
+    assert.throws(() => assertControlPublication('tab-list', reference.out, result.out),
+      /tab-list control publication/);
   }
 });

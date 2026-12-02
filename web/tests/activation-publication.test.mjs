@@ -323,6 +323,47 @@ test('activation succeeds without assets under a policy that forbids inline even
     : new Response(null, {status: 404}));
 });
 
+// An admitted page (LLP 1172.011.000 section 9) replays a press made before its script
+// arrives, and its opening recorder sets no inline event attribute.
+test('an admitted page replays an early press under a policy that forbids inline event attributes', async () => {
+  const source = readFileSync(join(root, 'web/tests/adoption/request.contract'), 'utf8').replaceAll(' render=request', '');
+  const built = build('early-', source);
+  expect(built.message).not.toContain('early-control-interference');
+  const early = publicationFixture(built);
+  const gate = Promise.withResolvers();
+  const boundary = early.html.lastIndexOf('<script>');
+  expect(boundary).toBeGreaterThan(0);
+  await browse(async (page, url) => {
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    await page.addInitScript(() => {
+      window.violations = [];
+      addEventListener('securitypolicyviolation', e => violations.push(e.effectiveDirective));
+    });
+    try {
+      await page.goto(url.href, {waitUntil: 'commit'});
+      await page.getByTestId('revise').click();
+      expect(await page.getByTestId('presses').textContent()).toBe('0');
+      gate.resolve();
+      await page.waitForLoadState();
+      expect(await page.getByTestId('presses').textContent()).toBe('1');
+      await click(page, 'revise');
+      expect(await page.getByTestId('presses').textContent()).toBe('2');
+      expect(await page.getByRole('alert').count()).toBe(0);
+      expect(await page.evaluate(() => violations)).toEqual([]);
+      expect(errors).toEqual([]);
+    } finally { gate.resolve(); }
+  }, request => new URL(request.url).pathname === '/' ? reply(new ReadableStream({
+    async start(controller) {
+      const bytes = new TextEncoder();
+      controller.enqueue(bytes.encode(early.html.slice(0, boundary)));
+      await gate.promise;
+      controller.enqueue(bytes.encode(early.html.slice(boundary)));
+      controller.close();
+    }
+  }), {'content-security-policy': "script-src-attr 'none'"}) : new Response(null, {status: 404}));
+});
+
 test('small and large releases carry inline activation with no activation manifest', () => {
   for (const site of [small, plain, route]) {
     expect(site.base).toBeUndefined();

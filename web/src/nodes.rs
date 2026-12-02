@@ -347,6 +347,12 @@ pub(crate) fn runtime(
                 .is_ok_and(|v| serde_json::from_str::<String>(&v).is_ok())
     });
     if plan.view_nodes().any(|(i, n)| {
+        if plan.facts.cold_region.is_some()
+            && !crate::control::admission::outside(plan)
+            && !crate::regions::included(plan, n.parent, n.arm)
+        {
+            return false;
+        }
         (n.node_type == NodeType::Control as u8
             && plan_element(plan, &n).is_ok_and(|(tag, _)| tag == "input"))
             || n.node_type == NodeType::TextInput as u8
