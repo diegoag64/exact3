@@ -4,8 +4,13 @@
 //! rows at the same URL. The two are compared as multisets: a derived request `Open` does not
 //! make, or makes fewer times, is a wrong early request; a request `Open` makes that no row
 //! derives is a miss, listed with the reason the set gives.
+//!
+//! A [`walk`] compiles each app once and opens it once at each launch URL; the unchanged
+//! derivation and every seed are compared with what those `Open`s issued. The default run walks
+//! the [`fixtures`] under a ceiling of [`OPENS`] `Open` calls; the walk over every app under
+//! `apps/` is hourly.
 use exact_engine_api::Engine;
-use exact_engine_interim::Interim;
+use exact_engine_interim::{Compiled, Interim};
 use exact_loader::{launch::resolve, Request};
 use exact_plan::launch_set::{Launch, LaunchRow, LaunchSet};
 use exact_plan::{Plan, Value};
@@ -40,8 +45,8 @@ fn asked<C>(plan: &Plan, w: exact_engine_api::Work<C>) -> Asked {
 }
 
 /// The real side: what `Open` at `url` issued, from the door alone, or why it was refused.
-fn opened(plan: &Plan, app: &Path, url: &str) -> Result<Vec<Asked>, String> {
-    let mut engine = Interim::new(app, 1).expect("the app compiles hostless");
+fn opened(plan: &Plan, app: &Compiled, url: &str) -> Result<Vec<Asked>, String> {
+    let mut engine = Interim::compiled(app, 1).expect("the app opens hostless");
     engine.open(url).map_err(|refusal| refusal.detail)?;
     let work = engine.take_work().into_iter();
     Ok(work.map(|w| asked(plan, w)).collect())
@@ -58,26 +63,140 @@ fn derived(plan: &Plan, set: &LaunchSet, resolver: Resolver, url: &str) -> Vec<A
         .collect()
 }
 
+/// The query strings a route is opened with besides none: for each query name the plan
+/// declares, a value, one the web's fixtures gate on, an empty one, the name repeated, percent
+/// and form encoding; and an unrelated parameter. `Open` refuses every query string where the
+/// plan declares no name, so there one stands for all.
+fn queries(plan: &Plan) -> Vec<String> {
+    let names: Vec<_> = plan.query_params.iter().map(|q| plan.str(q.name)).collect();
+    if names.is_empty() {
+        return vec!["?q=blue".into()];
+    }
+    let mut queries: Vec<_> = (names.iter())
+        .flat_map(|q| {
+            let values = ["blue", "mute", "", "a&{q}=b", "a%20b%26c", "a+b"];
+            values.map(|v| format!("?{q}={}", v.replace("{q}", q)))
+        })
+        .collect();
+    queries.push("?other=1".into());
+    queries
+}
+
+/// Where a walk opens an app with each of its [`queries`]. Where the plan declares no query
+/// name, the root alone takes the one.
+#[derive(Clone, Copy)]
+enum Queried {
+    /// The root and each route's first sample.
+    Everywhere,
+    /// The first sample of the first route with a parameter, or the root where none has one.
+    Once,
+}
+
 /// Launch URLs from the plan's routes: the root, each pattern with a sample, an empty, an
-/// escaped parameter and one equal to the route's name, and a path no route declares.
-fn urls(plan: &Plan) -> Vec<String> {
+/// escaped parameter and one equal to the route's name, and a path no route declares; and
+/// each of [`queries`] where `queried` places them.
+fn urls(plan: &Plan, queried: Queried) -> Vec<String> {
     let mut urls = vec!["/".to_string(), "/no/such/place".into()];
+    let (mut firsts, mut parameter) = (vec!["/".to_string()], None);
     for route in plan.routes.iter().filter(|r| !r.notfound) {
+        let pattern = plan.str(route.pattern);
         for sample in ["7", "", "a b&é~", plan.str(route.name)] {
-            let segments = plan
-                .str(route.pattern)
-                .split('/')
-                .map(|s| match s.starts_with(':') {
-                    true => exact_route::encode_uri_component(sample),
-                    false => s.to_string(),
-                });
+            let segments = pattern.split('/').map(|s| match s.starts_with(':') {
+                true => exact_route::encode_uri_component(sample),
+                false => s.to_string(),
+            });
             let url = segments.collect::<Vec<_>>().join("/");
-            if !urls.contains(&url) {
-                urls.push(url);
+            if sample == "7" {
+                firsts.push(url.clone());
+                if pattern.contains("/:") && parameter.is_none() {
+                    parameter = Some(url.clone());
+                }
             }
+            urls.push(url);
         }
     }
-    urls
+    let places = match (plan.query_params.is_empty(), queried, parameter) {
+        (false, Queried::Everywhere, _) => firsts,
+        (false, Queried::Once, Some(first)) => vec![first],
+        _ => vec!["/".to_string()],
+    };
+    for place in places {
+        urls.extend(queries(plan).into_iter().map(|q| format!("{place}{q}")));
+    }
+    let mut unique = Vec::new();
+    for url in urls {
+        if !unique.contains(&url) {
+            unique.push(url);
+        }
+    }
+    unique
+}
+
+/// One app, compiled once, and what `Open` did at each of its launch URLs.
+struct Opened {
+    name: String,
+    plan: Plan,
+    /// (URL, the requests `Open` issued there or why it was refused).
+    at: Vec<(String, Result<Vec<Asked>, String>)>,
+}
+
+/// The real side of a set of apps, read once and compared with any derivation.
+#[derive(Default)]
+struct Walk {
+    apps: Vec<Opened>,
+    /// (app, why) of each app not opened.
+    skipped: Vec<(String, &'static str)>,
+    compiles: usize,
+    opens: usize,
+}
+
+impl Walk {
+    /// The apps named `names`, every one of which the walk opened.
+    fn only(&self, names: &[&str]) -> Vec<&Opened> {
+        let apps: Vec<_> = (self.apps.iter())
+            .filter(|a| names.contains(&a.name.as_str()))
+            .collect();
+        assert_eq!(apps.len(), names.len(), "{names:?} are opened");
+        apps
+    }
+
+    fn app(&self, name: &str) -> &Opened {
+        self.only(&[name])[0]
+    }
+}
+
+/// Compile each app once and open it at each of its [`urls`], with its query strings where
+/// `queried` places them. An app is skipped when it does not compile, declares no root source
+/// or does not open hostless.
+fn walk(apps: &[(String, PathBuf)], queried: Queried) -> Walk {
+    let mut walk = Walk::default();
+    for (name, source) in apps {
+        walk.compiles += 1;
+        let Ok(compiled) = Compiled::new(source) else {
+            walk.skipped.push((name.clone(), "does not compile"));
+            continue;
+        };
+        let plan = compiled.plan().clone();
+        let root_declared = (plan.resources.iter())
+            .any(|r| r.each.is_empty() && plan.fetch_named(plan.str(r.source)).is_some());
+        let why = match (root_declared, Interim::compiled(&compiled, 1).is_ok()) {
+            (false, _) => "no root declared source",
+            (_, false) => "does not open hostless",
+            _ => "",
+        };
+        if !why.is_empty() {
+            walk.skipped.push((name.clone(), why));
+            continue;
+        }
+        let mut at = Vec::new();
+        for url in urls(&plan, queried) {
+            walk.opens += 1;
+            at.push((url.clone(), opened(&plan, &compiled, &url)));
+        }
+        let name = name.clone();
+        walk.apps.push(Opened { name, plan, at });
+    }
+    walk
 }
 
 #[derive(Default, Debug)]
@@ -89,21 +208,83 @@ struct Table {
     /// (app, URL, why) where `Open` was refused: the early set presumes a successful `Open`,
     /// so nothing is compared there.
     refused: Vec<(String, String, String)>,
+    /// (app, URL, requests derived) where `Open` was refused for a query name the plan does
+    /// not declare, or names twice.
+    unqueried: Vec<(String, String, usize)>,
+    /// (app, URL) where `Open` took a query name the plan does not declare, or one twice.
+    taken: Vec<(String, String)>,
     /// (URL, request) of each derived request that is not a `GET`.
     not_get: Vec<(String, Asked)>,
     /// (app, URL, asked by `Open`, derived).
     lines: Vec<(String, String, usize, usize)>,
     apps: usize,
-    /// (app, why) of each app not compared.
-    skipped: Vec<(String, &'static str)>,
 }
 
 fn apps_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps")
 }
 
+fn probe() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/launch")
+}
+
+fn route_requests() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../web/tests/route-requests")
+}
+
+/// The web's four route-request fixture contracts, each `(name, contract)`.
+fn web() -> Vec<(String, PathBuf)> {
+    let named = [
+        ("requests", "app"),
+        ("route-gate", "route-gate"),
+        ("ordering", "ordering"),
+        ("control", "control"),
+    ];
+    let file = |f: &str| route_requests().join(format!("{f}.contract"));
+    named.map(|(n, f)| (format!("web:{n}"), file(f))).to_vec()
+}
+
+/// The apps the default run walks: the probe and its `kinds` and `names` fixtures, `notes`,
+/// `navigation-forms` and the web's route-request fixtures.
+fn fixtures() -> Vec<(String, PathBuf)> {
+    let mut apps: Vec<(String, PathBuf)> = vec![
+        ("launch".into(), probe().join("app.contract")),
+        ("kinds".into(), probe().join("kinds/app.contract")),
+        ("names".into(), probe().join("names/app.contract")),
+    ];
+    for name in ["notes", "navigation-forms"] {
+        apps.push((name.into(), apps_root().join(name).join("app.contract")));
+    }
+    apps.extend(web());
+    apps
+}
+
+/// Every app under `apps/`, at any depth, by its directory, and the web's route-request
+/// fixtures, each `(name, contract)`. The web's `ownership` is opened as its `owners8` is,
+/// under an eight-row routes table.
+fn every_app() -> Vec<(String, PathBuf)> {
+    let mut owners = String::from("routes nav\n  list \"/\" render=build\n");
+    owners.push_str("    detail \"/items/:id\" render=request\n");
+    for i in 2..8 {
+        owners.push_str(&format!("    filler{i} \"/filler-{i}\" render=build\n"));
+    }
+    let ownership = route_requests().join("ownership.contract");
+    owners.push_str(&std::fs::read_to_string(ownership).unwrap());
+    let owned = Path::new(env!("CARGO_TARGET_TMPDIR")).join("launch-owners8.contract");
+    std::fs::write(&owned, owners).unwrap();
+    let mut apps: Vec<_> = (app_dirs().into_iter())
+        .map(|dir| {
+            let name = dir.strip_prefix(apps_root()).unwrap_or(&dir);
+            (name.to_string_lossy().to_string(), dir.join("app.contract"))
+        })
+        .collect();
+    apps.extend(web());
+    apps.push(("web:owners8".into(), owned));
+    apps
+}
+
 /// Every directory under `apps/`, at any depth, that holds an `app.contract`.
-fn apps() -> Vec<PathBuf> {
+fn app_dirs() -> Vec<PathBuf> {
     let (mut apps, mut dirs) = (Vec::new(), vec![apps_root()]);
     while let Some(dir) = dirs.pop() {
         for entry in std::fs::read_dir(&dir).unwrap() {
@@ -121,36 +302,33 @@ fn apps() -> Vec<PathBuf> {
 }
 
 /// Every mismatch over `apps`, both directions, before any is fixed.
-fn compare(apps: &[PathBuf], resolver: Resolver, mutate: fn(&mut LaunchSet)) -> Table {
+fn compare<'a>(
+    apps: impl IntoIterator<Item = &'a Opened>,
+    resolver: Resolver,
+    mutate: impl Fn(&mut LaunchSet),
+) -> Table {
     let mut table = Table::default();
     for app in apps {
-        let name = app.strip_prefix(apps_root()).unwrap_or(app);
-        let name = name.to_string_lossy().to_string();
-        let source = app.join("app.contract");
-        let Ok(plan) = contract::compile_path(&source) else {
-            table.skipped.push((name, "does not compile"));
-            continue;
-        };
-        let root_declared = (plan.resources.iter())
-            .any(|r| r.each.is_empty() && plan.fetch_named(plan.str(r.source)).is_some());
-        let why = match (root_declared, Interim::new(&source, 1).is_ok()) {
-            (false, _) => "no root declared source",
-            (_, false) => "does not open hostless",
-            _ => "",
-        };
-        if !why.is_empty() {
-            table.skipped.push((name, why));
-            continue;
-        }
+        let (name, plan) = (&app.name, &app.plan);
         table.apps += 1;
-        let mut set = LaunchSet::derive(&plan);
+        let mut set = LaunchSet::derive(plan);
         mutate(&mut set);
-        for url in urls(&plan) {
-            let ours = derived(&plan, &set, resolver, &url);
-            let real = match opened(&plan, &source, &url) {
-                Ok(real) => real,
-                Err(why) => {
-                    table.refused.push((name.clone(), url, why));
+        for (url, real) in &app.at {
+            let ours = derived(plan, &set, resolver, url);
+            let real = match (real, undeclared(plan, url)) {
+                (Ok(_), true) => {
+                    table.taken.push((name.clone(), url.clone()));
+                    continue;
+                }
+                (Ok(real), false) => real.clone(),
+                (Err(_), true) => {
+                    table
+                        .unqueried
+                        .push((name.clone(), url.clone(), ours.len()));
+                    continue;
+                }
+                (Err(why), false) => {
+                    table.refused.push((name.clone(), url.clone(), why.clone()));
                     continue;
                 }
             };
@@ -183,19 +361,58 @@ fn compare(apps: &[PathBuf], resolver: Resolver, mutate: fn(&mut LaunchSet)) -> 
     table
 }
 
+/// Whether `url`'s query names a parameter `plan` does not declare, or one twice.
+fn undeclared(plan: &Plan, url: &str) -> bool {
+    let query = url.split_once('?').map_or("", |(_, q)| q);
+    let names: Vec<_> = (query.split('&').filter(|p| !p.is_empty()))
+        .map(|p| p.split('=').next().unwrap_or(p))
+        .collect();
+    let declared = |n: &&str| plan.query_params.iter().any(|q| plan.str(q.name) == *n);
+    (names.iter().enumerate()).any(|(i, n)| names[..i].contains(n) || !declared(n))
+}
+
 /// Why a row is missed when the derivation named no reason: it derived the row and `resolve`
 /// withheld it.
 const UNRESOLVED: &str = "derived, but not resolved here";
 
-/// The check: no wrong early request on any app, and every miss a row refused by name, over
-/// at least 32 apps with a root declared source and 109 launch URLs whose `Open` succeeds. An
-/// `Open` that is refused is compared with nothing, so an app may be added with any routes.
-fn holds(table: &Table) -> Result<(), String> {
+/// The apps whose every request at launch the derivation admits, a query parameter or a
+/// branch on the route name among them: no request `Open` makes there is missed.
+const AGREED: [&str; 8] = [
+    "navigation-forms",
+    "web-fixture/delivery-turn/startup",
+    "web-fixture/pages",
+    "web-fixture/routes",
+    "web-fixture/tabs",
+    "web-fixture/words-beside-live",
+    "web:requests",
+    "web:route-gate",
+];
+
+/// The `Open` calls the default run makes: the walk of the [`fixtures`].
+const OPENS: usize = 80;
+
+/// The least a walk compares: apps with a root declared source, launch URLs whose `Open`
+/// succeeds, and of those, URLs with a query.
+type Floors = (usize, usize, usize);
+
+/// The check: no wrong early request on any app, no row resolved where `Open` refuses the
+/// query and no query `Open` takes that the plan does not declare, and every miss a row refused
+/// by name and none on [`AGREED`], over at least `floors`. An `Open` that is refused is
+/// compared with nothing, so an app may be added with any routes.
+fn holds(table: &Table, floors: Floors) -> Result<(), String> {
     if !table.not_get.is_empty() {
         return Err(format!("not a GET: {:#?}", table.not_get));
     }
     if !table.wrong.is_empty() {
         return Err(format!("wrong early requests: {:#?}", table.wrong));
+    }
+    // A URL whose query `Open` refuses resolves no row: the resolver reads it as `Open` does.
+    let sent: Vec<_> = table.unqueried.iter().filter(|u| u.2 > 0).collect();
+    if !sent.is_empty() {
+        return Err(format!("derived where Open refuses the query: {sent:#?}"));
+    }
+    if !table.taken.is_empty() {
+        return Err(format!("Open took an undeclared query: {:#?}", table.taken));
     }
     let mut misses: Vec<_> = (table.missed.iter())
         .map(|(app, _, r, why)| (app.as_str(), r.0.as_str(), why.as_str()))
@@ -203,16 +420,20 @@ fn holds(table: &Table) -> Result<(), String> {
     (misses.sort(), misses.dedup());
     // A miss is a row the derivation refused by name. A row it derived and `resolve` then
     // withheld where `Open` asked is a disagreement about the gate.
-    if misses.iter().any(|m| m.2 == UNRESOLVED) {
+    if (misses.iter()).any(|m| m.2 == UNRESOLVED || AGREED.contains(&m.0)) {
         return Err(format!("misses: {misses:#?}"));
     }
-    match (table.apps, table.lines.len()) {
-        (32.., 109..) => Ok(()),
-        (apps, urls) => Err(format!("only {apps} apps and {urls} URLs compared")),
+    let queried = table.lines.iter().filter(|l| l.1.contains('?')).count();
+    let (apps, urls) = (table.apps, table.lines.len());
+    match apps >= floors.0 && urls >= floors.1 && queried >= floors.2 {
+        true => Ok(()),
+        false => Err(format!(
+            "only {apps} apps and {urls} URLs ({queried} with a query) compared"
+        )),
     }
 }
 
-fn print(table: &Table) {
+fn print(walk: &Walk, table: &Table) {
     for (app, url, real, ours) in &table.lines {
         println!("{app:<18} {url:<22} open asks {real}  derived {ours}");
     }
@@ -222,43 +443,126 @@ fn print(table: &Table) {
     for (app, url, r, why) in &table.missed {
         println!("miss {app} {url} {} {}: {why}", r.0, r.4);
     }
-}
-
-fn unchanged(_: &mut LaunchSet) {}
-
-#[test]
-fn launch_rows_equal_what_open_asks_on_every_app() {
-    let table = compare(&apps(), resolve, unchanged);
-    print(&table);
-    let skipped = |why| table.skipped.iter().filter(|s| s.1 == why).count();
+    for (app, url, r) in &table.wrong {
+        println!("wrong {app} {url} {} {}", r.0, r.4);
+    }
+    let skipped = |why| walk.skipped.iter().filter(|s| s.1 == why).count();
     let whys = [
         "does not compile",
         "no root declared source",
         "does not open hostless",
     ];
     println!(
-        "{} apps, {} URLs compared; skipped {:?}",
+        "{} apps, {} URLs compared; {} compiles, {} Open calls; skipped {:?}",
         table.apps,
         table.lines.len(),
+        walk.compiles,
+        walk.opens,
         whys.map(skipped)
     );
-    for (app, why) in table.skipped.iter().filter(|s| s.1 != whys[1]) {
+    for (app, why) in walk.skipped.iter().filter(|s| s.1 != whys[1]) {
         println!("skipped {app}: {why}");
     }
-    holds(&table).unwrap();
 }
 
-fn notes() -> Vec<PathBuf> {
-    vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/notes")]
+fn unchanged(_: &mut LaunchSet) {}
+
+/// Every app under `apps/` and the web's fixtures, with the floors of the whole walk; and the
+/// seed whose case is an [`AGREED`] app outside the [`fixtures`].
+#[test]
+#[ignore = "walks every app under apps/"]
+fn launch_rows_equal_what_open_asks_on_every_app() {
+    let walk = walk(&every_app(), Queried::Everywhere);
+    let table = compare(&walk.apps, resolve, unchanged);
+    print(&walk, &table);
+    holds(&table, (35, 251, 120)).unwrap();
+    branch_refused_again(&walk, &["web-fixture/pages", "navigation-forms"]);
 }
 
-fn probe() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/launch")
+/// Each check of the fixtures' walk, by name.
+macro_rules! checks {
+    ($($check:ident),* $(,)?) => {
+        [$((stringify!($check), $check as fn(&Walk))),*]
+    };
+}
+
+/// The fixtures, each opened once at its routes and query strings, and every check and seed
+/// over that one walk; each failure is named, all in one run.
+#[test]
+fn launch_rows_equal_what_open_asks_on_the_fixtures() {
+    let walk = walk(&fixtures(), Queried::Once);
+    let checks = checks![
+        fixtures_hold,
+        seed_detail_resolved_at_the_root_is_refused,
+        seed_another_id_is_refused,
+        seed_a_patch_row_is_refused,
+        seed_a_templated_header_row_is_refused,
+        seed_a_state_gated_row_is_refused,
+        refusals_are_named_and_the_admitted_row_is_asked,
+        an_equality_of_two_kinds_derives_no_row,
+        a_parameter_equal_to_the_route_name_is_skipped,
+        seed_a_duplicated_row_is_refused,
+        seed_a_row_with_another_source_is_refused,
+        a_query_parameter_and_a_branch_argument_are_derived,
+        seed_a_query_parameter_of_another_name_is_refused,
+        seed_an_absent_parameter_read_as_undefined_is_refused,
+        seed_the_other_way_of_a_branch_is_refused,
+        seed_a_repeated_parameter_read_once_is_refused,
+        seed_a_query_value_encoded_twice_is_refused,
+        seed_a_gate_on_a_query_parameter_of_another_name_is_refused,
+        seed_a_branch_argument_refused_again_is_refused,
+        seed_an_undeclared_query_taken_is_refused,
+        fixtures_are_opened_within_the_ceiling,
+        seed_every_route_queried_or_a_compile_per_open_is_refused,
+    ];
+    let run =
+        |check: fn(&Walk)| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check(&walk)));
+    let failed: Vec<_> = (checks.into_iter())
+        .filter(|(_, check)| run(*check).is_err())
+        .map(|(name, _)| name)
+        .collect();
+    assert!(failed.is_empty(), "failed: {failed:#?}");
+}
+
+/// The default run's cost: at most [`OPENS`] `Open` calls, and one compile for each fixture.
+fn within_the_ceiling(opens: usize, compiles: usize) -> Result<(), String> {
+    match opens <= OPENS && compiles == fixtures().len() {
+        true => Ok(()),
+        false => Err(format!("{opens} Open calls and {compiles} compiles")),
+    }
+}
+
+fn fixtures_are_opened_within_the_ceiling(walk: &Walk) {
+    within_the_ceiling(walk.opens, walk.compiles).unwrap();
+}
+
+/// The seeds, counted without opening: the fixtures opened with each query string at every
+/// route, as the hourly walk opens its apps, and compiled again at each `Open`.
+fn seed_every_route_queried_or_a_compile_per_open_is_refused(walk: &Walk) {
+    let urls = |a: &Opened| urls(&a.plan, Queried::Everywhere).len();
+    let everywhere = walk.apps.iter().map(urls).sum::<usize>();
+    let why = within_the_ceiling(everywhere, walk.compiles).unwrap_err();
+    assert!(
+        why.starts_with(&format!("{everywhere} Open calls")),
+        "{why}"
+    );
+    let compiles = walk.compiles + walk.opens;
+    let why = within_the_ceiling(walk.opens, compiles).unwrap_err();
+    assert!(why.ends_with(&format!("{compiles} compiles")), "{why}");
+}
+
+/// The fixtures hold, every one of them compared but `control`, which declares no source.
+fn fixtures_hold(walk: &Walk) {
+    let table = compare(&walk.apps, resolve, unchanged);
+    print(walk, &table);
+    let skipped: Vec<_> = walk.skipped.iter().map(|s| (s.0.as_str(), s.1)).collect();
+    assert_eq!(skipped, [("web:control", "no root declared source")]);
+    holds(&table, (8, 48, 10)).unwrap();
 }
 
 /// A seed fails for its own reason: a wrong early request of `resource` at `url`.
 fn refuses(table: &Table, resource: &str, url: &str) {
-    let why = holds(table).expect_err("the seed is refused");
+    let why = holds(table, (0, 0, 0)).expect_err("the seed is refused");
     assert!(why.starts_with("wrong early requests"), "{why}");
     let wrong = |(_, u, r): &(String, String, Asked)| r.0 == resource && u == url;
     assert!(table.wrong.iter().any(wrong), "{:#?}", table.wrong);
@@ -281,12 +585,7 @@ fn row_for(plan: &Plan, resource: &str, args: Vec<Launch>) -> LaunchRow {
     }
 }
 
-fn plan_of(app: &Path) -> Plan {
-    contract::compile_path(&app.join("app.contract")).unwrap()
-}
-
-#[test]
-fn launch_seed_detail_resolved_at_the_root_is_refused() {
+fn seed_detail_resolved_at_the_root_is_refused(walk: &Walk) {
     let seed = |set: &mut LaunchSet| {
         let detail = set
             .rows
@@ -295,27 +594,32 @@ fn launch_seed_detail_resolved_at_the_root_is_refused() {
             .unwrap();
         detail.gate = Launch::Literal(Value::Bool(true));
     };
-    refuses(&compare(&notes(), resolve, seed), "detail", "/");
+    refuses(
+        &compare(walk.only(&["notes"]), resolve, seed),
+        "detail",
+        "/",
+    );
 }
 
-#[test]
-fn launch_seed_another_id_is_refused() {
+fn seed_another_id_is_refused(walk: &Walk) {
     let seed: Resolver = |plan, row, url| match url {
         "/notes/7" => resolve(plan, row, "/notes/2"),
         url => resolve(plan, row, url),
     };
-    refuses(&compare(&notes(), seed, unchanged), "detail", "/notes/7");
+    let table = compare(walk.only(&["notes"]), seed, unchanged);
+    refuses(&table, "detail", "/notes/7");
 }
 
 /// The check of a seed that adds `nonGet`'s row, which a derivation that read no method
 /// would hold: it is refused for its method, and each refused request is the one `Open`
 /// makes there, whole, so a row wrong besides its method is not passed as a `PATCH`.
-fn patch_refused(seed: fn(&mut LaunchSet)) -> Result<(), String> {
-    let table = compare(&[probe()], resolve, seed);
-    let why = holds(&table).expect_err("the seed is refused");
-    let (plan, source) = (plan_of(&probe()), probe().join("app.contract"));
+fn patch_refused(walk: &Walk, seed: impl Fn(&mut LaunchSet)) -> Result<(), String> {
+    let probe = walk.app("launch");
+    let table = compare([probe], resolve, seed);
+    let why = holds(&table, (0, 0, 0)).expect_err("the seed is refused");
     for (url, r) in &table.not_get {
-        match opened(&plan, &source, url)?.contains(r) {
+        let real = probe.at.iter().find(|(u, _)| u == url).unwrap();
+        match real.1.as_ref()?.contains(r) {
             true => {}
             false => return Err(format!("{url}: Open does not ask {r:?}")),
         }
@@ -329,63 +633,45 @@ fn patch_refused(seed: fn(&mut LaunchSet)) -> Result<(), String> {
     }
 }
 
-#[test]
-fn launch_seed_a_patch_row_is_refused() {
-    patch_refused(|set| {
-        let row = row_for(
-            &plan_of(&probe()),
-            "nonGet",
-            vec![Launch::Literal(Value::str("1"))],
-        );
-        set.rows.push(row);
-    })
-    .unwrap();
+fn seed_a_patch_row_is_refused(walk: &Walk) {
+    let plan = &walk.app("launch").plan;
+    let row = |id| row_for(plan, "nonGet", vec![Launch::Literal(Value::str(id))]);
+    patch_refused(walk, |set| set.rows.push(row("1"))).unwrap();
     // The seed with another argument: not the request `Open` makes.
-    let why = patch_refused(|set| {
-        let row = row_for(
-            &plan_of(&probe()),
-            "nonGet",
-            vec![Launch::Literal(Value::str("2"))],
-        );
-        set.rows.push(row);
-    })
-    .unwrap_err();
+    let why = patch_refused(walk, |set| set.rows.push(row("2"))).unwrap_err();
     assert!(why.contains("patched/2"), "{why}");
 }
 
 /// `templated` asks `read("7")`, whose header `X-Item` is `{id}`: it derives no row, by name.
 /// The seed is the row a derivation without that refusal would hold, which sends the header
 /// unfilled.
-#[test]
-fn launch_seed_a_templated_header_row_is_refused() {
-    let seed = |set: &mut LaunchSet| {
-        let id = vec![Launch::Literal(Value::str("7"))];
-        let mut row = row_for(&plan_of(&probe()), "templated", id);
-        row.headers.insert(0, ("X-Item".into(), "{id}".into()));
-        set.rows.push(row);
-    };
-    refuses(&compare(&[probe()], resolve, seed), "templated", "/");
-    let (plan, source) = (plan_of(&probe()), probe().join("app.contract"));
+fn seed_a_templated_header_row_is_refused(walk: &Walk) {
+    let probe = walk.app("launch");
+    let id = vec![Launch::Literal(Value::str("7"))];
+    let mut row = row_for(&probe.plan, "templated", id);
+    row.headers.insert(0, ("X-Item".into(), "{id}".into()));
+    let seed = |set: &mut LaunchSet| set.rows.push(row.clone());
+    refuses(&compare([probe], resolve, seed), "templated", "/");
     let sent = ("X-Item".to_string(), "7".to_string());
-    let real = opened(&plan, &source, "/").unwrap();
-    assert!(real
-        .iter()
-        .any(|r| r.0 == "templated" && r.5.contains(&sent)));
+    let real = probe.at.iter().find(|(u, _)| u == "/").unwrap();
+    assert!((real.1.as_ref().unwrap().iter()).any(|r| r.0 == "templated" && r.5.contains(&sent)));
 }
 
-#[test]
-fn launch_seed_a_state_gated_row_is_refused() {
-    let seed = |set: &mut LaunchSet| {
-        set.rows = vec![row_for(&plan_of(&probe()), "stateGate", vec![])];
-    };
-    refuses(&compare(&[probe()], resolve, seed), "stateGate", "/");
+fn seed_a_state_gated_row_is_refused(walk: &Walk) {
+    let row = row_for(&walk.app("launch").plan, "stateGate", vec![]);
+    let seed = |set: &mut LaunchSet| set.rows = vec![row.clone()];
+    refuses(
+        &compare(walk.only(&["launch"]), resolve, seed),
+        "stateGate",
+        "/",
+    );
 }
 
 /// Each shape outside the admitted one derives no row and says why, from the compiler's
 /// own plan; the one it admits equals what `Open` asks.
-#[test]
-fn launch_refusals_are_named_and_the_admitted_row_is_asked() {
-    let set = LaunchSet::<String>::derive(&plan_of(&probe()));
+fn refusals_are_named_and_the_admitted_row_is_asked(walk: &Walk) {
+    let probe = walk.app("launch");
+    let set = LaunchSet::<String>::derive(&probe.plan);
     // `deep` doubles its term at each of its 20 applications of `twice` (8,388,598 nodes
     // unbounded). It is refused once its row passes 256 nodes, and the step that passes
     // copies at most one term already counted, so it builds under 513; the rest, a few.
@@ -414,10 +700,11 @@ fn launch_refusals_are_named_and_the_admitted_row_is_asked() {
             ("token", "reads a Forma token"),
             ("computed", "computed"),
             ("bad", "computed"),
+            ("tested", "an argument the launch URL does not name"),
             ("deep", "too large a term"),
         ]
     );
-    let table = compare(&[probe()], resolve, unchanged);
+    let table = compare([probe], resolve, unchanged);
     assert!(table.wrong.is_empty(), "{:#?}", table.wrong);
     // `Open` on the item route is refused, and nothing is compared there.
     let refused: Vec<_> = table
@@ -444,14 +731,13 @@ fn launch_refusals_are_named_and_the_admitted_row_is_asked() {
 
 /// The compiler writes `seven() != parseId("7")` as a number against a string, which the
 /// machine traps on, refusing `Open`; the reader derives no row for it.
-#[test]
-fn launch_an_equality_of_two_kinds_derives_no_row() {
-    let source = probe().join("kinds/app.contract");
-    let set = LaunchSet::<String>::derive(&contract::compile_path(&source).unwrap());
+fn an_equality_of_two_kinds_derives_no_row(walk: &Walk) {
+    let kinds = walk.app("kinds");
+    let set = LaunchSet::<String>::derive(&kinds.plan);
     let refused = [("kinds".to_string(), "compares values of different kinds")];
     assert_eq!((set.rows, set.refused), (vec![], refused.to_vec()));
-    let plan = contract::compile_path(&source).unwrap();
-    let why = opened(&plan, &source, "/").unwrap_err();
+    let at = kinds.at.iter().find(|(u, _)| u == "/").unwrap();
+    let why = at.1.as_ref().unwrap_err();
     assert!(
         why.contains("TypeMismatch") && why.contains("\"kinds\" gate"),
         "{why}"
@@ -557,15 +843,10 @@ fn launch_equality_admits_the_pairs_the_machine_compares() {
     assert!(why.ends_with("at /items/item: Some(false)"), "{why}");
 }
 
-fn names() -> PathBuf {
-    probe().join("names")
-}
-
 /// `same` asks unless the item's id is its route's name: at `/items/item` `Open` skips it, and
 /// so does its row. The seed is the row with that comparison folded to true.
-#[test]
-fn launch_a_parameter_equal_to_the_route_name_is_skipped() {
-    let table = compare(&[names()], resolve, unchanged);
+fn a_parameter_equal_to_the_route_name_is_skipped(walk: &Walk) {
+    let table = compare(walk.only(&["names"]), resolve, unchanged);
     assert!(
         table.wrong.is_empty() && table.missed.is_empty(),
         "{table:#?}"
@@ -576,23 +857,162 @@ fn launch_a_parameter_equal_to_the_route_name_is_skipped() {
         (Some((0, 0)), Some((1, 1)))
     );
     let seed = |set: &mut LaunchSet| set.rows[0].gate = Launch::Literal(Value::Bool(true));
-    refuses(&compare(&[names()], resolve, seed), "same", "/items/item");
+    let table = compare(walk.only(&["names"]), resolve, seed);
+    refuses(&table, "same", "/items/item");
 }
 
-#[test]
-fn launch_seed_a_duplicated_row_is_refused() {
+fn seed_a_duplicated_row_is_refused(walk: &Walk) {
     let seed = |set: &mut LaunchSet| {
         let list = set.rows.iter().find(|r| r.resource == "list").unwrap();
         set.rows.push(list.clone());
     };
-    refuses(&compare(&notes(), resolve, seed), "list", "/");
+    refuses(&compare(walk.only(&["notes"]), resolve, seed), "list", "/");
 }
 
-#[test]
-fn launch_seed_a_row_with_another_source_is_refused() {
+fn seed_a_row_with_another_source_is_refused(walk: &Walk) {
     let seed = |set: &mut LaunchSet| {
         let detail = set.rows.iter_mut().find(|r| r.resource == "detail");
         detail.unwrap().source = "allNotes".into();
     };
-    refuses(&compare(&notes(), resolve, seed), "detail", "/notes/7");
+    let table = compare(walk.only(&["notes"]), resolve, seed);
+    refuses(&table, "detail", "/notes/7");
+}
+
+/// The web's `requests` fixture: `first` asks `item(detail ? id : "")` and `second` asks
+/// `extra(id, searchParam(route, "q"))`, both when the route is `detail`.
+const REQUESTS: [&str; 1] = ["web:requests"];
+
+/// The arguments the web's `requests` fixture reads: a branch on the route name and a query
+/// parameter, each derived and equal to what `Open` asks.
+fn a_query_parameter_and_a_branch_argument_are_derived(walk: &Walk) {
+    let table = compare(walk.only(&REQUESTS), resolve, unchanged);
+    assert!(
+        table.wrong.is_empty() && table.missed.is_empty(),
+        "{table:#?}"
+    );
+    let line = |url: &str| table.lines.iter().find(|l| l.1 == url).map(|l| (l.2, l.3));
+    assert_eq!(line("/items/7?q=a%20b%26c"), Some((2, 2)));
+    let set = LaunchSet::<String>::derive(&walk.app(REQUESTS[0]).plan);
+    let second = set.rows.iter().find(|r| r.resource == "second").unwrap();
+    assert_eq!(second.args[1], ("query".into(), Launch::Query("q".into())));
+}
+
+fn seed_a_query_parameter_of_another_name_is_refused(walk: &Walk) {
+    let seed = |set: &mut LaunchSet| {
+        let second = set.rows.iter_mut().find(|r| r.resource == "second");
+        second.unwrap().args[1].1 = Launch::Query("other".into());
+    };
+    let table = compare(walk.only(&REQUESTS), resolve, seed);
+    refuses(&table, "second", "/items/7?q=blue");
+}
+
+fn seed_an_absent_parameter_read_as_undefined_is_refused(walk: &Walk) {
+    let seed: Resolver = |plan, row, url| match url.contains("q=") {
+        true => resolve(plan, row, url),
+        false => resolve(plan, row, &format!("{url}?q=undefined")),
+    };
+    let table = compare(walk.only(&REQUESTS), seed, unchanged);
+    refuses(&table, "second", "/items/7");
+    assert!(table.wrong.iter().any(|w| w.2 .4.ends_with("?q=undefined")));
+}
+
+fn seed_the_other_way_of_a_branch_is_refused(walk: &Walk) {
+    let seed = |set: &mut LaunchSet| {
+        let first = set.rows.iter_mut().find(|r| r.resource == "first").unwrap();
+        if let Launch::If(_, a, b) = &mut first.args[0].1 {
+            std::mem::swap(a, b);
+        }
+    };
+    let table = compare(walk.only(&REQUESTS), resolve, seed);
+    refuses(&table, "first", "/items/7");
+}
+
+/// `Open` refuses a query that names `q` twice; a resolver that took either value would send
+/// where `Open` asks nothing.
+fn seed_a_repeated_parameter_read_once_is_refused(walk: &Walk) {
+    let seeds: [Resolver; 2] = [
+        |plan, row, url| resolve(plan, row, &url.replace("q=a&q=b", "q=b")),
+        |plan, row, url| resolve(plan, row, &url.replace("q=a&q=b", "q=a")),
+    ];
+    for seed in seeds {
+        let table = compare(walk.only(&REQUESTS), seed, unchanged);
+        let why = holds(&table, (0, 0, 0)).expect_err("the seed is refused");
+        assert!(
+            why.starts_with("derived where Open refuses the query"),
+            "{why}"
+        );
+        assert!(why.contains("/items/7?q=a&q=b"), "{why}");
+    }
+}
+
+fn seed_a_query_value_encoded_twice_is_refused(walk: &Walk) {
+    let seed: Resolver = |plan, row, url| {
+        let mut request = resolve(plan, row, url)?;
+        request.url = request.url.replace('%', "%25");
+        Some(request)
+    };
+    let table = compare(walk.only(&REQUESTS), seed, unchanged);
+    refuses(&table, "second", "/items/7?q=a%20b%26c");
+}
+
+/// `route-gate` asks `answer` when the route is `detail` and `q` is not `mute`; the seed
+/// reads the gate's parameter by another name.
+fn seed_a_gate_on_a_query_parameter_of_another_name_is_refused(walk: &Walk) {
+    let seed = |set: &mut LaunchSet| {
+        fn rename(t: &mut Launch) {
+            match t {
+                Launch::Query(q) => *q = "other".into(),
+                Launch::Eq(a, b) => [a, b].into_iter().for_each(|t| rename(t)),
+                Launch::Not(a) => rename(a),
+                Launch::If(c, a, b) => [c, a, b].into_iter().for_each(|t| rename(t)),
+                _ => {}
+            }
+        }
+        rename(&mut set.rows[0].gate);
+    };
+    let table = compare(walk.only(&["web:route-gate"]), resolve, seed);
+    refuses(&table, "answer", "/items/7?q=mute");
+}
+
+/// The seed is the derivation before this reader: a row whose argument is a branch is refused
+/// as an argument the launch URL does not name. Its misses fall on the [`AGREED`] apps `named`.
+fn branch_refused_again(walk: &Walk, named: &[&str]) {
+    let seed = |set: &mut LaunchSet| {
+        let branch = |r: &LaunchRow| r.args.iter().any(|a| matches!(a.1, Launch::If(..)));
+        let (refused, kept) = set.rows.drain(..).partition(branch);
+        set.rows = kept;
+        let why = "an argument the launch URL does not name";
+        let refused: Vec<LaunchRow> = refused;
+        set.refused
+            .extend(refused.into_iter().map(|r| (r.resource, why)));
+    };
+    let agreed = walk.apps.iter().filter(|a| AGREED.contains(&&*a.name));
+    let table = compare(agreed, resolve, seed);
+    let why = holds(&table, (0, 0, 0)).expect_err("the seed is refused");
+    assert!(why.starts_with("misses"), "{why}");
+    for app in named {
+        assert!(why.contains(&format!("\"{app}\"")), "{app}: {why}");
+    }
+}
+
+fn seed_a_branch_argument_refused_again_is_refused(walk: &Walk) {
+    branch_refused_again(walk, &["navigation-forms", "web:requests"]);
+}
+
+/// The seed is an `Open` that took a query name the plan does not declare: `notes` at
+/// `/?q=blue`, read as the requests it makes at `/`.
+fn seed_an_undeclared_query_taken_is_refused(walk: &Walk) {
+    let notes = walk.app("notes");
+    let at_root = notes.at.iter().find(|(u, _)| u == "/").unwrap().1.clone();
+    let at = (notes.at.iter())
+        .map(|(url, real)| match url.as_str() {
+            "/?q=blue" => (url.clone(), at_root.clone()),
+            _ => (url.clone(), real.clone()),
+        })
+        .collect();
+    let (name, plan) = (notes.name.clone(), notes.plan.clone());
+    let seeded = Opened { name, plan, at };
+    let why = holds(&compare([&seeded], resolve, unchanged), (0, 0, 0)).unwrap_err();
+    assert!(why.starts_with("Open took an undeclared query"), "{why}");
+    assert!(why.contains("/?q=blue"), "{why}");
 }

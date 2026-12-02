@@ -377,6 +377,47 @@ fn flat_gated(n: usize) -> Plan {
     b.finish().unwrap()
 }
 
+/// [`flat_gated`], each resource gated on a query parameter, `searchParam(top(nav), "q") !=
+/// "mute"`, and asking with a branch on the route name between a path and a query parameter.
+fn flat_queried(n: usize) -> Plan {
+    let mut b = PlanBuilder::new(0, 1);
+    let string = b.primitive(TypeKind::String);
+    let unit = b.constant(&Value::Unit);
+    let router = b.record("Router", &[("tab", string)]);
+    let nav = b.slot("nav", router, unit);
+    b.set_router(nav);
+    b.route("note", "/notes/:id", None, false, false);
+    let (note, q, mute) = (b.str("note"), b.str("q"), b.str("mute"));
+    for i in 0..n {
+        let name = format!("q{i}");
+        let source = b.source(&name, &[string], string);
+        let (url, origin) = (format!("https://x.example/{i}/{{id}}"), "https://x.example");
+        b.fetch(source, "GET", &url, origin, &["id"], &[], "", "", "");
+        let mut a = Asm::new();
+        let (no, end) = (a.label(), a.label());
+        a.load_slot(nav).call(Stdlib::Top).field(1).str(note);
+        a.simple(Opcode::Eq).jump_if_false(no);
+        a.load_slot(nav).call(Stdlib::Top).field(4).field(0);
+        a.jump(end).place(no);
+        a.load_slot(nav)
+            .call(Stdlib::Top)
+            .str(q)
+            .call(Stdlib::SearchParam);
+        a.place(end);
+        let arg = b.code(a);
+        let r = b.resource(&name, &name, &[arg], string, None);
+        let mut a = Asm::new();
+        a.load_slot(nav)
+            .call(Stdlib::Top)
+            .str(q)
+            .call(Stdlib::SearchParam);
+        a.str(mute).simple(Opcode::Ne);
+        let gate = b.code(a);
+        b.set_resource_gate(r, gate);
+    }
+    b.finish().unwrap()
+}
+
 /// `n` root resources over one source that declares `n` static headers.
 fn shared(n: usize) -> Plan {
     let mut b = PlanBuilder::new(0, 1);
@@ -445,12 +486,13 @@ fn unindexed(seed: [bool; 3]) -> impl Fn(&Plan) -> Set {
 
 #[test]
 fn deriving_is_within_its_law_and_each_unindexed_seed_is_refused() {
-    // Each selection: gated on the route with a parameter argument; ungated with none on a
-    // plan with no router; one source asked by every resource; string arguments and tokens.
-    for plan in [flat_gated, flat, shared, tokened] {
+    // Each selection: gated on the route with a parameter argument; gated on a query
+    // parameter with a branch argument; ungated with none on a plan with no router; one
+    // source asked by every resource; string arguments and tokens.
+    for plan in [flat_gated, flat_queried, flat, shared, tokened] {
         lawful(Set::derive, plan).unwrap();
     }
-    for plan in [flat_gated, flat, tokened] {
+    for plan in [flat_gated, flat_queried, flat, tokened] {
         linear(plan).unwrap();
     }
     // Each seed is refused on its own count, and on no other.
@@ -591,4 +633,85 @@ fn a_set_over_its_cap_stops_at_the_ninth_row() {
         .filter(|(_, why)| *why == "over the launch set's cap");
     assert_eq!((set.rows.len(), over.count()), (0, 1024));
     assert_eq!(set.visits[6], LAUNCH_ROWS as u32, "{:?}", set.visits);
+}
+
+/// A query parameter in a gate and a branch on the route name in an argument derive a row,
+/// each term as the launch URL decides it.
+#[test]
+fn a_query_parameter_and_a_branch_argument_derive_a_row() {
+    let set = Set::derive(&flat_queried(1));
+    holds(&set, &["q0"], &[]).unwrap();
+    let eq = |a, b| Box::new(Launch::Eq(Box::new(a), Box::new(b)));
+    let query = || Launch::Query("q".into());
+    assert_eq!(set.rows[0].gate, Launch::Not(eq(query(), text("mute"))));
+    let way = Launch::If(
+        eq(Launch::RouteName, text("note")),
+        Box::new(Launch::Param(0)),
+        Box::new(query()),
+    );
+    assert_eq!(set.rows[0].args, [("id".to_string(), way)]);
+}
+
+/// A plan whose one root `GET` asks `s(x)` with the code `arg` writes, given the router slot.
+fn asked(arg: impl FnOnce(&mut Asm, &mut PlanBuilder, SlotsId)) -> Plan {
+    let mut b = PlanBuilder::new(0, 1);
+    let string = b.primitive(TypeKind::String);
+    let unit = b.constant(&Value::Unit);
+    let router = b.record("Router", &[("tab", string)]);
+    let nav = b.slot("nav", router, unit);
+    b.set_router(nav);
+    b.route("item", "/items/:id", None, false, false);
+    let mut a = Asm::new();
+    arg(&mut a, &mut b, nav);
+    let arg = b.code(a);
+    let source = b.source("s", &[string], string);
+    let (url, origin) = ("https://x.example/{x}", "https://x.example");
+    b.fetch(source, "GET", url, origin, &["x"], &[], "", "", "");
+    b.resource("r", "s", &[arg], string, None);
+    b.finish().unwrap()
+}
+
+/// A query parameter named by anything but a literal, or read from anything but the top
+/// entry, and a branch whose ways are of two kinds derive no row, by name. Each seed is the
+/// row a derivation without that refusal would hold.
+#[test]
+fn a_query_read_otherwise_and_a_branch_of_two_kinds_derive_no_row() {
+    let unnamed = asked(|a, _, nav| {
+        a.load_slot(nav).call(Stdlib::Top);
+        a.load_slot(nav).call(Stdlib::Top).field(1);
+        a.call(Stdlib::SearchParam);
+    });
+    let off_entry = asked(|a, b, _| {
+        let (x, q) = (b.str("x"), b.str("q"));
+        a.str(x).str(q).call(Stdlib::SearchParam);
+    });
+    let kinds = asked(|a, b, nav| {
+        let item = b.str("item");
+        let (no, end) = (a.label(), a.label());
+        a.load_slot(nav).call(Stdlib::Top).field(1).str(item);
+        a.simple(Opcode::Eq)
+            .jump_if_false(no)
+            .number(7.0)
+            .jump(end)
+            .place(no);
+        a.load_slot(nav)
+            .call(Stdlib::Top)
+            .field(4)
+            .field(0)
+            .place(end);
+    });
+    let named = "a query parameter not named by a literal";
+    let two = "a branch whose ways are of two kinds";
+    for (plan, why, seed) in [
+        (unnamed, named, Launch::Query("item".into())),
+        (off_entry, named, Launch::Query("q".into())),
+        (kinds, two, Launch::Param(0)),
+    ] {
+        let mut set = Set::derive(&plan);
+        holds(&set, &[], &[("r", why)]).unwrap();
+        let mut row = Set::derive(&flat_queried(1)).rows.remove(0);
+        (row.resource, row.args[0].1) = ("r".into(), seed);
+        set.rows.push(row);
+        assert!(holds(&set, &[], &[("r", why)]).is_err());
+    }
 }

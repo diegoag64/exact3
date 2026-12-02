@@ -1,18 +1,18 @@
 //! A launch row resolved at a launch URL (LLP 1162.000 D3): the request `Open` makes there,
 //! or nothing. The URL is matched as `open` matches it (`exact_location::canonical`, then the
-//! router's launch, which opens `/` for a location it refuses), and the template is filled as
-//! the runner fills a declared request's. Every function is `#[inline]`, so a product that
-//! resolves no row compiles none of it.
+//! router's launch, which opens `/` for a location it refuses), its entry's query is read as
+//! `searchParam` reads it, and the template is filled as the runner fills a declared request's.
+//! Every function is `#[inline]`, so a product that resolves no row compiles none of it.
 use crate::Request;
 use exact_plan::launch_set::{Launch, LaunchRow};
 use exact_plan::{Plan, Value};
-use exact_route::{Route, Router, Table};
+use exact_route::{Entry, Route, Router, Table};
 
 /// The request `row` makes when `plan` opens `url`, or `None` when `Open` there would not.
 #[inline]
 pub fn resolve(plan: &Plan, row: &LaunchRow, url: &str) -> Option<Request> {
-    let (name, params) = top(plan, url)?;
-    let value = |t| eval(t, &name, &params);
+    let (entry, params) = top(plan, url)?;
+    let value = |t| eval(t, entry.as_ref(), &params);
     if value(&row.gate)? != Value::Bool(true) {
         return None;
     }
@@ -54,11 +54,12 @@ pub fn resolve(plan: &Plan, row: &LaunchRow, url: &str) -> Option<Request> {
     })
 }
 
-/// The top route entry's name and parameter record when `plan` opens `url`.
+/// The top route entry and its parameter record when `plan` opens `url`; a plan with no
+/// router has neither, and no term reads them.
 #[inline]
-fn top(plan: &Plan, url: &str) -> Option<(String, Vec<String>)> {
+fn top(plan: &Plan, url: &str) -> Option<(Option<Entry>, Vec<String>)> {
     if plan.router.is_none() {
-        return (url == "/").then(|| (String::new(), Vec::new()));
+        return (url == "/").then(|| (None, Vec::new()));
     }
     let declared: Vec<_> = (plan.routes.iter())
         .map(|r| exact_location::Declared {
@@ -89,22 +90,23 @@ fn top(plan: &Plan, url: &str) -> Option<(String, Vec<String>)> {
     let params = names
         .iter()
         .map(|n| entry.params.get(n).cloned().unwrap_or_default());
-    Some((entry.name.clone(), params.collect()))
+    Some((Some(entry.clone()), params.collect()))
 }
 
-/// What `t` is at a top entry named `name` with the parameter record `params`.
+/// What `t` is at the top entry `entry` with the parameter record `params`.
 #[inline]
-fn eval(t: &Launch, name: &str, params: &[String]) -> Option<Value> {
-    let bool = |t| match eval(t, name, params)? {
+fn eval(t: &Launch, entry: Option<&Entry>, params: &[String]) -> Option<Value> {
+    let bool = |t| match eval(t, entry, params)? {
         Value::Bool(b) => Some(b),
         _ => None,
     };
     Some(match t {
         Launch::Literal(v) => v.clone(),
-        Launch::RouteName => Value::str(name),
+        Launch::RouteName => Value::str(&entry?.name),
         Launch::Param(k) => Value::str(params.get(usize::from(*k))?),
-        Launch::Eq(a, b) => Value::Bool(eval(a, name, params)? == eval(b, name, params)?),
+        Launch::Query(q) => Value::str(&exact_route::search_param(entry?, q)),
+        Launch::Eq(a, b) => Value::Bool(eval(a, entry, params)? == eval(b, entry, params)?),
         Launch::Not(a) => Value::Bool(!bool(a)?),
-        Launch::If(c, a, b) => eval(if bool(c)? { a } else { b }, name, params)?,
+        Launch::If(c, a, b) => eval(if bool(c)? { a } else { b }, entry, params)?,
     })
 }

@@ -9,8 +9,8 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-/// What a launch URL decides: a literal, the top route entry's name or one of its path
-/// parameters, or a test over those.
+/// What a launch URL decides: a literal, the top route entry's name, one of its path or
+/// query parameters, or a test over those.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Launch<V = Value> {
     /// A literal.
@@ -20,6 +20,8 @@ pub enum Launch<V = Value> {
     /// The top entry's path parameter at this place of the route table's parameter record
     /// (`exact_route::Table::param_names`); unbound, it is empty.
     Param(u16),
+    /// The top entry's query parameter of this name, as `searchParam` reads it.
+    Query(String),
     /// Whether the two are equal.
     Eq(Box<Launch<V>>, Box<Launch<V>>),
     /// The negation of a boolean.
@@ -45,8 +47,8 @@ pub struct LaunchRow<S = String> {
     pub headers: Vec<(S, S)>,
     /// A boolean over the launch URL; true for a resource with no `when`.
     pub gate: Launch,
-    /// Each source parameter's name and its argument: a literal, the route name or a path
-    /// parameter.
+    /// Each source parameter's name and its argument: a literal, the route name, a path or
+    /// query parameter, or a branch on the URL between two of one kind.
     pub args: Vec<(S, Launch)>,
 }
 
@@ -248,14 +250,18 @@ fn read<'p, L: Lookup<'p>>(
     let args = (r.args.iter())
         .map(|a| read(plan.arg(a).expr))
         .collect::<Result<Vec<_>, _>>()?;
-    match (
-        &gate,
-        args.iter()
-            .all(|a| matches!(a, Launch::Literal(_) | Launch::RouteName | Launch::Param(_))),
-    ) {
-        (Launch::Literal(Value::Bool(false)), _) => Err("never asked at launch"),
-        (_, false) => Err("an argument the launch URL does not name"),
-        _ => Ok((gate, args)),
+    // An argument names a value, or chooses between two of one kind.
+    fn named(a: &Launch) -> Result<(), &'static str> {
+        match a {
+            Launch::If(..) if kind(a).is_none() => Err("a branch whose ways are of two kinds"),
+            Launch::If(_, a, b) => named(a).and(named(b)),
+            Launch::Eq(..) | Launch::Not(_) => Err("an argument the launch URL does not name"),
+            _ => Ok(()),
+        }
+    }
+    match gate {
+        Launch::Literal(Value::Bool(false)) => Err("never asked at launch"),
+        _ => args.iter().try_for_each(named).map(|_| (gate, args)),
     }
 }
 
@@ -310,6 +316,15 @@ fn body<'p, L: Lookup<'p>>(
             }
             (O::Call, _) => match (Stdlib::from_wire(n as u8), stack.pop()) {
                 (Some(Stdlib::Top), Some(Abs::Router)) => Abs::Entry,
+                (Some(Stdlib::SearchParam), Some(Abs::Term(Launch::Literal(q)))) => {
+                    match (stack.pop(), q.as_str()) {
+                        (Some(Abs::Entry), Some(q)) => Abs::Term(Launch::Query(q.into())),
+                        _ => return Err("a query parameter not named by a literal"),
+                    }
+                }
+                (Some(Stdlib::SearchParam), _) => {
+                    return Err("a query parameter not named by a literal")
+                }
                 (Some(Stdlib::PerformanceNow | Stdlib::FormatTime | Stdlib::FormatDate), _) => {
                     return Err("reads the clock")
                 }
@@ -429,7 +444,7 @@ fn kind(t: &Launch) -> Option<u8> {
         Launch::Literal(Value::Number(_)) => Some(0),
         Launch::Literal(Value::Bool(_)) | Launch::Eq(..) | Launch::Not(_) => Some(1),
         Launch::Literal(v) => v.as_str().map(|_| 2),
-        Launch::RouteName | Launch::Param(_) => Some(2),
+        Launch::RouteName | Launch::Param(_) | Launch::Query(_) => Some(2),
         Launch::If(_, a, b) => kind(a).filter(|k| kind(b) == Some(*k)),
     }
 }

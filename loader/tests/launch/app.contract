@@ -59,6 +59,9 @@ source shout(t: string) as shape Item
 source inked(t: string) as shape Item
   url "https://x.example/inked/{t}"
 
+source flagged(b: bool) as shape Item
+  url "https://x.example/flagged/{b}"
+
 fn twice(x: bool): bool = x == x
 
 component App
@@ -78,6 +81,7 @@ component App
   resource token = inked("note.ink") as shape Item else empty()
   resource computed = shout(`${top(nav).params.id}!`) as shape Item else empty()
   resource bad = halved(1 / (top(nav).name == "item" ? 0 : 1)) as shape Item else empty()
+  resource tested = flagged(top(nav).name == "item") as shape Item else empty()
   resource deep = doubled() when twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(twice(top(nav).name == "home")))))))))))))))))))) as shape Item else empty()
   view
     text "probe"

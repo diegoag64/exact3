@@ -1208,3 +1208,4 @@
 {"command":"cargo test -p exact-apple-origin","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-mount","seconds":0.135,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -j 4 --manifest-path game/Cargo.toml -p exact-game-mount --test mutations -- --ignored","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test -p exact-loader --test launch -- --ignored --nocapture","seconds":4.72,"build_seconds":0.0,"evidence":"apportioned"}

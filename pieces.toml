@@ -1541,6 +1541,7 @@ grow = [
   [45, "Keep a reply that arrives while the session is suspended, without offering it, remember it once, and deliver held replies first and once after it resumes."],
   [6, "Translate absolute loader cursors around refusals and forward retention to the engine."],
   [43, "Resolve a launch row at a launch URL to the request Open makes there (LLP 1162.000 D3); the resolver is 99 lines, the rest from the row's slack."],
+  [1, "A launch row's query parameter is read from the entry the router opens, as searchParam reads it (LLP 1162.000 D3)."],
 ]
 
 [[piece]]
