@@ -100,16 +100,21 @@ function observe() {
   globalThis.probe = {
     by, press, faults, errors, snapshot,
     onCountWrite(change) {
-      const node = by('count').firstChild;
-      const {get, set} = Object.getOwnPropertyDescriptor(CharacterData.prototype, 'data');
-      Object.defineProperty(node, 'data', {
-        configurable: true, get,
-        set(value) {
-          delete node.data;
-          change();
-          set.call(node, value);
-        },
-      });
+      // The binding graph's patcher writes the text node's data; the plain patcher, the element's textContent.
+      const count = by('count');
+      const hooks = [[count.firstChild, CharacterData.prototype, 'data'], [count, Node.prototype, 'textContent']];
+      const unhook = () => { for (const [target, , key] of hooks) delete target[key]; };
+      for (const [target, proto, key] of hooks) {
+        const {get, set} = Object.getOwnPropertyDescriptor(proto, key);
+        Object.defineProperty(target, key, {
+          configurable: true, get,
+          set(value) {
+            unhook();
+            change();
+            set.call(target, value);
+          },
+        });
+      }
     },
     remember() {
       field = by('draft'); pane = by('pane');
