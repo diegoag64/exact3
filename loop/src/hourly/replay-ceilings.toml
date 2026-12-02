@@ -238,6 +238,7 @@ grow = [
   [1, "The dense tick's instruction bound builds in the shared build directory."],
   [1, "The physics swept-traces row, which ran three harnesses in two commands, is three rows of one harness each, and each builds in the shared game build directory."],
   [-96, "Plain tests with tracked workspace manifests leave 257 shared build writers in the macOS replay."],
+  [1, "The phone instrument's hostless tests are a script row; it builds nothing, and a script row is counted as a writer."],
 ]
 
 [measured_seconds]
