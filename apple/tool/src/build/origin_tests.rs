@@ -1,0 +1,330 @@
+use super::*;
+use exact_plan::collection::{Admission, CollectionPlan};
+
+const OPTIONS: Options = Options {
+    simulator: true,
+    development: false,
+    reference: false,
+};
+
+const STORE_LINK: &str =
+    "Apple admits the origin collection `notes`. This build cannot yet link the store that starts it.";
+
+const ORIGIN: &str = r#"shape Note
+  id: string
+  title: string
+collection notes: Note key id origin
+  order (id)
+component App
+  view
+    column
+      list virtualized=true height=384 estimated-item-height=48
+        for n in notes
+          row height=48
+            text n.title
+"#;
+
+const SERVED: &str = r#"shape Product
+  id: number
+  title: string
+source products() as shape Product[]
+  url "https://products.example/items"
+collection items: Product key id from products()
+  order (id)
+component App
+  view
+    list virtualized=true height=384 estimated-item-height=48
+      for item in items
+        row height=48
+          text item.title
+"#;
+
+struct App(PathBuf);
+
+impl App {
+    fn new(name: &str, text: &str) -> Self {
+        let target = std::env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into());
+        Self::in_directory(&root().join(target), name, text)
+    }
+
+    fn in_directory(parent: &Path, name: &str, text: &str) -> Self {
+        fs::create_dir_all(parent).unwrap();
+        let dir = parent.join(format!("origin-test-{name}-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        fs::write(dir.join("app.contract"), text).unwrap();
+        Self(dir)
+    }
+
+    fn source(&self) -> PathBuf {
+        self.0.join("app.contract")
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+fn refuse(error: Failure, path: &Path, (line, column): (usize, usize), expected: &str) {
+    assert_eq!(
+        error.to_string(),
+        format!("{}:{line}:{column}: {expected}", path.display())
+    );
+    let Failure::Findings(findings) = error else {
+        panic!("{error}");
+    };
+    let [finding] = findings.as_slice() else {
+        panic!("{findings:?}");
+    };
+    assert_eq!(finding.message, expected);
+    let range = finding.range.as_ref().unwrap();
+    assert_eq!(Path::new(&range.file), path);
+    assert_eq!((range.line, range.column), (line, column));
+    let text = fs::read_to_string(path).unwrap();
+    assert_eq!(&text[range.start..range.end], "collection");
+}
+
+fn no_catalogue(_: bool) -> Result<PathBuf> {
+    panic!("a refused publication must not prepare a catalogue");
+}
+
+fn refuse_publication(source: &Path, declaration: &Path, at: (usize, usize), expected: &str) {
+    for development in [false, true] {
+        let options = Options {
+            development,
+            ..OPTIONS
+        };
+        let error = build_preparing(options, source, no_catalogue).unwrap_err();
+        refuse(error, declaration, at, expected);
+    }
+}
+
+#[test]
+fn notebook_admits_its_origin_envelope_for_apple_selection() {
+    let app = root().join("apps/notebook");
+    let source = app.join("app.contract");
+    refuse_publication(&source, &source, (10, 1), STORE_LINK);
+    let error = build_app(OPTIONS, "notebook").unwrap_err();
+    assert_eq!(error.class(), exact_diag::Class::Finding);
+    refuse(error, &source, (10, 1), STORE_LINK);
+    let contract::PortCompiled::Collection(compiled) =
+        contract::compile_path_ported(&source).unwrap()
+    else {
+        panic!("Notebook must select a collection envelope");
+    };
+    let selected = origin::Origin::select(
+        &source,
+        origin::Target::Standalone(&app, false),
+        compiled,
+        origin::declaration_range,
+    )
+    .unwrap();
+    assert_eq!(selected.app_id, contract::Manifest::read(&app).unwrap().id);
+    assert_eq!(selected.declaration, "notes");
+    let decoded = CollectionPlan::decode(&selected.envelope, Admission::Open).unwrap();
+    assert_eq!(decoded.declaration().name, selected.declaration);
+    assert_eq!(decoded.plan().app_id, selected.app_id);
+}
+
+#[test]
+fn an_origin_fixture_creates_its_missing_build_directory() {
+    let parent = App::new("fixture-parent", "");
+    let build = parent.0.join("fresh/build");
+    assert!(!build.exists());
+    let app = App::in_directory(&build, "fixture", ORIGIN);
+    assert_eq!(fs::read_to_string(app.source()).unwrap(), ORIGIN);
+}
+
+#[test]
+fn an_origin_refusal_keeps_its_sentence_when_the_location_compile_fails() {
+    let app = App::new("missing-location", ORIGIN);
+    let source = app.source();
+    let contract::PortCompiled::Collection(compiled) =
+        contract::compile_path_ported(&source).unwrap()
+    else {
+        panic!("the fixture must select a collection envelope");
+    };
+    let selected = origin::Origin::select(
+        &source,
+        origin::Target::Standalone(&app.0, false),
+        compiled,
+        |_, _| None,
+    )
+    .unwrap();
+    let error = selected.link_refusal(&source);
+    assert_eq!(
+        error.to_string(),
+        format!("{}: {STORE_LINK}", source.display())
+    );
+    let Failure::Findings(findings) = error else {
+        panic!("{error}");
+    };
+    assert_eq!(findings.len(), 1);
+    assert!(findings[0].range.is_none());
+}
+
+#[test]
+fn an_origin_refusal_prints_the_compilers_byte_column_after_a_bom() {
+    let (shape, declaration) = ORIGIN.split_at(ORIGIN.find("collection").unwrap());
+    let (collection, component) = declaration.split_at(declaration.find("component").unwrap());
+    let app = App::new(
+        "byte-column",
+        &format!("\u{feff}{collection}{shape}{component}"),
+    );
+    let source = app.source();
+    let Err(diagnostic) = contract::compile_path_mapped(&source) else {
+        panic!("the unported compiler must locate the collection");
+    };
+    assert_eq!(diagnostic.id, "lower-collection-port");
+    assert_eq!((diagnostic.span.line, diagnostic.span.col), (1, 4));
+    assert!(diagnostic
+        .to_string()
+        .starts_with(&format!("{}:1:4", source.display())));
+    refuse_publication(&source, &source, (1, 4), STORE_LINK);
+}
+
+#[test]
+fn a_collection_declaration_in_a_string_leaves_the_plan_ordinary() {
+    let app = App::new(
+        "literal",
+        "component App\n  view\n    text \"collection notes: Note key id origin\"\n",
+    );
+    let source = app.source();
+    let (ordinary, ordinary_map) = contract::compile_path_mapped(&source).unwrap();
+    let (selected, selected_map) = origin::compile(
+        &source,
+        origin::Target::Standalone(&app.0, false),
+        |error| error.to_string().into(),
+    )
+    .unwrap();
+    let bytes = ordinary.encode();
+    assert_eq!(selected.encode(), bytes);
+    assert_eq!(selected_map.json(&bytes), ordinary_map.json(&bytes));
+}
+
+#[test]
+fn a_served_collection_names_the_missing_apple_carrier() {
+    let app = App::new("served", SERVED);
+    let source = app.source();
+    refuse_publication(
+        &source,
+        &source,
+        (6, 1),
+        "Apple builds do not yet carry the served collection `items`.",
+    );
+}
+
+#[test]
+fn a_collection_refusal_points_to_its_imported_declaration() {
+    let app = App::new(
+        "imported",
+        "use App from \"./rows.contract\"\ncomponent Root\n  view\n    App()\n",
+    );
+    let declaration = app.0.join("rows.contract");
+    fs::write(&declaration, ORIGIN).unwrap();
+    refuse_publication(&app.source(), &declaration, (4, 1), STORE_LINK);
+}
+
+#[test]
+fn a_resident_app_source_refuses_its_collection_before_publication() {
+    let app = App::new("resident", ORIGIN);
+    let source = app.source();
+    let out = app.0.join("out");
+    let expected = "Apple's resident host does not yet carry the collection `notes`.";
+    refuse(
+        resident::Resident::preflight("origin", &app.0).unwrap_err(),
+        &source,
+        (4, 1),
+        expected,
+    );
+    let error = build_resident_from("origin", &out, &source).err().unwrap();
+    refuse(error, &source, (4, 1), expected);
+    assert!(!out.exists());
+}
+
+fn canvas_source() -> String {
+    ORIGIN.replace(
+        "    column\n",
+        "    column\n      canvas surface=rectangle(36, \"#d02020\") width=160 height=32\n",
+    )
+}
+
+#[test]
+fn a_canvas_control_without_a_data_crate_admits_its_origin_collection() {
+    let app = App::new("canvas-control", &canvas_source());
+    let source = app.source();
+    refuse_publication(&source, &source, (4, 1), STORE_LINK);
+}
+
+#[test]
+fn a_canvas_product_refuses_its_collection_before_drawing() {
+    let app = App::new("canvas", &canvas_source());
+    std::os::unix::fs::symlink(
+        root().join("apple/tool/tests/canvas/resident/data"),
+        app.0.join("data"),
+    )
+    .unwrap();
+    let source = app.source();
+    refuse_publication(
+        &source,
+        &source,
+        (4, 1),
+        "Apple Canvas products do not yet carry the collection `notes`.",
+    );
+}
+
+#[test]
+fn the_incremental_core_product_refuses_its_collection_before_linking() {
+    let app = App::new("core", ORIGIN);
+    let source = app.source();
+    for development in [false, true] {
+        let options = Options {
+            development,
+            ..OPTIONS
+        };
+        let error = app_product_at(
+            options,
+            ("origin", &source),
+            true,
+            false,
+            None,
+            BuildAction::LinkOwn(core_product::Own::Core),
+            None,
+        )
+        .unwrap_err();
+        refuse(
+            error,
+            &source,
+            (4, 1),
+            "The Apple incremental-core product does not yet carry the collection `notes`.",
+        );
+    }
+}
+
+#[test]
+fn the_compiler_refuses_a_second_collection_before_apple_selection() {
+    let app = App::new(
+        "multiple",
+        &ORIGIN.replace(
+            "component App",
+            "collection archived: Note key id origin\n  order (id)\ncomponent App",
+        ),
+    );
+    let source = app.source();
+    let Err(error) = contract::compile_path_ported(&source) else {
+        panic!("the compiler must refuse a second collection");
+    };
+    assert_eq!(error.id, "type-collection-count");
+    assert_eq!(error.file.as_deref(), Some(source.as_path()));
+    assert_eq!((error.span.line, error.span.col), (6, 1));
+    assert!(error.message.contains("`notes`") && error.message.contains("`archived`"));
+    let actual = build_preparing(OPTIONS, &source, no_catalogue)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        actual.contains("type-collection-count") && actual.contains("`archived`"),
+        "{actual}"
+    );
+}

@@ -28,8 +28,11 @@ impl Resident {
         }) {
             return Err("open ios: invalid app.id; repair ASCII labels in app.json".into());
         }
-        let (plan, map) =
-            contract::compile_path_mapped(&app.join("app.contract")).map_err(|e| e.to_string())?;
+        let (plan, map) = origin::compile(
+            &app.join("app.contract"),
+            origin::Target::Resident,
+            |error| error.to_string().into(),
+        )?;
         let mut admission = Admission::default();
         inspect(&plan, &map, app, app, &mut admission)?;
         let names = Self::app_sources(&plan.encode())?;

@@ -119,8 +119,16 @@ impl fmt::Display for Failure {
                 } else {
                     "; "
                 };
-                let messages: Vec<_> = findings.iter().map(|d| d.message.as_str()).collect();
-                f.write_str(&messages.join(separator))
+                for (index, diagnostic) in findings.iter().enumerate() {
+                    if index != 0 {
+                        f.write_str(separator)?;
+                    }
+                    if let Some(range) = &diagnostic.range {
+                        write!(f, "{}:{}:{}: ", range.file, range.line, range.column)?;
+                    }
+                    f.write_str(&diagnostic.message)?;
+                }
+                Ok(())
             }
         }
     }

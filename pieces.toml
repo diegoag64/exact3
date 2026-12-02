@@ -680,6 +680,7 @@ grow = [
   [186, "Keep each UIKit completion's capture and owner, read its own verdict, and let other fields settle while its edit waits."],
   [104, "Reduce the Apple build keys to relevant workspace inputs, key reached package membership, and keep archives with raw root manifest reads local."],
   [25, "Keep empty UIKit scroll surfaces available for panning while giving overlapping scene controls the hit."],
+  [187, "The Apple build admits one origin collection from the typed compile result and refuses by name, at the declaration, what it cannot yet link or carry; an app without a collection builds as before."],
 ]
 # +21 buys shared Swift source/debug/object remapping and a strict generated-path ledger; Rust catalogue paths use the release wrapper.
 # +318 buys the accessibility presenter, linked only by use: Accessibility.swift and its

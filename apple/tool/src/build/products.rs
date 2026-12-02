@@ -1,0 +1,67 @@
+use super::*;
+
+/// The archive is prebuilt separately. This operation runs only the compiler and SDK tools.
+pub fn build(options: Options) -> Result<Product> {
+    build_app(options, "hello")
+}
+
+pub fn build_app(options: Options, app: &str) -> Result<Product> {
+    build_app_from(
+        options,
+        app,
+        &root().join(format!("apps/{app}/app.contract")),
+    )
+}
+
+pub fn build_resident(session: &str, out: &Path) -> Result<resident::Publication> {
+    build_resident_from(session, out, &root().join("apps/notes/app.contract"))
+}
+pub fn build_resident_from(
+    session: &str,
+    out: &Path,
+    source: &Path,
+) -> Result<resident::Publication> {
+    prebuilt::stamp(session, out, source)
+}
+
+/// Build an app source and the manifest beside it with the same selected archives.
+pub fn build_app_from(options: Options, app: &str, source: &Path) -> Result<Product> {
+    app_product_at(
+        options,
+        (app, source),
+        true,
+        false,
+        None,
+        BuildAction::Link,
+        None,
+    )
+}
+#[doc(hidden)]
+pub fn build_image_field_probe(options: Options, app: &str, source: &Path) -> Result<Product> {
+    app_product_at(
+        options,
+        (app, source),
+        true,
+        false,
+        None,
+        BuildAction::LinkImageFieldProbe,
+        None,
+    )
+}
+#[doc(hidden)]
+pub fn product_directory(name: &str) -> PathBuf {
+    let shared = format!("target/skelios/{name}");
+    let declared = std::env::var("EXACT_HOURLY_SHARED_PRODUCTS")
+        .is_ok_and(|names| names.split_whitespace().any(|path| path == shared));
+    if let Some(private) = std::env::var_os("EXACT_HOURLY_PRODUCTS").filter(|_| !declared) {
+        return PathBuf::from(private).join(name);
+    }
+    root().join(shared)
+}
+
+/// Compile the selected Swift and C sources with the target SDK, without linking an app.
+pub fn compile_app(options: Options, app: &str) -> Result<()> {
+    let source = root().join(format!("apps/{app}/app.contract"));
+    let action = BuildAction::Compile;
+    build_at(options, (app, &source), true, false, None, action, None).map(drop)
+}

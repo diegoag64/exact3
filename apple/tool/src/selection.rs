@@ -24,6 +24,17 @@ pub(crate) struct CanvasSelection {
     pub single_refusal: Option<String>,
 }
 
+pub(crate) fn app_canvas(
+    plan: &exact_plan::Plan,
+    app: &std::path::Path,
+    compile_only: bool,
+) -> Result<Vec<String>> {
+    if compile_only || !app.join("data/Cargo.toml").is_file() {
+        return Ok(Vec::new());
+    }
+    canvas(plan, app)
+}
+
 pub(crate) fn canvas(plan: &exact_plan::Plan, app: &std::path::Path) -> Result<Vec<String>> {
     let selected = canvas_selection(plan, app, false)?;
     if selected.refusals.is_empty() {

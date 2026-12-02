@@ -139,18 +139,6 @@ fn archive_recipes(simulator: bool) -> Vec<Vec<String>> {
     recipes
 }
 
-/// The archive is prebuilt separately. This operation runs only the compiler and SDK tools.
-pub fn build(options: Options) -> Result<Product> {
-    build_app(options, "hello")
-}
-
-pub fn build_app(options: Options, app: &str) -> Result<Product> {
-    build_app_from(
-        options,
-        app,
-        &root().join(format!("apps/{app}/app.contract")),
-    )
-}
 mod canvas;
 pub use canvas::typecheck_caltrain_canvas_inputs;
 mod captured_inputs;
@@ -158,6 +146,12 @@ mod catalogue;
 mod core_product;
 pub use core_product::{build_core, build_core_seed};
 mod images;
+mod origin;
+mod products;
+pub use products::{
+    build, build_app, build_app_from, build_image_field_probe, build_resident, build_resident_from,
+    compile_app, product_directory,
+};
 mod paths;
 use paths::{list_fixtures, source_paths};
 pub mod prebuilt;
@@ -169,16 +163,6 @@ pub use publication::outcome;
 use publication::{directory_bytes, launch_link, plist};
 pub mod resident;
 mod vectors;
-pub fn build_resident(session: &str, out: &Path) -> Result<resident::Publication> {
-    build_resident_from(session, out, &root().join("apps/notes/app.contract"))
-}
-pub fn build_resident_from(
-    session: &str,
-    out: &Path,
-    source: &Path,
-) -> Result<resident::Publication> {
-    prebuilt::stamp(session, out, source)
-}
 fn app_product(options: Options, app: &str, transport: bool, unused: bool) -> Result<Product> {
     let source = root().join(format!("apps/{app}/app.contract"));
     let action = BuildAction::Link;
@@ -191,40 +175,6 @@ fn app_product(options: Options, app: &str, transport: bool, unused: bool) -> Re
         action,
         None,
     )
-}
-/// Build an app source and the manifest beside it with the same selected archives.
-pub fn build_app_from(options: Options, app: &str, source: &Path) -> Result<Product> {
-    app_product_at(
-        options,
-        (app, source),
-        true,
-        false,
-        None,
-        BuildAction::Link,
-        None,
-    )
-}
-#[doc(hidden)]
-pub fn build_image_field_probe(options: Options, app: &str, source: &Path) -> Result<Product> {
-    app_product_at(
-        options,
-        (app, source),
-        true,
-        false,
-        None,
-        BuildAction::LinkImageFieldProbe,
-        None,
-    )
-}
-#[doc(hidden)]
-pub fn product_directory(name: &str) -> PathBuf {
-    let shared = format!("target/skelios/{name}");
-    let declared = std::env::var("EXACT_HOURLY_SHARED_PRODUCTS")
-        .is_ok_and(|names| names.split_whitespace().any(|path| path == shared));
-    if let Some(private) = std::env::var_os("EXACT_HOURLY_PRODUCTS").filter(|_| !declared) {
-        return PathBuf::from(private).join(name);
-    }
-    root().join(shared)
 }
 const SWIFT_OPTIMIZATION: &str = "-Osize";
 const SWIFT_FRAMEWORKS: &[&str] = &[
@@ -283,13 +233,6 @@ fn app_product_at(
     .ok_or_else(|| "product build ended before linking".into())
 }
 
-/// Compile the selected Swift and C sources with the target SDK, without linking an app.
-pub fn compile_app(options: Options, app: &str) -> Result<()> {
-    let source = root().join(format!("apps/{app}/app.contract"));
-    let action = BuildAction::Compile;
-    build_at(options, (app, &source), true, false, None, action, None).map(drop)
-}
-
 fn build_at(
     options: Options,
     (app, source): (&str, &Path),
@@ -324,8 +267,14 @@ fn build_at(
     } else {
         let tool = "exact-apple-tool";
         let fix = ["cargo", "run", "-p", tool, "--", "build", platform];
-        let compiled = contract::compile_path_mapped(source)
-            .map_err(|e| Failure::finding(format!("app compilation refused: {e:?}"), &fix))?;
+        let target = match action {
+            _ if resident.is_some() => origin::Target::Resident,
+            BuildAction::LinkOwn(core_product::Own::Core) => origin::Target::Core,
+            _ => origin::Target::Standalone(app_dir, compile_only),
+        };
+        let compiled = origin::compile(source, target, |e| {
+            Failure::finding(format!("app compilation refused: {e:?}"), &fix)
+        })?;
         let bytes = compiled.0.encode();
         if !development {
             let sources = Interim::app_sources(&bytes)?;
@@ -351,8 +300,8 @@ fn build_at(
             }
         }
         // Before the kind refusals: this one names each canvas and its surface.
-        if selected_canvas.is_none() && !compile_only && app_dir.join("data/Cargo.toml").is_file() {
-            standalone_drawers = crate::selection::canvas(&compiled.0, app_dir)?;
+        if selected_canvas.is_none() {
+            standalone_drawers = crate::selection::app_canvas(&compiled.0, app_dir, compile_only)?;
         }
         let has_canvas = selected_canvas.is_some() || !standalone_drawers.is_empty();
         if !has_canvas {
@@ -1493,3 +1442,6 @@ pub use transport::byte_specimens;
 #[cfg(test)]
 #[path = "launch_link_tests.rs"]
 mod launch_link_tests;
+
+#[cfg(test)]
+mod origin_tests;
