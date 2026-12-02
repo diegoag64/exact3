@@ -234,11 +234,10 @@ pub(crate) fn decode_entry<'a>(bytes: &mut &'a [u8]) -> Option<(&'a [u8], Option
 }
 
 pub(crate) fn entry_header(key: &[u8], value: Option<&[u8]>) -> [u8; ENTRY_HEADER] {
-    let mut header = [0; ENTRY_HEADER];
-    header[..2].copy_from_slice(&(key.len() as u16).to_le_bytes());
+    let [key_low, key_high] = (key.len() as u16).to_le_bytes();
     let length = value.map_or(u32::MAX, |value| value.len() as u32);
-    header[2..].copy_from_slice(&length.to_le_bytes());
-    header
+    let [value_0, value_1, value_2, value_3] = length.to_le_bytes();
+    [key_low, key_high, value_0, value_1, value_2, value_3]
 }
 
 pub(crate) fn encode_entry(out: &mut Vec<u8>, key: &[u8], value: Option<&[u8]>) {
