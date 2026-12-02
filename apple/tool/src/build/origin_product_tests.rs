@@ -265,9 +265,9 @@ fn origin_product_links_once_and_ordinary_products_keep_their_bytes() -> Result<
         .bundle
         .parent()
         .ok_or("product has no build directory")?;
-    let archive = origin_product::archive_directory(out)
-        .join(catalogue::target(RELEASE.simulator))
-        .join("release/libexact_apple_origin.a");
+    // Cargo names the archive it already built.
+    let archive =
+        origin_product::archive(out, catalogue::target(RELEASE.simulator), "rust", "shown")?;
     assert!(archive.is_file());
     let seed = SeedDirectory::new("wrong-archive")?;
     let control = build_seed("notes", false, &seed.0, &|_| Ok(()))?;
