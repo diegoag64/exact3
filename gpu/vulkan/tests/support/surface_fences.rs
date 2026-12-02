@@ -114,7 +114,7 @@ fn validated_detach_timeout_loses_both_windows_and_recovery_replaces_both_chains
     assert!(d.resize_surface(SurfaceId(1), SIZE).is_err());
     assert!(d.detach_surface(SurfaceId(1)).is_err());
     assert!(
-        d.attach_headless_surface(SurfaceId(2), SIZE, Format::Bgra8Unorm)
+        d.attach_headless_surface(SurfaceId(2), SIZE, window_format())
             .is_err()
     );
     assert_eq!(before, boundary(&d, |b| b.calls.len()));
@@ -187,7 +187,7 @@ fn validated_fifo_is_required_before_the_capabilities_query() {
     let mut d = open(false, false);
     boundary(&d, |b| b.modes = Some(vec![vk::PresentModeKHR::MAILBOX]));
     let refused = d
-        .attach_headless_surface(SurfaceId(0), SIZE, Format::Bgra8Unorm)
+        .attach_headless_surface(SurfaceId(0), SIZE, window_format())
         .unwrap_err();
     assert!(refused.contains("FIFO"), "{refused}");
     assert!(!boundary(&d, |b| b.calls.contains(&Point::Capabilities)));
@@ -204,7 +204,7 @@ fn validated_refusals_name_a_call_the_host_can_make() {
     // A failed attach left nothing to detach.
     arm(&d, Point::CreateChain, 0, R::ERROR_SURFACE_LOST_KHR);
     let refused = d
-        .attach_headless_surface(SurfaceId(0), SIZE, Format::Bgra8Unorm)
+        .attach_headless_surface(SurfaceId(0), SIZE, window_format())
         .unwrap_err();
     assert!(refused.ends_with("fix: retry the call"), "{refused}");
     assert!(!d.surfaces.contains_key(&0));

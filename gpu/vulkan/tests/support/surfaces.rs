@@ -76,18 +76,27 @@ fn open(timeline: bool, strict: bool) -> VulkanDevice {
     d
 }
 
+/// The format of the windows and targets of a test that names none.
+fn window_format() -> Format {
+    surface_boundary::Profile::default().format()
+}
+
 fn attach(d: &mut VulkanDevice, id: u32) {
-    d.attach_headless_surface(SurfaceId(id), SIZE, Format::Bgra8Unorm)
+    d.attach_headless_surface(SurfaceId(id), SIZE, window_format())
         .unwrap();
 }
 
 fn setup(index: u32, size: Size, generation: u32) -> Frame {
+    setup_as(index, size, generation, window_format())
+}
+
+fn setup_as(index: u32, size: Size, generation: u32, format: Format) -> Frame {
     let mut f = tests::clear([1., 0.5, 0., 1.]);
     let Command::CreateTexture(h, desc) = &mut f.commands[0] else {
         unreachable!()
     };
     *h = Handle::new(index, generation);
-    desc.format = Format::Bgra8Unorm;
+    desc.format = format;
     desc.size = size;
     f.commands[1] = Command::CreateTextureView(
         Handle::new(index, generation),
@@ -308,6 +317,7 @@ fn validated_window_resize_skips_until_its_native_extent_matches() {
 
 fn real_frames(d: &mut VulkanDevice, size: Size) {
     let s = &d.surfaces[&0];
+    let format = s.format;
     let config = s
         .native
         .configuration(&d.cx, s.size, s.format, false)
@@ -327,7 +337,7 @@ fn real_frames(d: &mut VulkanDevice, size: Size) {
         d.profile().completion
     );
     d.cx.trace.borrow_mut().read_surface = true;
-    d.submit(SubmissionId(1), &setup(0, size, 1));
+    d.submit(SubmissionId(1), &setup_as(0, size, 1, format));
     committed(&output(d), 1);
     for group in 0..4 {
         d.cx.trace.borrow_mut().held = Some((d.completed, u32::MAX));
@@ -684,6 +694,9 @@ mod recreation;
 
 #[path = "surface_fences.rs"]
 mod fences;
+
+#[path = "surface_android.rs"]
+mod android;
 
 #[path = "presentation_model.rs"]
 mod presentation_model;

@@ -48,6 +48,9 @@ pub(crate) struct NativeSurface {
     lost: std::cell::Cell<bool>,
     #[cfg(feature = "surface-tests")]
     pub(crate) extent: std::cell::Cell<Option<vk::Extent2D>>,
+    /// The transform and extent at which this window system answered suboptimal a chain
+    /// that left the surface's turn to the presentation engine.
+    suboptimal: std::cell::Cell<Option<Turned>>,
     raw: vk::SurfaceKHR,
     loader: khr::surface::Instance,
     _instance: Rc<Instance>,
@@ -73,6 +76,12 @@ pub(crate) struct Chain {
     front: std::cell::RefCell<Option<surface_tests::FrontImage>>,
     #[cfg(all(test, feature = "surface-tests"))]
     rule: std::cell::Cell<Option<crate::present::Release>>,
+    /// The pre-transform this chain was made with, which the Android double compares with
+    /// its window's current one at each present.
+    #[cfg(all(test, feature = "surface-tests"))]
+    pre_transform: vk::SurfaceTransformFlagsKHR,
+    /// Set where the chain declares the identity on a turned surface.
+    turned: Option<Turned>,
     raw: vk::SwapchainKHR,
     _surface: Rc<NativeSurface>,
     cx: Rc<Context>,
@@ -91,12 +100,66 @@ impl Drop for Chain {
     }
 }
 
+/// A surface's rotated or mirrored current transform, and the extent of a chain at it.
+type Turned = (vk::SurfaceTransformFlagsKHR, vk::Extent2D);
+
+/// The pre-transform a chain declares on a surface with these capabilities, or the refusal
+/// of its current transform. The present is a copy, so a chain declares no rotation and no
+/// mirror, which nothing would draw (LLP 1187.001 B3). The identity is declared, and so is
+/// `INHERIT`, where the platform owns the orientation. At a rotation or a mirror the chain
+/// declares the identity where the surface supports it, and the presentation engine turns
+/// the picture. That chain is refused where it is suboptimal at every present, since the
+/// executor would replace it at every frame: on Android, and on a surface that has
+/// answered it so at this transform and extent. A surface that does not support the
+/// identity is refused too.
+fn pre_transform(
+    caps: &vk::SurfaceCapabilitiesKHR,
+    android: bool,
+    suboptimal: bool,
+) -> std::result::Result<vk::SurfaceTransformFlagsKHR, Error> {
+    use vk::SurfaceTransformFlagsKHR as T;
+    let current = caps.current_transform;
+    if current == T::IDENTITY || current == T::INHERIT {
+        Ok(current)
+    } else if !android && !suboptimal && caps.supported_transforms.contains(T::IDENTITY) {
+        Ok(T::IDENTITY)
+    } else {
+        Err(Error::Transform(current))
+    }
+}
+
+/// What a chain is held to where its present mode's own capabilities were asked for before
+/// the core ones: the mode's, with what the core query, made last, says of the window as
+/// it then is, its extents and its transforms. The validation layer checks an extent
+/// against the core query it last saw, so a resized window needs that query made again,
+/// and a window turned between the two queries is judged as turned.
+fn newest(
+    of_mode: Option<vk::SurfaceCapabilitiesKHR>,
+    core: vk::SurfaceCapabilitiesKHR,
+) -> vk::SurfaceCapabilitiesKHR {
+    match of_mode {
+        Some(caps) => vk::SurfaceCapabilitiesKHR {
+            current_extent: core.current_extent,
+            min_image_extent: core.min_image_extent,
+            max_image_extent: core.max_image_extent,
+            current_transform: core.current_transform,
+            supported_transforms: core.supported_transforms,
+            ..caps
+        },
+        None => core,
+    }
+}
+
 pub(crate) struct Configuration {
     info: vk::SwapchainCreateInfoKHR<'static>,
+    turned: Option<Turned>,
     #[cfg(all(test, feature = "surface-tests"))]
     pub limits: (u32, u32),
     #[cfg(all(test, feature = "surface-tests"))]
     pub modes: Vec<vk::PresentModeKHR>,
+    /// What the driver itself reported, where a double answered for the window in its place.
+    #[cfg(all(test, feature = "surface-tests"))]
+    driver: vk::SurfaceCapabilitiesKHR,
 }
 
 impl Context {
@@ -148,6 +211,7 @@ impl Context {
             lost: Default::default(),
             #[cfg(feature = "surface-tests")]
             extent: Default::default(),
+            suboptimal: Default::default(),
             raw,
             loader: self.wsi().surface.clone(),
             _instance: self.instance.clone(),
@@ -276,6 +340,11 @@ impl crate::VulkanDevice {
     /// instance, its enabled window-system extension and default allocator. The window owner
     /// must keep all native window and display handles valid until it is dropped. That is
     /// when its surface is detached, or with the device.
+    ///
+    /// The chain has the target's own format and the present converts nothing: a surface
+    /// that does not advertise that format is refused, with the format named. An Android
+    /// window advertises `R8G8B8A8_UNORM` (LLP 1187.001 B1), so its target is `Rgba8Unorm`,
+    /// and a `Bgra8Unorm` target is refused there unless the window lists that format too.
     pub unsafe fn attach_native_surface<W: 'static>(
         &mut self,
         id: SurfaceId,
@@ -300,6 +369,7 @@ impl crate::VulkanDevice {
             lost: Default::default(),
             #[cfg(feature = "surface-tests")]
             extent: Default::default(),
+            suboptimal: Default::default(),
             raw,
             loader: cx.wsi().surface.clone(),
             _instance: cx.instance.clone(),
@@ -362,7 +432,7 @@ impl NativeSurface {
         let loader = &wsi.surface;
         let gpu = cx.physical;
         // SAFETY: Each query uses this surface's creating instance, selected adapter and queue family.
-        let (caps, formats, modes) = unsafe {
+        let (of_mode, core, formats, modes) = unsafe {
             self.call(cx, Point::Support)?;
             if !loader.get_physical_device_surface_support(gpu, wsi.family, self.raw)? {
                 return Err(
@@ -382,7 +452,7 @@ impl NativeSurface {
                     .result()
             })?;
             #[cfg(all(test, feature = "surface-tests"))]
-            let modes = cx.boundary(|b| b.modes.clone()).flatten().unwrap_or(modes);
+            let modes = cx.boundary(|b| b.listed_modes()).flatten().unwrap_or(modes);
             // The compatibility query below names FIFO, which the surface must report first.
             if !modes.contains(&vk::PresentModeKHR::FIFO) {
                 return Err(
@@ -392,7 +462,7 @@ impl NativeSurface {
                 );
             }
             self.call(cx, Point::Capabilities)?;
-            let caps = if wsi.selects_modes() {
+            let of_mode = if wsi.selects_modes() {
                 let query = khr::get_surface_capabilities2::Instance::new(
                     &cx.instance._entry,
                     &cx.instance.raw,
@@ -417,28 +487,43 @@ impl NativeSurface {
                         .to_string()
                         .into());
                 }
-                // Chain creation is held to the extents of the core query, read last. The
-                // validation layer checks an extent against the core query it last saw, so
-                // a resized window needs this query made again.
-                let core = loader.get_physical_device_surface_capabilities(gpu, self.raw)?;
-                vk::SurfaceCapabilitiesKHR {
-                    current_extent: core.current_extent,
-                    min_image_extent: core.min_image_extent,
-                    max_image_extent: core.max_image_extent,
-                    ..caps
-                }
+                Some(caps)
             } else {
-                loader.get_physical_device_surface_capabilities(gpu, self.raw)?
+                None
             };
-            (caps, formats, modes)
+            // A double whose window system selects modes answers the mode's query too, from
+            // the driver's core one, and answers each query as it is made.
+            #[cfg(all(test, feature = "surface-tests"))]
+            let of_mode = match of_mode {
+                None if cx.boundary(|b| b.mode_query) == Some(true) => {
+                    Some(loader.get_physical_device_surface_capabilities(gpu, self.raw)?)
+                }
+                made => made,
+            };
+            #[cfg(all(test, feature = "surface-tests"))]
+            let of_mode = of_mode.map(|c| cx.boundary(|b| b.capabilities(c)).unwrap_or(c));
+            // The core query is made last, also after the mode's own.
+            let core = loader.get_physical_device_surface_capabilities(gpu, self.raw)?;
+            (of_mode, core, formats, modes)
         };
         // Only a test reads the reported modes again.
         #[cfg(not(all(test, feature = "surface-tests")))]
         drop(modes);
+        #[cfg(all(test, feature = "surface-tests"))]
+        let driver = core;
+        #[cfg(all(test, feature = "surface-tests"))]
+        let core = cx.boundary(|b| b.capabilities(core)).unwrap_or(core);
+        let caps = newest(of_mode, core);
         let extent = vk::Extent2D {
             width: size.width,
             height: size.height,
         };
+        let android = cx.platform() == Some(SurfacePlatform::Android);
+        #[cfg(all(test, feature = "surface-tests"))]
+        let android = android || cx.boundary(|b| b.android()) == Some(true);
+        // The transform is judged before the extent, so a refused one is named at any size.
+        let turned = (caps.current_transform, extent);
+        let pre_transform = pre_transform(&caps, android, self.suboptimal.get() == Some(turned))?;
         let current = caps.current_extent;
         #[cfg(all(test, feature = "surface-tests"))]
         let current = cx
@@ -463,13 +548,9 @@ impl NativeSurface {
             return Err(Error::Extent(size));
         }
         #[cfg(all(test, feature = "surface-tests"))]
-        let formats = if cx.boundary(|b| b.bgra_only) == Some(true) {
-            formats
-                .into_iter()
-                .filter(|f| f.format == vk::Format::B8G8R8A8_UNORM)
-                .collect()
-        } else {
-            formats
+        let formats: Vec<_> = match cx.boundary(|b| b.only_format()).flatten() {
+            Some(only) => formats.into_iter().filter(|f| f.format == only).collect(),
+            None => formats,
         };
         let format = crate::convert::format(format);
         let f = formats
@@ -531,16 +612,19 @@ impl NativeSurface {
             .image_array_layers(1)
             .image_usage(usage)
             .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
-            .pre_transform(caps.current_transform)
+            .pre_transform(pre_transform)
             .composite_alpha(alpha)
             .present_mode(vk::PresentModeKHR::FIFO)
             .clipped(false);
         Ok(Configuration {
             info,
+            turned: (pre_transform != caps.current_transform).then_some(turned),
             #[cfg(all(test, feature = "surface-tests"))]
             limits: (caps.min_image_count, caps.max_image_count),
             #[cfg(all(test, feature = "surface-tests"))]
             modes,
+            #[cfg(all(test, feature = "surface-tests"))]
+            driver,
         })
     }
 
@@ -574,6 +658,32 @@ impl NativeSurface {
         if cx.wsi().selects_modes() {
             info = info.push_next(&mut selected);
         }
+        // The driver stands in for the window the Android double describes: it is asked
+        // for no fewer images than its own minimum, for the surplus a test arranges of the
+        // layer, and for an alpha mode it supports.
+        #[cfg(all(test, feature = "surface-tests"))]
+        let asked = info.min_image_count;
+        #[cfg(all(test, feature = "surface-tests"))]
+        if cx.boundary(|b| b.android()) == Some(true) {
+            let driver = &configuration.driver;
+            let surplus = cx.boundary(|b| b.surplus_images).unwrap_or(0);
+            info = info.min_image_count((asked + surplus).max(driver.min_image_count));
+            if !driver
+                .supported_composite_alpha
+                .contains(info.composite_alpha)
+            {
+                info = info.composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE);
+            }
+        }
+        // Nor does the driver take a pre-transform that only the double's window supports.
+        #[cfg(all(test, feature = "surface-tests"))]
+        if !configuration
+            .driver
+            .supported_transforms
+            .contains(info.pre_transform)
+        {
+            info = info.pre_transform(configuration.driver.current_transform);
+        }
         #[cfg(all(test, feature = "surface-tests"))]
         if let Some(old) = old {
             cx.boundary(|b| b.events.push(Event::Retire(old.raw)));
@@ -601,6 +711,9 @@ impl NativeSurface {
             front: Default::default(),
             #[cfg(all(test, feature = "surface-tests"))]
             rule: Default::default(),
+            #[cfg(all(test, feature = "surface-tests"))]
+            pre_transform: configuration.info.pre_transform,
+            turned: configuration.turned,
             raw,
             _surface: self.clone(),
             cx: cx.clone(),
@@ -617,6 +730,14 @@ impl NativeSurface {
             if chain.profile() == crate::surface_boundary::Profile::HeldFront {
                 *chain.front.borrow_mut() = Some(surface_tests::FrontImage::new(cx)?);
             }
+            let made = crate::surface_boundary::Made {
+                asked,
+                returned: images.len(),
+                alpha: configuration.info.composite_alpha,
+                mode: configuration.info.present_mode,
+                pre_transform: configuration.info.pre_transform,
+            };
+            cx.boundary(|b| b.made.push(made));
             Ok(images)
         });
         match images {
@@ -664,8 +785,22 @@ impl Chain {
         let result = {
             use crate::surface_boundary::Profile;
             let profile = self.profile();
+            let ended = profile == Profile::Android && self._surface.lost.get();
+            let result = if ended {
+                Err(vk::Result::ERROR_SURFACE_LOST_KHR)
+            } else {
+                result
+            };
             let mut result = self.model.borrow_mut().answer(profile, result);
             let mut shown = profile == Profile::Persistent && self.model.borrow().persists();
+            if profile == Profile::Android
+                && point == Point::Present
+                && result.is_ok()
+                && self.cx.boundary(|b| b.transform()) != Some(self.pre_transform)
+            {
+                result = Err(vk::Result::SUBOPTIMAL_KHR);
+                shown = true;
+            }
             if point == Point::Acquire && result.is_ok() {
                 if profile == Profile::Suboptimal {
                     result = Err(vk::Result::SUBOPTIMAL_KHR);
@@ -720,7 +855,12 @@ impl Chain {
         if let Some(error) = cx.boundary(|b| b.acquire_result.take()).flatten() {
             return Err(error);
         }
-        let result = self.next_image(crate::present::BOUND.as_nanos() as u64, semaphore, fence);
+        let timeout = crate::present::BOUND.as_nanos() as u64;
+        #[cfg(all(test, feature = "surface-tests"))]
+        if cx.boundary(|b| b.starved_for(timeout)) == Some(true) {
+            return Err(vk::Result::TIMEOUT);
+        }
+        let result = self.next_image(timeout, semaphore, fence);
         #[cfg(all(test, feature = "surface-tests"))]
         cx.boundary(|b| match result {
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => b.native_out_of_date += 1,
@@ -734,7 +874,16 @@ impl Chain {
             Err(_) => {}
         });
         let (index, status) = result?;
-        Ok((index, status || suboptimal))
+        Ok((index, self.answered(status || suboptimal)))
+    }
+
+    /// Notes for the surface a suboptimal answer to a chain that left its turn to the
+    /// presentation engine: the next chain there would be the same and answered the same.
+    fn answered(&self, suboptimal: bool) -> bool {
+        if suboptimal && self.turned.is_some() {
+            self._surface.suboptimal.set(self.turned);
+        }
+        suboptimal
     }
 
     pub fn present(
@@ -763,8 +912,8 @@ impl Chain {
             self.queue_present(index, finished, given)
         };
         let result = native.and_then(|suboptimal| match scripted {
-            Ok(()) => Ok(suboptimal),
-            Err(vk::Result::SUBOPTIMAL_KHR) => Ok(true),
+            Ok(()) => Ok(self.answered(suboptimal)),
+            Err(vk::Result::SUBOPTIMAL_KHR) => Ok(self.answered(true)),
             Err(error) => Err(error),
         });
         #[cfg(all(test, feature = "surface-tests"))]

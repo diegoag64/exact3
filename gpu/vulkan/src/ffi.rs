@@ -112,7 +112,7 @@ impl Instance {
         let mut extensions = Vec::new();
         let mut maintenance = false;
         if let Some(platform) = platform {
-            extensions.extend([khr::surface::NAME.as_ptr(), platform.extension().as_ptr()]);
+            extensions.extend(platform.extensions().map(CStr::as_ptr));
             // SAFETY: This loader query owns the returned extension names until the check ends.
             let available = unsafe { entry.enumerate_instance_extension_properties(None) }
                 .map_err(|e| format!("enumerate Vulkan surface extensions: {e:?}"))?;
@@ -121,6 +121,7 @@ impl Instance {
                     .iter()
                     .any(|e| e.extension_name_as_c_str() == Ok(name))
             };
+            platform.listed(has)?;
             maintenance =
                 has(ext::surface_maintenance1::NAME) && has(khr::get_surface_capabilities2::NAME);
             if maintenance {

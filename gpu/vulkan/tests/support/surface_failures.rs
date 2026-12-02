@@ -168,7 +168,7 @@ impl Case {
             }
             Op::Attach => {
                 self.d
-                    .attach_headless_surface(SurfaceId(self.count - 1), SIZE, Format::Bgra8Unorm)
+                    .attach_headless_surface(SurfaceId(self.count - 1), SIZE, window_format())
             }
             Op::Resize => self.d.resize_surface(SurfaceId(0), SIZE),
             Op::Detach => self.d.detach_surface(SurfaceId(0)).map(|_| ()),

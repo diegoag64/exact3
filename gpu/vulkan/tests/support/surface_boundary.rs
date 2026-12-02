@@ -92,6 +92,58 @@ pub(crate) enum Profile {
     UnchangedExtent,
     /// Persistent errors, and a present fence per image as swapchain maintenance gives.
     Fenced,
+    /// An Android window, as LLP 1187.001 cites the platform. Each behaviour is one
+    /// sentence of that document, except where a line calls it the fixture's choice: that
+    /// narrows the double beyond the platform and states no fact of Android. A test can
+    /// still deal any result at any call.
+    ///
+    /// - A current transform, and an extent as the user sees it (`Boundary::turn`). B3:
+    ///   "`currentTransform` changes, and `currentExtent` is the window's size as the user
+    ///   now sees it."
+    /// - Suboptimal from a present alone, and only while the chain's pre-transform is not
+    ///   the current transform. B3: "`vkQueuePresentKHR` returns `VK_SUBOPTIMAL_KHR` while
+    ///   the two differ; the platform's source returns it from no other call and for no
+    ///   other cause."
+    /// - No out-of-date result for a changed size: the chain goes on presenting. B3: "A
+    ///   changed size alone is never `VK_ERROR_OUT_OF_DATE_KHR`: a chain that does not
+    ///   match is 'scaled to the surface's dimensions during presentation'."
+    /// - FIFO listed, and MAILBOX beside it where `spare_buffer` is set. B6: "The
+    ///   platform's source lists FIFO for every window, MAILBOX where the window has a
+    ///   buffer to spare, and never IMMEDIATE." That the list holds no third mode is the
+    ///   fixture's choice.
+    /// - A minimum image count of the platform layer's (`min_images`), and more images
+    ///   returned than were asked for where a test arranges them (`surplus_images`).
+    ///   B6: "It is the number of buffers the window's consumer keeps, plus one for FIFO
+    ///   on the Android 14 branch and plus two on the main branch, and the layer may make
+    ///   more images than were asked for." The double's consumer keeps one buffer, a
+    ///   number the document does not give.
+    /// - Inherit as the only alpha mode. Open question 9: "The platform's source lists
+    ///   only `VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR`."
+    /// - `R8G8B8A8_UNORM` listed. B1: "The platform's source advertises
+    ///   `VK_FORMAT_R8G8B8A8_UNORM` for every window". That it is the only format listed
+    ///   is the fixture's choice: a phone may list others.
+    /// - An acquire that answers `VK_TIMEOUT` while `starved` is set. B6: "The platform's
+    ///   source honours an acquire's timeout and answers `VK_TIMEOUT`". The fixture's
+    ///   choices: the timeout is recorded and not waited out, and a chain made while the
+    ///   window is starved is made, or answered as the test deals it. What the platform's
+    ///   creation then answers is unread (open question 3).
+    /// - The fixture's choice: surface lost from every call once the window has ended
+    ///   (`NativeSurface::end`, or the first surface loss dealt). B2 cites less: "The
+    ///   platform's source answers a failed dequeue or queue of a window's buffer with
+    ///   `VK_ERROR_SURFACE_LOST_KHR`". What a window answers after its end is open
+    ///   question 1.
+    Android,
+}
+
+impl Profile {
+    /// The format a test's window and its target have: an Android window lists RGBA8 alone.
+    pub fn format(self) -> exact_gpu_device::Format {
+        if self == Self::Android {
+            exact_gpu_device::Format::Rgba8Unorm
+        } else {
+            exact_gpu_device::Format::Bgra8Unorm
+        }
+    }
 }
 
 impl Default for Profile {
@@ -103,9 +155,21 @@ impl Default for Profile {
             Ok("suboptimal") => Self::Suboptimal,
             Ok("unchanged-extent") => Self::UnchangedExtent,
             Ok("fenced") => Self::Fenced,
+            Ok("android") => Self::Android,
             other => panic!("unknown Vulkan WSI profile {other:?}"),
         }
     }
+}
+
+/// What a chain was asked for, and the images it returned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Made {
+    pub asked: u32,
+    pub returned: usize,
+    pub alpha: vk::CompositeAlphaFlagsKHR,
+    pub mode: vk::PresentModeKHR,
+    /// The pre-transform the executor declared, whatever the stand-in driver was then given.
+    pub pre_transform: vk::SurfaceTransformFlagsKHR,
 }
 
 #[derive(Default)]
@@ -172,6 +236,148 @@ pub(crate) struct Boundary {
     pub shown: usize,
     /// What the executor did that no window system allows.
     pub violations: Vec<String>,
+    /// The window's current transform, once a test has turned it. Any profile reports it.
+    pub turned: Option<vk::SurfaceTransformFlagsKHR>,
+    /// A seeded defect of the double: the capability query goes on reporting the identity
+    /// for a turned window, as an executor that never read the transform would see it.
+    pub hides_turn: bool,
+    /// The turned window supports its current transform and no other, the identity included.
+    pub no_identity: bool,
+    /// The window system answers a present mode's own capability query before the core
+    /// one, as where the executor selects the mode a chain is made for.
+    pub mode_query: bool,
+    /// A turn the window makes once it has answered this many more capability queries.
+    pub turns_after: Option<(usize, vk::SurfaceTransformFlagsKHR)>,
+    /// The Android window has a buffer to spare.
+    pub spare_buffer: bool,
+    /// The Android platform layer's minimum image count, where a test states one.
+    pub min_images: Option<u32>,
+    /// Images the Android layer makes beyond those a chain asks for, where a test
+    /// arranges them.
+    pub surplus_images: u32,
+    /// The Android window's consumer holds every buffer.
+    pub starved: bool,
+    /// The timeout of each acquire a starved window answered.
+    pub timeouts: Vec<u64>,
+    /// Each chain made, in order.
+    pub made: Vec<Made>,
+}
+
+/// One buffer kept by the window's consumer and one more for FIFO: the Android 14
+/// branch's minimum image count for the double's window.
+pub(crate) const ANDROID_MIN_IMAGES: u32 = 2;
+
+impl Boundary {
+    /// The double a recovered device begins with. The window system is the same one, a
+    /// dealt result still to come is still to come, and what was observed begins again.
+    /// A turn is the display's and outlives the device, as do an Android window's extent,
+    /// its buffers and its image count.
+    pub fn successor(&mut self) -> Self {
+        let android = self.android();
+        Self {
+            profile: self.profile,
+            strict: self.strict,
+            native_fences: self.native_fences,
+            armed: self.armed.take(),
+            following: self.following.take(),
+            turned: self.turned,
+            hides_turn: self.hides_turn,
+            no_identity: self.no_identity,
+            mode_query: self.mode_query,
+            current_extent: self.current_extent.filter(|_| android),
+            spare_buffer: self.spare_buffer,
+            min_images: self.min_images,
+            surplus_images: self.surplus_images,
+            starved: self.starved,
+            ..Default::default()
+        }
+    }
+
+    pub fn android(&self) -> bool {
+        !self.strict && self.profile == Profile::Android
+    }
+
+    pub fn transform(&self) -> vk::SurfaceTransformFlagsKHR {
+        self.turned
+            .unwrap_or(vk::SurfaceTransformFlagsKHR::IDENTITY)
+    }
+
+    /// Turns the window whose extent in the display's natural orientation is `natural`:
+    /// the extent it reports is the one the user then sees, its sides swapped at a
+    /// quarter turn.
+    pub fn turn(&mut self, to: vk::SurfaceTransformFlagsKHR, natural: vk::Extent2D) {
+        use vk::SurfaceTransformFlagsKHR as T;
+        self.turned = Some(to);
+        self.current_extent = Some(if to == T::ROTATE_90 || to == T::ROTATE_270 {
+            vk::Extent2D {
+                width: natural.height,
+                height: natural.width,
+            }
+        } else {
+            natural
+        });
+    }
+
+    /// What the window reports where the driver reported `caps`, at one capability query.
+    pub fn capabilities(
+        &mut self,
+        mut caps: vk::SurfaceCapabilitiesKHR,
+    ) -> vk::SurfaceCapabilitiesKHR {
+        if self.strict {
+            return caps;
+        }
+        let now = self.turned;
+        if let Some((left, turn)) = self.turns_after.take() {
+            if left > 1 {
+                self.turns_after = Some((left - 1, turn));
+            } else {
+                self.turned = Some(turn);
+            }
+        }
+        if let Some(turn) = now.filter(|_| !self.hides_turn) {
+            // A current transform is one the surface supports, beside the driver's own
+            // unless the test takes those away.
+            caps.current_transform = turn;
+            if self.no_identity {
+                caps.supported_transforms = turn;
+            } else {
+                caps.supported_transforms |= turn;
+            }
+        }
+        if self.android() {
+            caps.min_image_count = self.min_images.unwrap_or(ANDROID_MIN_IMAGES);
+            caps.supported_composite_alpha = vk::CompositeAlphaFlagsKHR::INHERIT;
+        }
+        caps
+    }
+
+    pub fn listed_modes(&self) -> Option<Vec<vk::PresentModeKHR>> {
+        use vk::PresentModeKHR as M;
+        self.modes.clone().or_else(|| {
+            self.android().then(|| {
+                let spare = self.spare_buffer.then_some(M::MAILBOX);
+                spare.into_iter().chain([M::FIFO]).collect()
+            })
+        })
+    }
+
+    /// The one format the window lists, where a test or the profile narrows the list.
+    pub fn only_format(&self) -> Option<vk::Format> {
+        if self.bgra_only {
+            Some(vk::Format::B8G8R8A8_UNORM)
+        } else {
+            self.android().then_some(vk::Format::R8G8B8A8_UNORM)
+        }
+    }
+
+    /// Whether the window has no buffer for an acquire that waits `timeout`.
+    pub fn starved_for(&mut self, timeout: u64) -> bool {
+        let starved = self.android() && self.starved;
+        if starved {
+            self.timeouts.push(timeout);
+        }
+        starved
+    }
 }
 
 impl Boundary {

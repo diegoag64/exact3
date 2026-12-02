@@ -134,6 +134,8 @@ impl Context {
             id: self.handle::<vk::SurfaceKHR>().as_raw(),
             lost: Cell::new(false),
             extent: Cell::new(None),
+            turned: Cell::new(None),
+            hidden: Cell::new(false),
         }))
     }
     pub fn binary(self: &Rc<Self>) -> Result<Owned<vk::Semaphore>, R> {
@@ -204,6 +206,10 @@ pub struct NativeSurface {
     pub id: u64,
     lost: Cell<bool>,
     pub extent: Cell<Option<Size>>,
+    /// The window's current transform, once a test has turned it.
+    pub turned: Cell<Option<vk::SurfaceTransformFlagsKHR>>,
+    /// A seeded defect: the capability query goes on reporting the identity.
+    pub hidden: Cell<bool>,
 }
 pub struct Configuration;
 impl Configuration {
@@ -235,6 +241,11 @@ impl NativeSurface {
     ) -> Result<Configuration, Error> {
         if self.lost.get() {
             return Err(R::ERROR_SURFACE_LOST_KHR.into());
+        }
+        // The window is an Android one: turned, it has no chain, whatever its extent
+        // (LLP 1187.001 B3).
+        if let Some(turn) = self.turned.get().filter(|_| !self.hidden.get()) {
+            return Err(Error::Transform(turn));
         }
         if self.extent.get().is_some_and(|extent| extent != size) {
             return Err(Error::Extent(size));
@@ -367,7 +378,8 @@ impl Chain {
         }
         match result {
             Err(R::SUBOPTIMAL_KHR) => Ok(true),
-            r => r.map(|()| false),
+            // A chain made at the identity is suboptimal on a turned window.
+            r => r.map(|()| self.surface.turned.get().is_some()),
         }
     }
     pub fn destroy(self, rule: present::Release) {

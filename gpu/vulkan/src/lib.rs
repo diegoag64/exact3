@@ -364,14 +364,7 @@ impl VulkanDevice {
         #[cfg(all(test, feature = "surface-tests"))]
         if let Some(b) = &mut self.cx.trace.borrow_mut().boundary {
             b.next = Some(next.cx.trace.clone());
-            next.cx.trace.borrow_mut().boundary = Some(surface_boundary::Boundary {
-                profile: b.profile,
-                strict: b.strict,
-                native_fences: b.native_fences,
-                armed: b.armed.take(),
-                following: b.following.take(),
-                ..Default::default()
-            });
+            next.cx.trace.borrow_mut().boundary = Some(b.successor());
         }
         next.register(self.shaders.values().map(|s| s.artifact.clone()).collect())
             .map_err(|e| {

@@ -465,3 +465,81 @@ fn a_window_resized_before_loss_can_be_repaired_after_recovery() {
     d.show(0).unwrap();
     assert!(d.cx.ledger.borrow().handles(d.surfaces[&0].native.id)[0].is_some());
 }
+
+/// An Android surface turned from the display's natural orientation has no chain until the
+/// present can turn the picture (LLP 1187.001 B3). The present that meets the turn is suboptimal
+/// and shown; each frame after it names the transform; a resize is refused by name, or
+/// waits where the host follows its window; a recovery keeps the surface attached; and the
+/// identity resumes.
+fn turned(turn: vk::SurfaceTransformFlagsKHR, hidden: bool) {
+    let id = SurfaceId(0);
+    let named = |reason: &str| {
+        reason.contains(&format!("unsupported surface transform {turn:?}:"))
+            && reason.ends_with("fix: hold the display's natural orientation")
+    };
+    let refused = |d: &mut VulkanDevice| {
+        d.replies.clear();
+        d.show(0).unwrap();
+        let faults: Vec<_> = d
+            .replies
+            .iter()
+            .filter_map(|r| match &r.body {
+                ReplyBody::Fault { reason, .. } => Some(reason.as_str()),
+                _ => None,
+            })
+            .collect();
+        let skipped = ReplyBody::PresentSkipped { surface: id };
+        assert!(
+            matches!(faults[..], [reason] if named(reason))
+                && d.replies.iter().any(|r| r.body == skipped),
+            "a frame on a turned surface names the transform: {:?}",
+            d.replies
+        );
+    };
+    let mut d = VulkanDevice::new();
+    d.attach_headless_surface(id, SIZE, Format::Bgra8Unorm)
+        .unwrap();
+    d.show(0).unwrap();
+    let native = d.surfaces[&0].native.clone();
+    native.hidden.set(hidden);
+    native.turned.set(Some(turn));
+    d.replies.clear();
+    d.show(0).unwrap();
+    assert!(d.replies.is_empty(), "{:?}", d.replies);
+    let chains = d.cx.ledger.borrow().handles(native.id);
+    for _ in 0..2 {
+        refused(&mut d);
+        assert_eq!(d.cx.ledger.borrow().handles(native.id), chains);
+    }
+    let reason = d.resize_surface(id, RESIZED).unwrap_err();
+    assert!(named(&reason), "{reason}");
+    assert_eq!(d.surfaces[&0].size, SIZE);
+    d.resize_window(id, RESIZED).unwrap();
+    assert_eq!(d.surfaces[&0].size, RESIZED);
+    refused(&mut d);
+    d.stopped(0, vk::Result::TIMEOUT.into());
+    d.recover_device().unwrap();
+    assert_eq!(d.cx.ledger.borrow().handles(native.id), [None, None]);
+    refused(&mut d);
+    native.turned.set(None);
+    d.replies.clear();
+    d.show(0).unwrap();
+    assert!(d.replies.is_empty(), "{:?}", d.replies);
+    assert!(d.cx.ledger.borrow().handles(native.id)[0].is_some());
+}
+
+#[test]
+fn a_turned_surface_is_refused_by_name_until_the_identity() {
+    use vk::SurfaceTransformFlagsKHR as Turn;
+    for turn in [Turn::ROTATE_90, Turn::ROTATE_180, Turn::ROTATE_270] {
+        turned(turn, false);
+    }
+}
+
+/// The capability query hides the turn, as an executor that never read the transform sees
+/// it: the chain is replaced at each suboptimal present and no frame is refused.
+#[test]
+#[should_panic(expected = "a frame on a turned surface names the transform")]
+fn seeded_turn_the_executor_cannot_see_is_not_refused() {
+    turned(vk::SurfaceTransformFlagsKHR::ROTATE_180, true);
+}

@@ -92,14 +92,29 @@ impl Window {
         id: SurfaceId,
         size: Size,
     ) -> std::result::Result<(), String> {
+        let format = crate::surface_boundary::Profile::default().format();
+        self.attach_with(d, id, size, format, ())
+    }
+
+    /// Attaches in a format the test names, with a value of the test's that is dropped
+    /// with the window owner. The headless surface stands in for the surface a window
+    /// system's own call makes, as `vkCreateAndroidSurfaceKHR` does on an `ANativeWindow`.
+    pub fn attach_with<T: 'static>(
+        self: &Rc<Self>,
+        d: &mut crate::VulkanDevice,
+        id: SurfaceId,
+        size: Size,
+        format: Format,
+        held: T,
+    ) -> std::result::Result<(), String> {
         // SAFETY: The owner outlives the fresh headless surface created on the supplied instance.
         unsafe {
             d.attach_native_surface(
                 id,
                 size,
-                Format::Bgra8Unorm,
-                self.clone(),
-                |entry, instance, window| {
+                format,
+                (self.clone(), held),
+                |entry, instance, (window, _)| {
                     if window.0.borrow().upgrade().is_some() {
                         return Err(vk::Result::ERROR_NATIVE_WINDOW_IN_USE_KHR);
                     }
@@ -110,5 +125,20 @@ impl Window {
         }?;
         *self.0.borrow_mut() = Rc::downgrade(&d.surfaces[&id.0].native);
         Ok(())
+    }
+}
+
+impl NativeSurface {
+    /// The window's end. Under the Android double every later call on the surface and on
+    /// its chains is answered surface lost, which is that fixture's choice.
+    pub(crate) fn end(&self) {
+        self.lost.set(true);
+    }
+}
+
+impl Configuration {
+    /// The least images the driver itself makes for this window.
+    pub(crate) fn driver_min_images(&self) -> u32 {
+        self.driver.min_image_count
     }
 }

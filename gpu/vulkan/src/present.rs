@@ -11,14 +11,37 @@ pub enum SurfacePlatform {
     Headless,
     Xlib,
     Wayland,
+    /// A surface on an `ANativeWindow`, made by the callback of `attach_native_surface`
+    /// (LLP 1187.001 B1). The member exists on every host. Where the loader does not list
+    /// `VK_KHR_android_surface` the device is refused with that name, as for any platform.
+    Android,
 }
 
 impl SurfacePlatform {
-    pub(crate) fn extension(self) -> &'static CStr {
+    /// The instance extensions a device for this platform's surfaces enables: the surface
+    /// extension and the platform's own, and no other window system's.
+    pub(crate) fn extensions(self) -> [&'static CStr; 2] {
+        [ash::khr::surface::NAME, self.extension()]
+    }
+
+    /// Refuses a device for this platform where the loader lists no extension the device
+    /// would enable, and names the first one absent.
+    pub(crate) fn listed(self, has: impl Fn(&CStr) -> bool) -> Result<(), String> {
+        match self.extensions().into_iter().find(|name| !has(name)) {
+            Some(absent) => Err(format!(
+                "Vulkan loader lists no {}, which SurfacePlatform::{self:?} requires; fix: open the device for a platform whose extensions the loader lists",
+                absent.to_string_lossy()
+            )),
+            None => Ok(()),
+        }
+    }
+
+    fn extension(self) -> &'static CStr {
         match self {
             Self::Headless => ash::ext::headless_surface::NAME,
             Self::Xlib => ash::khr::xlib_surface::NAME,
             Self::Wayland => ash::khr::wayland_surface::NAME,
+            Self::Android => ash::khr::android_surface::NAME,
         }
     }
 }
@@ -308,7 +331,9 @@ impl Surface {
             next.status = SurfaceStatus::Lost;
         } else {
             match next.build(cx) {
-                Ok(()) | Err(ffi::Error::Extent(_)) => (),
+                // A surface whose extent or transform has no chain yet stays attached
+                // without one, and recovery does not wait for the host to change either.
+                Ok(()) | Err(ffi::Error::Extent(_) | ffi::Error::Transform(_)) => (),
                 Err(ffi::Error::Vulkan(R::ERROR_SURFACE_LOST_KHR)) => {
                     next.status = SurfaceStatus::Lost
                 }
@@ -450,7 +475,7 @@ impl VulkanDevice {
             surface.convert = attachment != Attachment::ExactFormat;
             match surface.build(&self.cx) {
                 Ok(()) => Ok(surface),
-                Err(ffi::Error::Extent(_)) if renewal => Ok(surface),
+                Err(ffi::Error::Extent(_) | ffi::Error::Transform(_)) if renewal => Ok(surface),
                 Err(e) => Err(e),
             }
         });
@@ -531,7 +556,13 @@ impl VulkanDevice {
             return Ok(());
         }
         let result = self.rebuild_surface(id, size);
-        if follow_window && matches!(result, Err(ffi::Error::Extent(_))) {
+        // A turned surface waits as a raced extent does: the next frame names the transform.
+        if follow_window
+            && matches!(
+                result,
+                Err(ffi::Error::Extent(_) | ffi::Error::Transform(_))
+            )
+        {
             let surface = self.surfaces.get_mut(&id.0).expect("queried surface");
             surface.size = size;
             surface.status = SurfaceStatus::Rebuild;
@@ -655,7 +686,9 @@ impl VulkanDevice {
     }
 
     /// That image, or none when the frame skips the surface: it is out of date, waits for
-    /// the host's extent, or an acquisition or a closure has yet to finish.
+    /// the host's extent, or an acquisition or a closure has yet to finish. A surface whose
+    /// current transform is refused is skipped with a fault that names the transform, at
+    /// each frame until the transform is one a chain is made for (LLP 1187.001 B3).
     fn acquire_surface(
         &mut self,
         id: u32,
@@ -666,7 +699,7 @@ impl VulkanDevice {
         let s = self.surfaces.get_mut(&id).unwrap();
         s.status = match &result {
             Err((_, Error::Vulkan(R::ERROR_OUT_OF_DATE_KHR))) => SurfaceStatus::Rebuild,
-            Err((_, Error::Extent(_))) => SurfaceStatus::Rebuild,
+            Err((_, Error::Extent(_) | Error::Transform(_))) => SurfaceStatus::Rebuild,
             Err((_, Error::Vulkan(R::ERROR_SURFACE_LOST_KHR))) => SurfaceStatus::Lost,
             _ => s.status,
         };

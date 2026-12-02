@@ -17,6 +17,10 @@ pub(crate) enum SubmitError {
 #[derive(Debug)]
 pub(crate) enum Error {
     Extent(exact_gpu_device::Size),
+    /// The surface's current transform, where no chain is made for it: a rotation or a
+    /// mirror that the chain would declare and the present does not draw, or that the
+    /// presentation engine turns at the price of a suboptimal present (LLP 1187.001 B3).
+    Transform(vk::SurfaceTransformFlagsKHR),
     Vulkan(vk::Result),
     Refused(String),
 }
@@ -39,6 +43,9 @@ impl Error {
             Self::Refused(reason) => reason,
             Self::Extent(size) => format!(
                 "unsupported surface extent {size:?}; fix: resize to the window's pixel extent"
+            ),
+            Self::Transform(turn) => format!(
+                "unsupported surface transform {turn:?}: the present does not turn the picture; fix: hold the display's natural orientation"
             ),
         }
     }

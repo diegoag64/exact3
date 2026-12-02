@@ -14,15 +14,35 @@ struct Driver {
 }
 
 fn install(d: &VulkanDevice, fenced: bool) {
+    let android = !fenced && Profile::default() == Profile::Android;
     d.cx.trace.borrow_mut().boundary = Some(Boundary {
+        // Under the Android double the walk is the core one: no fence path is read on
+        // either phone (LLP 1187.001, open question 5).
         profile: if fenced {
             Profile::Fenced
+        } else if android {
+            Profile::Android
         } else {
             Profile::Immediate
         },
         native_fences: fenced,
+        // An Android window has a size, where a headless surface takes any extent. Each
+        // window is attached at this one and keeps its own from its first resize.
+        current_extent: android.then(|| extent(SIZE)),
         ..Default::default()
     });
+}
+
+/// Whether each window of this device has a size of its own, as an Android window does.
+fn sized(d: &VulkanDevice) -> bool {
+    d.cx.trace.borrow().boundary.as_ref().unwrap().android()
+}
+
+fn extent(size: Size) -> vk::Extent2D {
+    vk::Extent2D {
+        width: size.width,
+        height: size.height,
+    }
 }
 
 const RESIZED: Size = Size {
@@ -279,7 +299,7 @@ fn host_error(d: &VulkanDevice, event: Event, reason: &str, fallback: Answer) ->
     }
 }
 
-fn execute(d: &mut VulkanDevice, event: Event, replies: &mut Vec<Reply>) -> Answer {
+fn execute(d: &mut VulkanDevice, event: Event, replies: &mut Vec<Reply>, seed: Seed) -> Answer {
     let Event { call, window, .. } = event;
     let id = SurfaceId(window as u32);
     let generation = d.generation();
@@ -288,19 +308,26 @@ fn execute(d: &mut VulkanDevice, event: Event, replies: &mut Vec<Reply>) -> Answ
         Call::RecoverResized => {
             let s = &d.surfaces[&id.0];
             let size = if s.size == SIZE { RESIZED } else { SIZE };
-            s.native.extent.set(Some(vk::Extent2D {
-                width: size.width,
-                height: size.height,
-            }));
+            // The window alone resizes: the extent that raced its host.
+            s.native.extent.set(Some(extent(size)));
             d.recover_device()
         }
-        Call::Attach => d.attach_headless_surface(id, SIZE, Format::Bgra8Unorm),
+        Call::Attach => d.attach_headless_surface(id, SIZE, window_format()),
         Call::Resize => {
             let size = if d.surfaces.get(&id.0).is_some_and(|s| s.size == SIZE) {
                 RESIZED
             } else {
                 SIZE
             };
+            // The modelled window has resized and its host follows it. An Android window
+            // has that size as its own, so the resize is held to it at every native call.
+            if let Some(s) = d.surfaces.get(&id.0)
+                && sized(d)
+                && d.loss.is_none()
+                && seed != Seed::StaleWindow
+            {
+                s.native.extent.set(Some(extent(size)));
+            }
             d.resize_surface(id, size)
         }
         Call::Detach => d.detach_surface(id),
@@ -355,6 +382,8 @@ enum Seed {
     None,
     UseAfterBound,
     KeepWindow,
+    /// The host resizes a surface whose window kept its size.
+    StaleWindow,
 }
 
 fn replay(root: &Driver, path: &[Event], seed: Seed) -> Result<(), String> {
@@ -403,8 +432,23 @@ fn replay(root: &Driver, path: &[Event], seed: Seed) -> Result<(), String> {
             drop(device.take());
             Answer::Success
         } else {
-            execute(d, event, &mut replies)
+            execute(d, event, &mut replies, seed)
         };
+        // After the call each Android window is where the model has it: at its host's
+        // extent, or at the other one where it raced its host. A resize refused before
+        // its chain was replaced leaves the window, like its host, at the size it had.
+        if let Some(d) = device
+            .as_ref()
+            .filter(|d| sized(d) && seed != Seed::StaleWindow)
+        {
+            for (id, window) in state.windows.iter().enumerate() {
+                if let (Some(model), Some(actual)) = (window, d.surfaces.get(&(id as u32))) {
+                    let resized = model.resized != model.extent_mismatch;
+                    let size = if resized { RESIZED } else { SIZE };
+                    actual.native.extent.set(Some(extent(size)));
+                }
+            }
+        }
         let trace = old.trace.borrow();
         let b = trace.boundary.as_ref().unwrap();
         let notices: Vec<_> = replies
@@ -814,7 +858,10 @@ fn seeded_credit_for_a_result_the_executor_did_not_receive() {
         first: None,
         deal: Some((Point::Acquire, R::TIMEOUT)),
     };
-    assert_eq!(execute(&mut d, event, &mut vec![]), Answer::Recover);
+    assert_eq!(
+        execute(&mut d, event, &mut vec![], Seed::None),
+        Answer::Recover
+    );
     boundary(&d.cx, |b| {
         assert!(b.received.contains(&(Point::Acquire, R::TIMEOUT)));
         assert_eq!(b.credited(deal), Ok(false));
@@ -873,6 +920,30 @@ fn seeded_window_usable_after_a_missed_bound() {
         replay(&instance(), &path, Seed::UseAfterBound).unwrap_err(),
         "native call on a lost generation"
     );
+}
+
+/// On the Android window a resize is held to the window's own size: one the window did not
+/// make leaves the host's extent where it was, which the walk reports. A headless surface
+/// takes any extent, so the same replay passes there.
+#[test]
+#[ignore = "requires headless Vulkan"]
+fn seeded_resize_the_window_did_not_make() {
+    let resize = Event {
+        call: Call::Resize,
+        window: 1,
+        occurrence: 0,
+        first: None,
+        deal: None,
+    };
+    let driver = instance();
+    let android = !driver.start.fenced && Profile::default() == Profile::Android;
+    replay(&driver, &[resize], Seed::None).unwrap();
+    let stale = replay(&driver, &[resize], Seed::StaleWindow);
+    if android {
+        assert_eq!(stale.unwrap_err(), "host extent");
+    } else {
+        stale.unwrap();
+    }
 }
 
 #[test]
