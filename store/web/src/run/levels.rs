@@ -364,6 +364,73 @@ impl Cursor {
         self.index
             .is_some_and(|index| self.data.entries[index].0 & TAG != 0)
     }
+
+    /// Positions a loaded, ordered block within the query's bounds. A block crossing
+    /// the trailing bound ends this part's walk.
+    pub(crate) fn limit_block(
+        &mut self,
+        (lo_bound, hi_bound): (Bound<&[u8]>, Bound<&[u8]>),
+    ) -> usize {
+        if self.index.is_none() {
+            return 0;
+        }
+        let length = self.data.len();
+        let key = |at| self.data.entry(at).0;
+        let first = match lo_bound {
+            Bound::Included(lo) | Bound::Excluded(lo) => {
+                let below = |at| match lo.cmp(key(at)) {
+                    std::cmp::Ordering::Greater => true,
+                    std::cmp::Ordering::Equal => matches!(lo_bound, Bound::Excluded(_)),
+                    std::cmp::Ordering::Less => false,
+                };
+                if below(0) {
+                    cut(1, length, below)
+                } else {
+                    0
+                }
+            }
+            Bound::Unbounded => 0,
+        };
+        let end = match hi_bound {
+            Bound::Included(hi) | Bound::Excluded(hi) if first < length => {
+                let within = |at| match hi.cmp(key(at)) {
+                    std::cmp::Ordering::Greater => true,
+                    std::cmp::Ordering::Equal => matches!(hi_bound, Bound::Included(_)),
+                    std::cmp::Ordering::Less => false,
+                };
+                if within(length - 1) {
+                    length
+                } else {
+                    cut(first, length - 1, within)
+                }
+            }
+            _ => length,
+        };
+        self.done |= if self.reverse {
+            first != 0
+        } else {
+            end != length
+        };
+        self.index = (first < end).then(|| if self.reverse { end - 1 } else { first });
+        end - first
+    }
+
+    pub(crate) fn finish_block(&mut self) {
+        self.index = None;
+    }
+}
+
+#[cfg(unix)]
+fn cut(mut first: usize, mut end: usize, before: impl Fn(usize) -> bool) -> usize {
+    while first < end {
+        let middle = first + (end - first) / 2;
+        if before(middle) {
+            first = middle + 1;
+        } else {
+            end = middle;
+        }
+    }
+    first
 }
 
 #[cfg(unix)]

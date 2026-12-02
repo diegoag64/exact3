@@ -1039,6 +1039,53 @@ fn value_reads_of_a_range(count: u16, seed: exact_store_web::native::runs::Seed)
 }
 
 #[test]
+fn a_reverse_range_stops_at_its_checked_blocks_first_key() {
+    let root = tempfile::tempdir().unwrap();
+    let options = Options {
+        freeze_bytes: 1,
+        ..Options::default()
+    };
+    let mut store = NativeDirectory::new(7, options)
+        .create(root.path(), 11, 1)
+        .unwrap();
+    let batch = Batch::new(
+        (0..320u16).map(|key| Operation::Put(key.to_be_bytes().into(), vec![key as u8; 1024])),
+    )
+    .unwrap();
+    store.commit(&batch, Durability::Strict).unwrap();
+    while store.maintain().unwrap() {}
+
+    // Each 4 KiB block holds 146 of these 28-byte rows. Warm the block at
+    // the lower bound while leaving its predecessor cold.
+    let first = 146u16;
+    let key = first.to_be_bytes();
+    let value = [first as u8; 1024];
+    assert_eq!(store.get(&key).unwrap().as_deref(), Some(value.as_slice()));
+    store.take_io();
+
+    let mut visited = 0;
+    store
+        .range(
+            Range {
+                lo: Bound::Included(&key),
+                hi: Bound::Included(&key),
+                limit: 2,
+                reverse: true,
+            },
+            &mut |seen, bytes| {
+                assert_eq!(seen, key);
+                assert_eq!(bytes, value);
+                visited += 1;
+                true
+            },
+        )
+        .unwrap();
+    assert_eq!(visited, 1);
+    let io = store.take_io();
+    assert_eq!((io.read_calls, io.read_bytes), (1, 1024));
+}
+
+#[test]
 fn a_range_reads_values_lying_end_to_end_together() {
     use exact_store_web::native::runs::Seed;
     // Windows of 16, 32 and then 19 rows.

@@ -121,3 +121,58 @@ fn the_layout_accounts_for_every_byte_and_every_rows_kind() {
         assert!(PointerRows::checked(&leaf, &encoded).is_none());
     }
 }
+
+#[test]
+fn a_bounded_pointer_block_positions_one_interval_and_knows_its_trailing_edge() {
+    let mut filter = [0; FILTER];
+    let (bytes, entry) = block(&mut filter);
+    let rows = PointerRows::checked(&entry, &bytes).unwrap();
+    use Bound::{Excluded, Included, Unbounded};
+    for (reverse, lo, hi, expected, terminal) in [
+        (
+            false,
+            Included(&b"a"[..]),
+            Excluded(&b"b"[..]),
+            Some(&b"a"[..]),
+            true,
+        ),
+        (
+            true,
+            Excluded(&b"a"[..]),
+            Included(&b"b"[..]),
+            Some(&b"b"[..]),
+            true,
+        ),
+        (
+            false,
+            Included(&b"b"[..]),
+            Included(&b"b"[..]),
+            Some(&b"b"[..]),
+            false,
+        ),
+        (
+            true,
+            Included(&b"a"[..]),
+            Included(&b"a"[..]),
+            Some(&b"a"[..]),
+            false,
+        ),
+        (true, Excluded(&b"b"[..]), Unbounded, None, true),
+        (false, Excluded(&b"b"[..]), Included(&b"c"[..]), None, false),
+        (true, Unbounded, Excluded(&b"a"[..]), None, false),
+        (false, Unbounded, Excluded(&b"a"[..]), None, true),
+    ] {
+        let mut cursor = Cursor::new(reverse, true, [None, None], 0);
+        assert_eq!(cursor.limit_block((lo, hi)), 0);
+        rows.load(&bytes, &mut cursor.data);
+        cursor.index = Some(usize::from(reverse));
+        assert_eq!(
+            cursor.limit_block((lo, hi)),
+            usize::from(expected.is_some())
+        );
+        assert_eq!(cursor.entry().map(|(key, _)| key), expected);
+        cursor.finish_block();
+        assert_eq!(cursor.entry(), None);
+        assert_eq!(!cursor.lacks(), terminal);
+    }
+}

@@ -833,7 +833,7 @@ impl Parts {
             }
             for (at, chain) in sources.iter_mut().enumerate() {
                 if same >> (at + 2) & 1 != 0 {
-                    chain.advance();
+                    chain.advance_range();
                 }
             }
         }
@@ -1022,6 +1022,8 @@ pub(crate) struct Chain {
     open: Option<(Rc<Image>, Part, Cursor)>,
     ended: bool,
     positioned: bool,
+    /// Eligible rows remaining in a cached cursor's current block.
+    range_left: usize,
     resident: Vec<u8>,
 }
 
@@ -1053,6 +1055,7 @@ impl Chain {
             open: None,
             ended: false,
             positioned: false,
+            range_left: 0,
             resident: Vec::new(),
         }
     }
@@ -1117,6 +1120,9 @@ impl Chain {
         bounds: (Bound<&[u8]>, Bound<&[u8]>),
         bounded: bool,
     ) -> Result<bool, Refusal> {
+        if self.range_left != 0 {
+            return Ok(true);
+        }
         while !self.ended {
             if self.open.is_none() {
                 let Some(part) = self.next_part(parts, files, bounds)? else {
@@ -1233,16 +1239,26 @@ impl Chain {
                     );
                     read.settle(loaded)?;
                 }
+                if self.cached {
+                    self.range_left = cursor.limit_block(within);
+                    if self.range_left != 0 {
+                        break;
+                    }
+                }
                 continue;
             }
-            match cursor.entry() {
-                Some((key, _)) if within.contains(&key) => break,
-                Some((key, _)) if self.reverse != below(within.0, key) => cursor.advance(),
-                _ => {
-                    self.open = None;
-                    self.resident.clear();
+            if !self.cached {
+                match cursor.entry() {
+                    Some((key, _)) if within.contains(&key) => break,
+                    Some((key, _)) if self.reverse != below(within.0, key) => {
+                        cursor.advance();
+                        continue;
+                    }
+                    _ => {}
                 }
             }
+            self.open = None;
+            self.resident.clear();
         }
         Ok(true)
     }
@@ -1278,6 +1294,16 @@ impl Chain {
 
     pub(crate) fn advance(&mut self) {
         if let Some((_, _, cursor)) = &mut self.open {
+            cursor.advance();
+        }
+    }
+
+    fn advance_range(&mut self) {
+        self.range_left -= 1;
+        let (_, _, cursor) = self.open.as_mut().expect("a range on a loaded block");
+        if self.range_left == 0 {
+            cursor.finish_block();
+        } else {
             cursor.advance();
         }
     }

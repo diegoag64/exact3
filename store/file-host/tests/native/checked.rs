@@ -90,6 +90,44 @@ fn a_reverse_pointer_range_enters_each_block_at_included_and_excluded_keys() {
     check_range(true);
 }
 
+#[test]
+fn warmed_pointer_ranges_stop_at_the_opposite_bound_or_the_visitor() {
+    let root = tempfile::tempdir().unwrap();
+    let store = fill(&host(), root.path(), 320);
+    for key in [20u16, 150, 300] {
+        assert!(store.get(&key.to_be_bytes()).unwrap().is_some());
+    }
+    for reverse in [false, true] {
+        for (lo, hi) in [(140u16, 151u16), (20, 33), (318, 321)] {
+            for stop in [1, usize::MAX] {
+                let mut expected = (lo + 1..hi.min(320)).collect::<Vec<_>>();
+                if reverse {
+                    expected.reverse();
+                }
+                expected.truncate(stop);
+                let mut seen = Vec::new();
+                store
+                    .range(
+                        Range {
+                            lo: Bound::Excluded(&lo.to_be_bytes()),
+                            hi: Bound::Excluded(&hi.to_be_bytes()),
+                            reverse,
+                            limit: 320,
+                        },
+                        &mut |key, value| {
+                            let key = u16::from_be_bytes(key.try_into().unwrap());
+                            assert_eq!(value, &[key as u8; 1024]);
+                            seen.push(key);
+                            seen.len() < stop
+                        },
+                    )
+                    .unwrap();
+                assert_eq!(seen, expected);
+            }
+        }
+    }
+}
+
 #[cfg(feature = "observe")]
 #[test]
 fn a_warm_pointer_hit_checks_its_closed_part_file_before_delivering_rows() {
