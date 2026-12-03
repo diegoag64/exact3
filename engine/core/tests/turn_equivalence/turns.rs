@@ -45,7 +45,11 @@ impl Step {
     }
     /// The host's body font changes to 20 points.
     pub(crate) fn body() -> Self {
-        Self::In(Input::Resize(LARGE))
+        Self::body_at(LARGE.font)
+    }
+    /// The host's body font changes to `font` points.
+    pub(crate) fn body_at(font: f32) -> Self {
+        Self::In(Input::Resize(Viewport { font, ..VIEWPORT }))
     }
     /// The host narrows to 200 points.
     pub(crate) fn narrow() -> Self {
@@ -93,8 +97,6 @@ pub(crate) struct Judged {
     pub checkpoint: bool,
     /// The step of the schedule that ran this turn.
     pub at: usize,
-    /// The host's body font was not the one it booted with.
-    pub other_body: bool,
     pub class: Class,
     /// The points asked at which the two scenes select different nodes: those an edge
     /// within the unit explains, those a summed edge explains, those between edges that
@@ -291,7 +293,6 @@ impl<A: Engine + Deadlines + Calls, B: Engine + Deadlines> Pair<A, B> {
             step,
             checkpoint,
             at: self.at,
-            other_body: self.body != BODY,
             class,
             hits,
             tapped,
@@ -647,6 +648,23 @@ pub(crate) struct Subject {
     matrix: Vec<(&'static str, Vec<Input>)>,
 }
 
+impl Subject {
+    /// A plan outside the census, which no matrix runs: admitted whole, as each of the
+    /// census's is.
+    pub(crate) fn of(name: &str, plan: Plan) -> Self {
+        let missing = exact_core_link::admit(&plan).unwrap().missing;
+        assert!(
+            missing.is_empty(),
+            "{name} is not admitted whole: {missing:?}"
+        );
+        Self {
+            name: name.into(),
+            plan,
+            matrix: Vec::new(),
+        }
+    }
+}
+
 /// The census's admitted plans, in its order.
 pub(crate) fn subjects() -> Vec<Subject> {
     let apps = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps");
@@ -713,8 +731,6 @@ pub(crate) struct Reading {
 /// The differing turns of one plan that name one field.
 pub(crate) struct Finding {
     pub count: usize,
-    /// How many of them came after the host changed its body font.
-    pub other_body: usize,
     /// The first such turn and its first difference.
     pub step: String,
     pub detail: String,
@@ -723,6 +739,35 @@ pub(crate) struct Finding {
 }
 
 impl Reading {
+    /// `count` drawn schedules of `length` steps, each begun by `first` where one is given.
+    #[allow(clippy::too_many_arguments)]
+    fn draw<A: Engine + Deadlines + Calls>(
+        &mut self,
+        plan: &Plan,
+        alphabet: &Alphabet,
+        kind: &str,
+        count: u64,
+        first: Option<Step>,
+        length: usize,
+        wrap: &dyn Fn(CoreEngine) -> A,
+    ) {
+        for seed in 1..=count {
+            let mut rng = Rng::new(seed);
+            let mut pair = Pair::boot(plan, &format!("{kind}:{seed}"), wrap, &as_it_is, None);
+            let mut steps = Vec::new();
+            for at in 0..length {
+                let step = match (at, &first) {
+                    (0, Some(first)) => first.clone(),
+                    _ => pair.draw(&mut rng, alphabet),
+                };
+                pair.step(at, &step);
+                steps.push(step);
+            }
+            pair.settle(length.saturating_sub(1));
+            self.count(&steps, pair);
+        }
+    }
+
     fn count<A: Engine, B: Engine>(&mut self, steps: &[Step], pair: Pair<A, B>) {
         self.schedules += 1;
         self.refused += pair.refused;
@@ -773,13 +818,11 @@ impl Reading {
                     *differing += 1;
                     let finding = self.findings.entry(field(&detail)).or_insert(Finding {
                         count: 0,
-                        other_body: 0,
                         step: turn.step,
                         detail,
                         steps: steps[..steps.len().min(turn.at + 1)].to_vec(),
                     });
                     finding.count += 1;
-                    finding.other_body += usize::from(turn.other_body);
                 }
                 Class::Unjudged(detail) => {
                     *unjudged += 1;
@@ -829,10 +872,6 @@ fn protocol() -> [(&'static str, Vec<Step>); 5] {
         height: 800.,
         ..VIEWPORT
     };
-    let large = Viewport {
-        width: 200.,
-        ..LARGE
-    };
     let steps = |inputs: &[Input]| inputs.iter().cloned().map(Step::In).collect::<Vec<_>>();
     let after = |first: Step, inputs: &[Input]| {
         let mut all = vec![first];
@@ -865,10 +904,7 @@ fn protocol() -> [(&'static str, Vec<Step>); 5] {
                 &[Resize(narrow), Acknowledge, Observe, Resize(wide)],
             ),
         ),
-        (
-            "body",
-            steps(&[Resize(LARGE), Resize(large), Resize(VIEWPORT)]),
-        ),
+        ("body", body(LARGE.font)),
         (
             "shown",
             vec![
@@ -887,6 +923,19 @@ fn protocol() -> [(&'static str, Vec<Step>); 5] {
             ],
         ),
     ]
+}
+
+/// The host's body font changed to `font` points, the offer narrowed there, and the body
+/// returned.
+fn body(font: f32) -> Vec<Step> {
+    let large = Viewport { font, ..VIEWPORT };
+    let narrow = Viewport {
+        width: 200.,
+        ..large
+    };
+    [large, narrow, VIEWPORT]
+        .map(|viewport| Step::In(Input::Resize(viewport)))
+        .to_vec()
 }
 
 /// How many schedules of each kind a plan is drawn.
@@ -931,22 +980,35 @@ pub(crate) fn read<A: Engine + Deadlines + Calls>(
         ("body", draws.body, Some(Step::body())),
     ];
     for (kind, count, first) in kinds {
-        for seed in 1..=count {
-            let mut rng = Rng::new(seed);
-            let mut pair = Pair::boot(plan, &format!("{kind}:{seed}"), wrap, &as_it_is, None);
-            let mut steps = Vec::new();
-            for at in 0..draws.length {
-                let step = match (at, &first) {
-                    (0, Some(first)) => first.clone(),
-                    _ => pair.draw(&mut rng, &alphabet),
-                };
-                pair.step(at, &step);
-                steps.push(step);
-            }
-            pair.settle(draws.length.saturating_sub(1));
-            reading.count(&steps, pair);
-        }
+        reading.draw(plan, &alphabet, kind, count, first, draws.length, wrap);
     }
+    reading
+}
+
+/// One plan at one body size: the host's body font changed to `font` points, the offer
+/// narrowed there and the body returned, and `draws.body` drawn schedules that begin by
+/// changing the body to it.
+pub(crate) fn at_body<A: Engine + Deadlines + Calls>(
+    subject: &Subject,
+    wrap: &dyn Fn(CoreEngine) -> A,
+    font: f32,
+    draws: Draws,
+) -> Reading {
+    let plan = &subject.plan;
+    let mut reading = Reading::default();
+    let steps = body(font);
+    reading.count(&steps, run(plan, "body", &steps, wrap, &as_it_is));
+    let alphabet = Alphabet::of(plan, &subject.matrix);
+    let first = Some(Step::body_at(font));
+    reading.draw(
+        plan,
+        &alphabet,
+        "body",
+        draws.body,
+        first,
+        draws.length,
+        wrap,
+    );
     reading
 }
 

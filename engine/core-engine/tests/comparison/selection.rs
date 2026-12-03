@@ -105,6 +105,7 @@ fn each_selected_entry_agrees_and_its_absence_refuses_at_admission() {
     pair!("metric", 0, "style.metric-unlinked");
     pair!("edge-binding", 0, "style.border-binding-unlinked");
     pair!("fixed-paint", 0, "paint.unlinked");
+    pair!("named", 0, "style.named-unlinked");
     assert!(failures.is_empty(), "{failures:#?}");
 }
 

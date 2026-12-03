@@ -27,6 +27,12 @@ pub type StyleLink = fn(&Plan, &BindingsRow, &Value) -> Option<Declaration>;
 #[derive(Clone, Copy)]
 pub struct StyleUnit {
     pub borders: Option<exact_core::layout_seam::BorderReader>,
+    /// The reader of the named text styles' rows: present exactly when a declaration of
+    /// the plan can name one, and the only name of the rows a product holds. Admission
+    /// refuses a literal that names one without it. A computed alternative is parsed by
+    /// the product's own `parse`, which lists a named one only beside this reader, so a
+    /// session asked for one without it has another plan's links and refuses the turn.
+    pub named: Option<exact_core::style_ir::named::NamedStyles>,
     pub metric: Option<fn(&Plan, &BindingsRow, &Value, crate::StyleColumn) -> Option<StyleValue>>,
     pub baked: Option<crate::baked::Prepare>,
     pub paint: Option<&'static crate::paint::PaintUnit>,
@@ -36,6 +42,7 @@ pub struct StyleUnit {
 /// All declarations use the scalar layout operands. No parser or mount table is needed.
 pub const SCALAR_STYLES: StyleUnit = StyleUnit {
     borders: None,
+    named: None,
     metric: None,
     baked: None,
     paint: None,
@@ -185,6 +192,15 @@ pub(crate) fn alternatives(p: &Plan, b: &BindingsRow, parse: StyleLink) -> Optio
         Some(())
     })?;
     Some(out)
+}
+
+/// Whether a closed alternative of a computed style binding is a named text style: what
+/// the generated links ask of each binding, and no product does.
+pub(crate) fn names_style(p: &Plan, b: &BindingsRow, parse: StyleLink) -> bool {
+    alternatives(p, b, parse).is_some_and(|a| {
+        let mut all = a.numbers.values().chain(a.strings.values());
+        all.any(|d| matches!(d, Declaration::Set(StyleValue::NamedFont(_))))
+    })
 }
 
 /// Each closed alternative of a computed style binding and its parsed declaration, in

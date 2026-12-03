@@ -1,5 +1,8 @@
 //! Measure the currently mounted wrappers before exchanging their window. A refused
-//! layout restores both the measurement index and the previously installed rows.
+//! layout restores both the measurement index and the previously installed rows. A
+//! report at another width or another body than the last one's invalidates every
+//! measured height first: a row's height can follow either. After a change of body
+//! alone the mounted wrappers are then measured, since they stand at the new body.
 use super::*;
 
 pub struct WindowFeedback {
@@ -42,6 +45,7 @@ impl<const DATA: bool, const SELECT: u16> Session<DATA, SELECT> {
         let old = self.list(id).ok_or(CoreFault::StaleSlot)?;
         let port = self.core.scroll_port(id).ok_or(CoreFault::InvalidPlan)?;
         let (height, width) = (f64::from(port.height), f64::from(port.width));
+        let body = self.core.body_font();
         let reader = self.core.reader();
         let geometry = old.index.clone();
         let zeroes = old.zeroes.clone();
@@ -52,8 +56,13 @@ impl<const DATA: bool, const SELECT: u16> Session<DATA, SELECT> {
             index.arm();
             zeroes.borrow_mut().arm();
             let anchor = index.capture_anchor(offset, old.port.map_or(height, |s| s.0), false)?;
+            // Two invalidations. At another width the mounted rows were laid out for the
+            // old one, and their heights are discarded with the rest. At another body
+            // they are laid out at the new body already: every height the list holds
+            // becomes an estimate, and the mounted rows are measured before they leave.
             let new_width = old.port.is_none_or(|s| s.1 != width);
-            if new_width {
+            let new_body = old.port.is_some_and(|s| s.2 != body);
+            if new_width || new_body {
                 next.invalidate(&mut index)?
             }
             for m in old.mounted.iter().filter(|_| !new_width) {
@@ -72,7 +81,7 @@ impl<const DATA: bool, const SELECT: u16> Session<DATA, SELECT> {
                 }
             }
             next.offset = index.restore_anchor(&anchor, height)?;
-            next.port = Some((height, width));
+            next.port = Some((height, width, body));
             Ok(())
         };
         if measure().is_err() {

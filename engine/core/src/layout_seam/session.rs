@@ -91,12 +91,20 @@ impl SessionInputs {
             driver: None,
         })
     }
+    /// A session with every link: the border reader and the named styles' reader.
     pub fn session(self) -> CoreSession {
-        self.with_borders(Some(read_border))
+        self.with_links(Some(read_border), Some(named::NAMED_STYLES))
     }
-    pub fn with_borders(self, borders: Option<BorderReader>) -> CoreSession {
+    /// A session with the links its product selected: the border reader where its plan
+    /// declares a border style, and the named styles' reader where it can name a text
+    /// style.
+    pub fn with_links(
+        self,
+        borders: Option<BorderReader>,
+        styles: Option<named::NamedStyles>,
+    ) -> CoreSession {
         let mut result = CoreSession::with_borders(self.id, borders);
-        result.layout.column = self.column;
+        result.layout.link(self.column, styles);
         result.layout.body = self.body;
         result.layout_links.text.0 = self
             .measure
@@ -161,6 +169,10 @@ impl CoreSession {
     /// has either.
     pub fn layout_extended(&self, id: SlotId) -> Option<crate::layout_seam::Extended> {
         self.layout.extended_with(id, self.layout_links.borders)
+    }
+    /// The body font the session's styles are computed at.
+    pub fn body_font(&self) -> BodyFont {
+        self.layout.body
     }
     pub fn layout_counters(&self) -> LayoutCounters {
         self.layout.counters()

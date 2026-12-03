@@ -2,7 +2,9 @@
 use super::*;
 
 /// Count both projections through the engine entry. Adding the style links to Hello
-/// must make the very same checks refuse every added family.
+/// must make the very same checks refuse every added family. The named text styles are
+/// held by the product whose plan names one and by Hello with their link added, and by
+/// no other.
 #[test]
 #[ignore = "links release engine products"]
 fn an_engine_links_only_the_fields_its_plan_selects() {
@@ -24,13 +26,16 @@ fn an_engine_links_only_the_fields_its_plan_selects() {
             })
             .collect::<Vec<_>>()
     };
-    for (name, styled, routed) in [
-        ("adapter_hello", false, false),
-        ("adapter_colour", true, false),
-        ("adapter_route", false, true),
+    // The product that names a text style has scalar styles: it is held to the named
+    // family, and not to the fields a styled product selects.
+    for (name, styled, routed, named) in [
+        ("adapter_hello", Some(false), false, false),
+        ("adapter_colour", Some(true), false, false),
+        ("adapter_route", Some(false), true, false),
+        ("adapter_named", None, false, true),
     ] {
         let map = product_in("exact-core-engine", name, &[]);
-        let failed = mismatches(&map, styled);
+        let failed = styled.map_or(vec![], |styled| mismatches(&map, styled));
         assert!(failed.is_empty(), "{name}: {failed:?}");
         assert_eq!(
             map.family(&["exact_location", "declared"]) != 0,
@@ -38,10 +43,73 @@ fn an_engine_links_only_the_fields_its_plan_selects() {
             "{name}"
         );
         assert_eq!(column_types(&map), 0, "{name}");
+        let bytes = named_styles(&map);
+        println!("{name}: {bytes} bytes of the named text styles");
+        assert_eq!(bytes != 0, named, "{name}: {bytes}");
+        if named {
+            let lacks = lacking(&map);
+            assert!(lacks.is_empty(), "{name} lacks {lacks:?}");
+        }
     }
     let seed = product_in("exact-core-engine", "seed_adapter_hello_styles", &[]);
     let failed = mismatches(&seed, false);
     assert_eq!(failed.len(), style_fields.len() + 1, "Hello: {failed:?}");
+    assert_ne!(named_styles(&seed), 0, "Hello: the named text styles");
+}
+
+/// The work of a named text style, by an item each part is known by: the name lookup,
+/// the reader with its rows, a mark in the set of named boxes with its growth and its
+/// journal entry, the undo of a mark and the walk at a change of body. The product that
+/// names a style holds every one, so the count that reads zero elsewhere is a count of
+/// each.
+const NAMED_WORK: [&str; 6] = ["id", "start", "ROWS", "mark", "toggle", "restyle"];
+
+fn lacking(map: &Map) -> Vec<&'static str> {
+    let held = |item: &&str| {
+        let mut of = map.sections.iter().filter(|s| names_a_named_style(s));
+        of.any(|s| s.names_item(item))
+    };
+    NAMED_WORK.into_iter().filter(|i| !held(i)).collect()
+}
+
+/// A symbol is counted where its path is the module's and where it only names an item of
+/// it: a generic made for the set, which the path gives to the allocator. It is counted
+/// too where it reaches the module by a back-reference alone, as the compiler's own name
+/// for the release of a pair of a style value and the set does.
+#[test]
+fn the_named_styles_count_every_symbol_that_names_their_module() {
+    let section = |name: &str| Section {
+        path: symbol_path(name).unwrap(),
+        object: "exact_core".into(),
+        name: format!("__R{name}"),
+        size: 1,
+    };
+    for (symbol, counted) in resolved::BACK_REFERENCED {
+        let read = section(&symbol[2..]);
+        assert_eq!(names_a_named_style(&read), counted, "{symbol}");
+    }
+    let named = "NtNtCs1_10exact_core8style_ir5named";
+    for (symbol, counted) in [
+        (format!("NvNv{named}2id"), true),
+        (format!("NvMs_{named}NtB4_4Held6toggle"), true),
+        (format!("Nv{named}4ROWS"), true),
+        (
+            format!(
+                "INvNtCs2_4core3ptr13drop_in_placeINtNtCs3_5alloc5boxed3BoxNt{named}4HeldEEB1_"
+            ),
+            true,
+        ),
+        (
+            "NvNtNtCs1_10exact_core8style_ir5range9font_size".to_owned(),
+            false,
+        ),
+        (
+            "NvMs_NtCs1_10exact_core11layout_seamNtB4_10LayoutSeam7restyle".to_owned(),
+            false,
+        ),
+    ] {
+        assert_eq!(names_a_named_style(&section(&symbol)), counted, "{symbol}");
+    }
 }
 
 /// The positive control changes only the product selection.

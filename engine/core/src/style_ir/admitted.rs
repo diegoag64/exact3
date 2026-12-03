@@ -46,7 +46,7 @@ fn candidates() -> Vec<StyleValue> {
 /// box's one declaration, changes what the layout driver is handed. A property with
 /// no such value is not listed: no restyle of it reaches layout.
 pub fn layout_values() -> Vec<(StylePropId, StyleValue)> {
-    let column = named::FontColumn::default();
+    let column = named::FontColumn::default().with_named(Some(named::NAMED_STYLES));
     let plain = StyleSite::default();
     let state = SelectorState::default();
     let inline = InlineStyle::default();

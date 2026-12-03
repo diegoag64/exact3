@@ -268,6 +268,8 @@ pub struct LayoutCounters {
     pub child_visits: u64,
     pub line_item_reads: u64,
     pub restyle_visits: u64,
+    /// The words of the set of named boxes that a body change read to find them.
+    pub named_reads: u64,
     pub custom_property_steps: u64,
     /// Host text questions: receipts, unwrapped and minimum-content measurements.
     pub host_measurements: u64,
@@ -479,12 +481,16 @@ const KEPT: usize = 8;
 #[derive(Default)]
 pub struct LayoutSeam {
     token_work: crate::style_ir::TokenWork,
-    column: named::FontColumn,
+    /// The session's column of the kernel's text-style table, by its index.
+    column: u8,
     pub(crate) body: BodyFont,
-    /// The mounted boxes whose size starts from a named style: the body's dependents, since
-    /// the named ramp is generated at the 16-point body alone. It counts to the session's
-    /// slot limit, so every slot the session can address can hold one.
-    pub(crate) named: u32,
+    /// The named styles' link and the mounted boxes whose size starts from a named style,
+    /// behind one pointer that a session whose links select no named style leaves empty.
+    /// The marked boxes are the body's dependents wherever they are mounted, since a
+    /// named style is read at the body: a body change visits these and no other box.
+    /// Each mark is journaled, so a refused turn leaves the set as the turn before left
+    /// it; a session that mounts no such box holds no word.
+    pub(crate) named: Option<Box<named::Held>>,
     needs_flush: bool,
     /// The pool every row's style is an entry of, the styles of the boxes most recently
     /// styled, and the place of the oldest of them. A turn's replacements are journaled:
@@ -695,7 +701,7 @@ impl LayoutSeam {
             &state,
             &inline,
             parent.and_then(|p| self.style(p)).as_deref(),
-            self.column,
+            self.column(),
             kind,
             self.body,
             &self.token_work,
@@ -707,7 +713,7 @@ impl LayoutSeam {
             d.mount(id, parent, kind, &style.get(), text_str, root_space)?;
         }
         self.log(id, j)?;
-        self.depends(false, named, j)?;
+        self.depends(id, false, named, j)?;
         let row = LayoutRow {
             kind,
             text,
@@ -817,7 +823,7 @@ impl LayoutSeam {
             (style.named, style.inherits)
         };
         self.subscribe(id, inherits, 0, j)?;
-        self.depends(named, false, j)?;
+        self.depends(id, named, false, j)?;
         if let Some(p) = parent {
             if let Some(prev) = prev {
                 self.edit(prev, j)?.next = next;
@@ -889,7 +895,12 @@ impl LayoutSeam {
         }
         Ok(())
     }
-    /// A new body font restyles each root and what inherits from it.
+    /// A new body font restyles each root and what inherits from it, and each box whose
+    /// size starts from a named style wherever it is mounted: below a container that
+    /// inherits nothing from the body, its size is still the style's at that body. The
+    /// boxes visited are the roots, the named boxes and what inherits a changed size from
+    /// either, each a restyle visit: a tree of any size with one named box is one more
+    /// visit than the tree without it.
     pub(crate) fn set_body(
         &mut self,
         roots: &[SlotId],
@@ -900,30 +911,65 @@ impl LayoutSeam {
         if body == self.body {
             return Ok(());
         }
-        if self.named > 0 && body != BodyFont::default() {
-            return Err(CoreFault::LayoutRefused(LayoutRefusalKey::NamedFontBody));
-        }
         j.before_body(self.body)?;
         self.body = body;
-        roots.iter().try_for_each(|&id| self.restyle(id, j, driver))
+        for &root in roots {
+            self.restyle(root, j, driver)?;
+        }
+        // The marked boxes are the link's to visit: a session without it has none.
+        if let Some(visit) = self.named.as_deref().map(named::Held::restyle) {
+            visit(self, roots, j, driver)?;
+        }
+        Ok(())
     }
-    /// Count a box whose style starts from a named style, or no longer does, as a dependent
-    /// of the body.
-    fn depends(&mut self, was: bool, is: bool, j: &mut TxnJournal) -> Result<(), CoreFault> {
+    /// The session's column with the named styles' link it holds.
+    fn column(&self) -> named::FontColumn {
+        named::FontColumn::held(self.column, self.named.as_deref())
+    }
+    /// Take the session's column and hold the named styles' link its links select: a
+    /// session is linked once, as it is made.
+    pub(crate) fn link(&mut self, column: named::FontColumn, styles: Option<named::NamedStyles>) {
+        self.column = column.index() as u8;
+        if let Some(styles) = styles {
+            self.named.get_or_insert_with(|| styles.hold());
+        }
+    }
+    /// The named styles' link the session holds, which the literal parser asks.
+    pub(crate) fn names(&self) -> Option<named::NamedStyles> {
+        self.named.as_deref().map(named::Held::link)
+    }
+    /// Count a word of the set of named boxes read to find them.
+    #[inline]
+    pub(crate) fn count_named_read(&mut self) {
+        #[cfg(debug_assertions)]
+        {
+            self.counters.named_reads += 1;
+        }
+    }
+    /// Mark a box whose style starts from a named style, or no longer does, as a dependent
+    /// of the body. The set is made and grows through the named styles' link, which a
+    /// session that can mount such a box holds.
+    fn depends(
+        &mut self,
+        id: SlotId,
+        was: bool,
+        is: bool,
+        j: &mut TxnJournal,
+    ) -> Result<(), CoreFault> {
         if was == is {
             return Ok(());
         }
-        j.before_named(self.named)?;
-        self.named = match is {
-            true => self
-                .named
-                .checked_add(1)
-                .ok_or(CoreFault::IntegerOverflow)?,
-            false => self.named - 1,
-        };
-        Ok(())
+        let held = self.named.as_deref_mut();
+        held.ok_or(CoreFault::InvalidPlan)?.mark(id.slot, is, j)
     }
-    fn restyle(
+    /// Mark a slot's box as named where it is not, and unmark it where it is: a mark and
+    /// its undo are the one step.
+    pub(crate) fn mark_named(&mut self, slot: u32) {
+        if let Some(held) = self.named.as_deref_mut() {
+            held.toggle(slot);
+        }
+    }
+    pub(crate) fn restyle(
         &mut self,
         id: SlotId,
         j: &mut TxnJournal,
@@ -942,7 +988,7 @@ impl LayoutSeam {
                 &row.state,
                 &row.inline,
                 row.parent.and_then(|p| self.style(p)).as_deref(),
-                self.column,
+                self.column(),
                 row.kind,
                 self.body,
                 &self.token_work,
@@ -961,7 +1007,7 @@ impl LayoutSeam {
             };
             self.enqueue_readers(&row.subscribers, changes, &mut todo)?;
             self.subscribe(id, was.0, new.inherits, j)?;
-            self.depends(was.1, new.named, j)?;
+            self.depends(id, was.1, new.named, j)?;
             let new = self.shared(new, j)?;
             self.edit(id, j)?.style = new;
             if relayout {
@@ -1048,266 +1094,7 @@ impl LayoutSeam {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-    use crate::{CoreFault, CoreSession, CoreVerdict, RefusalCause};
-
-    /// Every box is 100 points wide at its declared height; a scroll box's port is inset
-    /// by its layout border.
-    #[derive(Default)]
-    pub(crate) struct MockDriver {
-        staged: Vec<(SlotId, i32, Option<i32>)>,
-        committed: Vec<(SlotId, i32, Option<i32>)>,
-    }
-    impl LayoutDriver for MockDriver {
-        fn retire(self: Box<Self>) -> LayoutRetirement {
-            Box::new(|| true)
-        }
-        fn begin(&mut self) {
-            self.staged = self.committed.clone();
-        }
-        fn commit(&mut self) -> bool {
-            self.committed = self.staged.clone();
-            true
-        }
-        fn rollback(&mut self) -> Option<u64> {
-            self.staged = self.committed.clone();
-            Some(0)
-        }
-        fn mount(
-            &mut self,
-            id: SlotId,
-            _: Option<SlotId>,
-            kind: LayoutKind,
-            style: &ComputedStyle,
-            _: &str,
-            _: Option<Constraints>,
-        ) -> Result<(), CoreFault> {
-            let h = style.height.length(0)?.unwrap_or(1024);
-            let border = style.border.length(0)?.unwrap_or(0);
-            self.staged
-                .push((id, h, (kind == LayoutKind::Scroll).then_some(border)));
-            Ok(())
-        }
-        fn unmount(&mut self, id: SlotId) -> Result<bool, CoreFault> {
-            self.staged.retain(|(k, ..)| *k != id);
-            Ok(true)
-        }
-        fn place_before(
-            &mut self,
-            _: SlotId,
-            _: SlotId,
-            _: Option<SlotId>,
-        ) -> Result<(), CoreFault> {
-            Ok(())
-        }
-        fn set_style(&mut self, id: SlotId, style: &ComputedStyle) -> Result<(), CoreFault> {
-            let h = style.height.length(0)?.unwrap_or(1024);
-            let border = style.border.length(0)?.unwrap_or(0);
-            if let Some(entry) = self.staged.iter_mut().find(|(k, ..)| *k == id) {
-                entry.1 = h;
-                entry.2 = entry.2.map(|_| border);
-            }
-            Ok(())
-        }
-        fn set_text(&mut self, _: SlotId, _: &str) -> Result<(), CoreFault> {
-            Ok(())
-        }
-        fn set_kind(&mut self, _: SlotId, _: LayoutKind) -> Result<(), CoreFault> {
-            Ok(())
-        }
-        fn constrain_root(&mut self, _: SlotId, _: Constraints) -> Result<(), CoreFault> {
-            Ok(())
-        }
-        fn flush<'a>(
-            &'a mut self,
-            _: &'a TextSource,
-            emit: &'a mut dyn FnMut(LayoutDelta) -> Result<(), CoreFault>,
-        ) -> LayoutFlush<'a> {
-            Box::pin(async move {
-                for &(id, h, border) in &self.staged {
-                    emit(LayoutDelta {
-                        id,
-                        rect: Rect {
-                            x: 0,
-                            y: 0,
-                            width: 6400,
-                            height: h,
-                        },
-                        baseline: h,
-                        first_line: 0,
-                        participates: true,
-                        scroll: border.map(|b| ScrollBounds {
-                            left: b,
-                            top: b,
-                            width: 6400 - 2 * b,
-                            height: h - 2 * b,
-                            overflow_bottom: h - b,
-                        }),
-                    })?;
-                }
-                Ok(DriverStats::default())
-            })
-        }
-    }
-
-    #[test]
-    fn unlinked_driver_refuses_layout_turn() {
-        let mut s = CoreSession::new(1);
-        let verdict = s.turn(|t| {
-            t.layout_node(
-                "hi",
-                None,
-                LayoutKind::Text,
-                Constraints::new(6400, 6400),
-                StyleSite::default(),
-            )
-        });
-        assert_eq!(
-            verdict,
-            Err(CoreVerdict::Refused(RefusalCause::Fault(
-                CoreFault::InvalidPlan
-            )))
-        );
-    }
-
-    #[test]
-    fn refusal_observer_rejects_skipped_layout_replay() {
-        for skip in [false, true] {
-            let mut s = CoreSession::new(4);
-            s.set_layout_driver(Some(Box::new(MockDriver::default())));
-            let id = s
-                .turn(|t| {
-                    t.layout_node(
-                        "a",
-                        None,
-                        LayoutKind::Text,
-                        Constraints::new(6400, 6400),
-                        StyleSite::default(),
-                    )
-                })
-                .unwrap();
-            let before = s.layout.row(id).unwrap().clone();
-            let new = StyleSite::new(
-                StyleIr::compile(&[StyleRule {
-                    selector: Selector::default(),
-                    specificity: 1,
-                    order: 0,
-                    property: StylePropId::HEIGHT,
-                    operand: StyleOperand::Value(StyleValue::Length(4096)),
-                }])
-                .unwrap(),
-            );
-            s.limits().committed_effects = 0;
-            let verdict = s.turn(|t| {
-                t.propose_effect(99)?;
-                t.set_layout_style(id, new)?;
-                t.into_view(|q| {
-                    assert_eq!(q.layout(id)?.rect.height, 4096);
-                    if skip {
-                        q.turn.session.scratch.journal.drop_layout_records();
-                    }
-                    Ok(())
-                })
-            });
-            assert_eq!(
-                verdict,
-                Err(CoreVerdict::Refused(RefusalCause::Fault(
-                    CoreFault::AllocationRefused
-                )))
-            );
-            assert_eq!(*s.layout.row(id).unwrap() == before, !skip);
-            let next = s.turn(|t| t.into_view(|q| q.layout(id))).unwrap();
-            assert_eq!(next == before.output(), !skip);
-        }
-    }
-
-    /// A refused turn leaves the styles last shared as the turn before left them: its own
-    /// are gone and none it replaced is lost, so the next box styled like a kept one holds
-    /// that one's allocation. Seed: a rollback that skips the kept styles' records keeps the
-    /// refused turn's styles and has lost the committed ones.
-    #[test]
-    fn a_refused_turn_restores_the_kept_styles() {
-        let site = |height: i32| {
-            StyleSite::new(
-                StyleIr::compile(&[StyleRule {
-                    selector: Selector::default(),
-                    specificity: 1,
-                    order: 0,
-                    property: StylePropId::HEIGHT,
-                    operand: StyleOperand::Value(StyleValue::Length(height)),
-                }])
-                .unwrap(),
-            )
-        };
-        let space = Constraints::new(6400, 6400);
-        for skip in [false, true] {
-            let mut s = CoreSession::new(4);
-            s.set_layout_driver(Some(Box::new(MockDriver::default())));
-            // As many boxes as styles are kept, each styled apart: the list is full.
-            let ids: Vec<_> = s
-                .turn(|t| {
-                    let mount = |h| t.layout_node("a", None, LayoutKind::Text, space, site(h));
-                    (1024..).take(KEPT).map(mount).collect()
-                })
-                .unwrap();
-            let (kept, oldest) = (s.layout.styles.clone(), s.layout.oldest);
-            assert_eq!(kept.len(), KEPT);
-            s.limits().committed_effects = 0;
-            let verdict = s.turn(|t| {
-                t.propose_effect(99)?;
-                // Each new style takes the place of one the turn before left.
-                for (&id, height) in ids.iter().zip(8192..) {
-                    let value = StyleOperand::Value(StyleValue::Length(height));
-                    t.set_style_value(id, StylePropId::HEIGHT, Some(value))?;
-                }
-                t.into_view(|q| {
-                    let seam = &mut q.turn.session.layout;
-                    assert!(seam
-                        .styles
-                        .iter()
-                        .zip(&kept)
-                        .all(|(a, b)| !a.0.identical(&b.0)));
-                    if skip {
-                        q.turn.session.scratch.journal.drop_style_records();
-                    }
-                    Ok(())
-                })
-            });
-            assert_eq!(
-                verdict,
-                Err(CoreVerdict::Refused(RefusalCause::Fault(
-                    CoreFault::AllocationRefused
-                )))
-            );
-            let restored = s.layout.oldest == oldest
-                && s.layout.styles.len() == kept.len()
-                && (s.layout.styles.iter().zip(&kept)).all(|(a, b)| a.0.identical(&b.0));
-            assert_eq!(restored, !skip);
-            let like_first = s
-                .turn(|t| t.layout_node("b", None, LayoutKind::Text, space, site(1024)))
-                .unwrap();
-            let (new, first) = (s.layout.row(like_first), s.layout.row(ids[0]));
-            let shared = new.unwrap().style.0.identical(&first.unwrap().style.0);
-            assert_eq!(shared, !skip);
-        }
-    }
-
-    /// The count of named styles reaches the session's slot limit: the box mounted in the
-    /// last slot the session can address is counted, and leaving it is too.
-    #[test]
-    fn a_named_style_in_the_last_slot_is_counted() {
-        let mut seam = LayoutSeam {
-            named: crate::slot::SLOT_LIMIT - 1,
-            ..LayoutSeam::default()
-        };
-        let mut j = TxnJournal::default();
-        assert_eq!(seam.depends(false, true, &mut j), Ok(()));
-        assert_eq!(seam.named, crate::slot::SLOT_LIMIT);
-        assert_eq!(seam.depends(true, false, &mut j), Ok(()));
-        assert_eq!(seam.named, crate::slot::SLOT_LIMIT - 1);
-    }
-}
+pub(crate) mod tests;
 
 impl crate::CoreSession {
     /// Apply a viewport to every root in one layout turn.

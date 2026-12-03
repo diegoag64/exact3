@@ -220,6 +220,7 @@ const READS: &[(&str, &str, &str)] = &[
     ),
     ("awaited.tsv", "words.rs", "intrinsic"),
     ("awaited.tsv", "tabs.rs", "awaited_route"),
+    ("awaited.tsv", "bodies.rs", "recorded"),
     (
         "calls.tsv",
         "calls.rs",

@@ -38,7 +38,9 @@ struct List {
     body_reads: BTreeSet<usize>,
     zeroes: Rc<RefCell<Zeroes>>,
     mounted: Vec<Mounted>,
-    port: Option<(f64, f64)>,
+    /// The port's height and width and the session's body at the last report: what the
+    /// measured heights were measured under.
+    port: Option<(f64, f64, exact_core::style_ir::BodyFont)>,
     offset: f64,
     edge_armed: bool,
     mounts: generations::Mounts,
@@ -333,7 +335,7 @@ impl List {
         let mut index = geometry.borrow_mut();
         let anchor = self
             .port
-            .map(|(port, _)| index.capture_anchor(self.offset, port, false))
+            .map(|(port, ..)| index.capture_anchor(self.offset, port, false))
             .transpose()
             .map_err(corrupt)?;
         // The keys and their order stand: the index holds them already, and only a row
@@ -357,7 +359,7 @@ impl List {
                     }
                 }
             }
-            if let (Some(anchor), Some((port, _))) = (anchor, self.port) {
+            if let (Some(anchor), Some((port, ..))) = (anchor, self.port) {
                 self.offset = index.restore_anchor(&anchor, port).map_err(corrupt)?;
             }
             let ran = found.keyed.len() as u64;
@@ -393,7 +395,7 @@ impl List {
             self.edge_armed = true;
         }
         self.invalidate(&mut index).map_err(corrupt)?;
-        if let (Some(anchor), Some((port, _))) = (anchor, self.port) {
+        if let (Some(anchor), Some((port, ..))) = (anchor, self.port) {
             self.offset = index.restore_anchor(&anchor, port).map_err(corrupt)?;
         }
         let keys = items.len() as u64;
@@ -423,7 +425,7 @@ impl List {
         }
         let ranges = match self.port {
             None => vec![0..self.options.initial.min(index.len())],
-            Some((port, _)) => {
+            Some((port, ..)) => {
                 index
                     .window(self.offset, port, [None, None])
                     .map_err(corrupt)?

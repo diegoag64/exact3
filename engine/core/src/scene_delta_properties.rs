@@ -315,7 +315,8 @@ impl Field {
                     Operand::Text(s) => Literal::Str(s),
                     _ => return Err(CoreFault::TypeMismatch),
                 };
-                let typed = literal::value(property, value)
+                let names = turn.session.layout.names();
+                let typed = literal::value_in(property, value, names)
                     .or_else(|| turn.baked?.get(property, written, value))
                     .ok_or(CoreFault::MalformedStyle)?;
                 if let Some(ordinal) = edge {

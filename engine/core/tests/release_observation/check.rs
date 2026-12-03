@@ -12,8 +12,9 @@ fn release_sampler_storage_is_absent() {
     // their code.
     // The scene carries one 32-byte root for the originals of pending updates and an 8-byte
     // root for the border paint and scroll bounds of the nodes that have either. The
-    // session counts its named styles to the slot limit, past a 16-bit field, and its index
-    // of text bindings by node is 8 bytes; the defects the unit tests seed are not in a
+    // layout seam holds the named styles behind one pointer, their link and the boxes one
+    // started, empty where the session's links select none, and the session's index of
+    // text bindings by node is 8 bytes; the defects the unit tests seed are not in a
     // release session. The layout seam keeps the styles its rows last shared, a 24-byte
     // list, two places in it and the 8-byte pool they are entries of; the journal keeps
     // the preimages of the layout rows that stood before a turn, a 24-byte list; and the

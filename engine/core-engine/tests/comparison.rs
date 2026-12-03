@@ -501,6 +501,10 @@ mod tables;
 #[path = "comparison/tabs.rs"]
 mod tabs;
 
+#[path = "comparison/bodies.rs"]
+mod bodies;
+#[path = "comparison/limits.rs"]
+mod limits;
 #[path = "comparison/lists.rs"]
 mod lists;
 #[path = "comparison/text_fields.rs"]

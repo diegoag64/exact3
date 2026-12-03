@@ -1,18 +1,30 @@
-//! Resolve the format-6 body size and per-column font rows from the kernel schema.
-use exact_kernel::style::{metrics, relative};
+//! Copy the kernel schema's named text styles, each at every body size the schema gives,
+//! and its per-column font rows.
+use exact_kernel::style::metrics;
 use std::{env, fmt::Write, fs, path::PathBuf};
 
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_typography)");
-    let mut out = String::from("const STYLES: &[Named] = &[\n");
-    for (id, row) in exact_kernel::TEXT_STYLES.iter().enumerate() {
-        let size = relative::text_style_size(id as u8, 16.) * 64.;
-        assert_eq!(size, (size as i32) as f32);
+    // The names are apart from the rows: a product's literals are read by name, and only
+    // a product whose plan names a style links the rows.
+    let bodies = exact_kernel::TEXT_STYLE_BODIES;
+    let mut out = String::from("const NAMES: &[(&str, &str)] = &[\n");
+    for row in exact_kernel::TEXT_STYLES {
+        writeln!(out, "({:?}, {:?}),", row.name, row.alias).unwrap();
+    }
+    write!(
+        out,
+        "];\nconst BODY_COUNT: usize = {};\nstatic BODIES: [f32; BODY_COUNT] = {bodies:?};\nstatic ROWS: [Row; {}] = [\n",
+        bodies.len(),
+        exact_kernel::TEXT_STYLES.len()
+    )
+    .unwrap();
+    for row in exact_kernel::TEXT_STYLES {
         let leading = row.leadings.map(|v| v.unwrap_or(0.).to_bits());
         writeln!(
             out,
-            "Named {{ name: {:?}, alias: {:?}, size: {}, weights: {:?}, leading: {:?} }},",
-            row.name, row.alias, size as i32, row.weights, leading
+            "Row {{ sizes: {:?}, weights: {:?}, leading: {:?} }},",
+            row.sizes, row.weights, leading
         )
         .unwrap();
     }

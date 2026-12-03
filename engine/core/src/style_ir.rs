@@ -213,9 +213,11 @@ pub struct CalcExpr {
 impl CalcExpr {
     /// Lengths use 1/64 px and 10,000 basis points equal 100%.
     pub fn evaluate(self, basis: i32) -> Result<i32, CoreFault> {
-        let result =
-            i64::from(self.length) + i64::from(basis) * i64::from(self.basis_points) / 10_000;
-        i32::try_from(result).map_err(|_| CoreFault::IntegerOverflow)
+        i32::try_from(self.wide(basis)).map_err(|_| CoreFault::IntegerOverflow)
+    }
+    /// The value before it is held to 32 bits: no length and share overflow 64.
+    fn wide(self, basis: i32) -> i64 {
+        i64::from(self.length) + i64::from(basis) * i64::from(self.basis_points) / 10_000
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -641,25 +643,14 @@ impl StyleSite {
             }
         }
         if let Some(id) = named {
-            // The named ramp is generated at the 16-point body alone.
-            if body != BodyFont::default() {
-                return Err(CoreFault::LayoutRefused(
-                    crate::layout_seam::LayoutRefusalKey::NamedFontBody,
-                ));
-            }
-            style.font_start(
-                column,
-                id,
-                shorthand,
-                (style.written | implied) & (1 << (StylePropId::LINE_HEIGHT.0 - 1)) != 0,
-            );
+            let own_leading =
+                (style.written | implied) & (1 << (StylePropId::LINE_HEIGHT.0 - 1)) != 0;
+            column.start(&mut style, id, shorthand, own_leading, body)?;
             style.named = true;
         }
-        for (p, multiplier) in relative {
-            let resolved = style.text.size(style.font_size) * f32::from_bits(multiplier);
-            if !resolved.is_finite() {
-                return Err(CoreFault::OutOfBounds);
-            }
+        for (p, multiple) in relative {
+            let size = style.text.size(style.font_size);
+            let resolved = range::em_length(size, f32::from_bits(multiple))?;
             style.apply(p, StyleValue::Points(resolved.to_bits()), 0)?;
         }
         style
@@ -678,10 +669,15 @@ impl Default for BodyFont {
     }
 }
 impl BodyFont {
-    /// A positive size on the 1/64-point grid.
+    /// A positive size on the 1/64-point grid: `None` off the grid or at zero, and the
+    /// range's refusal outside the range of a font size.
+    pub fn at(points: f32) -> Result<Option<Self>, CoreFault> {
+        let size = range::font_size(f64::from(points))?;
+        Ok((size.units > 0 && size.precise == 0).then_some(Self(size.units)))
+    }
+    /// A positive size on the 1/64-point grid inside the range.
     pub fn from_points(points: f32) -> Option<Self> {
-        let fixed = crate::layout_seam::point_units(points).ok()?;
-        (fixed > 0 && fixed as f32 / 64. == points).then_some(Self(fixed))
+        Self::at(points).ok().flatten()
     }
     fn points(self) -> f32 {
         self.0 as f32 / 64.
@@ -994,8 +990,8 @@ pub struct ComputedStyle {
     pub flex_basis: StyleValue,
     written: u64,
     pub(crate) inherits: u16,
-    /// Whether the size starts from a named style, whose ramp is generated at the 16-point
-    /// body alone: the box depends on the session's body.
+    /// Whether the size starts from a named style, which is read at the session's body:
+    /// the box depends on the body wherever it is mounted.
     pub(crate) named: bool,
     tokens: Vec<(u16, Option<StyleValue>)>,
 }
@@ -1073,15 +1069,18 @@ impl ComputedStyle {
         }
         paint
     }
-    fn set_font_points(&mut self, size: f32) -> Result<(), CoreFault> {
-        self.font_size = crate::layout_seam::point_units(size)?;
+    /// Take a size the box computed, whatever computed it: the range answers each
+    /// ([`range::font_size`]), and a size outside it refuses the turn where it is made.
+    fn set_font(&mut self, points: f64) -> Result<(), CoreFault> {
+        let size = range::font_size(points)?;
+        self.font_size = size.units;
         self.text.presence |= 1;
-        self.text.precise_size = if size == self.font_size as f32 / 64. {
-            0
-        } else {
-            size.to_bits()
-        };
+        self.text.precise_size = size.precise;
         Ok(())
+    }
+    /// Take a size computed in binary32: a named style's at the body, or an `em`'s.
+    fn set_font_points(&mut self, size: f32) -> Result<(), CoreFault> {
+        self.set_font(f64::from(size))
     }
     pub fn shrink(&self) -> f32 {
         f32::from_bits(self.shrink_bits)
@@ -1289,10 +1288,18 @@ impl ComputedStyle {
                 self.text.presence |= 8;
             }
             (P::APPEARANCE, StyleValue::Keyword(k)) => self.appearance = k as u8,
-            (P::FONT_SIZE, v) => {
-                self.text.presence |= 1;
-                self.text.precise_size = 0;
-                self.font_size = v.length(parent_font)?.ok_or(MalformedStyle)?.max(0)
+            // A length, or a share of the size above, in sixty-fourths: the result is
+            // asked of the range, not its operands.
+            (P::FONT_SIZE, StyleValue::Length(n)) => self.set_font(f64::from(n) / 64.)?,
+            (P::FONT_SIZE, StyleValue::Percent(basis_points)) => {
+                let share = CalcExpr {
+                    length: 0,
+                    basis_points,
+                };
+                self.set_font(share.wide(parent_font).max(0) as f64 / 64.)?
+            }
+            (P::FONT_SIZE, StyleValue::Calc(c)) => {
+                self.set_font(c.wide(parent_font).max(0) as f64 / 64.)?
             }
             (P::DIRECTION, StyleValue::Direction(d)) => {
                 self.text.presence |= 4;
@@ -1307,3 +1314,4 @@ impl ComputedStyle {
 pub mod admitted;
 pub mod literal;
 pub mod named;
+pub mod range;

@@ -223,9 +223,10 @@ impl TxnJournal {
         self.records.push(Undo::Body(old));
         Ok(())
     }
-    pub(crate) fn before_named(&mut self, old: u32) -> Result<(), CoreFault> {
+    /// Before the box in `slot` is marked as named or unmarked.
+    pub(crate) fn before_named(&mut self, slot: u32) -> Result<(), CoreFault> {
         self.records.try_reserve(1)?;
-        self.records.push(Undo::Named(old));
+        self.records.push(Undo::Named(slot));
         Ok(())
     }
     pub(crate) fn node_touched(&self, slot: u32) -> bool {
@@ -321,7 +322,7 @@ impl TxnJournal {
                 }
                 Undo::LayoutPage(slot) => session.layout.rollback_page(slot)?,
                 Undo::Body(old) => session.layout.body = old,
-                Undo::Named(old) => session.layout.named = old,
+                Undo::Named(slot) => session.layout.mark_named(slot),
                 Undo::Style(at, replaced) => session.layout.rollback_style(at, replaced),
                 Undo::Demand(id, previous) => session.demand.restore(
                     id,

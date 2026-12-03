@@ -10,6 +10,13 @@ enum Input {
     Report(f64),
     Edit(&'static str),
     Resize,
+    /// The host's body font changes at the viewport it has.
+    Body(f32),
+    /// One sample changes the body font and the viewport's height at its width.
+    Sample(f32, f32),
+    /// A scroll is posted and waits; the body changes twice before the host takes a
+    /// revision. The first resize runs the scroll at the body it was posted at.
+    Queued(ScrollMotion, f32, f32),
 }
 
 fn step<E: Engine + Deadlines>(host: &mut Host<E>, input: Input) -> Verdict {
@@ -49,6 +56,30 @@ fn step<E: Engine + Deadlines>(host: &mut Host<E>, input: Input) -> Verdict {
             height: 480.,
             ..VIEWPORT
         }),
+        Input::Body(font) => host.engine.resize(Viewport { font, ..VIEWPORT }),
+        Input::Sample(font, height) => host.engine.resize(Viewport {
+            font,
+            height,
+            ..VIEWPORT
+        }),
+        Input::Queued(motion, first, second) => {
+            let node = generated::find(host, "list").expect("mounted list");
+            let posted = host.engine.post(Event::Scroll {
+                node,
+                motion,
+                position: None,
+            });
+            assert_eq!(posted, Verdict::Queued, "{input:?}");
+            let resized = host.engine.resize(Viewport {
+                font: first,
+                ..VIEWPORT
+            });
+            assert_eq!(resized, Verdict::Accepted, "{input:?}");
+            host.engine.resize(Viewport {
+                font: second,
+                ..VIEWPORT
+            })
+        }
     }
 }
 
@@ -386,6 +417,280 @@ fn changing_the_viewport_changes_the_measured_window() {
         assert_eq!(run.class(), 0, "{:?}", run.every);
         assert_eq!(core.scene.item(list).unwrap().node.height, height);
     }
+}
+
+/// A committed body change makes every measured row height stale, as a width change
+/// does: a row whose named style sets a `1em` height is 27 points tall at the 16-point
+/// body and 31 at 20. Two windows are measured at 16; the body changes at the same width
+/// and the window in view is measured again; the first window is revisited. Its rows
+/// mount at 31 points, and the list counts none of their old heights as measured, so the
+/// scroll measures them before it settles, on the extent the current engine settles on.
+/// A list that kept the old heights as measured settles that scroll at 2,374 points,
+/// one row more mounted.
+#[test]
+fn a_body_change_invalidates_the_measured_rows_of_a_list() {
+    let source = r#"component App
+  view
+    column height="100%"
+      list appearance="none" virtualized=true estimated-item-height=24 height="50%" width="100%" testId="list"
+        for i in range(100) key=i
+          view font-size="-exact-title1" height="1em"
+"#;
+    let settled = settled_in(
+        source,
+        &[
+            Input::Scroll(ScrollMotion::Offset(540.)),
+            Input::Scroll(ScrollMotion::Offset(0.)),
+            Input::Scroll(ScrollMotion::Offset(540.)),
+            Input::Body(20.),
+            Input::Scroll(ScrollMotion::By(0.)),
+            Input::Scroll(ScrollMotion::Offset(0.)),
+            Input::Scroll(ScrollMotion::End),
+        ],
+    );
+    settled.iter().for_each(|step| step.agrees("the revisit"));
+    // The revisit: 41 rows are measured at 31 points and 13 stand at the 27 points they
+    // had, as estimates, beside 46 at the 24-point estimate; the port is 320 points.
+    assert_eq!(settled[5].scrolled[0], Some((0., 2406.)));
+    assert_eq!(41. * 31. + 13. * 27. + 46. * 24. - 320., 2406.);
+}
+
+/// The rows of the body-change schedules: a named style sets each row's `1em` height, 27
+/// points at the 16-point body and 31 at 20.
+const NAMED_ROWS: &str = r#"component App
+  state rows = range(100)
+  action fewer
+    rows = rows.slice(0, 60)
+  view
+    column height="100%"
+      list appearance="none" virtualized=true estimated-item-height=24 height="50%" width="100%" testId="list"
+        for i in rows key=i
+          view font-size="-exact-title1" height="1em"
+      button aria-label="edit" height=24 testId="fewer" press=fewer
+"#;
+
+/// One step of a schedule on both engines, the core first.
+struct Settled {
+    /// The step's place in its schedule, and its input.
+    step: (usize, String),
+    /// Whether the step is a scroll each engine accepted.
+    scroll: bool,
+    /// The position the step's scroll settled at, as each turn journal holds it.
+    scrolled: [Option<(f64, f64)>; 2],
+    /// The offset and the maximum each engine retains for the list after the step.
+    retained: [Option<(f64, f64)>; 2],
+    class: usize,
+    every: String,
+}
+
+impl Settled {
+    /// The engines agree after the step: each retains a position for the list, and an
+    /// accepted scroll settled at one on each; the two retained positions are one, the
+    /// two settled positions are one, and the scenes are equal.
+    fn agrees(&self, schedule: &str) {
+        let (at, input) = &self.step;
+        let (scrolled, retained, every) = (self.scrolled, self.retained, &self.every);
+        let step = format!("{schedule}, step {at}");
+        assert!(
+            retained[0].is_some(),
+            "{step}: no position retained after {input}"
+        );
+        if self.scroll {
+            assert!(scrolled[0].is_some(), "{step}: no position of {input}");
+        }
+        assert_eq!(
+            (retained[0], scrolled[0], self.class),
+            (retained[1], scrolled[1], 0),
+            "{step}: {every}"
+        );
+    }
+}
+
+/// The offset and the maximum each engine retains for the list, read with no input, by
+/// the probes a development build of each engine carries.
+#[cfg(debug_assertions)]
+fn retained(
+    core: &mut Host<CoreEngine>,
+    reference: &mut Host<Interim>,
+    _: [Option<(f64, f64)>; 2],
+) -> [Option<(f64, f64)>; 2] {
+    let node = generated::find(core, "list").expect("mounted list");
+    let ours = core.engine.probe_window_position(node);
+    let node = generated::find(reference, "list").expect("mounted list");
+    let theirs = reference.engine.probe_scroll_position(node).ok();
+    [ours, theirs].map(|p| p.map(|p| (p.offset, p.maximum)))
+}
+
+/// A release build carries no probe: the position is the last a scroll settled at.
+#[cfg(not(debug_assertions))]
+fn retained(
+    _: &mut Host<CoreEngine>,
+    _: &mut Host<Interim>,
+    last: [Option<(f64, f64)>; 2],
+) -> [Option<(f64, f64)>; 2] {
+    last
+}
+
+/// Run a schedule on both engines and give, for each step, the position its scroll
+/// settled at, the position each engine retains after it and the class of the scenes'
+/// comparison.
+fn settled_in(source: &str, inputs: &[Input]) -> Vec<Settled> {
+    let p = contract::compile(source).unwrap();
+    let (mut core, mut reference) = list_hosts(&p).unwrap();
+    let mut run = Run::default();
+    open(&mut run, &mut core, &mut reference);
+    let mut settled = vec![];
+    let mut last = [Some((0., 0.)); 2];
+    for &input in inputs {
+        let verdicts = (step(&mut core, input), step(&mut reference, input));
+        let accepted = (Verdict::Accepted, Verdict::Accepted);
+        assert_eq!(verdicts, accepted, "{input:?}");
+        let scrolled = [position(&core), position(&reference)];
+        run.checkpoint(&format!("{input:?}"), &mut core, &mut reference);
+        last = [0, 1].map(|engine| scrolled[engine].or(last[engine]));
+        let retained = retained(&mut core, &mut reference, last);
+        println!("{input:?}: settled {scrolled:?}, retained {retained:?}");
+        settled.push(Settled {
+            step: (settled.len(), format!("{input:?}")),
+            scroll: matches!(input, Input::Scroll(_) | Input::Queued(..)),
+            scrolled,
+            retained,
+            class: run.class(),
+            every: format!("{:?}", run.every),
+        });
+    }
+    settled
+}
+
+fn settled(inputs: &[Input]) -> Vec<Settled> {
+    settled_in(NAMED_ROWS, inputs)
+}
+
+/// A body change at an unchanged width, then a scroll straight to a window that shares no
+/// row with the one mounted: the mounted rows are laid out at the new body already, and
+/// their heights are measured before they leave, as the current engine reads them. A
+/// list that skips them keeps their old heights as estimates and settles on another
+/// extent. No scroll of zero stands between the change and the jump.
+#[test]
+fn a_jump_after_a_body_change_measures_the_rows_it_evicts() {
+    use Input::{Body, Scroll};
+    use ScrollMotion::{End, Offset};
+    for jump in [Offset(1500.), End, Offset(0.)] {
+        let inputs = [
+            Scroll(Offset(540.)),
+            Body(20.),
+            Scroll(jump),
+            Scroll(Offset(0.)),
+        ];
+        let jump = format!("{jump:?}");
+        settled(&inputs).iter().for_each(|step| step.agrees(&jump));
+    }
+}
+
+/// A body change and a write to the list with no report between them: the press takes
+/// forty rows from the list while the heights the list holds are of the old body, and
+/// the scrolls after it settle where the current engine's do.
+#[test]
+fn a_body_change_and_a_write_to_the_list_settle_as_the_current_engine() {
+    use Input::{Body, Edit, Scroll};
+    use ScrollMotion::{By, End, Offset};
+    for after in [vec![Scroll(End)], vec![Scroll(By(0.)), Scroll(End)], vec![]] {
+        let mut inputs = vec![Scroll(Offset(540.)), Body(20.), Edit("fewer")];
+        inputs.extend(after);
+        inputs.extend([Scroll(Offset(0.)), Scroll(End)]);
+        let schedule = format!("{inputs:?}");
+        settled(&inputs)
+            .iter()
+            .for_each(|step| step.agrees(&schedule));
+    }
+}
+
+/// One resize changes the body and writes the list, in the one turn the sample is: the
+/// list's rows are counted from the window's height, so the sample that changes the body
+/// at the same width takes forty of them. The list then holds 60 rows on both engines,
+/// read before any other input where a development build carries the probes, and every
+/// scroll after it settles where the current engine's does.
+#[test]
+fn a_resize_that_changes_the_body_and_writes_the_list_is_one_turn() {
+    use Input::{Sample, Scroll};
+    use ScrollMotion::{By, End, Offset};
+    let source = r#"shape Window
+  height: number
+
+component App
+  resource window = exactViewport() as shape Window
+  derive rows = range(window.height == 640 ? 100 : 60)
+  view
+    column height="100%"
+      list appearance="none" virtualized=true estimated-item-height=24 height=320 width="100%" testId="list"
+        for i in rows key=i
+          view font-size="-exact-title1" height="1em"
+"#;
+    for after in [vec![Scroll(End)], vec![Scroll(By(0.)), Scroll(End)], vec![]] {
+        let mut inputs = vec![Scroll(Offset(540.)), Sample(20., 600.)];
+        inputs.extend(after);
+        inputs.extend([Scroll(Offset(0.)), Scroll(End), Sample(16., 640.)]);
+        inputs.extend([Scroll(End), Scroll(Offset(0.))]);
+        let settled = settled_in(source, &inputs);
+        let schedule = format!("{inputs:?}");
+        settled.iter().for_each(|step| step.agrees(&schedule));
+        // A hundred rows at the 24-point estimate are 2,080 points past the port. The
+        // first scroll to the end after the sample reaches fewer, and where a
+        // development build carries the probes the sample alone left fewer: the write
+        // is the resize's own.
+        let hundred = 100. * 24. - 320.;
+        let mut after = settled[2..].iter().zip(&inputs[2..]);
+        let end = after.find(|(_, input)| matches!(input, Scroll(End)));
+        let reached = end
+            .and_then(|(step, _)| step.scrolled[0])
+            .expect("an end")
+            .1;
+        assert!(reached < hundred, "{reached}");
+        if cfg!(debug_assertions) {
+            let written = settled[1].retained[0].expect("a position").1;
+            assert!(written < hundred, "{written}");
+        }
+    }
+}
+
+/// A scroll is posted and waits while the body changes twice before the host takes a
+/// revision: the first resize runs the scroll at the body it was posted at, and the list
+/// meets both bodies before one publication. Each engine journals the scroll's position,
+/// retains one position after the two resizes, and settles the scrolls after them alike.
+/// The rows are a whole number of points tall at each body, so no row's height is
+/// rounded to the grid.
+#[test]
+fn a_queued_scroll_and_two_body_changes_before_the_commit_settle_as_the_current_engine() {
+    use exact_kernel::style::relative::{text_style, text_style_size};
+    use Input::{Queued, Scroll};
+    use ScrollMotion::{End, Offset};
+    let title = text_style("-exact-title1").unwrap();
+    for body in [16., 20., 28.] {
+        assert_eq!(text_style_size(title, body).fract(), 0., "{body}");
+    }
+    for queued in [Offset(1500.), End, Offset(0.)] {
+        let inputs = [
+            Scroll(Offset(540.)),
+            Queued(queued, 20., 28.),
+            Scroll(Offset(0.)),
+            Scroll(End),
+        ];
+        let queued = format!("{queued:?}");
+        settled(&inputs)
+            .iter()
+            .for_each(|step| step.agrees(&queued));
+    }
+}
+
+/// The position the engine's last scroll settled at, as its turn journal holds it.
+fn position<E: Engine + Deadlines>(host: &Host<E>) -> Option<(f64, f64)> {
+    let turns = host.engine.turns(host.turns);
+    turns.iter().rev().find_map(|t| match &t.cause {
+        Cause::Event(Event::Scroll {
+            position: Some(p), ..
+        }) => Some((p.offset, p.maximum)),
+        _ => None,
+    })
 }
 
 #[test]

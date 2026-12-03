@@ -23,7 +23,8 @@ pub enum LayoutRefusalKey {
     Length,
     Leaf,
     Node,
-    NamedFontBody,
+    /// A font size outside its range, or an `em` length past the coordinates.
+    FontRange,
 }
 impl LayoutRefusalKey {
     pub fn key(self) -> &'static str {
@@ -41,16 +42,14 @@ impl LayoutRefusalKey {
             Self::Length => "layout.length",
             Self::Leaf => "layout.measured-leaf",
             Self::Node => "layout.node",
-            Self::NamedFontBody => "layout.named-font-body",
+            Self::FontRange => "layout.font-range",
         }
     }
     /// What the author does about the refusal.
     pub fn fix(self) -> &'static str {
         match self {
             Self::GridTrackLimit => "limit the grid to 4,096 tracks per axis",
-            Self::NamedFontBody => {
-                "give the text an explicit font size, or lay it out at the supported 16-point body"
-            }
+            Self::FontRange => "keep each font size at or under 3,355,443 points",
             _ => "repair the plan or launch URL, or regenerate its evaluator links",
         }
     }
@@ -70,7 +69,7 @@ impl LayoutRefusalKey {
             LayoutRefusalKey::Length,
             LayoutRefusalKey::Leaf,
             LayoutRefusalKey::Node,
-            LayoutRefusalKey::NamedFontBody,
+            LayoutRefusalKey::FontRange,
         ];
         ALL.into_iter().find(|k| k.key() == key)
     }

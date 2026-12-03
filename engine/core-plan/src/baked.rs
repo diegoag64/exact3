@@ -52,21 +52,37 @@ impl exact_core::style_ir::literal::Baked for Values {
     }
 }
 
-fn scalar(p: StylePropId, v: &exact_plan::Value) -> Option<StyleValue> {
+/// The named styles' link a product's style unit holds.
+type Names = Option<exact_core::style_ir::named::NamedStyles>;
+
+fn scalar(p: StylePropId, v: &exact_plan::Value, names: Names) -> Option<StyleValue> {
     let literal = match v {
         exact_plan::Value::Number(n) => Literal::Number(*n),
         v => Literal::Str(v.as_str()?),
     };
-    exact_core::style_ir::literal::value(p, literal)
+    exact_core::style_ir::literal::value_in(p, literal, names)
 }
 
-/// The table entry a mounted row needs in addition to the scalar parser.
+/// The table entry a mounted row needs in addition to the scalar parser, where every
+/// link is held: what generates a product's links asks this, and no product does.
 pub fn selected(
     p: StylePropId,
     v: &exact_plan::Value,
     declaration: &crate::Declaration,
 ) -> Option<StyleValue> {
-    if scalar(p, v).is_some() {
+    let names = Some(exact_core::style_ir::named::NAMED_STYLES);
+    selected_in(p, v, declaration, names)
+}
+
+/// The table entry a mounted row needs in addition to the scalar parser of a product
+/// whose style unit holds `names`.
+fn selected_in(
+    p: StylePropId,
+    v: &exact_plan::Value,
+    declaration: &crate::Declaration,
+    names: Names,
+) -> Option<StyleValue> {
+    if scalar(p, v, names).is_some() {
         return None;
     }
     match declaration {
@@ -82,12 +98,13 @@ pub(crate) fn region_value(
     v: &exact_plan::Value,
     unit: Option<&'static crate::StyleUnit>,
 ) -> Option<()> {
-    if scalar(prop, v).is_some() {
+    let names = unit.and_then(|unit| unit.named);
+    if scalar(prop, v, names).is_some() {
         return Some(());
     }
     let unit = unit?;
     unit.baked?;
-    selected(prop, v, &(unit.parse)(p, b, v)?).map(drop)
+    selected_in(prop, v, &(unit.parse)(p, b, v)?, names).map(drop)
 }
 
 impl Values {
@@ -130,8 +147,9 @@ pub fn prepare(p: &Plan, links: Links) -> Option<Box<dyn exact_core::style_ir::l
             if let Some(typed) = translate::linked_literal(p, &b, links) {
                 table.insert(prop, b.written, crate::literal_value(p, &b)?, typed)?;
             } else if node.arm.is_some() && crate::literal_value(p, &b).is_none() {
-                for (v, d) in crate::forms(p, &b, links.styles?.parse)? {
-                    if let Some(typed) = selected(prop, &v, &d) {
+                let unit = links.styles?;
+                for (v, d) in crate::forms(p, &b, unit.parse)? {
+                    if let Some(typed) = selected_in(prop, &v, &d, unit.named) {
                         table.insert(prop, b.written, v, typed)?;
                     }
                 }

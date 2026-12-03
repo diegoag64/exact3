@@ -782,11 +782,14 @@ impl<const DATA: bool, const SELECT: u16> Admitted<DATA, SELECT> {
             plan: self.plan.clone(),
             now_ms,
             journal: Vec::new(),
-            core: inputs.with_borders(if SELECT & crate::BORDERS != 0 {
-                links.styles.and_then(|s| s.borders)
-            } else {
-                None
-            }),
+            core: inputs.with_links(
+                if SELECT & crate::BORDERS != 0 {
+                    links.styles.and_then(|s| s.borders)
+                } else {
+                    None
+                },
+                links.styles.and_then(|s| s.named),
+            ),
             styles: None,
             state: MountedState::default(),
             mounted: Sites::default(),

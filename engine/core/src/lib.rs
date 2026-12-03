@@ -156,7 +156,7 @@ pub(crate) enum TakeSeed {
 impl CoreSession {
     /// The host supplies a distinct issuing id for each new session, including after restart.
     pub fn new(session_id: u64) -> Self {
-        Self::with_borders(session_id, Some(layout_seam::read_border))
+        layout_seam::SessionInputs::from(session_id).session()
     }
     fn with_borders(session_id: u64, borders: Option<layout_seam::BorderReader>) -> Self {
         Self {

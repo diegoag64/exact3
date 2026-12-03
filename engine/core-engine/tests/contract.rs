@@ -63,6 +63,11 @@ fn a_host_presents_hello_and_can_refuse_its_frozen_revision() {
     assert_eq!(scene.row::<Text>(node).unwrap().1, "Hello world");
 }
 
+/// Twelve characters of 3 million points, a size inside the range of a font size: one
+/// line where the offer holds them, and twelve lines, 36 million points and past the
+/// solvers' range, where it holds one.
+const TALL: &str = "component App\n  view\n    text \"abcdefghijkl\" font-size=3000000\n";
+
 fn sample(width: f32) -> Viewport {
     Viewport { width, ..VIEWPORT }
 }
@@ -229,8 +234,7 @@ fn host_bounded_input_drains_in_order_without_effects() {
 
 #[test]
 fn host_resize_aborts_layout_overflow_and_retries_from_the_committed_viewport() {
-    let plan =
-        contract::compile("component App\n  view\n    text \"ab\" font-size=20000000\n").unwrap();
+    let plan = contract::compile(TALL).unwrap();
     let wide = sample(25_000_000.);
     let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(wide)).unwrap();
     engine.open("/").unwrap();
@@ -347,7 +351,7 @@ fn recovery_right_after_a_refusal_presents_the_turn_committed_during_the_flight(
 }
 
 /// The host's body font is the root's size; a change restyles what inherits it. A named
-/// text style, whose ramp is generated at 16 points alone, is refused at any other body.
+/// text style opens at the size its row gives at the host's body.
 #[test]
 fn the_hosts_body_font_sizes_hello_and_a_change_restyles_it() {
     let at = |font| Viewport { font, ..VIEWPORT };
@@ -364,50 +368,73 @@ fn the_hosts_body_font_sizes_hello_and_a_change_restyles_it() {
     assert_eq!(height(&scene), 20.);
     assert_eq!(engine.acknowledge(second), Verdict::Accepted);
     assert_eq!(engine.resize(at(f32::NAN)), Verdict::AppRefused);
-    let source = "component App\n  view\n    text \"x\" font-size=\"-exact-headline\"\n";
-    let named = Plan::decode(&contract::compile(source).unwrap().encode()).unwrap();
-    let mut refused = exact_core_engine::CoreEngine::new(&named, 1, host(at(17.))).unwrap();
-    let refusal = refused.open("/").unwrap_err();
-    assert_eq!(
-        (refusal.detail.as_str(), refusal.fix),
-        (NAMED_FONT_BODY, NAMED_FONT_FIX)
-    );
-    assert_eq!(refused.url(), "");
+    let named = Plan::decode(&contract::compile(&titled("")).unwrap().encode()).unwrap();
+    let mut opened = exact_core_engine::CoreEngine::new(&named, 1, host(at(17.))).unwrap();
+    assert_eq!(opened.open("/").unwrap(), "/");
+    let mut scene = Snapshot::default();
+    received(&mut opened, &mut scene);
+    assert_eq!(font(&scene, "x"), 28.);
 }
 
-/// The refusal of a named style off its body, as a host reads it at open and at resize.
-const NAMED_FONT_BODY: &str = "layout.named-font-body";
-const NAMED_FONT_FIX: &str =
-    "give the text an explicit font size, or lay it out at the supported 16-point body";
+/// A plan whose text "x" is sized by the named style `-exact-title1`, alone or under the
+/// `holder` lines. The kernel's row gives the style 27 points at the 16-point body and
+/// 28 at 17: no other size of the plan is either.
+fn titled(holder: &str) -> String {
+    let indent = " ".repeat(4 + 2 * holder.lines().count());
+    format!("component App\n  view\n{holder}{indent}text \"x\" font-size=\"-exact-title1\"\n")
+}
 
-/// A named style is a dependent of the session's body wherever it is mounted: a resize that
-/// would leave it on the 16-point ramp at another body is refused as a turn, under the
-/// style's name and with its fix, and the revision in flight is kept and acknowledged as
-/// it was, at the root and below a container that inherits nothing from it alike.
+/// The size the scene holds for the text that reads `text`.
+fn font(scene: &Snapshot, text: &str) -> f32 {
+    let shows = |item: &&exact_scene::Item| {
+        scene
+            .row::<Text>(item.node.node)
+            .is_some_and(|(_, shown)| shown == text)
+    };
+    let tables = scene.tables();
+    let node = tables.items.iter().find(shows).expect("the text").node.node;
+    scene
+        .row::<exact_scene::Font>(node)
+        .expect("its font")
+        .0
+        .size
+}
+
+/// A named style is a dependent of the session's body wherever it is mounted: a resize to
+/// another body lays it out at the size the kernel's row gives there, at the root, below
+/// a container, and below one that inherits nothing from the body because it declares
+/// its own size. The sizes are the kernel's at every body: a row of the ramp, the line
+/// between two, and the nearest row scaled off either end.
 #[test]
-fn a_named_style_refuses_a_resize_off_its_body_and_keeps_the_revision_in_flight() {
+fn a_named_style_follows_the_body_wherever_it_is_mounted() {
+    use exact_kernel::style::relative::{text_style, text_style_size};
     let at = |font| Viewport { font, ..VIEWPORT };
-    for source in [
-        "component App\n  view\n    text \"x\" font-size=\"-exact-headline\"\n",
-        "component App\n  view\n    column\n      text \"x\" font-size=\"-exact-headline\"\n",
-        "component App\n  state n = 1\n  view\n    column\n      text n.toString() font-size=\"-exact-headline\"\n",
-    ] {
-        let named = Plan::decode(&contract::compile(source).unwrap().encode()).unwrap();
+    let title1 = text_style("-exact-title1").unwrap();
+    assert_eq!(
+        [16., 17., 18., 20., 53.].map(|body| text_style_size(title1, body)),
+        [27., 28., 29., 31., 58.]
+    );
+    for holder in ["", "    column\n", "    column font-size=10\n"] {
+        let source = titled(holder);
+        let named = Plan::decode(&contract::compile(&source).unwrap().encode()).unwrap();
         let mut engine = exact_core_engine::CoreEngine::new(&named, 1, host(at(16.))).unwrap();
         engine.open("/").unwrap();
         let mut scene = Snapshot::default();
-        let in_flight = received(&mut engine, &mut scene);
-        let shown = scene.tables();
-        assert_eq!(engine.resize(at(17.)), Verdict::CommitRefused, "{source}");
-        let refusal = engine.resize_refusal().expect("the resize's refusal");
-        assert_eq!((refusal.detail.as_str(), refusal.fix), (NAMED_FONT_BODY, NAMED_FONT_FIX));
-        assert_eq!(engine.acknowledge(in_flight), Verdict::Accepted, "{source}");
-        assert!(engine.take_revision().unwrap().is_none(), "{source}");
-        assert_eq!(scene.tables(), shown, "{source}");
-        assert_eq!(engine.resize(sample(300.)), Verdict::Accepted, "{source}");
-        assert_eq!(engine.resize_refusal(), None);
-        let narrower = received(&mut engine, &mut scene);
-        assert_eq!(engine.acknowledge(narrower), Verdict::Accepted, "{source}");
+        let first = received(&mut engine, &mut scene);
+        assert_eq!(engine.acknowledge(first), Verdict::Accepted, "{source}");
+        assert_eq!(font(&scene, "x"), 27., "{source}");
+        for body in [17., 18., 20., 53., 106., 6.5, 17.515625, 16.] {
+            assert_eq!(
+                engine.resize(at(body)),
+                Verdict::Accepted,
+                "{source} at {body}"
+            );
+            assert_eq!(engine.resize_refusal(), None);
+            let resized = received(&mut engine, &mut scene);
+            assert_eq!(engine.acknowledge(resized), Verdict::Accepted, "{source}");
+            let size = text_style_size(title1, body);
+            assert_eq!(font(&scene, "x"), size, "{source} at {body}");
+        }
     }
 }
 
@@ -438,32 +465,70 @@ fn forgotten_turns_are_dropped_and_the_newest_is_kept() {
     assert_eq!(engine.next_turn_index(), next + 1);
 }
 
-/// A named style that leaves the tree is no longer the body's dependent: once its region
-/// hides it, the body changes.
+/// A named style that a region mounts takes its size at the body the session then has:
+/// hidden at 16 points and shown again at 17, it is the 17-point row's, and a text beside
+/// it that was mounted throughout is too.
 #[test]
-fn a_named_style_that_unmounts_no_longer_holds_the_body() {
+fn a_named_style_mounted_at_another_body_takes_its_size_there() {
     use exact_engine_api::Event;
     let at = |font| Viewport { font, ..VIEWPORT };
-    let source = "component App\n  state shown = true\n  action hide\n    shown = false\n  view\n    column\n      button press=hide testId=\"hide\"\n        text \"Hide\"\n      if shown\n        text \"x\" font-size=\"-exact-headline\"\n";
+    let source = "component App\n  state shown = true\n  action flip\n    shown = !shown\n  view\n    column\n      button press=flip testId=\"flip\"\n        text \"Flip\"\n      text \"kept\" font-size=\"-exact-title2\"\n      if shown\n        text \"x\" font-size=\"-exact-title1\"\n";
     let plan = Plan::decode(&contract::compile(source).unwrap().encode()).unwrap();
     let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(at(16.))).unwrap();
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
-    let first = received(&mut engine, &mut scene);
-    assert_eq!(engine.acknowledge(first), Verdict::Accepted);
-    assert_eq!(engine.resize(at(17.)), Verdict::CommitRefused);
-    let root = scene.tables().roots[0];
-    let button = scene.item(root).unwrap().children[0];
-    let generation = scene.item(button).unwrap().node.generation;
-    let press = Event::Shown {
-        revision: first.revision,
-        generation,
-        input: Box::new(Event::Press { node: button }),
+    let mut shown = received(&mut engine, &mut scene);
+    assert_eq!(engine.acknowledge(shown), Verdict::Accepted);
+    assert_eq!((font(&scene, "x"), font(&scene, "kept")), (27., 21.));
+    let mut flip = |engine: &mut exact_core_engine::CoreEngine, scene: &mut Snapshot| {
+        let root = scene.tables().roots[0];
+        let button = scene.item(root).unwrap().children[0];
+        let generation = scene.item(button).unwrap().node.generation;
+        let press = Event::Shown {
+            revision: shown.revision,
+            generation,
+            input: Box::new(Event::Press { node: button }),
+        };
+        assert_eq!(engine.post(press), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        shown = received(engine, scene);
+        assert_eq!(engine.acknowledge(shown), Verdict::Accepted);
     };
-    assert_eq!(engine.post(press), Verdict::Queued);
-    assert_eq!(engine.run(), Verdict::Accepted);
-    let hidden = received(&mut engine, &mut scene);
-    assert_eq!(engine.acknowledge(hidden), Verdict::Accepted);
+    flip(&mut engine, &mut scene);
     assert_eq!(engine.resize(at(17.)), Verdict::Accepted);
+    let resized = received(&mut engine, &mut scene);
+    assert_eq!(engine.acknowledge(resized), Verdict::Accepted);
+    assert_eq!(font(&scene, "kept"), 22.);
+    flip(&mut engine, &mut scene);
+    assert_eq!((font(&scene, "x"), font(&scene, "kept")), (28., 22.));
+}
+
+/// A resize a solver refuses is refused as a turn under the solver's name and with its
+/// fix, and the revision in flight is kept and acknowledged as it was: the twelve lines
+/// of `TALL` are past the solvers' range when the offer narrows to one point.
+#[test]
+fn a_resize_a_solver_refuses_names_its_refusal_and_keeps_the_revision_in_flight() {
+    let plan = contract::compile(TALL).unwrap();
+    let wide = sample(25_000_000.);
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(wide)).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    let in_flight = received(&mut engine, &mut scene);
+    let shown = scene.tables();
+    assert_eq!(engine.resize(sample(1.)), Verdict::CommitRefused);
+    let refusal = engine.resize_refusal().expect("the resize's refusal");
+    assert_eq!(
+        (refusal.detail.as_str(), refusal.fix),
+        (
+            "layout.measured-leaf",
+            "repair the plan or launch URL, or regenerate its evaluator links"
+        )
+    );
+    assert_eq!(engine.acknowledge(in_flight), Verdict::Accepted);
+    assert!(engine.take_revision().unwrap().is_none());
+    assert_eq!(scene.tables(), shown);
+    assert_eq!(engine.resize(sample(21_000_000.)), Verdict::Accepted);
     assert_eq!(engine.resize_refusal(), None);
+    let narrower = received(&mut engine, &mut scene);
+    assert_eq!(engine.acknowledge(narrower), Verdict::Accepted);
 }

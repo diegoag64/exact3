@@ -48,7 +48,19 @@ pub fn basis_points(s: &str) -> Option<i32> {
     base.checked_mul(scale)
 }
 
+/// A literal's value where every link is held: what reads a plan to generate a
+/// product's links, and no product, asks this.
 pub fn value(property: P, value: Literal<'_>) -> Option<V> {
+    value_in(property, value, Some(super::named::NAMED_STYLES))
+}
+
+/// A literal's value in a session: `names` is the named styles' link the session's
+/// product holds, and a literal that names a text style has no value without it.
+pub fn value_in(
+    property: P,
+    value: Literal<'_>,
+    names: Option<super::named::NamedStyles>,
+) -> Option<V> {
     if property.border_style_side().is_some() {
         let Literal::Str(s) = value else {
             return None;
@@ -111,7 +123,7 @@ pub fn value(property: P, value: Literal<'_>) -> Option<V> {
             Some(V::Keyword(n as u16))
         }
         (P::FONT_SIZE, Literal::Str(s)) if s.trim_start().starts_with('-') => {
-            super::named::id(s).map(V::NamedFont)
+            names?.id(s).map(V::NamedFont)
         }
         (P::FONT_SIZE, Literal::Str(s)) if s.ends_with("em") => {
             let factor = s.strip_suffix("em")?.parse::<f32>().ok()?;

@@ -38,16 +38,13 @@ fn catalogue_drives_at_twenty_point_body() {
             };
             schedules += 1;
             *classes.entry(class).or_insert(0usize) += 1;
-            if fixture.name == "web-fixture/layout-defaults/app" {
-                assert!(
-                    detail.is_some_and(|s| s.contains("Type(\"change\", \"First\")")
-                        && s.contains("CommitRefused")
-                        && s.contains("interim Press(Ok((Queued, Accepted)))"))
-                );
-                assert_eq!(class, "differs");
-            } else {
-                assert_eq!(class, "equal", "{} {label}: {detail:?}", fixture.name);
-            }
+            // One plan's column is a sum of text heights off the grid at this body, as its
+            // row of `replies-ledger.tsv` reads at 16 points.
+            let expected = match fixture.name.as_str() {
+                "web-fixture/layout-defaults/app" => "unit",
+                _ => "equal",
+            };
+            assert_eq!(class, expected, "{} {label}: {detail:?}", fixture.name);
         }
         assert!(schedules > 0);
         println!("body20 {} {classes:?}", fixture.name);

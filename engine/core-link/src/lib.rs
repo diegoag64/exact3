@@ -33,6 +33,7 @@ pub const DYNAMIC: Links = Links {
     run: Some(exact_core_eval::run),
     styles: Some(&StyleUnit {
         borders: Some(exact_core_plan::read_border),
+        named: Some(exact_core_plan::NAMED_STYLES),
         metric: Some(style::metric),
         baked: Some(exact_core_plan::baked::prepare),
         paint: Some(&BOUND_PAINT),
@@ -82,6 +83,7 @@ pub const fn dynamic(column: StyleColumn) -> Links {
     const fn unit<const COLUMN: usize>() -> StyleUnit {
         StyleUnit {
             borders: Some(exact_core_plan::read_border),
+            named: Some(exact_core_plan::NAMED_STYLES),
             metric: Some(style::metric),
             baked: Some(exact_core_plan::baked::prepare),
             paint: Some(&BOUND_PAINT),
@@ -329,7 +331,10 @@ fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>, unread: u16) -> Op
     let mut paints = false;
     let mut bound_paint = false;
     let mut baked = false;
+    // A declaration that can name a text style: the product links the styles' reader.
+    let mut named = false;
     for b in p.bindings.iter() {
+        named |= exact_core_plan::names_text_style(p, &b, DYNAMIC);
         if b.kind != exact_plan::BindingKind::Style {
             styled |= b.kind == exact_plan::BindingKind::Prop
                 && b.id == exact_kernel::PropId::FontShorthand as u16;
@@ -404,6 +409,7 @@ fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>, unread: u16) -> Op
             let mut decided = false;
             for col in METRIC_COLUMNS {
                 if let Some(value) = style::metric(p, &b, &v, col) {
+                    named |= matches!(value, StyleValue::NamedFont(_));
                     let (guard, not) = (style_guard(&v)?, if b.written { "" } else { "!" });
                     metrics.insert(format!("({}, {col:?}) if {not}b.written && {guard} => Some(exact_core_plan::StyleValue::{value:?}),", b.id));
                     decided = true;
@@ -461,10 +467,20 @@ fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>, unread: u16) -> Op
     } else {
         "None"
     };
+    let named = if named {
+        "named: Some(exact_core_plan::NAMED_STYLES), "
+    } else {
+        ""
+    };
     if arms.is_empty() && metrics.is_empty() {
-        return Some(format!("Some(&exact_core_plan::StyleUnit {{ borders: {borders}, ..exact_core_plan::SCALAR_STYLES }})"));
+        return Some(format!("Some(&exact_core_plan::StyleUnit {{ borders: {borders}, {named}..exact_core_plan::SCALAR_STYLES }})"));
     }
-    let mut out = format!("Some(&exact_core_plan::StyleUnit {{ borders: {borders}, ");
+    let named = if named.is_empty() {
+        "named: None, "
+    } else {
+        named
+    };
+    let mut out = format!("Some(&exact_core_plan::StyleUnit {{ borders: {borders}, {named}");
     // A unit whose every literal is a column's has no arm to read the value.
     let value = if arms.is_empty() { "_" } else { "v" };
     write!(out, "parse: |_, b, {value}| {{ #[allow(unused_imports)] use exact_core_plan::{{Declaration::*, StyleValue::*, Direction as Dir, paint::{{ShadowLayer, ShadowColour::*}}}}; match b.id {{\n").unwrap();

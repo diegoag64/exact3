@@ -29,6 +29,7 @@ mod regions;
 mod sites;
 mod state;
 pub use exact_core::layout_seam::read_border;
+pub use exact_core::style_ir::named::NAMED_STYLES;
 pub use exact_kernel::style::metrics::Column as StyleColumn;
 pub use sites::{button_box, needs_clips, Site};
 pub use state::{
@@ -558,7 +559,7 @@ pub fn require_supported<const SELECT: u16>(admission: &Admission) -> Result<(),
 }
 
 /// The core operand for a schema style row, from the same table admission and mount read.
-pub use translate::linked_literal;
+pub use translate::{linked_literal, names_text_style};
 
 pub fn style_operand(id: exact_kernel::StyleId) -> Option<exact_core::style_ir::StylePropId> {
     support::lookup(&format!("style.{}", id.name()))?.style()
@@ -913,11 +914,26 @@ fn inspect_selected<const DATA: bool, const SELECT: u16>(
                         code::Value::Str(id) => Some(p.str(id)),
                         _ => None,
                     };
+                    use exact_core::style_ir::StyleValue::NamedFont;
+                    use translate::Binding::Linked;
                     if matches!(rule, Lower::Style(exact_core::style_ir::StylePropId::COLOR))
                         && links.theme.is_none()
                         && word.is_some_and(|s| p.theme.iter().any(|t| p.str(t.name) == s))
                     {
                         // The token takes its colour from the missing theme.
+                    } else if styles.and_then(|s| s.named).is_none()
+                        && (matches!(constant, Some(Linked(_, NamedFont(_))))
+                            || constant.is_none()
+                                && matches!(
+                                    rule,
+                                    Lower::Style(exact_core::style_ir::StylePropId::FONT_SIZE)
+                                )
+                                && word.is_some_and(|s| s.trim_start().starts_with('-')))
+                    {
+                        // A literal that names a text style has no value without the
+                        // names' link: every name and alias begins `-`, as no other
+                        // font size a literal gives does.
+                        mapped("style.named-unlinked".into(), 1);
                     } else if SELECT & STYLED != 0
                         && links.product.is_some()
                         && !b.written
@@ -1348,8 +1364,8 @@ impl<L: Fn(&str) -> Option<Lower>> Rows<'_, L> {
 
 struct Sources<'a>(BTreeMap<&'a str, &'static str>);
 
-/// A refused boot's detail: a solver's or the style's refusal by its public name, which the
-/// host maps to its fix, and any other by its verdict.
+/// A refused boot's detail: a solver's refusal by its public name, which the host maps to
+/// its fix, and any other by its verdict.
 pub(crate) fn boot_refused(e: exact_core::CoreVerdict) -> String {
     use exact_core::{CoreFault, CoreVerdict, RefusalCause};
     match e {
@@ -1419,6 +1435,7 @@ const DYNAMIC: Links = Links {
     run: Some(exact_core_eval::run),
     styles: Some(&StyleUnit {
         borders: Some(exact_core::layout_seam::read_border),
+        named: Some(NAMED_STYLES),
         metric: Some(dynamic_style::metric),
         baked: Some(baked::prepare),
         paint: Some(const { &paint::bound_with::<UNREAD_ROWS>() }),

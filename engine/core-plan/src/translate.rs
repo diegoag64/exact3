@@ -54,6 +54,20 @@ pub(super) fn binding<const SELECT: u16>(
     v: Value,
     links: crate::Links,
 ) -> Option<Binding> {
+    let names = links.styles.and_then(|s| s.named);
+    binding_in::<SELECT>(plan, binding, rule, v, links, names)
+}
+
+/// A literal's binding where the literal parser holds `names`: a product's own named
+/// styles' link, or every link where a plan is read to generate one.
+fn binding_in<const SELECT: u16>(
+    plan: &Plan,
+    binding: &exact_plan::BindingsRow,
+    rule: Lower,
+    v: Value,
+    links: crate::Links,
+    names: Option<exact_core::style_ir::named::NamedStyles>,
+) -> Option<Binding> {
     let styles = links.styles.map(|s| s.parse);
     match (rule, v) {
         (Lower::Property(Field::Heading), Value::Number(n)) if crate::field::valid_level(n) => {
@@ -123,7 +137,7 @@ pub(super) fn binding<const SELECT: u16>(
                 }
                 Value::Str(s) => styles::Literal::Str(plan.str(s)),
             };
-            if let Some(v) = styles::value(id, value) {
+            if let Some(v) = styles::value_in(id, value, names) {
                 return Some(Binding::Style(id, v));
             }
             let original = crate::literal_value(plan, binding)?;
@@ -161,6 +175,32 @@ pub fn linked_literal(
     match binding::<{ crate::STYLED }>(p, b, rule, v, links)? {
         Binding::Linked(_, v) => Some(v),
         _ => None,
+    }
+}
+
+/// Whether a style declaration can name a text style: a literal that is one, as a mount
+/// reads it, or a closed alternative of a computed one. A product whose plan has such a
+/// declaration links the named styles' reader, and no other product does.
+pub fn names_text_style(p: &Plan, b: &exact_plan::BindingsRow, links: crate::Links) -> bool {
+    let named = |v| matches!(v, StyleValue::NamedFont(_));
+    if b.kind != exact_plan::BindingKind::Style {
+        return false;
+    }
+    let Some(rule @ Lower::Style(_)) = crate::support::lookup(&binding_name(b)) else {
+        return false;
+    };
+    match code::Scan::default().literal(p.code(b.expr)) {
+        Ok(v) => {
+            // Every link is held here: this decides whether the product links the names.
+            let names = Some(exact_core::style_ir::named::NAMED_STYLES);
+            match binding_in::<{ crate::STYLED }>(p, b, rule, v, links, names) {
+                Some(Binding::Style(_, v) | Binding::Linked(_, v)) => named(v),
+                _ => false,
+            }
+        }
+        Err(_) => links
+            .styles
+            .is_some_and(|s| crate::computed::names_style(p, b, s.parse)),
     }
 }
 

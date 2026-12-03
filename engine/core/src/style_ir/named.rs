@@ -1,46 +1,295 @@
-//! Per-session font starts at the admitted 16-point root size.
+//! Per-session font starts: the kernel's named text styles, each read at the session's body.
 use super::*;
+use crate::{
+    journal::TxnJournal,
+    layout_seam::{LayoutDriver, LayoutSeam},
+    SlotId,
+};
+use alloc::boxed::Box;
 
-struct Named {
-    name: &'static str,
-    alias: &'static str,
-    size: i32,
+/// A named style's row: its size in points at each of `BODIES`, and its weight and
+/// leading in each column.
+struct Row {
+    sizes: [f32; BODY_COUNT],
     weights: [u16; 4],
     leading: [u32; 4],
 }
 include!(concat!(env!("OUT_DIR"), "/fonts.rs"));
 
-pub(super) fn id(text: &str) -> Option<u16> {
+/// A row of sizes, one at each of `BODIES`, read where the body is `body` points, as the
+/// kernel reads its ramp (`exact_kernel::style::relative::text_style_size`): at a body
+/// the row gives, that size; between two, the line between them; below the first or above
+/// the last, the nearest size scaled with the body. The operations and their order are
+/// the kernel's, so the two agree to the bit.
+fn ramp(sizes: &[f32; BODY_COUNT], body: f32) -> f32 {
+    let last = BODY_COUNT - 1;
+    if body <= BODIES[0] {
+        return sizes[0] * body / BODIES[0];
+    }
+    if body >= BODIES[last] {
+        return sizes[last] * body / BODIES[last];
+    }
+    let i = BODIES.iter().position(|&b| b >= body).unwrap_or(last);
+    let (b0, b1) = (BODIES[i - 1], BODIES[i]);
+    let t = (body - b0) / (b1 - b0);
+    sizes[i - 1] + (sizes[i] - sizes[i - 1]) * t
+}
+
+/// The size in points of the named style `id` at a body, in binary32 and unrounded, as
+/// a box started from the style holds it: this runs the reader a session's link runs
+/// (`start`), which alone reads the rows, so a comparison of this is a comparison of
+/// what a product computes. `None` where the table has no such style or the size is
+/// outside the range of a font size.
+pub fn size(id: u16, body: BodyFont) -> Option<f32> {
+    let mut style = ComputedStyle::default();
+    let named = Start {
+        column: 0,
+        id,
+        shorthand: false,
+        own_leading: false,
+        body,
+    };
+    start(&mut style, named).ok()?;
+    Some(style.text.size(style.font_size))
+}
+
+fn id(text: &str) -> Option<u16> {
     let name = text.trim();
-    STYLES
+    NAMES
         .iter()
-        .position(|s| {
+        .position(|&(style, alias)| {
             name.get(..7)
                 .is_some_and(|p| p.eq_ignore_ascii_case("-exact-"))
-                && name[7..].eq_ignore_ascii_case(s.name)
-                || !s.alias.is_empty() && name.eq_ignore_ascii_case(s.alias)
+                && name[7..].eq_ignore_ascii_case(style)
+                || !alias.is_empty() && name.eq_ignore_ascii_case(alias)
         })
         .map(|i| i as u16)
 }
 pub(super) fn valid(id: u16) -> bool {
-    usize::from(id) < STYLES.len()
+    usize::from(id) < NAMES.len()
 }
 
-/// Columns occur in the kernel text-style table's declared order.
+/// What a session links where its plan can name a text style, and only there. Every
+/// piece of named-style work is one of these functions, which nothing else names: the
+/// reader of the styles' rows, which starts a computed style from one; the style a name
+/// is, which the literal parser asks; and the set that marks the boxes so started: its
+/// making, a mark with its growth and its entry in the turn's journal, the undo of a
+/// mark and a body change's visit of the marked boxes. A session without the link runs
+/// none of them.
+pub struct Named {
+    start: fn(&mut ComputedStyle, Start) -> Result<(), CoreFault>,
+    id: fn(&str) -> Option<u16>,
+    hold: fn(NamedStyles) -> Box<Held>,
+    mark: fn(&mut Held, u32, bool, &mut TxnJournal) -> Result<(), CoreFault>,
+    toggle: fn(&mut Held, u32),
+    restyle: Restyle,
+}
+pub type NamedStyles = &'static Named;
+/// A body change's visit of the marked boxes: the seam, the roots it has restyled, the
+/// turn's journal and the session's driver.
+pub(crate) type Restyle = fn(
+    &mut LayoutSeam,
+    &[SlotId],
+    &mut TxnJournal,
+    &mut Option<Box<dyn LayoutDriver>>,
+) -> Result<(), CoreFault>;
+/// The link every session whose links are not selected holds.
+pub const NAMED_STYLES: NamedStyles = &Named {
+    start,
+    id,
+    hold,
+    mark,
+    toggle,
+    restyle,
+};
+
+/// What a session holds of the named styles where its links select them, behind one
+/// pointer: the link, and the boxes whose size starts from a named style.
+pub struct Held {
+    link: NamedStyles,
+    /// A bit a slot and a word a page of slots.
+    marks: Vec<u64>,
+    /// The pages that hold a mark, in order: what a body change reads, so its work is
+    /// of the boxes marked and not of the slots the session has had. It has room for
+    /// every page of `marks` before a mark is made, so a mark and its undo ask for none.
+    pages: Vec<u32>,
+}
+impl Named {
+    /// A session's holding of the link, with no box marked.
+    pub(crate) fn hold(&'static self) -> Box<Held> {
+        (self.hold)(self)
+    }
+    /// The style a literal names, by its `-exact-` name or its alias.
+    pub(super) fn id(&self, text: &str) -> Option<u16> {
+        (self.id)(text)
+    }
+}
+impl Held {
+    /// The link the session holds.
+    pub(crate) fn link(&self) -> NamedStyles {
+        self.link
+    }
+    /// Mark the box in `slot`, growing the set to hold it, where `is`, and unmark it
+    /// where not, entered in the turn's journal first.
+    pub(crate) fn mark(
+        &mut self,
+        slot: u32,
+        is: bool,
+        j: &mut TxnJournal,
+    ) -> Result<(), CoreFault> {
+        (self.link.mark)(self, slot, is, j)
+    }
+    /// Mark a slot's box where it is not marked and unmark it where it is: the undo of
+    /// either, which asks for no room.
+    pub(crate) fn toggle(&mut self, slot: u32) {
+        (self.link.toggle)(self, slot)
+    }
+    /// The visit a body change makes of the marked boxes.
+    pub(crate) fn restyle(&self) -> Restyle {
+        self.link.restyle
+    }
+    /// The marks of a page of slots and the pages that hold one, for a test to read.
+    #[cfg(test)]
+    pub(crate) fn read(&self, page: usize) -> (Option<u64>, &[u32]) {
+        (self.marks.get(page).copied(), &self.pages)
+    }
+}
+fn hold(link: NamedStyles) -> Box<Held> {
+    Box::new(Held {
+        link,
+        marks: Vec::new(),
+        pages: Vec::new(),
+    })
+}
+fn cover(held: &mut Held, slot: u32) -> Result<(), CoreFault> {
+    let pages = (slot / u64::BITS) as usize + 1;
+    if pages > held.marks.len() {
+        held.marks.try_reserve(pages - held.marks.len())?;
+        held.pages.try_reserve(pages - held.pages.len())?;
+        held.marks.resize(pages, 0);
+    }
+    Ok(())
+}
+fn mark(held: &mut Held, slot: u32, is: bool, j: &mut TxnJournal) -> Result<(), CoreFault> {
+    if is {
+        cover(held, slot)?;
+    }
+    j.before_named(slot)?;
+    toggle(held, slot);
+    Ok(())
+}
+fn toggle(held: &mut Held, slot: u32) {
+    let page = slot / u64::BITS;
+    let Some(word) = held.marks.get_mut(page as usize) else {
+        return;
+    };
+    let was = *word;
+    *word ^= 1 << (slot % u64::BITS);
+    if (was == 0) == (*word == 0) {
+        return;
+    }
+    let at = held.pages.partition_point(|&listed| listed < page);
+    if was == 0 {
+        held.pages.insert(at, page);
+    } else {
+        held.pages.remove(at);
+    }
+}
+/// Restyle each marked box at the body the seam now holds, but for the roots, which the
+/// caller has restyled: a named root is visited once. The pages read are the pages that
+/// hold a mark, each counted. A restyle at another body leaves a box's start as it was,
+/// so the pages listed and the word read stand while their boxes are restyled.
+fn restyle(
+    seam: &mut LayoutSeam,
+    roots: &[SlotId],
+    j: &mut TxnJournal,
+    driver: &mut Option<Box<dyn LayoutDriver>>,
+) -> Result<(), CoreFault> {
+    let mut at = 0;
+    let page = |seam: &LayoutSeam, at: usize| {
+        let held = seam.named.as_deref()?;
+        let page = *held.pages.get(at)?;
+        Some((page, held.marks[page as usize]))
+    };
+    while let Some((page, mut marked)) = page(seam, at) {
+        seam.count_named_read();
+        while marked != 0 {
+            let slot = page * u64::BITS + marked.trailing_zeros();
+            marked &= marked - 1;
+            if roots.iter().any(|root| root.slot == slot) {
+                continue;
+            }
+            let held = seam.rows.rows.get(slot).and_then(Option::as_ref);
+            let generation = held.ok_or(CoreFault::StaleSlot)?.0;
+            seam.restyle(SlotId { slot, generation }, j, driver)?;
+        }
+        at += 1;
+    }
+    Ok(())
+}
+
+/// The named style a box's size starts from, and what of it the box takes.
+#[derive(Clone, Copy)]
+pub struct Start {
+    column: u8,
+    id: u16,
+    /// The box's font shorthand names the style: its weight and leading start there too.
+    shorthand: bool,
+    /// The box declares a line height of its own.
+    own_leading: bool,
+    body: BodyFont,
+}
+
+/// A session's column of the kernel text-style table, in the table's declared order, and
+/// the reader of the named styles' rows where the session's links hold one.
 #[derive(Clone, Copy, Default)]
-pub struct FontColumn(u8);
+pub struct FontColumn(u8, Option<NamedStyles>);
 impl FontColumn {
     pub fn index(self) -> usize {
         usize::from(self.0)
     }
+    /// The column alone: a session of it reads no named style until its links give it
+    /// their reader.
     pub fn from_index(column: usize) -> Option<Self> {
-        (column < HEADING.len()).then_some(Self(column as u8))
+        (column < HEADING.len()).then_some(Self(column as u8, None))
+    }
+    /// The column with the reader a session's links hold, or with none.
+    pub fn with_named(self, styles: Option<NamedStyles>) -> Self {
+        Self(self.0, styles)
     }
     pub(super) fn heading(self) -> u16 {
         HEADING[usize::from(self.0)]
     }
+    /// Start `style` from the named style `id`. A session whose links hold no reader is
+    /// one whose plan names no text style: a named size there is another plan's.
+    pub(super) fn start(
+        self,
+        style: &mut ComputedStyle,
+        id: u16,
+        shorthand: bool,
+        own_leading: bool,
+        body: BodyFont,
+    ) -> Result<(), CoreFault> {
+        let named = self.1.ok_or(CoreFault::InvalidPlan)?;
+        (named.start)(
+            style,
+            Start {
+                column: self.0,
+                id,
+                shorthand,
+                own_leading,
+                body,
+            },
+        )
+    }
 }
 
+impl FontColumn {
+    /// The column of this index with the link a session holds, or with none.
+    pub(crate) fn held(index: u8, held: Option<&Held>) -> Self {
+        Self(index, held.map(Held::link))
+    }
+}
 /// The nearest named style and whether a shorthand supplies its leading or weight.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct FontStart {
@@ -90,37 +339,37 @@ impl FontStart {
         Ok(())
     }
 }
-impl ComputedStyle {
-    pub(super) fn font_start(
-        &mut self,
-        column: FontColumn,
-        id: u16,
-        shorthand: bool,
-        own_leading: bool,
-    ) {
-        let row = &STYLES[usize::from(id)];
-        self.font_size = row.size;
-        self.text.precise_size = 0;
-        self.text.presence |= 1;
-        self.inherits &= !2;
-        let index = usize::from(column.0);
-        if shorthand {
-            self.inherits &= !(32 | 64);
-        }
-        if !self.text.own_weight() && (shorthand || !self.text.start.weight_said) {
-            self.text.start.weight = row.weights[index];
-            self.text.start.weight_said = shorthand;
-            if self.text.weight != 0 {
-                self.text.weight = row.weights[index];
-            }
-        }
-        if !own_leading && (shorthand || self.text.start.leading_kind == LeadingKind::Fallback) {
-            self.text.start.leading = row.leading[index];
-            self.text.start.leading_kind = if shorthand {
-                LeadingKind::Shorthand
-            } else {
-                LeadingKind::Fallback
-            };
+/// Start a style from a named style: its size is the style's row read at the body, kept
+/// in binary32; its weight and leading are the column's, where the box declares none.
+fn start(style: &mut ComputedStyle, named: Start) -> Result<(), CoreFault> {
+    let Start {
+        column,
+        id,
+        shorthand,
+        own_leading,
+        body,
+    } = named;
+    let row = ROWS.get(usize::from(id)).ok_or(MalformedStyle)?;
+    style.set_font_points(ramp(&row.sizes, body.points()))?;
+    style.inherits &= !2;
+    let index = usize::from(column);
+    if shorthand {
+        style.inherits &= !(32 | 64);
+    }
+    if !style.text.own_weight() && (shorthand || !style.text.start.weight_said) {
+        style.text.start.weight = row.weights[index];
+        style.text.start.weight_said = shorthand;
+        if style.text.weight != 0 {
+            style.text.weight = row.weights[index];
         }
     }
+    if !own_leading && (shorthand || style.text.start.leading_kind == LeadingKind::Fallback) {
+        style.text.start.leading = row.leading[index];
+        style.text.start.leading_kind = if shorthand {
+            LeadingKind::Shorthand
+        } else {
+            LeadingKind::Fallback
+        };
+    }
+    Ok(())
 }

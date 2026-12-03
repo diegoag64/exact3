@@ -4,6 +4,10 @@ use interim_plan::INTERIM_TEXT_PLAN;
 extern crate alloc;
 use exact_core as engine;
 use exact_core::{layout_seam::*, style_ir::*, vm::*, CoreFault, CoreSession, CoreVerdict, SlotId};
+#[path = "layout_seam/font_range.rs"]
+mod font_range;
+#[path = "layout_seam/limits.rs"]
+mod limits;
 #[path = "layout_seam/seeds.rs"]
 mod seeds;
 
@@ -656,4 +660,261 @@ fn inherited_font_changes_within_one_grid_unit_remeasure_and_rollback() {
     });
     assert!(refused.is_err());
     assert_eq!(observed(&s, text), after);
+}
+
+/// A text whose size is a named style is measured at the kernel's size, weight and line
+/// height for that style at the session's body, in every column of the metric table:
+/// mounted at that body and resized to each other, as a root's child and below a box
+/// that inherits nothing from the body. The bodies are every size the ramp gives a row
+/// for (13 points on the Mac, 14 to 53 by content size category), 20, one between two
+/// rows on the 1/64-point grid and one off each end of the ramp.
+#[test]
+fn a_named_style_is_measured_at_the_kernels_row_for_the_sessions_body() {
+    use exact_kernel::style::{metrics::Column, relative};
+    use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+    let mut bodies = exact_kernel::TEXT_STYLE_BODIES.to_vec();
+    bodies.extend([20., 17.515625, 6.5, 106.]);
+    let size = |value| {
+        StyleSite::new(StyleIr::compile(&[property(StylePropId::FONT_SIZE, value)]).unwrap())
+    };
+    let space = Constraints::new(320 * 64, 640 * 64);
+    let mut failures = Vec::new();
+    for column in [Column::Web, Column::Ios, Column::Mac, Column::Neutral] {
+        for id in 0..exact_kernel::TEXT_STYLES.len() as u8 {
+            let name = exact_kernel::TEXT_STYLES[usize::from(id)].name;
+            // What the kernel gives the style at a body: its size, weight and line height.
+            let row = |body: f32| {
+                let size = relative::text_style_size(id, body);
+                let leading = match relative::text_style_leading(id, column) {
+                    exact_kernel::LineHeight::Number(n) => Some(n * size),
+                    _ => None,
+                };
+                (size, relative::text_style_weight(id, column), leading)
+            };
+            for (at, &first) in bodies.iter().enumerate() {
+                // The last request for each text: the style it was measured at.
+                let asked = Rc::new(RefCell::new(BTreeMap::new()));
+                let seen = asked.clone();
+                let index = relative::column_index(column);
+                let mut inputs = SessionInputs::with_column(1, index).unwrap();
+                inputs.driver = Some(exact_core_layout::driver_all_without_inline);
+                inputs.body = BodyFont::from_points(first).unwrap();
+                inputs.measure = Some(Rc::new(move |r: &TextRequest<'_>| {
+                    let style = (r.size, r.weight, r.leading);
+                    seen.borrow_mut().insert(r.text.to_owned(), style);
+                    [r.size, r.size, r.size]
+                }));
+                let mut s = inputs.session();
+                let named = || size(StyleValue::NamedFont(u16::from(id)));
+                let root = s
+                    .turn(|t| {
+                        let kind = LayoutKind::Container;
+                        let root = t.layout_node("", None, kind, space, StyleSite::default())?;
+                        let none = Constraints::default();
+                        t.layout_node("direct", Some(root), LayoutKind::Text, none, named())?;
+                        let own = size(StyleValue::Length(10 * 64));
+                        let held = t.layout_node("", Some(root), kind, none, own)?;
+                        t.layout_node("held", Some(held), LayoutKind::Text, none, named())?;
+                        Ok(root)
+                    })
+                    .unwrap();
+                // Mounted at the first body, then resized to the next two in turn.
+                for step in 0..3 {
+                    let body = bodies[(at + step) % bodies.len()];
+                    let font = BodyFont::from_points(body).unwrap();
+                    s.resize_session(&[root], space, font).unwrap();
+                    for text in ["direct", "held"] {
+                        let measured = asked.borrow().get(text).copied();
+                        if measured != Some(row(body)) {
+                            failures.push(format!(
+                                "{column:?} {name} {text} at {body} points from {first}: measured at {measured:?}, the kernel's size, weight and line height are {:?}",
+                                row(body)
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of them:\n{}",
+        failures.len(),
+        failures[..failures.len().min(8)].join("\n")
+    );
+}
+
+/// The named styles' reader is a link of the session. A session without it is one whose
+/// plan names no style: a box that names one there is refused as a turn, and the same box
+/// mounts where the link is held.
+#[test]
+fn a_named_style_without_its_link_is_refused_as_a_turn() {
+    let space = Constraints::new(320 * 64, 640 * 64);
+    let mount = |reader: Option<named::NamedStyles>| {
+        let mut inputs = SessionInputs::from(1);
+        inputs.driver = Some(exact_core_layout::driver_all_without_inline);
+        let mut s = inputs.with_links(None, reader);
+        let named = property(StylePropId::FONT_SIZE, StyleValue::NamedFont(0));
+        let site = StyleSite::new(StyleIr::compile(&[named]).unwrap());
+        let mounted = s.turn(|t| t.layout_node("", None, LayoutKind::Container, space, site));
+        mounted
+            .map(|_| ())
+            .map_err(|verdict| format!("{verdict:?}"))
+    };
+    assert_eq!(mount(None), Err("Refused(Fault(InvalidPlan))".into()));
+    assert_eq!(mount(Some(named::NAMED_STYLES)), Ok(()));
+}
+
+/// A body change visits each root and each box whose size starts from a named style, and
+/// no other box: under a container that declares its own size, 10,000 fixed boxes and one
+/// title are two restyle visits, the root's and the title's, where a tree of ten such
+/// boxes is the same two. The visits are the restyle visits the cost laws read, and the
+/// pages of the set of named boxes read to find the title are counted beside them: one,
+/// the title's, among ten slots and among 10,000. A refused body change leaves the
+/// session's named boxes as they were: the next one visits the same two, and a title
+/// unmounted since is not visited and no page is read for it. A root that is itself named
+/// is visited once, as a root.
+#[cfg(debug_assertions)]
+#[test]
+fn a_body_change_visits_the_roots_and_the_named_boxes_alone() {
+    let size = |value| {
+        StyleSite::new(StyleIr::compile(&[property(StylePropId::FONT_SIZE, value)]).unwrap())
+    };
+    let space = Constraints::new(320 * 64, 640 * 64);
+    let body = |points| BodyFont::from_points(points).unwrap();
+    for boxes in [10, 10_000] {
+        let mut inputs = SessionInputs::from(1);
+        inputs.driver = Some(exact_core_layout::driver_all_without_inline);
+        let mut s = inputs.session();
+        let (root, title) = s
+            .turn(|t| {
+                let (kind, none) = (LayoutKind::Container, Constraints::default());
+                let root = t.layout_node("", None, kind, space, StyleSite::default())?;
+                let held = size(StyleValue::Length(10 * 64));
+                let holder = t.layout_node("", Some(root), kind, none, held)?;
+                let fixed = StyleSite::new(StyleIr::compile(&[
+                    property(StylePropId::WIDTH, StyleValue::Length(64)),
+                    property(StylePropId::HEIGHT, StyleValue::Length(64)),
+                ])?);
+                for _ in 0..boxes {
+                    t.layout_node("", Some(holder), kind, none, fixed.clone())?;
+                }
+                let named = size(StyleValue::NamedFont(0));
+                let title = t.layout_node("", Some(holder), kind, none, named)?;
+                Ok((root, title))
+            })
+            .unwrap();
+        let sized = |s: &CoreSession| {
+            let style = s.computed_style(title).unwrap();
+            style.text.size(style.font_size)
+        };
+        let row = |points| exact_kernel::style::relative::text_style_size(0, points);
+        assert_eq!(sized(&s), row(16.));
+        let visits = |s: &CoreSession, expected: u64, turn: &str| {
+            let visits = s.layout_counters().restyle_visits;
+            assert_eq!(
+                visits, expected,
+                "{boxes} boxes, {turn}: {visits} restyle visits"
+            );
+            let pages = s.layout_counters().named_reads;
+            assert_eq!(
+                pages,
+                expected - 1,
+                "{boxes} boxes, {turn}: {pages} pages of the named boxes read"
+            );
+        };
+        s.resize_session(&[root], space, body(20.)).unwrap();
+        visits(&s, 2, "the first body");
+        assert_eq!(sized(&s), row(20.));
+        // A refused body change is rolled back with what it marked.
+        let refused = s.turn(|t| {
+            t.set_body_font(&[root], body(28.))?;
+            Err::<(), _>(CoreFault::BudgetExceeded)
+        });
+        assert!(refused.is_err());
+        assert_eq!(sized(&s), row(20.));
+        s.resize_session(&[root], space, body(17.)).unwrap();
+        visits(&s, 2, "a body after a refused one");
+        assert_eq!(sized(&s), row(17.));
+        // An unmount a refused turn made is undone, and the title is visited again; one
+        // that commits takes the title out of the body's dependents.
+        let refused = s.turn(|t| {
+            t.remove(title)?;
+            Err::<(), _>(CoreFault::BudgetExceeded)
+        });
+        assert!(refused.is_err());
+        s.resize_session(&[root], space, body(20.)).unwrap();
+        visits(&s, 2, "a body after a refused unmount");
+        assert_eq!(sized(&s), row(20.));
+        s.turn(|t| t.remove(title)).unwrap();
+        s.resize_session(&[root], space, body(16.)).unwrap();
+        visits(&s, 1, "a body after the unmount");
+    }
+    let mut inputs = SessionInputs::from(1);
+    inputs.driver = Some(exact_core_layout::driver_all_without_inline);
+    let mut s = inputs.session();
+    let kind = LayoutKind::Container;
+    let named = size(StyleValue::NamedFont(0));
+    let root = s.turn(|t| t.layout_node("", None, kind, space, named));
+    s.resize_session(&[root.unwrap()], space, body(20.))
+        .unwrap();
+    let visits = s.layout_counters().restyle_visits;
+    assert_eq!(visits, 1, "a named root: {visits} restyle visits");
+}
+
+/// The first style and body at which a reading of the named styles is not the kernel's
+/// size to the bit, over every body on the 1/64-point grid to 128 points: below the
+/// first row, at each row, between each two and above the last.
+fn departs(read: impl Fn(u8, f32) -> f32) -> Option<(&'static str, f32)> {
+    use exact_kernel::style::relative::text_style_size;
+    let styles = exact_kernel::TEXT_STYLES.iter().enumerate();
+    styles.into_iter().find_map(|(id, row)| {
+        let unlike = |body: &f32| {
+            read(id as u8, *body).to_bits() != text_style_size(id as u8, *body).to_bits()
+        };
+        let mut bodies = (1..=128 * 64).map(|units| units as f32 / 64.);
+        bodies.find(unlike).map(|body| (row.name, body))
+    })
+}
+
+/// The core reads a named style's size as the kernel does: the two are written apart
+/// (`engine/core/src/style_ir/named.rs` from the rows `engine/core/build.rs` copies, and
+/// `kernel/src/style/relative.rs`), and this is their comparison, which the blocking
+/// gate runs on a change to either. Four seeded readings are each refused at the first
+/// body that tells them apart: the row of the 16-point body whatever the body is; the
+/// row above in place of the line between two; the end rows held where they scale; and
+/// the line between two taken in binary64 and rounded once.
+#[test]
+fn a_named_size_is_the_kernels_at_every_body_on_the_grid() {
+    let core = |id: u8, body: f32| {
+        named::size(u16::from(id), BodyFont::from_points(body).unwrap()).unwrap()
+    };
+    let rows = exact_kernel::TEXT_STYLES;
+    assert_eq!(named::size(rows.len() as u16, BodyFont::default()), None);
+    assert_eq!(departs(core), None);
+    let bodies = exact_kernel::TEXT_STYLE_BODIES;
+    let last = bodies.len() - 1;
+    for (id, row) in rows.iter().enumerate() {
+        let at = |i: usize| core(id as u8, bodies[i]);
+        let read: Vec<f32> = (0..bodies.len()).map(at).collect();
+        assert_eq!((row.name, &read[..]), (row.name, row.sizes));
+    }
+    let sixteen = |id, _| core(id, 16.);
+    assert_eq!(departs(sixteen), Some(("large-title", 1. / 64.)));
+    let above = |id: u8, body: f32| match bodies.iter().position(|&b| b >= body) {
+        Some(i) if i > 0 => rows[usize::from(id)].sizes[i],
+        _ => core(id, body),
+    };
+    assert_eq!(departs(above), Some(("large-title", 13. + 1. / 64.)));
+    let held = |id, body: f32| core(id, body.clamp(bodies[0], bodies[last]));
+    assert_eq!(departs(held), Some(("large-title", 1. / 64.)));
+    let wide = |id: u8, body: f32| {
+        let Some(i) = bodies.iter().position(|&b| b >= body).filter(|&i| i > 0) else {
+            return core(id, body);
+        };
+        let sizes = rows[usize::from(id)].sizes;
+        let [b0, b1, s0, s1] = [bodies[i - 1], bodies[i], sizes[i - 1], sizes[i]].map(f64::from);
+        (s0 + (s1 - s0) * ((f64::from(body) - b0) / (b1 - b0))) as f32
+    };
+    assert!(departs(wide).is_some());
 }

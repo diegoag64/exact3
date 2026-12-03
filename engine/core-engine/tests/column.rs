@@ -143,11 +143,11 @@ fn viewport(font: f32) -> Viewport {
     }
 }
 
-/// Another width each step, at the one body size the core lays a named font out at.
+/// Another width and another body size each step: a named font is read at the body.
 fn width_at(step: usize) -> Viewport {
     Viewport {
         width: 320. + 8. * step as f32,
-        ..viewport(16.)
+        ..viewport(16. + step as f32)
     }
 }
 

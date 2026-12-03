@@ -212,8 +212,8 @@ const PLANS: usize = 43;
 /// The recorded totals, of the engine's turns and then of the checkpoints: how many, and
 /// those equal, within the unit, summed, differing and unjudged.
 const TOTALS: [[usize; 6]; 2] = [
-    [52838, 15407, 24165, 13171, 95, 0],
-    [12026, 3768, 5682, 2576, 0, 0],
+    [53829, 15847, 24811, 13171, 0, 0],
+    [12320, 3899, 5845, 2576, 0, 0],
 ];
 
 /// The plans held by name with a coordinate past the unit that the measured texts it
@@ -268,66 +268,155 @@ fn beyond(name: &str, record: Option<&BTreeMap<String, [usize; 2]>>, r: &Reading
 /// each (an edge within the unit, a summed edge, an edge that differs, nothing): the
 /// points, and the turns and the checkpoints that hold one.
 const HITS: [[usize; 3]; 4] = [
-    [269099, 18258, 3559],
+    [269797, 18550, 3612],
     [188114, 8526, 1551],
-    [238, 17, 0],
-    [657, 40, 0],
+    [0, 0, 0],
+    [0, 0, 0],
 ];
 
 /// The recorded findings: the plan, the field its differing turns name first, and the
 /// shortest schedule that ends in one.
 ///
-/// `verdict`: at a 20-point body the core refuses a turn the current engine commits. The
-/// core has the kernel's named text styles at the 16-point body alone (the awaited
-/// `layout.named-font-body`): it refuses the resize of a plan that shows one, and a
-/// navigation that mounts one.
+/// None is recorded: no turn of any admitted plan differs.
 fn findings() -> Vec<(&'static str, &'static str, Vec<Step>)> {
-    let (body, open) = (Step::body, Step::open);
-    let nowhere = || vec![body(), open("/no-such-place")];
-    vec![
-        ("notes/app", "verdict", nowhere()),
-        ("web-fixture/form/items/app", "verdict", vec![body()]),
-        (
-            "web-fixture/layout-defaults/app",
-            "verdict",
-            vec![body(), open("/rebuilt")],
-        ),
-        ("web-fixture/pages/app", "verdict", nowhere()),
-        (
-            "web-fixture/requests/joined-handler-index.contract",
-            "verdict",
-            nowhere(),
-        ),
-        (
-            "web-fixture/requests/joined-index.contract",
-            "verdict",
-            nowhere(),
-        ),
-        ("web-fixture/value-projections/app", "verdict", vec![body()]),
-        (
-            "web-fixture/wprops/navigation.contract",
-            "verdict",
-            vec![body()],
-        ),
-    ]
+    Vec::new()
+}
+
+/// The plans of the census that show a named text style, at boot or after a navigation.
+const NAMED: [&str; 8] = [
+    "notes/app",
+    "web-fixture/form/items/app",
+    "web-fixture/layout-defaults/app",
+    "web-fixture/pages/app",
+    "web-fixture/requests/joined-handler-index.contract",
+    "web-fixture/requests/joined-index.contract",
+    "web-fixture/value-projections/app",
+    "web-fixture/wprops/navigation.contract",
+];
+
+/// The body sizes those plans are read at, beside the 16 points every schedule boots
+/// with. The smallest and the largest an Apple host reports are 14 points, at the
+/// smallest content size category, and 53, at the largest accessibility one; 13 is the
+/// Mac's, 17 the default category's, 28 the first accessibility category's and 20 the
+/// size every plan's schedules change to. 17.515625 lies between two rows of the ramp, on
+/// the session's 1/64-point grid, and 6.5 and 106 lie off its ends, where the nearest row
+/// scales.
+const BODIES: [f32; 9] = [6.5, 13., 14., 17., 17.515625, 20., 28., 53., 106.];
+
+/// A plan that shows every named text style the kernel's table holds, each on a text of
+/// its own; one below a box that inherits nothing from the body; one on a box whose
+/// texts inherit it and scale it; and one that a press mounts and unmounts. Each stands
+/// in a box of a fixed height, so no coordinate is a sum of measured texts: a text is
+/// compared by its own frame and its size.
+fn every_named_style() -> Subject {
+    let mut source = String::from(
+        "component App\n  state shown = true\n  action flip\n    shown = !shown\n  view\n    column\n      button press=flip testId=\"flip\"\n        text \"Flip\"\n",
+    );
+    for style in exact_kernel::TEXT_STYLES {
+        let name = style.name;
+        writeln!(
+            source,
+            "      view height=160\n        text \"{name}\" font-size=\"-exact-{name}\""
+        )
+        .unwrap();
+    }
+    source.push_str(concat!(
+        "      view height=160 font-size=10\n        text \"held\" font-size=\"-exact-title2\"\n",
+        "      view height=160 font-size=\"-exact-title3\"\n        text \"inherits\"\n",
+        "      view height=160 font-size=\"-exact-callout\"\n        text \"scales\" font-size=\"1.5em\"\n",
+        "      view height=160\n        if shown\n          text \"mounted\" font-size=\"-apple-system-headline\"\n",
+    ));
+    let plan = contract::compile(&source).unwrap_or_else(|e| panic!("{e:?}"));
+    Subject::of("every named style", Plan::decode(&plan.encode()).unwrap())
+}
+
+/// The coordinates past the unit that the family holds, as `SUMMED` holds the reading's:
+/// the body, the plan, the turns and the checkpoints that hold the coordinate, and the
+/// coordinate. At 28 points three texts of the body's size, each 33.6 points tall and
+/// rounded to the unit below, stack 1.2 units short of the current engine's column.
+const FAMILY_SUMMED: [(f32, &str, [usize; 2], &str); 1] = [(
+    28.,
+    "web-fixture/form/items/app",
+    [53, 10],
+    "node 1 height -1.20 units over 3 measured texts (core 112.78125, current 112.80000305175781)",
+)];
+
+/// At each of `BODIES` the two engines agree on every turn of every plan that shows a
+/// named text style: each coordinate to the bit or within the unit, and one past it only
+/// as `FAMILY_SUMMED` records it. A plan is read through the change of body, the narrower
+/// offer there and the return, and through four drawn schedules that begin by changing
+/// the body, each plan on its own thread.
+#[test]
+fn a_named_text_style_agrees_at_every_body_size() {
+    let subjects = turns::subjects();
+    let family = every_named_style();
+    let named = NAMED.map(|name| subjects.iter().find(|s| s.name == name).unwrap());
+    let draws = Draws {
+        drawn: 0,
+        body: 4,
+        length: 16,
+    };
+    let read = |subject: &Subject| {
+        BODIES.map(|font| (font, turns::at_body(subject, &|core| core, font, draws)))
+    };
+    let readings: Vec<_> = std::thread::scope(|scope| {
+        let running: Vec<_> = (named.into_iter().chain([&family]))
+            .map(|subject| {
+                let thread = (std::thread::Builder::new().stack_size(16 << 20))
+                    .spawn_scoped(scope, move || read(subject));
+                (subject.name.as_str(), thread.unwrap())
+            })
+            .collect();
+        let joined = |(name, thread): (_, std::thread::ScopedJoinHandle<_>)| {
+            (name, thread.join().unwrap_or_else(|_| panic!("{name}")))
+        };
+        running.into_iter().map(joined).collect()
+    });
+    let mut problems = Vec::new();
+    for (name, bodies) in readings {
+        for (font, r) in bodies {
+            println!(
+                "body\t{name}\t{font}\t{} schedules\t{} turns\t{} equal\t{} within the unit\t{:?}",
+                r.schedules, r.turns, r.equal, r.unit, r.checkpoints
+            );
+            if r.turns <= r.schedules {
+                problems.push(format!(
+                    "{name} at {font} points ran no turn past its boots"
+                ));
+            }
+            let record: BTreeMap<_, _> = (FAMILY_SUMMED.iter())
+                .filter(|(body, plan, ..)| (*body, *plan) == (font, name))
+                .map(|(_, _, counts, witness)| (witness.to_string(), *counts))
+                .collect();
+            let record = (!record.is_empty()).then_some(&record);
+            for line in stands(name, record, &r) {
+                problems.push(format!("at {font} points, {line}"));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
 /// What stands between the reading and the property, as lines: every differing turn by
 /// its field, every turn the oracle could not judge, and every coordinate past the unit
 /// that `SUMMED` does not hold: one on a plan it does not name, or one it does not record.
 fn standing(reading: &[(&str, Reading)]) -> Vec<String> {
-    let mut lines = Vec::new();
-    for (name, r) in reading {
-        lines.extend(beyond(name, held(name).as_ref(), r));
-        for (field, f) in &r.findings {
-            let (count, step, detail) = (f.count, &f.step, clip(&f.detail));
-            lines.push(format!(
-                "{name}: {count} turns differ in {field}, first {step}: {detail}"
-            ));
-        }
-        for (step, gap) in &r.gaps {
-            lines.push(format!("{name}: unjudged {step}: {gap}"));
-        }
+    (reading.iter())
+        .flat_map(|(name, r)| stands(name, held(name).as_ref(), r))
+        .collect()
+}
+
+/// The same of one plan, against a record of its coordinates past the unit.
+fn stands(name: &str, record: Option<&BTreeMap<String, [usize; 2]>>, r: &Reading) -> Vec<String> {
+    let mut lines = beyond(name, record, r);
+    for (field, f) in &r.findings {
+        let (count, step, detail) = (f.count, &f.step, clip(&f.detail));
+        lines.push(format!(
+            "{name}: {count} turns differ in {field}, first {step}: {detail}"
+        ));
+    }
+    for (step, gap) in &r.gaps {
+        lines.push(format!("{name}: unjudged {step}: {gap}"));
     }
     lines
 }
@@ -406,11 +495,6 @@ fn the_reading_is_the_recorded_one() {
                     clip(&f.detail),
                     turns::spelt(&short)
                 ));
-            }
-            // The core has the kernel's named text styles at the 16-point body alone
-            // (`layout.named-font-body`): no turn is refused by one engine at that body.
-            if field == "verdict" && f.other_body != f.count {
-                problems.push(format!("{name}: a verdict differs at the 16-point body"));
             }
         }
         problems.extend(beyond(name, held(name).as_ref(), r));
@@ -814,7 +898,7 @@ fn engines_that_differ_never_read_as_agreeing() {
 /// when no turn of any admitted plan differs, the oracle judged every one, and every
 /// coordinate past the unit is one `SUMMED` records for a plan it names.
 #[test]
-#[ignore = "the property's verdict: it fails while a recorded difference stands"]
+#[ignore = "the property's verdict, run by its row's command: the recorded reading makes the same check"]
 fn every_migrated_turn_agrees_and_every_revision_applies() {
     let subjects = turns::subjects();
     let reading = reading(&subjects);

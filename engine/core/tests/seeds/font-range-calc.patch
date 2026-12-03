@@ -1,0 +1,13 @@
+# test: exact-core layout_seam font_range::every_producer_of_a_font_size_answers_the_range_or_its_one_refusal
+# expect: calc Largest: Err("refused as Refused(Fault(IntegerOverflow))")
+--- a/engine/core/src/style_ir.rs
++++ b/engine/core/src/style_ir.rs
+@@ -1299,7 +1299,7 @@ impl ComputedStyle {
+                 self.set_font(share.wide(parent_font).max(0) as f64 / 64.)?
+             }
+             (P::FONT_SIZE, StyleValue::Calc(c)) => {
+-                self.set_font(c.wide(parent_font).max(0) as f64 / 64.)?
++                self.set_font(f64::from(c.evaluate(parent_font)?.max(0)) / 64.)?
+             }
+             (P::DIRECTION, StyleValue::Direction(d)) => {
+                 self.text.presence |= 4;

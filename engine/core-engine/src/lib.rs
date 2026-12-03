@@ -106,7 +106,7 @@ pub struct CoreEngine<
     forgotten: u64,
     /// Diagnostics by recorded turn index, in commit order.
     refused: Vec<(u64, refusal::Reason)>,
-    /// The solver's or the style's refusal of the last resize, if it refused one.
+    /// The solver's refusal of the last resize, if one refused it.
     resize_refused: Option<LayoutRefusalKey>,
     clock: Option<Box<dyn FnMut() -> f64>>,
     scene: Scene,
@@ -238,8 +238,8 @@ fn release_room<T>(list: &mut Vec<T>) {
     }
 }
 
-/// A layout refused by a solver or by the style, as a host reads it: the refusal's public
-/// name and what the author does about it.
+/// A layout refused by a solver, as a host reads it: the refusal's public name and what
+/// the author does about it.
 fn layout_refusal(key: LayoutRefusalKey) -> Refusal {
     Refusal {
         reason: Reason::Table,
@@ -332,6 +332,9 @@ where
             true => scene.fold_behind(),
             false => scene,
         };
+        let sample = sample(host.viewport)
+            .map_err(LayoutRefusalKey::key)?
+            .ok_or("use a representable viewport and body font")?;
         Ok(Self {
             plan: shared.clone(),
             #[cfg(exact_native)]
@@ -339,9 +342,8 @@ where
             reply_epoch: (DATA && exact_core_plan::uses_data(plan, used)).then_some(epoch),
             viewport_points: (DATA && used.contains_key("resource.exactViewport"))
                 .then_some([host.viewport.width, host.viewport.height]),
-            viewport: constraints(host.viewport)
-                .ok_or("use a representable viewport and body font")?,
-            body: body_font(host.viewport).ok_or("use a body font on the 1/64-point grid")?,
+            viewport: sample.0,
+            body: sample.1,
             links,
             measure: measure_points(host.platform),
             column,
@@ -424,8 +426,8 @@ where
         Verdict::Queued
     }
 
-    /// The refusal of the last resize, by the solver's or the style's name and with its fix,
-    /// if it was refused so: as `open` refuses the same layout at boot.
+    /// The refusal of the last resize, by the solver's name and with its fix, if it was
+    /// refused so: as `open` refuses the same layout at boot.
     pub fn resize_refusal(&self) -> Option<Refusal> {
         self.resize_refused.map(layout_refusal)
     }
@@ -471,13 +473,18 @@ where
     }
 }
 
-fn constraints(v: Viewport) -> Option<Constraints> {
-    body_font(v)?;
-    Constraints::from_points(v.width, v.height)
-}
-
-fn body_font(v: Viewport) -> Option<BodyFont> {
-    BodyFont::from_points(v.font)
+/// A host's sample as the session takes it: its viewport and its body font. `None` is a
+/// viewport that is not representable or a body that is no positive size on the
+/// 1/64-point grid; a body outside the range of a font size is the range's refusal.
+fn sample(v: Viewport) -> Result<Option<(Constraints, BodyFont)>, LayoutRefusalKey> {
+    let Some(space) = Constraints::from_points(v.width, v.height) else {
+        return Ok(None);
+    };
+    match BodyFont::at(v.font) {
+        Ok(body) => Ok(body.map(|body| (space, body))),
+        Err(CoreFault::LayoutRefused(key)) => Err(key),
+        Err(_) => Ok(None),
+    }
 }
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u16> Engine
@@ -599,10 +606,15 @@ where
     fn resize(&mut self, viewport: Viewport) -> Verdict {
         self.drain();
         self.resize_refused = None;
-        let Some(next) = constraints(viewport) else {
-            return Verdict::AppRefused;
+        let (next, body) = match sample(viewport) {
+            Ok(Some(sample)) => sample,
+            Ok(None) => return Verdict::AppRefused,
+            // No turn runs: the sample is refused under the range's name.
+            Err(key) => {
+                self.resize_refused = Some(key);
+                return Verdict::AppRefused;
+            }
         };
-        let body = body_font(viewport).expect("an admitted body font");
         let points = [viewport.width, viewport.height];
 
         if next == self.viewport
