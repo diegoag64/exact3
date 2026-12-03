@@ -1,9 +1,9 @@
 //! LLP 1187 §3 and §9. The phones' records, read by the judge of the Metal record under the
 //! Vulkan executor's bars: each frame is held by the cycles its thread was counted for, both
 //! executors held to the most capable core, and its cold launch may take as long as the
-//! reference's, each read from just before the executor is asked for its device. Each
-//! record holds findings, so each test states its record's findings whole; a record that
-//! meets every bar is held to no findings at all.
+//! reference's, each read from just before the executor is asked for its device. Each test
+//! states its record's findings whole: the A069P's record holds findings, and the Pixel 5's
+//! meets every bar and is held to no findings at all.
 #[path = "support/frame_bar_tests.rs"]
 mod frame_bar_tests;
 #[path = "../../measurements/admission.rs"]
@@ -18,7 +18,8 @@ mod processor_tests;
 
 /// The Adreno 722 phone's third reading (Vulkan 1.3, the core profile).
 const RECORD: &str = include_str!("../admission.tsv");
-/// The Pixel 5's second reading (Adreno 620, Vulkan 1.1, the legacy profile).
+/// The Pixel 5's third reading (Adreno 620, Vulkan 1.1, the legacy profile): the rows of one
+/// sitting's output, whole.
 const PIXEL_5: &str = include_str!("../admission-pixel-5.tsv");
 
 /// A Vulkan record's findings: each process by itself, and its cold launch by the medians.
@@ -157,57 +158,93 @@ fn the_adreno_722_record_meets_the_bars_it_reads_and_is_unread_on_its_frames_and
     eprintln!("{}\n{}", found.join("\n"), read.join("\n"));
 }
 
-/// The steady frame's elapsed time and the warm launch are met in every process. The frame
-/// bar is unread, on both workloads in every process, as the other phone's record is and
-/// for the same reason; the median of each process's paired ratios on the 2,000-draw frame,
-/// a reading, is 0.902 to 0.922. The cold launch is unread, in each process and by the
-/// medians: the record's launches were read on the submission, which is no longer than the
-/// reference's in every process, a reading. Every warm launch is held to the cache: the
-/// driver reported all 24 of its pipelines as served from the cache whole, and all 24 in
-/// every stage. The indirect fixture did not run on this profile, and the record says so.
+/// Every bar is met in every process, and the cold launch by the medians too, so the record
+/// is held to no findings. Each frame is met by its thread's counted cycles with both
+/// executors held to core 7, the most capable: the 2,000-draw frame at 0.581 to 0.591 of the
+/// reference's and the steady frame at 0.293 to 0.321. The free set's processor time on the
+/// 2,000-draw frame, a reading, is over the reference's by the median of each process's paired
+/// ratios, 1.048 to 1.187: time read the scheduler there, and the count did not. The cold
+/// launch is met on the whole in each process; its submission, a reading, is longer than the
+/// reference's in the first process and no longer in the others and by the medians. Every
+/// warm launch is held to the cache: the driver reported all 24 of its pipelines as served
+/// from the cache whole, and all 24 in every stage. The rows of what the processor was doing
+/// agree with each other and with the frame rows, in each of the 24 sets of 24 blocks. Every
+/// profile the sitting printed has neither robustness2 nor maintenance5, so the indirect
+/// fixture cannot run on this phone.
 #[test]
-fn the_adreno_620_record_meets_the_bars_it_reads_and_is_unread_on_its_frames_and_its_cold_launch() {
-    let found = findings(PIXEL_5);
-    let processes = ["process 1", "process 2", "process 3"];
-    let mut expected: Vec<String> = processes
-        .iter()
-        .flat_map(|of| uncounted(of).into_iter().chain([unread(of)]))
-        .collect();
-    expected.push(unread("medians"));
-    assert_eq!(found, expected);
-    let read = judge::vulkan(PIXEL_5).readings;
-    assert!(read.iter().all(|r| r.contains(", no longer: ")), "{read:?}");
-    assert_eq!(
-        read[3],
-        "medians: cold pipelines (ms) 75.05881 against the reference's 84.76209, no longer: a reading, held to no bar"
-    );
+fn the_adreno_620_record_meets_every_bar_in_every_process() {
+    let judged = judge::vulkan(PIXEL_5);
+    assert_eq!(judged.findings, [""; 0]);
+    let expected = [
+        "process 1: 2,000-draw frame met: 0.58314 of the reference's cycles, 97311731.5 against 166875142 a block of 100 frames, held to core 7",
+        "process 1: steady frame met: 0.32099 of the reference's cycles, 11656473.5 against 36314183 a block of 100 frames, held to core 7",
+        "process 2: 2,000-draw frame met: 0.59102 of the reference's cycles, 98783681 against 167140148 a block of 100 frames, held to core 7",
+        "process 2: steady frame met: 0.29301 of the reference's cycles, 11317410.5 against 38624438 a block of 100 frames, held to core 7",
+        "process 3: 2,000-draw frame met: 0.58076 of the reference's cycles, 98179631.5 against 169053853 a block of 100 frames, held to core 7",
+        "process 3: steady frame met: 0.31561 of the reference's cycles, 11424899 against 36199339 a block of 100 frames, held to core 7",
+    ];
+    assert_eq!(judged.frames, expected);
+    let read = judged.readings;
+    let expected = [
+        "process 1: cold pipelines (ms) 85.19798 against the reference's 80.02662, longer: a reading, held to no bar",
+        "process 2: cold pipelines (ms) 78.50313 against the reference's 83.86074, no longer: a reading, held to no bar",
+        "process 3: cold pipelines (ms) 74.99173 against the reference's 85.78157, no longer: a reading, held to no bar",
+        "medians: cold pipelines (ms) 78.50313 against the reference's 83.86074, no longer: a reading, held to no bar",
+    ];
+    assert_eq!(read, expected);
     // Its submission held to half the reference's, as every other executor's is, misses in
     // each process. So does its 2,000-draw frame's processor time held to 85 % of the
     // reference's, as every other executor's is: that judge is not this record's.
     let halved = judge::findings(PIXEL_5);
     let expected = [
-        "process 1: 2,000-draw CPU (us) 1070.14763 exceeds 1003.97449",
-        "process 1: cold pipelines (ms) 75.31204 exceeds 41.70563",
-        "process 2: 2,000-draw CPU (us) 1075.90391 exceeds 1017.52147",
-        "process 2: cold pipelines (ms) 74.02949 exceeds 42.38105",
-        "process 3: 2,000-draw CPU (us) 1077.88287 exceeds 1008.75987",
-        "process 3: cold pipelines (ms) 75.05881 exceeds 43.38849",
+        "process 1: 2,000-draw CPU (us) 1202.23744 exceeds 844.04379",
+        "process 1: cold pipelines (ms) 85.19798 exceeds 40.01331",
+        "process 2: 2,000-draw CPU (us) 1103.54302 exceeds 834.00388",
+        "process 2: cold pipelines (ms) 78.50313 exceeds 41.93037",
+        "process 3: 2,000-draw CPU (us) 1053.50607 exceeds 830.18236",
+        "process 3: cold pipelines (ms) 74.99173 exceeds 42.89079",
     ];
     assert_eq!(halved, expected);
     assert_eq!(
         paired(PIXEL_5),
-        [[0.92155, 0.96779], [0.90221, 0.97057], [0.90601, 0.97852]]
+        [[1.18730, 1.60370], [1.13403, 1.61563], [1.04806, 1.62050]]
     );
     assert_eq!(held_to_the_cache(PIXEL_5), Ok(vec![[0, 24]; 3]));
+    let sets = processor::checked(PIXEL_5, 100).unwrap();
+    assert_eq!(sets.len(), 24);
+    assert!(sets.iter().all(|set| set.blocks.len() == 24));
     let readme = include_str!("../README.md");
+    assert!(readme.contains(&format!("`{}`", judged.frames[0])));
+    assert!(readme.contains(&format!("`{}`", read[0])));
     assert!(
-        readme.contains("0.92155, 0.90221 and 0.90601")
-            && readme.contains("0.96779, 0.97057 and 0.97852")
+        readme.contains("1.18730, 1.13403 and 1.04806")
+            && readme.contains("1.60370, 1.61563 and 1.62050")
     );
-    assert!(PIXEL_5.contains(
-        "\n# indirect\tNOT RUN: sized robust index fetch unavailable (robustness2 and maintenance5)\n"
-    ));
-    eprintln!("{}", found.join("\n"));
+    let profiles = PIXEL_5.lines().filter(|row| row.contains(" Profile { "));
+    let lacking = profiles
+        .filter(|row| row.contains("maintenance5: false, robustness2: false"))
+        .count();
+    assert_eq!(lacking, PIXEL_5.matches(" Profile { ").count());
+    assert_eq!(lacking, 12);
+    eprintln!("{}\n{}", judged.frames.join("\n"), read.join("\n"));
+}
+
+/// The record as the sitting printed it meets every bar; a part of it does not. Without the
+/// second process's completion row both of that process's frames are unread, and the record
+/// is not met by its other two. With the whole taken from the reference's third launch the
+/// cold launch is unread there and by the medians.
+#[test]
+fn seeded_parts_of_the_adreno_620_record_are_unread_and_not_met() {
+    let stopped = PIXEL_5.replacen("# complete\t2\n", "", 1);
+    assert_ne!(stopped, PIXEL_5);
+    let why = "unread: its process printed no completion row, which ends the rows of a process that finished";
+    let expected =
+        ["2,000-draw frame", "steady frame"].map(|frame| format!("process 2: {frame} {why}"));
+    assert_eq!(findings(&stopped), expected);
+    let whole = "\t85.781571\t173.279392\t87.495790\n";
+    let narrow = PIXEL_5.replacen(whole, "\t85.781571\n", 1);
+    assert_ne!(narrow, PIXEL_5);
+    assert_eq!(findings(&narrow), [unread("process 3"), unread("medians")]);
 }
 
 /// Three processes' readings as a cell states them, or the one where the three are equal.
@@ -428,7 +465,7 @@ fn seeded_wholes_are_judged_in_the_bar_table_with_the_submissions_beside_them() 
         let found: Vec<_> = found.filter(|f| !f.contains(" frame unread: ")).collect();
         (found, cold.clone())
     };
-    let beside = "; the submission, which no bar holds, read 84.84880, 69.72990 and 65.73969 ms against the reference's 73.17005, 70.73005 and 71.67234 | unread on this clock; ";
+    let beside = "; the submission, which no bar holds, read 84.84880, 69.72990 and 65.73969 ms against the reference's 73.17005, 70.73005 and 71.67234 | met in each process, and met by the medians: ";
     let against = " ms against 232.00000, 228.00000 and 236.00000, and ";
     let (found, cold) = with([190., 186., 200.]);
     assert_eq!(found, [""; 0]);
