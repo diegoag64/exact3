@@ -3,6 +3,8 @@ measured_ms = 3035
 budget_ms = 6100
 readings_ms = [3035, 2986, 3005, 2925, 2460]
 
+builds = "The tests run under Bun and compile nothing; they write instrumented and seeded copies of the ring module and its command reader into the standalone GPU workspace target."
+exclusive = ["build-directory"]
 gate = true
 
 paths = ["gpu/ring"]

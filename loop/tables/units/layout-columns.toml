@@ -17,6 +17,8 @@ measured_ms = 230
 budget_ms = 500
 readings_ms = [219, 216, 230, 215, 216]
 
+builds = "Preparation builds the column package's dispatch, hostile and intrinsic integration tests in the root workspace's development profile and records their executables in target/layout-columns-tests.jsonl; the check runs the three executables and compiles nothing."
+exclusive = ["build-directory"]
 gate = true
 package = "exact-layout-columns"
 

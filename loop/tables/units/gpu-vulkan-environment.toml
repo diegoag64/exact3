@@ -3,6 +3,8 @@ measured_ms = 870
 budget_ms = 1800
 readings_ms = [842, 847, 870, 837, 843]
 
+builds = "The test runs under Bun and compiles nothing; it writes scratch installations under the system's temporary directory, and an opaque command keeps shared build-directory ownership."
+exclusive = ["build-directory"]
 gate = true
 
 paths = ["gpu/scripts/vulkan-environment.mjs", "gpu/scripts/vulkan-environment.test.mjs", "gpu/bake/src/vulkan.rs"]

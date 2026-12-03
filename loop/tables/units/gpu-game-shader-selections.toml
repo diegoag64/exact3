@@ -1,4 +1,5 @@
 check = "cargo test --manifest-path gpu/Cargo.toml -p exact-gpu-census --test selections -- --include-ignored --nocapture && cargo test --release --manifest-path gpu/Cargo.toml -p exact-gpu-census --test selections -- --include-ignored"
+builds = "Cargo builds the census package's selections integration test, with the engine's renderer crates it registers through, in the development and the release profile of the standalone GPU workspace target."
 gate = false
 exclusive = ["build-directory"]
 paths = ["gpu/census", "game", "gpu/device"]
