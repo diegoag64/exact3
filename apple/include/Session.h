@@ -42,6 +42,7 @@ bool exact_session_refuse(void *, const ExactSceneAcknowledgement *);
 void *exact_snapshot_whole(const void *);
 void *exact_revision_fixture(const uint8_t *, size_t);
 const uint32_t *exact_snapshot_all(const void *, size_t *);
+int64_t exact_snapshot_place(const void *, uint32_t);
 
 bool exact_session_development_sites(void *, const uint8_t *, size_t);
 bool exact_session_scrolled(void *, uint64_t, uint32_t, const ExactSceneTarget *, double);

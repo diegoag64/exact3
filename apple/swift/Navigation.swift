@@ -1,6 +1,15 @@
 import UIKit
 
 extension SessionView: UINavigationControllerDelegate {
+  /// The outlet whose top controller sets the viewport: the first in the scene's order
+  /// that has a stack. An outlet's id says which node it is and never which outlet comes
+  /// first.
+  var viewportOutlet: UInt32? {
+    if navigation.count < 2 { return navigation.keys.first }
+    guard let scene = snapshot else { return nil }
+    let placed = navigation.keys.compactMap { id in scene.place(id).map { ($0, id) } }
+    return placed.min { $0.0 < $1.0 }?.1
+  }
   func entryGroups() -> [UInt32: [ExactSceneEntry]] {
     #if NATIVE_HINTS
       let entries = snapshot?.entries ?? []
@@ -10,7 +19,9 @@ extension SessionView: UINavigationControllerDelegate {
         groups[entry.outlet, default: []].append(entry)
       }
       #if DEVELOPMENT
-        if seeded("appends-unbound-tab"), let outlet = groups.keys.sorted().first {
+        if seeded("appends-unbound-tab"),
+          let outlet = snapshot?.all.first(where: { groups[$0] != nil })
+        {
           groups[outlet]! += (snapshot?.entries ?? []).filter { $0.node == 0 && $0.outlet == 0 }
         }
       #endif
@@ -28,7 +39,7 @@ extension SessionView: UINavigationControllerDelegate {
   func entriesForPop(_ outlet: UInt32) -> [ExactSceneEntry] {
     #if DEVELOPMENT
       if seed == "mixes-outlets" {
-        return snapshot!.entries.filter { $0.outlet == navigation.keys.min() || $0.node == 0 }
+        return snapshot!.entries.filter { $0.outlet == viewportOutlet || $0.node == 0 }
       }
     #endif
     return entryGroups()[outlet] ?? []

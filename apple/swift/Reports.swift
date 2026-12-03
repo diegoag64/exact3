@@ -58,7 +58,11 @@ extension SessionView: UIScrollViewDelegate {
     reports.cancel()
     guard let session = session else { return }
     var sent = false
-    for (id, report) in pending.sorted(by: { $0.key < $1.key }) {
+    // Reports go in the scene's order, which is every engine's. An id says which node
+    // reported and never which reported first; one no longer shown follows the rest.
+    let scene = pending.count < 2 ? nil : snapshot
+    let placed = pending.map { (scene?.place($0.key) ?? Int.max, $0.key, $0.value) }
+    for (_, id, report) in placed.sorted(by: { $0.0 < $1.0 }) {
       guard let scroll = report.view,
         views[id] === scroll || seeded("scroll-ignores-replaced-view")
       else { continue }

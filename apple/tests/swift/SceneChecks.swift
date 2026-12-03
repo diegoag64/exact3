@@ -473,6 +473,24 @@ func rulingChecks(_ fixture: [String: Any], _ host: SessionView) -> [String] {
       failures.append("bar Back reads after scene content outside the stack")
     }
   }
+  if let first = (fixture["viewportOutlet"] as? NSNumber)?.uint32Value {
+    // An outlet's own viewport is what the host reads with that outlet alone.
+    let (viewport, outlets) = (host.contentRect, host.navigation)
+    var alone: [UInt32: CGRect] = [:]
+    for (outlet, stack) in outlets {
+      host.navigation = [outlet: stack]
+      alone[outlet] = host.contentRect
+    }
+    host.navigation = outlets
+    if outlets.count != 2 || Set(alone.values.map { "\($0)" }).count != 2 {
+      failures.append(
+        "the viewport fixture needs two outlets with viewports of their own: \(alone)")
+    } else if viewport != alone[first] {
+      failures.append(
+        "the viewport is not that of the first outlet in the scene's order: \(viewport), each alone \(alone)"
+      )
+    }
+  }
   if let title = fixture["previousTitle"] as? String, let nav = host.navigation.values.first,
     nav.viewControllers.count > 1
   {

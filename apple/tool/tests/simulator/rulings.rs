@@ -211,6 +211,45 @@ pub fn programs() -> Vec<Value> {
     cases.extend(first_revision_fills());
     cases
 }
+/// Two outlets with frames of their own, each holding one entry. The first in the scene's
+/// order has the greater id: the viewport is its, and not that of the least id.
+fn viewport_follows_the_first_outlet() -> Value {
+    let mut t = Tables {
+        roots: vec![200, 100],
+        items: vec![
+            node(200, Kind::Box, vec![3]),
+            node(3, Kind::Pressable, vec![4]),
+            node(4, Kind::Text, vec![]),
+            node(100, Kind::Box, vec![1]),
+            node(1, Kind::Pressable, vec![2]),
+            node(2, Kind::Text, vec![]),
+        ],
+        ..Default::default()
+    };
+    for (outlet, y) in [(200, 0.), (100, 300.)] {
+        let frame = &mut t.items.iter_mut().find(|i| i.node.node == outlet).unwrap();
+        (frame.node.y, frame.node.width, frame.node.height) = (y, 300., 240.);
+    }
+    for (id, text) in [(2, "First"), (4, "Second")] {
+        let row = exact_scene::Text {
+            node: id,
+            ..Default::default()
+        };
+        t.sides.texts.insert(u64::from(id), (row, text.into()));
+    }
+    for (visit, node, outlet) in [(1, 3, 200), (2, 1, 100)] {
+        let entry = Entry {
+            visit,
+            node,
+            outlet,
+            ..Default::default()
+        };
+        t.sides.entries.insert(visit, (entry, format!("/{visit}")));
+    }
+    let mut c = app("viewport-follows-the-first-outlet", vec![t]);
+    c["viewportOutlet"] = json!(200);
+    c
+}
 // Outlet overlap and view ancestry vary independently; every probe is inside the stack.
 fn outlet_overlap() -> Vec<Value> {
     let mut cases = vec![];
@@ -570,6 +609,7 @@ fn applier_rulings() -> Result<()> {
     let mut slop = super::schema::named("Slop.top", "set", "changed-slop-row");
     slop["personScroll"] = json!(true);
     cases.push(slop);
+    cases.push(viewport_follows_the_first_outlet());
     for action in [
         "push", "pop", "replace", "same-url", "pending", "realise", "inherit", "outlet", "order",
     ] {

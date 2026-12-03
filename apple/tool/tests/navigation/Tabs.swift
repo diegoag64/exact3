@@ -294,7 +294,7 @@ final class TabChecks {
           structural == referenceTexts, "structural root \(structural) expected \(referenceTexts)")
       } catch { check(false, "structural root refused: \(error)") }
     }
-    if let outlet = h.navigation.keys.sorted().first {
+    if let outlet = h.viewportOutlet {
       do {
         check(
           try h.observedTexts(outlet, "outlet").sorted() == expected,

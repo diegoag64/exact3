@@ -67,6 +67,11 @@ final class Snapshot {
     let p = exact_snapshot_all(raw, &n)
     return Array(UnsafeBufferPointer(start: p, count: n))
   }
+  /// A node's place in the scene's order; nil for a node the scene does not show.
+  func place(_ id: UInt32) -> Int? {
+    let place = exact_snapshot_place(raw, id)
+    return place < 0 ? nil : Int(place)
+  }
   var nodes: [ExactSceneNode] { all.compactMap { node($0) } }
   var entries: [ExactSceneEntry] {
     var n = 0

@@ -183,7 +183,8 @@ fn navigation_and_viewport_match_independent_uikit_controllers() -> Result<()> {
             let f = row["failures"].as_array().ok_or("missing failures")?;
             if refusal.is_empty() {
                 eprintln!("{reset} {seed}: {}", row["geometry"]);
-                let counts = if reset == "direct" { (57, 8) } else { (58, 9) };
+                // Each of six stages also holds the two outlet comparisons.
+                let counts = if reset == "direct" { (69, 8) } else { (70, 9) };
                 if !f.is_empty()
                     || row["comparisons"] != counts.0
                     || row["geometryComparisons"] != counts.1

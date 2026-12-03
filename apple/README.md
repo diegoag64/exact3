@@ -232,7 +232,7 @@ an operation, lend a computed result or transfer an object's lifetime:
 | `exact_session_press`, `back`, `run`, `acknowledge`, `refuse` | Queue an event, run a posted turn, acknowledge a presentation or request a whole revision. |
 | `exact_snapshot_create`, `free`, `apply` | Own the scene consumer and invoke its atomic validation. |
 | `exact_snapshot_header`, `node`, `font`, `row`, `entries` | Borrow generated records from that consumer. |
-| `exact_snapshot_parent`, `text`, `name`, `role`, `inert`, `order`, `all`, `children` | Invoke the scene's existing accessors; a carried copy would duplicate a derived fact. |
+| `exact_snapshot_parent`, `text`, `name`, `role`, `inert`, `order`, `all`, `place`, `children` | Invoke the scene's existing accessors; a carried copy would duplicate a derived fact. |
 | `exact_snapshot_observe` | Development-only read: write scene facts and sampled hits into caller-owned bytes; it adds no retained state. |
 | `exact_snapshot_error` | Borrow a refusal with its fix. |
 | `exact_links_create`, generated `exact_links_*` | Own the engine's link selection and transfer it to session construction. |

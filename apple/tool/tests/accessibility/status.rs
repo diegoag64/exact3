@@ -435,6 +435,11 @@ fn status_products(out: &Path) -> Result<Vec<(&'static str, Product)>> {
                 (name, source, development)
             }),
         )
+        .chain([(
+            "order-development",
+            include_str!("status-order.contract").to_owned(),
+            true,
+        )])
         .chain(
             [
                 ("closed-status-development", true),
@@ -600,6 +605,7 @@ fn status_receipts(device: &str, log: &str) -> Result<()> {
         [
             inert_receipts(log, &native),
             closed_status_receipts(log, &native),
+            order_receipts(log, &native),
         ]
         .into_iter()
         .filter_map(Result::err)
@@ -610,6 +616,41 @@ fn status_receipts(device: &str, log: &str) -> Result<()> {
     } else {
         Err(failures.join("\n").into())
     }
+}
+
+/// Two statuses whose texts change in one revision are posted in the scene's order. The
+/// upper one was mounted after the lower, so its id is the greater, and its text row
+/// follows the lower one's in the revision.
+fn order_receipts(log: &str, native: &str) -> Result<()> {
+    let token = log
+        .lines()
+        .find_map(|line| {
+            line.trim_start()
+                .strip_prefix("STATUS ORDER order-development ")
+        })
+        .ok_or("missing outside status order result")?
+        .trim();
+    let marker = format!("Exact status {token} ");
+    let rows: Vec<_> = native
+        .lines()
+        .filter_map(|line| line.split_once(&marker).map(|(_, tail)| tail))
+        .collect();
+    let posted = |phase: &str| -> Vec<&str> {
+        let marker = format!("phase {phase}");
+        (rows.iter().skip_while(|row| **row != marker).skip(1))
+            .take_while(|row| !row.starts_with("phase "))
+            .filter_map(|row| row.strip_prefix("post "))
+            .collect()
+    };
+    let (mount, change) = (posted("mount"), posted("change"));
+    if mount != ["Upper first"] || change != ["Upper second", "Lower second"] {
+        return Err(format!(
+            "statuses are announced in the scene's order: mount {mount:?}, change {change:?}"
+        )
+        .into());
+    }
+    eprintln!("STATUS order receipts: {rows:?}");
+    Ok(())
 }
 
 fn closed_status_receipts(log: &str, native: &str) -> Result<()> {

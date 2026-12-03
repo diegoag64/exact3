@@ -379,7 +379,7 @@ final class SessionView: UIView {
       if let rect = nativeContentRect { return rect }
     #endif
     #if NAVIGATION
-      if let c = navigation.sorted(by: { $0.key < $1.key }).first?.value.topViewController {
+      if let c = viewportOutlet.flatMap({ navigation[$0] })?.topViewController {
         return c.view.convert(c.view.safeAreaLayoutGuide.layoutFrame, to: self)
       }
     #endif

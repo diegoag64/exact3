@@ -246,7 +246,7 @@ extension SessionView {
         snapshot,
         revision,
         moved: statusMoves + movedRoots,
-        entries: navChanged ? entryNodes.sorted() : [],
+        entries: navChanged ? Array(entryNodes) : [],
         inert: inertRoots ?? []
       )
     #endif

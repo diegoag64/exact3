@@ -494,6 +494,50 @@ fn node_zero_parent_is_distinct_from_no_parent() {
         exact_snapshot_free(h);
     }
 }
+/// A node's place is its position in the applied scene's order, whichever number it
+/// has, and follows each apply; a node the scene does not show has none.
+#[test]
+fn a_nodes_place_follows_the_applied_scenes_order() {
+    use exact_scene::*;
+    let scene = |revision: u64, roots: [u32; 2]| {
+        let node = |node, children_offset, children_count| Node {
+            node,
+            generation: 1,
+            children_offset,
+            children_count,
+            ..Node::default()
+        };
+        Revision {
+            header: Header {
+                session: 1,
+                generation: 1,
+                revision,
+                schema: SCHEMA,
+                whole: 1,
+                roots: 2,
+                tables: 1,
+                ..Header::default()
+            },
+            nodes: vec![node(9, 2, 1), node(7, 3, 1), node(8, 0, 0), node(3, 0, 0)],
+            children: vec![roots[0], roots[1], 7, 8],
+            ..Revision::default()
+        }
+    };
+    unsafe {
+        let h = exact_snapshot_create();
+        let places = |h| [9, 7, 8, 3, 5].map(|id| exact_snapshot_place(h, id));
+        let first = scene(1, [9, 3]);
+        assert!(exact_snapshot_apply(h, (&first as *const Revision).cast()));
+        assert_eq!(places(h), [0, 1, 2, 3, -1]);
+        let exchanged = scene(2, [3, 9]);
+        assert!(exact_snapshot_apply(
+            h,
+            (&exchanged as *const Revision).cast()
+        ));
+        assert_eq!(places(h), [1, 2, 3, 0, -1]);
+        exact_snapshot_free(h);
+    }
+}
 #[test]
 fn refused_drive_open_reports_once_then_quiet_take_has_no_apply_error() {
     let mut s = hello(90);

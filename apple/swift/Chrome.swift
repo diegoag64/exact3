@@ -16,7 +16,7 @@ extension SessionView {
     return chrome(entry.node)?.mode == 2 ? c.view.bounds : c.view.safeAreaLayoutGuide.layoutFrame
   }
   var nativeContentRect: CGRect? {
-    guard let outlet = navigation.keys.sorted().first, let e = entryGroups()[outlet]?.last,
+    guard let outlet = viewportOutlet, let e = entryGroups()[outlet]?.last,
       let c = controllers[e.visit]
     else { return nil }
     let content = chromeRect(e)

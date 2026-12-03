@@ -72,6 +72,30 @@ final class Observe: XCTestCase {
         }
     }
 
+  /// Two statuses whose texts change in one revision. The upper one is mounted after the
+  /// lower, so its id is the greater.
+  @MainActor
+  func testStatusOrder() throws {
+    for profile in profiles where profile.name.hasPrefix("order-") {
+      let app = XCUIApplication(bundleIdentifier: profile.identifier)
+      let token = UUID().uuidString
+      func phase(_ name: String) { NSLog("Exact status %@ phase %@", token, name) }
+      app.launchArguments = ["--observe-status", token]
+      phase("initial")
+      app.launch()
+      defer { app.terminate() }
+      try visible(app.staticTexts["Lower first"], "order-initial", profile.name)
+      phase("mount")
+      try press(app, "Mount", "order-mount")
+      try visible(app.staticTexts["Upper first"], "order-mount", profile.name)
+      phase("change")
+      try press(app, "Change", "order-change")
+      try visible(app.staticTexts["Upper second"], "order-change", profile.name)
+      try visible(app.staticTexts["Lower second"], "order-change", profile.name)
+      print("STATUS ORDER \(profile.name) \(token)")
+    }
+  }
+
     @MainActor
     func testHeldAlertAction() throws {
         var control: CGVector?

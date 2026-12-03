@@ -204,6 +204,16 @@ pub unsafe extern "C" fn exact_snapshot_all(raw: *const c_void, count: *mut usiz
 }
 
 /// # Safety
+/// Consumer is live. A node's place in the applied scene's preorder, read where it is
+/// held; -1 for a node the scene does not show.
+#[no_mangle]
+pub unsafe extern "C" fn exact_snapshot_place(raw: *const c_void, node: u32) -> i64 {
+    let all = &(*raw.cast::<Held>()).all;
+    let place = all.iter().position(|id| *id == node);
+    place.map_or(-1, |at| at as i64)
+}
+
+/// # Safety
 /// Consumer and count are live; child ids are borrowed until the next apply.
 #[no_mangle]
 pub unsafe extern "C" fn exact_snapshot_children(

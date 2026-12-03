@@ -160,6 +160,28 @@ final class NavigationChecks {
         "product": ["header": rect(frame), "origin": point(origin)],
       ])
     }
+    // Two stacks with different insets. The viewport is that of the first in the scene's
+    // order: a second stack at a node after the outlet leaves the viewport. A scene whose
+    // first outlet has the greater id is a fixture of the applier's rulings.
+    if let outlet = h.viewportOutlet, let later = h.snapshot?.all.last, later != outlet,
+      h.navigation[later] == nil
+    {
+      let viewport = h.contentRect
+      let other = UINavigationController(rootViewController: UIViewController())
+      other.additionalSafeAreaInsets = UIEdgeInsets(top: 40, left: 0, bottom: 0, right: 0)
+      h.navigation[later] = other
+      check(
+        h.viewportOutlet == outlet && h.contentRect == viewport,
+        "the viewport is the first outlet's in the scene's order")
+      h.navigation[later] = nil
+      // Number 0 is below every node's here and the scene shows no node of that number. A
+      // stack held at it is not the first outlet, though its number is the least.
+      h.navigation[0] = other
+      check(
+        h.snapshot?.place(0) == nil && h.viewportOutlet == outlet && h.contentRect == viewport,
+        "the viewport is an outlet's that the scene shows, not the least number's")
+      h.navigation[0] = nil
+    }
         if covered {check(h.contentRect==h.bounds,"cover includes safe area")}
     }
     func next(){

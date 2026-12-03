@@ -413,10 +413,18 @@ import UIKit
               #endif
             }
           #endif
-          for id in visits {
+          // What changed is read against the scene held before; what is announced goes
+          // in the applied scene's order, whichever row named it. An id says which node
+          // and never which is announced first.
+          let changed = visits.compactMap { id -> (UInt32, String)? in
             guard let (generation, text) = status(id), !text.isEmpty,
               repeatStatus || prior[id]?.0 != generation || prior[id]?.1 != text
-            else { continue }
+            else { return nil }
+            return (id, text)
+          }
+          // One status needs no order; of several, each is placed.
+          let placed = changed.map { (changed.count < 2 ? 0 : scene.place($0.0) ?? Int.max, $0.1) }
+          for (_, text) in placed.sorted(by: { $0.0 < $1.0 }) {
             let attributes: [NSAttributedString.Key: Any] =
               if #available(iOS 17, *) {
                 [.accessibilitySpeechAnnouncementPriority: UIAccessibilityPriority.low]
