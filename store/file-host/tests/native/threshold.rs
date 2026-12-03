@@ -337,13 +337,18 @@ fn values_of_one_and_two_kib_write_at_most_their_bounds() {
 /// at both thresholds. The pinned bytes are log headers, segment frames, groups, copies and
 /// floors, run headers, rows, values and tables, slot roots and heads; each synced root
 /// publication adds one 4,096-byte head witness (LLP 1172.026.004.002.003 §3). Optional log
-/// zeros are counted apart.
+/// zeros are counted apart. At 600 bytes the fill's last freeze meets an open group, so its
+/// segment frame begins a group of its own records and the drain's fresh log holds no group
+/// of the frame alone: one more strict batch fits in that log before its replacement. From
+/// there the runs' rows, values and tables are 491,798 B more and the fresh logs written at
+/// rest 491,520 B less than where the frame closed the fill's group; groups, copies, floors
+/// and slot bytes are the same.
 #[test]
 #[ignore = "1,000 strict batches of the mixed 24,000 and 64,000 rows of 600 bytes, hourly"]
 fn histories_of_values_that_keep_their_form_write_the_same_bytes() {
     for (rows, values, base, witnesses) in [
         (24_000, Values::Mixed, 1_738_165_736, 624),
-        (64_000, Values::Uniform(600), 460_168_254, 134),
+        (64_000, Values::Uniform(600), 460_168_532, 134),
     ] {
         let expected = base + witnesses * 4_096;
         let (_dir, _h, w) = history(rows, values, 1_000, Seed::None);

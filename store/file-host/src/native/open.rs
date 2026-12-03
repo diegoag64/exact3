@@ -144,11 +144,14 @@ impl Volume {
         logical: u64,
     ) -> io::Result<bool> {
         let live = self.root.files[1];
+        // A live segment the root names at the chain's end, unframed, owes its frame where
+        // the old group's floor would go: the open recovers instead, framing it anew.
+        let owed = self.live_seg().is_some_and(|s| !s.framed);
         let entry = self.files.get_mut(&live).ok_or(io::ErrorKind::NotFound)?;
         let Contents::Log(l) = &mut entry.contents else {
             return Err(io::ErrorKind::InvalidData.into());
         };
-        if chain.end + FLOOR_RESERVE > l.allocated {
+        if owed || chain.end + FLOOR_RESERVE > l.allocated {
             return Ok(false);
         }
         let repeated = session == l.ids.session;

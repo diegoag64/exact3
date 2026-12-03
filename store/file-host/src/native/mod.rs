@@ -667,6 +667,8 @@ mod fence_tests;
 #[cfg(test)]
 mod fill_tests;
 #[cfg(test)]
+mod first_append_tests;
+#[cfg(test)]
 mod handles_tests;
 #[cfg(test)]
 mod held_tests;
@@ -686,6 +688,8 @@ mod names_tests;
 mod open_work_tests;
 #[cfg(test)]
 mod opens_tests;
+#[cfg(test)]
+mod reopen_histories_tests;
 #[cfg(test)]
 mod retire_tests;
 #[cfg(test)]

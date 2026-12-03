@@ -144,7 +144,9 @@ impl Explorer {
             let file = work.by[4].creates;
             let roots = w.root - self.last.root;
             if w.live == self.last.live {
-                if (file, roots, io.sync_calls, dirs) != (0, 0, 0, 0) {
+                // An in-place freeze makes no file, root or directory sync, and one barrier
+                // where it closes a group no barrier covered (LLP 1172.026.004.002.003 §4).
+                if (file, roots, dirs) != (0, 0, 0) || io.sync_calls > 1 {
                     self.r.freeze_work.push(format!(
                         "freeze wrote {file} log files, {roots} roots, {} barriers and {dirs} directory syncs",
                         io.sync_calls,

@@ -1,11 +1,15 @@
-//! One continuous log (LLP 1172.026.004.002.003 §4). The engine's logs are segments of
-//! one log file: a freeze appends a segment frame and its copy to the open group and
-//! makes no file, no root, no barrier and no directory sync. The first freeze after the
-//! live file passes 8 MiB replaces it: a new file made with its header synced and named,
-//! the old file's barrier where the root would name an end past its synced end, a slot root
-//! naming the frozen segment in the old file and the live one at the new file's unit 1,
-//! its first head, then the new segment's frame. Roots stay in the slots file (slice 5 of
-//! §12): a slot root names no segment frame a barrier has not covered.
+//! One continuous log (LLP 1172.026.004.002.003 §4). The engine's logs are segments of one
+//! log file: a freeze closes an open group, its copy under a barrier, then writes a segment
+//! frame and its copy as the next group's first frame, and makes no file, no root and no
+//! directory sync. The first freeze after the live file passes 8 MiB replaces it: a new
+//! file made with its header synced and named, the old file's barrier where the root would
+//! name an end past its synced end, a slot root naming the frozen segment in the old file
+//! and the live one at the new file's unit 1, its first head, then the new segment's frame.
+//! Roots stay in the slots file (slice 5 of §12): before a slot root is synced a barrier
+//! covers the live file to the live segment's frame, and the frozen segment's frame there,
+//! but not the live frame itself. An open that finds it absent at the chain's end reads the
+//! segment empty and frames it before its first record, or recovers where that place is
+//! also the floor of a copied group (`resume_covered_group`).
 use super::log::{Log, Seg, EXTENT, FLOOR_RESERVE, REPLACE, REST_PREFIX, STEP};
 use super::volume::{opened, Contents, Descriptor, Entry, Volume};
 use super::*;
@@ -238,9 +242,10 @@ impl Volume {
         }
         Ok(())
     }
-    /// The engine's first unit `b` of its new log `n`: a segment frame and its copy in the
-    /// live file's open group, or at the first freeze past 8 MiB, a replacement. Creation's
-    /// first log is a fresh file whose frame its own sync covers.
+    /// The engine's first unit `b` of its new log `n`: the live file's open group closed
+    /// under a barrier, then a segment frame and its copy beginning the next group, or at the
+    /// first freeze past 8 MiB, a replacement. Creation's first log is a fresh file whose
+    /// frame its own sync covers.
     pub(super) fn begin_segment(&mut self, n: u32, b: &[u8]) -> io::Result<()> {
         if self.segs.len() > 1 {
             return Err(io::Error::new(
@@ -258,6 +263,11 @@ impl Volume {
         }
         let mut seg = Seg::begun(live, 0, b);
         let data = seg.frame_data(n)?;
+        // The open group is closed and covered first, as a strict commit's end covers it,
+        // so the frame begins a group of its own after a barrier.
+        if self.log(live).is_some_and(|l| l.stream.open()) {
+            self.cover_file(live)?;
+        }
         seg.frame = self.with_log(live, true, |l, file, names| l.segment(file, names, data))?;
         self.segs.insert(n, seg);
         Ok(())

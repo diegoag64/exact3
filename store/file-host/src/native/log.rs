@@ -207,8 +207,9 @@ impl Log {
         seg.image[at as usize..end].copy_from_slice(b);
         Ok(())
     }
-    /// A segment frame and its copy in the open group, or opening one: no barrier (LLP
-    /// 1172.026.004.002.003 §4). Answers the frame's offset.
+    /// A segment frame and its copy in the open group, or opening one, with no barrier of
+    /// its own; a freeze closes an open group first (LLP 1172.026.004.002.003 §4). Answers
+    /// the frame's offset.
     pub fn segment(&mut self, file: &File, io: &mut Names, data: Vec<u8>) -> io::Result<u64> {
         let (at, bytes, primary) = self.stream.host(data);
         self.put(file, io, at, &bytes)?;
