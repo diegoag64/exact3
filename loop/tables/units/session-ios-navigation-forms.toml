@@ -44,6 +44,7 @@ printf '%s\n' "$output" | awk '
 cargo test -p exact-apple-tool --lib -- --ignored --exact build::captured_inputs::guard_selection::an_untabbed_guard_selects_only_back_support
 '''
 hourly_seconds = 1128
+builds = "The shell captures a Cargo test's output, so Cargo builds inside a command the tier cannot parse."
 exclusive = ["simulator", "browser"]
 prebuilt = ["cache:apple-resident", "cache:apple-simulator"]
 gate = false

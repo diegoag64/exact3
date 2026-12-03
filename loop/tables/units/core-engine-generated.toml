@@ -80,6 +80,7 @@ paths = [
     "apple/images-shown/Cargo.toml",
     "apple/images/Cargo.toml",
     "apple/inputs/Cargo.toml",
+    "apple/origin/Cargo.toml",
     "apple/shown/Cargo.toml",
     "apple/tool/Cargo.toml",
     "apple/transport/Cargo.toml",
