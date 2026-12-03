@@ -70,10 +70,16 @@ pub(super) fn archive(
         )
         .into());
     }
-    let directory = if probe {
+    let directory = if let Some(target) = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET") {
+        PathBuf::from(target).join(if probe {
+            "rust-origin-probes"
+        } else {
+            "rust-origin"
+        })
+    } else if probe {
         product_directory("simulator-notebook-origin-probes").join("rust-origin")
     } else {
-        archive_directory(out)
+        out.join("rust-origin")
     };
     let directory = directory
         .to_str()
@@ -145,8 +151,4 @@ func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: F
         }
         *swift += "@inline(__always) func originProbeReading(_ startup: OriginStartup) -> [String: Any] { [:] }\n@inline(__always) func originProbeTeardown(_ startup: OriginStartup, _ write: @escaping () -> Void) {}\n";
     }
-}
-
-pub(super) fn archive_directory(out: &Path) -> PathBuf {
-    out.join("rust-origin")
 }

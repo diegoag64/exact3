@@ -2,7 +2,7 @@ check = "cargo test -p exact-apple-tool --test origin_startup -- --ignored --noc
 
 builds = "The origin qualification builds Notebook's selected archive and its probe archives in their own product directories."
 
-exclusive = ["simulator"]
+exclusive = ["simulator", "cache:apple-origin"]
 simulator_slots = 1
 hourly_seconds = 377.16
 

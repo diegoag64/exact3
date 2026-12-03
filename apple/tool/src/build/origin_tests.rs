@@ -297,11 +297,10 @@ fn a_canvas_control_without_a_data_crate_admits_its_origin_collection() {
 #[test]
 fn a_canvas_product_refuses_its_collection_before_drawing() {
     let app = App::new("canvas", &canvas_source());
-    std::os::unix::fs::symlink(
-        root().join("apple/tool/tests/canvas/resident/data"),
-        app.0.join("data"),
-    )
-    .unwrap();
+    let data = app.0.join("data");
+    fs::create_dir(&data).unwrap();
+    // Drawer discovery would refuse this manifest before it could build.
+    fs::write(data.join("Cargo.toml"), "not a Cargo package").unwrap();
     let source = app.source();
     refuse_publication(
         &source,

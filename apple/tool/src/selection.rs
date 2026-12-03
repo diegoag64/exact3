@@ -25,12 +25,26 @@ pub(crate) struct CanvasSelection {
     pub single_refusal: Option<String>,
 }
 
+/// Select drawer admission without consulting or building the app data crate.
+pub(crate) fn app_drawers_requested(
+    plan: &exact_plan::Plan,
+    app: &std::path::Path,
+    compile_only: bool,
+) -> bool {
+    !compile_only
+        && app.join("data/Cargo.toml").is_file()
+        && plan
+            .nodes
+            .iter()
+            .any(|node| node.node_type == exact_kernel::NodeType::Canvas as u8)
+}
+
 pub(crate) fn app_canvas(
     plan: &exact_plan::Plan,
     app: &std::path::Path,
     compile_only: bool,
 ) -> Result<Vec<String>> {
-    if compile_only || !app.join("data/Cargo.toml").is_file() {
+    if !app_drawers_requested(plan, app, compile_only) {
         return Ok(Vec::new());
     }
     canvas(plan, app)

@@ -79,7 +79,7 @@ impl Origin {
             }
             Target::Standalone(app_dir, compile_only) => {
                 let plan = compiled.plan.plan();
-                if crate::selection::app_canvas(plan, app_dir, compile_only)?.is_empty() {
+                if !crate::selection::app_drawers_requested(plan, app_dir, compile_only) {
                     return Ok((
                         (plan.clone(), compiled.map),
                         Self {
