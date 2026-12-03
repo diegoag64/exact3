@@ -36,6 +36,8 @@ done
 echo "Install the Android NDK with its arm64 API 28 compiler, or set ANDROID_NDK_HOME."
 exit 77
 '''
+builds = "Checks both native stores and builds the device probe in release for 64-bit Arm Android."
+exclusive = ["build-directory"]
 gate = false
 hourly_seconds = 48.0
 unavailable_exit = 77

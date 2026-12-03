@@ -1,5 +1,7 @@
 check = "cargo test --release -p exact-store-file-host --features observe --test descriptors a_store_of_500_run_files_fills_reads_and_reopens_under_a_limit_of_64 -- --exact --ignored --nocapture && cargo test --release -p exact-store-file-host --features observe --lib native::handles_tests::a_gather_or_range_touches_fewer_run_files_than_the_cap -- --exact --ignored --nocapture"
 
+builds = "Compiles the file host's descriptor test and its library tests in release with the counters on."
+exclusive = ["build-directory"]
 gate = false
 # The six children recorded 93,889 file barriers, 38,574 directory syncs and
 # 400,348,756 bytes written in the handles' I/O counters. The single loaded Mac
