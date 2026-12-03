@@ -323,3 +323,285 @@ fn a_wide_row_is_decoded_and_its_name_comparisons_are_stated() {
     }
     println!("{readings:#?}");
 }
+
+const COMPOSITE_NESTED: &str = r#"shape Entry
+  org: string
+  id: number
+  author: string
+  tag: option<string>
+  score: option<number>
+source entries() as shape Entry[]
+  url "https://entries.example/list"
+  pointer "/data/0/items"
+collection items: Entry key (org, id) from entries()
+  order (org, id)
+  author from "/author/name"
+  tag from "/labels/0"
+  score from "/metrics/score"
+component Entries
+  view
+    column
+      list virtualized=true height=384 estimated-item-height=48 testId="items"
+        for item in items
+          row height=48 testId=`row-${item.org}-${item.id}`
+            text item.author
+"#;
+
+#[test]
+fn composite_key_and_number_field_enforce_exact_integer_bounds() {
+    // Second key past 2^53 - 1 refuses whole reply and names row 2 field `id`.
+    for bad in ["9007199254740992", "9007199254740993", "-9007199254740992"] {
+        let (_dir, mut engine) = opened(COMPOSITE_NESTED);
+        let work = source_work(&mut engine);
+        let body = format!(
+            r#"{{"data":[{{"items":[{{"org":"a","id":1,"author":{{"name":"author-1"}}}},{{"org":"a","id":{bad},"author":{{"name":"author-invalid"}}}}]}}]}}"#
+        );
+        engine.deliver(&work.capability, ok(body.as_bytes()));
+        assert!(replaces(&mut engine).is_empty(), "{bad}");
+        let (code, message, reason) = failure(&engine).expect("refused");
+        assert_eq!((code.as_str(), reason.as_str()), ("shape", "InexactNumber"));
+        assert!(message.contains("row 2 field `id`"), "{message}");
+    }
+    // Non-key number field with 2^53 + 1 refuses whole reply with InexactNumber.
+    let (_dir, mut engine) = opened(COMPOSITE_NESTED);
+    let work = source_work(&mut engine);
+    let body = br#"{"data":[{"items":[{"org":"a","id":1,"author":{"name":"author-1"},"metrics":{"score":9007199254740993}}]}]}"#;
+    engine.deliver(&work.capability, ok(body));
+    assert!(replaces(&mut engine).is_empty());
+    let (code, message, reason) = failure(&engine).expect("refused");
+    assert_eq!(
+        (code.as_str(), message.as_str(), reason.as_str()),
+        (
+            "shape",
+            "entries: row 1 field `score` at `/metrics/score` expected a number of magnitude \
+             at most 2^53 - 1, got a larger number",
+            "InexactNumber"
+        )
+    );
+    // Exact ±(2^53 - 1) on the second key is accepted.
+    let (_dir, mut engine) = opened(COMPOSITE_NESTED);
+    let work = source_work(&mut engine);
+    let body = br#"{"data":[{"items":[{"org":"a","id":-9007199254740991,"author":{"name":"author-low"}},{"org":"a","id":9007199254740991,"author":{"name":"author-high"}}]}]}"#;
+    engine.deliver(&work.capability, ok(body));
+    let [rows] = <[_; 1]>::try_from(replaces(&mut engine)).expect("one replace");
+    assert_eq!(rows[0].fields[1], records::Value::Signed(-9007199254740991));
+    assert_eq!(rows[1].fields[1], records::Value::Signed(9007199254740991));
+}
+
+#[test]
+fn nested_field_pointers_refuse_missing_required_and_wrong_optional_leaf() {
+    // Missing intermediate for required field names the row and field.
+    let (_dir, mut engine) = opened(COMPOSITE_NESTED);
+    let work = source_work(&mut engine);
+    let body = br#"{"data":[{"items":[{"org":"a","id":1,"author":{"name":"author-1"}},{"org":"b","id":2,"author":null}]}]}"#;
+    engine.deliver(&work.capability, ok(body));
+    assert!(replaces(&mut engine).is_empty());
+    let (code, message, _) = failure(&engine).expect("refused");
+    assert_eq!(code, "shape");
+    assert!(message.contains("row 2 field `author`"), "{message}");
+
+    // Wrong scalar type at optional array leaf refuses whole reply.
+    let (_dir, mut engine) = opened(COMPOSITE_NESTED);
+    let work = source_work(&mut engine);
+    let body =
+        br#"{"data":[{"items":[{"org":"a","id":1,"author":{"name":"author-1"},"labels":[42]}]}]}"#;
+    engine.deliver(&work.capability, ok(body));
+    assert!(replaces(&mut engine).is_empty());
+    let (code, message, reason) = failure(&engine).expect("refused");
+    assert_eq!(
+        (code.as_str(), message.as_str(), reason.as_str()),
+        (
+            "shape",
+            "entries: row 1 field `tag` at `/labels/0` expected string, got number",
+            "FieldKind"
+        ),
+    );
+}
+
+/// A row that is not a record is blamed on its own row, by its index and its JSON kind,
+/// after valid rows and after a mapped field's earlier failure alike: the first failing row
+/// is named, never a valid row by the flat names.
+#[test]
+fn a_malformed_later_row_is_blamed_on_its_own_row() {
+    let mapped = PRODUCTS.replace("  order (id)\n", "  order (id)\n  title from \"/name\"\n");
+    assert_ne!(mapped, PRODUCTS);
+    let cases = [
+        (
+            mapped.as_str(),
+            br#"[{"id":1,"name":"one","sale":true},17]"#.as_slice(),
+            "products: row 2 expected object, got number",
+        ),
+        (
+            COMPOSITE_NESTED,
+            br#"{"data":[{"items":[{"org":"a","id":1,"author":{"name":"a"},"labels":[1]},"nope"]}]}"#,
+            "entries: row 1 field `tag` at `/labels/0` expected string, got number",
+        ),
+        (
+            COMPOSITE_NESTED,
+            br#"{"data":[{"items":[{"org":"a","id":1,"author":{"name":"a"}},null]}]}"#,
+            "entries: row 2 expected object, got null",
+        ),
+    ];
+    for (source, body, named) in cases {
+        let (_dir, mut engine) = opened(source);
+        let work = source_work(&mut engine);
+        engine.deliver(&work.capability, ok(body));
+        assert!(replaces(&mut engine).is_empty());
+        let (code, message, reason) = failure(&engine).expect("refused");
+        assert_eq!(
+            (code.as_str(), message.as_str(), reason.as_str()),
+            ("shape", named, "FieldKind")
+        );
+    }
+}
+
+#[test]
+fn store_shape_ids_distinguish_key_count_from_served_position() {
+    // The second field name has the same spelling as the old position marker.
+    let source = PRODUCTS.replace("  id: number", "  id: string\n  served-order: string");
+    let composite = source
+        .replace("key id from", "key (id, served-order) from")
+        .replace("order (id)", "order (id, served-order)");
+    let ranked = source.replace("order (id)", "order served");
+    let (_ranked_dir, ranked) = compiled_from(&ranked);
+    let (_composite_dir, composite) = compiled_from(&composite);
+    assert_ne!(
+        shape_id(&ranked.plan).unwrap(),
+        shape_id(&composite.plan).unwrap()
+    );
+}
+
+#[test]
+fn served_window_refusals_leave_the_read_capability_live() {
+    use records::origin::OriginWindow;
+    use records::{Identity, Located, Position, Presented, Value as Field};
+
+    let source = PRODUCTS.replace("order (id)", "order served");
+    let (_dir, mut engine) = opened(&source);
+    let open = engine
+        .take_collection_work()
+        .into_iter()
+        .find(|work| work.capability.kind == CollectionKind::Open)
+        .unwrap();
+    let head = OriginHead {
+        seq: 0,
+        last_op: None,
+    };
+    assert_eq!(
+        engine.deliver_collection(&open.capability, CollectionReply::Opened(Ok(head))),
+        Verdict::Accepted
+    );
+    let read = engine
+        .take_collection_work()
+        .into_iter()
+        .find(|work| work.capability.kind == CollectionKind::Read)
+        .unwrap();
+    let (shape, version) = engine.shape();
+    let row = |id, position| {
+        let key = vec![Field::Signed(id)];
+        Presented {
+            at: Located {
+                identity: Identity {
+                    collection: engine.collection,
+                    key: key.clone(),
+                },
+                position: Position {
+                    key,
+                    order: vec![Field::Unsigned(position)],
+                },
+            },
+            row: Row {
+                shape,
+                version,
+                fields: vec![
+                    Field::Signed(id),
+                    Field::Text("product".into()),
+                    Field::Boolean(false),
+                    Field::Null,
+                    Field::Null,
+                    Field::Unsigned(position),
+                ],
+            },
+        }
+    };
+    let reversed = vec![row(1, 1), row(2, 0)];
+    let duplicate = vec![row(1, 0), row(1, 1)];
+    let mut displaced = row(2, 1);
+    displaced.at.position.order[0] = Field::Unsigned(2);
+    let wrong_position = vec![row(1, 0), displaced];
+    let valid = vec![row(1, 0), row(2, 1)];
+    let reply = |rows| CollectionReply::Read(Ok(OriginWindow { head, rows }));
+    for rows in [reversed, duplicate, wrong_position] {
+        assert!(matches!(engine.answer(reply(rows.clone()), 1), Err(why)
+            if why.contains("increasing positions and distinct row identities")));
+        assert_eq!(
+            engine.deliver_collection(&read.capability, reply(rows)),
+            Verdict::ReplyRefused
+        );
+    }
+    assert_eq!(
+        engine.deliver_collection(&read.capability, reply(valid)),
+        Verdict::Accepted
+    );
+}
+
+#[test]
+fn existing_collection_shapes_keep_their_ids() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    for (path, id) in [
+        ("apps/notebook/app.contract", 4180915697),
+        ("contract/corpus/origin-collection.contract", 4180915697),
+        ("contract/corpus/origin-collection-set.contract", 4180915697),
+        (
+            "session/tests/fixtures/origin-notes/app.contract",
+            4180915697,
+        ),
+        (
+            "session/tests/fixtures/served-products/app.contract",
+            446228622,
+        ),
+    ] {
+        let app = contract::compile_path_collection_mapped(&root.join(path)).unwrap();
+        assert_eq!(shape_id(&app.plan).unwrap(), id, "{path}");
+    }
+}
+
+#[test]
+fn named_graphql_root_decodes_and_checks_errors_in_one_pass() {
+    let source = COMPOSITE_NESTED.replace(
+        "  pointer \"/data/0/items\"",
+        "  graphql \"query { items { org id author labels } }\"\n  pointer \"/data/0/items\"",
+    );
+    assert_ne!(source, COMPOSITE_NESTED);
+    let (_dir, mut engine) = opened(&source);
+    let work = source_work(&mut engine);
+    let body =
+        br#"{"data":[{"items":[{"org":"a","id":1,"author":{"name":"author-1"}}]}],"errors":[]}"#;
+    assert_eq!(
+        engine.deliver(&work.capability, ok(body)),
+        Verdict::Accepted
+    );
+    let [rows] = <[_; 1]>::try_from(replaces(&mut engine)).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].fields[2], records::Value::Text("author-1".into()));
+    let counts = engine.served_counts().unwrap();
+    // The decoder counts bytes in a development build only.
+    let bytes = if cfg!(debug_assertions) {
+        body.len() as u64
+    } else {
+        0
+    };
+    assert_eq!((counts.bytes, counts.reread), (bytes, 0));
+    // Valid mapped rows beside a non-empty `errors` array: refused whole, no replace.
+    let (_dir, mut engine) = opened(&source);
+    let work = source_work(&mut engine);
+    let body = br#"{"data":[{"items":[{"org":"a","id":1,"author":{"name":"author-1"}}]}],"errors":[{"message":"denied"}]}"#;
+    assert_eq!(
+        engine.deliver(&work.capability, ok(body)),
+        Verdict::Accepted
+    );
+    assert!(replaces(&mut engine).is_empty(), "no replace is released");
+    let (code, message, _) = failure(&engine).expect("refused");
+    assert_eq!(code, "error", "{message}");
+    assert!(message.contains("denied"), "{message}");
+}

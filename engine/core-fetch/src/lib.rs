@@ -204,15 +204,50 @@ pub fn decode_bound(
     )
 }
 
+/// The kind mismatch found at a declared field's path.
+/// Its row and field places are zero-based.
+pub use select::MappedFieldFailure;
+
+/// Project a list with one RFC 6901 pointer per field. An empty entry uses the field name.
+pub fn decode_bound_mapped(
+    plan: &Plan,
+    row: &FetchesRow,
+    ty: TypesId,
+    field_pointers: &[String],
+    body: &[u8],
+) -> (Option<Result<Value, MappedFieldFailure>>, select::Counts) {
+    let (value, counts) = with_selection(plan, row, ty, None, |sel| {
+        select::select_mapped(body, sel, field_pointers)
+    });
+    (
+        value.filter(|v| {
+            v.as_ref()
+                .map_or(true, |v| select::conforms_spelled(plan, ty, v))
+        }),
+        counts,
+    )
+}
+
 /// The reply at the row's pointer as the type selects it, each number as `P` reads it.
 #[inline(always)]
-fn selected<P: select::Numbers>(
+fn selected<P: select::Numbers + Default>(
     plan: &Plan,
     row: &FetchesRow,
     ty: TypesId,
     body: &[u8],
     held: Option<&Value>,
 ) -> (Option<Value>, select::Counts) {
+    with_selection(plan, row, ty, held, |sel| select::select::<P>(body, sel))
+}
+
+#[inline(always)]
+fn with_selection<T>(
+    plan: &Plan,
+    row: &FetchesRow,
+    ty: TypesId,
+    held: Option<&Value>,
+    f: impl FnOnce(&select::Selection<'_>) -> (Option<T>, select::Counts),
+) -> (Option<T>, select::Counts) {
     let refused = (None, select::Counts::default());
     let Ok(shape) = Shape::from_plan(plan, ty) else {
         return refused;
@@ -237,7 +272,7 @@ fn selected<P: select::Numbers>(
         #[cfg(test)]
         repeat: false,
     };
-    select::select::<P>(body, &selection)
+    f(&selection)
 }
 
 /// Whether `v` conforms to `ty`; what it shares with `held`, which conforms, is not read.

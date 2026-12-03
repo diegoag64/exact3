@@ -1,13 +1,14 @@
 //! Answers: whether a port answer fits the outstanding work, and its application and
 //! projection (LLP 1172.026.006 §4–6).
 use super::*;
+use std::collections::{HashMap, HashSet};
 
 impl OriginState {
     /// Whether `answer` answers the work outstanding, checked before the door spends its
     /// capability: an open's head names an operation exactly when its sequence is past
     /// zero; an edit's answer names the posted operation and a commit's head follows the
     /// settled head, and a refusal names no edit a window already holds; a window answers
-    /// the live read with at most the rows it asked for in strictly ascending key order, at
+    /// the live read with at most the rows it asked for in the declared order, at
     /// the settled head or, while the posted edit's reply is held, at its successor (one
     /// writer holds the directory, so that head holds the posted edit and nothing else).
     /// After a reconciliation every answer is refused. The door checks this once, before
@@ -101,6 +102,8 @@ impl OriginState {
                     Err("the window is neither at the settled head nor at the posted edit's successor")
                 } else if rows.len() > limit {
                     Err("the window holds more rows than its read asked for")
+                } else if let Some(links) = self.window_links {
+                    (links.validate)(self, rows)
                 } else if !ascending(rows) {
                     Err("the window's keys are not strictly ascending")
                 } else {
@@ -117,6 +120,9 @@ impl OriginState {
     /// Rows past its last may exist when it filled the limit its read asked for.
     #[inline]
     pub(super) fn based(&self, head: Head, incoming: &[Value]) -> Run {
+        if let Some(links) = self.window_links {
+            return (links.base)(self, incoming);
+        }
         // Each row the projection traverses is counted where it is visited.
         let visited = std::cell::Cell::new(0);
         // A served number key is held by its bits: one collection's keys share a kind.
@@ -195,6 +201,127 @@ impl OriginState {
     #[inline]
     fn posted_at(&self) -> Option<usize> {
         (self.admitted.iter()).position(|e| e.posted.is_some() && !e.committed)
+    }
+}
+
+// A served key has one or two text or exact integer fields. Using the integer
+// value also gives negative zero the identity of zero.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum KeyPart<'a> {
+    Text(&'a str),
+    Number(i64),
+}
+
+impl WindowLinks {
+    /// The registry entry for a collection with composite keys or served positions.
+    pub const EXTENDED: Self = Self {
+        validate: OriginState::validate_extended,
+        base: OriginState::base_extended,
+    };
+}
+
+impl OriginState {
+    fn window_key(
+        &self,
+    ) -> impl for<'a> Fn(&'a Value) -> Option<(KeyPart<'a>, Option<KeyPart<'a>>)> {
+        let first = self.key_index;
+        let start = self.declaration.key.0 as usize - first;
+        let second = self
+            .declaration
+            .served
+            .as_ref()
+            .and_then(|part| part.second_key)
+            .map(|field| field.0 as usize - start);
+        move |row| {
+            let Value::Record(fields) = row else {
+                return None;
+            };
+            let part = |slot| match fields.get(slot)? {
+                Value::Number(n) if n.fract() == 0.0 && n.abs() < (1u64 << 53) as f64 => {
+                    Some(KeyPart::Number(*n as i64))
+                }
+                field => field.as_str().map(KeyPart::Text),
+            };
+            let second = match second {
+                Some(slot) => Some(part(slot)?),
+                None => None,
+            };
+            Some((part(first)?, second))
+        }
+    }
+
+    fn validate_extended(&self, rows: &[Value]) -> Result<(), &'static str> {
+        let key = self.window_key();
+        let served = self.declaration.is_in_served_order();
+        let mut last = None;
+        let mut seen = HashSet::new();
+        let mut visited = 0;
+        let valid = rows.iter().all(|row| {
+            visited += 1;
+            key(row).is_some_and(|key| {
+                if served {
+                    seen.insert(key)
+                } else {
+                    last.replace(key).is_none_or(|prior| prior < key)
+                }
+            })
+        });
+        if cfg!(any(test, debug_assertions)) {
+            self.count(|c| c.validated += visited);
+        }
+        if valid {
+            Ok(())
+        } else if served {
+            Err("the served window must hold distinct row keys")
+        } else {
+            Err("the window's keys are not strictly ascending")
+        }
+    }
+
+    fn base_extended(&self, incoming: &[Value]) -> Run {
+        // Served collections admit no edits. Match by identity and keep incoming
+        // order, which the port checked before dropping the served positions.
+        let key = self.window_key();
+        let mut visited = 0;
+        let mut old: HashMap<_, _> = self
+            .base
+            .rows
+            .iter()
+            .map(|row| {
+                visited += 1;
+                (key(row), row)
+            })
+            .collect();
+        let (mut entering, mut changed) = (0, 0);
+        let rows = incoming
+            .iter()
+            .map(|row| {
+                visited += 1;
+                match old.remove(&key(row)) {
+                    Some(kept) if crate::compare::equivalent(kept, row) => kept.clone(),
+                    Some(_) => {
+                        changed += 1;
+                        row.clone()
+                    }
+                    None => {
+                        entering += 1;
+                        row.clone()
+                    }
+                }
+            })
+            .collect();
+        if cfg!(any(test, debug_assertions)) {
+            self.count(|c| {
+                c.diffed += visited;
+                c.copied += incoming.len();
+                c.read_rows += incoming.len();
+                c.entering += entering;
+                c.changed += changed;
+                c.leaving += old.len();
+            });
+        }
+        // Only origin edits need a frontier for deciding where a point can be folded.
+        Run { rows, end: None }
     }
 }
 

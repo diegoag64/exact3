@@ -1498,6 +1498,7 @@ dependencies = [
  "exact-collection-api",
  "exact-collection-door",
  "exact-core-fetch",
+ "exact-core-link",
  "exact-engine-api",
  "exact-engine-interim",
  "exact-js-value",

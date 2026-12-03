@@ -57,6 +57,7 @@ pub struct Plan {
     version: u32,
     fields: Vec<FieldPlan>,
     primary: Vec<usize>,
+    position_slot: Option<usize>,
     text_room: usize,
 }
 
@@ -133,7 +134,57 @@ impl Plan {
             version: collection.version,
             fields,
             primary,
+            position_slot: None,
             text_room: room,
+        })
+    }
+
+    /// Prepare a collection whose rows carry a synthesized zero-based reply-position
+    /// field (non-nullable `Scalar::Unsigned`, outside `primary`) populated by the
+    /// converter from each row's index in the reply.
+    #[inline]
+    pub fn with_served_position(
+        collection: &Collection<'_>,
+        field: u32,
+    ) -> Result<Self, PlanRefusal> {
+        let mut plan = Self::new(collection)?;
+        let slot = collection
+            .slot(field)
+            .map_err(|_| PlanRefusal::MissingProjection(field))?;
+        let info = &plan.fields[slot];
+        if info.nullable || info.scalar != Scalar::Unsigned || plan.primary.contains(&slot) {
+            return Err(PlanRefusal::MissingProjection(field));
+        }
+        plan.position_slot = Some(slot);
+        Ok(plan)
+    }
+
+    /// Check the port's reply order and identities before the view projects the rows.
+    pub fn served_window(&self, collection: u32, rows: &[crate::Presented]) -> bool {
+        let Some(slot) = self.position_slot else {
+            return false;
+        };
+        let mut last = None;
+        let mut seen = HashMap::with_capacity(rows.len());
+        rows.iter().enumerate().all(|(index, presented)| {
+            let at = &presented.at;
+            let fields = &presented.row.fields;
+            let Some(Value::Unsigned(position)) = fields.get(slot) else {
+                return false;
+            };
+            let key = self.key(fields);
+            fields.len() == self.fields.len()
+                && last
+                    .replace(*position)
+                    .is_none_or(|prior| prior < *position)
+                && at.position.order.as_slice() == [Value::Unsigned(*position)]
+                && at.identity.collection == collection
+                && at.position.key == at.identity.key
+                && key
+                    .fields()
+                    .all(|field| matches!(field, Value::Text(_) | Value::Signed(_)))
+                && key.fields().eq(at.identity.key.iter())
+                && remember_key(&mut seen, index, |i| &rows[i].row.fields, key)
         })
     }
 
@@ -154,6 +205,18 @@ impl Plan {
     /// scoped page. Rows of distinct prefixes can convert together. The page
     /// port refuses rows outside the ticket's span.
     pub fn convert<'value>(&self, reply: impl View<'value>) -> Result<Vec<Row>, Refusal> {
+        self.convert_with::<true>(reply)
+    }
+
+    /// Convert rows whose port has no synthesized reply position.
+    pub fn convert_flat<'value>(&self, reply: impl View<'value>) -> Result<Vec<Row>, Refusal> {
+        self.convert_with::<false>(reply)
+    }
+
+    fn convert_with<'value, const POSITION: bool>(
+        &self,
+        reply: impl View<'value>,
+    ) -> Result<Vec<Row>, Refusal> {
         let records = reply.list().ok_or(Refusal {
             row: None,
             field: None,
@@ -163,13 +226,13 @@ impl Plan {
         let mut rows: Vec<Row> = Vec::with_capacity(reserve);
         let mut keys = HashMap::new();
         for (index, record) in records.enumerate() {
-            let fields = self.convert_record(record, index)?;
+            let fields = self.convert_record::<POSITION>(record, index)?;
             if let [first] = rows.as_slice() {
                 // A single row needs no key table.
                 keys.reserve(reserve.max(2));
-                remember_key(&mut keys, &[], self.key(&first.fields));
+                remember_row_key(&mut keys, &[], self.key(&first.fields));
             }
-            if index != 0 && !remember_key(&mut keys, &rows, self.key(&fields)) {
+            if index != 0 && !remember_row_key(&mut keys, &rows, self.key(&fields)) {
                 return Err(Refusal {
                     row: Some(index),
                     field: Some(self.fields[self.primary[0]].number),
@@ -185,7 +248,7 @@ impl Plan {
         Ok(rows)
     }
 
-    fn convert_record<'a>(
+    fn convert_record<'a, const POSITION: bool>(
         &self,
         record: impl View<'a>,
         index: usize,
@@ -199,7 +262,13 @@ impl Plan {
         let mut fields = Vec::with_capacity(self.fields.len());
         let mut room = self.text_room;
         let mut failure = None;
-        for field in &self.fields {
+        for (slot, field) in self.fields.iter().enumerate() {
+            if POSITION && self.position_slot == Some(slot) {
+                if failure.is_none() {
+                    fields.push(Value::Unsigned(index as u64));
+                }
+                continue;
+            }
             let value = input.next().ok_or(case)?;
             // Finish checking the record's arity after a field refusal.
             if failure.is_none() {
@@ -280,16 +349,25 @@ struct KeyRows {
     collisions: Vec<usize>,
 }
 
-fn remember_key<S: BuildHasher>(
+fn remember_row_key<S: BuildHasher>(
     keys: &mut HashMap<u64, KeyRows, S>,
     rows: &[Row],
+    key: Key<'_>,
+) -> bool {
+    remember_key(keys, rows.len(), |i| &rows[i].fields, key)
+}
+
+fn remember_key<'a, S: BuildHasher>(
+    keys: &mut HashMap<u64, KeyRows, S>,
+    index: usize,
+    fields: impl Fn(usize) -> &'a [Value],
     key: Key<'_>,
 ) -> bool {
     let hash = keys.hasher().hash_one(&key);
     match keys.entry(hash) {
         Entry::Vacant(entry) => {
             entry.insert(KeyRows {
-                first: rows.len(),
+                first: index,
                 collisions: Vec::new(),
             });
         }
@@ -297,12 +375,12 @@ fn remember_key<S: BuildHasher>(
             let indices = entry.get_mut();
             let matches = |index: usize| {
                 key.fields()
-                    .eq(key.slots.iter().map(|&slot| &rows[index].fields[slot]))
+                    .eq(key.slots.iter().map(|&slot| &fields(index)[slot]))
             };
             if matches(indices.first) || indices.collisions.iter().copied().any(matches) {
                 return false;
             }
-            indices.collisions.push(rows.len());
+            indices.collisions.push(index);
         }
     }
     true
@@ -364,8 +442,13 @@ mod tests {
             fields: &rows[index].fields,
         };
         let mut keys = HashMap::with_hasher(BuildHasherDefault::<SameHash>::default());
-        assert!(remember_key(&mut keys, &[], key(0)));
-        assert!(remember_key(&mut keys, &rows[..1], key(1)));
-        assert!(!remember_key(&mut keys, &rows, key(1)));
+        assert!(remember_key(&mut keys, 0, |i| &rows[i].fields, key(0)));
+        assert!(remember_key(&mut keys, 1, |i| &rows[i].fields, key(1)));
+        assert!(!remember_key(
+            &mut keys,
+            rows.len(),
+            |i| &rows[i].fields,
+            key(1)
+        ));
     }
 }

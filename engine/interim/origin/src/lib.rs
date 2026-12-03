@@ -39,18 +39,20 @@ use exact_plan::collection::{Admission, CollectionPlan, Declaration, SERVED};
 use exact_plan::{Code, Opcode, Plan, SlotsId, SlotsRow, TypeKind, TypesId, TypesRow, Value};
 use exact_runner::runner::{
     DrawRefusal, Draws, Field, Head, Op, OriginAnswer, OriginCounts, OriginHooks, OriginState,
-    OriginWork, Point, PortRefusal, RecordedDraw, RECOVERY,
+    OriginWork, Point, PortRefusal, RecordedDraw, WindowLinks, RECOVERY,
 };
 use exact_runner::{DataError, DataSource, InFlight, Outcome, RequestOut, Runner, Store};
 use std::collections::BTreeMap;
 
 pub use catalog::{catalog, descriptor, shape_id};
+pub use links::CollectionLinks;
 pub use served::{ServedCounts, SourceCapability};
 
 mod catalog;
 mod development;
 #[cfg(test)]
 mod development_tests;
+mod links;
 #[cfg(test)]
 mod measure_tests;
 mod served;
@@ -207,6 +209,7 @@ struct Pending {
     declaration: Declaration,
     window: SlotsId,
     key_index: usize,
+    window_links: Option<&'static WindowLinks>,
     sets: BTreeMap<usize, Vec<u32>>,
     epoch: u64,
     draws: Draws,
@@ -223,6 +226,7 @@ pub struct Collecting {
     pending: Option<Pending>,
     viewport: Viewport,
     fields: Vec<RowField>,
+    check_window: Option<links::CheckWindow>,
     /// A served collection's source; none for an origin collection, which pays a pointer.
     served: Option<Box<served::Served>>,
 }
@@ -231,7 +235,9 @@ pub struct Collecting {
 const SHAPE_VERSION: u32 = 1;
 
 impl Collecting {
-    /// Open a collection envelope (`CollectionPlan::decode` with the port admitted).
+    /// Open a collection envelope whose collection is an origin's or a flat served one, with
+    /// [`CollectionLinks::FLAT`]: a declaration that needs another entry is refused by name,
+    /// and [`Collecting::new_selected`] opens it with the links its build emitted.
     pub fn new(
         envelope: &[u8],
         session: u64,
@@ -240,18 +246,59 @@ impl Collecting {
         links: impl Into<Linked>,
         origin: Origin,
     ) -> Result<Self, String> {
-        let links: Linked = links.into();
-        let inner = |plan: Plan, opened: &CollectionPlan| {
+        let flat = CollectionLinks::FLAT;
+        Self::new_selected(
+            envelope,
+            session,
+            host,
+            viewport,
+            links.into(),
+            flat,
+            origin,
+        )
+    }
+
+    /// Open with the collection entries emitted for this product's plan
+    /// (`exact_core_link::emit_collection`).
+    pub fn new_selected(
+        envelope: &[u8],
+        session: u64,
+        host: Box<dyn Platform>,
+        viewport: Viewport,
+        links: Linked,
+        collection: CollectionLinks,
+        origin: Origin,
+    ) -> Result<Self, String> {
+        let inner = Self::unstyled(session, host, viewport, links);
+        Self::opened_with(
+            envelope,
+            session,
+            viewport,
+            origin,
+            collection.read_plan,
+            |_| collection,
+            inner,
+        )
+    }
+
+    fn unstyled(
+        session: u64,
+        host: Box<dyn Platform>,
+        viewport: Viewport,
+        links: Linked,
+    ) -> impl FnOnce(Plan, &CollectionPlan) -> Result<Calling<OriginSource>, String> {
+        move |plan, opened| {
             // The inner plan's check reads no write argument: the collection plan's reads each.
             links.0.check(opened)?;
             Calling::new(&plan.encode(), session, host, viewport, links)
-        };
-        Self::opened(envelope, session, viewport, origin, inner)
+        }
     }
 
-    /// [`Collecting::new`], the inner engine built by `inner` from the plan it runs and the
-    /// collection plan that holds it: a development host builds it with the app's map. An
-    /// inner engine built with another session number than `session` is refused by name.
+    /// [`Collecting::new`] for a development host, which loads any admitted plan: the inner
+    /// engine built by `inner` from the plan it runs and the collection plan that holds it,
+    /// with the app's map, and the collection entries resolved from the plan as it loads. A
+    /// product opens with the entries its build emitted instead. An inner engine built with
+    /// another session number than `session` is refused by name.
     pub fn opened(
         envelope: &[u8],
         session: u64,
@@ -259,9 +306,30 @@ impl Collecting {
         origin: Origin,
         inner: impl FnOnce(Plan, &CollectionPlan) -> Result<Calling<OriginSource>, String>,
     ) -> Result<Self, String> {
-        let opened =
-            CollectionPlan::decode(envelope, Admission::Open).map_err(|e| e.to_string())?;
+        Self::opened_with(
+            envelope,
+            session,
+            viewport,
+            origin,
+            CollectionPlan::decode_extended,
+            CollectionLinks::for_plan,
+            inner,
+        )
+    }
+
+    fn opened_with(
+        envelope: &[u8],
+        session: u64,
+        viewport: Viewport,
+        origin: Origin,
+        read_plan: links::ReadPlan,
+        select: impl FnOnce(&Declaration) -> CollectionLinks,
+        inner: impl FnOnce(Plan, &CollectionPlan) -> Result<Calling<OriginSource>, String>,
+    ) -> Result<Self, String> {
+        let opened = read_plan(envelope, Admission::Open).map_err(|e| e.to_string())?;
         let declaration = opened.declaration().clone();
+        let links = select(&declaration);
+        links.check(&declaration)?;
         let mut plan = Plan::decode(&opened.plan().encode()).map_err(|e| e.to_string())?;
         let fields = row_fields(&plan, &declaration)?;
         let shape = shape_id(&opened)?;
@@ -273,7 +341,9 @@ impl Collecting {
         let served = match declaration.authority {
             SERVED => {
                 let parts = catalog::Parts::new(&opened, &origin.app_id)?;
-                Some(Box::new(served::Served::new(&opened, &parts, shape)?))
+                Some(Box::new(served::Served::new(
+                    &opened, &parts, shape, links,
+                )?))
             }
             _ => None,
         };
@@ -296,11 +366,13 @@ impl Collecting {
             collection,
             shape,
             fields,
+            check_window: links.ranked.map(|ranked| ranked.check_window),
             served,
             pending: Some(Pending {
                 declaration,
                 window,
                 key_index,
+                window_links: links.window,
                 sets,
                 epoch: origin.epoch,
                 draws: origin.draws,
@@ -412,13 +484,15 @@ impl Collecting {
 
     fn value(&self, row: &Row) -> Result<Value, &'static str> {
         let bad = || "a row of another shape";
+        let served_order = self.check_window.is_some();
+        let expected_len = self.fields.len() + usize::from(served_order);
         if (row.shape, row.version) != (self.shape, SHAPE_VERSION)
-            || row.fields.len() != self.fields.len()
+            || row.fields.len() != expected_len
+            || (served_order && !matches!(row.fields.last(), Some(records::Value::Unsigned(_))))
         {
             return Err(bad());
         }
-        let fields = row
-            .fields
+        let fields = row.fields[..self.fields.len()]
             .iter()
             .zip(&self.fields)
             .map(|(field, kind)| match (field, kind.kind) {
@@ -562,6 +636,16 @@ impl Collecting {
                     let reason = reason.split(['(', ' ', '{']).next().unwrap_or_default();
                     refusal("collection-served", &why.to_string(), reason)
                 }))
+            }
+            CollectionReply::Read(Ok(ref window))
+                if self.check_window.is_some_and(|check| {
+                    let served = self.served.as_ref().expect("checked served links");
+                    !check(&served.convert, self.collection, &window.rows)
+                }) =>
+            {
+                return Err(
+                    "read the served window with increasing positions and distinct row identities",
+                );
             }
             // A number key stored past 2^53 - 1 (as a store written before such keys were
             // refused at convert holds one) would show, and order, as another key: the
@@ -866,7 +950,7 @@ impl Engine for Collecting {
                 .selected_runner()
                 .expect("an opened engine has a runner")
                 .data();
-            data.state = Some(Box::new(OriginState::new(
+            let state = OriginState::new(
                 pending.declaration,
                 pending.window,
                 pending.key_index,
@@ -874,7 +958,8 @@ impl Engine for Collecting {
                 height,
                 pending.epoch,
                 pending.draws,
-            )));
+            );
+            data.state = Some(Box::new(state.with_window_links(pending.window_links)));
             // The source is asked as the app opens, beside the window read of stored rows.
             self.ask_served();
         }

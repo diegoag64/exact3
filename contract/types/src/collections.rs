@@ -195,18 +195,22 @@ pub(super) fn declare(file: &File, shapes: &Shapes) -> Result<Option<Box<Collect
         }
         if decl.served.is_some() {
             // A served key is a string or a number, never optional.
-            if !matches!(
-                shapes.field(&decl.shape, &decl.key),
-                Some((_, Ty::String | Ty::Number))
-            ) {
-                return err(
-                    "lower-collection-key",
-                    format!(
-                        "give shape `{}` the key field `{}: string` or `{}: number`, not optional",
-                        decl.shape, decl.key, decl.key
-                    ),
-                    decl.key_span,
-                );
+            let keys = std::iter::once((decl.key.as_str(), decl.key_span))
+                .chain(decl.second_key.as_ref().map(|(k, s)| (k.as_str(), *s)));
+            for (field, at) in keys {
+                if !matches!(
+                    shapes.field(&decl.shape, field),
+                    Some((_, Ty::String | Ty::Number))
+                ) {
+                    return err(
+                        "lower-collection-key",
+                        format!(
+                            "give shape `{}` the key field `{field}: string` or `{field}: number`, not optional",
+                            decl.shape
+                        ),
+                        at,
+                    );
+                }
             }
         } else if !matches!(shapes.field(&decl.shape, &decl.key), Some((_, Ty::String))) {
             return err(

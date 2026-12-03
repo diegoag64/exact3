@@ -1,0 +1,89 @@
+//! Collection entries emitted from the plan's declaration.
+use super::*;
+
+pub(super) type CheckWindow =
+    fn(&records::source::Plan, records::CollectionId, &[records::Presented]) -> bool;
+pub(super) type ReadPlan =
+    fn(&[u8], Admission) -> Result<CollectionPlan, exact_plan::collection::Error>;
+
+pub(super) struct Ranked {
+    pub(super) check_window: CheckWindow,
+    pub(super) prepare: fn(
+        &records::Collection<'_>,
+        u32,
+    ) -> Result<records::source::Plan, records::source::PlanRefusal>,
+    pub(super) convert: served::ConvertRows,
+}
+
+/// The optional entries a product with a collection can reach.
+#[derive(Clone, Copy)]
+pub struct CollectionLinks {
+    pub(super) read_plan: ReadPlan,
+    pub(super) decode_mapped: Option<served::DecodeMapped>,
+    pub(super) window: Option<&'static WindowLinks>,
+    pub(super) ranked: Option<&'static Ranked>,
+}
+
+impl CollectionLinks {
+    /// The entries for ordinary origin and flat served collections.
+    pub const FLAT: Self = Self {
+        read_plan: CollectionPlan::decode,
+        decode_mapped: None,
+        window: None,
+        ranked: None,
+    };
+
+    /// Select the decoder of a reply with mapped fields.
+    pub const fn with_mapped_fields(mut self) -> Self {
+        self.read_plan = CollectionPlan::decode_extended;
+        self.decode_mapped = Some(served::Served::decode_mapped);
+        self
+    }
+
+    /// Select checked projection of a two-field window.
+    pub const fn with_composite_window(mut self) -> Self {
+        self.read_plan = CollectionPlan::decode_extended;
+        self.window = Some(&WindowLinks::EXTENDED);
+        self
+    }
+
+    /// Select checked projection and port validation of a served-position window.
+    pub const fn with_served_order(mut self) -> Self {
+        self.ranked = Some(&Ranked {
+            check_window: records::source::Plan::served_window,
+            prepare: records::source::Plan::with_served_position,
+            convert: |plan, rows| plan.convert(rows),
+        });
+        self.with_composite_window()
+    }
+
+    /// A development host resolves entries as it loads each admitted plan.
+    pub(super) fn for_plan(declaration: &Declaration) -> Self {
+        let links = if declaration.has_mapped_fields() {
+            Self::FLAT.with_mapped_fields()
+        } else {
+            Self::FLAT
+        };
+        if declaration.is_in_served_order() {
+            links.with_served_order()
+        } else if declaration.has_composite_key() {
+            links.with_composite_window()
+        } else {
+            links
+        }
+    }
+
+    pub(super) fn check(self, declaration: &Declaration) -> Result<(), String> {
+        let served_order = declaration.is_in_served_order();
+        if self.decode_mapped.is_some() != declaration.has_mapped_fields()
+            || self.window.is_some() != (declaration.has_composite_key() || served_order)
+            || self.ranked.is_some() != served_order
+        {
+            return Err(format!(
+                "collection {:?}: regenerate its product links from the admitted plan",
+                declaration.name
+            ));
+        }
+        Ok(())
+    }
+}

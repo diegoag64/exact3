@@ -10,6 +10,8 @@ use std::{path::PathBuf, process::Command};
 
 #[path = "fixtures/products/call_steps.rs"]
 mod call_steps;
+#[path = "link_map/served.rs"]
+mod served;
 
 struct Product {
     name: &'static str,

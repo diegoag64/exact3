@@ -81,8 +81,8 @@ impl Collecting {
     /// The plan an engine opened on `envelope` runs: the envelope's plan with the root slot
     /// that holds the presented window.
     pub fn running_plan(envelope: &[u8]) -> Result<Plan, String> {
-        let opened =
-            CollectionPlan::decode(envelope, Admission::Open).map_err(|e| e.to_string())?;
+        let opened = CollectionPlan::decode_extended(envelope, Admission::Open)
+            .map_err(|e| e.to_string())?;
         let mut plan = Plan::decode(&opened.plan().encode()).map_err(|e| e.to_string())?;
         feed_window(&mut plan, opened.declaration())?;
         Ok(plan)

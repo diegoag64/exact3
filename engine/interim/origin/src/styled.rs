@@ -4,10 +4,10 @@ use super::*;
 use exact_engine_interim::SelectedLinks;
 
 impl Collecting {
-    /// [`Collecting::new`] with the host's styled measurer and the product's typed registry,
-    /// as [`Calling::from_styled_plan_selected`] constructs: the same check of the links on
-    /// the collection plan first. Inlined into the host, so its constant links decide the
-    /// runner's entries where they are formed.
+    /// [`Collecting::new_selected`] with the host's styled measurer, as
+    /// [`Calling::from_styled_plan_selected`] constructs: the same check of the links on the
+    /// collection plan first. Inlined into the host, so its constant links decide the
+    /// runner's and the collection's entries where they are formed.
     #[inline(always)]
     pub fn from_styled_selected<const INPUTS: bool>(
         envelope: &[u8],
@@ -15,6 +15,7 @@ impl Collecting {
         platform: Box<dyn StyledPlatform>,
         viewport: Viewport,
         links: SelectedLinks<OriginSource>,
+        collection: CollectionLinks,
         origin: Origin,
     ) -> Result<Self, String> {
         let inner = |plan: Plan, opened: &CollectionPlan| {
@@ -28,7 +29,15 @@ impl Collecting {
                 links,
             )
         };
-        Self::opened(envelope, session, viewport, origin, inner)
+        Self::opened_with(
+            envelope,
+            session,
+            viewport,
+            origin,
+            collection.read_plan,
+            |_| collection,
+            inner,
+        )
     }
 }
 

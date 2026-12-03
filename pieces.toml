@@ -694,6 +694,7 @@ grow = [
   [847, "An app with one origin collection opens its window: the store opens on the writer's thread, the host mounts nothing before the engine exists, and a refusal offers the platform's retry; the startup owner and the carrier's attempt are linked only into an origin product."],
   [52, "An origin collection takes edits: a displayed press or text edit is posted through the certified session and the host posts released work after it; the qualified product is named in the author's refusal."],
   [15, "A standalone Canvas product is refused at its origin declaration before its drawers are discovered, and the origin archives choose their Cargo output by where they are built."],
+  [3, "The origin host passes the collection links its registry selects, none, so a product declaring a served form is refused at open by name (origin/src/lib.rs; 30,728 to 30,731 counted)."],
 ]
 # +21 buys shared Swift source/debug/object remapping and a strict generated-path ledger; Rust catalogue paths use the release wrapper.
 # +318 buys the accessibility presenter, linked only by use: Accessibility.swift and its
@@ -851,6 +852,7 @@ grow = [
   [309, "The end counts a served replace refused while it ran, closes the writer's store through the door (Worker::close) and says a refused store close; exact close and a run's teardown say a reply not known stored as a warning (cli.rs +43, lib.rs +9, origin.rs +34, api +2); the closed checks' door holds the writer's answer and refuses a replace, with the refused-during-the-end, late-answer, readers' and native-close checks (origin_tests/closed +221)."],
   [127, "The end counts a served replace refused before it whose failure no turn that stood showed, read as it begins (origin.rs +3); the checks of that count with a view that traps and one that shows it, and of a refused store close said by each reader with the seed that drops it (origin_tests/closed: dropped.rs +57, store_close.rs +58, closed.rs +9)."],
   [1, "Return an undeliverable collection report to the worker for release outside the inbox lock."],
+  [1, "A development session reads its collection plan with the reader of every admitted form (origin.rs; 16,927 to 16,928 counted)."],
 ]
 # +4 buys `scroll --to <px>` (session/src/cli.rs).
 ceiling = 5202 # 3897: +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.
@@ -1116,6 +1118,7 @@ grow = [
   [37, "An origin host whose text the platform measures constructs its engine through Collecting::from_styled_selected, the styled measurer over the registry's typed selection after the collection plan's links check, which SelectedLinks::check reads; each in a module of its own so products that never call it keep their bytes (engine/interim/origin/src/styled.rs, engine/interim/src/links/selection.rs; engine piece 25,124 to 25,161 counted)."],
   [6, "A check of a registry's links holds a stand-in for a selected router instead of naming the runner's, so a product whose registry is filled at run time links no router it does not select (engine/interim/src/links/selection.rs; engine piece 25,161 to 25,167 counted)."],
   [10, "A delivered reply lands through the selected reply entry, one reference to a static table of its collector and its landing, so a product whose registry selects none links none of the runner's fulfilment (engine/interim/src/replies.rs, lib.rs; engine piece 25,167 to 25,177 counted)."],
+  [296, "Select a mapped decoder and served-window validation from the links a product's build emits, read an extended plan only through them, project checked collection rows, and describe the composite and served-position store layouts (engine piece 22,389 to 22,685 counted)."],
 ]
 # +39: the development screen read and the state read (root paths in, persisted values out),
 # generic over the engine so an app that never asks links none of it; the evaluator is the session's.
@@ -1196,6 +1199,7 @@ grow = [
   [10, "A post given back as full leaves the refusal count of the unit in its slot as it was: the slot is checked free before the count starts again, and one seed arm (lib.rs +10; 1,224 to 1,234 counted lines)."],
   [232, "Serve either writer on one partition thread with six slots in posting order, count the work an orderly close discards, and release undeliverable reports outside the inbox lock (1,234 to 1,466 counted lines)."],
   [9, "Worker::close_and_detach: the orderly close for an owner that may not wait, which marks the close, wakes the thread and lets it end unjoined, so a dropped origin start makes no thread (worker.rs +9; 1,234 to 1,243 counted lines)."],
+  [30, "A replace of a collection in served order is refused before it commits unless its positions strictly increase in the order given, with its seed arm (served.rs; 1,555 to 1,585 counted lines)."],
 ]
 
 [[piece]]
@@ -1210,6 +1214,7 @@ interface = "engine/origin-start/src/lib.rs"
 ceiling = 499
 grow = [
   [34, "The end's account: served replies not known stored, a replace refused before the end with its failure never shown, the writer's orderly close through the door and a refused close (Collection::unstored_replies and unshown_refusals, Door::close, Ended's two fields); a relative path refused by name; a store's AccessDenied as Later with its own sentence; the stored collection's name in OtherApp; the drop's helper thread removed; no cargo feature (499 to 533 counted lines)."],
+  [19, "A start reads its plan with the reader its host passes (start_reading): a development session reads every admitted form, a product only the forms its build links (533 to 552 counted lines)."],
 ]
 
 [[piece]]
@@ -2444,6 +2449,7 @@ grow = [
   [34, "An id made by digest from named parts, as a collection's id is made, by which an origin catalog knows a shape (digest.rs, 32; lib.rs, +2)."],
   [2, "An origin open refused under another app's id carries that id (OriginRefusal::OtherApp), so the refusal is Clone, not Copy (2,224 to 2,226 counted)."],
   [5, "OtherApp carries the stored collection name beside the stored app id (2,226 to 2,231 counted)."],
+  [73, "Synthesize reply positions, check their order and matching identities, and link their conversion only for reply order."],
 ]
 
 [[piece]]
@@ -3024,6 +3030,7 @@ grow = [
     [3, "Select window membership alongside the carried property mask."],
     [17, "Emit the opcode names a product's own plan uses as its admission predicate."],
     [-14, "A product names no opcode: its bodies are its admission of instructions."],
+    [13, "Emit the collection's decoder and window entries from the admitted declaration."],
 ]
 
 [[piece]]
@@ -3173,6 +3180,7 @@ ceiling = 161
 grow = [
   [100, "A reply bound to a collection hands each selected number over as its lexeme: decode_bound, the number policy and its check of the type, counted on this tree against main's 725."],
   [19, "A bound GraphQL reply's errors pass converts no number: the policy's errors policy, its ignored-number method and the grammar-only policy; 844 counted lines, 19 more than the 825 before."],
+  [286, "Decode declared field pointers in one reply pass and name the row, path and kinds on refusal, and a row that is not an object by its JSON kind (880 to 1,166 counted)."],
 ]
 
 [[piece]]

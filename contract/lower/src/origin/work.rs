@@ -69,7 +69,7 @@ fn counted(controls: u32, passes: u32, rescan_seed: bool) -> Work {
         };
         assert_eq!(plan.declaration().sites.len(), controls as usize);
         assert_eq!(
-            CollectionPlan::decode(&bytes, Admission::Open).unwrap(),
+            CollectionPlan::decode_extended(&bytes, Admission::Open).unwrap(),
             plan
         );
         work = origin.work;
@@ -151,7 +151,7 @@ fn admitted(controls: u32) -> CollectionPlan {
     else {
         panic!("the generated controls must select a collection plan");
     };
-    CollectionPlan::decode(&bytes, Admission::Open).unwrap()
+    CollectionPlan::decode_extended(&bytes, Admission::Open).unwrap()
 }
 
 // Admission's pass over the arguments visits each write site in three passes

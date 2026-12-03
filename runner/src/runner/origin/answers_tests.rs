@@ -279,3 +279,137 @@ fn a_request_refused_before_any_release_leaves_the_first_window_current() {
         "the request's failure stands"
     );
 }
+
+fn ordered_window(
+    order: &str,
+    composite: bool,
+    reverse: bool,
+    links: &'static WindowLinks,
+) -> Result<(), &'static str> {
+    let source = PRODUCTS
+        .replace("  id: number", "  group: string\n  id: number")
+        .replace(
+            "key id",
+            if composite {
+                "key (group, id)"
+            } else {
+                "key id"
+            },
+        )
+        .replace("order (id)", order);
+    for n in [8, 64] {
+        let mut r = collecting_from(&source, |_, _| None, Draws::Live(Box::new(|| [7; 16])));
+        collection(&mut r).window_links = Some(links);
+        r.origin_answer(OriginAnswer::Opened(Ok(head(1)))).unwrap();
+        let rows = |order: Vec<u32>| {
+            order
+                .into_iter()
+                .map(|id| {
+                    Value::record(vec![
+                        Value::str("group"),
+                        Value::Number(id.into()),
+                        Value::str(&format!("P{id}")),
+                    ])
+                })
+                .collect::<Vec<_>>()
+        };
+        let order: Vec<_> = if reverse {
+            (1..=n).rev().collect()
+        } else {
+            (1..=n).collect()
+        };
+        let offer = |r: &mut Runner<Collected>, rows| {
+            let state = collection(r);
+            let (read, _) = state.reading.expect("a read is live");
+            let answer = OriginAnswer::Window {
+                read,
+                rows: Ok((head(1), rows)),
+            };
+            state.fits(&answer)?;
+            r.origin_answer(answer).unwrap();
+            Ok::<_, &'static str>(())
+        };
+        let window = collection(&mut r).window;
+        let mut duplicates = order.clone();
+        duplicates[1] = duplicates[0];
+        assert!(offer(&mut r, rows(duplicates)).is_err());
+        assert_eq!(&r.slots[window.0 as usize], &Value::list(vec![]));
+        let start = std::time::Instant::now();
+        let before = collection(&mut r).counts();
+        offer(&mut r, rows(order.clone())).unwrap();
+        let first = r.slots[window.0 as usize].clone();
+        assert_eq!(first, Value::list(rows(order.clone())));
+
+        collection(&mut r).demand_read();
+        let mut next = order;
+        if reverse {
+            next.rotate_left(1);
+        }
+        offer(&mut r, rows(next.clone())).unwrap();
+        assert_eq!(r.slots[window.0 as usize], Value::list(rows(next)));
+        let Value::List(first) = &first else {
+            unreachable!()
+        };
+        let Value::List(second) = &r.slots[window.0 as usize] else {
+            unreachable!()
+        };
+        let offset = usize::from(reverse);
+        for (at, new) in second.iter().enumerate() {
+            assert!(
+                crate::compare::same(&first[(at + offset) % first.len()], new),
+                "an unchanged row keeps its object"
+            );
+        }
+        let after = collection(&mut r).counts();
+        if after.validated - before.validated != 2 * n as usize {
+            return Err("a window must validate each incoming row once");
+        }
+        if after.diffed - before.diffed != 3 * n as usize {
+            return Err("a window must diff each old and incoming row once");
+        }
+        eprintln!(
+            "{order_kind} {n} rows: {} validations, {} diff visits, {:?}",
+            2 * n,
+            3 * n,
+            start.elapsed(),
+            order_kind = if reverse { "served" } else { "ascending" }
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_composite_window_publishes_all_rows_with_the_same_first_key() {
+    ordered_window("order (group, id)", true, false, &WindowLinks::EXTENDED).unwrap();
+    const DOUBLE_VALIDATION: WindowLinks = WindowLinks {
+        validate: |state, rows| {
+            let validate = WindowLinks::EXTENDED.validate;
+            validate(state, rows)?;
+            validate(state, rows)
+        },
+        ..WindowLinks::EXTENDED
+    };
+    assert_eq!(
+        ordered_window("order (group, id)", true, false, &DOUBLE_VALIDATION),
+        Err("a window must validate each incoming row once")
+    );
+}
+
+#[test]
+fn a_served_window_publishes_rows_in_reply_order() {
+    for composite in [false, true] {
+        ordered_window("order served", composite, true, &WindowLinks::EXTENDED).unwrap();
+    }
+    const DOUBLE_DIFF: WindowLinks = WindowLinks {
+        base: |state, rows| {
+            let base = WindowLinks::EXTENDED.base;
+            drop(base(state, rows));
+            base(state, rows)
+        },
+        ..WindowLinks::EXTENDED
+    };
+    assert_eq!(
+        ordered_window("order served", true, true, &DOUBLE_DIFF),
+        Err("a window must diff each old and incoming row once")
+    );
+}

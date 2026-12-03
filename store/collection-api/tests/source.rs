@@ -1260,3 +1260,85 @@ fn a_declared_count_reserves_at_most_four_kibibytes() {
         "{declared:?} against {real:?}"
     );
 }
+
+#[test]
+fn served_position_synthesizes_reply_index_and_refuses_duplicate_composite_keys() {
+    let fields = [
+        Field {
+            number: 1,
+            scalar: Scalar::Text,
+            nullable: false,
+            apart: None,
+        },
+        Field {
+            number: 2,
+            scalar: Scalar::Signed,
+            nullable: false,
+            apart: None,
+        },
+        Field {
+            number: 3,
+            scalar: Scalar::Unsigned,
+            nullable: false,
+            apart: None,
+        },
+    ];
+    let collection = Collection {
+        id: 7,
+        holding: Holding::Windowed,
+        shape: 1,
+        version: 1,
+        fields: &fields,
+        primary: &[1, 2],
+        order: &[Projection {
+            field: 3,
+            descending: false,
+        }],
+        prefix_len: 0,
+    };
+    let plan = Plan::with_served_position(&collection, 3).unwrap();
+    // Primary key field cannot be synthesized as served position.
+    assert_eq!(
+        Plan::with_served_position(&collection, 2).err(),
+        Some(PlanRefusal::MissingProjection(2))
+    );
+    let reply = Input::List(vec![
+        Input::Record(vec![text("b"), text("2")]),
+        Input::Record(vec![text("b"), text("1")]),
+        Input::Record(vec![text("a"), text("1")]),
+    ]);
+    let rows = plan.convert(Borrowed(&reply)).unwrap();
+    assert_eq!(
+        rows.iter().map(|r| &r.fields).collect::<Vec<_>>(),
+        vec![
+            &vec![
+                Value::Text("b".into()),
+                Value::Signed(2),
+                Value::Unsigned(0)
+            ],
+            &vec![
+                Value::Text("b".into()),
+                Value::Signed(1),
+                Value::Unsigned(1)
+            ],
+            &vec![
+                Value::Text("a".into()),
+                Value::Signed(1),
+                Value::Unsigned(2)
+            ],
+        ]
+    );
+    let duplicate = Input::List(vec![
+        Input::Record(vec![text("a"), text("1")]),
+        Input::Record(vec![text("a"), text("2")]),
+        Input::Record(vec![text("a"), text("1")]),
+    ]);
+    assert_eq!(
+        plan.convert(Borrowed(&duplicate)),
+        Err(Refusal {
+            row: Some(2),
+            field: Some(1),
+            kind: Kind::RepeatedKey,
+        })
+    );
+}

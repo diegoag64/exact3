@@ -19,6 +19,7 @@ exact-style-api = { path = "../../style/api" }
 
 [dev-dependencies]
 contract = { path = "../../../contract/cli" }
+exact-core-link = { path = "../../core-link" }
 tempfile = "3"
 serde_json = "1"
 toml = "0.8"
@@ -58,3 +59,11 @@ path = "tests/fixtures/hello_session_host.rs"
 [[example]]
 name = "hello-session-reply-seed"
 path = "tests/fixtures/hello_session_reply_seed.rs"
+
+[[example]]
+name = "flat-served-host"
+path = "tests/fixtures/flat_served_host.rs"
+
+[[example]]
+name = "mapped-served-host"
+path = "tests/fixtures/mapped_served_host.rs"

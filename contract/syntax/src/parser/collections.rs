@@ -1,7 +1,13 @@
 use super::{
-    duplicate, CollectionDecl, CollectionOp, CollectionWrite, Expr, Parser, ServedFrom, Span, Stmt,
-    SyntaxError, TokenKind, R,
+    duplicate, CollectionDecl, CollectionFieldPath, CollectionOp, CollectionWrite, Expr, Parser,
+    ServedForm, ServedFrom, Span, Stmt, SyntaxError, TokenKind, R,
 };
+use crate::Token;
+
+// The served forms are admitted by their rows' words (`ServedForm`); `,` separates two key
+// fields inside a composite key's parentheses.
+const PAIR: &str = ",";
+const TUPLE: &str = ServedForm::CompositeKey.word();
 
 impl Parser<'_> {
     pub(super) fn implicit_collection_key(
@@ -13,17 +19,21 @@ impl Parser<'_> {
         let Expr::Ident(name, at) = list else {
             return None;
         };
-        let key = self.collection_key(name, false)?.to_owned();
+        let (key, second) = self.collection_keys(name, false)?;
         self.names
             .collections
             .get_or_insert_with(Box::default)
             .reads
             .push(*at);
-        Some(Expr::Member(
-            Box::new(Expr::Ident(item.into(), span)),
-            key,
-            at.token(),
-        ))
+        let tok = at.token();
+        let member = |f: String| Expr::Member(Box::new(Expr::Ident(item.into(), span)), f, tok);
+        Some(match second {
+            None => member(key),
+            Some(second) => {
+                let fields = vec![member(key), member(second)];
+                Expr::Call(crate::COMPOSITE_KEY.into(), fields, tok)
+            }
+        })
     }
 
     pub(super) fn at_write(&self) -> bool {
@@ -35,32 +45,53 @@ impl Parser<'_> {
             )
     }
 
-    fn collection_key(&self, name: &str, require_origin: bool) -> Option<&str> {
-        self.names
+    fn collection_keys(&self, name: &str, origin: bool) -> Option<(String, Option<String>)> {
+        if let Some(decl) = self
+            .names
             .collections
             .as_ref()
             .and_then(|syntax| syntax.declarations.iter().find(|decl| decl.name == name))
-            .map(|decl| decl.key.as_str())
-            .or_else(|| {
-                // The declaration can follow the view that reads it.
-                self.tokens[self.pos..].windows(7).find_map(|header| {
-                    let [word, ident, colon, shape, key, field, origin] = header else {
-                        return None;
-                    };
-                    let TokenKind::Ident(field) = &field.kind else {
-                        return None;
-                    };
-                    (word.span.col == 1
-                        && matches!(&word.kind, TokenKind::Ident(w) if w == "collection")
-                        && matches!(&ident.kind, TokenKind::Ident(n) if n == name)
-                        && colon.kind == TokenKind::Punct(":")
-                        && matches!(shape.kind, TokenKind::Ident(_))
-                        && matches!(&key.kind, TokenKind::Ident(k) if k == "key")
-                        && (!require_origin
-                            || matches!(&origin.kind, TokenKind::Ident(o) if o == "origin")))
-                    .then_some(field.as_str())
-                })
-            })
+        {
+            return (!origin || decl.served.is_none()).then(|| {
+                (
+                    decl.key.clone(),
+                    decl.second_key.as_ref().map(|(key, _)| key.clone()),
+                )
+            });
+        }
+        // The declaration can follow the view that reads it.
+        let (tuple, pair) = (TUPLE, PAIR);
+        let tokens = &self.tokens[self.pos..];
+        let ident = |token: &Token| matches!(&token.kind, TokenKind::Ident(_));
+        for (i, header) in tokens.windows(7).enumerate() {
+            let [word, target, colon, shape, key, field, authority] = header else {
+                unreachable!("seven tokens");
+            };
+            let word_is = |token: &Token, expected| matches!(&token.kind, TokenKind::Ident(w) if w == expected);
+            if word.span.col != 1
+                || !word_is(word, "collection")
+                || !word_is(target, name)
+                || colon.kind != TokenKind::Punct(":")
+                || !ident(shape)
+                || !word_is(key, "key")
+            {
+                continue;
+            }
+            if let TokenKind::Ident(field) = &field.kind {
+                return (!origin || word_is(authority, "origin")).then(|| (field.clone(), None));
+            }
+            if !origin && field.kind == TokenKind::Punct(tuple) {
+                let [a, comma, b, close] = tokens.get(i + 6..i + 10)? else {
+                    return None;
+                };
+                if let (TokenKind::Ident(a), TokenKind::Ident(b)) = (&a.kind, &b.kind) {
+                    if comma.kind == TokenKind::Punct(pair) && close.kind == TokenKind::Punct(")") {
+                        return Some((a.clone(), Some(b.clone())));
+                    }
+                }
+            }
+        }
+        None
     }
 
     // Refine an ordinary expression refusal when its receiver names a local collection.
@@ -82,7 +113,7 @@ impl Parser<'_> {
         };
         if dot.kind == TokenKind::Punct(".")
             && matches!(&operation.kind, TokenKind::Ident(name) if point_operation(name).is_some())
-            && matches!(&target.kind, TokenKind::Ident(name) if self.collection_key(name, true).is_some())
+            && matches!(&target.kind, TokenKind::Ident(name) if self.collection_keys(name, true).is_some())
         {
             return SyntaxError {
                 id: "syntax-write-outside-action",
@@ -157,8 +188,8 @@ impl Parser<'_> {
         let name = self.named_ident(span)?;
         self.expect_punct(":")?;
         let (shape, shape_span) = self.ident()?;
-        self.expect_word("key")?;
-        let (key, key_span) = self.ident()?;
+        let key_kw_span = self.expect_word("key")?;
+        let (key, key_span, second_key) = self.collection_key_spec()?;
         // The word after the key names who decides the rows.
         let (origin_span, served) = match self.peek_kind() {
             TokenKind::Ident(word) if word == "origin" => (self.expect_word("origin")?, None),
@@ -170,34 +201,111 @@ impl Parser<'_> {
                 )
             }
         };
-        self.newline()?;
-        let rows = self.required_block(span, "collection", |p| {
-            p.later_collection_line()?;
-            let row = p.expect_word("order")?;
-            if p.at_ident("served") {
-                return p.err(
-                    "syntax-collection-order-key",
-                    format!("order the collection by its key: `order ({key})`; the order the server served is later work"),
+        if let Some((_, at)) = &second_key {
+            if served.is_none() {
+                return bad(
+                    "type-collection-key",
+                    "an origin collection takes one string key; a two-field key is for a served collection",
+                    *at,
                 );
             }
-            p.expect_punct("(")?;
-            let (field, at) = p.ident()?;
-            p.expect_punct(")")?;
-            p.newline()?;
-            if field != key {
-                return Err(SyntaxError {
-                    id: "syntax-collection-order-key",
-                    message: format!("order the collection by its key: `order ({key})`"),
-                    span: at,
-                });
-            }
-            Ok((field, row))
-        })?;
-        let mut rows = rows.into_iter();
-        let (order, order_span) = rows.next().expect("required block has an order");
-        if let Some((_, second)) = rows.next() {
-            return duplicate("collection order", &name, second, order_span);
         }
+        self.newline()?;
+        let is_served = served.is_some();
+        let (pair, ranked, mapped) = (
+            PAIR,
+            ServedForm::ServedOrder.word(),
+            ServedForm::MappedField.word(),
+        );
+        let (mut order, mut field_paths) = (None, Vec::<CollectionFieldPath>::new());
+        // Each mapped field's first declaration, by name: one lookup a mapping.
+        let mut mapped_at = std::collections::HashMap::<String, Span>::new();
+        self.required_block(span, "collection", |p| {
+            if p.at_ident("next") && !matches!(p.peek2(), TokenKind::Ident(w) if w == mapped) {
+                return p.err(
+                    "lower-collection-next",
+                    "serve the whole collection in one reply: a next page is later work",
+                );
+            }
+            if matches!(p.peek2(), TokenKind::Ident(w) if w == mapped || w == "at") {
+                let (field, field_span) = p.field_name()?;
+                if p.at_ident("at") {
+                    return p.err(
+                        "lower-collection-field-path",
+                        format!(
+                            "write `{field} from \"/path\"` to read a field from a JSON Pointer"
+                        ),
+                    );
+                }
+                p.expect_word(mapped)?;
+                if !is_served {
+                    return bad(
+                        "lower-collection-field-path",
+                        "only a served collection reads fields from a JSON Pointer",
+                        field_span,
+                    );
+                }
+                let pointer_span = p.peek().span;
+                let pointer = p.str_lit("a JSON Pointer in quotes")?;
+                p.newline()?;
+                if let Some(&first) = mapped_at.get(&field) {
+                    return duplicate("collection field path", &field, field_span, first);
+                }
+                mapped_at.insert(field.clone(), field_span);
+                field_paths.push(CollectionFieldPath {
+                    field,
+                    field_span,
+                    pointer,
+                    pointer_span,
+                });
+                return Ok(());
+            }
+            let row = p.expect_word("order")?;
+            let ranked = if p.at_ident(ranked) {
+                let at = p.expect_word(ranked)?;
+                if !is_served {
+                    return bad(
+                        "syntax-collection-order-key",
+                        format!("order the collection by its key: `order ({key})`"),
+                        at,
+                    );
+                }
+                p.newline()?;
+                true
+            } else {
+                p.expect_punct("(")?;
+                let (first, first_at) = p.field_name()?;
+                let second = p.eat_punct(pair).then(|| p.field_name()).transpose()?;
+                let expected = second_key.as_ref().map(|(key, _)| key);
+                if first != key
+                    || second.as_ref().map(|(key, _)| key) != expected
+                    || p.at_punct(pair)
+                {
+                    let spec =
+                        expected.map_or_else(|| key.clone(), |second| format!("{key}, {second}"));
+                    return bad(
+                        "syntax-collection-order-key",
+                        format!("order the collection by its key: `order ({spec})`"),
+                        first_at,
+                    );
+                }
+                p.expect_punct(")")?;
+                p.newline()?;
+                false
+            };
+            if let Some((_, first)) = order {
+                return duplicate("collection order", &name, row, first);
+            }
+            order = Some((ranked, row));
+            Ok(())
+        })?;
+        let Some((order_served, order_span)) = order else {
+            return bad(
+                "syntax-collection-order-key",
+                "add `order (…)` or `order served` to the collection",
+                span,
+            );
+        };
         self.record_extent(span);
         let declarations = &mut self
             .names
@@ -211,15 +319,55 @@ impl Parser<'_> {
             name,
             shape,
             shape_span,
+            order: if order_served {
+                String::new()
+            } else {
+                key.clone()
+            },
             key,
-            order,
+            key_kw_span,
+            second_key,
+            order_served,
             order_span,
             span,
             origin_span,
             served,
             key_span,
+            field_paths,
         });
         Ok(())
+    }
+
+    fn collection_key_spec(&mut self) -> R<(String, Span, Option<(String, Span)>)> {
+        let (tuple, pair) = (TUPLE, PAIR);
+        if !self.eat_punct(tuple) {
+            let (key, span) = self.field_name()?;
+            return Ok((key, span, None));
+        }
+        let (first, first_span) = self.field_name()?;
+        if !self.eat_punct(pair) {
+            return bad(
+                "syntax-collection-key",
+                format!("write a single key without parentheses: `key {first}`"),
+                first_span,
+            );
+        }
+        let (second, second_span) = self.field_name()?;
+        if self.at_punct(pair) {
+            return self.err(
+                "syntax-collection-key",
+                "a collection key has one field (`key a`) or two (`key (a, b)`)",
+            );
+        }
+        self.expect_punct(")")?;
+        if first == second {
+            return bad(
+                "syntax-collection-key",
+                format!("use two distinct key fields, not `({first}, {second})`"),
+                second_span,
+            );
+        }
+        Ok((first, first_span, Some((second, second_span))))
     }
 
     /// `from <source>(…)`, the authority of a served collection.
@@ -235,26 +383,14 @@ impl Parser<'_> {
         };
         Ok((from, Some(served)))
     }
+}
 
-    /// A line of a collection's block that a later slice reads, refused at the line: a next
-    /// page, or a field read at a path within the row.
-    fn later_collection_line(&mut self) -> R<()> {
-        if self.at_ident("next") {
-            return self.err(
-                "lower-collection-next",
-                "serve the whole collection in one reply: a next page is later work",
-            );
-        }
-        if matches!(self.peek_kind(), TokenKind::Ident(w) if w != "order")
-            && matches!(self.peek2(), TokenKind::Ident(w) if w == "from" || w == "at")
-        {
-            return self.err(
-                "lower-collection-field-path",
-                "read the field at its name: a field read at a path within the row is later work",
-            );
-        }
-        Ok(())
-    }
+fn bad<T>(id: &'static str, message: impl Into<String>, span: Span) -> R<T> {
+    Err(SyntaxError {
+        id,
+        message: message.into(),
+        span,
+    })
 }
 
 fn point_operation(name: &str) -> Option<CollectionOp> {
@@ -266,3 +402,7 @@ fn point_operation(name: &str) -> Option<CollectionOp> {
         _ => return None,
     })
 }
+
+#[cfg(test)]
+#[path = "collections_tests.rs"]
+mod tests;

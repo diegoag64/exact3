@@ -8,7 +8,10 @@ use std::num::NonZeroU32;
 
 mod collections;
 pub(crate) use collections::CollectionSyntax;
-pub use collections::{CollectionDecl, CollectionOp, CollectionWrite, ServedFrom};
+pub use collections::{
+    CollectionDecl, CollectionFieldPath, CollectionOp, CollectionWrite, ServedForm, ServedFrom,
+    COMPOSITE_KEY,
+};
 #[cfg(test)]
 mod extent_tests;
 mod spelling;

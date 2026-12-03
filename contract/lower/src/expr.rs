@@ -411,6 +411,14 @@ fn compile_call(
     scope: &Scope,
     locals: &mut u16,
 ) -> Result<Ty, LowerError> {
+    if let (contract_syntax::COMPOSITE_KEY, [first, second]) = (name, args) {
+        let colon = l.b.str(":");
+        let fields = [first, second];
+        exact_plan::collection::composite_key(asm, colon, |asm, part| {
+            Ok(compile(l, asm, fields[part], scope, locals)? == Ty::String)
+        })?;
+        return Ok(Ty::String);
+    }
     if name == "formatId" && !l.fns.contains_key(name) {
         return crate::tagged_enums::compile_format_id(l, asm, args, span, scope, locals);
     }

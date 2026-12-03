@@ -392,6 +392,12 @@ pub(super) enum RowKey<'v> {
     Number(f64),
 }
 
+/// Window checks and row retention selected for composite or served-position windows.
+pub struct WindowLinks {
+    validate: fn(&OriginState, &[Value]) -> Result<(), &'static str>,
+    base: fn(&OriginState, &[Value]) -> Run,
+}
+
 /// The collection's state, held by the selecting source.
 pub struct OriginState {
     declaration: Declaration,
@@ -400,6 +406,7 @@ pub struct OriginState {
     /// Each `Set` site's field places by its index, read from the plan once at open.
     sets: BTreeMap<usize, Vec<u32>>,
     key_index: usize,
+    window_links: Option<&'static WindowLinks>,
     limit: usize,
     phase: Phase,
     head: Option<Head>,
@@ -494,6 +501,7 @@ impl OriginState {
             markers,
             sets,
             key_index,
+            window_links: None,
             limit: 0,
             phase: Phase::Opening,
             head: None,
@@ -540,6 +548,12 @@ impl OriginState {
         }
         state.set_viewport(viewport);
         state
+    }
+
+    /// Install the product's window links before the first read.
+    pub fn with_window_links(mut self, links: Option<&'static WindowLinks>) -> Self {
+        self.window_links = links;
+        self
     }
 
     /// The window limit: the viewport's rows at the declared pitch and the lead, at most

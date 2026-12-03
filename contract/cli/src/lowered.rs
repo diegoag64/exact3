@@ -202,7 +202,8 @@ fn enveloped(
     };
     let declarations = std::slice::from_ref(declaration);
     let envelope = CollectionPlan::encode(plan, declarations).map_err(refused)?;
-    let collection = CollectionPlan::decode(&envelope, Admission::Open).map_err(refused)?;
+    let collection =
+        CollectionPlan::decode_extended(&envelope, Admission::Open).map_err(refused)?;
     Ok(LoweredPlan::Collection(collection, envelope))
 }
 

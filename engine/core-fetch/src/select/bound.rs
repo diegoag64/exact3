@@ -1,7 +1,7 @@
 //! What a selected number becomes: an `f64` for a reply decoded into a value, or the
 //! text the body spells it with for a reply bound to a collection, whose converter
 //! applies the number rules a key or a count needs.
-use super::{Got, Reader};
+use super::{Got, Reader, Selection};
 use exact_core::CoreFault;
 use exact_js_value::Shape;
 use exact_plan::{Plan, TypeKind, TypesId, Value};
@@ -38,12 +38,12 @@ macro_rules! lexeme {
 }
 pub(crate) use lexeme;
 
-/// What a selected number becomes. A policy is a type with no value; each one the
-/// program names instantiates the selector once.
-pub(crate) trait Numbers: Sized {
+/// What a selected number becomes and how the reader projects the selected value.
+/// Ordinary and flat bound requests use policies without per-reply configuration.
+pub(crate) trait Numbers: Copy {
     /// The policy of the second pass over a GraphQL reply whose root is projected, which
     /// reads only `errors` after this pass has validated every number in the body.
-    type Errors: Numbers;
+    type Errors: Numbers + Default;
 
     /// The number at the cursor as `shape` selects it.
     fn number(reader: &mut Reader<'_, Self>, shape: &Shape) -> Result<Got, CoreFault>;
@@ -53,16 +53,29 @@ pub(crate) trait Numbers: Sized {
     fn ignored(reader: &mut Reader<'_, Self>) -> Result<(), CoreFault> {
         reader.number().map(drop)
     }
+
+    /// Project the value reached at the pointer's end.
+    #[inline(always)]
+    fn leaf(
+        reader: &mut Reader<'_, Self>,
+        selection: &Selection<'_>,
+        depth: usize,
+    ) -> Result<Got, CoreFault> {
+        reader.project(selection.shape, depth, selection.held)
+    }
 }
 
 /// A selected number converted once to a finite `f64`.
+#[derive(Clone, Copy, Default)]
 pub(crate) struct Converted;
 
 /// A selected number handed over as its lexeme, exactly as the body spells it.
+#[derive(Clone, Copy, Default)]
 pub(crate) struct Spelled;
 
 /// Each number checked against the JSON number grammar and converted to nothing: the
 /// errors pass after [`Spelled`], which has already decided every number in the body.
+#[derive(Clone, Copy, Default)]
 pub(crate) struct Checked;
 
 impl Numbers for Converted {
@@ -83,18 +96,23 @@ impl Numbers for Spelled {
     /// type is not `number` is converted and refused as [`Converted`] refuses it.
     #[inline(always)]
     fn number(reader: &mut Reader<'_, Self>, shape: &Shape) -> Result<Got, CoreFault> {
-        if !matches!(shape, Shape::Number) {
-            reader.number()?;
-            return Ok(None);
-        }
-        lexeme!(reader);
-        let text = Value::str(&reader.lexeme);
-        #[cfg(debug_assertions)]
-        {
-            reader.counts.copied += reader.lexeme.len() as u64;
-        }
-        Ok(Some(reader.built(text)))
+        spelled_number(reader, shape)
     }
+}
+
+#[inline(always)]
+fn spelled_number<P: Numbers>(reader: &mut Reader<'_, P>, shape: &Shape) -> Result<Got, CoreFault> {
+    if !matches!(shape, Shape::Number) {
+        reader.number()?;
+        return Ok(None);
+    }
+    lexeme!(reader);
+    let text = Value::str(&reader.lexeme);
+    #[cfg(debug_assertions)]
+    {
+        reader.counts.copied += reader.lexeme.len() as u64;
+    }
+    Ok(Some(reader.built(text)))
 }
 
 impl Numbers for Checked {
@@ -134,6 +152,10 @@ pub(crate) fn conforms_spelled(plan: &Plan, ty: TypesId, v: &Value) -> bool {
         _ => v.conforms(plan, ty),
     }
 }
+
+mod fields;
+pub(crate) use fields::select_mapped;
+pub use fields::MappedFieldFailure;
 
 #[cfg(all(test, debug_assertions))]
 mod tests;

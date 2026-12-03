@@ -910,6 +910,9 @@ pub enum Seed {
     NoClose,
     /// The worker's close does not count the work it discarded before the thread took it.
     Uncounted,
+    /// A served replace in served order commits without checking that its rows' positions
+    /// increase.
+    TiedPositions,
 }
 
 impl Seed {

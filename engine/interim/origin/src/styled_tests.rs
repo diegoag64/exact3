@@ -69,6 +69,7 @@ fn the_styled_selected_origin_engine_shows_a_row_laid_out_by_the_styled_measure(
             Box::new(Styled),
             DEFAULT_VIEWPORT,
             selected(),
+            CollectionLinks::FLAT,
             origin(),
         )
     });
@@ -99,6 +100,7 @@ fn the_styled_selected_origin_engine_shows_a_row_laid_out_by_the_styled_measure(
             Box::new(Styled),
             DEFAULT_VIEWPORT,
             core,
+            CollectionLinks::FLAT,
             origin(),
         )
     });
@@ -142,6 +144,7 @@ fn a_link_only_a_write_argument_needs_refuses_the_styled_selected_origin_engine(
             Box::new(Styled),
             DEFAULT_VIEWPORT,
             links,
+            CollectionLinks::FLAT,
             origin(),
         )
     };

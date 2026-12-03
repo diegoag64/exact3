@@ -471,8 +471,8 @@ bundle_bytes = 4222976
 "system-imports" = 6144
 
 [navigation]
-executable_bytes = 4685824
-bundle_bytes = 4677632
+executable_bytes = 4669440
+bundle_bytes = 4661248
 "build-source-paths" = 1024
 "headers-alignment-and-linkedit" = 98304
 "linker-synthesized" = 53248
@@ -484,7 +484,7 @@ bundle_bytes = 4677632
 "rust:alloc" = 331776
 "rust:arcstr" = 1024
 "rust:compiler_builtins" = 2048
-"rust:core" = 507904
+"rust:core" = 512000
 "rust:cssparser" = 28672
 "rust:dtoa" = 1024
 "rust:exact_apple_images_shown" = 8192

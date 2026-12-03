@@ -167,8 +167,13 @@ fn open_styled(
             key
         })),
     };
-    Collecting::from_styled_selected::<true>(envelope, session, platform, viewport, links, origin)
-        .map(OriginEngine)
+    // The origin registry selects no served collection form: a product declaring one is
+    // refused at open by name.
+    let collection = exact_engine_origin::CollectionLinks::FLAT;
+    Collecting::from_styled_selected::<true>(
+        envelope, session, platform, viewport, links, collection, origin,
+    )
+    .map(OriginEngine)
 }
 
 #[cfg_attr(target_vendor = "apple", link(name = "Security", kind = "framework"))]

@@ -13,6 +13,21 @@ use std::{collections::BTreeSet, fmt::Write};
 
 use exact_core_plan::{paint, style_operand, THEME};
 mod style;
+
+/// Emit the native collection entries named by the admitted plan's census.
+pub fn emit_collection(plan: &exact_plan::collection::CollectionPlan) -> String {
+    let declaration = plan.declaration();
+    let mut links = String::from("exact_engine_origin::CollectionLinks::FLAT");
+    if declaration.has_mapped_fields() {
+        links.push_str(".with_mapped_fields()");
+    }
+    if declaration.is_in_served_order() {
+        links.push_str(".with_served_order()");
+    } else if declaration.has_composite_key() {
+        links.push_str(".with_composite_window()");
+    }
+    links
+}
 /// The current engine's rule for a binding written as a literal: a field's value policy.
 pub use exact_runner::vm::is_literal;
 /// The current engine's style parser for one declaration.

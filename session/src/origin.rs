@@ -322,7 +322,8 @@ pub(crate) fn launch_compiled<D: Door>(
     };
     let refused = |why| rendered(app, &app_id, why);
     let directory = collection_directory(&app_id, &name);
-    let starting = exact_origin_start::start(
+    let starting = exact_origin_start::start_reading(
+        CollectionPlan::decode_extended,
         &envelope,
         path.clone(),
         directory,

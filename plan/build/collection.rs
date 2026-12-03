@@ -19,6 +19,8 @@ struct Envelope {
     site: Vec<Field>,
     served: u8,
     served_part: Vec<Field>,
+    served_extended_order: u8,
+    served_extended_part: Vec<Field>,
 }
 
 pub(super) fn generate(schema: &Schema) {
@@ -27,14 +29,18 @@ pub(super) fn generate(schema: &Schema) {
     }
     let text = fs::read_to_string(TABLE).expect("read the collection envelope table");
     let value = serde_json::from_str::<serde_json::Value>(&text).expect("collection envelope JSON");
-    let served_digest = format_digest::digest(value.clone());
-    let mut base = value.clone();
+    let served_extended_digest = format_digest::digest(value.clone());
+    let strip = |prefix| {
+        let mut copy = value.clone();
+        copy.as_object_mut()
+            .expect("collection envelope object")
+            .retain(|key, _| !key.starts_with(prefix));
+        format_digest::digest(copy)
+    };
+    let served_digest = strip("served_extended");
     // A key that begins with `served` is the served extension: an origin envelope's
     // digest does not depend on it.
-    base.as_object_mut()
-        .expect("collection envelope object")
-        .retain(|key, _| !key.starts_with("served"));
-    let digest = format_digest::digest(base);
+    let digest = strip("served");
     let table: Envelope = serde_json::from_value(value).expect("collection envelope shape");
     assert_eq!(table.magic.len(), 4);
     assert!(table.magic.is_ascii() && table.magic != "EXPL");
@@ -45,6 +51,7 @@ pub(super) fn generate(schema: &Schema) {
     assert_eq!(table.declaration_prefix, ["count:u8", "name:string"]);
     assert!(usize::from(table.collection_each) >= schema.enums["RegionKind"].len());
     assert!(table.origin != table.served);
+    assert!(table.key_ascending != table.served_extended_order);
     let mut out = format!(
         "/// The selected envelope schema digest.\n\
          pub const DIGEST: u64 = {digest:#018x};\n\
@@ -57,14 +64,28 @@ pub(super) fn generate(schema: &Schema) {
          const COLLECTION_EACH: u8 = {};\n\
          /// The digest of an envelope whose declaration is served.\n\
          pub const SERVED_DIGEST: u64 = {served_digest:#018x};\n\
+         /// The digest of an envelope whose served declaration uses extended forms.\n\
+         pub const SERVED_EXTENDED_DIGEST: u64 = {served_extended_digest:#018x};\n\
          /// Served authority: the rows come from a declared source.\n\
-         pub const SERVED: u8 = {};\n",
-        table.magic, table.origin, table.key_ascending, table.collection_each, table.served
+         pub const SERVED: u8 = {};\n\
+         /// Order by the position the server served.\n\
+         pub const SERVED_ORDER: u8 = {};\n",
+        table.magic,
+        table.origin,
+        table.key_ascending,
+        table.collection_each,
+        table.served,
+        table.served_extended_order
     );
     write_operations(&mut out, &table.operations);
-    write_codec(&mut out, "Declaration", &table.declaration, true);
-    write_codec(&mut out, "WriteSite", &table.site, false);
-    write_codec(&mut out, "ServedPart", &table.served_part, false);
+    write_codec(&mut out, "Declaration", &table.declaration, &[]);
+    write_codec(&mut out, "WriteSite", &table.site, &[]);
+    write_codec(
+        &mut out,
+        "ServedPart",
+        &table.served_part,
+        &table.served_extended_part,
+    );
     let site_width: usize = table
         .site
         .iter()
@@ -92,14 +113,25 @@ fn write_operations(out: &mut String, operations: &[String]) {
     writeln!(out, "            value => Err(PlanError::UnknownEnum {{ table: \"collection_sites\", field: \"operation\", value }}),\n        }}\n    }}\n}}").unwrap();
 }
 
-fn write_codec(out: &mut String, row: &str, fields: &[Field], declaration: bool) {
+fn write_codec(out: &mut String, row: &str, fields: &[Field], tail: &[Field]) {
+    let declaration = row == "Declaration";
+    let tail_arg = if tail.is_empty() {
+        ""
+    } else {
+        ", extended: bool"
+    };
     let name_arg = if declaration {
         ", name: &str, served: Option<ServedPart>"
     } else {
-        ""
+        tail_arg
     };
-    writeln!(out, "impl {row} {{\n    fn read_fields(r: &mut Reader<'_>{name_arg}) -> Result<Self, PlanError> {{\n        Ok(Self {{").unwrap();
-    for Field { name, codec } in fields {
+    let read_mode = if tail.is_empty() {
+        ""
+    } else {
+        "<const EXTENDED: bool>"
+    };
+    writeln!(out, "impl {row} {{\n    fn read_fields{read_mode}(r: &mut Reader<'_>{name_arg}) -> Result<Self, PlanError> {{\n        Ok(Self {{").unwrap();
+    for (index, Field { name, codec }) in fields.iter().chain(tail).enumerate() {
         let expr = match codec.as_str() {
             "u8" | "u32" | "f64" => format!("r.{codec}()?"),
             "bytes8" => "{ let n = r.u8()?; r.bytes(n as usize)?.to_vec() }".into(),
@@ -120,6 +152,11 @@ fn write_codec(out: &mut String, row: &str, fields: &[Field], declaration: bool)
             ),
             _ => panic!("unknown collection codec {codec}"),
         };
+        let expr = if index < fields.len() {
+            expr
+        } else {
+            format!("if EXTENDED && extended {{ {expr} }} else {{ Default::default() }}")
+        };
         writeln!(out, "            {name}: {expr},").unwrap();
     }
     if declaration {
@@ -131,10 +168,10 @@ fn write_codec(out: &mut String, row: &str, fields: &[Field], declaration: bool)
     }
     writeln!(
         out,
-        "        }})\n    }}\n    fn write_fields(&self, w: &mut Writer) {{"
+        "        }})\n    }}\n    fn write_fields(&self, w: &mut Writer{tail_arg}) {{"
     )
     .unwrap();
-    for Field { name, codec } in fields {
+    for (index, Field { name, codec }) in fields.iter().chain(tail).enumerate() {
         let f = format!("self.{name}");
         let statement = match codec.as_str() {
             "u8" | "u32" | "f64" => format!("w.{codec}({f});"),
@@ -149,7 +186,11 @@ fn write_codec(out: &mut String, row: &str, fields: &[Field], declaration: bool)
             c if c.starts_with("opt:") => format!("w.u32({f}.map_or(u32::MAX, |id| id.0));"),
             _ => panic!("unknown collection codec {codec}"),
         };
-        writeln!(out, "        {statement}").unwrap();
+        if index < fields.len() {
+            writeln!(out, "        {statement}").unwrap();
+        } else {
+            writeln!(out, "        if extended {{ {statement} }}").unwrap();
+        }
     }
     writeln!(out, "    }}\n}}").unwrap();
 }

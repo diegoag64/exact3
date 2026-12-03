@@ -44,14 +44,20 @@ pub fn pointer<'a>(json: &'a Json, pointer: &str) -> Option<&'a Json> {
         let token = token.replace("~1", "/").replace("~0", "~");
         at = match at {
             Json::Object(map) => map.get(&token)?,
-            // An array index is digits without a leading zero (RFC 6901 §4).
-            Json::Array(items) if token == "0" || !token.starts_with('0') => {
-                items.get(token.parse::<usize>().ok()?)?
-            }
+            Json::Array(items) => items.get(array_index(&token)?)?,
             _ => return None,
         };
     }
     Some(at)
+}
+
+/// An RFC 6901 array-index token (§4): `0`, or ASCII decimal digits without a leading zero;
+/// no sign. Every JSON Pointer reader of a declared source reads an index with it.
+pub fn array_index(token: &str) -> Option<usize> {
+    let digits = !token.is_empty() && token.bytes().all(|b| b.is_ascii_digit());
+    (digits && (token == "0" || !token.starts_with('0')))
+        .then(|| token.parse().ok())
+        .flatten()
 }
 
 /// A GraphQL reply's first error (GraphQL §7.1.2), as `(message, code)`:
@@ -65,4 +71,25 @@ pub fn graphql_error(json: &Json) -> Option<(String, String)> {
         .unwrap_or("")
         .to_string();
     Some((message, code))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A signed, empty, padded or non-ASCII token is no array index, and stays a legal
+    /// member name.
+    #[test]
+    fn an_array_index_is_unsigned_ascii_digits_without_a_leading_zero() {
+        let list: Json = serde_json::from_str(r#"["zero","one"]"#).unwrap();
+        let object: Json = serde_json::from_str(r#"{"+1":"one","01":"two"}"#).unwrap();
+        assert_eq!(pointer(&list, "/1"), Some(&Json::from("one")));
+        assert_eq!(pointer(&list, "/0"), Some(&Json::from("zero")));
+        for token in ["+1", "-1", "01", "１", "", " 1"] {
+            assert_eq!(pointer(&list, &format!("/{token}")), None, "{token:?}");
+            assert_eq!(array_index(token), None, "{token:?}");
+        }
+        assert_eq!(pointer(&object, "/+1"), Some(&Json::from("one")));
+        assert_eq!(pointer(&object, "/01"), Some(&Json::from("two")));
+    }
 }

@@ -18,6 +18,13 @@ pub(super) fn infer_call(
     scope: &Scope,
     shapes: &Shapes,
 ) -> Result<Ty, TypeError> {
+    if name == contract_syntax::COMPOSITE_KEY {
+        // Written by the parser, never authored: its two fields, made one text.
+        for arg in args {
+            crate::infer(arg, scope, shapes)?;
+        }
+        return Ok(Ty::String);
+    }
     if name == "formatId" && !shapes.fns.contains_key(name) {
         return ids::infer_format_id(args, span, scope, shapes);
     }

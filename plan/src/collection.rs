@@ -66,8 +66,8 @@
 use crate::bytes::{Reader, Writer, MAX_COUNT};
 use crate::{
     ActionsId, BindingKind, Code, FetchesId, FieldsId, Opcode, Operand, Plan, PlanError,
-    RegionKind, RegionsId, SlotsId, TypeKind, TypesId, EXTENDED_FORMAT_DIGEST, FORMAT_DIGEST,
-    FORMAT_VERSION,
+    RegionKind, RegionsId, SlotsId, Stdlib, StrId, TypeKind, TypesId, EXTENDED_FORMAT_DIGEST,
+    FORMAT_DIGEST, FORMAT_VERSION,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -95,11 +95,75 @@ pub struct WriteSite {
     pub pending: Option<SlotsId>,
 }
 
-/// What a served declaration adds: the declared source whose reply holds the rows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a served declaration adds: source, optional second key, and optional field pointers.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServedPart {
     /// The source's `fetches` row, asked with no arguments.
     pub source: FetchesId,
+    /// Optional second key field for a two-field composite key.
+    pub second_key: Option<FieldsId>,
+    /// Per-field RFC 6901 JSON Pointers in shape order (`""` = declared name); empty if unused.
+    pub field_pointers: Vec<String>,
+}
+
+impl ServedPart {
+    #[inline]
+    fn is_extended(&self, order: &[u8]) -> bool {
+        self.second_key.is_some() || !self.field_pointers.is_empty() || order == [SERVED_ORDER]
+    }
+}
+
+/// Maximum depth of a field pointer, matching the reply reader's container budget.
+pub const FIELD_POINTER_DEPTH: usize = 127;
+
+/// A GraphQL reply can check errors while selecting a separate named root member.
+pub fn served_graphql_pointer(path: &str) -> bool {
+    path.strip_prefix('/')
+        .and_then(|path| path.split('/').next())
+        .is_some_and(|root| {
+            !root.is_empty() && root != "errors" && !root.bytes().all(|b| b.is_ascii_digit())
+        })
+}
+
+/// Unescaped RFC 6901 tokens of a non-empty pointer starting with `/`, or `None` if invalid.
+#[inline]
+pub fn parse_field_pointer(p: &str) -> Option<Vec<String>> {
+    p.strip_prefix('/')?
+        .split('/')
+        .enumerate()
+        .map(|(i, token)| {
+            (i < FIELD_POINTER_DEPTH
+                && token
+                    .match_indices('~')
+                    .all(|(at, _)| matches!(token.as_bytes().get(at + 1), Some(b'0' | b'1'))))
+            .then(|| token.replace("~1", "/").replace("~0", "~"))
+        })
+        .collect()
+}
+
+/// The first invalid explicit field pointer or conflict, by field place.
+pub fn invalid_field_pointer(plan: &Plan, shape: TypesId, pointers: &[String]) -> Option<usize> {
+    let mut paths = Vec::new();
+    for (slot, (id, ptr)) in plan.type_(shape).fields.iter().zip(pointers).enumerate() {
+        let field = plan.field(id);
+        let tokens = if ptr.is_empty() {
+            vec![plan.str(field.name).to_owned()]
+        } else if let Some(tokens) = parse_field_pointer(ptr) {
+            tokens
+        } else {
+            return Some(slot);
+        };
+        let kind = row_field(plan, field.ty, true)?.0;
+        paths.push((tokens, kind, slot));
+    }
+    paths.sort_by(|a, b| a.0.cmp(&b.0));
+    paths.windows(2).find_map(|pair| {
+        let [(a, ak, ai), (b, bk, bi)] = pair else {
+            return None;
+        };
+        ((a == b && ak != bk) || (a.len() < b.len() && b.starts_with(a)))
+            .then_some(if pointers[*bi].is_empty() { *ai } else { *bi })
+    })
 }
 
 /// A collection and its one list region.
@@ -185,6 +249,8 @@ pub enum Error {
         /// The invalid field or unavailable operation.
         reason: Refusal,
     },
+    /// A served form read by [`CollectionPlan::decode`], whose links select none.
+    Unselected,
 }
 
 impl From<PlanError> for Error {
@@ -197,6 +263,12 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (name, reason) = match self {
             Self::Format(error) => return error.fmt(f),
+            Self::Unselected => {
+                return f.write_str(
+                    "the collection declares a served form these collection links do not \
+                     select: regenerate its product links from the admitted plan",
+                )
+            }
             Self::Collection { name, reason } => (name, reason),
         };
         let fix = match reason {
@@ -205,7 +277,7 @@ impl std::fmt::Display for Error {
             Refusal::Authority => {
                 "use origin authority, or served authority with its source and no writes"
             }
-            Refusal::Order => "use one ascending order by the key",
+            Refusal::Order => "use ascending key order, or served order on a served collection",
             Refusal::Pitch => "use the list's finite positive literal estimated item height",
             Refusal::Shape => "reference a record type in the plan",
             Refusal::Key => {
@@ -241,6 +313,33 @@ impl std::fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+/// The repeat key of a window over a two-field key, which no two rows share: the first
+/// field's text with its length and `:` before it, then `:` and the second field's text. The
+/// compiler emits it and admission compares a window's key with it. `load` pushes part 0 or
+/// 1's value and answers whether it is text; a part that is not is made text.
+pub fn composite_key<E>(
+    asm: &mut crate::asm::Asm,
+    colon: StrId,
+    mut load: impl FnMut(&mut crate::asm::Asm, usize) -> Result<bool, E>,
+) -> Result<(), E> {
+    load(asm, 0)?;
+    asm.call(Stdlib::ToString)
+        .call(Stdlib::Length)
+        .call(Stdlib::ToString)
+        .str(colon)
+        .simple(Opcode::Concat);
+    for part in 0..2 {
+        if !load(asm, part)? {
+            asm.call(Stdlib::ToString);
+        }
+        asm.simple(Opcode::Concat);
+        if part == 0 {
+            asm.str(colon).simple(Opcode::Concat);
+        }
+    }
+    Ok(())
+}
 
 fn named(name: &str, reason: Refusal) -> Error {
     Error::Collection {
@@ -291,9 +390,9 @@ impl CollectionPlan {
             .into());
         }
         let mut body = plan.encode();
-        let at = Body::read(&body)?.check(first, RegionKind::Each as u8)?;
+        let at = Body::read(&body)?.check::<true>(first, RegionKind::Each as u8)?;
         plan.validate()?;
-        first.check_decoded(plan, sets)?;
+        first.check_decoded::<true>(plan, sets)?;
         body[at] = COLLECTION_EACH;
 
         let mut block = Writer::default();
@@ -302,8 +401,13 @@ impl CollectionPlan {
         first.write_fields(&mut block);
         let digest = match &first.served {
             Some(part) => {
-                part.write_fields(&mut block);
-                SERVED_DIGEST
+                let extended = part.is_extended(&first.order);
+                part.write_fields(&mut block, extended);
+                if extended {
+                    SERVED_EXTENDED_DIGEST
+                } else {
+                    SERVED_DIGEST
+                }
             }
             None => DIGEST,
         };
@@ -318,19 +422,34 @@ impl CollectionPlan {
         Ok(envelope.into_vec())
     }
 
-    /// Read the declaration before admitting or decoding the body.
+    /// Read an origin or flat served envelope: the declaration before admitting or decoding
+    /// the body. An envelope that declares a served form (a mapped field, a two-field key or
+    /// `order served`) is refused by name: [`CollectionPlan::decode_extended`] reads it, and
+    /// a product links that reader only through the collection links its build emitted.
     #[inline]
     pub fn decode(bytes: &[u8], admission: Admission) -> Result<Self, Error> {
-        Self::decode_with(bytes, admission, set_check())
+        Self::decode_with::<false>(bytes, admission, set_check())
     }
 
-    fn decode_with(bytes: &[u8], admission: Admission, sets: SetCheck) -> Result<Self, Error> {
+    /// [`CollectionPlan::decode`] of any envelope, a served form's included.
+    pub fn decode_extended(bytes: &[u8], admission: Admission) -> Result<Self, Error> {
+        Self::decode_with::<true>(bytes, admission, set_check())
+    }
+
+    fn decode_with<const EXTENDED: bool>(
+        bytes: &[u8],
+        admission: Admission,
+        sets: SetCheck,
+    ) -> Result<Self, Error> {
         let mut reader = Reader::new(bytes);
         if reader.bytes(4)? != MAGIC {
             return Err(PlanError::BadMagic.into());
         }
         let digest = reader.u64()?;
-        if digest != DIGEST && digest != SERVED_DIGEST {
+        if !EXTENDED && digest == SERVED_EXTENDED_DIGEST {
+            return Err(Error::Unselected);
+        }
+        if digest != DIGEST && digest != SERVED_DIGEST && digest != SERVED_EXTENDED_DIGEST {
             return Err(PlanError::FormatDigestMismatch {
                 expected: DIGEST,
                 actual: digest,
@@ -338,7 +457,7 @@ impl CollectionPlan {
             .into());
         }
         let len = reader.u32()? as usize;
-        let declaration = Declaration::read_block(reader.bytes(len)?, digest)?;
+        let declaration = Declaration::read_block::<EXTENDED>(reader.bytes(len)?, digest)?;
         match admission {
             Admission::Open => {}
             Admission::NoPort => return Err(named(&declaration.name, Refusal::NoPort)),
@@ -349,11 +468,11 @@ impl CollectionPlan {
         if !reader.is_empty() {
             return Err(PlanError::TrailingBytes(reader.remaining()).into());
         }
-        let at = Body::read(body)?.check(&declaration, COLLECTION_EACH)?;
+        let at = Body::read(body)?.check::<EXTENDED>(&declaration, COLLECTION_EACH)?;
         let mut ordinary = body.to_vec();
         ordinary[at] = RegionKind::Each as u8;
         let plan = Plan::decode(&ordinary)?;
-        declaration.check_decoded(&plan, sets)?;
+        declaration.check_decoded::<EXTENDED>(&plan, sets)?;
         Ok(Self { plan, declaration })
     }
 
@@ -416,7 +535,26 @@ impl CollectionPlan {
 }
 
 impl Declaration {
-    fn read_block(bytes: &[u8], digest: u64) -> Result<Self, Error> {
+    /// Whether this plan selects the mapped reply decoder.
+    pub fn has_mapped_fields(&self) -> bool {
+        self.served
+            .as_ref()
+            .is_some_and(|part| !part.field_pointers.is_empty())
+    }
+
+    /// Whether this plan uses a two-field identity.
+    pub fn has_composite_key(&self) -> bool {
+        self.served
+            .as_ref()
+            .is_some_and(|part| part.second_key.is_some())
+    }
+
+    /// Whether this plan takes its window in stored reply order.
+    pub fn is_in_served_order(&self) -> bool {
+        self.order == [SERVED_ORDER]
+    }
+
+    fn read_block<const EXTENDED: bool>(bytes: &[u8], digest: u64) -> Result<Self, Error> {
         let mut reader = Reader::new(bytes);
         let count = reader.u8()?;
         if count == 0 {
@@ -428,10 +566,13 @@ impl Declaration {
         }
         let mut declaration = Self::read_fields(&mut reader, name, None)
             .map_err(|error| named(name, Refusal::Declaration(error)))?;
-        // The frame's digest says whether the served part follows.
-        if digest == SERVED_DIGEST {
-            let part = ServedPart::read_fields(&mut reader)
+        let extended = EXTENDED && digest == SERVED_EXTENDED_DIGEST;
+        if digest == SERVED_DIGEST || extended {
+            let part = ServedPart::read_fields::<EXTENDED>(&mut reader, extended)
                 .map_err(|error| named(name, Refusal::Declaration(error)))?;
+            if extended != part.is_extended(&declaration.order) {
+                return Err(named(name, Refusal::Authority));
+            }
             declaration.served = Some(part);
         }
         if !reader.is_empty() {
@@ -451,10 +592,20 @@ impl Declaration {
         }
         match (self.authority, &self.served) {
             (ORIGIN, None) => {}
-            (SERVED, Some(_)) if self.sites.is_empty() => {}
+            (SERVED, Some(part)) if self.sites.is_empty() => {
+                let ptrs = &part.field_pointers;
+                if ptrs.len() > ROW_FIELDS || ptrs.iter().any(|p| p.len() > MAX_COUNT) {
+                    return Err(bad(Refusal::TooLarge));
+                }
+                if !ptrs.is_empty() && ptrs.iter().all(String::is_empty) {
+                    return Err(bad(Refusal::Source));
+                }
+            }
             _ => return Err(bad(Refusal::Authority)),
         }
-        if self.order != [KEY_ASCENDING] {
+        if self.order != [KEY_ASCENDING]
+            && (self.authority != SERVED || self.order != [SERVED_ORDER])
+        {
             return Err(bad(Refusal::Order));
         }
         if !self.pitch.is_finite() || self.pitch <= 0.0 {
@@ -470,7 +621,11 @@ impl Declaration {
         Ok(())
     }
 
-    fn check_decoded(&self, plan: &Plan, sets: SetCheck) -> Result<(), Error> {
+    fn check_decoded<const EXTENDED: bool>(
+        &self,
+        plan: &Plan,
+        sets: SetCheck,
+    ) -> Result<(), Error> {
         let region = || named(&self.name, Refusal::Region);
         let repeat = plan.region(self.region);
         let list = plan.node(repeat.parent.ok_or_else(region)?);
@@ -500,10 +655,32 @@ impl Declaration {
             return Err(named(&self.name, Refusal::Pitch));
         }
 
-        let key_index = self.key.0 - plan.type_(self.shape).fields.start;
+        let fields_start = plan.type_(self.shape).fields.start;
+        let key_index = u16::try_from(self.key.0 - fields_start).map_err(|_| region())?;
         let mut key = crate::asm::Asm::new();
-        key.load_item(0)
-            .field(u16::try_from(key_index).map_err(|_| region())?);
+        if let Some(second) = self
+            .served
+            .as_ref()
+            .and_then(|part| part.second_key)
+            .filter(|_| EXTENDED)
+        {
+            let second_index = u16::try_from(second.0 - fields_start).map_err(|_| region())?;
+            let colon = StrId(
+                plan.strings
+                    .iter()
+                    .position(|s| s == ":")
+                    .ok_or_else(region)? as u32,
+            );
+            let parts = [(self.key, key_index), (second, second_index)];
+            composite_key::<()>(&mut key, colon, |asm, part| {
+                let (id, index) = parts[part];
+                asm.load_item(0).field(index);
+                Ok(plan.type_(plan.field(id).ty).kind == TypeKind::String)
+            })
+            .map_err(|()| region())?;
+        } else {
+            key.load_item(0).field(key_index);
+        }
         let mut subject = crate::asm::Asm::new();
         subject.list(0);
         if plan.code(repeat.subject) != subject.finish() || plan.code(repeat.key) != key.finish() {
@@ -575,8 +752,16 @@ impl Declaration {
         if let Some(part) = &self.served {
             // The source answers a list of the collection's rows, and nothing else, and its
             // name names this one request: no other fetch row shares it.
-            let source = (plan.fetches.get(part.source.0 as usize))
-                .and_then(|fetch| plan.sources.get(fetch.source.0 as usize));
+            let bad_source = || named(&self.name, Refusal::Source);
+            let fetch = plan
+                .fetches
+                .get(part.source.0 as usize)
+                .ok_or_else(bad_source)?;
+            if plan.str(fetch.body) == "graphql" && !served_graphql_pointer(plan.str(fetch.pointer))
+            {
+                return Err(bad_source());
+            }
+            let source = plan.sources.get(fetch.source.0 as usize);
             let answers = source.and_then(|source| plan.types.get(source.ty.0 as usize));
             if !answers.is_some_and(|ty| ty.kind == TypeKind::List && ty.elem == Some(self.shape)) {
                 return Err(named(&self.name, Refusal::Source));
@@ -588,6 +773,14 @@ impl Declaration {
                 .count();
             if named_alike != 1 {
                 return Err(named(&self.name, Refusal::Source));
+            }
+            let pointers = &part.field_pointers;
+            if EXTENDED
+                && !pointers.is_empty()
+                && (pointers.len() != fields.len as usize
+                    || invalid_field_pointer(plan, self.shape, pointers).is_some())
+            {
+                return Err(bad_source());
             }
         }
         Ok(())
@@ -940,7 +1133,11 @@ impl<'a> Body<'a> {
             .then(|| &self.tables[table][index * width..][..width])
     }
 
-    fn check(&self, decl: &Declaration, expected_kind: u8) -> Result<usize, Error> {
+    fn check<const EXTENDED: bool>(
+        &self,
+        decl: &Declaration,
+        expected_kind: u8,
+    ) -> Result<usize, Error> {
         let bad = |reason| named(&decl.name, reason);
         let shape = self
             .row(TYPES, decl.shape.0)
@@ -950,20 +1147,25 @@ impl<'a> Body<'a> {
         }
         let first_field = word(shape, TYPES_FIELDS);
         let field_count = word(shape, TYPES_FIELDS + 4);
-        let key = self
-            .row(FIELDS, decl.key.0)
-            .ok_or_else(|| bad(Refusal::Key))?;
-        if !decl
-            .key
-            .0
-            .checked_sub(first_field)
-            .is_some_and(|i| i < field_count)
-            || !self.row(TYPES, word(key, FIELDS_TY)).is_some_and(|ty| {
-                // A served key may also be a number, stored exactly as an integer.
-                let number = decl.served.is_some() && ty[TYPES_KIND] == TypeKind::Number as u8;
-                (ty[TYPES_KIND] == TypeKind::String as u8 || number)
-                    && word(ty, TYPES_FIELDS + 4) == 0
-            })
+        let key_ok = |id: FieldsId| {
+            id.0.checked_sub(first_field)
+                .is_some_and(|i| i < field_count)
+                && self
+                    .row(FIELDS, id.0)
+                    .and_then(|k| self.row(TYPES, word(k, FIELDS_TY)))
+                    .is_some_and(|ty| {
+                        let num = decl.served.is_some() && ty[TYPES_KIND] == TypeKind::Number as u8;
+                        (ty[TYPES_KIND] == TypeKind::String as u8 || num)
+                            && word(ty, TYPES_FIELDS + 4) == 0
+                    })
+        };
+        if !key_ok(decl.key)
+            || EXTENDED
+                && decl
+                    .served
+                    .as_ref()
+                    .and_then(|s| s.second_key)
+                    .is_some_and(|s| s == decl.key || !key_ok(s))
         {
             return Err(bad(Refusal::Key));
         }

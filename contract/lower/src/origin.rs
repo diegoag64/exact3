@@ -10,7 +10,7 @@ use exact_plan::{
     asm::Asm,
     collection::{
         CollectionPlan, Declaration, Operation, ServedPart, WriteSite, KEY_ASCENDING, ORIGIN,
-        SERVED,
+        SERVED, SERVED_ORDER,
     },
     ActionsId, Code, FetchesId, FieldsId, Opcode, Plan, RegionsId, SlotsId, TypeKind, TypesId,
     Value,
@@ -88,8 +88,13 @@ impl Origin {
         let (shape, key, _) = self.types.expect("the collection shape is lowered first");
         let (pending, current, failure) = self.statuses.expect("status slots are allocated first");
         let served = match &self.decl.served {
-            Some(from) => Some(served_part(&plan, shape, from)?),
+            Some(from) => Some(served_part(&plan, shape, &self.decl, from)?),
             None => None,
+        };
+        let order = if self.decl.order_served {
+            vec![SERVED_ORDER]
+        } else {
+            vec![KEY_ASCENDING]
         };
         let declaration = Declaration {
             name: self.decl.name.clone(),
@@ -99,7 +104,7 @@ impl Origin {
                 Some(_) => SERVED,
                 None => ORIGIN,
             },
-            order: vec![KEY_ASCENDING],
+            order,
             region,
             pitch,
             pending,
@@ -157,7 +162,12 @@ impl Origin {
 
 /// The `fetches` row a served collection's rows come from: its source, declared with no
 /// parameters as a list of the collection's shape, and called with no arguments.
-fn served_part(plan: &Plan, shape: TypesId, from: &ServedFrom) -> Result<ServedPart, LowerError> {
+fn served_part(
+    plan: &Plan,
+    shape: TypesId,
+    decl: &CollectionDecl,
+    from: &ServedFrom,
+) -> Result<ServedPart, LowerError> {
     let name = &from.source;
     let list = plan.str(plan.type_(shape).name);
     if let Some(first) = from.arguments.first() {
@@ -176,7 +186,19 @@ fn served_part(plan: &Plan, shape: TypesId, from: &ServedFrom) -> Result<ServedP
             from.span,
         );
     };
-    let source = &plan.sources[plan.fetches[row].source.0 as usize];
+    let fetch = &plan.fetches[row];
+    if plan.str(fetch.body) == "graphql"
+        && !exact_plan::collection::served_graphql_pointer(plan.str(fetch.pointer))
+    {
+        return err(
+            "lower-collection-pointer",
+            format!(
+                "serve `{name}` from a named GraphQL root member, as in `pointer \"/data/items\"`"
+            ),
+            from.span,
+        );
+    }
+    let source = &plan.sources[fetch.source.0 as usize];
     if source.params.len != 0 {
         return err(
             "lower-collection-argument",
@@ -194,23 +216,63 @@ fn served_part(plan: &Plan, shape: TypesId, from: &ServedFrom) -> Result<ServedP
             from.span,
         );
     }
-    // The served road reads the reply's rows through object members only; a pointer token of
-    // digits could index an array, which the ordinary road would follow and it would not.
-    let pointer = plan.str(plan.fetches[row].pointer);
-    let digits = |token: &str| !token.is_empty() && token.bytes().all(|b| b.is_ascii_digit());
-    if pointer.split('/').skip(1).any(digits) {
-        return err(
-            "lower-collection-pointer",
-            format!(
-                "`{name}`'s pointer `{pointer}` can select through an array, which a served \
-                 collection's rows are not read through yet: point to its rows through object \
-                 members"
-            ),
-            from.span,
-        );
+    let fields = plan.type_(shape).fields;
+    // The shape's fields by name, indexed once when a mapping or a second key reads them.
+    let named: HashMap<&str, FieldsId> =
+        match decl.field_paths.is_empty() && decl.second_key.is_none() {
+            true => HashMap::new(),
+            false => (fields.iter())
+                .map(|id| (plan.str(plan.field(id).name), id))
+                .collect(),
+        };
+    let field_at = |name: &str| named.get(name).copied();
+    let second_key = decl
+        .second_key
+        .as_ref()
+        .and_then(|(name, _)| field_at(name.as_str()));
+    let mut field_pointers = Vec::new();
+    if !decl.field_paths.is_empty() {
+        field_pointers.resize(fields.len as usize, String::new());
+        for path in &decl.field_paths {
+            let Some(id) = field_at(path.field.as_str()) else {
+                return err(
+                    "lower-collection-field-path",
+                    format!("`{}` is not a field of shape `{list}`", path.field),
+                    path.field_span,
+                );
+            };
+            if path.pointer.is_empty() {
+                return err(
+                    "lower-collection-field-path",
+                    "start a field pointer with `/`",
+                    path.pointer_span,
+                );
+            }
+            field_pointers[(id.0 - fields.start) as usize] = path.pointer.clone();
+        }
+        if let Some(slot) =
+            exact_plan::collection::invalid_field_pointer(plan, shape, &field_pointers)
+        {
+            let field = plan.str(plan.field(FieldsId(fields.start + slot as u32)).name);
+            let at = decl
+                .field_paths
+                .iter()
+                .find(|p| p.field == field)
+                .map_or(decl.span, |p| p.pointer_span);
+            return err(
+                "lower-collection-field-path",
+                format!(
+                    "give `{field}` a non-overlapping RFC 6901 pointer with at most {} tokens",
+                    exact_plan::collection::FIELD_POINTER_DEPTH
+                ),
+                at,
+            );
+        }
     }
     Ok(ServedPart {
         source: FetchesId(row as u32),
+        second_key,
+        field_pointers,
     })
 }
 

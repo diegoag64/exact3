@@ -248,8 +248,11 @@ impl<'a> Layout<'a> {
     }
 
     fn file(&mut self, file: &File) {
-        self.space_before_paren
-            .extend(file.collections().iter().map(|decl| decl.order_span));
+        self.space_before_paren.extend(
+            file.collections()
+                .iter()
+                .flat_map(|decl| [decl.order_span, decl.key_kw_span]),
+        );
         // A named argument's `=` stays against its name, as an attribute's
         // does: `Fields(base, title=value)`, `empty(field=value)`. Only a
         // call's arguments put a name and `=` after `(` or `,`.

@@ -24,9 +24,17 @@ pub fn shape_id(plan: &CollectionPlan) -> Result<u32, String> {
     let ids = inner.type_(declaration.shape).fields.iter();
     let key = inner.str(inner.field(declaration.key).name);
     let mut parts = vec![declaration.name.clone(), key.to_owned()];
-    // A served collection's rows are its source's: its shape is never an origin's.
-    if declaration.served.is_some() {
-        parts.push("served".to_owned());
+    if let Some(served) = &declaration.served {
+        let ranked = declaration.is_in_served_order();
+        match (served.second_key, ranked) {
+            (None, false) => parts.push("served".into()),
+            (second, _) => {
+                let count = if second.is_some() { "2" } else { "1" };
+                let order = if ranked { "position" } else { "key" };
+                parts.extend(["served-v2", count, order].map(str::to_owned));
+                parts.extend(second.map(|id| inner.str(inner.field(id).name).to_owned()));
+            }
+        }
     }
     for ((id, field_kind), entity) in ids.zip(kinds).zip(&declaration.entities) {
         let field = inner.field(id);
@@ -58,8 +66,8 @@ pub fn shape_id(plan: &CollectionPlan) -> Result<u32, String> {
 }
 
 /// The partition's catalog as the plan declares its one collection, under `app_id`: each
-/// field of the row shape by its kind, the key primary, ordered by the key ascending (the
-/// slice's one order), the shape by [`shape_id`].
+/// field of the row shape by its kind, one or two primary fields, and the declared key
+/// or reply-position order. The row carries the shape from [`shape_id`].
 pub fn descriptor(plan: &CollectionPlan, app_id: &str) -> Result<Descriptor<'static>, String> {
     catalog(plan, app_id, shape_id(plan)?)
 }
@@ -71,23 +79,29 @@ pub fn catalog(
     app_id: &str,
     shape: u32,
 ) -> Result<Descriptor<'static>, String> {
-    let parts = Parts::new(plan, app_id)?;
-    let Parts { id, fields, key } = parts;
-    let order = [Projection {
-        field: key,
-        descending: false,
-    }];
-    // The catalog lives as long as the writer that reads it: once per start.
-    let collections = Box::leak(Box::new([Collection {
-        id,
-        holding: Holding::Windowed,
-        shape,
-        version: SHAPE_VERSION,
-        fields: Box::leak(fields.into_boxed_slice()),
-        primary: Box::leak(Box::new([key])),
-        order: Box::leak(Box::new(order)),
-        prefix_len: 0,
-    }]));
+    let mut parts = Parts::new(plan, app_id)?;
+    let fields: &'static [_] = Box::leak(std::mem::take(&mut parts.fields).into_boxed_slice());
+    let id = parts.id;
+    let collections = parts.with_collection(shape, |collection| {
+        let order: Box<[_]> = collection
+            .order
+            .iter()
+            .map(|p| Projection {
+                field: p.field,
+                descending: p.descending,
+            })
+            .collect();
+        Box::leak(Box::new([Collection {
+            id,
+            holding: Holding::Windowed,
+            shape,
+            version: SHAPE_VERSION,
+            fields,
+            primary: Box::leak(Box::from(collection.primary)),
+            order: Box::leak(order),
+            prefix_len: 0,
+        }]))
+    });
     let sources: &[Source] = match plan.declaration().served {
         Some(_) => Box::leak(Box::new([Source {
             id: SOURCE,
@@ -101,11 +115,14 @@ pub fn catalog(
     })
 }
 
-/// The collection's id, its fields as the catalog declares them, and its key's number.
+/// The collection's id, its fields as the catalog declares them, its primary key numbers,
+/// its order projections, and its trailing served-position field number when ordered served.
 pub(crate) struct Parts {
     pub(crate) id: records::CollectionId,
     pub(crate) fields: Vec<records::Field>,
-    pub(crate) key: u32,
+    key: u32,
+    second_key: Option<u32>,
+    pub(crate) served_position: Option<u32>,
 }
 
 impl Parts {
@@ -114,13 +131,20 @@ impl Parts {
     pub(crate) fn new(plan: &CollectionPlan, app_id: &str) -> Result<Self, String> {
         let (inner, declaration) = (plan.plan(), plan.declaration());
         let kinds = row_fields(inner, declaration)?;
-        let key = (declaration.key.0 - inner.type_(declaration.shape).fields.start) as usize;
-        let fields: Vec<_> = (kinds.into_iter().enumerate())
+        let start = inner.type_(declaration.shape).fields.start;
+        let first_key = (declaration.key.0 - start) as usize;
+        let second_key = declaration
+            .served
+            .as_ref()
+            .and_then(|s| s.second_key)
+            .map(|id| (id.0 - start) as usize);
+        let is_key = |place: usize| place == first_key || second_key == Some(place);
+        let mut fields: Vec<_> = (kinds.into_iter().enumerate())
             .map(|(place, field)| records::Field {
                 // A compiled shape numbers a field through `field_number`.
                 number: field_number(place as u32),
                 scalar: match field.kind {
-                    TypeKind::Number if place == key && declaration.served.is_some() => {
+                    TypeKind::Number if is_key(place) && declaration.served.is_some() => {
                         Scalar::Signed
                     }
                     TypeKind::Number => Scalar::Number,
@@ -131,28 +155,51 @@ impl Parts {
                 apart: None,
             })
             .collect();
-        let key = fields[key].number;
+        let key = fields[first_key].number;
+        let second_key = second_key.map(|slot| fields[slot].number);
+        let served_position = declaration.is_in_served_order().then(|| {
+            let number = field_number(fields.len() as u32);
+            fields.push(records::Field {
+                number,
+                scalar: Scalar::Unsigned,
+                nullable: false,
+                apart: None,
+            });
+            number
+        });
         let id = collection_id(app_id, &declaration.name)
             .map_err(|e| format!("collection {:?}: {e:?}", declaration.name))?;
-        Ok(Self { id, fields, key })
+        Ok(Self {
+            id,
+            fields,
+            key,
+            second_key,
+            served_position,
+        })
     }
 
-    /// The collection these parts declare, borrowed.
-    pub(crate) fn collection<'a>(
-        &'a self,
-        shape: u32,
-        primary: &'a [u32; 1],
-        order: &'a [Projection; 1],
-    ) -> Collection<'a> {
-        Collection {
+    /// The collection these parts declare, borrowing its fields and stack projections.
+    pub(crate) fn with_collection<T>(&self, shape: u32, f: impl FnOnce(Collection<'_>) -> T) -> T {
+        let len = 1 + usize::from(self.second_key.is_some());
+        let keys = [self.key, self.second_key.unwrap_or(self.key)];
+        let order = [self.served_position.unwrap_or(self.key), keys[1]].map(|field| Projection {
+            field,
+            descending: false,
+        });
+        let ordered = if self.served_position.is_some() {
+            1
+        } else {
+            len
+        };
+        f(Collection {
             id: self.id,
             holding: Holding::Windowed,
             shape,
             version: SHAPE_VERSION,
             fields: &self.fields,
-            primary,
-            order,
+            primary: &keys[..len],
+            order: &order[..ordered],
             prefix_len: 0,
-        }
+        })
     }
 }

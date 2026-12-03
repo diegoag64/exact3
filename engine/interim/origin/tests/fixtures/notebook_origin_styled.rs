@@ -22,6 +22,7 @@ fn open(envelope: &[u8], links: SelectedLinks<exact_engine_origin::OriginSource>
         platform,
         DEFAULT_VIEWPORT,
         links,
+        include!("notebook_origin.expr"),
         origin(),
     );
     drive(engine, envelope)

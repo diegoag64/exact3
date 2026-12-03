@@ -17,7 +17,7 @@ use exact_js_value::Shape;
 use exact_plan::Value;
 
 /// Containers the current engine's parser opens before it refuses a document.
-const DEPTH: usize = 127;
+const DEPTH: usize = exact_plan::collection::FIELD_POINTER_DEPTH;
 
 /// Work one decode did, counted in development builds.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -47,10 +47,10 @@ pub(crate) struct Selection<'a> {
 }
 
 pub(crate) struct Reader<'b, P> {
-    json: Tokens<core::iter::Copied<core::slice::Iter<'b, u8>>>,
+    pub(crate) json: Tokens<core::iter::Copied<core::slice::Iter<'b, u8>>>,
     limit: usize,
     lexeme: String,
-    numbers: core::marker::PhantomData<P>,
+    pub(crate) numbers: P,
     #[cfg(debug_assertions)]
     counts: Counts,
 }
@@ -60,15 +60,23 @@ type Got = Option<Value>;
 
 /// The selected value, `None` when the body is not a document, the pointer finds
 /// nothing, the type refuses what it finds, or a GraphQL reply reports errors.
-pub(crate) fn select<P: Numbers>(
+pub(crate) fn select<P: Numbers + Default>(
     body: &[u8],
     selection: &Selection<'_>,
+) -> (Option<Value>, Counts) {
+    select_with(body, selection, P::default())
+}
+
+pub(crate) fn select_with<P: Numbers>(
+    body: &[u8],
+    selection: &Selection<'_>,
+    policy: P,
 ) -> (Option<Value>, Counts) {
     let mut counts = Counts::default();
     // A root that is both projected and checked for errors is read twice.
     let twice = selection.errors && selection.pointer.first().is_none_or(|t| t == "errors");
     let result = if twice {
-        let projected = read::<P, _>(body, &mut counts, |reader| {
+        let projected = read(body, &mut counts, policy, |reader| {
             reader.document(&Selection {
                 pointer: selection.pointer,
                 shape: selection.shape,
@@ -78,14 +86,21 @@ pub(crate) fn select<P: Numbers>(
                 repeat: false,
             })
         });
-        let errors = read::<P::Errors, _>(body, &mut counts, |reader| reader.errors_only());
+        let errors = read(body, &mut counts, P::Errors::default(), |reader| {
+            reader.errors_only()
+        });
         projected.map(|value| value.filter(|_| errors == Ok(false)))
     } else {
-        read::<P, _>(body, &mut counts, |reader| reader.document(selection))
+        read(body, &mut counts, policy, |reader| {
+            reader.document(selection)
+        })
     };
     #[cfg(test)]
     let result = if selection.repeat {
-        read::<P, _>(body, &mut counts, |reader| reader.document(selection)).and(result)
+        read(body, &mut counts, policy, |reader| {
+            reader.document(selection)
+        })
+        .and(result)
     } else {
         result
     };
@@ -96,9 +111,10 @@ pub(crate) fn select<P: Numbers>(
 fn read<P: Numbers, T>(
     body: &[u8],
     counts: &mut Counts,
+    policy: P,
     f: impl FnOnce(&mut Reader<'_, P>) -> T,
 ) -> T {
-    let mut reader = Reader::new(body);
+    let mut reader = Reader::new(body, policy);
     let result = f(&mut reader);
     #[cfg(debug_assertions)]
     {
@@ -117,13 +133,13 @@ fn read<P: Numbers, T>(
 }
 
 impl<'b, P: Numbers> Reader<'b, P> {
-    fn new(body: &'b [u8]) -> Self {
+    fn new(body: &'b [u8], numbers: P) -> Self {
         let limit = body.len().saturating_add(1);
         Reader {
             json: Tokens::new(body.iter().copied(), limit),
             limit,
             lexeme: String::new(),
-            numbers: core::marker::PhantomData,
+            numbers,
             #[cfg(debug_assertions)]
             counts: Counts::default(),
         }
@@ -207,7 +223,7 @@ impl<'b, P: Numbers> Reader<'b, P> {
         depth: usize,
     ) -> Result<Got, CoreFault> {
         let Some(token) = selection.pointer.get(level) else {
-            return self.project(selection.shape, depth, selection.held);
+            return P::leaf(self, selection, depth);
         };
         self.json.space();
         match self.json.peek().ok_or(Bad)? {
@@ -229,9 +245,7 @@ impl<'b, P: Numbers> Reader<'b, P> {
             }
             b'[' => {
                 self.open(depth)?;
-                let at = (token == "0" || !token.starts_with('0'))
-                    .then(|| token.parse::<usize>().ok())
-                    .flatten();
+                let at = array_index(token);
                 let mut found = None;
                 self.elements(|reader, i| {
                     if Some(i) == at {
@@ -252,7 +266,7 @@ impl<'b, P: Numbers> Reader<'b, P> {
 
     /// The value at the cursor as `shape` selects it, as the current engine projects it;
     /// where it is identical to `held`, `held` itself.
-    fn project(
+    pub(crate) fn project(
         &mut self,
         shape: &Shape,
         depth: usize,
@@ -471,7 +485,7 @@ impl<'b, P: Numbers> Reader<'b, P> {
     }
 
     /// A value the reply built anew, counted.
-    fn built(&mut self, v: Value) -> Value {
+    pub(crate) fn built(&mut self, v: Value) -> Value {
         #[cfg(debug_assertions)]
         {
             self.counts.built += 1;
@@ -479,7 +493,7 @@ impl<'b, P: Numbers> Reader<'b, P> {
         v
     }
 
-    fn open(&mut self, depth: usize) -> Result<(), CoreFault> {
+    pub(crate) fn open(&mut self, depth: usize) -> Result<(), CoreFault> {
         if depth >= DEPTH {
             return Err(DepthBudgetExceeded);
         }
@@ -487,7 +501,7 @@ impl<'b, P: Numbers> Reader<'b, P> {
     }
 
     /// Each member of an open object; `index` names which of `names` its key is.
-    fn members(
+    pub(crate) fn members(
         &mut self,
         mut member: impl FnMut(&mut Self, Option<usize>) -> Result<(), CoreFault>,
         names: &[&str],
@@ -507,7 +521,7 @@ impl<'b, P: Numbers> Reader<'b, P> {
         }
     }
 
-    fn elements(
+    pub(crate) fn elements(
         &mut self,
         mut element: impl FnMut(&mut Self, usize) -> Result<(), CoreFault>,
     ) -> Result<(), CoreFault> {
@@ -540,7 +554,7 @@ impl<'b, P: Numbers> Reader<'b, P> {
     }
 
     /// Validate and drop one value.
-    fn skip(&mut self, depth: usize) -> Result<(), CoreFault> {
+    pub(crate) fn skip(&mut self, depth: usize) -> Result<(), CoreFault> {
         self.json.space();
         match self.json.peek().ok_or(Bad)? {
             b'"' => self.json.string(|_| Ok(())),
@@ -617,8 +631,11 @@ pub(crate) fn identical(a: &Value, b: &Value) -> bool {
     }
 }
 
+pub(super) use exact_js_value::declared::array_index;
+
 mod bound;
-pub(crate) use bound::{conforms_spelled, Converted, Numbers, Spelled};
+pub use bound::MappedFieldFailure;
+pub(crate) use bound::{conforms_spelled, select_mapped, Converted, Numbers, Spelled};
 
 #[cfg(all(test, debug_assertions))]
 mod tests;

@@ -143,7 +143,32 @@ impl<C: Send + 'static> Drop for Writer<C> {
 /// A path's directory is opened by one writer at a time: a start while another holds it,
 /// or while a dropped start's writer still closes it, is refused busy ([`Retry::Later`]).
 /// A host retries such a start on its next wake, or after a short time.
+///
+/// The envelope is read as [`CollectionPlan::decode`] reads it: an origin's or a flat served
+/// collection's. [`start_reading`] reads it with another reader.
 pub fn start<D, F, E>(
+    envelope: &[u8],
+    path: PathBuf,
+    directory: F,
+    catalog: Catalog,
+    silent: Duration,
+    wake: impl Fn() + Send + Sync + 'static,
+    open: impl FnOnce(Launched) -> Result<E, String> + 'static,
+) -> Result<Starting<E>, StartRefused>
+where
+    D: StoreDirectory,
+    F: FnOnce() -> D + Send + 'static,
+    E: Collection,
+{
+    let read = CollectionPlan::decode;
+    start_reading(read, envelope, path, directory, catalog, silent, wake, open)
+}
+
+/// [`start`], the envelope read by `read`: a development host, which loads any admitted
+/// plan, reads a served form's with [`CollectionPlan::decode_extended`].
+#[allow(clippy::too_many_arguments)]
+pub fn start_reading<D, F, E>(
+    read: fn(&[u8], Admission) -> Result<CollectionPlan, exact_plan::collection::Error>,
     envelope: &[u8],
     path: PathBuf,
     directory: F,
@@ -162,8 +187,8 @@ where
         path: path.clone(),
         why,
     };
-    let plan = CollectionPlan::decode(envelope, Admission::Open)
-        .map_err(|e| refused("", Why::Envelope(e.to_string())))?;
+    let plan =
+        read(envelope, Admission::Open).map_err(|e| refused("", Why::Envelope(e.to_string())))?;
     let name = plan.declaration().name.clone();
     let app_id = plan.plan().app_id.clone();
     if app_id.is_empty() {

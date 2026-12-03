@@ -16,7 +16,9 @@ use crate::*;
 use exact_collection_door::{CollectionKind, Collections};
 use exact_engine_api::{Engine, Reply, Verdict, Work};
 use exact_engine_interim::Links;
-use exact_engine_origin::{descriptor, Capability, Collecting, CollectionCapability, Origin};
+use exact_engine_origin::{
+    descriptor, Capability, Collecting, CollectionCapability, CollectionLinks, Origin,
+};
 use exact_plan::collection::{Admission, CollectionPlan};
 use exact_plan::Value as PlanValue;
 use exact_runner::runner::Draws;
@@ -75,6 +77,18 @@ pub(super) fn launch_held(dir: &Dir, path: &Path, door: Door, source: &str) -> S
     try_launch_held(dir, path, door, source).unwrap()
 }
 
+/// [`launch_source`] of an app whose collection needs the entries `collection` selects.
+pub(super) fn launch_selected(
+    dir: &Dir,
+    path: &Path,
+    source: &str,
+    collection: CollectionLinks,
+) -> Served {
+    let mut served = try_launch_with(dir, path, Door::Posts, source, collection).unwrap();
+    served.serve();
+    served
+}
+
 /// [`launch_held`], or why the writer's launch was refused.
 pub(super) fn try_launch_held(
     dir: &Dir,
@@ -82,8 +96,18 @@ pub(super) fn try_launch_held(
     door: Door,
     source: &str,
 ) -> Result<Served, Refused> {
+    try_launch_with(dir, path, door, source, CollectionLinks::FLAT)
+}
+
+fn try_launch_with(
+    dir: &Dir,
+    path: &Path,
+    door: Door,
+    source: &str,
+    collection: CollectionLinks,
+) -> Result<Served, Refused> {
     let bytes = envelope(source);
-    let opened = CollectionPlan::decode(&bytes, Admission::Open).unwrap();
+    let opened = CollectionPlan::decode_extended(&bytes, Admission::Open).unwrap();
     let schema = Box::leak(Box::new(descriptor(&opened, APP_ID).unwrap()));
     let partition = Partition {
         schema,
@@ -96,8 +120,17 @@ pub(super) fn try_launch_held(
         epoch: writer.epoch(),
         draws: Draws::Live(Box::new(|| [1; 16])),
     };
-    let mut engine =
-        Collecting::new(&bytes, 7, Box::new(Fixed), VIEWPORT, Links::ALL, origin).unwrap();
+    let links = Links::ALL.into();
+    let mut engine = Collecting::new_selected(
+        &bytes,
+        7,
+        Box::new(Fixed),
+        VIEWPORT,
+        links,
+        collection,
+        origin,
+    )
+    .unwrap();
     engine.open("/").unwrap();
     present(&mut engine);
     Ok(Served {
@@ -370,4 +403,114 @@ fn the_largest_reply_one_commit_holds() {
         "{failure}"
     );
     assert_eq!(shown, 1, "the rows shown before it stay");
+}
+
+#[test]
+fn composite_key_nested_pointers_and_served_order_commit_and_keep_prior_rows_on_refusal() {
+    let base = |order: &str| {
+        format!(
+            r#"shape Issue
+  org: string
+  id: number
+  author: string
+  tag: option<string>
+source issues() as shape Issue[]
+  url "https://issues.example/feed"
+  pointer "/data/0/items"
+collection items: Issue key (org, id) from issues()
+  {order}
+  author from "/author/name"
+  tag from "/labels/0"
+component Issues
+  view
+    column
+      list virtualized=true height=384 estimated-item-height=48 testId="items"
+        for item in items
+          row height=48 testId=`row-${{item.org}}-${{item.id}}`
+            text item.author
+"#
+        )
+    };
+    let rows_of = |served: &Served| -> Vec<(String, f64, String, Option<String>)> {
+        let runner = served.engine.runner().expect("open");
+        let Some(PlanValue::List(rows)) = runner.slot("items") else {
+            panic!("window list");
+        };
+        rows.iter()
+            .map(|row| match row {
+                PlanValue::Record(f) => {
+                    assert_eq!(
+                        f.len(),
+                        4,
+                        "no hidden served-position field in presented row"
+                    );
+                    let tag = match &f[3] {
+                        PlanValue::Option(Some(v)) => Some(v.as_str().unwrap().to_owned()),
+                        PlanValue::Option(None) => None,
+                        other => panic!("option<string>: {other:?}"),
+                    };
+                    (
+                        f[0].as_str().unwrap().to_owned(),
+                        f[1].as_number().unwrap(),
+                        f[2].as_str().unwrap().to_owned(),
+                        tag,
+                    )
+                }
+                _ => panic!("record"),
+            })
+            .collect()
+    };
+    let body = br#"{"data":[{"items":[{"org":"b","id":2,"author":{"name":"author-4"},"labels":["p0"]},{"org":"a","id":2,"author":{"name":"author-3"},"labels":[]},{"org":"a","id":1,"author":{"name":"author-1"},"labels":["bug"]}]}]}"#;
+
+    // 1. Composite ascending order `(org, id)` commits in 1 strict batch and orders by (org, id).
+    let (dir, (_root, path)) = (Dir::default(), directory());
+    let src_asc = base("order (org, id)");
+    let composite = CollectionLinks::FLAT
+        .with_mapped_fields()
+        .with_composite_window();
+    let mut asc = launch_selected(&dir, &path, &src_asc, composite);
+    let before = dir.counts();
+    assert_eq!(asc.answer(body), Verdict::Accepted);
+    assert_eq!((dir.counts() - before).strict, 1);
+    assert_eq!(
+        rows_of(&asc),
+        vec![
+            ("a".into(), 1.0, "author-1".into(), Some("bug".into())),
+            ("a".into(), 2.0, "author-3".into(), None),
+            ("b".into(), 2.0, "author-4".into(), Some("p0".into())),
+        ]
+    );
+
+    // 2. `order served` preserves exact reply order through real store + relaunch.
+    let (dir, (_root, path)) = (Dir::default(), directory());
+    let src_served = base("order served");
+    let in_order = CollectionLinks::FLAT
+        .with_mapped_fields()
+        .with_served_order();
+    let mut srv = launch_selected(&dir, &path, &src_served, in_order);
+    let before = dir.counts();
+    assert_eq!(srv.answer(body), Verdict::Accepted);
+    assert_eq!((dir.counts() - before).strict, 1);
+    let expected_served = vec![
+        ("b".into(), 2.0, "author-4".into(), Some("p0".into())),
+        ("a".into(), 2.0, "author-3".into(), None),
+        ("a".into(), 1.0, "author-1".into(), Some("bug".into())),
+    ];
+    assert_eq!(rows_of(&srv), expected_served);
+    drop(srv);
+
+    // 3. Relaunch sees the stored served-order rows; refused replies (duplicate composite key
+    //    or 2^53+1 integer) commit 0 strict batches and leave stored rows unchanged.
+    for refused_body in [
+        br#"{"data":[{"items":[{"org":"x","id":1,"author":{"name":"author-new"}},{"org":"x","id":1,"author":{"name":"author-duplicate"}}]}]}"#.as_slice(),
+        br#"{"data":[{"items":[{"org":"x","id":9007199254740993,"author":{"name":"author-inexact"}}]}]}"#.as_slice(),
+    ] {
+        let mut again = launch_selected(&dir, &path, &src_served, in_order);
+        assert_eq!(rows_of(&again), expected_served);
+        let before = dir.counts();
+        again.answer(refused_body);
+        assert_eq!((dir.counts() - before).strict, 0);
+        assert_eq!(rows_of(&again), expected_served);
+        assert!(again.failure().is_some());
+    }
 }

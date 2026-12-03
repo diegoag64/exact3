@@ -55,7 +55,7 @@ const LEXEMES: [(&str, Option<f64>); 13] = [
 ];
 
 /// What `P` hands over for each lexeme of the table that is not the lexeme itself.
-fn spelled_wrong<P: Numbers>() -> Vec<String> {
+fn spelled_wrong<P: Numbers + Default>() -> Vec<String> {
     let shape = Shape::Record(vec![("n".into(), Shape::Number)]);
     let selection = Selection {
         pointer: &[],
@@ -94,6 +94,7 @@ fn a_selected_number_is_handed_over_as_its_lexeme_byte_for_byte() {
 }
 
 /// The seed: a policy that converts the lexeme to `f64` and formats it back.
+#[derive(Clone, Copy, Default)]
 struct Reformatted;
 
 impl Numbers for Reformatted {
@@ -342,9 +343,11 @@ fn a_selected_number_is_scanned_once_and_never_converted() {
 }
 
 /// A seed for the GraphQL path: [`Spelled`] whose errors pass converts every number.
+#[derive(Clone, Copy, Default)]
 struct ConvertedAgain;
 
 /// A seed for the GraphQL path: [`Spelled`] that only scans an ignored number.
+#[derive(Clone, Copy, Default)]
 struct Lenient;
 
 fn lexeme_of<P: Numbers>(reader: &mut Reader<'_, P>, shape: &Shape) -> Result<Got, CoreFault> {
@@ -373,7 +376,7 @@ impl Numbers for Lenient {
 }
 
 /// Which of the GraphQL path's cases `P` gets wrong, read with the selector directly.
-fn graphql_wrong<P: Numbers>() -> Vec<&'static str> {
+fn graphql_wrong<P: Numbers + Default>() -> Vec<&'static str> {
     let one = Shape::Record(vec![("n".into(), Shape::Number)]);
     let twice = |pointer: &[String], shape: &Shape, body: &str| {
         let selection = Selection {
@@ -472,4 +475,128 @@ fn a_bound_reply_is_refused_where_its_type_refuses_a_value() {
     assert!(crate::selected::<Spelled>(&plan, row, ty, other, None)
         .0
         .is_some());
+}
+
+#[test]
+fn mapped_field_pointers_extract_nested_objects_and_arrays_in_one_pass() {
+    let plan = source(
+        "shape Item\n  id: number\n  author: string\n  firstLabel: option<string>\n  score: option<number>\n",
+        "Item[]",
+        "/data/0/items",
+    );
+    let (row, ty) = (&plan.fetches[0], plan.resources[0].ty);
+    let ptrs: Vec<String> = ["", "/author/name", "/labels/0", "/metrics/a~1b~0c"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let body = br#"{"data":[{"items":[{"id":1,"author":{"name":"author-1","ignored":1},"labels":["bug","p1"],"metrics":{"a/b~c":9007199254740993}},{"id":2,"author":{"name":"author-overwritten"},"author":{"name":"author-2"},"labels":[],"metrics":null}]}]}"#;
+    let (value, counts) = crate::decode_bound_mapped(&plan, row, ty, &ptrs, body);
+    assert_eq!(counts.bytes, body.len() as u64);
+    assert_eq!(counts.converted, 1); // only ignored:1 converted, selected numbers stay lexemes
+    let Some(Ok(Value::List(rows))) = value else {
+        panic!("expected list: {value:?}");
+    };
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows[0],
+        Value::record(vec![
+            Value::str("1"),
+            Value::str("author-1"),
+            Value::some(Value::str("bug")),
+            Value::some(Value::str("9007199254740993")),
+        ])
+    );
+    assert_eq!(
+        rows[1],
+        Value::record(vec![
+            Value::str("2"),
+            Value::str("author-2"),
+            Value::NONE,
+            Value::NONE,
+        ])
+    );
+    // Duplicate key clears prior nested values so nothing leaks from the overwritten object.
+    let cleared =
+        br#"{"data":[{"items":[{"id":3,"author":{"name":"author-overwritten"},"author":{}}]}]}"#;
+    assert_eq!(
+        crate::decode_bound_mapped(&plan, row, ty, &ptrs, cleared)
+            .0
+            .unwrap()
+            .unwrap_err()
+            .actual,
+        "missing"
+    );
+    // Wrong type at leaf refuses the reply even when the field is optional.
+    let bad_leaf = br#"{"data":[{"items":[{"id":4,"author":{"name":"author-1"},"labels":[42]}]}]}"#;
+    assert_eq!(
+        crate::decode_bound_mapped(&plan, row, ty, &ptrs, bad_leaf)
+            .0
+            .unwrap()
+            .unwrap_err()
+            .actual,
+        "number"
+    );
+    // W10 single-pass count law vs repeat seed.
+    let shape = Shape::from_plan(&plan, ty).unwrap();
+    let pointer = vec!["data".into(), "0".into(), "items".into()];
+    let (_, once) = select_mapped(
+        body,
+        &Selection {
+            pointer: &pointer,
+            shape: &shape,
+            errors: false,
+            held: None,
+            repeat: false,
+        },
+        &ptrs,
+    );
+    let (_, twice) = select_mapped(
+        body,
+        &Selection {
+            pointer: &pointer,
+            shape: &shape,
+            errors: false,
+            held: None,
+            repeat: true,
+        },
+        &ptrs,
+    );
+    assert_eq!(once.bytes, body.len() as u64);
+    assert_eq!(twice.bytes, 2 * body.len() as u64);
+}
+
+#[test]
+fn mapped_decoder_checks_pointer_depth_before_reading_an_empty_reply() {
+    let plan = source("shape Item\n  title: string\n", "Item[]", "");
+    let (row, ty) = (&plan.fetches[0], plan.resources[0].ty);
+    let decode = |path| crate::decode_bound_mapped(&plan, row, ty, &[path], b"[]");
+    assert!(decode("/x".repeat(127)).0.is_some());
+    let (value, counts) = decode("/x".repeat(128));
+    assert!(value.is_none());
+    assert_eq!(counts.bytes, 0);
+}
+
+#[test]
+fn mapped_array_tokens_are_unsigned_ascii_without_leading_zeroes() {
+    let plan = source("shape Item\n  title: string\n", "Item[]", "");
+    let (row, ty) = (&plan.fetches[0], plan.resources[0].ty);
+    let decode = |path: &str, body: &[u8]| {
+        crate::decode_bound_mapped(&plan, row, ty, &[path.into()], body)
+            .0
+            .and_then(Result::ok)
+    };
+    let array = br#"[{"labels":["first","second"]}]"#;
+    let second = Some(Value::list(vec![Value::record(vec![Value::str("second")])]));
+    assert_eq!(decode("/labels/1", array), second);
+    for token in ["+1", "-1", "01", "１", "-", ""] {
+        assert_eq!(
+            decode(&format!("/labels/{token}"), array),
+            None,
+            "{token:?}"
+        );
+    }
+    assert_eq!(
+        decode("/labels/+1", br#"[{"labels":{"+1":"second"}}]"#),
+        second
+    );
 }

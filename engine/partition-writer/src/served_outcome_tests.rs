@@ -139,8 +139,18 @@ fn a_failed_first_window_is_read_again_and_pending_holds_until_the_reply() {
 
 /// A writer over the fixture's catalog, with `seed`.
 pub(super) fn writer(dir: &Dir, path: &std::path::Path, seed: Seed) -> Writer<'static, Dir, u32> {
-    let bytes = envelope(PRODUCTS);
-    let opened = CollectionPlan::decode(&bytes, Admission::Open).unwrap();
+    writer_of(dir, path, PRODUCTS, seed)
+}
+
+/// A writer over the catalog of the app `source`, with `seed`.
+fn writer_of(
+    dir: &Dir,
+    path: &std::path::Path,
+    source: &str,
+    seed: Seed,
+) -> Writer<'static, Dir, u32> {
+    let bytes = envelope(source);
+    let opened = CollectionPlan::decode_extended(&bytes, Admission::Open).unwrap();
     let schema = Box::leak(Box::new(
         exact_engine_origin::descriptor(&opened, "dev.exact.products").unwrap(),
     ));
@@ -370,4 +380,78 @@ fn a_stored_key_past_two_to_the_fifty_three_is_refused_at_open() {
         assert_eq!(served.failure(), None);
         assert!(!pending(&served));
     }
+}
+
+/// The fixture in served order.
+fn served_order() -> String {
+    assert_eq!(PRODUCTS.matches("  order (id)\n").count(), 1);
+    PRODUCTS.replace("  order (id)\n", "  order served\n")
+}
+
+/// A replace posted to the writer of a collection in served order, its two rows' keys
+/// distinct and their positions tied, over two rows a reply stored: refused as the store
+/// refuses a page that repeats a key, before it commits, with the source's head and the
+/// stored window as they were, which a later session shows.
+fn tied_replace(seed: Seed) -> Result<(), String> {
+    use exact_collection_api::{Cut, Refusal, Value};
+    let source = served_order();
+    let (dir, (_root, path)) = (Dir::default(), directory());
+    let in_order = exact_engine_origin::CollectionLinks::FLAT.with_served_order();
+    let mut first = launch_selected(&dir, &path, &source, in_order);
+    first.answer(&reply(2));
+    let shown = first.shown();
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    drop(first);
+    let mut w = writer_of(&dir, &path, &source, seed);
+    w.served.as_mut().expect("served").seed = seed;
+    run(&mut w, open_as("items"));
+    let read = || CollectionOp::Read {
+        from: Cut::Low,
+        limit: 16,
+    };
+    let CollectionReply::Read(Ok(before)) = run(&mut w, read()) else {
+        panic!("the stored window is read");
+    };
+    let mut rows: Vec<_> = before.rows.iter().map(|at| at.row.clone()).collect();
+    assert_eq!(rows.len(), 2);
+    for row in &mut rows {
+        *row.fields.last_mut().expect("a position") = Value::Unsigned(0);
+    }
+    let strict = dir.counts().strict;
+    let replaced = run(&mut w, CollectionOp::Replace { rows });
+    let read_after = run(&mut w, read());
+    drop(w);
+    let again = launch_selected(&dir, &path, &source, in_order);
+    let refused = ReplaceRefusal::Store(Refusal::WrongPage);
+    if replaced != CollectionReply::Replaced(Err(refused)) {
+        return Err(format!(
+            "a tied replace was answered {replaced:?}; a later session shows {:?}, failure {:?}",
+            again.shown(),
+            again.failure()
+        ));
+    }
+    assert_eq!(dir.counts().strict, strict, "nothing committed");
+    assert_eq!(
+        read_after,
+        CollectionReply::Read(Ok(before)),
+        "head and rows"
+    );
+    assert_eq!(again.shown(), shown);
+    Ok(())
+}
+
+#[test]
+fn a_served_order_replace_whose_positions_tie_is_refused_before_it_commits() {
+    tied_replace(Seed::None).unwrap();
+}
+
+/// Seed: the writer commits the tied rows; the stored window is gone, and a later session
+/// shows none of its rows.
+#[test]
+fn seeded_a_tied_replace_that_commits_fails_the_check() {
+    let refused = tied_replace(Seed::TiedPositions).unwrap_err();
+    assert!(
+        refused.contains("answered Replaced(Ok") && refused.contains("a later session shows [],"),
+        "{refused}"
+    );
 }

@@ -12,8 +12,8 @@
 use crate::{Engine, SlotKind};
 use exact_collection_api::origin::{collection_id, StoreWhy};
 use exact_collection_api::{
-    Anchor, ApplyReply, Batch, CollectionId, Cut, Delta, DeltaEdit, Demand, Descriptor, Durability,
-    Page, Refusal, Row, SourceId, SourceState, Span,
+    Anchor, ApplyReply, Batch, Collection, CollectionId, Cut, Delta, DeltaEdit, Demand, Descriptor,
+    Durability, Page, Refusal, Row, SourceId, SourceState, Span, Value,
 };
 use exact_collection_door::{
     CollectionOp, CollectionReply, OriginHead, OriginRefusal, OriginWindow, ReplaceRefusal,
@@ -25,6 +25,9 @@ use exact_store_api::Store;
 pub(crate) struct Served {
     pub(crate) source: SourceId,
     pub(crate) collection: CollectionId,
+    /// The place of the reply-position field of a collection in served order: its order is
+    /// that one field, outside its key.
+    pub(crate) ranked: Option<usize>,
 }
 
 /// A served partition: its source, the grant of the next replace attempt, and the
@@ -200,6 +203,14 @@ impl Part {
         if !admitted {
             return Unit::Done(Err(ReplaceRefusal::NotOpened));
         }
+        #[cfg(test)]
+        let unchecked = self.seed == crate::tests::Seed::TiedPositions;
+        #[cfg(not(test))]
+        let unchecked = false;
+        // Refused before the head is read, as the store refuses a page that repeats a key.
+        if !unchecked && !self.served.ranks(rows) {
+            return Unit::Done(Err(ReplaceRefusal::Store(Refusal::WrongPage)));
+        }
         let head = match self.served.head(engine) {
             Ok(head) => head.seq,
             #[cfg(test)]
@@ -271,9 +282,28 @@ impl Served {
             .sources
             .iter()
             .find(|source| source.collections.contains(&collection))?;
+        let ranked = schema.collection(collection).ok().and_then(ranked);
         Some(Self {
             source: source.id,
             collection,
+            ranked,
+        })
+    }
+
+    /// Whether `rows` may be the whole of a collection in served order: their positions
+    /// strictly increase in the order given, as a reply's places do and as the stored
+    /// window's check reads them back. A collection ordered by its key takes any rows the
+    /// store takes.
+    fn ranks(self, rows: &[Row]) -> bool {
+        let Some(slot) = self.ranked else {
+            return true;
+        };
+        let mut last = None;
+        rows.iter().all(|row| match row.fields.get(slot) {
+            Some(Value::Unsigned(position)) => last
+                .replace(*position)
+                .is_none_or(|prior| prior < *position),
+            _ => false,
         })
     }
 
@@ -368,6 +398,17 @@ impl Served {
             ApplyReply::Repeated(_) => Err(Refusal::StatePrecondition),
             ApplyReply::Refused(why) => Err(why),
         }
+    }
+}
+
+/// The place of the field a served collection is ordered by when that one field is outside
+/// its key: the reply position of a collection in served order.
+fn ranked(collection: &Collection<'_>) -> Option<usize> {
+    match collection.order {
+        [only] if !collection.primary.contains(&only.field) => {
+            (collection.fields.iter()).position(|field| field.number == only.field)
+        }
+        _ => None,
     }
 }
 

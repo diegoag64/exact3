@@ -260,3 +260,156 @@ fn a_source_with_a_kept_secret_is_refused_at_admission() {
     );
     assert!(refused.contains("secret"), "{refused}");
 }
+
+const NESTED_COMPOSITE: &str = r#"shape Issue
+  org: string
+  id: number
+  author: string
+  firstLabel: option<string>
+  score: option<number>
+source issues() as shape Issue[]
+  url "https://issues.example/feed"
+  pointer "/data/0/items"
+collection items: Issue key (org, id) from issues()
+  order served
+  author from "/author/name"
+  firstLabel from "/labels/0"
+  score from "/metrics/score"
+component Issues
+  view
+    column
+      list virtualized=true height=384 estimated-item-height=48 testId="items"
+        for item in items
+          row height=48 testId=`row-${item.org}-${item.id}`
+            text item.author
+"#;
+
+fn nested_reply(n: usize) -> (Vec<u8>, u64) {
+    let rows: Vec<String> = (0..n)
+        .map(|i| {
+            let id = n - i;
+            let org = if i % 2 == 0 { "beta" } else { "alpha" };
+            let labels = match i % 2 {
+                0 => format!(r#"["tag-{i}","extra"]"#),
+                _ => "[]".into(),
+            };
+            let score = match i % 3 {
+                0 => format!(r#"{{"score":{}}}"#, i * 5),
+                _ => "null".into(),
+            };
+            format!(
+                r#"{{"org":"{org}","id":{id},"author":{{"name":"Author {i}"}},"labels":{labels},"metrics":{score}}}"#
+            )
+        })
+        .collect();
+    let numbers = (n + n.div_ceil(3)) as u64;
+    (
+        format!(r#"{{"data":[{{"items":[{}]}}]}}"#, rows.join(",")).into_bytes(),
+        numbers,
+    )
+}
+
+fn extended_law(seed: Seed, n: usize) -> Result<ServedCounts, String> {
+    let (_dir, mut engine) = opened(NESTED_COMPOSITE, seed)?;
+    let [work] = <[_; 1]>::try_from(engine.take_work()).expect("one request");
+    let (body, numbers) = nested_reply(n);
+    let started = Instant::now();
+    let verdict = engine.deliver(&work.capability, ok(&body));
+    let replaces: Vec<_> = (engine.take_collection_work().into_iter())
+        .filter_map(|work| match work.op {
+            CollectionOp::Replace { rows } => Some(rows),
+            _ => None,
+        })
+        .collect();
+    let elapsed = started.elapsed();
+    let counts = engine.served_counts().expect("served");
+    println!("extended n={n} bytes={} {counts:?} {elapsed:?}", body.len());
+    let expected = ServedCounts {
+        requests: 1,
+        bytes: body.len() as u64,
+        numbers,
+        reread: 0,
+        converted: n,
+        replaces: 1,
+        replaced_rows: n,
+    };
+    if verdict != Verdict::Accepted || counts != expected {
+        return Err(format!("{verdict:?}: {counts:?}, not {expected:?}"));
+    }
+    let [rows] = <[_; 1]>::try_from(replaces).map_err(|r| format!("{} replaces", r.len()))?;
+    for (i, row) in rows.iter().enumerate() {
+        let org = if i % 2 == 0 { "beta" } else { "alpha" };
+        let wanted = vec![
+            records::Value::Text(org.into()),
+            records::Value::Signed((n - i) as i64),
+            records::Value::Text(format!("Author {i}")),
+            match i % 2 {
+                0 => records::Value::Text(format!("tag-{i}")),
+                _ => records::Value::Null,
+            },
+            match i % 3 {
+                0 => records::Value::Number((i * 5) as f64),
+                _ => records::Value::Null,
+            },
+            records::Value::Unsigned(i as u64),
+        ];
+        if row.fields != wanted {
+            return Err(format!("row {i}: {:?} != {wanted:?}", row.fields));
+        }
+    }
+    Ok(counts)
+}
+
+#[test]
+fn nested_composite_served_order_law_holds_at_32_256_2048() {
+    for n in [32, 256, 2048] {
+        assert_eq!(extended_law(Seed::None, n).map(|c| c.converted), Ok(n));
+    }
+    assert!(extended_law(Seed::ConvertTwice, 32).is_err_and(|e| e.contains("converted")));
+    assert!(extended_law(Seed::ReplacePerRow, 32).is_err_and(|e| e.contains("replaces")));
+}
+
+fn duplicate_composite_check(seed: Seed) -> Result<(), String> {
+    let (_dir, mut engine) = opened(NESTED_COMPOSITE, seed)?;
+    let [work] = <[_; 1]>::try_from(engine.take_work()).expect("one request");
+    let body = br#"{"data":[{"items":[{"org":"a","id":1,"author":{"name":"author-1"}},{"org":"a","id":2,"author":{"name":"author-2"}},{"org":"a","id":1,"author":{"name":"author-duplicate"}}]}]}"#;
+    let verdict = engine.deliver(&work.capability, ok(body));
+    let replaces = (engine.take_collection_work().into_iter())
+        .filter(|w| matches!(w.op, CollectionOp::Replace { .. }))
+        .count();
+    let counts = engine.served_counts().unwrap();
+    let journal: Vec<_> = engine.runner().unwrap().journal().collect();
+    let refused = journal
+        .iter()
+        .any(|line| line.contains("collection source refused"));
+    match (verdict, replaces, counts.converted, refused) {
+        (Verdict::Accepted, 0, 0, true) => Ok(()),
+        other => Err(format!("{other:?}")),
+    }
+}
+
+#[test]
+fn duplicate_composite_key_refuses_whole_reply_and_seed_fails_check() {
+    assert_eq!(duplicate_composite_check(Seed::None), Ok(()));
+    let seeded = duplicate_composite_check(Seed::SkipDuplicateCompositeKey).unwrap_err();
+    assert!(seeded.contains("Accepted, 1, 3, false"), "{seeded}");
+}
+
+impl super::served::Served {
+    pub(super) fn convert_each_row(&mut self, value: &Value) -> Result<Vec<Row>, PortRefusal> {
+        let Value::List(items) = value else {
+            return Ok(Vec::new());
+        };
+        let mut rows = Vec::with_capacity(items.len());
+        for item in items.iter() {
+            let single = Value::list(vec![item.clone()]);
+            rows.extend(
+                self.convert
+                    .convert(super::served::Decoded(&single, self.seed))
+                    .map_err(|why| self.convert_refusal(why))?,
+            );
+        }
+        self.counts.converted += rows.len();
+        Ok(rows)
+    }
+}

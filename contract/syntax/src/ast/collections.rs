@@ -9,6 +9,42 @@ pub(crate) struct CollectionSyntax {
     pub(crate) reads: Vec<Span>,
 }
 
+/// The call the parser writes for the repeat key of a window over a two-field key, its
+/// arguments the two fields: a name no app can declare, lowered by
+/// `exact_plan::collection::composite_key`.
+pub const COMPOSITE_KEY: &str = "composite key";
+
+// Keep the census's rows tied to the enum the parser admits and the declaration reports.
+macro_rules! served_forms {
+    ($($(#[$doc:meta])* $form:ident = $word:literal, $example:literal;)*) => {
+        /// A served collection form beyond a one-field key in key order (LLP 1198.001): the
+        /// admission rows whose words the parser reads and whose examples the census parses.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum ServedForm { $($(#[$doc])* $form),* }
+        impl ServedForm {
+            /// Every row, in declaration order.
+            pub const ALL: &[Self] = &[$(Self::$form),*];
+            /// The word that admits the form where the parser reads it.
+            pub const fn word(self) -> &'static str {
+                match self { $(Self::$form => $word),* }
+            }
+            /// A declaration that uses this form and no other.
+            pub const fn example(self) -> &'static str {
+                match self { $(Self::$form => $example),* }
+            }
+        }
+    };
+}
+
+served_forms! {
+    /// `key (a, b)`: a two-field key, opened after `key`.
+    CompositeKey = "(", "collection items: Item key (id, tag) from get()\n  order (id, tag)\n";
+    /// `order served`: the rows in the order the reply holds them.
+    ServedOrder = "served", "collection items: Item key id from get()\n  order served\n";
+    /// `<field> from "<pointer>"`: a field read at a JSON Pointer inside its row.
+    MappedField = "from", "collection items: Item key id from get()\n  order (id)\n  name from \"/meta/name\"\n";
+}
+
 /// `from <source>(…)`: the declared source whose one reply holds a served collection's rows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ServedFrom {
@@ -18,6 +54,19 @@ pub struct ServedFrom {
     pub span: Span,
     /// The call's arguments; a served collection's source takes none in this slice.
     pub arguments: Vec<super::Expr>,
+}
+
+/// `<field> from "<pointer>"`: a served collection field read at a JSON Pointer inside its row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CollectionFieldPath {
+    /// The declared shape field name.
+    pub field: String,
+    /// The authored field name's range.
+    pub field_span: Span,
+    /// The authored RFC 6901 JSON Pointer inside each row.
+    pub pointer: String,
+    /// The authored pointer literal's range.
+    pub pointer_span: Span,
 }
 
 /// One collection and its single order (LLP 1172.026.006): its rows are the origin's, or a
@@ -30,10 +79,16 @@ pub struct CollectionDecl {
     pub shape: String,
     /// The authored shape name.
     pub shape_span: Span,
-    /// The field holding each row's key: a string, or for a served collection a number.
+    /// The first (or sole) field holding each row's key: a string, or for a served collection a number.
     pub key: String,
-    /// The field in the single order.
+    /// The `key` keyword's range.
+    pub key_kw_span: Span,
+    /// Optional second key field for a served collection's two-field composite key.
+    pub second_key: Option<(String, Span)>,
+    /// The first field in the key order, or empty for `order served`.
     pub order: String,
+    /// Whether the collection keeps the order the server served (`order served`).
+    pub order_served: bool,
     /// The order keyword.
     pub order_span: Span,
     /// The declaration keyword.
@@ -42,8 +97,39 @@ pub struct CollectionDecl {
     pub origin_span: Span,
     /// A served collection's source; none for an origin collection.
     pub served: Option<ServedFrom>,
-    /// The authored key field.
+    /// The authored first key field.
     pub key_span: Span,
+    /// Per-field JSON Pointer mappings declared inside a served collection block.
+    pub field_paths: Vec<CollectionFieldPath>,
+}
+
+impl CollectionDecl {
+    /// The served forms the declaration uses. Every field and every row is named, so a field
+    /// added for a new form is classified here, as a row, before the crate compiles.
+    pub fn forms(&self) -> Vec<ServedForm> {
+        let Self {
+            name: _,
+            shape: _,
+            shape_span: _,
+            key: _,
+            key_kw_span: _,
+            second_key,
+            order: _,
+            order_served,
+            order_span: _,
+            span: _,
+            origin_span: _,
+            served: _,
+            key_span: _,
+            field_paths,
+        } = self;
+        let uses = |form: &ServedForm| match form {
+            ServedForm::CompositeKey => second_key.is_some(),
+            ServedForm::ServedOrder => *order_served,
+            ServedForm::MappedField => !field_paths.is_empty(),
+        };
+        ServedForm::ALL.iter().copied().filter(uses).collect()
+    }
 }
 
 /// The point operation requested by a collection write.

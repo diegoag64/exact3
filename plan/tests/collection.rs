@@ -4,13 +4,21 @@ use exact_plan::{
     bytes::{Reader, Writer},
     collection::{
         Admission, CollectionPlan, Declaration, Error, Operation, Refusal, ServedPart, WriteSite,
-        DIGEST, KEY_ASCENDING, MAGIC, ORIGIN, ROW_FIELDS, SERVED, SERVED_DIGEST,
+        DIGEST, KEY_ASCENDING, MAGIC, ORIGIN, ROW_FIELDS, SERVED, SERVED_DIGEST, SERVED_ORDER,
     },
     ActionsId, ArmsId, BindingKind, BindingsRow, Code, FetchesId, FieldsId, FieldsRange, FieldsRow,
     ListMaximaRow, Opcode, Plan, PlanError, RegionKind, RegionsId, SlotsId, StrId, TypeKind,
     TypesId, TypesRow, Value,
 };
 use std::num::NonZeroU32;
+
+fn simple_served(source: FetchesId) -> ServedPart {
+    ServedPart {
+        source,
+        second_key: None,
+        field_pointers: Vec::new(),
+    }
+}
 
 fn notes(maxima: bool) -> (Plan, Declaration) {
     notes_with(maxima, false)
@@ -150,9 +158,7 @@ fn notes_with(maxima: bool, served: bool) -> (Plan, Declaration) {
             failure: collection_failure,
             sites: if served { vec![] } else { sites.into() },
             entities: vec![String::new(); 2],
-            served: served.then_some(ServedPart {
-                source: FetchesId(0),
-            }),
+            served: served.then_some(simple_served(FetchesId(0))),
         },
     )
 }
@@ -209,8 +215,20 @@ fn declaration_block(declarations: &[Declaration]) -> Vec<u8> {
         for entity in entities {
             w.string(entity);
         }
-        if let Some(ServedPart { source }) = served {
+        if let Some(ServedPart {
+            source,
+            second_key,
+            field_pointers,
+        }) = served
+        {
             w.u32(source.0);
+            if second_key.is_some() || !field_pointers.is_empty() || order == &[SERVED_ORDER] {
+                w.u32(second_key.map_or(u32::MAX, |id| id.0));
+                w.u32(field_pointers.len().try_into().unwrap());
+                for ptr in field_pointers {
+                    w.string(ptr);
+                }
+            }
         }
     }
     w.into_vec()
@@ -1321,7 +1339,7 @@ fn a_served_declaration_names_its_source_and_has_no_writes() {
     let encode = |decl: &Declaration| CollectionPlan::encode(&plan, std::slice::from_ref(decl));
     let mut written = notes(false).1;
     written.authority = SERVED;
-    written.served = decl.served;
+    written.served = decl.served.clone();
     assert_eq!(encode(&written), Err(named(Refusal::Authority)));
     let mut sourceless = decl.clone();
     sourceless.served = None;
@@ -1330,9 +1348,7 @@ fn a_served_declaration_names_its_source_and_has_no_writes() {
     origin_with_source.authority = ORIGIN;
     assert_eq!(encode(&origin_with_source), Err(named(Refusal::Authority)));
     let mut missing = decl.clone();
-    missing.served = Some(ServedPart {
-        source: FetchesId(2),
-    });
+    missing.served = Some(simple_served(FetchesId(2)));
     assert_eq!(encode(&missing), Err(named(Refusal::Source)));
 }
 
@@ -1342,9 +1358,7 @@ fn a_served_declaration_names_its_source_and_has_no_writes() {
 fn a_served_source_of_another_type_is_refused() {
     let (plan, decl) = notes_with(false, true);
     let mut other = decl.clone();
-    other.served = Some(ServedPart {
-        source: FetchesId(1),
-    });
+    other.served = Some(simple_served(FetchesId(1)));
     let encode = |decl: &Declaration| CollectionPlan::encode(&plan, std::slice::from_ref(decl));
     assert_eq!(encode(&other).map(|_| ()), Err(named(Refusal::Source)));
     // The valid envelope's guarded body, beside a block naming the other source.

@@ -30,5 +30,10 @@
   "served": 2,
   "served_part": [
     { "name": "source", "codec": "idx:fetches" }
+  ],
+  "served_extended_order": 1,
+  "served_extended_part": [
+    { "name": "second_key", "codec": "opt:fields" },
+    { "name": "field_pointers", "codec": "strings32" }
   ]
 }
