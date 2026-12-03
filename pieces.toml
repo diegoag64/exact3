@@ -4266,3 +4266,13 @@ ceiling = 180
 grow = [
   [163, "Fresh per-invocation scratch handling, foreign --work refusal, atomic staging and publish, full recorded-digest validation, Bash 3.2 array safety, and quoted prefix-map paths."],
 ]
+
+[[piece]]
+path = "js/ts-build"
+check = "cargo test -p exact-js-ts-build"
+seeded = "cargo test -p exact-js-ts-build seeded_"
+interface = "js/ts-build/src/lib.rs"
+# Native TypeScript type-checking, bundling, and origin-aware admission (LLP 1207 D3).
+# The ceiling holds the one staged source snapshot, source-map validation and diagnostics at authored locations.
+ceiling = 960
+grow = []

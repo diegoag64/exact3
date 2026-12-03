@@ -174,9 +174,9 @@ fn the_file_opens_with_what_app_ts_writes_one_line_each() {
     let declaration = contract::typescript(&contract::compile(CONTRACT).unwrap()).unwrap();
     let top: Vec<&str> = declaration.lines().take(30).collect();
     for line in [
-        "//   find: (args: [string]) => Item | null",
-        "//   save: (args: [string, boolean]) => Item",
-        "//   search: (args: [string]) => Item[]",
+        "//   export find: (string) => Item | null",
+        "//   export save: (string, boolean) => Item",
+        "//   export search: (string) => Item[]",
         "// The shapes. None is exported: name one by its source, `type Item = Result<'save'>`.",
         "//   Item = { id: string; enabled: boolean; scores: number[]; child: string | null }",
     ] {
@@ -203,7 +203,7 @@ fn the_file_opens_with_what_app_ts_writes_one_line_each() {
     assert!(
         summary
             .lines()
-            .any(|l| l == "//   loadPeople: (args: [string[]]) => Person[]"),
+            .any(|l| l == "//   export loadPeople: (string[]) => Person[]"),
         "{summary}"
     );
     assert!(

@@ -1,0 +1,376 @@
+//! Native TypeScript type-checking, bundling, and origin-aware admission (LLP 1207 D3).
+#![forbid(unsafe_code)]
+
+mod admit;
+mod check;
+mod snapshot;
+pub use admit::admit_bundle_with_origins;
+
+use exact_js_admit::GrantedCapabilities;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::{env, fmt, fs};
+
+pub const TOOLS_DIR_ENV: &str = "EXACT_TS_TOOLS_DIR";
+pub const TOOLS_CACHE_SUBDIR: &str = "esbuild-0.28.2-tsc-7.0.2";
+pub const TARGET_ECMASCRIPT_EDITION: &str = "es2020";
+pub const FETCH_TOOLS_COMMAND: &str = "exact toolchain install ts-tools";
+pub const BUNDLE_FILENAME: &str = "app.bundle.mjs";
+pub const MANIFEST_FILENAME: &str = "app.bundle.json";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tools {
+    bundler: PathBuf,
+    checker: PathBuf,
+}
+
+impl Tools {
+    pub fn resolve() -> Result<Self, BuildError> {
+        let var = |k| env::var(k).ok().filter(|v| !v.is_empty());
+        if let Some(dir) = var(TOOLS_DIR_ENV) {
+            return Self::resolve_in(Path::new(&dir));
+        }
+        let rel = Path::new("exact/ts-tools").join(TOOLS_CACHE_SUBDIR);
+        let dir = var("XDG_CACHE_HOME")
+            .map(|d| PathBuf::from(d).join(&rel))
+            .filter(|p| p.is_dir())
+            .or_else(|| {
+                var("HOME")
+                    .or_else(|| var("USERPROFILE"))
+                    .map(|h| PathBuf::from(h).join(".cache").join(&rel))
+            })
+            .ok_or_else(|| {
+                BuildError::new(
+                    "contract-ts-tools-missing",
+                    format!(
+                        "neither `{TOOLS_DIR_ENV}` nor `HOME` is set; run `{FETCH_TOOLS_COMMAND}`"
+                    ),
+                )
+            })?;
+        Self::resolve_in(&dir)
+    }
+
+    pub fn resolve_in(dir: &Path) -> Result<Self, BuildError> {
+        let executable = |name| -> Option<PathBuf> {
+            let path = dir.join(name).with_extension(env::consts::EXE_EXTENSION);
+            path.canonicalize().ok().filter(|path| path.is_file())
+        };
+        match (
+            executable("bin/esbuild"),
+            executable("lib/tsc").or_else(|| executable("bin/tsc")),
+        ) {
+            (Some(bundler), Some(checker)) => Ok(Self { bundler, checker }),
+            (bundler, _) => {
+                let name = if bundler.is_none() { "esbuild" } else { "tsc" };
+                Err(BuildError::new("contract-ts-tools-missing", format!(
+                    "TypeScript native tool `{name}` unavailable under {}; run `{FETCH_TOOLS_COMMAND}` or set `{TOOLS_DIR_ENV}`",
+                    dir.display()
+                )))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuildMode {
+    Release,
+    Development { skip_typecheck: bool },
+}
+
+#[derive(Clone, Debug)]
+pub struct BuildRequest<'a> {
+    pub app_dir: &'a Path,
+    pub entry_file: &'a str,
+    pub contract_dts: &'a str,
+    pub expected_sources: &'a [String],
+    pub dep_root: Option<&'a Path>,
+    pub grants: GrantedCapabilities,
+    pub mode: BuildMode,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolDigest {
+    pub name: String,
+    pub version: String,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolDigests {
+    pub bundler: ToolDigest,
+    pub checker: Option<ToolDigest>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModuleRecord {
+    pub path: String,
+    pub origin: String,
+    pub bytes_in_output: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleManifest {
+    pub format_version: u32,
+    pub ecmascript_edition: String,
+    pub exports: Vec<String>,
+    pub modules: Vec<ModuleRecord>,
+    pub uses_intl: bool,
+    pub bundle_sha256: String,
+    pub tools: ToolDigests,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AdmitCounts {
+    pub sourcemap_lines: usize,
+    pub admit_segments: usize,
+    pub admit_bytes: usize,
+    pub prelude_bytes: usize,
+    pub intl_bytes: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuiltBundle {
+    pub bundle_mjs: String,
+    pub manifest: BundleManifest,
+    pub manifest_json: String,
+    pub counts: AdmitCounts,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Location {
+    pub file: PathBuf,
+    pub line: u32,
+    pub col: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct BuildError {
+    pub code: &'static str,
+    pub message: String,
+    pub location: Option<Location>,
+}
+
+impl BuildError {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            location: None,
+        }
+    }
+    pub fn code(&self) -> &'static str {
+        self.code
+    }
+}
+
+impl From<std::io::Error> for BuildError {
+    fn from(e: std::io::Error) -> Self {
+        Self::new("contract-ts-io", e.to_string())
+    }
+}
+
+impl fmt::Display for BuildError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
+impl std::error::Error for BuildError {}
+
+/// Check and admit an app from one snapshot. Development mode can explicitly
+/// skip the check through the build request.
+///
+/// ```compile_fail
+/// use exact_js_ts_build::bundle_and_admit;
+/// ```
+pub fn build(tools: &Tools, req: &BuildRequest<'_>) -> Result<BuiltBundle, BuildError> {
+    let snapshot = snapshot::copy(req)?;
+    let stage = snapshot.path().canonicalize()?;
+    let entry = snapshot::input(&stage, req.entry_file)?;
+    let source = fs::read_to_string(&entry)?;
+    let (source, grants) = snapshot::entry_source(&entry, &source, req.grants)?;
+    fs::write(&entry, &source)?;
+    fs::write(stage.join("app.contract.d.ts"), req.contract_dts)?;
+    let skip = req.mode
+        == (BuildMode::Development {
+            skip_typecheck: true,
+        });
+    let checker = (!skip)
+        .then(|| check::types(&tools.checker, &stage, req, &source))
+        .transpose()?;
+    bundle(tools, &stage, req, grants, checker)
+}
+
+pub fn build_with_default_tools(req: &BuildRequest<'_>) -> Result<BuiltBundle, BuildError> {
+    build(&Tools::resolve()?, req)
+}
+
+#[derive(Deserialize)]
+struct Metafile {
+    inputs: BTreeMap<String, serde::de::IgnoredAny>,
+    outputs: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct Output {
+    imports: Vec<Import>,
+    exports: Vec<String>,
+    inputs: BTreeMap<String, Contribution>,
+}
+
+#[derive(Deserialize)]
+struct Import {
+    path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Contribution {
+    bytes_in_output: u64,
+}
+
+fn bundle(
+    tools: &Tools,
+    stage: &Path,
+    req: &BuildRequest<'_>,
+    grants: GrantedCapabilities,
+    checker: Option<ToolDigest>,
+) -> Result<BuiltBundle, BuildError> {
+    const MAP: &str = "app.bundle.mjs.map";
+    let out = Command::new(&tools.bundler)
+        .arg(format!("./{}", req.entry_file))
+        .args([
+            "--bundle",
+            "--format=esm",
+            "--platform=neutral",
+            "--main-fields=module,main",
+            "--sourcemap=external",
+            "--metafile=meta.json",
+            "--tsconfig-raw={}",
+        ])
+        .arg(format!("--target={TARGET_ECMASCRIPT_EDITION}"))
+        .arg(format!("--outfile={BUNDLE_FILENAME}"))
+        .env_remove("NODE_PATH")
+        .current_dir(stage)
+        .output()?;
+    if !out.status.success() {
+        return Err(bundle_error(String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    let mut meta: Metafile = serde_json::from_slice(&fs::read(stage.join("meta.json"))?)
+        .map_err(|e| bundle_error(format!("invalid metafile: {e}")))?;
+    let output_names: Vec<_> = meta.outputs.keys().map(String::as_str).collect();
+    if output_names != [BUNDLE_FILENAME, MAP] {
+        return Err(bundle_error(format!(
+            "expected only {BUNDLE_FILENAME} and its source map, got {output_names:?}"
+        )));
+    }
+    for path in meta.inputs.keys() {
+        snapshot::input(stage, path)?;
+    }
+    let out: Output = serde_json::from_value(meta.outputs.remove(BUNDLE_FILENAME).unwrap())
+        .map_err(|e| bundle_error(format!("invalid bundle metadata: {e}")))?;
+    if !out.imports.is_empty() {
+        let paths: Vec<_> = out
+            .imports
+            .iter()
+            .map(|import| import.path.as_str())
+            .collect();
+        return Err(bundle_error(format!(
+            "forbidden external/dynamic imports: {paths:?}"
+        )));
+    }
+    let expected: BTreeSet<_> = req.expected_sources.iter().collect();
+    let actual: BTreeSet<_> = out.exports.iter().collect();
+    for (diff, label) in [
+        (expected.difference(&actual), "missing required"),
+        (actual.difference(&expected), "exports undeclared"),
+    ] {
+        let names: Vec<_> = diff.map(|name| name.as_str()).collect();
+        if !names.is_empty() {
+            return Err(BuildError::new(
+                "contract-ts-exports",
+                format!("app.ts {label} export(s): {}", names.join(", ")),
+            ));
+        }
+    }
+    let raw = fs::read_to_string(stage.join(BUNDLE_FILENAME))?;
+    let map = fs::read_to_string(stage.join(MAP))?;
+    let inputs: Vec<_> = meta.inputs.keys().map(String::as_str).collect();
+    let (bundle_mjs, uses_intl, counts) = admit_bundle_with_origins(&raw, &map, &inputs, grants)?;
+    let bundle_mjs = admit::format_exports(bundle_mjs)?;
+    let modules = out
+        .inputs
+        .iter()
+        .map(|(path, contribution)| ModuleRecord {
+            path: path.clone(),
+            origin: node_module_pkg(path).unwrap_or_else(|| "app".into()),
+            bytes_in_output: contribution.bytes_in_output,
+        })
+        .collect();
+    let manifest = BundleManifest {
+        format_version: 1,
+        ecmascript_edition: TARGET_ECMASCRIPT_EDITION.into(),
+        exports: actual.into_iter().cloned().collect(),
+        modules,
+        uses_intl,
+        bundle_sha256: sha256_hex(bundle_mjs.as_bytes()),
+        tools: ToolDigests {
+            bundler: tool_digest("esbuild", &tools.bundler)?,
+            checker,
+        },
+    };
+    let json = serde_json::to_string_pretty(&manifest).map_err(|e| bundle_error(e.to_string()))?;
+    Ok(BuiltBundle {
+        bundle_mjs,
+        manifest,
+        manifest_json: format!("{json}\n"),
+        counts,
+    })
+}
+
+fn bundle_error(message: impl Into<String>) -> BuildError {
+    BuildError::new("contract-ts-bundle", message)
+}
+
+fn node_module_pkg(path: &str) -> Option<String> {
+    let rest = path
+        .rsplit_once("/node_modules/")
+        .map(|(_, rest)| rest)
+        .or_else(|| path.strip_prefix("node_modules/"))?;
+    let mut parts = rest.split('/');
+    let first = parts.next()?;
+    if first.starts_with('@') {
+        return Some(format!("node_modules/{first}/{}", parts.next()?));
+    }
+    Some(format!("node_modules/{first}"))
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn tool_digest(name: &str, binary: &Path) -> Result<ToolDigest, BuildError> {
+    let out = Command::new(binary).arg("--version").output()?;
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let version = raw.trim().trim_start_matches("Version ");
+    if !out.status.success() || version.is_empty() {
+        return Err(BuildError::new(
+            "contract-ts-tools-missing",
+            format!(
+                "cannot identify `{name}` at {}; run `{FETCH_TOOLS_COMMAND}`",
+                binary.display()
+            ),
+        ));
+    }
+    Ok(ToolDigest {
+        name: name.into(),
+        version: version.into(),
+        sha256: sha256_hex(&fs::read(binary)?),
+    })
+}
+
+#[cfg(test)]
+mod tests;

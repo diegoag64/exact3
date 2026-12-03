@@ -174,8 +174,8 @@ pub fn typescript_exporting(
            /** An answer that keeps coming: `exactStream` maps each event, and the end, to the answer. */\n\
            function fetch<T>(input: string | URL, init: RequestInit & { exactStream: (event: StreamEvent, socket?: StreamSocket) => T }): Promise<T>;\n\
          }\n\
-         export type Sources = { [S in Source]: (args: Args<S>, store: Store, storage: Storage, native?: NativeModule | null) => Result<S> | Promise<Result<S>> };\n\
-         export type Answer = <S extends Source>(source: S, args: Args<S>, store: Store, storage: Storage, native?: NativeModule | null) => Result<S> | Promise<Result<S>>;\n\
+         export type Sources = { [S in Source]: (...args: Args<S>) => Result<S> | Promise<Result<S>> };\n\
+         export type Answer = <S extends Source>(source: S, ...args: Args<S>) => Result<S> | Promise<Result<S>>;\n\
          /** A send shown over a resource it `refreshes`, in send order: `reply` once its reply has landed. `answered`: it landed and this answer was asked after it, so the answer should include it; call `keep()` to go on showing it when the answer does not include it yet. */\n\
          export type Write = { [S in Source]: { readonly id: number; readonly mutation: string; readonly source: S; readonly args: Args<S>; readonly reply?: Result<S>; readonly answered: boolean; keep(): void } }[Source];\n\
          /** What a resource shows while writes affect it: its answer with them laid over it. Synchronous, with no effects; `undefined` shows the answer and stops showing every answered write. */\n\
@@ -194,7 +194,7 @@ pub fn typescript_exporting(
     .unwrap();
     out.push_str(
         "export type TypeScriptSources = Pick<Sources, TypeScriptSource>;\n\
-         export type TypeScriptAnswer = <S extends TypeScriptSource>(source: S, args: Args<S>, store: Store, storage: Storage, native?: NativeModule | null) => Result<S> | Promise<Result<S>>;\n",
+         export type TypeScriptAnswer = <S extends TypeScriptSource>(source: S, ...args: Args<S>) => Result<S> | Promise<Result<S>>;\n",
     );
     tokens(plan, exports, &mut out);
     // Canvas types describe the data seam even when `draw` is exported from
@@ -332,9 +332,8 @@ fn summary(plan: &Plan, rust_sources: &[String], out: &mut String) {
             .collect::<Vec<_>>()
     };
     out.push_str(
-        "//\n// What app.ts writes, in brief (the declarations follow): `sources: TypeScriptSources` has one\n\
-         // function per source, given its arguments as an array (then store, storage, native) and\n\
-         // answering its shape, or a Promise of it.\n",
+        "//\n// What app.ts writes, in brief (the declarations follow): one named export\n\
+         // per source (matching `TypeScriptSources`), answering its shape, or a Promise of it.\n",
     );
     let mut shapes = Noted::default();
     for row in &sources {
@@ -345,7 +344,7 @@ fn summary(plan: &Plan, rust_sources: &[String], out: &mut String) {
         let answer = inline(plan, &row.ty, &mut shapes).unwrap_or_default();
         writeln!(
             out,
-            "//   {}: (args: [{}]) => {answer}",
+            "//   export {}: ({}) => {answer}",
             key(plan.str(row.name)),
             args.join(", ")
         )

@@ -2,7 +2,9 @@
 
 use std::{io::Write, path::Path, process::ExitCode};
 
-pub(crate) const USAGE: &str = "usage: contract build <file.contract> [--stdin | --stdin-as <used.contract>] [-o <file.plan>] [--json] [--errors-only] [--map (requires -o)] [--entry <kind> (requires -o; no --map or --stdin)] [--surface terminal (no --entry)]";
+mod ts;
+
+pub(crate) const USAGE: &str = "usage: contract build <file.contract> [--stdin | --stdin-as <used.contract>] [-o <file.plan>] [--json] [--errors-only] [--map (requires -o)] [--entry <kind> (requires -o; no --map or --stdin)] [--surface terminal (no --entry)] [--dev [--skip-typecheck]] [--dep-root <dir>]";
 
 struct Options<'a> {
     input: &'a str,
@@ -23,12 +25,16 @@ struct Options<'a> {
     /// measuring it on the terminal host (LLP 1121 stage 11 C), which runs
     /// only a terminal plan (LLP 1101.003 D9).
     profile: contract_lower::Profile,
+    /// `--dev`: development build mode; required to allow `--skip-typecheck`.
+    dev: bool,
+    skip_typecheck: bool,
+    dep_root: Option<&'a str>,
 }
 
 fn options(args: &[String]) -> Option<Options<'_>> {
     let (mut input, mut output, mut json, mut map, mut entry) = (None, None, false, false, None);
     let (mut errors_only, mut stdin, mut profile) = (false, false, None);
-    let mut stdin_as = None;
+    let (mut stdin_as, mut dev, mut skip_typecheck, mut dep_root) = (None, false, false, None);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -36,6 +42,14 @@ fn options(args: &[String]) -> Option<Options<'_>> {
             "--errors-only" if !errors_only => errors_only = true,
             "--map" if !map => map = true,
             "--stdin" if !stdin => stdin = true,
+            "--dev" if !dev => dev = true,
+            "--skip-typecheck" if !skip_typecheck => skip_typecheck = true,
+            "--dep-root" if dep_root.is_none() => {
+                dep_root = Some(args.next()?.as_str());
+                if dep_root?.starts_with('-') {
+                    return None;
+                }
+            }
             "--stdin-as" if !stdin => {
                 stdin = true;
                 stdin_as = Some(args.next()?.as_str());
@@ -66,9 +80,10 @@ fn options(args: &[String]) -> Option<Options<'_>> {
             _ => return None,
         }
     }
-    // The build exports a source map only for the app plan.
+    // The build exports a source map only for the app plan; release builds always type-check.
     if (map || entry.is_some()) && output.is_none()
         || (map || stdin || profile.is_some()) && entry.is_some()
+        || (skip_typecheck && !dev)
     {
         return None;
     }
@@ -82,15 +97,21 @@ fn options(args: &[String]) -> Option<Options<'_>> {
         stdin_as,
         entry,
         profile: profile.unwrap_or_default(),
+        dev,
+        skip_typecheck,
+        dep_root,
     })
+}
+
+fn parent(path: &Path) -> &Path {
+    path.parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
 }
 
 /// `--entry`: the named widget's plan, from `app.json` beside the input.
 fn build_entry(input: &str, kind: &str, output: &str, json: bool, errors_only: bool) -> ExitCode {
-    let dir = Path::new(input)
-        .parent()
-        .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    let dir = parent(Path::new(input));
     let manifest = match contract::Manifest::read(dir) {
         Ok(manifest) => manifest,
         Err(message) => {
@@ -220,24 +241,20 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             2,
         );
     };
-    // The TypeScript bake owns ambient API checks; refuse its inputs until it returns.
-    let dir = Path::new(options.input)
-        .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let module = dir.join("app.ts");
-    if module.exists() {
-        return report(
-            &error(
-                "contract-typescript-unsupported",
-                "TypeScript data modules are not supported yet in exact3; replace app.ts with Rust data or declared sources before building".into(),
-                module.to_str(),
-            ),
-            options.json,
-            1,
-        );
-    }
     if let (Some(kind), Some(output)) = (options.entry, options.output) {
+        let dir = parent(Path::new(options.input));
+        let module = dir.join("app.ts");
+        if module.exists() {
+            return report(
+                &error(
+                    "contract-typescript-unsupported",
+                    "widget entries do not support TypeScript data modules".into(),
+                    module.to_str(),
+                ),
+                options.json,
+                1,
+            );
+        }
         return build_entry(
             options.input,
             kind,
@@ -268,13 +285,10 @@ fn build(options: &Options) -> ExitCode {
         output,
         json,
         errors_only,
-        map,
         stdin,
         profile,
         ..
     } = options;
-    // The map is always built: it prices each component for the summary.
-    let want_map = map;
     // A game's surface arguments are checked apart: against a declaration older than the
     // game's Rust they are warnings, never hiding the compile's own refusals.
     let contract::Advised {
@@ -334,41 +348,82 @@ fn build(options: &Options) -> ExitCode {
             return report_all(&errors, &warnings, json, 1);
         }
     };
-    // Existing declarations are an author's data seam. Refresh them from this
-    // successful compile, including imported source changes, without creating
-    // declarations for builds that never requested TypeScript. Text that is
-    // not saved (`--stdin`) writes none: they stay the saved sources'.
-    let declaration = format!("{input}.d.ts");
-    if !stdin && Path::new(&declaration).is_file() {
-        let exports = contract::design_exports(Path::new(&input));
+    // When app.ts exists beside the contract, type-check, bundle, and admit it
+    // before touching declarations, the plan, or any bundle output (LLP 1207 D3).
+    let dir = parent(Path::new(input));
+    let module = dir.join("app.ts");
+    let mut generated_types = None;
+    let built_ts = if module.exists() {
+        let exports = contract::design_exports(Path::new(input));
         let types = match contract::typescript_exporting(&plan, exports.as_deref(), &[]) {
             Ok(types) => types,
             Err(message) => return report(&error("contract-types", message, Some(input)), json, 1),
         };
+        match ts::build(options, &plan, &module, &types) {
+            Ok(built) => {
+                generated_types = Some(types);
+                Some(built)
+            }
+            Err(refusal) => return report_all(&[refusal], &warnings, json, 1),
+        }
+    } else {
+        None
+    };
+    // Refresh existing declarations only on a successful build of saved sources.
+    let declaration = format!("{input}.d.ts");
+    let mut refresh = None;
+    if !stdin && Path::new(&declaration).is_file() {
+        let types = match generated_types {
+            Some(types) => types,
+            None => {
+                let exports = contract::design_exports(Path::new(input));
+                match contract::typescript_exporting(&plan, exports.as_deref(), &[]) {
+                    Ok(types) => types,
+                    Err(message) => {
+                        return report(&error("contract-types", message, Some(input)), json, 1)
+                    }
+                }
+            }
+        };
         if std::fs::read(&declaration).ok().as_deref() != Some(types.as_bytes()) {
-            if let Err(error) = write_output(&declaration, types.as_bytes()) {
-                return report(&error, json, 1);
-            }
-            if !json {
-                eprintln!("{declaration}: regenerated, since a source's signature changed (the types app.ts imports)");
-            }
+            refresh = Some(types);
         }
     }
     let bytes = plan.encode();
-    if let Some(output) = output {
-        if let Some(map) = map.as_ref().filter(|_| want_map) {
-            // Publish the map first. Between these atomic renames a reader
-            // may see a digest mismatch, which it must refuse; it can never
-            // mistake a partial map or a partial plan for an accepted pair.
-            if let Err(error) =
-                write_output(&format!("{output}.map.json"), map.json(&bytes).as_bytes())
-            {
+    let map_json = map
+        .as_ref()
+        .filter(|_| options.map)
+        .map(|map| map.json(&bytes));
+    if let (Some(output), Some(built)) = (output, built_ts.as_ref()) {
+        let map_path = format!("{output}.map.json");
+        let map = map_json
+            .as_ref()
+            .map(|map| (Path::new(&map_path), map.as_bytes()));
+        let types = refresh
+            .as_ref()
+            .map(|types| (Path::new(&declaration), types.as_bytes()));
+        if let Err(error) = ts::publish(Path::new(output), &bytes, map, built, types) {
+            return report(&error, json, 1);
+        }
+    } else {
+        if let Some(types) = &refresh {
+            if let Err(error) = write_output(&declaration, types.as_bytes()) {
                 return report(&error, json, 1);
             }
         }
-        if let Err(error) = write_output(output, &bytes) {
-            return report(&error, json, 1);
+        if let Some(output) = output {
+            if let Some(map) = &map_json {
+                if let Err(error) = write_output(&format!("{output}.map.json"), map.as_bytes()) {
+                    return report(&error, json, 1);
+                }
+            }
+            if let Err(error) = write_output(output, &bytes) {
+                return report(&error, json, 1);
+            }
         }
+    }
+    if refresh.is_some() && !json {
+        eprintln!("{declaration}: regenerated, since a source's signature changed (the types app.ts imports)");
     }
     if json {
         // A complete JSON value even on success, the warnings its only
@@ -458,5 +513,7 @@ mod options_tests {
             "card.plan"
         ]))
         .is_none());
+        assert!(options(&args(&["a.contract", "--skip-typecheck"])).is_none());
+        assert!(options(&args(&["a.contract", "--dev", "--skip-typecheck"])).is_some());
     }
 }

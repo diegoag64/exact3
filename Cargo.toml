@@ -84,6 +84,7 @@ members = [
     "js/intl-pack",
     "js/prelude",
     "js/runtime",
+    "js/ts-build",
     "js/value",
     "kernel",
     "location",

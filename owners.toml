@@ -577,3 +577,7 @@ owner = "kernel"
 path = "js/builtins/structured-clone"
 owner = "runner"
 prose = true
+
+[[owner]]
+path = "js/ts-build"
+owner = "data"

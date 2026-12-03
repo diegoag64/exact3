@@ -1,10 +1,14 @@
-//! Unsupported build features fail before publishing output.
+//! Unsupported or failing build inputs fail before publishing output.
 
 use super::diagnostics::{diagnostics, App};
+use std::fs;
+const BUNDLE: &str = "app.bundle.mjs";
+const MANIFEST: &str = "app.bundle.json";
+const BUILD: &[&str] = &["app.contract", "--json", "-o", "out.plan", "--map"];
+const MAP: &str = "out.plan.map.json";
 
-/// The TypeScript bake must check ambient APIs before any build can publish a plan.
 #[test]
-fn typescript_data_is_refused_before_any_build_output_is_written() {
+fn typescript_requires_tools_and_widget_entries_refuse_the_module() {
     let app = App::new("typescript-unsupported");
     app.write(
         "app.contract",
@@ -14,45 +18,103 @@ fn typescript_data_is_refused_before_any_build_output_is_written() {
         "app.ts",
         include_str!("../fixtures/typescript-unsupported/app.ts"),
     );
-    app.write("app.contract.d.ts", "existing declarations\n");
-    for args in [
-        vec!["app.contract", "--json", "-o", "out.plan", "--map"],
-        vec!["app.contract", "--json", "--errors-only"],
-        vec!["app.contract", "--json", "--stdin"],
-        vec![
-            "app.contract",
-            "--json",
-            "--entry",
-            "widget",
-            "-o",
-            "out.plan",
-        ],
-    ] {
-        let errors = diagnostics(&app.run(&args), 1);
-        assert_eq!(errors.len(), 1, "{errors:?}");
-        assert_eq!(errors[0]["id"], "contract-typescript-unsupported");
-        assert_eq!(errors[0]["severity"], "error");
-        assert!(errors[0]["message"]
-            .as_str()
+    app.write("app.contract.d.ts", "original");
+    let run = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_contract"))
+            .arg("build")
+            .args(BUILD)
+            .env("EXACT_TS_TOOLS_DIR", app.0.join("missing"))
+            .current_dir(&app.0)
+            .output()
             .unwrap()
-            .contains("Rust data or declared sources"));
-        assert_eq!(
-            errors[0]["file"],
-            std::path::Path::new(".").join("app.ts").to_str().unwrap()
-        );
-        assert!(!app.0.join("out.plan").exists());
-        assert!(!app.0.join("out.plan.map.json").exists());
-        assert_eq!(
-            std::fs::read_to_string(app.0.join("app.contract.d.ts")).unwrap(),
-            "existing declarations\n"
-        );
-    }
-    let human = app.run(&["app.contract"]);
-    assert_eq!(human.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&human.stderr).contains("[contract-typescript-unsupported]"));
-    std::fs::remove_file(app.0.join("app.ts")).unwrap();
-    assert!(diagnostics(&app.run(&["app.contract", "--json", "-o", "out.plan"]), 0).is_empty());
+    };
+    let errors = diagnostics(&run(), 1);
+    assert_eq!(errors[0]["id"], "contract-ts-tools-missing");
+    assert!(errors[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("exact toolchain install ts-tools"));
+    let widget = app.run(&[
+        "app.contract",
+        "--json",
+        "--entry",
+        "widget",
+        "-o",
+        "out.plan",
+    ]);
+    assert_eq!(
+        diagnostics(&widget, 1)[0]["id"],
+        "contract-typescript-unsupported"
+    );
+    assert_eq!(
+        fs::read(app.0.join("app.contract.d.ts")).unwrap(),
+        b"original"
+    );
+
+    fs::remove_file(app.0.join("app.ts")).unwrap();
+    assert!(diagnostics(&run(), 0).is_empty());
     assert!(app.0.join("out.plan").is_file());
+    for name in [BUNDLE, MANIFEST] {
+        assert!(!app.0.join(name).exists());
+    }
+}
+
+#[test]
+fn typescript_declared_grant_and_publication_are_checked_through_the_cli() {
+    if std::env::var_os("EXACT_TS_TOOLS_DIR").is_none() {
+        eprintln!("SKIP: set EXACT_TS_TOOLS_DIR to the native TypeScript tool pack");
+        return;
+    }
+    let app = App::new("typescript-publication");
+    app.write(
+        "app.contract",
+        include_str!("../../../../apps/web-fixture/data/app.contract"),
+    );
+    let source =
+        "export function countLetters(text: string): number { return Date.now() + text.length; }\n";
+    app.write("app.ts", source);
+    let refused = diagnostics(&app.run(BUILD), 1);
+    assert_eq!(refused[0]["id"], "contract-ts-admission");
+    assert!(refused[0]["message"].as_str().unwrap().contains("Date.now"));
+    assert!(!app.0.join("out.plan").exists());
+
+    app.write(
+        "app.ts",
+        &format!("export const grants = 'clock';\n{source}"),
+    );
+    assert!(diagnostics(&app.run(BUILD), 0).is_empty());
+    let read = |file| fs::read(app.0.join(file)).unwrap();
+    let files = ["out.plan", BUNDLE, MANIFEST];
+    let before = files.map(read);
+
+    app.write(
+        "app.ts",
+        "export function countLetters(text: number) { return text; }\n",
+    );
+    let refused = diagnostics(&app.run(BUILD), 1);
+    assert_eq!(refused[0]["id"], "contract-ts-typecheck");
+    assert_eq!(refused[0]["file"], "./app.ts");
+    assert_eq!(refused[0]["line"], 1);
+    assert_eq!(refused[0]["col"], 17);
+    assert_eq!(files.map(read), before);
+
+    app.write(
+        "app.ts",
+        "export function countLetters(text: string) { return text.length + 2; }\n",
+    );
+    let map = app.0.join(MAP);
+    fs::rename(&map, app.0.join("previous-map.json")).unwrap();
+    fs::create_dir(&map).unwrap();
+    let refused = diagnostics(&app.run(BUILD), 1);
+    assert_eq!(refused[0]["id"], "contract-output-write");
+    assert_eq!(refused[0]["file"], MAP);
+    assert_eq!(files.map(read), before);
+    assert!(map.is_dir());
+
+    fs::remove_dir(&map).unwrap();
+    assert!(diagnostics(&app.run(BUILD), 0).is_empty());
+    assert_ne!(read(BUNDLE), before[1]);
+    assert!(map.is_file());
 }
 
 #[test]
