@@ -104,6 +104,8 @@ pub(crate) struct Judged {
     pub hits: [usize; 4],
     /// The first entry of each of those four, as the comparison recorded it.
     pub tapped: [Option<String>; 4],
+    /// The nodes of the scenes compared, as `classify::Difference::placed` counts them.
+    pub placed: [usize; 4],
 }
 
 /// What a turn does to one engine. A reply is built once, from the reference's release,
@@ -239,7 +241,7 @@ pub(crate) struct Pair<A: Engine, B: Engine = Interim> {
     aimed: Option<(exact_scene::Target, exact_scene::Target)>,
 }
 
-impl<A: Engine + Deadlines + Calls, B: Engine + Deadlines> Pair<A, B> {
+impl<A: Engine + Deadlines + Calls + Placed, B: Engine + Deadlines + Placed> Pair<A, B> {
     /// Both engines at one plan: the core as `wrap` gives it, and the current engine as
     /// `beside` gives it, which is as it is except where one defect is seeded in both.
     pub(crate) fn boot(
@@ -281,10 +283,16 @@ impl<A: Engine + Deadlines + Calls, B: Engine + Deadlines> Pair<A, B> {
     /// Count a turn. After one that differs the two engines hold different states, so the
     /// schedule ends there and what would follow is not counted as further differences.
     fn note(&mut self, step: String, class: Class) {
-        self.judge(step, class, Default::default());
+        self.judge(step, class, Default::default(), [0; 4]);
     }
 
-    fn judge(&mut self, step: String, class: Class, taps: ([usize; 4], [Option<String>; 4])) {
+    fn judge(
+        &mut self,
+        step: String,
+        class: Class,
+        taps: ([usize; 4], [Option<String>; 4]),
+        placed: [usize; 4],
+    ) {
         let (hits, tapped) = taps;
         self.stopped |= matches!(class, Class::Differs(_));
         let checkpoint = ["Observe", "HoldNext", "RefuseNext", "Acknowledge"].contains(&&*step);
@@ -296,6 +304,7 @@ impl<A: Engine + Deadlines + Calls, B: Engine + Deadlines> Pair<A, B> {
             class,
             hits,
             tapped,
+            placed,
         });
     }
 
@@ -327,6 +336,7 @@ impl<A: Engine + Deadlines + Calls, B: Engine + Deadlines> Pair<A, B> {
             None => detail,
         };
         let (mut hits, mut tapped): ([usize; 4], [Option<String>; 4]) = Default::default();
+        let placed = ran.as_ref().map_or([0; 4], |(run, _)| run.placed);
         if let Ok((run, _)) = &ran {
             for (_, kind, detail) in &run.every {
                 // One entry holds every point at which one pair of nodes is selected.
@@ -388,7 +398,7 @@ impl<A: Engine + Deadlines + Calls, B: Engine + Deadlines> Pair<A, B> {
         };
         // A refused revision ran where each engine sent a whole scene in its place.
         self.refused += usize::from(pending && !self.reference.refuse_next && replaced);
-        self.judge(step, class, (hits, tapped));
+        self.judge(step, class, (hits, tapped), placed);
     }
 
     fn reply(&mut self, step: String, index: usize, answer: Answer, replay: bool) {
@@ -723,6 +733,9 @@ pub(crate) struct Reading {
     pub hits: [[usize; 3]; 4],
     /// The first turn that holds one of each, and the entry it recorded first.
     pub tapped: [Option<(String, String)>; 4],
+    /// The nodes read, over every turn and checkpoint, as
+    /// `classify::Difference::placed` counts them.
+    pub placed: [usize; 4],
     /// The differing turns by the field each names first.
     pub findings: BTreeMap<String, Finding>,
     pub gaps: Vec<(String, String)>,
@@ -741,7 +754,7 @@ pub(crate) struct Finding {
 impl Reading {
     /// `count` drawn schedules of `length` steps, each begun by `first` where one is given.
     #[allow(clippy::too_many_arguments)]
-    fn draw<A: Engine + Deadlines + Calls>(
+    fn draw<A: Engine + Deadlines + Calls + Placed>(
         &mut self,
         plan: &Plan,
         alphabet: &Alphabet,
@@ -791,6 +804,9 @@ impl Reading {
                 ]
             };
             *count += 1;
+            for (held, read) in self.placed.iter_mut().zip(turn.placed) {
+                *held += read;
+            }
             for (held, points) in self.hits.iter_mut().zip(turn.hits) {
                 held[0] += points;
                 held[1 + usize::from(turn.checkpoint)] += usize::from(points > 0);
@@ -839,7 +855,7 @@ fn as_it_is(interim: Interim) -> Interim {
 }
 
 /// One schedule from boot, every turn judged.
-pub(crate) fn run<A: Engine + Deadlines + Calls, B: Engine + Deadlines>(
+pub(crate) fn run<A: Engine + Deadlines + Calls + Placed, B: Engine + Deadlines + Placed>(
     plan: &Plan,
     schedule: &str,
     steps: &[Step],
@@ -952,7 +968,7 @@ pub(crate) struct Draws {
 /// Every schedule of one plan: the four every plan runs; each matrix schedule as
 /// the matrix runs it, with its first revision held through the next turn, and with its
 /// first revision refused; and the drawn schedules.
-pub(crate) fn read<A: Engine + Deadlines + Calls>(
+pub(crate) fn read<A: Engine + Deadlines + Calls + Placed>(
     subject: &Subject,
     wrap: &dyn Fn(CoreEngine) -> A,
     draws: Draws,
@@ -988,7 +1004,7 @@ pub(crate) fn read<A: Engine + Deadlines + Calls>(
 /// One plan at one body size: the host's body font changed to `font` points, the offer
 /// narrowed there and the body returned, and `draws.body` drawn schedules that begin by
 /// changing the body to it.
-pub(crate) fn at_body<A: Engine + Deadlines + Calls>(
+pub(crate) fn at_body<A: Engine + Deadlines + Calls + Placed>(
     subject: &Subject,
     wrap: &dyn Fn(CoreEngine) -> A,
     font: f32,
@@ -1013,7 +1029,7 @@ pub(crate) fn at_body<A: Engine + Deadlines + Calls>(
 }
 
 /// One schedule read alone.
-pub(crate) fn alone<A: Engine + Deadlines + Calls>(
+pub(crate) fn alone<A: Engine + Deadlines + Calls + Placed>(
     plan: &Plan,
     steps: &[Step],
     wrap: &dyn Fn(CoreEngine) -> A,
@@ -1022,7 +1038,10 @@ pub(crate) fn alone<A: Engine + Deadlines + Calls>(
 }
 
 /// The same, with the current engine as `beside` gives it.
-pub(crate) fn alone_beside<A: Engine + Deadlines + Calls, B: Engine + Deadlines>(
+pub(crate) fn alone_beside<
+    A: Engine + Deadlines + Calls + Placed,
+    B: Engine + Deadlines + Placed,
+>(
     plan: &Plan,
     steps: &[Step],
     wrap: &dyn Fn(CoreEngine) -> A,
@@ -1034,7 +1053,7 @@ pub(crate) fn alone_beside<A: Engine + Deadlines + Calls, B: Engine + Deadlines>
 }
 
 /// The field a schedule's differing turn names first, if one differs.
-pub(crate) fn differs<A: Engine + Deadlines + Calls>(
+pub(crate) fn differs<A: Engine + Deadlines + Calls + Placed>(
     plan: &Plan,
     steps: &[Step],
     wrap: &dyn Fn(CoreEngine) -> A,
@@ -1043,7 +1062,10 @@ pub(crate) fn differs<A: Engine + Deadlines + Calls>(
 }
 
 /// The same, with the current engine as `beside` gives it.
-pub(crate) fn differs_beside<A: Engine + Deadlines + Calls, B: Engine + Deadlines>(
+pub(crate) fn differs_beside<
+    A: Engine + Deadlines + Calls + Placed,
+    B: Engine + Deadlines + Placed,
+>(
     plan: &Plan,
     steps: &[Step],
     wrap: &dyn Fn(CoreEngine) -> A,
@@ -1058,7 +1080,7 @@ pub(crate) fn differs_beside<A: Engine + Deadlines + Calls, B: Engine + Deadline
 
 /// The shortest schedule found, by leaving out one step at a time, that still ends in a
 /// differing turn of the same field.
-pub(crate) fn shortest<A: Engine + Deadlines + Calls>(
+pub(crate) fn shortest<A: Engine + Deadlines + Calls + Placed>(
     plan: &Plan,
     mut steps: Vec<Step>,
     field: &str,

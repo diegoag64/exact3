@@ -69,8 +69,54 @@ impl<P: Platform> StyledPlatform for SizeOnly<P> {
     }
 }
 
+/// What an engine states, under test, of where its nodes come from in the plan (LLP 1190
+/// C10): for each of `nodes` it holds, its place. No host asks this.
+trait Placed {
+    fn places(&self, nodes: &[u32]) -> Vec<(u32, scene::Place)>;
+}
+
+impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u16> Placed
+    for CoreEngine<DATA, EDITS, ROUTES, SELECT>
+{
+    fn places(&self, nodes: &[u32]) -> Vec<(u32, scene::Place)> {
+        let place = |&node: &u32| {
+            let (site, address) = self.place(node)?;
+            let keys = address.map_or(Some(Vec::new()), |a| scene::row_keys(&a))?;
+            Some((node, scene::Place { site, keys }))
+        };
+        nodes.iter().filter_map(place).collect()
+    }
+}
+
+impl<S: exact_engine_interim::Answering> Placed for Interim<S> {
+    fn places(&self, nodes: &[u32]) -> Vec<(u32, scene::Place)> {
+        let asked: std::collections::BTreeSet<u32> = nodes.iter().copied().collect();
+        let stated = self.selected_places().into_iter();
+        let place = |(node, site, rows): (u32, u32, Vec<(exact_plan::Value, u32)>)| {
+            let keys = (rows.iter())
+                .map(|(key, repeat)| scene::row(key, *repeat))
+                .collect();
+            (node, scene::Place { site, keys })
+        };
+        stated.filter(|s| asked.contains(&s.0)).map(place).collect()
+    }
+}
+
+impl<S: exact_engine_interim::Answering> Placed for exact_engine_interim::Calling<S> {
+    fn places(&self, nodes: &[u32]) -> Vec<(u32, scene::Place)> {
+        Placed::places(&**self, nodes)
+    }
+}
+
 struct Host<E: Engine> {
     engine: E,
+    /// What the engine states of its nodes' places (`Placed`).
+    placed: fn(&E, &[u32]) -> Vec<(u32, scene::Place)>,
+    /// Every node this host's scene holds or a revision it took has shown: each is asked
+    /// of the engine at every revision taken.
+    asked: std::collections::BTreeSet<u32>,
+    /// The engine's answer at each revision this host took and has not applied.
+    answers: BTreeMap<scene::At, Vec<(u32, scene::Place)>>,
     scene: Snapshot,
     identities: scene::Identities,
     turns: u64,
@@ -93,12 +139,17 @@ struct Host<E: Engine> {
     stated: BTreeMap<scene::Handle, scene::Handle>,
 }
 
-impl<E: Engine + Deadlines> Host<E> {
+impl<E: Engine + Deadlines + Placed> Host<E> {
     fn new(engine: E, plan: &Plan) -> Self {
+        let mut identities = scene::Identities::default();
+        identities.lists = windowed(plan);
         Self {
             engine,
+            placed: E::places,
+            asked: Default::default(),
+            answers: BTreeMap::new(),
             scene: Snapshot::default(),
-            identities: scene::Identities::default(),
+            identities,
             turns: 0,
             names: plan.strings.iter().map(String::from).collect(),
             received: Vec::new(),
@@ -111,6 +162,33 @@ impl<E: Engine + Deadlines> Host<E> {
             stated: BTreeMap::new(),
         }
     }
+}
+
+/// The sites of a plan's windowed lists: each node that declares `virtualized`.
+fn windowed(plan: &Plan) -> std::collections::BTreeSet<u32> {
+    let option = |id| {
+        let binding = plan.binding(id);
+        binding.kind == exact_plan::BindingKind::Prop
+            && binding.id == exact_kernel::PropId::Virtualized as u16
+    };
+    let sites = 0..plan.nodes.len() as u32;
+    sites
+        .filter(|site| (plan.node(exact_plan::NodesId(*site)).bindings.iter()).any(option))
+        .collect()
+}
+
+/// The revision a header names.
+fn at(h: &exact_scene::Header) -> scene::At {
+    (h.session, h.generation, h.revision)
+}
+
+impl<E: Engine + Deadlines> Host<E> {
+    /// Ask the engine, as it stands, where every node this host holds or has been shown
+    /// comes from in the plan: its answer at the revision `at`.
+    fn place(&mut self, at: scene::At) {
+        let asked: Vec<u32> = self.asked.iter().copied().collect();
+        self.answers.insert(at, (self.placed)(&self.engine, &asked));
+    }
 
     /// The next revision, as the engine gives it.
     fn take(&mut self) -> Result<Option<exact_scene::Revision>, String> {
@@ -121,6 +199,10 @@ impl<E: Engine + Deadlines> Host<E> {
     fn take_as(&mut self, refused: bool) -> Result<Option<exact_scene::Revision>, String> {
         let mut revision = self.engine.take_revision()?;
         if let Some(revision) = &mut revision {
+            // The engine stands where the revision does: what it states now of every node
+            // is its answer at this revision, a node it has stopped placing included.
+            self.asked.extend(revision.nodes.iter().map(|n| n.node));
+            self.place(at(&revision.header));
             scene::Laws::restate(&self.stated, revision);
             if let Some((seed, made @ false)) = &mut self.breaks {
                 if let Some((given, stated)) = self.laws.seed_in(*seed, revision, refused) {
@@ -142,6 +224,15 @@ impl<E: Engine + Deadlines> Host<E> {
         }
         self.scene.apply(revision)?;
         self.laws.apply(revision);
+        // The scene holds this revision, and the places read of it are the engine's
+        // answer there and no earlier one.
+        let at = at(&revision.header);
+        self.answers = self.answers.split_off(&at);
+        if let Some(stated) = self.answers.remove(&at) {
+            self.identities.state(at, stated);
+        }
+        let live = |id: &u32| self.scene.item(*id).is_some();
+        self.asked.retain(live);
         Ok(())
     }
 
@@ -292,6 +383,8 @@ struct Run {
     /// What each host was given at each checkpoint, core then reference: a digest of
     /// its applied scene and of what `Find` resolves.
     given: Vec<[u64; 2]>,
+    /// The nodes read at every checkpoint, as `classify::Difference::placed` counts them.
+    placed: [usize; 4],
 }
 
 /// A digest of everything a host holds of one checkpoint.
@@ -328,6 +421,9 @@ impl Run {
     /// reply matrix refuses a sum it cannot explain), which the slots carry and the list
     /// does not.
     fn found(&mut self, step: &str, found: classify::Difference) {
+        for (held, read) in self.placed.iter_mut().zip(found.placed) {
+            *held += read;
+        }
         let others: Vec<_> = (found.every.iter())
             .filter(|(kind, _)| *kind == "other")
             .map(|(_, detail)| detail.clone())
@@ -450,6 +546,17 @@ impl Run {
 /// first checkpoint what its handlers do on a fresh boot.
 fn observe<E: Engine + Deadlines>(host: &mut Host<E>, published: bool) -> classify::Observation {
     let (mut finds, mut misses) = (BTreeMap::new(), BTreeMap::new());
+    // A scene the host was given by another way than its own take is placed here, as
+    // the engine stands.
+    let held = at(&host.scene.header);
+    if host.identities.stated_at() != Some(held) {
+        host.asked = (host.scene.tables().items.iter())
+            .map(|i| i.node.node)
+            .collect();
+        host.place(held);
+        let stated = host.answers.remove(&held).unwrap_or_default();
+        host.identities.state(held, stated);
+    }
     let mut observation = classify::Observation::read(
         published,
         &host.scene,

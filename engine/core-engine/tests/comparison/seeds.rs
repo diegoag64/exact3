@@ -187,17 +187,15 @@ fn seeded_classifier_refuses_each_difference() {
     }
 }
 
-/// One host's first scene with `change` made to the revision that carries it. The nodes
-/// are numbered as the engine published them, so a change to their order is seen.
+/// One host's first scene with `change` made to the revision that carries it. No node is
+/// numbered before the change: the nodes are numbered as the host was given them, and a
+/// change to their order is seen by their places.
 fn seen<E: Engine + Deadlines>(
     mut host: Host<E>,
     change: impl Fn(&mut exact_scene::Revision, [usize; 2]),
 ) -> classify::Observation {
     host.engine.open("/").unwrap();
     let mut revision = host.engine.take_revision().unwrap().unwrap();
-    let mut published = Snapshot::default();
-    published.apply(&revision).unwrap();
-    scene::Scene::read(&published, &mut host.identities);
     let mut row = |name: &str| {
         let find = Question::Find {
             test_id: name.into(),
@@ -440,131 +438,240 @@ fn a_tap_that_selects_unlike_is_classed_by_the_edge_that_explains_it() {
     );
 }
 
-/// One host's first scene of `plan` with its two fields on one frame, in the order the
-/// engine emits them or exchanged, and numbered by this first observation alone. With
-/// it, the field a tap on that frame selects, the two fields as the engine names them,
-/// and the host.
-fn first_seen(
-    plan: &Plan,
-    exchange: bool,
-) -> (
-    classify::Observation,
-    Option<u32>,
-    [u32; 2],
-    Host<CoreEngine>,
-) {
-    use exact_scene::flag::EDITABLE;
-    let mut host = hosts(plan, false).unwrap().0;
-    host.engine.open("/").unwrap();
-    let mut revision = host.engine.take_revision().unwrap().unwrap();
-    let rows = |r: &exact_scene::Revision| -> Vec<usize> {
-        let field = |row: &usize| r.nodes[*row].flags & EDITABLE != 0;
-        (0..r.nodes.len()).filter(field).collect()
+/// Two fields alike in every row a scene holds and unnamed for `Find`: the first takes
+/// what is typed and the second holds it. They are mounted by the first publication, or
+/// where `later` by a press.
+fn twins(later: bool) -> Plan {
+    let (state, button, indent) = if later {
+        (
+            "  state on = false\n  action show\n    on = true\n",
+            "        button press=show testId=\"show\"\n          text \"show\"\n        if on\n",
+            "  ",
+        )
+    } else {
+        ("", "", "")
     };
-    let [a, b] = rows(&revision)[..] else {
-        panic!("the plan shows two fields");
+    let source = format!(
+        r#"routes nav
+  home "/"
+component App
+  state a = "a"
+{state}  action edit(value: string)
+    a = value
+  view
+    view navigationBack="back"
+      view navigationKey=`${{top(nav).id}}`
+{button}{indent}        input value=a input=edit aria-label="field"
+{indent}        input value=a aria-label="field"
+"#
+    );
+    without_styles(contract::compile(&source).unwrap_or_else(|e| panic!("{e:?}")))
+}
+
+/// What one host holds of the turn that mounts a plan's two fields.
+struct Mounted<E: Engine> {
+    seen: classify::Observation,
+    /// The field a tap on the frame both cover selects, as the engine numbers it.
+    upper: u32,
+    /// The two fields as the engine numbers them, in the order it lists them.
+    fields: [u32; 2],
+    /// The sites of the two, in that order.
+    sites: [u32; 2],
+    host: Host<E>,
+}
+
+/// One host's scene at the turn that mounts `plan`'s two fields, which are put on one
+/// frame: the first publication, or the revision that follows a press on `show`. The
+/// nodes are numbered by this observation alone. Where `exchange`, the revision the host
+/// is given lists the two fields in the other order.
+fn mounted<E: Engine + Deadlines>(mut host: Host<E>, later: bool, exchange: bool) -> Mounted<E> {
+    use exact_scene::flag::EDITABLE;
+    host.engine.open("/").unwrap();
+    if later {
+        assert_eq!(host.receive(), Ok(Some(Verdict::Accepted)));
+        let node = generated::find(&mut host, "show").expect("the button that mounts them");
+        let pressed = host.send(Event::Press { node });
+        assert_eq!(pressed, (Verdict::Queued, Verdict::Accepted));
+    }
+    let mut revision = host.take().unwrap().unwrap();
+    let field = |row: &usize| revision.nodes[*row].flags & EDITABLE != 0;
+    let rows: Vec<usize> = (0..revision.nodes.len()).filter(field).collect();
+    let [a, b] = rows[..] else {
+        panic!("the turn mounts two fields: {rows:?}");
     };
     for row in [a, b] {
         let node = &mut revision.nodes[row];
         (node.x, node.y, node.width, node.height) = (0., 0., 96., 20.);
     }
-    let ids = [a, b].map(|row| revision.nodes[row].node);
+    // The two as the engine lists them, which is the order the exchange turns about.
+    let listed = |row: &usize| {
+        let node = revision.nodes[*row].node;
+        (revision.children.iter().rposition(|c| *c == node), node)
+    };
+    let mut listed = [listed(&a), listed(&b)];
+    listed.sort();
+    let [(at, one), (other, two)] = listed;
     if exchange {
-        let at = ids.map(|id| revision.children.iter().rposition(|c| *c == id).unwrap());
-        revision.children.swap(at[0], at[1]);
+        revision.children.swap(at.unwrap(), other.unwrap());
     }
     host.apply(&revision).unwrap();
-    let upper = host.scene.hit(48., 10., &|_| (0., 0.));
-    (observe(&mut host, true), upper, ids, host)
+    let site = |node: u32| {
+        let place = host.identities.place(node);
+        place.expect("the engine places its field").site
+    };
+    let (first, second) = (site(one), site(two));
+    let upper = host.scene.hit(48., 10., &|_| (0., 0.)).expect("a field");
+    Mounted {
+        seen: observe(&mut host, true),
+        upper,
+        fields: [one, two],
+        sites: [first, second],
+        host,
+    }
 }
 
-/// A KNOWN LIMIT of one turn, kept so that its repair has a test to turn over (LLP 1190
-/// C10): the scenes of the turn that mounts such siblings read as agreeing, and the next
-/// input at a point both reach is answered unlike, which the comparison records. A
-/// node's number is its first appearance in each host's scene, so two siblings that
-/// overlap exactly and are emitted in unlike order on the first publication take each
-/// other's numbers: the upper one is the second that each scene shows, a tap selects
-/// that number in both, and the difference in their stacking is never recorded as a
-/// tap. Fields that differ in a row read as two fields whose rows are exchanged. Fields
-/// alike in every row a scene holds, and unnamed for `Find`, leave nothing recorded,
-/// though the two scenes select different fields. The ordering seed of
-/// `a_tap_that_selects_unlike_is_classed_by_the_edge_that_explains_it` numbers the nodes
-/// before it exchanges them, and is seen. Each assertion here is today's outcome.
-#[test]
-fn known_limit_siblings_exchanged_on_the_first_publication_are_numbered_crosswise() {
-    // Two fields alike in every row: the first takes what is typed, the second holds it.
-    let twins = without_styles(
-        contract::compile(
-            r#"routes nav
-  home "/"
-component App
-  state a = "a"
-  action edit(value: string)
-    a = value
-  view
-    view navigationBack="back"
-      view navigationKey=`${top(nav).id}`
-        input value=a input=edit aria-label="field"
-        input value=a aria-label="field"
-"#,
-        )
-        .unwrap(),
-    );
-    let (straight, upper, fields, mut one) = first_seen(&twins, false);
-    let (exchanged, other, _, mut two) = first_seen(&twins, true);
-    assert_eq!(
-        (upper, other),
-        (Some(fields[1]), Some(fields[0])),
-        "the two scenes select different fields at one point"
-    );
-    let d = classify::classify(&straight, &exchanged);
-    assert_eq!(d.every, [], "today nothing is recorded");
-    assert!(d.hits.is_empty(), "today no tap is recorded: {:?}", d.hits);
+/// What a host types at the point both fields cover, once it has presented its scene.
+fn typed<E: Engine + Deadlines>(mounted: &mut Mounted<E>) -> (Verdict, Verdict) {
+    let host = &mut mounted.host;
+    let h = host.scene.header;
+    host.received.push(h.revision);
+    let shown = Acknowledgement::new(h.session, h.revision, h.generation);
+    assert_eq!(host.engine.acknowledge(shown), Verdict::Accepted);
+    let (node, text) = (mounted.upper, "typed".into());
+    host.send(Event::Text { node, text })
+}
 
-    // The limit ends at the next input. Each host presents what it was given, and what
-    // it then types at that point reaches opposite fields, of which one alone takes it:
-    // one is refused and the other writes, and the comparison's own checkpoint of that
-    // turn records it, by the journals and by the scenes that follow.
-    let typed = |host: &mut Host<CoreEngine>, node: Option<u32>| {
-        let h = host.scene.header;
-        host.received.push(h.revision);
-        let shown = Acknowledgement::new(h.session, h.revision, h.generation);
-        assert_eq!(host.engine.acknowledge(shown), Verdict::Accepted);
-        let (node, text) = (node.unwrap(), "typed".into());
-        host.send(Event::Text { node, text })
-    };
-    let sent = (typed(&mut one, upper), typed(&mut two, other));
-    let (refused, taken) = (Verdict::CommitRefused, Verdict::Accepted);
-    assert_eq!(sent, ((Verdict::Queued, refused), (Verdict::Queued, taken)));
-    let mut run = Run::default();
-    run.checkpoint("typed", &mut one, &mut two);
-    let recorded = |start: &str| {
-        let named = |(_, kind, detail): &(String, &str, String)| {
-            *kind == "other" && detail.starts_with(start)
-        };
-        run.every.iter().any(named)
-    };
-    println!("typed at the point: {:?}", run.past_unit());
-    assert!(
-        recorded("turn journal: ") && recorded("node "),
-        "the comparison records the turn: {:?}",
-        run.every
-    );
+/// Which sibling is which (LLP 1190 C10). Siblings stand in the document's order: a later
+/// sibling is above an earlier one, and a tap takes the topmost. Two fields alike in
+/// every row, put on one frame, are told apart by nothing a scene holds; the engines
+/// agree on them when both scenes select the field of one place in the plan at the point
+/// both cover. Both do, on the first publication and at a later mount: each selects the
+/// second field of the plan, which holds its value, and refuses what is typed there.
+#[test]
+fn both_engines_select_the_later_sibling_where_two_overlap() {
+    for later in [false, true] {
+        let plan = twins(later);
+        let (core, interim) = hosts(&plan, false).unwrap();
+        let (mut core, mut interim) = (mounted(core, later, false), mounted(interim, later, false));
+        assert_eq!(core.sites, interim.sites, "the fields' sites");
+        let takes = |site: u32| !plan.node(exact_plan::NodesId(site)).handlers.is_empty();
+        assert_eq!(
+            core.sites.map(takes),
+            [true, false],
+            "the sites are in the plan's order: the first field takes typing"
+        );
+        assert_eq!(
+            (core.upper, interim.upper),
+            (core.fields[1], interim.fields[1]),
+            "each scene selects the plan's second field, later {later}"
+        );
+        let d = classify::classify(&core.seen, &interim.seen);
+        let past: Vec<_> = (d.every.iter())
+            .filter(|(kind, _)| *kind != "geometry")
+            .collect();
+        assert!(past.is_empty(), "the turn agrees, later {later}: {past:?}");
+        assert!(d.placed[0] >= 2 && d.placed[1] == 0, "{:?}", d.placed);
+        let refused = (Verdict::Queued, Verdict::CommitRefused);
+        assert_eq!((typed(&mut core), typed(&mut interim)), (refused, refused));
+        println!(
+            "later {later}: both engines select the field of site {} above site {}",
+            core.sites[1], core.sites[0]
+        );
+    }
+}
+
+/// An exchange of siblings is a difference of the turn that mounts them, whether or not
+/// a row or a name tells them apart, on the first publication and at any later mount.
+/// One host is given its engine's revision with the two fields listed in the other
+/// order; no node is numbered before the exchange. A node's number is its first
+/// appearance, so the two fields take each other's numbers: each number is then two
+/// places, and the tap at the point both cover selects two nodes, named by their places.
+/// Fields alike in every row differ by nothing else; fields that differ in a row differ
+/// by those rows as well. The next input shows what a user would have seen: what is typed
+/// at that point is refused by one engine and written by the other.
+#[test]
+fn siblings_exchanged_at_a_mount_differ_by_their_places() {
+    for later in [false, true] {
+        let plan = twins(later);
+        let host = || hosts(&plan, false).unwrap().0;
+        let (mut straight, mut exchanged) =
+            (mounted(host(), later, false), mounted(host(), later, true));
+        assert_eq!(
+            (straight.upper, exchanged.upper),
+            (straight.fields[1], straight.fields[0]),
+            "the two scenes select different fields at one point"
+        );
+        let d = classify::classify(&straight.seen, &exchanged.seen);
+        let name = |m: &Mounted<CoreEngine>, field: usize| m.host.identities.get(m.fields[field]);
+        let (a, b) = (name(&straight, 0), name(&straight, 1));
+        assert_eq!(
+            (name(&exchanged, 0), name(&exchanged, 1)),
+            (b, a),
+            "crosswise"
+        );
+        let [first, second] = straight.sites;
+        let places = [
+            format!("place of node {a}: core site {first}, interim site {second}"),
+            format!("place of node {b}: core site {second}, interim site {first}"),
+        ];
+        let tap = format!(
+            "hit: at (48.0, 10.0) core selects {b}, interim {a}, and no edge of either node lies between"
+        );
+        let others: Vec<&str> = (d.every.iter())
+            .filter(|(kind, _)| *kind == "other")
+            .map(|(_, detail)| detail.as_str())
+            .collect();
+        assert_eq!(
+            others[..2],
+            places,
+            "each number is two places, later {later}"
+        );
+        assert!(
+            others[2..]
+                .iter()
+                .all(|detail| detail.starts_with("hit: at ")
+                    && detail.ends_with(&tap["hit: at (48.0, 10.0)".len()..])),
+            "nothing else differs, later {later}: {others:?}"
+        );
+        assert!(
+            others[2..]
+                .iter()
+                .any(|detail| detail.contains("(48.0, 10.0) ")),
+            "the tap at the covered point is recorded, later {later}: {others:?}"
+        );
+        assert_eq!(d.hits.len() + 2, d.every.len(), "{:?}", d.every);
+        println!("later {later}: {} | {} | {tap}", places[0], places[1]);
+
+        // What a user would have seen: the wrong one of the two takes the typing.
+        let sent = (typed(&mut straight), typed(&mut exchanged));
+        let (refused, taken) = (Verdict::CommitRefused, Verdict::Accepted);
+        assert_eq!(sent, ((Verdict::Queued, refused), (Verdict::Queued, taken)));
+    }
 
     // Fields that differ in their label, their text and their name for `Find`.
     let plan = two_fields();
-    let (straight, upper, fields, _) = first_seen(&plan, false);
-    let (exchanged, other, ..) = first_seen(&plan, true);
-    assert_eq!((upper, other), (Some(fields[1]), Some(fields[0])));
+    let host = || hosts(&plan, false).unwrap().0;
+    let (straight, exchanged) = (mounted(host(), false, false), mounted(host(), false, true));
     let named = |o: &classify::Observation| [o.finds["a"], o.finds["b"]];
-    let [a, b] = named(&straight);
-    assert_eq!(named(&exchanged), [b, a], "the two are numbered crosswise");
-    let d = classify::classify(&straight, &exchanged);
-    assert!(d.hits.is_empty(), "today no tap is recorded: {:?}", d.hits);
-    let label = format!("node {a} Label: ");
+    let [a, b] = named(&straight.seen);
+    assert_eq!(
+        named(&exchanged.seen),
+        [b, a],
+        "the two are numbered crosswise"
+    );
+    let d = classify::classify(&straight.seen, &exchanged.seen);
+    let recorded = |start: &str, within: &str| {
+        let named =
+            |(_, detail): &(&str, String)| detail.starts_with(start) && detail.contains(within);
+        d.every.iter().any(named)
+    };
+    let tap = format!(" core selects {b}, interim {a}, and no edge");
     assert!(
-        d.other.as_deref().is_some_and(|o| o.starts_with(&label)),
-        "the fields read as their rows exchanged: {:?}",
+        recorded(&format!("node {a} Label: "), "")
+            && recorded(&format!("place of node {a}: "), "")
+            && recorded("hit: at ", "(48.0, 10.0) ")
+            && recorded("hit: at ", &tap),
+        "their rows, their places and the tap: {:?}",
         d.every
     );
 }

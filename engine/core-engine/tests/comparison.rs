@@ -471,6 +471,8 @@ mod navigation;
 
 #[path = "comparison/boundary.rs"]
 mod boundary;
+#[path = "comparison/order.rs"]
+mod order;
 #[path = "comparison/seeds.rs"]
 mod seeds;
 

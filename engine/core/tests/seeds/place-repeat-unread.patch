@@ -1,0 +1,40 @@
+# test: exact-core turn_equivalence siblings_mounted_in_the_other_order_differ_in_that_turn
+# expect: the two differ by their places and by nothing a scene holds: node children
+--- a/engine/core-engine/tests/comparison/classify.rs
++++ b/engine/core-engine/tests/comparison/classify.rs
+@@ -432,7 +432,8 @@
+     // A place is one live node of each scene: two nodes of a scene at one place could be
+     // exchanged with every name still at its place.
+     for (engine, places) in [("core", &named), ("interim", &beside)] {
+-        for (place, nodes) in places.iter().filter(|(_, nodes)| nodes.len() > 1) {
++        // Seed: a place may name any number of nodes.
++        for (place, nodes) in places.iter().filter(|(_, nodes)| nodes.is_empty()) {
+             let detail = format!("nodes of one place: {engine} nodes {nodes:?} at {place}");
+             d.note(Kind::Other, detail);
+         }
+--- a/engine/core-engine/tests/comparison/scene.rs
++++ b/engine/core-engine/tests/comparison/scene.rs
+@@ -63,10 +63,8 @@
+ /// and, from the key's second occurrence in the list, which repeat of it the row is,
+ /// numbered from one (`d1:n:17`).
+ pub fn row(key: &exact_plan::Value, repeat: u32) -> String {
+-    match repeat {
+-        0 => typed(key),
+-        repeat => format!("d{repeat}:{}", typed(key)),
+-    }
++    let _ = repeat;
++    typed(key)
+ }
+ 
+ /// Whether a row's identity is a later occurrence of a key its list repeats.
+@@ -119,7 +117,9 @@
+         };
+         let number = key.strip_prefix("n:").and_then(|n| n.parse::<f64>().ok());
+         let key = number.map_or_else(|| key.to_owned(), |n| format!("n:{n}"));
+-        keys.push(repeat + &key);
++        // Seed: a row that repeats a key is read at the place of the row it repeats.
++        let _ = repeat;
++        keys.push(key);
+     }
+     Some(keys)
+ }

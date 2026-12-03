@@ -42,6 +42,21 @@ pub(crate) enum Defect {
     WholeColumn,
     /// One revision breaks a law of a handle, as `scene::Break` says.
     Handle(scene::Break),
+    /// Two siblings are mounted in the other order: the first revision that makes two
+    /// fields under one parent lists them exchanged, each standing where the other stood.
+    Exchanged,
+    /// The engine states the place of no node from its second revision on: each node it
+    /// placed and keeps is then one it stops placing.
+    Forgets,
+    /// The engine states no place for the nodes of these two sites.
+    Unplaced([u32; 2]),
+    /// The engine states a row that repeats a key at the place of the row it repeats.
+    Unnumbered,
+    /// The engine states one live node at two places: the node in the row of the first
+    /// key at the place of its site's node in the row of the second as well, the claim
+    /// that conflicts stated before the node's own place or, where the flag is set, after
+    /// it.
+    Twice([&'static str; 2], bool),
     /// A node the engine keeps is published as made again: the first change that carries
     /// a kept node's record states it at the next generation beside the removal of the
     /// node held, as a change may, and the node stands at that generation from then on.
@@ -119,6 +134,43 @@ impl<E: Engine> Seeded<E> {
     fn fire(&mut self) {
         self.done = true;
         self.fired.set(self.fired.get() + 1);
+    }
+}
+
+/// A seeded engine states its nodes' places as the engine it wraps does, but for the
+/// places a defect of the reader leaves out.
+impl<E: Engine + Placed> Placed for Seeded<E> {
+    fn places(&self, nodes: &[u32]) -> Vec<(u32, scene::Place)> {
+        let mut stated = self.engine.places(nodes);
+        let all = stated.len();
+        match self.defect {
+            Defect::Forgets if self.taken.len() > 1 => stated.clear(),
+            Defect::Unplaced(sites) => stated.retain(|(_, place)| !sites.contains(&place.site)),
+            _ => {}
+        }
+        let mut acted = stated.len() < all;
+        if let Defect::Twice([own, other], after) = self.defect {
+            let in_row = |row: &str| {
+                let last = |place: &scene::Place| place.keys.last().is_some_and(|key| key == row);
+                stated.iter().position(|(_, place)| last(place))
+            };
+            if let (Some(node), Some(at)) = (in_row(own), in_row(other)) {
+                assert_eq!(
+                    stated[node].1.site, stated[at].1.site,
+                    "two rows of one site"
+                );
+                let claim = (stated[node].0, stated[at].1.clone());
+                stated.insert(node + usize::from(after), claim);
+                acted = true;
+            }
+        }
+        let rows = stated.iter_mut().flat_map(|(_, place)| &mut place.keys);
+        for row in rows.filter(|row| self.defect == Defect::Unnumbered && scene::repeats(row)) {
+            *row = row.split_once(':').expect("a numbered row").1.to_owned();
+            acted = true;
+        }
+        self.fired.set(self.fired.get() + usize::from(acted));
+        stated
     }
 }
 
@@ -239,6 +291,35 @@ impl<E: Engine> Engine for Seeded<E> {
             }
             if let Defect::Handle(seed) = self.defect {
                 if !self.done && self.laws.seed(seed, revision) {
+                    self.fire();
+                }
+                self.laws.apply(revision);
+            }
+            if self.defect == Defect::Exchanged {
+                let laws = &self.laws;
+                let made = |id: u32| {
+                    let field = |n: &&exact_scene::Node| {
+                        let fresh = n.node == id && !laws.holds(n.node, n.generation);
+                        fresh && n.flags & exact_scene::flag::EDITABLE != 0
+                    };
+                    revision.nodes.iter().position(|n| field(&n))
+                };
+                let pair = revision.nodes.iter().find_map(|parent| {
+                    let from = parent.children_offset as usize;
+                    let listed = from..from + parent.children_count as usize;
+                    let mut fields =
+                        listed.filter_map(|at| Some((at, made(revision.children[at])?)));
+                    Some((fields.next()?, fields.next()?))
+                });
+                if let Some(((at, row), (other, beside))) = pair.filter(|_| !self.done) {
+                    revision.children.swap(at, other);
+                    let frame = |n: &exact_scene::Node| (n.x, n.y, n.width, n.height);
+                    let (one, two) = (frame(&revision.nodes[row]), frame(&revision.nodes[beside]));
+                    let stand = |n: &mut exact_scene::Node, (x, y, width, height)| {
+                        (n.x, n.y, n.width, n.height) = (x, y, width, height);
+                    };
+                    stand(&mut revision.nodes[row], two);
+                    stand(&mut revision.nodes[beside], one);
                     self.fire();
                 }
                 self.laws.apply(revision);

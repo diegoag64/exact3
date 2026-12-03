@@ -1,0 +1,14 @@
+# test: exact-core turn_equivalence a_node_an_engine_stops_placing_differs
+# expect: a node the core stops placing reads as placed
+--- a/engine/core-engine/tests/comparison/scene.rs
++++ b/engine/core-engine/tests/comparison/scene.rs
+@@ -287,7 +287,8 @@
+     /// of and places. The answer is held whole and in place of the one before, so a node
+     /// the engine no longer places has no place.
+     pub fn state(&mut self, at: At, places: impl IntoIterator<Item = (u32, Place)>) {
+-        self.stated = places.into_iter().collect();
++        // Seed: a place stated at an earlier revision is kept.
++        self.stated.extend(places);
+         self.stated_at = Some(at);
+     }
+ 

@@ -253,6 +253,10 @@ impl<E: Engine + Deadlines> Carrier<E> {
     ) -> (Unpresented, Option<Vec<scene::Handle>>) {
         let h = &revision.header;
         let (mut copy, mut identities) = (self.host.scene.clone(), self.host.identities.clone());
+        // The copy holds this revision, so its places are the engine's answer there and no
+        // earlier one: a revision with no answer has no node placed.
+        let stated = self.host.answers.get(&at(h)).cloned();
+        identities.state(at(h), stated.unwrap_or_default());
         let scene = match self.host.laws.broken(revision) {
             Some(law) => Err(format!("handle law: {law}")),
             None => copy.apply(revision).map(|()| {
@@ -325,6 +329,14 @@ impl<E: Engine + Deadlines> Carrier<E> {
         if let Some(revision) = self.host.unapplied.take() {
             unpresented = Some(self.unpresented(&revision).0);
         }
+        // A carrier's host is given its scene by its own take alone, so the places read of
+        // it are the answer recorded with the revision it holds, and none asked later.
+        let held = Some(at(&self.host.scene.header));
+        let placed = self.host.identities.stated_at() == held;
+        assert!(
+            placed || self.host.scene.tables().items.is_empty(),
+            "a scene whose places are no answer at its revision"
+        );
         let scene = observe(&mut self.host, matches!(revision, Ok(Some(_))));
         let turns = self.host.new_turns();
         let mut incoming = BTreeMap::new();

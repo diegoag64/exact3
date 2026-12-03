@@ -9,7 +9,7 @@
 //! or clip them unlike. `points` asks every such strip whole and, in a scene of fewer
 //! than `CELLS` cells, every cell.
 pub use super::coordinate::{Difference, Hit, Kind};
-use super::scene::{Identities, Scene};
+use super::scene::{repeats, Identities, Place, Scene, Unplaced};
 use exact_scene::{ClipRect, Side, Slop, Snapshot};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -51,6 +51,13 @@ pub struct Observation {
     /// What pressing and typing into each node does on a fresh boot, by normalised node;
     /// probed once, at boot.
     pub handlers: BTreeMap<(u32, &'static str), String>,
+    /// Where each node of the scene comes from in the plan, by normalised node, as this
+    /// host's engine stated it at the revision the scene holds; none for a node it did
+    /// not place there.
+    pub places: BTreeMap<u32, Option<Place>>,
+    /// What each node the engine did not place is, by normalised node: a windowed list's
+    /// row holder or gap, or none of them.
+    pub unplaced: BTreeMap<u32, Option<Unplaced>>,
 }
 
 impl Observation {
@@ -103,6 +110,8 @@ impl Observation {
             misses: BTreeMap::new(),
             controls,
             regions,
+            places: identities.places(tables.items.iter().map(|item| item.node.node)),
+            unplaced: identities.unplaced(snapshot),
             asked: (snapshot.clone(), ids),
             handlers: BTreeMap::new(),
         }
@@ -364,15 +373,91 @@ pub fn classify(core: &Observation, interim: &Observation) -> Difference {
             );
         }
     }
+    // A name is one place in both scenes. Names are given by first appearance, which
+    // follows the order an engine emits siblings in, so two that the engines emit in
+    // exchanged order take each other's names: each name is then two places, whether or
+    // not any row tells the two nodes apart. A node neither engine places stands by its
+    // parent's child list alone, which is allowed of a node from no site and of no
+    // other: it is a windowed list's row holder or gap in both scenes, the same one.
+    let stated = |place: Option<&Place>| place.map_or("none".into(), Place::to_string);
+    // The names each scene holds at each place.
+    let at = |o: &'_ Observation| {
+        let mut named: BTreeMap<Place, Vec<u32>> = BTreeMap::new();
+        for (node, place) in &o.places {
+            if let Some(place) = place {
+                named.entry(place.clone()).or_default().push(*node);
+            }
+        }
+        named
+    };
+    let (named, beside) = (at(core), at(interim));
+    for node in keys(&core.places, &interim.places) {
+        let place = |o: &'_ Observation| o.places.get(node).cloned().flatten();
+        match (place(core), place(interim)) {
+            (None, None) => {
+                let is = |o: &'_ Observation| o.unplaced.get(node).cloned().flatten();
+                let named = |is: Option<&Unplaced>| {
+                    is.map_or(
+                        "no row holder or gap of a windowed list".into(),
+                        Unplaced::to_string,
+                    )
+                };
+                match (is(core), is(interim)) {
+                    (Some(a), Some(b)) if a == b => {
+                        d.placed[1 + usize::from(matches!(a, Unplaced::Gap(..)))] += 1;
+                    }
+                    (a, b) => {
+                        let (a, b) = (named(a.as_ref()), named(b.as_ref()));
+                        let detail =
+                            format!("node {node} placed by neither engine: core {a}, interim {b}");
+                        d.note(Kind::Other, detail);
+                    }
+                }
+            }
+            // Counted where the place names this node alone in each scene: a pair whose
+            // place two nodes of a scene share is a difference below, and counted in none.
+            (Some(a), b) if b.as_ref() == Some(&a) => {
+                if [&named, &beside].iter().all(|at| at[&a].len() == 1) {
+                    d.placed[0] += 1;
+                    d.placed[3] += usize::from(a.keys.iter().any(|k| repeats(k)));
+                }
+            }
+            (a, b) => {
+                let (a, b) = (stated(a.as_ref()), stated(b.as_ref()));
+                let detail = format!("place of node {node}: core {a}, interim {b}");
+                d.note(Kind::Other, detail);
+            }
+        }
+    }
+    // A place is one live node of each scene: two nodes of a scene at one place could be
+    // exchanged with every name still at its place.
+    for (engine, places) in [("core", &named), ("interim", &beside)] {
+        for (place, nodes) in places.iter().filter(|(_, nodes)| nodes.len() > 1) {
+            let detail = format!("nodes of one place: {engine} nodes {nodes:?} at {place}");
+            d.note(Kind::Other, detail);
+        }
+    }
+    // The node the reference selects, under the core's name for the node of its place.
+    let corresponding = |node: u32| {
+        let place = interim.places.get(&node).and_then(Option::as_ref);
+        match place.and_then(|place| named.get(place)) {
+            Some(nodes) if nodes.len() == 1 => nodes[0],
+            _ => node,
+        }
+    };
     // Both scenes are asked at every point, and every point at which they select unlike
     // is recorded with both nodes. One is explained only by an edge the two scenes
     // place either side of it, and is then of that coordinate's class; any other is
-    // the hit's own difference, whatever else in the scene differs.
+    // the hit's own difference, whatever else in the scene differs. A selection named
+    // by its place and not as the reference's scene numbers it is of two nodes that
+    // exchanged names, which no edge explains.
     let mut hits: Vec<Hit> = Vec::new();
     for at in points(core, interim) {
-        let selected = [core.hit(at), interim.hit(at)];
+        let own = [core.hit(at), interim.hit(at)];
+        let selected = [own[0], corresponding(own[1])];
         if selected[0] != selected[1] {
-            let edge = explained(&d, [core, interim], at, selected);
+            let edge = Some(()).filter(|()| selected == own);
+            let edge = edge.and_then(|()| explained(&d, [core, interim], at, selected));
             let same = |h: &&mut Hit| h.selected == selected && h.edge == edge;
             match hits.iter_mut().find(same) {
                 Some(hit) => hit.at.push(at),

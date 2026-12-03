@@ -7,6 +7,123 @@ use std::collections::{BTreeMap, BTreeSet};
 /// of it, whether a node is the one it held or another.
 pub type Handle = (u32, u32);
 
+/// Where a node comes from in the plan (LLP 1190 C10): the site that made it and the rows
+/// it is in, outermost first, each as its row's identity in its list (`row`). Each engine
+/// states it under test (`CoreEngine::place`, `Interim::selected_places`), from what it
+/// holds of the plan and not from its scene, so it does not follow the order in which an
+/// engine emits siblings. It is the comparison's knowledge and no host's: a host still
+/// asks of an id only whether a node is the one it held.
+///
+/// A place names one live node of a scene. A row that repeats a key of its list is told
+/// from the row it repeats by which repeat it is, at every level of the path, so two
+/// nodes of one scene at one place are a difference and never a pair read by order.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Place {
+    pub site: u32,
+    pub keys: Vec<String>,
+}
+
+/// What a node no engine places is, as its host reads it of its scene and the plan: a
+/// child of a windowed list, which comes from no site. Any other node no engine places
+/// is a difference.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Unplaced {
+    /// The holder of one row of the list at a place: every child it holds is in that row.
+    Holder(Place, String),
+    /// A gap of the list at a place, where rows outside the window would stand: which of
+    /// the list's gaps it is, in the order of the list's children.
+    Gap(Place, usize),
+}
+
+impl std::fmt::Display for Unplaced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unplaced::Holder(list, row) => {
+                write!(f, "the holder of row {row:?} of the list at {list}")
+            }
+            Unplaced::Gap(list, gap) => write!(f, "gap {gap} of the list at {list}"),
+        }
+    }
+}
+
+/// The revision a host's scene holds: its session, its document generation and its number.
+pub type At = (u64, u32, u64);
+
+impl std::fmt::Display for Place {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "site {}", self.site)?;
+        if !self.keys.is_empty() {
+            write!(f, " in rows {:?}", self.keys)?;
+        }
+        Ok(())
+    }
+}
+
+/// A row's identity in its list, which is how both engines' rows are read: its typed key
+/// and, from the key's second occurrence in the list, which repeat of it the row is,
+/// numbered from one (`d1:n:17`).
+pub fn row(key: &exact_plan::Value, repeat: u32) -> String {
+    match repeat {
+        0 => typed(key),
+        repeat => format!("d{repeat}:{}", typed(key)),
+    }
+}
+
+/// Whether a row's identity is a later occurrence of a key its list repeats.
+pub fn repeats(row: &str) -> bool {
+    let numbered = row.strip_prefix('d').and_then(|n| n.split_once(':'));
+    numbered.is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// A row's key as its kind and its value.
+pub fn typed(key: &exact_plan::Value) -> String {
+    use exact_plan::Value;
+    match key {
+        Value::Number(n) => format!("n:{}", if *n == 0. { 0. } else { *n }),
+        Value::Bool(b) => format!("b:{b}"),
+        key if key.is_str() => format!("s:{}", key.text()),
+        key => format!("?:{key:?}"),
+    }
+}
+
+/// The rows on the core's address of a node a region mounted, outermost first; none for
+/// an address that is not a region's. An address is a path of steps: a position among a
+/// group's children (`/3`), or an occurrence of a region (`:4:n:17`, the length of its
+/// identity and the identity). A branch's identity is its number; a row's is its typed
+/// key, numbered from its second occurrence (`d1:n:17`), and the number is kept.
+pub fn row_keys(address: &str) -> Option<Vec<String>> {
+    let (mut rest, mut keys) = (address, Vec::new());
+    let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
+    while !rest.is_empty() {
+        if let Some(position) = rest.strip_prefix('/') {
+            let length = digits(position);
+            if length == 0 {
+                return None;
+            }
+            rest = &position[length..];
+            continue;
+        }
+        let (length, identity) = rest.strip_prefix(':')?.split_once(':')?;
+        let length: usize = length.parse().ok()?;
+        let (identity, after) = (identity.get(..length)?, identity.get(length..)?);
+        rest = after;
+        if digits(identity) == identity.len() {
+            continue;
+        }
+        let numbered = identity.strip_prefix('d').and_then(|n| n.split_once(':'));
+        let (repeat, key) = match numbered {
+            Some((number, key)) if !number.is_empty() && digits(number) == number.len() => {
+                (format!("d{number}:"), key)
+            }
+            _ => (String::new(), identity),
+        };
+        let number = key.strip_prefix("n:").and_then(|n| n.parse::<f64>().ok());
+        let key = number.map_or_else(|| key.to_owned(), |n| format!("n:{n}"));
+        keys.push(repeat + &key);
+    }
+    Some(keys)
+}
+
 /// The canonical form of identity (LLP 1190 C10). Each host names a handle by the ordinal
 /// of its first appearance, in display order within a turn and in turn order within a
 /// session, and never forgets one. Every reference to a node is read through the handle
@@ -29,10 +146,11 @@ pub type Handle = (u32, u32);
 ///
 /// Let through by design: which unused number a mount takes.
 ///
-/// The limit: siblings mounted in one turn that are alike in every row and unnamed take
-/// each other's ordinals when two engines mount them in exchanged order, so the scenes of
-/// that turn read as agreeing. What an input to either then does is compared as any
-/// turn's is.
+/// An ordinal follows the order an engine emits siblings in, so siblings mounted in one
+/// turn take each other's ordinals when two engines mount them in exchanged order. The
+/// comparison therefore holds each ordinal to one place in both scenes (`Place`), and
+/// each place to one node of each scene: two such siblings differ by their places in
+/// that turn, whether or not a row or a name tells them apart.
 #[derive(Clone, Default)]
 pub struct Identities {
     ordinals: BTreeMap<Handle, u32>,
@@ -50,6 +168,14 @@ pub struct Identities {
     shown: Vec<Handle>,
     /// What a seed makes this host read in place of a handle.
     read_as: BTreeMap<Handle, Handle>,
+    /// Where each node comes from in the plan, by its engine's id: the engine's whole
+    /// answer at the revision the host's scene holds (`stated_at`). A node the engine did
+    /// not place at that revision is absent, whatever the engine stated of its id before.
+    stated: BTreeMap<u32, Place>,
+    stated_at: Option<At>,
+    /// The sites of the plan's windowed lists, whose row holders and gaps come from no
+    /// site (`Unplaced`).
+    pub lists: BTreeSet<u32>,
     pub seed: Seed,
     /// How many times the seed acted.
     pub acted: usize,
@@ -155,6 +281,74 @@ impl Identities {
     fn unseen(&mut self, id: u32) -> u32 {
         let next = self.unseen.len() as u32 + 1;
         *self.unseen.entry(id).or_insert(next)
+    }
+
+    /// Hold an engine's answer at the revision `at`: the place of each node it was asked
+    /// of and places. The answer is held whole and in place of the one before, so a node
+    /// the engine no longer places has no place.
+    pub fn state(&mut self, at: At, places: impl IntoIterator<Item = (u32, Place)>) {
+        self.stated = places.into_iter().collect();
+        self.stated_at = Some(at);
+    }
+
+    /// The revision whose answer is held.
+    pub fn stated_at(&self) -> Option<At> {
+        self.stated_at
+    }
+
+    /// The place stated for the node an engine numbers `id`.
+    pub fn place(&self, id: u32) -> Option<&Place> {
+        self.stated.get(&id)
+    }
+
+    /// What each node of `snapshot` that its engine did not place is, by the ordinal of
+    /// the handle held for it: none for one that is no windowed list's holder or gap. A
+    /// holder is a container under a list of the plan whose children all stand in one row
+    /// of that list; a gap is a container there with no child.
+    pub fn unplaced(&self, snapshot: &Snapshot) -> BTreeMap<u32, Option<Unplaced>> {
+        let mut found = BTreeMap::new();
+        for item in snapshot.tables().items {
+            let list = self
+                .place(item.node.node)
+                .filter(|p| self.lists.contains(&p.site));
+            let mut gaps = 0;
+            for child in &item.children {
+                if self.place(*child).is_some() {
+                    continue;
+                }
+                let held = snapshot.item(*child).expect("applied live node");
+                let depth = list.map_or(0, |list| list.keys.len());
+                let rows: BTreeSet<Option<&[String]>> = (held.children.iter())
+                    .map(|c| self.place(*c)?.keys.get(..=depth))
+                    .collect();
+                let row = rows.first().copied().flatten().filter(|_| rows.len() == 1);
+                let is = match (list, row) {
+                    _ if held.node.kind != 0 => None,
+                    (Some(list), None) if held.children.is_empty() => {
+                        gaps += 1;
+                        Some(Unplaced::Gap(list.clone(), gaps))
+                    }
+                    (Some(list), Some(row)) if row[..depth] == list.keys[..] => {
+                        Some(Unplaced::Holder(list.clone(), row[depth].clone()))
+                    }
+                    _ => None,
+                };
+                found.insert(self.get(*child), is);
+            }
+        }
+        for root in snapshot.tables().roots {
+            if self.place(root).is_none() {
+                found.insert(self.get(root), None);
+            }
+        }
+        found
+    }
+
+    /// The place stated for each of `ids`, by the ordinal of the handle held for it;
+    /// none for one no engine placed.
+    pub fn places(&self, ids: impl IntoIterator<Item = u32>) -> BTreeMap<u32, Option<Place>> {
+        let place = |id: u32| (self.get(id), self.stated.get(&id).cloned());
+        ids.into_iter().map(place).collect()
     }
 
     /// Each id by the ordinal of the handle held for it.

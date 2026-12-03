@@ -109,7 +109,7 @@ fn each_selected_entry_agrees_and_its_absence_refuses_at_admission() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-fn included(p: &Plan, core: impl Engine + Deadlines, name: &str) -> Run {
+fn included(p: &Plan, core: impl Engine + Deadlines + Placed, name: &str) -> Run {
     let mut run = Run::default();
     let mut host = Host::new(core, p);
     let links = exact_engine_interim::Linked(

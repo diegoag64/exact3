@@ -61,3 +61,25 @@ pub(super) fn button_policy(properties: &exact_core::scene_delta::Properties) ->
     let disabled = matches!(set.get(PropId::Disabled as u16), Some(Value::Bool(true)));
     style.with_str(|word| exact_kernel::paint_order::button_policy(word, disabled))
 }
+
+impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u16>
+    CoreEngine<DATA, EDITS, ROUTES, SELECT>
+{
+    /// Where the node a host numbers `node` comes from in the plan, for a comparison that
+    /// holds two engines' nodes to one place: the declaration that made it and, for a node
+    /// a region mounted, its row's key, which is its address in the region's render. A
+    /// generic method no product calls, so no product holds it.
+    #[doc(hidden)]
+    pub fn place(&self, node: u32) -> Option<(u32, Option<String>)> {
+        let id = self.numbers.id(node)?;
+        let core = self.session.as_ref()?.core();
+        let (_, site) = self.sites.site(core, id)?;
+        let key = core
+            .repeated_row(id)
+            .and_then(|row| match row.fields().first() {
+                Some(exact_core::keyed::Scalar::Utf8(key)) => Some(key.clone()),
+                _ => None,
+            });
+        Some((site.declaration, key))
+    }
+}

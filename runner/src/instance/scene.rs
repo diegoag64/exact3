@@ -55,3 +55,43 @@ fn region(r: &RegionInst, path: &mut Vec<InstanceStep>, out: &mut Sites) {
         }
     }
 }
+
+impl Tree {
+    /// [`Tree::sites_all`] for a reader that tells apart the rows of a repeated key: each
+    /// owned view with its site and the `for` rows crossed to reach it, outermost first,
+    /// each as its key and which repeat of that key the row is in its list, 0 for the
+    /// first. It is generic in what it gives each view to, so only a caller's build holds
+    /// it.
+    pub fn rows_all<F: FnMut(ViewId, NodesId, &[(Value, u32)])>(&self, mut each: F) {
+        rows_in(&self.children, &mut Vec::new(), &mut each);
+    }
+}
+
+fn rows_in<F: FnMut(ViewId, NodesId, &[(Value, u32)])>(
+    list: &[Child],
+    path: &mut Vec<(Value, u32)>,
+    each: &mut F,
+) {
+    for c in list {
+        let rows: Vec<&Row> = match c {
+            Child::Node(n) => {
+                each(n.view, n.node, path);
+                rows_in(&n.children, path, each);
+                let mounted = n.collection().map(|c| c.mounted_rows());
+                mounted.into_iter().flatten().map(|(_, row)| row).collect()
+            }
+            Child::Region(r) => match &r.active {
+                Active::Arm { roots, .. } => {
+                    rows_in(roots, path, each);
+                    Vec::new()
+                }
+                Active::Rows { rows, .. } => rows.iter().collect(),
+            },
+        };
+        for row in rows {
+            path.push((row.key.clone(), row.dup));
+            rows_in(&row.roots, path, each);
+            path.pop();
+        }
+    }
+}

@@ -41,6 +41,12 @@ pub struct Difference {
     pub every: Vec<(&'static str, String)>,
     /// Every point asked at which the two scenes select different nodes.
     pub hits: Vec<Hit>,
+    /// The nodes read (`PLACED`): those both engines place, at one place; those neither
+    /// places that are a windowed list's row holders, and its gaps; and, of the first,
+    /// those in a row that repeats a key of its list. A node of two places, a place of
+    /// two nodes, a node a single engine places and any other node neither places are
+    /// each a difference.
+    pub placed: [usize; 4],
 }
 
 /// The points at which the two scenes select one pair of different nodes for one reason:

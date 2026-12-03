@@ -79,6 +79,8 @@ mod ledger {
     include!("../../core-engine/tests/comparison/census.rs");
 }
 
+#[path = "turn_equivalence/limits.rs"]
+mod limits;
 #[path = "turn_equivalence/replies.rs"]
 mod replies;
 #[path = "turn_equivalence/unread.rs"]
@@ -101,6 +103,18 @@ const DRAWS: Draws = Draws {
     body: 16,
     length: 16,
 };
+
+/// Every admitted plan read once in a run of this suite. The property's verdict and the
+/// recorded reading are two checks of this one execution, whichever asks first.
+fn read_whole() -> &'static Vec<(&'static str, Reading)> {
+    static WHOLE: std::sync::OnceLock<Vec<(&'static str, Reading)>> = std::sync::OnceLock::new();
+    WHOLE.get_or_init(|| {
+        let subjects = turns::subjects();
+        let read = reading(&subjects).into_iter();
+        read.map(|(name, r)| (&*name.to_owned().leak(), r))
+            .collect()
+    })
+}
 
 /// Every admitted plan read on its own thread: its name and its turns by class.
 fn reading(subjects: &[Subject]) -> Vec<(&str, Reading)> {
@@ -274,6 +288,19 @@ const HITS: [[usize; 3]; 4] = [
     [0, 0, 0],
 ];
 
+/// The recorded nodes read, over every turn and checkpoint: those both engines place, at
+/// one place; those neither places, which come from no site and are a windowed list's
+/// row holders, and its gaps, all in `web-fixture/reach/app`; and, of the first, those
+/// in a row that repeats a key of its list. A node of two places, a place of two nodes
+/// of one scene, a node a single engine places and any other node neither places are
+/// each a differing turn and are counted in none.
+const PLACED: [usize; 4] = [846436, 796, 0, 0];
+
+/// The recorded plans that hold a node neither engine places or a row that repeats a key,
+/// each with its row holders, its gaps and its nodes in such a row: every other plan
+/// holds none of the three.
+const BY_SEQUENCE: [(&str, [usize; 3]); 1] = [("web-fixture/reach/app", [796, 0, 0])];
+
 /// The recorded findings: the plan, the field its differing turns name first, and the
 /// shortest schedule that ends in one.
 ///
@@ -429,20 +456,36 @@ fn stands(name: &str, record: Option<&BTreeMap<String, [usize; 2]>>, r: &Reading
 fn the_reading_is_the_recorded_one() {
     let subjects = turns::subjects();
     assert_eq!(subjects.len(), PLANS, "the plans the census admits whole");
-    let reading = reading(&subjects);
-    let (table, totals) = table(&reading);
+    let reading = read_whole();
+    let (table, totals) = table(reading);
     println!("{table}");
     println!(
         "turns, and checkpoints: how many, equal, unit, summed, differing, unjudged: {totals:?}"
     );
     let mut hits = [[0; 3]; 4];
-    for (_, r) in &reading {
+    for (_, r) in reading {
         for (total, held) in hits.iter_mut().flatten().zip(r.hits.iter().flatten()) {
             *total += held;
         }
     }
     println!(
         "points at which a tap selects unlike, and the turns and checkpoints that hold one: between edges within the unit, summed, and that differ, and unexplained: {hits:?}"
+    );
+    let (mut placed, mut by_sequence) = ([0; 4], Vec::new());
+    for (name, r) in reading {
+        for (total, read) in placed.iter_mut().zip(r.placed) {
+            *total += read;
+        }
+        let [_, holders, gaps, repeated] = r.placed;
+        if holders + gaps + repeated > 0 {
+            println!(
+                "{name}\tplaced by neither engine: {holders} row holders and {gaps} gaps of a windowed list; in a row that repeats a key: {repeated}"
+            );
+            by_sequence.push((*name, [holders, gaps, repeated]));
+        }
+    }
+    println!(
+        "nodes read that both engines place, at one place; that neither places, a windowed list's row holders, and its gaps; and of the first, those in a row that repeats a key: {placed:?}"
     );
     let every = |count: fn(&Reading) -> bool| reading.iter().filter(|(_, r)| count(r)).count();
     // A plan's classes, of its turns and its checkpoints together.
@@ -471,7 +514,7 @@ fn the_reading_is_the_recorded_one() {
         sum(|r| r.refused),
         sum(|r| r.unacknowledged),
     );
-    for (name, r) in &reading {
+    for (name, r) in reading {
         assert!(r.turns > r.schedules, "{name} ran no turn past its boots");
         assert!(
             r.refused > 0 && r.unacknowledged > 0,
@@ -514,6 +557,14 @@ fn the_reading_is_the_recorded_one() {
     }
     if hits != HITS {
         problems.push(format!("hits {hits:?}, recorded {HITS:?}"));
+    }
+    if placed != PLACED {
+        problems.push(format!("placed {placed:?}, recorded {PLACED:?}"));
+    }
+    if by_sequence != BY_SEQUENCE {
+        problems.push(format!(
+            "row holders, gaps and nodes in a row that repeats a key, by plan: {by_sequence:?}, recorded {BY_SEQUENCE:?}"
+        ));
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
@@ -625,6 +676,200 @@ fn a_seeded_core_fails() {
             clip(&finding.detail)
         );
     }
+}
+
+/// Two fields alike in every row a scene holds, the first of which takes what is typed:
+/// mounted by the first publication, or where `later` by a press.
+fn twins(later: bool) -> Subject {
+    let (state, button, indent) = if later {
+        (
+            "  state on = false\n  action show\n    on = true\n",
+            "      button press=show testId=\"show\"\n        text \"show\"\n      if on\n",
+            "  ",
+        )
+    } else {
+        ("", "", "")
+    };
+    let source = format!(
+        "component App\n  state a = \"a\"\n{state}  action edit(value: string)\n    a = value\n  view\n    column\n{button}{indent}      input value=a input=edit aria-label=\"field\"\n{indent}      input value=a aria-label=\"field\"\n"
+    );
+    let plan = contract::compile(&source).unwrap_or_else(|e| panic!("{e:?}"));
+    let name = if later {
+        "twins mounted by a press"
+    } else {
+        "twins"
+    };
+    Subject::of(name, Plan::decode(&plan.encode()).unwrap())
+}
+
+/// Two fields of one site, alike in every row a scene holds, in two rows that repeat one
+/// key: the plan tells them apart by which repeat of the key each is, and each writes its
+/// own row's index with what is typed.
+fn repeated() -> Subject {
+    let source = "component App\n  state a = \"a\"\n  state rows = [\"k\", \"k\"]\n  action edit(at: number, value: string)\n    a = `${at}:${value}`\n  view\n    column\n      for row, i in rows key=row\n        input value=a input=edit(i) aria-label=\"field\"\n";
+    let plan = contract::compile(source).unwrap_or_else(|e| panic!("{e:?}"));
+    Subject::of(
+        "twins that repeat a key",
+        Plan::decode(&plan.encode()).unwrap(),
+    )
+}
+
+/// Which sibling is which (LLP 1190 C10). A core that mounts two siblings in the other
+/// order differs in the turn that mounts them, on the first publication and at a later
+/// mount, though the two are alike in every row a scene holds and each stands where the
+/// other stood: the nodes are numbered as each scene shows them, and each number is then
+/// two places in the plan. The same plans agree on every turn without the seed.
+#[test]
+fn siblings_mounted_in_the_other_order_differ_in_that_turn() {
+    let quick = Draws {
+        drawn: 0,
+        body: 0,
+        length: 0,
+    };
+    for (subject, later) in [
+        (twins(false), false),
+        (twins(true), true),
+        (repeated(), false),
+    ] {
+        let sound = turns::read(&subject, &|core| core, quick);
+        let differing =
+            |r: &Reading| r.differing + r.unjudged + r.checkpoints[4] + r.checkpoints[5];
+        assert_eq!(
+            differing(&sound),
+            0,
+            "{} without a seed: {:?}",
+            subject.name,
+            sound
+                .findings
+                .values()
+                .map(|f| (&f.step, &f.detail))
+                .collect::<Vec<_>>()
+        );
+        let fired = Rc::new(Cell::new(0));
+        let wrap = |core| Seeded::new(core, Defect::Exchanged, fired.clone());
+        let seeded = turns::read(&subject, &wrap, quick);
+        assert!(fired.get() > 0, "the seed never acted on {}", subject.name);
+        // Where the host refuses the exchanged revision, the whole scene sent in its place
+        // lists the two as the core holds them, and the law of that scene names the turn.
+        for (field, f) in &seeded.findings {
+            let replaced = field == "revision" && f.detail.contains("holds other handles");
+            assert!(
+                field == "place of node" || replaced,
+                "the two differ by their places and by nothing a scene holds: {field}: {}",
+                f.detail
+            );
+        }
+        let finding = &seeded.findings["place of node"];
+        assert_eq!(differing(&seeded), fired.get(), "each exchange differs");
+        assert_eq!(
+            finding.step.contains("Open"),
+            !later,
+            "the turn that mounts them: {}",
+            finding.step
+        );
+        println!(
+            "seed Exchanged\t{}\t{} of {} schedules differ\t{}\t{}",
+            subject.name,
+            differing(&seeded),
+            seeded.schedules,
+            finding.step,
+            clip(&finding.detail)
+        );
+        // Every node of the two plans is placed by both engines, and only the rows that
+        // repeat a key are counted as such.
+        let [alike, holders, gaps, repeating] = sound.placed;
+        let repeats = subject.name == "twins that repeat a key";
+        assert!(
+            alike > 0 && holders + gaps == 0 && (repeating > 0) == repeats,
+            "{}: placed alike, row holders, gaps, in a row that repeats a key: {:?}",
+            subject.name,
+            sound.placed
+        );
+    }
+}
+
+/// What stands at a place is the engine's answer at the revision examined (LLP 1190
+/// C10). A core that stops stating the place of a node it keeps differs in the next turn,
+/// where its earlier answer would read as agreement.
+#[test]
+fn a_node_an_engine_stops_placing_differs() {
+    let subjects = turns::subjects();
+    let hello = &subjects
+        .iter()
+        .find(|s| s.name == "hello/app")
+        .unwrap()
+        .plan;
+    let steps = vec![Step::narrow()];
+    assert_eq!(turns::differs(hello, &steps, &|core| core), None);
+    let fired = Rc::new(Cell::new(0));
+    let forgets = |core| Seeded::new(core, Defect::Forgets, fired.clone());
+    let found = turns::differs(hello, &steps, &forgets);
+    assert!(fired.get() > 0, "the core kept stating every place");
+    let (step, detail) = found.expect("a node the core stops placing reads as placed");
+    assert!(
+        detail.starts_with("place of node") && detail.contains("core none, interim site"),
+        "{step}: {detail}"
+    );
+    println!("seed Forgets\thello/app\t{step}\t{}", clip(&detail));
+}
+
+/// A place is one live node of a scene (LLP 1190 C10). Two engines that both state a row
+/// that repeats a key at the place of the row it repeats agree on the place of every
+/// name, and differ in the turn that mounts the rows: the place names two nodes, which
+/// could be exchanged with every name still at its place.
+#[test]
+fn two_nodes_at_one_place_differ() {
+    let subject = repeated();
+    assert_eq!(turns::differs(&subject.plan, &[], &|core| core), None);
+    let fired = Rc::new(Cell::new(0));
+    let core = |core| Seeded::new(core, Defect::Unnumbered, fired.clone());
+    let beside = |interim| Seeded::new(interim, Defect::Unnumbered, fired.clone());
+    let found = turns::differs_beside(&subject.plan, &[], &core, &beside);
+    assert!(fired.get() >= 2, "each engine numbered its second row");
+    let (step, detail) = found.expect("two nodes at one place read as agreeing");
+    assert!(
+        step.contains("Open") && detail.starts_with("nodes of one place: core nodes [2, 3] at"),
+        "{step}: {detail}"
+    );
+    println!(
+        "seed Unnumbered\t{}\t{step}\t{}",
+        subject.name,
+        clip(&detail)
+    );
+    // The two nodes of the one place are that difference and are counted in no class:
+    // the turn counts as placed alike every node but those two, and none in a row that
+    // repeats a key.
+    let plan = &subject.plan;
+    let sound = turns::run(plan, "schedule", &[], &|core| core, &|i| i).judged[0].placed;
+    let seeded = turns::run(plan, "schedule", &[], &core, &beside).judged[0].placed;
+    assert_eq!(
+        (sound[3], seeded[0] + 2, seeded[3]),
+        (1, sound[0], 0),
+        "placed with the seed {seeded:?}, without {sound:?}"
+    );
+}
+
+/// A node no engine places is one the comparison knows for what it is (LLP 1190 C10): a
+/// holder of a windowed list's row, or a gap of one. Two engines that both state no place
+/// for two authored fields differ in the turn that mounts them, where the pair would
+/// stand by sequence alone.
+#[test]
+fn authored_nodes_neither_engine_places_differ() {
+    let subject = twins(false);
+    let nodes = subject.plan.nodes.len() as u32;
+    let fields = Defect::Unplaced([nodes - 2, nodes - 1]);
+    assert_eq!(turns::differs(&subject.plan, &[], &|core| core), None);
+    let fired = Rc::new(Cell::new(0));
+    let core = |core| Seeded::new(core, fields, fired.clone());
+    let beside = |interim| Seeded::new(interim, fields, fired.clone());
+    let found = turns::differs_beside(&subject.plan, &[], &core, &beside);
+    assert!(fired.get() >= 2, "each engine placed its two fields");
+    let (step, detail) = found.expect("two fields neither engine places read as agreeing");
+    assert!(
+        detail.contains("placed by neither engine"),
+        "{step}: {detail}"
+    );
+    println!("seed Unplaced\t{}\t{step}\t{}", subject.name, clip(&detail));
 }
 
 /// Identity, seeded at the engine interface on either side. A node one engine publishes
@@ -898,11 +1143,8 @@ fn engines_that_differ_never_read_as_agreeing() {
 /// when no turn of any admitted plan differs, the oracle judged every one, and every
 /// coordinate past the unit is one `SUMMED` records for a plan it names.
 #[test]
-#[ignore = "the property's verdict, run by its row's command: the recorded reading makes the same check"]
 fn every_migrated_turn_agrees_and_every_revision_applies() {
-    let subjects = turns::subjects();
-    let reading = reading(&subjects);
-    let standing = standing(&reading);
+    let standing = standing(read_whole());
     assert!(
         standing.is_empty(),
         "{} differences stand between the reading and the property:\n{}",
