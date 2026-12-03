@@ -220,22 +220,24 @@ final class AlertChecks {
         check(
           host.dialogues.controllers[id]?.presentingViewController != nil,
           "prevented close stays presented")
+        if argument("--applier-seed") == "alert-press-before-dismissal" {
+          press("Open alert")
+        }
         host.dialogues.close(id)
       }
-      #if DEVELOPMENT
-        press("Open alert")
-      #else
-        finish()
-        return
-      #endif
     case 12:
+      // Reenter through the presentation-settled check before pressing through UIKit.
+      press("Open alert")
+    case 13:
+      check(alert()?.presentingViewController != nil, "alert presented before the action update")
       update(
         CommandLine.arguments.contains("--alerts-disabled-update")
           ? "Disable action" : "Widen actions")
-    case 13:
+    case 14:
+      let refusal = host.failure?.text
       check(
-        host.failure?.text?.contains("open alert action list changed") == true,
-        "live action update refused by name")
+        refusal?.contains("open alert action list changed") == true,
+        "live action update refused by name, got \(refusal ?? "no refusal")")
       finish()
       return
     default:

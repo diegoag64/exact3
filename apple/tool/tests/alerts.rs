@@ -43,6 +43,7 @@ fn run(development: bool) -> Result<()> {
             "alert-handler-before-dismiss",
             "stale-generation-accepted",
             "cancel-request-ignored",
+            "alert-press-before-dismissal",
             "alert-keeps-action-update",
             "disabled-update",
             "disabled-update-accepted",
@@ -51,7 +52,11 @@ fn run(development: bool) -> Result<()> {
         let seeds = if development {
             &development_seeds[..]
         } else {
-            &["control", "retired-alert-handler"][..]
+            &[
+                "control",
+                "alert-press-before-dismissal",
+                "retired-alert-handler",
+            ][..]
         };
         for &seed in seeds {
             let report = device.documents(&product)?.join("alerts.json");
@@ -78,6 +83,22 @@ fn run(development: bool) -> Result<()> {
             let failures = row["failures"].as_array().ok_or("missing failures")?;
             if seed == "control" || seed == "disabled-update" {
                 assert!(failures.is_empty(), "{row}");
+            } else if seed == "alert-press-before-dismissal" {
+                assert!(
+                    failures
+                        .iter()
+                        .any(|failure| failure == "stage 11 hittable Open alert"),
+                    "{seed} escaped: {row}"
+                );
+            } else if matches!(
+                seed,
+                "alert-keeps-action-update" | "disabled-update-accepted"
+            ) {
+                assert!(
+                    failures.iter().any(|failure| failure.as_str()
+                        == Some("stage 14 live action update refused by name, got no refusal")),
+                    "{seed} escaped: {row}"
+                );
             } else if seed == "retired-alert-handler" {
                 assert!(
                     failures.iter().any(|failure| failure

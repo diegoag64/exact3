@@ -1,8 +1,8 @@
 # Device release ceilings in bytes. Totals are independent of the component ceilings.
 
 [hello]
-executable_bytes = 3883008
-bundle_bytes = 3878912
+executable_bytes = 3866624
+bundle_bytes = 3862528
 "build-source-paths" = 1024
 "headers-alignment-and-linkedit" = 65536
 "linker-synthesized" = 28672
@@ -278,10 +278,10 @@ bundle_bytes = 4550656
 "system-imports" = 6144
 
 [images]
-executable_bytes = 4341760
-bundle_bytes = 4341760
+executable_bytes = 4358144
+bundle_bytes = 4358144
 "build-source-paths" = 1024
-"headers-alignment-and-linkedit" = 90112
+"headers-alignment-and-linkedit" = 106496
 "linker-synthesized" = 40960
 "resource:Info.plist" = 2048
 "resource:assets/sample.png" = 1024
@@ -345,7 +345,7 @@ bundle_bytes = 4341760
 "system-imports" = 7168
 
 [images-control]
-executable_bytes = 4128768
+executable_bytes = 4145152
 bundle_bytes = 4132864
 "build-source-paths" = 1024
 "headers-alignment-and-linkedit" = 81920
@@ -404,7 +404,7 @@ bundle_bytes = 4132864
 "rust:utf8_iter" = 1024
 "rust:zerovec" = 1024
 "rust:zmij" = 2048
-"swift" = 94208
+"swift" = 102400
 "system-imports" = 6144
 
 [text-line-height]
@@ -497,7 +497,7 @@ bundle_bytes = 4677632
 "rust:exact_engine_interim" = 61440
 "rust:exact_grants" = 14336
 "rust:exact_js_value" = 6144
-"rust:exact_kernel" = 983040
+"rust:exact_kernel" = 987136
 "rust:exact_loader" = 1024
 "rust:exact_location" = 16384
 "rust:exact_model" = 1024
