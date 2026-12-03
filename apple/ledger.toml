@@ -408,8 +408,8 @@ bundle_bytes = 4132864
 "system-imports" = 6144
 
 [text-line-height]
-executable_bytes = 4210688
-bundle_bytes = 4206592
+executable_bytes = 4227072
+bundle_bytes = 4222976
 "build-source-paths" = 1024
 "headers-alignment-and-linkedit" = 86016
 "linker-synthesized" = 40960
@@ -432,7 +432,7 @@ bundle_bytes = 4206592
 "rust:exact_engine_interim" = 28672
 "rust:exact_grants" = 14336
 "rust:exact_js_value" = 6144
-"rust:exact_kernel" = 929792
+"rust:exact_kernel" = 933888
 "rust:exact_loader" = 8192
 "rust:exact_location" = 16384
 "rust:exact_model" = 1024
