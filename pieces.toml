@@ -4256,3 +4256,13 @@ seeded = "cargo test -p exact-canvas-painter-dash --lib seeded_"
 interface = "canvas-painter/src/dashes.rs"
 ceiling = 658
 grow = []
+
+[[piece]]
+path = "tools/hermes-thin"
+check = "cargo test -p exact-hermes-thin"
+seeded = "cargo test -p exact-hermes-thin seeded_"
+interface = "tools/hermes-thin/build.sh"
+ceiling = 180
+grow = [
+  [163, "Fresh per-invocation scratch handling, foreign --work refusal, atomic staging and publish, full recorded-digest validation, Bash 3.2 array safety, and quoted prefix-map paths."],
+]

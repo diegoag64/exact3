@@ -240,6 +240,7 @@ members = [
     "toolchain",
     "toolchain/api",
     "toolchain/web-bake",
+    "tools/hermes-thin",
     "trust",
     "vector",
     "web",
