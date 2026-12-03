@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { suiteBrowser } from '../../../tools/browser/launch.mjs';
@@ -54,7 +54,70 @@ async function publish(publisher) {
 // The search field is under the route stack's `for`, so every document of this page is
 // outside admission to ordered early input (LLP 1172.011.000 §9). The publisher refuses it by
 // that clause's name, and text entered before the page's script arrives is delivered as the
-// reference publisher's page delivers it.
+// reference publisher's page delivers it. Both publishers link activation's adoption by one
+// fact of a document's markup, so their agreement cannot say that choice is right; each
+// document says it here. `stations/index.html` mounts the field and its script names every
+// part of adoption; `index.html` and `404.html` mount no control and name none. The seeds of
+// that choice are the publisher's: the fact forced each way in
+// `seeded_reference_writer_adopts_only_what_its_cold_document_mounts`.
+const adoption = ['controlEarly','controlActivate','controlRelease','_hold'];
+const scriptOf = text => text.slice(text.lastIndexOf('<script'));
+function adopts(text) {
+  const script = text.lastIndexOf('<script');
+  return [/<(input|select|textarea)[\s>]/.test(text.slice(0, script)), adoption.filter(part => text.slice(script).includes(part))];
+}
+
+// The names say what a document that mounts no control lost, not that it lost nothing else.
+// The three documents are one program, so the script of a document that mounts no control is
+// the script of the one that mounts the field with adoption's spans taken out, and nothing
+// more: the two declarations and the hold's test whole, the cold row's branch, the hold and
+// the debt in the repair, each store of either, and activation's call. A span that is absent
+// or repeated fails here; so do the seeds in the row, which take the editor or the history
+// return out of such a document as well and still name no part of adoption.
+function close(script, open) {
+  let depth = 0;
+  for (let at = open; at < script.length; at++) {
+    if (script[at] === '{') depth++;
+    else if (script[at] === '}' && !--depth) return at + 1;
+  }
+  throw Error('unclosed brace at ' + open);
+}
+// The one span that starts with `head`, which ends at an opening brace, through its closing brace.
+function block(script, head) {
+  const at = script.indexOf(head);
+  if (at < 0 || script.indexOf(head, at + 1) >= 0) throw Error('needs exactly one ' + head);
+  return [at, close(script, at + head.length - 1)];
+}
+function swap(script, from, to, count) {
+  const parts = script.split(from);
+  if (parts.length - 1 !== count) throw Error(`needs ${count} of ${from}, found ${parts.length - 1}`);
+  return parts.join(to);
+}
+function withoutAdoption(script, mode) {
+  for (const head of ['function controlRelease(n){', 'let controlEarly=[];function controlActivate(){', 'if(n._hold&&!e._early){']) {
+    const [at, end] = block(script, head);
+    script = script.slice(0, at) + script.slice(end);
+  }
+  // A row found in the cold markup is listed for adoption; any other is published as it mounts.
+  const [at, listed] = block(script, 'if(controlEarly&&!fresh){');
+  if (!script.startsWith('else{', listed)) throw Error('the cold row has no fresh branch');
+  const end = close(script, listed + 4);
+  script = script.slice(0, at) + script.slice(listed + 5, end - 1) + script.slice(end);
+  script = swap(script, 'if(n.composing||n._hold){if(write)n._owed=true;return}', 'if(n.composing)return;', 1);
+  for (const [store, count] of [['n._hold=false;',2],['n._owed=false;',2],['c._hold=false;c._owed=false;',1]]) script = swap(script, store, '', count);
+  if (mode === 'release') return swap(script, 'controlActivate();', '', 1);
+  // A development page that resumes a session records the cold models where it does not activate.
+  script = swap(script, 'if(!globalThis.exactSessionCold){turn(', 'if(!globalThis.exactSessionCold)turn(', 1);
+  return swap(script, 'controlActivate();}else{for(const [n,v]of controlEarly)n.model=v;controlEarly=null;}', '', 1);
+}
+const lost = {
+  editor: script => { const [at, end] = block(script, 'function controlEditor(n){'); return script.slice(0, at) + script.slice(end); },
+  'history return': script => {
+    const [at, end] = block(script, "addEventListener('pageshow',e=>{");
+    if (!script.startsWith(');', end)) throw Error('the history return is one listener');
+    return script.slice(0, at) + script.slice(end + 2);
+  },
+};
 test.skipIf(!publication)('a repeated search field keeps every document outside admission', async () => {
   const built = await publish(tool(resolve(import.meta.dir, '../../..'), 'exact', ['-p','exact-cli','--bin','exact']));
   try {
@@ -65,13 +128,27 @@ test.skipIf(!publication)('a repeated search field keeps every document outside 
           [mode, file, 'repeated-control', 'a bound control is repeated', 'early-control-interference']));
       // The rows below drive this publication.
       expect([mode, published(built[mode].dir)]).toEqual([mode, published(join(publication, mode))]);
+      const read = file => readFileSync(join(publication, mode, file), 'utf8');
+      expect(['404.html','index.html','stations/index.html'].map(file => [mode, file, ...adopts(read(file))]))
+        .toEqual([[mode, '404.html', false, []], [mode, 'index.html', false, []], [mode, 'stations/index.html', true, adoption]]);
+      const expected = withoutAdoption(scriptOf(read('stations/index.html')), mode);
+      for (const file of ['404.html','index.html']) {
+        const script = scriptOf(read(file));
+        expect([mode, file, script === expected]).toEqual([mode, file, true]);
+        for (const [part, lose] of Object.entries(lost)) {
+          const seeded = lose(script);
+          expect([mode, file, part, seeded.length < script.length, adopts(seeded)[1], seeded === expected])
+            .toEqual([mode, file, part, true, [], false]);
+        }
+      }
     }
   } finally { built.close(); }
 // The time covers building the publisher.
 }, 600_000);
 
 // Outside admission the publication is the reference publisher's, byte for byte, in both
-// modes. A run that names that publisher's binary compares every published file.
+// modes: this tree's publisher built without the admitted writer, which links adoption by
+// the same fact. A run that names that publisher's binary compares every published file.
 test.skipIf(!publication || !reference)('the publication outside admission is the reference publisher\'s byte for byte', async () => {
   const built = await publish(reference);
   try {

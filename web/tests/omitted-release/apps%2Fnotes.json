@@ -2,12 +2,12 @@
   "apps/notes": {
     "files": {
       "404.html": {
-        "raw": 43163,
-        "sha256": "57ca98635c32a16c8cfcea53b655c467755e2ce5a0b94be606799e56b7137d62"
+        "raw": 41892,
+        "sha256": "3e0ea4fb9c88c368f47b67d53489c2cc1693a558705a288b944d7c2f85f6c3f4"
       },
       "index.html": {
-        "raw": 42592,
-        "sha256": "f0c527f764164800012f4e1e7fa1eccd780e5a04e8a8b84a50fd7d78af3027d6"
+        "raw": 41321,
+        "sha256": "2d76340fc5488e20b3e7a850a4e3c0dfe8cddd65b1d39edbbd02f13628c69c6c"
       },
       "routes.json": {
         "raw": 93,

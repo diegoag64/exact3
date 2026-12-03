@@ -41,8 +41,13 @@ impl Hooks {
         self.single_line() && self.text && !self.change && !self.editable
     }
 
-    pub(crate) fn fresh_only(&mut self, fresh: bool) {
-        self.fresh_only = fresh;
+    /// Takes from a cold document whose controls are `known` whether it mounts anything activation
+    /// adopts: a text field that is read on an admitted page, any managed control on a page
+    /// outside admission. Where it mounts none, every control the writer meets is mounted fresh
+    /// and takes no early input.
+    pub(crate) fn fresh_only(&mut self, known: bool, cold: super::ColdControls) {
+        let adopted = cold.mounted_reader || self.ordinary && cold.mounted;
+        self.fresh_only = known && !adopted;
     }
 
     /// Whether a removed row retires its controls here: where the event retirement does not

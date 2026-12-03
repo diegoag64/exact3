@@ -12,6 +12,10 @@ const mutations={
   // rendered slot shows.
   inventDefault:['if(v===(seen.get(n)??n.defaultValue))return;',
     "if(seen.has(n)&&v===seen.get(n))return;if(!seen.has(n)&&v===n.defaultValue){seen.set(n,v);q.push([n,v+'!']);return;}",'L2'],
+  // A page outside admission whose markup mounts its field adopts it. With the list of
+  // adopted controls absent, as in a document that mounts none, the first turn writes over
+  // the text typed before the script and no reader receives it.
+  adoptionLost:['let controlEarly=[];','let controlEarly=null;','L2'],
 };
 
 export function seeded(name){
@@ -32,10 +36,22 @@ export function seeds(){
     dropSecond:{...common,acts:[['type',0,'x'],['type',0,'y'],['save']],arrive:3},
     inventDefault:{...common,acts:[['save']],arrive:1},
   };
-  return Object.entries(rows).flatMap(([name,r])=>[
+  // The files of a page outside admission cannot say whether it adopts what its markup
+  // mounts: the reference publisher makes the same choice from the same fact. So one such
+  // page is driven and judged by the laws on the schedule adoption exists for: its text
+  // field, bound through an expression, is typed in before the script arrives, and a press
+  // follows. The clean row keeps every law; the seeded row must break L2. Both are counted
+  // as every seed is: a law the clean row breaks fails the run, and so does a seeded row
+  // that keeps L2.
+  const outside={...common,shape:62,image:false,tail:false,restore:'native',wake:'show',
+    acts:[['type',0,'z'],['save']],arrive:1};
+  return [...Object.entries(rows).flatMap(([name,r])=>[
     {id:name+'/clean',r},
     {id:name,r,mutation:name,required:mutations[name][2]},
-  ]);
+  ]),...['release','development'].flatMap(mode=>[
+    {id:'adoptionLost/'+mode+'/clean',r:{...outside,mode},outside:true},
+    {id:'adoptionLost/'+mode,r:{...outside,mode},outside:true,mutation:'adoptionLost',required:'L2'},
+  ])];
 }
 
 // Two histories have the same browser notifications and final property, even

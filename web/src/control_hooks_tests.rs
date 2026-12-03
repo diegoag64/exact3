@@ -805,6 +805,90 @@ fn seeded_judgement_refuses_a_held_field_without_retirement() {
     assert_eq!(retired(&plan, &seeded), Some(Err(())));
 }
 
+/// What only activation's adoption links in the reference writer: the list of the controls the
+/// first turn adopts, its delivery, the release of a focused draft and the hold it tests.
+const ADOPTION: [&str; 4] = ["controlEarly", "controlActivate", "controlRelease", "_hold"];
+
+/// The names of `ADOPTION` a script links.
+fn adopts(script: &str) -> Vec<&'static str> {
+    let linked = ADOPTION.iter().filter(|name| script.contains(**name));
+    linked.copied().collect()
+}
+
+/// A page outside admission links activation's adoption exactly where its cold document mounts
+/// a managed control (LLP 1172.011.000 §9): a control mounted later is mounted fresh, and
+/// adoption takes only what the first turn finds in the markup. The repeated field puts each
+/// page outside admission. One document mounts the fields; its twin holds them under a
+/// condition false at the start; a third mounts only a checkbox beside the held fields, which
+/// adoption still takes; a fourth holds fields read at `change` as well, whose writer tests the
+/// hold only where activation can set it. Seeds of the publisher, each refused by what the
+/// page's script links: the fact forced the other way on each page's own hooks, so a mounting
+/// page mounts none and a holding page mounts one; then an unknown document and one that
+/// mounts a read control, which keep adoption. An admitted page keeps reading its own fact.
+#[test]
+fn seeded_reference_writer_adopts_only_what_its_cold_document_mounts() {
+    let state = "  state draft = \"A\"\n  state shown = false\n  state on = false\n";
+    let actions = "  action edit(v: string)\n    draft = v\n  action show\n    shown = true\n  action flip(v: bool)\n    on = v\n";
+    let show = "      button press=show\n        text \"Show\"\n";
+    let fields = |indent: &str| format!("{indent}for i in [1, 2] key=i\n{indent}  {FIELD}\n");
+    let held = format!("      if shown\n{}", fields("        "));
+    let checkbox = "      input type=\"checkbox\" checked=on input=flip aria-label=\"On\"\n";
+    let plan = |view: &str| {
+        let source = format!("component App\n{state}{actions}  view\n    column\n{view}");
+        contract::compile(&source).unwrap()
+    };
+    let linked = |plan: &Plan, ordinary: bool, known: bool, mounted: bool, mounted_reader: bool| {
+        let mut hooks = Hooks::for_plan(plan, plan, false, false);
+        assert!(hooks.ordinary, "the page is outside admission");
+        hooks.ordinary = ordinary;
+        let mut cold = ColdControls::default();
+        (cold.mounted, cold.mounted_reader) = (mounted, mounted_reader);
+        hooks.fresh_only(known, cold);
+        let script = writer(&hooks) + &hooks.rows("", false).record;
+        (hooks.activates_early(), adopts(&script))
+    };
+    let both = held.replace("input=edit", "input=edit change=edit");
+    let mut refused = 0;
+    for (name, view, mounts) in [
+        ("mounted", format!("{}{show}", fields("      ")), true),
+        ("held", format!("{held}{show}"), false),
+        ("beside a checkbox", format!("{checkbox}{held}{show}"), true),
+        ("held, read at change", format!("{both}{show}"), false),
+    ] {
+        let (html, _) = published(state, actions, &view);
+        let compiled = plan(&view);
+        let plan = Plan::new(&compiled);
+        assert!(admission::outside(&plan), "{name}");
+        assert!(html.contains("function controlRun("), "{name}: {html}");
+        assert_eq!(html.contains("<input data-k"), mounts, "{name}: {html}");
+        let expected = if mounts { ADOPTION.to_vec() } else { vec![] };
+        assert_eq!(adopts(&html), expected, "{name}");
+        // The page's own fact gives the script the page was published with; forced the
+        // other way it gives the other script, which the line above refuses.
+        assert_eq!(
+            linked(&plan, true, true, mounts, false),
+            (mounts, expected.clone()),
+            "{name}"
+        );
+        let seeded = linked(&plan, true, true, !mounts, false);
+        assert_ne!(seeded.1, expected, "{name}");
+        assert_eq!(seeded.0, !mounts, "{name}");
+        refused += 1;
+    }
+    assert!(both.contains("change=edit"));
+    let compiled = plan(&format!("{held}{show}"));
+    let plan = Plan::new(&compiled);
+    for (known, mounted, mounted_reader) in [(false, false, false), (true, true, true)] {
+        let seeded = linked(&plan, true, known, mounted, mounted_reader);
+        assert_eq!(seeded, (true, ADOPTION.to_vec()), "{known} {mounted}");
+        refused += 1;
+    }
+    // An admitted page adopts a text field that is read, and no other control.
+    assert!(!linked(&plan, false, true, true, false).0);
+    assert!(linked(&plan, false, true, true, true).0);
+    assert_eq!(refused, 6);
+}
+
 /// Over every app under `apps/` that publishes, a page that links the control writer but not its
 /// retirement has no managed control a conditional construct holds, by this test's own walk of
 /// the plan. The walk counts the pages it judged and fails under a floor.

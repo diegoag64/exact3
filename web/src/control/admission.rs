@@ -41,6 +41,11 @@ pub(crate) fn notes<'a>(decisions: impl Iterator<Item = (&'a str, &'a Decision)>
     let mut text = String::new();
     for ((class, clause, awaited), files) in rows {
         let (row, fix) = awaited.split_once(": ").unwrap_or((awaited, ""));
+        let fix = if clause == WRITER_ABSENT {
+            REBUILD
+        } else {
+            fix
+        };
         let more = files.len().saturating_sub(3);
         let named = files[..files.len() - more].join(", ");
         let rest = if more == 0 {
@@ -87,6 +92,51 @@ pub(crate) fn hand(document: &Plan, wrapper: &Plan) {
 /// no recorder.
 pub(crate) fn outside(plan: &Plan) -> bool {
     for_plan(plan).decision.awaited.is_some()
+}
+
+/// A publisher built with `EXACT_CONTROL_WRITER_ABSENT` set is this publisher without the
+/// admitted writer: it admits no document, so every page takes the path of a page outside
+/// admission, and each entry of the admitted writer refuses to run. A page outside
+/// admission pays nothing for the admitted writer exactly when both publishers give it the
+/// same bytes; the control sequences hold every such page to that.
+const ABSENT: bool = option_env!("EXACT_CONTROL_WRITER_ABSENT").is_some();
+
+/// What such a publisher says of itself: on the first line of its result, as the clause of
+/// every document's decision, and where an entry of the admitted writer refuses to run.
+const WRITER_ABSENT: &str = "this publisher was built without the admitted control writer";
+const REBUILD: &str = "publish with a publisher built without EXACT_CONTROL_WRITER_ABSENT.";
+
+/// The first statement of each entry of the admitted writer: its recorder, its drain and
+/// its bodies. No page outside admission reaches one.
+pub(crate) fn writer() {
+    assert!(!ABSENT, "{WRITER_ABSENT}");
+}
+
+/// Whether this publisher was built without the admitted writer, as what it says of itself.
+pub(crate) fn absent() -> Option<&'static str> {
+    ABSENT.then_some(WRITER_ABSENT)
+}
+
+/// Heads a result with what a publisher without the admitted writer says of itself, so no
+/// publication from such a build passes for the ordinary publisher's: the first line of the
+/// plain output and the result's first key. A refused operation's result stays null.
+pub(crate) fn mark(text: &mut String, result: &mut serde_json::Value, absent: Option<&str>) {
+    if let Some(absent) = absent {
+        text.insert_str(0, &format!("{absent}\n"));
+        if !result.is_null() {
+            result["admitted_control_writer"] = format!("absent: {absent}").into();
+        }
+    }
+}
+
+/// A rule's decision. A publisher without the admitted writer admits no document and gives
+/// every decision that one clause, so every document's note names the build.
+fn decide(rule: &Rule<'static>, absent: Option<&'static str>) -> Decision {
+    Decision {
+        class: rule.class,
+        awaited: (rule.awaited || absent.is_some()).then_some(AWAITED),
+        clause: absent.or(rule.clause),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -442,9 +492,11 @@ fn classify(plan: &Plan) -> Admission {
         .into_iter()
         .find(|r| r.when.iter().all(|fact| facts.contains(fact)))
         .expect("the empty condition covers every plan");
+    let decision = decide(&rule, absent());
+    let awaited = decision.awaited.is_some();
     let fields: BTreeMap<_, _> = owners
         .iter()
-        .filter(|(slot, _)| !rule.awaited && read.contains(slot))
+        .filter(|(slot, _)| !awaited && read.contains(slot))
         .map(|(&slot, &site)| (site, slot))
         .collect();
     // A native click toggles a discrete control before its change reader receives the value.
@@ -463,11 +515,7 @@ fn classify(plan: &Plan) -> Admission {
     Admission {
         frozen,
         interactive: !owners.is_empty() || !judged.is_empty(),
-        decision: Decision {
-            class: rule.class,
-            awaited: rule.awaited.then_some(AWAITED),
-            clause: rule.clause,
-        },
+        decision,
         fields,
     }
 }
@@ -658,5 +706,65 @@ mod tests {
         assert!(note.contains("(shared-slot: two controls bind one state slot): published without ordered early input; bind each control's value or checked to its own root state"), "{shared}");
         let own = terminal("b change=other");
         assert!(own.starts_with("Built ") && !own.contains('\n'), "{own}");
+    }
+
+    /// A publisher built without the admitted writer cannot publish unnoticed (LLP
+    /// 1172.011.000 §9): every rule's decision, an admitted class's included, is outside
+    /// admission with the one clause that names the build, so every document with a decision
+    /// gets a note whose fix is the build's; and the result is headed by the same words. Seeds,
+    /// each refused: the ordinary publisher's decision of an admitted class has no clause and
+    /// no note, and its result carries no mark.
+    #[test]
+    fn seeded_publisher_without_the_admitted_writer_says_so_of_every_document() {
+        let rules: Vec<Rule<'static>> =
+            serde_json::from_str(include_str!("admission.json")).unwrap();
+        assert!(rules.iter().any(|rule| !rule.awaited));
+        let mut seeded = 0;
+        for rule in &rules {
+            let decision = decide(rule, Some(WRITER_ABSENT));
+            assert_eq!(decision.clause, Some(WRITER_ABSENT), "{}", rule.class);
+            let note = notes([("index.html", &decision)].into_iter());
+            let expected = format!("\nnote: early-control-interference in index.html ({}: {WRITER_ABSENT}): published without ordered early input; {REBUILD}", rule.class);
+            assert_eq!(note, expected);
+            let ordinary = decide(rule, None);
+            assert_eq!(ordinary.clause, rule.clause, "{}", rule.class);
+            assert_eq!(ordinary.awaited.is_some(), rule.awaited, "{}", rule.class);
+            if !rule.awaited {
+                assert_eq!(notes([("index.html", &ordinary)].into_iter()), "");
+                seeded += 1;
+            }
+        }
+        assert_eq!(seeded, 4, "the admitted classes");
+        let headed = |absent| {
+            let (mut text, mut result) =
+                ("Built 1 file".to_owned(), serde_json::json!({"closure": 1}));
+            mark(&mut text, &mut result, absent);
+            (text, serde_json::to_string(&result).unwrap())
+        };
+        assert_eq!(
+            headed(None),
+            ("Built 1 file".into(), r#"{"closure":1}"#.into())
+        );
+        let (text, result) = headed(Some(WRITER_ABSENT));
+        assert_eq!(text, format!("{WRITER_ABSENT}\nBuilt 1 file"));
+        assert!(
+            result.starts_with(
+                r#"{"admitted_control_writer":"absent: this publisher was built without"#
+            ),
+            "{result}"
+        );
+        // This test binary is the ordinary publisher.
+        assert_eq!(absent(), None);
+    }
+
+    /// A refused operation's result is null, and a publisher without the admitted writer
+    /// leaves it null: the text's first line says what the build is. Seed, refused: the
+    /// mark written into a null result, which makes a refusal read as a result.
+    #[test]
+    fn seeded_mark_leaves_a_refused_result_null() {
+        let (mut text, mut result) = ("refused".to_owned(), serde_json::Value::Null);
+        mark(&mut text, &mut result, Some(WRITER_ABSENT));
+        assert_eq!(text, format!("{WRITER_ABSENT}\nrefused"));
+        assert!(result.is_null(), "{result}");
     }
 }

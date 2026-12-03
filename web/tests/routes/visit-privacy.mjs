@@ -1255,8 +1255,11 @@ export function visitPrivacyTests(test, run, record, attachProbe, deadline) {
       const options={fixture:'split-sensitive'};
       for(const engine of engines) record(oldColdContinuation,mode,{...options,engine},
         `saved path scope earlier cold continuation/${engine??'chromium'}`);
-      // The fixture's cold continuation records its early controls' models just before the stamp.
-      const coldStamp='controlEarly=null;stamp();';
+      // The cold continuation stamps once, after its patch and whatever its control writer links
+      // there. The anchor is that stamp after the end of the statement before it, so a part linked
+      // or cut before it cannot take the seed's place off the page and a call of a longer name is
+      // not the stamp; a continuation that stamps twice, or not at all, fails the seed.
+      const coldStamp=';stamp();';
       const continuationSeed={name:'old value on cold stamp',anchor:coldStamp,
         code:`navigation.updateCurrentEntry({state:{...historyEntry().getState(),visitState:[${JSON.stringify(rowKeyValue)}]}});`};
       test('history commits saved path scope earlier cold continuation seed',()=>assert.rejects(

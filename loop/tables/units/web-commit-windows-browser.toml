@@ -1,6 +1,6 @@
 check = "CARGO_INCREMENTAL=0 bun test web/tests/commit-windows/browser.test.mjs"
 
-builds = "The suite builds its publisher and the drawing fixture through Cargo."
+builds = "The suite builds its publisher, the reference publisher and the drawing fixture through Cargo."
 
 exclusive = ["build-directory", "browser"]
 

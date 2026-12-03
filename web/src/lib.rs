@@ -257,6 +257,8 @@ fn build_for(
             .collect::<Vec<_>>()
             .join("; ");
     }
+    let absent = control::admission::absent();
+    control::admission::mark(&mut outcome.text, &mut outcome.result, absent);
     let mut input = json!({
         "app": options.app, "out": options.out, "dev": options.development,
         "fragment": options.fragment, "inputs_sha256": hash,

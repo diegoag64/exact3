@@ -409,6 +409,7 @@ fn project_plan<'p>(
             routed: page.cold.routed,
             discrete: page.cold.discrete,
             mounted_reader: page.cold.mounted_reader,
+            mounted: page.cold.mounted,
             ..Default::default()
         };
     } else {
@@ -889,6 +890,7 @@ fn emit_checked(
     }
     if *live && matches!(node.node_type, NodeType::Control | NodeType::TextInput) && kind != 0 {
         page.cold_control = Some(true);
+        page.cold.mounted = true;
         page.cold.discrete |= kind == 1;
     }
     let mut attrs = if *live {
@@ -920,6 +922,7 @@ fn emit_checked(
         attrs.push_str(&format!(" data-exact-layout=\"{marker}\""));
     }
     if records_press && control_press && !crate::control::admission::outside(plan) {
+        crate::control::admission::writer();
         attrs.push_str(" data-control-press");
     }
     if let Some(slot) = crate::control::gesture_values::slots(plan).get(&(site.0 as usize)) {
@@ -1138,6 +1141,7 @@ fn emit_checked(
     let form = crate::active::events::form(plan, &plan.node(site));
     if form {
         if enabled && !crate::control::admission::outside(plan) {
+            crate::control::admission::writer();
             page.cold.submit = true;
             attrs.push_str(" data-submit");
         }

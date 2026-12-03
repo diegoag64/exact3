@@ -751,6 +751,9 @@ fn nested(
                         h.event,
                         exact_plan::EventKind::Input | exact_plan::EventKind::Change
                     ) && !crate::control::admission::outside(plan);
+                    if control_result {
+                        crate::control::admission::writer();
+                    }
                     format!(
                         "e=>{{e.stopPropagation();{}{turn}}}",
                         if control_result

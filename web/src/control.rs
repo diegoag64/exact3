@@ -64,6 +64,8 @@ pub(crate) struct ColdControls {
     pub reader: bool,
     pub submit: bool,
     pub mounted_reader: bool,
+    /// The cold document mounts a managed control, which the reference writer's activation adopts.
+    pub mounted: bool,
     pub discrete: bool,
     pub choice_reader: bool,
     pub range_reader: bool,
@@ -122,6 +124,7 @@ impl ColdControls {
         if !self.actions() {
             return String::new();
         }
+        admission::writer();
         let event = if self.submit && self.control_press {
             "e.type"
         } else if self.submit {
@@ -153,6 +156,7 @@ impl ColdControls {
         if !self.actions() {
             return String::new();
         }
+        admission::writer();
         let clear = format!(
             "{}r._log={}{}{}null;",
             pick(self.reader, RETIRE_IME),
@@ -192,6 +196,7 @@ impl ColdControls {
 }
 
 pub(crate) fn drain_button(button: &str, action: &str) -> String {
+    admission::writer();
     format!("const log=r._log||[];r._log=r.onclick=null;for(const [target,e] of log)if(e instanceof Event&&e.isTrusted&&target==={button}){action}(e);")
 }
 
@@ -204,6 +209,7 @@ pub(crate) fn cold_doors(
 ) {
     let focus = include_str!("control/retain-focus.js");
     if active && (cold.actions() || cold.reader) {
+        admission::writer();
         let mut script = String::from("<script>{const s=document.currentScript,r=s.parentNode;");
         if cold.actions() {
             script.push_str("const q=r._log=[];");
@@ -683,9 +689,11 @@ impl Hooks {
             return;
         }
         if self.activates_early() && !self.presses {
+            admission::writer();
             js.push_str(&format!("controlActivate({refused});"));
         }
         if presses {
+            admission::writer();
             js.push_str(&format!("drain({refused});"));
         }
     }
@@ -697,7 +705,7 @@ impl Hooks {
 
     /// Whether startup emits the read-first pre-activation scan & delivery (`D1`, `D11`, `D12`, `C14`).
     pub(crate) fn activates_early(&self) -> bool {
-        self.selected && self.text && (self.ordinary || !self.fresh_only)
+        self.selected && self.text && !self.fresh_only
     }
 
     fn text_reader_only(&self) -> bool {
@@ -720,6 +728,7 @@ impl Hooks {
         if self.ordinary {
             return self.ordinary_activation();
         }
+        admission::writer();
         if self.single_line() {
             return self.text_activation(adopting);
         }
@@ -1135,6 +1144,7 @@ impl Hooks {
     #[rustfmt::skip]
     pub(crate) fn bootstrap(&self, startup: bool, choices: bool) -> Result<String, String> {
         if self.ordinary { return self.ordinary_bootstrap(startup); }
+        admission::writer();
         let gestures = self.routed && (self.presses || choices);
         if self.input_text() && !startup && !gestures {
             return Ok(self.text_history());
@@ -1265,6 +1275,7 @@ impl Hooks {
     #[rustfmt::skip]
     pub(crate) fn rows(&self, retire: &str, conditional: bool) -> RowHooks {
         if self.ordinary { return self.ordinary_rows(retire, conditional); }
+        admission::writer();
         let retire = format!("{}{retire}", pick(self.drops_controls(), "controlDrop(node);"));
         let mut hooks = RowHooks { retire, control_drop: self.drops_controls(), retired_events: self.retired_events, control_dispatch: self.event_dispatch(), ordered: true, ..RowHooks::default() };
         let textarea = pick(self.textarea, "if(name==='value'&&row.tag==='textarea'){if(fresh)node.defaultValue=value;continue;}");

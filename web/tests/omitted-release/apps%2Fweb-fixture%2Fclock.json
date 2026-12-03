@@ -2,12 +2,12 @@
   "apps/web-fixture/clock": {
     "files": {
       "404.html": {
-        "raw": 26934,
-        "sha256": "95b51ccdaefdbab213e14eb8c5ad7a7a30e084fea72c668e8911ba86c5f78047"
+        "raw": 25663,
+        "sha256": "b5770d902bc26bd0448e0a99aad369b0427dbd1647f9448cd0200b01d33180c5"
       },
       "away/index.html": {
-        "raw": 26980,
-        "sha256": "6e3a15ba0f816fdba74469bf22c6051c7121d623630ca84f5c95cc8051311d0a"
+        "raw": 25709,
+        "sha256": "8919915550bb0ca50bb7f2b87b53e739e5d313f6b75be947f45681e3c83e7901"
       },
       "index.html": {
         "raw": 27354,

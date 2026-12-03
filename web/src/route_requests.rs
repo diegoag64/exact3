@@ -294,6 +294,7 @@ pub(crate) fn startup_activation(
     controls: &crate::control::Hooks,
 ) {
     let (entry, show, wake, wait) = if restore_controls && !controls.ordinary {
+        crate::control::admission::writer();
         (
             "const back=activate&&performance.getEntriesByType('navigation')[0]?.type==='back_forward'&&performance.now()+250;let ready;",
             "&&!back",
@@ -344,6 +345,7 @@ pub(crate) fn startup_activation(
             js.push_str("if(controlRestored)controlSnapshot();");
         }
     } else if early {
+        crate::control::admission::writer();
         js.push_str("const refused=turn(()=>{})==='CommitRefused';");
         if restore_controls {
             js.push_str("if(!refused&&controlRestored)controlSnapshot();");

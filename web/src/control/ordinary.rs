@@ -49,7 +49,7 @@ impl Hooks {
             String::new()
         };
         #[rustfmt::skip]
-        let supersede = pick(self.text && self.change, "if(n._control===2&&n._offer&&n._reading===undefined&&!n.composing&&!n._hold)controlRetire(n);");
+        let supersede = pick(self.text && self.change, if hold { "if(n._control===2&&n._offer&&n._reading===undefined&&!n.composing&&!n._hold)controlRetire(n);" } else { "if(n._control===2&&n._offer&&n._reading===undefined&&!n.composing)controlRetire(n);" });
         let writer = format!(
             "function controlRepair(n,write=false){{{postpone}{click}{select}{checked}{paint}}}\
              function controlPublish(n,value,shape){{{work}n.model=value;{supersede}if(n._reading===value&&!shape){{{clear_owed}{record}return}}{invalidate}controlRepair(n,true);}}"

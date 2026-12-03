@@ -65,7 +65,11 @@ export function publications(shapes, referencePublisher) {
         const built = Bun.spawnSync([publisher, ...args]);
         if (built.exitCode) throw Error(kind + '/' + mode + ': ' + built.stdout + built.stderr);
         if(shapes){
-          const needs=JSON.parse(built.stdout).result.control_needs?.['index.html'];
+          const result=JSON.parse(built.stdout).result,needs=result.control_needs?.['index.html'];
+          // A publisher built without the admitted writer heads its result with that; only
+          // the reference publisher may be one, and it must be.
+          if(!!result.admitted_control_writer!==!!referencePublisher)
+            throw Error((referencePublisher?'The reference publisher admits documents':'This publisher was built without the admitted control writer')+': '+publisher);
           writeFileSync(join(dir,'early-control.json'),JSON.stringify(needs?.early_input??null));
         }
         dirs.set(kind + '/' + mode, dir);

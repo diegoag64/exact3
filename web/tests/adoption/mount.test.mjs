@@ -13,7 +13,7 @@ const outside = shop.replace('  state quantity','  state visible = false\n  acti
 const sources = {
   requested:shop.replace(/^(  tab [^\n]+|    (?:collection|product|other) "[^"]+"|  notfound)$/gm,'$1 render=request')
     .replace('      button press=refresh','      button press=edit("7") testId="seven"\n        text "Seven"\n      button press=refresh'),
-  refresh:shop, dead:withoutRefresh, absent:withoutRefresh.replace('  action refresh\n    refresh products\n',''),
+  refresh:shop, change:shop.replace('input value=quantity input=edit','input value=quantity change=edit'), dead:withoutRefresh, absent:withoutRefresh.replace('  action refresh\n    refresh products\n',''),
   mutation:withoutRefresh.replace('as shape Product then added','as shape Product refreshes products'),
   outside, mixed:shop.replace('      column testId="rows"', '      input type="checkbox" checked=(quantity == "1") testId="check" aria-label="Quantity equals one"\n      column testId="rows"'),
 };
@@ -95,12 +95,82 @@ for (const engine of ['chromium','firefox']) for (const mode of ['release','deve
         await page.getByTestId('show').click();
         const field = page.getByTestId('outside');
         expect(await field.inputValue()).toBe('9');
-        expect(await field.evaluate(operations)).toEqual(['equal write','keyup','blur']);
+        expect(await field.evaluate(operations)).toEqual(['equal write']);
       }
       expect(paths).toEqual(shape==='mutation'?['/products','/cart','/products']:['/products','/products']);
-      expect(quantity).toEqual(['equal write','keyup','blur']);
+      // A field mounted after activation listens for no key-up or blur: those release the hold
+      // of a draft typed before activation (LLP 1172.011.000 D11), which it cannot have.
+      expect(quantity).toEqual(['equal write']);
     } finally { await page.context().close(); await browser.close(); server.stop(true); }
   });
+}
+
+// A focused field removed and mounted again, in one reply (regrouped) or across replies (emptied
+// and restored), is a known limit (LLP 1172.011.000 D11, the remount): focus falls to the
+// document body, and a draft the app reads only at `change` is dropped with the old node. Each
+// case expects what a person needs, focus and the caret on the field of the same key or the
+// unseen draft kept, and stays a todo until the control session carries it across the remount;
+// across replies the unseen draft is a removed control's pending edit, so its repair changes C9.
+const remounts = {
+  regrouped: [[1,2,3,4,0].map(id => ({id,price:id?String(id):'0.50'}))],
+  'emptied and restored': [[], [{id:0,price:'0.50'}]],
+};
+for (const engine of ['chromium','firefox']) for (const mode of ['release','development']) {
+  for (const [remount, replies] of Object.entries(remounts)) for (const need of ['focus and selection','unseen draft']) {
+    test.todo([engine,mode,'remount',remount,need].join('/'), async () => {
+      let rows = [], held;
+      const server = Bun.serve({hostname:'127.0.0.1',port:0,async fetch(req) {
+        if (new URL(req.url).pathname === '/products') {
+          const reply = rows, gate = held;
+          if (gate) { gate.arrived.resolve(); await gate.release.promise; }
+          return Response.json(reply);
+        }
+        return new Response(html.get((need==='unseen draft'?'change':'refresh')+mode).replaceAll('https://turn.example',server.url.origin),
+          {headers:{'content-type':'text/html'}});
+      }});
+      const browser = await suiteBrowser(engine), page = await browser.newPage();
+      try {
+        await page.goto(server.url.href);
+        const idle = () => page.waitForFunction(() => document.querySelector('[data-testid=loading]')?.textContent==='false');
+        const refresh = () => page.evaluate(() => document.querySelector('[data-testid=refresh]').click());
+        await idle();
+        rows = [{id:0,price:'0.50'}];
+        await page.getByTestId('refresh').click();
+        const field = page.getByTestId('quantity');
+        await field.click();
+        await page.keyboard.press('End');
+        await page.keyboard.type('2');
+        // Each reply is asked for without moving focus; a key lands while the first is held.
+        for (const [at, reply] of replies.entries()) {
+          rows = reply;
+          held = at ? undefined : {arrived:Promise.withResolvers(), release:Promise.withResolvers()};
+          const gate = held;
+          await refresh();
+          if (gate) {
+            await gate.arrived.promise;
+            await page.keyboard.type('3');
+            held = undefined;
+            gate.release.resolve();
+          }
+          await idle();
+        }
+        await field.waitFor();
+        const frame = () => page.evaluate(() => {
+          const n = document.querySelector('[data-testid=quantity]');
+          return [n.value, document.querySelector('[data-testid=accepted]').textContent];
+        });
+        if (need === 'unseen draft') {
+          expect(await field.inputValue()).toBe('123');
+          await page.getByTestId('home').focus();
+          expect(await frame()).toEqual(['123','123']);
+        } else {
+          expect(await field.evaluate(n => [n.value, document.activeElement === n, n.selectionStart, n.selectionEnd])).toEqual(['123',true,3,3]);
+          await page.keyboard.type('4');
+          expect(await frame()).toEqual(['1234','1234']);
+        }
+      } finally { held?.release.resolve(); await page.context().close(); await browser.close(); server.stop(true); }
+    }, 20000);
+  }
 }
 
 for (const engine of ['chromium','firefox']) for (const mode of ['release','development']) {

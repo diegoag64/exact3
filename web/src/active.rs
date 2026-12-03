@@ -623,6 +623,7 @@ impl Active {
                 let verdict = if census.development {
                     " r.exact.verdict='CommitRefused'"
                 } else if control_node && !crate::control::admission::outside(plan) {
+                    crate::control::admission::writer();
                     " 'CommitRefused'"
                 } else {
                     ""
@@ -805,12 +806,15 @@ impl Active {
                     let value = init.as_deref().unwrap_or("undefined");
                     if hooks.ordinary {
                         js.push_str(&format!("controlEarly.push([n{node},{value},false]);"));
-                    } else if hooks.text_node.is_some() {
-                        js.push_str(&format!("n{node}.model={value};"));
-                    } else if hooks.input_text() {
-                        js.push_str(&format!("controlAdopt(n{node},{value});"));
                     } else {
-                        js.push_str(&format!("controlAdopt(n{node},{value},false);"));
+                        crate::control::admission::writer();
+                        if hooks.text_node.is_some() {
+                            js.push_str(&format!("n{node}.model={value};"));
+                        } else if hooks.input_text() {
+                            js.push_str(&format!("controlAdopt(n{node},{value});"));
+                        } else {
+                            js.push_str(&format!("controlAdopt(n{node},{value},false);"));
+                        }
                     }
                 } else if let Some(value) = init {
                     js.push_str(&format!("controlPublish(n{node},{value},false);"));

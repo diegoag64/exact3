@@ -101,8 +101,9 @@ function stackDigest(site, mode, seed) {
 export function assertStackPublication(site, mode) {
   // A fresh entry skips placement until its first route verb.
   // The joined runtime checks that decoded fields belong to the record itself.
+  // The development provenance digests the plan's encoding, which carries each style's row.
   const expected = {
-    dev: 'fedb7a94aada41f3432fe1d0bc23c86a949b74d558bf7badbe4d3647ec3018a9',
+    dev: '7a5a44792a851a0ade728c4714f7809105d40488fe19f32b904f31aef79b156f',
     release: '33c558f1ef46942111e9b351b98d262df38a026535ec52f17bae05fcbc717dff',
   };
   const message = 'stack-only publication matches its recorded artifacts';

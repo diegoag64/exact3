@@ -2,7 +2,7 @@ import {afterAll, beforeAll, expect, test} from 'bun:test';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {observedBrowser as suiteBrowser} from './observed-browser.mjs';
-import {published as bytes} from './sequences/reference.mjs';
+import {published as bytes, referencePublisher} from './sequences/reference.mjs';
 import {changeRead, kinds, publications, site} from './sites.mjs';
 
 const actions = ['type', 'twice', 'press', 'select', 'none'];
@@ -496,20 +496,21 @@ for (const engine of ['chromium','firefox']) for (const mode of ['release','deve
 // A text field read only by `change` keeps its document outside admission: an open change
 // offer is retired at a persisted pagehide without delivery, so an admitted page could lose
 // that draft across a kept history entry. The document is the reference publisher's, byte
-// for byte, in both modes.
+// for byte, in both modes: this tree's publisher built without the admitted writer.
 test('a text field read only by change keeps its document outside admission', () => {
+  const reference = publications({changeRead}, referencePublisher().publisher);
   const refused = publications({changeRead});
   try {
-    const reference = JSON.parse(readFileSync(join(import.meta.dir,'sequences/outside.json'),'utf8')).changeRead;
     for (const mode of ['release','development']) {
       const dir = refused.dirs.get('changeRead/'+mode);
       const verdict = JSON.parse(readFileSync(join(dir,'early-control.json'),'utf8'));
       expect([mode,verdict.class,verdict.clause,verdict.awaited.split(':')[0]])
         .toEqual([mode,'change-only-text',"a text field's only reader is change",'early-control-interference']);
-      expect([mode,bytes(dir)]).toEqual([mode,reference[mode]]);
+      expect([mode,bytes(dir)]).toEqual([mode,bytes(reference.dirs.get('changeRead/'+mode))]);
     }
-  } finally { refused.close(); }
-}, 60000);
+  } finally { refused.close(); reference.close(); referencePublisher().close(); }
+// The time covers building the reference publisher and this tree's own again.
+}, 600000);
 
 // The row pages read that field at input as well, so they are admitted. The same schedule
 // there keeps the draft: type before activation, leave after it, return to the kept
