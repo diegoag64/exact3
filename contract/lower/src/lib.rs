@@ -1248,7 +1248,10 @@ impl<'a> Lowerer<'a> {
                 a.span,
             );
         }
-        if !matches!(tag, "text" | "input" | "textarea") && a.name == "selectionchange" {
+        if !tags::paragraph(tag)
+            && !matches!(tag, "input" | "textarea")
+            && a.name == "selectionchange"
+        {
             return err(
                 "lower-attr-tag",
                 format!("`selectionchange` belongs to `text`: it reports the part of the reader's text selection inside one paragraph, not `{tag}`"),
@@ -1258,7 +1261,7 @@ impl<'a> Lowerer<'a> {
         // @ref LLP 1045 D3 — `none` or `markdown`, styling a `text`'s or a
         // `textarea`'s own string; another word did nothing.
         if a.name == "markup" {
-            if !matches!(tag, "text" | "textarea") {
+            if !tags::paragraph(tag) && tag != "textarea" {
                 let message = format!("`markup` belongs to `text` (the reader) or `textarea` (the editor), not `{tag}`");
                 return err("lower-attr-tag", message, a.span);
             }

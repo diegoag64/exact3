@@ -508,16 +508,16 @@ component App
   action remove(item: string)
     items = items.filter(i => i != item)
   view
-    list appearance="auto" flex=1
+    list appearance="auto" listStyle="inset-grouped" flex=1
       section
         for i in items key=i
           row delete=remove(i) testId=`item-${i}`
             text i
 ```
 
-- On a row of a grouped list's `section`, or of a `list` whose rows go down the page;
-  anywhere else it does nothing (warning `lower-delete-row`). A `list` with sections is a
-  grouped list only with `appearance="auto"` (warning `lower-list-section`).
+- Put `delete=` on a row in a list that runs down the page, including a grouped list's
+  `section` (warning `lower-delete-row` elsewhere). Use `appearance="auto"` for sections
+  and `listStyle` to choose their style, as in the example.
 - `swipeleft=action` and `swiperight=action` are not swipe actions: the node follows the
   finger and the one action runs when it lifts past 64 points, with no button revealed
   (a message's swipe to reply; `contract vocab swipeleft`). A row that shows Delete is

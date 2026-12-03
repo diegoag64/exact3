@@ -110,12 +110,16 @@ pub fn tag(name: &str) -> Option<Tag> {
             fixed_props: &[(PropId::SemanticTag, "time")],
             positional: None,
         },
-        "text" => Tag {
+        "text" | "p" => Tag {
             node_type: NodeType::Text,
             fixed_styles: &[],
-            fixed_props: &[],
+            fixed_props: if name == "p" { &[(PropId::AccessibilityRole, "paragraph")] } else { &[] },
             positional: Some(PropId::Text),
         },
+        "blockquote" => view(&[], &[(PropId::AccessibilityRole, "blockquote")]),
+        "ul" => view(&[], &[(PropId::SemanticTag, "ul"), (PropId::AccessibilityRole, "list")]),
+        "ol" => view(&[], &[(PropId::SemanticTag, "ol"), (PropId::AccessibilityRole, "list")]),
+        "li" => view(&[], &[(PropId::SemanticTag, "li"), (PropId::AccessibilityRole, "listitem")]),
         // Chrome's `<button>`: a block whose content the kernel centres as HTML's anonymous
         // button box does, with the UA sheet's `text-align: center`. An authored `display`
         // makes it a flex or grid container, as in Chrome. @ref LLP 1104 D1, D2 — lowering
@@ -351,6 +355,10 @@ pub fn tag(name: &str) -> Option<Tag> {
         _ => { #[cfg(exact_layout_trial)] return crate::layout_trial::tag(name); #[cfg(not(exact_layout_trial))] return None; },
     })
 }
+pub(crate) fn paragraph(tag: &str) -> bool {
+    matches!(tag, "text" | "p")
+}
+
 /// What a prop attribute's value must be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PropTy {
@@ -1130,7 +1138,7 @@ pub(crate) use crate::spelling::{similar_attr, similar_tag};
 pub(crate) fn html_tag(name: &str) -> Option<&'static str> {
     Some(match name {
         "div" => "a flex container is `column` or `row`, and a plain box `view`",
-        "span" | "p" | "strong" | "em" | "b" | "i" => "text is `text`",
+        "span" | "strong" | "em" | "b" | "i" => "text is `text`",
         "label" => {
             "a label is `text` beside its field, and the field is named by `aria-label` (or `aria-labelledby` with the text's `id`)"
         }
@@ -1154,7 +1162,6 @@ pub(crate) fn html_tag(name: &str) -> Option<&'static str> {
         "img" | "picture" => "an image is `image`",
         "a" => "a link is `link`",
         "title" | "meta" => "a page's title and description are `head title=… description=…`",
-        "ul" | "ol" | "li" => "a list is `list` (or a `column` of rows)",
         _ => return None,
     })
 }
@@ -1432,14 +1439,14 @@ impl crate::Lowerer<'_> {
         // Texts and images alone, an `if` or a `for` of them included.
         fn words(node: &Node) -> bool {
             match node {
-                Node::Element { tag, .. } => tag == "text" || tag == "image",
+                Node::Element { tag, .. } => paragraph(tag) || tag == "image",
                 Node::Use { .. } | Node::Children { .. } => false,
                 node => node.children().all(words),
             }
         }
         let has = |name: &str| attrs.iter().any(|a| a.name == name);
         let href = attrs.iter().rev().find(|a| a.name == "href");
-        let run = tag == "text" && parent_tag == Some("text") && href.is_some();
+        let run = tag == "text" && parent_tag.is_some_and(paragraph) && href.is_some();
         let block = tag == "link"
             && self.profile != crate::Profile::Terminal
             && !has("role")

@@ -28,7 +28,18 @@ const READER: &str = r#"component App
 
 #[test]
 fn a_selection_reaches_the_action_as_its_record() {
-    let plan = contract::compile(READER).unwrap_or_else(|e| panic!("{e}"));
+    selection_reaches_action(READER);
+}
+
+#[test]
+fn a_paragraph_reports_its_selection() {
+    let text = "      text \"";
+    assert_eq!(READER.matches(text).count(), 2);
+    selection_reaches_action(&READER.replace(text, "      p \""));
+}
+
+fn selection_reaches_action(source: &str) {
+    let plan = contract::compile(source).unwrap_or_else(|e| panic!("{e}"));
     let mut r = Runner::boot(
         plan,
         NoData,

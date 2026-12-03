@@ -11,6 +11,10 @@ fn root() -> PathBuf {
         .into()
 }
 fn build(source: &str) -> (tempfile::TempDir, exact_op::Envelope) {
+    build_mode(source, false)
+}
+
+fn build_mode(source: &str, development: bool) -> (tempfile::TempDir, exact_op::Envelope) {
     let temp = tempfile::tempdir().unwrap();
     let app = temp.path().join("app");
     std::fs::create_dir(&app).unwrap();
@@ -23,7 +27,7 @@ fn build(source: &str) -> (tempfile::TempDir, exact_op::Envelope) {
     let result = exact_static_web::build(&exact_static_web::Build {
         app,
         out: temp.path().join("site"),
-        development: false,
+        development,
         fragment: None,
     });
     (temp, result)
@@ -323,6 +327,58 @@ fn wprops_raster_tint_keeps_its_named_mask_dependency() {
         let (_,result)=build(&source);
         assert_ne!(result.exit_code,0);
         assert!(format!("{:?}",result.findings).contains("template image mask"));
+    }
+}
+
+#[test]
+fn wprops_raster_accent_keeps_the_image_in_both_publications() {
+    for development in [false, true] {
+        for accent in ["red", "auto"] {
+            let source = format!("component Raster\n  view\n    image \"/photo.png\" width=40 height=20 alt=\"Photo\" accent-color=\"{accent}\"\n");
+            let (temp, result) = build_mode(&source, development);
+            assert_eq!(result.exit_code, 0, "{accent}: {:?}", result.findings);
+            let html = std::fs::read_to_string(temp.path().join("site/index.html")).unwrap();
+            assert!(
+                html.contains("<img ") && html.contains("src=\"/photo.png\""),
+                "{html}"
+            );
+            assert!(!html.contains("mask-image:"), "{html}");
+        }
+    }
+}
+
+#[test]
+fn wprops_prose_projects_in_both_publications() {
+    let source = r#"component Prose
+  view
+    column
+      p "Intro"
+      blockquote
+        p "Quote"
+      ul
+        li
+          p "Bullet"
+      ol
+        li
+          p "Number"
+"#;
+    for development in [false, true] {
+        let (temp, result) = build_mode(source, development);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let html = std::fs::read_to_string(temp.path().join("site/index.html")).unwrap();
+        for fact in [
+            "role=\"paragraph\"",
+            "role=\"blockquote\"",
+            "<ul",
+            "<ol",
+            "<li",
+            "Intro",
+            "Quote",
+            "Bullet",
+            "Number",
+        ] {
+            assert!(html.contains(fact), "missing {fact}: {html}");
+        }
     }
 }
 #[test]

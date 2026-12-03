@@ -222,17 +222,25 @@ fn admitted_properties() -> (Vec<Property>, Vec<String>) {
         } else {
             Site::Attribute(attribute(field))
         };
+        let owner = if field == "tint_color" {
+            tags(NodeType::Image)[0]
+        } else {
+            "view"
+        };
         let probe = |form: &Form| {
+            let value = form.source();
             match &site {
-            Site::Bare => unreachable!(),
-            Site::Attribute(a) => format!("component App\n  view\n    view {a}={}\n", form.source()),
-            Site::Part(part, a) => format!(
-                "component App\n  view\n    input aria-label=\"Name\"\n      {part}\n        {a}={}\n",
-                form.source()
-            ),
-        }
+                Site::Bare => unreachable!(),
+                Site::Attribute(a) => format!("component App\n  view\n    {owner} {a}={value}\n"),
+                Site::Part(part, a) => format!(
+                    "component App\n  view\n    input aria-label=\"Name\"\n      {part}\n        {a}={value}\n"
+                ),
+            }
         };
         let found: Vec<_> = forms.iter().filter_map(|f| missing(&probe(f))).collect();
+        if field == "tint_color" {
+            assert_eq!(found.len(), forms.len(), "both raster tint probes compile");
+        }
         if found.is_empty() {
             unwritten.push(key);
             continue;
@@ -265,6 +273,31 @@ fn admitted_properties() -> (Vec<Property>, Vec<String>) {
         });
     }
     (kept, unwritten)
+}
+
+#[test]
+fn raster_tint_has_a_source_form_in_the_matrix() {
+    let (properties, _) = admitted_properties();
+    let tint = properties
+        .iter()
+        .find(|property| property.key == "style.tint_color")
+        .expect("the matrix includes image tint");
+    let cases = cases(&[NodeType::Image], std::slice::from_ref(tint));
+    assert_eq!(cases.len(), tint.forms.len() * PARENTS.len() * 10);
+    for case in cases {
+        let plan = contract::compile(&case.source).unwrap();
+        assert!(
+            plan.nodes.iter().any(|node| {
+                node.node_type == NodeType::Image as u8
+                    && node.bindings.iter().map(|id| plan.binding(id)).any(|row| {
+                        row.kind == exact_plan::BindingKind::Style
+                            && row.id == exact_kernel::StyleId::TintColor as u16
+                    })
+            }),
+            "{}",
+            case.source
+        );
+    }
 }
 
 /// Source spellings and distinct alternatives for overlapping declarations.

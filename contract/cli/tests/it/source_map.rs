@@ -711,6 +711,26 @@ component Card
     let _ = root;
 }
 
+#[test]
+fn a_raster_accent_keeps_its_authored_row_address() {
+    let app = App::new("raster-accent");
+    app.write(
+        "app.contract",
+        "component App\n  view\n    image \"/photo.png\" accent-color=\"red\" testId=\"photo\"\n",
+    );
+    let (plan, map) = app.compile();
+    let runner = boot(plan);
+    let rows = at(&runner, &map, "photo")["bindings"].as_array().unwrap();
+    let accent = rows
+        .iter()
+        .find(|row| row["row"] == "accent_color")
+        .unwrap();
+    assert_eq!(accent["attr"], "accent-color");
+    assert_eq!(accent["at"]["line"], 3);
+    assert_eq!(accent["at"]["col"], 24);
+    assert!(rows.iter().all(|row| row["row"] != "tint_color"));
+}
+
 /// a row the compiler composed or renamed, or a conditional class's, says nowhere: an
 /// animation's longhands composed, a symbol's tint from its `color`, a `class=(c ? A : B)`
 /// row; a folded `:disabled` or `:checked` row says its base's attribute (a shorthand's for

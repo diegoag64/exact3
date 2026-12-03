@@ -146,13 +146,14 @@ fn content(nodes: &[Node], in_svg: bool) -> Option<Unnamed> {
                 ..
             } => match tag.as_str() {
                 _ if own(attrs) => None,
-                "text" | "tspan" => match positional.first() {
+                "text" | "p" | "tspan" => match positional.first() {
                     Some(v) => blank(v).then_some(Unnamed::Nothing),
                     None => content(children, in_svg),
                 },
                 "image" => (!given(attrs, "alt")).then_some(Unnamed::Image),
                 // An `svg`'s shapes are drawn and read as nothing; its `text` is words.
                 "svg" => content(children, true).min(Some(Unnamed::Image)),
+                "blockquote" | "ul" | "ol" | "li" => content(children, in_svg),
                 t if BOXES.contains(&t) || in_svg => content(children, in_svg),
                 _ => None,
             },

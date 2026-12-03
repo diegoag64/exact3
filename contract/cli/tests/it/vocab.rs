@@ -980,6 +980,10 @@ fn concepts_answer_together_after_the_tags_of_their_name() {
         twice.contains("swipe-to-delete: the concept `swipe`, above"),
         "{twice}"
     );
+    assert!(
+        twice.contains("`listStyle` to choose their style"),
+        "{twice}"
+    );
     // A real attribute keeps its entry first; a refused web name says so.
     let top = stdout(&vocab(&["scrollTop"]));
     assert!(top.starts_with("scrollTop: prop attribute"), "{top}");

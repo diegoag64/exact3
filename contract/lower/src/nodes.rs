@@ -232,6 +232,7 @@ impl Lowerer<'_> {
         }
         let expanded = composed.as_deref().unwrap_or(expanded);
         let in_svg = svg::in_svg(self.svg_depth > 0, parent_tag);
+        svg::check_authored_names(tag, in_svg, expanded)?;
         let lengths = svg::coerce_lengths(tag, in_svg, expanded);
         let expanded = lengths.as_deref().unwrap_or(expanded);
         svg::check_svg_content(tag, in_svg, parent_tag, *span)?;
@@ -255,7 +256,7 @@ impl Lowerer<'_> {
         self.check_svg(tag, parent_tag, expanded)?;
         shorthands::check_text_box(tag, parent_tag, expanded)?;
         // @ref LLP 1011.002 D3 — the one box `vertical-align` moves.
-        let inline_image = tag == "image" && matches!(parent_tag, Some("text"));
+        let inline_image = tag == "image" && parent_tag.is_some_and(tags::paragraph);
         crate::images::check_tag(tag, expanded)?;
         if inline_image {
             // Its box takes lengths alone, not the sizes it would resolve
@@ -297,7 +298,9 @@ impl Lowerer<'_> {
         }
         // @ref LLP 1034 §8 — an inline run paints in its paragraph's
         // scheme: no host gives a run an appearance of its own.
-        if matches!(tag.as_str(), "text" | "time") && matches!(parent_tag, Some("text" | "time")) {
+        if matches!(tag.as_str(), "text" | "time")
+            && matches!(parent_tag, Some("text" | "p" | "time"))
+        {
             if let Some(a) = expanded.iter().find(|a| a.name == "color-scheme") {
                 return Err(LowerError {
                             id: "lower-attr-tag",
@@ -985,8 +988,8 @@ impl Lowerer<'_> {
                 }
             }
             // A `text` that holds runs, not a string or a `time` value.
-            let paragraph = !matches!(parent_tag, Some("text" | "time"))
-                && tag == "text"
+            let paragraph = !matches!(parent_tag, Some("text" | "p" | "time"))
+                && tags::paragraph(tag)
                 && positional.is_empty()
                 && !expanded.iter().any(|a| a.name == "text");
             // Columns lay a paragraph's lines out apart, which an image's

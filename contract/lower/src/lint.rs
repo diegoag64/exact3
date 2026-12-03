@@ -343,7 +343,11 @@ pub(crate) fn active_migration_hint(name: &str, target: &str) -> String {
 }
 
 pub(crate) fn unknown_attr(tag: &str, a: &Attr) -> LowerError {
-    let hint = match tags::renamed(&a.name) {
+    attr_refusal(tag, a, tags::renamed(&a.name))
+}
+
+pub(crate) fn attr_refusal(tag: &str, a: &Attr, replacement: Option<&str>) -> LowerError {
+    let hint = match replacement {
         None if crate::fields::placeholder_hint(&a.name).is_some() => {
             crate::fields::placeholder_hint(&a.name).unwrap_or_default()
         }

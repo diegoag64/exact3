@@ -1247,57 +1247,69 @@ pub(crate) fn coerce_lengths(tag: &str, in_svg: bool, attrs: &[Attr]) -> Option<
     coerce(tag, in_svg, attrs)
 }
 
-fn coerce(tag: &str, in_svg: bool, attrs: &[Attr]) -> Option<Vec<Attr>> {
-    // SVG text's `x`, `y`, `dx`, `dy` are position lists, not geometry
-    // rows (LLP 1055.000 D11): they lower to their own props.
-    let text = tag == "tspan" || (tag == "text" && in_svg);
-    // @ref LLP 1055.000 D14 — a primitive's `dx`, `dy`, `scale` and
-    // `order`, and a light's `x`, `y`, `z`, are props: the plain names are
-    // rows.
-    if FE.contains(&tag) {
-        let light = tag.ends_with("Light");
-        let renamed: Vec<Attr> = attrs
-            .iter()
-            .map(|a| {
-                let name = match a.name.as_str() {
-                    "dx" => "feDx",
-                    "dy" => "feDy",
-                    "scale" => "feScale",
-                    "radius" => "feRadius",
-                    // CSS `order` is a flex or grid item's.
-                    "order" => "feOrder",
-                    "x" if light => "lightX",
-                    "y" if light => "lightY",
-                    "z" if light => "lightZ",
-                    other => other,
-                };
-                Attr {
-                    name: name.into(),
-                    ..a.clone()
-                }
-            })
-            .collect();
-        let coerced = coerce("g", in_svg, &renamed);
-        return Some(coerced.unwrap_or(renamed));
+/// Spellings that select the same prop on this element. A light's `x`
+/// and a filter primitive's `x` outside a light select different rows.
+fn authored_names(
+    tag: &str,
+    in_svg: bool,
+) -> impl Iterator<Item = (&'static str, &'static str)> + Clone {
+    let names: &[(&str, &str)] = if tag == "tspan" || (tag == "text" && in_svg) {
+        &[
+            ("textX", "x"),
+            ("textY", "y"),
+            ("textDx", "dx"),
+            ("textDy", "dy"),
+        ]
+    } else if FE.contains(&tag) {
+        &[
+            ("feDx", "dx"),
+            ("feDy", "dy"),
+            ("feScale", "scale"),
+            ("feRadius", "radius"),
+            ("feOrder", "order"),
+        ]
+    } else {
+        &[]
+    };
+    let light: &[(&str, &str)] = if FE.contains(&tag) && tag.ends_with("Light") {
+        &[("lightX", "x"), ("lightY", "y"), ("lightZ", "z")]
+    } else {
+        &[]
+    };
+    names.iter().chain(light).copied()
+}
+
+pub(crate) fn check_authored_names(
+    tag: &str,
+    in_svg: bool,
+    attrs: &[Attr],
+) -> Result<(), LowerError> {
+    for (old, new) in authored_names(tag, in_svg) {
+        if let Some(a) = attrs.iter().find(|a| a.name == old) {
+            return Err(crate::lint::attr_refusal(tag, a, Some(new)));
+        }
     }
-    if text {
-        let renamed: Vec<Attr> = attrs
+    Ok(())
+}
+
+fn coerce(tag: &str, in_svg: bool, attrs: &[Attr]) -> Option<Vec<Attr>> {
+    let names = authored_names(tag, in_svg);
+    if names.clone().next().is_some() {
+        let renamed = attrs
             .iter()
-            .map(|a| {
-                let name = match a.name.as_str() {
-                    "x" => "textX",
-                    "y" => "textY",
-                    "dx" => "textDx",
-                    "dy" => "textDy",
-                    other => other,
-                };
-                Attr {
-                    name: name.into(),
+            .map(|a| match names.clone().find(|(_, new)| *new == a.name) {
+                Some((internal, _)) => Attr {
+                    name: internal.into(),
                     ..a.clone()
-                }
+                },
+                None => a.clone(),
             })
-            .collect();
-        let coerced = coerce("", false, &renamed);
+            .collect::<Vec<_>>();
+        let coerced = if FE.contains(&tag) {
+            coerce("g", in_svg, &renamed)
+        } else {
+            coerce("", false, &renamed)
+        };
         return Some(coerced.unwrap_or(renamed));
     }
     let svg = is_element(tag) || tag == "svg";

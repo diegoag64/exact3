@@ -49,7 +49,7 @@ impl Lowerer<'_> {
                 a.span,
             );
         }
-        if (event == "beforeinput" || event == "selectionchange" && tag != "text")
+        if (event == "beforeinput" || event == "selectionchange" && !crate::tags::paragraph(tag))
             && !contract_syntax::edits_text(control)
         {
             return err(

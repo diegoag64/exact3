@@ -111,6 +111,27 @@ fn a_link_is_link_text_unless_its_author_colours_it() {
     );
 }
 
+#[test]
+fn a_paragraph_keeps_link_ink_on_its_runs_and_under_a_link() {
+    let r = boot(
+        contract::compile(
+            r##"component App
+  view
+    column color="#336699"
+      p
+        text href="/about" testId="run" "About"
+      link href="/about" testId="block"
+        p "About" testId="words"
+"##,
+        )
+        .unwrap(),
+    );
+    let link = ColorValue::Role(role("LinkText").unwrap());
+    for id in ["run", "block", "words"] {
+        assert_eq!(color(&r, id), link, "{id}");
+    }
+}
+
 /// An `href` that turns out empty is no link: the implied colour follows the
 /// value, as the kernel's `Props::link` does for every host. A package that
 /// writes `href=r.href` on every run of a paragraph (`@exact/reading`'s
