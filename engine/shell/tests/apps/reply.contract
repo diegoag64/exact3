@@ -1,9 +1,0 @@
-shape Answer
-  divisor: number
-source answer() as shape Answer
-  url "https://example.test/answer"
-component App
-  resource answer = answer() as shape Answer else empty()
-  derive value = failed(answer) ? 0 : pending(answer) ? 1 : 1 / answer.divisor
-  view
-    text `${value}` testId="value"

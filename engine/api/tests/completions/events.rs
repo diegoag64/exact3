@@ -128,14 +128,11 @@ pub(super) fn completion_observations_and_shown_inputs_check_identity_and_queue(
         Fault::Malformed,
     ] {
         observed(Drive::new(interim(SOURCE, 7)), fault, false).unwrap();
-        observed(Drive::new(shell(SOURCE, 7)), fault, false).unwrap();
     }
     for retired in [false, true] {
         shown(Drive::new(interim(SOURCE, 7)), retired, false).unwrap();
-        shown(Drive::new(shell(SOURCE, 7)), retired, false).unwrap();
     }
     queued(Drive::new(interim(SOURCE, 7)), false).unwrap();
-    queued(Drive::new(shell(SOURCE, 7)), false).unwrap();
 }
 #[test]
 fn completion_seeded_unchecked_observation_and_shown_input_are_refused() {
@@ -147,12 +144,9 @@ fn completion_seeded_unchecked_observation_and_shown_input_are_refused() {
         Fault::Malformed,
     ] {
         assert!(observed(Drive::new(interim(SOURCE, 7)), fault, true).is_err());
-        assert!(observed(Drive::new(shell(SOURCE, 7)), fault, true).is_err());
     }
     assert!(shown(Drive::new(interim(SOURCE, 7)), false, true).is_err());
-    assert!(shown(Drive::new(shell(SOURCE, 7)), false, true).is_err());
     assert!(queued(Drive::new(interim(SOURCE, 7)), true).is_err());
-    assert!(queued(Drive::new(shell(SOURCE, 7)), true).is_err());
 }
 
 // These are findings, not capabilities with imaginary issuance fields. Each event is
@@ -185,23 +179,16 @@ fn unscoped<E: Inspect>(make: impl Fn(u64) -> E, shown: bool) {
 pub(super) fn completion_known_current_inputs_and_shown_records_have_no_session_identity() {
     for shown in [false, true] {
         unscoped(|s| interim(SOURCE, s), shown);
-        unscoped(|s| shell(SOURCE, s), shown);
     }
 }
 
 #[test]
-fn completion_scroll_identity_is_checked_before_the_shell_refuses_the_unported_entry() {
+fn completion_scroll_identity_is_checked_before_resolution() {
     let source = format!("{SOURCE}\n");
     for fault in [Fault::Session, Fault::Generation, Fault::Owner] {
         // Identity is shared by every observation kind; scroll resolves only after admission.
         let mut a = Drive::new(interim(&source, 7));
-        let mut b = Drive::new(shell(&source, 7));
-        for (input, header) in [
-            (&mut a as &mut dyn ScrollDrive, 7),
-            (&mut b as &mut dyn ScrollDrive, 7),
-        ] {
-            input.scroll_refusal(fault, header);
-        }
+        a.scroll_refusal(fault, 7);
     }
 }
 trait ScrollDrive {
@@ -257,7 +244,6 @@ pub(super) fn completion_composition_waits_for_completion_and_cancellation_write
     }
     for cancel in [false, true] {
         check(Drive::new(interim(SOURCE, 7)), cancel);
-        check(Drive::new(shell(SOURCE, 7)), cancel);
     }
 }
 
@@ -286,13 +272,6 @@ pub(super) fn completion_live_scroll_observation_moves_only_the_interim_containe
         ref other => panic!("{other:?}"),
     }
     a.usable();
-    let mut b = Drive::new(shell(SCROLL, 7));
-    let input = observation(&mut b, "scroll", Observed::Scroll, "10");
-    let before = b.capture();
-    let verdict = event(&mut b.e, input);
-    unchanged(&before, &b.capture(), verdict).unwrap();
-    assert_eq!(verdict, Verdict::CommitRefused);
-    b.usable();
 }
 
 #[test]
@@ -330,7 +309,6 @@ fn completion_focus_and_navigation_observations_check_identity() {
         }
     }
     check(|| interim(SOURCE, 7));
-    check(|| shell(SOURCE, 7));
 }
 
 #[test]

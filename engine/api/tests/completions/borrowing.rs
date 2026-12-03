@@ -94,7 +94,6 @@ pub fn probe(source: &str, name: &str, cfgs: &[String], run: bool) -> Output {
         "serde",
         "exact_scene",
         "exact_engine_api",
-        "exact_engine_shell",
         "exact_engine_interim",
         "exact_engine_calls",
         "exact_image_api",
@@ -130,51 +129,6 @@ fn completion_delivery_cannot_reenter_the_exclusively_borrowed_issuing_turn() {
     // an ordinary later call. The same compiler check must distinguish the two.
     let later = format!("{PREFIX}fn turn<E: Engine>(e: &mut E, c: &E::Capability, r: Reply) {{ e.post(Event::Back); e.deliver(c, r); }}");
     let result = compile(&later, "later");
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-}
-
-#[test]
-fn completion_shell_has_no_calls_deadlines_or_image_receiver() {
-    let traits = [
-        "exact_engine_api::Calls",
-        "exact_engine_api::Deadlines",
-        "exact_image_api::ImageObservations",
-    ];
-    let make = |types: &[&str]| {
-        let mut source = String::new();
-        for (i, bound) in traits.iter().enumerate() {
-            source.push_str(&format!("fn needs{i}<T: {bound}>() {{}}\n"));
-        }
-        source.push_str("fn check() {");
-        for (i, ty) in types.iter().enumerate() {
-            source.push_str(&format!("needs{i}::<{ty}>();"));
-        }
-        source.push('}');
-        source
-    };
-    let result = compile(&make(&["exact_engine_shell::Shell"; 3]), "missing-shell");
-    let error = String::from_utf8_lossy(&result.stderr);
-    assert!(
-        !result.status.success() && error.matches("error[E0277]").count() == 3,
-        "{error}"
-    );
-    for bound in ["Calls", "Deadlines", "ImageObservations"] {
-        assert!(error.contains(bound), "{error}");
-    }
-    // The positive leg resolves the same traits and actual implementations, so a broken
-    // compiler invocation or unrelated diagnostic cannot establish the shell's gaps.
-    let result = compile(
-        &make(&[
-            "exact_engine_interim::Calling<exact_engine_calls::AppSources>",
-            "exact_engine_interim::Interim",
-            "exact_engine_images::Imaged",
-        ]),
-        "implemented",
-    );
     assert!(
         result.status.success(),
         "{}",

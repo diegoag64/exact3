@@ -976,8 +976,8 @@ grow = [
 [[piece]]
 path = "engine"
 # Code lines after URL admission and instance-owned state; converted from physical lines.
-check = "cargo test -p exact-engine-shell -p exact-engine-interim -p exact-engine-slice -p exact-engine-host"
-seeded = "cargo test -p exact-engine-shell -p exact-engine-host seeded_"
+check = "cargo test -p exact-engine-interim -p exact-engine-slice -p exact-engine-host"
+seeded = "cargo test -p exact-engine-host seeded_"
 interface = "engine/api/src/lib.rs"
 # Queue scheduling and refusal commits, cross-mutation refresh accounting, demanded
 # stall bases, accepted instance writes, and retained refusal settlement projections

@@ -28,6 +28,7 @@ const APP: &str = r#"component App
 
 #[test]
 fn compact_arrival_records_keep_the_scalar_and_observed_wire_forms() {
+    assert_eq!(std::mem::size_of::<Option<Arrival>>(), 16);
     for ms in [0., -0., f64::MAX] {
         let ingress = Arrival::try_from(ms).unwrap();
         let observed = ingress.with_observation(ms).unwrap();

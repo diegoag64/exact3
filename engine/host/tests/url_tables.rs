@@ -3,7 +3,6 @@ mod support;
 use exact_engine_api::*;
 use exact_engine_host::canonical_url;
 use exact_engine_interim::Interim;
-use exact_engine_shell::{Links as ShellLinks, Shell};
 use exact_location::*;
 use exact_plan::{builder::PlanBuilder, Plan, SourcesId};
 use std::path::Path;
@@ -58,7 +57,7 @@ fn check<E: Engine>(
 }
 
 #[test]
-fn routed_fixtures_and_root_urls_agree_on_both_engines() {
+fn interim_routed_fixtures_round_trip_root_urls() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut apps = vec![root.join("apps/notes")];
     let mut fixtures: Vec<_> = std::fs::read_dir(root.join("apps/web-fixture"))
@@ -156,9 +155,8 @@ component Home
             })
             .collect();
         let table = Routes::new(&rows).unwrap();
-        let (mut interim, mut shell) = engines(&plan);
+        let mut interim = engine(&plan);
         let mut interim_turns = interim.turns(0).len() as u64;
-        let mut shell_turns = shell.turns(0).len() as u64;
         for row in &rows {
             let prefix = row.pattern.split(':').next().unwrap();
             let prefixes = [prefix.to_owned(), "/missing/".into(), format!("{prefix}/")];
@@ -189,10 +187,17 @@ component Home
                         for raw in variants(&plan, &url) {
                             for entry in [Entry::Strict, Entry::Web] {
                                 let expected = match entry {
-                                    Entry::Strict => match table.open(&raw).and_then(|v| table.url(&v)) {
-                                        Err(e) if e.reason == Reason::UnknownRoute && plan.routes.iter().any(|r| r.notfound) => entry.expected(&plan, &raw),
-                                        result => result,
-                                    },
+                                    Entry::Strict => {
+                                        match table.open(&raw).and_then(|v| table.url(&v)) {
+                                            Err(e)
+                                                if e.reason == Reason::UnknownRoute
+                                                    && plan.routes.iter().any(|r| r.notfound) =>
+                                            {
+                                                entry.expected(&plan, &raw)
+                                            }
+                                            result => result,
+                                        }
+                                    }
                                     Entry::Web => entry.expected(&plan, &raw),
                                 };
                                 check(
@@ -202,15 +207,6 @@ component Home
                                     &raw,
                                     &expected,
                                     &mut interim_turns,
-                                    &mut failures,
-                                );
-                                check(
-                                    &mut shell,
-                                    &plan,
-                                    entry,
-                                    &raw,
-                                    &expected,
-                                    &mut shell_turns,
                                     &mut failures,
                                 );
                                 checked += 1;
@@ -231,7 +227,7 @@ component Home
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-fn engines(plan: &Plan) -> (Interim, Shell) {
+fn engine(plan: &Plan) -> Interim {
     use exact_engine_interim::DEFAULT_VIEWPORT;
     struct Fixed;
     impl Platform for Fixed {
@@ -244,25 +240,17 @@ fn engines(plan: &Plan) -> (Interim, Shell) {
         }
     }
     let bytes = plan.encode();
-    (
-        Interim::from_plan(
-            &bytes,
-            1,
-            Box::new(Fixed),
-            DEFAULT_VIEWPORT,
-            Interim::required_links(&bytes).unwrap(),
-        )
-        .unwrap(),
-        Shell::with_sources(
-            plan.clone(),
-            1,
-            Box::new(|name, _| Err(format!("bind source {name}"))),
-        )
-        .unwrap(),
+    Interim::from_plan(
+        &bytes,
+        1,
+        Box::new(Fixed),
+        DEFAULT_VIEWPORT,
+        Interim::required_links(&bytes).unwrap(),
     )
+    .unwrap()
 }
 
-fn constructions(plan: &Plan) -> [Result<(), String>; 2] {
+fn construction(plan: &Plan) -> Result<(), String> {
     use exact_engine_interim::{Links, DEFAULT_VIEWPORT};
     struct Fixed;
     impl Platform for Fixed {
@@ -275,17 +263,7 @@ fn constructions(plan: &Plan) -> [Result<(), String>; 2] {
         }
     }
     let bytes = plan.encode();
-    [
-        Interim::from_plan(&bytes, 1, Box::new(Fixed), DEFAULT_VIEWPORT, Links::ALL).map(|_| ()),
-        Shell::from_plan(
-            &bytes,
-            1,
-            Box::new(Fixed),
-            DEFAULT_VIEWPORT,
-            ShellLinks::ALL,
-        )
-        .map(|_| ()),
-    ]
+    Interim::from_plan(&bytes, 1, Box::new(Fixed), DEFAULT_VIEWPORT, Links::ALL).map(|_| ())
 }
 
 #[test]
@@ -300,9 +278,7 @@ fn invalid_plan_routes_refuse_construction_with_the_route_and_location_reason() 
         let reason = canonical_url(&plan, None).unwrap_err();
         assert_eq!(reason.reason, Reason::Table);
         assert_eq!(reason.detail, plan.str(plan.routes[1].name));
-        for actual in constructions(&plan) {
-            assert_eq!(actual.unwrap_err(), reason.to_string());
-        }
+        assert_eq!(construction(&plan).unwrap_err(), reason.to_string());
     }
 }
 
@@ -401,15 +377,14 @@ fn definition_failures(
 }
 
 #[test]
-fn location_definition_names_notfound_and_text_on_both_engines() {
+fn location_definition_names_notfound_and_text_on_interim() {
     let mut failures = definition_failures(|plan, entry, raw| entry.open(plan, raw));
     for (plan, raw, expected) in location_definition_cases() {
         if canonical_url(&plan, None).is_err() {
             continue;
         }
-        let (mut interim, mut shell) = engines(&plan);
+        let mut interim = engine(&plan);
         let mut interim_turns = interim.turns(0).len() as u64;
-        let mut shell_turns = shell.turns(0).len() as u64;
         for entry in [Entry::Strict, Entry::Web] {
             check(
                 &mut interim,
@@ -418,15 +393,6 @@ fn location_definition_names_notfound_and_text_on_both_engines() {
                 &raw,
                 &Ok(expected.clone()),
                 &mut interim_turns,
-                &mut failures,
-            );
-            check(
-                &mut shell,
-                &plan,
-                entry,
-                &raw,
-                &Ok(expected.clone()),
-                &mut shell_turns,
                 &mut failures,
             );
         }
@@ -468,24 +434,36 @@ fn seeded_location_trial_restrictions_are_refused() {
 
 #[test]
 fn notfound_is_selected_and_absent_fallback_refuses_without_a_turn() {
-    let plan = location_definition_cases().into_iter().find(|(p, _, _)| p.routes.iter().any(|r| r.notfound)).unwrap().0;
-    let (mut interim, mut shell) = engines(&plan);
+    let plan = location_definition_cases()
+        .into_iter()
+        .find(|(p, _, _)| p.routes.iter().any(|r| r.notfound))
+        .unwrap()
+        .0;
+    let mut interim = engine(&plan);
     fn selected<E: Engine>(engine: &mut E, url: &str) {
         assert_eq!(engine.open(url), Ok(url.into()));
-        let Answered::Node(Some(node)) = engine.sync(Question::Find { test_id: "route".into() }).unwrap() else { panic!("missing route view"); };
-        assert_eq!(engine.sync(Question::Text { node }), Ok(Answered::Texts(vec!["notfound".into()])));
+        let Answered::Node(Some(node)) = engine
+            .sync(Question::Find {
+                test_id: "route".into(),
+            })
+            .unwrap()
+        else {
+            panic!("missing route view");
+        };
+        assert_eq!(
+            engine.sync(Question::Text { node }),
+            Ok(Answered::Texts(vec!["notfound".into()]))
+        );
     }
     for entry in [Entry::Strict, Entry::Web] {
         let url = entry.open(&plan, "/missing/%61?q=text").unwrap();
         assert_eq!(url, "/missing/a?q=text");
         selected(&mut interim, &url);
-        selected(&mut shell, &url);
     }
     let mut no_fallback = plan;
     no_fallback.routes.retain(|r| !r.notfound);
-    let (mut interim, mut shell) = engines(&no_fallback);
+    let mut interim = engine(&no_fallback);
     let mut interim_turns = interim.turns(0).len() as u64;
-    let mut shell_turns = shell.turns(0).len() as u64;
     let mut failures = vec![];
     for entry in [Entry::Strict, Entry::Web] {
         let expected = entry.open(&no_fallback, "/unknown");
@@ -497,15 +475,6 @@ fn notfound_is_selected_and_absent_fallback_refuses_without_a_turn() {
             "/unknown",
             &expected,
             &mut interim_turns,
-            &mut failures,
-        );
-        check(
-            &mut shell,
-            &no_fallback,
-            entry,
-            "/unknown",
-            &expected,
-            &mut shell_turns,
             &mut failures,
         );
     }

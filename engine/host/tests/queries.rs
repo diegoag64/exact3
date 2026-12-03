@@ -3,7 +3,6 @@ mod support;
 use exact_engine_api::*;
 use exact_engine_host::canonical_url;
 use exact_engine_interim::{Interim, Links, DEFAULT_VIEWPORT};
-use exact_engine_shell::{Links as ShellLinks, Shell};
 use exact_location::Reason;
 use exact_plan::Plan;
 use std::path::Path;
@@ -22,38 +21,23 @@ impl Platform for Fixed {
         }
     }
 }
-fn engines(plan: &Plan) -> (Interim, Shell) {
+fn engine(plan: &Plan) -> Interim {
     let bytes = plan.encode();
-    (
-        Interim::from_plan(&bytes, 1, Box::new(Fixed), DEFAULT_VIEWPORT, Links::ALL).unwrap(),
-        Shell::from_plan(
-            &bytes,
-            1,
-            Box::new(Fixed),
-            DEFAULT_VIEWPORT,
-            ShellLinks::ALL,
-        )
-        .unwrap(),
-    )
+    Interim::from_plan(&bytes, 1, Box::new(Fixed), DEFAULT_VIEWPORT, Links::ALL).unwrap()
 }
 #[test]
 fn products_delivered_query_is_declared_by_reading_it() {
     let app = root().join("apps/web-fixture/products");
     let plan = contract::compile_path(&app.join("app.contract")).unwrap();
     println!("products plan: {} bytes", plan.encode().len());
-    let (mut interim, mut shell) = engines(&plan);
+    let mut interim = engine(&plan);
     let url = "/products?category=storage";
-    for actual in [interim.open(url), shell.open(url)] {
-        assert!(same_query_result(&plan, url, &actual));
-        assert_eq!(actual.unwrap(), url);
-    }
-    for actual in [
-        interim.open("/products?colour=red"),
-        shell.open("/products?colour=red"),
-    ] {
-        assert!(same_query_result(&plan, "/products?colour=red", &actual));
-        assert_eq!(actual.unwrap_err().reason, Reason::UnknownParameter);
-    }
+    let actual = interim.open(url);
+    assert!(same_query_result(&plan, url, &actual));
+    assert_eq!(actual.unwrap(), url);
+    let actual = interim.open("/products?colour=red");
+    assert!(same_query_result(&plan, "/products?colour=red", &actual));
+    assert_eq!(actual.unwrap_err().reason, Reason::UnknownParameter);
 }
 #[test]
 fn unused_query_table_costs_hello_no_plan_bytes() {
@@ -66,15 +50,11 @@ fn unused_query_table_costs_hello_no_plan_bytes() {
         .unwrap()
         .router
         .is_none());
-    assert!(Shell::required_links(&plan.encode())
-        .unwrap()
-        .router
-        .is_none());
     assert!(plan.router.is_none());
     assert!(canonical_url(&plan, None).is_err());
 }
 #[test]
-fn contract_route_identifier_constructs_on_both_engines() {
+fn contract_route_identifier_constructs_on_interim() {
     let plan = contract::compile(
         r#"routes nav
   webDeck "/"
@@ -84,9 +64,8 @@ component Home
 "#,
     )
     .unwrap();
-    let (mut interim, mut shell) = engines(&plan);
+    let mut interim = engine(&plan);
     assert_eq!(interim.open("/").unwrap(), "/");
-    assert_eq!(shell.open("/").unwrap(), "/");
 }
 #[test]
 fn refusal_fixture_names_the_location_reason_and_plain_fix() {
@@ -126,7 +105,7 @@ component Home
 }
 
 #[test]
-fn authored_refused_url_rolls_back_both_engines_and_names_the_cause() {
+fn authored_refused_url_rolls_back_interim_and_names_the_cause() {
     let source = r#"routes nav
   home "/"
 component Home
@@ -139,8 +118,6 @@ component Home
       button "go" press=bad() testId="go"
       text value testId="value"
 "#;
-    let plan = contract::compile(source).unwrap();
-    let (_, mut shell) = engines(&plan);
     let app = std::env::temp_dir().join(format!("exact-refused-url-{}", std::process::id()));
     std::fs::create_dir_all(&app).unwrap();
     std::fs::write(app.join("app.contract"), source).unwrap();
@@ -159,16 +136,10 @@ component Home
         engine.run()
     }
     interim.open("/").unwrap();
-    shell.open("/").unwrap();
-    let before = shell.url();
-    assert_eq!(press(&mut shell), Verdict::CommitRefused);
-    assert_eq!(shell.url(), before);
-    let turn = shell.turns(0).pop().unwrap();
-    assert!(turn.writes.is_empty());
-    assert!(turn.released.is_empty());
+    let before_url = interim.url();
     let before = interim.walk().unwrap();
     assert_eq!(press(&mut interim), Verdict::CommitRefused);
-    assert_eq!(interim.url(), shell.url());
+    assert_eq!(interim.url(), before_url);
     assert_eq!(interim.walk().unwrap(), before);
     let turn = interim.turns(0).pop().unwrap();
     assert!(turn.writes.is_empty());
@@ -204,13 +175,12 @@ component Home
     let plan = Plan::decode(&bytes).unwrap();
     let names: Vec<_> = plan.query_params.iter().map(|q| plan.str(q.name)).collect();
     assert_eq!(names, ["a", "z"]);
-    let (mut interim, mut shell) = engines(&plan);
+    let mut interim = engine(&plan);
     for path in ["/", "/other"] {
         let raw = format!("{path}?z=a%2bb&a=");
         let expected = format!("{path}?a=&z=a%2Bb");
         assert_eq!(canonical_url(&plan, Some(&raw)).unwrap(), expected);
         assert_eq!(interim.open(&raw).unwrap(), expected);
-        assert_eq!(shell.open(&raw).unwrap(), expected);
         assert_eq!(
             canonical_url(&plan, Some(&format!("{path}?a=1&%61=2")))
                 .unwrap_err()
@@ -263,7 +233,7 @@ fn seeded_unused_query_table_growth_is_refused() {
 fn query_entries_follow_the_reference_product() {
     let plan =
         contract::compile_path(&root().join("apps/web-fixture/products/app.contract")).unwrap();
-    let (mut interim, mut shell) = engines(&plan);
+    let mut interim = engine(&plan);
     let mut failures = vec![];
     let mut checked = 0;
     for path in ["/products", "/missing"] {
@@ -282,11 +252,9 @@ fn query_entries_follow_the_reference_product() {
                         failures.push(format!("{entry:?} {raw}: {actual:?}"));
                     }
                     if let Ok(url) = actual {
-                        for result in [interim.open(&url), shell.open(&url)] {
-                            if result.as_ref() != Ok(&url) {
-                                failures
-                                    .push(format!("{entry:?} {raw}: engine {result:?} != {url}"));
-                            }
+                        let result = interim.open(&url);
+                        if result.as_ref() != Ok(&url) {
+                            failures.push(format!("{entry:?} {raw}: engine {result:?} != {url}"));
                         }
                     }
                     checked += 1;

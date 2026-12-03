@@ -4,14 +4,13 @@
 
 use super::{case, Size};
 
-/// Of each run, how many programs the compiler may refuse: none, the floor
-/// the shell census records for its seed (`engine/shell/census.toml`).
+/// Of each run, how many programs the compiler may refuse: none.
 const MAY_REFUSE: usize = 0;
 
 /// Programs taken from each run; the hourly suite compiles 2,000 seeds.
 const COUNT: u64 = 100;
 
-/// The runs the declared rows make: `shell check`'s random half (seed 7),
+/// The runs the declared rows make: seed 7,
 /// the default seed of `random`, `lowering` and `types` (1), and
 /// `expansion`'s size, without scheduling (seed 1).
 fn runs() -> Vec<(&'static str, u64, Size)> {
@@ -20,7 +19,7 @@ fn runs() -> Vec<(&'static str, u64, Size)> {
         ..Size::default()
     };
     vec![
-        ("shell random --seed 7", 7, Size::default()),
+        ("random --seed 7", 7, Size::default()),
         ("random, lowering, types --seed 1", 1, Size::default()),
         ("expansion --seed 1", 1, expansion),
     ]

@@ -61,7 +61,6 @@ members = [
     "engine/style/api",
     "engine/slice",
     "engine/stdlib",
-    "engine/shell",
     "engine/worker",
     "engine/wire",
     "explore",

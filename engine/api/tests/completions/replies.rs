@@ -121,11 +121,8 @@ pub fn matrix() -> Vec<String> {
         Case::Duplicate,
     ] {
         check(|s| interim(SOURCE, s), http, response, case, Seed::None).unwrap();
-        check(|s| shell(SOURCE, s), http, response, case, Seed::None).unwrap();
         check(|s| calling(SOURCE, s), app_calls, called, case, Seed::None).unwrap();
-        ran.push(format!(
-            "reply {case:?}: interim HTTP, shell HTTP, interim app call"
-        ));
+        ran.push(format!("reply {case:?}: interim HTTP, interim app call"));
     }
     ran
 }
@@ -148,10 +145,6 @@ fn seeded_reply_admission_and_state_or_scene_writes_are_refused() {
         assert!(
             check(|s| interim(SOURCE, s), http, response, case, seed).is_err(),
             "interim {case:?}/{seed:?}"
-        );
-        assert!(
-            check(|s| shell(SOURCE, s), http, response, case, seed).is_err(),
-            "shell {case:?}/{seed:?}"
         );
         assert!(
             check(|s| calling(SOURCE, s), app_calls, called, case, seed).is_err(),
@@ -184,10 +177,8 @@ fn issuing<E: Inspect>(
 #[test]
 pub(super) fn issuing_exposes_work_and_never_runs_a_reply_inline() {
     issuing(interim(SOURCE, 7), http, response, Seed::None).unwrap();
-    issuing(shell(SOURCE, 7), http, response, Seed::None).unwrap();
     issuing(calling(SOURCE, 7), app_calls, called, Seed::None).unwrap();
     assert!(issuing(interim(SOURCE, 7), http, response, Seed::Inline).is_err());
-    assert!(issuing(shell(SOURCE, 7), http, response, Seed::Inline).is_err());
     assert!(issuing(calling(SOURCE, 7), app_calls, called, Seed::Inline).is_err());
 }
 
@@ -210,7 +201,6 @@ fn completion_failed_replies_use_the_same_admission_policy() {
         Case::Duplicate,
     ] {
         check(|s| interim(SOURCE, s), http, failed, case, Seed::None).unwrap();
-        check(|s| shell(SOURCE, s), http, failed, case, Seed::None).unwrap();
         check(
             |s| calling(SOURCE, s),
             app_calls,
@@ -235,7 +225,6 @@ pub fn draws_cannot_answer_http() {
         drive.usable();
     }
     check(interim(SOURCE, 7), Verdict::ReplyRefused);
-    check(shell(SOURCE, 7), Verdict::CommitRefused);
 }
 
 #[cfg(exact_canvas_draw)]
@@ -366,13 +355,6 @@ pub(super) fn reply_boot_aliases_are_refused() {
         &mut failures,
     );
     aliases(
-        "shell HTTP",
-        |s| shell(SOURCE, s),
-        http,
-        response,
-        &mut failures,
-    );
-    aliases(
         "interim call",
         |s| calling(SOURCE, s),
         app_calls,
@@ -415,21 +397,18 @@ fn aborted_issue<E: Inspect>(
 #[test]
 fn aborted_reply_issuance_preserves_the_owner_lease() {
     aborted_issue(|s| interim(SOURCE, s), http, response);
-    aborted_issue(|s| shell(SOURCE, s), http, response);
     aborted_issue(|s| calling(SOURCE, s), app_calls, called);
 }
 
 #[test]
 fn a_replacement_before_its_first_ask_refuses_the_old_generation() {
     let mut old_interim = Drive::new(interim(SOURCE, 7));
-    let mut old_shell = Drive::new(shell(SOURCE, 7));
     let mut old_calling = Drive::new(calling(SOURCE, 7));
     let verdicts = [
         interim(SOURCE, 7).deliver(&http(&mut old_interim.e).remove(0), response(9)),
-        shell(SOURCE, 7).deliver(&http(&mut old_shell.e).remove(0), response(9)),
         calling(SOURCE, 7).deliver(&app_calls(&mut old_calling.e).remove(0), called(9)),
     ];
-    assert_eq!(verdicts, [Verdict::StaleGeneration; 3]);
+    assert_eq!(verdicts, [Verdict::StaleGeneration; 2]);
 }
 
 #[test]
@@ -651,7 +630,6 @@ pub fn durable_cannot_answer_one_shot() {
         drive.usable();
     }
     check(interim(SOURCE, 7), http, reply(), Verdict::ReplyRefused);
-    check(shell(SOURCE, 7), http, reply(), Verdict::CommitRefused);
     check(
         calling(SOURCE, 7),
         app_calls,

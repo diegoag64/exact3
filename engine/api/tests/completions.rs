@@ -232,7 +232,11 @@ fn completion_matrix() {
                     replies::durable_identity_and_recovery_matrix();
                 }
                 "replies" => { replies::reply_identity_matrix(); replies::reply_boot_aliases_are_refused(); replies::issuing_exposes_work_and_never_runs_a_reply_inline(); }
-                "clock" => { clock::completion_deadlines_use_both_seek_and_platform_monotonic_clocks(); clock::completion_captured_clock_checks_session_and_keeps_the_current_arm(); clock::completion_explorer_restored_timer_instance_alias(); clock::completion_shell_names_clock_and_scroll_as_unimplemented_and_stays_usable(); }
+                "clock" => {
+                    clock::completion_deadlines_use_both_seek_and_platform_monotonic_clocks();
+                    clock::completion_captured_clock_checks_session_and_keeps_the_current_arm();
+                    clock::completion_explorer_restored_timer_instance_alias();
+                }
                 "images" => images::completion_image_observations_compare_identity_and_keep_the_session_usable(),
                 "observations" => { events::completion_observations_and_shown_inputs_check_identity_and_queue(); events::completion_live_scroll_observation_moves_only_the_interim_container(); events::completion_composition_waits_for_completion_and_cancellation_writes_nothing(); }
                 "shown" => {
@@ -260,10 +264,7 @@ fn completion_matrix() {
             "{}: identity declaration differs from its measured protocol",
             row.id
         );
-        println!(
-            "{}: {group} checked; interim={}; shell={}",
-            row.id, row.interim, row.shell
-        );
+        println!("{}: {group} checked; interim={}", row.id, row.interim);
     }
     assert_eq!(
         tested.len(),

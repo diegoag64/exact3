@@ -8,4 +8,4 @@ package = "contract-difftest"
 
 paths = ["contract", "semantics/difftest/src/gen"]
 
-reason = "The declared rows' generated programs compile: the first 100 of shell check's random half (seed 7), of random, lowering and types (seed 1) and of expansion's size, with none refused, the floor the shell census records. A language change that refuses what the generator writes fails here instead of starving the random halves; the generator seeded to read after writing is refused."
+reason = "The declared rows' generated programs compile: the first 100 of random, lowering and types (seed 1), seed 7, and expansion's size, with none refused. A language change that refuses what the generator writes fails here instead of starving the random halves; the generator seeded to read after writing is refused."

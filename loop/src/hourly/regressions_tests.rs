@@ -223,13 +223,8 @@ exclusive = ["build-directory", "cache:held"]
 fn real_rows_opening_fixed_target_products_keep_shared_ownership() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let units = Units::load(root, None).unwrap();
-    let packages = [
-        "exact-apple-tool",
-        "exact-session-ios",
-        "exact-session-verify",
-        "exact-engine-interim",
-        "exact-engine-shell",
-    ];
+    let packages =
+        ["exact-apple-tool", "exact-session-ios", "exact-session-verify", "exact-engine-interim"];
     let reaches_prebuild = |u: &&crate::units::Unit| {
         let words = shlex::split(&u.check).unwrap();
         let words: Vec<_> = words.iter().map(String::as_str).collect();
@@ -1449,15 +1444,13 @@ fn dispatch_named_rows(names: &[&str]) -> Vec<super::Command> {
 }
 
 #[test]
-#[ignore = "builds both optimized linking rows through the real dispatcher"]
+#[ignore = "builds the optimized linking row through the real dispatcher"]
 fn dispatch_linking_rows_own_their_outputs() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let paths = [
         "core-host-stripped",
-        "shell-core-host-stripped",
         "all-host-stripped",
         "calls-host-stripped",
-        "shell-host-hello.plan",
         "hostseam-hello.plan",
         "hostseam-hello.sites",
     ];
@@ -1465,24 +1458,18 @@ fn dispatch_linking_rows_own_their_outputs() {
         root.join("target").join(name).metadata().and_then(|file| file.modified()).ok()
     };
     let before = paths.map(modified);
-    let commands = dispatch_named_rows(&[
-        "-p exact-engine-shell --test linking",
-        "-p exact-engine-interim --test linking",
-    ]);
+    let commands = dispatch_named_rows(&["-p exact-engine-interim --test linking"]);
     let written: Vec<_> = paths
         .into_iter()
         .zip(before)
         .filter_map(|(name, time)| (modified(name) != time).then_some(name))
         .collect();
     assert!(written.is_empty(), "linking rows wrote shared files: {written:?}");
-    let [shell, interim] = commands.as_slice() else {
-        panic!("both linking rows must run");
+    let [interim] = commands.as_slice() else {
+        panic!("the linking row must run");
     };
-    assert!(shell.resources.is_empty() && interim.resources.is_empty());
-    assert_ne!(shell.worker, interim.worker);
+    assert!(interim.resources.is_empty());
     assert_eq!(interim.status, "passed");
-    assert_eq!(shell.status, "awaited");
-    assert!(shell.log_tail.as_deref().unwrap().contains("copied code reached"));
 }
 
 #[path = "cargo_admission_tests.rs"]

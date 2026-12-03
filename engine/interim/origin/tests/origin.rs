@@ -615,31 +615,6 @@ fn origin_reconcile_fails_the_collection_and_stops_admitting() {
 }
 
 #[test]
-fn the_shell_engine_refuses_a_collection_envelope_by_name() {
-    let bytes = envelope(&notes(false));
-    let refused = exact_engine_shell::Shell::required_links(&bytes)
-        .err()
-        .unwrap();
-    assert_eq!(
-        refused,
-        "the shell engine: collection \"notes\": select a target with a collection port"
-    );
-    let refused = exact_engine_shell::Shell::from_plan(
-        &bytes,
-        1,
-        Box::new(NoText),
-        VIEWPORT,
-        exact_runner::RunnerLinks::ALL,
-    )
-    .err()
-    .unwrap();
-    assert!(
-        refused.contains("select a target with a collection port"),
-        "{refused}"
-    );
-}
-
-#[test]
 fn the_ordinary_interim_refuses_a_collection_envelope() {
     let bytes = envelope(&notes(false));
     let refused = exact_engine_interim::Interim::required_links(&bytes)

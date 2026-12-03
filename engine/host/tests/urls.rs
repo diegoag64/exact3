@@ -2,7 +2,6 @@ mod support;
 
 use exact_engine_api::Engine;
 use exact_engine_interim::Interim;
-use exact_engine_shell::Shell;
 use exact_location::*;
 use std::path::Path;
 use support::{variants, Entry};
@@ -44,9 +43,8 @@ fn generated_urls_agree_with_location() {
     let plan = contract::compile_path(&root.join("apps/notes/app.contract")).unwrap();
     let app = root.join("apps/notes/app.contract");
     let mut interim = Interim::new(&app, 1).unwrap();
-    let mut shell = Shell::new(&app, 1).unwrap();
     let mut differences = vec![];
-    let mut spelling_differences = [0, 0];
+    let mut spelling_differences = 0;
     let mut checked = 0;
     for prefix in ["/notes/", "/missing/", "/notes//"] {
         for capture in [
@@ -58,9 +56,14 @@ fn generated_urls_agree_with_location() {
                     for entry in [Entry::Strict, Entry::Web] {
                         let expected = match entry {
                             Entry::Strict => match table.open(&raw).and_then(|v| table.url(&v)) {
-                                        Err(e) if e.reason == Reason::UnknownRoute && plan.routes.iter().any(|r| r.notfound) => entry.expected(&plan, &raw),
-                                        result => result,
-                                    },
+                                Err(e)
+                                    if e.reason == Reason::UnknownRoute
+                                        && plan.routes.iter().any(|r| r.notfound) =>
+                                {
+                                    entry.expected(&plan, &raw)
+                                }
+                                result => result,
+                            },
                             Entry::Web => entry.expected(&plan, &raw),
                         };
                         let admitted = entry.open(&plan, &raw);
@@ -68,33 +71,18 @@ fn generated_urls_agree_with_location() {
                             differences
                                 .push(format!("{entry:?} {raw}: {admitted:?} != {expected:?}"));
                         }
-                        for (i, (actual, current)) in [
-                            (
-                                match entry {
-                                    Entry::Strict => interim.open(&raw),
-                                    Entry::Web => admitted.clone().and_then(|u| interim.open(&u)),
-                                },
-                                interim.url(),
-                            ),
-                            (
-                                match entry {
-                                    Entry::Strict => shell.open(&raw),
-                                    Entry::Web => admitted.clone().and_then(|u| shell.open(&u)),
-                                },
-                                shell.url(),
-                            ),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        {
-                            if actual.as_ref().ok() != expected.as_ref().ok() {
-                                spelling_differences[i] += 1;
-                            }
-                            if !agrees(&expected, &actual, &current) {
-                                differences.push(format!(
-                                    "engine={i} {entry:?} {raw:?}: {actual:?} != {expected:?}; url={current:?}"
-                                ));
-                            }
+                        let actual = match entry {
+                            Entry::Strict => interim.open(&raw),
+                            Entry::Web => admitted.clone().and_then(|u| interim.open(&u)),
+                        };
+                        let current = interim.url();
+                        if actual.as_ref().ok() != expected.as_ref().ok() {
+                            spelling_differences += 1;
+                        }
+                        if !agrees(&expected, &actual, &current) {
+                            differences.push(format!(
+                                "interim {entry:?} {raw:?}: {actual:?} != {expected:?}; url={current:?}"
+                            ));
                         }
                         checked += 1;
                     }

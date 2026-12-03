@@ -11,23 +11,26 @@ with N than interim instructions, or shell costs at most half at N = 1,000. It
 does not show yet if shell stays within 20% of interim at every N on those turns.
 Intermediate results name the turns that moved. Turn 3 is read against zero work.
 
-Run from the repository root:
+The retained results were measured on `169809a61708efae33675219f650dd630c059bf9`.
+The executable needs both engines. Run these commands from the repository root
+at `0338d41869ead72d036025a7b58f351528f6e558`, which contains both engines and the
+trial. `measure` writes the new reading to standard output.
 
 ```sh
 cargo build --release --manifest-path trials/first-reading/Cargo.toml
 trials/first-reading/target/release/first-reading smoke
 trials/first-reading/target/release/first-reading instrument
-trials/first-reading/target/release/first-reading measure > trials/first-reading/results.jsonl
+trials/first-reading/target/release/first-reading measure
 cargo test --release --manifest-path trials/first-reading/Cargo.toml
+trials/first-reading/target/release/first-reading seed
 ```
 
 `seed` uses the same smoke comparison with one published title observation
 corrupted; it must exit unsuccessfully. The smoke command checks parity; the shared cost crate retains its own negative
 acceptance tests.
-The shared harness lives in `engine/cost` under its 700 counted-line ceiling;
-this trial retains the reporting CLI and its 500-line ceiling. This is an isolated workspace and builds in its
-own `target/`. The release profile uses optimization level 3, thin LTO and one
-code generation unit. The toolchain comes from the repository pin.
+At that revision the shared harness lives in `engine/cost` and the trial builds
+in its own `target/`. The release profile uses optimization level 3, thin LTO
+and one code generation unit. The toolchain comes from the repository pin.
 
 Each repetition starts from a newly constructed engine, outside the measurement.
 Replies and generated bodies are prepared outside the counters. A deterministic

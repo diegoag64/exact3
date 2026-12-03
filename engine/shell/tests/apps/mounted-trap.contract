@@ -1,9 +1,0 @@
-component App
-  state divisor = 1
-  derive value = 1 / divisor
-  action trap
-    divisor = 0
-  view
-    column
-      text `${value}` testId="value"
-      button "Trap" press=trap testId="trap"

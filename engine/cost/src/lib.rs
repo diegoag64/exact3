@@ -1,6 +1,5 @@
 use exact_engine_api::*;
 use exact_engine_interim::{Interim, Links, DEFAULT_VIEWPORT};
-use exact_engine_shell::{Links as ShellLinks, Shell};
 use exact_scene::Snapshot;
 use serde_json::{json, Value};
 #[cfg(test)]
@@ -283,9 +282,6 @@ pub fn run<E: Engine>(mut e: E, n: usize, turn: usize) -> Sample {
         .collect();
     sample.url = e.url();
     sample
-}
-pub fn shell(plan: &[u8]) -> Shell {
-    Shell::from_plan(plan, 7, Box::new(Font), DEFAULT_VIEWPORT, ShellLinks::ALL).unwrap()
 }
 pub fn interim(plan: &[u8]) -> Interim {
     Interim::from_plan(plan, 7, Box::new(Font), DEFAULT_VIEWPORT, Links::ALL).unwrap()

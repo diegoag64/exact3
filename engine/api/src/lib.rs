@@ -272,8 +272,8 @@ pub enum Reply {
     Called(Result<Vec<u8>, CallFailure>),
     /// The terminal answer to a [`DurableWork`] item, delivered to a `Kind::Durable(Recovery)`
     /// capability. Delivered to one-shot HTTP or app-call work, it is refused as `Called` is for
-    /// HTTP work: `ReplyRefused` where the interim engine's data layer rejects it, `CommitRefused`
-    /// from the shell engine.
+    /// HTTP work: `ReplyRefused` where the interim engine's data layer rejects it on a one-shot
+    /// capability.
     Durable(DurableCompletion),
     /// A Canvas 2D result, delivered to the capability released with its draw request.
     #[cfg(exact_canvas_draw)]

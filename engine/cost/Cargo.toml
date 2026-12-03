@@ -6,7 +6,6 @@ publish = false
 [dependencies]
 contract = { path = "../../contract/cli" }
 exact-engine-api = { path = "../api" }
-exact-engine-shell = { path = "../shell" }
 exact-engine-interim = { path = "../interim" }
 exact-scene = { path = "../../scene" }
 serde_json = "1"

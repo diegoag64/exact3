@@ -32,35 +32,10 @@ fn seeded_middle_and_acknowledgement_are_measured() {
     );
 }
 
-#[test]
-#[cfg_attr(
-    not(target_os = "macos"),
-    ignore = "requires macOS instruction counters"
-)]
-fn complete_frames_agree() {
-    for (family, plan, turns) in [("notes", notes(), 7), ("rows", rows_plan(), 4)] {
-        for turn in 1..=turns {
-            let a = if family == "notes" {
-                run(shell(&plan), 10, turn)
-            } else {
-                rows_run(shell(&plan), 10, turn)
-            };
-            let b = if family == "notes" {
-                run(interim(&plan), 10, turn)
-            } else {
-                rows_run(interim(&plan), 10, turn)
-            };
-            same(&a, &b).unwrap_or_else(|why| panic!("{family} {turn}: {why}"));
-        }
-    }
-}
-
 struct Drive<E: Engine> {
     e: E,
     s: Snapshot,
     sample: Sample,
-    requests: Vec<serde_json::Value>,
-    cancellations: Vec<Ticket>,
     envelopes: u8,
 }
 impl<E: Engine> Drive<E> {
@@ -69,8 +44,6 @@ impl<E: Engine> Drive<E> {
             e,
             s: Snapshot::default(),
             sample: Sample::default(),
-            requests: vec![],
-            cancellations: vec![],
             envelopes,
         }
     }
@@ -93,23 +66,15 @@ impl<E: Engine> Drive<E> {
         self.input(label, Event::Press { node }, expected);
     }
     fn request(&mut self, method: &str, suffix: &str) -> E::Capability {
+        self.request_work(method, suffix).capability
+    }
+    fn request_work(&mut self, method: &str, suffix: &str) -> Work<E::Capability> {
         let mut ws = self.e.take_work();
         assert_eq!(ws.len(), 1, "{ws:?}");
         let w = ws.pop().unwrap();
-        // Capabilities are exercised through delivery and cancellation; other fields go to the server.
-        let Work {
-            capability: _,
-            target: _,
-            method: _,
-            url: _,
-            headers: _,
-            body: _,
-            forced: _,
-        } = &w;
         assert_eq!(w.method, method);
         assert!(w.url.ends_with(suffix), "{}", w.url);
-        self.requests.push(json!({"target":w.target,"method":w.method,"url":w.url,"headers":w.headers,"body":w.body,"forced":w.forced}));
-        w.capability
+        w
     }
     fn reply(&mut self, label: &str, c: &E::Capability, body: &[u8], verdict: Verdict) {
         let reply = response(body);
@@ -126,23 +91,12 @@ impl<E: Engine> Drive<E> {
             .map(|(_, text)| text.clone())
             .unwrap_or_else(|| self.s.content_name(node).unwrap())
     }
-    fn finish(mut self) -> Observation {
+    fn finish(mut self) -> Sample {
         self.sample.url = self.e.url();
         let extra = self.e.take_work();
         assert!(extra.is_empty(), "unexpected terminal request: {extra:?}");
-        self.cancellations.extend(self.e.take_cancelled());
-        Observation {
-            sample: self.sample,
-            requests: self.requests,
-            cancellations: self.cancellations,
-        }
+        self.sample
     }
-}
-#[derive(Clone)]
-struct Observation {
-    sample: Sample,
-    requests: Vec<Value>,
-    cancellations: Vec<Ticket>,
 }
 fn envelope(s: &Snapshot, raw: Event, mode: u8) -> Event {
     if mode == 0 || matches!(raw, Event::Back) {
@@ -197,15 +151,6 @@ fn row_refusal_plan() -> Vec<u8> {
     let source=include_str!("../fixtures/rows.contract").replace("    button press=increment testId=`row-${position}` height=32\n      text `${item.title} ${count} 1 ${position}`", "    input press=increment input=refuse value=`${item.title} ${count} 1 ${position}` testId=`row-${position}` aria-label=`Row ${position}` height=32");
     contract::compile(&source).unwrap().encode()
 }
-fn clock_plan() -> Vec<u8> {
-    contract::compile(&include_str!("../fixtures/rows.contract").replacen(
-        "  view\n    column",
-        "  derive tick = performanceNow()\n  view\n    column\n      text `${tick}`",
-        1,
-    ))
-    .unwrap()
-    .encode()
-}
 fn row_body(n: usize, target: usize, change: &str) -> Vec<u8> {
     let mut rows: Vec<_> = (0..n).map(|i| json!({"id": if change == "duplicate" && i == target {1} else {i+1}, "title":format!("Note {}{}",i+1,if (change == "one" && i == target) || change == "all" {"x"} else {""})})).collect();
     match change {
@@ -231,25 +176,13 @@ fn row_body(n: usize, target: usize, change: &str) -> Vec<u8> {
 }
 trait Schedule: Engine {
     fn drain(&mut self) -> Verdict;
-    fn clock(&mut self);
-}
-impl Schedule for Shell {
-    fn drain(&mut self) -> Verdict {
-        self.land()
-    }
-    fn clock(&mut self) {
-        self.advance_clock(10.).unwrap();
-    }
 }
 impl Schedule for Interim {
     fn drain(&mut self) -> Verdict {
         Verdict::Accepted
     }
-    fn clock(&mut self) {
-        panic!("engine interface has no clock advance");
-    }
 }
-fn rows_case<E: Schedule>(e: E, n: usize, target: usize, kind: &str) -> Observation {
+fn rows_case<E: Schedule>(e: E, n: usize, target: usize, kind: &str) -> Sample {
     let mut d = Drive::new(e, 1);
     d.e.open("/").unwrap();
     let c = d.request("GET", "/notes");
@@ -383,9 +316,6 @@ fn rows_case<E: Schedule>(e: E, n: usize, target: usize, kind: &str) -> Observat
             );
             let c = d.request("GET", "/notes");
             d.frame();
-            if kind == "clock" {
-                d.e.clock();
-            }
             let body = row_body(
                 n,
                 target,
@@ -399,9 +329,6 @@ fn rows_case<E: Schedule>(e: E, n: usize, target: usize, kind: &str) -> Observat
             d.clear();
             d.reply("list-reply", &c, &body, Verdict::Accepted);
             d.frame();
-            if kind == "clock" {
-                assert!(d.s.tables().sides.texts.values().any(|(_, t)| t == "10"));
-            }
             if kind == "outside" {
                 assert_eq!(d.sample.revisions, 0);
             }
@@ -429,7 +356,7 @@ fn rows_case<E: Schedule>(e: E, n: usize, target: usize, kind: &str) -> Observat
     }
     d.finish()
 }
-fn notes_case<E: Engine>(e: E, n: usize, target: usize, kind: &str, mode: u8) -> Observation {
+fn notes_case<E: Engine>(e: E, n: usize, target: usize, kind: &str, mode: u8) -> Sample {
     let mut d = Drive::new(e, mode);
     listed(&mut d.e, &mut d.s, &bodies(n, false));
     let row = format!("row-{}", target + 1);
@@ -470,7 +397,6 @@ fn notes_case<E: Engine>(e: E, n: usize, target: usize, kind: &str, mode: u8) ->
         assert_eq!(d.e.url(), "/");
         let cancelled = d.e.take_cancelled();
         assert_eq!(cancelled, vec![E::info(&c).ticket]);
-        d.cancellations.extend(cancelled);
         let before = d.sample.revisions;
         d.reply("cancelled-reply", &c, &detail_body, Verdict::Cancelled);
         d.frame();
@@ -579,17 +505,20 @@ fn notes_case<E: Engine>(e: E, n: usize, target: usize, kind: &str, mode: u8) ->
             d.clear();
             d.tap("save", "save-shown", Verdict::Accepted);
             d.frame();
-            let c = d.request("PATCH", &format!("/notes/{}", target + 1));
-            let request = d.requests.last().unwrap();
-            let body: Vec<u8> = serde_json::from_value(request["body"].clone()).unwrap();
-            let body: Value = serde_json::from_slice(&body).unwrap();
+            let request = d.request_work("PATCH", &format!("/notes/{}", target + 1));
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
             assert_eq!(body["title"], format!("Detail {}x", target + 1));
             if kind == "refresh" {
                 let body = serde_json::to_vec(
                     &json!({"id":target+1,"title":format!("Detail {}x",target+1)}),
                 )
                 .unwrap();
-                d.reply("mutation-reply", &c, &body, Verdict::Accepted);
+                d.reply(
+                    "mutation-reply",
+                    &request.capability,
+                    &body,
+                    Verdict::Accepted,
+                );
                 d.frame();
                 let c = d.request("GET", "/notes");
                 let mut body: Value = serde_json::from_slice(&bodies(n, false)).unwrap();
@@ -605,20 +534,6 @@ fn notes_case<E: Engine>(e: E, n: usize, target: usize, kind: &str, mode: u8) ->
         }
     }
     d.finish()
-}
-fn compare(a: &Observation, b: &Observation) {
-    assert_eq!(a.sample.url, b.sample.url, "terminal URL");
-    assert_eq!(
-        a.sample.publications, b.sample.publications,
-        "changed nodes in each batch"
-    );
-    assert_eq!(a.sample.bytes, b.sample.bytes, "published bytes");
-    assert_eq!(a.requests, b.requests, "server-visible requests");
-    assert_eq!(a.cancellations, b.cancellations, "cancelled requests");
-    assert_eq!(
-        a.sample.frames, b.sample.frames,
-        "complete applied frames and URLs"
-    );
 }
 #[test]
 #[cfg_attr(
@@ -650,20 +565,12 @@ fn widened_shapes() {
             "queue-refused",
         ] {
             check(format!("rows {target} {kind}"), &mut || {
-                compare(
-                    &rows_case(
-                        shell(if kind == "refused" { &refusal } else { &rows }),
-                        10,
-                        target,
-                        kind,
-                    ),
-                    &rows_case(
-                        interim(if kind == "refused" { &refusal } else { &rows }),
-                        10,
-                        target,
-                        kind,
-                    ),
-                )
+                rows_case(
+                    interim(if kind == "refused" { &refusal } else { &rows }),
+                    10,
+                    target,
+                    kind,
+                );
             });
         }
         for kind in [
@@ -680,10 +587,7 @@ fn widened_shapes() {
         ] {
             for mode in [1, 2] {
                 check(format!("notes {target} {kind} {mode}"), &mut || {
-                    compare(
-                        &notes_case(shell(&notes), 10, target, kind, mode),
-                        &notes_case(interim(&notes), 10, target, kind, mode),
-                    )
+                    notes_case(interim(&notes), 10, target, kind, mode);
                 });
             }
         }
@@ -703,25 +607,11 @@ fn widened_shapes() {
                     .count(),
                 2
             );
-            compare(
-                &rows_case(shell(&rows), 10, target, "duplicate"),
-                &rows_case(interim(&rows), 10, target, "duplicate"),
-            )
+            rows_case(interim(&rows), 10, target, "duplicate");
         });
     }
     let virtualized = wide_plan(true);
-    let pending = table("widened.toml");
-    assert!(Shell::from_plan(
-        &virtualized,
-        7,
-        Box::new(Font),
-        DEFAULT_VIEWPORT,
-        ShellLinks::ALL
-    )
-    .err()
-    .unwrap()
-    .contains(pending["construction"]["window.shell"].as_str().unwrap()));
-    // The interim alone publishes the virtualized fixture and its listitem roles.
+    // The interim publishes the virtualized fixture and its listitem roles.
     check("window interim publication".into(), &mut || {
         let mut e = interim(&virtualized);
         e.open("/").unwrap();
@@ -734,19 +624,18 @@ fn widened_shapes() {
             .filter(|a| a.role == exact_scene::Role::Listitem as u32);
         assert!(items.count() > 0, "the rows publish their listitem role");
     });
-    rows_case(shell(&clock_plan()), 10, 0, "clock");
     finish(errors);
 }
 
-fn measurements(o: &[Observation], n: usize, bytes: usize) -> Cell {
-    let v = &o[0].sample;
+fn measurements(o: &[Sample], n: usize, bytes: usize) -> Cell {
+    let v = &o[0];
     let mut groups = std::collections::BTreeMap::<String, Vec<f64>>::new();
     for o in o {
         let mut totals = std::collections::BTreeMap::<String, f64>::new();
         let mut p = 0;
-        for (label, cost) in &o.sample.phases {
+        for (label, cost) in &o.phases {
             let (key, denom) = if label == "layout+scene" {
-                let k = o.sample.publications[p];
+                let k = o.publications[p];
                 p += 1;
                 (
                     if k == 0 {
@@ -809,8 +698,7 @@ fn wide_laws(cells: &[Cell], control: bool, slope: f64) -> Vec<(String, f64, f64
 }
 pub(super) fn replay() -> Reading {
     let start = std::time::Instant::now();
-    let (rows, notes, clock, refusal) =
-        (wide_plan(false), notes(), clock_plan(), row_refusal_plan());
+    let (rows, notes, refusal) = (wide_plan(false), notes(), row_refusal_plan());
     let mut facts = vec![];
     let mut work = vec![];
     for family in ["rows", "notes"] {
@@ -839,12 +727,11 @@ pub(super) fn replay() -> Reading {
                 "append",
                 "delete",
                 "queue-refused",
-                "clock",
             ],
         };
         for &kind in kinds {
             for position in ["first", "last"] {
-                if (["equal", "queue-refused", "clock", "swap", "append"].contains(&kind))
+                if (["equal", "queue-refused", "swap", "append"].contains(&kind))
                     && position == "last"
                 {
                     continue;
@@ -855,73 +742,54 @@ pub(super) fn replay() -> Reading {
                     &[1]
                 };
                 for &mode in modes {
-                    let mut reference = std::collections::BTreeMap::new();
-                    for engine in ["shell", "interim"] {
-                        if kind == "clock" && engine == "interim" {
-                            continue;
-                        }
-                        let mut cells = vec![];
-                        for n in [10, 100, 1000, 10000] {
-                            let target = if kind == "duplicate" && position == "first" {
-                                1
-                            } else if kind == "outside" || position == "last" {
-                                n - 1
-                            } else {
-                                0
+                    let engine = "interim";
+                    let mut cells = vec![];
+                    for n in [10, 100, 1000, 10000] {
+                        let target = if kind == "duplicate" && position == "first" {
+                            1
+                        } else if kind == "outside" || position == "last" {
+                            n - 1
+                        } else {
+                            0
+                        };
+                        let p = if kind == "refused" {
+                            &refusal
+                        } else if family == "notes" {
+                            &notes
+                        } else {
+                            &rows
+                        };
+                        let effective = kind;
+                        let mut observations = vec![];
+                        let (warm, repeats) = if kind == "queue-refused" {
+                            (2, 7)
+                        } else {
+                            (0, 3)
+                        };
+                        for i in 0..warm + repeats {
+                            let o = match family {
+                                "notes" => notes_case(interim(p), n, target, effective, mode),
+                                _ => rows_case(interim(p), n, target, effective),
                             };
-                            let p = if kind == "refused" {
-                                &refusal
-                            } else if kind == "clock" {
-                                &clock
-                            } else if family == "notes" {
-                                &notes
-                            } else {
-                                &rows
-                            };
-                            let effective = kind;
-                            let mut observations = vec![];
-                            let (warm, repeats) = if kind == "queue-refused" {
-                                (2, 7)
-                            } else {
-                                (0, 3)
-                            };
-                            for i in 0..warm + repeats {
-                                let o = match (engine, family) {
-                                    ("shell", "notes") => {
-                                        notes_case(shell(p), n, target, effective, mode)
-                                    }
-                                    ("interim", "notes") => {
-                                        notes_case(interim(p), n, target, effective, mode)
-                                    }
-                                    ("shell", _) => rows_case(shell(p), n, target, effective),
-                                    _ => rows_case(interim(p), n, target, effective),
-                                };
-                                if i >= warm {
-                                    observations.push(o);
-                                }
+                            if i >= warm {
+                                observations.push(o);
                             }
-                            if engine == "shell" {
-                                reference.insert(n, observations[0].clone());
-                            } else if let Some(expected) = reference.remove(&n) {
-                                compare(&expected, &observations[0]);
-                            }
-                            let bytes = observations[0].sample.body_bytes;
-                            let c = measurements(&observations, n, bytes);
-                            let record = json!({"family":family,"engine":engine,"kind":kind,"position":position,"mode":mode,"n":n,"body":bytes,"phases":c.phases,"publications":c.publications});
-                            work.extend(record_work(&record, "widened"));
-                            println!("WIDE {record}");
-                            cells.push(c);
                         }
-                        for (metric, ratio, bound) in wide_laws(
-                            &cells,
-                            ["swap", "append", "delete"].contains(&kind),
-                            decoder_allowance(family),
-                        ) {
-                            let key =
-                                format!("{family}.{engine}.{kind}.{position}.{mode}.{metric}");
-                            println!("LAW {}", json!({"key":key,"ratio":ratio,"bound":bound}));
-                            facts.push((key, ratio, bound));
-                        }
+                        let bytes = observations[0].body_bytes;
+                        let c = measurements(&observations, n, bytes);
+                        let record = json!({"family":family,"engine":engine,"kind":kind,"position":position,"mode":mode,"n":n,"body":bytes,"phases":c.phases,"publications":c.publications});
+                        work.extend(record_work(&record, "widened"));
+                        println!("WIDE {record}");
+                        cells.push(c);
+                    }
+                    for (metric, ratio, bound) in wide_laws(
+                        &cells,
+                        ["swap", "append", "delete"].contains(&kind),
+                        decoder_allowance(family),
+                    ) {
+                        let key = format!("{family}.{engine}.{kind}.{position}.{mode}.{metric}");
+                        println!("LAW {}", json!({"key":key,"ratio":ratio,"bound":bound}));
+                        facts.push((key, ratio, bound));
                     }
                 }
             }
@@ -931,53 +799,6 @@ pub(super) fn replay() -> Reading {
     (facts, work)
 }
 
-#[test]
-#[cfg_attr(
-    not(target_os = "macos"),
-    ignore = "requires macOS instruction counters"
-)]
-fn seeded_observation_corruptions_are_refused() {
-    let plan = notes();
-    let reference = notes_case(interim(&plan), 10, 0, "open", 1);
-    for seed in 0..14 {
-        let mut wrong = reference.clone();
-        match seed {
-            0 => wrong.sample.frames[0]
-                .0
-                .sides
-                .texts
-                .values_mut()
-                .next()
-                .unwrap()
-                .1
-                .push('!'),
-            1 => wrong.sample.frames[0].0.items[0].node.width += 1.,
-            2 => wrong.sample.frames[0].1.push('!'),
-            3 => {
-                wrong.sample.frames.remove(0);
-            }
-            4 => wrong.requests[0]["body"] = json!([0]),
-            5 => wrong.requests[0]["headers"] = json!([]),
-            6 => wrong.requests[0]["target"] = json!("wrong"),
-            7 => {
-                wrong.requests[0]["forced"] =
-                    json!(!reference.requests[0]["forced"].as_bool().unwrap())
-            }
-            8 => wrong.requests[0]["url"] = json!("https://cost.example/wrong"),
-            9 => wrong.requests[0]["method"] = json!("DELETE"),
-            10 => wrong.cancellations.push(999),
-            11 => wrong.sample.url.push('!'),
-            12 => wrong.sample.bytes += 1,
-            _ => wrong.sample.publications[0] += 1,
-        }
-        assert!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compare(&reference, &wrong)))
-                .is_err(),
-            "observation seed {seed}"
-        );
-    }
-    compare(&reference, &reference);
-}
 struct Leaking<E: Engine> {
     inner: E,
     row: u32,
@@ -1092,9 +913,6 @@ impl<E: Schedule> Schedule for Leaking<E> {
     fn drain(&mut self) -> Verdict {
         self.inner.drain()
     }
-    fn clock(&mut self) {
-        self.inner.clock()
-    }
 }
 #[test]
 #[cfg_attr(
@@ -1147,7 +965,7 @@ fn seeded_doubled_empty_publication_fails_its_flat_law() {
                         notes_case(seed, n, 0, "save", 1)
                     })
                     .collect();
-                measurements(&o, n, o[0].sample.body_bytes)
+                measurements(&o, n, o[0].body_bytes)
             })
             .collect();
         let laws = wide_laws(&cells, false, decoder_allowance("notes"));

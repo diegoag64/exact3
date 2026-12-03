@@ -158,18 +158,6 @@ fn legacy_native_identity_matrix() {
             d.usable();
         }
     }
-    let mut d = Drive::new(shell(super::harness::SOURCE, 7));
-    let node = node(&mut d.e, "add");
-    let t = Target::new(
-        d.shown.header.revision,
-        node,
-        d.shown.item(node).unwrap().node.generation,
-    );
-    let before = d.capture();
-    let verdict = event(&mut d.e, input(t, NativeEvent::Activate));
-    assert_eq!(verdict, Verdict::CommitRefused);
-    unchanged(&before, &d.capture(), verdict).unwrap();
-    d.usable();
 }
 
 type Captured = Interim<CapturedInputs<false, true>>;

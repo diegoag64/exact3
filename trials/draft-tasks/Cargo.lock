@@ -62,10 +62,6 @@ dependencies = [
  "contract-lower",
  "contract-syntax",
  "contract-types",
- "exact-engine-api",
- "exact-engine-host",
- "exact-engine-shell",
- "exact-js-value",
  "exact-kernel",
  "exact-motion",
  "exact-plan",
@@ -224,45 +220,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "exact-engine-api"
-version = "0.1.0"
-dependencies = [
- "exact-location",
- "exact-model",
- "exact-scene",
- "serde",
-]
-
-[[package]]
-name = "exact-engine-host"
-version = "0.1.0"
-dependencies = [
- "exact-engine-api",
- "exact-kernel",
- "exact-location",
- "exact-plan",
- "exact-scene",
-]
-
-[[package]]
-name = "exact-engine-shell"
-version = "0.1.0"
-dependencies = [
- "contract",
- "exact-engine-api",
- "exact-engine-host",
- "exact-js-value",
- "exact-kernel",
- "exact-location",
- "exact-model",
- "exact-plan",
- "exact-route",
- "exact-runner",
- "exact-scene",
- "serde_json",
-]
-
-[[package]]
 name = "exact-forma"
 version = "0.1.0"
 dependencies = [
@@ -308,21 +265,6 @@ dependencies = [
  "sha2",
  "smol_str",
  "taffy",
-]
-
-[[package]]
-name = "exact-location"
-version = "0.1.0"
-dependencies = [
- "exact-route",
- "serde",
-]
-
-[[package]]
-name = "exact-model"
-version = "0.1.0"
-dependencies = [
- "serde",
 ]
 
 [[package]]
@@ -372,15 +314,6 @@ dependencies = [
  "exact-stdlib",
  "serde_json",
  "sha2",
-]
-
-[[package]]
-name = "exact-scene"
-version = "0.1.0"
-dependencies = [
- "exact-kernel",
- "serde",
- "serde_json",
 ]
 
 [[package]]

@@ -358,10 +358,6 @@ dependencies = [
  "contract-lower",
  "contract-syntax",
  "contract-types",
- "exact-engine-api",
- "exact-engine-host",
- "exact-engine-shell",
- "exact-js-value",
  "exact-kernel",
  "exact-motion",
  "exact-plan",
@@ -1373,7 +1369,6 @@ dependencies = [
  "exact-engine-calls",
  "exact-engine-images",
  "exact-engine-interim",
- "exact-engine-shell",
  "exact-image-api",
  "exact-kernel",
  "exact-location",
@@ -1422,7 +1417,6 @@ dependencies = [
  "contract",
  "exact-engine-api",
  "exact-engine-interim",
- "exact-engine-shell",
  "exact-plan",
  "exact-runner",
  "exact-scene",
@@ -1439,7 +1433,6 @@ dependencies = [
  "exact-diag",
  "exact-engine-api",
  "exact-engine-interim",
- "exact-engine-shell",
  "exact-kernel",
  "exact-location",
  "exact-plan",
@@ -1507,7 +1500,6 @@ dependencies = [
  "exact-core-fetch",
  "exact-engine-api",
  "exact-engine-interim",
- "exact-engine-shell",
  "exact-js-value",
  "exact-plan",
  "exact-runner",
@@ -1530,30 +1522,6 @@ dependencies = [
  "exact-style",
  "exact-style-api",
  "tempfile",
-]
-
-[[package]]
-name = "exact-engine-shell"
-version = "0.1.0"
-dependencies = [
- "contract",
- "exact-engine-api",
- "exact-engine-host",
- "exact-engine-interim",
- "exact-engine-slice",
- "exact-explore",
- "exact-explore-runner",
- "exact-js-value",
- "exact-kernel",
- "exact-location",
- "exact-model",
- "exact-plan",
- "exact-route",
- "exact-runner",
- "exact-scene",
- "serde_json",
- "tempfile",
- "toml 0.8.23",
 ]
 
 [[package]]

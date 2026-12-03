@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
-// Test data only: the dimensions and order are the engine's generated_report
-// in engine/shell/tests/acceptance/differential.rs, crossed with web observations.
+// Test data only: the dimensions and order follow the engine differential
+// schedule matrix, crossed with web observations.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Scenario {
     pub name: String,

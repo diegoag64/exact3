@@ -34,7 +34,6 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage:
-  difftest shell [check | corpus [<path>…] | random --seed S --count N] [--lean]
   difftest gate [--record | --refresh]
   difftest corpus [<dir|file>…] [--js|--js-only]
   difftest explore <dir|file>… [--js|--js-only]
@@ -52,7 +51,6 @@ const USAGE: &str = "usage:
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
-        Some("shell") => contract_difftest::shell::run(&args[1..]),
         Some("gate") => contract_difftest::gate::run(&args[1..]),
         Some("corpus") => run_corpus(&args[1..]),
         Some("explore") => run_explore(&args[1..]),

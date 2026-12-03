@@ -1,8 +1,7 @@
 # Engine cost
 
 LLP 1172.005 E18 through `engine/api`, on arm64 macOS with retired process
-instructions. This crate is test tooling; apps do not depend on it. The notes
-harness also serves `trials/first-reading`.
+instructions. This crate is test tooling; apps do not depend on it.
 
 Run from the repository root, using this worktree's `target/`. The measuring
 tests are ignored in a debug build:
@@ -52,9 +51,10 @@ all three.
 `seeded_doubled_empty_publication_fails_its_flat_law` keeps a real doubling of
 engine work in a flat phase failing through the replay's own measurement.
 
-The blocking suite retains the 52 original action/publication ceilings at N=10
-and 100. Acknowledgement has separate constant laws. These original limits only fall. It also exercises the widened shapes at N=10,
-compares full scenes and server-visible requests, checks the instrument, and runs the negative fixtures.
+The blocking suite retains the 26 original interim action/publication ceilings at N=10
+and 100. Acknowledgement has separate constant laws. These original limits only
+fall. It also exercises the widened shapes at N=10, checks the instrument, and
+runs the negative fixtures.
 Calibration requires two independent 15-sample batches to agree within 2%; 100
 empty brackets must cost at most 25,000 instructions and less than 5% of a turn.
 
@@ -63,7 +63,7 @@ and takes the minimum of seven readings per phase. The widened matrix takes mini
 three readings per phase; queued refusals discard two warm-ups and use seven
 readings because their small constant cost is sensitive to allocation reuse.
 The complete replay stays below 300 seconds. Construction,
-compilation, body generation, scene application, comparison and destruction stay
+compilation, body generation, scene application and destruction stay
 outside the engine brackets. Input, synchronous lookup, publication attempts and
 acknowledgement have separate brackets. All stages pull and acknowledge every
 revision until an empty take, with a 64-publication refusal instead of silently
@@ -132,19 +132,16 @@ number of mounted wrappers.
 The 0.25 flat allowance admits small lookup costs and noise, without admitting a
 linear walk across three tenfolds. No intermediate size is omitted.
 
-Both subjects generate first and last targets. The row fixture binds its index,
+Interim generates first and last targets. The row fixture binds its index,
 keeps counters across replies (1, 1, 2), distinguishes duplicate occurrences with
 different states, and writes a row cell before trapping. A following accepted
 press exposes any retained write. Equal replies reverse object-field order,
 retain decoded values and record the actual body byte count. Notes exercise
 `Shown` and `Observed` character input, a retained covered-row event, Back with a
 request pending, delivery after cancellation and consumption, save bodies, and
-two edits while a publication is outstanding. Every applied scene and URL is
-compared with the copied runner, including intermediate frames, at every size.
-Revision bytes and changed-node counts also match the reference, preventing a
-whole scene from posing as a small change. Requests compare target, method,
-complete URL, headers, body and forced status;
-cancellations and unexpected terminal work are checked too.
+two edits while a publication is outstanding. The cases check visible text,
+request methods and URL suffixes, the saved title, and the cancelled ticket.
+Unexpected terminal requests fail the cases.
 
 The fixed decoder allowances remain 122 instructions/byte for notes and 123 for
 rows, with no fitted intercept subtracted. `decoder_fit` measures the shared
@@ -183,15 +180,12 @@ intermediate scenes, geometry, URLs, each request field, and cancellations.
 
 Awaiting other paths:
 
-- The shell refuses virtualized lists at construction. The interim constructs the
-  fixture and publishes its rows with their generated `listitem` role. The
-  blocking suite requires the shell's refusal and the interim's publication.
-  In-window and outside-window reply edits still need a flat residual after decoding.
-- The shell's clock advance is exercised between mutation and refresh replies,
-  with a mounted clock derive. The engine interface and interim expose no clock
-  advance; the corresponding interim cells await that interface.
-- The shell's explicit queue scheduler is included in the refused-head bracket.
-  The interim drains the refused head during delivery. Both leave the successor
+- The interim constructs the virtualized-list fixture and publishes its rows with
+  their generated `listitem` role. In-window and outside-window reply edits still
+  need a flat residual after decoding.
+- The engine interface and interim expose no clock advance; the corresponding
+  interim cells await that interface.
+- The interim drains the refused head during delivery and leaves the successor
   pending.
 
 Device text, pixels, transport, input latency and platform presentation are not

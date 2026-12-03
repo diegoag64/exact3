@@ -46,7 +46,6 @@ paths = [
     "engine/cost/src/rows.contract",
     "engine/host",
     "engine/interim",
-    "engine/shell",
     "forma",
     "grants",
     "host/svg-file",

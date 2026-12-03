@@ -26,7 +26,6 @@ pub struct Row {
     pub in_turn: String,
     pub status: String,
     pub interim: String,
-    pub shell: String,
     pub evidence: String,
     pub scope: String,
     pub finding: Vec<String>,
@@ -152,8 +151,8 @@ pub fn verify(table: &Inventory) -> Vec<String> {
             );
         }
         require(
-            !row.interim.is_empty() && !row.shell.is_empty(),
-            "name both engines' coverage",
+            !row.interim.is_empty(),
+            "name the interim engine's coverage",
         );
         require(
             row.status != "refused" || row.scope.contains("M3"),
@@ -301,7 +300,7 @@ fn completion_inventory_compiles_each_selected_configuration() {
     println!("{}", summary(&table));
     for row in &table.row {
         println!(
-            "{} {} {}: {:?}; S/G/O={}/{}/{}; interim={}; shell={}; findings={:?}",
+            "{} {} {}: {:?}; S/G/O={}/{}/{}; interim={}; findings={:?}",
             row.id,
             row.family,
             row.status,
@@ -310,7 +309,6 @@ fn completion_inventory_compiles_each_selected_configuration() {
             row.compares.generation,
             row.compares.owner,
             row.interim,
-            row.shell,
             row.finding
         );
     }

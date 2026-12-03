@@ -1,7 +1,6 @@
 use exact_engine_api::*;
 use exact_engine_calls::AppSources;
 use exact_engine_interim::{Answering, Calling, CapturedInputs, Interim, Links, DEFAULT_VIEWPORT};
-use exact_engine_shell::Shell;
 use exact_scene::Snapshot;
 use std::fmt::Debug;
 
@@ -47,11 +46,6 @@ impl Inspect for Calling<AppSources> {
         interim_state(self)
     }
 }
-impl Inspect for Shell {
-    fn state(&self) -> String {
-        format!("{:?}", self.observed_values())
-    }
-}
 pub fn interim(source: &str, session: u64) -> Interim {
     let plan = contract::compile(source).unwrap().encode();
     Interim::from_plan(
@@ -77,17 +71,6 @@ where
         Box::new(Fixed),
         DEFAULT_VIEWPORT,
         Links::ALL,
-    )
-    .unwrap()
-}
-pub fn shell(source: &str, session: u64) -> Shell {
-    let plan = contract::compile(source).unwrap().encode();
-    Shell::from_plan(
-        &plan,
-        session,
-        Box::new(Fixed),
-        DEFAULT_VIEWPORT,
-        exact_engine_shell::Links::ALL,
     )
     .unwrap()
 }

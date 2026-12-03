@@ -46,12 +46,9 @@ fn samples(
     for i in 0..repeats + 2 {
         let refused = turn == if rows { 5 } else { 8 };
         let s = match (engine, rows, refused) {
-            ("shell", _, true) => run_refused(shell(plan), n),
             ("interim", _, true) => run_refused(interim(plan), n),
-            ("shell", false, false) => run(shell(plan), n, turn),
             ("interim", false, false) => run(interim(plan), n, turn),
             ("interim", true, false) => rows_run(interim(plan), n, turn),
-            ("shell", true, false) => rows_run(shell(plan), n, turn),
             _ => panic!("unknown engine or subject"),
         };
         if (rows && turn == 2) || (!rows && turn == 3) {
@@ -271,8 +268,8 @@ fn blocking() -> Vec<String> {
     let limits = table("ratchets.toml");
     let mut errors = vec![];
     for (family, p, turns, engines) in [
-        ("notes", &plan, 8, &["shell", "interim"][..]),
-        ("rows", &generated, 5, &["shell", "interim"][..]),
+        ("notes", &plan, 8, &["interim"][..]),
+        ("rows", &generated, 5, &["interim"][..]),
     ] {
         let refused = refused_plan(family);
         for engine in engines {
@@ -333,7 +330,7 @@ fn instrument() -> Vec<String> {
             "empty bracket {empty} exceeds 25000; qualify the counter"
         ));
     }
-    for engine in ["shell", "interim"] {
+    for engine in ["interim"] {
         let batch = || {
             median(
                 samples(&plan, engine, 100, 5, false, 15)
@@ -409,8 +406,8 @@ fn replay() -> Reading {
     let mut work = vec![];
     let (plan, generated) = (notes(), rows_plan());
     for (family, base, turns, engines) in [
-        ("notes", &plan, 8, &["shell", "interim"][..]),
-        ("rows", &generated, 5, &["shell", "interim"][..]),
+        ("notes", &plan, 8, &["interim"][..]),
+        ("rows", &generated, 5, &["interim"][..]),
     ] {
         let refused = refused_plan(family);
         for engine in engines {
@@ -425,17 +422,6 @@ fn replay() -> Reading {
                         family == "rows",
                         7,
                     );
-                    if *engine == "shell" {
-                        let reference = if turn == turns {
-                            run_refused(interim(&refused), n)
-                        } else if family == "rows" {
-                            rows_run(interim(base), n, turn)
-                        } else {
-                            run(interim(base), n, turn)
-                        };
-                        same(&v[0], &reference)
-                            .unwrap_or_else(|why| panic!("{family} {n} {turn}: {why}"));
-                    }
                     let mut c = cell(&v, n);
                     c.body += usize::from(
                         (family == "notes" && [2, 7].contains(&turn))
@@ -925,7 +911,7 @@ fn measured_noise() -> Vec<String> {
     }
     assert_eq!(ratios.len(), 84);
     let mut errors = vec![];
-    for engine in ["shell", "interim"] {
+    for engine in ["interim"] {
         let (key, spread) = ratios
             .iter()
             .filter(|(k, _)| k.split('.').nth(1) == Some(engine))

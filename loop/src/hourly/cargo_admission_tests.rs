@@ -203,7 +203,7 @@ fn cargo_output_selectors_used_by_hourly_rows_are_admitted() {
             125,
         ),
         (
-            &["engine-interim-linking-ignored", "engine-shell-linking-ignored"],
+            &["engine-interim-linking-ignored"],
             r#"cargo build --help --release --config 'profile.release.lto="fat"' --config 'profile.release.opt-level="z"' --config profile.release.strip=false --config profile.release.package.exact-kernel.opt-level=3"#,
             0,
         ),

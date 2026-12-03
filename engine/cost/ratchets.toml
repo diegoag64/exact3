@@ -1,19 +1,5 @@
 # Release instructions measured 2026-11-15; ceilings are measurement plus 5%, rounded up.
 [ceilings]
-"notes.shell.10.1" = 5139031 # measured 4894315
-"notes.shell.10.2" = 3149046 # measured 2999091
-"notes.shell.10.3" = 2906270 # measured 2767876
-"notes.shell.10.4" = 7601101 # measured 7239143
-"notes.shell.10.5" = 3643009 # measured 3469532
-"notes.shell.10.6" = 3057807 # measured 2912197
-"notes.shell.10.7" = 10756541 # measured 10244324
-"notes.shell.100.1" = 32405160 # measured 30862057
-"notes.shell.100.2" = 22680893 # measured 21600850
-"notes.shell.100.3" = 21911954 # measured 20868527
-"notes.shell.100.4" = 45790768 # measured 43610255
-"notes.shell.100.5" = 22757793 # measured 21674088
-"notes.shell.100.6" = 22043838 # measured 20994131
-"notes.shell.100.7" = 68038929 # measured 64798980
 "notes.interim.10.1" = 3112526 # measured 2964310
 "notes.interim.10.2" = 492198 # measured 468760
 "notes.interim.10.3" = 359818 # measured 342683
@@ -36,19 +22,7 @@
 "rows.interim.100.2" = 2122294 # measured 2021232
 "rows.interim.100.3" = 5545340 # measured 5281276
 "rows.interim.100.4" = 9551973 # measured 9097117
-"notes.shell.10.8" = 1088271 # measured 1036448
-"notes.shell.100.8" = 5710787 # measured 5438844
 "notes.interim.10.8" = 272730 # measured 259742
 "notes.interim.100.8" = 1650801 # measured 1572191
 "rows.interim.10.5" = 251674 # measured 239689
 "rows.interim.100.5" = 1581207 # measured 1505911
-"rows.shell.10.1" = 975442 # measured 928992
-"rows.shell.10.2" = 926911 # measured 882772
-"rows.shell.10.3" = 1009670 # measured 961590
-"rows.shell.10.4" = 1331646 # measured 1268234
-"rows.shell.10.5" = 1027475 # measured 978547
-"rows.shell.100.1" = 7775124 # measured 7404880
-"rows.shell.100.2" = 7793244 # measured 7422137
-"rows.shell.100.3" = 8177115 # measured 7787728
-"rows.shell.100.4" = 11688560 # measured 11131961
-"rows.shell.100.5" = 7321746 # measured 6973091

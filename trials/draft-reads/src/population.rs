@@ -46,7 +46,6 @@ pub const SOURCES: &[(&str, &[&str])] = &[
     (
         "other in-tree programs",
         &[
-            "engine/shell/tests/apps",
             "engine/cost",
             "explore-runner",
             "diag/fixtures",

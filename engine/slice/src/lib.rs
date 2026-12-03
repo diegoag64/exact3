@@ -1,7 +1,5 @@
 //! Drives `slice.toml` through an engine and reports every step, including awaited failures.
 #![forbid(unsafe_code)]
-mod compare;
-pub use compare::{run_both, Comparison};
 use exact_engine_api::*;
 use exact_scene::Snapshot;
 use serde::Deserialize;
@@ -128,30 +126,21 @@ pub fn run_for<E: Engine>(
     construction: Construction,
     implementation: &str,
 ) -> Checked<Report> {
-    run_steps(
-        engine,
-        app,
-        false,
-        (construction, implementation),
-        |_, _| {},
-    )
+    run_steps(engine, app, false, (construction, implementation))
 }
 /// Present available revisions between steps, retaining explicit withholds and takes.
 pub fn run_presented<E: Engine>(engine: &mut E, app: &Path) -> Checked<Report> {
-    run_steps(
-        engine,
-        app,
-        true,
-        (Construction::Source, "interim"),
-        |_, _| {},
-    )
+    run_steps(engine, app, true, (Construction::Source, "interim"))
+}
+/// Drive a delivered plan's steps, presenting available revisions between them.
+pub fn run_delivered<E: Engine>(engine: &mut E, app: &Path) -> Checked<Report> {
+    run_steps(engine, app, true, (Construction::Delivered, "interim"))
 }
 fn run_steps<E: Engine>(
     engine: &mut E,
     app: &Path,
     present: bool,
     context: (Construction, &str),
-    mut after: impl FnMut(&mut E, &Snapshot),
 ) -> Checked<Report> {
     let read = |name: &str| std::fs::read(app.join(name)).map_err(|e| format!("{name}: {e}"));
     let text = String::from_utf8(read("slice.toml")?).map_err(|e| e.to_string())?;
@@ -440,7 +429,6 @@ fn run_steps<E: Engine>(
                 Err(e) => fail("revision", e),
             }
         }
-        after(engine, &snapshot);
         outcomes.push(Outcome {
             name: step.name.clone(),
             awaits: step.awaits.clone(),

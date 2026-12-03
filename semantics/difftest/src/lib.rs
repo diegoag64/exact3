@@ -37,7 +37,6 @@ mod refusal_tests;
 pub mod rng;
 pub mod script;
 mod settle;
-pub mod shell;
 mod shrink;
 mod state_path;
 mod suggest;

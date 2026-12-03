@@ -26,7 +26,6 @@ contract-syntax = { path = "../../../contract/syntax" }
 contract-types = { path = "../../../contract/types" }
 contract-analyze = { path = "../../../contract/analyze" }
 contract-lower = { path = "../../../contract/lower" }
-exact-engine-shell = { path = "../../shell" }
 
 [[example]]
 name = "notebook-origin-host"

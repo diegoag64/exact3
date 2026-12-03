@@ -271,32 +271,6 @@ pub(super) fn completion_captured_clock_checks_session_and_keeps_the_current_arm
     origin.usable();
 }
 
-#[test]
-pub(super) fn completion_shell_names_clock_and_scroll_as_unimplemented_and_stays_usable() {
-    let mut d = Drive::new(shell(SOURCE, 7));
-    let node = node(&mut d.e, "root");
-    for input in [
-        Event::Clock { by_ms: Some(10.) },
-        Event::Scroll {
-            node,
-            motion: ScrollMotion::By(10.),
-            position: None,
-        },
-    ] {
-        let before = d.capture();
-        let verdict = event(&mut d.e, input);
-        let after = d.capture();
-        unchanged(&before, &after, verdict).unwrap();
-        assert_eq!(verdict, Verdict::CommitRefused);
-        d.usable();
-    }
-    let plan = contract::compile(TIMER).unwrap();
-    assert_eq!(
-        exact_engine_shell::Shell::refused_class(&plan),
-        Some("timers and sequences")
-    );
-}
-
 fn no_clock_change(
     d: &mut Drive<CapturedClock>,
     input: impl FnOnce(&mut CapturedClock) -> Verdict,
