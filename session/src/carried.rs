@@ -1,7 +1,7 @@
 //! The session's carrier (LLP 1172.005 E20) starts on the first call and restarts on the
 //! first call after the session hears its end. Replies go back through the delivery door.
 use exact_engine_api::{Call, CallFailure, CallFailureKind, CapabilityInfo, Reply, Ticket};
-use exact_engine_carrier::{Carrier, Heard};
+use exact_engine_carrier::{Asked, Carrier, Heard};
 use exact_session_host::HostWake;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -49,10 +49,24 @@ impl CarrierStarts {
 }
 
 pub(crate) type Delivery<C> = (C, Reply);
+type ModuleNotice = Arc<dyn Fn(Heard) + Send + Sync>;
+
+enum Running {
+    Process(Carrier),
+    Module(Box<dyn FnMut(Asked) + Send>),
+}
+
+#[inline(never)]
+fn post(running: &mut Running, asked: Asked) {
+    match running {
+        Running::Process(process) => drop(process.ask(&asked)),
+        Running::Module(ask) => ask(asked),
+    }
+}
 
 pub(crate) struct Carried<C> {
     starts: Result<Starts, String>,
-    running: Option<Carrier>,
+    running: Option<Running>,
     #[cfg(debug_assertions)]
     starts_seen: CarrierStarts,
     generation: u64,
@@ -106,9 +120,8 @@ impl<C> Carried<C> {
         self.inbox.lock().slots.insert(key, None);
         #[cfg(test)]
         self.work.change_and_send();
-        let asked = exact_engine_carrier::Asked { key, source, args };
-        // The writer reports its failure even if its queue has already closed.
-        let _ = self.running.as_mut().expect("started").ask(&asked);
+        let asked = Asked { key, source, args };
+        post(self.running.as_mut().expect("started"), asked);
         vec![]
     }
 
@@ -122,12 +135,14 @@ impl<C> Carried<C> {
                 .map_or_else(Vec::new, |(capability, _)| vec![(capability, a.reply)]),
             Heard::WriteFailed(why) => {
                 self.write_failure = Some(why);
-                running.interrupt();
+                if let Running::Process(process) = running {
+                    process.interrupt();
+                }
                 vec![]
             }
             Heard::Ended(why) => {
                 let why = self.write_failure.take().unwrap_or(why);
-                self.ended(&why)
+                self.ended(why)
             }
         }
     }
@@ -147,9 +162,9 @@ impl<C> Carried<C> {
         let generation = self.generation;
         self.inbox.lock().reset(generation);
         let inbox = self.inbox.clone();
-        self.running = Some(Carrier::start(starts(), move |heard| {
+        self.running = Some(Running::Process(Carrier::start(starts(), move |heard| {
             inbox.put(generation, heard);
-        })?);
+        })?));
         #[cfg(debug_assertions)]
         if let Some(count) = &self.starts_seen.count {
             count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -159,10 +174,15 @@ impl<C> Carried<C> {
         Ok(())
     }
 
-    fn ended(&mut self, why: &str) -> Vec<Delivery<C>> {
+    fn ended(&mut self, why: String) -> Vec<Delivery<C>> {
         self.inbox.lock().reset(0);
-        let status = self.running.take().map(Carrier::end).unwrap_or_default();
-        let why = format!("the carrier ended ({why}; {status}); the next call starts another");
+        let why = match self.running.take() {
+            Some(Running::Process(process)) => {
+                let status = process.end();
+                format!("the carrier ended ({why}; {status}); the next call starts another")
+            }
+            _ => why,
+        };
         #[cfg(test)]
         self.work.visit(self.sent.len());
         std::mem::take(&mut self.sent)
@@ -392,6 +412,74 @@ impl CarrierChannel {
         #[cfg(test)]
         self.carried.work.visit(self.carried.sent.len());
         self.carried.sent.clear();
+    }
+
+    /// Open a hostless session with a caller-provided TypeScript carrier.
+    pub fn start_app_with<F, M>(
+        dir: &Path,
+        app: &Path,
+        hosts: crate::Hosts,
+        module: F,
+    ) -> Result<crate::Started, String>
+    where
+        F: FnOnce(&Path, Vec<u8>, ModuleNotice) -> Result<M, String> + Send + 'static,
+        M: FnMut(Asked) + Send + 'static,
+    {
+        let exists = |name| {
+            app.join(name)
+                .try_exists()
+                .map_err(|why| format!("{name}: {why}"))
+        };
+        if !exists("app.ts")? {
+            return crate::start_app(dir, app, hosts, built());
+        }
+        if exists("data/Cargo.toml")? {
+            return Err(
+                "Both app.ts and data/Cargo.toml exist. Keep one app source implementation.".into(),
+            );
+        }
+        crate::begin(Some(app), dir, hosts, move |begun, ready| {
+            let open = || -> Result<(), String> {
+                use exact_engine_interim::{Calling, Compiled, Interim};
+                let app = begun.app.clone().expect("app session");
+                let compiled = match Compiled::new(&app.join("app.contract")) {
+                    Ok(compiled) => compiled,
+                    Err(why) => {
+                        if crate::origin::plain(&app)?.is_none() {
+                            return Err("An origin collection cannot run alongside app.ts here. Use one of them in this app.".into());
+                        }
+                        return Err(why);
+                    }
+                };
+                let plan = compiled.plan().encode();
+                let session = crate::identity(&app);
+                if Interim::app_sources(&plan)?.is_empty() {
+                    let engine = Interim::compiled(&compiled, session)?;
+                    let _ = ready.send(Ok(()));
+                    begun.run(engine, Box::new(move || crate::interim(&app)), None);
+                    return Ok(());
+                }
+                let engine =
+                    Calling::<exact_engine_calls::AppSources>::compiled(&compiled, session)?;
+                let mut carried = crate::carry(
+                    Err("The app.ts module thread closed. Reopen the session.".into()),
+                    begun.tell.clone(),
+                );
+                let inbox = carried.inbox.clone();
+                let ask = module(&app, plan, Arc::new(move |heard| inbox.put(0, heard)))?;
+                carried.running = Some(Running::Module(Box::new(ask)));
+                let _ = ready.send(Ok(()));
+                begun.run(
+                    engine,
+                    Box::new(move || crate::calling(&app)),
+                    Some(carried),
+                );
+                Ok(())
+            };
+            if let Err(why) = open() {
+                let _ = ready.send(Err(why));
+            }
+        })
     }
 }
 

@@ -54,6 +54,7 @@ members = [
     "engine/images",
     "engine/calls",
     "engine/carrier",
+    "engine/js-carrier",
     "engine/cost",
     "engine/host",
     "engine/interim",

@@ -13,11 +13,7 @@ use std::time::Instant;
 fn disarm_revokes_the_deadline_on_return_and_unwind() {
     let config = EngineConfig::default();
     let mut crypto = SessionCrypto::new(config.agent_seed);
-    let mut host = CallHostState {
-        crypto: &mut crypto,
-        entropy_draws: 0,
-        console_lines: Vec::new(),
-    };
+    let mut host = CallHostState::new(&mut crypto);
     let count = Cell::new(0);
     let rt = ScopedRt::new(&config, &mut host, false, &count).unwrap();
     let mut watchdog = Watchdog::new(
@@ -51,16 +47,8 @@ fn old_deadline_cannot_signal_the_next_runtime() {
         SessionCrypto::new(config.agent_seed),
         SessionCrypto::new(config.agent_seed),
     );
-    let mut first_host = CallHostState {
-        crypto: &mut first_crypto,
-        entropy_draws: 0,
-        console_lines: Vec::new(),
-    };
-    let mut second_host = CallHostState {
-        crypto: &mut second_crypto,
-        entropy_draws: 0,
-        console_lines: Vec::new(),
-    };
+    let mut first_host = CallHostState::new(&mut first_crypto);
+    let mut second_host = CallHostState::new(&mut second_crypto);
     let first = ScopedRt::new(&config, &mut first_host, false, &count).unwrap();
     let second = ScopedRt::new(&config, &mut second_host, false, &count).unwrap();
     let mut watchdog = Watchdog::new(

@@ -852,6 +852,7 @@ grow = [
   [309, "The end counts a served replace refused while it ran, closes the writer's store through the door (Worker::close) and says a refused store close; exact close and a run's teardown say a reply not known stored as a warning (cli.rs +43, lib.rs +9, origin.rs +34, api +2); the closed checks' door holds the writer's answer and refuses a replace, with the refused-during-the-end, late-answer, readers' and native-close checks (origin_tests/closed +221)."],
   [127, "The end counts a served replace refused before it whose failure no turn that stood showed, read as it begins (origin.rs +3); the checks of that count with a view that traps and one that shows it, and of a refused store close said by each reader with the seed that drops it (origin_tests/closed: dropped.rs +57, store_close.rs +58, closed.rs +9)."],
   [1, "Return an undeliverable collection report to the worker for release outside the inbox lock."],
+  [89, "Select a caller-provided TypeScript carrier and drive its answers through the resident session mailbox."],
   [1, "A development session reads its collection plan with the reader of every admitted form (origin.rs; 16,927 to 16,928 counted)."],
 ]
 # +4 buys `scroll --to <px>` (session/src/cli.rs).
@@ -4296,4 +4297,12 @@ interface = "js/ts-build/src/lib.rs"
 # Native TypeScript type-checking, bundling, and origin-aware admission (LLP 1207 D3).
 # The ceiling holds the one staged source snapshot, source-map validation and diagnostics at authored locations.
 ceiling = 960
+grow = []
+
+[[piece]]
+path = "engine/js-carrier"
+check = "cargo test -p exact-engine-js-carrier --test hostless_hermes"
+seeded = "cargo test -p exact-engine-js-carrier --test hostless_hermes seeded_"
+interface = "engine/carrier/src/lib.rs"
+ceiling = 420
 grow = []

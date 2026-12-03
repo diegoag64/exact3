@@ -1487,6 +1487,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-engine-js-carrier"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "exact-engine-api",
+ "exact-engine-carrier",
+ "exact-js-api",
+ "exact-js-hermes",
+ "exact-js-ts-build",
+ "exact-js-value",
+ "exact-plan",
+ "exact-session",
+ "tempfile",
+]
+
+[[package]]
 name = "exact-engine-origin"
 version = "0.1.0"
 dependencies = [

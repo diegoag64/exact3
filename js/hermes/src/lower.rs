@@ -5,7 +5,9 @@ use exact_js_api::RuntimeFault;
 use exact_js_prelude::check_forbidden_globals;
 use std::fmt::Write as _;
 use std::ops::Range;
-use std::process::Command;
+use std::process::{Command, Output};
+
+pub(crate) type CompilerOutput<'a> = dyn Fn(&mut Command) -> std::io::Result<Output> + 'a;
 
 fn invalid_bytecode(detail: impl Into<String>) -> RuntimeFault {
     RuntimeFault::InvalidBytecode {
@@ -99,25 +101,30 @@ fn sections_fit(bytes: &[u8]) -> bool {
     word(bytes, 36) < word(bytes, 40) && debug_len <= debug.len() as u64
 }
 
-pub(crate) fn compile_script_to_hbc(name: &str, js: &str) -> Result<Vec<u8>, RuntimeFault> {
+pub(crate) fn compile_script_to_hbc(
+    name: &str,
+    js: &str,
+    output: &CompilerOutput<'_>,
+) -> Result<Vec<u8>, RuntimeFault> {
     let dir = tempfile::tempdir()
         .map_err(|e| invalid_bytecode(format!("create temp dir for {name}: {e}")))?;
     let in_path = dir.path().join("input.js");
     let out_path = dir.path().join("output.hbc");
     std::fs::write(&in_path, js)
         .map_err(|e| invalid_bytecode(format!("write {name} source: {e}")))?;
-    let out = Command::new(HERMESC_PATH)
-        .args([
-            "-O",
-            "-emit-binary",
-            "-Xes6-block-scoping",
-            "-emit-async-break-check",
-            "-out",
-        ])
-        .arg(&out_path)
-        .arg(&in_path)
-        .output()
-        .map_err(|e| invalid_bytecode(format!("spawn hermesc for {name}: {e}")))?;
+    let out = output(
+        Command::new(HERMESC_PATH)
+            .args([
+                "-O",
+                "-emit-binary",
+                "-Xes6-block-scoping",
+                "-emit-async-break-check",
+                "-out",
+            ])
+            .arg(&out_path)
+            .arg(&in_path),
+    )
+    .map_err(|e| invalid_bytecode(format!("spawn hermesc for {name}: {e}")))?;
     if !out.status.success() {
         return Err(invalid_bytecode(format!(
             "hermesc failed for {name}: {}",

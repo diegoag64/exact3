@@ -594,3 +594,7 @@ prose = true
 [[owner]]
 path = "js/ts-build"
 owner = "data"
+
+[[owner]]
+path = "engine/js-carrier"
+owner = "engine"

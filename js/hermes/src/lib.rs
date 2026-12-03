@@ -24,15 +24,15 @@ mod tests;
 
 use crate::host::{CallHostState, SessionCrypto};
 pub use crate::lower::BundleInput;
-use crate::lower::{compile_script_to_hbc, missing_export_range, validate_hbc};
+use crate::lower::{compile_script_to_hbc, missing_export_range, validate_hbc, CompilerOutput};
 use crate::watchdog::Watchdog;
 use crate::wire::{decode_value, encode_args};
 use exact_hermes_sys::{
     exact_hermes_call_export, exact_hermes_call_with_detached_buffer, exact_hermes_create,
     exact_hermes_destroy, exact_hermes_eval_hbc, exact_hermes_push_carrier_buffers,
-    exact_hermes_run_prelude, ExactBytesOut, ExactHermesRt, EXACT_HERMES_JS_ERROR, EXACT_HERMES_OK,
-    EXACT_HERMES_OOM, EXACT_HERMES_TIMEOUT, EXACT_HERMES_UNKNOWN_EXPORT,
-    EXACT_HERMES_UNKNOWN_POST_EXPORT, EXACT_HERMES_UNSETTLED_PROMISE,
+    exact_hermes_run_prelude, ExactBytesOut, ExactHermesRt, EXACT_HERMES_BAD_REPLY,
+    EXACT_HERMES_JS_ERROR, EXACT_HERMES_OK, EXACT_HERMES_OOM, EXACT_HERMES_TIMEOUT,
+    EXACT_HERMES_UNKNOWN_EXPORT, EXACT_HERMES_UNKNOWN_POST_EXPORT, EXACT_HERMES_UNSETTLED_PROMISE,
 };
 use exact_js_api::{
     BytecodeFormat, CallOutcome, CallSignature, CompiledModule, EngineConfig, JsEngine,
@@ -103,7 +103,15 @@ pub struct HermesEngine {
 
 impl HermesEngine {
     pub fn new(config: EngineConfig) -> Result<Self, RuntimeFault> {
-        let prelude_hbc = compile_script_to_hbc("exact:v1-prelude.js", V1_PRELUDE_JS)?;
+        Self::new_with_output(config, &|command| command.output())
+    }
+
+    /// Build the immutable prelude using the caller's compiler command runner.
+    pub fn new_with_output(
+        config: EngineConfig,
+        output: &CompilerOutput<'_>,
+    ) -> Result<Self, RuntimeFault> {
+        let prelude_hbc = compile_script_to_hbc("exact:v1-prelude.js", V1_PRELUDE_JS, output)?;
         #[cfg(debug_assertions)]
         let watchdog_starts = Cell::new(0);
         let watchdog = Watchdog::new(
@@ -123,6 +131,12 @@ impl HermesEngine {
         })
     }
 
+    /// Permit a fresh runtime after retirement. The retired call's runtime has already
+    /// been destroyed. The prelude, watchdog and entropy stream belong to the session.
+    pub fn replace_retired_runtime(&mut self) -> bool {
+        self.retired.take().is_some()
+    }
+
     /// Compile the verified bundle and the byte range reported by its build.
     pub fn compile_bundle(
         &self,
@@ -130,8 +144,19 @@ impl HermesEngine {
         input: &BundleInput<'_>,
         range: Option<Range<usize>>,
     ) -> Result<CompiledModule, RuntimeFault> {
+        self.compile_bundle_with_output(module_name, input, range, &|command| command.output())
+    }
+
+    /// Compile the verified bundle using the caller's compiler command runner.
+    pub fn compile_bundle_with_output(
+        &self,
+        module_name: &str,
+        input: &BundleInput<'_>,
+        range: Option<Range<usize>>,
+        output: &CompilerOutput<'_>,
+    ) -> Result<CompiledModule, RuntimeFault> {
         let wrapped = input.wrap(range)?;
-        let bytes = compile_script_to_hbc(module_name, &wrapped)?;
+        let bytes = compile_script_to_hbc(module_name, &wrapped, output)?;
         Ok(CompiledModule {
             name: module_name.to_string(),
             format: BytecodeFormat::Hermes,
@@ -163,11 +188,7 @@ impl HermesEngine {
         self.ensure_ready(module.format, &module.bytes)?;
         let config = self.config.clone();
         let prelude_hbc = &self.prelude_hbc;
-        let mut host = CallHostState {
-            crypto: &mut self.crypto,
-            entropy_draws: 0,
-            console_lines: Vec::new(),
-        };
+        let mut host = CallHostState::new(&mut self.crypto);
         let rt = ScopedRt::new(&config, &mut host, true, &self.live_vms)?;
         let (res, timed_out) = self.watchdog.guard(&rt, config.runaway_timeout_ms, || {
             run_detached_inner(
@@ -198,11 +219,7 @@ impl HermesEngine {
             });
         }
         let config = self.config.clone();
-        let mut host = CallHostState {
-            crypto: &mut self.crypto,
-            entropy_draws: 0,
-            console_lines: Vec::new(),
-        };
+        let mut host = CallHostState::new(&mut self.crypto);
         let rt = ScopedRt::new(&config, &mut host, false, &self.live_vms)?;
         let mut err_buf = [0 as c_char; 512];
         let rc = unsafe {
@@ -379,6 +396,30 @@ impl JsEngine for HermesEngine {
         args: &[Value],
         signature: Option<&CallSignature>,
     ) -> Result<CallOutcome, RuntimeFault> {
+        self.call_with_shape_refusal(module, export, args, signature, |detail| {
+            Err(RuntimeFault::RuntimeError { detail })
+        })
+    }
+
+    fn is_retired(&self) -> bool {
+        self.retired.is_some()
+    }
+
+    fn live_vm_count(&self) -> usize {
+        self.live_vms.get()
+    }
+}
+
+impl HermesEngine {
+    /// Read a returned value's shape refusal separately from execution faults.
+    pub fn call_with_shape_refusal(
+        &mut self,
+        module: &CompiledModule,
+        export: &str,
+        args: &[Value],
+        signature: Option<&CallSignature>,
+        refuse_shape: impl FnOnce(String) -> Result<Vec<u8>, RuntimeFault>,
+    ) -> Result<CallOutcome, RuntimeFault> {
         self.ensure_ready(module.format, &module.bytes)?;
         let arg_shapes = signature.map(|s| s.args.as_slice());
         let args_wire = encode_args(args, arg_shapes)
@@ -386,11 +427,7 @@ impl JsEngine for HermesEngine {
 
         let config = self.config.clone();
         let prelude_hbc = &self.prelude_hbc;
-        let mut host = CallHostState {
-            crypto: &mut self.crypto,
-            entropy_draws: 0,
-            console_lines: Vec::new(),
-        };
+        let mut host = CallHostState::new(&mut self.crypto);
         let rt = ScopedRt::new(&config, &mut host, false, &self.live_vms)?;
         let (call_res, timed_out) = self.watchdog.guard(&rt, config.runaway_timeout_ms, || {
             run_prelude_and_module(&config, prelude_hbc, rt.0, module)?;
@@ -408,11 +445,15 @@ impl JsEngine for HermesEngine {
                     err_buf.len(),
                 )
             };
+            if rc == EXACT_HERMES_BAD_REPLY {
+                return refuse_shape(c_err_string(&err_buf));
+            }
             map_status(&config, rc, export, &err_buf)?;
             let ret_shape = signature.and_then(|s| s.result.as_ref());
-            let val = decode_value(out.as_slice(), ret_shape)
-                .map_err(|detail| RuntimeFault::RuntimeError { detail })?;
-            Ok(val.to_bytes())
+            match decode_value(out.as_slice(), ret_shape) {
+                Ok(value) => Ok(value.to_bytes()),
+                Err(detail) => refuse_shape(detail),
+            }
         })?;
         drop(rt);
         let entropy_draws = host.entropy_draws;
@@ -424,13 +465,5 @@ impl JsEngine for HermesEngine {
             console_lines,
             engine_crossings: 1,
         })
-    }
-
-    fn is_retired(&self) -> bool {
-        self.retired.is_some()
-    }
-
-    fn live_vm_count(&self) -> usize {
-        self.live_vms.get()
     }
 }

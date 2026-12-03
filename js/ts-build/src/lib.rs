@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output as ProcessOutput};
 use std::{env, fmt, fs};
 
 pub const TOOLS_DIR_ENV: &str = "EXACT_TS_TOOLS_DIR";
@@ -188,6 +188,17 @@ impl std::error::Error for BuildError {}
 /// use exact_js_ts_build::bundle_and_admit;
 /// ```
 pub fn build(tools: &Tools, req: &BuildRequest<'_>) -> Result<BuiltBundle, BuildError> {
+    build_with_output(tools, req, &|command| command.output())
+}
+
+type ToolOutput<'a> = dyn Fn(&mut Command) -> std::io::Result<ProcessOutput> + 'a;
+
+/// Build with the caller's command runner, including the compiler version probes.
+pub fn build_with_output(
+    tools: &Tools,
+    req: &BuildRequest<'_>,
+    output: &ToolOutput<'_>,
+) -> Result<BuiltBundle, BuildError> {
     let snapshot = snapshot::copy(req)?;
     let stage = snapshot.path().canonicalize()?;
     let entry = snapshot::input(&stage, req.entry_file)?;
@@ -200,9 +211,9 @@ pub fn build(tools: &Tools, req: &BuildRequest<'_>) -> Result<BuiltBundle, Build
             skip_typecheck: true,
         });
     let checker = (!skip)
-        .then(|| check::types(&tools.checker, &stage, req, &source))
+        .then(|| check::types(&tools.checker, &stage, req, &source, output))
         .transpose()?;
-    bundle(tools, &stage, req, grants, checker)
+    bundle(tools, &stage, req, grants, checker, output)
 }
 
 pub fn build_with_default_tools(req: &BuildRequest<'_>) -> Result<BuiltBundle, BuildError> {
@@ -239,24 +250,26 @@ fn bundle(
     req: &BuildRequest<'_>,
     grants: GrantedCapabilities,
     checker: Option<ToolDigest>,
+    output: &ToolOutput<'_>,
 ) -> Result<BuiltBundle, BuildError> {
     const MAP: &str = "app.bundle.mjs.map";
-    let out = Command::new(&tools.bundler)
-        .arg(format!("./{}", req.entry_file))
-        .args([
-            "--bundle",
-            "--format=esm",
-            "--platform=neutral",
-            "--main-fields=module,main",
-            "--sourcemap=external",
-            "--metafile=meta.json",
-            "--tsconfig-raw={}",
-        ])
-        .arg(format!("--target={TARGET_ECMASCRIPT_EDITION}"))
-        .arg(format!("--outfile={BUNDLE_FILENAME}"))
-        .env_remove("NODE_PATH")
-        .current_dir(stage)
-        .output()?;
+    let out = output(
+        Command::new(&tools.bundler)
+            .arg(format!("./{}", req.entry_file))
+            .args([
+                "--bundle",
+                "--format=esm",
+                "--platform=neutral",
+                "--main-fields=module,main",
+                "--sourcemap=external",
+                "--metafile=meta.json",
+                "--tsconfig-raw={}",
+            ])
+            .arg(format!("--target={TARGET_ECMASCRIPT_EDITION}"))
+            .arg(format!("--outfile={BUNDLE_FILENAME}"))
+            .env_remove("NODE_PATH")
+            .current_dir(stage),
+    )?;
     if !out.status.success() {
         return Err(bundle_error(String::from_utf8_lossy(&out.stderr).trim()));
     }
@@ -329,7 +342,7 @@ fn bundle(
         uses_intl,
         bundle_sha256: sha256_hex(bundle_mjs.as_bytes()),
         tools: ToolDigests {
-            bundler: tool_digest("esbuild", &tools.bundler)?,
+            bundler: tool_digest("esbuild", &tools.bundler, output)?,
             checker,
         },
     };
@@ -363,8 +376,12 @@ fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-fn tool_digest(name: &str, binary: &Path) -> Result<ToolDigest, BuildError> {
-    let out = Command::new(binary).arg("--version").output()?;
+fn tool_digest(
+    name: &str,
+    binary: &Path,
+    output: &ToolOutput<'_>,
+) -> Result<ToolDigest, BuildError> {
+    let out = output(Command::new(binary).arg("--version"))?;
     let raw = String::from_utf8_lossy(&out.stdout);
     let version = raw.trim().trim_start_matches("Version ");
     if !out.status.success() || version.is_empty() {

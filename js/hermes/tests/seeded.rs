@@ -516,6 +516,73 @@ fn seeded_two_sessions_have_isolated_crypto_streams_and_mark_entropy() {
 }
 
 #[test]
+fn console_flood_is_truncated_in_the_call_record_and_resets() {
+    let cfg = test_config();
+    let compiler = HermesEngine::new(cfg.clone()).unwrap();
+    let module = compile_fixture(
+        &compiler,
+        "console.ts",
+        r#"
+            const logMany = (n) => {
+                const text = "é".repeat(511);
+                if (!n) console.log(text.repeat(128));
+                for (let i = 0; i < n; i++) console.log(text);
+                return n;
+            };
+            "#,
+        &["logMany"],
+    )
+    .unwrap();
+    let mut dispatcher = StatelessDispatcher::new(
+        cfg,
+        |c| HermesEngine::new(c.clone()),
+        module,
+        BTreeMap::new(),
+    )
+    .unwrap();
+    let runs = [2, 128, 1024, 0, 2];
+    for (capability, n) in runs.into_iter().enumerate() {
+        let value = Value::Number(f64::from(n));
+        let call = Call {
+            capability,
+            target: "count".into(),
+            source: "logMany".into(),
+            args: Value::list(vec![value.clone()]).to_bytes(),
+        };
+        let started = std::time::Instant::now();
+        assert_eq!(
+            dispatcher.answer(&call),
+            Reply::Called(Ok(value.to_bytes()))
+        );
+        let lines = &dispatcher.records()[capability].console_lines;
+        println!(
+            "console case {n}: {} retained bytes in {:?}",
+            lines.iter().map(String::len).sum::<usize>(),
+            started.elapsed()
+        );
+    }
+    let line = format!("[log] {}", "é".repeat(511));
+    let records = dispatcher.records();
+    assert_eq!(records.len(), runs.len());
+    for record in [&records[0], &records[4]] {
+        assert_eq!(record.console_lines, [line.clone(), line.clone()]);
+    }
+    let marker = "[console truncated]";
+    assert_eq!(records[3].console_lines, [marker]);
+    let retained = (64 * 1024 - marker.len()) / line.len();
+    let mut expected = vec![line; retained];
+    expected.push(marker.into());
+    for record in &records[1..3] {
+        assert_eq!(
+            record.console_lines.iter().map(String::len).sum::<usize>(),
+            expected.iter().map(String::len).sum::<usize>(),
+            "console byte limit"
+        );
+        assert_eq!(record.console_lines, expected);
+    }
+}
+
+#[test]
 fn seeded_engine_api_call_and_reply_roundtrip_with_fault_recovery() {
     let cfg = EngineConfig {
         runaway_timeout_ms: 25,

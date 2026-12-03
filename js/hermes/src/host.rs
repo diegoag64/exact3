@@ -6,6 +6,9 @@ use exact_data::crypto::{self, AgentStream, Sha};
 use exact_hermes_sys::{exact_hermes_bytes_alloc, ExactBytesOut, ExactHostCallbacks};
 use std::ffi::{c_char, c_void};
 
+const CONSOLE_BYTES_PER_CALL: usize = 64 * 1024;
+const CONSOLE_TRUNCATED: &str = "[console truncated]";
+
 pub(crate) struct SessionCrypto {
     agent: Option<AgentStream>,
 }
@@ -49,12 +52,22 @@ fn fill_os_random(out: &mut [u8]) -> Result<(), String> {
 }
 
 pub(crate) struct CallHostState<'a> {
-    pub(crate) crypto: &'a mut SessionCrypto,
+    crypto: &'a mut SessionCrypto,
     pub(crate) entropy_draws: u64,
     pub(crate) console_lines: Vec<String>,
+    console_left: Option<usize>,
 }
 
 impl<'a> CallHostState<'a> {
+    pub(crate) fn new(crypto: &'a mut SessionCrypto) -> Self {
+        Self {
+            crypto,
+            entropy_draws: 0,
+            console_lines: Vec::new(),
+            console_left: Some(CONSOLE_BYTES_PER_CALL - CONSOLE_TRUNCATED.len()),
+        }
+    }
+
     pub(crate) fn callbacks(&mut self) -> ExactHostCallbacks {
         ExactHostCallbacks {
             ctx: (self as *mut Self).cast::<c_void>(),
@@ -88,6 +101,19 @@ unsafe extern "C" fn cb_console(
         return;
     }
     let state = &mut *ctx.cast::<CallHostState<'_>>();
+    let Some(left) = state.console_left else {
+        return;
+    };
+    // Include the brackets, separating space and fallback level before allocating the line.
+    let line_bytes = level_len
+        .max("log".len())
+        .saturating_add(msg_len)
+        .saturating_add(3);
+    state.console_left = left.checked_sub(line_bytes);
+    if state.console_left.is_none() {
+        state.console_lines.push(CONSOLE_TRUNCATED.into());
+        return;
+    }
     let lvl = if level.is_null() {
         "log"
     } else {

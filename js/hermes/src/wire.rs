@@ -201,32 +201,24 @@ impl<'a> WireReader<'a> {
                 let count = self.read_u32()? as usize;
                 match shape {
                     Some(Shape::Record(named)) => {
-                        let mut raw_entries: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-                        // Read every property with untyped capture or direct typed pass.
                         let mut typed_map: BTreeMap<String, Value> = BTreeMap::new();
                         let shape_map: BTreeMap<&str, &Shape> =
                             named.iter().map(|(k, s)| (k.as_str(), s)).collect();
                         for _ in 0..count {
                             let key = self.read_str()?;
-                            let field_shape = shape_map.get(key.as_str()).copied();
-                            let val = self.read_value(field_shape, depth + 1)?;
-                            typed_map.insert(key, val);
+                            let field_shape = shape_map
+                                .get(key.as_str())
+                                .ok_or_else(|| format!("field `{key}` is not in the shape"))?;
+                            let val = self.read_value(Some(field_shape), depth + 1)?;
+                            if typed_map.insert(key, val).is_some() {
+                                return Err("duplicate field in returned record".into());
+                            }
                         }
-                        let _ = &mut raw_entries;
                         let mut out = Vec::with_capacity(named.len());
-                        for (name, field_shape) in named {
-                            let val = match typed_map.remove(name) {
-                                Some(v) => v,
-                                None => match field_shape {
-                                    Shape::Option(_) => Value::Option(None),
-                                    Shape::Unit => Value::Unit,
-                                    _ => {
-                                        return Err(format!(
-                                            "missing required record field `{name}`"
-                                        ))
-                                    }
-                                },
-                            };
+                        for (name, _) in named {
+                            let val = typed_map
+                                .remove(name)
+                                .ok_or_else(|| format!("missing required record field `{name}`"))?;
                             out.push(val);
                         }
                         Ok(Value::record(out))

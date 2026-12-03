@@ -1,4 +1,4 @@
-use crate::{tool_digest, BuildError, BuildRequest, Location, ToolDigest};
+use crate::{tool_digest, BuildError, BuildRequest, Location, ToolDigest, ToolOutput};
 use oxc_allocator::Allocator;
 use oxc_parser::Parser;
 use oxc_span::SourceType;
@@ -22,6 +22,7 @@ pub fn types(
     stage: &Path,
     req: &BuildRequest<'_>,
     source: &str,
+    output: &ToolOutput<'_>,
 ) -> Result<ToolDigest, BuildError> {
     let stem = req.entry_file.strip_suffix(".ts").unwrap_or(req.entry_file);
     let mut harness = format!(
@@ -45,17 +46,18 @@ pub fn types(
     });
     fs::write(stage.join("__exact_check.ts"), harness)?;
     fs::write(stage.join("__exact_tsconfig.json"), config.to_string())?;
-    let out = Command::new(checker)
-        .args([
-            "--noEmit",
-            "--pretty",
-            "false",
-            "--listFiles",
-            "-p",
-            "__exact_tsconfig.json",
-        ])
-        .current_dir(stage)
-        .output()?;
+    let out = output(
+        Command::new(checker)
+            .args([
+                "--noEmit",
+                "--pretty",
+                "false",
+                "--listFiles",
+                "-p",
+                "__exact_tsconfig.json",
+            ])
+            .current_dir(stage),
+    )?;
     let raw = String::from_utf8_lossy(&out.stdout);
     if !out.status.success() {
         return Err(diagnostic(
@@ -81,7 +83,7 @@ pub fn types(
             ));
         }
     }
-    tool_digest("tsc", checker)
+    tool_digest("tsc", checker, output)
 }
 
 fn diagnostic(

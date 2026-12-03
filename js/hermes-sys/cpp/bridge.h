@@ -20,6 +20,7 @@ enum ExactHermesStatus {
   EXACT_HERMES_UNKNOWN_EXPORT = 5,
   EXACT_HERMES_INTERNAL_ERROR = 6,
   EXACT_HERMES_UNKNOWN_POST_EXPORT = 7,
+  EXACT_HERMES_BAD_REPLY = 8,
 };
 
 // Direct binary value wire tags shared between Rust and C++ (no JSON double-serialization).

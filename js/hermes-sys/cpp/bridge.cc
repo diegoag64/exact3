@@ -173,9 +173,13 @@ jsi::Value decodeWireValue(jsi::Runtime& rt, WireReader& r, size_t depth) {
   }
 }
 
+struct InvalidReply {
+  const char* message;
+};
+
 void encodeWireValue(jsi::Runtime& rt, const jsi::Value& val, WireWriter& w, size_t depth) {
   if (depth > kMaxDepth) {
-    throw jsi::JSError(rt, "return value nests deeper than 64");
+    throw InvalidReply{"return value nests deeper than 64"};
   }
   if (val.isUndefined() || val.isNull()) {
     w.pushU8(EXACT_WIRE_UNIT);
@@ -189,7 +193,7 @@ void encodeWireValue(jsi::Runtime& rt, const jsi::Value& val, WireWriter& w, siz
   if (val.isNumber()) {
     double d = val.getNumber();
     if (!std::isfinite(d)) {
-      throw jsi::JSError(rt, "non-finite number returned from JS");
+      throw InvalidReply{"non-finite number returned from JS"};
     }
     w.pushU8(EXACT_WIRE_F64);
     w.pushF64(d);
@@ -223,7 +227,7 @@ void encodeWireValue(jsi::Runtime& rt, const jsi::Value& val, WireWriter& w, siz
     }
     return;
   }
-  throw jsi::JSError(rt, "unsupported JS return value type");
+  throw InvalidReply{"unsupported JS return value type"};
 }
 
 std::string formatJsValue(jsi::Runtime& rt, const jsi::Value& v) {
@@ -476,7 +480,12 @@ static int32_t settleAndEncode(
     rt.drainMicrotasks();
   }
   WireWriter writer;
-  encodeWireValue(rt, result, writer, 0);
+  try {
+    encodeWireValue(rt, result, writer, 0);
+  } catch (const InvalidReply& error) {
+    writeErr(err_buf, err_cap, error.message);
+    return EXACT_HERMES_BAD_REPLY;
+  }
   writer.finish(out_value);
   return EXACT_HERMES_OK;
 }

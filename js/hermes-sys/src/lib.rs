@@ -23,6 +23,7 @@ pub const EXACT_HERMES_UNSETTLED_PROMISE: i32 = 4;
 pub const EXACT_HERMES_UNKNOWN_EXPORT: i32 = 5;
 pub const EXACT_HERMES_UNKNOWN_POST_EXPORT: i32 = 7;
 pub const EXACT_HERMES_INTERNAL_ERROR: i32 = 6;
+pub const EXACT_HERMES_BAD_REPLY: i32 = 8;
 
 /// Direct binary wire tags shared across the Rust <-> C++ JSI boundary.
 pub const EXACT_WIRE_UNIT: u8 = 0;
