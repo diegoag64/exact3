@@ -4,48 +4,56 @@
 # The route publication omits the instance helpers because the plan has no owned slots.
 # Covered panes restore cached entries on refusal.
 # Fixed TV-dependent lengths resolve at build time.
+# A development document's style reader names two more declarations and reads a cleared inherited value.
 
 [release."404.html"]
 # Native discovery keeps the covered panes out of the scroll query.
 # Station search checks folded names and settles composed edits.
-raw = 283694
-brotli = 26301
+# The script links the search field's control writer for a visit that routes to the picker; this markup mounts no control, so it links no adoption.
+raw = 285366
+brotli = 26778
 
 [release."index.html"]
 # Native discovery keeps the covered panes out of the scroll query.
 # Station search checks folded names and settles composed edits.
-raw = 283657
-brotli = 26191
+# The script links the search field's control writer for a visit that routes to the picker; this markup mounts no control, so it links no adoption.
+raw = 285329
+brotli = 26734
 
 [release."stations/index.html"]
 # Native discovery keeps the covered panes out of the scroll query.
 # Station search checks folded names and settles composed edits.
-raw = 306599
-brotli = 26867
+# The script links the search field's control writer and, because this markup mounts the field, activation's adoption.
+raw = 309542
+brotli = 27720
 
 [development."404.html"]
 # Native discovery keeps the covered panes out of the scroll query.
 # Station search checks folded names and settles composed edits.
-raw = 582279
-brotli = 39302
+# The script links the search field's control writer for a visit that routes to the picker; this markup mounts no control, so it links no adoption.
+raw = 584428
+brotli = 40023
 
 [development."index.html"]
 # Native discovery keeps the covered panes out of the scroll query.
 # Station search checks folded names and settles composed edits.
-raw = 582242
-brotli = 39311
+# The script links the search field's control writer for a visit that routes to the picker; this markup mounts no control, so it links no adoption.
+raw = 584391
+brotli = 39976
 
 [development."stations/index.html"]
 # Native discovery keeps the covered panes out of the scroll query.
 # Station search checks folded names and settles composed edits.
-raw = 605184
-brotli = 39865
+# The script links the search field's control writer and, because this markup mounts the field, activation's adoption.
+raw = 608671
+brotli = 40940
 
 [release-scripts]
 # The station picker checks its text and settles composition against the bound value.
-"404.html" = [201, 24014]
-"index.html" = [201, 24014]
-"stations/index.html" = [201, 24014]
+# Every document links the search field's control writer; the one that mounts the field also links adoption.
+"404.html" = [201, 24479]
+"index.html" = [201, 24479]
+"stations/index.html" = [201, 24841]
 
 [drawer]
 brotli = 2048
