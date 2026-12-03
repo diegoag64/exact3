@@ -85,6 +85,12 @@ struct Host<E: Engine> {
     /// The work the checkpoints took, in order: each one's target and its capability, for
     /// a later reply.
     issued: Vec<(String, E::Capability)>,
+    /// The laws of a handle, held of this engine alone at every revision applied.
+    laws: scene::Laws,
+    /// A defect made once in a revision this host is given, and whether it was made.
+    breaks: Option<(scene::Break, bool)>,
+    /// What a defect that lasts states in place of a handle in every later revision.
+    stated: BTreeMap<scene::Handle, scene::Handle>,
 }
 
 impl<E: Engine + Deadlines> Host<E> {
@@ -100,7 +106,43 @@ impl<E: Engine + Deadlines> Host<E> {
             generations: BTreeMap::new(),
             handlers: None,
             issued: Vec::new(),
+            laws: scene::Laws::default(),
+            breaks: None,
+            stated: BTreeMap::new(),
         }
+    }
+
+    /// The next revision, as the engine gives it.
+    fn take(&mut self) -> Result<Option<exact_scene::Revision>, String> {
+        self.take_as(false)
+    }
+
+    /// The next revision, which this host will refuse where `refused`.
+    fn take_as(&mut self, refused: bool) -> Result<Option<exact_scene::Revision>, String> {
+        let mut revision = self.engine.take_revision()?;
+        if let Some(revision) = &mut revision {
+            scene::Laws::restate(&self.stated, revision);
+            if let Some((seed, made @ false)) = &mut self.breaks {
+                if let Some((given, stated)) = self.laws.seed_in(*seed, revision, refused) {
+                    *made = true;
+                    if seed.lasts() {
+                        self.stated.insert(given, stated);
+                    }
+                }
+            }
+        }
+        Ok(revision)
+    }
+
+    /// Apply a revision to this host's scene, entirely or not at all. A revision that
+    /// breaks a law of a handle is refused before the scene reads it.
+    fn apply(&mut self, revision: &exact_scene::Revision) -> Result<(), String> {
+        if let Some(law) = self.laws.broken(revision) {
+            return Err(format!("handle law: {law}"));
+        }
+        self.scene.apply(revision)?;
+        self.laws.apply(revision);
+        Ok(())
     }
 
     fn capability_info(&mut self, cap: &E::Capability) -> CapabilityInfo {
@@ -113,10 +155,10 @@ impl<E: Engine + Deadlines> Host<E> {
     }
 
     fn receive(&mut self) -> Result<Option<Verdict>, String> {
-        let Some(revision) = self.engine.take_revision()? else {
+        let Some(revision) = self.take()? else {
             return Ok(None);
         };
-        if let Err(refusal) = self.scene.apply(&revision) {
+        if let Err(refusal) = self.apply(&revision) {
             self.unapplied = Some(revision);
             return Err(refusal);
         }
@@ -188,26 +230,47 @@ fn ordinal(revision: u64, received: &[u64]) -> u64 {
     }
 }
 
+/// The node an event names by its pair, as the pair's own ordinal in both parts: the
+/// node the event captured, whichever node holds its id now. A pair no scene showed is
+/// the id's last holder at no generation.
+fn captured(ids: &scene::Identities, node: u32, generation: u32) -> (u32, u32) {
+    match ids.shown(node, generation) {
+        0 => (ids.get(node), u32::MAX),
+        shown => (shown, shown),
+    }
+}
+
 fn normalize_event(event: &mut Event, ids: &scene::Identities, received: &[u64]) {
     match event {
+        // A bare id names whichever node holds it.
         Event::Press { node } | Event::Text { node, .. } | Event::Scroll { node, .. } => {
             *node = ids.get(*node);
         }
         Event::Observed { record, .. } => {
-            record.node = ids.get(record.node);
+            (record.node, record.node_generation) =
+                captured(ids, record.node, record.node_generation);
             record.revision = ordinal(record.revision, received);
             // Each construction has its own document generation.
             record.generation = 0;
         }
         Event::Shown {
-            revision, input, ..
+            revision,
+            generation,
+            input,
         } => {
             *revision = ordinal(*revision, received);
-            normalize_event(input, ids, received);
+            // The node as the revision showed it, by its handle's ordinal.
+            if let Event::Press { node } | Event::Text { node, .. } | Event::Scroll { node, .. } =
+                &mut **input
+            {
+                (*node, *generation) = captured(ids, *node, *generation);
+            } else {
+                normalize_event(input, ids, received);
+            }
         }
         #[cfg(exact_native)]
         Event::Native { target, .. } | Event::Submit { target } => {
-            target.node = ids.get(target.node);
+            (target.node, target.generation) = captured(ids, target.node, target.generation);
             target.revision = ordinal(target.revision, received);
         }
         Event::Back | Event::Clock { .. } => {}

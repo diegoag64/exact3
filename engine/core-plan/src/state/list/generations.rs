@@ -1,6 +1,6 @@
-//! Collection view numbers and core slots have separate lifetimes. Publish the
-//! mount generations in collection operation order: create row content then its
-//! wrapper, create spacers, then destroy departed subtrees in collection order.
+//! Collection view numbers and core slots have separate lifetimes. A mount takes the
+//! generation after the one most lately retired: a row's content then its wrapper, then
+//! the spacers, and last the departed subtrees retire in the order they left.
 use super::*;
 
 #[derive(Clone, Default)]
@@ -22,15 +22,14 @@ pub(super) fn subtree(turn: &Turn<'_>, root: SlotId) -> Vec<SlotId> {
     result
 }
 impl Mounts {
-    fn take(&mut self, node: SlotId) -> Result<(), CoreFault> {
-        let generation = self
-            .retired
-            .pop()
-            .unwrap_or(0)
-            .checked_add(1)
-            .ok_or(CoreFault::IntegerOverflow)?;
+    /// The generation after the last is 1, and never zero: no mount is refused for its
+    /// number.
+    fn take(&mut self, node: SlotId) {
+        let generation = match self.retired.pop().unwrap_or(0).wrapping_add(1) {
+            0 => 1,
+            next => next,
+        };
         self.live.insert(node, generation);
-        Ok(())
     }
     fn retire(&mut self, removed: &[SlotId]) {
         for node in removed {
@@ -40,39 +39,51 @@ impl Mounts {
     pub(super) fn exchange(
         &mut self,
         mounted: &[Mounted],
-        old: &[Keyed],
-        index: &SizeIndex,
-        mut retired: Vec<(Child, Vec<SlotId>)>,
+        retired: Vec<Vec<SlotId>>,
         turn: &Turn<'_>,
-    ) -> Result<(), CoreFault> {
+    ) {
         for m in mounted.iter().filter(|m| matches!(m.child, Child::Row(_))) {
             let id = m.slot.unwrap();
             if !self.live.contains_key(&id) {
                 let nodes = subtree(turn, id);
                 for &n in nodes[1..].iter().chain(nodes.first()) {
-                    self.take(n)?
+                    self.take(n)
                 }
             }
         }
-        retired.sort_by_key(|(c, _)| match c {
-            Child::Row(i) => {
-                let key = &old[*i].identity;
-                (usize::from(index.position(key).is_some()), key.as_str(), 0)
-            }
-            Child::Space(i, _) => (2, "", *i),
-        });
         for m in mounted
             .iter()
             .filter(|m| matches!(m.child, Child::Space(..)))
         {
             let id = m.slot.unwrap();
             if !self.live.contains_key(&id) {
-                self.take(id)?
+                self.take(id)
             }
         }
-        for (_, nodes) in &retired {
+        for nodes in &retired {
             self.retire(nodes)
         }
-        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The generation after the last is 1, as the current engine's slot wraps
+    /// (`kernel/src/arena.rs`, `alloc`), and the turn that mounts it is not refused.
+    #[test]
+    fn the_generation_after_the_last_is_one() {
+        let mut mounts = Mounts {
+            retired: vec![u32::MAX, 7],
+            live: BTreeMap::new(),
+        };
+        let [first, second] = [0, 1].map(|slot| SlotId {
+            slot,
+            generation: 0,
+        });
+        mounts.take(first);
+        mounts.take(second);
+        assert_eq!([mounts.live[&first], mounts.live[&second]], [8, 1]);
     }
 }

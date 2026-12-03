@@ -242,11 +242,23 @@ impl KeyedCollection {
         if self.base != receipt.base {
             return Err(CoreFault::StaleBase);
         }
-        let mut deleted = alloc::collections::BTreeSet::new();
+        // Each row the receipt deletes, with the edit that deletes it, in one list whose
+        // room is asked for: a refused allocation is the turn's verdict.
+        let deletes = |edit: &&KeyedEdit| matches!(edit, KeyedEdit::Delete(_));
+        let mut deleted = Vec::new();
+        deleted.try_reserve_exact(receipt.edits.iter().filter(deletes).count())?;
+        for (at, edit) in receipt.edits.iter().enumerate() {
+            if let KeyedEdit::Delete(id) = edit {
+                deleted.push((*id, at));
+            }
+        }
+        deleted.sort_unstable();
         let mut len = self.order.len();
-        for edit in &receipt.edits {
+        for (at, edit) in receipt.edits.iter().enumerate() {
+            // A row is live to an edit until an earlier edit deletes it.
             let live = |id: &SlotId| {
-                if deleted.contains(id) {
+                let first = deleted.partition_point(|(row, _)| row < id);
+                if (deleted.get(first)).is_some_and(|(row, by)| row == id && *by < at) {
                     return Err(CoreFault::StaleBase);
                 }
                 self.row(*id).ok_or(CoreFault::StaleBase)
@@ -267,7 +279,6 @@ impl KeyedCollection {
                 }
                 KeyedEdit::Delete(id) => {
                     live(id)?;
-                    deleted.insert(*id);
                     len -= 1;
                 }
                 KeyedEdit::Move {

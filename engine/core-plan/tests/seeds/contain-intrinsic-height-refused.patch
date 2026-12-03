@@ -1,0 +1,12 @@
+# test: exact-core turn_equivalence unread::a_declaration_a_web_page_alone_honours_is_admitted_and_nothing_is_done_with_it
+# expect: contain-intrinsic-height is refused
+--- a/engine/core-plan/tables/admission.in
++++ b/engine/core-plan/tables/admission.in
+@@ -176,7 +176,6 @@
+         // What a web page alone honours: no other host reads either, and an engine that
+         // mounts the node neither reads the value nor publishes it.
+         ("style.content_visibility", Metadata),
+-        ("style.contain_intrinsic_height", Metadata),
+         ("routes.pattern.root", Metadata),
+         ("routes.pattern.parameter", Metadata),
+         ("routes.pattern.literal", Metadata),

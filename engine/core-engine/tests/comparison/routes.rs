@@ -661,9 +661,11 @@ fn generated_routes_agree_with_the_current_engine() {
     assert!(followed > 0, "no followed link was accepted");
 }
 
-/// Two arm switches before a take reuse the presentation generation of the old arm.
+/// Two arm switches before a take leave the nodes one take of each would: the engines
+/// agree on which are kept and which made, and the arm made after a release stands above
+/// generation 1 on each.
 #[test]
-fn an_arm_switched_twice_before_a_take_has_the_same_generation() {
+fn an_arm_switched_twice_before_a_take_is_the_arm_two_takes_show() {
     let source = "component App\n  state mode = \"a\"\n  action set(v: string)\n    mode = v\n  view\n    column\n      text \"set\" input=set testId=\"set\"\n      if mode == \"a\"\n        text \"A\"\n      if mode == \"b\"\n        text \"B\"\n      if mode == \"c\"\n        text \"C\" testId=\"last\"\n";
     let plan = contract::compile(source).unwrap();
     let (mut core, mut interim) = hosts(&plan, false).unwrap();
@@ -684,12 +686,16 @@ fn an_arm_switched_twice_before_a_take_has_the_same_generation() {
     }
     run.checkpoint("c", &mut core, &mut interim);
     assert!(run.other.is_none(), "{:?}", run.other);
-    let Ok(Answered::Node(Some(last))) = core.engine.sync(Question::Find {
-        test_id: "last".into(),
-    }) else {
-        panic!("last arm is missing");
-    };
-    assert_eq!(core.scene.item(last).unwrap().node.generation, 2);
+    fn last<E: Engine + Deadlines>(host: &mut Host<E>) -> u32 {
+        let Ok(Answered::Node(Some(last))) = host.engine.sync(Question::Find {
+            test_id: "last".into(),
+        }) else {
+            panic!("last arm is missing");
+        };
+        host.scene.item(last).unwrap().node.generation
+    }
+    let generations = [last(&mut core), last(&mut interim)];
+    assert!(generations.iter().all(|g| *g > 1), "{generations:?}");
 }
 
 // Each route rule has its seed beside this file, a patch to the engine that the

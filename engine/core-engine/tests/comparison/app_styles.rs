@@ -300,7 +300,7 @@ fn paint_observation_refuses_changed_appearance_channels_corner_axes_and_edges()
             "top_light" => paint.top_light = paint.bottom_light,
             _ => unreachable!(),
         }
-        core.scene.apply(&revision).unwrap();
+        core.apply(&revision).unwrap();
         let diff = read(&core.scene).first_difference(&oracle).unwrap();
         assert!(diff.contains(&format!("Paint.{edge}:")), "{diff}");
     }
@@ -451,7 +451,7 @@ fn a_fixed_custom_colour_obeys_the_class_winner_and_inherited_ink() {
                 .unwrap();
             row.light = 0x102030ff;
         }
-        core.scene.apply(&revision).unwrap();
+        core.apply(&revision).unwrap();
         let a = scene::Scene::read(&core.scene, &mut Default::default());
         let b = scene::Scene::read(&interim.scene, &mut Default::default());
         assert!(a.first_difference(&b).unwrap().contains(edge), "{edge}");
@@ -1086,7 +1086,7 @@ fn changing_one_border_republishes_its_paint_when_the_frame_is_unchanged() {
                     row.left = 0.;
                 }
             }
-            core.scene.apply(&change).unwrap();
+            core.apply(&change).unwrap();
             let diff = shown(&core.scene)
                 .first_difference(&shown(&interim.scene))
                 .unwrap();

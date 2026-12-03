@@ -182,9 +182,18 @@ fn rows_match(
         .node_by_key(k.find_first_by_test_id("sample").unwrap())
         .unwrap();
     fields.iter().all(|&f| {
-        app_style_rows::compare_row(f, &node, &core.core().computed_style(id).unwrap(), |size| {
-            core.style_reader().paint(decl.0, &row, size)
-        }) == Some(true)
+        let read = app_style_rows::compare_row(
+            f,
+            &node,
+            &core.core().computed_style(id).unwrap(),
+            |size| core.style_reader().paint(decl.0, &row, size),
+        );
+        // A row the core reads nothing of holds no value in it, and has no read here.
+        if exact_core_plan::unread_style(f) {
+            read.is_none()
+        } else {
+            read == Some(true)
+        }
     })
 }
 

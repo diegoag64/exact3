@@ -40,6 +40,12 @@ pub(crate) enum Defect {
     /// height, and every text as it was: one step of binary32 where a column of ten
     /// 19.2-point texts sums to just under 192 points.
     WholeColumn,
+    /// One revision breaks a law of a handle, as `scene::Break` says.
+    Handle(scene::Break),
+    /// A node the engine keeps is published as made again: the first change that carries
+    /// a kept node's record states it at the next generation beside the removal of the
+    /// node held, as a change may, and the node stands at that generation from then on.
+    Remade,
 }
 
 /// The solvers' unit, which the texts of a seeded scene are shortened by.
@@ -86,6 +92,10 @@ pub(crate) struct Seeded<E: Engine> {
     taken: Vec<u64>,
     /// The two tickets whose order the defect exchanged.
     exchanged: Option<(Ticket, Ticket)>,
+    /// The handles this engine has published, which a broken law is made against.
+    laws: scene::Laws,
+    /// The node published as made again, and the generation its host holds it at.
+    remade: Option<(u32, u32)>,
 }
 
 impl<E: Engine> Seeded<E> {
@@ -97,6 +107,8 @@ impl<E: Engine> Seeded<E> {
             fired,
             taken: Vec::new(),
             exchanged: None,
+            laws: scene::Laws::default(),
+            remade: None,
         }
     }
 
@@ -120,6 +132,21 @@ impl<E: Engine> Engine for Seeded<E> {
         if let (Defect::BareShown, Event::Shown { input, .. }) = (self.defect, &event) {
             self.fire();
             return self.engine.post((**input).clone());
+        }
+        let mut event = event;
+        if let (
+            Some((id, held)),
+            Event::Shown {
+                generation, input, ..
+            },
+        ) = (self.remade, &mut event)
+        {
+            // The engine knows the node at the generation before the one its host holds.
+            let aimed =
+                matches!(&**input, Event::Press { node } | Event::Text { node, .. } if *node == id);
+            if aimed && *generation == held {
+                *generation -= 1;
+            }
         }
         self.engine.post(event)
     }
@@ -209,6 +236,38 @@ impl<E: Engine> Engine for Seeded<E> {
             if self.armed(Defect::UnreadFirst) && self.taken.is_empty() {
                 revision.header.schema = !revision.header.schema;
                 self.fire();
+            }
+            if let Defect::Handle(seed) = self.defect {
+                if !self.done && self.laws.seed(seed, revision) {
+                    self.fire();
+                }
+                self.laws.apply(revision);
+            }
+            if self.defect == Defect::Remade {
+                let node = exact_scene::Table::Node as u32;
+                let key = |id: u32, generation: u32| u64::from(generation) << 32 | u64::from(id);
+                if let Some((id, held)) = self.remade {
+                    for record in revision.nodes.iter_mut().filter(|n| n.node == id) {
+                        record.generation = held;
+                    }
+                    for removal in &mut revision.removals {
+                        if removal.table == node && removal.key as u32 == id {
+                            removal.key = key(id, held);
+                        }
+                    }
+                } else if revision.header.whole == 0 {
+                    let laws = &self.laws;
+                    let kept = |n: &&mut exact_scene::Node| laws.holds(n.node, n.generation);
+                    if let Some(record) = revision.nodes.iter_mut().find(kept) {
+                        let (id, generation) = (record.node, record.generation);
+                        record.generation += 1;
+                        let removal = exact_scene::Removal::new(key(id, generation), node);
+                        revision.removals.push(removal);
+                        self.remade = Some((id, generation + 1));
+                        self.fire();
+                    }
+                }
+                self.laws.apply(revision);
             }
             let whole = revision.header.whole != 0;
             if self.defect == Defect::RaisedLast && whole {

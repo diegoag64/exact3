@@ -462,7 +462,7 @@ fn class(outcome: &generated::Outcome) -> usize {
 
 /// The matrix's cases on the default catalogue: equal, within the unit, and differing
 /// (each differing case a row of the work list).
-const MATRIX: (usize, usize, usize) = (9519, 66030, 3694);
+const MATRIX: (usize, usize, usize) = (9579, 66564, 3712);
 
 #[test]
 fn every_admitted_property_on_every_node_kind_and_parent_matches_the_current_engine() {
@@ -591,7 +591,7 @@ fn every_admitted_property_on_every_node_kind_and_parent_matches_the_current_eng
     }
     let [exact, unit, differs, refused, uncompiled] = lists;
     println!("compiled list cases: {exact} exact, {unit} within a unit, {refused} refused, {differs} differing");
-    assert_eq!(exact + unit + refused, 12_420);
+    assert_eq!(exact + unit + refused, 12_510);
     assert_eq!((differs, uncompiled), (0, 0));
     for ((field, _), counts) in &grid {
         if field == "style.box_shadow" {

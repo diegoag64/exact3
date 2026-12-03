@@ -209,7 +209,7 @@ fn seen<E: Engine + Deadlines>(
     };
     let fields = [row("a"), row("b")];
     change(&mut revision, fields);
-    host.scene.apply(&revision).unwrap();
+    host.apply(&revision).unwrap();
     observe(&mut host, true)
 }
 
@@ -442,8 +442,17 @@ fn a_tap_that_selects_unlike_is_classed_by_the_edge_that_explains_it() {
 
 /// One host's first scene of `plan` with its two fields on one frame, in the order the
 /// engine emits them or exchanged, and numbered by this first observation alone. With
-/// it, the field a tap on that frame selects and the two fields, as the engine names them.
-fn first_seen(plan: &Plan, exchange: bool) -> (classify::Observation, Option<u32>, [u32; 2]) {
+/// it, the field a tap on that frame selects, the two fields as the engine names them,
+/// and the host.
+fn first_seen(
+    plan: &Plan,
+    exchange: bool,
+) -> (
+    classify::Observation,
+    Option<u32>,
+    [u32; 2],
+    Host<CoreEngine>,
+) {
     use exact_scene::flag::EDITABLE;
     let mut host = hosts(plan, false).unwrap().0;
     host.engine.open("/").unwrap();
@@ -464,12 +473,14 @@ fn first_seen(plan: &Plan, exchange: bool) -> (classify::Observation, Option<u32
         let at = ids.map(|id| revision.children.iter().rposition(|c| *c == id).unwrap());
         revision.children.swap(at[0], at[1]);
     }
-    host.scene.apply(&revision).unwrap();
+    host.apply(&revision).unwrap();
     let upper = host.scene.hit(48., 10., &|_| (0., 0.));
-    (observe(&mut host, true), upper, ids)
+    (observe(&mut host, true), upper, ids, host)
 }
 
-/// A KNOWN LIMIT, kept so that its repair has a test to turn over (LLP 1190 C10). A
+/// A KNOWN LIMIT of one turn, kept so that its repair has a test to turn over (LLP 1190
+/// C10): the scenes of the turn that mounts such siblings read as agreeing, and the next
+/// input at a point both reach is answered unlike, which the comparison records. A
 /// node's number is its first appearance in each host's scene, so two siblings that
 /// overlap exactly and are emitted in unlike order on the first publication take each
 /// other's numbers: the upper one is the second that each scene shows, a tap selects
@@ -499,8 +510,8 @@ component App
         )
         .unwrap(),
     );
-    let (straight, upper, fields) = first_seen(&twins, false);
-    let (exchanged, other, _) = first_seen(&twins, true);
+    let (straight, upper, fields, mut one) = first_seen(&twins, false);
+    let (exchanged, other, _, mut two) = first_seen(&twins, true);
     assert_eq!(
         (upper, other),
         (Some(fields[1]), Some(fields[0])),
@@ -510,10 +521,40 @@ component App
     assert_eq!(d.every, [], "today nothing is recorded");
     assert!(d.hits.is_empty(), "today no tap is recorded: {:?}", d.hits);
 
+    // The limit ends at the next input. Each host presents what it was given, and what
+    // it then types at that point reaches opposite fields, of which one alone takes it:
+    // one is refused and the other writes, and the comparison's own checkpoint of that
+    // turn records it, by the journals and by the scenes that follow.
+    let typed = |host: &mut Host<CoreEngine>, node: Option<u32>| {
+        let h = host.scene.header;
+        host.received.push(h.revision);
+        let shown = Acknowledgement::new(h.session, h.revision, h.generation);
+        assert_eq!(host.engine.acknowledge(shown), Verdict::Accepted);
+        let (node, text) = (node.unwrap(), "typed".into());
+        host.send(Event::Text { node, text })
+    };
+    let sent = (typed(&mut one, upper), typed(&mut two, other));
+    let (refused, taken) = (Verdict::CommitRefused, Verdict::Accepted);
+    assert_eq!(sent, ((Verdict::Queued, refused), (Verdict::Queued, taken)));
+    let mut run = Run::default();
+    run.checkpoint("typed", &mut one, &mut two);
+    let recorded = |start: &str| {
+        let named = |(_, kind, detail): &(String, &str, String)| {
+            *kind == "other" && detail.starts_with(start)
+        };
+        run.every.iter().any(named)
+    };
+    println!("typed at the point: {:?}", run.past_unit());
+    assert!(
+        recorded("turn journal: ") && recorded("node "),
+        "the comparison records the turn: {:?}",
+        run.every
+    );
+
     // Fields that differ in their label, their text and their name for `Find`.
     let plan = two_fields();
-    let (straight, upper, fields) = first_seen(&plan, false);
-    let (exchanged, other, _) = first_seen(&plan, true);
+    let (straight, upper, fields, _) = first_seen(&plan, false);
+    let (exchanged, other, ..) = first_seen(&plan, true);
     assert_eq!((upper, other), (Some(fields[1]), Some(fields[0])));
     let named = |o: &classify::Observation| [o.finds["a"], o.finds["b"]];
     let [a, b] = named(&straight);

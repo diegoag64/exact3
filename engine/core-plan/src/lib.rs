@@ -528,6 +528,15 @@ pub fn style_operand(id: exact_kernel::StyleId) -> Option<exact_core::style_ir::
     support::lookup(&format!("style.{}", id.name()))?.style()
 }
 
+/// Whether the table admits a schema style row and lowers nothing for it: a declaration
+/// another host honours, which a product links no style for.
+pub fn unread_style(id: exact_kernel::StyleId) -> bool {
+    matches!(
+        support::lookup(&format!("style.{}", id.name())),
+        Some(Lower::Metadata)
+    )
+}
+
 fn binding_name(b: &BindingsRow) -> String {
     let (kind, rows) = match b.kind {
         BindingKind::Prop => ("prop", catalog::PROPS),
@@ -835,8 +844,9 @@ fn inspect_selected<const DATA: bool, const SELECT: u16>(
         }
         let rule = lookup(&key).or_else(|| columns::column(&b, links.selected_columns::<SELECT>()));
         let style = rule.and_then(Lower::style);
-        let unlinked = if SELECT & STYLED == 0 && (b.kind == BindingKind::Style || style.is_some())
-        {
+        // A style row nothing lowers asks no style link of its product.
+        let lowered = b.kind == BindingKind::Style && !matches!(rule, Some(Lower::Metadata));
+        let unlinked = if SELECT & STYLED == 0 && (lowered || style.is_some()) {
             Some("style.unlinked")
         } else if SELECT & BORDERS == 0 && style.is_some_and(|p| p.border_style_side().is_some()) {
             Some("style.border-unlinked")

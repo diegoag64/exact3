@@ -173,6 +173,10 @@ admission! {
         ("style.border_width_left", Style(P::BORDER_WIDTH_LEFT)),
         ("style.row_gap", Style(P::ROW_GAP)),
         ("style.column_gap", Style(P::COLUMN_GAP)),
+        // What a web page alone honours: no other host reads either, and an engine that
+        // mounts the node neither reads the value nor publishes it.
+        ("style.content_visibility", Metadata),
+        ("style.contain_intrinsic_height", Metadata),
         ("routes.pattern.root", Metadata),
         ("routes.pattern.parameter", Metadata),
         ("routes.pattern.literal", Metadata),

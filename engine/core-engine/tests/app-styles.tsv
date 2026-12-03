@@ -25,8 +25,8 @@ box_shadow	0/0/0/0/1	0/0/0/0/0	0/0/0	1/0/0	-	-	-
 box_sizing	0/0/0/39/32	0/0/0/0/2	2/0/0	71/0/21	apple-alerts/app command.preventDefault	-	-
 color_scheme	0/0/0/1/0	0/0/0/1/0	0/0/1	0/0/0	caltrain/app style.color_scheme	-	-
 column_gap	0/0/0/16/4	0/0/0/0/12	12/0/0	0/0/8	apple-images/app layout.image-intrinsics	-	-
-contain_intrinsic_height	0/0/0/1/0	0/0/0/1/0	0/0/1	0/0/0	web-fixture/long-list/app style.contain_intrinsic_height	-	-
-content_visibility	0/0/0/1/0	0/0/0/1/0	0/0/1	0/0/0	web-fixture/long-list/app style.content_visibility	-	-
+contain_intrinsic_height	0/0/0/1/0	0/0/0/0/1	0/0/1	0/0/0	web-fixture/long-list/app command.focus	-	-
+content_visibility	0/0/0/1/0	0/0/0/0/1	0/0/1	0/0/0	web-fixture/long-list/app command.focus	-	-
 corner_shape	0/0/0/1/0	0/0/0/1/0	0/0/1	0/0/0	duo-lab/app style.corner_shape	-	-
 cx	0/0/0/1/0	0/0/0/1/0	0/0/1	0/0/0	apple-vectors/app style.cx	-	-
 cy	0/0/0/1/0	0/0/0/1/0	0/0/1	0/0/0	apple-vectors/app style.cy	-	-

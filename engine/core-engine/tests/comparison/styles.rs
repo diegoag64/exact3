@@ -467,10 +467,11 @@ fn a_refused_revision_is_dropped_after_later_acknowledgements_and_a_remount() {
             (Verdict::Queued, Verdict::Accepted)
         ]
     );
-    // The scenes are not compared after the remount: the core numbers the remounted
-    // field afresh, where the current engine reuses a retired number at a later
-    // generation.
     assert_eq!(a, drive(&mut reference));
+    // Each engine publishes the remounted field as a new handle, which is all the
+    // assertion above holds, and the scenes agree after it.
+    run.checkpoint("remount", &mut core, &mut reference);
+    assert!(run.class() < 2, "{:?} {:?}", run.other, run.summed);
 }
 
 #[cfg(exact_native)]

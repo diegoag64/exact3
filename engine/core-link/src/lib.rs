@@ -376,6 +376,9 @@ fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>) -> Option<String> 
             ));
         };
         let id = exact_kernel::StyleId::from_bit(u32::from(b.id))?;
+        if exact_core_plan::unread_style(id) {
+            continue;
+        }
         styled = true;
         borders |= style_operand(id).is_some_and(|p| p.border_style_side().is_some());
         let paint =

@@ -1960,6 +1960,7 @@ web-fixture/turn-shop/app	95	18	node 1 height +1.00 units over 11 measured texts
 web-fixture/turn-shop/app	199	58	node 1 height +1.00 units over 12 measured texts (core 334.015625, current 334.0)
 web-fixture/turn-shop/app	67	15	node 1 height +1.40 units over 14 measured texts (core 372.421875, current 372.3999938964844)
 web-fixture/turn-shop/app	162	33	node 17 y +1.00 units over 11 measured texts (core 300.015625, current 300.0)
+web-fixture/turn-shop/back-members/app	7	1	node 1 height +1.20 units over 7 measured texts (core 149.21875, current 149.20001220703125)
 web-fixture/turn-shop/back-members/app	1	1	node 1 height +1.20 units over 8 measured texts (core 183.21875, current 183.20001220703125)
 web-fixture/turn-shop/push-retained/app	375	74	node 1 height +1.60 units over 17 measured texts (core 459.625, current 459.60003662109375)
 web-fixture/turn-shop/push-retained/app	1	1	node 1 height +13.92 units over 134 measured texts (core 3535.015625, current 3534.798095703125)

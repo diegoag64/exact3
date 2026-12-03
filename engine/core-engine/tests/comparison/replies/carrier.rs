@@ -244,29 +244,36 @@ impl<E: Engine + Deadlines> Carrier<E> {
     }
 
     /// What a revision the host does not present holds: the scene it gives a copy of the
-    /// host's own, numbered as the host numbers its nodes.
-    fn unpresented(&self, revision: &exact_scene::Revision) -> Unpresented {
+    /// host's own, numbered as the host numbers its nodes, and that scene's handles as
+    /// the engine numbers them. It is held to the laws of a handle as a revision the
+    /// host applies is.
+    fn unpresented(
+        &self,
+        revision: &exact_scene::Revision,
+    ) -> (Unpresented, Option<Vec<scene::Handle>>) {
         let h = &revision.header;
         let (mut copy, mut identities) = (self.host.scene.clone(), self.host.identities.clone());
-        let scene = copy
-            .apply(revision)
-            .map(|()| classify::Observation::read(true, &copy, &mut identities, BTreeMap::new()));
-        Unpresented {
-            base: (h.whole == 0).then(|| ordinal(h.base, &self.host.received)),
-            scene,
-        }
+        let scene = match self.host.laws.broken(revision) {
+            Some(law) => Err(format!("handle law: {law}")),
+            None => copy.apply(revision).map(|()| {
+                classify::Observation::read(true, &copy, &mut identities, BTreeMap::new())
+            }),
+        };
+        let handles = scene.is_ok().then(|| scene::handles(&copy));
+        let base = (h.whole == 0).then(|| ordinal(h.base, &self.host.received));
+        (Unpresented { base, scene }, handles)
     }
 
     /// Take the next revision and refuse it unapplied, then present what the engine sends
     /// in its place, which is a whole scene. What the refused revision held is kept.
     fn refused(&mut self) -> (Result<Option<Verdict>, String>, Option<Unpresented>) {
-        let revision = match self.host.engine.take_revision() {
+        let revision = match self.host.take_as(true) {
             Ok(Some(revision)) => revision,
             Ok(None) => return (Ok(None), None),
             Err(refusal) => return (Err(refusal), None),
         };
         self.refuse_next = false;
-        let held = Some(self.unpresented(&revision));
+        let (held, refused) = self.unpresented(&revision);
         let h = revision.header;
         let refusal = Acknowledgement::new(h.session, h.revision, h.generation);
         let receipt = match self.host.engine.refuse(refusal) {
@@ -275,11 +282,19 @@ impl<E: Engine + Deadlines> Carrier<E> {
                 Ok(Some(_)) if self.host.scene.header.whole == 0 => {
                     Err("a change was sent in place of the refused revision".into())
                 }
+                // No turn ran between the two: the scene sent in place of a refused
+                // revision holds the handles that revision gave.
+                Ok(Some(verdict)) => match (refused, scene::handles(&self.host.scene)) {
+                    (Some(refused), sent) if refused != sent => Err(format!(
+                        "handle law: the scene sent in place of a refused revision holds other handles: {sent:?}, refused {refused:?}"
+                    )),
+                    _ => Ok(Some(verdict)),
+                },
                 receipt => receipt,
             },
             verdict => Ok(Some(verdict)),
         };
-        (receipt, held)
+        (receipt, Some(held))
     }
 
     fn observe(&mut self, outcome: Outcome) -> Receipt {
@@ -289,11 +304,11 @@ impl<E: Engine + Deadlines> Carrier<E> {
             unpresented = held;
             receipt
         } else if self.hold_next {
-            self.host.engine.take_revision().and_then(|revision| {
+            self.host.take().and_then(|revision| {
                 let Some(revision) = revision else {
                     return Ok(None);
                 };
-                if let Err(refusal) = self.host.scene.apply(&revision) {
+                if let Err(refusal) = self.host.apply(&revision) {
                     self.host.unapplied = Some(revision);
                     return Err(refusal);
                 }
@@ -308,7 +323,7 @@ impl<E: Engine + Deadlines> Carrier<E> {
             self.host.receive()
         };
         if let Some(revision) = self.host.unapplied.take() {
-            unpresented = Some(self.unpresented(&revision));
+            unpresented = Some(self.unpresented(&revision).0);
         }
         let scene = observe(&mut self.host, matches!(revision, Ok(Some(_))));
         let turns = self.host.new_turns();

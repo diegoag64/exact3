@@ -19,7 +19,7 @@ mod oracle;
 mod scene;
 
 /// Every side table of the selected scene catalogue, as the build script lists them.
-fn sides(scene: &mut scene::Scene, identities: &scene::Identities, sides: exact_scene::Sides) {
+fn sides(scene: &mut scene::Scene, identities: &mut scene::Identities, sides: exact_scene::Sides) {
     use scene::add;
     include!(concat!(env!("OUT_DIR"), "/sides_visit.rs"));
 }
@@ -488,6 +488,8 @@ mod generated;
 mod presented;
 #[path = "comparison/properties.rs"]
 mod properties;
+#[path = "comparison/replay.rs"]
+mod replay;
 #[path = "comparison/routes.rs"]
 mod routes;
 #[path = "comparison/selection.rs"]

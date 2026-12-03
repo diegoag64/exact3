@@ -172,19 +172,6 @@ impl SlotAllocator {
     pub(crate) fn mount(&self, id: SlotId) -> u32 {
         self.rows.get(id.slot).expect("live mount").mount
     }
-    pub(crate) fn set_mount(
-        &mut self,
-        id: SlotId,
-        mount: u32,
-        journal: &mut TxnJournal,
-    ) -> Result<(), CoreFault> {
-        let mut meta = *self.rows.get(id.slot).ok_or(CoreFault::StaleSlot)?;
-        if meta.mount != mount {
-            meta.mount = mount;
-            self.write(id.slot, meta, journal)?;
-        }
-        Ok(())
-    }
     pub fn contains(&self, id: SlotId) -> bool {
         self.rows.get(id.slot).is_some_and(|m| {
             m.generation == id.generation && matches!(m.membership, Membership::Live)

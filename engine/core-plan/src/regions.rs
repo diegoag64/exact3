@@ -13,7 +13,9 @@ fn shape<const LISTS: bool>(
         |n| selected_layout_kind::<LISTS>(p, n),
         |b| match crate::rule_of(b, columns) {
             Some(Lower::ControlType | Lower::PlaceholderColour) => Ok(None),
-            Some(Lower::Paint(_)) => {
+            // A paint row's literal is the host's, and a literal no host here reads is
+            // nobody's: an arm publishes neither.
+            Some(Lower::Paint(_) | Lower::Metadata) => {
                 if super::literal_value(p, b).is_some() {
                     Ok(None)
                 } else {

@@ -44,7 +44,7 @@ plan	web-fixture/form/items	app	0	0
 plan	web-fixture/layout-defaults	app	0	0
 plan	web-fixture/list-default	app	2	2	layout.positioned-paint-order=1 list.window-template=1
 plan	web-fixture/list-window	app	2	2	layout.positioned-paint-order=1 list.window-template=1
-plan	web-fixture/long-list	app	12	13	command.focus=1 layout.button-table-item=1 opcode.Command=1 regions.arm-bindings=1 style.contain_intrinsic_height=1 style.content_visibility=1 style.grid_template_columns=1 style.text_decoration_line=1 style.z_index=1 value.prop.href=2 value.style.position_type=1 value.style.text_color=1
+plan	web-fixture/long-list	app	10	11	command.focus=1 layout.button-table-item=1 opcode.Command=1 regions.arm-bindings=1 style.grid_template_columns=1 style.text_decoration_line=1 style.z_index=1 value.prop.href=2 value.style.position_type=1 value.style.text_color=1
 plan	web-fixture/navigation-shell	app	0	0
 plan	web-fixture/nodes	app	5	5	node.Image=1 node.Svg=1 node.SvgCircle=1 node.SvgPath=1 prop.imageSource=1
 plan	web-fixture/nodes	live.contract	5	5	layout.control-metrics=1 node.Svg=1 node.SvgCircle=1 node.SvgPath=1 regions.arm-shape=1
@@ -698,8 +698,6 @@ missing	resource.exactDelivery	1	1
 missing	send.updateActivity	1	1
 missing	slots.late	1	1
 missing	style.accent_color	1	1
-missing	style.contain_intrinsic_height	1	1
-missing	style.content_visibility	1	1
 missing	style.cx	1	1
 missing	style.cy	1	1
 missing	style.r	1	1

@@ -73,6 +73,11 @@ pub(super) fn binding<const SELECT: u16>(
         }
         (Lower::Property(Field::Role | Field::String(_)), Value::Str(_)) => Some(Binding::NoLayout),
         (Lower::Metadata, _) if SELECT & crate::LISTS != 0 => Some(Binding::NoLayout),
+        // A style row another host honours: its literal is held by the plan and read by
+        // nothing here.
+        (Lower::Metadata, _) if binding.kind == exact_plan::BindingKind::Style => {
+            Some(Binding::NoLayout)
+        }
         (Lower::Property(Field::Text), Value::Str(s)) => Some(Binding::Text(s)),
         // A literal of the column's kind, as the current engine's rule for a property
         // value takes it: a number is also a string, and an integer has no fraction.

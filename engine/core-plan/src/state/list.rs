@@ -534,7 +534,7 @@ impl List {
             edits.push(Placed::Delete(id));
             let nodes = generations::subtree(turn, id);
             dropped.extend_from_slice(&nodes);
-            retired.push((m.child, nodes));
+            retired.push(nodes);
             if let Child::Row(i) = m.child {
                 let key = &old.items[i].identity;
                 removed.push(format!("/0:{}:{key}", key.len()));
@@ -610,13 +610,7 @@ impl List {
             program.publish,
         )?;
         self.placed(turn, parent);
-        self.mounts.exchange(
-            &self.mounted,
-            &old.items,
-            &self.index.borrow(),
-            retired,
-            turn,
-        )?;
+        self.mounts.exchange(&self.mounted, retired, turn);
         Ok(Patch {
             index_turn: None,
             #[cfg(test)]

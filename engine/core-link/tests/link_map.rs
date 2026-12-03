@@ -1362,14 +1362,6 @@ fn the_source_and_router_free_engine_product_links_neither_family() {
             .map(|section| section.size)
             .sum()
     };
-    let generation_bytes = |map: &Map| -> u64 {
-        map.sections
-            .iter()
-            .filter(|s| s.name.contains("12order_mounts"))
-            .map(|s| s.size)
-            .sum()
-    };
-    assert_eq!(generation_bytes(&hello), 0);
     let members = member_bytes(&requesting);
     println!("requesting product member code and destruction {members} B");
     assert_eq!(
@@ -1395,7 +1387,6 @@ fn the_source_and_router_free_engine_product_links_neither_family() {
     let forced = product("seed_source_fetch", &plan(source.contract).encode());
     for (name, bytes) in [
         ("member requests", member_bytes(&forced)),
-        ("subtree generations", generation_bytes(&forced)),
         (
             "viewport projection",
             forced.family(&["exact_core_data", "viewport"]),

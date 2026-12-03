@@ -182,7 +182,7 @@ fn match_arms_and_keyed_rows_agree_on_public_generations() {
     let f = fixture(&source);
     let steps = ["remove", "add", "remove", "toggle"].map(Input::Press);
     compare(&f, &steps, strict::Seed::None).unwrap();
-    assert!(compare(&f, &steps, strict::Seed::OldGeneration).is_err());
+    assert!(compare(&f, &steps, strict::Seed::Renumbered).is_err());
     let simultaneous = ["swap", "swap", "swap"].map(Input::Press);
     compare(&f, &simultaneous, strict::Seed::None).unwrap();
     for seed in 1..=64 {
@@ -905,3 +905,7 @@ component App
 mod dependencies;
 #[path = "requests/generations.rs"]
 mod generations;
+#[path = "requests/handles.rs"]
+mod handles;
+#[path = "requests/identity.rs"]
+mod identity;

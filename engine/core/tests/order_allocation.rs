@@ -8,13 +8,15 @@ mod common;
 
 thread_local! {
     static REQUEST: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+    /// The least request a refusal of any size counts.
+    static LEAST: Cell<usize> = const { Cell::new(0) };
 }
 
 struct Allocator;
 
 fn denied(bytes: usize) -> bool {
     REQUEST.with(|request| match request.get() {
-        Some((size, left)) if size == 0 || size == bytes => {
+        Some((size, left)) if (size == 0 && bytes >= LEAST.get()) || size == bytes => {
             request.set(left.checked_sub(1).map(|n| (size, n)));
             left == 0
         }
@@ -48,6 +50,19 @@ fn refuse<T>(size: usize, at: usize, f: impl FnOnce() -> T) -> (T, bool) {
     REQUEST.set(Some((size, at)));
     let result = f();
     (result, REQUEST.replace(None).is_none())
+}
+
+/// The allocator refuses a reallocation to fewer bytes as it refuses any request, in
+/// every sweep of this file: the storage stays where it was, at its old size, which
+/// `GlobalAlloc::realloc` allows, and code that shrinks without asking is found.
+#[test]
+fn a_shrinking_reallocation_is_refused_as_any_request_is() {
+    let layout = Layout::from_size_align(1024, 8).unwrap();
+    let held = unsafe { ALLOCATOR.alloc(layout) };
+    assert!(!held.is_null());
+    let (moved, reached) = refuse(0, 0, || unsafe { ALLOCATOR.realloc(held, layout, 512) });
+    assert!(reached && moved.is_null(), "a shrink was granted uncounted");
+    unsafe { ALLOCATOR.dealloc(held, layout) };
 }
 
 #[test]
@@ -486,4 +501,107 @@ fn new_styles_survive_each_allocation_refusal() {
         assert!(refusals > least, "{name}: {refusals} allocations refused");
         println!("{name}: {refusals} allocations refused, each the turn's verdict");
     }
+}
+
+/// The rows of each of the two lists a turn releases.
+const RELEASED: u32 = 60;
+
+/// Two boxes under one, each holding `RELEASED` keyed rows, shown and acknowledged.
+fn two_lists() -> (exact_core::CoreSession, [SlotId; 2]) {
+    use exact_core::keyed::{RowBinding, RowSchema};
+    use exact_core::layout_seam::LayoutKind;
+    let mut s = exact_core::CoreSession::new(29);
+    s.set_layout_driver(Some(Box::new(Fixed::new())));
+    let lists = s
+        .turn(|t| {
+            let site = Default::default();
+            let root = Some(t.layout_node("", None, LayoutKind::Container, SPACE, site)?);
+            let mut lists = [root.unwrap(); 2];
+            for list in &mut lists {
+                let site = Default::default();
+                *list = t.layout_node("", root, LayoutKind::Container, SPACE, site)?;
+                let schema = RowSchema {
+                    desc: common::DESC,
+                    key_field: 0,
+                };
+                t.mount_collection(*list, schema, RowBinding::text(1))?;
+            }
+            Ok(lists)
+        })
+        .unwrap();
+    for list in lists {
+        let rows = (0..RELEASED).map(|i| common::insert(i, i)).collect();
+        common::apply(&mut s, list, rows);
+    }
+    common::settle(&mut s);
+    (s, lists)
+}
+
+/// The least request the sweep below refuses.
+const LARGE: usize = 256;
+
+/// The turn that removes every row of two lists, whose settling releases their
+/// generations. The first allocation of the turn, the list of the rows its receipt
+/// deletes, is refused in its place, and so is each allocation of `LARGE` bytes or more
+/// while the turn settles: every refusal is the turn's verdict and never the process's
+/// end, the rows stand as they stood, and the same turn then commits.
+///
+/// What the sweep leaves, each an allocation with no refusal: a turn's staging past its
+/// receipt's list, since a keyed collection's first write in a turn copies the node the
+/// held reader shares (`directory.rs`, `get_mut`); a request under `LARGE` while a turn
+/// settles, since a splice's spans are counted nodes made one at a time (`splices.rs`,
+/// `Rope::leaf`); and the settling of a turn that mounts rows, whose run of joined
+/// inserts grows without asking (`splices.rs`).
+#[test]
+fn a_turns_releases_survive_each_allocation_refusal() {
+    use exact_core::keyed::{KeyedEdit, KeyedReceipt};
+    let removal = |s: &exact_core::CoreSession, lists: [SlotId; 2]| -> [KeyedReceipt; 2] {
+        [lists[1], lists[0]].map(|list| {
+            let c = s.collection(list).unwrap();
+            let edits = c.iter().map(KeyedEdit::Delete).collect();
+            common::receipt(s, list, edits)
+        })
+    };
+    let refused = Err(CoreVerdict::Refused(RefusalCause::Fault(
+        CoreFault::AllocationRefused,
+    )));
+    // The receipt's own first allocation, before any row is touched.
+    let (mut s, lists) = two_lists();
+    let [a, _] = removal(&s, lists);
+    let (result, reached) = refuse(0, 0, || s.turn(|t| t.apply_keyed(a)));
+    assert!(reached, "the receipt asked for no storage");
+    assert_eq!(result, refused, "the list of deleted rows");
+    let mut refusals = 0;
+    for at in 0.. {
+        let (mut s, lists) = two_lists();
+        let epoch = s.reader().epoch();
+        let [a, b] = removal(&s, lists);
+        // The turn's writes are staged; every allocation after them is the settling's.
+        LEAST.set(LARGE);
+        let result = s.turn(|t| {
+            let staged = t.apply_keyed(a).and_then(|()| t.apply_keyed(b));
+            REQUEST.set(Some((0, at)));
+            staged
+        });
+        let reached = REQUEST.replace(None).is_none();
+        LEAST.set(0);
+        if !reached {
+            result.unwrap();
+            break;
+        }
+        assert_eq!(result, refused, "allocation {at}");
+        refusals += 1;
+        assert_eq!(s.reader().epoch(), epoch, "allocation {at}");
+        for list in lists {
+            let held = s.collection(list).unwrap().order().len() as u32;
+            assert_eq!(held, RELEASED, "allocation {at}");
+        }
+        assert!(s.take_revision().is_none());
+        let [a, b] = removal(&s, lists);
+        s.turn(|t| t.apply_keyed(a).and_then(|()| t.apply_keyed(b)))
+            .unwrap();
+        assert!(s.take_revision().is_some(), "allocation {at}");
+    }
+    assert!(refusals >= 2, "{refusals} allocations refused");
+    println!("release: {refusals} allocations refused, each the turn's verdict");
 }

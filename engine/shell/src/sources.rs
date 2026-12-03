@@ -236,7 +236,9 @@ impl Shell {
                     .args
                     .as_ref()
                     .is_none_or(|old| !exact_runner::runner::same_resource_arguments(old, &args));
-                let forced = resource.force || (!resource.gate && !row.gate.is_empty());
+                // A wake is a gate that was read closed and now opens. A gate first read
+                // open has slept through nothing, and its request is not forced.
+                let forced = resource.force || (resource.slept && !resource.gate);
                 if changed || forced {
                     if let Some(t) = state.resources[i].ticket.take() {
                         state.issued.get_mut(&t).unwrap().1 = Verdict::Cancelled;

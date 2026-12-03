@@ -119,7 +119,11 @@ fn run_schedule<E: Engine + Deadlines>(
     let mut right = current();
     let mut left = against_core.then(|| {
         let engine = CoreEngine::new(&fixture.plan, 7, host).unwrap();
-        Carrier::new(Host::new(engine, &fixture.plan), Calls::take_calls)
+        let mut host = Host::new(engine, &fixture.plan);
+        if seed == strict::Seed::Renumbered {
+            host.identities.seed = scene::Seed::Renumbered;
+        }
+        Carrier::new(host, Calls::take_calls)
     });
     let mut run = Run::default();
     let mut controller = Vec::new();

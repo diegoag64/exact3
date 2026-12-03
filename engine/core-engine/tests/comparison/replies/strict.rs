@@ -10,9 +10,13 @@ pub(super) enum Seed {
     DropCancellation,
     ExchangeReplies,
     ChangeFailure,
-    OldGeneration,
+    /// The core's host reads a node the core keeps at the next generation
+    /// (`scene::Seed::Renumbered`).
+    Renumbered,
     WiderViewport,
     WrongUrl,
+    /// Each request the core releases is read with the other `forced` flag.
+    Forced,
     MoveFrame,
     /// The core's first measured text with a height stands two units taller.
     TallerText,
@@ -68,8 +72,19 @@ impl Seeding {
     pub(super) fn receipt(&mut self, mut receipt: Receipt) -> Receipt {
         self.receipts += 1;
         match self.seed {
-            Seed::None | Seed::ExchangeReplies | Seed::ChangeFailure | Seed::WiderViewport => {}
+            Seed::None
+            | Seed::ExchangeReplies
+            | Seed::ChangeFailure
+            | Seed::WiderViewport
+            | Seed::Renumbered => {}
             Seed::WrongUrl => receipt.url.push_str("/changed"),
+            Seed::Forced => {
+                for release in &mut receipt.releases {
+                    if let Release::Http(work) = release {
+                        work.forced = !work.forced;
+                    }
+                }
+            }
             Seed::MoveFrame => {
                 if receipt.scene.published && !self.done {
                     let scene = &mut receipt.scene.scene;
@@ -81,14 +96,6 @@ impl Seeding {
                         *x = (x.as_f64().unwrap() + 1.).into();
                         self.done = true;
                     }
-                }
-            }
-            Seed::OldGeneration => {
-                let properties = &mut receipt.scene.scene.properties;
-                if let Some((_, generation)) = properties.iter_mut().find(|((_, field), value)| {
-                    field == "generation" && value.as_u64().is_some_and(|n| n > 1)
-                }) {
-                    *generation = (generation.as_u64().unwrap() - 1).into();
                 }
             }
             Seed::SecondBody => {
@@ -240,7 +247,14 @@ fn each_comparison_seed_differs_at_its_own_property() {
     use Input::{Press, Reply};
     let fixtures = plans::fixtures();
     let find = |name: &str| fixtures.iter().find(|f| f.name == name).unwrap();
-    let cases: [(&str, &str, Vec<Input>, Seed, &str); 4] = [
+    let cases: [(&str, &str, Vec<Input>, Seed, &str); 5] = [
+        (
+            "state-arguments",
+            "forced-at-open",
+            vec![],
+            Seed::Forced,
+            "released work 0 forced: core true, interim false",
+        ),
         (
             "post/parallel/keep",
             "two-bodies",
@@ -285,6 +299,56 @@ fn each_comparison_seed_differs_at_its_own_property() {
         assert!(detail.contains(expected), "{seed:?}: {detail}");
         println!("seed {seed:?}: {detail}");
     }
+}
+
+/// Whether a request is forced is compared on every request either engine releases
+/// (`compare_releases`). Each plan of the reply matrix runs each of its schedules twice:
+/// as it is, where no request differs in the flag, and with the core's requests read with
+/// the other flag, where each of them does. A plan that declares an HTTP request releases
+/// one in some schedule, and no other plan has a flag to read.
+#[test]
+#[ignore = "runs the generated reply schedules in the hourly suite"]
+fn a_request_read_with_the_other_forced_flag_differs_on_every_plan_that_issues_one() {
+    let mut fixtures = plans::fixtures();
+    fixtures.extend(plans::catalogue());
+    let (mut plans, mut schedules, mut requests) = (0, 0, 0);
+    for fixture in &fixtures {
+        let mut read = 0;
+        for (label, steps) in extra_schedules(fixture) {
+            let flags = |seed| match run_named(fixture, label, &steps, true, seed) {
+                Ran::Class(_, detail) => {
+                    Some(detail.unwrap_or_default().matches(" forced: core ").count())
+                }
+                Ran::Refused(_) => None,
+                Ran::Summary(_) => unreachable!(),
+            };
+            let Some(unseeded) = flags(Seed::None) else {
+                break;
+            };
+            assert_eq!(
+                unseeded, 0,
+                "{} {label}: a request differs in the flag",
+                fixture.name
+            );
+            let seeded = flags(Seed::Forced).unwrap();
+            schedules += usize::from(seeded > 0);
+            read += seeded;
+        }
+        assert_eq!(
+            read > 0,
+            !fixture.kind.calls()
+                && !fixture.plan.fetches.is_empty()
+                && exact_core_link::admit(&fixture.plan)
+                    .unwrap()
+                    .missing
+                    .is_empty(),
+            "{}: {read} requests read with the other flag",
+            fixture.name
+        );
+        plans += usize::from(read > 0);
+        requests += read;
+    }
+    println!("forced flag: {plans} plans, {schedules} schedules, {requests} requests");
 }
 
 /// A host that cannot apply a revision refuses it and is sent the whole scene in its
