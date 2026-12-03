@@ -1726,13 +1726,17 @@ dependencies = [
 name = "exact-js-hermes"
 version = "0.1.0"
 dependencies = [
+ "contract",
  "exact-data",
  "exact-engine-api",
  "exact-hermes-sys",
  "exact-js-api",
  "exact-js-prelude",
+ "exact-js-ts-build",
  "exact-js-value",
  "exact-plan",
+ "serde_json",
+ "tempfile",
  "url",
 ]
 
@@ -1847,7 +1851,6 @@ version = "0.1.0"
 dependencies = [
  "contract",
  "exact-js-admit",
- "exact-js-api",
  "exact-js-prelude",
  "exact-js-syntax",
  "exact-plan",

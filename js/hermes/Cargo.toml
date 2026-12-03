@@ -13,4 +13,10 @@ exact-js-api = { path = "../api" }
 exact-js-prelude = { path = "../prelude" }
 exact-js-value = { path = "../value" }
 exact-plan = { path = "../../plan" }
+serde_json = "1"
+tempfile = "3"
 url = "2.5"
+
+[dev-dependencies]
+contract = { path = "../../contract/cli" }
+exact-js-ts-build = { path = "../ts-build" }

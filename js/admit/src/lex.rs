@@ -43,6 +43,21 @@ pub(crate) struct Tok {
     pub(crate) end: usize,
 }
 
+pub(crate) fn is_member_op(kind: &TokKind) -> bool {
+    matches!(kind, TokKind::Dot | TokKind::OptDot)
+}
+
+pub(crate) fn import_meta_at(tokens: &[Tok], i: usize) -> bool {
+    use TokKind::{Dot, Ident, Other};
+    if i > 0 && (is_member_op(&tokens[i - 1].kind) || tokens[i - 1].kind == Other('#')) {
+        return false;
+    }
+    matches!(&tokens[i..], [first, dot, last, ..]
+        if matches!(&first.kind, Ident(name) if name == "import")
+            && dot.kind == Dot
+            && matches!(&last.kind, Ident(name) if name == "meta"))
+}
+
 /// Returns byte length of a JS LineTerminator at `bytes[i..]` (`\n`, `\r\n`, `\r`,
 /// U+2028 LINE SEPARATOR, or U+2029 PARAGRAPH SEPARATOR).
 fn line_terminator_len(bytes: &[u8], i: usize) -> Option<usize> {

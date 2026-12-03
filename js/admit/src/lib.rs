@@ -6,7 +6,7 @@
 #![forbid(unsafe_code)]
 
 mod lex;
-use lex::{tokenize, Tok, TokKind};
+use lex::{import_meta_at, is_member_op, tokenize, Tok, TokKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModuleOrigin {
@@ -170,10 +170,6 @@ fn is_forbidden_builtin_specifier(spec: &str) -> bool {
                 | "diagnostics_channel"
                 | "timers/promises"
         )
-}
-
-fn is_member_op(kind: &TokKind) -> bool {
-    matches!(kind, TokKind::Dot | TokKind::OptDot)
 }
 
 fn is_continuation(kind: &TokKind) -> bool {
@@ -981,20 +977,28 @@ pub fn admit_source(
             i += 1;
             continue;
         }
-        if matches!(&tok.kind, TokKind::Ident(id) if id == "import")
+        let import_refusal = if import_meta_at(&tokens, i) {
+            let reason = "App logic has no module URL. Pass the URL as an argument or use an explicit configured URL.";
+            Some(("import.meta", i + 2, reason))
+        } else if matches!(&tok.kind, TokKind::Ident(id) if id == "import")
             && matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::LParen))
         {
+            Some(("import(...)", i + 1, "dynamic import() is build-refused"))
+        } else {
+            None
+        };
+        if let Some((symbol, last, reason)) = import_refusal {
             report.findings.push(Finding {
-                symbol: "import(...)".into(),
+                symbol: symbol.into(),
                 line: tok.line,
                 byte_start: tok.start,
-                byte_end: tokens[i + 1].end,
+                byte_end: tokens[last].end,
                 in_function: in_fn,
                 shorthand_key: false,
                 disposition: Disposition::Refused,
-                reason: "dynamic import() is build-refused",
+                reason,
             });
-            i += 2;
+            i = last + 1;
             continue;
         }
         // `with (...)` creates dynamic object environments and is forbidden in ES modules.

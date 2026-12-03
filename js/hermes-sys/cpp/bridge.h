@@ -19,6 +19,7 @@ enum ExactHermesStatus {
   EXACT_HERMES_UNSETTLED_PROMISE = 4,
   EXACT_HERMES_UNKNOWN_EXPORT = 5,
   EXACT_HERMES_INTERNAL_ERROR = 6,
+  EXACT_HERMES_UNKNOWN_POST_EXPORT = 7,
 };
 
 // Direct binary value wire tags shared between Rust and C++ (no JSON double-serialization).
@@ -103,7 +104,9 @@ ExactHermesRt* exact_hermes_create(
     char* err_buf,
     size_t err_cap);
 
-void exact_hermes_destroy(ExactHermesRt* rt);
+bool exact_hermes_destroy(ExactHermesRt* rt);
+
+bool exact_hermes_bytecode_sanity_check(const uint8_t* hbc, size_t len);
 
 // Thread-safe runaway watchdog interrupt.
 void exact_hermes_trigger_timeout(ExactHermesRt* rt);

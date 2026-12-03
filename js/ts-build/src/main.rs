@@ -33,8 +33,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         dep_root: request.dep_root.as_deref(),
         grants: Default::default(),
         mode,
-    })
-    .map(|built| [built.bundle_mjs, built.manifest_json]);
+    });
+    let result = result
+        .as_ref()
+        .map(|built| [&*built.bundle_mjs, built.manifest_json.as_str()]);
     serde_json::to_writer(io::stdout().lock(), &result)?;
     Ok(())
 }

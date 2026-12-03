@@ -22,7 +22,6 @@ tempfile = "3"
 [dev-dependencies]
 contract = { path = "../../contract/cli" }
 exact-plan = { path = "../../plan" }
-exact-js-api = { path = "../api" }
 
 [[bin]]
 name = "exact-ts-build"

@@ -21,6 +21,7 @@ pub const EXACT_HERMES_TIMEOUT: i32 = 2;
 pub const EXACT_HERMES_JS_ERROR: i32 = 3;
 pub const EXACT_HERMES_UNSETTLED_PROMISE: i32 = 4;
 pub const EXACT_HERMES_UNKNOWN_EXPORT: i32 = 5;
+pub const EXACT_HERMES_UNKNOWN_POST_EXPORT: i32 = 7;
 pub const EXACT_HERMES_INTERNAL_ERROR: i32 = 6;
 
 /// Direct binary wire tags shared across the Rust <-> C++ JSI boundary.
@@ -129,7 +130,9 @@ unsafe extern "C" {
         err_cap: usize,
     ) -> *mut ExactHermesRt;
 
-    pub fn exact_hermes_destroy(rt: *mut ExactHermesRt);
+    pub fn exact_hermes_destroy(rt: *mut ExactHermesRt) -> bool;
+
+    pub fn exact_hermes_bytecode_sanity_check(hbc: *const u8, len: usize) -> bool;
 
     pub fn exact_hermes_trigger_timeout(rt: *mut ExactHermesRt);
 
@@ -217,6 +220,6 @@ mod tests {
             )
         };
         assert!(!rt.is_null(), "Thin Hermes runtime creation failed");
-        unsafe { exact_hermes_destroy(rt) };
+        assert!(unsafe { exact_hermes_destroy(rt) });
     }
 }

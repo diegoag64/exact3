@@ -11,6 +11,7 @@ fn guarded_probes_safe_math_and_granted_e14_globals_admitted_across_origins() {
         export const hasFetch = typeof globalThis.fetch === "function";
         export const safeMath = Math.floor(10 / 2) + Math.max(1, 2) + .5;
         export const objKey = { window: 1, document: 2, with: 3 };
+        export const member = ({ import: { meta: "import.meta" } }).import.meta;
         export const tern = (ok, item) => [ok ? [item] : [], ok ? "constructor" : ""];
         export const arrAndDestruct = (xs, i) => {
             if (!xs) { return []; }
@@ -246,6 +247,10 @@ fn seeded_residual_dynamic_regex_terminator_escape_probe_and_constructor_bypasse
         (
             "dynamic import",
             "export async function f() { return import('node:fs'); }",
+        ),
+        (
+            "import.meta",
+            "export const here = () => import /* comment */ . meta.url;",
         ),
         (
             "static vm import",

@@ -16,17 +16,23 @@
 
 mod host;
 mod lower;
+mod watchdog;
 mod wire;
 
+#[cfg(test)]
+mod tests;
+
 use crate::host::{CallHostState, SessionCrypto};
-use crate::lower::{compile_script_to_hbc, wrap_module_for_hermes};
+pub use crate::lower::BundleInput;
+use crate::lower::{compile_script_to_hbc, missing_export_range, validate_hbc};
+use crate::watchdog::Watchdog;
 use crate::wire::{decode_value, encode_args};
 use exact_hermes_sys::{
     exact_hermes_call_export, exact_hermes_call_with_detached_buffer, exact_hermes_create,
     exact_hermes_destroy, exact_hermes_eval_hbc, exact_hermes_push_carrier_buffers,
-    exact_hermes_run_prelude, exact_hermes_trigger_timeout, ExactBytesOut, ExactHermesRt,
-    EXACT_HERMES_JS_ERROR, EXACT_HERMES_OK, EXACT_HERMES_OOM, EXACT_HERMES_TIMEOUT,
-    EXACT_HERMES_UNKNOWN_EXPORT, EXACT_HERMES_UNSETTLED_PROMISE,
+    exact_hermes_run_prelude, ExactBytesOut, ExactHermesRt, EXACT_HERMES_JS_ERROR, EXACT_HERMES_OK,
+    EXACT_HERMES_OOM, EXACT_HERMES_TIMEOUT, EXACT_HERMES_UNKNOWN_EXPORT,
+    EXACT_HERMES_UNKNOWN_POST_EXPORT, EXACT_HERMES_UNSETTLED_PROMISE,
 };
 use exact_js_api::{
     BytecodeFormat, CallOutcome, CallSignature, CompiledModule, EngineConfig, JsEngine,
@@ -35,83 +41,44 @@ use exact_js_api::{
 pub use exact_js_prelude::check_forbidden_globals;
 use exact_js_prelude::V1_PRELUDE_JS;
 use exact_plan::Value;
+use std::cell::Cell;
 use std::ffi::{c_char, CStr, CString};
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, Condvar, Mutex,
-};
-use std::time::Duration;
+use std::ops::Range;
 
-struct RtPtr(*mut ExactHermesRt);
-unsafe impl Send for RtPtr {}
+struct ScopedRt<'a>(*mut ExactHermesRt, &'a Cell<usize>);
 
-struct Watchdog {
-    done: Arc<(Mutex<bool>, Condvar)>,
-    timed_out: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Watchdog {
-    fn start(rt: *mut ExactHermesRt, timeout_ms: u64) -> Self {
-        let done = Arc::new((Mutex::new(false), Condvar::new()));
-        let timed_out = Arc::new(AtomicBool::new(false));
-        let handle = if timeout_ms == 0 {
-            None
-        } else {
-            let done_c = Arc::clone(&done);
-            let timed_out_c = Arc::clone(&timed_out);
-            let ptr = RtPtr(rt);
-            Some(std::thread::spawn(move || {
-                let ptr = ptr;
-                let (lock, cv) = &*done_c;
-                let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                if *guard {
-                    return;
-                }
-                let (guard, res) = cv
-                    .wait_timeout(guard, Duration::from_millis(timeout_ms))
-                    .unwrap_or_else(|e| e.into_inner());
-                if !*guard && res.timed_out() {
-                    timed_out_c.store(true, Ordering::Release);
-                    unsafe { exact_hermes_trigger_timeout(ptr.0) };
-                }
-            }))
+impl<'a> ScopedRt<'a> {
+    fn new(
+        config: &EngineConfig,
+        host: &'a mut CallHostState<'_>,
+        detach: bool,
+        live_vms: &'a Cell<usize>,
+    ) -> Result<Self, RuntimeFault> {
+        let mut err_buf = [0 as c_char; 512];
+        let rt = unsafe {
+            exact_hermes_create(
+                config.memory_limit_bytes,
+                config.disable_eval,
+                detach,
+                host.callbacks(),
+                err_buf.as_mut_ptr(),
+                err_buf.len(),
+            )
         };
-        Self {
-            done,
-            timed_out,
-            handle,
+        if rt.is_null() {
+            return Err(RuntimeFault::RuntimeError {
+                detail: c_err_string(&err_buf),
+            });
         }
-    }
-
-    fn finish(mut self) -> bool {
-        let (lock, cv) = &*self.done;
-        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
-        cv.notify_one();
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
-        self.timed_out.load(Ordering::Acquire)
+        live_vms.set(live_vms.get() + 1);
+        Ok(Self(rt, live_vms))
     }
 }
 
-impl Drop for Watchdog {
+impl Drop for ScopedRt<'_> {
     fn drop(&mut self) {
-        let (lock, cv) = &*self.done;
-        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
-        cv.notify_one();
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
-    }
-}
-
-struct ScopedRt(*mut ExactHermesRt);
-
-impl Drop for ScopedRt {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe { exact_hermes_destroy(self.0) };
+        if unsafe { exact_hermes_destroy(self.0) } {
+            self.1.set(self.1.get() - 1);
         }
     }
 }
@@ -128,17 +95,59 @@ pub struct HermesEngine {
     prelude_hbc: Vec<u8>,
     crypto: SessionCrypto,
     retired: Option<String>,
+    watchdog: Watchdog,
+    #[cfg(debug_assertions)]
+    watchdog_starts: Cell<usize>,
+    live_vms: Cell<usize>,
 }
 
 impl HermesEngine {
     pub fn new(config: EngineConfig) -> Result<Self, RuntimeFault> {
         let prelude_hbc = compile_script_to_hbc("exact:v1-prelude.js", V1_PRELUDE_JS)?;
+        #[cfg(debug_assertions)]
+        let watchdog_starts = Cell::new(0);
+        let watchdog = Watchdog::new(
+            config.runaway_timeout_ms,
+            #[cfg(debug_assertions)]
+            &watchdog_starts,
+        )?;
         Ok(Self {
             crypto: SessionCrypto::new(config.agent_seed),
             config,
             prelude_hbc,
             retired: None,
+            watchdog,
+            #[cfg(debug_assertions)]
+            watchdog_starts,
+            live_vms: Cell::new(0),
         })
+    }
+
+    /// Compile the verified bundle and the byte range reported by its build.
+    pub fn compile_bundle(
+        &self,
+        module_name: &str,
+        input: &BundleInput<'_>,
+        range: Option<Range<usize>>,
+    ) -> Result<CompiledModule, RuntimeFault> {
+        let wrapped = input.wrap(range)?;
+        let bytes = compile_script_to_hbc(module_name, &wrapped)?;
+        Ok(CompiledModule {
+            name: module_name.to_string(),
+            format: BytecodeFormat::Hermes,
+            bytes,
+        })
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn watchdog_thread_starts(&self) -> usize {
+        self.watchdog_starts.get()
+    }
+
+    /// Arming time and time of the native watchdog signal for the last call.
+    #[cfg(debug_assertions)]
+    pub fn last_watchdog_signal(&self) -> Option<(std::time::Instant, std::time::Instant)> {
+        self.watchdog.last_signal
     }
 
     /// Execute `export` with a borrowed external `ArrayBuffer` that is deterministically
@@ -151,7 +160,7 @@ impl HermesEngine {
         post_export: Option<&str>,
         payload: &[u8],
     ) -> Result<Value, RuntimeFault> {
-        self.ensure_ready(module)?;
+        self.ensure_ready(module.format, &module.bytes)?;
         let config = self.config.clone();
         let prelude_hbc = &self.prelude_hbc;
         let mut host = CallHostState {
@@ -159,34 +168,18 @@ impl HermesEngine {
             entropy_draws: 0,
             console_lines: Vec::new(),
         };
-        let mut err_buf = [0 as c_char; 512];
-        let rt_ptr = unsafe {
-            exact_hermes_create(
-                config.memory_limit_bytes,
-                config.disable_eval,
-                true,
-                host.callbacks(),
-                err_buf.as_mut_ptr(),
-                err_buf.len(),
+        let rt = ScopedRt::new(&config, &mut host, true, &self.live_vms)?;
+        let (res, timed_out) = self.watchdog.guard(&rt, config.runaway_timeout_ms, || {
+            run_detached_inner(
+                &config,
+                prelude_hbc,
+                rt.0,
+                module,
+                export,
+                post_export,
+                payload,
             )
-        };
-        if rt_ptr.is_null() {
-            return Err(RuntimeFault::RuntimeError {
-                detail: c_err_string(&err_buf),
-            });
-        }
-        let rt = ScopedRt(rt_ptr);
-        let wd = Watchdog::start(rt.0, config.runaway_timeout_ms);
-        let res = run_detached_inner(
-            &config,
-            prelude_hbc,
-            rt.0,
-            module,
-            export,
-            post_export,
-            payload,
-        );
-        let timed_out = wd.finish();
+        })?;
         drop(rt);
         drop(host);
         self.finalize_result(res, timed_out)
@@ -210,23 +203,8 @@ impl HermesEngine {
             entropy_draws: 0,
             console_lines: Vec::new(),
         };
+        let rt = ScopedRt::new(&config, &mut host, false, &self.live_vms)?;
         let mut err_buf = [0 as c_char; 512];
-        let rt_ptr = unsafe {
-            exact_hermes_create(
-                config.memory_limit_bytes,
-                config.disable_eval,
-                false,
-                host.callbacks(),
-                err_buf.as_mut_ptr(),
-                err_buf.len(),
-            )
-        };
-        if rt_ptr.is_null() {
-            return Err(RuntimeFault::RuntimeError {
-                detail: c_err_string(&err_buf),
-            });
-        }
-        let rt = ScopedRt(rt_ptr);
         let rc = unsafe {
             exact_hermes_push_carrier_buffers(
                 rt.0,
@@ -242,18 +220,18 @@ impl HermesEngine {
         self.finalize_result(res, false)
     }
 
-    fn ensure_ready(&self, module: &CompiledModule) -> Result<(), RuntimeFault> {
+    fn ensure_ready(&self, format: BytecodeFormat, bytes: &[u8]) -> Result<(), RuntimeFault> {
         if let Some(prior) = &self.retired {
             return Err(RuntimeFault::EngineRetired {
                 prior_fault: prior.clone(),
             });
         }
-        if module.format != BytecodeFormat::Hermes {
+        if format != BytecodeFormat::Hermes {
             return Err(RuntimeFault::InvalidBytecode {
-                detail: format!("expected Hermes bytecode, got {:?}", module.format),
+                detail: format!("expected Hermes bytecode, got {format:?}"),
             });
         }
-        Ok(())
+        validate_hbc(bytes)
     }
 
     fn finalize_result<T>(
@@ -340,6 +318,10 @@ fn run_detached_inner(
             err_buf.len(),
         )
     };
+    let (rc, export) = match (rc, post_export) {
+        (EXACT_HERMES_UNKNOWN_POST_EXPORT, Some(post)) => (EXACT_HERMES_UNKNOWN_EXPORT, post),
+        _ => (rc, export),
+    };
     map_status(config, rc, export, &err_buf)?;
     decode_value(out.as_slice(), None).map_err(|detail| RuntimeFault::RuntimeError { detail })
 }
@@ -362,14 +344,7 @@ fn map_status(
             detail: c_err_string(err_buf),
         }),
         EXACT_HERMES_UNKNOWN_EXPORT => Err(RuntimeFault::UnknownExport {
-            name: {
-                let s = c_err_string(err_buf);
-                if s.is_empty() {
-                    export.to_string()
-                } else {
-                    s
-                }
-            },
+            name: export.to_string(),
         }),
         EXACT_HERMES_JS_ERROR => Err(RuntimeFault::RuntimeError {
             detail: c_err_string(err_buf),
@@ -391,17 +366,10 @@ impl JsEngine for HermesEngine {
 
     fn compile_module(
         &self,
-        module_name: &str,
-        source: &str,
+        _module_name: &str,
+        _source: &str,
     ) -> Result<CompiledModule, RuntimeFault> {
-        check_forbidden_globals(source)?;
-        let wrapped = wrap_module_for_hermes(source);
-        let bytes = compile_script_to_hbc(module_name, &wrapped)?;
-        Ok(CompiledModule {
-            name: module_name.to_string(),
-            format: BytecodeFormat::Hermes,
-            bytes,
-        })
+        Err(missing_export_range())
     }
 
     fn call_stateless(
@@ -411,7 +379,7 @@ impl JsEngine for HermesEngine {
         args: &[Value],
         signature: Option<&CallSignature>,
     ) -> Result<CallOutcome, RuntimeFault> {
-        self.ensure_ready(module)?;
+        self.ensure_ready(module.format, &module.bytes)?;
         let arg_shapes = signature.map(|s| s.args.as_slice());
         let args_wire = encode_args(args, arg_shapes)
             .map_err(|detail| RuntimeFault::BadArguments { detail })?;
@@ -423,26 +391,8 @@ impl JsEngine for HermesEngine {
             entropy_draws: 0,
             console_lines: Vec::new(),
         };
-        let mut err_buf = [0 as c_char; 512];
-        let rt_ptr = unsafe {
-            exact_hermes_create(
-                config.memory_limit_bytes,
-                config.disable_eval,
-                false,
-                host.callbacks(),
-                err_buf.as_mut_ptr(),
-                err_buf.len(),
-            )
-        };
-        if rt_ptr.is_null() {
-            return Err(RuntimeFault::RuntimeError {
-                detail: c_err_string(&err_buf),
-            });
-        }
-        let rt = ScopedRt(rt_ptr);
-        let wd = Watchdog::start(rt.0, config.runaway_timeout_ms);
-
-        let call_res = (|| -> Result<Vec<u8>, RuntimeFault> {
+        let rt = ScopedRt::new(&config, &mut host, false, &self.live_vms)?;
+        let (call_res, timed_out) = self.watchdog.guard(&rt, config.runaway_timeout_ms, || {
             run_prelude_and_module(&config, prelude_hbc, rt.0, module)?;
             let mut out = ExactBytesOut::default();
             let mut err_buf = [0 as c_char; 512];
@@ -463,9 +413,7 @@ impl JsEngine for HermesEngine {
             let val = decode_value(out.as_slice(), ret_shape)
                 .map_err(|detail| RuntimeFault::RuntimeError { detail })?;
             Ok(val.to_bytes())
-        })();
-
-        let timed_out = wd.finish();
+        })?;
         drop(rt);
         let entropy_draws = host.entropy_draws;
         let console_lines = host.console_lines;
@@ -483,8 +431,6 @@ impl JsEngine for HermesEngine {
     }
 
     fn live_vm_count(&self) -> usize {
-        // v1 stateless Thin Hermes creates and destroys its isolated HermesRuntime per call,
-        // retaining 0 idle or dead VM instances between calls (W10: 0 retained dead VMs).
-        0
+        self.live_vms.get()
     }
 }

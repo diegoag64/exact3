@@ -3,7 +3,7 @@
 
 use exact_engine_api::{Call, CallFailure, CallFailureKind, Reply};
 use exact_js_api::{CallSignature, EngineConfig, JsEngine, RuntimeFault, StatelessDispatcher};
-use exact_js_hermes::{check_forbidden_globals, HermesEngine};
+use exact_js_hermes::{check_forbidden_globals, BundleInput, HermesEngine};
 use exact_js_value::Shape;
 use exact_plan::Value;
 use std::collections::BTreeMap;
@@ -14,6 +14,25 @@ fn test_config() -> EngineConfig {
         runaway_timeout_ms: 2_000,
         ..EngineConfig::default()
     }
+}
+
+fn compile_fixture(
+    engine: &HermesEngine,
+    name: &str,
+    body: &str,
+    exports: &[&str],
+) -> Result<exact_js_api::CompiledModule, RuntimeFault> {
+    let source = format!("{body}\nexport {{ {} }};", exports.join(", "));
+    let range = body.len() + 1..source.len();
+    let bindings: Vec<_> = exports
+        .iter()
+        .map(|name| (name.to_string(), name.to_string()))
+        .collect();
+    engine.compile_bundle(
+        name,
+        &BundleInput::admit(&source, range.clone(), &bindings)?,
+        Some(range),
+    )
 }
 
 fn call_value(
@@ -33,30 +52,31 @@ fn call_value(
 #[test]
 fn seeded_cross_call_module_state_is_isolated() {
     let mut engine = HermesEngine::new(test_config()).unwrap();
-    let module = engine
-        .compile_module(
-            "stateful_seed.ts",
-            r#"
+    let module = compile_fixture(
+        &engine,
+        "stateful_seed.ts",
+        r#"
             let letCount = 0;
-            export const incLet = () => ++letCount;
+            const incLet = () => ++letCount;
 
             const stateObj = { n: 0 };
-            export const incConstObj = () => ++stateObj.n;
+            const incConstObj = () => ++stateObj.n;
 
             const cache = new Map();
-            export const incConstMap = () => {
+            const incConstMap = () => {
                 const next = (cache.get("k") || 0) + 1;
                 cache.set("k", next);
                 return next;
             };
 
-            export const incClosure = (() => {
+            const incClosure = (() => {
                 let captured = 0;
                 return () => ++captured;
             })();
             "#,
-        )
-        .unwrap();
+        &["incLet", "incConstObj", "incConstMap", "incClosure"],
+    )
+    .unwrap();
 
     for export in ["incLet", "incConstObj", "incConstMap", "incClosure"] {
         assert_eq!(
@@ -75,16 +95,17 @@ fn seeded_cross_call_module_state_is_isolated() {
 #[test]
 fn seeded_global_this_is_extensible_within_call_and_discarded_across_calls() {
     let mut engine = HermesEngine::new(test_config()).unwrap();
-    let module = engine
-        .compile_module(
-            "zod_registry.ts",
-            r#"
+    let module = compile_fixture(
+        &engine,
+        "zod_registry.ts",
+        r#"
             globalThis.__zod_globalRegistry = globalThis.__zod_globalRegistry ?? { count: 0 };
             globalThis.__zod_globalRegistry.count += 1;
-            export const count = () => globalThis.__zod_globalRegistry.count;
+            const count = () => globalThis.__zod_globalRegistry.count;
             "#,
-        )
-        .unwrap();
+        &["count"],
+    )
+    .unwrap();
 
     assert_eq!(
         call_value(&mut engine, &module, "count", &[]),
@@ -99,32 +120,38 @@ fn seeded_global_this_is_extensible_within_call_and_discarded_across_calls() {
 #[test]
 fn seeded_frozen_prototypes_allow_error_subclass_and_refuse_prototype_mutation() {
     let mut engine = HermesEngine::new(test_config()).unwrap();
-    let module = engine
-        .compile_module(
-            "prototypes.ts",
-            r#"
+    let module = compile_fixture(
+        &engine,
+        "prototypes.ts",
+        r#"
             class CustomError extends Error {
                 constructor(msg) {
                     super(msg);
                     this.name = "CustomError";
                 }
             }
-            export const subclassOk = () => {
+            const subclassOk = () => {
                 const e = new CustomError("boom");
                 return `${e.name}:${e.message}`;
             };
-            export const mutateObjectProto = () => {
+            const mutateObjectProto = () => {
                 Object.prototype.polluted = 123;
                 return Object.prototype.polluted;
             };
-            export const mutateErrorProtoName = () => {
+            const mutateErrorProtoName = () => {
                 Error.prototype.name = "Tampered";
                 return Error.prototype.name;
             };
-            export const readPolluted = () => typeof ({}).polluted;
+            const readPolluted = () => typeof ({}).polluted;
             "#,
-        )
-        .unwrap();
+        &[
+            "subclassOk",
+            "mutateObjectProto",
+            "mutateErrorProtoName",
+            "readPolluted",
+        ],
+    )
+    .unwrap();
 
     assert_eq!(
         call_value(&mut engine, &module, "subclassOk", &[]),
@@ -147,22 +174,23 @@ fn seeded_frozen_prototypes_allow_error_subclass_and_refuse_prototype_mutation()
 #[test]
 fn seeded_microtasks_drain_and_unsettled_promise_is_refused() {
     let mut engine = HermesEngine::new(test_config()).unwrap();
-    let module = engine
-        .compile_module(
-            "async_cases.ts",
-            r#"
-            export const resolved = () => new Promise((resolve) => {
+    let module = compile_fixture(
+        &engine,
+        "async_cases.ts",
+        r#"
+            const resolved = () => new Promise((resolve) => {
                 let x = 1;
                 queueMicrotask(() => {
                     x += 41;
                     resolve(x);
                 });
             });
-            export const unsettled = () => new Promise(() => {});
-            export const rejected = () => Promise.reject(new Error("rejected-boom"));
+            const unsettled = () => new Promise(() => {});
+            const rejected = () => Promise.reject(new Error("rejected-boom"));
             "#,
-        )
-        .unwrap();
+        &["resolved", "unsettled", "rejected"],
+    )
+    .unwrap();
 
     assert_eq!(
         call_value(&mut engine, &module, "resolved", &[]),
@@ -182,19 +210,20 @@ fn seeded_microtasks_drain_and_unsettled_promise_is_refused() {
 fn seeded_oom_js_objects_16mib_retires_vm_and_host_survives() {
     let cfg = test_config();
     let mut engine = HermesEngine::new(cfg.clone()).unwrap();
-    let module = engine
-        .compile_module(
-            "oom_objects.ts",
-            r#"
-            export const blowup = () => {
+    let module = compile_fixture(
+        &engine,
+        "oom_objects.ts",
+        r#"
+            const blowup = () => {
                 const a = [];
                 for (let i = 0; i < 2000000; i++) a.push({ i, s: "payload-0123456789abcdef" });
                 return a.length;
             };
-            export const healthy = () => "alive";
+            const healthy = () => "alive";
             "#,
-        )
-        .unwrap();
+        &["blowup", "healthy"],
+    )
+    .unwrap();
 
     let err = engine
         .call_stateless(&module, "blowup", &[], None)
@@ -220,11 +249,11 @@ fn seeded_oom_js_objects_16mib_retires_vm_and_host_survives() {
 #[test]
 fn seeded_oom_uint8array_16mib_is_contained_by_native_allocator() {
     let mut engine = HermesEngine::new(test_config()).unwrap();
-    let module = engine
-        .compile_module(
-            "oom_buffers.ts",
-            r#"
-            export const blowupBuffers = () => {
+    let module = compile_fixture(
+        &engine,
+        "oom_buffers.ts",
+        r#"
+            const blowupBuffers = () => {
                 try {
                     const chunks = [];
                     for (let i = 0; i < 64; i++) {
@@ -238,8 +267,9 @@ fn seeded_oom_uint8array_16mib_is_contained_by_native_allocator() {
                 }
             };
             "#,
-        )
-        .unwrap();
+        &["blowupBuffers"],
+    )
+    .unwrap();
 
     let err = engine
         .call_stateless(&module, "blowupBuffers", &[], None)
@@ -266,16 +296,17 @@ fn seeded_carrier_supplied_external_arraybuffers_respect_16mib_cap() {
 #[test]
 fn seeded_spoofed_oom_exceptions_are_not_misclassified_as_oom() {
     let mut engine = HermesEngine::new(test_config()).unwrap();
-    let module = engine
-        .compile_module(
-            "spoof_oom.ts",
-            r#"
-            export const throwNull = () => { throw null; };
-            export const throwOomText = () => { throw new Error("out of memory"); };
-            export const ok = () => 7;
+    let module = compile_fixture(
+        &engine,
+        "spoof_oom.ts",
+        r#"
+            const throwNull = () => { throw null; };
+            const throwOomText = () => { throw new Error("out of memory"); };
+            const ok = () => 7;
             "#,
-        )
-        .unwrap();
+        &["throwNull", "throwOomText", "ok"],
+    )
+    .unwrap();
 
     let e1 = engine
         .call_stateless(&module, "throwNull", &[], None)
@@ -308,9 +339,13 @@ fn seeded_runaway_infinite_loop_stops_at_watchdog_backstop() {
         ..test_config()
     };
     let mut engine = HermesEngine::new(cfg).unwrap();
-    let module = engine
-        .compile_module("spin.ts", "export const spin = () => { while (true) {} };")
-        .unwrap();
+    let module = compile_fixture(
+        &engine,
+        "spin.ts",
+        "const spin = () => { while (true) {} };",
+        &["spin"],
+    )
+    .unwrap();
 
     let started = std::time::Instant::now();
     let err = engine
@@ -332,15 +367,16 @@ fn seeded_runaway_infinite_loop_stops_at_watchdog_backstop() {
 #[test]
 fn seeded_release_hardening_refuses_eval_and_function_constructor() {
     let mut engine = HermesEngine::new(test_config()).unwrap();
-    let module = engine
-        .compile_module(
-            "dynamic_code.ts",
-            r#"
-            export const tryEval = () => eval("1+1");
-            export const tryFunction = () => new Function("return 1+1")();
+    let module = compile_fixture(
+        &engine,
+        "dynamic_code.ts",
+        r#"
+            const tryEval = () => eval("1+1");
+            const tryFunction = () => new Function("return 1+1")();
             "#,
-        )
-        .unwrap();
+        &["tryEval", "tryFunction"],
+    )
+    .unwrap();
 
     assert!(matches!(
         engine.call_stateless(&module, "tryEval", &[], None),
@@ -367,20 +403,21 @@ fn seeded_forbidden_global_admission_allows_guarded_and_refuses_unguarded() {
 #[test]
 fn seeded_detached_passthrough_buffer_cannot_be_read_after_return() {
     let mut engine = HermesEngine::new(test_config()).unwrap();
-    let module = engine
-        .compile_module(
-            "passthrough.ts",
-            r#"
+    let module = compile_fixture(
+        &engine,
+        "passthrough.ts",
+        r#"
             let retained = null;
-            export const inspect = (ab) => {
+            const inspect = (ab) => {
                 const view = new Uint8Array(ab);
                 retained = view;
                 return view.byteLength === 4 && view[0] === 10 && view[3] === 40;
             };
-            export const readRetainedLength = () => retained ? retained.byteLength : -1;
+            const readRetainedLength = () => retained ? retained.byteLength : -1;
             "#,
-        )
-        .unwrap();
+        &["inspect", "readRetainedLength"],
+    )
+    .unwrap();
 
     let payload = [10u8, 20, 30, 40];
     let during = engine
@@ -401,11 +438,8 @@ fn seeded_detached_passthrough_buffer_cannot_be_read_after_return() {
 #[test]
 fn seeded_es2023_block_scoping_tosorted_and_hermes_internal_hidden() {
     let mut engine = HermesEngine::new(test_config()).unwrap();
-    let module = engine
-        .compile_module(
-            "es2023.ts",
-            r#"
-            export const check = () => {
+    let module = compile_fixture(&engine, "es2023.ts", r#"
+            const check = () => {
                 const fns = [];
                 for (const x of [1, 2, 3]) fns.push(() => x);
                 const loopRes = fns.map((f) => f()).join(",");
@@ -417,8 +451,7 @@ fn seeded_es2023_block_scoping_tosorted_and_hermes_internal_hidden() {
                     && Object.keys(globalThis.HermesInternal || {}).length === 0;
                 return `${loopRes}|${orig.join("")}|${sorted.join("")}|${ta[0]}${taSorted[0]}|${hiHidden}`;
             };
-            "#,
-        )
+            "#, &["check"])
         .unwrap();
 
     assert_eq!(
@@ -439,19 +472,20 @@ fn seeded_two_sessions_have_isolated_crypto_streams_and_mark_entropy() {
     };
     let mut session_a = HermesEngine::new(cfg_a).unwrap();
     let mut session_b = HermesEngine::new(cfg_b).unwrap();
-    let module = session_a
-        .compile_module(
-            "crypto_mod.ts",
-            r#"
-            export const nextUuid = () => crypto.randomUUID();
-            export const sha256Hex = async (text) => {
+    let module = compile_fixture(
+        &session_a,
+        "crypto_mod.ts",
+        r#"
+            const nextUuid = () => crypto.randomUUID();
+            const sha256Hex = async (text) => {
                 const bytes = new TextEncoder().encode(text);
                 const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
                 return Array.from(digest).map((b) => b.toString(16).padStart(2, "0")).join("");
             };
             "#,
-        )
-        .unwrap();
+        &["nextUuid", "sha256Hex"],
+    )
+    .unwrap();
 
     let a1 = session_a
         .call_stateless(&module, "nextUuid", &[], None)
@@ -488,21 +522,22 @@ fn seeded_engine_api_call_and_reply_roundtrip_with_fault_recovery() {
         ..test_config()
     };
     let compiler = HermesEngine::new(cfg.clone()).unwrap();
-    let module = compiler
-        .compile_module(
-            "app.ts",
-            r#"
-            export const greet = (input) => {
+    let module = compile_fixture(
+        &compiler,
+        "app.ts",
+        r#"
+            const greet = (input) => {
                 const u = new URL("/items?tag=exact", "https://example.test");
                 const cloned = structuredClone({ who: input.name, tag: u.searchParams.get("tag") });
                 const dec = new TextDecoder().decode(new TextEncoder().encode(cloned.who));
                 console.log("greeted", dec);
                 return { greeting: `hi ${dec} (${cloned.tag})`, ok: true };
             };
-            export const hang = () => { while (true) {} };
+            const hang = () => { while (true) {} };
             "#,
-        )
-        .unwrap();
+        &["greet", "hang"],
+    )
+    .unwrap();
 
     let mut sigs = BTreeMap::new();
     sigs.insert(

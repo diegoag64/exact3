@@ -563,12 +563,19 @@ ExactHermesRt* exact_hermes_create(
   }
 }
 
-void exact_hermes_destroy(ExactHermesRt* rt) {
-  if (!rt) return;
+bool exact_hermes_destroy(ExactHermesRt* rt) {
+  if (!rt) return false;
   // Release JSI handles before destroying HermesRuntime.
   rt->detach_ab.reset();
   rt->rt.reset();
   delete rt;
+  return true;
+}
+
+bool exact_hermes_bytecode_sanity_check(const uint8_t* hbc, size_t len) {
+  auto* api = jsi::castInterface<facebook::hermes::IHermesRootAPI>(
+      facebook::hermes::makeHermesRootAPI());
+  return api && api->hermesBytecodeSanityCheck(hbc, len);
 }
 
 void exact_hermes_trigger_timeout(ExactHermesRt* rt) {
@@ -656,14 +663,12 @@ int32_t exact_hermes_call_export(
     auto& rt = *handle->rt;
     jsi::Value expObjVal = rt.global().getProperty(rt, "__exact_exports");
     if (!expObjVal.isObject()) {
-      writeErr(err_buf, err_cap, "module did not publish __exact_exports");
       return EXACT_HERMES_UNKNOWN_EXPORT;
     }
     jsi::Object expObj = expObjVal.getObject(rt);
     std::string name(reinterpret_cast<const char*>(export_name), export_name_len);
-    jsi::Value fnVal = expObj.getProperty(rt, name.c_str());
+    jsi::Value fnVal = expObj.getProperty(rt, jsi::String::createFromUtf8(rt, name));
     if (!fnVal.isObject() || !fnVal.getObject(rt).isFunction(rt)) {
-      writeErr(err_buf, err_cap, name);
       return EXACT_HERMES_UNKNOWN_EXPORT;
     }
 
@@ -716,9 +721,8 @@ int32_t exact_hermes_call_with_detached_buffer(
     auto& rt = *handle->rt;
     jsi::Object expObj = rt.global().getPropertyAsObject(rt, "__exact_exports");
     std::string name(reinterpret_cast<const char*>(export_name), export_name_len);
-    jsi::Value fnVal = expObj.getProperty(rt, name.c_str());
+    jsi::Value fnVal = expObj.getProperty(rt, jsi::String::createFromUtf8(rt, name));
     if (!fnVal.isObject() || !fnVal.getObject(rt).isFunction(rt)) {
-      writeErr(err_buf, err_cap, name);
       return EXACT_HERMES_UNKNOWN_EXPORT;
     }
 
@@ -732,10 +736,9 @@ int32_t exact_hermes_call_with_detached_buffer(
 
     if (post_export && post_export_len > 0) {
       std::string postName(reinterpret_cast<const char*>(post_export), post_export_len);
-      jsi::Value postVal = expObj.getProperty(rt, postName.c_str());
+      jsi::Value postVal = expObj.getProperty(rt, jsi::String::createFromUtf8(rt, postName));
       if (!postVal.isObject() || !postVal.getObject(rt).isFunction(rt)) {
-        writeErr(err_buf, err_cap, postName);
-        return EXACT_HERMES_UNKNOWN_EXPORT;
+        return EXACT_HERMES_UNKNOWN_POST_EXPORT;
       }
       result = postVal.getObject(rt).getFunction(rt).call(rt);
     }

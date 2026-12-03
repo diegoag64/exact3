@@ -3,11 +3,12 @@ use exact_js_admit::{admit_and_rewrite_traps, admit_source, GrantedCapabilities,
 use exact_js_prelude::check_forbidden_globals;
 
 use oxc_allocator::Allocator;
-use oxc_ast::ast::Statement;
+use oxc_ast::ast::{ExportNamedDeclaration, Statement};
 use oxc_parser::Parser;
 use oxc_span::SourceType;
 use serde::Deserialize;
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 fn malformed_map() -> BuildError {
     crate::bundle_error("invalid source map for the immediate bundler inputs")
@@ -188,37 +189,113 @@ fn detect_uses_intl(src: &str) -> bool {
         .is_empty()
 }
 
-/// The Hermes wrapper consumes a named export clause on one line.
-pub fn format_exports(mut bundle: String) -> Result<String, BuildError> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportClause {
+    pub range: Range<usize>,
+    /// (Exported name, local binding), in clause order.
+    pub bindings: Vec<(String, String)>,
+}
+
+/// Admitted module bytes and their structurally verified export clause.
+///
+/// ```compile_fail
+/// use exact_js_ts_build::BundleSource;
+/// let _ = BundleSource::verify(String::new(), None);
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BundleSource {
+    text: String,
+    export: Option<ExportClause>,
+}
+
+impl BundleSource {
+    /// Verify the byte range accompanying a formatted bundle before lowering it.
+    fn verify(text: String, range: Option<Range<usize>>) -> Result<Self, BuildError> {
+        let export = read_export(&text)?;
+        if export.as_ref().map(|clause| &clause.range) != range.as_ref() {
+            return Err(export_range_error());
+        }
+        if let Some(clause) = &export {
+            let slice = &text[clause.range.clone()];
+            let parsed = read_export(slice)?;
+            if !parsed.is_some_and(|parsed| {
+                parsed.range == (0..slice.len()) && parsed.bindings == clause.bindings
+            }) {
+                return Err(export_range_error());
+            }
+        }
+        Ok(Self { text, export })
+    }
+
+    pub fn export(&self) -> Option<&ExportClause> {
+        self.export.as_ref()
+    }
+}
+
+impl std::ops::Deref for BundleSource {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
+
+fn export_range_error() -> BuildError {
+    crate::bundle_error("export range must name the parsed export clause; rebuild app.ts")
+}
+
+fn describe_export(export: &ExportNamedDeclaration<'_>) -> ExportClause {
+    ExportClause {
+        range: export.span.start as usize..export.span.end as usize,
+        bindings: export
+            .specifiers
+            .iter()
+            .map(|spec| (spec.exported.name().into(), spec.local.name().into()))
+            .collect(),
+    }
+}
+
+fn read_export(bundle: &str) -> Result<Option<ExportClause>, BuildError> {
     let arena = Allocator::default();
-    let parsed = Parser::new(&arena, &bundle, SourceType::mjs()).parse();
+    let parsed = Parser::new(&arena, bundle, SourceType::mjs()).parse();
     if let Some(error) = parsed.diagnostics.first() {
         return Err(crate::bundle_error(format!(
             "invalid admitted module: {}",
             error.message
         )));
     }
-    let exports: Vec<_> = parsed
-        .program
-        .body
-        .iter()
-        .filter_map(|stmt| {
-            let Statement::ExportNamedDeclaration(export) = stmt else {
-                return None;
-            };
-            let span = export.span;
-            let clause = span
-                .source_text(&bundle)
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            Some((span.start as usize..span.end as usize, clause))
-        })
-        .collect();
-    for (range, clause) in exports.into_iter().rev() {
-        bundle.replace_range(range, &clause);
+    let mut exports = parsed.program.body.iter().filter_map(|stmt| match stmt {
+        Statement::ExportNamedDeclaration(export) => Some(export.as_ref()),
+        _ => None,
+    });
+    let export = exports.next();
+    if exports.next().is_some() {
+        return Err(export_range_error());
     }
-    Ok(bundle)
+    Ok(export.map(describe_export))
+}
+
+fn format_exports(mut bundle: String) -> Result<BundleSource, BuildError> {
+    let range = read_export(&bundle)?.map(|export| {
+        let clause = bundle[export.range.clone()]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let start = export.range.start;
+        bundle.replace_range(export.range, &clause);
+        start..start + clause.len()
+    });
+    BundleSource::verify(bundle, range)
+}
+
+pub(crate) fn admit_and_format(
+    raw: &str,
+    map: &str,
+    inputs: &[&str],
+    grants: GrantedCapabilities,
+) -> Result<(BundleSource, bool, AdmitCounts), BuildError> {
+    let (bundle, intl, counts) = admit_bundle_with_origins(raw, map, inputs, grants)?;
+    Ok((format_exports(bundle)?, intl, counts))
 }
 
 #[cfg(test)]

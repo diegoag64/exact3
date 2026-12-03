@@ -4,7 +4,7 @@
 mod admit;
 mod check;
 mod snapshot;
-pub use admit::admit_bundle_with_origins;
+pub use admit::{admit_bundle_with_origins, BundleSource, ExportClause};
 
 use exact_js_admit::GrantedCapabilities;
 use serde::{Deserialize, Serialize};
@@ -116,6 +116,7 @@ pub struct BundleManifest {
     pub format_version: u32,
     pub ecmascript_edition: String,
     pub exports: Vec<String>,
+    pub export_range: Option<std::ops::Range<usize>>,
     pub modules: Vec<ModuleRecord>,
     pub uses_intl: bool,
     pub bundle_sha256: String,
@@ -133,7 +134,7 @@ pub struct AdmitCounts {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuiltBundle {
-    pub bundle_mjs: String,
+    pub bundle_mjs: BundleSource,
     pub manifest: BundleManifest,
     pub manifest_json: String,
     pub counts: AdmitCounts,
@@ -299,8 +300,17 @@ fn bundle(
     let raw = fs::read_to_string(stage.join(BUNDLE_FILENAME))?;
     let map = fs::read_to_string(stage.join(MAP))?;
     let inputs: Vec<_> = meta.inputs.keys().map(String::as_str).collect();
-    let (bundle_mjs, uses_intl, counts) = admit_bundle_with_origins(&raw, &map, &inputs, grants)?;
-    let bundle_mjs = admit::format_exports(bundle_mjs)?;
+    let (bundle_mjs, uses_intl, counts) = admit::admit_and_format(&raw, &map, &inputs, grants)?;
+    let exports: Vec<_> = bundle_mjs
+        .export()
+        .into_iter()
+        .flat_map(|clause| clause.bindings.iter().map(|(name, _)| name.clone()))
+        .collect();
+    if exports.iter().collect::<BTreeSet<_>>() != actual {
+        return Err(bundle_error(
+            "export clause disagrees with bundler metadata",
+        ));
+    }
     let modules = out
         .inputs
         .iter()
@@ -313,7 +323,8 @@ fn bundle(
     let manifest = BundleManifest {
         format_version: 1,
         ecmascript_edition: TARGET_ECMASCRIPT_EDITION.into(),
-        exports: actual.into_iter().cloned().collect(),
+        exports,
+        export_range: bundle_mjs.export().map(|clause| clause.range.clone()),
         modules,
         uses_intl,
         bundle_sha256: sha256_hex(bundle_mjs.as_bytes()),

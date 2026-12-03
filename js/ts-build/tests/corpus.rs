@@ -10,7 +10,9 @@ use exact_js_ts_build::{
     TOOLS_DIR_ENV,
 };
 use sha2::{Digest, Sha256};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 fn corpus_dir(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -125,6 +127,35 @@ fn corpus_web_fixture_and_repo_fixture_build_identically() {
     assert!(!built.bundle_mjs.contains("import("));
     assert!(check_forbidden_globals(&built.bundle_mjs).is_ok());
 
+    let mut driver = Command::new(env!("CARGO_BIN_EXE_exact-ts-build"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let request = serde_json::json!({
+        "app_dir": dir, "contract_dts": dts, "sources": sources,
+        "dep_root": null, "dev": false, "skip_typecheck": false
+    });
+    driver
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(request.to_string().as_bytes())
+        .unwrap();
+    let response = driver.wait_with_output().unwrap();
+    assert!(response.status.success());
+    let files: Result<[String; 2], serde_json::Value> =
+        serde_json::from_slice(&response.stdout).unwrap();
+    let [module, manifest] = files.unwrap();
+    assert_eq!(
+        module, &*built.bundle_mjs,
+        "driver did not publish module bytes first"
+    );
+    assert_eq!(
+        manifest, built.manifest_json,
+        "driver did not publish manifest bytes second"
+    );
+
     let repo_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/web-fixture/data");
     let (repo_dts, repo_sources) = compile_contract_seam(&repo_dir.join("app.contract"));
     let repo_built = build(
@@ -216,7 +247,7 @@ fn corpus_in_tree_schema_library_tracks_origin_and_rewrites_lazy_trap() {
             .bundle_mjs
             .contains("ExactForbiddenGlobalError(\"window\")"),
         "expected LLP 1192 D3 lazy trap rewrite in node_modules:\n{}",
-        built.bundle_mjs
+        &*built.bundle_mjs
     );
     assert!(check_forbidden_globals(&built.bundle_mjs).is_ok());
 }
@@ -675,12 +706,12 @@ fn corpus_checker_and_bundler_read_one_snapshot() {
             assert!(
                 built.bundle_mjs.contains("return 73"),
                 "{}",
-                built.bundle_mjs
+                &*built.bundle_mjs
             );
             assert!(
                 !built.bundle_mjs.contains("'changed'"),
                 "{}",
-                built.bundle_mjs
+                &*built.bundle_mjs
             );
         },
     );

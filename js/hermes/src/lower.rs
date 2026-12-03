@@ -1,31 +1,112 @@
-//! Module wrapping and `hermesc` `.hbc` compilation with ES6 block scoping
-//! (`-Xes6-block-scoping`) and runaway watchdog checks (`-emit-async-break-check`).
+//! Wrap an admitted bundle as a script and emit bytecode with the paired compiler.
 
-use exact_hermes_sys::HERMESC_PATH;
+use exact_hermes_sys::{exact_hermes_bytecode_sanity_check, HERMESC_PATH};
 use exact_js_api::RuntimeFault;
+use exact_js_prelude::check_forbidden_globals;
+use std::fmt::Write as _;
+use std::ops::Range;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
-
-/// Compile a JavaScript script into Hermes `.hbc` bytecode using the paired `hermesc`.
-pub(crate) fn compile_script_to_hbc(name: &str, js: &str) -> Result<Vec<u8>, RuntimeFault> {
-    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("exact-hermesc-{pid}-{seq}"));
-    std::fs::create_dir_all(&dir).map_err(|e| RuntimeFault::InvalidBytecode {
-        detail: format!("create temp dir for {name}: {e}"),
-    })?;
-    let in_path = dir.join("input.js");
-    let out_path = dir.join("output.hbc");
-    let write_res = std::fs::write(&in_path, js);
-    if let Err(e) = write_res {
-        let _ = std::fs::remove_dir_all(&dir);
-        return Err(RuntimeFault::InvalidBytecode {
-            detail: format!("write {name} source: {e}"),
-        });
+fn invalid_bytecode(detail: impl Into<String>) -> RuntimeFault {
+    RuntimeFault::InvalidBytecode {
+        detail: detail.into(),
     }
-    let output = Command::new(HERMESC_PATH)
+}
+
+/// Hermes v99 execution header, alignment, and section bounds.
+pub(crate) fn validate_hbc(bytes: &[u8]) -> Result<(), RuntimeFault> {
+    const MAGIC: u64 = 0x1f1903c103bc1fc6;
+    const VERSION: u32 = 99;
+    if bytes.len() < 128 + 20 {
+        return Err(invalid_bytecode(
+            "truncated Hermes bytecode; rebuild the module",
+        ));
+    }
+    if (bytes.as_ptr() as usize) % 4 != 0 {
+        return Err(invalid_bytecode(
+            "misaligned Hermes bytecode; load from an aligned buffer",
+        ));
+    }
+    if bytes[..8] != MAGIC.to_le_bytes() {
+        return Err(invalid_bytecode(
+            "wrong Hermes bytecode magic; rebuild the module",
+        ));
+    }
+    if bytes[8..12] != VERSION.to_le_bytes() {
+        return Err(invalid_bytecode(
+            "wrong Hermes bytecode version; rebuild with the paired hermesc",
+        ));
+    }
+    let file_length = word(bytes, 32);
+    if bytes.len() != file_length {
+        return Err(invalid_bytecode(
+            "truncated or extended Hermes bytecode; rebuild the module",
+        ));
+    }
+    if !unsafe { exact_hermes_bytecode_sanity_check(bytes.as_ptr(), bytes.len()) }
+        || !sections_fit(bytes)
+    {
+        return Err(invalid_bytecode(
+            "invalid Hermes bytecode section bounds; rebuild with the paired hermesc",
+        ));
+    }
+    Ok(())
+}
+
+fn word(bytes: &[u8], offset: usize) -> usize {
+    u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize
+}
+
+fn sections_fit(bytes: &[u8]) -> bool {
+    // The paired validator checks the header. Check extents in the order of
+    // visitBytecodeSegmentsInOrder, before the VM reads those tables.
+    const TABLES: [(usize, usize); 15] = [
+        (40, 12), // function headers
+        (44, 4),  // string kinds
+        (48, 4),  // identifier hashes
+        (52, 4),  // small strings
+        (56, 8),  // overflow strings
+        (60, 1),  // string storage
+        (80, 1),  // literal values
+        (84, 1),  // object keys
+        (88, 8),  // object shapes
+        (64, 8),  // bigints
+        (68, 1),  // bigint storage
+        (72, 8),  // regexps
+        (76, 1),  // regexp storage
+        (100, 8), // module table
+        (104, 8), // function sources
+    ];
+    let Some(end) = TABLES.iter().try_fold(128usize, |end, &(field, width)| {
+        end.next_multiple_of(4)
+            .checked_add(word(bytes, field).checked_mul(width)?)
+            .filter(|&end| end <= bytes.len() - 20)
+    }) else {
+        return false;
+    };
+    let debug_start = word(bytes, 108);
+    let Some(debug) = bytes[..bytes.len() - 20].get(debug_start..) else {
+        return false;
+    };
+    if debug_start < end || debug_start % 4 != 0 || debug.len() < 16 {
+        return false;
+    }
+    let debug_len = 16
+        + 8 * word(debug, 0) as u64
+        + word(debug, 4) as u64
+        + 12 * word(debug, 8) as u64
+        + word(debug, 12) as u64;
+    word(bytes, 36) < word(bytes, 40) && debug_len <= debug.len() as u64
+}
+
+pub(crate) fn compile_script_to_hbc(name: &str, js: &str) -> Result<Vec<u8>, RuntimeFault> {
+    let dir = tempfile::tempdir()
+        .map_err(|e| invalid_bytecode(format!("create temp dir for {name}: {e}")))?;
+    let in_path = dir.path().join("input.js");
+    let out_path = dir.path().join("output.hbc");
+    std::fs::write(&in_path, js)
+        .map_err(|e| invalid_bytecode(format!("write {name} source: {e}")))?;
+    let out = Command::new(HERMESC_PATH)
         .args([
             "-O",
             "-emit-binary",
@@ -35,126 +116,87 @@ pub(crate) fn compile_script_to_hbc(name: &str, js: &str) -> Result<Vec<u8>, Run
         ])
         .arg(&out_path)
         .arg(&in_path)
-        .output();
-    let res = match output {
-        Ok(out) if out.status.success() => {
-            std::fs::read(&out_path).map_err(|e| RuntimeFault::InvalidBytecode {
-                detail: format!("read compiled {name}.hbc: {e}"),
-            })
-        }
-        Ok(out) => Err(RuntimeFault::InvalidBytecode {
-            detail: format!(
-                "hermesc failed for {name}: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ),
-        }),
-        Err(e) => Err(RuntimeFault::InvalidBytecode {
-            detail: format!("spawn hermesc ({HERMESC_PATH}): {e}"),
-        }),
-    };
-    let _ = std::fs::remove_dir_all(&dir);
-    res
+        .output()
+        .map_err(|e| invalid_bytecode(format!("spawn hermesc for {name}: {e}")))?;
+    if !out.status.success() {
+        return Err(invalid_bytecode(format!(
+            "hermesc failed for {name}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    let bytes = std::fs::read(out_path)
+        .map_err(|e| invalid_bytecode(format!("read compiled {name}.hbc: {e}")))?;
+    validate_hbc(&bytes)?;
+    Ok(bytes)
 }
 
-/// Lower standalone ES module `export` declarations into an IIFE publishing
-/// `globalThis.__exact_exports`. Pre-bundled scripts that already assign
-/// `globalThis.__exact_exports` pass through unchanged.
-pub(crate) fn wrap_module_for_hermes(source: &str) -> String {
-    if source.contains("__exact_exports") && !has_top_level_export(source) {
-        return source.to_string();
-    }
-    let mut lowered = String::with_capacity(source.len() + 256);
-    let mut exports: Vec<String> = Vec::new();
-    lowered.push_str("(function() {\n\"use strict\";\n");
-
-    for line in source.lines() {
-        let trimmed = line.trim_start();
-        let indent = &line[..line.len() - trimmed.len()];
-        if let Some(rest) = trimmed.strip_prefix("export ") {
-            let rest = rest.trim_start();
-            if let Some(decl) = rest
-                .strip_prefix("const ")
-                .or_else(|| rest.strip_prefix("let "))
-                .or_else(|| rest.strip_prefix("var "))
-            {
-                if let Some(ident) = first_ident(decl) {
-                    exports.push(ident.to_string());
-                }
-                lowered.push_str(indent);
-                lowered.push_str(rest);
-                lowered.push('\n');
-                continue;
-            }
-            if let Some(decl) = rest.strip_prefix("async function ") {
-                if let Some(ident) = first_ident(decl) {
-                    exports.push(ident.to_string());
-                }
-                lowered.push_str(indent);
-                lowered.push_str(rest);
-                lowered.push('\n');
-                continue;
-            }
-            if let Some(decl) = rest
-                .strip_prefix("function ")
-                .or_else(|| rest.strip_prefix("class "))
-            {
-                if let Some(ident) = first_ident(decl) {
-                    exports.push(ident.to_string());
-                }
-                lowered.push_str(indent);
-                lowered.push_str(rest);
-                lowered.push('\n');
-                continue;
-            }
-            if let Some(braced) = rest.strip_prefix('{') {
-                if let Some(end) = braced.find('}') {
-                    for part in braced[..end].split(',') {
-                        let p = part.trim();
-                        if !p.is_empty() {
-                            exports.push(p.to_string());
-                        }
-                    }
-                    continue;
-                }
-            }
-        }
-        lowered.push_str(line);
-        lowered.push('\n');
-    }
-
-    lowered.push_str("globalThis.__exact_exports = { ");
-    for (idx, exp) in exports.iter().enumerate() {
-        if idx > 0 {
-            lowered.push_str(", ");
-        }
-        if let Some((local, alias)) = exp.split_once(" as ") {
-            lowered.push_str(alias.trim());
-            lowered.push_str(": ");
-            lowered.push_str(local.trim());
-        } else {
-            lowered.push_str(exp);
-            lowered.push_str(": ");
-            lowered.push_str(exp);
-        }
-    }
-    lowered.push_str(" };\n})();\n");
-    lowered
+/// A formatted module that has passed native admission, with its export metadata.
+///
+/// ```compile_fail
+/// use exact_js_hermes::BundleInput;
+/// let _ = BundleInput { source: "", range: 0..0, bindings: &[] };
+/// ```
+pub struct BundleInput<'a> {
+    source: &'a str,
+    range: Range<usize>,
+    bindings: &'a [(String, String)],
 }
 
-fn has_top_level_export(source: &str) -> bool {
-    source
-        .lines()
-        .any(|line| line.trim_start().starts_with("export "))
+impl<'a> BundleInput<'a> {
+    pub fn admit(
+        source: &'a str,
+        range: Range<usize>,
+        bindings: &'a [(String, String)],
+    ) -> Result<Self, RuntimeFault> {
+        check_forbidden_globals(source)?;
+        if !source
+            .get(range.clone())
+            .is_some_and(|clause| clause.starts_with("export {") && clause.ends_with("};"))
+        {
+            return Err(invalid_export_range());
+        }
+        for (_, local) in bindings {
+            check_forbidden_globals(local)?;
+        }
+        Ok(Self {
+            source,
+            range,
+            bindings,
+        })
+    }
+
+    pub(crate) fn wrap(&self, range: Option<Range<usize>>) -> Result<String, RuntimeFault> {
+        let range = range.ok_or_else(missing_export_range)?;
+        if range != self.range {
+            return Err(invalid_export_range());
+        }
+        let mut wrapped = String::with_capacity(self.source.len() + 256);
+        wrapped.push_str(
+            "globalThis.__exact_exports = Object.freeze((function() {\n\"use strict\";\n",
+        );
+        wrapped.push_str(&self.source[..range.start]);
+        wrapped.push_str(&self.source[range.end..]);
+        wrapped.push_str("\nreturn { __proto__: null");
+        for (exported, local) in self.bindings {
+            let name = serde_json::Value::String(exported.clone());
+            write!(wrapped, ", [{name}]: ").unwrap();
+            for ch in local.chars() {
+                if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$') {
+                    wrapped.push(ch);
+                } else {
+                    write!(wrapped, "\\u{{{:x}}}", ch as u32).unwrap();
+                }
+            }
+        }
+        wrapped.push_str(" };\n})());\n");
+        Ok(wrapped)
+    }
 }
 
-fn first_ident(s: &str) -> Option<&str> {
-    let trimmed = s.trim_start();
-    let end = trimmed
-        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
-        .unwrap_or(trimmed.len());
-    if end == 0 {
-        None
-    } else {
-        Some(&trimmed[..end])
-    }
+fn invalid_export_range() -> RuntimeFault {
+    invalid_bytecode("export range must name the parsed export clause; rebuild app.ts")
+}
+
+pub(crate) fn missing_export_range() -> RuntimeFault {
+    invalid_bytecode("missing export range; compile the verified TypeScript bundle")
 }
