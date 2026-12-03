@@ -64,7 +64,7 @@ pub fn variant(
         abi: MetalAbi {
             manifest_version: MANIFEST_VERSION,
             target: MetalTarget::MacOs,
-            min_os: "14.0".into(),
+            min_os: "13.0".into(),
             msl_version: (2, 4),
             math_mode: MetalMathMode::Safe,
             preserve_invariance: true,
