@@ -1,4 +1,7 @@
+prepare = "cargo test -q -p exact-static-web --test grouped_list --no-run"
 check = "bun test web/tests/grouped-list-browser.test.mjs"
+builds = "The hook runs the grouped list's product test through Cargo to write the two publications."
+exclusive = ["build-directory", "browser"]
 
 gate = false
 
