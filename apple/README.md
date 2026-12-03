@@ -307,55 +307,26 @@ spreads and paired differences. A device comparison must use the same boundary
 for every app; a commit time, a predicted vsync and an observed presentation
 are different boundaries.
 
-Device observation specimens are release builds with a common draw boundary.
-Their labels record the first content draw inside the initial Core Animation
-commit. The launch stamp predicts the first display-grid instant strictly
-after that draw, using the display link's timestamp and measured interval,
-including when its callback arrives late. This matches exact2's `present`
-estimator; a trace must still establish whether the predicted frame presented.
-The original callback target remains as `postCommitDisplayLinkTargetUnix`.
-Set `EXACT_PHONE_IDENTITY` to the signing identity and `EXACT_PHONE_PROFILE`
-to a provisioning profile file that covers both dedicated identifiers. These
-values remain in the environment; the build does not save them in source.
-Missing variables refuse with the environment class before compilation.
+The host's mark is `presentTargetUnix`: the `targetTimestamp` of the first
+display-link callback after the first content commit, carried to the wall clock.
+`processStartUnix` is the kernel's start of the process (`swift/Clock.c`) and
+`launchProxyMs` the difference. They are compiled under `OBSERVATION`
+(`swift/Observation.swift`), which the build defines for simulator products alone; a
+notes development build compiles that file without the definition, for its geometry
+helper. A simulator app launched with `--tree <name>` writes the three to
+`Documents/<name>` no sooner than its third display-link callback. The build refuses a device
+executable that holds the observer's log subsystem, so no device product reports this mark.
 
-```sh
-cargo run -p exact-apple-tool -- prebuild device
-cargo run -p exact-apple-tool -- build device observe
-cargo run -p exact-apple-tool -- build device observe reference
-cargo run -p exact-apple-tool -- launch session 15 target/skelios/device-hello-release-observe/Hello.app target/skelios/device-reference-release-observe/Hello.app
-```
+The tool builds device products (`prebuild device`, then `build device` with
+`development`, `reference`, `core` or `core-seed`) and reads their bytes. They are
+unsigned. No command of the tool signs, installs or launches a product on a phone, and a
+phone reading of launch has no command.
 
-Observation products use `org.exact3-phone.hello` and
-`org.exact3-phone.reference`, in separate `*-release-observe` directories.
-The unsigned size specimens retain their identifiers, compile flags and bytes.
-The SDK check `observation_specimens_preserve_ratcheted_bytes_at_signature`
-builds both forms and compares the complete unsigned executable, plist and plan
-before and after reaching the observation build's signing callback.
-
-A session requires exactly one connected physical device. Every specimen must
-have a distinct, uninstalled `org.exact3-phone.` identifier and a valid signature.
-It installs all specimens, then launches them in argument order in each round,
-discarding the first round. The standalone collector checks the lock and power
-flags exposed by the device tool and rests ten seconds before every launch.
-The physical comparison below uses a temporary adapter that reads the
-observation specimens’ power and thermal reports around each exact2 launch.
-
-Each process supplies its own unique `--tree` document. Missing, stale,
-ambiguous or inconsistent stamps refuse the session. Every reading, including
-discarded launches, is printed and saved under a unique `target/phone/`
-directory. The envelope and `summary.json` contain retained readings, medians,
-minima, max-minus-min spreads, and every later-minus-earlier paired difference.
-`readings.jsonl` and the copied documents survive a failure. Normal completion
-and reported failures terminate only recorded app PIDs and attempt to uninstall
-every installed specimen, reporting every cleanup failure. Host and device wall
-clocks must agree for the process-start freshness check.
-
-`launch device N signed.app` remains an alias for a one-specimen session.
-Physical measurements and equality with another tree's presented frame require
-qualification on the phone. The simulator proxy retains its original
-post-commit display-link target. Neither prediction records render-server presentation.
-Xcode's App Launch initial-frame phase is separate evidence: its installed
+The physical readings below were taken with collectors and instrumented builds that this
+tree does not hold. Their draw-grid prediction is the first display-grid instant strictly
+after the first content draw, from the display link's timestamp and measured interval; no
+host in this tree reports it. A trace must still establish whether a predicted frame
+presented. Xcode's App Launch initial-frame phase is separate evidence: its installed
 model ends that phase at the initial Core Animation commit.
 
 On an iPhone Duo (iPhone19,4), iOS 27.1, one sitting retained fifteen
