@@ -82,6 +82,133 @@ impl Present<'_> {
         }
         sequence(at.file(), at.line(), at.column());
     }
+
+    #[cfg(not(debug_assertions))]
+    pub(super) fn judge_publish_retained(&mut self) {
+        let keep = self.read.world.schema.tracks.first();
+        let mut any_reads_changed = false;
+        let mut changed_rows: Vec<(usize, usize)> = Vec::new();
+        for &i in &self.scopes.active {
+            let run = &mut self.scopes.staging[i];
+            for (r, (key, _, resolved)) in run.rows[..run.used].iter_mut().enumerate() {
+                if self.looks.prepare_and_record_retained(key, resolved) {
+                    self.report.changed += 1;
+                    if keep.is_some() {
+                        changed_rows.push((i, r));
+                    }
+                } else {
+                    self.report.kept += 1;
+                }
+            }
+            let g = &mut self.scopes.groups[run.scope.0 as usize];
+            let old = if run.scope.1 == u32::MAX {
+                g.world.as_ref()
+            } else {
+                g.scopes.get(run.scope.1)
+            }
+            .unwrap();
+            run.reads_changed = old.reads != run.reads;
+            if run.reads_changed {
+                any_reads_changed = true;
+                let mut before = old.reads.other.as_slice();
+                let mut after = run.reads.other.as_slice();
+                let prefix = before.iter().zip(after).take_while(|(a, b)| a == b).count();
+                before = &before[prefix..];
+                after = &after[prefix..];
+                let suffix = before
+                    .iter()
+                    .rev()
+                    .zip(after.iter().rev())
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                before = &before[..before.len() - suffix];
+                after = &after[..after.len() - suffix];
+                for dep in before {
+                    if !after.contains(dep) {
+                        g.users.remove(self.scopes.epoch, &(*dep, run.scope.1));
+                    }
+                }
+                for dep in after {
+                    if !before.contains(dep) {
+                        g.users
+                            .stage_insert(self.scopes.epoch, (*dep, run.scope.1), ());
+                    }
+                }
+            }
+            if run.key_peak > 4 * run.key_used.max(1) {
+                run.writer = Writer::default();
+                run.key_peak = 0;
+            }
+            let (own, other) = (run.reads.own.len(), run.reads.other.len());
+            run.reads.contract(own, other);
+        }
+        if let Some(keep) = keep {
+            (keep.stage)(
+                self.scopes,
+                self.looks,
+                &changed_rows,
+                &self.read.world.schema.registration,
+            );
+        }
+        if any_reads_changed {
+            let mut arrival_sort = Default::default();
+            for g in &mut self.scopes.groups {
+                g.users
+                    .finish_inserts(self.scopes.epoch, Some(&mut arrival_sort));
+                g.users.contract(self.scopes.epoch, false);
+            }
+        }
+        self.looks.reserve_publish();
+        if !self.scopes.groups.is_empty()
+            || !self
+                .read
+                .recorder
+                .unwrap()
+                .outside
+                .borrow()
+                .other
+                .is_empty()
+        {
+            self.read.world.store.close_marks();
+        }
+        self.looks.begin(
+            self.proof_breaks
+                .take()
+                .unwrap_or_else(|| self.read.world.breaks.take()),
+        );
+        for &i in &self.scopes.active {
+            let run = &mut self.scopes.staging[i];
+            let scope = Some(run.scope);
+            for (_, value, resolved) in &mut run.rows[..run.used] {
+                if resolved.changed {
+                    self.looks.publish(value, resolved, scope);
+                }
+            }
+            run.published = true;
+            if run.reads_changed {
+                let g = &mut self.scopes.groups[run.scope.0 as usize];
+                let old = if run.scope.1 == u32::MAX {
+                    g.world.as_mut()
+                } else {
+                    g.scopes.entry(run.scope.1).as_mut()
+                }
+                .unwrap();
+                change_reads(&mut g.columns, &mut g.kinds, &old.reads, false);
+                change_reads(&mut g.columns, &mut g.kinds, &run.reads, true);
+                std::mem::swap(&mut old.reads, &mut run.reads);
+            }
+            run.reads.clear();
+        }
+        self.looks.publish_tail();
+        if let Some(keep) = keep {
+            (keep.publish)(self.scopes, self.looks);
+        }
+        if any_reads_changed {
+            self.settle();
+        } else {
+            let _ = self.looks.settle(true);
+        }
+    }
 }
 
 impl Scopes {
@@ -109,7 +236,39 @@ impl Clone for Declarations {
     }
 }
 impl Run {
+    pub(super) fn declare_instance(
+        &mut self,
+        scope: (u32, u32),
+        look_id: u64,
+        empty: fn() -> Erased,
+    ) -> usize {
+        #[cfg(not(all(test, debug_assertions)))]
+        if self.same && self.used < self.declared {
+            if let (Owner::Instance { scope: s, key }, id) = &self.rows[self.used].0 {
+                if *s == scope && *id == look_id && &**key == self.writer.as_bytes() {
+                    let at = self.used;
+                    self.used += 1;
+                    return at;
+                }
+            }
+        }
+        let owner = Owner::Instance {
+            scope,
+            key: self.writer.as_bytes().into(),
+        };
+        self.declare((owner, look_id), empty)
+    }
+
     pub(super) fn declare(&mut self, key: RowKey, empty: fn() -> Erased) -> usize {
+        // Fast path: a retained scope declaring its previous keys in order.
+        // `self.same` starts from `run.published` in `prepare`, so previously
+        // published rows in `0..self.declared` are distinct.
+        #[cfg(not(all(test, debug_assertions)))]
+        if self.same && self.used < self.declared && self.rows[self.used].0 == key {
+            let at = self.used;
+            self.used += 1;
+            return at;
+        }
         let threshold = 84;
         #[cfg(all(test, debug_assertions))]
         let threshold = match self.declaration_seed {

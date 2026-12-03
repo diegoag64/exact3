@@ -413,6 +413,11 @@ owner = "runner"
 prose = true
 
 [[owner]]
+path = "js/ibex"
+owner = "runner"
+prose = true
+
+[[owner]]
 path = "js/bench"
 owner = "runner"
 prose = true

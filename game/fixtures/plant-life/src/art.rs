@@ -164,9 +164,13 @@ fn added(
     }
     let assets = ModelAssets::new(shelf.clone(), catalogue).map_err(refused)?;
     let mut solids = crate::look::solids();
+    solids.cull();
+    solids.lamps();
+    solids.effects();
     solids.models(assets.clone());
     solids.shadows(Shadows::new().cascades(2).size(2048).distance(40.0));
     renderer.add(solids);
+    renderer.add(exact_game_3d::Particles3D::new());
     let asked: Vec<u64> = groups().iter().map(|g| fnv1a(g.as_bytes())).collect();
     // A picture two models name is one record: kept once, without a sort a page would link.
     let mut every: Vec<(u64, u64)> = Vec::new();

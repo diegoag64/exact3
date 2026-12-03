@@ -18,19 +18,24 @@ use crate::registry::{Registration, Schema, SimError};
 use crate::sim::{Calls, Game, Identity, Sim};
 use crate::world::World;
 use exact_game_store::{At, Component, Entity, Fault, Store};
+use std::borrow::Cow;
 use std::fmt;
 use std::panic::Location;
 use std::rc::Rc;
+
+mod lz;
 
 const MAGIC: &[u8; 8] = b"EXACT3GS";
 /// The format's version. It names the hash too: a save holds the digest of what
 /// was emitted, which continues under the hash that made it and no other.
 const VERSION: u32 = 5;
 /// How a column or a resource is stored in a save: every present row, packed in
-/// entity order. It is the one form there is.
+/// entity order.
 const PACKED: u8 = 0;
 /// A content resource: its digest is in the entry and its value section is empty.
 const CONTENT: u8 = 1;
+/// A packed column or resource section stored in LZ4-block compact form.
+const COMPACT: u8 = 2;
 
 /// Why a save was refused.
 #[derive(Clone, PartialEq, Eq)]
@@ -137,6 +142,7 @@ pub(crate) struct Entry {
     pub id: u64,
     pub shape: Option<Shape>,
     pub digest: Option<u64>,
+    pub compact: bool,
 }
 
 impl Entry {
@@ -158,8 +164,8 @@ pub(crate) struct Parsed<'a> {
     pub args: &'a [u8],
     pub content_args: &'a [u8],
     pub allocator: &'a [u8],
-    pub column_rows: Vec<&'a [u8]>,
-    pub resource_values: Vec<&'a [u8]>,
+    pub column_rows: Vec<Cow<'a, [u8]>>,
+    pub resource_values: Vec<Cow<'a, [u8]>>,
     pub input: &'a [u8],
     pub messages: &'a [u8],
     pub cues: &'a [u8],
@@ -186,9 +192,10 @@ impl<'a> Parsed<'a> {
         let mut entries = Vec::with_capacity(count);
         for _ in 0..count {
             let (id, storage) = (r.u64()?, r.u8()?);
-            let (shape, digest) = match storage {
-                PACKED => (Some(Shape::decode(r)?), None),
-                CONTENT if content => (None, Some(r.u64()?)),
+            let (shape, digest, compact) = match storage {
+                PACKED => (Some(Shape::decode(r)?), None, false),
+                COMPACT => (Some(Shape::decode(r)?), None, true),
+                CONTENT if content => (None, Some(r.u64()?), false),
                 _ => return Err(LoadError::UnknownStorage { id, storage }),
             };
             if content {
@@ -210,16 +217,29 @@ impl<'a> Parsed<'a> {
                     return Err(LoadError::DuplicateResource { id });
                 }
             }
-            entries.push(Entry { id, shape, digest });
+            entries.push(Entry {
+                id,
+                shape,
+                digest,
+                compact,
+            });
         }
         Ok(entries)
     }
 
     #[inline(never)]
-    fn read_sections(r: &mut Reader<'a>, n: usize) -> Result<Vec<&'a [u8]>, LoadError> {
-        let mut out = Vec::new();
-        for _ in 0..n {
-            out.push(r.bytes()?);
+    fn read_sections(
+        r: &mut Reader<'a>,
+        entries: &[Entry],
+    ) -> Result<Vec<Cow<'a, [u8]>>, LoadError> {
+        let mut out = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let raw = r.bytes()?;
+            if entry.compact {
+                out.push(Cow::Owned(lz::decompress(raw)?));
+            } else {
+                out.push(Cow::Borrowed(raw));
+            }
         }
         Ok(out)
     }
@@ -279,8 +299,8 @@ impl<'a> Parsed<'a> {
             args
         };
         let allocator = r.bytes()?;
-        let column_rows = Self::read_sections(r, columns.len())?;
-        let resource_values = Self::read_sections(r, resources.len())?;
+        let column_rows = Self::read_sections(r, &columns)?;
+        let resource_values = Self::read_sections(r, &resources)?;
         if let Some((entry, _)) = resources
             .iter()
             .zip(&resource_values)
@@ -507,25 +527,62 @@ impl Sim {
         w.u64(CHANCE_ID);
         (self.calls.args_shape)().encode(w);
         let columns = world.store.columns();
+        let mut col_sections: Vec<(u8, Vec<u8>)> = Vec::with_capacity(schema.saved.len());
+        let mut scratch = Writer::new();
+        for slot in &schema.saved {
+            scratch.clear();
+            columns[*slot].encode(&mut scratch, at);
+            let raw = scratch.as_bytes();
+            if let Some(packed) = lz::compress(raw) {
+                col_sections.push((COMPACT, packed));
+            } else {
+                col_sections.push((PACKED, raw.to_vec()));
+            }
+        }
+        let mut res_sections: Vec<(u8, Vec<u8>)> = Vec::with_capacity(schema.resources.len());
+        for &slot in &schema.resources_by_id {
+            if schema.content.contains(&slot) && !world.resources.bytes_in_save() {
+                res_sections.push((CONTENT, Vec::new()));
+            } else {
+                scratch.clear();
+                if OMIT
+                    && omit_paged
+                        .iter()
+                        .any(|(id, ..)| *id == schema.resources[slot].id)
+                {
+                    scratch.bool(false);
+                } else {
+                    world.resources.encode(slot, &mut scratch);
+                }
+                let raw = scratch.as_bytes();
+                if let Some(packed) = lz::compress(raw) {
+                    res_sections.push((COMPACT, packed));
+                } else {
+                    res_sections.push((PACKED, raw.to_vec()));
+                }
+            }
+        }
         w.len(schema.saved.len());
-        for column in schema.saved.iter().map(|slot| &columns[*slot]) {
+        for (slot, (storage, _)) in schema.saved.iter().zip(&col_sections) {
+            let column = &columns[*slot];
             w.u64(column.kind().id());
-            w.u8(PACKED);
+            w.u8(*storage);
             column.kind().shape().expect("a saved column").encode(w);
         }
         w.len(schema.resources.len());
-        for resource in schema
+        for (resource, (storage, _)) in schema
             .resources_by_id
             .iter()
             .map(|slot| (*slot, schema.resources[*slot]))
+            .zip(&res_sections)
         {
             w.u64(resource.1.id);
-            if schema.content.contains(&resource.0) && !world.resources.bytes_in_save() {
+            if *storage == CONTENT {
                 w.u8(CONTENT);
                 let content = schema.registration.content_ops();
                 w.u64((content.digest)(&world.resources, resource.0));
             } else {
-                w.u8(PACKED);
+                w.u8(*storage);
                 (resource.1.shape)().encode(w);
             }
         }
@@ -536,23 +593,11 @@ impl Sim {
             w.section(|w| (self.calls.encode_args)(&*self.content_args, w));
         }
         w.section(|w| world.store.encode_allocator(w, at));
-        for slot in &schema.saved {
-            w.section(|w| columns[*slot].encode(w, at));
+        for (_, bytes) in &col_sections {
+            w.bytes(bytes);
         }
-        for slot in &schema.resources_by_id {
-            w.section(|w| {
-                if !schema.content.contains(slot) || world.resources.bytes_in_save() {
-                    if OMIT
-                        && omit_paged
-                            .iter()
-                            .any(|(id, ..)| *id == schema.resources[*slot].id)
-                    {
-                        w.bool(false);
-                    } else {
-                        world.resources.encode(*slot, w);
-                    }
-                }
-            });
+        for (_, bytes) in &res_sections {
+            w.bytes(bytes);
         }
         let outbox = world.outbox.borrow();
         w.section(|w| {

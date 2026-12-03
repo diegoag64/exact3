@@ -11,7 +11,8 @@ use crate::art::Models;
 use crate::hud::{Note, What};
 use crate::{FED, NOTE, PICKED, PLANTED, REFILLED, WATERED};
 use exact_game_audio::{
-    Audio, BusId, Envelope, Gain, Noise, Oscillator, Pitch, Play, SoundId, Source, Wave, PLAY,
+    Audio, BusId, Envelope, Filter, Gain, Noise, Oscillator, Pitch, Play, SoundId, Source, Wave,
+    PLAY,
 };
 use exact_game_core::data;
 use exact_game_core::{Cue, CueKey, Outbound};
@@ -19,9 +20,9 @@ use exact_game_session::Arrives;
 use exact_game_session::{Entry, Unread};
 
 /// The actions a page presses: the simulation's, and the view's.
-pub const ACTIONS: [&str; 11] = [
+pub const ACTIONS: [&str; 13] = [
     "act", "water", "refill", "feed", "jump", "north", "south", "east", "west", "overview",
-    "smooth",
+    "smooth", "look", "closeup",
 ];
 
 /// The sounds, by name.
@@ -59,17 +60,24 @@ fn noise(seconds: f32, attack: f32, sustain: f32, release: f32) -> Source {
     Source::Noise(Noise { seconds, envelope })
 }
 
-/// The sound bank, made in code: each a short tone or a burst of noise.
+/// The sound bank, made in code: filtered noise bursts and warm harmonic tones.
 pub fn sounds() -> Audio {
     Audio::new()
         .bus("effects")
         .sound("plant-life.plant", noise(0.16, 0.002, 0.1, 0.05))
-        .sound("plant-life.water", tone(Wave::Sine, 520.0, 0.3, 0.2))
-        .sound("plant-life.feed", tone(Wave::Triangle, 300.0, 0.22, 0.12))
-        .sound("plant-life.refill", tone(Wave::Sine, 260.0, 0.4, 0.3))
-        .sound("plant-life.pick", tone(Wave::Triangle, 880.0, 0.18, 0.1))
-        .sound("plant-life.sale", tone(Wave::Square, 1175.0, 0.25, 0.12))
+        .filter("plant-life.plant", Filter::low_pass(620.0))
+        .sound("plant-life.water", tone(Wave::Sine, 540.0, 0.28, 0.18))
+        .filter("plant-life.water", Filter::low_pass(2400.0))
+        .sound("plant-life.feed", tone(Wave::Triangle, 330.0, 0.22, 0.12))
+        .filter("plant-life.feed", Filter::low_pass(1800.0))
+        .sound("plant-life.refill", tone(Wave::Sine, 280.0, 0.38, 0.28))
+        .filter("plant-life.refill", Filter::low_pass(1400.0))
+        .sound("plant-life.pick", tone(Wave::Triangle, 880.0, 0.2, 0.11))
+        .filter("plant-life.pick", Filter::low_pass(3600.0))
+        .sound("plant-life.sale", tone(Wave::Triangle, 1175.0, 0.26, 0.14))
+        .filter("plant-life.sale", Filter::low_pass(4200.0))
         .sound("plant-life.rain", noise(2.0, 0.3, 0.9, 0.5))
+        .filter("plant-life.rain", Filter::low_pass(1100.0))
 }
 
 /// The sound a delivered cue is heard as, if any.
@@ -152,9 +160,15 @@ pub fn with_heard<R>(unread: Unread<'_>, take: impl FnOnce(Unread<'_>) -> R) -> 
 /// and tone-maps the scene, which its view asks for. Its solids, which draw the
 /// art, are added when the art's catalogue is shelved (`art::add`).
 pub fn producers(renderer: &mut exact_game_render_core::Renderer) {
+    renderer.msaa(exact_game_render_core::SampleCount::Four);
     // A page built with the seed `unlit-post` has no lit post, so its lit view is refused at attach.
     #[cfg(not(plant_life_seed_unlit))]
-    renderer.add(exact_game_post::post!(lit; builtins, exact_game_post::Bloom));
+    renderer.add(exact_game_post::post!(
+        lit;
+        builtins,
+        exact_game_post::AmbientOcclusion,
+        exact_game_post::Bloom,
+    ));
     // Both hosts attach the garden's view as view 0.
     renderer.light(exact_game_core::ViewId(0));
 }

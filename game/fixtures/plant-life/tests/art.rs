@@ -282,17 +282,6 @@ fn the_art_by_group() {
     println!("{{{}}}", rows.join(","));
 }
 
-/// A plant's crop, or a fruit: the instance its piece is drawn for.
-#[exact_game_core::development_only]
-fn crop_owner(e: exact_game_core::Entity, part: u8) -> Owner {
-    let mut key = [e.index.to_le_bytes(), e.generation.to_le_bytes()].concat();
-    key.push(part);
-    Owner::Instance {
-        scope: (0, e.index),
-        key: key.into(),
-    }
-}
-
 /// What a frame's report draws for each crop owner: its records, its
 /// stand-ins, and whether its model is in a crop's group, not `start`'s.
 #[exact_game_core::development_only]
@@ -365,10 +354,10 @@ fn stand_ins(seeded: Seeded) -> Result<(), String> {
     let world = sim.world();
     world
         .query::<&Plant>()
-        .for_each_entity(|e, _| owners.push(crop_owner(e, 1)));
+        .for_each_entity(|e, _| owners.push(Owner::Entity(e)));
     world
         .query::<&Fruit>()
-        .for_each_entity(|e, _| owners.push(crop_owner(e, 0)));
+        .for_each_entity(|e, _| owners.push(Owner::Entity(e)));
     let size = Size {
         width: 640.0,
         height: 400.0,

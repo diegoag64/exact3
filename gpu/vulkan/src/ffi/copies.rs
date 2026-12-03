@@ -10,6 +10,23 @@ impl Encoder {
         unsafe {
             if self.cx.profile.copies == Path::Legacy {
                 raw.cmd_copy_buffer(self.cmd, src, dst, regions);
+            } else if regions.len() <= 16 {
+                let mut stack = [vk::BufferCopy2::default(); 16];
+                for (dst_r, r) in stack.iter_mut().zip(regions) {
+                    *dst_r = vk::BufferCopy2::default()
+                        .src_offset(r.src_offset)
+                        .dst_offset(r.dst_offset)
+                        .size(r.size);
+                }
+                let info = vk::CopyBufferInfo2::default()
+                    .src_buffer(src)
+                    .dst_buffer(dst)
+                    .regions(&stack[..regions.len()]);
+                if let Some(ext) = &self.cx.extensions.copies {
+                    ext.cmd_copy_buffer2(self.cmd, &info);
+                } else {
+                    raw.cmd_copy_buffer2(self.cmd, &info);
+                }
             } else {
                 let regions: Vec<_> = regions
                     .iter()
@@ -158,6 +175,56 @@ impl Encoder {
                 } else {
                     raw.cmd_copy_image2(self.cmd, &info);
                 }
+            }
+        }
+    }
+
+    pub fn draw(&self, vertices: &exact_gpu_device::Span, instances: &exact_gpu_device::Span) {
+        native!(self.cx, Draw);
+        // SAFETY: A compatible graphics pipeline and its checked resources are bound.
+        unsafe {
+            self.cx.raw.cmd_draw(
+                self.cmd,
+                vertices.end - vertices.start,
+                instances.end - instances.start,
+                vertices.start,
+                instances.start,
+            );
+        }
+    }
+
+    pub fn draw_indexed(
+        &self,
+        indices: &exact_gpu_device::Span,
+        base: i32,
+        instances: &exact_gpu_device::Span,
+    ) {
+        native!(self.cx, DrawIndexed);
+        // SAFETY: The index span fits the bound range and vertex fetch uses device robustness.
+        unsafe {
+            self.cx.raw.cmd_draw_indexed(
+                self.cmd,
+                indices.end - indices.start,
+                instances.end - instances.start,
+                indices.start,
+                base,
+                instances.start,
+            );
+        }
+    }
+
+    pub fn draw_indirect(&self, buffer: &Buffer, offset: u64, indexed: bool) {
+        native!(self.cx, DrawIndirect);
+        // SAFETY: The aligned argument fits the buffer. Indexed indirect requires sized robust indices.
+        unsafe {
+            if indexed {
+                self.cx
+                    .raw
+                    .cmd_draw_indexed_indirect(self.cmd, buffer.raw(), offset, 1, 20);
+            } else {
+                self.cx
+                    .raw
+                    .cmd_draw_indirect(self.cmd, buffer.raw(), offset, 1, 16);
             }
         }
     }

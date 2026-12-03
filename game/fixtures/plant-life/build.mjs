@@ -31,6 +31,10 @@ if (native) {
     process.exit(0);
   }
   const args = process.argv.slice(2).filter(a => !['--release', '--gallery'].includes(a));
+  if (process.argv.includes('--window')) {
+    const bake = Bun.spawnSync(['cargo', 'run', ...nativeProfile, '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-plant-life', '--example', 'bake_shaders'], { cwd: root, env, stdio: ['inherit', 'inherit', 'inherit'] });
+    if (bake.exitCode) process.exit(bake.exitCode);
+  }
   const run = Bun.spawnSync(['cargo', 'run', '--manifest-path', 'game/Cargo.toml', '-p', 'exact-game-plant-life', ...(process.argv.includes('--release') ? ['--release'] : []), ...(process.argv.includes('--gallery') ? ['--example', 'gallery'] : []), '--', ...args], { cwd: root, env, stdio: ['inherit', 'inherit', 'inherit'] });
   process.exit(run.exitCode ?? 1);
 }

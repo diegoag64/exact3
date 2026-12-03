@@ -9,7 +9,7 @@ use crate::view::ViewMath;
 use exact_game_core::{Camera, Sim, Tick, View, ViewId};
 use exact_gpu_device::{
     ColorAttachment, ColorLoad, Command, DepthAttachment, DepthLoad, Format, Frame, PassDesc,
-    PresentTarget, Scalar, Store as Keep,
+    PresentTarget, SampleCount, Scalar, Store as Keep,
 };
 
 /// The camera a pass is drawn from.
@@ -782,56 +782,123 @@ impl Renderer {
             if let Some(pixel) = &self.pixel {
                 pixel.adjust_clear(id, passes, n, &mut clear);
             }
-            let colors = match depth_only {
-                true => Vec::new(),
-                false => vec![ColorAttachment {
-                    view: colour,
-                    resolve: None,
-                    load: match clear {
-                        Some([r, g, b, a]) => ColorLoad::Clear([
+            let pass_msaa = self.gpu.samples != SampleCount::One
+                && !depth_only
+                && pass.post.is_none()
+                && !pass.encoded_only
+                && clear.is_some()
+                && (!self.gpu.has_lit_post || matches!(pass.target, PassTarget::Linear(..)));
+            let (colors, depth) = if pass_msaa {
+                let color_format = match pass.target {
+                    PassTarget::Linear(..) => crate::LINEAR_FORMAT,
+                    _ => crate::TARGET_FORMAT,
+                };
+                let msaa_color = self.gpu.msaa_attachment(&mut w, size, color_format);
+                let msaa_depth = self.gpu.msaa_attachment(&mut w, size, Format::Depth32Float);
+                let Some([r, g, b, a]) = clear else {
+                    unreachable!("pass_msaa requires a cleared color target");
+                };
+                (
+                    vec![ColorAttachment {
+                        view: msaa_color,
+                        resolve: Some(colour),
+                        load: ColorLoad::Clear([
                             Scalar::new(r),
                             Scalar::new(g),
                             Scalar::new(b),
                             Scalar::new(a),
                         ]),
-                        None => ColorLoad::Load,
+                        store: Keep::Discard,
+                    }],
+                    DepthAttachment {
+                        view: msaa_depth,
+                        load: DepthLoad::Clear(Scalar::new(0.0)),
+                        store: Keep::Discard,
                     },
-                    store: Keep::Store,
-                }],
-            };
-            // A named depth texture is stored for whoever reads it. Any other depth
-            // is stored for the next pass into the same target, when that pass
-            // keeps it, and for no one else; so a pass that keeps depth loads what
-            // was stored for it, and the first pass into a target, which has
-            // nothing to keep, clears.
-            let attachment = if LIT && lit {
-                pass.depth_from.unwrap_or(pass.target)
+                )
             } else {
-                pass.target
-            };
-            let same = |other: &&ScheduledPass| {
-                (if LIT && lit {
-                    other.depth_from.unwrap_or(other.target)
+                let colors = match depth_only {
+                    true => Vec::new(),
+                    false => vec![ColorAttachment {
+                        view: colour,
+                        resolve: None,
+                        load: match clear {
+                            Some([r, g, b, a]) => ColorLoad::Clear([
+                                Scalar::new(r),
+                                Scalar::new(g),
+                                Scalar::new(b),
+                                Scalar::new(a),
+                            ]),
+                            None => ColorLoad::Load,
+                        },
+                        store: Keep::Store,
+                    }],
+                };
+                let encoded_after_msaa = pass.encoded_only
+                    && self.gpu.samples != SampleCount::One
+                    && self.gpu.has_lit_post;
+                let depth = if encoded_after_msaa {
+                    if drawn.iter().any(|(name, _)| *name == "post.depth") {
+                        let shared = self
+                            .gpu
+                            .named::<MULTI>(
+                                &mut w,
+                                id.0,
+                                "post.depth",
+                                size,
+                                Format::Depth32Float,
+                                false,
+                            )
+                            .1;
+                        DepthAttachment {
+                            view: shared,
+                            load: DepthLoad::Load,
+                            store: Keep::Store,
+                        }
+                    } else {
+                        DepthAttachment {
+                            view: self.gpu.depth(&mut w, size),
+                            load: DepthLoad::Clear(Scalar::new(0.0)),
+                            store: Keep::Discard,
+                        }
+                    }
                 } else {
-                    other.target
-                }) == attachment
-            };
-            let first = !passes[..n].iter().any(|earlier| same(&earlier))
-                && !self.fault(RenderFault::SharedDepth);
-            let next = passes[n + 1..].iter().find(same);
-            let kept = self.fault(RenderFault::SharedDepth)
-                || matches!(pass.target, PassTarget::Depth(..))
-                || next.is_some_and(|next| !next.clear_depth);
-            let depth = DepthAttachment {
-                view: depth,
-                load: match pass.clear_depth || first {
-                    true => DepthLoad::Clear(Scalar::new(0.0)),
-                    false => DepthLoad::Load,
-                },
-                store: match kept {
-                    true => Keep::Store,
-                    false => Keep::Discard,
-                },
+                    // A named depth texture is stored for whoever reads it. Any other depth
+                    // is stored for the next pass into the same target, when that pass
+                    // keeps it, and for no one else; so a pass that keeps depth loads what
+                    // was stored for it, and the first pass into a target, which has
+                    // nothing to keep, clears.
+                    let attachment = if LIT && lit {
+                        pass.depth_from.unwrap_or(pass.target)
+                    } else {
+                        pass.target
+                    };
+                    let same = |other: &&ScheduledPass| {
+                        (if LIT && lit {
+                            other.depth_from.unwrap_or(other.target)
+                        } else {
+                            other.target
+                        }) == attachment
+                    };
+                    let first = !passes[..n].iter().any(|earlier| same(&earlier))
+                        && !self.fault(RenderFault::SharedDepth);
+                    let next = passes[n + 1..].iter().find(same);
+                    let kept = self.fault(RenderFault::SharedDepth)
+                        || matches!(pass.target, PassTarget::Depth(..))
+                        || next.is_some_and(|next| !next.clear_depth);
+                    DepthAttachment {
+                        view: depth,
+                        load: match pass.clear_depth || first {
+                            true => DepthLoad::Clear(Scalar::new(0.0)),
+                            false => DepthLoad::Load,
+                        },
+                        store: match kept {
+                            true => Keep::Store,
+                            false => Keep::Discard,
+                        },
+                    }
+                };
+                (colors, depth)
             };
             w.push(Command::BeginRenderPass(PassDesc {
                 colors,

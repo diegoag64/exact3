@@ -180,6 +180,7 @@ impl Game for Picture {
             .list(exact_game_post::grade_list())
             .list(exact_game_post::tone_map_list())
             .list(exact_game_post::outline_list())
+            .list(exact_game_post::ao_list())
             .list(exact_game_render_core::list())
     }
 
@@ -193,6 +194,23 @@ impl Game for Picture {
                     ..Pose::IDENTITY
                 }));
             }
+        } else if options.mode == 19 {
+            w.spawn(Transform(Pose {
+                translation: math::Vec3::new(0.0, 1.0, 0.0),
+                scale: math::Vec3::new(3.0, 1.0, 1.0),
+                ..Pose::IDENTITY
+            }));
+            w.spawn(Transform(Pose {
+                translation: math::Vec3::new(0.0, 0.0, 1.0),
+                rotation: math::Quat::from_axis_angle(math::Vec3::X, -core::f32::consts::FRAC_PI_2),
+                scale: math::Vec3::new(3.0, 1.0, 1.0),
+            }));
+        } else if options.mode == 20 {
+            w.spawn(Transform(Pose {
+                rotation: math::Quat::from_axis_angle(math::Vec3::Z, 0.52),
+                scale: math::Vec3::new(0.6, 0.6, 1.0),
+                ..Pose::IDENTITY
+            }));
         } else {
             w.spawn(Transform(Pose::IDENTITY));
         }
@@ -201,7 +219,7 @@ impl Game for Picture {
     fn tick(_: &mut World, _: &Input, _: &Options) {}
 
     fn present(w: &Read, p: &mut Present, _: &Settings) {
-        let depth = w.resource::<Options>().mode == 7;
+        let depth = matches!(w.resource::<Options>().mode, 7 | 19);
         p.each::<Transform>(w, |_, _, out| {
             if depth {
                 out.look(DepthQuad);
@@ -213,7 +231,18 @@ impl Game for Picture {
 
     fn view(w: &Read, v: &mut ViewTick) {
         let options = w.resource::<Options>();
-        v.camera(Camera::new(Pose::IDENTITY, Lens::orthographic(2.0)));
+        if options.mode == 19 {
+            v.camera(Camera::new(
+                Pose {
+                    translation: math::Vec3::new(0.0, 1.2, 2.2),
+                    rotation: math::Quat::from_axis_angle(math::Vec3::X, -0.5),
+                    ..Pose::IDENTITY
+                },
+                Lens::perspective(0.9, 0.1),
+            ));
+        } else {
+            v.camera(Camera::new(Pose::IDENTITY, Lens::orthographic(2.0)));
+        }
         let mode = if v.anchor("none").is_some() {
             9
         } else if v.anchor("grade").is_some() {
@@ -297,6 +326,10 @@ impl Game for Picture {
                 v.post(HelperB);
             }
             18 => v.post(Invert),
+            19 => v.post(AmbientOcclusion {
+                intensity: options.strength,
+                ..AmbientOcclusion::high()
+            }),
             _ => {}
         }
     }
@@ -439,6 +472,11 @@ fn scene(options: Options, _fault: Option<RenderFault>) -> (Sim, View, Renderer)
     match options.mode {
         16 => renderer.add(Post::new().effect::<HelperA>().effect::<HelperB>()),
         18 => renderer.add(Post::builtins()),
+        19 => renderer.add(Post::builtins().effect::<AmbientOcclusion>()),
+        20 => {
+            renderer.msaa(exact_game_render_core::SampleCount::Four);
+            renderer.add(Post::builtins());
+        }
         _ => renderer.add(Post::builtins().effect::<Invert>()),
     }
     if options.mode == 8 {
@@ -1357,4 +1395,58 @@ fn post_frame_and_prepare_validate_before_mutating() {
     );
     #[cfg(debug_assertions)]
     assert!(renderer.counters().named_targets_released >= before.named_targets_released + 2);
+}
+
+#[test]
+fn ambient_occlusion_darkens_concave_corner_and_leaves_zero_intensity_unchanged() {
+    let Some((off, _)) = picture(
+        Options {
+            mode: 19,
+            strength: 0.0,
+            ..Options::default()
+        },
+        None,
+    ) else {
+        return;
+    };
+    let (on, _) = picture(
+        Options {
+            mode: 19,
+            strength: 1.5,
+            ..Options::default()
+        },
+        None,
+    )
+    .unwrap();
+    let px = |buf: &[[u8; 4]], x: usize, y: usize| buf[y * 64 + x][0];
+    let crease_off = px(&off, 32, 32);
+    let crease_on = px(&on, 32, 32);
+    let open_wall_on = px(&on, 32, 6);
+    assert_eq!(crease_off, 0x80, "zero-intensity AO changed pixel");
+    assert!(
+        crease_on + 12 < crease_off,
+        "AO failed to darken concave corner: off={crease_off} on={crease_on}"
+    );
+    assert!(
+        open_wall_on > crease_on + 8,
+        "AO darkened open wall as much as crease: open={open_wall_on} crease={crease_on}"
+    );
+}
+
+#[test]
+fn msaa_four_smooths_diagonal_edges_through_post() {
+    let Some((msaa, _)) = picture(
+        Options {
+            mode: 20,
+            ..Options::default()
+        },
+        None,
+    ) else {
+        return;
+    };
+    let intermediate = msaa.iter().filter(|p| p[0] > 10 && p[0] < 245).count();
+    assert!(
+        intermediate >= 16,
+        "4x MSAA produced too few antialiased edge pixels: {intermediate}"
+    );
 }

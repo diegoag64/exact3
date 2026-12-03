@@ -5,7 +5,39 @@ use crate::{
 };
 use ash::vk;
 use ash::vk::PipelineCreationFeedbackFlags as FeedbackFlags;
-use std::{ffi::CString, sync::Arc};
+use std::{
+    collections::HashMap,
+    ffi::CString,
+    hash::{BuildHasherDefault, Hasher},
+    sync::Arc,
+};
+
+#[derive(Default)]
+pub(super) struct FxHasher(u64);
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517cc1b727220a95);
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517cc1b727220a95);
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517cc1b727220a95);
+    }
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+pub(super) type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
+pub(super) type FxSet<K> = std::collections::HashSet<K, BuildHasherDefault<FxHasher>>;
 
 #[cfg(all(test, feature = "corpus"))]
 #[path = "../tests/support/probe_pipeline.rs"]
@@ -15,7 +47,7 @@ pub(super) use warm::Launch;
 #[cfg(all(test, feature = "corpus"))]
 pub(super) use warm::RUN;
 
-pub(super) type Objects = BTreeMap<(u32, u32), Object>;
+pub(super) type Objects = FxMap<(u32, u32), Object>;
 
 pub(super) struct Resources<'a> {
     pub live: &'a Objects,
@@ -695,7 +727,7 @@ impl VulkanDevice {
             pending: pass_delta,
         };
         use Command::*;
-        let mut staged = Objects::new();
+        let mut staged = Objects::default();
         let mut pending = Vec::new();
         let feedback = self.cx.profile.feedback != crate::Path::Legacy;
         for (i, c) in frame.commands.iter().enumerate() {

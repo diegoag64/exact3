@@ -4,7 +4,9 @@
 
 use crate::art;
 use crate::balance::{crop, CHILLED, FROZEN, GOLD, KINDS, RAINBOW, SHOCKED, WET};
-use exact_game_3d::{Material, MaterialId, ModelLook, Shape, ShapeId, Solid, Solids};
+use exact_game_3d::{
+    GrowTrack, Material, MaterialId, ModelLook, Shape, ShapeId, Solid, Solids, SurfaceEffect,
+};
 use exact_game_asset::Model;
 use exact_game_core::math::{sin_cos, Pose, Quat, Vec3};
 
@@ -15,16 +17,22 @@ pub const BALL: ShapeId = ShapeId(1);
 /// `s` is ([`plant`]) is shape `SPROUT + s`, and a fruit a ball.
 pub const SPROUT: u32 = 2;
 pub const FRUIT_BALL: ShapeId = ShapeId(SPROUT + 5);
+pub const DISC: ShapeId = ShapeId(SPROUT + 6);
 
-/// The material, as [`solids`] registers it; a part's colour is its own.
+/// The materials, as [`solids`] registers them.
 pub const MATTE: MaterialId = MaterialId(0);
+/// Matte soil pad with anti-aliased 2 m world-space plot grid lines.
+pub const SOIL_PAD: MaterialId = MaterialId(1);
+/// Glossy clearcoat water surface inside the rain barrel.
+pub const WATER_MAT: MaterialId = MaterialId(2);
 
-/// One primitive of something drawn, of the one material: its shape, its pose
+/// One primitive of something drawn, of a material: its shape, its pose
 /// in its owner's frame (a unit shape scaled to its size), and its colour,
 /// linear.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Part {
     pub shape: ShapeId,
+    pub material: MaterialId,
     pub pose: Pose,
     pub colour: [f32; 3],
     pub glow: f32,
@@ -35,10 +43,16 @@ impl Part {
     pub fn scenery(shape: ShapeId, colour: [f32; 3]) -> Part {
         Part {
             shape,
+            material: MATTE,
             pose: Pose::IDENTITY,
             colour,
             glow: 0.0,
         }
+    }
+
+    pub fn material(mut self, material: MaterialId) -> Part {
+        self.material = material;
+        self
     }
 
     /// Sized `size` and centred at `at`, in its owner's frame.
@@ -51,7 +65,7 @@ impl Part {
     /// The solid it draws.
     pub fn solid(&self) -> Solid {
         let [r, g, b] = self.colour;
-        let mut solid = Solid::new(self.shape, MATTE).base([r, g, b, 1.0]);
+        let mut solid = Solid::new(self.shape, self.material).base([r, g, b, 1.0]);
         if self.glow > 0.0 {
             solid.over.emissive = Some([r * self.glow, g * self.glow, b * self.glow]);
         }
@@ -126,7 +140,18 @@ pub fn solids() -> Solids {
         solids.shape(sprout);
     }
     solids.shape(Shape::sphere(0.2, 10));
+    solids.shape(Shape::cylinder(0.5, 0.5, 18));
     solids.material(Material::new([1.0; 3]).roughness(0.9));
+    solids.material(
+        Material::new([1.0; 3])
+            .roughness(0.92)
+            .grid(2.0, 0.055, 0.28),
+    );
+    solids.material(
+        Material::new([0.12, 0.42, 0.72])
+            .roughness(0.08)
+            .clearcoat(0.95),
+    );
     solids
 }
 
@@ -196,23 +221,72 @@ pub fn mound(kind: u8) -> Model {
     }
 }
 
+/// Organic GPU wind sway amplitude for a crop at `stage`.
+fn sway_for(kind: u8, stage: u8) -> f32 {
+    let base = match art::IDS[kind as usize] {
+        "cactus" | "pumpkin" | "watermelon" => 0.08,
+        "apple" | "mango" | "coconut" => 0.16,
+        "bamboo" | "corn" => 0.34,
+        _ => 0.24,
+    };
+    base * (0.45 + 0.14 * f32::from(stage.min(4)))
+}
+
 /// A plant in its frame (its anchor, turned by its tile): its soil mound, its
 /// soil (material 0) darker while watered, and on it its crop's model at its
 /// stage, grown `within` of the way through that stage ([`stage_scale`]).
 /// The mound is its own size at every stage.
 pub fn plant(kind: u8, stage: u8, within: f32, watered: bool) -> [Piece; 2] {
+    plant_with(kind, stage, within, watered, None)
+}
+
+/// As [`plant`], optionally attaching a GPU-evaluated [`GrowTrack`] so smooth
+/// growth runs at display refresh with zero CPU scope wakes.
+pub fn plant_gpu(kind: u8, stage: u8, watered: bool, grow: Option<GrowTrack>) -> [Piece; 2] {
+    plant_with(kind, stage, 0.0, watered, grow)
+}
+
+fn plant_with(
+    kind: u8,
+    stage: u8,
+    within: f32,
+    watered: bool,
+    grow: Option<GrowTrack>,
+) -> [Piece; 2] {
     let stage = stage.min(4);
-    let scale = stage_scale(stage, within);
+    let scale = if grow.is_some() {
+        1.0
+    } else {
+        stage_scale(stage, within)
+    };
     let model = art::PLANTS[kind as usize][stage as usize];
     let mut soil = Piece::model(mound(kind), Vec3::ZERO, 0.0, Vec3::ONE);
     if let (true, Piece::Model(_, look)) = (watered, &mut soil) {
-        *look = look.clone().material(0).base([0.55, 0.55, 0.55, 1.0]);
+        *look = look
+            .clone()
+            .material(0)
+            .base([0.52, 0.50, 0.48, 1.0])
+            .roughness(0.32)
+            .clearcoat(0.55);
     }
     let top = v(0.0, MOUND_TOP, 0.0);
     let sprout = Solid::new(ShapeId(SPROUT + u32::from(stage)), MATTE);
     let sprout = sprout.base([0.12, 0.42, 0.08, 1.0]);
-    let crop = Piece::model(model, top, 0.0, Vec3::splat(scale));
-    [soil, crop.or(sprout)]
+    let mut crop_look = ModelLook::of(model)
+        .stand_in(sprout)
+        .sway(sway_for(kind, stage));
+    if let Some(track) = grow {
+        crop_look = crop_look.grow(track);
+    }
+    let crop = Piece::Model(
+        Pose {
+            translation: top,
+            scale: Vec3::splat(scale),
+            ..Pose::IDENTITY
+        },
+        crop_look,
+    );
+    [soil, crop]
 }
 
 /// Where a slot's fruit hangs in its plant's frame: on the shapes the art
@@ -304,7 +378,31 @@ fn unripe(kind: u8) -> [f32; 3] {
 /// (material 0) green while unripe, a metal when gold, and recoloured by its
 /// mutation once ripe; a ball of its skin's colour until its group has arrived.
 pub fn fruit(kind: u8, ripe: bool, muts: u8, size: f32, ripened: f32, gate: f32) -> Piece {
-    let grown = if ripe {
+    fruit_with(kind, ripe, muts, size, ripened, gate, None)
+}
+
+/// As [`fruit`], optionally attaching a GPU [`GrowTrack`] for unripe fruit growth.
+pub fn fruit_gpu(
+    kind: u8,
+    ripe: bool,
+    muts: u8,
+    size: f32,
+    grow: Option<GrowTrack>,
+    gate: f32,
+) -> Piece {
+    fruit_with(kind, ripe, muts, size, 0.5, gate, grow)
+}
+
+fn fruit_with(
+    kind: u8,
+    ripe: bool,
+    muts: u8,
+    size: f32,
+    ripened: f32,
+    gate: f32,
+    grow: Option<GrowTrack>,
+) -> Piece {
+    let grown = if ripe || grow.is_some() {
         1.0
     } else {
         0.35 + 0.55 * ripened.clamp(0.0, 1.0)
@@ -316,31 +414,59 @@ pub fn fruit(kind: u8, ripe: bool, muts: u8, size: f32, ripened: f32, gate: f32)
     let [r, g, b] = skin.map_or(FRUIT_ART[kind as usize].0.map(|c| c * c), |s| s.0);
     let ball = Solid::new(FRUIT_BALL, MATTE).base([r, g, b, 1.0]);
     let model = art::FRUIT[kind as usize];
-    let mut piece = Piece::model(model, Vec3::ZERO, 0.0, Vec3::splat(size * grown)).or(ball);
-    if let (Some((_, light)), Piece::Model(_, look)) = (skin, &mut piece) {
-        let skinned = look.clone().material(0).base([r, g, b, 1.0]);
-        *look = match (ripe, muts & (GOLD | RAINBOW) == GOLD) {
-            (true, true) => skinned.emissive(light).metallic(1.0).roughness(0.22),
-            (true, false) => skinned.emissive(light),
-            _ => skinned,
-        };
+    let mut look = ModelLook::of(model).stand_in(ball);
+    if let Some((_, light)) = skin {
+        look = look.material(0).base([r, g, b, 1.0]);
+        if ripe {
+            if muts & RAINBOW != 0 {
+                look = look
+                    .emissive(light)
+                    .surface_fx(SurfaceEffect::Rainbow, 0.85);
+            } else if muts & GOLD != 0 {
+                look = look
+                    .emissive(light)
+                    .metallic(0.95)
+                    .roughness(0.22)
+                    .surface_fx(SurfaceEffect::Gold, 0.75);
+            } else if muts & SHOCKED != 0 {
+                look = look
+                    .emissive(light)
+                    .surface_fx(SurfaceEffect::Shocked, 0.85);
+            } else {
+                look = look.emissive(light);
+                if muts & (WET | FROZEN) != 0 {
+                    look = look.clearcoat(0.85);
+                }
+            }
+        }
     }
-    piece
+    if let Some(track) = grow {
+        look = look.grow(track);
+    }
+    Piece::Model(
+        Pose {
+            scale: Vec3::splat(size * grown),
+            ..Pose::IDENTITY
+        },
+        look,
+    )
 }
 
 /// The gardener's hands' tool for a gesture.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Held {
     Nothing,
     Can,
     Pouch,
     Seed,
+    /// Harvested fruit arcing into the gardener's satchel (`t` in 0..=1).
+    HarvestArc(f32),
 }
 
 /// A body, its arms and legs on one rig, in its frame (feet at the origin,
 /// facing +z): the body hangs from its centre 0.9 m up, the arms pivot at the
 /// shoulders and the legs at the hips, each turned about x by its angle.
-fn rigged(parts: [Model; 3], arms: [f32; 2], legs: [f32; 2]) -> Vec<Piece> {
+fn rigged(parts: [Model; 3], arms: [f32; 2], legs: [f32; 2], bob: f32, lean: f32) -> Vec<Piece> {
     let [body, arm, leg] = parts;
     let turned = |model, at: Vec3, angle| {
         let rotation = Quat::from_axis_angle(Vec3::X, angle);
@@ -351,37 +477,71 @@ fn rigged(parts: [Model; 3], arms: [f32; 2], legs: [f32; 2]) -> Vec<Piece> {
         };
         Piece::Model(pose, ModelLook::of(model))
     };
-    let mut pieces = vec![Piece::model(body, v(0.0, 0.9, 0.0), 0.0, Vec3::ONE)];
+    let mut pieces = vec![turned(body, v(0.0, 0.9 + bob, 0.0), lean)];
     for (i, side) in [-1.0f32, 1.0].into_iter().enumerate() {
-        pieces.push(turned(leg, v(0.18 * side, 0.62, 0.0), legs[i]));
-        pieces.push(turned(arm, v(0.38 * side, 1.08, 0.0), arms[i]));
+        pieces.push(turned(leg, v(0.18 * side, 0.62 + bob * 0.4, 0.0), legs[i]));
+        pieces.push(turned(arm, v(0.38 * side, 1.08 + bob, 0.1 * lean), arms[i]));
     }
     pieces
 }
 
-/// The gardener in their frame: legs that swing with the stride's phase as
-/// fast as they walk, arms that swing against them or reach while a gesture
-/// lasts (`reach` from 0 to 1 and back), and the tool the gesture holds.
+/// The gardener in their frame: walk bob, torso lean while walking or tending,
+/// legs that swing with the stride's phase, tilted watering can, and spinning
+/// parabolic harvested fruit arc into the satchel.
 pub fn gardener(stride: f32, pace: f32, reach: f32, held: Held) -> Vec<Piece> {
-    let (swing, _) = sin_cos(stride);
-    let swing = swing * 0.6 * pace;
+    let (swing_s, _) = sin_cos(stride);
+    let swing = swing_s * 0.6 * pace;
+    let bob = swing_s.abs() * 0.055 * pace;
+    let lean = 0.09 * pace + 0.24 * reach;
     let arms = [1.0f32, -1.0].map(|side| swing * side - 1.4 * reach);
     let parts = [art::FARMER_BODY, art::FARMER_ARM, art::FARMER_LEG];
-    let mut pieces = rigged(parts, arms, [-swing, swing]);
+    let mut pieces = rigged(parts, arms, [-swing, swing], bob, lean);
     let (sin, cos) = sin_cos(arms[1]);
-    let hand = v(0.38, 1.08 - 0.5 * cos, -0.5 * sin);
+    let hand = v(0.38, 1.08 + bob - 0.5 * cos, -0.5 * sin + 0.1 * lean);
     let part = |shape, colour, size| Piece::Part(Part::scenery(shape, colour).at(hand, size));
     pieces.extend(match held {
         Held::Nothing => None,
-        Held::Can => Some(Piece::model(art::CAN, hand, 0.0, Vec3::ONE)),
+        Held::Can => Some(Piece::Model(
+            Pose {
+                translation: hand,
+                rotation: Quat::from_axis_angle(Vec3::X, -0.58 * reach),
+                scale: Vec3::ONE,
+            },
+            ModelLook::of(art::CAN),
+        )),
         Held::Pouch => Some(part(CUBE, rgb(150, 100, 160), Vec3::splat(0.14))),
         Held::Seed => Some(part(BALL, rgb(200, 170, 100), Vec3::splat(0.07))),
+        Held::HarvestArc(t) => {
+            let u = t.clamp(0.0, 1.0);
+            let arc = Vec3::new(
+                0.35 * (1.0 - u),
+                0.45 + 0.72 * u + 1.15 * u * (1.0 - u),
+                0.65 * (1.0 - u) - 0.18 * u,
+            );
+            let spin = Quat::from_axis_angle(Vec3::Y, u * core::f32::consts::TAU * 2.0);
+            let s = 0.22 * (1.0 - 0.35 * u);
+            let mut p = Part::scenery(BALL, rgb(250, 195, 55)).at(arc, Vec3::splat(s));
+            p.pose.rotation = spin;
+            p.glow = 0.65;
+            Some(Piece::Part(p))
+        }
     });
     pieces
 }
 
-/// The stall's keeper in their frame, standing.
+/// The stall's keeper in their frame, gently swaying and waving.
 pub fn keeper() -> Vec<Piece> {
+    keeper_at(0.0)
+}
+
+pub fn keeper_at(phase: f32) -> Vec<Piece> {
+    let (wave, sway) = sin_cos(phase);
     let parts = [art::KEEPER_BODY, art::KEEPER_ARM, art::KEEPER_LEG];
-    rigged(parts, [0.0; 2], [0.0; 2])
+    rigged(
+        parts,
+        [0.08 * sway, -1.9 + 0.32 * wave],
+        [0.0; 2],
+        0.015 * wave.abs(),
+        0.04 * sway,
+    )
 }

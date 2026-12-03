@@ -2,7 +2,7 @@
 //! plain values. It keeps no world state and answers a close whatever the world did.
 use crate::display::DefaultSurface;
 use crate::display::{lock, shared, Executor, Renewal, Screen, Shared};
-use crate::world::{Capture, Event, Note, Wake};
+use crate::world::{Capture, Event, Note, SurfaceSlot, Wake};
 use crate::{report, spawn_by, Command, Display, Gpu, Options, Seed};
 use exact_game_core::{Game, PointerPhase as Phase};
 use exact_game_input::PointerButton;
@@ -19,6 +19,24 @@ use winit::monitor::MonitorHandle;
 use winit::window::{CursorGrabMode, Window, WindowId};
 
 mod pointer;
+
+/// Main-thread UI overlay attached to the native game window (for example,
+/// a native AppKit view tree driven by Exact Contract).
+pub trait Overlay: 'static {
+    /// Called once on the main thread after the window is created. `post` sends
+    /// `(topic, encoded_payload)` messages to the world thread without blocking.
+    fn attach(&mut self, window: Arc<Window>, post: Box<dyn Fn(String, Vec<u8>) + Send + Sync>);
+    /// Called when the window's logical size or scale changes.
+    fn resize(&mut self, points: [f32; 2], scale: f64);
+    /// Called on the main thread when the world publishes a newer surface record.
+    fn record(&mut self, json: &str);
+    /// Called before the window closes and the world thread joins.
+    fn detach(&mut self) {}
+    /// Returns true if an overlay control currently owns keyboard focus.
+    fn captures_keyboard(&self) -> bool {
+        false
+    }
+}
 
 /// What the main thread holds of a world: where to send events, the world's
 /// thread, the surfaces it hands the world's display, the window, and the
@@ -202,7 +220,7 @@ impl<W, B> Side<W, B> {
     ) -> Option<Note> {
         match note {
             Note::Renew if !self.state.1 => self.renewed(make(self.window())),
-            Note::Renew | Note::Retired | Note::PointerWanted(_) => {}
+            Note::Renew | Note::Retired | Note::PointerWanted(_) | Note::Surface => {}
             ended => return Some(ended),
         }
         None
@@ -221,7 +239,7 @@ impl<W, B> Side<W, B> {
             Note::Stopped(_) => (None, self.state.1),
             Note::Closed(_) => (None, true),
             // Only the world's summary ends a close: these come before it.
-            Note::Renew | Note::Retired | Note::PointerWanted(_) => {
+            Note::Renew | Note::Retired | Note::PointerWanted(_) | Note::Surface => {
                 (None, self.seeded(Seed::ClosesEarly) && self.state.1)
             }
         }
@@ -384,6 +402,8 @@ struct App<E: Executor, G: Game> {
     monitor: MonitorState<MonitorHandle>,
     capture: pointer::WindowCapture<Arc<Window>>,
     paused_for_pointer: bool,
+    overlay: Option<Box<dyn Overlay>>,
+    surface_slot: SurfaceSlot,
     ended: Option<Result<Note, String>>,
 }
 
@@ -393,6 +413,16 @@ impl<E: Executor, G: Game<Args: Send>> App<E, G> {
         command: Command,
         proxy: EventLoopProxy<Note>,
         early: Option<crate::Early<E::Screen>>,
+    ) -> Self {
+        Self::with_overlay(options, command, proxy, early, None)
+    }
+
+    fn with_overlay(
+        options: Option<Options<G>>,
+        command: Command,
+        proxy: EventLoopProxy<Note>,
+        early: Option<crate::Early<E::Screen>>,
+        overlay: Option<Box<dyn Overlay>>,
     ) -> Self {
         App {
             options,
@@ -406,6 +436,8 @@ impl<E: Executor, G: Game<Args: Send>> App<E, G> {
             paused_for_pointer: false,
             at: ([0.0; 2], 1.0),
             monitor: MonitorState::default(),
+            overlay,
+            surface_slot: Arc::new(std::sync::Mutex::new(None)),
             ended: None,
         }
     }
@@ -466,7 +498,36 @@ impl<E: Executor, G: Game<Args: Send>> App<E, G> {
             drop(tell.send_event(note))
         };
         let wake = Some(Wake::new(&events));
-        let world = spawn_by::<G, E::Screen>(options, &command, display, rx, wake, tell, early)?;
+        let surface_wake = self.overlay.is_some().then(|| {
+            let proxy = self.proxy.clone();
+            let notify: Box<dyn Fn() + Send + 'static> =
+                Box::new(move || drop(proxy.send_event(Note::Surface)));
+            (self.surface_slot.clone(), notify)
+        });
+        let world = spawn_by::<G, E::Screen>(
+            options,
+            &command,
+            display,
+            rx,
+            wake,
+            tell,
+            early,
+            surface_wake,
+        )?;
+        if let Some(overlay) = self.overlay.as_mut() {
+            let post_tx = events.clone();
+            let post: Box<dyn Fn(String, Vec<u8>) + Send + Sync> =
+                Box::new(move |topic, payload| {
+                    let _ = post_tx.send(Event::Message(topic, payload));
+                });
+            let inner = window.inner_size();
+            let points = [
+                (inner.width as f64 / scale) as f32,
+                (inner.height as f64 / scale) as f32,
+            ];
+            overlay.attach(window.clone(), post);
+            overlay.resize(points, scale);
+        }
         self.side = Some(Side::new(events, Some(world), surfaces, window));
         self.at.1 = scale;
         self.follow_monitor(true);
@@ -480,6 +541,9 @@ impl<E: Executor, G: Game<Args: Send>> App<E, G> {
     /// Ends the window's side (which joins the world), and gives how it ended.
     fn finish(&mut self) -> Option<Result<Note, String>> {
         self.release_pointer(false);
+        if let Some(overlay) = self.overlay.as_mut() {
+            overlay.detach();
+        }
         drop(self.side.take());
         self.ended.take()
     }
@@ -585,14 +649,28 @@ impl<E: Executor, G: Game<Args: Send>> ApplicationHandler<Note> for App<E, G> {
         match event {
             On::ScaleFactorChanged { scale_factor, .. } => {
                 *scale = scale_factor;
-                side.forward(Event::Size(size(side.window()), scale_factor));
+                let px = size(side.window());
+                side.forward(Event::Size(px, scale_factor));
+                if let Some(overlay) = self.overlay.as_mut() {
+                    let pts = px.map(|v| (v as f64 / scale_factor) as f32);
+                    overlay.resize(pts, scale_factor);
+                }
             }
-            On::Resized(_) => side.forward(Event::Size(size(side.window()), *scale)),
+            On::Resized(_) => {
+                let px = size(side.window());
+                side.forward(Event::Size(px, *scale));
+                if let Some(overlay) = self.overlay.as_mut() {
+                    let pts = px.map(|v| (v as f64 / *scale) as f32);
+                    overlay.resize(pts, *scale);
+                }
+            }
             On::Focused(focused) => side.focus(focused),
             On::Occluded(covered) => side.forward(Event::Visible(!covered)),
             On::KeyboardInput { event, .. } => {
-                if let (PhysicalKey::Code(key), false) = (event.physical_key, event.repeat) {
-                    side.key(code(key), event.state.is_pressed());
+                if !self.overlay.as_ref().is_some_and(|o| o.captures_keyboard()) {
+                    if let (PhysicalKey::Code(key), false) = (event.physical_key, event.repeat) {
+                        side.key(code(key), event.state.is_pressed());
+                    }
                 }
             }
             On::CursorMoved { position, .. } => {
@@ -630,6 +708,17 @@ impl<E: Executor, G: Game<Args: Send>> ApplicationHandler<Note> for App<E, G> {
     }
 
     fn user_event(&mut self, el: &ActiveEventLoop, note: Note) {
+        if matches!(note, Note::Surface) {
+            let latest = self
+                .surface_slot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            if let (Some(json), Some(overlay)) = (latest, self.overlay.as_mut()) {
+                overlay.record(&json);
+            }
+            return;
+        }
         if let Note::PointerWanted((on, epoch)) = note {
             if let Some(side) = self.side.as_mut() {
                 self.capture.demand(side, on, epoch, self.at.0);
@@ -688,14 +777,15 @@ fn finished(
 }
 
 /// Opens the window, runs until it is closed (or `--seconds` pass), and reports.
-pub(crate) fn main<E: Executor, G: Game<Args: Send>>(
+pub(crate) fn main_with_overlay<E: Executor, G: Game<Args: Send>>(
     options: Options<G>,
     command: Command,
     started: Instant,
+    overlay: Option<Box<dyn Overlay>>,
 ) -> Result<(), String> {
     let event_loop = event_loop()?;
     let proxy = event_loop.create_proxy();
-    let mut app = App::<E, G>::new(Some(options), command, proxy, None);
+    let mut app = App::<E, G>::with_overlay(Some(options), command, proxy, None, overlay);
     let run = event_loop.run_app(&mut app);
     finished(run, app.finish(), started)
 }

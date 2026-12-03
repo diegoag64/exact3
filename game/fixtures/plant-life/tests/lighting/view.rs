@@ -42,7 +42,12 @@ fn camera(read: &Read) -> (Pose, Vec3) {
 
 pub fn compare(g: &mut Garden) -> Result<(), String> {
     let expected = Camera::new(camera(&g.r()).0, Lens::perspective(0.9, 0.1));
-    let grade = Grade::default();
+    let grade = Grade {
+        exposure: 0.1,
+        contrast: 1.04,
+        saturation: 1.08,
+        ..Grade::default()
+    };
     let tone = ToneMap {
         curve: ToneCurve::Filmic,
     };

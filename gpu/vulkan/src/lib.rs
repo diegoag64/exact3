@@ -193,7 +193,7 @@ impl VulkanDevice {
             surfaces: BTreeMap::new(),
             offscreen: BTreeMap::new(),
             shaders: BTreeMap::new(),
-            objects: Objects::new(),
+            objects: Objects::default(),
             passes: Default::default(),
             hazards: Default::default(),
             replies: vec![],

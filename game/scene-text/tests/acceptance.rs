@@ -560,7 +560,7 @@ fn case_7_save_and_schema_pins_hold_with_the_content_variant() {
         .clone();
     sim.step(600);
     let save = sim.save();
-    assert_eq!((hash(&save), save.len()), (0xeefc_2e70_8c48_295d, 19166));
+    assert_eq!((hash(&save), save.len()), (0x78c9_1a16_b57b_2e1a, 10075));
     assert_eq!(hash(&header.schema), 0x9f49_81e6_45bc_be94);
     assert_eq!(hash(&header.input_shapes), 0x02c8_c29e_58f5_b92d);
 }

@@ -631,6 +631,23 @@ pub(super) fn bind(enc: &Encoder, vertex: bool, slot: u8, b: &Bound) {
         }
     }
 }
+pub(super) fn bind_buffer(
+    enc: &Encoder,
+    vertex: bool,
+    slot: u8,
+    b: &ProtocolObject<dyn MTLBuffer>,
+    offset: usize,
+) {
+    let s = slot as usize;
+    // SAFETY: D2's verified stage map bounds each typed slot; the live buffer outlives the pass.
+    unsafe {
+        if vertex {
+            enc.setVertexBuffer_offset_atIndex(Some(b), offset, s);
+        } else {
+            enc.setFragmentBuffer_offset_atIndex(Some(b), offset, s);
+        }
+    }
+}
 pub(super) fn sizes(enc: &Encoder, vertex: bool, slot: u8, words: &[u32]) {
     let bytes = std::mem::size_of_val(words);
     assert!(bytes > 0 && bytes <= 4096);

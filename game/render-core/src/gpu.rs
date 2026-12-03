@@ -150,6 +150,8 @@ struct Named {
     attachment: Option<(Handle<Texture>, Handle<TextureView>)>,
 }
 
+type MsaaTarget = (([u32; 2], Format), (Handle<Texture>, Handle<TextureView>));
+
 pub(crate) struct Gpu {
     /// The pixel clear's key, where the session installed keys.
     #[cfg(not(target_arch = "wasm32"))]
@@ -177,6 +179,11 @@ pub(crate) struct Gpu {
     depths: KeyMap<[u32; 2], (Handle<Texture>, Handle<TextureView>)>,
     /// Bounded by the named pass targets declared in the renderer's pass schedule.
     named: Vec<((u32, &'static str), Named)>,
+    pub(crate) samples: SampleCount,
+    pub(crate) transient: bool,
+    pub(crate) has_lit_post: bool,
+    /// Multisample attachments keyed by `(size, format)`.
+    msaa: Vec<MsaaTarget>,
     #[cfg(debug_assertions)]
     named_made: u64,
     #[cfg(debug_assertions)]
@@ -205,7 +212,7 @@ pub(crate) fn extent([width, height]: [u32; 2]) -> Size {
 }
 
 impl Gpu {
-    pub fn new(generation: u32) -> Gpu {
+    pub fn new(generation: u32, transient: bool) -> Gpu {
         Gpu {
             #[cfg(not(target_arch = "wasm32"))]
             pixel_key: None,
@@ -224,6 +231,10 @@ impl Gpu {
             targets: KeyMap::new(),
             depths: KeyMap::new(),
             named: Vec::new(),
+            samples: SampleCount::One,
+            transient,
+            has_lit_post: false,
+            msaa: Vec::new(),
             #[cfg(debug_assertions)]
             named_made: 0,
             #[cfg(debug_assertions)]
@@ -231,6 +242,10 @@ impl Gpu {
             #[cfg(debug_assertions)]
             named_visited: 0,
         }
+    }
+
+    pub(crate) fn is_prepared(&self) -> bool {
+        !self.made.is_empty()
     }
 
     pub(crate) fn fault(&self, fault: RenderFault) -> bool {
@@ -269,17 +284,51 @@ impl Gpu {
         format: Format,
         usage: TextureUsage,
     ) -> (Handle<Texture>, Handle<TextureView>) {
+        self.make_texture_sampled(w, size, format, usage, SampleCount::One)
+    }
+
+    #[inline(never)]
+    fn make_texture_sampled(
+        &mut self,
+        w: &mut Writer,
+        size: [u32; 2],
+        format: Format,
+        usage: TextureUsage,
+        samples: SampleCount,
+    ) -> (Handle<Texture>, Handle<TextureView>) {
         let (texture, view) = (self.handle(), self.handle());
         let desc = TextureDesc {
             size: extent(size),
             format,
             usage,
-            samples: SampleCount::One,
+            samples,
             layers: 0,
         };
         w.push(Command::CreateTexture(texture, desc));
         w.push(Command::CreateTextureView(view, texture));
         (texture, view)
+    }
+
+    /// The multisample attachment of a size and format, made when absent.
+    #[inline(never)]
+    pub fn msaa_attachment(
+        &mut self,
+        w: &mut Writer,
+        size: [u32; 2],
+        format: Format,
+    ) -> Handle<TextureView> {
+        let key = (size, format);
+        if let Some((_, (_, view))) = self.msaa.iter().find(|(k, _)| *k == key) {
+            return *view;
+        }
+        let usage = if self.transient {
+            TextureUsage::RENDER_ATTACHMENT | TextureUsage::TRANSIENT
+        } else {
+            TextureUsage::RENDER_ATTACHMENT
+        };
+        let (texture, view) = self.make_texture_sampled(w, size, format, usage, self.samples);
+        self.msaa.push((key, (texture, view)));
+        view
     }
 
     /// The first slot of the pose buffer's second range.
@@ -703,7 +752,14 @@ impl Gpu {
                 groups = (sampling, Some(inputs));
             }
             let handle = self.handle();
-            let desc = self.describe::<MULTI>(w, pipeline, groups.0, shader, step.color_only);
+            let desc = self.describe::<MULTI>(
+                w,
+                pipeline,
+                groups.0,
+                shader,
+                step.color_only,
+                registered.name == "post",
+            );
             w.push(Command::CreateRenderPipeline(handle, desc));
             pipelines.push((handle, groups.1));
         }
@@ -731,6 +787,7 @@ impl Gpu {
         layout: Handle<PipelineLayout>,
         shader: Handle<ShaderModule>,
         color_only: bool,
+        is_post: bool,
     ) -> PipelineDesc {
         let over = BlendComponent {
             src: BlendFactor::SrcAlpha,
@@ -806,6 +863,15 @@ impl Gpu {
                 attributes,
             }]
         };
+        let samples = if self.samples == SampleCount::One
+            || pipeline.role == Role::DepthOnly
+            || is_post
+            || (self.has_lit_post && !pipeline.linear)
+        {
+            SampleCount::One
+        } else {
+            self.samples
+        };
         PipelineDesc {
             layout,
             shader,
@@ -819,7 +885,7 @@ impl Gpu {
             depth: (!(MULTI && color_only)).then_some(depth),
             topology: Topology::TriangleList,
             strip_index: None,
-            samples: SampleCount::One,
+            samples,
             cull: if pipeline.cull_back {
                 Cull::Back
             } else {
@@ -906,6 +972,19 @@ impl Gpu {
             }
             target || named
         });
+        if !self.msaa.is_empty() {
+            self.msaa.retain(|&((size, _), (texture, view))| {
+                let keep = targets.values().any(|target| target.pixels == size)
+                    || named
+                        .iter()
+                        .any(|(_, named)| !named.depth && named.size == size);
+                if !keep {
+                    w.destroy(Kind::TextureView, view);
+                    w.destroy(Kind::Texture, texture);
+                }
+                keep
+            });
+        }
     }
 
     /// The depth view colour of a size is drawn against, made when there is none.

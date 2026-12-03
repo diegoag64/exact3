@@ -164,11 +164,12 @@ fn drawn_threshold_stages_the_logical_row_and_writes_only_the_changed_picture() 
     for n in [1000, 8000] {
         let (staged, writes, changed) = threshold_work::<Drawn>(n);
         let separate = threshold_work::<Separate>(n);
-        let n = u64::from(n);
+        // GPU GrowTrack evaluates mid-stage growth on the GPU with zero CPU
+        // staging, publication, or change work regardless of garden size.
         assert_eq!(
             (staged - fixed.0, writes - fixed.1, changed - fixed.2),
-            (5 * n, n, n)
+            (0, 0, 0)
         );
-        assert_eq!(separate.0 - separate_fixed.0, 4 * n);
+        assert_eq!(separate.0 - separate_fixed.0, 0);
     }
 }

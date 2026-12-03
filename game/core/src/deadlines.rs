@@ -217,10 +217,27 @@ fn stage(scopes: &mut Scopes, looks: &Looks, judging: &[(usize, usize)], r: &Reg
     let restart = restart || state.seeded(DeadlineFault::RereadsEveryRow);
     staged.clear();
     if restart {
-        looks.each_row(|key, value| staged.push((key.clone(), value.until())));
+        looks.each_row(|key, value| {
+            let end = value.until();
+            #[cfg(not(debug_assertions))]
+            if end.is_none() {
+                return;
+            }
+            staged.push((key.clone(), end));
+        });
     }
+    #[cfg(not(debug_assertions))]
+    let has_rows = !state.by_row.is_empty();
+    let _ = state;
+    #[cfg(not(debug_assertions))]
+    let existing = has_rows.then(|| read(&scopes.deadlines).unwrap());
     scopes.each_staged(judging, |key, value| {
-        staged.push((key.clone(), value.until()))
+        let end = value.until();
+        #[cfg(not(debug_assertions))]
+        if end.is_none() && existing.is_none_or(|d| !d.by_row.contains_key(key)) {
+            return;
+        }
+        staged.push((key.clone(), end));
     });
     looks.each_removal(|key| staged.push((key.clone(), None)));
     let state = kept(&mut scopes.deadlines, Some(r));

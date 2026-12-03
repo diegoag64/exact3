@@ -587,7 +587,8 @@ fn interrupted_path_save(seed: Option<DirectorySeed>) -> Check {
                 load: Some(save),
                 ..held(0)
             },
-        )?
+        )
+        .map_err(|e| format!("a stop at {stop:?} loaded neither whole generation: {e}"))?
         .1
         .hash;
         ensure!(

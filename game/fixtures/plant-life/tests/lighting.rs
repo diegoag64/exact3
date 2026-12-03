@@ -30,13 +30,25 @@ fn literal(now: u64, sky: Sky) -> (Sun, Fill, Environment) {
         Sky::Storm => 0.25,
     };
     let daylight = (up * 4.0).min(1.0);
+    let lightning = if sky == Sky::Storm {
+        match (now / 4) % 75 {
+            11 => 1.6,
+            12 => 0.7,
+            _ => 0.0,
+        }
+    } else {
+        0.0
+    };
     let towards_sun = Vec3::new(cos, sin, 0.35);
     let sun = if sin > -0.05 {
-        Sun::new(-towards_sun, 3.4 * daylight * overcast + 0.01)
-            .colour([1.0, 0.85 + 0.15 * daylight, 0.7 + 0.3 * daylight])
-            .shadows(true)
+        Sun::new(
+            -towards_sun,
+            3.4 * daylight * overcast + 0.01 + lightning * 2.2,
+        )
+        .colour([1.0, 0.85 + 0.15 * daylight, 0.7 + 0.3 * daylight])
+        .shadows(true)
     } else {
-        Sun::new(Vec3::new(cos, sin, -0.35), 0.25)
+        Sun::new(Vec3::new(cos, sin, -0.35), 0.25 + lightning * 1.8)
             .colour([0.6, 0.7, 1.0])
             .shadows(true)
     };
@@ -44,10 +56,10 @@ fn literal(now: u64, sky: Sky) -> (Sun, Fill, Environment) {
         colour: [0.75, 0.85, 1.0],
         ..Fill::new(
             Vec3::new(0.5, -0.6, -0.6),
-            0.25 + 0.45 * daylight * overcast,
+            0.25 + 0.45 * daylight * overcast + lightning * 0.4,
         )
     };
-    let k = 0.04 + 0.86 * daylight * (0.5 + 0.5 * overcast);
+    let k = 0.04 + 0.86 * daylight * (0.5 + 0.5 * overcast) + lightning * 0.35;
     let grey = 1.0 - overcast;
     let blend = |clear: [f32; 3], cloud: f32| clear.map(|c| (c * (1.0 - grey) + cloud * grey) * k);
     let environment = Environment {
@@ -165,6 +177,7 @@ fn saved_picture_matches_literals_through_the_day() {
     for now in hundredths.chain(pins).chain([17_150]) {
         for weather in [Sky::Clear, Sky::Rain, Sky::Snow, Sky::Storm] {
             g.edit(|w| {
+                w.require_mut::<drawn::Shown>(choice).overview = false;
                 w.resource_mut::<GardenClock>().away = now;
                 w.resource_mut::<Weather>().sky = weather;
             });
@@ -380,20 +393,22 @@ fn daylight_dusk_and_storm_light_the_glass_and_ripe_gold() {
         });
         g.sim.rebuild_derived();
         g.sim.present(&Settings::default());
-        let emission = |model| {
+        let glass = {
             let look = g
                 .sim
                 .looks()
                 .instances::<ModelLook>()
-                .find(|(_, l)| l.model == model)
+                .find(|(_, l)| l.model == art::LANTERN)
                 .unwrap()
                 .1;
             assert_eq!(look.material, 0);
             look.emissive.unwrap_or([0.; 3])
         };
-        let glass = emission(art::LANTERN);
         assert_eq!(glass, [3.2, 2., 0.8].map(|c| c * gate), "{now} {weather:?}");
-        let gold = emission(art::FRUIT[0])[0];
+        let fruit_entity = g.r().query::<&Fruit>().iter().next().unwrap().0;
+        let fruit_look = g.sim.looks().get::<ModelLook>(fruit_entity).unwrap();
+        assert_eq!(fruit_look.material, 0);
+        let gold = fruit_look.emissive.unwrap_or([0.; 3])[0];
         assert!((gold - (0.077 + (1.4 - 0.077) * gate)).abs() < 0.001);
     }
 }
@@ -449,14 +464,14 @@ mod lantern_work {
 
     #[test]
     fn steady_daylight_keeps_the_lanterns() {
-        assert_eq!(count::<false>(6, 32), (1, 12));
+        assert_eq!(count::<false>(6, 32), (1, 8));
         assert!(count::<true>(6, 32).0 > 9);
     }
 
     #[test]
     fn a_day_has_at_most_nine_lantern_presentations() {
         let day = balance::seconds(balance::DAY_S);
-        for (size, lanterns) in [(6, 12), (48, 96)] {
+        for (size, lanterns) in [(6, 8), (48, 48)] {
             let got = count::<false>(size, day);
             println!(
                 "{size} plots per side, {} lanterns, {} scope runs",

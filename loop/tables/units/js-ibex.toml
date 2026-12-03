@@ -1,0 +1,9 @@
+check = "cargo test --manifest-path js/Cargo.toml -p exact-js-ibex"
+
+gate = false
+hourly_seconds = 10
+paths = ["js/ibex", "js/Cargo.toml", "js/Cargo.lock", "js/api"]
+
+reason = "The pure-Rust ibex3 JsEngine backend runs stateless Call -> Reply::Called, deterministic fuel cutoff, and OOM containment checks."
+builds = "Compiles exact-js-ibex inside the js workspace."
+exclusive = ["build-directory"]

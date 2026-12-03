@@ -1,5 +1,5 @@
 //! Each published key and its value after the peak tick in a fourteen-plant garden.
-use exact_game_3d::{Environment, Fill, ModelLook, Solid, Sun};
+use exact_game_3d::{Atmosphere, Emitter3D, Environment, Fill, Lamp, ModelLook, Solid, Sun};
 use exact_game_audio::Voice;
 use exact_game_core::{data::fnv1a, LookChange, Looks, Owner};
 use exact_game_plant_life::{
@@ -38,6 +38,9 @@ fn value(looks: &Looks, row: &LookChange<'_>, stale_before: Option<&Looks>) -> S
         Sun,
         Environment,
         Fill,
+        Atmosphere,
+        Lamp,
+        Emitter3D,
         Voice
     );
     if let Owner::Instance {

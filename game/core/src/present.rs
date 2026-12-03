@@ -216,7 +216,6 @@ impl Run {
     /// while both are at hand, so the judge need not read either again.
     fn stage<L: Look>(&mut self, owner: Owner, value: L, looks: Judge) {
         let interrupted = std::mem::replace(&mut self.interrupted, true);
-        self.drops |= std::mem::needs_drop::<L>();
         #[cfg(all(test, debug_assertions))]
         let used = self.used;
         let at = self.declare((owner, L::ID), || Box::new(Buffer::<L>(None)));
@@ -225,9 +224,33 @@ impl Run {
             self.interrupted = interrupted;
             return;
         }
+        self.stage_at(at, value, looks, interrupted);
+    }
+
+    fn stage_instance<L: Look>(&mut self, scope: (u32, u32), value: L, looks: Judge) {
+        let interrupted = std::mem::replace(&mut self.interrupted, true);
+        #[cfg(all(test, debug_assertions))]
+        let used = self.used;
+        let at = self.declare_instance(scope, L::ID, || Box::new(Buffer::<L>(None)));
+        #[cfg(all(test, debug_assertions))]
+        if self.declaration_seed == 3 && at < used {
+            self.interrupted = interrupted;
+            return;
+        }
+        self.stage_at(at, value, looks, interrupted);
+    }
+
+    #[inline(always)]
+    fn stage_at<L: Look>(&mut self, at: usize, value: L, looks: Judge, interrupted: bool) {
         let (_, stored, resolved) = &mut self.rows[at];
         let row = looks.and_then(|(looks, any)| looks.prejudged(resolved, any));
         resolved.same = row.map(|row| row.as_any().downcast_ref::<L>() == Some(&value));
+        #[cfg(not(debug_assertions))]
+        if resolved.same == Some(true) {
+            self.interrupted = interrupted;
+            return;
+        }
+        self.drops |= std::mem::needs_drop::<L>();
         if let Some(buffer) = (&mut **stored as &mut dyn std::any::Any).downcast_mut::<Buffer<L>>()
         {
             buffer.0 = Some(value);
@@ -253,25 +276,17 @@ impl Run {
     fn instance_bytes(&mut self) -> Instance<'_> {
         self.key_used = self.key_used.max(self.writer.as_bytes().len());
         self.key_peak = self.key_peak.max(self.key_used);
-        let at = self.used;
         #[cfg(all(test, debug_assertions))]
-        let at = self.seed_instance(at);
+        {
+            let _ = self.seed_instance(self.used);
+        }
         #[cfg(debug_assertions)]
         {
             self.declaration_steps += 1;
         }
-        let owner = self
-            .rows
-            .get(at)
-            .map(|(row, _, _)| &row.0)
-            .filter(|owner| matches!(owner, Owner::Instance {scope,key} if scope.1==self.scope.1 && &**key==self.writer.as_bytes()))
-            .cloned()
-            .unwrap_or_else(|| Owner::Instance {
-                scope: (0, self.scope.1),
-                key: self.writer.as_bytes().into(),
-            });
+        let scope = (0, self.scope.1);
         Instance {
-            owner,
+            scope,
             run: self,
             looks: None,
         }
@@ -281,7 +296,7 @@ impl Run {
 /// A keyed look instance: something drawn that is not an entity.
 pub struct Instance<'a> {
     run: &'a mut Run,
-    owner: Owner,
+    scope: (u32, u32),
     looks: Judge<'a>,
 }
 
@@ -292,7 +307,7 @@ type Judge<'a> = Option<(&'a Looks, bool)>;
 impl Instance<'_> {
     /// Sets a look on the instance.
     pub fn look<L: Look>(self, value: L) -> Self {
-        self.run.stage(self.owner.clone(), value, self.looks);
+        self.run.stage_instance(self.scope, value, self.looks);
         self
     }
 }
@@ -317,9 +332,7 @@ impl GlobalOut<'_> {
         self.run.writer.str(value.name());
         self.run.project = Some(crate::publish::attach);
         let mut instance = self.run.instance_bytes();
-        if let Owner::Instance { scope, .. } = &mut instance.owner {
-            *scope = (u32::MAX, u32::MAX);
-        }
+        instance.scope = (u32::MAX, u32::MAX);
         instance.looks = self.looks;
         instance.look(crate::publish::Published(value));
     }
@@ -454,6 +467,24 @@ impl Present<'_> {
         #[cfg(all(test, debug_assertions))]
         let reuse = reuse && !self.looks.rejudge_retained;
         let retain = self.scopes.fault(PresentFault::RetainDeclarations);
+        let keep = self.read.world.schema.tracks.first();
+        #[cfg(not(debug_assertions))]
+        let all_retained = reuse
+            && !retain
+            && !self.scopes.active.is_empty()
+            && self.scopes.active.iter().all(|&i| {
+                let run = &self.scopes.staging[i];
+                run.live
+                    && run.retains_keys()
+                    && run.rows[..run.used]
+                        .iter()
+                        .all(|(_, _, r)| r.same.is_some())
+            });
+        #[cfg(not(debug_assertions))]
+        if all_retained {
+            self.judge_publish_retained();
+            return;
+        }
         let (judging, kept) = self.scopes.staging.ordered(
             &self.scopes.active,
             |run| run.used,
@@ -673,7 +704,6 @@ impl Present<'_> {
         }
         // A tracked list's keeper reads the deadlines before anything publishes.
         let registration = &self.read.world.schema.registration;
-        let keep = self.read.world.schema.tracks.first();
         #[cfg(debug_assertions)]
         let keep = keep.filter(|_| !self.work.fault(Fault::LookSkipsUntil));
         #[cfg(debug_assertions)]
@@ -716,6 +746,10 @@ impl Present<'_> {
         for &(i, r) in &judging {
             let run = &mut self.scopes.staging[i];
             let (_, value, resolved) = &mut run.rows[r];
+            #[cfg(not(debug_assertions))]
+            if resolved.same == Some(true) {
+                continue;
+            }
             self.looks.publish(value, resolved, Some(run.scope));
         }
         self.looks.publish_tail();

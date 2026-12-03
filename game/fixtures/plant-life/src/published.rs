@@ -371,9 +371,12 @@ pub fn backpack(read: &Read, present: &mut Present) {
 
 /// [`backpack`], its window ordered in `scratch`.
 pub fn backpack_in(read: &Read, present: &mut Present, scratch: &mut Scratch) {
+    const STYLE_PUB: Publication<crate::drawn::ViewStyle> = Publication::named("style");
     present.global(|out| {
         let chosen = shown(read);
+        let style = crate::drawn::view_style(read);
         out.look(Publish::new(SHOWING, &chosen));
+        out.look(Publish::new(STYLE_PUB, &style));
         out.look(Publish::new(
             BACKPACK,
             &window_in(read, chosen.first, scratch),

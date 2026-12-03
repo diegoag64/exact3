@@ -1,0 +1,9 @@
+{
+  "app": {
+    "id": "org.exact3.plant-life",
+    "name": "Plant Life"
+  },
+  "worlds": {
+    "world": "exact-game-plant-life"
+  }
+}

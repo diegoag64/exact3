@@ -180,7 +180,11 @@ impl Transfers {
         let mut last_texture_writes = None;
         let mut blit = Blit::default();
         // Committed with the frame: a frame that fails to encode leaves it.
-        let mut discarded = device.discarded.clone();
+        let mut discarded = if device.discarded.is_empty() {
+            std::collections::BTreeSet::new()
+        } else {
+            device.discarded.clone()
+        };
         let zeros = device.zeros.clone();
         let mut surfaces = Vec::new();
         let mut picture = None;
@@ -192,34 +196,44 @@ impl Transfers {
             };
             match c {
                 Command::BeginRenderPass(pass) => {
-                    let loads = pass.colors.iter().filter(|a| a.load == ColorLoad::Load);
-                    let loads = loads.map(|a| a.view.index).chain(
-                        pass.depth
-                            .iter()
-                            .filter(|a| matches!(a.load, DepthLoad::Load))
-                            .map(|a| a.view.index),
-                    );
-                    let read: Vec<_> = loads.map(|v| r.view(v)).collect();
-                    for t in read.iter().filter_map(|v| by_object(&r, v)) {
-                        define(
-                            &mut discarded,
-                            t,
-                            &mut blit,
-                            scope,
-                            &zeros,
-                            &mut device.count,
-                        )?;
-                    }
-                    for h in &pass.reads {
-                        let t = r.texture(h.index);
-                        define(
-                            &mut discarded,
-                            t,
-                            &mut blit,
-                            scope,
-                            &zeros,
-                            &mut device.count,
-                        )?;
+                    if !discarded.is_empty() {
+                        for a in &pass.colors {
+                            if a.load == ColorLoad::Load {
+                                let t = r.texture(r.view_data(a.view.index).texture);
+                                define(
+                                    &mut discarded,
+                                    t,
+                                    &mut blit,
+                                    scope,
+                                    &zeros,
+                                    &mut device.count,
+                                )?;
+                            }
+                        }
+                        if let Some(a) = &pass.depth
+                            && matches!(a.load, DepthLoad::Load)
+                        {
+                            let t = r.texture(r.view_data(a.view.index).texture);
+                            define(
+                                &mut discarded,
+                                t,
+                                &mut blit,
+                                scope,
+                                &zeros,
+                                &mut device.count,
+                            )?;
+                        }
+                        for h in &pass.reads {
+                            let t = r.texture(h.index);
+                            define(
+                                &mut discarded,
+                                t,
+                                &mut blit,
+                                scope,
+                                &zeros,
+                                &mut device.count,
+                            )?;
+                        }
                     }
                     blit.end();
                     let commands = iter.as_slice();
@@ -246,10 +260,9 @@ impl Transfers {
                     let stores = pass.colors.iter().map(|a| (a.view, a.store, a.resolve));
                     let depth = pass.depth.iter().map(|a| (a.view, a.store, None));
                     for (view, store, resolve) in stores.chain(depth) {
-                        let raw = r.view(view.index);
-                        let key = Retained::as_ptr(raw) as usize;
-                        let ordinary = by_object(&r, raw)
-                            .is_some_and(|t| !t.desc.usage.contains(TextureUsage::TRANSIENT));
+                        let vd = r.view_data(view.index);
+                        let key = Retained::as_ptr(&vd.raw) as usize;
+                        let ordinary = !vd.transient;
                         #[cfg(all(
                             test,
                             any(target_os = "macos", target_env = "sim"),
@@ -258,10 +271,12 @@ impl Transfers {
                         let ordinary = ordinary && device.seed != tests::Seed::KeepDiscarded;
                         if store == Store::Discard && resolve.is_none() && ordinary {
                             discarded.insert(key);
-                        } else {
+                        } else if !discarded.is_empty() {
                             discarded.remove(&key);
                         }
-                        if let Some(h) = resolve {
+                        if let Some(h) = resolve
+                            && !discarded.is_empty()
+                        {
                             discarded.remove(&(Retained::as_ptr(r.view(h.index)) as usize));
                         }
                     }
@@ -655,20 +670,6 @@ pub(super) fn shared(
     device
         .newBufferWithLength_options(bytes, MTLResourceOptions::StorageModeShared)
         .ok_or_else(|| "Metal staging allocation failed".into())
-}
-/// The texture whose object `raw` is: a view's own texture.
-fn by_object<'a>(
-    r: &Resources<'a>,
-    raw: &ProtocolObject<dyn MTLTexture>,
-) -> Option<&'a TextureData> {
-    let key = raw as *const _;
-    r.staged
-        .values()
-        .chain(r.live.values())
-        .find_map(|o| match o {
-            Object::Texture(t) if Retained::as_ptr(&t.raw) == key => Some(t),
-            _ => None,
-        })
 }
 /// Zeroes `t` if a discarding store left it undefined.
 fn define<'a>(

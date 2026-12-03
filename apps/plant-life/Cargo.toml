@@ -1,0 +1,52 @@
+[workspace]
+
+[package]
+name = "plant-life-contract"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Plant Life on exact3: Direct Metal 3D garden with live Exact Contract UI"
+publish = false
+
+[dependencies]
+contract = { path = "../../contract/cli" }
+exact-kernel = { path = "../../kernel" }
+exact-plan = { path = "../../plan" }
+exact-runner = { path = "../../runner" }
+exact-game-core = { path = "../../game/core" }
+exact-game-native = { path = "../../game/native", default-features = false }
+exact-game-plant-life = { path = "../../game/fixtures/plant-life" }
+raw-window-handle = "0.6.2"
+winit = "0.30.13"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std", "NSAccessibility", "NSAccessibilityConstants", "NSApplication", "NSAttributedString",
+    "NSBitmapImageRep", "NSColor", "NSControl", "NSCursor", "NSEvent", "NSFont",
+    "NSFontDescriptor", "NSGraphics", "NSImageRep", "NSParagraphStyle", "NSResponder",
+    "NSStringDrawing", "NSText", "NSTextField", "NSView", "NSWindow",
+    "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std", "NSArray", "NSAttributedString", "NSData", "NSDictionary", "NSGeometry", "NSObject",
+    "NSString",
+] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
+    "CALayer", "CATransaction", "objc2-core-foundation", "objc2-core-graphics",
+] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
+    "CFCGTypes",
+] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = [
+    "CGColor", "CGColorSpace",
+] }
+
+[patch.crates-io]
+taffy = { path = "../../vendor/taffy" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

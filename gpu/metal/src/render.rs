@@ -76,11 +76,16 @@ pub(super) fn render(
         width,
         height,
     });
-    let mut bindings_dirty = true;
+    let mut pipeline_dirty = true;
+    let mut dirty_groups = 0u8;
+    let mut dirty_vertices = 0u16;
     let mut pipeline = None;
     let mut last_group = None;
-    let mut groups = BTreeMap::new();
-    let mut vertices = BTreeMap::new();
+    let mut groups: [Option<&[(u32, Bound)]>; 8] = [None; 8];
+    type VertexSlot<'a> = (&'a ProtocolObject<dyn MTLBuffer>, usize, u64);
+    let mut vertices: [Option<VertexSlot<'_>>; 16] = [None; 16];
+    let mut stage_lengths = [[0u64; BUFFER_LIMIT as usize]; 2];
+    let mut stage_sizes_valid = [false; 2];
     let mut index_buffer = None;
     for c in commands {
         match c {
@@ -108,24 +113,34 @@ pub(super) fn render(
                     .map_or((0., 0.), |d| (d.bias_constant as f32, d.bias_slope.value()));
                 enc.setDepthBias_slopeScale_clamp(bias, slope, 0.);
                 pipeline = Some((h.index, p, primitive(p.desc.topology)));
-                bindings_dirty = true;
+                pipeline_dirty = true;
+                stage_sizes_valid = [false; 2];
             }
             Command::SetBindGroup(i, h) => {
                 if last_group.replace((*i, h.index)) == Some((*i, h.index)) {
                     continue;
                 }
                 count.bind_group_lookups(1);
-                let group = r.group(h.index);
-                bindings_dirty |= groups
-                    .insert(*i, group)
-                    .is_none_or(|old| !std::ptr::eq(old, group));
+                let group = &**r.group(h.index);
+                let slot = *i as usize;
+                let changed =
+                    groups[slot].is_none_or(|old| !std::ptr::eq(old.as_ptr(), group.as_ptr()));
+                if changed {
+                    groups[slot] = Some(group);
+                    dirty_groups |= 1u8 << slot;
+                }
             }
             Command::SetVertexBuffer(i, h, o, s) => {
-                bindings_dirty = true;
-                vertices.insert(
-                    *i,
-                    Bound::Buffer(r.buffer(h.index).clone(), *o as usize, *s),
-                );
+                let buf = &**r.buffer(h.index);
+                let next = (buf, *o as usize, *s);
+                let slot = *i as usize;
+                let changed = vertices[slot].is_none_or(|(old, oo, os)| {
+                    !std::ptr::eq(old, buf) || oo != next.1 || os != next.2
+                });
+                if changed {
+                    vertices[slot] = Some(next);
+                    dirty_vertices |= 1u16 << slot;
+                }
             }
             Command::SetIndexBuffer(h, f, o, _) => {
                 index_buffer = Some((&**r.buffer(h.index), *f, *o as usize));
@@ -156,31 +171,47 @@ pub(super) fn render(
             }
             Command::Draw(..) | Command::DrawIndexed(..) | Command::DrawIndirect(..) => {
                 let (_, p, topology) = pipeline.expect("validated pipeline");
-                if bindings_dirty {
+                if pipeline_dirty || dirty_groups != 0 || dirty_vertices != 0 {
                     for s in &p.stages {
                         let vertex = s.stage == Stages::Vertex;
-                        let mut lengths = [0; BUFFER_LIMIT as usize];
-                        let mut bind = |slot: u8, b: &Bound| {
-                            if let Bound::Buffer(_, _, size) = b {
-                                lengths[slot as usize] = *size;
-                            }
-                            ffi::bind(&enc, vertex, slot, b);
-                            count.resource_binds(1);
-                        };
+                        let si = usize::from(!vertex);
+                        let lengths = &mut stage_lengths[si];
+                        let mut sizes_changed = !stage_sizes_valid[si];
                         for b in &s.bindings {
-                            let bound = &groups[&b.group][&b.binding];
-                            bind(
-                                b.buffer
-                                    .or(b.texture)
-                                    .or(b.sampler)
-                                    .expect("verified namespace"),
-                                bound,
-                            );
+                            if !pipeline_dirty && (dirty_groups & (1u8 << b.group)) == 0 {
+                                continue;
+                            }
+                            let entries = groups[b.group as usize].expect("validated group");
+                            let bound = find_binding(entries, b.binding);
+                            let slot = b
+                                .buffer
+                                .or(b.texture)
+                                .or(b.sampler)
+                                .expect("verified namespace");
+                            if let Bound::Buffer(_, _, size) = bound
+                                && lengths[slot as usize] != *size
+                            {
+                                lengths[slot as usize] = *size;
+                                sizes_changed = true;
+                            }
+                            ffi::bind(&enc, vertex, slot, bound);
+                            count.resource_binds(1);
                         }
                         for (i, slot) in s.vertex_buffer_slots.iter().enumerate() {
-                            bind(*slot, &vertices[&(i as u32)]);
+                            if !pipeline_dirty && (dirty_vertices & (1u16 << i)) == 0 {
+                                continue;
+                            }
+                            let (buf, off, size) = vertices[i].expect("validated vertex buffer");
+                            if lengths[*slot as usize] != size {
+                                lengths[*slot as usize] = size;
+                                sizes_changed = true;
+                            }
+                            ffi::bind_buffer(&enc, vertex, *slot, buf, off);
+                            count.resource_binds(1);
                         }
-                        if let Some(slot) = s.sizes_buffer_slot {
+                        if let Some(slot) = s.sizes_buffer_slot
+                            && sizes_changed
+                        {
                             ffi::sizes(
                                 &enc,
                                 vertex,
@@ -188,9 +219,12 @@ pub(super) fn render(
                                 &s.pack_sizes_buffer(|s| lengths[s as usize]),
                             );
                             count.size_uploads(1);
+                            stage_sizes_valid[si] = true;
                         }
                     }
-                    bindings_dirty = false;
+                    pipeline_dirty = false;
+                    dirty_groups = 0;
+                    dirty_vertices = 0;
                 }
                 ffi::draw(&enc, topology, c, index_buffer, r);
                 count.draws(1);
@@ -200,6 +234,15 @@ pub(super) fn render(
     }
     enc.end();
     Ok(())
+}
+#[inline]
+fn find_binding(entries: &[(u32, Bound)], binding: u32) -> &Bound {
+    for (id, bound) in entries {
+        if *id == binding {
+            return bound;
+        }
+    }
+    unreachable!("validated binding")
 }
 fn store(s: Store) -> MTLStoreAction {
     match s {

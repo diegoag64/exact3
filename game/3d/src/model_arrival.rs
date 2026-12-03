@@ -366,6 +366,7 @@ fn material_payload(
         double_sided: m.flags & 4 != 0,
         casts: true,
         receives: true,
+        ..Material::new([0.0; 3])
     });
     let mut put = |at: usize, v: f32| bytes[at..at + 4].copy_from_slice(&v.to_le_bytes());
     put(44, index as f32);

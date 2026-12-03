@@ -183,6 +183,124 @@ impl Shape {
         Shape::turned(radius, &rings, segments, true)
     }
 
+    /// A cone about the y axis, closed at its base (`-half_height`) and meeting
+    /// at its apex (`+half_height`).
+    ///
+    /// # Panics
+    /// As [`Shape::cylinder`].
+    pub fn cone(radius: f32, half_height: f32, segments: u32) -> Shape {
+        sizes("a cone's radius and half height", &[radius, half_height]);
+        assert!(
+            (3..=256).contains(&segments),
+            "a shape is turned in {segments} segments: give from 3 to 256"
+        );
+        let mut shape = Shape::empty();
+        let height = half_height * 2.0;
+        let slant = (radius * radius + height * height).sqrt();
+        let (ny, nr) = (radius / slant, height / slant);
+        // Side triangles: one apex vertex per segment so normals stay smooth around the base.
+        for s in 0..segments {
+            let (s0, c0) = around(s, segments);
+            let (s1, c1) = around(s + 1, segments);
+            let (sm, cm) = turn(2 * s + 1, segments);
+            let apex = shape.vertices.len() as u32;
+            shape.push(
+                Vec3::new(0.0, half_height, 0.0),
+                Vec3::new(nr * cm, ny, nr * sm),
+            );
+            shape.push(
+                Vec3::new(radius * c0, -half_height, radius * s0),
+                Vec3::new(nr * c0, ny, nr * s0),
+            );
+            shape.push(
+                Vec3::new(radius * c1, -half_height, radius * s1),
+                Vec3::new(nr * c1, ny, nr * s1),
+            );
+            shape.indices.extend([apex, apex + 2, apex + 1]);
+        }
+        // Closed base facing -y.
+        let centre = shape.vertices.len() as u32;
+        let down = Vec3::new(0.0, -1.0, 0.0);
+        shape.push(Vec3::new(0.0, -half_height, 0.0), down);
+        for s in 0..=segments {
+            let (sin, cos) = around(s, segments);
+            shape.push(Vec3::new(radius * cos, -half_height, radius * sin), down);
+        }
+        for s in 0..segments {
+            shape
+                .indices
+                .extend([centre, centre + 1 + s, centre + 2 + s]);
+        }
+        shape
+    }
+
+    /// A flat ring (annulus) in the xz plane facing up (+y), from `inner` to
+    /// `outer` radius.
+    ///
+    /// # Panics
+    /// When `inner` or `outer` is not positive and finite, `inner >= outer`, or
+    /// `segments` is not in 3..=256.
+    pub fn ring(inner: f32, outer: f32, segments: u32) -> Shape {
+        sizes("a ring's inner and outer radii", &[inner, outer]);
+        assert!(
+            inner < outer,
+            "a ring's inner radius ({inner}) must be less than its outer radius ({outer})"
+        );
+        assert!(
+            (3..=256).contains(&segments),
+            "a shape is turned in {segments} segments: give from 3 to 256"
+        );
+        let mut shape = Shape::empty();
+        for s in 0..=segments {
+            let (sin, cos) = around(s, segments);
+            shape.push(Vec3::new(inner * cos, 0.0, inner * sin), Vec3::Y);
+            shape.push(Vec3::new(outer * cos, 0.0, outer * sin), Vec3::Y);
+        }
+        for s in 0..segments {
+            let (i0, o0) = (2 * s, 2 * s + 1);
+            let (i1, o1) = (2 * s + 2, 2 * s + 3);
+            shape.indices.extend([i0, i1, o1, i0, o1, o0]);
+        }
+        shape
+    }
+
+    /// A torus in the xz plane: a tube of radius `minor` swept around a circle
+    /// of radius `major`.
+    ///
+    /// # Panics
+    /// When a radius is not positive and finite, or either segment count is not
+    /// in 3..=256.
+    pub fn torus(major: f32, minor: f32, major_segments: u32, minor_segments: u32) -> Shape {
+        sizes("a torus's major and minor radii", &[major, minor]);
+        assert!(
+            (3..=256).contains(&major_segments) && (3..=256).contains(&minor_segments),
+            "a torus's segment counts ({major_segments}, {minor_segments}) must be in 3..=256"
+        );
+        let mut shape = Shape::empty();
+        for i in 0..=major_segments {
+            let (su, cu) = around(i, major_segments);
+            for j in 0..=minor_segments {
+                let (sv, cv) = around(j, minor_segments);
+                let normal = Vec3::new(cv * cu, sv, cv * su);
+                let position = Vec3::new(
+                    (major + minor * cv) * cu,
+                    minor * sv,
+                    (major + minor * cv) * su,
+                );
+                shape.push(position, normal);
+            }
+        }
+        let row = minor_segments + 1;
+        for i in 0..major_segments {
+            for j in 0..minor_segments {
+                let (a, b) = (i * row + j, i * row + j + 1);
+                let (d, c) = ((i + 1) * row + j, (i + 1) * row + j + 1);
+                shape.indices.extend([a, b, c, a, c, d]);
+            }
+        }
+        shape
+    }
+
     fn empty() -> Shape {
         Shape {
             vertices: Vec::new(),

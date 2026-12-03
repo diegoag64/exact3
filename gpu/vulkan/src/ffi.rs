@@ -242,6 +242,7 @@ pub(super) struct Context {
     wsi: Option<swapchain::Wsi>,
     queue: vk::Queue,
     pool: vk::CommandPool,
+    free_cmds: RefCell<Vec<vk::CommandBuffer>>,
     cache: vk::PipelineCache,
     semaphore: vk::Semaphore,
     fences: [vk::Fence; 3],
@@ -414,6 +415,7 @@ impl Context {
             compiler: Arc::new(Compiler::new(raw.clone(), vk::PipelineCache::null())),
             raw,
             pool: vk::CommandPool::null(),
+            free_cmds: RefCell::new(Vec::new()),
             cache: vk::PipelineCache::null(),
             semaphore: vk::Semaphore::null(),
             fences: [vk::Fence::null(); 3],
@@ -458,7 +460,9 @@ impl Context {
         // `with_trusted_pipeline_cache` vouched for.
         unsafe {
             self.pool = self.raw.create_command_pool(
-                &vk::CommandPoolCreateInfo::default().queue_family_index(family),
+                &vk::CommandPoolCreateInfo::default()
+                    .queue_family_index(family)
+                    .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER),
                 None,
             )?;
             let begin = |bytes: &[u8]| {
@@ -537,15 +541,24 @@ impl Context {
 
     pub fn begin(self: &Rc<Self>) -> Result<Encoder> {
         self.inject(Point::AllocateCommand)?;
-        let info = vk::CommandBufferAllocateInfo::default()
-            .command_pool(self.pool)
-            .level(vk::CommandBufferLevel::PRIMARY)
-            .command_buffer_count(1);
-        // SAFETY: The executor owns this command pool exclusively. The returned command buffer is new.
+        // SAFETY: The executor owns this command pool exclusively. Recycled command buffers
+        // returned on Encoder drop have already completed on the GPU.
         unsafe {
-            let cmd = {
-                native!(self, Allocate);
-                self.raw.allocate_command_buffers(&info)?[0]
+            let recycled = self.free_cmds.borrow_mut().pop();
+            let cmd = match recycled {
+                Some(cmd) => {
+                    self.raw
+                        .reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty())?;
+                    cmd
+                }
+                None => {
+                    let info = vk::CommandBufferAllocateInfo::default()
+                        .command_pool(self.pool)
+                        .level(vk::CommandBufferLevel::PRIMARY)
+                        .command_buffer_count(1);
+                    native!(self, Allocate);
+                    self.raw.allocate_command_buffers(&info)?[0]
+                }
             };
             self.count(true);
             let encoder = Encoder {
@@ -581,17 +594,61 @@ impl Context {
     ) -> std::result::Result<(), SubmitError> {
         let command = [encoder.cmd];
         let slot = self.fences[fence_slot(serial)];
-        let waits: Vec<_> = batch.pictures.values().map(|p| p.wait).collect();
-        let stages = vec![vk::PipelineStageFlags::TRANSFER; waits.len()];
-        let mut signals: Vec<_> = batch.pictures.values().map(|p| p.signal).collect();
+        let count = batch.pictures.len();
+        let mut s_waits = [vk::Semaphore::null(); 2];
+        let mut s_sigs = [vk::Semaphore::null(); 3];
+        let s_stages = [vk::PipelineStageFlags::TRANSFER; 2];
+        let s_wvals = [0u64; 2];
+        let mut s_svals = [0u64; 3];
+        let (mut h_waits, mut h_stages, mut h_sigs, mut h_wvals, mut h_svals) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let has_tl = self.semaphore != vk::Semaphore::null();
+        let (waits, stages, signals, wait_values, values): (
+            &[vk::Semaphore],
+            &[vk::PipelineStageFlags],
+            &[vk::Semaphore],
+            &[u64],
+            &[u64],
+        ) = if count <= 2 {
+            for (i, p) in batch.pictures.values().enumerate() {
+                s_waits[i] = p.wait;
+                s_sigs[i] = p.signal;
+            }
+            let n = if has_tl {
+                s_sigs[count] = self.semaphore;
+                s_svals[count] = serial;
+                count + 1
+            } else {
+                count
+            };
+            (
+                &s_waits[..count],
+                &s_stages[..count],
+                &s_sigs[..n],
+                &s_wvals[..count],
+                &s_svals[..n],
+            )
+        } else {
+            h_waits.extend(batch.pictures.values().map(|p| p.wait));
+            h_stages.resize(count, vk::PipelineStageFlags::TRANSFER);
+            h_sigs.extend(batch.pictures.values().map(|p| p.signal));
+            h_wvals.resize(count, 0);
+            h_svals.resize(count, 0);
+            if has_tl {
+                h_sigs.push(self.semaphore);
+                h_svals.push(serial);
+            }
+            (&h_waits, &h_stages, &h_sigs, &h_wvals, &h_svals)
+        };
         // SAFETY: The encoder belongs to this queue. Every wait has an acquisition and every
         // binary signal belongs to its acquired image. Only a retired fence slot is reset.
         unsafe {
             let info = vk::SubmitInfo::default()
                 .command_buffers(&command)
-                .wait_semaphores(&waits)
-                .wait_dst_stage_mask(&stages);
-            if self.semaphore == vk::Semaphore::null() {
+                .wait_semaphores(waits)
+                .wait_dst_stage_mask(stages)
+                .signal_semaphores(signals);
+            if !has_tl {
                 self.inject(Point::ResetFence)
                     .map_err(SubmitError::Before)?;
                 {
@@ -602,31 +659,16 @@ impl Context {
                 }
                 self.inject(Point::Submit).map_err(SubmitError::Queue)?;
                 native!(self, Submit);
-                self.raw
-                    .queue_submit(self.queue, &[info.signal_semaphores(&signals)], slot)
+                self.raw.queue_submit(self.queue, &[info], slot)
             } else {
-                let wait_values = vec![0; waits.len()];
-                let mut values = vec![0; signals.len()];
-                let (values, native_signals) = if signals.is_empty() {
-                    (
-                        std::slice::from_ref(&serial),
-                        std::slice::from_ref(&self.semaphore),
-                    )
-                } else {
-                    values.push(serial);
-                    signals.push(self.semaphore);
-                    (values.as_slice(), signals.as_slice())
-                };
                 let mut timeline = vk::TimelineSemaphoreSubmitInfo::default()
-                    .wait_semaphore_values(&wait_values)
+                    .wait_semaphore_values(wait_values)
                     .signal_semaphore_values(values);
                 self.inject(Point::Submit).map_err(SubmitError::Queue)?;
                 native!(self, Submit);
                 self.raw.queue_submit(
                     self.queue,
-                    &[info
-                        .signal_semaphores(native_signals)
-                        .push_next(&mut timeline)],
+                    &[info.push_next(&mut timeline)],
                     vk::Fence::null(),
                 )
             }
@@ -634,9 +676,15 @@ impl Context {
         .map_err(SubmitError::Queue)?;
         #[cfg(all(test, feature = "surface-tests"))]
         if let Some(b) = self.trace.borrow_mut().boundary.as_mut() {
-            signals.retain(|s| *s != self.semaphore);
+            let sigs = signals
+                .iter()
+                .copied()
+                .filter(|s| *s != self.semaphore)
+                .collect();
             b.events.push(crate::surface_boundary::Event::Submit(
-                serial, waits, signals,
+                serial,
+                waits.to_vec(),
+                sigs,
             ));
         }
         #[cfg(all(test, feature = "surface-tests"))]
@@ -1156,9 +1204,15 @@ pub(super) struct Encoder {
 
 impl Drop for Encoder {
     fn drop(&mut self) {
-        native!(self.cx, Free);
-        // SAFETY: Unsubmitted encoders or completed submissions may free their buffer.
-        unsafe { self.cx.raw.free_command_buffers(self.cx.pool, &[self.cmd]) };
+        let mut free = self.cx.free_cmds.borrow_mut();
+        if free.len() < 4 {
+            free.push(self.cmd);
+        } else {
+            drop(free);
+            native!(self.cx, Free);
+            // SAFETY: Unsubmitted encoders or completed submissions may free their buffer.
+            unsafe { self.cx.raw.free_command_buffers(self.cx.pool, &[self.cmd]) };
+        }
         self.cx.count(false);
     }
 }
@@ -1435,56 +1489,6 @@ impl Encoder {
                 self.cx
                     .raw
                     .cmd_bind_index_buffer(self.cmd, b.raw(), offset, kind);
-            }
-        }
-    }
-
-    pub fn draw(&self, vertices: &exact_gpu_device::Span, instances: &exact_gpu_device::Span) {
-        native!(self.cx, Draw);
-        // SAFETY: A compatible graphics pipeline and its checked resources are bound.
-        unsafe {
-            self.cx.raw.cmd_draw(
-                self.cmd,
-                vertices.end - vertices.start,
-                instances.end - instances.start,
-                vertices.start,
-                instances.start,
-            );
-        }
-    }
-
-    pub fn draw_indexed(
-        &self,
-        indices: &exact_gpu_device::Span,
-        base: i32,
-        instances: &exact_gpu_device::Span,
-    ) {
-        native!(self.cx, DrawIndexed);
-        // SAFETY: The index span fits the bound range and vertex fetch uses device robustness.
-        unsafe {
-            self.cx.raw.cmd_draw_indexed(
-                self.cmd,
-                indices.end - indices.start,
-                instances.end - instances.start,
-                indices.start,
-                base,
-                instances.start,
-            );
-        }
-    }
-
-    pub fn draw_indirect(&self, buffer: &Buffer, offset: u64, indexed: bool) {
-        native!(self.cx, DrawIndirect);
-        // SAFETY: The aligned argument fits the buffer. Indexed indirect requires sized robust indices.
-        unsafe {
-            if indexed {
-                self.cx
-                    .raw
-                    .cmd_draw_indexed_indirect(self.cmd, buffer.raw(), offset, 1, 20);
-            } else {
-                self.cx
-                    .raw
-                    .cmd_draw_indirect(self.cmd, buffer.raw(), offset, 1, 16);
             }
         }
     }

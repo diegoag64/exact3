@@ -54,8 +54,10 @@ impl Default for EngineConfig {
 pub enum BytecodeFormat {
     /// QuickJS-NG serialized bytecode (`.qjsb`, W3 interim / CI backend).
     QuickJsNg,
-    /// Hermes bytecode (`.hbc`, provisional default backend).
+    /// Hermes bytecode (`.hbc`, legacy C++ backend).
     Hermes,
+    /// Exact's pure-Rust JS VM bytecode (ibex3, LLP 1189; default on iOS/macOS).
+    Ibex,
 }
 
 /// Pre-validated immutable serialized bytecode ready for fresh per-call instantiation.

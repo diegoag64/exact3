@@ -1,0 +1,17 @@
+[package]
+name = "exact-js-ibex"
+description = "Pure-Rust JS engine adapter (ibex3) behind exact-js-api for iOS/macOS without Hermes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+exact-engine-api = { path = "../../engine/api" }
+exact-js-api = { path = "../api" }
+exact-js-compile = { path = "../compile" }
+exact-js-syntax = { path = "../syntax" }
+exact-js-value = { path = "../value" }
+exact-js-vm = { path = "../vm" }
+exact-js-vm-api = { path = "../vm-api" }
+exact-plan = { path = "../../plan" }

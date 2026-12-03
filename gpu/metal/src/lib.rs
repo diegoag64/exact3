@@ -104,6 +104,30 @@ pub struct MetalFrameRecord {
     pub calls: MetalCounters,
     pub encoders_before_first_drawable: Option<u64>,
 }
+#[derive(Debug, Default)]
+struct FrameScan {
+    has_create: bool,
+    has_gpu_work: bool,
+    has_pipeline: bool,
+    has_destroy: bool,
+    last_present: Option<usize>,
+    passes: [u32; 8],
+    pass_count: usize,
+    extra_passes: Vec<u32>,
+}
+
+impl FrameScan {
+    #[inline]
+    fn push_pass(&mut self, pass: u32) {
+        if self.pass_count < self.passes.len() {
+            self.passes[self.pass_count] = pass;
+            self.pass_count += 1;
+        } else {
+            self.extra_passes.push(pass);
+        }
+    }
+}
+
 struct InFlight {
     serial: u64,
     submission: SubmissionId,
@@ -243,7 +267,7 @@ impl MetalDevice {
                 table,
                 max_buffer,
                 max_dimension,
-                resources: Map::new(),
+                resources: Map::default(),
                 shaders: Libraries::new(),
                 archive: None,
                 layers: BTreeMap::new(),
@@ -469,18 +493,28 @@ impl MetalDevice {
     fn check(
         &self,
         frame: &Frame,
-    ) -> Result<(ResourceChanges, BTreeMap<u32, validate::BindingSizes>), Refusal> {
-        if let Err(error) = self.preflight(frame) {
-            // Source shader refusals take precedence over other native diagnostics.
-            return Err(frame
-                .commands
-                .iter()
-                .position(|c| matches!(c, Command::CreateShaderModule(..)))
-                .map_or(error, |index| Refusal {
-                    command_index: index as u32,
-                    reason: SOURCE_SHADER_REFUSAL.into(),
-                }));
-        }
+    ) -> Result<
+        (
+            ResourceChanges,
+            BTreeMap<u32, validate::BindingSizes>,
+            FrameScan,
+        ),
+        Refusal,
+    > {
+        let scan = match self.preflight(frame) {
+            Ok(scan) => scan,
+            Err(error) => {
+                // Source shader refusals take precedence over other native diagnostics.
+                return Err(frame
+                    .commands
+                    .iter()
+                    .position(|c| matches!(c, Command::CreateShaderModule(..)))
+                    .map_or(error, |index| Refusal {
+                        command_index: index as u32,
+                        reason: SOURCE_SHADER_REFUSAL.into(),
+                    }));
+            }
+        };
         if self.lost {
             return Err(Refusal {
                 command_index: 0,
@@ -494,7 +528,7 @@ impl MetalDevice {
         .map(|changes| (changes, checks.minimums));
         #[cfg(all(test, any(target_os = "macos", target_env = "sim")))]
         validate::held_to_the_whole_check(frame, &self.table, self.checks(frame), &answer);
-        answer
+        answer.map(|(changes, minimums)| (changes, minimums, scan))
     }
     /// This executor's check of a frame's commands, on state of its own.
     fn checks<'a>(
@@ -514,10 +548,11 @@ impl MetalDevice {
             .map(|(variant, _)| variant)
         })
     }
-    fn preflight(&self, frame: &Frame) -> Result<(), Refusal> {
+    fn preflight(&self, frame: &Frame) -> Result<FrameScan, Refusal> {
         let mut presented = std::collections::BTreeSet::new();
         let mut textures = BTreeMap::new();
         let capabilities = self.capabilities();
+        let mut scan = FrameScan::default();
         for (i, c) in frame.commands.iter().enumerate() {
             if capabilities.contains(Capabilities::TRANSIENT_ATTACHMENTS) {
                 let texture = match c {
@@ -532,95 +567,153 @@ impl MetalDevice {
                     })?;
                 }
             }
-            let reason = match c {
-                Command::CreateShaderModule(..) => SOURCE_SHADER_REFUSAL,
+            match c {
+                Command::CreateBuffer(_, d) => {
+                    if d.size > self.max_buffer {
+                        return Err(Refusal {
+                            command_index: i as u32,
+                            reason: "Metal buffer limit exceeded; fix: reduce size".into(),
+                        });
+                    }
+                    scan.has_create = true;
+                }
+                Command::CreateTexture(h, d) | Command::CreateMipTexture(h, d, _) => {
+                    if d.size.width.max(d.size.height) > self.max_dimension || d.layers > 2048 {
+                        return Err(Refusal {
+                            command_index: i as u32,
+                            reason:
+                                "Metal texture limit exceeded; fix: reduce dimensions or layers"
+                                    .into(),
+                        });
+                    }
+                    if !self.layers.is_empty() {
+                        textures.insert(h.index, d);
+                    }
+                    scan.has_create = true;
+                    if !d.usage.contains(TextureUsage::TRANSIENT) {
+                        scan.has_gpu_work = true;
+                    }
+                }
+                Command::CreateTextureView(..)
+                | Command::CreateSampler(..)
+                | Command::CreateBakedShaderModule(..) => {
+                    scan.has_create = true;
+                }
+                Command::CreateBindGroup(_, _, entries) => {
+                    if entries.iter().any(|entry| {
+                        matches!(entry.resource, BindingResource::Buffer(_, offset, _) if offset % 256 != 0)
+                    }) {
+                        return Err(Refusal {
+                            command_index: i as u32,
+                            reason: "Metal buffer binding offset alignment; fix: align offset to 256 bytes"
+                                .into(),
+                        });
+                    }
+                    scan.has_create = true;
+                }
+                Command::CreateRenderPipeline(_, d) => {
+                    if d.targets.len() > 8 {
+                        return Err(Refusal {
+                            command_index: i as u32,
+                            reason: "Metal pipeline target limit exceeded; fix: use at most eight targets"
+                                .into(),
+                        });
+                    }
+                    scan.has_create = true;
+                    scan.has_pipeline = true;
+                }
+                Command::CreateShaderModule(..) => {
+                    return Err(Refusal {
+                        command_index: i as u32,
+                        reason: SOURCE_SHADER_REFUSAL.into(),
+                    });
+                }
                 Command::DrawIndexedIndirect(..) => {
-                    "indexed indirect draw is ungranted on Metal; fix: use DrawIndexed or non-indexed DrawIndirect"
+                    return Err(Refusal {
+                        command_index: i as u32,
+                        reason: "indexed indirect draw is ungranted on Metal; fix: use DrawIndexed or non-indexed DrawIndirect"
+                            .into(),
+                    });
                 }
                 Command::Draw(_, s) | Command::DrawIndexed(_, _, s)
                     if s.start > 0 && !capabilities.contains(Capabilities::BASE_INSTANCE) =>
                 {
-                    "ungranted BaseInstance; fix: use first instance zero"
+                    return Err(Refusal {
+                        command_index: i as u32,
+                        reason: "ungranted BaseInstance; fix: use first instance zero".into(),
+                    });
                 }
-                Command::CreateBindGroup(_, _, entries)
-                    if entries.iter().any(|entry| {
-                        matches!(entry.resource, BindingResource::Buffer(_, offset, _) if offset % 256 != 0)
-                    }) =>
-                {
-                    "Metal buffer binding offset alignment; fix: align offset to 256 bytes"
+                Command::BeginRenderPass(p) => {
+                    if p.colors.len() > 8 || (p.colors.is_empty() && p.depth.is_none()) {
+                        return Err(Refusal {
+                            command_index: i as u32,
+                            reason: "Metal pass attachment count; fix: attach depth or up to eight colors"
+                                .into(),
+                        });
+                    }
+                    scan.has_gpu_work = true;
+                    scan.push_pass(p.pass);
                 }
-                Command::CreateBuffer(_, d) if d.size > self.max_buffer => {
-                    "Metal buffer limit exceeded; fix: reduce size"
-                }
-                Command::CreateTexture(_, d) | Command::CreateMipTexture(_, d, _)
-                    if d.size.width.max(d.size.height) > self.max_dimension || d.layers > 2048 =>
-                {
-                    "Metal texture limit exceeded; fix: reduce dimensions or layers"
-                }
-                Command::CreateTexture(h, d) | Command::CreateMipTexture(h, d, _)
-                    if !self.layers.is_empty() =>
-                {
-                    textures.insert(h.index, d);
-                    continue;
-                }
-                Command::Present {
-                    target: PresentTarget::Surface { surface, texture },
-                } => {
-                    if !presented.insert(surface) {
-                        "surface presented twice; fix: present once per frame"
-                    } else if let Err(reason) =
-                        self.check_present_texture(*surface, *texture, &textures)
-                    {
-                        return Err(Refusal { command_index: i as u32, reason });
-                    } else {
-                        continue;
+                Command::WriteBuffer { bytes, .. } => {
+                    if bytes.length > 0 {
+                        scan.has_gpu_work = true;
                     }
                 }
-                Command::CreateRenderPipeline(_, d) if d.targets.len() > 8 => {
-                    "Metal pipeline target limit exceeded; fix: use at most eight targets"
+                Command::WriteTexture(..)
+                | Command::WriteTextureMip(..)
+                | Command::ReadTexture { .. }
+                | Command::CopyTexture { .. } => {
+                    scan.has_gpu_work = true;
                 }
-                Command::BeginRenderPass(p)
-                    if p.colors.len() > 8 || (p.colors.is_empty() && p.depth.is_none()) =>
-                {
-                    "Metal pass attachment count; fix: attach depth or up to eight colors"
+                Command::Present { target } => {
+                    if let PresentTarget::Surface { surface, texture } = target {
+                        if !presented.insert(surface) {
+                            return Err(Refusal {
+                                command_index: i as u32,
+                                reason: "surface presented twice; fix: present once per frame"
+                                    .into(),
+                            });
+                        }
+                        self.check_present_texture(*surface, *texture, &textures)
+                            .map_err(|reason| Refusal {
+                                command_index: i as u32,
+                                reason,
+                            })?;
+                    }
+                    scan.has_gpu_work = true;
+                    scan.last_present = Some(i);
                 }
-                _ => continue,
-            };
-            return Err(Refusal {
-                command_index: i as u32,
-                reason: reason.into(),
-            });
+                Command::Destroy(..) => {
+                    scan.has_destroy = true;
+                }
+                _ => {}
+            }
         }
-        Ok(())
+        Ok(scan)
     }
     fn run(
         &mut self,
         id: SubmissionId,
         frame: &Frame,
-        (changes, minimums): (ResourceChanges, BTreeMap<u32, validate::BindingSizes>),
+        (changes, minimums, scan): (
+            ResourceChanges,
+            BTreeMap<u32, validate::BindingSizes>,
+            FrameScan,
+        ),
         cleanup: &ffi::Cleanup,
         inspection: &mut Option<SubmissionId>,
     ) -> Result<(), Refusal> {
         let StagedResources {
             objects: staged,
             archive: descriptors,
-        } = self.stage(frame, minimums)?;
+        } = if scan.has_create {
+            self.stage(frame, minimums)?
+        } else {
+            StagedResources::default()
+        };
         self.submitting = id;
         let mut ticket = None;
-        let work = frame.commands.iter().any(|c| match c {
-            Command::CreateTexture(_, d) | Command::CreateMipTexture(_, d, _) => {
-                !d.usage.contains(TextureUsage::TRANSIENT)
-            }
-            Command::WriteBuffer { bytes, .. } => bytes.length > 0,
-            Command::WriteTexture(..)
-            | Command::WriteTextureMip(..)
-            | Command::BeginRenderPass(_)
-            | Command::ReadTexture { .. }
-            | Command::CopyTexture { .. }
-            | Command::Present { .. } => true,
-            _ => false,
-        });
-        if work {
+        if scan.has_gpu_work {
             let fail = |reason: String| Refusal {
                 command_index: 0,
                 reason,
@@ -723,34 +816,42 @@ impl MetalDevice {
         if self.seed == tests::Seed::ExtraBuffer {
             tests::extra_buffer(self);
         }
-        self.resources.extend(staged);
-        if let Some(archive::Archive::Collect(archive)) = &mut self.archive {
+        if !staged.is_empty() {
+            self.resources.extend(staged);
+        }
+        if !descriptors.is_empty()
+            && let Some(archive::Archive::Collect(archive)) = &mut self.archive
+        {
             archive.extend(descriptors);
         }
-        for c in &frame.commands {
-            if let Command::CreateRenderPipeline(h, _) = c {
-                self.reply(id, ReplyBody::PipelineReady(*h));
-            }
-        }
-        let mut picture = None;
-        for c in &frame.commands {
-            match c {
-                Command::Present { target } => picture = Some(target),
-                Command::Destroy(k, h) => {
-                    if let Some(obj) = self.resources.remove(&(*k as u32, h.index)) {
-                        self.retired.push_back((self.serial, obj));
-                    }
+        if scan.has_pipeline {
+            for c in &frame.commands {
+                if let Command::CreateRenderPipeline(h, _) = c {
+                    self.reply(id, ReplyBody::PipelineReady(*h));
                 }
-                Command::BeginRenderPass(p) => self.reply(
-                    id,
-                    ReplyBody::PassTime {
-                        pass: p.pass,
-                        nanos: None,
-                    },
-                ),
-                _ => {}
             }
         }
+        for &pass in &scan.passes[..scan.pass_count] {
+            self.reply(id, ReplyBody::PassTime { pass, nanos: None });
+        }
+        for pass in scan.extra_passes {
+            self.reply(id, ReplyBody::PassTime { pass, nanos: None });
+        }
+        if scan.has_destroy {
+            for c in &frame.commands {
+                if let Command::Destroy(k, h) = c
+                    && let Some(obj) = self.resources.remove(&(*k as u32, h.index))
+                {
+                    self.retired.push_back((self.serial, obj));
+                }
+            }
+        }
+        let picture = scan
+            .last_present
+            .and_then(|idx| match &frame.commands[idx] {
+                Command::Present { target } => Some(target),
+                _ => None,
+            });
         self.table.commit(changes);
         self.reply(id, ReplyBody::Committed);
         if let Some(ticket) = ticket {

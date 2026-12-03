@@ -86,7 +86,7 @@ mod time;
 mod view;
 
 pub use arrival::RetainedDraw;
-pub use exact_gpu_device::{Filter, VertexFormat};
+pub use exact_gpu_device::{Filter, SampleCount, VertexFormat};
 pub use frame::{
     EffectReport, LookReport, ParameterReport, PassCamera, PassTarget, ScheduledPass, Totals,
     SCHEDULE,

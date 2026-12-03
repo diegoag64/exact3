@@ -17,8 +17,10 @@ use exact_game_render_core::{
 };
 pub use exact_game_render_core::{FieldBlend as ParameterKind, SnippetField};
 
+mod ao;
 mod bloom;
 mod steps;
+pub use ao::{ao_list, AmbientOcclusion};
 pub use bloom::{bloom_list, Bloom};
 pub use steps::{EffectStep, EffectSteps};
 
@@ -87,6 +89,8 @@ pub trait Effect: Look + Data {
     const NAME: &'static str;
     /// Whether this effect reads scene depth.
     const DEPTH: bool = false;
+    /// Whether this effect reads `exact_globals` or `post_depth` directly (validated with the full post module).
+    const GLOBALS: bool = false;
     /// Ordered fractional passes, when this effect needs neighbouring pixels.
     const STEPS: Option<&'static EffectSteps> = None;
     /// A namespaced effect function, or the complete step module when STEPS is set.
@@ -379,9 +383,10 @@ impl Entry {
             name: E::NAME,
             pipelines: None,
             scene_pipelines: None,
-            snippet: match E::STEPS {
-                Some(_) => ShaderSnippet::module::<E>(E::NAME, E::WGSL, E::FIELDS),
-                None => ShaderSnippet::new::<E>(E::NAME, E::WGSL, E::FIELDS),
+            snippet: if E::STEPS.is_some() || E::GLOBALS {
+                ShaderSnippet::module::<E>(E::NAME, E::WGSL, E::FIELDS)
+            } else {
+                ShaderSnippet::new::<E>(E::NAME, E::WGSL, E::FIELDS)
             },
             look: |r| match E::STEPS {
                 Some(_) => r.named_look::<E>(E::NAME),

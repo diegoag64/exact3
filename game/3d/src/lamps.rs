@@ -46,11 +46,15 @@ impl Spot {
 }
 components! { looks: [Lamp, Spot] }
 pub(crate) const CLASS: u64 = 127;
-type Row = (Option<ViewId>, Owner, u32, Lamp, [f32; 2], FramePosePair);
+use std::collections::BTreeMap;
+type RowKey = (Option<ViewId>, Owner, u32);
+type RowVal = (Lamp, [f32; 2], FramePosePair);
 #[derive(Default)]
 #[doc(hidden)]
 pub struct Lamps {
-    rows: Vec<Row>,
+    rows: BTreeMap<u64, (RowKey, RowVal)>,
+    by_key: BTreeMap<RowKey, u64>,
+    next_seq: u64,
     views: Vec<(ViewId, Grid)>,
     #[cfg(debug_assertions)]
     pub work: ClusterWork,
@@ -229,7 +233,7 @@ macro_rules! lamp_frame {
         ) {
             let splits = shadows.map_or([0.0; 4], |s| crate::cascade::splits(&at.camera, &s));
             let mut lights = Vec::with_capacity(self.rows.len());
-            for (scope, owner, part, lamp, cone, cache) in &mut self.rows {
+            for ((scope, owner, part), (lamp, cone, cache)) in self.rows.values_mut() {
                 if lamp.range == 0.0 || scope.is_some_and(|v| v != at.view) {
                     continue;
                 }
@@ -341,28 +345,24 @@ impl Lamps {
             }
         }
         for (owner, part, value) in rows {
-            let key = (out.view(), owner, part);
-            let at = self.rows.iter().position(|r| (r.0, &r.1, r.2) == key);
+            let key = (out.view(), owner.clone(), part);
             match value {
                 None => {
-                    if let Some(n) = at {
-                        self.rows.remove(n);
+                    if let Some(seq) = self.by_key.remove(&key) {
+                        self.rows.remove(&seq);
                         out.remove(owner, part);
                     }
                 }
                 Some((lamp, cone)) => {
-                    if let Some(n) = at {
-                        let row = &mut self.rows[n];
-                        (row.3, row.4) = (lamp, cone);
+                    if let Some(&seq) = self.by_key.get(&key) {
+                        let row = &mut self.rows.get_mut(&seq).expect("indexed lamp row").1;
+                        (row.0, row.1) = (lamp, cone);
                     } else {
-                        self.rows.push((
-                            key.0,
-                            owner.clone(),
-                            part,
-                            lamp,
-                            cone,
-                            FramePosePair::default(),
-                        ));
+                        let seq = self.next_seq;
+                        self.next_seq += 1;
+                        self.by_key.insert(key.clone(), seq);
+                        self.rows
+                            .insert(seq, (key, (lamp, cone, FramePosePair::default())));
                     }
                     let colour = lamp.colour.map(|v| (v.min(1.0) * 255.0) as u8);
                     out.set(

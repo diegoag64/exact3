@@ -92,7 +92,7 @@ fn preflight(
         ],
         bytes: format!("{vertex}fs").into_bytes(),
     };
-    let empty = Map::new();
+    let empty = Map::default();
     let checks = || {
         Checks::new(&frame, &empty, |key, layouts| {
             Some(variant)

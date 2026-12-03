@@ -41,10 +41,11 @@ pub use durable::{DirectorySeed, DirectoryStore};
 pub use exact_game_input::Bindings;
 pub use exact_game_session::{Clock, Reader, Renderer, Session};
 pub use start::{default_store, Run, Start};
+pub use window::Overlay;
 pub use window::Side;
 pub use world::{
-    Capture, Consume, Consumer, Display, Event, Got, Held, Next, Note, Shown, Summary, Time, Timed,
-    Wake,
+    Capture, Consume, Consumer, Display, Event, Got, Held, Next, Note, Shown, Summary, Surface,
+    Time, Timed, Wake,
 };
 pub use world::{World, VIEW};
 
@@ -233,7 +234,17 @@ pub fn run<G: Game<Args: Send>>(options: Options<G>) -> ExitCode {
 pub fn run_with<E: Executor, G: Game<Args: Send>>(options: Options<G>) -> ExitCode {
     let started = Instant::now();
     let command = Command::parse(std::env::args().skip(1));
-    ended(command.and_then(|command| run_command::<E, G>(options, command, started)))
+    ended(command.and_then(|command| run_command::<E, G>(options, command, started, None)))
+}
+
+/// Runs a game on executor `E` with a main-thread UI overlay (e.g. Exact Contract UI).
+pub fn run_with_overlay<E: Executor, G: Game<Args: Send>>(
+    options: Options<G>,
+    overlay: Box<dyn Overlay>,
+) -> ExitCode {
+    let started = Instant::now();
+    let command = Command::parse(std::env::args().skip(1));
+    ended(command.and_then(|command| run_command::<E, G>(options, command, started, Some(overlay))))
 }
 
 /// Runs `command` on executor `E`.
@@ -241,6 +252,7 @@ fn run_command<E: Executor, G: Game<Args: Send>>(
     options: Options<G>,
     command: Command,
     started: Instant,
+    overlay: Option<Box<dyn Overlay>>,
 ) -> Result<(), String> {
     match command {
         Command { held: true, .. } if !command.window => held::run_with::<E, G>(&options, &command)
@@ -249,7 +261,7 @@ fn run_command<E: Executor, G: Game<Args: Send>>(
         Command {
             offscreen: true, ..
         } => offscreen::<E, G>(options, command, started),
-        _ => window::main::<E, G>(options, command, started),
+        _ => window::main_with_overlay::<E, G>(options, command, started, overlay),
     }
 }
 
@@ -288,12 +300,12 @@ fn offscreen_by<G: Game<Args: Send>>(
     let events = std::sync::Arc::new(events);
     let wake = Some(Wake::new(&events));
     let tell = move |told: Told| {
-        if !matches!(told, Ok(Note::PointerWanted(_))) {
+        if !matches!(told, Ok(Note::PointerWanted(_) | Note::Surface)) {
             drop(notes.send(told.unwrap_or_else(Note::Stopped)));
         }
     };
     let make = move |pixels, _: Option<()>| make(pixels);
-    let world = spawn_by::<G, ()>(options, &command, make, rx, wake, tell, None)?;
+    let world = spawn_by::<G, ()>(options, &command, make, rx, wake, tell, None, None)?;
     if let Some(seconds) = command.seconds {
         std::thread::sleep(Duration::from_secs_f64(seconds));
         let _ = events.send(Event::Close);
@@ -369,7 +381,7 @@ pub fn spawn_with<E: Executor, G: Game<Args: Send>>(
 ) -> Result<std::thread::JoinHandle<()>, String> {
     let display = move |pixels, _: Option<()>| display(pixels);
     let tell = move |told: Told| tell(told.unwrap_or_else(Note::Stopped));
-    spawn_by::<G, ()>(options, command, display, events, wake, tell, None)
+    spawn_by::<G, ()>(options, command, display, events, wake, tell, None, None)
 }
 
 /// A world thread that made its screen before its world. The default entry
@@ -411,6 +423,7 @@ pub(crate) type Told = Result<Note, String>;
 /// `early` started, whose display is made with what that thread made first.
 /// The display is made before the session, and from the session on nothing
 /// falls to another screen: a refusal there is told as the start's.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_by<G: Game<Args: Send>, S: 'static>(
     options: Options<G>,
     command: &Command,
@@ -419,6 +432,7 @@ pub(crate) fn spawn_by<G: Game<Args: Send>, S: 'static>(
     wake: Option<Wake>,
     tell: impl Fn(Told) + Send + 'static,
     early: Option<Early<S>>,
+    surface: Option<world::SurfaceWake>,
 ) -> Result<std::thread::JoinHandle<()>, String> {
     let (points, scale) = (
         command.size.unwrap_or(options.size),
@@ -451,6 +465,14 @@ pub(crate) fn spawn_by<G: Game<Args: Send>, S: 'static>(
                     consumer.wake_by(wake);
                 }
                 world.consume(reader, consumer);
+            }
+            if let (Some(make_surface), Some((slot, notify))) = (options.start.surfaces(), surface)
+            {
+                let reader = world.reader();
+                let producer = make_surface();
+                world.attach_surface(reader, producer, slot, notify);
+                // Push initial snapshot so the overlay renders immediately on first frame.
+                world.serve()?;
             }
             world.timing = timing;
             ran.set(true);

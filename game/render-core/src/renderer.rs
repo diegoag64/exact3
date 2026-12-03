@@ -273,7 +273,10 @@ impl Renderer {
             serial: 0,
             known: OrderedSet::new(),
             seats: KeyMap::new(),
-            gpu: Gpu::new(generation),
+            gpu: Gpu::new(
+                generation,
+                capabilities.contains(Capabilities::TRANSIENT_ATTACHMENTS),
+            ),
             counters: RenderCounters::default(),
             last_sync: 0,
             sort: exact_game_core::data::SortScratch::new(),
@@ -352,6 +355,16 @@ impl Renderer {
     /// Each producer's installed key, in the order `shaders` gives their text.
     pub fn shader_keys(&self) -> Vec<Option<exact_gpu_device::ShaderKey>> {
         self.slots.iter().map(|slot| slot.key).collect()
+    }
+
+    /// Enables multisample anti-aliasing for scene colour passes (such as
+    /// `SampleCount::Four`). Must be called before the first frame is drawn.
+    pub fn msaa(&mut self, samples: exact_gpu_device::SampleCount) {
+        assert!(
+            !self.gpu.is_prepared(),
+            "set MSAA sample count before drawing the first frame"
+        );
+        self.gpu.samples = samples;
     }
 
     /// The device capabilities the renderer was made for.
@@ -454,6 +467,9 @@ impl Renderer {
         if let Some(hooks) = registered.post {
             assert!(self.post.is_none(), "add one post producer to the renderer");
             self.post = Some((self.slots.len(), hooks));
+            if hooks.filter.is_some() {
+                self.gpu.has_lit_post = true;
+            }
         }
         let name = registered.name;
         if name.is_empty() {
@@ -1158,8 +1174,14 @@ impl Renderer {
         {
             self.counters.layer_bytes += self.gpu.layer_bytes;
         }
-        let globals_bytes = self.gpu.globals_bytes;
-        self.gpu = Gpu::new(generation);
+        let (globals_bytes, samples, transient, has_lit_post) = (
+            self.gpu.globals_bytes,
+            self.gpu.samples,
+            self.gpu.transient,
+            self.gpu.has_lit_post,
+        );
+        self.gpu = Gpu::new(generation, transient);
+        (self.gpu.samples, self.gpu.has_lit_post) = (samples, has_lit_post);
         #[cfg(not(target_arch = "wasm32"))]
         {
             let pixel = self.keys.as_ref().and_then(|k| k.0.get(&pixel_clear()));

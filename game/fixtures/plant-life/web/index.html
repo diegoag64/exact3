@@ -5,47 +5,97 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Plant Life</title>
 <style>
-:root { --ink: #f4f1e6; --dim: #c9d3c0; --panel: rgba(20, 34, 24, 0.86); --edge: #6f9a6a; --accent: #f2c45a; color-scheme: dark; }
+:root {
+  --ink: #f6f3e8;
+  --dim: #c5d4be;
+  --panel: rgba(16, 30, 21, 0.84);
+  --panel-solid: #18291e;
+  --edge: rgba(126, 178, 120, 0.55);
+  --accent: #f3c456;
+  --common: #9ec88c;
+  --uncommon: #6ac4e8;
+  --rare: #c88ef5;
+  --epic: #f3a656;
+  --mythic: #f56a92;
+  color-scheme: dark;
+}
 * { box-sizing: border-box; }
-body { margin: 0; color: var(--ink); background: #18261c; font: 15px/1.4 system-ui, sans-serif; }
-#garden { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 22rem; min-height: 100vh; }
+body { margin: 0; color: var(--ink); background: #132017; font: 14px/1.42 system-ui, -apple-system, sans-serif; }
+#garden { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 23rem; min-height: 100vh; }
 #stage { position: relative; min-height: 60vh; }
 canvas { display: block; width: 100%; height: 100%; min-height: 60vh; outline: none; }
 canvas:focus-visible { outline: 3px solid var(--accent); outline-offset: -3px; }
-.bar { position: absolute; left: 0; right: 0; display: flex; flex-wrap: wrap; gap: .4rem; padding: .5rem; pointer-events: none; }
+.bar { position: absolute; left: 0; right: 0; display: flex; flex-wrap: wrap; gap: .4rem; padding: .6rem; pointer-events: none; }
 .bar > * { pointer-events: auto; }
-#top { top: 0; }
+#top { top: 0; align-items: center; }
 #bottom { bottom: 0; align-items: flex-end; justify-content: space-between; }
-.chip { background: var(--panel); border: 1px solid var(--edge); border-radius: 6px; padding: .25rem .55rem; }
-#prompt { font-weight: 600; max-width: 40rem; }
+.chip {
+  background: var(--panel);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  padding: .3rem .65rem;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+}
+#prompt { font-weight: 600; max-width: 42rem; margin: 0 0 .35rem; }
 #prompt:empty { display: none; }
-#hints { color: var(--dim); }
-button { font: inherit; color: var(--ink); background: #2f5134; border: 1px solid var(--edge); border-radius: 6px; padding: .35rem .7rem; cursor: pointer; min-height: 2.25rem; }
-button:hover:not(:disabled) { background: #3d6a43; }
+#hints { color: var(--dim); margin: 0 0 .4rem; }
+button {
+  font: inherit;
+  color: var(--ink);
+  background: rgba(42, 74, 48, 0.92);
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  padding: .32rem .68rem;
+  cursor: pointer;
+  min-height: 2.1rem;
+  transition: background .12s ease, border-color .12s ease;
+}
+button:hover:not(:disabled) { background: rgba(58, 102, 66, 0.98); border-color: #9ed498; }
 button:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
-button:disabled { opacity: .45; cursor: default; }
-button[aria-pressed="true"] { background: #6b5a1f; border-color: var(--accent); }
+button:disabled { opacity: .42; cursor: default; }
+button[aria-pressed="true"] { background: #6b561c; border-color: var(--accent); color: #fff8de; }
 .ready { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
-#actions, #pad { display: flex; flex-wrap: wrap; gap: .3rem; }
-#pad { display: grid; grid-template-columns: repeat(3, 2.6rem); }
+#actions, #pad, .looks { display: flex; flex-wrap: wrap; gap: .3rem; }
+#pad { display: grid; grid-template-columns: repeat(3, 2.5rem); }
 #pad button { padding: 0; }
 #pad .n { grid-column: 2; } #pad .w { grid-column: 1; grid-row: 2; } #pad .e { grid-column: 3; grid-row: 2; } #pad .s { grid-column: 2; grid-row: 2; }
-aside { background: #1f3324; border-left: 1px solid #355a3a; overflow-y: auto; max-height: 100vh; padding: .5rem; }
-section { margin-bottom: .75rem; }
-h1 { font-size: 1.3rem; margin: .2rem 0 .5rem; color: var(--accent); }
-h2 { font-size: 1rem; margin: .4rem 0; }
+aside {
+  background: linear-gradient(180deg, #1b2f21 0%, #142419 100%);
+  border-left: 1px solid #355a3a;
+  overflow-y: auto;
+  max-height: 100vh;
+  padding: .65rem;
+}
+section {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(126, 178, 120, 0.22);
+  border-radius: 10px;
+  padding: .55rem;
+  margin-bottom: .65rem;
+}
+h1 { font-size: 1.25rem; margin: .1rem 0 .45rem; color: var(--accent); letter-spacing: .01em; }
+h2 { font-size: .95rem; margin: 0 0 .35rem; color: #e8f0df; }
 table { width: 100%; border-collapse: collapse; }
-td, th { padding: .2rem .25rem; text-align: left; border-bottom: 1px solid #2c4630; font-weight: normal; }
-th { color: var(--dim); font-size: .85rem; }
+td, th { padding: .22rem .22rem; text-align: left; border-bottom: 1px solid rgba(126, 178, 120, 0.18); font-weight: normal; }
+th { color: var(--dim); font-size: .8rem; }
 td.n { text-align: right; font-variant-numeric: tabular-nums; }
-ol { margin: 0; padding-left: 1.2rem; }
+.badge { display: inline-block; width: .5rem; height: .5rem; border-radius: 99px; margin-right: .35rem; vertical-align: middle; }
+.r-common { background: var(--common); }
+.r-uncommon { background: var(--uncommon); }
+.r-rare { background: var(--rare); }
+.r-epic { background: var(--epic); }
+.r-mythic { background: var(--mythic); }
+ol { margin: 0 0 .4rem; padding-left: 1.2rem; }
 .done { color: var(--dim); text-decoration: line-through; }
-#notes { min-height: 1.4em; list-style: none; padding: 0; margin: 0; }
+#notes { min-height: 1.4em; list-style: none; padding: 0; margin: 0 0 .35rem; color: #e2efd8; }
 #notes li:not(:last-child) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-#error { color: #ffc3b5; }
+#error { color: #ffc3b5; margin: 0 0 .35rem; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.pager { display: flex; gap: .3rem; align-items: center; flex-wrap: wrap; margin: .3rem 0; }
-@media (max-width: 52rem) {
+.pager { display: flex; gap: .3rem; align-items: center; flex-wrap: wrap; margin: .35rem 0; }
+.meta { color: var(--dim); font-size: .82rem; margin: .15rem 0 .3rem; }
+@media (max-width: 54rem) {
   #garden { grid-template-columns: 1fr; }
   aside { border-left: 0; border-top: 1px solid #355a3a; max-height: none; }
   #stage, canvas { min-height: 58vh; }
@@ -55,7 +105,7 @@ ol { margin: 0; padding-left: 1.2rem; }
 <body>
 <div id="garden">
 <main id="stage">
-<canvas tabindex="0" aria-label="The garden. Walk with W A S D or the arrow keys; E plants or harvests, Q waters, R refills at the barrel, F feeds, Space jumps, Z shows the whole garden."></canvas>
+<canvas tabindex="0" aria-label="The garden. Walk with W A S D or the arrow keys; E plants or harvests, Q waters, R refills at the barrel, F feeds, Space jumps, V cycles visual look, C toggles close-up, Z shows the whole garden."></canvas>
 <div class="bar" id="top">
   <span class="chip" id="wallet">Connecting…</span>
   <span class="chip" id="hand"></span>
@@ -72,6 +122,7 @@ ol { margin: 0; padding-left: 1.2rem; }
       <button data-action="refill" title="R">Refill (R)</button>
       <button data-action="feed" title="F">Feed (F)</button>
       <button data-action="jump" title="Space">Jump (Space)</button>
+      <button id="closeup" data-action="closeup" aria-pressed="false" title="C">Close-up (C)</button>
       <button id="overview" data-action="overview" aria-pressed="false" title="Z">Overview (Z)</button>
     </div>
   </div>
@@ -87,34 +138,43 @@ ol { margin: 0; padding-left: 1.2rem; }
   <h1>Plant Life</h1>
   <ol id="notes" role="log" aria-live="polite" aria-relevant="additions" aria-label="Notes"></ol>
   <p id="error" role="alert"></p>
-  <section aria-labelledby="h-shop"><h2 id="h-shop">Seed shop</h2><p id="restock"></p>
-    <table><thead><tr><th scope="col">Seed</th><th scope="col">Price</th><th scope="col">Stock</th><th scope="col">Held</th><th scope="col"><span class="visually-hidden">Buy or hold</span></th></tr></thead><tbody id="shop"></tbody></table></section>
-  <section aria-labelledby="h-bag"><h2 id="h-bag">Backpack</h2><p id="bag-total"></p>
+  <section aria-labelledby="h-look"><h2 id="h-look">Visual look (V)</h2>
+    <div class="looks" role="group" aria-label="Visual look">
+      <button data-look="0" aria-pressed="true">Art pass</button>
+      <button data-look="1" aria-pressed="false">Golden hour</button>
+      <button data-look="2" aria-pressed="false">Storybook</button>
+      <button data-look="3" aria-pressed="false">Classic</button>
+    </div>
+  </section>
+  <section aria-labelledby="h-shop"><h2 id="h-shop">Sam's Seed Shop</h2><p class="meta" id="restock"></p>
+    <table><thead><tr><th scope="col">Seed</th><th scope="col">Price</th><th scope="col">Grow</th><th scope="col">Stk</th><th scope="col">Own</th><th scope="col"><span class="visually-hidden">Buy or hold</span></th></tr></thead><tbody id="shop"></tbody></table></section>
+  <section aria-labelledby="h-bag"><h2 id="h-bag">Backpack</h2><p class="meta" id="bag-total"></p>
     <div class="pager"><button id="bag-prev">Previous</button><span id="bag-page"></span><button id="bag-next">Next</button><button id="sell-all">Sell all</button></div>
     <table><thead><tr><th scope="col">Fruit</th><th scope="col">Weight</th><th scope="col">Value</th><th scope="col"><span class="visually-hidden">Sell or compost</span></th></tr></thead><tbody id="bag"></tbody></table></section>
-  <section aria-labelledby="h-market"><h2 id="h-market">Market</h2><ol id="orders"></ol><button id="deliver">Deliver</button></section>
-  <section aria-labelledby="h-garden"><h2 id="h-garden">Garden</h2><p id="size"></p>
+  <section aria-labelledby="h-market"><h2 id="h-market">Market</h2><ol id="orders"></ol>
+    <div class="pager"><button id="deliver">Deliver</button><button id="hold-requested">Hold requested seed</button></div></section>
+  <section aria-labelledby="h-garden"><h2 id="h-garden">Garden</h2><p class="meta" id="size"></p>
     <div class="pager"><button id="expand">Expand</button><button id="harvest-all">Harvest all</button><button id="smooth" data-action="smooth" aria-pressed="true" title="G">Smooth growth (G)</button></div>
-    <div class="pager"><button data-fill="100">Plant 100 free</button><button data-fill="1000">Plant 1,000</button><button id="save">Save now</button><button id="forget">New garden</button></div>
-    <p id="census"></p></section>
+    <div class="pager"><button id="away-1h">Away +1h</button><button id="save">Save now</button><button id="forget">New garden</button></div>
+    <p class="meta" id="census"></p></section>
 </aside>
 </div>
 <script type="module">
 import { open } from './host.mjs';
 const $ = selector => document.querySelector(selector), query = new URLSearchParams(location.search);
-const COMMAND = 'plant-life.command', PAGE = 'plant-life.page', HZ = 30;
-const state = window.published = {}, DIRS = ['north', 'south', 'east', 'west'], KEYS = { north: 'W', south: 'S', east: 'D', west: 'A' };
+const COMMAND = 'plant-life.command', PAGE = 'plant-life.page', STYLE = 'plant-life.style', HZ = 30;
+const state = window.published = {}, KEYS = { north: 'W', south: 'S', east: 'D', west: 'A' };
 const name = kind => state.catalogue?.crops[kind]?.name ?? `seed ${kind}`;
 const coins = n => `${Number(n).toLocaleString('en')}¢`;
 const until = tick => state.clock ? Math.max(0, Math.ceil(Number(tick) / HZ - Number(state.clock.seconds))) : 0;
 const minutes = s => s >= 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s} s`;
+const shortTime = s => s >= 60 ? `${Math.floor(s / 60)}m` : `${s}s`;
 const way = b => `${b.dir.name.toLowerCase()} (${KEYS[b.dir.name.toLowerCase()]}), about ${b.metres} m`;
 const muts = m => (state.catalogue?.mutations ?? []).filter((_, bit) => m & (1 << bit)).map(x => x.name);
 const fruitName = f => [...muts(f.muts), f.fed ? 'Fed' : null, name(f.kind)].filter(Boolean).join(' ');
 const grams = g => g >= 1000 ? `${(g / 1000).toFixed(2)} kg` : `${g} g`;
-// Each note is its own entry of a log that only grows at its end, so each is announced; the last few are kept.
+const rarity = price => price >= 100000 ? 'r-mythic' : price >= 10000 ? 'r-epic' : price >= 1000 ? 'r-rare' : price >= 100 ? 'r-uncommon' : 'r-common';
 const say = text => { const log = $('#notes'), note = document.createElement('li'); note.textContent = text; log.append(note); while (log.children.length > 5) log.firstElementChild.remove(); };
-/** A note, worded. */
 function words(n) {
   const crop = n.crop == null ? '' : name(n.crop), fruit = n.fruit ? `${fruitName(n.fruit)} (${grams(n.fruit.grams)})` : '';
   const c = coins(n.coins), count = Number(n.count);
@@ -133,7 +193,7 @@ function words(n) {
   }[n.what.name] ?? n.what.name;
 }
 function prompt(p) {
-  const v = p[0] ?? p, k = n => name(v.kind);
+  const v = p[0] ?? p, k = () => name(v.kind);
   switch (p.name) {
     case 'Plant': return `E: plant ${k()} (${v.count} left).`;
     case 'Buy': return 'No seed in hand: buy one in the shop.';
@@ -157,9 +217,9 @@ function hint(h, planting) {
 const cell = (row, text, cls) => { const td = row.insertCell(); td.textContent = text; if (cls) td.className = cls; return td; };
 const button = (td, text, label, onclick, disabled = false) => { const b = document.createElement('button'); b.textContent = text; b.setAttribute('aria-label', label); b.disabled = disabled; b.onclick = onclick; td.append(b); return b; };
 let game;
-// The last thing a control sent, which a check awaits before it advances the world.
 const sent = promise => (window.acting = Promise.resolve(promise));
 const command = value => sent(game?.send(COMMAND, value));
+const sendStyle = value => sent(game?.send(STYLE, value));
 const render = {
   status(s) {
     $('#wallet').textContent = `${coins(s.coins)} · bag ${s.bag} (${coins(s.bag_value)})`;
@@ -174,6 +234,8 @@ const render = {
     const s = state.status, c = state.catalogue; if (!s || !c) return;
     const list = $('#orders'); list.replaceChildren(...c.orders.map((o, i) => { const li = document.createElement('li'); li.textContent = `${o.count} ${name(o.kind)} for a ${coins(o.bonus)} bonus` + (i === s.orders ? ` (you have ${s.carried})` : ''); if (i < s.orders) li.className = 'done'; if (i === s.orders) li.setAttribute('aria-current', 'step'); return li; }));
     $('#deliver').disabled = s.orders >= c.orders.length;
+    const current = c.orders[s.orders];
+    $('#hold-requested').disabled = !current || !(s.seeds?.[current.kind] > 0);
   },
   plot(p) {
     $('#prompt').textContent = prompt(p.prompt); $('#hints').textContent = hint(p.hint, p.planting);
@@ -189,9 +251,23 @@ const render = {
   },
   shop(rows) {
     if (!state.catalogue) return;
-    $('#shop').replaceChildren(...rows.map(r => { const tr = document.createElement('tr'); const crop = name(r.kind); cell(tr, crop); cell(tr, coins(r.price), 'n'); cell(tr, r.stock, 'n'); cell(tr, r.owned, 'n');
-      const td = tr.insertCell(); button(td, 'Buy', `Buy a ${crop} seed`, () => command({ name: 'Buy', 0: r.kind }), !r.stock || !r.affordable);
-      const hold = button(td, r.held ? 'Held' : 'Hold', `Hold ${crop} seeds`, () => command({ name: 'Hold', 0: r.kind }), !r.owned); hold.setAttribute('aria-pressed', String(r.held)); return tr; }));
+    $('#shop').replaceChildren(...rows.map(r => {
+      const tr = document.createElement('tr');
+      const crop = name(r.kind), meta = state.catalogue.crops[r.kind];
+      const tdName = tr.insertCell();
+      const dot = document.createElement('span');
+      dot.className = `badge ${rarity(Number(r.price))}`;
+      tdName.append(dot, document.createTextNode(crop));
+      cell(tr, coins(r.price), 'n');
+      cell(tr, meta?.grow_s != null ? shortTime(Number(meta.grow_s)) : '—', 'n');
+      cell(tr, r.stock, 'n');
+      cell(tr, r.owned, 'n');
+      const td = tr.insertCell();
+      button(td, 'Buy', `Buy a ${crop} seed`, () => command({ name: 'Buy', 0: r.kind }), !r.stock || !r.affordable);
+      const hold = button(td, r.held ? 'Held' : 'Hold', `Hold ${crop} seeds`, () => command({ name: 'Hold', 0: r.kind }), !r.owned);
+      hold.setAttribute('aria-pressed', String(r.held));
+      return tr;
+    }));
   },
   catalogue() { for (const key of ['shop', 'status', 'plot', 'backpack']) if (state[key]) render[key](state[key]); },
   backpack(b) {
@@ -202,9 +278,12 @@ const render = {
       const td = tr.insertCell(); button(td, 'Sell', `Sell ${what}`, () => command({ name: 'Sell', 0: r.fruit })); button(td, 'Compost', `Compost ${what}`, () => command({ name: 'Compost', 0: r.fruit })); return tr; }));
   },
   shown(s) { $('#overview').setAttribute('aria-pressed', String(s.overview)); $('#smooth').setAttribute('aria-pressed', String(s.smooth)); },
+  style(s) {
+    $('#closeup').setAttribute('aria-pressed', String(Boolean(s.closeup)));
+    for (const b of document.querySelectorAll('[data-look]')) b.setAttribute('aria-pressed', String(Number(b.dataset.look) === Number(s.look)));
+  },
 };
 const bagFrom = first => sent(game?.send(PAGE, first));
-// A backpack's first row past its end is published as the last page's: the page chooses what it was shown.
 let asked;
 const follow = () => { const b = state.backpack, s = state.shown; if (!b || !s || b.first === s.first) asked = undefined; else if (asked !== b.first) bagFrom(asked = b.first); };
 const keep = () => game.keep().then(() => true, error => { $('#error').textContent = error.message; return false; });
@@ -220,7 +299,10 @@ for (const b of document.querySelectorAll('[data-action]')) {
   const action = b.dataset.action;
   b.addEventListener('click', () => sent((async () => { await game.press(action); await game.release(action); })()));
 }
-// A walking pad button walks while a pointer holds it, or while Enter or Space is held on it, and stops on release or blur.
+for (const b of document.querySelectorAll('[data-look]')) {
+  const look = Number(b.dataset.look);
+  b.addEventListener('click', () => sendStyle({ look, closeup: Boolean(state.style?.closeup) }));
+}
 for (const b of document.querySelectorAll('[data-hold]')) {
   const action = b.dataset.hold, key = e => e.key === 'Enter' || e.key === ' ';
   let keyed = false;
@@ -235,9 +317,10 @@ $('#bag-prev').onclick = () => bagFrom(Math.max(0, (state.backpack?.first ?? 0) 
 $('#bag-next').onclick = () => bagFrom((state.backpack?.first ?? 0) + 200);
 $('#sell-all').onclick = () => command({ name: 'SellAll' });
 $('#deliver').onclick = () => command({ name: 'Deliver' });
+$('#hold-requested').onclick = () => { const cur = state.catalogue?.orders?.[state.status?.orders]; if (cur) command({ name: 'Hold', 0: cur.kind }); };
 $('#expand').onclick = () => command({ name: 'Expand' });
 $('#harvest-all').onclick = () => command({ name: 'HarvestAll' });
-for (const b of document.querySelectorAll('[data-fill]')) b.onclick = () => command({ name: 'Fill', 0: Number(b.dataset.fill) });
+$('#away-1h').onclick = () => command({ name: 'Away', 0: HZ * 3600 });
 $('#save').onclick = () => sent(keep().then(kept => kept && say('Saved.')));
 $('#forget').onclick = async () => { if (refusedHeld && !confirm('Starting a new garden permanently discards any save that could not be kept. Continue?')) return; await game.forget(); location.reload(); };
 if (!query.has('held')) {

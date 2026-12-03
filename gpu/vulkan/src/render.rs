@@ -117,8 +117,8 @@ pub(super) fn pass(
 
     // Rendering has only reads of buffers. Collect their scopes before beginning the pass,
     // in the walk that finds its end.
-    let mut buffers = BTreeSet::new();
-    let mut groups = BTreeMap::new();
+    let mut buffers = resources::FxSet::default();
+    let mut groups = resources::FxMap::default();
     let mut last_group = None;
     let mut end = None;
     for (i, c) in rest.iter().enumerate() {
@@ -140,8 +140,7 @@ pub(super) fn pass(
                 if last_group.replace(h.index) == Some(h.index) {
                     continue;
                 }
-                let std::collections::btree_map::Entry::Vacant(entry) = groups.entry(h.index)
-                else {
+                let std::collections::hash_map::Entry::Vacant(entry) = groups.entry(h.index) else {
                     continue;
                 };
                 let group = entry.insert(r.group(h.index));
@@ -307,7 +306,7 @@ impl RenderState {
         &mut self,
         encoder: &ffi::Encoder,
         r: &Resources<'_>,
-        groups: &BTreeMap<u32, &Rc<resources::Group>>,
+        groups: &resources::FxMap<u32, &Rc<resources::Group>>,
         c: &Command,
         count: &mut Counters,
     ) {

@@ -11,6 +11,7 @@
 
 pub mod art;
 pub mod balance;
+pub mod contract_hud;
 #[cfg(any(debug_assertions, exact_game_development))]
 pub mod development_commands;
 pub mod drawn;

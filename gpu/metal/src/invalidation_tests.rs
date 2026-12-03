@@ -277,7 +277,7 @@ fn seeded_stale_draw_cache_accepts_each_invalid_draw() {
         .unwrap();
         let frame = &recording.frames[0];
         let table = ResourceTable::new(1, Capabilities::default());
-        let objects = Map::new();
+        let objects = Map::default();
         let mut checks = Checks::new(frame, &objects, |key, layouts| {
             recording.metal_variants.iter().find(|variant| {
                 variant.key == key && layouts.is_none_or(|l| *l == variant.vertex_layouts_hash)
@@ -357,7 +357,7 @@ fn a_draw_the_shared_check_refuses_after_a_valid_one_is_refused_by_its_text() {
 /// place in the frame; and the frame's answer.
 fn given(frame: &Frame, whole: bool) -> (Result<ResourceChanges, Refusal>, usize) {
     let table = ResourceTable::new(1, Capabilities::default());
-    let objects = Map::new();
+    let objects = Map::default();
     let mut checks = Checks::new(frame, &objects, |_, _| None);
     let mut seen = 0;
     let check = |c: &Command, view: ValidationView<'_, '_>| {

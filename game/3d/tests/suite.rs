@@ -64,6 +64,8 @@ mod clusters;
 mod cover;
 #[path = "culling.rs"]
 mod culling;
+#[path = "effects_and_particles.rs"]
+mod effects_and_particles;
 #[path = "example.rs"]
 mod example;
 #[path = "flip.rs"]

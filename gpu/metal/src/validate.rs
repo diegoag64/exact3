@@ -14,7 +14,7 @@ pub(super) struct Checks<'a, F> {
     draw_state_checked: bool,
     draw_bounds_checked: Option<(bool, u32, u32)>,
     extent: Option<Size>,
-    vertices: BTreeMap<u32, u64>,
+    vertices: [Option<u64>; 16],
     indexed: Option<(IndexFormat, u64)>,
     #[cfg(test)]
     skip_bounds: bool,
@@ -52,7 +52,7 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
             draw_state_checked: false,
             draw_bounds_checked: None,
             extent: None,
-            vertices: BTreeMap::new(),
+            vertices: [None; 16],
             indexed: None,
             #[cfg(test)]
             skip_bounds: false,
@@ -105,7 +105,7 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
                 // The shared validator requires explicit bindings in the new pass.
                 // Only the attachment-dependent result needs a separate reset.
                 self.draw_state_checked = false;
-                self.vertices.clear();
+                self.vertices = [None; 16];
                 self.indexed = None;
                 self.extent = None;
                 for a in &p.colors {
@@ -143,7 +143,10 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
                 self.draw_state_checked = false;
             }
             SetVertexBuffer(slot, _, _, size) => {
-                if self.vertices.insert(*slot, *size) != Some(*size) {
+                if let Some(entry) = self.vertices.get_mut(*slot as usize)
+                    && *entry != Some(*size)
+                {
+                    *entry = Some(*size);
                     self.draw_bounds_checked = None;
                 }
             }
@@ -345,7 +348,7 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
                         .checked_mul(layout.stride)?
                         .checked_add(attributes)
                 });
-            let size = self.vertices[&(slot as u32)];
+            let size = self.vertices[slot].expect("validated vertex slot");
             require(bytes.is_some_and(|bytes| bytes <= size), reason)?;
         }
         Ok(())

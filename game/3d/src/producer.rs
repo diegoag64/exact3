@@ -32,10 +32,13 @@ mod culling;
 mod shape_order;
 use shape_order::ShapeOrder;
 
+#[path = "encode.rs"]
+mod encode_mod;
+use encode_mod::{bytes, check, check_environment, check_fill, check_sun, encode, PAYLOAD};
+
 #[path = "models.rs"]
 pub(crate) mod models;
 
-const PAYLOAD: usize = 128;
 const WGSL: &str = crate::text::shader!("lit.wgsl");
 /// The sort key's top byte: what draws a record. Classes 0 to 31 are solids (bit
 /// 0 double-sided, bit 1 cut-out, bit 2 [`MIRRORED`], bit 3 [`NO_CAST`], bit 4
@@ -256,6 +259,7 @@ pub struct Solids<M: models::Mode = ()> {
     pub(crate) lamps: Option<(crate::lamps::Lamps, &'static crate::lamps::Hooks)>,
     /// The glows, once told it draws them.
     glows: Option<Box<dyn crate::glow::Glowing>>,
+    effects: Option<crate::effects::Effects>,
     models: Option<(models::Attached<M>, &'static models::Hooks<M>)>,
     shapes: Vec<(Shape, Held)>,
     materials: Vec<(Material, Option<PayloadId>)>,
@@ -289,6 +293,7 @@ impl Solids {
             shape_order: Box::new(()),
             lamps: None,
             glows: None,
+            effects: None,
             models: None,
             shapes: Vec::new(),
             materials: Vec::new(),
@@ -354,6 +359,13 @@ impl $($generic)* Solids<$mode> {
     pub fn glows(&mut self) {
         self.unregistered("glows", 0);
         self.glows = Some(crate::glow::glows());
+    }
+
+    /// Enables GPU growth tracks, wind sway, animated surface FX, dithered opacity,
+    /// world-space grid, clearcoat, Fresnel rim, linear fog, and dusk horizon glow.
+    pub fn effects(&mut self) {
+        self.unregistered("effects", 0);
+        self.effects = Some(crate::effects::Effects::default());
     }
 
     /// The cascades, and what draws them, when given.
@@ -560,6 +572,9 @@ impl $($generic)* Solids<$mode> {
         }
         if let Some(glows) = &self.glows {
             glows.text(&mut text);
+        }
+        if let Some(effects) = &self.effects {
+            effects.text(self.models.is_some(), &mut text);
         }
         #[cfg(all(exact_3d_seed_host, target_arch = "wasm32"))]
         {
@@ -1028,26 +1043,6 @@ solids!(
     Panes::<M>::VALUE
 ; <M: models::Moving>);
 
-fn check_sun(sun: &Sun) {
-    refuse_light(sun.direction, sun.colour, sun.illuminance, "Sun");
-}
-
-fn check_fill(fill: &Fill) {
-    refuse_light(fill.direction, fill.colour, fill.illuminance, "Fill");
-}
-
-fn check_environment(env: &Environment) {
-    let fog = env.fog;
-    let values = [env.zenith, env.horizon, env.ground].concat();
-    let values = values.into_iter().chain([env.sun_disc, env.ambient]);
-    let values = values.chain([fog.density, fog.falloff]);
-    assert!(
-        values.into_iter().all(|v| v.is_finite() && v >= 0.0) && fog.base.is_finite(),
-        "an `Environment` has a negative or unbounded colour, disc, ambient or fog: give \
-         finite, non-negative ones"
-    );
-}
-
 /// The class a material's solids are drawn in, before their handedness.
 fn class(m: &Material) -> u64 {
     let cut = matches!(m.alpha, AlphaMode::CutOut(_)) as u64;
@@ -1056,71 +1051,20 @@ fn class(m: &Material) -> u64 {
     (blended as u64 * BLENDED) | cast | cut << 1 | m.double_sided as u64
 }
 
-/// Refuses a parameter out of its range.
-fn check(m: &Material, cutoff: f32) {
-    let unit = |v: f32| (0.0..=1.0).contains(&v);
-    assert!(
-        m.base.into_iter().all(unit)
-            && unit(m.metallic)
-            && unit(m.roughness)
-            && unit(cutoff)
-            && m.emissive.iter().all(|e| e.is_finite() && *e >= 0.0),
-        "a material's base, metallic, roughness or cut-out is outside 0..=1, or its emission \
-         is negative or not finite: give each in its range"
-    );
-}
-
-fn encode(m: &Material) -> [u8; PAYLOAD] {
-    let cutoff = match m.alpha {
-        AlphaMode::CutOut(cutoff) => cutoff,
-        _ => 0.0,
-    };
-    let [r, g, b] = m.emissive;
-    let mut slots = [0.0f32; PAYLOAD / 4];
-    slots[..12].copy_from_slice(&[
-        m.base[0],
-        m.base[1],
-        m.base[2],
-        m.base[3],
-        r,
-        g,
-        b,
-        m.metallic,
-        m.roughness,
-        cutoff,
-        !m.receives as u32 as f32,
-        0.0,
-    ]);
-    bytes(&slots)
-}
-
-fn bytes(slots: &[f32; PAYLOAD / 4]) -> [u8; PAYLOAD] {
-    let mut out = [0; PAYLOAD];
-    for (at, float) in slots.iter().enumerate() {
-        out[at * 4..at * 4 + 4].copy_from_slice(&float.to_le_bytes());
-    }
-    out
-}
-
-fn refuse_light(direction: Vec3, colour: [f32; 3], illuminance: f32, name: &str) {
-    let finite = [direction.x, direction.y, direction.z, illuminance];
-    assert!(
-        finite.iter().chain(&colour).all(|v| v.is_finite())
-            && direction.length_squared() > 0.0
-            && illuminance >= 0.0
-            && colour.iter().all(|c| *c >= 0.0),
-        "a `{name}` has no direction, a negative or unbounded illuminance or colour: give a \
-         direction and finite, non-negative light"
-    );
-}
-
 macro_rules! motion_until {
-    (rigid) => {};
+    (rigid) => {
+        fn until(&self, _view: ViewId) -> Option<exact_game_core::Tick> {
+            self.effects.as_ref().and_then(|fx| fx.until())
+        }
+    };
     (moving) => {
         fn until(&self, view: ViewId) -> Option<exact_game_core::Tick> {
-            self.models
-                .as_ref()
-                .and_then(|(models, _)| models.until(view))
+            let a = self.models.as_ref().and_then(|(m, _)| m.until(view));
+            let b = self.effects.as_ref().and_then(|fx| fx.until());
+            match (a, b) {
+                (Some(x), Some(y)) => Some(if x.0 >= y.0 { x } else { y }),
+                (x, y) => x.or(y),
+            }
         }
     };
 }
@@ -1205,7 +1149,6 @@ impl $($generic)* Producer for Solids<$mode> {
         r.look::<Sun>();
         r.look::<Fill>();
         r.look::<Environment>();
-        r.shader(self.text());
         // The shader's selection: its cascades, panes and lamps, and a development
         // build's seeds; model registration records an attached catalogue.
         let cascades = self.shadows.map_or(0, |(s, _)| s.cascades);
@@ -1235,6 +1178,11 @@ impl $($generic)* Producer for Solids<$mode> {
             (hooks.register)(&mut models, self, r, &mut hooks);
             self.models = Some((models, hooks));
         }
+        if let Some(mut effects) = self.effects.take() {
+            effects.register(r, &mut self.light);
+            self.effects = Some(effects);
+        }
+        r.shader(self.text());
         if self.fault(SolidsFault::RewriteEachSync) {
             r.poses();
         }
@@ -1358,6 +1306,9 @@ impl $($generic)* Producer for Solids<$mode> {
         );
         if let Some((lamps, hooks)) = &mut self.lamps {
             (hooks.sync)(lamps, changes, out);
+        }
+        if let Some(effects) = &mut self.effects {
+            effects.sync(changes, out);
         }
         let light = *self.light.get_or_insert_with(|| out.payload(&[0; PAYLOAD]));
         assert_eq!(

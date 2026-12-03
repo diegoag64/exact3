@@ -88,6 +88,8 @@ pub enum Event {
     /// The app left the foreground (true) or came back: a suspended world does not
     /// tick or draw, and the time away is not played (LLP 1183.000 F8).
     Suspend(bool),
+    /// An inbound message posted from an overlay UI (e.g. Contract `postMessage`).
+    Message(String, Vec<u8>),
     /// The consumer has news from a thread of its own (an output opened or went
     /// away): it is served at once, at rest or suspended too.
     Serve,
@@ -134,6 +136,8 @@ pub struct Summary {
 pub enum Note {
     /// The session asks for capture on a gesture, or releases its request.
     PointerWanted((bool, u32)),
+    /// The world published a newer whole surface record into the shared slot.
+    Surface,
     /// The world closed when asked, or when nothing could reach it.
     Closed(Summary),
     /// The world stopped on a panic or a refusal, with its message. Sent once.
@@ -328,6 +332,25 @@ impl<F: FnMut(&Sim, Unread<'_>)> Consume for F {
 
 pub type Consumer = Box<dyn Consume>;
 
+/// Produces plain-value surface records (e.g. JSON for Contract `exactSurface`)
+/// on the world thread whenever observed state changes.
+pub trait Surface: Send {
+    fn record(&mut self, sim: &Sim, unread: Unread<'_>) -> Option<String>;
+}
+
+/// Shared single-slot handoff from the world thread to main (LLP 1187.000 A7).
+pub(crate) type SurfaceSlot = Arc<std::sync::Mutex<Option<String>>>;
+
+/// Slot and wake notification passed into the world thread.
+pub(crate) type SurfaceWake = (SurfaceSlot, Box<dyn Fn() + Send + 'static>);
+
+struct SurfaceBridge {
+    reader: Reader,
+    producer: Box<dyn Surface>,
+    slot: SurfaceSlot,
+    wake: Box<dyn Fn() + Send>,
+}
+
 /// A world: the session, which takes its devices' events under the game's
 /// bindings, and where it presents. A repaint is owed from a frame that was not
 /// presented until one is.
@@ -341,6 +364,7 @@ pub struct World {
     on: On,
     summary: Summary,
     consumer: Option<(Reader, Consumer)>,
+    surface: Option<SurfaceBridge>,
     turned: Option<Turn>,
     /// Whether the game stated bindings, so the session takes device events.
     takes: bool,
@@ -403,6 +427,7 @@ impl World {
             on,
             summary,
             consumer: None,
+            surface: None,
             turned: None,
             takes,
             store: None,
@@ -522,6 +547,22 @@ impl World {
         self.consumer = Some((reader, consumer));
     }
 
+    /// Attaches a surface-record producer writing into a coalescing single slot.
+    pub(crate) fn attach_surface(
+        &mut self,
+        reader: Reader,
+        producer: Box<dyn Surface>,
+        slot: SurfaceSlot,
+        wake: impl Fn() + Send + 'static,
+    ) {
+        self.surface = Some(SurfaceBridge {
+            reader,
+            producer,
+            slot,
+            wake: Box::new(wake),
+        });
+    }
+
     /// Hands the consumer, if there is one, what it has not read, and reports its note.
     pub(crate) fn serve(&mut self) -> Result<(), String> {
         if self.is(Seed::QueueAlways) && self.consumer.is_none() {
@@ -533,6 +574,23 @@ impl World {
                 .take(reader, &mut |s, u| note = consumer.take(s, u))?;
             if let Some(note) = note {
                 eprintln!("{note}");
+            }
+        }
+        if let Some(bridge) = &mut self.surface {
+            let mut produced = None;
+            self.session.take(&bridge.reader, &mut |s, u| {
+                produced = bridge.producer.record(s, u)
+            })?;
+            if let Some(json) = produced {
+                let was_empty = {
+                    let mut guard = bridge.slot.lock().unwrap_or_else(|e| e.into_inner());
+                    let empty = guard.is_none();
+                    *guard = Some(json);
+                    empty
+                };
+                if was_empty {
+                    (bridge.wake)();
+                }
             }
         }
         Ok(())
@@ -625,6 +683,18 @@ impl World {
             Event::Visible(visible) => self.on.covered = !visible,
             Event::Period(period) => self.on.period = period,
             Event::Redraw => {}
+            Event::Message(topic, payload) => {
+                let tick = self.session.next_tick().unwrap_or(exact_game_core::Tick(0));
+                self.session.input(exact_game_core::InputEvent {
+                    at: tick,
+                    player: exact_game_core::Player(0),
+                    kind: exact_game_core::InputKind::Message(exact_game_core::Inbound {
+                        topic,
+                        payload,
+                    }),
+                })?;
+                self.session.wake();
+            }
             Event::Serve => self.serve()?,
             Event::Close => self.on.closed = true,
             Event::Suspend(on) => {

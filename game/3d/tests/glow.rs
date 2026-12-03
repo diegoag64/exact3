@@ -130,14 +130,14 @@ impl Game for Ball {
                 Emission::High => HIGH + START,
                 _ => return,
             };
-            drop(ball.look(Glow::new(Track {
+            let _ = ball.look(Glow::new(Track {
                 value: [0.0; 3],
                 target: FULL,
                 start: Tick(start),
                 phase: Phase::ZERO,
                 ticks: 4,
                 curve: Curve::Linear,
-            })));
+            }));
         });
     }
     fn view(_: &Read, v: &mut ViewTick) {

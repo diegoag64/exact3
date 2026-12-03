@@ -82,26 +82,33 @@ impl<T: Default> Staging<T> {
         retain: bool,
     ) -> (Vec<(usize, usize)>, usize) {
         self.order.clear();
+        let mut rest_buf: Vec<(usize, usize)> = Vec::new();
         for &i in active {
             let row = &self.rows[i];
-            self.order
-                .extend((0..count(row)).filter(|&r| kept(row, r)).map(|r| (i, r)));
+            let n = count(row);
+            for r in 0..n {
+                if kept(row, r) {
+                    self.order.push((i, r));
+                } else {
+                    rest_buf.push((i, r));
+                }
+            }
         }
         let split = self.order.len();
-        for &i in active {
-            let row = &self.rows[i];
-            self.order
-                .extend((0..count(row)).filter(|&r| !kept(row, r)).map(|r| (i, r)));
+        if !rest_buf.is_empty() {
+            self.order.extend_from_slice(&rest_buf);
         }
         if !retain && self.order.capacity() > 4 * self.order.len().max(1) {
             self.order.shrink_to_fit();
             self.sort = SortScratch::default();
         }
-        let rows = &self.rows;
-        let at = |&(i, r): &(usize, usize)| key(&rows[i], r);
-        let rest = &mut self.order[split..];
-        if !rest.windows(2).all(|w| at(&w[0]) <= at(&w[1])) {
-            shared_sort_by_with(rest, &mut self.sort, |a, b| at(a).cmp(at(b)));
+        if !rest_buf.is_empty() {
+            let rows = &self.rows;
+            let at = |&(i, r): &(usize, usize)| key(&rows[i], r);
+            let rest = &mut self.order[split..];
+            if !rest.windows(2).all(|w| at(&w[0]) <= at(&w[1])) {
+                shared_sort_by_with(rest, &mut self.sort, |a, b| at(a).cmp(at(b)));
+            }
         }
         (std::mem::take(&mut self.order), split)
     }

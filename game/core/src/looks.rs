@@ -646,6 +646,33 @@ impl Looks {
         })
     }
 
+    #[cfg(not(debug_assertions))]
+    #[inline(always)]
+    pub(crate) fn prepare_and_record_retained(
+        &mut self,
+        key: &RowKey,
+        resolved: &mut Resolved,
+    ) -> bool {
+        resolved.added = false;
+        if resolved.same == Some(false) {
+            resolved.changed = true;
+            resolved.spare = self.previous_buffer(self.rows.at(resolved.slot));
+            self.record(
+                key,
+                Change::Changed,
+                RowAt {
+                    slot: resolved.slot,
+                    born: resolved.born,
+                },
+            );
+            true
+        } else {
+            resolved.changed = false;
+            resolved.spare = None;
+            false
+        }
+    }
+
     /// The scope kept every key and staging validated the slot's birth. Its
     /// established claim is needed only when other keys enter judgment.
     pub(crate) fn prepare_retained(

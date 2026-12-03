@@ -169,25 +169,45 @@ fn a_garden_at_rest_drawn_by_stage_redraws_nothing() {
     }
 }
 
-/// Growth drawn smoothly: a present a tick after the last reruns the scope of each
-/// thing whose growth step changes and little else, and twenty seconds later (longer than a
-/// growth step of most of what grows) it writes rows a garden drawn by stage does not.
+/// Growth drawn smoothly via GPU `GrowTrack`: zero extra CPU scope wakes on
+/// mid-stage ticks, while every growing plant/fruit carries a GPU growth track
+/// (unlike staged growth, which carries none).
 #[exact_game_core::development_only]
 fn smooth_growth<G: Game<Args = Args>>() -> Result<(), String> {
     let smooth = redrawn::<G>(true, 1);
-    println!("smooth: scopes run, rows written, things growing: {smooth:?}");
-    for &(ran, _, growing) in &smooth {
-        if growing == 0 || ran > growing + AT_REST {
-            return Err(format!("{ran} scopes for {growing} growing"));
+    println!("smooth (GPU GrowTrack): scopes run, rows written, things growing: {smooth:?}");
+    for &(ran, written, growing) in &smooth {
+        if growing == 0 || ran > AT_REST || written > AT_REST {
+            return Err(format!(
+                "{ran} scopes, {written} rows for {growing} growing (expected GPU zero-wake <= {AT_REST})"
+            ));
         }
     }
-    let grown = redrawn::<G>(true, s(20));
-    let staged = redrawn::<Drawn>(false, s(20));
-    println!("twenty seconds on, grown smoothly {grown:?}, by stage {staged:?}");
-    for (grown, staged) in grown.iter().zip(&staged) {
-        if grown.1 <= staged.1 {
-            return Err(format!("{} rows grown, {} by stage", grown.1, staged.1));
+    let mut g = Garden::of(Sim::new::<G>(Args::default(), 3, IDENTITY).unwrap());
+    g.develop(Development::DevFill(60));
+    g.sim.present(&Settings::default());
+    let mut tracked = 0u32;
+    let mut staged = 0u32;
+    g.r().query::<&Plant>().for_each_entity(|e, p| {
+        if p.stage < 4 {
+            let look = g
+                .sim
+                .looks()
+                .get::<exact_game_3d::ModelLook>(e)
+                .expect("plant model look");
+            let staged_look = look::plant_gpu(p.kind, p.stage, p.watered, None)[1].clone();
+            let look::Piece::Model(_, plain) = staged_look else {
+                unreachable!();
+            };
+            if *look != plain {
+                tracked += 1;
+            } else {
+                staged += 1;
+            }
         }
+    });
+    if tracked == 0 || staged > 0 {
+        return Err(format!("{tracked} GPU-tracked, {staged} staged"));
     }
     Ok(())
 }

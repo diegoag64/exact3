@@ -1,16 +1,44 @@
 use super::*;
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 
-pub(super) type Map = BTreeMap<(u32, u32), Object>;
+#[derive(Default)]
+pub(super) struct FxHasher(u64);
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517cc1b727220a95);
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517cc1b727220a95);
+    }
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+pub(super) type Map = HashMap<(u32, u32), Object, BuildHasherDefault<FxHasher>>;
 pub(super) struct Resources<'a> {
     pub live: &'a Map,
     pub staged: &'a Map,
 }
+pub(super) struct ViewData {
+    pub raw: Obj<dyn MTLTexture>,
+    pub texture: u32,
+    pub transient: bool,
+}
+pub(super) type GroupEntries = Box<[(u32, Bound)]>;
 pub(super) enum Object {
     Buffer(Obj<dyn MTLBuffer>),
     Texture(TextureData),
-    View(Obj<dyn MTLTexture>),
+    View(ViewData),
     Shader(ShaderKey),
-    Group(BTreeMap<u32, Bound>),
+    Group(GroupEntries),
     Pipeline(Box<Pipeline>),
     Sampler(Obj<dyn MTLSamplerState>),
 }
@@ -84,10 +112,14 @@ macro_rules! access {
 impl Resources<'_> {
     access!(buffer, Buffer, Buffer, Obj<dyn MTLBuffer>);
     access!(texture, Texture, Texture, TextureData);
-    access!(view, TextureView, View, Obj<dyn MTLTexture>);
+    access!(view_data, TextureView, View, ViewData);
+    #[inline]
+    pub fn view(&self, index: u32) -> &Obj<dyn MTLTexture> {
+        &self.view_data(index).raw
+    }
     access!(sampler, Sampler, Sampler, Obj<dyn MTLSamplerState>);
     access!(shader, ShaderModule, Shader, ShaderKey);
-    access!(group,BindGroup,Group,BTreeMap<u32,Bound>);
+    access!(group, BindGroup, Group, GroupEntries);
     access!(pipeline, RenderPipeline, Pipeline, Pipeline);
 }
 impl MetalDevice {
@@ -185,7 +217,14 @@ impl MetalDevice {
                         levels,
                     })
                 }
-                Command::CreateTextureView(_, t) => Object::View(r.texture(t.index).raw.clone()),
+                Command::CreateTextureView(_, t) => {
+                    let tex = r.texture(t.index);
+                    Object::View(ViewData {
+                        raw: tex.raw.clone(),
+                        texture: t.index,
+                        transient: tex.desc.usage.contains(TextureUsage::TRANSIENT),
+                    })
+                }
                 Command::CreateSampler(_, d) => {
                     self.count.allocations(1);
                     Object::Sampler(
@@ -194,8 +233,8 @@ impl MetalDevice {
                     )
                 }
                 Command::CreateBakedShaderModule(_, key, _) => Object::Shader(*key),
-                Command::CreateBindGroup(_, _, entries) => Object::Group(
-                    entries
+                Command::CreateBindGroup(_, _, entries) => {
+                    let mut list: Vec<(u32, Bound)> = entries
                         .iter()
                         .map(|b| {
                             let resource = match b.resource {
@@ -211,8 +250,10 @@ impl MetalDevice {
                             };
                             (b.binding, resource)
                         })
-                        .collect(),
-                ),
+                        .collect();
+                    list.sort_unstable_by_key(|(binding, _)| *binding);
+                    Object::Group(list.into_boxed_slice())
+                }
                 Command::CreateRenderPipeline(_, d) => {
                     let key = (
                         *r.shader(d.shader.index),

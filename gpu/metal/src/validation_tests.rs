@@ -43,7 +43,7 @@ fn check(
     variant: Option<&BakedMetalVariant>,
     skip_bounds: bool,
 ) -> Result<ResourceChanges, Refusal> {
-    let empty = Map::new();
+    let empty = Map::default();
     let checks = || {
         let mut checks = Checks::new(frame, &empty, |key, layouts| {
             variant.filter(|v| v.key == key && layouts.is_none_or(|l| *l == v.vertex_layouts_hash))
@@ -161,7 +161,7 @@ fn check_draw_work(recheck: bool) {
             .commands
             .extend(exact_gpu_ring_fixture::case(1, 16, draws).commands);
         let table = ResourceTable::new(1, Capabilities::default());
-        let objects = Map::new();
+        let objects = Map::default();
         let mut checks = Checks::new(&frame, &objects, |_, _| None);
         let start = std::time::Instant::now();
         validate_native(&frame, &table, |c, view| {

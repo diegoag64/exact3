@@ -28,6 +28,8 @@ pub use sockets::{list as socket_list, AtJoint};
 mod cascade;
 pub use animate::{animation_list, Animate, AnimationState};
 mod clusters;
+mod effects;
+pub use effects::{effects_list, Atmosphere, GrowTrack, SurfaceEffect};
 mod glow;
 #[doc(hidden)]
 pub use glow::{drawn as glow_drawn, encode as glow_words};
@@ -37,6 +39,10 @@ pub use lamps::{list as lamp_list, Lamp, Spot};
 #[cfg(debug_assertions)]
 pub use lamps::{ClusterFault, ClusterWork};
 mod panes;
+mod particles;
+pub use particles::{
+    particles_list, Emitter3D, ParticleBlend, ParticleShape, Particles3D, SpawnShape,
+};
 mod producer;
 mod shapes;
 mod text;
@@ -120,6 +126,18 @@ pub struct Material {
     pub casts: bool,
     /// Whether the sun's shadow falls on it.
     pub receives: bool,
+    /// Optional procedural world-space grid `(cell_m, line_width_m, darken)`.
+    pub grid: [f32; 3],
+    /// Optional clearcoat specular strength (`0..=1`).
+    pub clearcoat: f32,
+    /// Optional Fresnel rim highlight strength (`0..=2`).
+    pub rim: f32,
+    /// Optional wind sway amplitude (`0` disables).
+    pub sway: f32,
+    /// Optional dithered opacity (`1.0` fully opaque).
+    pub opacity: f32,
+    /// Optional GPU-animated surface effect.
+    pub surface_fx: SurfaceEffect,
 }
 
 impl Material {
@@ -135,6 +153,12 @@ impl Material {
             double_sided: false,
             casts: true,
             receives: true,
+            grid: [0.0; 3],
+            clearcoat: 0.0,
+            rim: 0.0,
+            sway: 0.0,
+            opacity: 1.0,
+            surface_fx: SurfaceEffect::None,
         }
     }
 
@@ -170,6 +194,37 @@ impl Material {
 
     pub fn receives(mut self, receives: bool) -> Material {
         self.receives = receives;
+        self
+    }
+
+    /// Procedural anti-aliased world-space grid lines on XZ (requires [`Solids::effects`]).
+    pub fn grid(mut self, cell_meters: f32, line_width: f32, darken: f32) -> Material {
+        self.grid = [cell_meters, line_width, darken];
+        self
+    }
+
+    pub fn clearcoat(mut self, clearcoat: f32) -> Material {
+        self.clearcoat = clearcoat;
+        self
+    }
+
+    pub fn rim(mut self, rim: f32) -> Material {
+        self.rim = rim;
+        self
+    }
+
+    pub fn sway(mut self, sway: f32) -> Material {
+        self.sway = sway;
+        self
+    }
+
+    pub fn opacity(mut self, opacity: f32) -> Material {
+        self.opacity = opacity;
+        self
+    }
+
+    pub fn surface_fx(mut self, effect: SurfaceEffect) -> Material {
+        self.surface_fx = effect;
         self
     }
 }

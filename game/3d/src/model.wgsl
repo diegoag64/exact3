@@ -3,7 +3,7 @@ fn model_material(in: LitOut) -> array<vec4f, 8> {
     var m = lit_payloads[in.material].v;
     if (in.over != 0u) {
         let o = lit_payloads[in.over].v;
-        if (m[2].w == o[2].w) {
+        if (o[2].w < 0.0 || m[2].w == o[2].w) {
             let flags = u32(o[3].x);
             if ((flags & 1u) != 0u) { m[0] = o[0]; }
             if ((flags & 2u) != 0u) { m[1] = vec4f(o[1].rgb, m[1].w); }

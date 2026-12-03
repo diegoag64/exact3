@@ -43,6 +43,14 @@ pub fn run<G: Game<Args: Send>>(options: Options<G>) -> ExitCode {
     crate::run_with::<Metal, G>(options)
 }
 
+/// Runs a game on the Metal executor with a main-thread UI overlay (e.g. Exact Contract UI).
+pub fn run_with_overlay<G: Game<Args: Send>>(
+    options: Options<G>,
+    overlay: Box<dyn crate::Overlay>,
+) -> ExitCode {
+    crate::run_with_overlay::<Metal, G>(options, overlay)
+}
+
 /// The Metal executor, as a binary selects it.
 pub struct Metal;
 
@@ -217,6 +225,30 @@ pub struct MetalScreen {
     read: Option<ReadbackId>,
     /// Faults of presents this screen could not prepare, replied at the next poll.
     faults: Vec<Reply>,
+    /// Where a cold run saves its compiled Metal binary archive for future warm launches.
+    archive_save: Option<std::path::PathBuf>,
+}
+
+impl Drop for MetalScreen {
+    fn drop(&mut self) {
+        if let Some(path) = self.archive_save.take() {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = self.device.save_binary_archive(&path);
+        }
+    }
+}
+
+fn archive_cache_path(manifest: &[u8]) -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("EXACT_METAL_ARCHIVE_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(|h| std::path::PathBuf::from(h).join(".cache/exact3/metal-archives"))
+        })?;
+    let hash = exact_game_core::data::fnv1a(manifest);
+    Some(base.join(format!("{hash:016x}.metallib")))
 }
 
 impl MetalScreen {
@@ -249,6 +281,7 @@ impl MetalScreen {
             claimed: None,
             read: None,
             faults: vec![],
+            archive_save: None,
         };
         screen.device.attach_surface(SURFACE);
         match screen.attach() {
@@ -525,7 +558,18 @@ impl Screen for MetalScreen {
     }
     fn register_shaders(&mut self, manifest: &[u8]) -> Result<(), String> {
         let entries = exact_gpu_manifest::decode_metal_manifest(manifest)?;
-        self.device.register_shaders(entries)
+        self.device.register_shaders(entries)?;
+        if let Some(path) = archive_cache_path(manifest) {
+            match self.device.install_binary_archive(Some(&path)) {
+                Ok(true) => self.archive_save = None,
+                Ok(false) => self.archive_save = Some(path),
+                Err(_) => {
+                    let _ = self.device.install_binary_archive(None);
+                    self.archive_save = Some(path);
+                }
+            }
+        }
+        Ok(())
     }
 }
 

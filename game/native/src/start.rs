@@ -36,6 +36,7 @@ pub struct Start<G: Game> {
     seed: u64,
     producers: NativeProducers,
     consumer: Option<fn(Run, Reader) -> Consumer>,
+    surface: Option<fn() -> Box<dyn crate::Surface>>,
     store: Option<PathBuf>,
     pictures: Option<(PathBuf, Add)>,
     shaders: Option<std::sync::Arc<[u8]>>,
@@ -49,6 +50,7 @@ impl<G: Game> Clone for Start<G> {
             seed: self.seed,
             producers: self.producers.clone(),
             consumer: self.consumer,
+            surface: self.surface,
             store: self.store.clone(),
             pictures: self.pictures.clone(),
             shaders: self.shaders.clone(),
@@ -67,6 +69,7 @@ impl<G: Game> Start<G> {
             seed: 0,
             producers: Arc::new(|_| {}),
             consumer: None,
+            surface: None,
             store: None,
             pictures: None,
             shaders: None,
@@ -120,6 +123,12 @@ impl<G: Game> Start<G> {
         Start { consumer, ..self }
     }
 
+    /// Installs a surface-record producer for an overlay UI (e.g. Contract HUD).
+    pub fn surface(self, make: fn() -> Box<dyn crate::Surface>) -> Self {
+        let surface = Some(make);
+        Start { surface, ..self }
+    }
+
     /// Keeps a whole save and its player settings in one blob in `directory`.
     pub fn store(self, directory: impl Into<PathBuf>) -> Self {
         Start {
@@ -149,6 +158,10 @@ impl<G: Game> Start<G> {
 
     pub(crate) fn consumes(&self) -> Option<fn(Run, Reader) -> Consumer> {
         self.consumer
+    }
+
+    pub(crate) fn surfaces(&self) -> Option<fn() -> Box<dyn crate::Surface>> {
+        self.surface
     }
 
     /// A session holding the world; refuses a registration the core refuses, and
