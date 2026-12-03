@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from 'bun:test';
+import { afterAll, expect, spyOn, test } from 'bun:test';
 import { brotliCompressSync, constants } from 'node:zlib';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -967,6 +967,78 @@ const loadWasm = async (profile, getFiles) => {
   wasm = instance.exports;
   return wasm;
 };
+
+test('a session answers a refused open after releasing every acquired handle', async () => {
+  const {serve} = await import('../session.mjs');
+  const wasm = await loadWasm('web', () => { throw Error('reading the pool count touched files'); });
+  const names = ['0', '1', ...Array.from({length: wasm.pool()}, (_, index) => `p${index}`)];
+  const lateName = names.at(-1), deniedName = 'p0';
+  const late = Promise.withResolvers(), requested = Promise.withResolvers(), reply = Promise.withResolvers();
+  const acquired = [], closed = [], sent = [], touched = [];
+  let census = 0;
+  const entry = name => ({
+    kind: 'file',
+    async createSyncAccessHandle() {
+      acquired.push(name);
+      if (name === deniedName) throw new DOMException('handle refused', 'InvalidStateError');
+      if (name === lateName) {
+        requested.resolve();
+        await late.promise;
+      }
+      return {
+        close() { closed.push(name); },
+        getSize() { touched.push(['size', name]); return 0; },
+        read() { touched.push(['read', name]); return 0; },
+        write() { touched.push(['write', name]); return 0; },
+        truncate() { touched.push(['truncate', name]); },
+        flush() { touched.push(['flush', name]); },
+      };
+    },
+  });
+  const directory = {
+    // The initial listing misses one name, so the open refreshes the inventory under the lease.
+    async *entries() {
+      for (const name of census++ ? names : names.slice(0, -1)) yield [name, entry(name)];
+    },
+    async getFileHandle(name, options) {
+      if (options?.create) touched.push(['create', name]);
+      if (!names.includes(name)) throw new DOMException('file missing', 'NotFoundError');
+      return entry(name);
+    },
+  };
+  const scope = {
+    FileSystemFileHandle: {prototype: {createSyncAccessHandle() {}}},
+    navigator: {storage: {getDirectory: async () => ({getDirectoryHandle: async () => directory})}},
+    postMessage(message) {
+      sent.push({message, closed: closed.slice()});
+      reply.resolve();
+    },
+  };
+  const fetchModule = spyOn(globalThis, 'fetch').mockImplementation(async url => {
+    expect(String(url)).toBe(new URL('../store.wasm', import.meta.url).href);
+    return new Response(Bun.file(product('web')), {headers: {'Content-Type': 'application/wasm'}});
+  });
+  try {
+    serve(scope);
+    scope.onmessage({data: {id: 1, op: 'open', name: 'store', epoch: 1n}});
+    await requested.promise;
+    await Bun.sleep(0);
+    expect(acquired.slice().sort()).toEqual(names.slice().sort());
+    expect(sent).toEqual([]);
+    expect(closed).toEqual([]);
+    late.resolve();
+    await reply.promise;
+    expect(sent.map(answer => answer.message)).toEqual([
+      {id: 1, ok: false, refusal: {kind: 'Busy', duringRepair: false}},
+    ]);
+    expect(sent[0].closed.at(-1)).toBe('0');
+    expect(sent[0].closed.slice().sort()).toEqual(names.filter(name => name !== deniedName).sort());
+    expect(touched).toEqual([]);
+  } finally {
+    late.resolve();
+    fetchModule.mockRestore();
+  }
+});
 
 test('store.wasm keeps one store in a session: a second open is busy until a close', async () => {
   for (const profile of ['web', 'debug']) {
