@@ -252,6 +252,9 @@ pub struct OriginCounts {
     pub changed: usize,
     pub leaving: usize,
     pub captures: usize,
+    /// Generated add keys materialized as VM values for write-result locals.
+    #[cfg(debug_assertions)]
+    pub add_result_values: usize,
     /// Rows a point's binary search read.
     pub probes: usize,
     /// Rows a window's diff visited: each row of the old base, each row of the edits it

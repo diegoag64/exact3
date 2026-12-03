@@ -68,3 +68,187 @@ fn seeded_temp_file_tracker_removes_files_on_ttl_and_destroy() {
     assert_eq!(tracker.destroy(), 1);
     assert!(!f2.exists());
 }
+
+#[test]
+fn read_text_returns_clipboard_text_record_shape_and_reducer_matches() {
+    let s = schema();
+    s.validate().unwrap();
+    let shape = s
+        .shapes
+        .iter()
+        .find(|shape| shape.name == "ClipboardText")
+        .expect("ClipboardText shape declared");
+    assert_eq!(shape.fields.len(), 1);
+    assert_eq!(shape.fields[0].name, "text");
+    assert!(!shape.fields[0].optional);
+    assert_eq!(
+        shape.fields[0].ty,
+        TypeRef::Option {
+            inner: Box::new(TypeRef::String { max_bytes: None }),
+        }
+    );
+    let read = s
+        .operations
+        .iter()
+        .find(|op| op.name == "readText")
+        .expect("readText operation declared");
+    assert_eq!(
+        read.result,
+        TypeRef::Named {
+            name: "ClipboardText".into(),
+        }
+    );
+
+    let dts = exact_module_schema::codegen::generate_typescript_dts(&s);
+    assert!(
+        dts.content
+            .contains("export interface ClipboardText {\n    text: string | null;\n  }"),
+        "{}",
+        dts.content
+    );
+    assert!(
+        dts.content
+            .contains("export function readText(): Promise<ClipboardText>;"),
+        "{}",
+        dts.content
+    );
+    let swift = exact_module_schema::codegen::generate_swift6(&s, "core", "ExactModules").unwrap();
+    assert!(
+        swift.content.contains("public struct ClipboardText:")
+            && swift.content.contains("public let text: String?")
+            && swift.content.contains("async throws -> ClipboardText"),
+        "{}",
+        swift.content
+    );
+    let kotlin = exact_module_schema::codegen::generate_kotlin(&s, "core").unwrap();
+    assert!(
+        kotlin.content.contains("data class ClipboardText(")
+            && kotlin.content.contains("val text: String?")
+            && kotlin.content.contains(": ClipboardText"),
+        "{}",
+        kotlin.content
+    );
+    let rust = exact_module_schema::codegen::generate_rust(&s, "core").unwrap();
+    assert!(
+        rust.content.contains("pub struct ClipboardText {")
+            && rust.content.contains("pub text: Option<String>,")
+            && rust.content.contains("-> Result<ClipboardText, String>;"),
+        "{}",
+        rust.content
+    );
+
+    let reducer = ClipboardReducer;
+    let env = StepEnv {
+        now_ms: 0,
+        target: Target::Ios,
+        provider: "default".into(),
+        grants: ["clipboard.read".into(), "clipboard.write".into()].into(),
+        binding: exact_module_door::Binding::Double,
+    };
+    let state = reducer.initial_state();
+    let (state, effects) = reducer.step(
+        &state,
+        &ReducerInput::Call {
+            request_id: 1,
+            operation: "readText".into(),
+            args: BTreeMap::new(),
+        },
+        &env,
+    );
+    assert_eq!(
+        effects,
+        vec![ReducerEffect::Reply {
+            request_id: 1,
+            result: Ok(json!({ "text": null })),
+        }]
+    );
+    let (state, _) = reducer.step(
+        &state,
+        &ReducerInput::Call {
+            request_id: 2,
+            operation: "writeText".into(),
+            args: BTreeMap::from([("text".into(), json!("hello"))]),
+        },
+        &env,
+    );
+    let (_, effects) = reducer.step(
+        &state,
+        &ReducerInput::Call {
+            request_id: 3,
+            operation: "readText".into(),
+            args: BTreeMap::new(),
+        },
+        &env,
+    );
+    assert_eq!(
+        effects,
+        vec![ReducerEffect::Reply {
+            request_id: 3,
+            result: Ok(json!({ "text": "hello" })),
+        }]
+    );
+}
+
+#[test]
+fn seeded_bare_option_read_text_is_detected() {
+    fn spelling(ty: &TypeRef) -> String {
+        match ty {
+            TypeRef::Named { name } => name.clone(),
+            TypeRef::Option { inner } => format!("option<{}>", spelling(inner)),
+            TypeRef::String { .. } => "string".into(),
+            other => panic!("unexpected clipboard text type: {other:?}"),
+        }
+    }
+
+    let check = |s: &ModuleSchema| {
+        let read = s
+            .operations
+            .iter()
+            .find(|op| op.name == "readText")
+            .expect("readText operation");
+        let mut source = String::new();
+        if let TypeRef::Named { name } = &read.result {
+            use std::fmt::Write as _;
+            let shape = s.shapes.iter().find(|sh| &sh.name == name).unwrap();
+            writeln!(source, "shape {name}").unwrap();
+            for field in &shape.fields {
+                writeln!(source, "  {}: {}", field.name, spelling(&field.ty)).unwrap();
+            }
+        }
+        let result = spelling(&read.result);
+        let operation = &read.name;
+        source.push_str(&format!(
+            r#"component App
+  state notice = ""
+  mutation pasted as shape {result} then applyPasted
+  action paste
+    send pasted = {operation}()
+  action applyPasted
+    match pasted
+      case some(value)
+        match value.text
+          case some(t)
+            notice = t
+          case none
+            notice = "empty"
+      case none
+        notice = "empty"
+  view
+    text notice
+"#
+        ));
+        let file = contract_syntax::parse(&source).unwrap();
+        contract_types::check(&file, |_| false).map(|_| ())
+    };
+    let mut s = schema();
+    check(&s).unwrap();
+    let read = s
+        .operations
+        .iter_mut()
+        .find(|op| op.name == "readText")
+        .unwrap();
+    read.result = TypeRef::Option {
+        inner: Box::new(TypeRef::String { max_bytes: None }),
+    };
+    assert_eq!(check(&s).unwrap_err().id, "type-option-option");
+}

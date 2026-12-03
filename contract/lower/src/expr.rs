@@ -252,6 +252,17 @@ fn emit(
             }
         },
         Expr::Member(obj, field, span) => {
+            if let Some(site) = l.types.shapes.write_id_site(e) {
+                let Some(local) = scope.write_id(site) else {
+                    return err(
+                        "lower-unknown-name",
+                        "read a write result's `id` after a named origin `add` in the same action block",
+                        obj.span(),
+                    );
+                };
+                asm.load_local(local as u16);
+                return Ok(Ty::String);
+            }
             let t = compile(l, asm, obj, scope, locals)?;
             let Some((index, ty)) = l.types.shapes.member(&t, field) else {
                 let Ty::Record(shape) = t else {

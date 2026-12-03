@@ -410,6 +410,9 @@ fn each_call<'b>(
                 each_call(none, &scope, shapes, out);
             }
             Stmt::Call { .. } => out.push((stmt, scope.clone())),
+            Stmt::Command { span, .. } if shapes.named_origin_add(*span) => {
+                scope.push_write_id(*span, 0);
+            }
             _ => {}
         }
     }

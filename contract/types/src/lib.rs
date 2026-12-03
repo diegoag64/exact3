@@ -367,12 +367,29 @@ pub struct Scope {
     // The component whose declarations are the bottom frame; empty for a
     // scope of values alone.
     component: Arc<str>,
+    // Authored sites of earlier named origin adds and their local indices.
+    // Bare reads and status calls still use the ordinary frames.
+    write_ids: Vec<(Span, u32)>,
 }
 
 impl Scope {
     /// The component this scope belongs to, for a refusal that names it.
     pub fn component(&self) -> &str {
         &self.component
+    }
+
+    /// Bind an origin `add` write's made key for expressions after the write in this
+    /// action block (LLP 1203.001 §9).
+    pub fn push_write_id(&mut self, site: Span, local: u32) {
+        self.write_ids.push((site, local));
+    }
+
+    /// The local index holding the id drawn by an earlier write in scope.
+    pub fn write_id(&self, site: Span) -> Option<u32> {
+        self.write_ids
+            .iter()
+            .rev()
+            .find_map(|&(at, local)| (at == site).then_some(local))
     }
 
     /// Mark this scope as an action's body: geometry reads are allowed here
@@ -805,6 +822,16 @@ fn infer_unbounded(e: &Expr, scope: &Scope, shapes: &Shapes) -> Result<Ty, TypeE
             }
         },
         Expr::Member(obj, field, span) => {
+            if let Some(site) = shapes.write_id_site(e) {
+                if scope.write_id(site).is_some() {
+                    return Ok(Ty::String);
+                }
+                return err(
+                    "type-write-result-value",
+                    "read a write result's `id` after a named origin `add` in the same action block",
+                    obj.span(),
+                );
+            }
             let t = infer(obj, scope, shapes)?;
             match &t {
                 Ty::Record(shape) => match shapes.field(shape, field) {

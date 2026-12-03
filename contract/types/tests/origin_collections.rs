@@ -714,3 +714,295 @@ fn origin_set_refusals_are_located_with_their_remedies() {
     );
     contract_types::check(&parse(&accepted).unwrap(), |_| false).unwrap();
 }
+
+const ROUTED_DECL: &str = "routes nav\n  list \"/\"\n    note \"/notes/:id\"\n  notfound\nshape Note\n  id: string\n  title: string\ncollection notes: Note key id origin\n  order (id)\n";
+
+#[test]
+fn origin_window_admitted_inside_route_stack_arm() {
+    let source = format!(
+        r#"{ROUTED_DECL}component Notes
+  state searching = false
+  view
+    main navigationKey=`${{top(nav).id}}`
+      for e in stack(nav) key=e.id
+        if e.name == "list"
+          column navigationKey=`${{e.id}}`
+            if searching
+              text "Searching"
+            else
+              list virtualized=true height=480 estimated-item-height=56 testId="notes-list"
+                for n in notes
+                  row height=56
+                    text n.title
+        if e.name == "note"
+          column navigationKey=`${{e.id}}`
+            text e.params.id
+"#
+    );
+    for source in [source.replace("  notfound\n", ""), source] {
+        let file = parse(&source).unwrap();
+        contract_types::check(&file, |_| false)
+            .map_err(|e| e.to_string())
+            .unwrap();
+    }
+}
+
+#[test]
+fn origin_window_in_route_arm_refuses_neighbours() {
+    let list_window = "list virtualized=true height=480 estimated-item-height=56\n                for n in notes\n                  row height=56\n                    text n.title\n";
+    let cases = [
+        (
+            "ordinary list repeat",
+            format!(
+                "{ROUTED_DECL}component Notes\n  view\n    for x in [\"a\", \"b\"] key=x\n      column\n        {list_window}"
+            ),
+            "outside the enclosing repeat",
+        ),
+        (
+            "sibling route arms both live",
+            format!(
+                "{ROUTED_DECL}component Notes\n  view\n    for e in stack(nav) key=e.id\n      if e.name == \"list\"\n        Rows()\n      if e.name == \"note\"\n        Rows()\ncomponent Rows\n  view\n{WINDOW}"
+            ),
+            "remove this second placement",
+        ),
+        (
+            "different list visits reach both arms",
+            format!(
+                "{ROUTED_DECL}component Notes\n  view\n    for e in stack(nav) key=e.id\n      if e.name == \"list\"\n        if e.id == 0\n          Rows()\n        else\n          Rows()\ncomponent Rows\n  view\n{WINDOW}"
+            ),
+            "remove this second placement",
+        ),
+        (
+            "route guard uses a rebound entry",
+            format!(
+                "{ROUTED_DECL}component Notes\n  view\n    for e in stack(nav) key=e.id\n      match some(top(nav))\n        case some(e)\n          if e.name == \"list\"\n            Rows()\n        case none\n          text \"Empty\"\ncomponent Rows\n  view\n{WINDOW}"
+            ),
+            "outside the enclosing repeat",
+        ),
+        (
+            "stack keyed by route name",
+            format!(
+                "{ROUTED_DECL}component Notes\n  view\n    for e in stack(nav) key=e.name\n      if e.name == \"list\"\n        Rows()\ncomponent Rows\n  view\n{WINDOW}"
+            ),
+            "outside the enclosing repeat",
+        ),
+        (
+            "window directly in the generated else arm",
+            format!(
+                "{}component Notes\n  view\n    main navigationKey=`${{top(nav).id}}`\n      for e in stack(nav) key=e.id\n        column navigationKey=`${{e.id}}`\n          Rows()\ncomponent Rows\n  view\n{WINDOW}",
+                ROUTED_DECL.replace("  notfound\n", "")
+            ),
+            "outside the enclosing repeat",
+        ),
+        (
+            "stack repeat without route arm",
+            format!(
+                "{ROUTED_DECL}component Notes\n  view\n    for e in stack(nav) key=e.id\n      column\n        {list_window}"
+            ),
+            "outside the enclosing repeat",
+        ),
+        (
+            "else arm of route check",
+            format!(
+                "{ROUTED_DECL}component Notes\n  view\n    for e in stack(nav) key=e.id\n      if e.name == \"note\"\n        text e.params.id\n      else\n        column\n          {list_window}"
+            ),
+            "outside the enclosing repeat",
+        ),
+        (
+            "compound route condition",
+            format!(
+                "{ROUTED_DECL}component Notes\n  view\n    for e in stack(nav) key=e.id\n      if e.name == \"list\" or e.name == \"note\"\n        column\n          {list_window}"
+            ),
+            "outside the enclosing repeat",
+        ),
+        (
+            "ordinary repeat nested inside route arm",
+            format!(
+                "{ROUTED_DECL}component Notes\n  view\n    for e in stack(nav) key=e.id\n      if e.name == \"list\"\n        for x in [\"a\"] key=x\n          column\n            {list_window}"
+            ),
+            "outside the enclosing repeat",
+        ),
+        (
+            "tab stack repeat",
+            format!(
+                "routes nav\n  tab list \"/\"\n    note \"/notes/:id\"\n  notfound\n{DECL}component Notes\n  view\n    for t in nav.tabs key=t.name\n      for e in t.stack key=e.id\n        if e.name == \"list\"\n          column\n            {list_window}"
+            ),
+            "outside the enclosing repeat",
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (label, source, snippet) in cases {
+        let file = parse(&source).unwrap_or_else(|e| panic!("{label}: parse failed: {e}"));
+        match contract_types::check(&file, |_| false) {
+            Err(error)
+                if error.id == "type-collection-window" && error.message.contains(snippet) => {}
+            Err(error) => failures.push(format!("{label}: expected `{snippet}` in `{error}`")),
+            Ok(_) => failures.push(format!("{label}: accepted")),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn origin_add_result_id_readable_later_in_same_action() {
+    let source = format!(
+        r#"{ROUTED_DECL}component Notes
+  state newTitle = ""
+  state lastId = ""
+  derive saving = pending(added)
+  derive saveFailed = failed(added)
+  action openNote(id)
+    nav = push(nav, path("note", id))
+  action createNote
+    let trimmed = newTitle.trim()
+    if trimmed != ""
+      write added = notes.add(Note(title=trimmed))
+      newTitle = ""
+      nav = push(nav, path("note", added.id))
+      lastId = added.id
+  action createAndPatch
+    write patched = notes.add(Note(title="draft"))
+    write notes.set(patched.id, title="final")
+    openNote(patched.id)
+  view
+    column
+      text lastId
+      if saving
+        text "saving"
+      if saveFailed
+        text "failed"
+"#
+    );
+    let file = parse(&source).unwrap();
+    contract_types::check(&file, |_| false)
+        .map_err(|e| e.to_string())
+        .unwrap();
+}
+
+#[test]
+fn origin_add_result_id_in_lifted_action_ignores_parent_state_type() {
+    let source = format!(
+        r#"{DECL}component Notes
+  state added = false
+  view
+    Child()
+component Child
+  action replace
+    write added = notes.add(Note(title="new"))
+    write notes.remove(added.id)
+  view
+    button "Replace" press=replace
+"#
+    );
+    contract_types::check(&parse(&source).unwrap(), |_| false).unwrap();
+}
+
+#[test]
+fn origin_add_result_member_is_id_even_when_the_key_is_slug() {
+    let source = r#"shape Note
+  slug: string
+  title: string
+collection notes: Note key slug origin
+  order (slug)
+component Notes
+  state lastId = ""
+  action add
+    write made = notes.add(Note(title="new"))
+    lastId = made.id
+  view
+    text lastId
+"#;
+    let wrong = source.replace("made.id", "made.slug");
+    let positive = contract_types::check(&parse(source).unwrap(), |_| false).map(|_| ());
+    let negative = contract_types::check(&parse(&wrong).unwrap(), |_| false).map(|_| ());
+    assert!(
+        positive.is_ok()
+            && negative
+                .as_ref()
+                .is_err_and(|e| e.id == "type-write-result-value"),
+        "id: {positive:?}; slug: {negative:?}"
+    );
+}
+
+#[test]
+fn origin_add_result_id_refuses_other_scopes_and_operations() {
+    let cases = [
+        (
+            "another action",
+            format!(
+                "{ROUTED_DECL}component Notes\n  state lastId = \"\"\n  action createNote\n    write added = notes.add(Note(title=\"a\"))\n  action other\n    lastId = added.id\n{VIEW}"
+            ),
+        ),
+        (
+            "derive",
+            format!(
+                "{ROUTED_DECL}component Notes\n  action createNote\n    write added = notes.add(Note(title=\"a\"))\n  derive currentId = added.id\n{VIEW}"
+            ),
+        ),
+        (
+            "view",
+            format!(
+                "{ROUTED_DECL}component Notes\n  action createNote\n    write added = notes.add(Note(title=\"a\"))\n  view\n    text added.id\n"
+            ),
+        ),
+        (
+            "before write in same action",
+            format!(
+                "{ROUTED_DECL}component Notes\n  state lastId = \"\"\n  action createNote\n    lastId = added.id\n    write added = notes.add(Note(title=\"a\"))\n{VIEW}"
+            ),
+        ),
+        (
+            "inside own add argument",
+            format!(
+                "{ROUTED_DECL}component Notes\n  action createNote\n    write added = notes.add(Note(title=added.id))\n{VIEW}"
+            ),
+        ),
+        (
+            "outside branch that wrote",
+            format!(
+                "{ROUTED_DECL}component Notes\n  state lastId = \"\"\n  action createNote(ok: bool)\n    if ok\n      write added = notes.add(Note(title=\"a\"))\n    lastId = added.id\n{VIEW}"
+            ),
+        ),
+        (
+            "bare write result name",
+            format!(
+                "{ROUTED_DECL}component Notes\n  state lastId = \"\"\n  action createNote\n    write added = notes.add(Note(title=\"a\"))\n    lastId = added\n{VIEW}"
+            ),
+        ),
+        (
+            "non-key field on write result",
+            format!(
+                "{ROUTED_DECL}component Notes\n  state lastTitle = \"\"\n  action createNote\n    write added = notes.add(Note(title=\"a\"))\n    lastTitle = added.title\n{VIEW}"
+            ),
+        ),
+        (
+            "put write result id",
+            format!(
+                "{ROUTED_DECL}component Notes\n  state lastId = \"\"\n  action save\n    write saved = notes.put(Note(id=\"a\", title=\"b\"))\n    lastId = saved.id\n{VIEW}"
+            ),
+        ),
+        (
+            "set write result id",
+            format!(
+                "{ROUTED_DECL}component Notes\n  state lastId = \"\"\n  action save\n    write saved = notes.set(\"a\", title=\"b\")\n    lastId = saved.id\n{VIEW}"
+            ),
+        ),
+        (
+            "remove write result id",
+            format!(
+                "{ROUTED_DECL}component Notes\n  state lastId = \"\"\n  action del\n    write removed = notes.remove(\"a\")\n    lastId = removed.id\n{VIEW}"
+            ),
+        ),
+        (
+            "caller reading helper action write result id",
+            format!(
+                "{ROUTED_DECL}component Notes\n  state lastId = \"\"\n  action make\n    write added = notes.add(Note(title=\"a\"))\n  action caller\n    make()\n    lastId = added.id\n{VIEW}"
+            ),
+        ),
+    ];
+    for (label, source) in cases {
+        let file = parse(&source).unwrap_or_else(|e| panic!("{label}: parse failed: {e}"));
+        let error = refusal(&file);
+        assert_eq!(error.id, "type-write-result-value", "{label}: {error}");
+    }
+}

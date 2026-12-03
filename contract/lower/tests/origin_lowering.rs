@@ -409,3 +409,65 @@ fn development_maps_reached_write_markers_without_changing_delivery_bytes() {
         .collect();
     assert_eq!(&sites.writes[1..], expected.as_slice());
 }
+
+#[test]
+fn named_add_binds_its_made_key_only_when_read_later_in_the_action() {
+    let src = r#"routes nav
+  list "/"
+    note "/notes/:id"
+  notfound
+shape Note
+  slug: string
+  title: string
+collection notes: Note key slug origin
+  order (slug)
+component Notes
+  state draft = ""
+  derive creating = pending(added)
+  derive silentBusy = pending(silent)
+  action createNote
+    write added = notes.add(Note(title=draft))
+    draft = ""
+    nav = push(nav, path("note", added.id))
+  action addSilent
+    write silent = notes.add(Note(title=draft))
+  view
+    column
+      list virtualized=true height=384 estimated-item-height=48
+        for n in notes
+          row height=48
+            text n.title
+"#;
+    let (opened, _) = selected(src);
+    let plan = opened.plan();
+    let sites = &opened.declaration().sites;
+    let create = sites
+        .iter()
+        .find(|s| plan.str(plan.action(s.action).name) == "createNote")
+        .unwrap();
+    let silent = sites
+        .iter()
+        .find(|s| plan.str(plan.action(s.action).name) == "addSilent")
+        .unwrap();
+    let create_code = plan.code(plan.action(create.action).body);
+    assert_eq!(
+        &create_code[create.statement_offset as usize..][..2],
+        [Opcode::None as u8, Opcode::BindLocal as u8]
+    );
+    assert!(
+        create_code
+            .windows(3)
+            .any(|w| w == [Opcode::LoadLocal as u8, 0, 0]),
+        "createNote must load the bound add key from local 0"
+    );
+    assert_eq!(
+        &create_code[create_code.len() - 2..],
+        [Opcode::DropLocal as u8, Opcode::Return as u8]
+    );
+    let silent_code = plan.code(plan.action(silent.action).body);
+    assert_eq!(
+        &silent_code[silent.statement_offset as usize..][..2],
+        [Opcode::None as u8, Opcode::Pop as u8]
+    );
+    assert!(!silent_code.contains(&(Opcode::BindLocal as u8)));
+}

@@ -7,7 +7,9 @@ use super::*;
 /// Run `code` as [`eval`] does, calling `at` with the marker's index in `markers`
 /// (ascending byte offsets) and the locals in force each time the VM executes a marker's
 /// first instruction in the action's own frame: once per execution, never at a callback
-/// body's end that shares its offset, never inside a callback.
+/// body's end that shares its offset, never inside a callback. The callback also receives
+/// whether the marker binds a local. When it does, `at` supplies the drawn key, which
+/// is pushed in place of `None` for `BindLocal` to bind.
 pub(crate) fn eval_marked<F>(
     code: &[u8],
     env: &Env<'_>,
@@ -16,7 +18,7 @@ pub(crate) fn eval_marked<F>(
     mut at: F,
 ) -> Result<Outcome, Trap>
 where
-    F: FnMut(usize, &[Value]) -> Result<(), Trap>,
+    F: FnMut(usize, &[Value], bool) -> Result<Option<Value>, Trap>,
 {
     let mut scratch = Scratch::default();
     if env.demand.is_some() {
@@ -72,7 +74,7 @@ fn start<'e, 'a, R: ReadLog>(
     }
 }
 
-fn run_marked<R: ReadLog, F: FnMut(usize, &[Value]) -> Result<(), Trap>>(
+fn run_marked<R: ReadLog, F: FnMut(usize, &[Value], bool) -> Result<Option<Value>, Trap>>(
     code: &[u8],
     env: &Env<'_>,
     allowed: &[u32],
@@ -86,7 +88,13 @@ fn run_marked<R: ReadLog, F: FnMut(usize, &[Value]) -> Result<(), Trap>>(
     let value = loop {
         if machine.callbacks.is_empty() {
             if let Ok(index) = markers.binary_search(&(machine.pos as u32)) {
-                at(index, &machine.locals)?;
+                let binds_id = code.get(machine.pos + 1) == Some(&(Opcode::BindLocal as u8));
+                let made = at(index, &machine.locals, binds_id)?;
+                if binds_id {
+                    let key = made.ok_or(Trap::Malformed { pc: machine.pos })?;
+                    machine.stack.push(key);
+                    machine.pos += 1;
+                }
             }
         }
         if let Some(value) = machine::step(&mut run, machine)? {

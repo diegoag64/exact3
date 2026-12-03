@@ -212,7 +212,7 @@ impl<D: DataSource> Runner<D> {
             Some(slots) => Env { slots, ..*env },
             None => *env,
         };
-        let mut outcome = vm::marked::eval_marked(body, env, allowed, offsets, |at, locals| {
+        let at_write = |at: usize, locals: &[Value], binds_id: bool| {
             let index = sites[at];
             let site = &decl.sites[index];
             let pc = site.statement_offset as usize;
@@ -240,6 +240,11 @@ impl<D: DataSource> Runner<D> {
             };
             let code = self.plan.code(site.argument);
             let value = vm::marked::eval_argument(code, &arguments, locals)?;
+            let made_value = made.as_deref().filter(|_| binds_id).map(|key| {
+                #[cfg(debug_assertions)]
+                state.count(|c| c.add_result_values += 1);
+                Value::str(key)
+            });
             let point = match site.operation {
                 Operation::Add => {
                     let key = made.map(|k| (state.key_index, k));
@@ -263,8 +268,9 @@ impl<D: DataSource> Runner<D> {
                 }
             }
             points.push(point);
-            Ok(())
-        })?;
+            Ok(made_value)
+        };
+        let mut outcome = vm::marked::eval_marked(body, env, allowed, offsets, at_write)?;
         if let Draws::Replay(left) = &capture.draws {
             if let Some(next) = left.front().filter(|d| d.turn == capture.evaluations) {
                 let refusal = DrawRefusal::Extra {

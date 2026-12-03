@@ -2423,6 +2423,8 @@ dependencies = [
 name = "exact-pkg-clipboard"
 version = "0.1.0"
 dependencies = [
+ "contract-syntax",
+ "contract-types",
  "exact-module-door",
  "exact-module-doubles",
  "exact-module-schema",

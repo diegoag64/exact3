@@ -52,6 +52,39 @@ impl Collections {
     }
 }
 
+impl Shapes {
+    /// Whether a write can bind its generated id in its action block.
+    pub fn named_origin_add(&self, site: Span) -> bool {
+        self.collections.as_ref().is_some_and(|collections| {
+            collections.writes.get(&site).is_some_and(|write| {
+                write.op == CollectionOp::Add
+                    && write.result.is_some()
+                    && collections
+                        .collection(&write.target, write.target_span)
+                        .is_some_and(|decl| decl.served.is_none())
+            })
+        })
+    }
+
+    /// Resolve `<write>.id` in the component that authored the reference.
+    /// The caller checks whether that write is in scope at this point.
+    pub fn write_id_site(&self, expr: &Expr) -> Option<Span> {
+        let Expr::Member(obj, field, _) = expr else {
+            return None;
+        };
+        let Expr::Ident(name, at) = obj.as_ref() else {
+            return None;
+        };
+        if field != "id" {
+            return None;
+        }
+        match self.collections.as_ref()?.status(name, *at) {
+            Some(StatusRef::Write(site)) => Some(site),
+            _ => None,
+        }
+    }
+}
+
 /// Refuse the second collection and return the first declaration's location.
 pub fn collection_count_error<'a>(
     mut declarations: impl Iterator<Item = &'a CollectionDecl>,
@@ -328,16 +361,55 @@ pub(super) fn check_placements(
         }
     }
 
+    #[derive(Clone, Copy)]
+    enum Repeat<'a> {
+        None,
+        RouteStack(&'a str),
+        RouteArm,
+        Other,
+    }
+
+    fn is_route_stack(list: &Expr, file: &File) -> bool {
+        let Some(routes) = &file.routes else {
+            return false;
+        };
+        if file.fns.iter().any(|f| f.name == "stack") {
+            return false;
+        }
+        matches!(
+            list,
+            Expr::Call(callee, args, _)
+                if callee == "stack"
+                    && matches!(args.as_slice(), [Expr::Ident(arg, _)] if arg == &routes.slot)
+        )
+    }
+
+    fn is_entry_member(expr: &Expr, entry: &str, member: &str) -> bool {
+        matches!(
+            expr,
+            Expr::Member(obj, field, _)
+                if field == member && matches!(obj.as_ref(), Expr::Ident(name, _) if name == entry)
+        )
+    }
+
+    fn is_route_arm(cond: &Expr, entry: &str) -> bool {
+        matches!(
+            cond,
+            Expr::Binary(contract_syntax::BinOp::Eq, left, right, _)
+                if (is_entry_member(left, entry, "name") && matches!(right.as_ref(), Expr::Str(..)))
+                    || (is_entry_member(right, entry, "name") && matches!(left.as_ref(), Expr::Str(..)))
+        )
+    }
+
     fn branch<'a>(
         nodes: &'a [Node],
-        repeated: bool,
+        repeat: Repeat<'a>,
         collections: &Collections,
         expanded: &Expanded,
         file: &File,
     ) -> Result<Option<Placement<'a>>, TypeError> {
         let mut seen: Option<Placement<'_>> = None;
         for node in nodes {
-            let each = matches!(node, Node::Each { .. });
             let here = match node {
                 Node::Each {
                     tag,
@@ -351,7 +423,7 @@ pub(super) fn check_placements(
                 _ => None,
             };
             if let Some(here) = here {
-                if repeated {
+                if !matches!(repeat, Repeat::None | Repeat::RouteArm) {
                     return err(
                         "type-collection-window",
                         format!("move the window for `{}` outside the enclosing repeat so it has one live instance", here.name),
@@ -359,12 +431,39 @@ pub(super) fn check_placements(
                     );
                 }
             }
+            let (first_repeat, second_repeat) = match node {
+                Node::Each { var, list, key, .. } => {
+                    let body = match repeat {
+                        Repeat::None
+                            if is_route_stack(list, file) && is_entry_member(key, var, "id") =>
+                        {
+                            Repeat::RouteStack(var.as_str())
+                        }
+                        _ => Repeat::Other,
+                    };
+                    (body, repeat)
+                }
+                Node::When { cond, .. } => match repeat {
+                    Repeat::RouteStack(entry) if is_route_arm(cond, entry) => {
+                        (Repeat::RouteArm, repeat)
+                    }
+                    _ => (repeat, repeat),
+                },
+                Node::Match { some, .. } => match repeat {
+                    Repeat::RouteStack(entry) if some.0 == entry => (Repeat::Other, repeat),
+                    _ => (repeat, repeat),
+                },
+                _ => (repeat, repeat),
+            };
             let [first, second] = node.child_lists();
-            // A branch contributes at most one live window. Sibling nodes
-            // can be live together, but the two arms of this region cannot.
-            let left = branch(first, repeated || each, collections, expanded, file)?;
-            let right = branch(second, repeated, collections, expanded, file)?;
-            for here in [here, left.or(right)].into_iter().flatten() {
+            let left = branch(first, first_repeat, collections, expanded, file)?;
+            let right = branch(second, second_repeat, collections, expanded, file)?;
+            // Inside a repeat, different entries can reach both arms.
+            let arms = match repeat {
+                Repeat::None => [left.or(right), None],
+                _ => [left, right],
+            };
+            for here in [here].into_iter().chain(arms).flatten() {
                 if let Some(first) = seen {
                     let (first_id, second_id) =
                         distinct_placements(&expanded.instances, first.instance, here.instance);
@@ -383,7 +482,14 @@ pub(super) fn check_placements(
         Ok(seen)
     }
 
-    branch(&expanded.root.view, false, collections, expanded, file).map(|_| ())
+    branch(
+        &expanded.root.view,
+        Repeat::None,
+        collections,
+        expanded,
+        file,
+    )
+    .map(|_| ())
 }
 
 fn filling_slot(file: &File, child: Span) -> Option<&str> {

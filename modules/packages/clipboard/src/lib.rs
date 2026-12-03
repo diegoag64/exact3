@@ -275,7 +275,18 @@ pub fn schema() -> ModuleSchema {
         doc: "W3C Async Clipboard with shared Rust HTML and PNG/APNG sanitization.".into(),
         allowed_profiles: vec![],
         coordinators: vec![],
-        shapes: vec![],
+        shapes: vec![ShapeDecl {
+            name: "ClipboardText".into(),
+            fields: vec![FieldDecl {
+                name: "text".into(),
+                ty: TypeRef::Option {
+                    inner: Box::new(TypeRef::String { max_bytes: None }),
+                },
+                optional: false,
+                doc: "Plain text read from the clipboard, or none when empty.".into(),
+            }],
+            doc: "Result record for reading plain text from the clipboard.".into(),
+        }],
         enums: vec![],
         slices: vec![SliceDecl {
             name: "core".into(),
@@ -323,8 +334,8 @@ pub fn schema() -> ModuleSchema {
                 affinity: ExecutionAffinity::Pool,
                 sync_from_owner: false,
                 args: vec![],
-                result: TypeRef::Option {
-                    inner: Box::new(TypeRef::String { max_bytes: None }),
+                result: TypeRef::Named {
+                    name: "ClipboardText".into(),
                 },
                 errors: vec!["PERMISSION_DENIED".into()],
                 resources: vec![ResourceKey::new(PACKAGE_ID, "pasteboard")],
@@ -438,7 +449,7 @@ impl L1Reducer for ClipboardReducer {
                     let val = next.session["text"].clone();
                     effects.push(ReducerEffect::Reply {
                         request_id: *request_id,
-                        result: Ok(val),
+                        result: Ok(json!({ "text": val })),
                     });
                 }
                 "writeHtml" => {

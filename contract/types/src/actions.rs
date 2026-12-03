@@ -111,6 +111,11 @@ impl Cx<'_, '_> {
             }
             let checked = self.stmt(stmt, &scope, &lets);
             self.sink.keep_unit(checked);
+            if let Stmt::Command { span, .. } = stmt {
+                if self.shapes.named_origin_add(*span) {
+                    scope.push_write_id(*span, 0);
+                }
+            }
         }
     }
 

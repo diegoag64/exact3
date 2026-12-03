@@ -9,7 +9,7 @@
 
 use crate::{expr, LowerError, Lowerer};
 use contract_syntax::{Expr, Node, Span, Stmt};
-use contract_types::{Ref, Scope, Ty};
+use contract_types::{Ref, Scope, Shapes, Ty};
 use exact_plan::asm::Asm;
 use exact_plan::Opcode;
 use std::collections::BTreeSet;
@@ -39,7 +39,7 @@ impl Lowerer<'_> {
     ) -> Result<(), LowerError> {
         let mut scope = scope.clone();
         let mut bound = 0;
-        for stmt in stmts {
+        for (i, stmt) in stmts.iter().enumerate() {
             if let Stmt::Let { name, expr, .. } = stmt {
                 let ty = expr::compile(self, asm, expr, &scope, locals)?;
                 asm.bind_local();
@@ -47,6 +47,16 @@ impl Lowerer<'_> {
                 scope.push(vec![(name.clone(), Ref::Local(u32::from(at)), ty)]);
                 bound += 1;
                 continue;
+            }
+            if let Stmt::Command { args, span, .. } = stmt {
+                let shapes = &self.types.shapes;
+                if shapes.named_origin_add(*span) && uses_write_id(&stmts[i + 1..], *span, shapes) {
+                    self.origin_write(asm, args, *span, &scope, *locals, true)?;
+                    let at = crate::next_local(locals, *span)?;
+                    scope.push_write_id(*span, u32::from(at));
+                    bound += 1;
+                    continue;
+                }
             }
             self.stmt(asm, stmt, &scope, locals)?;
         }
@@ -132,7 +142,7 @@ impl Lowerer<'_> {
                     .as_ref()
                     .is_some_and(|origin| origin.has_write(*span)) =>
             {
-                self.origin_write(asm, args, *span, scope, *locals)?;
+                self.origin_write(asm, args, *span, scope, *locals, false)?;
             }
             Stmt::Command { name, args, .. }
                 if name == "observe" || name == "observeAttributes" =>
@@ -328,6 +338,43 @@ pub(crate) fn canvas_targets(nodes: &[Node]) -> BTreeSet<String> {
         }
     }
     out
+}
+
+/// Whether `stmts` reads the id of this write, including inside
+/// nested branches and inlined action calls.
+fn uses_write_id(stmts: &[Stmt], site: Span, shapes: &Shapes) -> bool {
+    let expr_uses = |expr: &Expr| {
+        expr.walk()
+            .any(|node| shapes.write_id_site(node) == Some(site))
+    };
+    stmts.iter().any(|stmt| match stmt {
+        Stmt::Let { expr, .. } | Stmt::Assign { expr, .. } => expr_uses(expr),
+        Stmt::Command { args, .. } | Stmt::Send { args, .. } => args.iter().any(expr_uses),
+        Stmt::Call { args, body, .. } => {
+            args.iter().any(expr_uses) || uses_write_id(body, site, shapes)
+        }
+        Stmt::If {
+            cond,
+            then,
+            otherwise,
+            ..
+        } => {
+            expr_uses(cond)
+                || uses_write_id(then, site, shapes)
+                || uses_write_id(otherwise, site, shapes)
+        }
+        Stmt::Match {
+            subject,
+            some,
+            none,
+            ..
+        } => {
+            expr_uses(subject)
+                || uses_write_id(&some.1, site, shapes)
+                || uses_write_id(none, site, shapes)
+        }
+        Stmt::Refresh { .. } => false,
+    })
 }
 
 /// A send's or command's argument count as its operand, refused at `span`.

@@ -376,6 +376,7 @@ impl Lowerer<'_> {
         at: Span,
         scope: &Scope,
         locals: u16,
+        bind_id: bool,
     ) -> Result<(), LowerError> {
         let origin = self
             .origin
@@ -412,7 +413,11 @@ impl Lowerer<'_> {
         } else {
             Opcode::Unit
         })
-        .simple(Opcode::Pop);
+        .simple(if bind_id {
+            Opcode::BindLocal
+        } else {
+            Opcode::Pop
+        });
         let origin = self.origin.as_mut().expect("write has a collection");
         #[cfg(test)]
         {

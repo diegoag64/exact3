@@ -25,10 +25,13 @@
 //! shows the rows, and a refused reply keeps the rows and sets the failure.
 //!
 //! Each write placement is an action ID and a byte offset within its body.
-//! The offset points to `Unit; Pop` for an unnamed write or `None; Pop` for a
-//! named write. Capture the point when execution reaches the first instruction.
-//! Calls are expanded at their sites. Branches that jump past a marker capture
-//! nothing. The compiler limits each path to eight writes.
+//! The offset points to `Unit; Pop` for an unnamed write, `None; Pop` for a
+//! named write whose made key is not read later in its block, or
+//! `None; BindLocal` for a named `add` whose made key is bound to a local for
+//! later expressions in the same action block. Capture the point when execution
+//! reaches the first instruction. Calls are expanded at their sites. Branches
+//! that jump past a marker capture nothing. The compiler limits each path to
+//! eight writes.
 //!
 //! Run the argument expression with an empty operand stack, the enclosing
 //! action's parameters and a copy of the locals at the marker. Slot, derive
@@ -535,8 +538,10 @@ impl Declaration {
                     Some(Opcode::None) => true,
                     _ => return Err(statement()),
                 };
-                if instruction(&mut code, &mut 0).map(|(op, _)| op) != Some(Opcode::Pop) {
-                    return Err(statement());
+                match instruction(&mut code, &mut 0).map(|(op, _)| op) {
+                    Some(Opcode::Pop) => {}
+                    Some(Opcode::BindLocal) if has_result && site.operation == Operation::Add => {}
+                    _ => return Err(statement()),
                 }
                 if has_result != site.result.is_some() {
                     return Err(named(&self.name, Refusal::ResultSlot));
