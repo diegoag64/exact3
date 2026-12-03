@@ -9,6 +9,8 @@ pub use children::{ChildAnswers, ChildResume, CompletedChildren, SavedChildren};
 mod revalidate;
 mod rollback;
 mod state;
+mod unfinished;
+pub(crate) use unfinished::{finished, in_turn};
 
 /// One question a parent solver asked a child during the parent's most recent run,
 /// together with the answer the parent observed. An intrinsic question is held apart:
@@ -205,6 +207,13 @@ pub(crate) enum TxnUndo {
         key: NodeKey,
         old: Option<(FragmentId, Vec<NodeKey>)>,
     },
+    /// A `PatchedLive` record part of the way through its rollback: the boundary has
+    /// its fragment back, and is counted again on as many of these boxes, from the
+    /// first, as its entry's chain holds.
+    PatchedChain {
+        key: NodeKey,
+        chain: Vec<NodeKey>,
+    },
     AcceptedLegacy(Option<FragmentId>),
 }
 
@@ -245,6 +254,14 @@ impl TxnUndo {
 
 /// The records one chunk of a turn's list holds.
 const CHUNK: usize = 64;
+
+/// The levels a revalidation walks above a box for one charge, and the boxes of a held
+/// boundary's chain a commit or a rollback takes back or puts back for one record.
+/// Each of the five charged walks keeps its place across the checkpoint, so none
+/// grows a poll with the depth of the tree; a refusal of the chain is one walk with
+/// no charge, in the poll that asks the root (LLP 1186 §3.4). A tree less deep takes
+/// no charge for a walk.
+pub(crate) const LEVELS: usize = 64;
 
 /// A list a turn grows with the boxes it touches, written in chunks of `CHUNK`: a record
 /// pushed moves none before it, and the list takes and gives back its room a chunk at a
@@ -301,7 +318,7 @@ impl<T> Chunked<T> {
 #[derive(Default)]
 pub(crate) struct TxnState {
     ending: Option<TxnEnd>,
-    validating: bool,
+    pub(crate) validating: bool,
     pub(crate) active: bool,
     pub(crate) turn_begun: bool,
     pub(crate) flushed_since_turn: bool,
@@ -326,7 +343,9 @@ pub(crate) struct TxnState {
     removing: Option<Box<Removing>>,
     /// A boundary's newly solved layout that changed its parent summary. The
     /// parent can take it from cache in this flush with the very same child observations.
-    pub(crate) isolated: std::collections::HashMap<NodeKey, (FragmentId, u64)>,
+    /// A change that goes up a chain adds a box a level: the table grows a page at a
+    /// time, and no poll moves what it holds.
+    pub(crate) isolated: crate::pages::Pages<(FragmentId, u64)>,
     scratch_heap: BinaryHeap<(usize, NodeKey)>,
     scratch_queued: NodeMarks,
     scratch_solved: NodeMarks,
@@ -336,6 +355,15 @@ pub(crate) enum Retiring {
     Held(FragmentId),
     Fragment(FragmentId),
     Children(ChildList),
+}
+
+impl Retiring {
+    /// Drops one part of a walk unread.
+    pub(crate) fn release(self, arena: &FragmentArena) {
+        if let Self::Held(root) = self {
+            arena.release(root);
+        }
+    }
 }
 
 struct Removing {
@@ -352,6 +380,22 @@ enum TxnEnd {
 }
 
 impl TxnState {
+    /// Leaves an unfinished removal as a record of the turn, for its job's retirement.
+    pub(crate) fn abandon_removal(&mut self) {
+        if let Some(removing) = self.removing.take() {
+            let Removing {
+                removed,
+                observed,
+                accepted_root,
+                ..
+            } = *removing;
+            self.undo.push(TxnUndo::Remove {
+                removed: Box::new(removed),
+                observed,
+                accepted_root,
+            });
+        }
+    }
     fn mark_dirty(&mut self, node: NodeKey) {
         if self.dirty_set.insert(node) {
             self.dirty.push(node);
@@ -381,10 +425,8 @@ impl TxnState {
         self.removed_on_commit.clear();
         self.active = false;
         self.turn_begun = false;
-        if self.isolated.capacity() > KEPT {
-            self.isolated = Default::default();
-        }
-        self.isolated.clear();
+        // A revalidation's end and a rollback's beginning gave the table to the arena.
+        debug_assert!(self.isolated.is_empty());
         self.flushed_since_turn = false;
     }
 }
@@ -396,7 +438,14 @@ impl LayoutJob {
             table.clear_saved(64);
         }
     }
+    /// Hands the answers a revalidation kept for the boxes above them to the arena,
+    /// which frees them a page a step: boxes whose keys share no page hold a page
+    /// each, and no call frees them all (LLP 1186 §3.3).
+    pub(crate) fn retire_isolated(&mut self) {
+        std::mem::take(&mut self.state.txn.isolated).retire(&self.state.arena);
+    }
     pub fn intern_calc(&mut self, expr: CalcExpression) -> CalcId {
+        finished!(self, "intern_calc", "turn", "batch of writes", "layout");
         for (i, existing) in self.tree.calc.expressions.iter().enumerate() {
             if existing.px.to_bits() == expr.px.to_bits()
                 && existing.fraction.to_bits() == expr.fraction.to_bits()
@@ -455,11 +504,16 @@ impl LayoutJob {
         self.state.txn.undo.push(TxnUndo::PatchedLive { key, old });
     }
 
-    fn record_patched_live(
+    /// Records the fragment a held boundary answers with, and counts the boundary on
+    /// every box above it. The entry is made before the walk and a box joins its chain
+    /// as it is counted, so a walk abandoned at a checkpoint leaves an entry whose chain
+    /// is the boxes counted: the rollback that follows takes back those and no others.
+    async fn record_patched_live(
         &mut self,
         node: NodeKey,
         frag: FragmentId,
         mut parent: Option<NodeKey>,
+        slices: &LayoutCheckpoints,
     ) {
         self.save_patched_for_txn(node);
         self.state.arena.retain(frag);
@@ -468,36 +522,50 @@ impl LayoutJob {
             self.state.arena.release(prev);
             return;
         }
-        let mut chain = Vec::new();
+        self.state.patched_live.insert(node, (frag, Vec::new()));
+        let mut walked = 0;
         while let Some(p) = parent {
-            chain.push(p);
+            *self.state.patched_above.get_or_insert_with(p, || 0) += 1;
+            let entry = self.state.patched_live.get_mut(&node);
+            entry.expect("the entry made above").1.push(p);
             parent = self.state.caches.observation(&p).and_then(|o| o.parent);
+            walked += 1;
+            if walked % LEVELS == 0 {
+                slices.charge().await;
+            }
         }
-        self.set_patched(node, Some((frag, chain)));
     }
 
-    /// Set or clear a patched boundary, keeping the count of patched boundaries below
-    /// each node above it, and release the fragment it held.
-    fn set_patched(&mut self, key: NodeKey, entry: Option<(FragmentId, Vec<NodeKey>)>) {
-        let old = match entry {
-            Some(entry) => {
-                for &above in &entry.1 {
-                    *self.state.patched_above.get_or_insert_with(above, || 0) += 1;
-                }
-                self.state.patched_live.insert(key, entry)
-            }
-            None => self.state.patched_live.remove(&key),
+    /// Forgets the fragment a held boundary answered with, once the boundary is
+    /// counted on no box.
+    pub(super) fn forget_patched(&mut self, key: NodeKey) {
+        if let Some((fragment, chain)) = self.state.patched_live.remove(&key) {
+            debug_assert!(chain.is_empty());
+            self.state.arena.release(fragment);
+        }
+    }
+
+    /// Takes the boundary `key` off `LEVELS` more of the boxes it is counted on, from
+    /// the top of its chain; whether it is counted on none. A box leaves the chain as
+    /// its count is taken back, so the entry holds the boxes still counted at every
+    /// return.
+    pub(super) fn uncount_chain(&mut self, key: NodeKey) -> bool {
+        let state = &mut self.state;
+        let Some((_, chain)) = state.patched_live.get_mut(&key) else {
+            return true;
         };
-        let Some((fragment, chain)) = old else { return };
-        for above in chain {
-            if let Some(count) = self.state.patched_above.get_mut(&above) {
+        for _ in 0..LEVELS {
+            let Some(above) = chain.pop() else {
+                return true;
+            };
+            if let Some(count) = state.patched_above.get_mut(&above) {
                 *count -= 1;
                 if *count == 0 {
-                    self.state.patched_above.remove(&above);
+                    state.patched_above.remove(&above);
                 }
             }
         }
-        self.state.arena.release(fragment);
+        chain.is_empty()
     }
 
     async fn consume_patched_live(&mut self, consumed: Vec<NodeKey>, slices: &LayoutCheckpoints) {
@@ -507,7 +575,10 @@ impl LayoutJob {
             }
             if self.state.patched_live.contains_key(&key) {
                 self.save_patched_for_txn(key);
-                self.set_patched(key, None);
+                while !self.uncount_chain(key) {
+                    slices.charge().await;
+                }
+                self.forget_patched(key);
             }
         }
     }
@@ -537,7 +608,7 @@ impl LayoutJob {
     /// Begin a transactional turn. All `txn_*` mutations and `txn_revalidate_roots`
     /// calls until `commit_txn` or `rollback_txn` can be undone in O(touched).
     pub fn begin_txn(&mut self) {
-        debug_assert!(!self.state.txn.active, "nested layout transaction");
+        finished!(self, "begin_txn", "layout");
         self.cancel();
         self.state.txn.active = true;
         self.state.txn.turn_begun = false;
@@ -600,6 +671,7 @@ impl LayoutJob {
         parent: Option<NodeKey>,
         style: std::rc::Rc<BoxStyle>,
     ) -> NodeKey {
+        in_turn!(self, "txn_insert");
         self.ensure_txn_turn();
         let grew_slots = self.tree.will_grow_slots();
         let parent_epoch = parent.map(|p| (p, self.tree.epoch(p)));
@@ -639,6 +711,7 @@ impl LayoutJob {
         if *self.tree.style(key) == *style {
             return;
         }
+        in_turn!(self, "txn_set_style");
         self.state.bookmarks.remove(&self.state.arena, &key);
         self.child_changed(key);
         self.ensure_txn_turn();
@@ -663,6 +736,10 @@ impl LayoutJob {
     }
 
     pub fn txn_set_leaf(&mut self, key: NodeKey, source: Option<std::rc::Rc<dyn MeasureLeaf>>) {
+        #[cfg(debug_assertions)]
+        if !self.tree.has_source(key, source.as_ref()) {
+            in_turn!(self, "txn_set_leaf");
+        }
         self.state.bookmarks.remove(&self.state.arena, &key);
         self.ensure_txn_turn();
         if self.state.txn.active && (key.index as usize) < self.state.txn.initial_slots {
@@ -695,10 +772,12 @@ impl LayoutJob {
         }
     }
 
+    /// Public for tests.
     pub fn txn_set_text(&mut self, key: NodeKey, text: String) {
         if self.tree.text(key) == text {
             return;
         }
+        in_turn!(self, "txn_set_text");
         self.state.bookmarks.remove(&self.state.arena, &key);
         self.ensure_txn_turn();
         if self.state.txn.active {
@@ -718,6 +797,7 @@ impl LayoutJob {
     }
 
     pub fn txn_reparent(&mut self, key: NodeKey, parent: NodeKey, index: usize) {
+        in_turn!(self, "txn_reparent");
         self.ensure_txn_turn();
         let old_parent = self.tree.parent(key);
         let old_index = self.tree.child_index(key);
@@ -779,10 +859,7 @@ impl LayoutJob {
     /// job takes no other call. A box is removed by these calls alone: the interface has
     /// no call that removes one and runs to completion (LLP 1186 §3.3).
     pub fn txn_remove_begin(&mut self, key: NodeKey) {
-        assert!(
-            self.state.txn.removing.is_none(),
-            "a removal is in progress"
-        );
+        in_turn!(self, "txn_remove_begin");
         self.ensure_txn_turn();
         let parent = self.tree.parent(key);
         let mut crossed = Vec::new();
@@ -813,6 +890,7 @@ impl LayoutJob {
 
     /// Orphans up to 64 of the removed box's children; whether the removal is complete.
     pub fn txn_remove_step(&mut self) -> bool {
+        finished!(self, "txn_remove_step", "turn", "removal");
         let Some(mut removing) = self.state.txn.removing.take() else {
             return true;
         };
@@ -854,6 +932,7 @@ impl LayoutJob {
     }
 
     pub fn mark_dirty(&mut self, key: NodeKey) {
+        finished!(self, "mark_dirty", "turn");
         self.state.bookmarks.remove(&self.state.arena, &key);
         self.child_changed(key);
         self.state.txn.mark_dirty(key);
@@ -1178,22 +1257,31 @@ impl LayoutJob {
         Ok(None)
     }
 
-    fn depth_of(&self, mut node: NodeKey) -> usize {
+    async fn depth_of(&self, mut node: NodeKey, slices: &LayoutCheckpoints) -> usize {
         let mut depth = 0usize;
         while let Some(p) = self.tree.parent(node) {
             depth += 1;
             node = p;
+            if depth % LEVELS == 0 {
+                slices.charge().await;
+            }
         }
         depth
     }
 
     /// Mark every box above a boundary that held. The walk does not stop at a marked
     /// box: a box asked since its mark is unmarked while boxes above it still are.
-    fn mark_patched_ancestors(&mut self, child: NodeKey, mut node: Option<NodeKey>) {
+    async fn mark_patched_ancestors(
+        &mut self,
+        child: NodeKey,
+        mut node: Option<NodeKey>,
+        slices: &LayoutCheckpoints,
+    ) {
         // The overlay looks the parent's bookmark up, once.
         if let (Some(parent), Some(i)) = (node, self.tree.child_index(child)) {
             self.state.bookmarks.overlay(&parent, i);
         }
+        let mut walked = 0;
         while let Some(id) = node {
             self.child_changed(id);
             let Some(obs) = self.state.caches.observation(&id) else {
@@ -1208,11 +1296,15 @@ impl LayoutJob {
                     .unwrap()
                     .has_patched_descendant = true;
             }
+            walked += 1;
+            if walked % LEVELS == 0 {
+                slices.charge().await;
+            }
         }
     }
 
     /// Read the currently accepted fragment for `node` (works for both layout roots and
-    /// short-circuited subtrees).
+    /// short-circuited subtrees). Public for tests.
     pub fn accepted_fragment(&self, node: NodeKey) -> Option<FragmentId> {
         self.state
             .caches

@@ -25,6 +25,9 @@ pub struct World {
     /// Whether a block frame has a host's font services, whose fallback answers with
     /// a run for each character.
     pub fallback: bool,
+    /// Whether the leaf a turn gives a box is of another height than the one it
+    /// replaces, and not of another width alone: the box above it changes size.
+    pub tall: bool,
 }
 
 /// One size of an input: its name, the unit it is counted in, the smaller of the two
@@ -36,10 +39,14 @@ pub struct Axis {
     pub build: fn(usize) -> World,
 }
 
-/// Every size read. Seven are sizes the code shows and the property's text does not
+/// Every size read. Ten are sizes the code shows and the property's text does not
 /// name: the children of the box edited, a paragraph of white space alone, the
 /// children of a grid, the runs of one shaping batch, the runs a host's font fallback
-/// answers with, the boxes one turn inserts, and a refusal under a deep chain.
+/// answers with, the boxes one turn inserts, a refusal under a deep chain, a chain
+/// over rows that held, which a rollback puts back on every box of it, boxes whose
+/// keys share no page, each of which a turn's tables hold a page for, and a
+/// paragraph of directional marks, each an item of its own and a glyphless interval
+/// of its line.
 pub const AXES: &[Axis] = &[
     axis("children:first", "children", 2_000, |n| children(n, 0)),
     axis("children:middle", "children", 2_000, |n| children(n, 1)),
@@ -116,6 +123,9 @@ pub const AXES: &[Axis] = &[
     axis("refusal:under-a-deep-chain", "levels", 500, |n| {
         depth(n, true)
     }),
+    axis("depth:over-held-rows", "levels", 250, |n| deep_rows(n, 64)),
+    axis("sparse-keys", "boxes", 2_000, sparse),
+    axis("chars:directional-marks", "characters", 20_000, marks),
 ];
 
 const fn axis(name: &'static str, unit: &'static str, n: usize, build: fn(usize) -> World) -> Axis {
@@ -147,8 +157,12 @@ fn row() -> BoxStyle {
 }
 /// A measured leaf of a fixed size, `width` px wide.
 pub fn leaf(width: i32) -> Rc<dyn MeasureLeaf> {
+    leaf_of(width, 16)
+}
+/// A measured leaf of a fixed size.
+pub fn leaf_of(width: i32, height: i32) -> Rc<dyn MeasureLeaf> {
     let px = |n: i32| LayoutUnit::from_raw(n * 64);
-    Rc::new(LeafMetrics::fixed([px(width), px(16)]))
+    Rc::new(LeafMetrics::fixed([px(width), px(height)]))
 }
 fn measured(t: &mut SimpleTree, parent: NodeKey) -> NodeKey {
     let node = t.insert(Some(parent), block());
@@ -171,6 +185,7 @@ impl World {
             queued: 3,
             prelude: vec![],
             fallback: false,
+            tall: false,
         }
     }
 }
@@ -486,4 +501,94 @@ fn calcs(n: usize) -> World {
     style.size[0] = LengthValue::Calc(last.unwrap());
     world.tree.set_style(world.edits[0], style);
     world
+}
+
+/// One paragraph of `n` open brackets.
+pub fn open_brackets(n: usize) -> World {
+    paragraph("(".repeat(n), None)
+}
+
+/// One paragraph whose one line holds `n` glyphless intervals: a letter, and `n`
+/// directional marks, each of which has its place in the line and no glyph.
+pub fn marks(n: usize) -> World {
+    paragraph(format!("a{}", "\u{200e}".repeat(n)), None)
+}
+
+/// One line of `n` atomic inline boxes of no width.
+pub fn atomics(n: usize) -> World {
+    let mut t = SimpleTree::default();
+    let root = t.insert(None, block());
+    let line = t.insert(Some(root), block());
+    let atomic = BoxStyle {
+        display: Display::InlineBlock,
+        ..sized(0., 4.)
+    };
+    let kids: Vec<_> = (0..n)
+        .map(|_| t.insert(Some(line), atomic.clone()))
+        .collect();
+    World::of(t, root, Solver::Block, kids[n / 2])
+}
+
+/// A word of `n` characters, one line, in a box that centres its content in a height
+/// of its own: the line is moved once it is written.
+pub fn shifted(n: usize) -> World {
+    let mut t = SimpleTree::default();
+    let root = t.insert(None, block());
+    let centred = BoxStyle {
+        align_content: AlignContent::Center,
+        size: [LengthValue::Auto, LengthValue::Px(400.)],
+        ..block()
+    };
+    let node = t.insert(Some(root), centred);
+    t.set_text(node, "x".repeat(n));
+    World::of(t, root, Solver::Block, node)
+}
+
+/// `rows` rows of a fixed size, each over a measured leaf, under a chain of `n` boxes:
+/// a turn committed first leaves each row a boundary that held, counted on every box
+/// above it. The turn read gives the box above the rows another padding, which lays
+/// the chain out again and takes every row's record back.
+pub fn deep_rows(n: usize, rows: usize) -> World {
+    let mut t = SimpleTree::default();
+    let root = t.insert(None, block());
+    let mut bottom = root;
+    for _ in 0..n {
+        bottom = t.insert(Some(bottom), block());
+    }
+    let mut leaves = Vec::with_capacity(rows);
+    for _ in 0..rows {
+        let row = t.insert(Some(bottom), row());
+        leaves.push(measured(&mut t, row));
+    }
+    World {
+        prelude: leaves,
+        ..World::of(t, root, Solver::Block, bottom)
+    }
+}
+
+/// `n` boxes, each the one child of a box of its own under the root and each over a
+/// measured leaf that one turn gives another height: each box changes size under a
+/// parent that no other change reaches first, so a revalidation keeps the answer of
+/// every one of them until it ends. No two of the boxes' keys share a page of a table
+/// of boxes: the slot a box takes was taken and given back up to 127 times before it,
+/// so boxes whose slots are neighbours differ in generation.
+pub fn sparse(n: usize) -> World {
+    let mut t = SimpleTree::default();
+    let root = t.insert(None, block());
+    let mut boxes = Vec::with_capacity(n);
+    for i in 0..n {
+        let above = t.insert(Some(root), block());
+        for _ in 0..i % 128 {
+            let spare = t.insert(None, block());
+            t.remove(spare);
+        }
+        let parent = t.insert(Some(above), block());
+        boxes.push(measured(&mut t, parent));
+    }
+    let middle = boxes[n / 2];
+    World {
+        edits: boxes,
+        tall: true,
+        ..World::of(t, root, Solver::Block, middle)
+    }
 }

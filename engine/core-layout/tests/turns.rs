@@ -1,0 +1,342 @@
+//! The contract of LLP 1186 §3.1: the job is its driver's.
+//!
+//! - Every shape of turn the driver makes ends alike, polled a unit a call or run to
+//!   its end (`shapes.rs`, at the job and at the driver).
+//! - A job or a driver dropped where an operation returns unfinished leaks nothing, and
+//!   its release owner frees it a bounded part a step (`drops.rs`).
+//! - A call out of the driver's order is refused by name in a development build.
+//! - Every public call has a place in this test (`census.rs`).
+mod heap {
+    //! A heap that counts what the thread holds, so that a test sees what it leaks.
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    thread_local! {
+        static HELD: Cell<isize> = const { Cell::new(0) };
+        static FREED: Cell<usize> = const { Cell::new(0) };
+    }
+    struct Counted;
+    // Every call is the system's; the counts are the thread's own.
+    unsafe impl GlobalAlloc for Counted {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            HELD.set(HELD.get() + 1);
+            System.alloc(layout)
+        }
+        unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+            HELD.set(HELD.get() - 1);
+            FREED.set(FREED.get() + 1);
+            System.dealloc(block, layout)
+        }
+        unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+            System.realloc(block, layout, size)
+        }
+    }
+    #[global_allocator]
+    static HEAP: Counted = Counted;
+
+    /// The blocks the thread holds.
+    pub fn held() -> isize {
+        HELD.get()
+    }
+    /// The blocks `f` frees.
+    pub fn freed<T>(f: impl FnOnce() -> T) -> (T, usize) {
+        let before = FREED.get();
+        let value = f();
+        (value, FREED.get() - before)
+    }
+}
+#[path = "turns/census.rs"]
+mod census;
+#[path = "turns/drops.rs"]
+mod drops;
+#[path = "turns/page.rs"]
+mod page;
+#[path = "turns/shapes.rs"]
+mod shapes;
+#[path = "turns/stage.rs"]
+mod stage;
+#[allow(dead_code)]
+#[path = "growth/worlds.rs"]
+mod worlds;
+
+use exact_layout::*;
+use page::{rolled_back, space, Page};
+use stage::Stage;
+use worlds::{block, leaf, sized};
+
+/// A turn opened by one that is not finished is refused, and so on for the others: each
+/// message names the operation its caller left.
+#[cfg(debug_assertions)]
+mod out_of_order {
+    use super::*;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    /// `call` is refused by a development build in exactly these words.
+    fn refused(words: &str, call: impl FnOnce()) {
+        let refusal = catch_unwind(AssertUnwindSafe(call)).expect_err("nothing refused the call");
+        let said = refusal.downcast_ref::<String>().map(String::as_str);
+        assert_eq!(said.or(refusal.downcast_ref().copied()), Some(words));
+    }
+
+    #[test]
+    fn an_edit_inside_a_removal() {
+        let mut page = Page::new();
+        page.job.begin_txn();
+        page.job.txn_remove_begin(page.wide);
+        assert!(!page.job.txn_remove_step());
+        let words = "`txn_set_style` before the removal is finished";
+        refused(words, || page.restyle(7.));
+    }
+
+    #[test]
+    fn a_plain_layout_inside_a_turn() {
+        let mut page = Page::new();
+        page.job.begin_txn();
+        let (root, at, solver) = page.roots[0].clone();
+        refused("`start` before the turn is finished", || {
+            let _ = page.job.start(root, at, solver);
+        });
+    }
+
+    #[test]
+    fn a_commit_behind_a_dropped_revalidation() {
+        let mut page = Page::new();
+        page.job.begin_txn();
+        page.restyle(7.);
+        assert!(page.flush(1, 2).is_none());
+        refused("`commit_txn` before the revalidation is finished", || {
+            let _ = page.job.commit_txn(&mut Budget::new(1));
+        });
+    }
+
+    #[test]
+    fn a_rollback_inside_a_commit() {
+        let mut page = Page::new();
+        page.job.begin_txn();
+        page.restyle(7.);
+        page.flush(1, usize::MAX).unwrap().unwrap();
+        assert!(!page.job.commit_txn(&mut Budget::new(1)));
+        refused("`rollback_txn` before the commit is finished", || {
+            let _ = page.job.rollback_txn(&mut Budget::new(1));
+        });
+    }
+
+    /// An edit that changes something is a part of a turn: with none open it would leave
+    /// the root's accepted answer standing over it.
+    #[test]
+    fn a_changing_edit_with_no_turn_open() {
+        let mut page = Page::new();
+        let started = page.job.start(page.plain, space(390), Solver::Block);
+        started.unwrap();
+        page::polled(&mut page.job, 1);
+        refused("`txn_set_text` with no turn open", || {
+            let spare = page.spare;
+            page.job.txn_set_text(spare, "other".into());
+        });
+    }
+
+    /// The driver's commit is not finished while it holds records of the turn, though
+    /// the job's is.
+    #[test]
+    fn a_begin_behind_the_drivers_own_records() {
+        use exact_core::layout_seam::LayoutDriver;
+        let mut stage = Stage::new();
+        stage.driver.begin();
+        stage.edit(0);
+        stage.flush(1);
+        while stage.driver.state_text().contains("turn active true") {
+            assert!(!stage.driver.commit_step(&mut Budget::new(1)));
+        }
+        refused("`begin` before the turn is finished", || {
+            stage.driver.begin()
+        });
+    }
+
+    /// The driver asserts the same of its own unmount, whose box is out of the job while
+    /// its children are still to be made roots.
+    #[test]
+    fn an_edit_inside_a_drivers_unmount() {
+        use exact_core::layout_seam::LayoutDriver;
+        let mut stage = Stage::new();
+        stage.driver.begin();
+        for _ in 0..8 {
+            assert!(!stage.driver.unmount(stage.wide).unwrap());
+        }
+        refused("`set_text` before the unmount is finished", || {
+            let _ = stage.driver.set_text(stage.texts[0], "other");
+        });
+    }
+}
+
+/// The driver keeps the records that undo its turn until the job has kept the turn, and
+/// discards them 32 a charge, the call that finishes the commit among them.
+#[test]
+fn the_driver_discards_its_records_once_the_jobs_commit_has_finished() {
+    use exact_core::layout_seam::LayoutDriver;
+    let mut stage = Stage::new();
+    stage.driver.begin();
+    for at in 0..stage.texts.len() {
+        stage.driver.set_text(stage.texts[at], "longer").unwrap();
+    }
+    stage.unmount(stage.wide);
+    stage.flush(1);
+    let count = |stage: &Stage| {
+        let state = stage.driver.state_text();
+        let open = state.lines().any(|l| l.starts_with("turn active true"));
+        let line = state.lines().find(|l| l.contains(" releafed ")).unwrap();
+        let undo = line.split(" undo ").nth(1).unwrap();
+        let undo: usize = undo.split(' ').next().unwrap().parse().unwrap();
+        (open, undo)
+    };
+    let (_, all) = count(&stage);
+    assert!(all > 100, "the turn leaves {all} records");
+    let (mut last, mut kept, mut discarding) = (all, 0, 0);
+    let mut finished = false;
+    while !finished {
+        finished = stage.driver.commit_step(&mut Budget::new(1));
+        let (open, undo) = count(&stage);
+        if open {
+            assert_eq!(undo, all, "a record is gone before the turn is kept");
+            kept += 1;
+        } else {
+            assert!(last - undo <= 32, "{} records in one charge", last - undo);
+            discarding += 1;
+        }
+        last = undo;
+    }
+    assert_eq!(last, 0, "a record outlives the turn");
+    assert!(kept > 1 && discarding > 1, "{kept} {discarding}");
+}
+
+/// A shaping reply that arrives after a revalidation was dropped, and before its turn is
+/// rolled back, is late: it resumes nothing, at whichever poll the revalidation stopped.
+#[test]
+fn a_reply_after_a_dropped_revalidation_is_late() {
+    for polls in 0.. {
+        let mut page = Page::new();
+        let (ticket, input) = page.ask();
+        let before = page.trees();
+        page.job.begin_txn();
+        page.restyle(7.);
+        let answered = page.flush(1, polls).is_some();
+        let reply = DeterministicShaper::default().shape(&input.request());
+        let reply = page.job.deliver_shaping(ticket, Ok(reply));
+        assert_eq!(reply, Err(Stale), "after {polls} polls");
+        rolled_back(&mut page.job, 1);
+        assert!(page.trees() == before);
+        page.job.begin_txn();
+        page.restyle(7.);
+        page.flush(1, usize::MAX).unwrap().unwrap();
+        if answered {
+            assert!(polls > 100, "the revalidation takes {polls} polls");
+            return;
+        }
+    }
+}
+
+/// With no turn open a box is marked by its key, and so is the text of one: the key of
+/// an anonymous text names its box.
+#[test]
+fn an_anonymous_text_is_marked_with_no_turn_open() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, block());
+    let flex = BoxStyle {
+        display: Display::Flex,
+        ..block()
+    };
+    let item = tree.insert(Some(root), flex);
+    tree.set_text(item, "the words of a line".into());
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, page::solvers());
+    let layout = |job: &mut LayoutJob| {
+        job.start(root, space(390), Solver::Block).unwrap();
+        page::polled(job, 1)
+    };
+    let first = layout(&mut job);
+    assert!(job.tree().contains(item.anonymous_text()));
+    job.mark_dirty(item.anonymous_text());
+    assert!(layout(&mut job) == first);
+    job.begin_txn();
+    rolled_back(&mut job, 1);
+    assert!(layout(&mut job) == first);
+}
+
+/// A leaf source posted again, and the absence of one, leaves the layout in flight: it
+/// goes on at each of its unfinished returns and is accepted at the same poll.
+#[test]
+fn a_leaf_edit_that_changes_nothing_leaves_the_layout() {
+    let run = |edited: bool| {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, block());
+        let source = leaf(12);
+        let measured = tree.insert(Some(root), block());
+        let at = tree.epoch(measured);
+        tree.set_measured_leaf(measured, at, Some(source.clone()))
+            .unwrap();
+        let bare = tree.insert(Some(root), sized(4., 4.));
+        for _ in 0..20 {
+            tree.insert(Some(root), sized(3., 4.));
+        }
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, page::solvers());
+        job.start(root, space(390), Solver::Block).unwrap();
+        for polls in 1..10_000 {
+            match job.step(&mut Budget::new(1)) {
+                Poll::Done(accepted) => {
+                    let tree = canonicalize_fragment_tree(job.arena(), accepted.root);
+                    return (polls, job.consecutive_cancellations(), tree);
+                }
+                Poll::Refused(refusal) => panic!("{refusal:?}"),
+                _ if edited => {
+                    job.txn_set_leaf(measured, Some(source.clone()));
+                    job.txn_set_leaf(bare, None);
+                }
+                _ => {}
+            }
+        }
+        panic!("the layout does not end")
+    };
+    let (edited, alone) = (run(true), run(false));
+    assert!(edited.0 > 20, "the layout takes {} polls", edited.0);
+    assert!(edited == alone);
+}
+
+/// A turn begun while a layout is in flight cancels it, at each of its unfinished
+/// returns, whether or not a write is queued behind it; another layout begun there is
+/// refused and leaves it. The write waits out the turn and is applied by a poll after.
+#[test]
+fn a_turn_cancels_the_layout_in_flight_and_another_layout_does_not() {
+    for writes in [0, 1] {
+        let mut page = Page::new();
+        let (start, before) = (page.plain, page.trees());
+        for polls in 0.. {
+            // Behind two cancellations a layout holds a write.
+            for _ in 0..2 * writes {
+                page.job.start(start, space(390), Solver::Block).unwrap();
+                page.job.cancel();
+            }
+            page.job.start(start, space(390), Solver::Block).unwrap();
+            let ended =
+                (0..polls).any(|_| !matches!(page.job.step(&mut Budget::new(1)), Poll::Yielded));
+            if ended {
+                assert!(polls > 20, "the layout takes {polls} polls");
+                break;
+            }
+            let another = page.job.start(page.text, space(390), Solver::Block);
+            assert_eq!(another, Err(LayoutRefusal::Busy));
+            for _ in 0..writes {
+                let queued = page.job.write(|tree| {
+                    tree.insert(None, sized(1., 1.));
+                });
+                assert_eq!(queued, WriteDisposition::Queued);
+            }
+            page.job.begin_txn();
+            page.restyle(7.);
+            page.flush(1, usize::MAX).unwrap().unwrap();
+            rolled_back(&mut page.job, 1);
+            assert!(page.trees() == before, "after {polls} polls");
+            assert_eq!(page.job.queued_writes(), writes);
+            while page.job.queued_writes() != 0 {
+                assert!(matches!(page.job.step(&mut Budget::new(1)), Poll::Yielded));
+            }
+        }
+    }
+}

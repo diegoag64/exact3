@@ -512,3 +512,131 @@ fn short_circuit_reorder_then_root_relayout_emits_exact_delta() {
     assert_eq!(positions[&a], 68 * 64);
     assert_eq!(positions[&d], 102 * 64);
 }
+
+/// A text of `characters` characters.
+fn text_of(characters: usize) -> Rc<dyn MeasureLeaf> {
+    Rc::new(MonospaceLeaf("a".repeat(characters)))
+}
+
+/// A chain of `levels` blocks under a root, over a row of a fixed size that holds a
+/// text: the row is a boundary that holds `levels` boxes down. The first layout is
+/// committed.
+fn build_chain(levels: usize, first: &Rc<dyn MeasureLeaf>) -> (LayoutSession, NodeKey, NodeKey) {
+    let mut job = LayoutReleases::default().into_job(1, 1, SimpleTree::default(), registry());
+    let block = || BoxStyle {
+        display: Display::Block,
+        ..Default::default()
+    };
+    job.begin_txn();
+    let root = job.txn_insert(None, block());
+    let mut bottom = root;
+    for _ in 0..levels {
+        bottom = job.txn_insert(Some(bottom), block());
+    }
+    let row = BoxStyle {
+        display: Display::Flex,
+        size: [LengthValue::Px(100.), LengthValue::Px(20.)],
+        ..Default::default()
+    };
+    let row = job.txn_insert(Some(bottom), row);
+    let text = BoxStyle {
+        leaf_sizing: LeafSizing::BlockText,
+        ..block()
+    };
+    let text = job.txn_insert(Some(row), text);
+    job.txn_set_leaf(text, Some(first.clone()));
+    revalidate(
+        &mut job,
+        &[(root, root_space(320, 640), Solver::Block)],
+        1024,
+    )
+    .unwrap();
+    assert!(job.commit_txn(&mut Budget::new(u32::MAX)));
+    (job, root, text)
+}
+
+/// The turns of the chain's law, each the characters of the text and the root's width:
+/// the text made longer twice, so that the row holds first with no fragment of its own
+/// recorded and then with one; the root given another width, which lays it out whole
+/// and takes the row's recorded fragment back; and the text made shorter.
+const CHAIN_TURNS: [(usize, i32); 4] = [(4, 320), (6, 320), (6, 300), (2, 300)];
+
+/// One turn's edit and its revalidation, polled `units` a poll for `polls` polls at
+/// most: the polls taken and the answer, or none where the polls were spent and the
+/// revalidation dropped.
+fn chain_turn(
+    job: &mut LayoutJob,
+    (root, text): (NodeKey, NodeKey),
+    (leaf, width): (&Rc<dyn MeasureLeaf>, i32),
+    (units, polls): (u32, usize),
+) -> Option<(usize, RevalidationResult)> {
+    job.begin_txn();
+    job.txn_set_leaf(text, Some(leaf.clone()));
+    let roots = [(root, root_space(width, 640), Solver::Block)];
+    let slices = LayoutCheckpoints::default();
+    let mut task = job.txn_revalidate_roots(&roots, &slices);
+    (1..=polls).find_map(
+        |taken| match slices.poll(task.as_mut(), &mut Budget::new(units)) {
+            std::task::Poll::Ready(result) => Some((taken, result.unwrap())),
+            std::task::Poll::Pending => None,
+        },
+    )
+}
+
+/// A revalidation's walks above a boundary keep their place across a checkpoint each
+/// 64 levels (LLP 1186 §3.3). Under a chain of 200 levels a turn polled a unit a poll
+/// leaves the job, written out whole, and gives the receipts that the same turn
+/// offered every unit at each poll does, in as many polls: a poll takes one charge
+/// whatever it is offered (§3.1). A revalidation dropped after its polls and rolled
+/// back a unit a call leaves the job it began from, whichever poll was its last: each
+/// one where the turn takes under 128, and otherwise the first 16, the last 112 and
+/// every thirteenth between. The jobs hold one leaf between them, since a job written
+/// out names its leaves by their place in memory.
+#[test]
+fn a_revalidation_under_a_deep_chain_is_the_same_polled_a_unit_and_whole_and_rolls_back() {
+    let first = text_of(1);
+    let (mut unit, root, text) = build_chain(200, &first);
+    let (mut whole, ..) = build_chain(200, &first);
+    let (mut job, ..) = build_chain(200, &first);
+    let at = (root, text);
+    assert_eq!(unit.state_text(), whole.state_text());
+    let (mut held, mut laid_out, mut dropped) = (0, 0, 0);
+    for (characters, width) in CHAIN_TURNS {
+        let turn = (&text_of(characters), width);
+        let (polls, stepped) = chain_turn(&mut unit, at, turn, (1, usize::MAX)).unwrap();
+        let (offered, once) = chain_turn(&mut whole, at, turn, (u32::MAX, usize::MAX)).unwrap();
+        assert_eq!(
+            offered, polls,
+            "a poll takes one charge whatever its budget"
+        );
+        assert_eq!(
+            format!("{:?}", stepped.receipts),
+            format!("{:?}", once.receipts)
+        );
+        let counts = |r: &RevalidationResult| (r.short_circuits, r.full_roots);
+        assert_eq!(counts(&stepped), counts(&once));
+        assert_eq!(unit.state_text(), whole.state_text(), "laid out");
+        assert!(unit.commit_txn(&mut Budget::new(u32::MAX)));
+        assert!(whole.commit_txn(&mut Budget::new(u32::MAX)));
+        assert_eq!(unit.state_text(), whole.state_text(), "kept");
+        held += stepped.short_circuits;
+        laid_out += stepped.full_roots;
+
+        let before = job.state_text();
+        let sampled =
+            |last: &usize| polls < 128 || *last < 16 || last % 13 == 0 || last + 112 > polls;
+        for last in (0..polls).filter(sampled) {
+            assert!(chain_turn(&mut job, at, turn, (1, last)).is_none());
+            while job.rollback_txn(&mut Budget::new(1)).is_none() {}
+            assert_eq!(job.state_text(), before, "dropped after {last} polls");
+            dropped += 1;
+        }
+        let (taken, _) = chain_turn(&mut job, at, turn, (1, usize::MAX)).unwrap();
+        assert_eq!(taken, polls);
+        assert!(job.commit_txn(&mut Budget::new(u32::MAX)));
+    }
+    // The row held in every turn, the root was laid out whole in the third, and the
+    // revalidations were dropped at every checkpoint of the walks.
+    assert_eq!((held, laid_out), (4, 1));
+    assert!(dropped > 400, "{dropped} revalidations dropped");
+}

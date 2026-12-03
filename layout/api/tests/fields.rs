@@ -12,6 +12,16 @@ fn key(i: u32) -> NodeKey {
     }
 }
 
+/// Interns `records` whole: every poll of the lookup, under an unlimited budget.
+fn intern(arena: &FragmentArena, records: Vec<LineRecord>) -> LinesId {
+    let mut lookup = LineIntern::of(records);
+    loop {
+        if let Some(id) = arena.poll_lines(&mut lookup, &mut Budget::new(u32::MAX)) {
+            return id;
+        }
+    }
+}
+
 // Exhaustive destructuring makes adding a field without its mutation a compile error.
 macro_rules! exercise {
     ($ty: ident, $observe: expr, {$($field: ident: $a: expr => $b: expr),+ $(,)?}) => {{
@@ -80,14 +90,20 @@ fn all_fragment_fields_survive_canonical_serialization() {
         ..Default::default()
     });
     let lines = [
-        arena.intern_lines(vec![LineRecord {
-            height: u(1),
-            ..Default::default()
-        }]),
-        arena.intern_lines(vec![LineRecord {
-            height: u(2),
-            ..Default::default()
-        }]),
+        intern(
+            &arena,
+            vec![LineRecord {
+                height: u(1),
+                ..Default::default()
+            }],
+        ),
+        intern(
+            &arena,
+            vec![LineRecord {
+                height: u(2),
+                ..Default::default()
+            }],
+        ),
     ];
     let breaks = [arena.intern_break(vec![1]), arena.intern_break(vec![2])];
     let exclusions = [exclusion(&arena, 1), exclusion(&arena, 2)];
@@ -137,10 +153,13 @@ fn canonical_ids_name_contents_across_sessions_and_preserve_sharing() {
         let a = FragmentArena::default();
         if shift {
             a.intern_break(vec![255]);
-            a.intern_lines(vec![LineRecord {
-                height: u(255),
-                ..Default::default()
-            }]);
+            intern(
+                &a,
+                vec![LineRecord {
+                    height: u(255),
+                    ..Default::default()
+                }],
+            );
             exclusion(&a, 255);
             a.intern_space(
                 &ConstraintSpace {
@@ -164,10 +183,13 @@ fn canonical_ids_name_contents_across_sessions_and_preserve_sharing() {
         let child = a.insert(Fragment {
             key: (s, Epoch(2)),
             node: key(2),
-            lines: Some(a.intern_lines(vec![LineRecord {
-                height: u(7),
-                ..Default::default()
-            }])),
+            lines: Some(intern(
+                &a,
+                vec![LineRecord {
+                    height: u(7),
+                    ..Default::default()
+                }],
+            )),
             exclusions_out: Some(e),
             break_token: Some(b),
             ..Default::default()

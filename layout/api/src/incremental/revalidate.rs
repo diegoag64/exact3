@@ -13,9 +13,7 @@ impl LayoutJob {
         Box<dyn std::future::Future<Output = Result<RevalidationResult, LayoutRefusal>> + 'a>,
     > {
         Box::pin(async move {
-            if self.state.txn.validating {
-                return Err(LayoutRefusal::Busy);
-            }
+            finished!(self, "txn_revalidate_roots", "turn");
             self.state.txn.validating = true;
             let result = self.validate(roots, slices).await;
             self.state.txn.validating = false;
@@ -93,7 +91,8 @@ impl LayoutJob {
                 continue;
             }
             if queued.insert(node) {
-                heap.push((self.depth_of(node), node));
+                let depth = self.depth_of(node, slices).await;
+                heap.push((depth, node));
             }
         }
         self.state.txn.dirty_set.clear();
@@ -175,20 +174,22 @@ impl LayoutJob {
                 }
 
                 // Non-root node: check if we can revalidate in isolation at this boundary.
-                let parent_and_questions = self.state.caches.observation(&node).and_then(|obs| {
+                let isolated = self.state.caches.observation(&node).and_then(|obs| {
                     let parent = obs.parent?;
-                    if obs.ineligible
+                    let refused = obs.ineligible
                         || obs.questions.is_empty()
                         || !self.tree.contains(parent)
                         || self.tree.style(node).display == Display::None
-                    {
-                        return None;
-                    }
-                    if queued.contains(&parent) || !self.asked_by_accepted_layout(node, obs, true) {
-                        return None;
-                    }
-                    Some((parent, obs.questions.clone()))
+                        || queued.contains(&parent);
+                    (!refused).then_some(parent)
                 });
+                let parent_and_questions = match isolated {
+                    Some(parent) if self.isolates(node, slices).await => {
+                        let obs = self.state.caches.observation(&node);
+                        Some((parent, obs.expect("read above").questions.clone()))
+                    }
+                    _ => None,
+                };
 
                 let Some((parent, questions)) = parent_and_questions else {
                     let parent = self
@@ -202,7 +203,8 @@ impl LayoutJob {
                         self.child_changed(node);
                         self.touch_local_with_undo(p);
                         if queued.insert(p) {
-                            heap.push((self.depth_of(p), p));
+                            let depth = self.depth_of(p, slices).await;
+                            heap.push((depth, p));
                         }
                     }
                     continue;
@@ -352,7 +354,8 @@ impl LayoutJob {
                             }
                             self.consume_patched_live(consumed, slices).await;
                             if keep {
-                                self.record_patched_live(node, new_frag, Some(parent));
+                                self.record_patched_live(node, new_frag, Some(parent), slices)
+                                    .await;
                             }
                         }
                     }
@@ -371,12 +374,14 @@ impl LayoutJob {
                             self.state.arena.release(old);
                         }
                     }
-                    self.mark_patched_ancestors(node, Some(parent));
+                    self.mark_patched_ancestors(node, Some(parent), slices)
+                        .await;
                 } else {
                     self.child_changed(node);
                     self.touch_local_with_undo(parent);
                     if queued.insert(parent) {
-                        heap.push((self.depth_of(parent), parent));
+                        let depth = self.depth_of(parent, slices).await;
+                        heap.push((depth, parent));
                     }
                 }
             }
@@ -390,7 +395,7 @@ impl LayoutJob {
         self.state.txn.scratch_queued = queued;
         self.state.txn.scratch_solved = solved_roots;
         self.state.txn.flushed_since_turn = true;
-        self.state.txn.isolated.clear();
+        self.retire_isolated();
         result?;
         Ok(out)
     }

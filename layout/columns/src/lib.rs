@@ -985,6 +985,11 @@ impl Columns {
         };
         #[cfg(debug_assertions)]
         {
+            let mut pieces = column.pieces.iter();
+            assert!(
+                pieces.all(|piece| ctx.arena.contains(piece.fragment)),
+                "a column record dropped before the layout that reads it is finished"
+            );
             budget.layout_work.column_retained += column.pieces.len() as u32;
         }
         let _ = &budget;

@@ -562,11 +562,13 @@ fn an_intrinsic_keyword_edited_in_place_updates_admission_and_undoing_restores_i
         SimpleTree::default(),
         SolverRegistry::new(|_, _| Err(LayoutRefusal::UnlinkedSolver("test"))),
     );
+    job.begin_txn();
     let root = job.txn_insert(None, flex.clone());
     let group = job.txn_insert(Some(root), wrapper);
     let item = job.txn_insert(Some(group), keyword.clone());
     let block = job.txn_insert(Some(root), BoxStyle::default());
     let stray = job.txn_insert(None, keyword.clone());
+    while !job.commit_txn(&mut Budget::new(1)) {}
     let read = LayoutRefusal::UnlinkedSolver("test");
     let unread = LayoutRefusal::MisplacedFlexItemKeywords;
     let check = |job: &mut LayoutJob, expected: &LayoutRefusal| {

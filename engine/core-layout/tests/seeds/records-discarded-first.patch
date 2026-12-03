@@ -1,0 +1,22 @@
+# test: exact-core-layout turns the_driver_discards_its_records_once_the_jobs_commit_has_finished
+# expect: a record is gone before the turn is kept
+--- a/engine/core-layout/src/lib.rs
++++ b/engine/core-layout/src/lib.rs
+@@ -330,14 +330,14 @@
+     pub fn commit_step(&mut self, budget: &mut Budget) -> bool {
+         unmounted!(self, "commit");
+         debug_assert!(self.txn_active, "`commit` with no turn open");
+-        if !self.job.commit_txn(budget) {
+-            return false;
+-        }
+         while !self.undo.is_empty() {
+             if !budget.charge(1) {
+                 return false;
+             }
+             self.undo.truncate(self.undo.len().saturating_sub(32));
++        }
++        if !self.job.commit_txn(budget) {
++            return false;
+         }
+         self.txn_active = false;
+         self.styled_before = None;

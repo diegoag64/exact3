@@ -1,0 +1,12 @@
+# test: exact-core-layout turns drops::a_job_dropped_inside_a_removal_releases_the_box
+# expect: fragments of no job are left
+--- a/layout/api/src/retirement.rs
++++ b/layout/api/src/retirement.rs
+@@ -154,7 +154,6 @@
+         // What a revalidation abandoned with its job kept.
+         mem::take(&mut state.txn.isolated).retire(&state.arena);
+         // A removal abandoned with its job: its box's record is released with the turn's.
+-        state.txn.abandon_removal();
+     }
+ 
+     fn release_batch(&mut self) -> bool {

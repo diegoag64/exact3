@@ -2,8 +2,9 @@
 //! grows with which size of its input. It is the instrument of `1186/bounded-runs`
 //! (LLP 1186 §3.3).
 //!
-//! The property bounds the longest run between two returns of the interface at every
-//! size a product can reach (`envelopes::PRODUCT`). The suite beside it brackets every
+//! The property bounds the longest run between two returns of the interface, of a call
+//! offered one unit of budget, at every size a product can reach
+//! (`envelopes::PRODUCT`). The suite beside it brackets every
 //! call on fifteen trees, each of one size. This one asks the question along each size
 //! by itself: every call a host makes on a job (`Call`), in every world
 //! (`worlds::AXES`, one for each size an input has), at a size and at four times it. A cell is one call in one world. Its
@@ -39,6 +40,14 @@
 //! world's scripts cannot make is marked `n/a` with the reason the script found, never
 //! left out.
 //!
+//! A call is read as its host makes it, and a host makes it in more ways than a unit a
+//! poll to the end. Four of them are rows of their own, so that a call bounded only on
+//! the way a script happens to make it reads as growing: a call offered a large
+//! budget, which the property does not bound and whose crossings are no sites of it
+//! (`Call::whole`); the call that ends a layout, a revalidation, a commit or a rollback, which
+//! frees what the others built; a cancellation where it costs most, searched for
+//! (`scripts::peaked`); and a rollback a unit a call, which every kept script makes.
+//!
 //! The readings are taken under the suites' allocator (`resident.rs`), so a block's
 //! size costs its allocation nothing here: the platform allocator's own work on a large
 //! block is the limit the property already states, and this table does not read it.
@@ -57,11 +66,14 @@ mod envelopes;
 mod resident;
 #[path = "growth/scripts.rs"]
 mod scripts;
+#[path = "growth/sites.rs"]
+mod sites;
 #[path = "growth/table.rs"]
 mod table;
 #[path = "growth/worlds.rs"]
 mod worlds;
 
+use std::cell::Cell as Held;
 use std::collections::BTreeMap;
 use table::{Cell, Reading};
 use worlds::{Axis, World};
@@ -113,10 +125,23 @@ pub enum Call {
     Retire,
     OwnerStep,
     OwnerDrop,
+    StepWhole,
+    InternLinesWhole,
+    RevalidatePollWhole,
+    CommitWhole,
+    RollbackWhole,
+    OwnerStepWhole,
+    CancelPeak,
+    ReleasePeak,
+    StepLast,
+    RevalidateLast,
+    CommitLast,
+    RollbackLast,
     CoreBegin,
     CoreMount,
     CoreSetStyle,
     CoreSetText,
+    CoreSetKind,
     CorePlace,
     CoreConstrain,
     CoreUnmount,
@@ -126,6 +151,12 @@ pub enum Call {
     CoreCommit,
     CoreRollback,
     CoreRetire,
+    CoreFlushPollWhole,
+    CoreCommitWhole,
+    CoreRollbackWhole,
+    CoreFlushLast,
+    CoreCommitLast,
+    CoreRollbackLast,
 }
 impl Call {
     /// What a host reads of an accepted layout.
@@ -137,11 +168,12 @@ impl Call {
         Call::InternLines,
     ];
     /// The calls a core session makes on its layout driver.
-    pub const CORE: [Call; 13] = [
+    pub const CORE: [Call; 20] = [
         Call::CoreBegin,
         Call::CoreMount,
         Call::CoreSetStyle,
         Call::CoreSetText,
+        Call::CoreSetKind,
         Call::CorePlace,
         Call::CoreConstrain,
         Call::CoreUnmount,
@@ -151,8 +183,14 @@ impl Call {
         Call::CoreCommit,
         Call::CoreRollback,
         Call::CoreRetire,
+        Call::CoreFlushPollWhole,
+        Call::CoreCommitWhole,
+        Call::CoreRollbackWhole,
+        Call::CoreFlushLast,
+        Call::CoreCommitLast,
+        Call::CoreRollbackLast,
     ];
-    pub const ALL: [Call; 50] = [
+    pub const ALL: [Call; 69] = [
         Call::Owner,
         Call::Job,
         Call::IntoJob,
@@ -190,10 +228,23 @@ impl Call {
         Call::Retire,
         Call::OwnerStep,
         Call::OwnerDrop,
+        Call::StepWhole,
+        Call::InternLinesWhole,
+        Call::RevalidatePollWhole,
+        Call::CommitWhole,
+        Call::RollbackWhole,
+        Call::OwnerStepWhole,
+        Call::CancelPeak,
+        Call::ReleasePeak,
+        Call::StepLast,
+        Call::RevalidateLast,
+        Call::CommitLast,
+        Call::RollbackLast,
         Call::CoreBegin,
         Call::CoreMount,
         Call::CoreSetStyle,
         Call::CoreSetText,
+        Call::CoreSetKind,
         Call::CorePlace,
         Call::CoreConstrain,
         Call::CoreUnmount,
@@ -203,7 +254,48 @@ impl Call {
         Call::CoreCommit,
         Call::CoreRollback,
         Call::CoreRetire,
+        Call::CoreFlushPollWhole,
+        Call::CoreCommitWhole,
+        Call::CoreRollbackWhole,
+        Call::CoreFlushLast,
+        Call::CoreCommitLast,
+        Call::CoreRollbackLast,
     ];
+    /// The call this one is another way of making, where its runs are that call's and
+    /// at that call's sites: a poll that takes one charge whatever it is offered, the
+    /// call that ends what a unit a call led to, and a cancellation where it costs
+    /// most. A call that takes every charge it is offered has a site of its own.
+    pub fn like(self) -> Option<Call> {
+        Some(match self {
+            Call::InternLinesWhole => Call::InternLines,
+            Call::RevalidatePollWhole | Call::RevalidateLast => Call::RevalidatePoll,
+            Call::StepLast => Call::Step,
+            Call::CommitLast => Call::Commit,
+            Call::RollbackLast => Call::Rollback,
+            Call::CancelPeak => Call::Cancel,
+            Call::ReleasePeak => Call::Release,
+            Call::CoreFlushPollWhole | Call::CoreFlushLast => Call::CoreFlushPoll,
+            Call::CoreCommitLast => Call::CoreCommit,
+            Call::CoreRollbackLast => Call::CoreRollback,
+            _ => return None,
+        })
+    }
+    /// Whether the call is one offered every unit a budget holds. The property is of a
+    /// call offered one unit; these rows read what a caller that offers more gets.
+    pub fn whole(self) -> bool {
+        matches!(
+            self,
+            Call::StepWhole
+                | Call::InternLinesWhole
+                | Call::RevalidatePollWhole
+                | Call::CommitWhole
+                | Call::RollbackWhole
+                | Call::OwnerStepWhole
+                | Call::CoreFlushPollWhole
+                | Call::CoreCommitWhole
+                | Call::CoreRollbackWhole
+        )
+    }
     pub fn name(self) -> &'static str {
         match self {
             Call::Owner => "LayoutReleases::default",
@@ -224,7 +316,8 @@ impl Call {
             Call::PaintOrder => "paint_order",
             Call::Sticky => "sticky_constraints",
             Call::StateText => "state_text",
-            Call::InternLines => "FragmentArena::intern_lines",
+            // A lookup of lines made and each of its polls, a bracket each.
+            Call::InternLines => "FragmentArena::poll_lines",
             Call::Begin => "begin_txn",
             Call::Insert => "txn_insert",
             Call::InsertShared => "txn_insert_shared",
@@ -246,10 +339,26 @@ impl Call {
             Call::Retire => "retire",
             Call::OwnerStep => "LayoutReleases::step",
             Call::OwnerDrop => "drop of a drained owner",
+            // A call offered every unit a budget holds.
+            Call::StepWhole => "step with a large budget",
+            Call::InternLinesWhole => "FragmentArena::poll_lines with a large budget",
+            Call::RevalidatePollWhole => "LayoutCheckpoints::poll with a large budget",
+            Call::CommitWhole => "commit_txn with a large budget",
+            Call::RollbackWhole => "rollback_txn with a large budget",
+            Call::OwnerStepWhole => "LayoutReleases::step with a large budget",
+            // A layout cancelled where that costs most, and each release after it.
+            Call::CancelPeak => "cancel at the peak of a layout",
+            Call::ReleasePeak => "drain_releases after a cancel at the peak",
+            // The call that answers, of those a unit each that lead to it.
+            Call::StepLast => "the step that ends a layout",
+            Call::RevalidateLast => "the poll that ends a revalidation",
+            Call::CommitLast => "the call that ends a commit",
+            Call::RollbackLast => "the call that ends a rollback",
             Call::CoreBegin => "core driver: begin",
             Call::CoreMount => "core driver: mount",
             Call::CoreSetStyle => "core driver: set_style",
             Call::CoreSetText => "core driver: set_text",
+            Call::CoreSetKind => "core driver: set_kind",
             Call::CorePlace => "core driver: place_before",
             Call::CoreConstrain => "core driver: constrain_root",
             Call::CoreUnmount => "core driver: unmount",
@@ -259,6 +368,12 @@ impl Call {
             Call::CoreCommit => "core driver: commit_step",
             Call::CoreRollback => "core driver: rollback_step",
             Call::CoreRetire => "core driver: retire",
+            Call::CoreFlushPollWhole => "core driver: poll of a flush with a large budget",
+            Call::CoreCommitWhole => "core driver: commit_step with a large budget",
+            Call::CoreRollbackWhole => "core driver: rollback_step with a large budget",
+            Call::CoreFlushLast => "core driver: the poll that ends a flush",
+            Call::CoreCommitLast => "core driver: the step that ends a commit",
+            Call::CoreRollbackLast => "core driver: the step that ends a rollback",
         }
     }
 }
@@ -295,6 +410,18 @@ impl Trace {
             detail: "",
         });
         value
+    }
+    /// Reads the call just read as `call` too: the one that ends what the calls of its
+    /// kind before it went on with, kept apart from them.
+    pub fn also(&mut self, call: Call) {
+        if let Some(&read) = self.runs.last().filter(|_| !self.unread) {
+            self.runs.push(Bracket { call, ..read });
+        }
+    }
+    /// The longest run read.
+    pub fn dearest(&self) -> u64 {
+        let runs = self.runs.iter().map(|run| run.instructions);
+        runs.max().unwrap_or(0)
     }
     /// A trace of calls that are made and not kept.
     pub fn unread() -> Self {
@@ -348,8 +475,14 @@ fn run(axis: &Axis, size: usize, script: &'static str, list: Vec<Bracket>, play:
 }
 
 /// Every script in one world at one size: one pass. Each script writes its calls to
-/// the next of `lists`, or to a list of its own where there is none.
-fn pass(axis: &Axis, size: usize, lists: Vec<Vec<Bracket>>) -> Vec<Run> {
+/// the next of `lists`, or to a list of its own where there is none. `peak` is where
+/// a cancellation costs most in this world at this size, once a pass has found it.
+fn pass(
+    axis: &Axis,
+    size: usize,
+    lists: Vec<Vec<Bracket>>,
+    peak: &Held<Option<usize>>,
+) -> Vec<Run> {
     let mut lists = lists.into_iter();
     let mut play = |script, play: Script| {
         let list = lists.next().unwrap_or_default();
@@ -360,11 +493,20 @@ fn pass(axis: &Axis, size: usize, lists: Vec<Vec<Bracket>>) -> Vec<Run> {
         runs.push(play("failed-shaping", &scripts::failed));
     }
     runs.push(play("reads", &scripts::read));
-    for (kind, name) in scripts::Kind::ALL {
+    for (kind, name, _) in scripts::Kind::ALL {
         let kept = move |world: World, t: &mut Trace| scripts::kept(world, kind, t);
         runs.push(play(name, &kept));
     }
     runs.push(play("core-driver", &driver::driven));
+    runs.push(play("whole", &scripts::whole));
+    for (kind, _, name) in scripts::Kind::ALL {
+        let kept = move |world: World, t: &mut Trace| scripts::kept_whole(world, kind, t);
+        runs.push(play(name, &kept));
+    }
+    runs.push(play("whole:core-driver", &driver::driven_whole));
+    let again = || (axis.build)(size);
+    let peaked = |world: World, t: &mut Trace| scripts::peaked(world, &again, peak, t);
+    runs.push(play("peak", &peaked));
     runs
 }
 
@@ -450,7 +592,8 @@ fn read(axis: &Axis, size: usize) -> Reads {
     // how many calls each script makes. Every list the readings write is taken before
     // the first of them: one taken between two passes takes a block a job freed, and
     // the job then asks the platform for another inside a bracket.
-    let calls: Vec<usize> = pass(axis, size, vec![])
+    let peak = Held::new(None);
+    let calls: Vec<usize> = pass(axis, size, vec![], &peak)
         .iter()
         .map(|run| run.trace.runs.len())
         .collect();
@@ -461,7 +604,7 @@ fn read(axis: &Axis, size: usize) -> Reads {
             .collect()
     };
     let lists: [Vec<Vec<Bracket>>; PASSES] = std::array::from_fn(|_| lists());
-    let passes: [Vec<Run>; PASSES] = lists.map(|lists| pass(axis, size, lists));
+    let passes: [Vec<Run>; PASSES] = lists.map(|lists| pass(axis, size, lists, &peak));
     let mut reads = Reads::default();
     for (i, first) in passes[0].iter().enumerate() {
         let traces = traces(&passes, i);
@@ -590,6 +733,24 @@ fn every_call_at_every_size() {
     );
 }
 
+/// One script read as a world's are: a pass that is not read, which leaves the process
+/// holding the blocks a reading uses, then three, each bracket judged by the middle of
+/// them. The lists the readings are written to are taken before the first.
+fn thrice(mut script: impl FnMut(&mut Trace)) -> Vec<Judged> {
+    let mut pass = |list: Vec<Bracket>| {
+        let mut trace = Trace {
+            runs: list,
+            ..Default::default()
+        };
+        script(&mut trace);
+        trace
+    };
+    let calls = pass(vec![]).runs.len();
+    let lists: [Vec<Bracket>; PASSES] = std::array::from_fn(|_| Vec::with_capacity(calls));
+    let passes = lists.map(pass);
+    judged(passes.each_ref()).expect("the passes make the same calls")
+}
+
 /// A core turn in which every boundary holds, at a quarter of the size the property's
 /// envelope gives it and at that size, 65,536 boundaries: every call of the turn is
 /// under the bound. The matrix reads the same world along its size, where the turn
@@ -608,19 +769,8 @@ fn each_call_of_a_turn_of_held_boundaries_is_under_the_bound() {
     let axis = axis.expect("the world of held boundaries");
     let cap = envelopes::limit(axis.name, envelopes::PRODUCT).unwrap() as usize;
     for size in [cap / 4, cap] {
-        let turn = |list: Vec<Bracket>| {
-            let mut trace = Trace {
-                runs: list,
-                ..Default::default()
-            };
-            driver::held((axis.build)(size), &mut trace);
-            trace
-        };
-        // The pass not read leaves the process holding the blocks a reading uses.
-        let calls = turn(vec![]).runs.len();
-        let lists: [Vec<Bracket>; PASSES] = std::array::from_fn(|_| Vec::with_capacity(calls));
-        let passes = lists.map(turn);
-        let judged = judged(passes.each_ref()).expect("the passes make the same calls");
+        let judged = thrice(|trace| driver::held((axis.build)(size), trace));
+        let calls = judged.len();
         let dearest = judged.iter().max_by_key(|call| call.1).unwrap();
         println!(
             "HELD {size} boundaries: {} in {}, {calls} calls, read {:?}",

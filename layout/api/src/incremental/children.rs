@@ -293,27 +293,62 @@ impl LayoutJob {
         mut obs: &'a ObservedNode,
         isolating: bool,
     ) -> bool {
-        while let Some(parent) = obs.parent {
-            if isolating && !obs.covers_descendants() {
-                return false;
+        loop {
+            match self.asked_above(node, obs, isolating) {
+                Ok(above) => (node, obs) = above,
+                Err(asked) => return asked,
             }
-            let Some(above) = self.state.caches.observation(&parent) else {
-                return false;
-            };
-            if !self.tree.contains(parent)
-                || (self.tree.epoch(parent) != obs.parent_epoch
-                    && !(obs.parent_run != 0
-                        && above.accepted.is_some_and(|id| {
-                            self.state.arena.get(id).key.1 == self.tree.epoch(parent)
-                        })))
-                || above.run_serial != obs.parent_run
-            {
-                return false;
-            }
-            node = parent;
-            obs = above;
         }
-        self.state.accepted_roots.contains_key(&node)
+    }
+
+    /// That walk for a box a revalidation would isolate, a charge for each `LEVELS`
+    /// levels of it.
+    pub(super) async fn isolates(&self, mut node: NodeKey, slices: &LayoutCheckpoints) -> bool {
+        let Some(mut obs) = self.state.caches.observation(&node) else {
+            return false;
+        };
+        let mut walked = 0;
+        loop {
+            match self.asked_above(node, obs, true) {
+                Ok(above) => (node, obs) = above,
+                Err(asked) => return asked,
+            }
+            walked += 1;
+            if walked % super::LEVELS == 0 {
+                slices.charge().await;
+            }
+        }
+    }
+
+    /// One level of the walk: the box above `node` and its record, where `node` last
+    /// ran when the accepted run of that box asked it, or the walk's answer where it
+    /// ends.
+    fn asked_above<'a>(
+        &'a self,
+        node: NodeKey,
+        obs: &'a ObservedNode,
+        isolating: bool,
+    ) -> Result<(NodeKey, &'a ObservedNode), bool> {
+        let Some(parent) = obs.parent else {
+            return Err(self.state.accepted_roots.contains_key(&node));
+        };
+        if isolating && !obs.covers_descendants() {
+            return Err(false);
+        }
+        let Some(above) = self.state.caches.observation(&parent) else {
+            return Err(false);
+        };
+        if !self.tree.contains(parent)
+            || (self.tree.epoch(parent) != obs.parent_epoch
+                && !(obs.parent_run != 0
+                    && above.accepted.is_some_and(|id| {
+                        self.state.arena.get(id).key.1 == self.tree.epoch(parent)
+                    })))
+            || above.run_serial != obs.parent_run
+        {
+            return Err(false);
+        }
+        Ok((parent, above))
     }
 
     // A containing block can ask a positioned descendant directly. Only a

@@ -1,5 +1,5 @@
 //! Immutable fragments. Each allocation, cache entry and accepted root owns a reference.
-use crate::{child_list::*, space::*, types::*, LineRecord, LinesHash};
+use crate::{child_list::*, space::*, types::*, LineRecord};
 use exact_layout_unit::*;
 use std::{
     cell::RefCell,
@@ -184,6 +184,8 @@ trait ColumnTable {
     fn get(&self, node: NodeKey) -> Option<Rc<ColumnRecord>>;
     fn put(&mut self, node: NodeKey, record: Option<ColumnRecord>) -> Option<Rc<ColumnRecord>>;
     fn containers(&self) -> Vec<NodeKey>;
+    /// Takes a record out: the steps that free it, a reference or a column a step.
+    fn retire(&mut self, store: &Store) -> Option<Box<dyn Steps>>;
 }
 
 impl ColumnTable for HashMap<NodeKey, Rc<ColumnRecord>> {
@@ -198,6 +200,22 @@ impl ColumnTable for HashMap<NodeKey, Rc<ColumnRecord>> {
     }
     fn containers(&self) -> Vec<NodeKey> {
         self.keys().copied().collect()
+    }
+    fn retire(&mut self, store: &Store) -> Option<Box<dyn Steps>> {
+        let node = *self.keys().next()?;
+        let record = Rc::unwrap_or_clone(self.remove(&node)?);
+        let pieces = record.columns.into_iter().flat_map(|column| {
+            let pieces = column.pieces.into_iter();
+            pieces.map(|piece| Some(piece.fragment)).chain([None])
+        });
+        // The queue the steps wait in is the arena's own.
+        let store = Rc::downgrade(store);
+        let held = pieces.chain([Some(record.content)]);
+        Some(Box::new(held.map(move |id| {
+            if let Some((id, store)) = id.zip(store.upgrade()) {
+                FragmentArena { store }.release(id);
+            }
+        })))
     }
 }
 
@@ -338,9 +356,12 @@ impl Storage {
         }
     }
 }
+pub(crate) type Store = Rc<RefCell<Storage>>;
+/// An arena as a lookup of lines names it.
+pub(crate) type Within = std::rc::Weak<RefCell<Storage>>;
 #[derive(Clone)]
 pub struct FragmentArena {
-    store: Rc<RefCell<Storage>>,
+    pub(crate) store: Store,
 }
 impl Default for FragmentArena {
     fn default() -> Self {
@@ -416,7 +437,7 @@ impl FragmentArena {
         }
         (counts, held, s.pending.len())
     }
-    /// How many fragments the arena holds: what a session retains.
+    /// How many fragments the arena holds: what a session retains. Public for tests.
     pub fn fragment_count(&self) -> usize {
         self.store.borrow().fragments.len()
     }
@@ -465,9 +486,11 @@ impl FragmentArena {
             .pending
             .push_back(Release::Items(steps));
     }
+    /// Public for tests.
     pub fn release_queue(&self) -> ReleaseQueue {
         ReleaseQueue(self.clone())
     }
+    /// Public for tests.
     pub fn intern_space(&self, v: &ConstraintSpace, deps: &SubtreeDeps) -> SpaceId {
         let mut s = self.store.borrow_mut();
         let id = s.spaces.intern(v, deps);
@@ -482,10 +505,11 @@ impl FragmentArena {
             .expect("unknown space")
             .clone()
     }
+    /// Public for tests.
     pub fn release_space(&self, id: SpaceId) {
         self.store.borrow_mut().release_space(id)
     }
-    pub fn retain_space(&self, id: SpaceId) {
+    pub(crate) fn retain_space(&self, id: SpaceId) {
         let mut s = self.store.borrow_mut();
         s.spaces.retain(id);
         s.retain_space_edges(id);
@@ -504,24 +528,21 @@ impl FragmentArena {
     pub fn release_exclusions(&self, id: ExclusionSpaceId) {
         self.store.borrow_mut().exclusions.release(id);
     }
-    pub fn intern_lines(&self, records: Vec<LineRecord>) -> LinesId {
-        let hash = LinesHash::of(&records);
-        self.intern_hashed_lines(records, &hash)
-    }
-    /// Interns `records` under `hash`, which holds every one of them.
-    pub fn intern_hashed_lines(&self, records: Vec<LineRecord>, hash: &LinesHash) -> LinesId {
-        let mut lookup = crate::LineIntern::new(records, hash);
-        loop {
-            if let Some(id) = self.poll_lines(&mut lookup, &mut crate::Budget::new(u32::MAX)) {
-                return id;
-            }
-        }
-    }
+    /// One poll of a lookup of lines: the lookup takes its hash where it was offered
+    /// without one, then compares, and answers with the list's id once it is interned.
+    /// A poll takes one charge whatever budget it is offered, 256 parts hashed or
+    /// compared, so the arena has no call that interns a list whole. The polls of one
+    /// lookup are all this arena's (LLP 1186 §3.1).
     pub fn poll_lines(
         &self,
         lookup: &mut crate::LineIntern,
         budget: &mut crate::Budget,
     ) -> Option<LinesId> {
+        let began_here = lookup.began_in(&self.store);
+        debug_assert!(
+            began_here,
+            "a lookup of lines polled in another arena than it began in"
+        );
         let mut store = self.store.borrow_mut();
         let id = store
             .lines
@@ -547,10 +568,11 @@ impl FragmentArena {
     pub fn release_lines(&self, id: LinesId) {
         self.store.borrow_mut().release_lines(id);
     }
+    /// Public for tests.
     pub fn intern_break(&self, bytes: Vec<u8>) -> BreakTokenId {
         BreakTokenId(self.store.borrow_mut().breaks.intern(bytes))
     }
-    pub fn break_token(&self, id: BreakTokenId) -> Vec<u8> {
+    pub(crate) fn break_token(&self, id: BreakTokenId) -> Vec<u8> {
         self.store
             .borrow()
             .breaks
@@ -609,9 +631,20 @@ impl FragmentArena {
         }
         true
     }
+    /// Takes out one container's record and queues the release of what it holds;
+    /// whether there was one.
+    pub(crate) fn retire_column_record(&self) -> bool {
+        let mut store = self.store.borrow_mut();
+        let columns = store.columns.as_mut();
+        let Some(steps) = columns.and_then(|table| table.retire(&self.store)) else {
+            return false;
+        };
+        store.pending.push_back(Release::Items(steps));
+        true
+    }
     /// Removes the records of every container `keep` refuses; nothing to
     /// visit in an arena that never held a record.
-    pub fn evict_column_records(&self, keep: impl Fn(NodeKey) -> bool) {
+    pub(crate) fn evict_column_records(&self, keep: impl Fn(NodeKey) -> bool) {
         let gone: Vec<NodeKey> = match &self.store.borrow().columns {
             Some(table) => table
                 .containers()
@@ -633,9 +666,6 @@ impl FragmentArena {
                 }
             }
         }
-    }
-    pub fn release_break(&self, id: BreakTokenId) {
-        self.store.borrow_mut().breaks.release(id.0);
     }
 }
 /// The steps that free a list a value at a time, or none for a list of at most eight,

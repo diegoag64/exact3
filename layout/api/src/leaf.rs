@@ -204,7 +204,22 @@ impl LeafTable for MeasuredLeaves {
     }
 }
 
+/// Whether `new` is the source a box has: posting it again changes nothing.
+fn same_source(current: Option<Option<&Source>>, new: Option<&Source>) -> bool {
+    match (current, new) {
+        (None, None) => true,
+        (Some(Some(old)), Some(new)) => std::ptr::addr_eq(Rc::as_ptr(old), Rc::as_ptr(new)),
+        _ => false,
+    }
+}
+
 impl SimpleTree {
+    /// Whether `source` is the one `node` has.
+    #[cfg(debug_assertions)]
+    pub(crate) fn has_source(&self, node: NodeKey, source: Option<&Source>) -> bool {
+        same_source(self.leaves.as_ref().and_then(|t| t.get(node)), source)
+    }
+
     /// Post the host's measurement of `node`, taken against the node as it
     /// stood at `measured_at` (its epoch when the host read it), or `None` when
     /// the node is no longer a measured leaf. A post that cites an older epoch
@@ -219,11 +234,7 @@ impl SimpleTree {
         assert!(self.contains(node), "measured leaf requires a live node");
         let current = self.leaves.as_ref().and_then(|t| t.get(node));
         let was = current.is_some();
-        if match (current, &source) {
-            (None, None) => true,
-            (Some(Some(old)), Some(new)) => std::ptr::addr_eq(Rc::as_ptr(old), Rc::as_ptr(new)),
-            _ => false,
-        } {
+        if same_source(current, source.as_ref()) {
             return Ok(());
         }
         if measured_at != self.epoch(node) {
@@ -249,11 +260,7 @@ impl SimpleTree {
         assert!(self.contains(node), "measured leaf requires a live node");
         let current = self.leaves.as_ref().and_then(|t| t.get(node));
         let was = current.is_some();
-        if match (current, &source) {
-            (None, None) => true,
-            (Some(Some(old)), Some(new)) => std::ptr::addr_eq(Rc::as_ptr(old), Rc::as_ptr(new)),
-            _ => false,
-        } {
+        if same_source(current, source.as_ref()) {
             return true;
         }
         let present = source.is_some();

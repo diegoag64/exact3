@@ -121,6 +121,13 @@ impl<T> Parts<T> {
         }
         self.last.push(value);
     }
+    /// Takes the last element off. A list used so keeps its parts full but the last.
+    pub(crate) fn pop(&mut self) -> Option<T> {
+        if self.last.is_empty() {
+            self.last = self.full.pop()?;
+        }
+        self.last.pop()
+    }
     pub(crate) fn len(&self) -> usize {
         self.full.len() * PART + self.last.len()
     }
@@ -131,6 +138,13 @@ impl<T> Parts<T> {
         match self.full.get_mut(at / PART) {
             Some(part) => &mut part[at % PART],
             None => &mut self.last[at % PART],
+        }
+    }
+    /// Frees the list a part a charge.
+    pub(crate) async fn discard(self, work: &mut Work) {
+        for part in self.full {
+            charge!(work);
+            drop(part);
         }
     }
     pub(crate) async fn gather(self, work: &mut Work) -> Vec<T> {

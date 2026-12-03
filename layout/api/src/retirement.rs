@@ -151,6 +151,10 @@ impl<T: LayoutTree> LayoutJob<T> {
         if let Some(shaping) = state.shaping.take() {
             shaping.close(&state.arena);
         }
+        // What a revalidation abandoned with its job kept.
+        mem::take(&mut state.txn.isolated).retire(&state.arena);
+        // A removal abandoned with its job: its box's record is released with the turn's.
+        state.txn.abandon_removal();
     }
 
     fn release_batch(&mut self) -> bool {
@@ -163,13 +167,17 @@ impl<T: LayoutTree> LayoutJob<T> {
         for _ in 0..RECORDS {
             if let Some(item) = state.txn.undo.pop() {
                 item.release(arena);
+            } else if let Some(walk) = state.txn.retiring.pop() {
+                walk.release(arena);
             } else if let Some((space, _, fragment)) = state.accepted_roots.pop() {
                 arena.release_space(space);
                 arena.release(fragment);
             } else if let Some((fragment, _)) = state.patched_live.pop() {
                 arena.release(fragment);
             } else if state.patched_above.pop().is_some()
+                || state.txn.dirty.pop().is_some()
                 || state.caches.pop().is_some()
+                || arena.retire_column_record()
                 || self.tree.retire_slot()
             {
                 continue;

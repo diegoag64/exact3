@@ -96,58 +96,91 @@ pub struct LineAtomic {
 /// The hash a block's lines are interned under: each record's glyphs, then
 /// its other fields, record by record, then their number. A producer adds
 /// a line's glyphs as it writes them and the rest once the line is
-/// complete, so publishing the block hashes no glyph or line again.
+/// complete, a bounded number of parts a call (`add_part`): no call hashes a
+/// record whole, and publishing a block hashes only what its last calls left.
 #[derive(Clone, Default)]
 pub struct LinesHash {
     hasher: std::collections::hash_map::DefaultHasher,
     lines: usize,
     /// The glyphs of the next record already added.
     glyphs: usize,
+    /// The parts after its glyphs already added (`add_part`).
+    rest: usize,
 }
 impl LinesHash {
+    /// The hash of `records`, taken whole: for a list a caller holds complete and
+    /// outside a job's polls. A producer adds a bounded part at a time (`add_part`).
+    /// Public for tests.
     pub fn of(records: &[LineRecord]) -> Self {
-        let mut hash = Self::default();
-        records.iter().for_each(|record| hash.add(record));
+        let (mut hash, mut every) = (Self::default(), usize::MAX);
+        for record in records {
+            let added = hash.add_part(record, &mut every);
+            debug_assert!(added);
+        }
         hash
     }
-    /// The glyphs of `record`, the next to be added, that are not yet:
-    /// written glyphs do not change.
-    pub fn add_glyphs(&mut self, record: &LineRecord) {
-        for glyph in &record.glyphs[self.glyphs..] {
+    /// The glyphs of `record`, the next to be added, that are not yet, `left` of them
+    /// at most: written glyphs do not change.
+    pub fn add_glyphs(&mut self, record: &LineRecord, left: &mut usize) {
+        let glyphs = &record.glyphs[self.glyphs..];
+        let glyphs = &glyphs[..glyphs.len().min(*left)];
+        for glyph in glyphs {
             glyph.hash(&mut self.hasher);
         }
-        self.glyphs = record.glyphs.len();
+        (self.glyphs, *left) = (self.glyphs + glyphs.len(), *left - glyphs.len());
     }
-    /// The complete `record`.
-    pub fn add(&mut self, record: &LineRecord) {
-        self.add_glyphs(record);
-        let LineRecord {
-            bytes,
-            source,
-            origin,
-            height,
-            baseline,
-            used,
-            forced,
-            glyphs,
-            text_ranges,
-            selection_extension,
-            inline_extent,
-            atomics,
-        } = record;
-        let h = &mut self.hasher;
-        glyphs.len().hash(h);
-        (bytes, source, origin, height, baseline, used, forced).hash(h);
-        (text_ranges, selection_extension, inline_extent, atomics).hash(h);
-        self.lines += 1;
-        self.glyphs = 0;
+    /// What is left of `record`, the next to be added, `left` parts of it at most, and
+    /// whether that completes it. A part is a glyph, a glyphless interval or an atomic,
+    /// and the record's other fields are two: a record of any length is added a bounded
+    /// part at a time, and no call adds one whole.
+    pub fn add_part(&mut self, record: &LineRecord, left: &mut usize) -> bool {
+        self.add_glyphs(record, left);
+        if self.glyphs < record.glyphs.len() {
+            return false;
+        }
+        let (ranges, atomics) = (&record.text_ranges, &record.atomics);
+        let parts = ranges.len() + atomics.len() + 2;
+        while self.rest < parts && *left > 0 {
+            let h = &mut self.hasher;
+            match self.rest.checked_sub(ranges.len() + 1) {
+                None if self.rest == 0 => {
+                    let LineRecord {
+                        bytes,
+                        source,
+                        origin,
+                        height,
+                        baseline,
+                        used,
+                        forced,
+                        glyphs,
+                        ..
+                    } = record;
+                    glyphs.len().hash(h);
+                    (bytes, source, origin, height, baseline, used, forced).hash(h);
+                    ranges.len().hash(h);
+                }
+                None => ranges[self.rest - 1].hash(h),
+                Some(0) => {
+                    (&record.selection_extension, &record.inline_extent).hash(h);
+                    atomics.len().hash(h);
+                }
+                Some(atomic) => atomics[atomic - 1].hash(h),
+            }
+            (self.rest, *left) = (self.rest + 1, *left - 1);
+        }
+        if self.rest < parts {
+            return false;
+        }
+        (self.lines, self.glyphs, self.rest) = (self.lines + 1, 0, 0);
+        true
     }
     /// The complete records added so far.
     pub fn lines(&self) -> usize {
         self.lines
     }
+    /// Whether no part of any record has been added.
     pub fn is_empty(&self) -> bool {
-        self.lines == 0 && self.glyphs == 0
+        self.lines == 0 && self.glyphs == 0 && self.rest == 0
     }
     pub fn finish(&self) -> u64 {
         let mut hasher = self.hasher.clone();
@@ -161,6 +194,11 @@ impl LinesHash {
 pub struct LineIntern {
     records: Option<Vec<LineRecord>>,
     hash: u64,
+    /// The hash of lines offered without one, until the lookup has taken it.
+    hashing: Option<Box<LinesHash>>,
+    /// The arena the lookup began in: an id, and a place in the list of that id, are
+    /// that arena's alone, and lines it gives up are that arena's to free.
+    within: Option<crate::fragment::Within>,
     after: Option<LinesId>,
     candidate: Option<LinesId>,
     line: usize,
@@ -169,14 +207,53 @@ pub struct LineIntern {
 impl LineIntern {
     pub fn new(records: Vec<LineRecord>, hash: &LinesHash) -> Self {
         debug_assert_eq!(hash.finish(), LinesHash::of(&records).finish());
+        Self::with(records, hash.finish(), None)
+    }
+
+    /// A lookup of lines whose hash was not taken as they were written. Its polls take
+    /// it before they compare, 256 parts a charge (`LinesHash::add_part`), so no call
+    /// hashes a list whole.
+    pub fn of(records: Vec<LineRecord>) -> Self {
+        Self::with(records, 0, Some(Box::default()))
+    }
+
+    fn with(records: Vec<LineRecord>, hash: u64, hashing: Option<Box<LinesHash>>) -> Self {
         Self {
             records: Some(records),
-            hash: hash.finish(),
+            hash,
+            hashing,
+            within: None,
             after: None,
             candidate: None,
             line: 0,
             field: 0,
         }
+    }
+
+    /// Whether `arena` is the one the lookup began in. The arena is held weakly: its
+    /// place is not given to another while the lookup names it.
+    pub(crate) fn began_in(&mut self, arena: &crate::fragment::Store) -> bool {
+        let began = self
+            .within
+            .get_or_insert_with(|| std::rc::Rc::downgrade(arena));
+        std::ptr::eq(began.as_ptr(), std::rc::Rc::as_ptr(arena))
+    }
+
+    /// Takes the hash of lines offered without one, `left` parts at most; whether it
+    /// is taken.
+    fn hash(&mut self, left: &mut usize) -> bool {
+        let Some(hash) = &mut self.hashing else {
+            return true;
+        };
+        let records = self.records.as_deref().expect("finished line lookup");
+        while let Some(record) = records.get(hash.lines()) {
+            if !hash.add_part(record, left) {
+                return false;
+            }
+        }
+        self.hash = hash.finish();
+        self.hashing = None;
+        true
     }
 
     /// The offered lines of a lookup that has not stored them: before it ends, or when
@@ -251,6 +328,17 @@ impl LineIntern {
     }
 }
 
+/// A lookup dropped before it ends leaves its lines to the arena it began in, which
+/// frees one a step.
+impl Drop for LineIntern {
+    fn drop(&mut self) {
+        let began = self.within.as_ref().and_then(std::rc::Weak::upgrade);
+        if let Some((records, store)) = self.records.take().zip(began) {
+            crate::FragmentArena { store }.retire_values(records);
+        }
+    }
+}
+
 /// An arena without an inline producer never constructs this table.
 pub(crate) trait LineTable {
     fn poll(&mut self, lookup: &mut LineIntern, budget: &mut Budget) -> Option<LinesId>;
@@ -279,9 +367,14 @@ impl crate::pages::PageKey for LinesId {
     }
 }
 impl LineTable for InternedLines {
+    /// One charge a call, whatever budget the call is offered: 256 parts hashed or
+    /// compared (LLP 1186 §3.1).
     fn poll(&mut self, lookup: &mut LineIntern, budget: &mut Budget) -> Option<LinesId> {
-        while budget.charge(1) {
+        if budget.charge(1) {
             let mut left = 256;
+            if !lookup.hash(&mut left) {
+                return None;
+            }
             while left > 0 {
                 if lookup.candidate.is_none() {
                     left -= 1;
@@ -382,5 +475,58 @@ mod tests {
         table.release(second.0);
         table.release(second.0);
         assert!(table.records(second.0).is_none());
+    }
+
+    /// Lines offered without a hash are found under the hash taken as they were
+    /// written, and the lookup takes it 256 parts a charge: a line of 1,000 glyphs, one
+    /// of 300 glyphless intervals and 300 atomics and an empty one are 1,606 parts,
+    /// six polls of a unit more than the lookup offered with its hash takes. Seeded
+    /// by that lookup, whose hash its caller took whole.
+    #[test]
+    fn a_lookup_takes_its_hash_a_bounded_part_a_poll() {
+        let interval = LineTextRange {
+            character: ' ',
+            source: 0..1,
+            position: LayoutPoint::default(),
+            width: LayoutUnit::ZERO,
+        };
+        let atomic = LineAtomic {
+            node: NodeKey::default(),
+            source: 0..1,
+            bounds: LayoutRect::default(),
+        };
+        let glyph = LineGlyph {
+            glyph: Glyph {
+                id: 1,
+                advance: 2.,
+                x_offset: 0.,
+                y_offset: 0.,
+                cluster: 0,
+            },
+            face: 0,
+            source: 0..1,
+            position: LayoutPoint::default(),
+        };
+        let mut records = vec![LineRecord::default(); 3];
+        records[0].glyphs = vec![glyph; 1_000];
+        records[1].text_ranges = vec![interval; 300];
+        records[1].atomics = vec![atomic; 300];
+        let polls = |table: &mut InternedLines, mut lookup: LineIntern| {
+            let mut polls = 0;
+            loop {
+                polls += 1;
+                if let Some(id) = table.poll(&mut lookup, &mut Budget::new(1)) {
+                    return (id, polls);
+                }
+            }
+        };
+        let mut table = InternedLines::default();
+        let written = LineIntern::new(records.clone(), &LinesHash::of(&records));
+        let (first, _) = polls(&mut table, written);
+        let whole = LineIntern::new(records.clone(), &LinesHash::of(&records));
+        let (again, hashed) = polls(&mut table, whole);
+        let (found, unhashed) = polls(&mut table, LineIntern::of(records));
+        assert_eq!((again, found), (first, first));
+        assert_eq!((hashed, unhashed), (7, 13));
     }
 }

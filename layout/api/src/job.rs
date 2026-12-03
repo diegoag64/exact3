@@ -1,4 +1,5 @@
 //! A session runs one stack of solver frames between mutation turns.
+use crate::incremental::finished;
 use crate::*;
 mod shaping;
 pub(crate) use shaping::ShapeStore;
@@ -13,14 +14,20 @@ use std::{
 pub struct LayoutCheckpoints(std::cell::Cell<Budget>);
 
 impl LayoutCheckpoints {
+    /// One poll of a suspended operation: one charge of `budget` at most, whatever the
+    /// budget, so the run between two returns is one bounded part and a caller with
+    /// more to spend polls again (LLP 1186 §3.1).
     pub fn poll<F: std::future::Future + ?Sized>(
         &self,
         task: std::pin::Pin<&mut F>,
         budget: &mut Budget,
     ) -> std::task::Poll<F::Output> {
+        let withheld = budget.remaining.saturating_sub(1);
+        budget.remaining -= withheld;
         self.0.set(*budget);
         let result = task.poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
         *budget = self.0.get();
+        budget.remaining += withheld;
         result
     }
 
@@ -237,6 +244,7 @@ impl SolverRegistry {
         (self.factory(question.solver))(question.node, &question.kind)
     }
 
+    /// Public for tests.
     pub fn factory(&self, solver: Solver) -> SolverFactory {
         match solver {
             Solver::Block => self.block,
@@ -497,9 +505,11 @@ impl<T: LayoutTree> LayoutJob<T> {
     pub fn tree(&self) -> &T {
         &self.tree
     }
+    /// Public for tests and the corpus: no product lays out outside a turn.
     pub fn accepted_root(&self) -> Option<FragmentId> {
         self.state.accepted
     }
+    /// Public for tests.
     pub fn consecutive_cancellations(&self) -> u32 {
         self.state.cancellations
     }
@@ -508,12 +518,14 @@ impl<T: LayoutTree> LayoutJob<T> {
     /// rest of the batch and then ask the root, and a refusal this call would have
     /// returned is that poll's. A write that arrives while the batch is applied waits
     /// behind it and delays the root by nothing.
+    /// Public for tests and the corpus: no product lays out outside a turn.
     pub fn start(
         &mut self,
         node: NodeKey,
         space: ConstraintSpace,
         solver: Solver,
     ) -> Result<(), LayoutRefusal> {
+        finished!(self, "start", "batch of writes", "layout");
         if self.state.current.is_some() {
             return Err(LayoutRefusal::Busy);
         }
@@ -704,6 +716,7 @@ impl<T: LayoutTree> LayoutJob<T> {
             }
         }
     }
+    /// Public for tests and the corpus: no product lays out outside a turn.
     pub fn cancel(&mut self) {
         if let Some(work) = self.state.current.take() {
             self.state.retire(work);
@@ -711,6 +724,7 @@ impl<T: LayoutTree> LayoutJob<T> {
         }
     }
     /// Call only for a layout- or text-affecting turn. Paint writes run independently.
+    /// Public for tests.
     ///
     /// ```compile_fail
     /// #![deny(unused_must_use)]
@@ -720,6 +734,7 @@ impl<T: LayoutTree> LayoutJob<T> {
     /// }
     /// ```
     pub fn write(&mut self, edit: impl FnOnce(&mut T) + 'static) -> WriteDisposition {
+        finished!(self, "write", "batch of writes", "layout");
         self.state.bookmarks.clear(&self.state.arena);
         if self.tree.mutations().is_none() {
             return WriteDisposition::ReadOnly;
@@ -746,6 +761,7 @@ impl<T: LayoutTree> LayoutJob<T> {
     }
     /// The writes still queued: those of a batch being applied that no call has
     /// reached, and those waiting behind it. At 0 the tree holds every write made.
+    /// Public for tests.
     pub fn queued_writes(&self) -> usize {
         self.writes.len()
     }
@@ -813,7 +829,9 @@ impl<T: LayoutTree> LayoutJob<T> {
     /// finished: where one call does not apply them all, the polls after it apply the
     /// rest of that batch and the last of them answers. A poll with no layout in
     /// flight applies what is queued.
+    /// Public for tests and the corpus: no product lays out outside a turn.
     pub fn step(&mut self, budget: &mut Budget) -> Poll {
+        finished!(self, "step", "batch of writes", "layout");
         while budget.remaining > 0 {
             if self
                 .state

@@ -299,6 +299,16 @@ pub struct CoreLayoutDriver {
     unmounting: Option<Box<unmount::Unmounting>>,
 }
 
+/// Asserts that the driver has no unmount unfinished (LLP 1186 §3.1).
+macro_rules! unmounted {
+    ($driver:expr, $call:literal) => {
+        debug_assert!(
+            $driver.unmounting.is_none(),
+            concat!("`", $call, "` before the unmount is finished")
+        )
+    };
+}
+
 impl CoreLayoutDriver {
     /// Return the job and its driver records to a queue the closing host can poll.
     pub fn retire(mut self) -> LayoutReleases {
@@ -315,17 +325,19 @@ impl CoreLayoutDriver {
         Some(job.retire())
     }
 
-    /// Complete one part of a turn's commit without issuing another turn.
+    /// Complete one part of a turn's commit without issuing another turn. The records
+    /// that undo the turn are discarded once the job has kept it, 32 a charge.
     pub fn commit_step(&mut self, budget: &mut Budget) -> bool {
-        while self.undo.len() > 32 {
+        unmounted!(self, "commit");
+        debug_assert!(self.txn_active, "`commit` with no turn open");
+        if !self.job.commit_txn(budget) {
+            return false;
+        }
+        while !self.undo.is_empty() {
             if !budget.charge(1) {
                 return false;
             }
-            self.undo.truncate(self.undo.len() - 32);
-        }
-        self.undo.clear();
-        if !self.job.commit_txn(budget) {
-            return false;
+            self.undo.truncate(self.undo.len().saturating_sub(32));
         }
         self.txn_active = false;
         self.styled_before = None;
@@ -337,6 +349,8 @@ impl CoreLayoutDriver {
     }
 
     pub fn rollback_step(&mut self, budget: &mut Budget) -> Option<u64> {
+        unmounted!(self, "rollback");
+        debug_assert!(self.txn_active, "`rollback` with no turn open");
         if self.rollback_count.is_none() {
             self.rollback_count = Some(self.job.rollback_txn(budget)? + self.undo.len());
         }
@@ -790,6 +804,9 @@ impl LayoutDriver for CoreLayoutDriver {
     }
 
     fn begin(&mut self) {
+        unmounted!(self, "begin");
+        // The job's own turn can have ended while the driver still holds its records.
+        debug_assert!(!self.txn_active, "`begin` before the turn is finished");
         self.job.begin_txn();
         self.txn_active = true;
         self.releafed.clear();
@@ -814,6 +831,7 @@ impl LayoutDriver for CoreLayoutDriver {
         text: &str,
         root_space: Option<Constraints>,
     ) -> Result<(), CoreFault> {
+        unmounted!(self, "mount");
         let is_caption = parent
             .and_then(|p| self.nodes.find(&slot_key(p)))
             .is_some_and(|p| p.kind == LayoutKind::Button || p.is_caption);
@@ -905,6 +923,7 @@ impl LayoutDriver for CoreLayoutDriver {
         parent: SlotId,
         before: Option<SlotId>,
     ) -> Result<(), CoreFault> {
+        unmounted!(self, "place_before");
         let Some(key) = self.key_of(id) else {
             // A caption keeps its place in its button's list, which orders it when it
             // leaves the button.
@@ -947,6 +966,7 @@ impl LayoutDriver for CoreLayoutDriver {
     }
 
     fn set_style(&mut self, id: SlotId, style: &ComputedStyle) -> Result<(), CoreFault> {
+        unmounted!(self, "set_style");
         let Some(meta) = self.nodes.find(&slot_key(id)) else {
             return Ok(());
         };
@@ -993,6 +1013,7 @@ impl LayoutDriver for CoreLayoutDriver {
     }
 
     fn set_text(&mut self, id: SlotId, text: &str) -> Result<(), CoreFault> {
+        unmounted!(self, "set_text");
         let Some(meta) = self.nodes.find(&slot_key(id)) else {
             return Ok(());
         };
@@ -1019,6 +1040,7 @@ impl LayoutDriver for CoreLayoutDriver {
     }
 
     fn set_kind(&mut self, id: SlotId, kind: LayoutKind) -> Result<(), CoreFault> {
+        unmounted!(self, "set_kind");
         let Some(meta) = self.nodes.find(&slot_key(id)) else {
             return Ok(());
         };
@@ -1052,6 +1074,7 @@ impl LayoutDriver for CoreLayoutDriver {
     }
 
     fn constrain_root(&mut self, id: SlotId, space: Constraints) -> Result<(), CoreFault> {
+        unmounted!(self, "constrain_root");
         let Some(meta) = self.nodes.find(&slot_key(id)) else {
             return Ok(());
         };
@@ -1138,6 +1161,7 @@ impl CoreLayoutDriver {
         emit: &mut dyn FnMut(LayoutDelta) -> Result<(), CoreFault>,
         slices: &LayoutCheckpoints,
     ) -> Result<DriverStats, CoreFault> {
+        unmounted!(self, "flush");
         self.poll_releases();
         *self.measurer.borrow_mut() = text.clone();
         self.asked.set(0);

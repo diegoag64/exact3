@@ -57,6 +57,20 @@ const WITNESSED: usize = 1 << 16;
 pub fn asked() -> usize {
     RESIDENT.with(|p| std::mem::take(&mut p.asked))
 }
+/// How many freed blocks wait for a request of `size` bytes. A reader counts them on both
+/// sides of a call to see how many of that size the call freed.
+#[allow(dead_code)]
+pub fn waiting(size: usize) -> usize {
+    RESIDENT.with(|p| {
+        let (mut block, mut count) = (p.free[class(size, 1).0], 0);
+        while !block.is_null() {
+            // A freed block holds the next one's address.
+            block = unsafe { *block.cast::<*mut u8>() };
+            count += 1;
+        }
+        count
+    })
+}
 // The pools are reached only while `lock` is held.
 unsafe impl Sync for Resident {}
 

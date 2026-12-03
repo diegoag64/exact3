@@ -1,0 +1,12 @@
+# test: exact-core-layout turns out_of_order::an_edit_inside_a_drivers_unmount
+# expect: nothing refused the call
+--- a/engine/core-layout/src/lib.rs
++++ b/engine/core-layout/src/lib.rs
+@@ -1012,7 +1012,6 @@
+     }
+ 
+     fn set_text(&mut self, id: SlotId, text: &str) -> Result<(), CoreFault> {
+-        unmounted!(self, "set_text");
+         let Some(meta) = self.nodes.find(&slot_key(id)) else {
+             return Ok(());
+         };

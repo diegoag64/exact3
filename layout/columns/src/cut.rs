@@ -1051,7 +1051,13 @@ impl Pieces<'_, '_> {
                 top - piece_top,
             );
             baselines = kept;
-            self.ctx.arena.intern_lines(records)
+            // Cutting is outside the bound on a run: a piece's lines are interned whole.
+            let (mut lookup, arena) = (LineIntern::of(records), &self.ctx.arena);
+            loop {
+                if let Some(id) = arena.poll_lines(&mut lookup, &mut Budget::new(u32::MAX)) {
+                    break id;
+                }
+            }
         });
         // A continuing piece reaches the column end, or the end of a line
         // or a box no break enters that it holds, if that is lower.

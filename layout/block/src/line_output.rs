@@ -15,11 +15,14 @@ pub(super) trait PendingLines {
 /// The lines of one chunk. A list grows by chunks, so writing a line never moves the
 /// lines before it, and a list of one chunk is published as it stands.
 const LINES_PER_CHUNK: usize = 256;
+/// The parts of its lines a call hashes without a charge: what one step of a line
+/// writes, and the rest of a line of ordinary length.
+const PARTS: usize = 256;
 /// A block's lines and the hash of what is written of them. A line is
 /// written only while it is the last, and a glyph once written does not
-/// change: what was written is hashed when the lines are next asked for,
-/// so publishing hashes only the last step's. Shifted lines are hashed
-/// again, as they are gathered.
+/// change: what was written is hashed when the lines are next asked for, 256
+/// parts of it at most, so no call hashes a line whole and publishing hashes
+/// what is left, 256 parts a charge. Shifted lines are hashed again there.
 #[derive(Default)]
 pub(super) struct Pending {
     chunks: Vec<Vec<LineRecord>>,
@@ -35,15 +38,29 @@ impl Pending {
         let last = self.chunks.last().map_or(0, Vec::len);
         self.chunks.len().saturating_sub(1) * LINES_PER_CHUNK + last
     }
-    /// Hashes what was written since the lines were last asked for.
-    fn written(&mut self) {
-        let complete = self.len().saturating_sub(1);
-        for line in self.hash.lines()..complete {
+    /// Hashes the first `lines` lines where they are not yet, `left` parts at most;
+    /// whether all of them are.
+    fn hashed(&mut self, lines: usize, left: &mut usize) -> bool {
+        while self.hash.lines() < lines {
+            let line = self.hash.lines();
             let record = &self.chunks[line / LINES_PER_CHUNK][line % LINES_PER_CHUNK];
-            self.hash.add(record);
+            if !self.hash.add_part(record, left) {
+                return false;
+            }
+        }
+        true
+    }
+    /// Hashes what was written since the lines were last asked for, `PARTS` parts of
+    /// it at most: the lines before the last, and then the last line's glyphs. A line
+    /// that holds more than that beside its glyphs is caught up with by the calls
+    /// that follow, and by its publication.
+    fn written(&mut self) {
+        let mut left = PARTS;
+        if !self.hashed(self.len().saturating_sub(1), &mut left) {
+            return;
         }
         if let Some(last) = self.chunks.last().and_then(|chunk| chunk.last()) {
-            self.hash.add_glyphs(last);
+            self.hash.add_glyphs(last, &mut left);
         }
     }
 }
@@ -67,30 +84,32 @@ impl PendingLines for Pending {
     }
     fn publish(&mut self, arena: &FragmentArena, budget: &mut Budget) -> Option<LinesId> {
         if self.lookup.is_none() {
-            let records = if self.chunks.len() <= 1 && self.gather.is_none() {
-                let records = self.chunks.pop().unwrap_or_default();
-                for record in &records[self.hash.lines().min(records.len())..] {
-                    self.hash.add(record);
+            // The hash is finished over the lines where they stand, before they are
+            // gathered: `PARTS` parts with the call, and as many more for its one charge.
+            if self.gather.is_none() {
+                let (lines, mut left) = (self.len(), PARTS);
+                if !self.hashed(lines, &mut left) {
+                    left = PARTS;
+                    if !budget.charge(1) || !self.hashed(lines, &mut left) {
+                        return None;
+                    }
                 }
-                records
+            }
+            let records = if self.chunks.len() <= 1 && self.gather.is_none() {
+                self.chunks.pop().unwrap_or_default()
             } else {
                 let lines = self.len();
                 let (list, rest) = self.gather.get_or_insert_with(|| {
                     let rest = std::mem::take(&mut self.chunks).into_iter().flatten();
                     (Vec::with_capacity(lines), rest)
                 });
-                loop {
-                    if list.len() == list.capacity() {
-                        break;
-                    }
+                if list.len() < list.capacity() {
                     if !budget.charge(1) {
                         return None;
                     }
-                    for record in rest.by_ref().take(LINES_PER_CHUNK) {
-                        if list.len() >= self.hash.lines() {
-                            self.hash.add(&record);
-                        }
-                        list.push(record);
+                    list.extend(rest.by_ref().take(LINES_PER_CHUNK));
+                    if list.len() < list.capacity() {
+                        return None;
                     }
                 }
                 self.gather.take().unwrap().0
@@ -820,4 +839,38 @@ pub fn cut_lines_with_baselines(
 
 pub fn line_inline_extents(lines: &[LineRecord]) -> Vec<(U, U)> {
     lines.iter().map(|l| (l.origin.x, l.used)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A call that publishes lines hashes 512 parts of a shifted line at most, and
+    /// gathers one chunk of them, whether it is offered a unit or every unit.
+    #[test]
+    fn a_call_publishes_a_bounded_part_whatever_its_budget() {
+        let calls = |lines: usize, parts: usize, units: u32| {
+            let arena = FragmentArena::default();
+            let mut pending = Pending::default();
+            for _ in 0..lines {
+                let range = LineTextRange {
+                    character: ' ',
+                    source: 0..1,
+                    position: LayoutPoint::default(),
+                    width: U::ZERO,
+                };
+                pending.push(LineRecord {
+                    text_ranges: vec![range; parts],
+                    ..Default::default()
+                });
+            }
+            assert!(pending.shift_one(&mut 0, &mut 0, U::ZERO));
+            let mut publish = || pending.publish(&arena, &mut Budget::new(units)).is_none();
+            (1..).take_while(|_| publish()).count() + 1
+        };
+        for units in [1, u32::MAX] {
+            assert!(calls(1, 4_096, units) >= 4_096 / 512, "a shifted line");
+            assert!(calls(1_024, 0, units) >= 4, "four chunks");
+        }
+    }
 }

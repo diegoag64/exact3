@@ -62,6 +62,8 @@ pub fn limit(axis: &str, envelope: usize) -> Option<u64> {
         // A line and a run are a character at the least, and things one box holds.
         "lines" | "shaping-runs" | "fallback-runs" => [SLOTS, STRINGS, PARAGRAPH, APP_CHARACTERS],
         "held-boundaries" | "sibling-overlays" => [SLOTS, SLOTS / 2, PAGE, APP_BOXES / 2],
+        // Three slots a box: the box, the one above it and its leaf.
+        "sparse-keys" => [SLOTS, SLOTS / 3, PAGE, APP_BOXES / 3],
         "roots" | "column-containers" => [1_000, SLOTS, PAGE, APP_BOXES],
         "column-pieces" => [PAGE, SLOTS, PAGE, APP_BOXES],
         // A style names its tracks and its calculations in the plan's strings, four

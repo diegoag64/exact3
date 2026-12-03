@@ -1,4 +1,5 @@
 //! Sticky constraints projected from one accepted layout (CSS Position 3 §3.4).
+use crate::incremental::finished;
 use crate::*;
 use std::collections::HashMap;
 
@@ -61,6 +62,7 @@ struct Context {
 
 impl<T: LayoutTree> LayoutJob<T> {
     /// An owned snapshot, taken before any later write to the accepted tree.
+    /// Public for tests.
     pub fn sticky_constraints(
         &self,
         viewport: LayoutSize,
@@ -75,6 +77,7 @@ impl<T: LayoutTree> LayoutJob<T> {
         root_origin: LayoutPoint,
         mut read: impl FnMut(FragmentId) -> std::rc::Rc<Fragment>,
     ) -> Result<HashMap<NodeKey, StickyConstraint>, LayoutRefusal> {
+        finished!(self, "sticky_constraints", "batch of writes", "layout");
         let root = self
             .accepted_root()
             .ok_or(LayoutRefusal::UnsupportedSpace)?;

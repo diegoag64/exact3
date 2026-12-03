@@ -2,8 +2,10 @@
 //! written, cancelled and dropped; one whose shaping replies fail; one that is laid out
 //! and read; and a job kept across turns, each kind of edit made in a turn that is
 //! flushed and rolled back, abandoned half way through its flush, and flushed and
-//! committed. Every call is one bracket of the counter.
-use super::worlds::{leaf, sized, World};
+//! committed. Every call is one bracket of the counter. Beside them: the same job and
+//! the same turns with every call offered a large budget, the call that ends each of
+//! them read apart, and a layout cancelled where its cancellation costs most.
+use super::worlds::{leaf, leaf_of, sized, World};
 use super::{Call, Trace};
 use exact_layout::*;
 use std::cell::Cell;
@@ -101,13 +103,9 @@ fn registry(fallback: bool) -> (SolverRegistry, Rc<Seen>) {
         } else {
             (inner.factory(q.solver))(q.node, &q.kind)
         };
-        Some(frame.map(|frame| {
+        Some(frame.map(|inner| {
             let seen = named.clone();
-            Box::new(Named {
-                inner: frame,
-                name,
-                seen,
-            }) as Box<dyn SolverFrame>
+            Box::new(Named { inner, name, seen }) as Box<dyn SolverFrame>
         }))
     });
     (registry, seen)
@@ -145,15 +143,32 @@ enum Ended {
 }
 
 /// Polls the layout in flight a unit a poll, for `limit` polls at most, answering each
-/// batch with shaped runs, or with failures where `fail` is set.
+/// batch with shaped runs, or with failures where `fail` is set. The poll that ends
+/// the layout is read as that too.
 fn polls(job: &mut LayoutJob, seen: &Seen, t: &mut Trace, limit: usize, fail: bool) -> Ended {
     let (step, delivery) = match fail {
         true => (Call::StepUnshaped, Call::ReplyFailed),
         false => (Call::Step, Call::Reply),
     };
+    polled(job, seen, t, limit, (step, Some(delivery), 1))
+}
+
+/// `polls`, each poll read as `step` and offered `units`, and each reply as `delivery`
+/// where it is read.
+fn polled(
+    job: &mut LayoutJob,
+    seen: &Seen,
+    t: &mut Trace,
+    limit: usize,
+    (step, delivery, units): (Call, Option<Call>, u32),
+) -> Ended {
+    let fail = step == Call::StepUnshaped;
     for taken in 1..=limit.min(POLLS) {
-        let poll = t.read(step, || job.step(&mut Budget::new(1)));
+        let poll = t.read(step, || job.step(&mut Budget::new(units)));
         seen.name(t);
+        if step == Call::Step && matches!(poll, Poll::Done(_) | Poll::Refused(_)) {
+            t.also(Call::StepLast);
+        }
         match poll {
             Poll::Done(_) => return Ended::Done(taken),
             Poll::Refused(_) => return Ended::Refused,
@@ -166,9 +181,11 @@ fn polls(job: &mut LayoutJob, seen: &Seen, t: &mut Trace, limit: usize, fail: bo
                     } else {
                         Ok(DeterministicShaper::default().shape(&input.request()))
                     };
-                    stale |= t
-                        .read(delivery, || job.deliver_shaping(ticket, reply))
-                        .is_err();
+                    let delivered = match delivery {
+                        Some(call) => t.read(call, || job.deliver_shaping(ticket, reply)),
+                        None => job.deliver_shaping(ticket, reply),
+                    };
+                    stale |= delivered.is_err();
                 }
                 if stale {
                     return Ended::Cancelled;
@@ -208,25 +225,25 @@ fn release(job: &mut LayoutJob, t: &mut Trace) {
     while t.read(Call::Release, || job.drain_releases(1)) != 0 {}
 }
 
-/// The lines of the accepted layout's longest list of them.
-fn longest_lines(job: &LayoutJob) -> Option<Vec<LineRecord>> {
+/// The accepted layout's longest list of lines, and a copy of it.
+fn longest_lines(job: &LayoutJob) -> Option<(LinesId, Vec<LineRecord>)> {
     let arena = job.arena();
     let mut fragments = vec![job.accepted_root()?];
-    let mut longest: Option<Rc<Vec<LineRecord>>> = None;
+    let mut longest: Option<(LinesId, Rc<Vec<LineRecord>>)> = None;
     while let Some(id) = fragments.pop() {
         let fragment = arena.get(id);
-        if let Some(lines) = fragment.lines.map(|id| arena.lines(id)) {
-            if longest.as_ref().is_none_or(|l| l.len() < lines.len()) {
-                longest = Some(lines);
+        if let Some((id, lines)) = fragment.lines.map(|id| (id, arena.lines(id))) {
+            if longest.as_ref().is_none_or(|l| l.1.len() < lines.len()) {
+                longest = Some((id, lines));
             }
         }
         fragments.extend(fragment.children.iter().map(|child| child.fragment));
     }
-    longest.map(|lines| lines.to_vec())
+    longest.map(|(id, lines)| (id, lines.to_vec()))
 }
 
 /// What a host reads of an accepted layout: the accessors, the two projections, the
-/// job written out, and a list of lines offered to the arena again.
+/// job written out, and a list of lines offered to the arena again, a poll a call.
 fn reads<O: std::borrow::Borrow<LayoutReleases>>(
     job: &mut LiveJob<SimpleTree, O>,
     target: NodeKey,
@@ -254,12 +271,74 @@ fn reads<O: std::borrow::Borrow<LayoutReleases>>(
     });
     t.read(Call::StateText, || job.state_text());
     match longest_lines(job) {
-        Some(lines) => {
-            let id = t.read(Call::InternLines, || job.arena().intern_lines(lines));
-            job.arena().release_lines(id);
-        }
+        Some(lines) => offer(job, lines, (Call::InternLines, 1), t),
         None => t.skip(&[Call::InternLines], "the accepted layout holds no lines"),
     }
+}
+
+/// A list the arena holds, its lines offered again: the lookup made, and each of its
+/// polls, read as `call` and offered `units`, until one answers, with that list.
+pub fn offer(
+    job: &LayoutJob,
+    (held, lines): (LinesId, Vec<LineRecord>),
+    (call, units): (Call, u32),
+    t: &mut Trace,
+) {
+    let mut lookup = t.read(call, || LineIntern::of(lines));
+    let id = loop {
+        let poll = || job.arena().poll_lines(&mut lookup, &mut Budget::new(units));
+        if let Some(id) = t.read(call, poll) {
+            break id;
+        }
+    };
+    assert_eq!(id, held, "the list is found again");
+    job.arena().release_lines(id);
+}
+
+/// `offer`, with every poll of the lookup inside one bracket: what a call that
+/// interned a list whole would read.
+pub fn offer_whole(job: &LayoutJob, (held, lines): (LinesId, Vec<LineRecord>), t: &mut Trace) {
+    let mut lookup = LineIntern::of(lines);
+    let id = t.read(Call::InternLines, || loop {
+        if let Some(id) = job.arena().poll_lines(&mut lookup, &mut Budget::new(1)) {
+            break id;
+        }
+    });
+    assert_eq!(id, held, "the list is found again");
+    job.arena().release_lines(id);
+}
+
+/// A lookup of `lines` lines, each with a list of its own, dropped after its first poll,
+/// and the arena it began in, polled for what the lookup left a charge's releases a call.
+pub fn lookup_dropped(lines: usize, t: &mut Trace) {
+    let range = LineTextRange {
+        character: 'a',
+        source: 0..1,
+        position: LayoutPoint::default(),
+        width: LayoutUnit::ZERO,
+    };
+    let line = |_| LineRecord {
+        text_ranges: vec![range.clone()],
+        ..Default::default()
+    };
+    let arena = FragmentArena::default();
+    let mut lookup = LineIntern::of((0..lines).map(line).collect());
+    let poll = || arena.poll_lines(&mut lookup, &mut Budget::new(1));
+    assert!(t.read(Call::InternLines, poll).is_none());
+    t.read(Call::Drop, || drop(lookup));
+    let mut queue = arena.release_queue();
+    while t.read(Call::Release, || queue.drain(RELEASE_PER_CHARGE)) != 0 {}
+}
+
+/// A job whose first root is laid out, and its longest list of lines.
+pub fn accepted(world: World) -> (LayoutSession, (LinesId, Vec<LineRecord>)) {
+    let (registry, seen) = registry(world.fallback);
+    let mut job = LayoutReleases::default().into_job(1, 1, world.tree, registry);
+    let at = (world.roots[0], world.solver, &*seen);
+    let laid_out = layout(&mut job, at, 390, &mut Trace::unread(), usize::MAX);
+    assert!(matches!(laid_out, Ended::Done(_)), "the world is laid out");
+    let lines = longest_lines(&job).expect("the accepted layout holds lines");
+    (job, lines)
 }
 
 /// A job that lays out the first root and is then read, each read a call.
@@ -337,6 +416,139 @@ pub fn plain(world: World, t: &mut Trace) {
     t.read(Call::OwnerDrop, || drop(owner));
 }
 
+/// An accepted layout's canonical tree, which holds nothing of the job it is of.
+fn output(job: &LayoutJob) -> CanonicalTree {
+    let mut tree = canonicalize_fragment_tree(job.arena(), job.accepted_root().unwrap());
+    // The arena shares its lists of lines: one kept would be freed by no call after.
+    for lines in &mut tree.lines {
+        *lines = Rc::new(lines.to_vec());
+    }
+    tree
+}
+
+/// A job that lays out the first root once, each poll offered `units`, and is dropped,
+/// its owner polled empty a unit a step: every call of one layout, and what the layout
+/// gave where it was accepted.
+pub fn once(world: World, units: u32, t: &mut Trace) -> Option<CanonicalTree> {
+    let (registry, seen) = registry(world.fallback);
+    let owner = t.read(Call::Owner, LayoutReleases::default);
+    let mut job = t.read(Call::Job, || owner.job(1, 1, world.tree, registry));
+    let (root, solver) = (world.roots[0], world.solver);
+    let mut given = None;
+    if t.read(Call::Start, || job.start(root, space(390), solver))
+        .is_ok()
+    {
+        let read = (Call::Step, Some(Call::Reply), units);
+        if let Ended::Done(_) = polled(&mut job, &seen, t, usize::MAX, read) {
+            given = Some(output(&job));
+        }
+    }
+    t.read(Call::Drop, || drop(job));
+    while !t.read(Call::OwnerStep, || owner.step(&mut Budget::new(1))) {}
+    t.read(Call::OwnerDrop, || drop(owner));
+    given
+}
+
+/// What a cancellation after `polls` polls of a layout of `width` costs at the most: the
+/// layout begun, cancelled there, and what it held given back a release a call, each
+/// call read as `cancel` or `release`.
+fn cancel_at(
+    job: &mut LayoutJob,
+    at: (NodeKey, Solver, &Seen),
+    (width, polls): (i32, usize),
+    (cancel, release): (Call, Call),
+    t: &mut Trace,
+) {
+    layout(job, at, width, &mut Trace::unread(), polls.max(1));
+    t.read(cancel, || job.cancel());
+    while t.read(release, || job.drain_releases(1)) != 0 {}
+}
+
+/// A job that lays out the first root for `polls` polls, is cancelled there, gives
+/// back what the layout held a release a call, and is dropped, its owner polled empty.
+/// The most blocks of `size` bytes that one of those releases freed.
+pub fn cancelled(world: World, polls: usize, size: usize, t: &mut Trace) -> usize {
+    let (registry, seen) = registry(world.fallback);
+    let owner = LayoutReleases::default();
+    let mut job = owner.job(1, 1, world.tree, registry);
+    let at = (world.roots[0], world.solver, &*seen);
+    layout(&mut job, at, 390, &mut Trace::unread(), polls.max(1));
+    t.read(Call::Cancel, || job.cancel());
+    let (mut freed, mut waiting) = (0, super::resident::waiting(size));
+    loop {
+        let left = t.read(Call::Release, || job.drain_releases(1));
+        let after = super::resident::waiting(size);
+        freed = freed.max(after.saturating_sub(waiting));
+        waiting = after;
+        if left == 0 {
+            break;
+        }
+    }
+    t.read(Call::Drop, || drop(job));
+    while !t.read(Call::OwnerStep, || owner.step(&mut Budget::new(1))) {}
+    freed
+}
+
+/// A job that lays out the first root twice, and then begins a layout that is cancelled
+/// after `polls` polls, where there are any, and gives back what that held a release a
+/// call. The polls a layout takes, where the world's is not refused.
+fn cancelled_warm(world: World, polls: Option<usize>, t: &mut Trace) -> Option<usize> {
+    let (registry, seen) = registry(world.fallback);
+    let mut job = LayoutReleases::default().into_job(1, 1, world.tree, registry);
+    let at = (world.roots[0], world.solver, &*seen);
+    // The first layout leaves the job its shaped runs, so every layout after it takes
+    // the polls the one read does.
+    let mut whole = None;
+    for width in [390, 391] {
+        let ended = layout(&mut job, at, width, &mut Trace::unread(), usize::MAX);
+        let Ended::Done(polls) = ended else {
+            return None;
+        };
+        whole = Some(polls);
+        reclaim(&mut job, &mut Trace::unread());
+    }
+    if let Some(polls) = polls {
+        let read = (Call::CancelPeak, Call::ReleasePeak);
+        cancel_at(&mut job, at, (389, polls), read, t);
+    }
+    whole
+}
+
+/// A layout cancelled where its cancellation costs most, and what it held given back
+/// a release a call. `peak` is the number of polls after which that is, searched for
+/// once in a world at a size, by the pass that finds it empty: the layout is cancelled
+/// after each sixteenth of the polls a whole layout takes, and then at each sixty-fourth
+/// about the dearest of those. A candidate is the script read, in a world of its own,
+/// and is judged as that is (`thrice`); one that reads near the dearest before it is no
+/// dearer, so that the noise of a reading does not choose between two. A frame is one
+/// release however much it holds, so a list a frame frees whole when it is cancelled is
+/// read here at its longest.
+pub fn peaked(world: World, again: &dyn Fn() -> World, peak: &Cell<Option<usize>>, t: &mut Trace) {
+    if peak.get().is_none() {
+        let Some(whole) = cancelled_warm(again(), None, &mut Trace::unread()) else {
+            let calls = [Call::CancelPeak, Call::ReleasePeak];
+            return t.skip(&calls, "the world's layout is refused");
+        };
+        let dearest = |candidates: &mut dyn Iterator<Item = usize>| {
+            let mut best = (1, 0);
+            for polls in candidates {
+                let calls = super::thrice(|t| {
+                    cancelled_warm(again(), Some(polls), t);
+                });
+                let read = calls.iter().map(|call| call.1).max().unwrap_or(0);
+                if read > best.1 && !super::table::near(read, best.1) {
+                    best = (polls, read);
+                }
+            }
+            best.0
+        };
+        let first = dearest(&mut (1..16).map(|part| whole * part / 16));
+        let near = |part: isize| first.saturating_add_signed(whole as isize * part / 64);
+        peak.set(Some(dearest(&mut (-3..=3).map(near))));
+    }
+    cancelled_warm(world, peak.get(), t);
+}
+
 /// A job whose every shaping reply is a failure: the paragraph is laid out from runs
 /// the job makes itself.
 pub fn failed(world: World, t: &mut Trace) {
@@ -352,6 +564,34 @@ pub fn failed(world: World, t: &mut Trace) {
     t.read(Call::Drop, || drop(job));
     while !t.read(Call::OwnerStep, || owner.step(&mut Budget::new(1))) {}
     t.read(Call::OwnerDrop, || drop(owner));
+}
+
+/// A job whose every call is offered a large budget: one layout, its longest list of
+/// lines offered to the arena again, and the job dropped, its owner polled. A call that
+/// takes every charge it is offered reads here as the whole of what it does.
+pub fn whole(world: World, t: &mut Trace) {
+    let (registry, seen) = registry(world.fallback);
+    let owner = LayoutReleases::default();
+    let mut job = owner.job(1, 1, world.tree, registry);
+    let (root, solver) = (world.roots[0], world.solver);
+    // The replies between two polls are the plain job's, and are not read again.
+    let read = (Call::StepWhole, None, u32::MAX);
+    let started = job.start(root, space(390), solver).is_ok();
+    let done = started && {
+        let ended = polled(&mut job, &seen, t, usize::MAX, read);
+        matches!(ended, Ended::Done(_))
+    };
+    match done.then(|| longest_lines(&job)).flatten() {
+        Some(lines) => offer(&job, lines, (Call::InternLinesWhole, u32::MAX), t),
+        None => t.skip(
+            &[Call::InternLinesWhole],
+            "the accepted layout holds no lines",
+        ),
+    }
+    drop(job);
+    while !t.read(Call::OwnerStepWhole, || {
+        owner.step(&mut Budget::new(u32::MAX))
+    }) {}
 }
 
 /// The edit a kept job's turn makes.
@@ -371,33 +611,51 @@ pub enum Kind {
     InternCalc,
 }
 impl Kind {
-    pub const ALL: [(Kind, &'static str); 11] = [
-        (Kind::First, "kept:first-layout"),
-        (Kind::SetStyle, "kept:txn_set_style"),
-        (Kind::SetSharedStyle, "kept:txn_set_shared_style"),
-        (Kind::SetText, "kept:txn_set_text"),
-        (Kind::SetLeaf, "kept:txn_set_leaf"),
-        (Kind::Insert, "kept:txn_insert"),
-        (Kind::InsertShared, "kept:txn_insert_shared"),
-        (Kind::Reparent, "kept:txn_reparent"),
-        (Kind::Remove, "kept:txn_remove"),
-        (Kind::MarkDirty, "kept:mark_dirty"),
-        (Kind::InternCalc, "kept:intern_calc"),
+    /// Each kind with the name of its script, and of that script with every call
+    /// offered a large budget.
+    pub const ALL: [(Kind, &'static str, &'static str); 11] = [
+        (Kind::First, "kept:first-layout", "whole:first-layout"),
+        (Kind::SetStyle, "kept:txn_set_style", "whole:txn_set_style"),
+        (
+            Kind::SetSharedStyle,
+            "kept:txn_set_shared_style",
+            "whole:txn_set_shared_style",
+        ),
+        (Kind::SetText, "kept:txn_set_text", "whole:txn_set_text"),
+        (Kind::SetLeaf, "kept:txn_set_leaf", "whole:txn_set_leaf"),
+        (Kind::Insert, "kept:txn_insert", "whole:txn_insert"),
+        (
+            Kind::InsertShared,
+            "kept:txn_insert_shared",
+            "whole:txn_insert_shared",
+        ),
+        (Kind::Reparent, "kept:txn_reparent", "whole:txn_reparent"),
+        (Kind::Remove, "kept:txn_remove", "whole:txn_remove"),
+        (Kind::MarkDirty, "kept:mark_dirty", "whole:mark_dirty"),
+        (Kind::InternCalc, "kept:intern_calc", "whole:intern_calc"),
     ];
 }
 
 type Roots = [(NodeKey, ConstraintSpace, Solver)];
 
-/// One revalidation: the call that makes it, each poll of a unit, and its drop, after
-/// `limit` polls where it has not answered by then. The polls taken, where it answered.
+/// One revalidation: the call that makes it, each poll, and its drop, after `limit`
+/// polls where it has not answered by then. The polls taken, where it answered. A poll
+/// is offered a unit, and the one that ends the revalidation is read as that too; or,
+/// `whole`, each is offered a large budget and only the polls are read.
 fn flush(
     job: &mut LayoutJob,
-    (roots, seen): (&Roots, &Seen),
+    (roots, seen, whole): (&Roots, &Seen, bool),
     t: &mut Trace,
     limit: usize,
 ) -> Option<usize> {
     let slices = LayoutCheckpoints::default();
-    let mut work = t.read(Call::Revalidate, || {
+    let (units, poll) = match whole {
+        true => (u32::MAX, Call::RevalidatePollWhole),
+        false => (1, Call::RevalidatePoll),
+    };
+    let mut quiet = Trace::unread();
+    let around = if whole { &mut quiet } else { &mut *t };
+    let mut work = around.read(Call::Revalidate, || {
         job.txn_revalidate_roots(roots, &slices)
     });
     let mut taken = 0;
@@ -406,29 +664,37 @@ fn flush(
             break None;
         }
         taken += 1;
-        let poll = t.read(Call::RevalidatePoll, || {
-            slices.poll(work.as_mut(), &mut Budget::new(1))
-        });
+        let poll = t.read(poll, || slices.poll(work.as_mut(), &mut Budget::new(units)));
         seen.name(t);
         if let std::task::Poll::Ready(answer) = poll {
+            if !whole {
+                t.also(Call::RevalidateLast);
+            }
             break Some(answer);
         }
     };
-    t.read(Call::RevalidateDrop, || drop(work));
+    let around = if whole { &mut quiet } else { &mut *t };
+    around.read(Call::RevalidateDrop, || drop(work));
     answer.and_then(|answer| answer.is_ok().then_some(taken))
 }
 
-fn end(job: &mut LayoutJob, t: &mut Trace, commit: bool) {
+/// A turn ended, committed or rolled back a unit a call, the call that ends it read as
+/// that too; or, `whole`, each call offered a large budget.
+fn end(job: &mut LayoutJob, t: &mut Trace, commit: bool, whole: bool) {
+    let units = if whole { u32::MAX } else { 1 };
+    let (call, last) = match (commit, whole) {
+        (true, false) => (Call::Commit, Some(Call::CommitLast)),
+        (false, false) => (Call::Rollback, Some(Call::RollbackLast)),
+        (true, true) => (Call::CommitWhole, None),
+        (false, true) => (Call::RollbackWhole, None),
+    };
     loop {
-        let done = if commit {
-            t.read(Call::Commit, || job.commit_txn(&mut Budget::new(1)))
-        } else {
-            t.read(Call::Rollback, || {
-                job.rollback_txn(&mut Budget::new(1)).is_some()
-            })
-        };
+        let done = t.read(call, || match commit {
+            true => job.commit_txn(&mut Budget::new(units)),
+            false => job.rollback_txn(&mut Budget::new(units)).is_some(),
+        });
         if done {
-            return;
+            return last.into_iter().for_each(|last| t.also(last));
         }
     }
 }
@@ -468,7 +734,10 @@ fn edit(job: &mut LayoutJob, kind: Kind, world: &Handles, t: &mut Trace, turn: u
                     t.skip(&[Call::SetLeaf], "the box edited has children");
                     continue;
                 }
-                let source = leaf(20 + turn as i32);
+                let source = match world.tall {
+                    true => leaf_of(10, 20 + turn as i32),
+                    false => leaf(20 + turn as i32),
+                };
                 t.read(Call::SetLeaf, || job.txn_set_leaf(node, Some(source)));
             }
         }
@@ -515,6 +784,7 @@ fn edit(job: &mut LayoutJob, kind: Kind, world: &Handles, t: &mut Trace, turn: u
 }
 
 struct Handles {
+    tall: bool,
     edits: Vec<NodeKey>,
     mover: (NodeKey, NodeKey, usize),
     inserts: (NodeKey, usize),
@@ -524,7 +794,20 @@ struct Handles {
 /// is `First`. Then three turns make the same edits: one flushed and rolled back, one
 /// whose flush is dropped half way and which is rolled back, one flushed and committed.
 pub fn kept(world: World, kind: Kind, t: &mut Trace) {
+    turns(world, kind, false, t)
+}
+
+/// `kept`, every poll of a revalidation and every call that ends a turn offered a
+/// large budget, and only those read: the first layout where `kind` is `First`, and
+/// otherwise the edits in a turn flushed and rolled back and in one flushed and
+/// committed.
+pub fn kept_whole(world: World, kind: Kind, t: &mut Trace) {
+    turns(world, kind, true, t)
+}
+
+fn turns(world: World, kind: Kind, whole: bool, t: &mut Trace) {
     let handles = Handles {
+        tall: world.tall,
         edits: world.edits,
         mover: world.mover,
         inserts: world.inserts,
@@ -532,44 +815,106 @@ pub fn kept(world: World, kind: Kind, t: &mut Trace) {
     let roots = world.roots.iter();
     let roots: Vec<_> = roots.map(|&r| (r, space(390), world.solver)).collect();
     let (registry, seen) = registry(world.fallback);
-    let roots = (&roots[..], &*seen);
+    let roots = (&roots[..], &*seen, whole);
     let owner = LayoutReleases::default();
-    let mut job = t.read(Call::IntoJob, || owner.into_job(1, 1, world.tree, registry));
     let mut unread = Trace::unread();
+    // Only the polls and the calls that end a turn are read of a job offered a large
+    // budget: its other calls are the kept job's.
+    let mut job = match whole {
+        true => owner.into_job(1, 1, world.tree, registry),
+        false => t.read(Call::IntoJob, || owner.into_job(1, 1, world.tree, registry)),
+    };
     let first = if kind == Kind::First {
         &mut *t
     } else {
         &mut unread
     };
-    first.read(Call::Begin, || job.begin_txn());
+    match whole {
+        true => job.begin_txn(),
+        false => first.read(Call::Begin, || job.begin_txn()),
+    }
     let laid_out = flush(&mut job, roots, first, usize::MAX).is_some();
-    end(&mut job, first, laid_out);
+    end(&mut job, first, laid_out, whole);
     if !laid_out {
-        t.skip(&[Call::Commit], "the world's layout is refused");
+        let calls = [Call::Commit, Call::CommitLast, Call::CommitWhole];
+        t.skip(&calls, "the world's layout is refused");
     }
     if laid_out && !world.prelude.is_empty() {
         job.begin_txn();
         for &node in &world.prelude {
             job.txn_set_leaf(node, Some(leaf(12)));
         }
-        flush(&mut job, roots, &mut unread, usize::MAX);
-        end(&mut job, &mut unread, true);
+        let held = flush(&mut job, roots, &mut unread, usize::MAX);
+        assert!(
+            held.is_some(),
+            "the turn the world is prepared by is laid out"
+        );
+        end(&mut job, &mut unread, true, whole);
     }
-    if kind != Kind::First {
+    if kind != Kind::First && whole {
+        for (turn, commit) in [(0, false), (2, true)] {
+            job.begin_txn();
+            edit(&mut job, kind, &handles, &mut unread, turn);
+            let flushed = flush(&mut job, roots, t, usize::MAX).is_some();
+            end(&mut job, t, commit && flushed, whole);
+        }
+    } else if kind != Kind::First {
         t.read(Call::Begin, || job.begin_txn());
         edit(&mut job, kind, &handles, t, 0);
-        let whole = flush(&mut job, roots, t, usize::MAX).unwrap_or(2);
-        end(&mut job, t, false);
+        let polls = flush(&mut job, roots, t, usize::MAX).unwrap_or(2);
+        end(&mut job, t, false, false);
         t.read(Call::Begin, || job.begin_txn());
         edit(&mut job, kind, &handles, t, 1);
-        flush(&mut job, roots, t, whole / 2);
-        end(&mut job, t, false);
+        flush(&mut job, roots, t, polls / 2);
+        end(&mut job, t, false, false);
         t.read(Call::Begin, || job.begin_txn());
         edit(&mut job, kind, &handles, t, 2);
         let flushed = flush(&mut job, roots, t, usize::MAX).is_some();
-        end(&mut job, t, flushed);
+        end(&mut job, t, flushed, false);
+    }
+    if whole {
+        let owner = job.retire();
+        while !owner.step(&mut Budget::new(u32::MAX)) {}
+        return;
     }
     let owner = t.read(Call::Retire, || job.retire());
     while !t.read(Call::OwnerStep, || owner.step(&mut Budget::new(1))) {}
     t.read(Call::OwnerDrop, || drop(owner));
+}
+
+/// A kept job retired with a revalidation of an edit dropped behind it, `kept` polls of
+/// it made or, where that is `None`, all but the one that would have answered: the
+/// retirement and each step of its owner. The steps.
+pub fn abandoned(world: World, kind: Kind, kept: Option<usize>, t: &mut Trace) -> usize {
+    let handles = Handles {
+        tall: world.tall,
+        edits: world.edits,
+        mover: world.mover,
+        inserts: world.inserts,
+    };
+    let roots = world.roots.iter();
+    let roots: Vec<_> = roots.map(|&r| (r, space(390), world.solver)).collect();
+    let (registry, seen) = registry(world.fallback);
+    let roots = (&roots[..], &*seen, false);
+    let mut unread = Trace::unread();
+    let mut job = LayoutReleases::default().into_job(1, 1, world.tree, registry);
+    job.begin_txn();
+    let laid_out = flush(&mut job, roots, &mut unread, usize::MAX);
+    assert!(laid_out.is_some(), "the world is laid out");
+    end(&mut job, &mut unread, true, false);
+    // The turn rolled back tells the polls that the same turn takes again.
+    job.begin_txn();
+    edit(&mut job, kind, &handles, &mut unread, 0);
+    let polls = flush(&mut job, roots, &mut unread, usize::MAX).expect("the turn is laid out");
+    end(&mut job, &mut unread, false, false);
+    job.begin_txn();
+    edit(&mut job, kind, &handles, &mut unread, 0);
+    let answered = flush(&mut job, roots, &mut unread, kept.unwrap_or(polls - 1));
+    assert!(answered.is_none(), "the revalidation has not answered");
+    let owner = t.read(Call::Retire, || job.retire());
+    let mut steps = 1;
+    while !t.read(Call::OwnerStep, || owner.step(&mut Budget::new(1))) {
+        steps += 1;
+    }
+    steps
 }

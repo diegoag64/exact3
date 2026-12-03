@@ -1,12 +1,13 @@
 //! Compare the answers a later boundary revalidation reads, across arenas.
 //! A standing sizing question can outlive the run that asked it. Replay that
 //! actual question on the fresh tree, including its original constraint space.
-use crate::incremental::{parent_summary_eq, ObservedAnswer};
+use crate::incremental::{finished, parent_summary_eq, ObservedAnswer};
 use crate::*;
 
 impl LayoutJob {
     /// The accepted fragment and its run, and whether the solver saved its children.
     /// A different saved fragment with the same serial completed a resumed layout.
+    /// Public for tests.
     pub fn accepted_child_layout(&self, node: NodeKey) -> Option<(FragmentId, u64, bool)> {
         let obs = self.state.caches.observation(&node)?;
         let fragment = obs.accepted?;
@@ -18,12 +19,15 @@ impl LayoutJob {
         Some((fragment, obs.run_serial, saved))
     }
 
+    /// How many of the questions `node`'s parent asked it `fresh` answers alike for
+    /// `other`, or the one that differs. Public for tests.
     pub fn compare_observations(
         &self,
         node: NodeKey,
         fresh: &mut Self,
         other: NodeKey,
     ) -> Result<usize, String> {
+        finished!(fresh, "compare_observations", "turn");
         let Some(obs) = self.state.caches.observation(&node) else {
             return Ok(0);
         };

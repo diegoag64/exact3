@@ -211,6 +211,7 @@ impl<T: LayoutTree> LayoutJob<T> {
             .is_empty()
             .then(|| w.posting.take().unwrap().finish(self.state.serial, tables))
     }
+    /// Public for tests and the corpus: no product lays out outside a turn.
     pub fn deliver_shaping(
         &mut self,
         ticket: ShapeTicket,
@@ -256,8 +257,12 @@ impl<T: LayoutTree> LayoutJob<T> {
         live.then_some(()).ok_or(Stale)
     }
 
+    /// Whether the layout in flight is the one `ticket` was issued to. The work a
+    /// dropped revalidation left is no ticket's: a reply that arrives before its turn
+    /// is rolled back is cached at the most.
     fn shape_is_current(&self, ticket: ShapeTicket) -> bool {
         self.state.current.is_some()
+            && !self.state.txn.validating
             && ticket.job_id == self.state.serial
             && self.tree.contains(ticket.node)
             && self.tree.epoch(ticket.node) == ticket.epoch

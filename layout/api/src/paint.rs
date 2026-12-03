@@ -1,4 +1,5 @@
 //! On-demand painting order of accepted block, flex and grid fragments.
+use crate::incremental::finished;
 use crate::*;
 use std::collections::HashMap;
 
@@ -27,7 +28,7 @@ enum Entry {
 impl<T: LayoutTree> LayoutJob<T> {
     /// Paint in returned order. Coordinates are relative to the accepted root.
     /// Mark a document element as isolated. A subtree root can itself
-    /// participate in its enclosing stacking context.
+    /// participate in its enclosing stacking context. Public for tests.
     pub fn paint_order(
         &self,
         paint: impl FnMut(NodeKey) -> PaintStyle,
@@ -40,6 +41,7 @@ impl<T: LayoutTree> LayoutJob<T> {
         mut read: impl FnMut(FragmentId) -> std::rc::Rc<Fragment>,
         mut paint: impl FnMut(NodeKey) -> PaintStyle,
     ) -> Result<Vec<PaintFragment>, LayoutRefusal> {
+        finished!(self, "paint_order", "batch of writes", "layout");
         let root = self
             .accepted_root()
             .ok_or(LayoutRefusal::UnsupportedSpace)?;

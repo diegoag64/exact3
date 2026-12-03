@@ -97,7 +97,13 @@ fn lines_of_several_chunks_are_published_as_one_list() {
     assert!(lines
         .windows(2)
         .all(|pair| pair[0].origin.y < pair[1].origin.y));
-    assert_eq!(*lines, *arena.lines(arena.intern_lines(lines.to_vec())));
+    let mut lookup = LineIntern::of(lines.to_vec());
+    let again = loop {
+        if let Some(id) = arena.poll_lines(&mut lookup, &mut Budget::new(u32::MAX)) {
+            break id;
+        }
+    };
+    assert_eq!(*lines, *arena.lines(again));
 }
 
 /// The drop of a job hands its storage to its release owner, whoever runs it: the
@@ -194,6 +200,8 @@ fn list_transaction_end() {
         let (data, root, solver) = build(Tree::List);
         let owner = LayoutReleases::default();
         let mut job = owner.job(1, 1, data, solvers());
+        job.start(root, space(390), solver).unwrap();
+        settle(&mut job, None);
         job.begin_txn();
         // Set a geometry-affecting field on every box. This exercises the undo
         // log even when the boxes' other computed values stay the same.
@@ -204,8 +212,6 @@ fn list_transaction_end() {
             style.padding[0] = LengthValue::Px(7.);
             job.txn_set_style(node, style);
         }
-        job.start(root, space(390), solver).unwrap();
-        settle(&mut job, None);
         let ending = if rollback { "rollback" } else { "commit" };
         let mut peak = 0;
         loop {

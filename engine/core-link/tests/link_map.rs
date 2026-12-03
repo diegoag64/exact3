@@ -346,7 +346,7 @@ const FAMILIES: &[Family] = &[
         path: &["exact_layout"],
         named: &[],
         users: ALL,
-        bound: Some(218_824),
+        bound: Some(221_963),
     },
     Family {
         path: &["exact_layout_block"],
@@ -509,8 +509,8 @@ const FAMILIES: &[Family] = &[
 
 /// A product's own bound on a family: its reading on Linux, with no margin, so that
 /// one more function of the family in that product is refused. Sixteen products hold
-/// the same solvers' interface, 201,941 B; the flex product holds 16,883 B beside it,
-/// what its resumed column saves and rebuilds, and the grid product 3,972 B, its
+/// the same solvers' interface, 205,080 B; the flex product holds 16,883 B beside it,
+/// what its resumed column saves and rebuilds, and the grid product 3,964 B, its
 /// solver's instances. In every product's figure is what two rules cost:
 ///
 /// - the interner keyed by the hash a value is offered under (LLP 1186). A
@@ -528,24 +528,24 @@ const FAMILIES: &[Family] = &[
 ///   lists rebuilt from them they are what the flex product holds over the others,
 ///   and no other product holds them.
 const OWN: &[(&[&str], &str, u64)] = &[
-    (&["exact_layout"], "state", 201_941),
-    (&["exact_layout"], "calls", 201_941),
-    (&["exact_layout"], "style", 201_941),
-    (&["exact_layout"], "colour", 201_941),
-    (&["exact_layout"], "scroll", 201_941),
-    (&["exact_layout"], "link", 201_941),
-    (&["exact_layout"], "flex", 218_824),
-    (&["exact_layout"], "field", 201_941),
-    (&["exact_layout"], "source", 201_941),
-    (&["exact_layout"], "fetch", 201_941),
-    (&["exact_layout"], "branch", 201_941),
-    (&["exact_layout"], "keyed", 201_941),
-    (&["exact_layout"], "grid", 205_913),
-    (&["exact_layout"], "send", 201_941),
-    (&["exact_layout"], "queued", 201_941),
-    (&["exact_layout"], "textgrid", 201_941),
-    (&["exact_layout"], "carried", 201_941),
-    (&["exact_layout"], "unread", 201_941),
+    (&["exact_layout"], "state", 205_080),
+    (&["exact_layout"], "calls", 205_080),
+    (&["exact_layout"], "style", 205_080),
+    (&["exact_layout"], "colour", 205_080),
+    (&["exact_layout"], "scroll", 205_080),
+    (&["exact_layout"], "link", 205_080),
+    (&["exact_layout"], "flex", 221_963),
+    (&["exact_layout"], "field", 205_080),
+    (&["exact_layout"], "source", 205_080),
+    (&["exact_layout"], "fetch", 205_080),
+    (&["exact_layout"], "branch", 205_080),
+    (&["exact_layout"], "keyed", 205_080),
+    (&["exact_layout"], "grid", 209_044),
+    (&["exact_layout"], "send", 205_080),
+    (&["exact_layout"], "queued", 205_080),
+    (&["exact_layout"], "textgrid", 205_080),
+    (&["exact_layout"], "carried", 205_080),
+    (&["exact_layout"], "unread", 205_080),
     (&["exact_core_plan", "paint", "prepare"], "style", 9_358),
     (&["exact_core_plan", "paint", "prepare"], "colour", 9_358),
     (&["exact_core_plan", "regions"], "branch", 788),
@@ -818,7 +818,7 @@ fn the_state_product_with_an_unused_layout_function_is_refused() {
     let bytes = map.family(&["exact_layout"]);
     assert_eq!(
         refused[0],
-        format!("state holds {bytes} B of exact_layout, over its bound 201941 B")
+        format!("state holds {bytes} B of exact_layout, over its bound 205080 B")
     );
     let interface = FAMILIES.iter().find(|f| f.path == ["exact_layout"]);
     let shared = interface.and_then(|f| f.bound).unwrap();
@@ -882,9 +882,9 @@ fn a_family_over_its_bound_is_refused() {
     };
     for (product, path, bytes) in [
         ("style", "exact_core_layout", 88_866),
-        ("style", "exact_layout", 201_941),
-        ("flex", "exact_layout", 218_824),
-        ("grid", "exact_layout", 205_913),
+        ("style", "exact_layout", 205_080),
+        ("flex", "exact_layout", 221_963),
+        ("grid", "exact_layout", 209_044),
         ("flex", "exact_layout_flex", 67_183),
         ("style", "exact_layout_block", 48_796),
         ("source", "exact_core_data", 112_000),

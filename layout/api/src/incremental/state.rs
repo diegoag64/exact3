@@ -15,6 +15,7 @@ impl LayoutJob {
     /// never issued again), the solvers' registry, fixed when the job is made, and the
     /// answer caches, whose entries of a rolled-back turn stay under an epoch no later
     /// question carries; their references are counted among the owners.
+    /// Public for tests.
     pub fn state_text(&self) -> String {
         let LayoutJob {
             tree,

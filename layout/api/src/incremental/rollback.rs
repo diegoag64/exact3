@@ -1,19 +1,15 @@
 //! Completing a turn a bounded group of undo records or release edges at a time.
-use super::{TxnEnd, TxnUndo};
+use super::{finished, TxnEnd, TxnUndo};
 use crate::*;
 
 impl LayoutJob {
     /// Each unit discards up to 32 records. Poll until the committed turn is closed.
     #[must_use]
     pub fn commit_txn(&mut self, budget: &mut Budget) -> bool {
+        finished!(self, "commit_txn", "turn", "commit");
         if !self.state.txn.active {
             return true;
         }
-        assert!(
-            !self.state.txn.validating,
-            "abandoned revalidation requires rollback"
-        );
-        assert!(matches!(self.state.txn.ending, None | Some(TxnEnd::Commit)));
         self.state.txn.ending = Some(TxnEnd::Commit);
         while budget.charge(1) {
             for _ in 0..32 {
@@ -21,13 +17,19 @@ impl LayoutJob {
                 if self.retire_one(true) {
                     continue;
                 }
-                if let Some(key) = self.state.txn.removed_on_commit.pop() {
+                if let Some(&key) = self.state.txn.removed_on_commit.last() {
+                    // A removed boundary is taken off the boxes above it first, 64 a
+                    // record.
+                    if !self.uncount_chain(key) {
+                        continue;
+                    }
+                    self.state.txn.removed_on_commit.pop();
                     self.state.caches.remove(&key);
                     if let Some((s, _, f)) = self.state.accepted_roots.remove(&key) {
                         self.state.arena.release_space(s);
                         self.state.arena.release(f);
                     }
-                    self.set_patched(key, None);
+                    self.forget_patched(key);
                 } else if let Some(item) = self.state.txn.undo.pop() {
                     item.release(&self.state.arena);
                 } else if self.state.txn.dirty.pop().is_some() {
@@ -59,15 +61,17 @@ impl LayoutJob {
     /// A suspended rollback resumes at its next undo record. Epochs remain monotone.
     #[must_use]
     pub fn rollback_txn(&mut self, budget: &mut Budget) -> Option<usize> {
+        finished!(self, "rollback_txn", "turn", "revalidation", "rollback");
         if !self.state.txn.active {
             return Some(0);
         }
         let replayed = match self.state.txn.ending {
             Some(TxnEnd::Rollback(count)) => count,
-            Some(TxnEnd::Commit) => panic!("commit in progress"),
-            None => {
+            _ => {
                 self.cancel();
                 self.state.txn.retired.clear();
+                // What an abandoned revalidation kept goes with the turn's releases.
+                self.retire_isolated();
                 let count = self.state.txn.undo.len();
                 self.state.txn.ending = Some(TxnEnd::Rollback(count));
                 count
@@ -80,6 +84,10 @@ impl LayoutJob {
                     if self.tree.restore_children(removed) {
                         continue;
                     }
+                }
+                // A held boundary is put back on the boxes above it 64 a record.
+                if !self.restore_patched() {
+                    continue;
                 }
                 if let Some(item) = self.state.txn.undo.pop() {
                     self.undo_record(item);
@@ -99,6 +107,43 @@ impl LayoutJob {
             }
         }
         None
+    }
+
+    /// One part of putting back the held boundary the record at the top of the log
+    /// saved, 64 boxes of a chain at most; whether the record is spent, as every
+    /// record of another kind is. The boundary is first taken off the boxes it is
+    /// counted on now, then given the fragment it held, and then counted on the boxes
+    /// it was counted on, in their order: at every return its entry's chain is the
+    /// boxes it is counted on, as a revalidation's walk leaves it, so a rollback
+    /// polled a unit at a time puts back what one polled whole does.
+    fn restore_patched(&mut self) -> bool {
+        let key = match self.state.txn.undo.last_mut() {
+            Some(TxnUndo::PatchedLive { key, .. }) => *key,
+            Some(TxnUndo::PatchedChain { key, chain }) => {
+                let live = self.state.patched_live.get_mut(key);
+                let live = &mut live.expect("the entry its fragment was given to").1;
+                for &above in chain[live.len()..].iter().take(super::LEVELS) {
+                    *self.state.patched_above.get_or_insert_with(above, || 0) += 1;
+                    live.push(above);
+                }
+                return live.len() == chain.len();
+            }
+            _ => return true,
+        };
+        if !self.uncount_chain(key) {
+            return false;
+        }
+        self.forget_patched(key);
+        let Some(TxnUndo::PatchedLive { old, .. }) = self.state.txn.undo.last_mut() else {
+            unreachable!("read above")
+        };
+        let Some((fragment, chain)) = old.take() else {
+            return true;
+        };
+        let live = (fragment, Vec::with_capacity(chain.len()));
+        self.state.patched_live.insert(key, live);
+        *self.state.txn.undo.last_mut().unwrap() = TxnUndo::PatchedChain { key, chain };
+        false
     }
 
     fn undo_record(&mut self, item: TxnUndo) {
@@ -218,7 +263,8 @@ impl LayoutJob {
                     }
                 }
             },
-            TxnUndo::PatchedLive { key, old } => self.set_patched(key, old),
+            // Put back a part at a time before it is taken off the log.
+            TxnUndo::PatchedLive { .. } | TxnUndo::PatchedChain { .. } => {}
             TxnUndo::AcceptedLegacy(old) => {
                 if let Some(cur) = self.state.accepted.take() {
                     self.state.arena.release(cur);
