@@ -6,7 +6,7 @@ How work lands here, and where to look.
 
 ## Read
 
-1. [`rules/RULES.md`](rules/RULES.md). It binds; this file does not.
+1. [`rules/RULES.md`](rules/RULES.md) and [`rules/DEFERRED.md`](rules/DEFERRED.md). They bind; this file does not.
 2. The `AGENTS.md` nearest the files you change. Each is scoped to its directory and budgeted. Read only those on your path.
 3. The design that governs your paths. [`llp/0000-exact3.explainer.md`](llp/0000-exact3.explainer.md) maps the LLPs by number. From M0, `exact governs <path>` lists the properties, decisions and checks that govern a path.
 
