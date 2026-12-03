@@ -29,6 +29,7 @@ budget_ms = 1400
 measured_ms = 666
 # Processor readings_ms = [666, 344, 422, 360, 385]
 package = "exact-web"
+paths = ["kernel/src/bars.rs", "tools/browser/launch.mjs"]
 warm_wall_seconds = 8.199
 warm_check = "cargo test -p exact-web --no-fail-fast"
 warm_exit_status = 0

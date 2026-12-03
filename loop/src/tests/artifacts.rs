@@ -26,6 +26,7 @@ fn undeclared_builds_run_with_private_ownership_and_keep_their_verdict() {
             "fallback must retain the command's verdict: {row:?}"
         );
         assert_eq!(row.execution, "undeclared");
+        #[cfg(debug_assertions)]
         assert!(row.dispatch_work.undeclared_builds > 0);
     }
 }
@@ -63,8 +64,11 @@ paths = ["leaf"]
     assert_eq!(row.status, "passed", "{row:?}");
 
     assert_eq!(row.execution, "undeclared");
-    assert_eq!(row.dispatch_work.undeclared_builds, 1);
-    assert_eq!(row.dispatch_work.shared_builds, 0);
+    #[cfg(debug_assertions)]
+    {
+        assert_eq!(row.dispatch_work.undeclared_builds, 1);
+        assert_eq!(row.dispatch_work.shared_builds, 0);
+    }
 }
 
 #[test]
@@ -124,6 +128,7 @@ exclusive = ["build-directory"]
     }
 }
 
+#[cfg(debug_assertions)]
 fn bounded(record: &hourly::Record) -> bool {
     let n = record.commands.len() as u64;
     record.dispatch_work.build_requests <= 2 * n
@@ -185,6 +190,7 @@ fn dispatcher_law(tools: bool, published: bool, size: u64) {
     repo.command(&["cargo", "fmt", "--all"]);
     repo.commit();
     let record = run_artifact_fixture(&repo);
+    #[cfg(debug_assertions)]
     println!(
         "dispatcher helpers={tools} published={published} N={} retained={size} {:?} wall={:.6}",
         record.commands.len(),
@@ -192,9 +198,12 @@ fn dispatcher_law(tools: bool, published: bool, size: u64) {
         record.makespan_seconds
     );
     assert!(record.passed, "{record:?}");
+    #[cfg(debug_assertions)]
     assert!(bounded(&record));
+    #[cfg(debug_assertions)]
     assert_eq!(record.dispatch_work.artifact_runs, size + 2 + u64::from(published));
     for row in record.commands.iter().filter(|c| c.command.contains("case_")) {
+        #[cfg(debug_assertions)]
         assert_eq!(row.test_cases, 1, "{row:?}");
         if published {
             assert_eq!(row.shared_resources, ["cache:generated"]);
@@ -222,13 +231,15 @@ fn dispatcher_law(tools: bool, published: bool, size: u64) {
     let seed_start = std::time::Instant::now();
     let seeded = visits(true);
     println!("excess admission seed: {seeded} visits, {:?}", seed_start.elapsed());
-    let mut excess = record;
-
-    excess.dispatch_work.scheduler_visits = seeded;
-    assert!(!bounded(&excess), "excess admission scans seed");
-    excess.dispatch_work.scheduler_visits = 0;
-    excess.dispatch_work.artifact_write_overlaps = 1;
-    assert!(!bounded(&excess), "relink a running reader seed");
+    #[cfg(debug_assertions)]
+    {
+        let mut excess = record;
+        excess.dispatch_work.scheduler_visits = seeded;
+        assert!(!bounded(&excess), "excess admission scans seed");
+        excess.dispatch_work.scheduler_visits = 0;
+        excess.dispatch_work.artifact_write_overlaps = 1;
+        assert!(!bounded(&excess), "relink a running reader seed");
+    }
 }
 
 #[test]
@@ -416,6 +427,7 @@ fn main() {
     assert_eq!(rows.len(), 2, "{record:?}");
     for row in rows {
         assert_eq!(row.status, "passed", "{row:?}");
+        #[cfg(debug_assertions)]
         assert_eq!(row.test_cases, 1);
     }
     repo.write_units(
@@ -506,10 +518,12 @@ fn binary_and_integration_only_packages_keep_their_test_verdict() {
     let row = run();
     assert_eq!(row.status, "passed", "{row:?}");
     assert_eq!(row.execution, "artifacts");
+    #[cfg(debug_assertions)]
     assert_eq!(row.test_cases, 1);
     repo.write("leaf/tests/only.rs", "#[test] fn integration() { assert_eq!(2 + 2, 5); }\n");
     let seeded = run();
     assert_eq!(seeded.status, "failed");
+    #[cfg(debug_assertions)]
     assert_eq!(seeded.test_cases, 1);
     assert!(seeded.log_tail.unwrap().contains("integration"));
 }
@@ -527,6 +541,7 @@ fn build_preparation_precedes_artifact_execution_and_keeps_failures() {
     let row = clean.commands.iter().find(|c| c.command.contains("--lib prepared")).unwrap();
     assert_eq!(row.status, "passed", "{row:?}");
     assert_eq!(row.execution, "artifacts");
+    #[cfg(debug_assertions)]
     assert_eq!(row.test_cases, 1);
     std::fs::remove_file(repo.directory.path().join("target/build-prepared")).unwrap();
     repo.write_units(&table.replace("build-directory", "fixture-catalogue"));
@@ -538,9 +553,14 @@ fn build_preparation_precedes_artifact_execution_and_keeps_failures() {
         early.build_preparation.as_deref(),
         Some("cargo build --offline -p leaf && touch target/build-prepared")
     );
-    assert_eq!(early.test_cases, 1);
-    assert!(independent.dispatch_work.source_inventories <= 4 * independent.commands.len() as u64);
-    assert!(independent.dispatch_work.build_requests <= 2 * independent.commands.len() as u64);
+    #[cfg(debug_assertions)]
+    {
+        assert_eq!(early.test_cases, 1);
+        assert!(
+            independent.dispatch_work.source_inventories <= 4 * independent.commands.len() as u64
+        );
+        assert!(independent.dispatch_work.build_requests <= 2 * independent.commands.len() as u64);
+    }
     std::fs::remove_file(repo.directory.path().join("target/build-prepared")).unwrap();
     repo.write_units(
         &table.lines().filter(|l| !l.starts_with("build_prepare")).collect::<Vec<_>>().join("\n"),
@@ -599,6 +619,7 @@ fn dynamic_library_products_keep_shared_directory_ownership() {
     let row = run();
     assert_eq!(row.status, "passed", "{row:?}");
     assert_eq!(row.execution, "artifacts");
+    #[cfg(debug_assertions)]
     assert_eq!(row.test_cases, 1);
     assert!(
         row.shared_resources.iter().any(|r| r == "build-directory"),
@@ -607,6 +628,7 @@ fn dynamic_library_products_keep_shared_directory_ownership() {
     repo.write("leaf/Cargo.toml", &manifest.replace("'rlib','dylib'", "'rlib'"));
     let row = run();
     assert_eq!(row.status, "passed", "{row:?}");
+    #[cfg(debug_assertions)]
     assert_eq!(row.test_cases, 1);
     assert!(
         row.shared_resources.iter().any(|r| r == "build-directory"),

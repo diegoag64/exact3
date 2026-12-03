@@ -8,6 +8,6 @@ gate = true
 
 package = "exact-loop"
 
-paths = ["loop"]
+paths = ["loop", "owners.toml"]
 
 reason = "Preparation, requirements, interruption and the awaited diagnostic fixtures block. The complete suite runs hourly."

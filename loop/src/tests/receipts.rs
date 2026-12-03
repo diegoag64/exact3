@@ -124,20 +124,21 @@ fn dependencies_invalidate_only_when_the_unit_blocks_on_them() {
         let repo = fixture(block);
         all(&repo);
         repo.write("data/leaf.txt", "changed declared dependency input\n");
-        assert_eq!(reuse(&all(&repo)), [false, !block]);
+        assert_eq!(reuse(&all(&repo)), [false, true]);
         let selected = repo.gate();
         assert!(selected.passed, "{selected:?}");
-        assert_eq!(selected.passed_units.len(), if block { 2 } else { 1 });
+        assert_eq!(selected.passed_units.len(), 1);
+        repo.write("leaf/edit.txt", "changed dependency directory\n");
         if !block {
             // A package-directory change lists the nonblocking dependent hourly.
-            repo.write("leaf/edit.txt", "changed dependency directory\n");
             let selected = repo.gate();
             assert_eq!(selected.passed_units.len(), 1, "{selected:?}");
             assert!(selected.hourly.iter().any(|u| u.command.contains("app/src")));
             assert_eq!(reuse(&all(&repo)), [true, true]);
         } else {
-            repo.write("leaf/edit.txt", "changed dependency directory\n");
-            assert_eq!(reuse(&all(&repo)), [false, false]);
+            let selected = repo.gate();
+            assert!(selected.passed, "{selected:?}");
+            assert_eq!(reuse(&selected), [false, false]);
         }
     }
 }
@@ -325,19 +326,17 @@ fn a_shared_command_runs_once_and_receipts_cover_each_units_inputs() {
 }
 
 #[test]
-fn a_copy_source_and_a_packages_shared_declarations_are_inputs() {
+fn a_copy_source_and_each_readers_declarations_are_inputs() {
     let repo = fixture(false);
-    repo.write(
-        "copied/leaf.toml",
-        "[[copy]]\ncheck = 'test -s data/leaf.txt'\ngate = true\nbudget_ms = 1000\npackage = 'leaf'\n",
-    );
+    let copy = "[[copy]]\ncheck = 'test -s data/leaf.txt'\ngate = true\nbudget_ms = 1000\npackage = 'leaf'\npaths = ['data/leaf.txt']\n";
+    repo.write("copied/leaf.toml", copy);
     repo.commit();
     all(&repo);
-    repo.write("data/leaf.txt", "changed input declared by another unit\n");
+    repo.write("data/leaf.txt", "changed input declared by both readers\n");
     let changed = all(&repo);
     assert_eq!(changed.cost.units_run, 2, "{changed:?}");
     assert_eq!(changed.cost.units_reused, 1, "{changed:?}");
-    repo.write("copied/leaf.toml", "# source changed\n[[copy]]\ncheck = 'test -s data/leaf.txt'\ngate = true\nbudget_ms = 1000\npackage = 'leaf'\n");
+    repo.write("copied/leaf.toml", &format!("# source changed\n{copy}"));
     let changed = all(&repo);
     // Comments do not change the row the command reads.
     assert_eq!(changed.cost.units_run, 0, "{changed:?}");

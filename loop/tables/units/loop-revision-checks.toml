@@ -8,6 +8,6 @@ gate = true
 
 package = "exact-loop"
 
-paths = ["loop"]
+paths = ["loop", "owners.toml"]
 
 reason = "Privacy, formatting, generator, timing and trace refusal fixtures block. The complete suite runs hourly."

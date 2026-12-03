@@ -38,13 +38,21 @@ impl<'a> Walk<'a> {
         if super::file_unit(path).is_some() {
             return unit.reads_unit_file(path);
         }
+        if crate::hourly::timings::is_data(path) {
+            return unit.paths.iter().any(|input| input == path);
+        }
         let mut packages: BTreeSet<_> = unit.package.as_deref().into_iter().collect();
         if let Some(name) = unit.package.as_deref().filter(|_| unit.block_on_dependency_change) {
             packages.extend(self.dependencies(name));
         }
         unit.paths
             .iter()
-            .chain(packages.iter().flat_map(|p| self.0.inputs.get(*p).into_iter().flatten()))
+            .chain(
+                packages
+                    .iter()
+                    .filter(|_| !unit.gate())
+                    .flat_map(|p| self.0.inputs.get(*p).into_iter().flatten()),
+            )
             .any(|prefix| {
                 self.0.work.path_checks(1);
                 if prefix == "." {
@@ -58,7 +66,8 @@ impl<'a> Walk<'a> {
     }
 
     fn declared(&self, path: &str) -> bool {
-        partial(path)
+        crate::hourly::timings::is_data(path)
+            || partial(path)
             || super::file_unit(path).is_some()
             || matches!(path, "pieces.toml" | "owners.toml")
             || self
@@ -89,7 +98,11 @@ impl<'a> Walk<'a> {
                     format!("{path} is in no unit's paths and is not prose; declare its reader")
                 })
             });
-        let owners: Vec<_> = paths.iter().filter_map(|path| self.owner(path)).collect();
+        let owners: Vec<_> = paths
+            .iter()
+            .filter(|path| !crate::hourly::timings::is_data(path))
+            .filter_map(|path| self.owner(path))
+            .collect();
         let mut selection = Selection { gate: Vec::new(), hourly: Vec::new(), widened };
         for (i, unit) in self.0.units.iter().enumerate() {
             let hit = paths.iter().any(|p| match controls.and_then(|m| m.get(p)) {
@@ -211,13 +224,18 @@ impl<'a> Walk<'a> {
         let margin = self.0.selection_margin_ms;
         for (selected, path) in rows {
             let (mut own, mut common) = (0, selected);
-            if let Some(e) = self.0.exception.as_ref().filter(|_| path == "loop") {
+            if let Some(e) = self
+                .0
+                .exception
+                .as_ref()
+                .filter(|_| path == "loop" || crate::hourly::timings::is_data(&path))
+            {
                 let (local, wide): (Vec<_>, Vec<_>) =
                     common.into_iter().partition(|i| !everywhere.contains(i));
                 common = wide;
                 own = self.price(&local);
                 if own > e.bound_ms() {
-                    errors.push(e.exceeded(own));
+                    errors.push(e.exceeded(&path, own));
                 }
             }
             let sum = self.price(&common);

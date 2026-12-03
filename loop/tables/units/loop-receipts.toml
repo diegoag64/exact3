@@ -7,6 +7,6 @@ gate = true
 
 package = "exact-loop"
 
-paths = ["loop"]
+paths = ["loop", "owners.toml"]
 
 reason = "Receipt reuse and refusal block changes to the loop; the hourly no-receipt audit is separate."

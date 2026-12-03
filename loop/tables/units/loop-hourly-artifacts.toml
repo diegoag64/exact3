@@ -8,6 +8,6 @@ gate = true
 
 package = "exact-loop"
 
-paths = ["loop"]
+paths = ["loop", "owners.toml"]
 
 reason = "A single dispatch case, the undeclared build refusal and calibrated processor policy block. The complete suite runs hourly."

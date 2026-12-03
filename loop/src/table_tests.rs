@@ -157,7 +157,7 @@ mod budget_work {
             );
             assert!(errors.is_empty(), "{errors:?}");
             assert_eq!(budget.count as u64, size + 3);
-            assert_eq!(budget.median_ms, size as f64);
+            assert_eq!(budget.median_ms, 1.0);
             let observed = within(size, &counts).expect("shared package exceeds the linear bound");
             if let Some((previous_size, last, last_increment)) = previous {
                 let increment = observed - last;
@@ -802,20 +802,31 @@ fn loop_budget_message_and_legacy_walk_include_growth_before_headroom() {
         crate::units::EXCEPTION,
         "name='fixture'\nmeasured_ms=32000\ngrow=[[3000,'added check']]\nheadroom_percent=10\nreason='fixture'\n",
     );
-    let row = |ms| {
-        format!("check = 'true'\ngate=true\npaths=['loop']\nmeasured_ms={ms}\nbudget_ms=50000\n")
-    };
-    let report = |ms| {
-        repo.write("loop/tables/units/loop-check.toml", &row(ms));
+    let record = crate::hourly::timings::RECORD_PATHS.0[1];
+    repo.write(record, "");
+    let report = |ms, paths| {
+        repo.write(
+            "loop/tables/units/loop-check.toml",
+            &format!(
+                "check = 'true'\ngate=true\npaths={paths}\nmeasured_ms={ms}\nbudget_ms=50000\n"
+            ),
+        );
         let units = Units::load(repo.directory.path(), None).unwrap();
         let result = units.budget_report().1;
         assert_eq!(result, super::legacy::Walk(&units).report().1);
         result
     };
-    assert!(report(38000).is_empty());
-    assert!(report(39000)
-        .iter()
-        .any(|e| e.contains("bound 38500 ms (35000 ms including growth + 10%)")));
+    let directory = report(39000, "['loop']");
+    assert_eq!(directory.len(), 1, "{directory:?}");
+    assert!(directory[0].starts_with("loop: "), "{directory:?}");
+    let named = format!("['loop', '{record}']");
+    assert!(report(38000, &named).is_empty());
+    let over = report(39000, &named);
+    for path in ["loop: ", &format!("{record}: ")] {
+        assert!(over.iter().any(|e| {
+            e.starts_with(path) && e.contains("bound 38500 ms (35000 ms including growth + 10%)")
+        }));
+    }
 }
 
 #[test]
@@ -856,3 +867,6 @@ fn blocking_unit_file_discovery_refuses_ambiguous_identities() {
     }
     assert!(missed.is_empty(), "{missed:?}");
 }
+
+#[path = "units/reader_tests.rs"]
+mod reader_tests;

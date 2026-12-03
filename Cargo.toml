@@ -91,6 +91,7 @@ members = [
     "loader",
     "logic/abi",
     "loop",
+    "piece-table",
     "markdown",
     "markdown/editor",
     "model",

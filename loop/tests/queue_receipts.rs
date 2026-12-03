@@ -1035,8 +1035,8 @@ fn a_changed_path_without_a_history_match_is_reported() {
 }
 
 #[test]
-fn an_hourly_ignored_input_keys_only_a_blocking_row_that_inherits_it() {
-    for shared in [false, true] {
+fn an_hourly_ignored_input_keys_only_a_blocking_row_that_declares_it() {
+    for (shared, declared) in [(false, false), (true, false), (true, true)] {
         let fixture = LandingFixture::new();
         fixture.write(".gitignore", "target/\ndata/trial/generated.txt\n");
         fixture.write("data/trial/source.txt", "source\n");
@@ -1046,6 +1046,9 @@ fn an_hourly_ignored_input_keys_only_a_blocking_row_that_inherits_it() {
             "loop/tables/units/trial.toml",
             &format!("check = 'true'\ngate = false\npaths = ['data/trial']\n{package}"),
         );
+        if declared {
+            fixture.write(APP_UNIT, &format!("{APP_ROW}paths = ['data/trial']\n"));
+        }
         fixture.base_at_tip();
         fixture.write("app/src/lib.rs", "pub fn value() -> u8 { 2 }\n");
         fixture.commit(fixture.root());
@@ -1057,7 +1060,7 @@ fn an_hourly_ignored_input_keys_only_a_blocking_row_that_inherits_it() {
         fixture.write("data/trial/generated.txt", "revised preparation\n");
         let reread = fixture.qualify();
         assert_eq!(reread["tree"], committed, "{reread}");
-        assert_eq!(reread["cost"]["units_run"], usize::from(shared), "{reread}");
-        assert_eq!(reread["cost"]["units_reused"], usize::from(!shared), "{reread}");
+        assert_eq!(reread["cost"]["units_run"], usize::from(declared), "{reread}");
+        assert_eq!(reread["cost"]["units_reused"], usize::from(!declared), "{reread}");
     }
 }

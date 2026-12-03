@@ -41,7 +41,12 @@ impl<'a> Prefix<'a> {
         }) {
             paths.names.push(name);
             if let Some(owner) = owner {
-                paths.owners.entry(owner).or_default().push(start..start + 1);
+                let spans = paths.owners.entry(owner).or_default();
+                if let Some(span) = spans.last_mut().filter(|span| span.end == start) {
+                    span.end += 1;
+                } else {
+                    spans.push(start..start + 1);
+                }
             }
         }
         for child in self.children.values() {
@@ -129,36 +134,6 @@ impl<'a> Active<'a> {
 }
 
 impl Units {
-    fn package_spans(
-        &self,
-        package: &str,
-        paths: &Paths<'_>,
-        all: &Range<usize>,
-    ) -> Vec<Range<usize>> {
-        let mut spans = paths.owners.get(package).cloned().unwrap_or_default();
-        for path in self.inputs.get(package).into_iter().flatten() {
-            count_selection!(self.work.path_checks(1));
-            if path == "." {
-                return vec![all.clone()];
-            }
-            spans.push(paths.prefixes[path.as_str()].clone());
-        }
-        spans.sort_unstable_by(|a, b| {
-            count_selection!(self.work.steps(1));
-            a.start.cmp(&b.start)
-        });
-        let mut joined: Vec<Range<usize>> = Vec::new();
-        for span in spans.into_iter().filter(|span| !span.is_empty()) {
-            count_selection!(self.work.steps(1));
-            if let Some(last) = joined.last_mut().filter(|last| span.start <= last.end) {
-                last.end = last.end.max(span.end);
-            } else {
-                joined.push(span);
-            }
-        }
-        joined
-    }
-
     fn path_cases(&self) -> Cases<'_> {
         count_selection!(self.work.projection_builds(1));
         let mut prefixes = Prefix::default();
@@ -166,34 +141,46 @@ impl Units {
             count_selection!(self.work.path_checks(package.directory.split('/').count() as u64));
             prefixes.at(&package.directory).owner = Some(name);
         }
+        let mut named = BTreeSet::new();
         for unit in &self.units {
             for path in unit.paths.iter().filter(|p| p.as_str() != ".") {
                 count_selection!(self.work.path_checks(path.split('/').count() as u64));
-                prefixes.at(path).declared = true;
+                if crate::hourly::timings::is_data(path) {
+                    named.insert(path.as_str());
+                } else {
+                    prefixes.at(path).declared = true;
+                }
             }
         }
         let mut paths = Paths::default();
         prefixes.ranges(self, None, false, &mut paths);
         let all = 0..paths.names.len();
-        let mut cases = Cases { names: Vec::new(), events: vec![Vec::new(); all.end + 1] };
-        let mut package_spans = HashMap::new();
+        // Keep named files outside the ranges for directories and package ownership.
+        for path in named {
+            let at = paths.names.len();
+            paths.prefixes.insert(path, at..at + 1);
+            paths.names.push(path);
+        }
+        let mut cases =
+            Cases { names: Vec::new(), events: vec![Vec::new(); paths.names.len() + 1] };
         for (i, unit) in self.units.iter().enumerate().filter(|(_, u)| u.gate()) {
             count_selection!(self.work.steps(1));
-            if unit.package.is_none() {
-                for path in &unit.paths {
-                    count_selection!(self.work.path_checks(1));
-                    if path == "." {
-                        cases.add(&all, i);
-                        break;
+            let workspace = unit.paths.iter().any(|path| path == ".");
+            for path in &unit.paths {
+                count_selection!(self.work.path_checks(1));
+                match path.as_str() {
+                    "." => cases.add(&all, i),
+                    path if !workspace || crate::hourly::timings::is_data(path) => {
+                        cases.add(&paths.prefixes[path], i);
                     }
-                    cases.add(&paths.prefixes[path.as_str()], i);
+                    _ => {}
                 }
             }
+            if workspace {
+                continue;
+            }
             for package in self.selection_packages(unit) {
-                let spans = package_spans
-                    .entry(package)
-                    .or_insert_with(|| self.package_spans(package, &paths, &all));
-                for span in spans {
+                for span in paths.owners.get(package).into_iter().flatten() {
                     count_selection!(self.work.steps(1));
                     cases.add(span, i);
                 }
@@ -273,7 +260,7 @@ impl Units {
         let count = paths.names.len();
         let mut cases = Vec::new();
         let mut path_errors = Vec::new();
-        let mut loop_rows = None;
+        let mut loop_cases = Vec::new();
         let mut record = |path: &str,
                           sum: u64,
                           own_ms: u64,
@@ -296,25 +283,26 @@ impl Units {
                 count_selection!(self.work.steps(active.rows.len() as u64));
                 rows.push((path.into(), active.sum, active.rows.keys().copied().collect()));
             }
-            if path == "loop" && self.exception.is_some() {
+            if self.exception.is_some() && (path == "loop" || crate::hourly::timings::is_data(path))
+            {
                 count_selection!(self.work.steps(active.rows.len() as u64));
-                loop_rows = Some(active.rows.keys().copied().collect::<Vec<_>>());
+                loop_cases.push((path, active.rows.keys().copied().collect::<Vec<_>>()));
             } else {
                 record(path, active.sum, 0, &mut active.rows.keys().copied());
             }
         }
         let everywhere = |i: usize| count != 0 && active.coverage[i] == count;
-        let mut loop_error = None;
-        if let Some(selected) = loop_rows {
+        let mut loop_errors = Vec::new();
+        for (path, selected) in loop_cases {
             count_selection!(self.work.steps(selected.len() as u64));
             let (every, own): (Vec<_>, Vec<_>) = selected.into_iter().partition(|&i| everywhere(i));
             let own_ms = self.budget_sum(&own);
             let e = self.exception.as_ref().unwrap();
             if own_ms > e.bound_ms() {
-                loop_error = Some(e.exceeded(own_ms));
+                loop_errors.push((path.to_string(), e.exceeded(path, own_ms)));
             }
             let sum = self.budget_sum(&every);
-            record("loop", sum, own_ms, &mut every.into_iter());
+            record(path, sum, own_ms, &mut every.into_iter());
         }
         for (i, u) in self.units.iter().enumerate() {
             count_selection!(self.work.steps(1));
@@ -322,9 +310,7 @@ impl Units {
                 errors.push(format!("{} {:?}: every path selects it and it measures {ms} ms, over {EVERY_PATH_MS} ms; declare it gate = false and its blocking subset as its own row", u.id, u.check));
             }
         }
-        if let Some(error) = loop_error {
-            path_errors.insert(0, ("loop".into(), error));
-        }
+        path_errors.splice(0..0, loop_errors);
         path_errors.sort_by(|a, b| a.0.cmp(&b.0));
         errors.extend(path_errors.into_iter().map(|(_, error)| error));
         self.copy_costs(|name, sum| {

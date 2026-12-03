@@ -197,3 +197,22 @@ fn deps_files_rechecks_count_and_absence_under_cargo_build_lock() {
         });
     }
 }
+
+#[allow(dead_code)]
+#[path = "../../build.rs"]
+mod build_script;
+
+#[test]
+fn the_implementation_key_tracks_compiled_inputs() {
+    let repo = Repo::new();
+    repo.write("loop/Cargo.toml", "[package]\nname = 'gate-fixture'\n");
+    repo.write("loop/build.rs", "");
+    repo.write("loop/src/lib.rs", "pub fn gate() {}\n");
+    repo.write("loop/tables/units/test.toml", "# Test declaration.\n");
+    let root = repo.directory.path().join("loop");
+    let key = build_script::implementation_key(&root);
+    repo.write("loop/tables/units/test.toml", "# Edited test declaration.\n");
+    assert_eq!(build_script::implementation_key(&root), key, "table edit changed the key");
+    repo.write("loop/src/lib.rs", "pub fn gate() { panic!() }\n");
+    assert_ne!(build_script::implementation_key(&root), key, "source edit preserved the key");
+}

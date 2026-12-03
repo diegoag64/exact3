@@ -6,6 +6,6 @@ gate = true
 
 package = "exact-apple-session"
 
-paths = ["apps/product-tabs"]
+paths = ["apps/product-tabs", "engine", "scene"]
 
 reason = "The product screen's roles and states reach the Apple consumer and change in place, through the walk and receipt publishers; without the selection no state is read."

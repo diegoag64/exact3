@@ -116,6 +116,25 @@ fn a_model_only_edit_replays_with_the_changed_worker_cap() {
 }
 
 #[test]
+fn a_ceiling_parser_only_edit_replays_the_retained_bounds() {
+    let (repo, _) = replay_fixture();
+    let parser = "piece-table/src/lib.rs";
+    let failures = revision_refusals(&repo, |repo| repo.write(parser, "// First parser.\n"));
+    assert!(failures.is_empty(), "{failures:?}");
+
+    let bounds = replay_ceilings("", "");
+    let low = bounds.replace("ceiling = 11", "ceiling = 0");
+    assert_ne!(low, bounds);
+    repo.write(REPLAY, &low);
+    repo.commit();
+    let failures = revision_refusals(&repo, |repo| repo.write(parser, "// Changed parser.\n"));
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures[0].unit, "revision:hourly-timing");
+    assert!(failures[0].reason.contains("[seconds]"), "{failures:?}");
+    assert!(failures[0].reason.contains("above the 0 s ceiling"), "{failures:?}");
+}
+
+#[test]
 fn a_manifest_only_edit_replays_with_a_retained_reading() {
     let (repo, records) = replay_fixture();
     repo.write(

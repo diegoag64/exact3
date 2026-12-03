@@ -168,9 +168,15 @@ pub(super) fn unit_file(path: &str) -> bool {
             .is_some_and(|file| file.ends_with(".toml") && !file.contains('/'))
 }
 
+pub(crate) const DATA: [&str; 4] =
+    [RECORD_PATHS.0[1], REPLAY_PATHS.0[1], RECORD_PATHS.0[0], REPLAY_PATHS.0[0]];
+
+pub(crate) fn is_data(path: &str) -> bool {
+    DATA.contains(&path)
+}
+
 fn changes_replay_input(path: &str) -> bool {
-    RECORD_PATHS.0.contains(&path)
-        || REPLAY_PATHS.0.contains(&path)
+    is_data(path)
         || matches!(
             path,
             "loop/src/hourly.rs"
@@ -181,6 +187,8 @@ fn changes_replay_input(path: &str) -> bool {
                 | AUDIT_SOURCE
                 | "loop/src/gate.rs"
                 | "loop/src/units.rs"
+                | "loop/src/pieces.rs"
+                | "piece-table/src/lib.rs"
         )
         || matches!(path.rsplit('/').next(), Some("Cargo.toml" | "Cargo.lock"))
         || unit_file(path)

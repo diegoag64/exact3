@@ -123,6 +123,7 @@ budget_ms = 36900
 measured_ms = 18443
 # Processor readings_ms = [18438, 18443, 17543, 17979, 17703]
 package = "exact-kernel"
+paths = ["vendor/taffy"]
 reason = "The kernel's library tests: 7.9 s warm, measured alone; the integration harnesses stay hourly."
 
 [[gate_subset]]

@@ -1661,8 +1661,8 @@ name = "exact-governs"
 version = "0.1.0"
 dependencies = [
  "exact-diag",
- "exact-loop",
  "exact-op",
+ "exact-piece-table",
  "serde",
  "serde_json",
  "toml 1.2.1+spec-1.1.0",
@@ -2046,6 +2046,7 @@ dependencies = [
 name = "exact-loop"
 version = "0.1.0"
 dependencies = [
+ "exact-piece-table",
  "libc",
  "regex",
  "rustix",
@@ -2308,6 +2309,13 @@ dependencies = [
  "exact-store-sqlite",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "exact-piece-table"
+version = "0.1.0"
+dependencies = [
+ "toml 0.8.23",
 ]
 
 [[package]]

@@ -293,6 +293,38 @@ fn selected(units: &Units, changed: &[&str]) -> (Vec<String>, Vec<String>, bool)
 }
 
 #[test]
+fn an_hourly_path_selects_only_its_declaring_row() {
+    let repo = Repo::new();
+    repo.write("hourly/check.rs", "// Hourly fixture.\n");
+    repo.write_units(
+        r#"---
+check = "true # blocking"
+gate = true
+budget_ms = 1000
+package = "leaf"
+---
+check = "true # hourly"
+gate = false
+package = "leaf"
+paths = ["hourly/check.rs"]
+"#,
+    );
+    let accepts = |units: &Units| {
+        selected(units, &["hourly/check.rs"]) == (vec![], vec!["row-001".into()], false)
+    };
+    let mut units = Units::load(repo.directory.path(), None).unwrap();
+    assert!(accepts(&units), "an hourly path reached a blocking row");
+    let blocking = units.units.iter().position(|u| u.id == "row-000").unwrap();
+    units.units[blocking].paths.extend(units.inputs["leaf"].iter().cloned());
+    assert!(!accepts(&units), "pooling the package paths must fail selection");
+    units.units[blocking].paths.clear();
+    let (gate, hourly, widened) = selected(&units, &["leaf/src/lib.rs"]);
+    assert_eq!(gate, ["row-000"]);
+    assert!(hourly.contains(&"row-001".into()));
+    assert!(!widened);
+}
+
+#[test]
 fn a_failing_test_fails_the_gate_and_earns_no_receipt() {
     let repo = Repo::new();
     repo.write("leaf/src/lib.rs", FAILING);

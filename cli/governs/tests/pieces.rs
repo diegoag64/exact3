@@ -1,5 +1,8 @@
 //! The three properties of LLP 1177.010, checked without running their commands.
 
+#[path = "../../../piece-table/tests/pieces.rs"]
+mod piece_table;
+
 mod pieces {
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
@@ -332,12 +335,12 @@ mod pieces {
                 rows: Vec::new(),
                 problems: Vec::new(),
             };
-            if let Err(error) = exact_loop::pieces::validate(&text) {
+            if let Err(error) = exact_piece_table::validate(&text) {
                 tree.problems.push(error);
                 return tree;
             }
             let table: toml::Table = toml::from_str(&text).expect("validated pieces table");
-            let ceilings = exact_loop::pieces::ceilings(&text).unwrap();
+            let ceilings = exact_piece_table::ceilings(&text).unwrap();
             for key in table.keys().filter(|k| k.as_str() != "piece") {
                 tree.problems
                     .push(format!("pieces.toml: remove unknown key `{key}`"));

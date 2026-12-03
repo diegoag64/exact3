@@ -62,6 +62,7 @@ fn workspace_plans_build_once_and_run_from_workspace_targets() {
         repo.write_units(&table);
         repo.command(&["cargo", "fmt", "--all"]);
         repo.commit();
+        #[cfg(debug_assertions)]
         let start = std::time::Instant::now();
         let (record, _) = hourly::hourly_fixture(repo.directory.path(), repo.cache.path()).unwrap();
         let rows: Vec<_> = record
@@ -87,6 +88,7 @@ fn workspace_plans_build_once_and_run_from_workspace_targets() {
                 !row.shared_resources.iter().any(|resource| resource == "build-directory"),
                 "{row:?}"
             );
+            #[cfg(debug_assertions)]
             assert_eq!(row.test_cases, 1, "{row:?}");
             let (target, _) = targets.iter().find(|(_, ids)| ids.contains(&row.units[0])).unwrap();
             let marker = repo
@@ -101,12 +103,15 @@ fn workspace_plans_build_once_and_run_from_workspace_targets() {
                 "the requested filter must run for row {i}"
             );
         }
-        let builds = rows.iter().map(|row| row.dispatch_work.build_requests).sum::<u64>();
-        println!(
-            "WORKSPACE_PLANS rows={size} builds={builds} seconds={:.3}",
-            start.elapsed().as_secs_f64()
-        );
-        assert_eq!(builds, 3, "one build per workspace and compilation request");
+        #[cfg(debug_assertions)]
+        {
+            let builds = rows.iter().map(|row| row.dispatch_work.build_requests).sum::<u64>();
+            println!(
+                "WORKSPACE_PLANS rows={size} builds={builds} seconds={:.3}",
+                start.elapsed().as_secs_f64()
+            );
+            assert_eq!(builds, 3, "one build per workspace and compilation request");
+        }
     }
 }
 

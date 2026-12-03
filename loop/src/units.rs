@@ -208,7 +208,7 @@ pub(crate) struct Units {
     pub(crate) build: PathBuf,
     pub(crate) target: PathBuf,
     pub(crate) copy_rows: BTreeMap<String, Vec<(String, toml::Value)>>,
-    /// Paths declared by any unit naming a package; they select all its units.
+    /// All external inputs declared by each package, for declaration checks and hourly selection.
     pub(crate) inputs: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -235,8 +235,8 @@ impl BudgetException {
         self.effective_ms().saturating_mul(100 + self.headroom_percent).div_ceil(100)
     }
 
-    fn exceeded(&self, own: u64) -> String {
-        format!("loop: its own rows sum to {own} ms; bound {} ms ({} ms including growth + {}%); move a partition hourly, or append measured growth with a reason", self.bound_ms(), self.effective_ms(), self.headroom_percent)
+    fn exceeded(&self, path: &str, own: u64) -> String {
+        format!("{path}: its own rows sum to {own} ms; bound {} ms ({} ms including growth + {}%); move a partition hourly, or append measured growth with a reason", self.bound_ms(), self.effective_ms(), self.headroom_percent)
     }
 }
 /// A row every path selects may measure a tenth of the per-path bound: every change pays it.
@@ -575,7 +575,8 @@ impl Units {
     }
 
     pub(crate) fn undeclared(&self, path: &str, prose: &impl Fn(&str) -> bool) -> bool {
-        !crate::receipt::partial(path)
+        !crate::hourly::timings::is_data(path)
+            && !crate::receipt::partial(path)
             && file_unit(path).is_none()
             && !["pieces.toml", "owners.toml"].contains(&path)
             && !self
@@ -595,8 +596,11 @@ impl Units {
         all: bool,
         controls: Option<&BTreeMap<String, Vec<bool>>>,
     ) -> Selection {
-        let owners: BTreeMap<&str, Option<&str>> =
-            changed.iter().map(|c| (c.as_str(), self.owner(c))).collect();
+        let owners: BTreeMap<&str, Option<&str>> = changed
+            .iter()
+            .filter(|path| !crate::hourly::timings::is_data(path))
+            .map(|path| (path.as_str(), self.owner(path)))
+            .collect();
         let widened = if all {
             Some("--all selects every gate unit".to_string())
         } else if let Some(path) = changed.iter().find(|p| {
@@ -752,6 +756,44 @@ pub(crate) fn check_schema(file: &str, text: &str) -> Result<(), String> {
     }
 }
 
+fn check_timing_inputs(unit: &Unit) -> Result<(), String> {
+    use crate::hourly::timings::DATA;
+
+    let commands = std::iter::once(unit.check.as_str())
+        .chain(unit.prepare.as_deref())
+        .chain(unit.build_prepare.as_deref())
+        .chain(unit.tool_build.as_deref())
+        .chain(unit.requires.iter().map(String::as_str));
+    let references_file =
+        |command: &&str| DATA.iter().any(|path| command.contains(path.rsplit('/').next().unwrap()));
+    let mut referenced = BTreeSet::new();
+    let mut add = |reference: &str| {
+        let path = Path::new(reference.trim_start_matches("./"));
+        referenced.extend(DATA.into_iter().filter(|file| path == Path::new(file)));
+    };
+    for path in &unit.paths {
+        add(path);
+    }
+    for command in commands.filter(references_file) {
+        for word in shlex::Shlex::new(command) {
+            for reference in word.split(|ch: char| {
+                !(ch.is_ascii_alphanumeric() || matches!(ch, '/' | '.' | '_' | '-'))
+            }) {
+                add(reference);
+            }
+        }
+    }
+    let missing: Vec<_> = referenced
+        .into_iter()
+        .filter(|path| !crate::receipt::declares_timing_input(unit, path))
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{}: name {} exactly in paths", unit.id, missing.join(", ")))
+    }
+}
+
 fn unit(
     file: &str,
     id: String,
@@ -763,6 +805,7 @@ fn unit(
     unit.tool_build = unit.tool_build.or_else(|| settings.hourly_tools.get(&unit.check).cloned());
     unit.id = id.clone();
     unit.source = Some(file.to_string());
+    check_timing_inputs(&unit)?;
     if !measuring && unit.readings_ms.is_some_and(|ms| ms.into_iter().max() != unit.measured_ms) {
         return Err(format!(
             "{id}: readings_ms maximum must equal measured_ms; remeasure the unit"
@@ -973,7 +1016,10 @@ pub(crate) fn control(path: &str) -> bool {
     files.contains(&path)
         || path.starts_with(".cargo/")
         || ["scripts/gate", "scripts/hourly", "scripts/queue"].contains(&path)
-        || (path.starts_with("loop/tables/") && path != SETTINGS && file_unit(path).is_none())
+        || (path.starts_with("loop/tables/")
+            && path != SETTINGS
+            && file_unit(path).is_none()
+            && !crate::hourly::timings::is_data(path))
 }
 
 fn inherited(value: &toml::Value, keys: &mut BTreeSet<String>) {

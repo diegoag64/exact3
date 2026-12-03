@@ -11,6 +11,6 @@ gate = true
 
 package = "exact-scene"
 
-paths = ["scene", "apps/apple-navigation", "apple/tool/tests/navigation/tabbed.contract"]
+paths = ["scene", "apps/apple-navigation", "apple/tool/tests/navigation/tabbed.contract", "apps/caltrain"]
 
 reason = "Cold and live URLs must present the router's selected tab, and reopening the current URL must publish nothing."

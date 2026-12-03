@@ -1,4 +1,4 @@
-use super::*;
+use exact_piece_table::{ceilings, transition, validate};
 
 fn piece(growths: &str) -> String {
     format!("[[piece]]\npath='leaf'\nceiling=10\ngrow=[\n{growths}]\n")
@@ -18,7 +18,9 @@ fn insertions_preserve_old_order_and_refuse_each_seed() {
         piece("[2, 'first'],\n[2, 'first'],\n[3, 'second'],\n"),
         before.replace("ceiling=10", "ceiling=11"),
     ] {
-        assert!(transition(&before, &seed).unwrap_err().contains("piece[leaf]"));
+        assert!(transition(&before, &seed)
+            .unwrap_err()
+            .contains("piece[leaf]"));
     }
 }
 
@@ -55,6 +57,8 @@ fn a_fold_is_exact_and_isolated() {
         format!("{folded}check='changed'\n"),
         before.replace("extension", "rewritten"),
     ] {
-        assert!(transition(before, &seed).unwrap_err().contains("piece[leaf]"));
+        assert!(transition(before, &seed)
+            .unwrap_err()
+            .contains("piece[leaf]"));
     }
 }

@@ -164,6 +164,8 @@ use the same reading in `Units::reads`:
 - `Cargo.lock`: its packages' resolved dependency closure, in both resolutions;
   an unreadable resolution selects everything.
 - `pieces.toml` and `owners.toml`: explicit declared readers, excluding `"."`.
+- A change to the timing record or replay ceilings selects the revision timing
+  audit and only the units with the exact changed path in `paths`.
 
 Table validators declare `whole_tables = true` and read every table in full.
 The loop policy assertions keep their blocking tier in the separate table command.

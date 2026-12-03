@@ -11,8 +11,8 @@ pub(crate) mod history;
 
 // Bump when a passing receipt could mean something different under the new
 // input projection or execution rules. Revision checks use their own cache.
-const GATE_VERSION: &str = "unit-inputs-v13";
-// Receipt compatibility unit-inputs-v13 749c27603004599b7961be6144a167b76d1b93759bee8db5ee9841715518e3e0
+const GATE_VERSION: &str = "unit-inputs-v16";
+// Receipt compatibility unit-inputs-v16 fe6d40985e95c6337a518c1f9b56588479f708c59a4dc96668a2e04bc8a4ef5e
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Key {
@@ -274,6 +274,8 @@ impl Inputs {
             } else {
                 let reads = if file_unit(path).is_some() {
                     unit.reads_unit_file(path)
+                } else if crate::hourly::timings::is_data(path) {
+                    declares_timing_input(unit, path)
                 } else {
                     common.contains(path)
                         || declared.iter().any(|p| {
@@ -448,11 +450,15 @@ fn cargo_packages(command: &str) -> Vec<&str> {
     packages
 }
 
+pub(crate) fn declares_timing_input(unit: &Unit, path: &str) -> bool {
+    unit.paths.iter().any(|input| input == path)
+}
+
 impl Units {
     pub(crate) fn receipt_paths<'a>(&'a self, unit: &'a Unit) -> impl Iterator<Item = &'a String> {
-        unit.paths
-            .iter()
-            .chain(self.selection_packages(unit).filter_map(|p| self.inputs.get(p)).flatten())
+        let hourly = (!unit.gate())
+            .then(|| self.selection_packages(unit).filter_map(|p| self.inputs.get(p)).flatten());
+        unit.paths.iter().chain(hourly.into_iter().flatten())
     }
 
     pub(crate) fn command_packages<'a>(&'a self, unit: &'a Unit) -> BTreeSet<&'a str> {
@@ -488,6 +494,9 @@ impl Units {
     ) -> Option<String> {
         if file_unit(path).is_some() {
             return unit.reads_unit_file(path).then(String::new);
+        }
+        if crate::hourly::timings::is_data(path) {
+            return declares_timing_input(unit, path).then(String::new);
         }
         if let Some(value) = table.filter(|_| partial(path)) {
             if unit.whole_tables || unit.cargo_inputs && crate::lockfiles::input(path) {

@@ -1294,6 +1294,14 @@ grow = [
 ]
 
 [[piece]]
+path = "piece-table"
+check = "cargo test -p exact-piece-table"
+seeded = "cargo test -p exact-piece-table seeded_growth_shapes_and_sums_are_refused_by_row"
+interface = "piece-table/src/lib.rs"
+ceiling = 120
+grow = []
+
+[[piece]]
 path = "scripts"
 check = "cargo test -p exact-loop"
 seeded = "cargo test -p exact-loop seeded_failure_fails_every_cargo_unit -- --ignored"

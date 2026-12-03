@@ -9,6 +9,6 @@ gate = true
 
 package = "exact-engine-interim"
 
-paths = ["engine/interim", "apps", "contract/corpus", "contract/cli/src/map.rs"]
+paths = ["engine/interim", "apps", "contract/corpus", "contract/cli/src/map.rs", "engine/api", "engine/calls/src/source.rs", "engine/carrier", "engine/slice", "logic/abi", "plan/src/collection.rs", "runner/src/runner/canvas2d", "runner/src/runner/canvas2d.rs", "runner/src/runner/commit.rs", "runner/src/runner/held.rs", "runner/src/runner/kept_declared.rs", "runner/src/runner/modules/retirement_tests.rs", "runner/src/runner/origin", "scene", "tools/browser/cargo.rs"]
 
 reason = "Link selection reads every compiling app and corpus plan; delivered development lookup runs without source files."

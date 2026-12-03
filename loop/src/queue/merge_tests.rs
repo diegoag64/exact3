@@ -32,7 +32,11 @@ fn unit_files_merge_in_both_parent_orders() {
     let original = "check = 'true'\n\ngate = false\n\npaths = ['leaf']\n\nreason = 'original'\n";
     let reason = original.replace("'original'", "'changed'");
     let paths = original.replace("['leaf']", "['spare']");
-    let measured = include_str!("../../tables/units/loop-operation.toml");
+    let measured = fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tables/units/loop-operation.toml"
+    ))
+    .unwrap();
     let command = measured.replace("--test operation", "--test operation --no-fail-fast");
     let reading = measured.lines().find(|line| line.starts_with("measured_ms = ")).unwrap();
     let remeasured = measured.replace(reading, &format!("{reading}0"));
@@ -40,7 +44,7 @@ fn unit_files_merge_in_both_parent_orders() {
     assert_ne!(remeasured, measured);
     let spare = original.replace("check = 'true'", "check = 'true # spare'");
     for (base, left, right, conflict, count) in [
-        (measured, Some((a, &*command)), Some((a, &*remeasured)), true, 0),
+        (measured.as_str(), Some((a, &*command)), Some((a, &*remeasured)), true, 0),
         ("", Some((a, original)), Some((b, &*spare)), false, 2),
         (original, Some((a, &*reason)), None, true, 0),
         (

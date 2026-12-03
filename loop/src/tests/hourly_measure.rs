@@ -136,9 +136,12 @@ fn previous(
             |_, text, deadline| guard.shell(text, deadline),
         );
         command.seconds = begun.elapsed().as_secs_f64();
-        let (builds, denied) = guard.counts();
-        command.dispatch_work.shared_builds = builds;
-        command.dispatch_work.denied_builds = denied;
+        #[cfg(debug_assertions)]
+        {
+            let (builds, denied) = guard.counts();
+            command.dispatch_work.shared_builds = builds;
+            command.dispatch_work.denied_builds = denied;
+        }
         interrupted
     };
     for command in commands.iter_mut().filter(|c| unit_for(units, c).is_some_and(|u| u.warm)) {
@@ -221,10 +224,13 @@ fn selected_real_rows() {
     parallel(root, &units, &mut commands, Instant::now(), 2, 6, ProcessorClass::detect(root));
     crate::write_json(&directory.join("selected.json"), &commands).unwrap();
     for row in commands {
+        #[cfg(debug_assertions)]
         println!(
             "{}: {} builds={} admissions={:?}",
             row.command, row.status, row.dispatch_work.build_requests, row.shared_resources
         );
+        #[cfg(not(debug_assertions))]
+        println!("{}: {} admissions={:?}", row.command, row.status, row.shared_resources);
         assert_eq!(row.status, "passed", "{row:?}");
     }
 }

@@ -213,6 +213,7 @@ exclusive = ["build-directory", "cache:held"]
         })
         .unwrap();
     assert!(record.passed, "{record:?}");
+    #[cfg(debug_assertions)]
     assert_eq!(record.commands[prepared].test_cases, 1);
     assert!(root.join("target/prepared").is_file());
     assert_eq!(std::fs::read_to_string(root.join("target/early-ran")).unwrap(), "checked");

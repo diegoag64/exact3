@@ -1,5 +1,6 @@
 use super::*;
 use crate::tests::receipts::fixture;
+use crate::tests::Repo;
 
 #[test]
 fn optimized_keys_equal_existing_receipts_for_every_fixture_unit() {
@@ -77,6 +78,154 @@ fn optimized_keys_equal_existing_receipts_for_every_fixture_unit() {
     }
 }
 
+#[test]
+fn timing_files_select_and_key_only_exact_readers_and_run_the_audit() {
+    use crate::{hourly::timings::RECORD_PATHS, pieces::REPLAY_PATHS, units::Platform};
+
+    const BOUNDS: &str =
+        "[seconds]\nceiling = 100\n[shared_writers]\nceiling = 100\n[measured_seconds]\nceiling = 100\n";
+    for (record, bounds) in RECORD_PATHS.0.into_iter().zip(REPLAY_PATHS.0) {
+        let repo = Repo::new();
+        repo.write(
+            "Cargo.toml",
+            "[workspace]\nmembers = ['app', 'leaf', 'spare', 'loop']\nresolver = '2'\n",
+        );
+        repo.write(
+            "loop/Cargo.toml",
+            "[package]\nname = 'timing-fixture'\nversion = '0.1.0'\nedition = '2021'\n",
+        );
+        repo.write("loop/src/lib.rs", "");
+        repo.write_units(&format!(
+            r#"---
+check = "true # explicit directory"
+gate = true
+budget_ms = 1000
+package = "timing-fixture"
+paths = ["loop"]
+---
+check = "true # implicit package directory"
+gate = true
+budget_ms = 1000
+package = "timing-fixture"
+---
+check = "true # explicit file"
+gate = true
+budget_ms = 1000
+package = "timing-fixture"
+paths = ["{record}"]
+---
+check = "true # workspace directory"
+gate = true
+budget_ms = 1000
+package = "timing-fixture"
+paths = ["."]
+---
+check = "true # hourly directory"
+gate = false
+platform = "linux"
+paths = ["loop"]
+"#,
+        ));
+        repo.command(&["cargo", "generate-lockfile", "--offline"]);
+        repo.write(record, "");
+        repo.write(bounds, BOUNDS);
+        let root = repo.directory.path();
+        let units = Units::load(root, None).unwrap();
+        let line = |command: &str| {
+            serde_json::json!({"command": command, "seconds": 0.001, "build_seconds": 0})
+                .to_string()
+                + "\n"
+        };
+        let original = crate::hourly::commands_for(&units, Platform::Macos)
+            .iter()
+            .map(|scheduled| line(&scheduled.command))
+            .collect::<String>();
+        assert!(!original.is_empty());
+        repo.write(record, &original);
+        repo.commit();
+
+        let keys = || {
+            let trees = crate::gate::tree_id(root, None).unwrap();
+            let inputs = Inputs::load_with(
+                root,
+                (&trees.0, &trees.1),
+                &BTreeSet::new(),
+                &Default::default(),
+                std::time::Instant::now() + std::time::Duration::from_secs(30),
+                "main",
+                &crate::work::Work::default(),
+            )
+            .unwrap();
+            units
+                .units
+                .iter()
+                .filter(|unit| unit.gate())
+                .map(|unit| inputs.key(&units, unit, "command", "tools", &|_| false).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let baseline = keys();
+        let append = line("true # new recorded command");
+        for (path, text, edited, expected) in [
+            (record, original.as_str(), original.clone() + &append, vec![2]),
+            (bounds, BOUNDS, format!("{BOUNDS}# A ceiling comment.\n"), vec![]),
+        ] {
+            repo.write(path, &edited);
+            let actual = units.select(&[path.into()].into(), |_| false, false, None);
+            assert_eq!(actual.gate, expected, "{path}");
+            assert!(actual.hourly.is_empty() && actual.widened.is_none(), "{path}");
+            let invalidated = keys()
+                .iter()
+                .zip(&baseline)
+                .enumerate()
+                .filter_map(|(i, (changed, original))| (changed != original).then_some(i))
+                .collect::<Vec<_>>();
+            assert_eq!(invalidated, expected, "{path}");
+
+            let verdict = crate::gate(&repo.options());
+            assert!(verdict.passed, "{path}: {:?}", verdict.failures);
+            assert_eq!(verdict.changed, [path]);
+            assert_eq!(verdict.cost.units_run, expected.len(), "{path}");
+            assert_eq!(verdict.cost.build_seconds, 0.0, "{path}");
+            if path == record {
+                assert_eq!(verdict.passed_units[0].unit, units.units[2].id);
+            }
+            #[cfg(debug_assertions)]
+            assert_eq!(
+                verdict.work_counts.replay_timing_lines,
+                if path == record { edited.lines().count() } else { original.lines().count() }
+                    as u64,
+                "{path}",
+            );
+            repo.write(path, text);
+        }
+
+        let mut prices = Vec::new();
+        let (_, errors) = units.budget_report_for(Some(&mut prices));
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(
+            prices.iter().find(|(path, _, _)| path == record),
+            Some(&(record.into(), 1000, vec![2])),
+        );
+        assert!(prices.iter().all(|(path, _, _)| path != bounds));
+
+        // The schedule still has every required identity after this rewrite.
+        // Only the retained-line check can refuse the changed history.
+        repo.write(record, &original.replacen("\"seconds\":0.001", "\"seconds\":0.002", 1));
+        let verdict = crate::gate(&repo.options());
+        assert_eq!(verdict.failures.len(), 1, "{:?}", verdict.failures);
+        assert_eq!(verdict.failures[0].unit, "revision:hourly-timing");
+        assert!(verdict.failures[0].reason.contains("restore base timing line 1"));
+        repo.write(record, &original);
+
+        repo.write(bounds, "[seconds]\nceiling = 100\n");
+        let verdict = crate::gate(&repo.options());
+        assert_eq!(verdict.cost.units_run, 0);
+        assert_eq!(verdict.failures.len(), 1, "{:?}", verdict.failures);
+        assert_eq!(verdict.failures[0].unit, "revision:hourly-timing");
+        assert!(verdict.failures[0].reason.contains("#shared_writers: retain this bound table"));
+    }
+}
+
 const RECEIPTS: &str = include_str!("../receipt.rs");
 const GATE: &str = include_str!("../gate.rs");
 const UNITS: &str = include_str!("../units.rs");
@@ -113,6 +262,7 @@ fn compatibility_digest(receipts: &str, gate: &str, units: &str) -> String {
             (receipts, "\n    fn reading("),
             (receipts, "\n    pub(crate) fn reads("),
             (receipts, "\n    pub(crate) fn receipt_paths"),
+            (receipts, "\npub(crate) fn declares_timing_input("),
             (receipts, "\n    pub(crate) fn command_packages"),
             (receipts, "\nfn cargo_packages("),
             (receipts, "\npub(crate) fn partial("),
@@ -178,6 +328,11 @@ fn receipt_compatibility_is_guarded() {
         let err = check_compatibility(&receipts, &gate, &units).unwrap_err();
         assert!(err.contains("bump the version or, if behaviour is unchanged, restate the digest"));
     }
+    let admission =
+        "changed = !unchanged(&snapshot, &root, &before, &unit.check, verdict, allowance)?;";
+    assert_eq!(GATE.matches(admission).count(), 1);
+    let bypass = GATE.replace(admission, "changed = false;");
+    assert!(check_compatibility(RECEIPTS, &bypass, UNITS).is_err());
     let reporting = GATE.replace("qualification-history-unavailable:", "history-unavailable:");
     assert_ne!(GATE, reporting);
     check_compatibility(RECEIPTS, &reporting, UNITS).unwrap();

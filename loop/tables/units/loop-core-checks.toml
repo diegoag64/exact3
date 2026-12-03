@@ -8,6 +8,6 @@ gate = true
 
 package = "exact-loop"
 
-paths = ["loop"]
+paths = ["loop", "owners.toml"]
 
 reason = "Selection, receipt key compatibility, gate refusals and lock fixtures block. The complete suite runs hourly."

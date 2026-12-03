@@ -8,6 +8,6 @@ gate = true
 
 package = "exact-loop"
 
-paths = ["loop"]
+paths = ["loop", "owners.toml"]
 
 reason = "Queue refusal, leases and ownership fixtures block. The complete suite runs hourly."
