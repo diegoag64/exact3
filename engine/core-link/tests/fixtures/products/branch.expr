@@ -31,7 +31,7 @@ exact_core_plan::Links {
     run: Some(exact_core_eval::run),
     layout: Some(exact_core_layout::driver_block_without_inline),
     routes: None,
-    regions: Some(exact_core_plan::REGIONS),
+    regions: Some(exact_core_plan::regions_with::<0>()),
     clips: None,
     styles: None,
     data: None,

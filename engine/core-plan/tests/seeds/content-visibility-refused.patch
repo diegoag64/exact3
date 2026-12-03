@@ -2,11 +2,11 @@
 # expect: content-visibility is refused
 --- a/engine/core-plan/tables/admission.in
 +++ b/engine/core-plan/tables/admission.in
-@@ -175,7 +175,6 @@
-         ("style.column_gap", Style(P::COLUMN_GAP)),
-         // What a web page alone honours: no other host reads either, and an engine that
-         // mounts the node neither reads the value nor publishes it.
--        ("style.content_visibility", Metadata),
-         ("style.contain_intrinsic_height", Metadata),
-         ("routes.pattern.root", Metadata),
-         ("routes.pattern.parameter", Metadata),
+@@ -200,7 +200,6 @@ admission! {
+     // product holds each row only where its plan declares it, and the dynamic loader
+     // holds them all.
+     unread {
+-        ContentVisibility,
+         ContainIntrinsicHeight,
+     }
+     lists {

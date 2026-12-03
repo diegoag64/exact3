@@ -17,7 +17,7 @@ struct Product {
     links: &'static str,
 }
 
-const PRODUCTS: [Product; 17] = [
+const PRODUCTS: [Product; 18] = [
     Product {
         name: "state",
         contract: include_str!("fixtures/state.contract"),
@@ -106,6 +106,13 @@ const PRODUCTS: [Product; 17] = [
         contract: include_str!("fixtures/products/carried.contract"),
         links: include_str!("fixtures/products/carried.expr"),
     },
+    // A painted box and a conditional box that declare `content-visibility`, a row of the
+    // admission table with no unit.
+    Product {
+        name: "unread",
+        contract: include_str!("fixtures/products/unread.contract"),
+        links: include_str!("fixtures/products/unread.expr"),
+    },
 ];
 
 /// A family is the sections whose symbol path starts with `path`; a one-segment
@@ -124,17 +131,36 @@ struct Family {
 
 const ALL: &[&str] = &[
     "state", "calls", "style", "colour", "scroll", "link", "field", "flex", "source", "fetch",
-    "branch", "keyed", "grid", "textgrid", "send", "queued", "carried",
+    "branch", "keyed", "grid", "textgrid", "send", "queued", "carried", "unread",
 ];
 /// Plans with a button box.
 const BUTTONS: &[&str] = &[];
 /// Plans with state, actions or a property other than text need a session.
 const SESSIONS: &[&str] = &[
     "state", "calls", "colour", "link", "field", "source", "fetch", "branch", "keyed", "send",
-    "queued", "carried",
+    "queued", "carried", "unread",
 ];
 
 const FAMILIES: &[Family] = &[
+    // A row of the admission table with no unit is a function of its own, which knows the
+    // row's key: held only by a product whose plan declares the row.
+    Family {
+        path: &["exact_core_plan", "support", "unread", "content_visibility"],
+        named: &[],
+        users: &["unread"],
+        bound: None,
+    },
+    Family {
+        path: &[
+            "exact_core_plan",
+            "support",
+            "unread",
+            "contain_intrinsic_height",
+        ],
+        named: &[],
+        users: &[],
+        bound: None,
+    },
     Family {
         path: &["exact_operation"],
         named: &[],
@@ -168,7 +194,7 @@ const FAMILIES: &[Family] = &[
     Family {
         path: &["exact_core_plan", "baked", "mount_operands"],
         named: &[],
-        users: &["style", "colour"],
+        users: &["style", "colour", "unread"],
         bound: None,
     },
     // The carried columns' store and value rules, and the number formatter a string
@@ -200,7 +226,7 @@ const FAMILIES: &[Family] = &[
     Family {
         path: &["exact_core_plan", "paint", "colour_role"],
         named: &[],
-        users: &["style"],
+        users: &["style", "unread"],
         bound: None,
     },
     Family {
@@ -425,13 +451,28 @@ const FAMILIES: &[Family] = &[
     Family {
         path: &["exact_core_plan", "regions"],
         named: &[],
-        users: &["branch", "keyed"],
+        users: &["branch", "keyed", "unread"],
+        bound: None,
+    },
+    // Each walk over a node's style bindings, where work for a row with no unit is
+    // inlined and no symbol of its own names it: the paint walk and the region's shape,
+    // each bound at its reading in a product whose plan declares no such row (`OWN`).
+    Family {
+        path: &["exact_core_plan", "paint", "prepare"],
+        named: &[],
+        users: &["style", "colour", "unread"],
+        bound: None,
+    },
+    Family {
+        path: &["exact_core_regions", "template"],
+        named: &["declared"],
+        users: &["branch", "keyed", "unread"],
         bound: None,
     },
     Family {
         path: &["exact_core_regions", "template", "interval"],
         named: &[],
-        users: &["branch", "keyed"],
+        users: &["branch", "keyed", "unread"],
         bound: None,
     },
     Family {
@@ -467,7 +508,7 @@ const FAMILIES: &[Family] = &[
 ];
 
 /// A product's own bound on a family: its reading on Linux, with no margin, so that
-/// one more function of the family in that product is refused. Fifteen products hold
+/// one more function of the family in that product is refused. Sixteen products hold
 /// the same solvers' interface, 201,941 B; the flex product holds 16,883 B beside it,
 /// what its resumed column saves and rebuilds, and the grid product 3,972 B, its
 /// solver's instances. In every product's figure is what two rules cost:
@@ -504,6 +545,13 @@ const OWN: &[(&[&str], &str, u64)] = &[
     (&["exact_layout"], "queued", 201_941),
     (&["exact_layout"], "textgrid", 201_941),
     (&["exact_layout"], "carried", 201_941),
+    (&["exact_layout"], "unread", 201_941),
+    (&["exact_core_plan", "paint", "prepare"], "style", 9_358),
+    (&["exact_core_plan", "paint", "prepare"], "colour", 9_358),
+    (&["exact_core_plan", "regions"], "branch", 788),
+    (&["exact_core_plan", "regions"], "keyed", 788),
+    (&["exact_core_regions", "template"], "branch", 11_864),
+    (&["exact_core_regions", "template"], "keyed", 11_864),
 ];
 
 impl Family {
@@ -955,118 +1003,9 @@ fn step_held(map: &Map, step: &call_steps::Step) -> bool {
     step.modules().iter().any(held)
 }
 
-/// The calls product with the step of a function no plan calls: the check refuses it by
-/// that function and by nothing else.
-#[test]
-#[ignore = "builds a release product; the hourly row runs it"]
-fn the_calls_product_with_an_uncalled_function_is_refused() {
-    let calls = PRODUCTS.iter().find(|p| p.name == "calls").unwrap();
-    let compiled = plan(calls.contract);
-    let map = product("seed_calls_ceil", &compiled.encode());
-    let refused = call_steps::refusals("calls", &compiled, |s| step_held(&map, s));
-    assert_eq!(
-        refused,
-        ["calls holds the step of `ceil`, which its plan does not call"]
-    );
-}
-
-/// The calls product with the `filter` step, which no body of its plan uses: the check
-/// refuses it by that step and by nothing else.
-#[test]
-#[ignore = "builds a release product; the hourly row runs it"]
-fn the_calls_product_with_an_unused_callback_step_is_refused() {
-    let calls = PRODUCTS.iter().find(|p| p.name == "calls").unwrap();
-    let compiled = plan(calls.contract);
-    let map = product("seed_calls_filter", &compiled.encode());
-    let refused = call_steps::refusals("calls", &compiled, |s| step_held(&map, s));
-    assert_eq!(
-        refused,
-        ["calls holds the step of opcode `Filter`, which its plan does not use"]
-    );
-}
-
-/// The calls product with the dynamic resolver, which holds every step the evaluator
-/// exports: the check refuses it once by each step no body of its plan uses, so the map
-/// shows the check the symbol of every step.
-#[test]
-#[ignore = "builds a release product; the hourly row runs it"]
-fn the_calls_product_with_every_step_is_refused_by_each_unused_one() {
-    let calls = PRODUCTS.iter().find(|p| p.name == "calls").unwrap();
-    let compiled = plan(calls.contract);
-    let map = product("seed_calls_resolver", &compiled.encode());
-    let refused = call_steps::refusals("calls", &compiled, |s| step_held(&map, s));
-    let used = call_steps::used(&compiled);
-    let steps = call_steps::steps();
-    let unused = steps.iter().filter(|(_, step)| !used.contains(step));
-    let expected: Vec<_> = unused.map(|(runs, step)| unheld(runs, step)).collect();
-    assert_eq!(refused, expected);
-    println!(
-        "STEP seeds linked: {} of {} steps held unused, each refused",
-        expected.len(),
-        steps.len()
-    );
-}
-
-/// The refusal of a product that holds a step no body of its plan uses.
-fn unheld(runs: &str, step: &call_steps::Step) -> String {
-    let verb = if step.table == "calls" { "call" } else { "use" };
-    format!("calls holds the step of {runs}, which its plan does not {verb}")
-}
-
-/// The comparison of steps reads every body of the plan and the evaluator's two whole
-/// tables. Generated over every step the evaluator exports: a product that holds exactly
-/// the steps its plan uses is not refused; holding one more, whichever it is, it is
-/// refused by that step and by nothing else; and lacking one it uses, by that one.
-#[test]
-fn a_step_is_held_exactly_when_a_body_of_the_plan_uses_it() {
-    let calls = PRODUCTS.iter().find(|p| p.name == "calls").unwrap();
-    let compiled = plan(calls.contract);
-    let used = call_steps::used(&compiled);
-    let functions = used.iter().filter(|step| step.table == "calls");
-    assert_eq!(
-        functions.map(|step| step.name).collect::<Vec<_>>(),
-        [
-            "calendar_diff",
-            "format_date",
-            "format_decimal",
-            "round",
-            "sin",
-            "to_fixed",
-            "to_string",
-            "to_upper_case",
-            "trim"
-        ]
-    );
-    let refusals =
-        |held: &dyn Fn(&call_steps::Step) -> bool| call_steps::refusals("calls", &compiled, held);
-    assert_eq!(refusals(&|s| used.contains(s)), [""; 0]);
-    let steps = call_steps::steps();
-    let (mut unused, mut lacking) = (0, 0);
-    for (runs, step) in &steps {
-        if used.contains(step) {
-            let refused = refusals(&|s| used.contains(s) && s != step);
-            assert_eq!(refused.len(), 1, "{refused:?}");
-            assert!(
-                refused[0].starts_with(&format!("calls lacks the step of {runs}, ")),
-                "{refused:?}"
-            );
-            lacking += 1;
-        } else {
-            let refused = refusals(&|s| used.contains(s) || s == step);
-            assert_eq!(refused, [unheld(runs, step)]);
-            unused += 1;
-        }
-    }
-    println!(
-        "STEP seeds: {} steps exported, {unused} refused held unused, {lacking} refused lacking",
-        steps.len()
-    );
-    assert_eq!(unused + lacking, steps.len());
-    assert!(unused > 0 && lacking > 0);
-}
-
 /// The conditional product with the keyed region link: the check refuses its kept rows by
-/// the family's name.
+/// the family's name. The link by its public name shapes an arm with every row with no
+/// unit, which no symbol names: the shape's own bound refuses that.
 #[test]
 #[ignore = "builds a release product; the hourly row runs it"]
 fn the_conditional_product_with_kept_rows_is_refused() {
@@ -1081,6 +1020,8 @@ fn the_conditional_product_with_kept_rows_is_refused() {
             .any(|r| r.contains("holds exact_core_plan::state::rows")),
         "{refused:#?}"
     );
+    let shape = "B of exact_core_regions::template naming declared, over its bound";
+    assert!(refused.iter().any(|r| r.contains(shape)), "{refused:#?}");
 }
 
 /// The state product with one function of the solvers' interface its plan does not
@@ -1459,3 +1400,7 @@ fn an_unused_stateful_mount_is_refused() {
 
 #[path = "link_map/engine.rs"]
 mod engine;
+#[path = "link_map/steps.rs"]
+mod steps;
+#[path = "link_map/unread.rs"]
+mod unread;

@@ -232,14 +232,23 @@ pub struct PaintUnit {
     pub prepare: fn(&Plan, StyleLink) -> Option<PaintRows>,
     pub(crate) bind: Option<crate::computed::Bind>,
 }
-pub const FIXED: PaintUnit = PaintUnit {
-    prepare: prepare::<false>,
-    bind: None,
-};
-pub const BOUND: PaintUnit = PaintUnit {
-    prepare: prepare::<true>,
-    bind: Some(bind),
-};
+pub const FIXED: PaintUnit = fixed_with::<0>();
+pub const BOUND: PaintUnit = bound_with::<0>();
+/// [`FIXED`] for a plan that declares the rows with no unit `ROWS` names
+/// ([`crate::unread_rows`]): the walk passes each by.
+pub const fn fixed_with<const ROWS: u16>() -> PaintUnit {
+    PaintUnit {
+        prepare: prepare::<false, ROWS>,
+        bind: None,
+    }
+}
+/// [`BOUND`] for a plan that declares the rows with no unit `ROWS` names.
+pub const fn bound_with<const ROWS: u16>() -> PaintUnit {
+    PaintUnit {
+        prepare: prepare::<true, ROWS>,
+        bind: Some(bind),
+    }
+}
 
 fn declaration_bit(id: u32) -> u64 {
     1 << (id % u64::BITS)
@@ -355,13 +364,17 @@ fn bind(
 
 /// Each declaration has one winning operand per physical field. Repeated mounts share
 /// the constants. A bound row holds its selected alternative in the committed reader.
-fn prepare<const BOUND: bool>(p: &Plan, parse: StyleLink) -> Option<PaintRows> {
+/// `ROWS` are the rows with no unit the plan may declare, the bits of
+/// [`crate::UNREAD_ROWS`] its product selects.
+fn prepare<const BOUND: bool, const ROWS: u16>(p: &Plan, parse: StyleLink) -> Option<PaintRows> {
     let mut rows = HashMap::new();
     for (i, node) in p.nodes.iter().enumerate() {
         let mut winners = BTreeMap::new();
         for id in node.bindings.iter() {
             let b = p.binding(id);
-            if b.kind != BindingKind::Style {
+            // The table says which rows are read: one with no unit has no literal made
+            // of it, and no parser is asked about it.
+            if b.kind != BindingKind::Style || crate::support::unread_style::<ROWS>(b.id) {
                 continue;
             }
             let source = if let Some(v) = crate::literal_value(p, &b) {

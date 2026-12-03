@@ -109,7 +109,7 @@ fn schema_entries_have_one_disposition_and_no_stale_positive_rows() {
                 let mut columns = line.split('\t');
                 (columns.next()? == "used").then(|| columns.next().unwrap().to_owned())
             })
-            .filter(|key| support::SUPPORT.iter().any(|(name, _)| *name == key)),
+            .filter(|key| support::keys().any(|name| name == key)),
     );
     let source = include_str!("../tests/fixtures/declared-source.contract");
     let plan = contract::compile(source).unwrap();
@@ -125,16 +125,19 @@ fn schema_entries_have_one_disposition_and_no_stale_positive_rows() {
         assert_eq!(fixture.used.get(key), Some(&1), "{key}");
         keys.insert(key.into());
     }
+    // Observed: the dynamic loader's own lookup, its rows with no unit selected and
+    // its lists not. The table's inventory below is only what is expected of it.
+    let lookup = DYNAMIC.lookup::<UNREAD_ROWS>();
     let mut classified = Admission::default();
     for k in &keys {
         let supported = match k.strip_prefix("opcode.") {
             Some(name) => (DYNAMIC.opcodes)(name),
-            None => support::lookup(k).is_some(),
+            None => lookup(k).is_some(),
         };
         classified.count(k.clone(), 1, supported);
     }
     let mut positive = BTreeSet::new();
-    for &(key, _) in support::SUPPORT {
+    for key in support::keys() {
         assert!(keys.contains(key), "stale support declaration {key}");
         assert!(
             positive.insert(key.to_owned()),

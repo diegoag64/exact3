@@ -2,12 +2,19 @@
 # expect: contain-intrinsic-height is published
 --- a/engine/core-plan/tables/admission.in
 +++ b/engine/core-plan/tables/admission.in
-@@ -176,7 +176,7 @@
-         // What a web page alone honours: no other host reads either, and an engine that
-         // mounts the node neither reads the value nor publishes it.
-         ("style.content_visibility", Metadata),
--        ("style.contain_intrinsic_height", Metadata),
+@@ -194,6 +194,7 @@ admission! {
+         ("routes.navigation-effect", Metadata),
+         ("handlers.event.input", Metadata),
+         ("handlers.event.change", Metadata),
 +        ("style.contain_intrinsic_height", Property(StrField(S::Label))),
-         ("routes.pattern.root", Metadata),
-         ("routes.pattern.parameter", Metadata),
-         ("routes.pattern.literal", Metadata),
+     }
+     // A style row with no unit: what a web page alone honours. No other host reads either,
+     // and an engine that mounts the node neither reads the value nor publishes it. A
+@@ -201,7 +202,6 @@ admission! {
+     // holds them all.
+     unread {
+         ContentVisibility,
+-        ContainIntrinsicHeight,
+     }
+     lists {
+         ("node.List", Node(LayoutKind::Scroll)),

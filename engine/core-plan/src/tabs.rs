@@ -55,6 +55,23 @@ pub const TAB_REGIONS: crate::RegionLinks = crate::RegionLinks {
     ..crate::REGIONS
 };
 
+/// [`TAB_REGIONS`] for a plan that declares the rows with no unit `ROWS` names
+/// ([`crate::unread_rows`]).
+pub const fn tab_regions_with<const ROWS: u16>() -> crate::RegionLinks {
+    let regions = crate::REGIONS.with_rows::<ROWS>();
+    crate::RegionLinks {
+        shape: regions.shape,
+        lower: |p, body, styles, columns| {
+            wrap(
+                (const { crate::REGIONS.with_rows::<ROWS>() }.lower)(p, body, styles, columns)?,
+                p,
+                body,
+            )
+        },
+        ..TAB_REGIONS
+    }
+}
+
 /// The kept rows' entries: those of [`rows::FNS`] for a program with no panel.
 const FNS: rows::Fns = rows::Fns {
     whole,

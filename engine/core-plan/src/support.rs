@@ -42,7 +42,25 @@ use exact_core::scene_delta::StringProperty as S;
 use Field::{Heading, Role, String as StrField};
 use Lower::*;
 
+// `SUPPORT` holds every row a product links whether or not its plan declares it. A row
+// with no unit is not among them: `UNREAD` holds each with its style ordinal and its
+// selection bit, `unread_key` answers for the rows a product's links select, and
+// `unread_style` for the rows a walk over style bindings is told to pass by.
 include!(concat!(env!("OUT_DIR"), "/admission.rs"));
+
+/// Every key the table gives a row whatever a product selects: the rows of `SUPPORT` and
+/// the rows with no unit.
+#[cfg(test)]
+pub(crate) fn keys() -> impl Iterator<Item = &'static str> {
+    let unread = UNREAD.iter().map(|row| row.0);
+    SUPPORT.iter().map(|row| row.0).chain(unread)
+}
+
+/// The selection bit of a style's row with no unit, of the whole table.
+pub(crate) fn unread_row(style: u16) -> Option<u16> {
+    let row = UNREAD.iter().find(|row| row.1 == style)?;
+    Some(row.2)
+}
 
 /// The kind a property of this ordinal is carried as: each property of the kernel schema
 /// without a row of its own. Reached through the columns' link alone.

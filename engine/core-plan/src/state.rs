@@ -844,7 +844,7 @@ fn once(mut lines: Vec<String>) -> Vec<String> {
 
 #[cfg(test)]
 #[path = "state_work_tests.rs"]
-mod work_tests;
+pub(crate) mod work_tests;
 
 #[cfg(all(test, debug_assertions))]
 #[path = "state/data_work_tests.rs"]

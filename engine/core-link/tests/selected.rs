@@ -288,7 +288,11 @@ fn only_a_keyed_plan_selects_kept_rows() {
             .unwrap();
         }
         assert_eq!(links, fixture, "{name}: regenerate the fixture");
-        assert_eq!(links.contains("KEYED_REGIONS"), keyed, "{name}: {links}");
+        assert_eq!(
+            links.contains("keyed_regions_with"),
+            keyed,
+            "{name}: {links}"
+        );
     }
     let branch = contract::compile(cases[0].1).unwrap();
     let links = include!("fixtures/products/branch.expr");

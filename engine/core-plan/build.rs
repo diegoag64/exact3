@@ -8,7 +8,7 @@ use std::{env, fmt::Write, fs, path::PathBuf};
 mod paint_field;
 
 macro_rules! admission {
-    (lowered { $($prop:ident => $rule:expr,)* } refused { $($no:ident,)* } native_tables { $($shown:ident,)* } constructs { $(($key:literal, $lower:expr),)* } lists { $(($list:literal, $list_rule:expr),)* } mutation_work { $($mutation:literal,)* } native { $($native:literal,)* } field_events { $($field:literal,)* }) => {
+    (lowered { $($prop:ident => $rule:expr,)* } refused { $($no:ident,)* } native_tables { $($shown:ident,)* } constructs { $(($key:literal, $lower:expr),)* } unread { $($unread:ident,)* } lists { $(($list:literal, $list_rule:expr),)* } mutation_work { $($mutation:literal,)* } native { $($native:literal,)* } field_events { $($field:literal,)* }) => {
         fn admission(image_nodes: bool, native: bool, field_events: bool) -> String {
             let mut out = String::from("pub(crate) const SUPPORT: &[(&str, Lower)] = &[\n");
             // A property with no row of its own is carried as a column of the schema's
@@ -62,6 +62,7 @@ macro_rules! admission {
                 writeln!(out, "({id}, {kind}),").unwrap();
             }
             out.push_str("];\n");
+            unread(&mut out, &[$(StyleId::$unread),*]);
             out
         }
     };
@@ -237,6 +238,65 @@ fn main() {
     }
     out.push_str("}\n");
     fs::write(output.join("catalog.rs"), out).unwrap();
+}
+
+/// The first selection bit of a row with no unit, above the bits of a product's entry
+/// (`exact_core_plan::LISTS` is the highest of those).
+const UNREAD_BIT: u16 = 512;
+
+/// The style rows with no unit. Each has a selection bit and a function of its own that
+/// knows its key, so that a product whose links do not select the row holds none of it
+/// and a link map names the row a product does hold. The whole table is the generator's
+/// and the dynamic loader's.
+fn unread(out: &mut String, rows: &[StyleId]) {
+    let bit = |at: usize| {
+        UNREAD_BIT
+            .checked_shl(at as u32)
+            .filter(|bit| *bit != 0)
+            .expect("a selection bit for each row with no unit")
+    };
+    let all = (0..rows.len()).fold(0, |all, at| all | bit(at));
+    writeln!(out, "pub(crate) const UNREAD_ROWS: u16 = {all};").unwrap();
+    out.push_str("pub(crate) const UNREAD: &[(&str, u16, u16)] = &[\n");
+    for (at, id) in rows.iter().enumerate() {
+        writeln!(
+            out,
+            "(\"style.{}\", {}, {}),",
+            id.name(),
+            *id as u16,
+            bit(at)
+        )
+        .unwrap();
+    }
+    out.push_str("];\npub(crate) mod unread {\n");
+    for id in rows {
+        let name = id.name();
+        writeln!(
+            out,
+            "#[inline(never)] pub(crate) fn {name}(key: &str) -> bool {{ key == \"style.{name}\" }}"
+        )
+        .unwrap();
+    }
+    out.push_str("}\n#[inline(always)] pub(crate) fn unread_key<const SELECT: u16>(rows: u16, key: &str) -> bool {\nfalse");
+    for (at, id) in rows.iter().enumerate() {
+        let (bit, name) = (bit(at), id.name());
+        write!(
+            out,
+            " || (SELECT & {bit} != 0 && rows & {bit} != 0 && unread::{name}(key))"
+        )
+        .unwrap();
+    }
+    out.push_str("\n}\n#[inline(always)] pub(crate) fn unread_style<const ROWS: u16>(style: u16) -> bool {\nfalse");
+    for (at, id) in rows.iter().enumerate() {
+        write!(
+            out,
+            " || (ROWS & {} != 0 && style == {})",
+            bit(at),
+            *id as u16
+        )
+        .unwrap();
+    }
+    out.push_str("\n}\n");
 }
 
 fn rows(value: &Value) -> std::slice::Iter<'_, Value> {

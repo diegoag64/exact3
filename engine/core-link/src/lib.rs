@@ -24,7 +24,9 @@ pub use style::parse as parse_style;
 pub const DYNAMIC: Links = Links {
     product: None,
     opcodes: exact_core_eval::supports,
-    property_mask: exact_core_plan::PROPERTY_WORDS | exact_core_plan::LISTS,
+    property_mask: exact_core_plan::PROPERTY_WORDS
+        | exact_core_plan::LISTS
+        | exact_core_plan::UNREAD_ROWS,
     style_column: None,
     layout: Some(exact_core_layout::driver_all_without_inline),
     body: exact_core_eval::lower,
@@ -33,7 +35,7 @@ pub const DYNAMIC: Links = Links {
         borders: Some(exact_core_plan::read_border),
         metric: Some(style::metric),
         baked: Some(exact_core_plan::baked::prepare),
-        paint: Some(&paint::BOUND),
+        paint: Some(&BOUND_PAINT),
         parse: style::parse,
         bind: Some(exact_core_plan::bind_painted_style),
     }),
@@ -45,6 +47,10 @@ pub const DYNAMIC: Links = Links {
     theme: Some(exact_core_plan::THEME),
     columns: Some(&exact_core_plan::TAB_COLUMNS),
 };
+
+/// The paint unit of a session that can load any plan: its walk passes by every row of
+/// the admission table with no unit.
+const BOUND_PAINT: paint::PaintUnit = paint::bound_with::<{ exact_core_plan::UNREAD_ROWS }>();
 
 /// The columns a session may be given.
 const METRIC_COLUMNS: [StyleColumn; 6] = [
@@ -78,7 +84,7 @@ pub const fn dynamic(column: StyleColumn) -> Links {
             borders: Some(exact_core_plan::read_border),
             metric: Some(style::metric),
             baked: Some(exact_core_plan::baked::prepare),
-            paint: Some(&paint::BOUND),
+            paint: Some(&BOUND_PAINT),
             parse: parse_in::<COLUMN>,
             bind: Some(exact_core_plan::bind_painted_style),
         }
@@ -219,21 +225,29 @@ pub fn emit(p: &Plan) -> Result<String, String> {
     // Kept rows serve a keyed region; a plan whose regions are all conditional links none.
     // A navigation tab's panel beside a carried property is made by the panel link.
     let panels = exact_core_plan::needs_columns(p) && exact_core_plan::tab_panels(p) > 0;
+    // The rows of the admission table with no unit that the plan declares: the product
+    // selects those, in its table and in each link that walks a node's style bindings.
+    let unread = exact_core_plan::unread_rows(p);
     let regions = if p.regions.is_empty() {
-        "None"
+        None
     } else if panels {
-        "Some(exact_core_plan::TAB_REGIONS)"
+        Some("tab_regions_with")
     } else if p
         .regions
         .iter()
         .any(|r| r.kind == exact_plan::RegionKind::Each)
     {
-        "Some(exact_core_plan::KEYED_REGIONS)"
+        Some("keyed_regions_with")
     } else {
-        "Some(exact_core_plan::REGIONS)"
+        Some("regions_with")
+    };
+    // The region links by their public names shape an arm with every such row.
+    let regions = match regions {
+        None => "None".to_owned(),
+        Some(with) => format!("Some(exact_core_plan::{with}::<{unread}>())"),
     };
     let mut edges = BTreeSet::new();
-    let styles = style_entries(p, &mut edges).unwrap_or_else(|| "None".into());
+    let styles = style_entries(p, &mut edges, unread).unwrap_or_else(|| "None".into());
     let mut data = "None".to_owned();
     if exact_core_plan::uses_data(p, &admission.used) {
         let link = if !admission.used.contains_key("opcode.Send") {
@@ -291,6 +305,7 @@ pub fn emit(p: &Plan) -> Result<String, String> {
     if admission.used.contains_key("node.List") {
         property_mask |= exact_core_plan::LISTS;
     }
+    property_mask |= unread;
     writeln!(
         out,
         "    product: Some(&exact_core_plan::Product {{ flex: {flex}, grid: {grid}, buttons: {buttons}, bound_edges: &{edges:?} }}),\n    property_mask: {property_mask},\n    style_column: None,\n    run: {run},\n    layout: {layout},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n    data: {data},\n    fetches: {fetches},\n    theme: {theme},\n    columns: {columns},\n}}"
@@ -301,10 +316,10 @@ pub fn emit(p: &Plan) -> Result<String, String> {
 
 /// The styles reached by the plan's computed bindings, lowered before product link.
 pub fn linked_styles(p: &Plan) -> Option<String> {
-    style_entries(p, &mut BTreeSet::new())
+    style_entries(p, &mut BTreeSet::new(), exact_core_plan::unread_rows(p))
 }
 
-fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>) -> Option<String> {
+fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>, unread: u16) -> Option<String> {
     use std::fmt::Write;
     let mut arms = std::collections::BTreeSet::new();
     let mut metrics = BTreeSet::new();
@@ -485,13 +500,18 @@ fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>) -> Option<String> 
     } else {
         ", baked: None"
     });
-    out.push_str(if bound_paint {
-        ", paint: Some(&exact_core_plan::paint::BOUND) })"
-    } else if paints {
-        ", paint: Some(&exact_core_plan::paint::FIXED) })"
-    } else {
-        ", paint: None })"
-    });
+    let paint = match (bound_paint, paints, unread) {
+        (false, false, _) => "None".to_owned(),
+        (true, _, 0) => "Some(&exact_core_plan::paint::BOUND)".to_owned(),
+        (false, true, 0) => "Some(&exact_core_plan::paint::FIXED)".to_owned(),
+        (true, ..) => {
+            format!("Some(const {{ &exact_core_plan::paint::bound_with::<{unread}>() }})")
+        }
+        (false, ..) => {
+            format!("Some(const {{ &exact_core_plan::paint::fixed_with::<{unread}>() }})")
+        }
+    };
+    write!(out, ", paint: {paint} }})").unwrap();
     Some(out)
 }
 

@@ -146,7 +146,9 @@ pub struct Links {
     pub product: Option<&'static Product>,
     /// The host may name a metric column distinct from its typography column.
     pub style_column: Option<StyleColumn>,
-    /// The plan sets a property whose words select layout, publication or secure input.
+    /// The plan sets a property whose words select layout, publication or secure input,
+    /// has a list, or declares a row of the admission table with no unit: the bits of
+    /// [`PROPERTY_WORDS`], [`LISTS`] and [`UNREAD_ROWS`].
     pub property_mask: u16,
     pub body: BodyLink,
     /// The opcode names admission accepts: the evaluator's own table where admission is
@@ -350,9 +352,9 @@ pub const REGIONS: RegionLinks = RegionLinks {
             publish,
         )
     },
-    shape: regions::check::<false>,
+    shape: regions::check::<false, UNREAD_ROWS>,
     interval: exact_core_regions::template::interval,
-    lower: regions::lower::<false>,
+    lower: regions::lower::<false, UNREAD_ROWS>,
     render: |program, p, scope, live, locals| {
         let forest: &exact_core_regions::template::Forest = program
             .downcast_ref()
@@ -388,6 +390,17 @@ pub const KEYED_REGIONS: RegionLinks = RegionLinks {
     }),
     ..REGIONS
 };
+/// [`REGIONS`] for a plan that declares the rows with no unit `ROWS` names and no other
+/// ([`unread_rows`]): an arm that holds one is shaped, and publishes nothing of it.
+/// [`REGIONS`] itself, [`KEYED_REGIONS`] and [`TAB_REGIONS`] shape an arm with any row of
+/// the table; the product generator names these, with the rows of its plan.
+pub const fn regions_with<const ROWS: u16>() -> RegionLinks {
+    REGIONS.with_rows::<ROWS>()
+}
+/// [`KEYED_REGIONS`] for a plan that declares the rows with no unit `ROWS` names.
+pub const fn keyed_regions_with<const ROWS: u16>() -> RegionLinks {
+    KEYED_REGIONS.with_rows::<ROWS>()
+}
 
 /// Bits of the generated product's entry, shared by admission, mount and settlement.
 pub const CARRIED: u16 = 1;
@@ -400,6 +413,23 @@ pub const MOUNTED_STYLE: u16 = 32;
 pub const BORDERS: u16 = 64;
 pub const PROPERTY_WORDS: u16 = 128;
 pub const LISTS: u16 = 256;
+/// The bits of the admission table's rows with no unit, one a row. A product's links hold
+/// the bit of each row its plan declares ([`unread_rows`]), and the dynamic loader's hold
+/// them all; an entry compiled without a row's bit holds nothing of the row.
+pub const UNREAD_ROWS: u16 = support::UNREAD_ROWS;
+const _: () = assert!(
+    UNREAD_ROWS
+        & (CARRIED
+            | SCHEDULED
+            | STATEFUL
+            | STYLED
+            | BOUND_STYLE
+            | MOUNTED_STYLE
+            | BORDERS
+            | PROPERTY_WORDS
+            | LISTS)
+        == 0
+);
 
 fn word_property(b: &exact_plan::BindingsRow) -> bool {
     use exact_kernel::PropId;
@@ -433,7 +463,7 @@ impl Links {
             }
         }) | (if self.run.is_some() { STATEFUL } else { 0 })
             | (if self.columns.is_some() { CARRIED } else { 0 })
-            | (self.property_mask & (PROPERTY_WORDS | LISTS))
+            | (self.property_mask & (PROPERTY_WORDS | LISTS | UNREAD_ROWS))
             | (if matches!(self.data, Some(d) if d.schedule) {
                 SCHEDULED
             } else {
@@ -458,13 +488,19 @@ impl Links {
 
     fn lookup<const SELECT: u16>(self) -> impl Fn(&str) -> Option<Lower> {
         move |key| {
-            support::lookup(key).or_else(|| {
-                if SELECT & LISTS != 0 && self.property_mask & LISTS != 0 {
-                    lists::lookup(key)
-                } else {
-                    None
-                }
-            })
+            support::lookup(key)
+                .or_else(|| {
+                    if SELECT & LISTS != 0 && self.property_mask & LISTS != 0 {
+                        lists::lookup(key)
+                    } else {
+                        None
+                    }
+                })
+                // A row with no unit is in the table of the links that select it.
+                .or_else(|| {
+                    support::unread_key::<SELECT>(self.property_mask, key)
+                        .then_some(Lower::Metadata)
+                })
         }
     }
 
@@ -528,13 +564,19 @@ pub fn style_operand(id: exact_kernel::StyleId) -> Option<exact_core::style_ir::
     support::lookup(&format!("style.{}", id.name()))?.style()
 }
 
-/// Whether the table admits a schema style row and lowers nothing for it: a declaration
-/// another host honours, which a product links no style for.
+/// Whether the whole table admits a schema style row and lowers nothing for it: a
+/// declaration another host honours, which a product links no style for.
 pub fn unread_style(id: exact_kernel::StyleId) -> bool {
-    matches!(
-        support::lookup(&format!("style.{}", id.name())),
-        Some(Lower::Metadata)
-    )
+    support::unread_row(id as u16).is_some()
+}
+
+/// The rows with no unit a plan declares, as the bits of [`UNREAD_ROWS`]: what the
+/// plan's product selects of them. A product's links are made from its own plan, so a
+/// plan that declares a row its product did not select is another plan than the
+/// product's, and admission refuses it by the row's key.
+pub fn unread_rows(p: &Plan) -> u16 {
+    let styles = p.bindings.iter().filter(|b| b.kind == BindingKind::Style);
+    styles.fold(0, |rows, b| rows | support::unread_row(b.id).unwrap_or(0))
 }
 
 fn binding_name(b: &BindingsRow) -> String {
@@ -845,7 +887,8 @@ fn inspect_selected<const DATA: bool, const SELECT: u16>(
         let rule = lookup(&key).or_else(|| columns::column(&b, links.selected_columns::<SELECT>()));
         let style = rule.and_then(Lower::style);
         // A style row nothing lowers asks no style link of its product.
-        let lowered = b.kind == BindingKind::Style && !matches!(rule, Some(Lower::Metadata));
+        let unread = SELECT & UNREAD_ROWS != 0 && matches!(rule, Some(Lower::Metadata));
+        let lowered = b.kind == BindingKind::Style && !unread;
         let unlinked = if SELECT & STYLED == 0 && (lowered || style.is_some()) {
             Some("style.unlinked")
         } else if SELECT & BORDERS == 0 && style.is_some_and(|p| p.border_style_side().is_some()) {
@@ -1369,7 +1412,7 @@ mod dynamic_style;
 const DYNAMIC: Links = Links {
     product: None,
     opcodes: exact_core_eval::supports,
-    property_mask: PROPERTY_WORDS | LISTS,
+    property_mask: PROPERTY_WORDS | LISTS | UNREAD_ROWS,
     style_column: Some(StyleColumn::Web),
     layout: Some(exact_core_layout::driver_all_without_inline),
     body: exact_core_eval::lower,
@@ -1378,7 +1421,7 @@ const DYNAMIC: Links = Links {
         borders: Some(exact_core::layout_seam::read_border),
         metric: Some(dynamic_style::metric),
         baked: Some(baked::prepare),
-        paint: Some(&paint::BOUND),
+        paint: Some(const { &paint::bound_with::<UNREAD_ROWS>() }),
         parse: dynamic_style::parse,
         bind: Some(bind_painted_style),
     }),
@@ -1402,4 +1445,4 @@ mod tabs;
 #[cfg(test)]
 mod tests;
 pub use columns::TAB_COLUMNS;
-pub use tabs::{tab_panels, TAB_REGIONS};
+pub use tabs::{tab_panels, tab_regions_with, TAB_REGIONS};
