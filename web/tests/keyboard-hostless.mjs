@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {Node} from './saves-hostless.mjs';
 import {compareFrame,comparisons} from './comparison.mjs';
 import {documentFor} from './routes-publication.mjs';
+import {documentScripts,runScripts} from './routes-hostless.mjs';
 import awaited from './keyboard-awaited.json';
 export const dimensions={hostless:['element','order'],chrome:['tab','enter','space','accessibility']};
 export function documentOf(site,entry){
@@ -44,18 +45,18 @@ class Element extends Node{
 async function open(c,site){
   const html=readFileSync(join(site,documentOf(site,c.entry)),'utf8');
   const document={head:{insertAdjacentHTML(){}},title:'',createElement(tag){return new Element(tag,this)},activeElement:null};
-  const root=document.body=new Element('body',document);document.currentScript={parentNode:root,parentElement:root,replaceWith(){},remove(){}};
+  const root=document.body=new Element('body',document);
   const location=new URL('https://keyboard.invalid'+c.entry),entries=[];let at=-1;
   const move=url=>{location.href=new URL(url,location).href;};
   const history={get state(){return entries[at]?.state},replaceState(state,_,url){move(url);entries[at<0?at=0:at]={state};},pushState(state,_,url){move(url);entries.length=++at;entries.push({state});},go(){}};
-  let state;const navigation={currentEntry:{index:0,getState:()=>state},entries:()=>[],updateCurrentEntry:s=>state=s.state,addEventListener(){}};
-  const context=vm.createContext({document,location,history,navigation,scrollTo(){},console,crypto,URL,AbortController,DOMException,structuredClone,performance,setTimeout,clearTimeout,Response,
-    exactClockNow:()=>0,addEventListener(){},
+  let state;const navigation={currentEntry:{index:0,key:'0',getState:()=>state},entries:()=>[],updateCurrentEntry:s=>state=s.state,addEventListener(){}};
+  const context=vm.createContext({document,location,history,navigation,scrollTo(){},console,crypto,URL,AbortController,DOMException,structuredClone,performance,setTimeout,clearTimeout,queueMicrotask,Response,
+    exactClockNow:()=>0,addEventListener(){},removeEventListener(){},
     fetch(url){const body=c.replies[url];return body===undefined?new Promise(()=>{}):Promise.resolve(new Response(JSON.stringify(body),{status:200}));},
   });
-  const scripts=[...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  const scripts=documentScripts(html);
   if(!scripts.length)throw Error(`${c.name}: the document has no script`);
-  for(const [,script] of scripts)vm.runInContext(script,context);
+  runScripts(scripts,document,context);
   for(let n=0;n<20;n++){await new Promise(r=>setTimeout(r,0));}
   return root;
 }

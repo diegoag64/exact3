@@ -1076,14 +1076,14 @@ pub(crate) fn script(
     }
     let equality =
         plan.facts.cold_region.is_none() || !plan.facts.derive_functions.borrow().is_empty();
-    let has_url_prelude = routed
-        || plan
-            .facts
-            .cold_region
-            .as_ref()
-            .is_some_and(|cold| cold.has_url || plan.facts.route_href.get());
+    // A launch script shares its encoder (`attach_launch`); a URL prelude has one where it reads.
+    let encodes = launch
+        || (routed
+            || (plan.facts.cold_region.as_ref())
+                .is_some_and(|cold| cold.has_url || plan.facts.route_href.get()))
+            && crate::routes::prelude_encodes(plan);
     let head_length = head.len();
-    let mut activation = crate::expr::script(plan, head, equality, has_url_prelude, census)?;
+    let mut activation = crate::expr::script(plan, head, equality, encodes, census)?;
     for edit in &mut page.region_edits {
         edit.shift(0, activation.len() - head_length);
     }

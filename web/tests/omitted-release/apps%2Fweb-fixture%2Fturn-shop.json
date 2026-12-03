@@ -6,32 +6,32 @@
         "sha256": "ee33c66cf1718a6553d840865a4b0668046a7abee64b38a3fd7291026b9b8ad7"
       },
       "cart/index.html": {
-        "raw": 48169,
-        "sha256": "aa95ae9a1f84904bdfbe3cd27b1c43640233f47b4194425f4f62830ec57711cd"
+        "raw": 50153,
+        "sha256": "ec97e37fa1d671f04b8b86afb34f16b300f63e43d3d307036be000e0d0abe7e9"
       },
       "index.html": {
-        "raw": 48169,
-        "sha256": "3374d86ef366a593fa3b8cfc2f900b25ae363de133f548a2589a415c370978d0"
+        "raw": 50153,
+        "sha256": "7644a4b6d79cbabec25a6839f67c02d5efc61def4350cf759209cdc5f4b9e762"
       },
       "other/index.html": {
-        "raw": 48170,
-        "sha256": "5547ab081279d8ed3a260b6f87a2ba53af93c8f7d2a70f27e88ca2f07515500b"
+        "raw": 50155,
+        "sha256": "3fa7c08044c094275a9a78831d26f70d185c3915a6f5202b3564d366e849b676"
       },
       "routes.json": {
         "raw": 597,
         "sha256": "2b6e6d4e6d7fbaca6f0dcae96dde410a4ab233a6a7e61c6cc35dfb94b9cc1634"
       },
       "routes/1.html": {
-        "raw": 48175,
-        "sha256": "c1d5218c56f9b5a23e257e016d5812c2953fc6ceb1b9f6b145f24134f6977c81"
+        "raw": 50165,
+        "sha256": "fded6ac8ad4af06db8772a0732767728dd9ac1bc12371023ec820ee0167e0424"
       },
       "routes/2.html": {
-        "raw": 48322,
-        "sha256": "5e975855bb72154747156221c45904ca9de4697f17d66a3eb4f936f88719ccfd"
+        "raw": 50309,
+        "sha256": "7381ae6b9c348203ea78782d65a0b71c044d2294f236489969a0f35480b1f6e0"
       },
       "search/index.html": {
-        "raw": 48171,
-        "sha256": "7acf3d46143db0ca3c3bdcce94e88654583745b740e12eb6fbd285ac50bcee22"
+        "raw": 50157,
+        "sha256": "6310d66aac661379b50f9ed52b1f5931758dd02f40ebd695e8476203bb30ff0b"
       }
     },
     "inputs_sha256": "4ba3421559ee726befdbe5e3b2067691ef9abe67c50b8f9d88e02ed7a37e479c"

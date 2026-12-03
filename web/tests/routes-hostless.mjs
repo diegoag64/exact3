@@ -75,18 +75,47 @@ export class RouteNode extends Node {
     if(!selector.startsWith('h1,'))return super.querySelectorAll(selector);const rows=[];const visit=n=>{if(/^h[1-6]$/.test(n.tagName)||n.getAttribute('role')==='heading')rows.push(n);n.children.forEach(visit)};this.children.forEach(visit);return rows;
   }
 }
+// A document's scripts as a browser runs them: every inline classic script in document order, the
+// launch script included, each with its own element as `document.currentScript` while it runs. A
+// data block is not run. The runner parses no markup, so a script element is the body's child as
+// `parentElement` reads it, and not among the body's children.
+export function documentScripts(html){
+  return Array.from(html.matchAll(/<script(\s[^>]*)?>([\s\S]*?)<\/script>/g),([,tag='',text])=>{
+    const attrs=Object.fromEntries(Array.from(tag.matchAll(/([^\s=]+)(?:=(?:"([^"]*)"|([^\s"]*)))?/g),([,k,q,v])=>[k,q??v??'']));
+    return {attrs,script:new vm.Script(text)};
+  }).filter(({attrs})=>{
+    if(attrs.type==='application/json')return false;
+    assert.ok(!('src' in attrs)&&!('type' in attrs),'the hostless runner runs inline classic scripts: '+JSON.stringify(attrs));
+    return true;
+  });
+}
+class ScriptElement extends Node{
+  get parentNode(){return this.parentElement;}
+  hasAttribute(name){return this.getAttribute(name)!==null;}
+  remove(){this.parentElement=null;}
+  replaceWith(){this.parentElement=null;}
+}
+export function runScripts(scripts,document,context){
+  for(const {attrs,script} of scripts){
+    const element=document.currentScript=new ScriptElement('script',document);element.parentElement=document.body;
+    for(const [name,value] of Object.entries(attrs))element.setAttribute(name,value);
+    try{script.runInContext(context);}finally{document.currentScript=null;}
+  }
+}
+const launchScript=({attrs})=>'data-exact-route-requests' in attrs;
 const sites=new Map();
 function site(path) {
   if (!sites.has(path)) {
     const table=JSON.parse(readFileSync(join(path,'routes.json'))), compiled=new Map();
     sites.set(path,{table,html:file=>readFileSync(join(path,file),'utf8'),scripts(file,html) {
-      if (!compiled.has(file)) compiled.set(file,Array.from(html.matchAll(/<script>([\s\S]*?)<\/script>/g),m=>new vm.Script(m[1])));
+      if (!compiled.has(file)) compiled.set(file,documentScripts(html));
       return compiled.get(file);
     }});
   }
   return sites.get(path);
 }
-export async function compareRoute(p,path){
+// `skip` names scripts the runner leaves out; only the runner's own seed passes one.
+export async function compareRoute(p,path,skip=()=>false){
   assert.ok(!p.unavailable,'reference unavailable: '+p.unavailable);
   const s=site(path),row=documentFor(s.table,p.scenario.entry),html=s.html(row.document);
   let document,root,context,x,fetches=[];
@@ -109,16 +138,17 @@ export async function compareRoute(p,path){
   entries.push({id:++id,url:location.pathname+location.search});at=0;
   function boot(){events.clear();const row=documentFor(s.table,location.pathname+location.search),html=s.html(row.document);
   document={head:{insertAdjacentHTML(){}},title:html.match(/<title>(.*?)<\/title>/)?.[1],createElement(tag){return new RouteNode(tag,this)},activeElement:null};
-  root=document.body=new RouteNode('body',document);document.currentScript={parentNode:root,parentElement:root,replaceWith(){},remove(){}};
+  root=document.body=new RouteNode('body',document);document.currentScript=null;
   // A browser rejects an aborted fetch with AbortError; the reply itself is scheduled by the history.
   context=vm.createContext({document,location,history,navigation,Element:RouteNode,CSS:routeCSS,matchMedia:routeMedia,
     MutationObserver:class{observe(){}disconnect(){}takeRecords(){return [];}},
-    scrollX:0,scrollY:0,requestAnimationFrame(){},scrollTo(){},getComputedStyle:()=>({visibility:'visible'}),console,crypto,URL,AbortController,DOMException,structuredClone,performance,setTimeout,clearTimeout,
+    scrollX:0,scrollY:0,requestAnimationFrame(){},scrollTo(){},getComputedStyle:()=>({visibility:'visible'}),console,crypto,URL,AbortController,DOMException,structuredClone,performance,setTimeout,clearTimeout,queueMicrotask,
     addEventListener(name,f){if(!events.has(name))events.set(name,[]);events.get(name).push(f)},
+    removeEventListener(name,f){events.set(name,(events.get(name)||[]).filter(g=>g!==f));},
     fetch(url,options){fetches.push({url,options});return new Promise((_,reject)=>options.signal.addEventListener('abort',()=>reject(new DOMException('aborted','AbortError'))));},
   });
     context.self=context;
-    for(const script of s.scripts(row.document,html))script.runInContext(context);
+    runScripts(s.scripts(row.document,html).filter(t=>!skip(t)),document,context);
     x=root.routeCheck;assert.ok(x,'emitted route hook');
   }
   compareFrame(row.status??200,served(p.entry),p.name+' document status','document status');
@@ -183,5 +213,12 @@ else if(import.meta.main){const input=JSON.parse(readFileSync(process.argv[2])),
       return error.comparison===true;
     });
     console.info('hostless seed refused: '+seed);}
+  // A runner that skips the launch script again is refused by the first page whose document has one.
+  const s=site(input.site),file=p=>documentFor(s.table,p.scenario.entry).document;
+  const launched=input.pages.find(p=>!p.unavailable&&!p.entry.refusal&&s.scripts(file(p),s.html(file(p))).some(launchScript));
+  assert.ok(launched||input.subject!=='apps/notes','a Notes document carries a launch script');
+  if(launched){await compareRoute(launched,input.site);
+    await assert.rejects(()=>compareRoute(launched,input.site,launchScript),/launchScript\.exactLaunch/);
+    console.info('hostless runner seed refused: skip-launch ('+launched.name+')');}
   console.info(JSON.stringify({hostless:input.pages.length,frames,ms:performance.now()-start}));
 }

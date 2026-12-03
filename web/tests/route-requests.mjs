@@ -216,7 +216,7 @@ async function ownership(browser, origin, profile, routeCount, mode) {
     assert.equal(await page.evaluate(field('marker')), '/*request.transport*/');
     assert.deepEqual(await page.evaluate('reading.error'), []);
     const work = await page.evaluate('document.body.routeRequestWork ?? null');
-    assert.deepEqual(work, mode === 'development' ? {prepared:2, starts:2, probes:3, promoted:2, retired:0} : null);
+    assert.deepEqual(work, mode === 'development' ? {prepared:2, starts:2, probes:3, promoted:2, retired:0, caught:0} : null);
     return {routeCount, mode, early:2, late:2, elapsedMs:performance.now()-time, reading, work};
   } finally { await page.close(); }
 }
@@ -307,7 +307,8 @@ async function rejection(browser, origin, profile, kind, mode) {
 const regressions = ['controls', 'scope', 'missing-fetch', 'throwing-fetch', 'new-entry',
   'persisted', 'referer', 'kept-router', 'foreign-router', 'visit-field', 'router-field', 'formatter', 'carrier',
   'preparation', 'state-preparation', 'shared2', 'shared16', 'stamp-entry', 'route-gate', 'route-gate-reversed',
-  'referer-header', 'referer-meta', 'referer-late', 'fragment', 'worker-takeover', 'same-task', 'same-task-reverse'];
+  'referer-header', 'referer-meta', 'referer-late', 'fragment', 'worker-takeover', 'same-task', 'same-task-reverse',
+  'startup-query'];
 const launchPath = '/items/7?q=blue';
 
 const earlyRequests = page => page.evaluate(`(() => {
@@ -336,14 +337,41 @@ async function fragmentLaunch(browser, origin, profile, mode) {
         'both fragment launch requests start before rendering');
       const work = await page.evaluate('document.body.routeRequestWork ?? null');
       assert.deepEqual(work, mode === 'development'
-        ? {prepared:2, starts:2, probes:3, promoted:2, retired:0} : null);
+        ? {prepared:2, starts:2, probes:3, promoted:2, retired:0, caught:0} : null);
       console.error(`FRAGMENT_LAUNCH ${mode}/${fragment || 'plain'} ${JSON.stringify({early,work,elapsedMs:performance.now()-began})}`);
     } finally { await page.close(); }
   }
 }
 
+// The startup boundary's first commit drops a query name the plan does not declare with
+// `replaceState` before the engine asks: the entry keeps its route and every value a row read,
+// so the engine adopts the held reply and the server is asked once.
+async function startupQuery(browser, origin, profile, mode) {
+  current = `startup/${mode}`;
+  const html = readFileSync(join(scratch, current, 'index.html'), 'utf8');
+  assert.ok(html.includes('function startupBoundary(activate)') && html.includes('<script data-exact-route-requests>'),
+    'the catalogue sends from its document on the startup path');
+  scenario = 'startup-query';
+  received = [];
+  responseCounts.clear();
+  const page = await pageFor(browser, profile);
+  try {
+    await page.send('Page.navigate', {url:origin + '/?tracking=1'});
+    await presented(page, `${field('row-1')}?.includes('Entry 1') && location.search === ''`);
+    assert.deepEqual(await page.evaluate('reading.error'), []);
+    assert.deepEqual(received, ['/api/startup/inventory'], 'the source is asked once');
+    const early = await page.evaluate(`performance.getEntriesByType('resource').filter(e=>e.name.endsWith('/api/startup/inventory'))
+      .map(e=>e.startTime < performance.getEntriesByName('render-entry')[0].startTime)`);
+    assert.deepEqual(early, [true], 'the launch script sends it before the activation');
+    const work = await page.evaluate('document.body.routeRequestWork ?? null');
+    if (mode === 'development') assert.deepEqual([work.starts, work.promoted, work.retired], [1, 1, 0], JSON.stringify(work));
+    console.error(`STARTUP_QUERY ${mode} ${JSON.stringify({received, work})}`);
+  } finally { await page.close(); }
+}
+
 async function regression(browser, origin, profile, mode, kind) {
   if (kind === 'fragment') return fragmentLaunch(browser, origin, profile, mode);
+  if (kind === 'startup-query') return startupQuery(browser, origin, profile, mode);
   if (kind.startsWith('same-task')) {
     return heldReplies(browser, origin, profile, mode, kind.endsWith('-reverse'));
   }
@@ -480,7 +508,7 @@ async function regression(browser, origin, profile, mode, kind) {
         `only the derived row leaves, at most once, and the refused row never (${sent})`);
       assert.ok(received.every(path => path === '/api/item/7'), 'the refused argument sends nothing');
       assert.deepEqual(await page.evaluate('document.body.routeRequestWork ?? null'), mode === 'development'
-        ? {prepared:1, starts:1, probes:0, promoted:0, retired:1} : null, 'the refused open adopts nothing and retires the flight');
+        ? {prepared:1, starts:1, probes:0, promoted:0, retired:1, caught:0} : null, 'the refused open adopts nothing and retires the flight');
       received = [];
       responseCounts.clear();
       await page.send('Page.navigate', {url:origin + launchPath});
@@ -586,8 +614,21 @@ async function regression(browser, origin, profile, mode, kind) {
 // The document sends only what the page asks without its launch script, each request once
 // (LLP 1162.000 D4). Each URL carries the queries the loader's launch walk opens.
 const subsetSites = ['requests', 'owners8', 'owners64', 'controls', 'legacy', 'preparation', 'state-preparation',
-  'route-gate', 'route-gate-reversed', 'shared2', 'shared16'];
+  'route-gate', 'route-gate-reversed', 'shared2', 'shared16', 'notes', 'unencoded', 'apple-tabs', 'navigation-forms',
+  'silent', 'literal-encoder'];
 const muted = new Set(['owners8', 'owners64', 'controls', 'legacy', 'route-gate', 'route-gate-reversed']);
+const subsetPaths = {'route-gate':['/items/7', '/archive/7'], 'route-gate-reversed':['/items/7', '/archive/7'],
+  notes:['/', '/notes/7'], unencoded:['/', '/items/7'], 'apple-tabs':['/', '/detail', '/search', '/saved'],
+  'navigation-forms':['/', '/items/7', '/settings'], 'literal-encoder':['/#abc']};
+// Apps that declare no query name: the launch walk opens one query URL there.
+const unqueried = new Set(['apple-tabs', 'navigation-forms']);
+// The harness's replies to the apps' sources, by app; `id` is the path's segment after the source.
+const appReplies = {
+  startup: () => ({rows:[{id:1, label:'One'}, {id:2, label:'Two'}]}),
+  'apple-tabs': () => [{id:1, title:'Product 1'}, {id:7, title:'Product 7'}],
+  'navigation-forms': id => id ? {id:Number(id), title:'Item ' + id, quantity:1}
+    : [1, 7].map(id => ({id, title:'Item ' + id, quantity:1})),
+};
 const recordFetch = `self.asked = [];
   const nativeFetch = self.fetch;
   self.fetch = (url, options = {}) => {
@@ -601,12 +642,15 @@ const recordFetch = `self.asked = [];
       credentials:sent.credentials, redirect:sent.redirect, launch});
     return nativeFetch(url, options);
   };`;
-let seeded = 0;
+let seeded = 0, askedWork;
 const launchSeeds = {
   'launch-branch': ['?routeTop()[4][0]:"")', '?"":routeTop()[4][0])'],
   'launch-query': ['.get("q")', '.get("query")'],
   'launch-encode': ['const encode=value=>urlEncode(String(value))', 'const encode=value=>urlEncode(urlEncode(String(value)))'],
   'launch-referrer': ["credentials:'omit',referrer}", "credentials:'omit',referrer:''}"],
+  'launch-unencoded': ['const urlEncode=', 'const urlEncodeSeeded='],
+  'launch-silent': [')send?.();}catch{', ')void send;}catch{'],
+  'launch-throw': ['try{for(const send of [', 'try{throw 0;for(const send of ['],
 };
 function launchSeed(html) {
   const [form, to] = launchSeeds[seed] ?? [];
@@ -623,20 +667,50 @@ async function asked(browser, profile, site, address) {
   current = site;
   scenario = 'subset';
   received = [];
+  launchServed = false;
   responseCounts.clear();
   const page = await pageFor(browser, profile);
   try {
     await page.send('Page.addScriptToEvaluateOnNewDocument', {source:recordFetch});
     await page.send('Page.navigate', {url:origin + address});
     await presented(page, "document.readyState === 'complete'");
+    // A page that encodes a segment from state shows it once its reply arrives.
+    if (site.includes('unencoded') && address.startsWith('/items/')) {
+      await presented(page, `${field('encoded')} === 'ready' || reading.error.length > 0`);
+      assert.deepEqual(await page.evaluate('reading.error'), [], `${site} ${address}`);
+    }
+    if (site.includes('literal-encoder')) {
+      const shown = `!!${field('encoded')}?.startsWith('x') || reading.error.length > 0`;
+      await presented(page, shown).catch(async error => {
+        const state = await page.evaluate(`({text:${field('encoded')}, body:document.body?.innerText, ` +
+          `error:self.reading?.error, url:location.href})`);
+        throw new Error(`${site} ${address}: ${JSON.stringify(state)}`, {cause:error});
+      });
+      assert.deepEqual(await page.evaluate('reading.error'), [], `${site} ${address}`);
+    }
     let count = -1;
     while (count !== received.length) {
       count = received.length;
       await delay(400);
     }
     assert.deepEqual(await page.evaluate('reading.error'), []);
+    askedWork = await page.evaluate('document.body.routeRequestWork ?? null');
     return await page.evaluate('asked');
   } finally { await page.close(); }
+}
+
+// Every inline script of each published document parses: no name the launch script shares is
+// declared again in the script that imports it.
+function unparsed(site) {
+  const failures = [];
+  for (const file of new Bun.Glob('**/*.html').scanSync(join(scratch, site))) {
+    const html = readFileSync(join(scratch, site, file), 'utf8');
+    for (const [, attributes, body] of html.matchAll(/<script([^>]*)>([\s\S]*?)<\/script>/g)) {
+      if (/\b(src|type)=/.test(attributes)) continue;
+      try { new Function(body); } catch (error) { failures.push(`${site}/${file}: ${error.message}`); }
+    }
+  }
+  return failures;
 }
 
 async function launchSubset(browser, profile) {
@@ -645,12 +719,26 @@ async function launchSubset(browser, profile) {
   const failures = [];
   let compared = 0;
   const sites = process.argv[2] === 'subset' && process.argv[3] ? process.argv[3].split(',') : subsetSites;
-  for (const mode of ['release', 'development']) for (const site of sites) {
-    const queries = ['', '?q=blue', '?q=', '?q=a%20b%26c', ...(muted.has(site) ? ['?q=mute'] : [])];
-    const paths = site.startsWith('route-gate') ? ['/items/7', '/archive/7'] : ['/items/7'];
+  // The rows open at each URL: the development launch script's `prepared` count, which is the same
+  // set in both modes (a row whose gate is not false there, sent or kept).
+  const open = new Map();
+  for (const mode of ['development', 'release']) for (const site of sites) {
+    const broken = unparsed(`${site}/${mode}`);
+    failures.push(...broken);
+    if (broken.length) continue;
+    const queries = site === 'literal-encoder' ? [''] : unqueried.has(site) ? ['', '?q=blue']
+      : ['', '?q=blue', '?q=', '?q=a%20b%26c', ...(muted.has(site) ? ['?q=mute'] : [])];
+    const paths = subsetPaths[site] ?? ['/items/7'];
     for (const address of paths.flatMap(path => queries.map(query => path + query))) {
       const early = await asked(browser, profile, `${site}/${mode}`, address);
+      const scripted = launchServed;
+      if (mode === 'development' && scripted) open.set(`${site} ${address}`, askedWork.prepared);
+      if (mode === 'development' && scripted && askedWork.caught !== 0) failures.push(`${site}/${mode} ` +
+        `${address}: the launch script caught ${askedWork.caught} errors`);
       const ordinary = await asked(browser, profile, `main/${site}/${mode}`, address);
+      const rows = open.get(`${site} ${address}`) ?? 0;
+      if (scripted && rows && !early.some(request => request.launch)) failures.push(`${site}/${mode} ` +
+        `${address}: the launch script sends nothing where ${rows} of its rows are open`);
       for (const request of early.filter(request => request.launch)) {
         compared++;
         const where = `${site}/${mode} ${address} ${request.method} ${request.url}`;
@@ -669,6 +757,165 @@ async function launchSubset(browser, profile) {
   assert.deepEqual(failures, [], 'the document sends a subset of what the page asks');
   if (sites === subsetSites) assert.ok(compared >= 100, `only ${compared} document requests were compared`);
   if (seed?.startsWith('launch-')) assert.ok(seeded > 0, `the ${seed} seed found no anchor`);
+}
+
+// Notes asks from its document (LLP 1162.000 D4): each source once a load, what the ordinary
+// page asks, the same views, the save journey, history, the order of its replies, and timing.
+const notesShown = `{
+  self.notesShown = {};
+  const frame = time => {
+    const title = document.querySelector('[data-testid="title"]')?.value;
+    if (document.querySelector('[data-testid="title-1"]')?.textContent) notesShown.list ??= time;
+    if (title) notesShown.title ??= time;
+    requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+}`;
+async function notesPage(browser, profile, site, address) {
+  current = site;
+  scenario = undefined;
+  received = [];
+  notesAsked = [];
+  notesTitles.clear();
+  const page = await pageFor(browser, profile);
+  await page.send('Page.addScriptToEvaluateOnNewDocument', {source:recordFetch});
+  await page.send('Page.addScriptToEvaluateOnNewDocument', {source:notesShown});
+  await page.send('Page.navigate', {url:origin + address});
+  return page;
+}
+const notesView = `({list:[...document.querySelectorAll('[data-testid^="title-"]')].map(n => n.textContent),
+  title:document.querySelector('[data-testid="title"]')?.value ?? null,
+  error:!!document.querySelector('[data-testid="error"]'),
+  launch:!!document.querySelector('script[data-exact-route-requests]'),
+  work:document.body.routeRequestWork ?? null, errors:reading.error})`;
+const titled = "!!document.querySelector('[data-testid=\"title\"]')?.value";
+const listed = "!!document.querySelector('[data-testid=\"title-7\"]')?.textContent";
+async function notesSave(page, site) {
+  await page.evaluate(`(() => {const input = document.querySelector('[data-testid="title"]'); input.focus(); input.select();})()`);
+  await page.send('Input.insertText', {text:'Seven, saved'});
+  await click(page, 'save');
+  for (let waited = 0; !notesAsked.some(key => key.startsWith('PATCH')); waited += 50) {
+    if (waited > 5000) throw Error(`${site}: the save sent nothing`);
+    await delay(50);
+  }
+  await delay(800);
+}
+async function notesJourney(browser, profile, site) {
+  const views = {}, asked = {};
+  for (const [address, ready] of [['/', listed], ['/notes/7', titled]]) {
+    const page = await notesPage(browser, profile, site, address);
+    try {
+      await presented(page, ready);
+      await delay(400);
+      views[address] = await page.evaluate(notesView);
+      // Each source's first start, in ms after the harness's `render-entry` mark, unrounded: a
+      // start 0.4 ms before the mark rounds to -0, which is not below zero.
+      const starts = await page.evaluate(`(() => {
+        const entry = performance.getEntriesByName('render-entry')[0].startTime, starts = {};
+        for (const e of performance.getEntriesByType('resource')) {
+          const path = new URL(e.name).pathname;
+          if (path.startsWith('/api/notes')) starts[path] = Math.min(starts[path] ?? Infinity, e.startTime - entry);
+        }
+        return starts;
+      })()`);
+      asked[address] = {server:notesAsked.slice(), fetches:await page.evaluate('asked'), starts};
+      if (address !== '/notes/7') continue;
+      // Rename the note and save: the mutation leaves once and the page shows the saved title.
+      notesAsked = [];
+      await notesSave(page, site);
+      views.saved = await page.evaluate(notesView);
+      asked.saved = notesAsked.slice();
+    } finally { await page.close(); }
+  }
+  // Save from a note opened on `/`, then Back and Forward: the list shows the saved title, and
+  // the page asks what the ordinary page asks.
+  const page = await notesPage(browser, profile, site, '/');
+  try {
+    await presented(page, listed);
+    notesAsked = [];
+    await click(page, 'row-7');
+    await presented(page, titled);
+    await notesSave(page, site);
+    await page.evaluate('history.back()');
+    await presented(page, `[...document.querySelectorAll('[data-testid="title-7"]')].some(n => n.textContent === 'Seven, saved')`);
+    await presented(page, `location.pathname === '/' && ${listed}`);
+    await page.evaluate('history.forward()');
+    await presented(page, `location.pathname === '/notes/7' && ${titled}`);
+    await delay(600);
+    asked.history = notesAsked.slice();
+    views.history = await page.evaluate(notesView);
+  } finally { await page.close(); }
+  return {views, asked};
+}
+async function notesTiming(browser, profile, address, mode) {
+  const samples = {early:[], ordinary:[]};
+  for (let i = 0; i < 15; i++) for (const kind of ['ordinary', 'early']) {
+    const page = await notesPage(browser, profile, `${kind === 'early' ? '' : 'main/'}notes/${mode}`, address);
+    try {
+      await presented(page, address === '/' ? listed : titled);
+      samples[kind].push(await page.evaluate(`(() => {
+        const entry = performance.getEntriesByName('render-entry')[0].startTime;
+        const asks = performance.getEntriesByType('resource').filter(e => new URL(e.name).pathname.startsWith('/api/notes'));
+        const shown = notesShown[${JSON.stringify(address === '/' ? 'list' : 'title')}];
+        return {starts:Object.fromEntries(asks.map(e => [new URL(e.name).pathname, Math.round(e.startTime - entry)])),
+          ends:Object.fromEntries(asks.map(e => [new URL(e.name).pathname, Math.round(e.responseEnd)])),
+          shown:Math.round(shown), shownAfterEntry:Math.round(shown - entry)};
+      })()`));
+    } finally { await page.close(); }
+  }
+  const summary = values => {
+    const sorted = values.slice().sort((a, b) => a - b);
+    return {median:median(sorted), min:sorted[0], max:sorted.at(-1)};
+  };
+  const result = {};
+  for (const kind of ['ordinary', 'early']) {
+    const rows = samples[kind];
+    result[kind] = {shownAfterEntry:summary(rows.map(r => r.shownAfterEntry)), shown:summary(rows.map(r => r.shown))};
+    for (const path of Object.keys(rows[0].starts)) result[kind][path] = summary(rows.map(r => r.starts[path]));
+    // With both replies held, the list's reply ends before the note's title shows.
+    if (address !== '/') result[kind].listEndsBeforeTitle = rows.every(r => r.ends['/api/notes'] < r.shown);
+  }
+  return result;
+}
+async function notesChecks(browser, profile) {
+  const failures = [], reading = {};
+  for (const mode of ['release', 'development']) {
+    const early = await notesJourney(browser, profile, `notes/${mode}`);
+    const ordinary = await notesJourney(browser, profile, `main/notes/${mode}`);
+    reading[mode] = {early, ordinary};
+    const fail = what => failures.push(`${mode}: ${what}`);
+    for (const address of ['/', '/notes/7']) {
+      const {server, fetches} = early.asked[address];
+      const counts = server.reduce((map, key) => map.set(key, (map.get(key) ?? 0) + 1), new Map());
+      if ([...counts.values()].some(n => n !== 1)) fail(`${address} asks a source twice: ${server}`);
+      if (JSON.stringify(server.slice().sort()) !== JSON.stringify(ordinary.asked[address].server.slice().sort()))
+        fail(`${address} asks ${server}, the ordinary page ${ordinary.asked[address].server}`);
+      const launched = fetches.filter(f => f.launch).map(f => new URL(f.url).pathname).sort();
+      const expected = address === '/' ? ['/api/notes'] : ['/api/notes', '/api/notes/7'];
+      if (JSON.stringify(launched) !== JSON.stringify(expected)) fail(`${address} launch sends ${launched}`);
+      for (const path of expected) if (!(early.asked[address].starts[path] < 0))
+        fail(`${address} ${path} starts ${Number(early.asked[address].starts[path]).toFixed(1)} ms after render-entry`);
+      const [a, b] = [early.views[address], ordinary.views[address]].map(({work, ...view}) => view);
+      if (JSON.stringify(a) !== JSON.stringify(b)) fail(`${address} shows ${JSON.stringify(a)}, ordinary ${JSON.stringify(b)}`);
+      if (early.views[address].launch) fail(`${address} keeps its launch script`);
+      const work = early.views[address].work;
+      if (mode === 'development' && (work.starts !== expected.length || work.promoted !== work.starts || work.retired || work.caught))
+        fail(`${address} launch work ${JSON.stringify(work)}`);
+    }
+    if (JSON.stringify(early.asked.saved) !== JSON.stringify(ordinary.asked.saved) ||
+        early.asked.saved.filter(key => key.startsWith('PATCH')).length !== 1)
+      fail(`the save asks ${early.asked.saved}, the ordinary page ${ordinary.asked.saved}`);
+    const {work: _, ...saved} = early.views.saved;
+    if (saved.title !== 'Seven, saved' || saved.error || saved.launch) fail(`after the save ${JSON.stringify(saved)}`);
+    if (JSON.stringify(early.asked.history) !== JSON.stringify(ordinary.asked.history))
+      fail(`history asks ${early.asked.history}, the ordinary page ${ordinary.asked.history}`);
+  }
+  for (const address of ['/', '/notes/7']) reading[`timing ${address}`] = await notesTiming(browser, profile, address, 'release');
+  const order = reading['timing /notes/7'];
+  if (!order.early.listEndsBeforeTitle || !order.ordinary.listEndsBeforeTitle) failures.push('the list reply ends after the title shows');
+  console.error(`NOTES ${JSON.stringify(reading)}`);
+  assert.deepEqual(failures, [], 'Notes asks from its document what its page asks');
+  return reading;
 }
 
 async function heldReplies(browser, origin, profile, mode, reverse) {
@@ -718,7 +965,9 @@ async function heldReplies(browser, origin, profile, mode, reverse) {
 
 const scratch = mkdtempSync(join(tmpdir(), 'exact-route-requests-'));
 const routes = new Map();
-let current, scenario, received = [], requestHeaders = [], workerInstall, workerClaimed, cacheReply;
+let current, scenario, received = [], requestHeaders = [], workerInstall, workerClaimed, cacheReply, launchServed;
+let notesAsked = [];
+const notesTitles = new Map();
 const responseCounts = new Map();
 const server = Bun.serve({
   hostname:'127.0.0.1', port:0,
@@ -732,6 +981,19 @@ const server = Bun.serve({
       requestHeaders.push([path, request.headers.get('referer')]);
       const wave = (responseCounts.get(key) ?? 0) + 1;
       responseCounts.set(key, wave);
+      const reply = appReplies[current.split('/').at(-2)];
+      if (reply) {
+        await delay(duration.data);
+        return Response.json(reply(path.split('/')[4]), {headers:{'Cache-Control':'no-store'}});
+      }
+      if (current.split('/').includes('notes')) {
+        notesAsked.push(request.method + ' ' + key);
+        await delay(duration.data);
+        const id = path.split('/')[3];
+        if (request.method === 'PATCH') notesTitles.set(id, (await request.json()).title);
+        const note = id => ({id:Number(id), title:notesTitles.get(id) ?? 'Note ' + id});
+        return Response.json(id ? note(id) : ['1', '7'].map(note), {headers:{'Cache-Control':'no-store'}});
+      }
       if ((scenario === 'http-error' || scenario === 'throwing-fetch') && ['/api/item/7','/api/late/7'].includes(path)) return new Response('', {status:503});
       const early = /\/api\/(?:item|extra)\/7$/.test(path);
       const hold = ['abort','closed','mismatch','refusal'].includes(scenario) && early;
@@ -795,6 +1057,18 @@ const server = Bun.serve({
       html = seedOnce(html, 'try{for(const send of [', "try{fetch('/api/extra/7?q=blue');for(const send of [");
     }
     if (scenario === 'subset' && !current.startsWith('main/')) html = launchSeed(html);
+    if (scenario === 'subset' && !current.startsWith('main/')) launchServed = html.includes('<script data-exact-route-requests>');
+    // Seed: the launcher retires on any new entry object, a replacement among them.
+    if (seed === 'launch-replace' && scenario === 'startup-query') {
+      html = seedOnce(html, 'navigation.currentEntry.key!==launchEntry?.key', 'navigation.currentEntry!==launchEntry');
+    }
+    // Seeds: Notes' launch script drops its detail row, or sends it from a timer past the entry.
+    const detailRow = 'start(1,1,[routeTop()[4][0]]),';
+    if (seed === 'notes-drop' && current.startsWith('notes/') && path === '/notes/7') html = seedOnce(html, detailRow, '');
+    if (seed === 'notes-late' && current.startsWith('notes/') && path === '/notes/7') {
+      html = seedOnce(html, detailRow, `(send=>()=>setTimeout(send,300))(${detailRow.slice(0, -1)}),`);
+    }
+    if (seed === 'notes-kept' && current.startsWith('notes/')) html = seedOnce(html, 'held.delete(index);return pending;', 'held.delete(index);');
     if (seed === 'launch-ownership' && scenario === 'stamp-entry' && path === '/items/7') {
       html = seedOnce(html, '&&navigation.currentEntry.key===launchEntry.key', '');
     }
@@ -888,7 +1162,7 @@ try {
   const mainLaunch = 'main/requests/release';
   const compareLaunch = expectEarly && (!process.argv[2] || process.argv[2] === 'requests/release') &&
     (!process.argv[3] || process.argv[3] === 'launch');
-  const subset = expectEarly && !mainSource && (compareLaunch || process.argv[2] === 'subset');
+  const subset = expectEarly && !mainSource && (compareLaunch || ['subset', 'notes'].includes(process.argv[2]));
   const mainOut = (mainSource || compareLaunch || subset) && join(scratch, 'main');
   if (mainOut) {
     publishFixtures(mainSource ?? root, mainOut, undefined, !mainSource);
@@ -990,7 +1264,8 @@ try {
         } finally { await page.close(); }
       }
     }
-    if (subset) await launchSubset(browser, {...profile, cpu_slowdown:1, rtt_ms:0, down_kbps:100000, up_kbps:100000});
+    if (subset && process.argv[2] !== 'notes') await launchSubset(browser, {...profile, cpu_slowdown:1, rtt_ms:0, down_kbps:100000, up_kbps:100000});
+    if (process.argv[2] === 'notes') reading.notes = await notesChecks(browser, profile);
     if (expectEarly && (!process.argv[2] || process.argv[2] === 'ownership')) {
       reading.ownership = [];
       const leaving = await cdpBrowser({needs:['perf'], args:['--disable-back-forward-cache']});

@@ -15,7 +15,7 @@ pub(crate) fn script(
     plan: &Plan,
     mut script: String,
     has_equality: bool,
-    has_url_prelude: bool,
+    encodes: bool,
     census: &crate::census::Census,
 ) -> Checked<String> {
     let mut definitions = crate::head::helper(plan, census);
@@ -26,7 +26,7 @@ pub(crate) fn script(
             .get()
             .definitions(plan.facts.development, has_equality)?,
     );
-    definitions.push_str(crate::routes::encoder(plan, has_url_prelude));
+    definitions.push_str(crate::routes::encoder(plan, encodes));
     script.insert_str(SCRIPT_START.len(), &definitions);
     Ok(script)
 }

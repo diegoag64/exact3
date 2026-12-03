@@ -24,6 +24,7 @@ pub(crate) struct Launch {
 
 /// Whether a resource may ask at the top route: one whose gate is not false there, a launch
 /// row's or a refused resource's, or a refused resource whose gate the set could not read.
+/// A gate is decided as the launch script decides it (`decide`).
 pub(crate) fn initial_read(plan: &Plan, runner: &Runner<()>, set: &LaunchSet) -> bool {
     if plan.resources.is_empty() || !super::stateful(plan) {
         return false;
@@ -34,13 +35,15 @@ pub(crate) fn initial_read(plan: &Plan, runner: &Runner<()>, set: &LaunchSet) ->
     let Some(name) = entry.get(1).and_then(Value::as_str) else {
         return false;
     };
-    let open = |gate: &Term| at(gate, name, &mut vec![]) != Some(Value::Bool(false));
+    let route = (plan.routes.iter()).position(|row| !row.notfound && plan.str(row.name) == name);
+    let own = route.map(|route| own_params(plan.route_table(), route));
+    let open = |gate: &Term| decide(gate, own.as_deref(), name).1 != Some(Value::Bool(false));
     (set.refused.iter()).any(|(_, _, gate)| gate.as_ref().is_none_or(open))
         || set.rows.iter().any(|row| open(&row.gate))
 }
 
 /// The launch script of a document: the launch set's rows, each sent where its gate holds at
-/// the URL, and none when no row's argument reads the URL (LLP 1162.000 D4).
+/// the URL, and none when it sends no row (LLP 1162.000 D4).
 pub(crate) fn document(
     plan: &Plan,
     runner: &Runner<()>,
@@ -55,7 +58,6 @@ pub(crate) fn document(
         || plan.facts.cold_region.is_some()
         || !super::stateful(plan)
         || !super::enabled(plan)
-        || !plan.mutations.is_empty()
         || sources::keyed(plan)
         || sources::platforms(plan)
     {
@@ -68,20 +70,24 @@ pub(crate) fn document(
         .get(1)
         .and_then(Value::as_str)
         .ok_or("The early request needs a route name")?;
-    if !plan.routes.iter().any(|row| entry_matches(plan, row, name)) {
+    let Some(route) = (plan.routes.iter()).position(|row| entry_matches(plan, row, name)) else {
         return Ok(Launch::default());
-    }
+    };
+    let own = own_params(plan.route_table(), route);
 
     let draft = Plan::new(plan);
     let mut calls = String::new();
     let mut sources = BTreeSet::new();
     let mut formatters = Vec::new();
     let mut early = false;
+    let mut reads_route = false;
+    let mut compares = false;
     for row in &set.rows {
-        let prepare = match at(&row.gate, name, &mut vec![]) {
+        let (gate, value) = decide(&row.gate, Some(&own), name);
+        let prepare = match value {
             Some(Value::Bool(false)) => continue,
             Some(Value::Bool(true)) => None,
-            _ => Some(format!("({})?", js(&row.gate))),
+            _ => Some(format!("({})?", js(&gate))),
         };
         let index = (plan.resources.iter())
             .position(|r| plan.str(r.name) == row.resource)
@@ -101,8 +107,7 @@ pub(crate) fn document(
         }
         // A declared source's `keep` is a native host's (LLP 1162.000 D2): the page asks as
         // it would without it.
-        let selected = row.args.iter().any(|(_, a)| reads_url(a))
-            && plan.resources[index].placeholder.is_none();
+        let selected = plan.resources[index].placeholder.is_none();
         let args: Vec<_> = row.args.iter().map(|(_, a)| js(a)).collect();
         let args = args.join(",");
         let call = if selected {
@@ -116,6 +121,9 @@ pub(crate) fn document(
             formatters.push(format!("{source}:{}", mutation::request(&draft, fetch)?));
         }
         early |= selected;
+        compares |= selected && !row.args.is_empty();
+        reads_route |=
+            prepare.is_some() || row.args.iter().any(|(_, a)| !matches!(a, Term::Literal(_)));
         match prepare {
             Some(guard) => calls.push_str(&format!("{guard}{call}:null,")),
             None => calls.push_str(&format!("{call},")),
@@ -129,18 +137,33 @@ pub(crate) fn document(
     let boot = launch_template(
         include_str!("route-request-launch.js"),
         plan.facts.development,
+        compares,
     )?;
-    let dev_cold = if plan.facts.development {
-        "||globalThis.exactSessionCold"
+    let (dev_cold, caught) = if plan.facts.development {
+        ("||globalThis.exactSessionCold", "work.caught++")
     } else {
-        ""
+        ("", "")
     };
-    let definitions = super::url_prelude(plan);
+    // The launch script encodes arguments and shares its encoder, where the route table's URL
+    // reading has none.
+    let encoder = if super::prelude_encodes(plan) {
+        ""
+    } else {
+        super::ROUTE_ENCODER.trim_end()
+    };
+    let definitions = super::url_prelude(plan) + encoder;
     let transport = transport(include_str!("request-transport.js"), true, true, false)?;
     let formatters = formatters.join(",");
     let name = quote(name);
+    let top = if reads_route {
+        format!(
+            "const top=[,{name},entry.url,,paramNames.map(n=>entry.params[n])],routeTop=()=>top;"
+        )
+    } else {
+        String::new()
+    };
     let html = format!(
-        "<script data-exact-route-requests>(()=>{{{definitions}{helpers}{transport}const encode=value=>urlEncode(String(value)),formatters={{{formatters}}},requestArgs=Symbol();{boot}if(entry?.row.name!=={name}{dev_cold}||!launchEntry||launchEntry.getState()?.router)return;const top=[,{name},entry.url,,paramNames.map(n=>entry.params[n])],routeTop=()=>top;try{{for(const send of [{calls}])send?.();}}catch{{}}}})();</script>",
+        "<script data-exact-route-requests>(()=>{{{definitions}{helpers}{transport}const encode=value=>urlEncode(String(value)),formatters={{{formatters}}},requestArgs=Symbol();{boot}if(entry?.row.name!=={name}{dev_cold}||!launchEntry||launchEntry.getState()?.router)return;{top}try{{for(const send of [{calls}])send?.();}}catch{{{caught}}}}})();</script>",
     );
     Ok(Launch { html, sources })
 }
@@ -148,7 +171,7 @@ pub(crate) fn document(
 fn entry_matches(plan: &Plan, row: &exact_plan::RoutesRow, name: &str) -> bool {
     let exact_plan::RoutesRow {
         name: route,
-        pattern,
+        pattern: _,
         render,
         notfound,
         parent: _,
@@ -160,12 +183,47 @@ fn entry_matches(plan: &Plan, row: &exact_plan::RoutesRow, name: &str) -> bool {
     } = row;
     !notfound
         && plan.str(*route) == name
-        && *render == RenderPolicy::Request
-        && (!plan.query_params.is_empty()
-            || plan
-                .str(*pattern)
-                .split('/')
-                .any(|part| part.starts_with(':')))
+        && matches!(render, RenderPolicy::Request | RenderPolicy::Client)
+}
+
+/// The places in the route table's parameter record of route `route`'s own path parameters,
+/// each named as the router names them (`exact_route::Table::param_names`).
+fn own_params(table: &exact_route::Table, route: usize) -> Vec<u16> {
+    let names = table.param_names();
+    let own = exact_route::Table {
+        routes: vec![table.routes[route].clone()],
+    };
+    (own.param_names().iter())
+        .filter_map(|n| names.iter().position(|m| m == n).map(|k| k as u16))
+        .collect()
+}
+
+/// A gate at a document whose top route is `name`, holding the parameters `own` where it is a
+/// route of the table: the gate folded there (`on_route`) and its value (`at`). The launch script
+/// and the choice of the startup boundary both decide by it (LLP 1162.000 D4).
+fn decide(gate: &Term, own: Option<&[u16]>, name: &str) -> (Term, Option<Value>) {
+    let gate = own.map_or_else(|| gate.clone(), |own| on_route(gate, own));
+    let value = at(&gate, name, &mut vec![]);
+    (gate, value)
+}
+
+/// `t` at a URL whose route holds the parameters `own`: each is a nonempty path segment there,
+/// so a test of one against "" is false, and the router makes every other parameter "".
+fn on_route(t: &Term, own: &[u16]) -> Term {
+    let empty = |t: &Term| matches!(t, Term::Literal(v) if v.as_str() == Some(""));
+    let fold = |t: &Term| Box::new(on_route(t, own));
+    match t {
+        Term::Eq(a, b) => match (on_route(a, own), on_route(b, own)) {
+            (Term::Param(k), e) | (e, Term::Param(k)) if own.contains(&k) && empty(&e) => {
+                Term::Literal(Value::Bool(false))
+            }
+            (a, b) => Term::Eq(Box::new(a), Box::new(b)),
+        },
+        Term::Param(k) if !own.contains(k) => Term::Literal(Value::str("")),
+        Term::Not(a) => Term::Not(fold(a)),
+        Term::If(c, a, b) => Term::If(fold(c), fold(a), fold(b)),
+        t => t.clone(),
+    }
 }
 
 /// `t`'s value at a URL whose top route is `name`, where that decides it; a branch it does not
@@ -201,17 +259,6 @@ fn at<'t>(t: &'t Term, name: &str, held: &mut Vec<(&'t Term, bool)>) -> Option<V
     }
 }
 
-/// Whether `t` reads a path or query parameter.
-fn reads_url(t: &Term) -> bool {
-    match t {
-        Term::Param(_) | Term::Query(_) => true,
-        Term::Literal(_) | Term::RouteName => false,
-        Term::Not(a) => reads_url(a),
-        Term::Eq(a, b) => reads_url(a) || reads_url(b),
-        Term::If(c, a, b) => reads_url(c) || reads_url(a) || reads_url(b),
-    }
-}
-
 /// `t` as script over the launch script's `routeTop()`, spelled as the engine's lowering
 /// spells it.
 fn js(t: &Term) -> String {
@@ -232,13 +279,24 @@ fn js(t: &Term) -> String {
     }
 }
 
-fn launch_template(template: &str, development: bool) -> Result<String, String> {
-    for marker in ["/*work{*/", "/*}else{*/", "/*}work*/"] {
-        if template.matches(marker).count() != 7 {
-            return Err(format!("Restore the launch work alternatives: {marker}"));
+/// The launch boot, with its development work counts and its comparison of a held request's
+/// arguments where a row it sends has any.
+fn launch_template(template: &str, development: bool, compares: bool) -> Result<String, String> {
+    for (marker, count) in [
+        ("/*work{*/", 8),
+        ("/*}work*/", 8),
+        ("/*args{*/", 2),
+        ("/*}args*/", 2),
+    ]
+    .into_iter()
+    .chain([("/*}else{*/", 10)])
+    {
+        if template.matches(marker).count() != count {
+            return Err(format!("Restore the launch alternatives: {marker}"));
         }
     }
-    Ok(super::select_template(template, "work", development)
+    let template = super::select_template(template, "work", development);
+    Ok(super::select_template(&template, "args", compares)
         .lines()
         .map(str::trim)
         .collect())
@@ -383,7 +441,7 @@ pub(crate) fn startup_activation(
 }
 
 fn startup_carrier(sender: &str, launch: bool, mutations: bool) -> String {
-    // The launcher compares entry objects, whose identity changes on replaceState.
+    // A replacement keeps the entry's key: `take` adopts only at the URL the launch read.
     let claim = if launch {
         format!("launch?.attach();{LAUNCH_TAKE}")
     } else {
@@ -554,8 +612,12 @@ fn seeded_route_request_templates_refuse_missing_and_duplicate_hooks() {
         }
     }
     let template = include_str!("route-request-launch.js");
-    for seed in ["", "/*work{*//*work{*/"] {
-        assert!(launch_template(&template.replacen("/*work{*/", seed, 1), true).is_err());
+    for (marker, seed) in [
+        ("/*work{*/", ""),
+        ("/*work{*/", "/*work{*//*work{*/"),
+        ("/*args{*/", ""),
+    ] {
+        assert!(launch_template(&template.replacen(marker, seed, 1), true, true).is_err());
     }
 }
 
@@ -593,6 +655,141 @@ fn either_order_of_a_query_and_route_gate_is_closed_on_the_other_route() {
         t => at(t, name, &mut vec![]),
     };
     assert!(gates_close_on_the_other_route(forgetful).is_err());
+}
+
+#[cfg(test)]
+type Own = fn(&exact_route::Table, usize) -> Vec<u16>;
+
+#[cfg(test)]
+fn notes_detail_gate(own: Own) {
+    let app = concat!(env!("CARGO_MANIFEST_DIR"), "/../apps/notes/app.contract");
+    let (plan, _) = contract::compile_path_mapped(std::path::Path::new(app)).unwrap();
+    let set = LaunchSet::<String>::derive(&plan);
+    let row = set
+        .rows
+        .iter()
+        .find(|row| row.resource == "detail")
+        .unwrap();
+    let draft = Plan::new(&plan);
+    let route = |find: &dyn Fn(&exact_plan::RoutesRow) -> bool| {
+        own(
+            draft.route_table(),
+            plan.routes.iter().position(find).unwrap(),
+        )
+    };
+    let decided = ["notes", "note"].map(|name| {
+        let own = route(&|r| plan.str(r.name) == name);
+        at(&on_route(&row.gate, &own), name, &mut vec![])
+    });
+    assert_eq!(decided, [Some(Value::Bool(false)), Some(Value::Bool(true))]);
+    // `isOpen` without its route test is closed at `/`: that route binds no `id`, which the
+    // router makes "" at every URL it matches there.
+    let bare = match &row.gate {
+        Term::If(_, open, _) => &**open,
+        gate => panic!("{gate:?}"),
+    };
+    let own = route(&|r| plan.str(r.pattern) == "/");
+    let closed = Some(Value::Bool(false));
+    assert_eq!(at(&on_route(bare, &own), "notes", &mut vec![]), closed);
+}
+
+#[test]
+fn a_document_whose_rows_never_open_publishes_no_launch_script() {
+    let source = r#"routes nav
+  tab list "/"
+    detail "/items/:id"
+  tab other "/other"
+shape Reply
+  value: string
+source item(id: string) as shape Reply
+  url "https://requests.example/api/item/{id}"
+component App
+  derive route = top(nav)
+  resource answer = item(route.params.id) when route.params.id != "" as shape Reply else empty()
+  action follow(url: string)
+    nav = go(nav, url)
+  action leave
+    nav = back(nav)
+  view
+    main navigationKey=`${route.id}` navigate=follow
+      for tab in nav.tabs key=tab.name
+        for visit in tab.stack key=visit.id
+          column navigationKey=`${visit.id}`
+            if visit.name == "list"
+              link href="/items/7" testId="item-link"
+                text "Open detail"
+            if visit.name == "detail"
+              button press=leave testId="back"
+                text "Back"
+              text answer.value testId="answer"
+"#;
+    let (_temp, mut request) = crate::regressions_tests::fixture(source);
+    for development in [false, true] {
+        request.development = development;
+        request.out = request
+            .out
+            .with_file_name(["release", "dev"][development as usize]);
+        let result = crate::build(&request);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let mut launches = vec![];
+        for file in walkdir(&request.out) {
+            let html = std::fs::read_to_string(&file).unwrap();
+            if let Some((_, script)) = html.split_once("<script data-exact-route-requests>") {
+                launches.extend(
+                    ["list", "detail", "other"]
+                        .into_iter()
+                        .filter(|name| script.contains(&format!("row.name!=={}", quote(name)))),
+                );
+            }
+        }
+        assert_eq!(launches, ["detail"], "development {development}");
+    }
+}
+
+/// `route.params.id == route.params.slug` at `/items/:id`, where `slug` is unbound and so "":
+/// the route's own `id` is never empty, so the comparison is false there.
+#[test]
+fn a_comparison_with_an_unbound_parameter_folds_on_the_route() {
+    let gate = Term::Eq(Box::new(Term::Param(0)), Box::new(Term::Param(1)));
+    let decided = [&[0][..], &[1], &[]].map(|own| decide(&gate, Some(own), "items").1);
+    let closed = Some(Value::Bool(false));
+    assert_eq!(decided, [closed.clone(), closed, Some(Value::Bool(true))]);
+}
+
+#[cfg(test)]
+fn second_route_places(own: Own) {
+    let route = |name: &str, pattern: &str, notfound| exact_route::Route {
+        name: name.into(),
+        pattern: pattern.into(),
+        parent: None,
+        tab: false,
+        notfound,
+    };
+    let table = exact_route::Table {
+        routes: vec![
+            route("missing", "", true),
+            route("pair", "/pair/:a/:b", false),
+            route("swap", "/swap/:c/:a", false),
+        ],
+    };
+    assert_eq!(own(&table, 2), [2, 0]);
+}
+
+#[test]
+fn a_route_decides_a_test_of_its_own_path_parameter() {
+    notes_detail_gate(own_params);
+    second_route_places(own_params);
+    // Seeds: every parameter of the table taken as the route's own; the route's parameters
+    // placed in its own pattern's order rather than the table's.
+    let every: Own = |_, _| (0..8).collect();
+    assert!(std::panic::catch_unwind(|| notes_detail_gate(every)).is_err());
+    let pattern: Own = |table, route| {
+        let own = exact_route::Table {
+            routes: vec![table.routes[route].clone()],
+        };
+        (0..own.param_names().len() as u16).collect()
+    };
+    assert!(std::panic::catch_unwind(|| second_route_places(pattern)).is_err());
 }
 
 #[cfg(test)]

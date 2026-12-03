@@ -577,7 +577,8 @@ fn seeded_routes_ceiling_refuses_growth() {
 // Foreign-scope journeys replace the marker and cleaning-write checks.
 // First-stamp, refusal-work and cold continuation checks add 73 counted lines.
 // The cold departure record and archived reader add 14 counted lines.
-const ROUTES_CHECK_CEILING: usize = 20879;
+// The hostless runner runs every document script with its own element, and its seed, in 38 lines (plus 4 from main's route comments).
+const ROUTES_CHECK_CEILING: usize = 20911;
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,

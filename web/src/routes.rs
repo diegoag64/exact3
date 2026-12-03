@@ -438,7 +438,7 @@ fn url_prelude(plan: &Plan) -> String {
 
 const ROUTE_ENCODER: &str = include_str!("route-url-encode.js");
 
-fn prelude_encodes(plan: &Plan) -> bool {
+pub(crate) fn prelude_encodes(plan: &Plan) -> bool {
     !plan.query_params.is_empty()
         || plan.routes.iter().any(|route| {
             route.notfound
@@ -449,8 +449,8 @@ fn prelude_encodes(plan: &Plan) -> bool {
         })
 }
 
-pub(crate) fn encoder(plan: &Plan, has_url_prelude: bool) -> &'static str {
-    if plan.facts.route_encode.get() && !(has_url_prelude && prelude_encodes(plan)) {
+pub(crate) fn encoder(plan: &Plan, encodes: bool) -> &'static str {
+    if plan.facts.route_encode.get() && !encodes {
         ROUTE_ENCODER.trim_end()
     } else {
         ""
@@ -666,7 +666,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
     js.push_str("const view=()=>");
     js.push_str(&view);
     js.push_str(";patch(r,view());addEventListener('hashchange',()=>{nav[5]=location.hash.slice(1);patch(r,view());});})();</script>");
-    page.activation = crate::expr::script(plan, js, false, true, census)?;
+    page.activation = crate::expr::script(plan, js, false, prelude_encodes(plan), census)?;
     Ok(())
 }
 pub(crate) fn call(

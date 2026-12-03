@@ -187,7 +187,7 @@ pub(super) fn script(
             urls.push((site, value));
         }
     }
-    let has_url_prelude = literal_build || !urls.is_empty();
+    let encodes = (literal_build || !urls.is_empty()) && crate::routes::prelude_encodes(plan);
     if literal_build {
         js.push_str(&super::literal::opening(plan));
     }
@@ -274,7 +274,7 @@ pub(super) fn script(
     }
     let finite = crate::expr::finite_helper(plan);
     let helpers = plan.facts.expr_helpers.get().definitions(false, false)?;
-    let encoder = crate::routes::encoder(plan, has_url_prelude);
+    let encoder = crate::routes::encoder(plan, encodes);
     let maximum =
         crate::list_maximum::runtime(plan, false, crate::list_maximum::Carrier::ScalarRegion);
     Ok(Some(format!("{finite}{helpers}{encoder}{maximum}{js}")))

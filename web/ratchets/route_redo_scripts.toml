@@ -6,6 +6,7 @@
 # Shorter route scripts change the Brotli token stream of some inline chunks.
 # Route publications omit unused instance and visit-frame code.
 # Resource replies preserve the original commit verdict after settlement.
+# Notes' route document sends its launch rows from a script before its route script; the route script keeps its limit.
 [route_redo_scripts.base]
 "member-deep-second-test-dev" = [19094]
 "member-deep-second-test-release" = [11309]
@@ -70,14 +71,14 @@
 "members-dev" = [18188]
 "members-release" = [10662]
 "notes/404.html-dev" = [18040]
-"notes/routes/1.html-dev" = [18040]
+"notes/routes/1.html-dev" = [2310, 18040]
 "web-fixture/turn-startup/8/404.html-dev" = [100, 20461]
 "web-fixture/turn-startup/8/cart/index.html-dev" = [100, 20461]
 "web-fixture/turn-startup/8/collection/index.html-dev" = [100, 20461]
 "web-fixture/turn-startup/8/index.html-dev" = [100, 20461]
 "web-fixture/turn-startup/8/search/index.html-dev" = [100, 20461]
 "notes/404.html-release" = [10565]
-"notes/routes/1.html-release" = [10565]
+"notes/routes/1.html-release" = [2222, 10565]
 "web-fixture/turn-startup/8/404.html-release" = [100, 12412]
 "web-fixture/turn-startup/8/cart/index.html-release" = [100, 12412]
 "web-fixture/turn-startup/8/collection/index.html-release" = [100, 12412]
@@ -134,7 +135,7 @@
 # The note editor settles cancelled composition and keeps ordered argument checks.
 "notes/404.html-dev" = [19325]
 # The note editor settles cancelled composition and keeps ordered argument checks.
-"notes/routes/1.html-dev" = [19325]
+"notes/routes/1.html-dev" = [2310, 19325]
 # The measured window spends its opening mark on the first route verb.
 # The start-up fixture publishes the full list with no window helper.
 # Reusing the authored router input changes the compressed development script by +45 bytes.
@@ -206,7 +207,7 @@
 # The note editor settles cancelled composition and keeps ordered argument checks.
 "notes/404.html-release" = [11826]
 # The note editor settles cancelled composition and keeps ordered argument checks.
-"notes/routes/1.html-release" = [11826]
+"notes/routes/1.html-release" = [2222, 11826]
 # The start-up fixture publishes the full list with no window helper.
 # Range and indexed reads are checked at their bytecode positions.
 "web-fixture/turn-startup/8/404.html-release" = [101, 13521]

@@ -756,6 +756,8 @@ fn lint_publisher_source(path: &std::path::Path, text: &str) -> Result<(), Strin
                                 | "formatters"
                                 | "boot"
                                 | "dev_cold"
+                                | "caught"
+                                | "top"
                                 | "calls"
                         );
                     style_const
