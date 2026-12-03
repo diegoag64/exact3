@@ -129,8 +129,21 @@ impl Publication {
 }
 
 pub(super) fn plist(identifier: &str, images: bool) -> String {
-    plist_with_network(identifier, "Hello", images, false, false, None, None)
+    plist_for_world(identifier, images, false)
 }
+pub(super) fn plist_for_world(identifier: &str, images: bool, high_refresh: bool) -> String {
+    plist_with_network(
+        identifier,
+        "Hello",
+        images,
+        false,
+        false,
+        None,
+        None,
+        high_refresh,
+    )
+}
+#[allow(clippy::too_many_arguments)]
 pub(super) fn plist_with_network(
     identifier: &str,
     name: &str,
@@ -139,6 +152,7 @@ pub(super) fn plist_with_network(
     field_submit: bool,
     dialog_features: Option<(bool, bool, bool)>,
     authored_inert: Option<bool>,
+    high_refresh: bool,
 ) -> String {
     let network = if images {
         "<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>"
@@ -164,6 +178,11 @@ pub(super) fn plist_with_network(
         Some(false) => "<key>ExactAuthoredInert</key><false/>",
         None => "",
     };
+    let refresh = if high_refresh {
+        "<key>CADisableMinimumFrameDurationOnPhone</key><true/>"
+    } else {
+        ""
+    };
     let name = name
         .replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -183,9 +202,32 @@ pub(super) fn plist_with_network(
 <key>UISceneConfigurations</key><dict><key>UIWindowSceneSessionRoleApplication</key><array><dict>
 <key>UISceneConfigurationName</key><string>Exact</string><key>UISceneClassName</key><string>UIWindowScene</string>
 <key>UISceneDelegateClassName</key><string>ExactHello.SceneDelegate</string></dict></array></dict></dict>
-{network}{identifiers}{submit}{dialogs}{inert}</dict></plist>
+{network}{identifiers}{submit}{dialogs}{inert}{refresh}</dict></plist>
 "#
     )
+}
+
+pub(super) fn worlds(
+    manifest: &serde_json::Value,
+) -> Result<std::collections::BTreeMap<String, String>> {
+    let mut out = std::collections::BTreeMap::new();
+    let Some(raw) = manifest.get("worlds") else {
+        return Ok(out);
+    };
+    let map = raw
+        .as_object()
+        .ok_or("worlds must be an object mapping canvas surface names to world package names")?;
+    for (surface, pkg) in map {
+        if surface.trim().is_empty() {
+            return Err("worlds surface name must not be empty".into());
+        }
+        let crate_name = pkg
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| format!("worlds.{surface} must be a non-empty world package name"))?;
+        out.insert(surface.clone(), crate_name.to_string());
+    }
+    Ok(out)
 }
 
 pub(super) fn launch_link(manifest: &serde_json::Value) -> Result<bool> {

@@ -8,7 +8,7 @@ use exact_kernel::{
     Color, Dimension, Kernel, NodeType, Offer, PointerEvents, PropId, TextMeasurer, ViewId,
 };
 use exact_plan::{EventKind, Value};
-use exact_runner::{DataError, DataSource, Event, Runner};
+use exact_runner::{ControlValue, DataError, DataSource, Event, Runner};
 
 struct NoData;
 
@@ -28,14 +28,24 @@ pub enum PaintKind {
     Box,
     Button,
     Text,
+    ScrollView,
+    TextInput,
+    Image,
 }
 
-/// Resolved paint & layout properties of one live Contract node in root points.
+/// Resolved paint & layout properties of one live Contract node.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PaintNode {
     pub id: ViewId,
     pub kind: PaintKind,
+    /// Absolute frame in root viewport points `[x, y, width, height]`.
     pub frame: [f32; 4],
+    /// Frame relative to `scroll_parent`'s origin, or equal to `frame` when on root.
+    pub local_frame: [f32; 4],
+    /// Enclosing `ScrollView` id when mounted inside a scroll container's document view.
+    pub scroll_parent: Option<ViewId>,
+    /// Scrollable content extent `[width, height]` for `PaintKind::ScrollView`.
+    pub content_size: [f32; 2],
     pub bg: Option<[f32; 4]>,
     pub border_color: Option<[f32; 4]>,
     pub border_width: f32,
@@ -44,6 +54,9 @@ pub struct PaintNode {
     pub pointer_events_none: bool,
     pub test_id: Option<String>,
     pub text: Option<String>,
+    pub value: Option<String>,
+    pub placeholder: Option<String>,
+    pub image_source: Option<String>,
     pub text_color: [f32; 4],
     pub font_size: f32,
     pub font_weight: u16,
@@ -103,12 +116,7 @@ impl ContractSession {
             .map_err(|e| format!("surface record refused: {e:?}"))
     }
 
-    /// Dispatches a press on `view_id` and returns every `postMessage(text, "world")`
-    /// command emitted by the accepted Contract turn, in order.
-    pub fn press(&mut self, view_id: ViewId) -> Result<Vec<String>, String> {
-        self.runner
-            .dispatch(view_id, Event::Press)
-            .map_err(|e| format!("press dispatch refused: {e:?}"))?;
+    fn drain_posts(&mut self) -> Vec<String> {
         let mut posts = Vec::new();
         for cmd in self.runner.take_commands() {
             if cmd.name == "postMessage" && cmd.args.len() == 2 {
@@ -120,7 +128,32 @@ impl ContractSession {
                 }
             }
         }
-        Ok(posts)
+        posts
+    }
+
+    /// Dispatches a press on `view_id` and returns every `postMessage(text, "world")`
+    /// command emitted by the accepted Contract turn, in order.
+    pub fn press(&mut self, view_id: ViewId) -> Result<Vec<String>, String> {
+        self.runner
+            .dispatch(view_id, Event::Press)
+            .map_err(|e| format!("press dispatch refused: {e:?}"))?;
+        Ok(self.drain_posts())
+    }
+
+    /// Dispatches live text input (`Event::Input`) on a `TextInput` node.
+    pub fn input_text(&mut self, view_id: ViewId, text: String) -> Result<Vec<String>, String> {
+        self.runner
+            .dispatch(view_id, Event::Input(ControlValue::Text(text)))
+            .map_err(|e| format!("input dispatch refused: {e:?}"))?;
+        Ok(self.drain_posts())
+    }
+
+    /// Dispatches committed text change (`Event::Change`) on a `TextInput` node.
+    pub fn change_text(&mut self, view_id: ViewId, text: String) -> Result<Vec<String>, String> {
+        self.runner
+            .dispatch(view_id, Event::Change(ControlValue::Text(text)))
+            .map_err(|e| format!("change dispatch refused: {e:?}"))?;
+        Ok(self.drain_posts())
     }
 
     /// Lays out the current Contract view tree for the viewport and returns
@@ -137,12 +170,18 @@ impl ContractSession {
         }
         let mut out = Vec::new();
         for root in roots {
-            self.collect_node(root, false, &mut out);
+            self.collect_node(root, false, None, out.as_mut());
         }
         Ok(out)
     }
 
-    fn collect_node(&self, id: ViewId, ancestor_pe_none: bool, out: &mut Vec<PaintNode>) {
+    fn collect_node(
+        &self,
+        id: ViewId,
+        ancestor_pe_none: bool,
+        scroll_ctx: Option<(ViewId, [f32; 2])>,
+        out: &mut Vec<PaintNode>,
+    ) {
         let kernel = self.runner.kernel();
         let Some(node) = kernel.node(id) else {
             return;
@@ -152,6 +191,9 @@ impl ContractSession {
         let kind = match node.node_type {
             NodeType::Canvas => PaintKind::Canvas,
             NodeType::Text => PaintKind::Text,
+            NodeType::ScrollView => PaintKind::ScrollView,
+            NodeType::TextInput => PaintKind::TextInput,
+            NodeType::Image => PaintKind::Image,
             NodeType::Pressable | NodeType::Control => PaintKind::Button,
             _ if has_press => PaintKind::Button,
             _ => PaintKind::Box,
@@ -161,7 +203,10 @@ impl ContractSession {
             PointerEvents::Auto => {
                 // Canvas root itself passes pointer events through to the 3D world.
                 kind == PaintKind::Canvas
-                    || (ancestor_pe_none && node.style.background_color.is_none() && !has_press)
+                    || (ancestor_pe_none
+                        && node.style.background_color.is_none()
+                        && !has_press
+                        && !matches!(kind, PaintKind::ScrollView | PaintKind::TextInput))
             }
             _ => false,
         };
@@ -210,6 +255,21 @@ impl ContractSession {
         } else {
             None
         };
+        let value = if kind == PaintKind::TextInput {
+            Some(node.props.str(PropId::Value).unwrap_or("").to_string())
+        } else {
+            None
+        };
+        let placeholder = if kind == PaintKind::TextInput {
+            node.props.str(PropId::Placeholder).map(str::to_string)
+        } else {
+            None
+        };
+        let image_source = if kind == PaintKind::Image {
+            node.props.str(PropId::ImageSource).map(str::to_string)
+        } else {
+            None
+        };
         let test_id = node.props.str(PropId::TestId).map(str::to_string);
 
         let frame = [
@@ -218,6 +278,14 @@ impl ContractSession {
             node.frame.width,
             node.frame.height,
         ];
+        let (scroll_parent, local_frame) = match scroll_ctx {
+            Some((pid, [ox, oy])) => (
+                Some(pid),
+                [frame[0] - ox, frame[1] - oy, frame[2], frame[3]],
+            ),
+            None => (None, frame),
+        };
+        let content_size = [node.content.0, node.content.1];
         // `FontVariantNumeric::TABULAR_NUMS` is bit 2 (or non-zero tabular bit).
         let tabular_nums = text_style.font_variant_numeric != 0;
 
@@ -225,6 +293,9 @@ impl ContractSession {
             id,
             kind,
             frame,
+            local_frame,
+            scroll_parent,
+            content_size,
             bg,
             border_color,
             border_width,
@@ -233,15 +304,23 @@ impl ContractSession {
             pointer_events_none: pe_none,
             test_id,
             text,
+            value,
+            placeholder,
+            image_source,
             text_color,
             font_size: text_style.font_size.max(8.0),
             font_weight: text_style.font_weight,
             tabular_nums,
         });
 
+        let next_scroll = if kind == PaintKind::ScrollView {
+            Some((id, [frame[0], frame[1]]))
+        } else {
+            scroll_ctx
+        };
         let children = node.children();
         for child in children {
-            self.collect_node(child, pe_none, out);
+            self.collect_node(child, pe_none, next_scroll, out);
         }
     }
 }
@@ -370,11 +449,53 @@ mod tests {
             "Contract UI reflects new visual look preset from game"
         );
 
-        // Switch Shop to Page 2 (Rare & Mythical) and verify Apple (kind 7) appears cleanly.
-        let p2 = find_by_test_id(&nodes, "shop-page-1").id;
-        assert!(ui.press(p2).unwrap().is_empty());
-        let nodes = ui.layout().unwrap();
-        assert!(find_by_test_id(&nodes, "buy-7").frame[3] > 16.0);
+        // Verify SF Symbol Image projection on status bar.
+        let coin_icon = find_by_test_id(&nodes, "icon-coins");
+        assert_eq!(coin_icon.kind, PaintKind::Image);
+        assert_eq!(
+            coin_icon.image_source.as_deref(),
+            Some("symbol:sf/dollarsign.circle.fill")
+        );
+
+        // Verify scrollable Shop container holds all 14 crops and overflows vertically.
+        let shop_scroll = find_by_test_id(&nodes, "shop-scroll");
+        assert_eq!(shop_scroll.kind, PaintKind::ScrollView);
+        assert!(
+            shop_scroll.content_size[1] > shop_scroll.frame[3],
+            "14 crops should overflow the 440pt scroll viewport: content={:?} frame={:?}",
+            shop_scroll.content_size,
+            shop_scroll.frame
+        );
+        // Verify child Buy buttons are parented inside the ScrollView with local coords.
+        let buy_apple = find_by_test_id(&nodes, "buy-7");
+        assert_eq!(buy_apple.scroll_parent, Some(shop_scroll.id));
+        assert!(buy_apple.local_frame[1] > 200.0);
+
+        // Type "apple" into the live Contract Shop Search TextInput -> filters to Apple (kind 7)!
+        let search_node = find_by_test_id(&nodes, "shop-search");
+        assert_eq!(search_node.kind, PaintKind::TextInput);
+        let search_id = search_node.id;
+        assert!(ui.input_text(search_id, "apple".into()).unwrap().is_empty());
+        let filtered = ui.layout().unwrap();
+        assert!(
+            filtered
+                .iter()
+                .any(|n| n.test_id.as_deref() == Some("buy-7")),
+            "Apple (buy-7) remains visible when searching 'apple'"
+        );
+        assert!(
+            filtered
+                .iter()
+                .all(|n| n.test_id.as_deref() != Some("buy-0")),
+            "Carrot (buy-0) is filtered out when searching 'apple'"
+        );
+        // Click Clear to restore all 14 crops.
+        let clear_id = find_by_test_id(&filtered, "shop-search-clear").id;
+        assert!(ui.press(clear_id).unwrap().is_empty());
+        let restored = ui.layout().unwrap();
+        assert!(restored
+            .iter()
+            .any(|n| n.test_id.as_deref() == Some("buy-0")));
 
         // Open Bag, Market, and Garden panels and verify none overlap the bottom tab bar.
         for (tab_id, panel_id) in [

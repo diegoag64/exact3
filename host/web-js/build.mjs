@@ -124,7 +124,7 @@ const containerHatches = pageExports.exports.some(n => ['navigation', 'route', '
 // build refuses a page whose canvas names one of their surfaces (below). A
 // check (`--check`) builds no GPU module: the routing changes none of the
 // compiler's diagnostics, and the primary's surfaces stay unknown (null).
-const gpuSurfaces = [], declaredGpu = [];
+const gpuSurfaces = manifest.worlds && typeof manifest.worlds === 'object' ? Object.keys(manifest.worlds) : [], declaredGpu = [];
 // The compiler, run as its built binary when nothing it was built from
 // changed (module.mjs `fresh`; `cargo run`'s own check costs ~0.4 s an edit),
 // or as the one another checkout of this machine built from these sources.

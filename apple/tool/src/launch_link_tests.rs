@@ -61,3 +61,59 @@ fn wrong_manifest_value_refuses_before_compilation() {
         "{error}"
     );
 }
+
+#[test]
+fn worlds_manifest_plist_and_swift_hooks_add_zero_cost_to_hello() {
+    // Missing or empty worlds map succeeds with empty map.
+    assert!(worlds(&json!({})).unwrap().is_empty());
+    assert!(worlds(&json!({"worlds": {}})).unwrap().is_empty());
+
+    // Valid worlds map parses surface -> crate cleanly.
+    let parsed = worlds(&json!({"worlds": {"world": "exact-game-plant-life"}})).unwrap();
+    assert_eq!(
+        parsed.get("world").map(String::as_str),
+        Some("exact-game-plant-life")
+    );
+
+    // Invalid worlds declarations refuse with actionable errors.
+    for bad in [
+        json!({"worlds": []}),
+        json!({"worlds": {"world": ""}}),
+        json!({"worlds": {"world": 42}}),
+        json!({"worlds": {"": "exact-game-plant-life"}}),
+    ] {
+        assert!(worlds(&bad).is_err(), "expected refusal for {bad}");
+    }
+
+    // Schema documents the optional worlds object.
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("../../app.schema.json")).unwrap();
+    assert_eq!(schema["properties"]["worlds"]["type"], "object");
+
+    // Info.plist emits CADisableMinimumFrameDurationOnPhone ONLY when high_refresh is true.
+    let hello_plist = plist_for_world("org.exact.hello", false, false);
+    assert!(!hello_plist.contains("CADisableMinimumFrameDurationOnPhone"));
+    let world_plist = plist_for_world("org.exact.plant-life", false, true);
+    assert!(world_plist.contains("<key>CADisableMinimumFrameDurationOnPhone</key><true/>"));
+
+    // SwiftHooks emits inline nil for hello (zero codegen), SceneCanvas for 2D canvas,
+    // and WorldView for world apps.
+    let emit = |hooks: swift_hooks::SwiftHooks| {
+        let mut out = String::new();
+        hooks.emit(&mut out);
+        out
+    };
+    let hello_hooks = emit(swift_hooks::SwiftHooks::default());
+    assert!(hello_hooks.contains("func canvasViewType() -> UIView.Type? { nil }"));
+    let canvas_hooks = emit(swift_hooks::SwiftHooks {
+        canvas: true,
+        ..swift_hooks::SwiftHooks::default()
+    });
+    assert!(canvas_hooks.contains("func canvasViewType() -> UIView.Type? { SceneCanvas.self }"));
+    let world_hooks = emit(swift_hooks::SwiftHooks {
+        canvas: true,
+        worlds: true,
+        ..swift_hooks::SwiftHooks::default()
+    });
+    assert!(world_hooks.contains("func canvasViewType() -> UIView.Type? { WorldView.self }"));
+}

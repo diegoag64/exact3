@@ -1,0 +1,14 @@
+[workspace]
+
+[package]
+name = "exact-apple-world"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "iOS UIKit World Host link unit (LLP 1187.000): frame-thread game bridge over CAMetalLayer"
+publish = false
+
+[dependencies]
+exact-game-core = { path = "../../game/core" }
+exact-game-data = { path = "../../game/data" }
+exact-game-input = { path = "../../game/input" }

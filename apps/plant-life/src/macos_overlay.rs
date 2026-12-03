@@ -1,6 +1,11 @@
 //! Native macOS AppKit presenter for Exact Contract UI mounted directly over
 //! the Direct Metal `CAMetalLayer` game window (LLP 1187.000 A3, LLP 1115).
 //!
+//! Supports `Box`, `Button` (with hover tracking, hand cursor, VoiceOver role),
+//! `Text` (SF Pro & tabular digits), `ScrollView` (`NSScrollView`), `TextInput`
+//! (editable `NSTextField` with keyboard focus capture), and `Image` (Apple SF
+//! Symbols + local bitmap assets).
+//!
 //! Uses only Apple public AppKit, QuartzCore, Foundation, and CoreGraphics APIs.
 
 use crate::session::{ContractSession, PaintKind, PaintNode};
@@ -10,16 +15,22 @@ use exact_game_plant_life::contract_hud::SAY;
 use exact_kernel::{AxisOffer, TextMeasureRequest, TextMeasurer, TextMetrics, ViewId};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{define_class, msg_send, AnyThread, DeclaredClass, MainThreadMarker, MainThreadOnly};
+use objc2::{
+    define_class, msg_send, sel, AnyThread, DeclaredClass, MainThreadMarker, MainThreadOnly,
+};
 use objc2_app_kit::{
-    NSAccessibilityRole, NSColor, NSCursor, NSEvent, NSFont, NSFontAttributeName,
-    NSFontWeightBlack, NSFontWeightBold, NSFontWeightHeavy, NSFontWeightLight, NSFontWeightMedium,
-    NSFontWeightRegular, NSFontWeightSemibold, NSFontWeightThin, NSFontWeightUltraLight,
-    NSLineBreakMode, NSStringDrawingOptions, NSTextField, NSView,
+    NSAccessibilityRole, NSBorderType, NSColor, NSCursor, NSEvent, NSFocusRingType, NSFont,
+    NSFontAttributeName, NSFontWeightBlack, NSFontWeightBold, NSFontWeightHeavy, NSFontWeightLight,
+    NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSFontWeightThin,
+    NSFontWeightUltraLight, NSForegroundColorAttributeName, NSImage, NSImageScaling, NSImageView,
+    NSLineBreakMode, NSScrollView, NSStringDrawingOptions, NSTextField, NSTrackingArea,
+    NSTrackingAreaOptions, NSView,
 };
 use objc2_core_foundation::{CFRetained, CGFloat, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::CGColor;
-use objc2_foundation::{NSAttributedString, NSDictionary, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{
+    NSAttributedString, NSDictionary, NSNotification, NSPoint, NSRect, NSSize, NSString,
+};
 use objc2_quartz_core::CATransaction;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::{Cell, RefCell};
@@ -73,6 +84,18 @@ fn ns_color(rgba: [f32; 4]) -> Retained<NSColor> {
         CGFloat::from(rgba[2]),
         CGFloat::from(rgba[3]),
     )
+}
+
+fn lift_rgba(rgba: Option<[f32; 4]>, delta: f32) -> [f32; 4] {
+    match rgba {
+        Some([r, g, b, a]) => [
+            (r + delta).clamp(0.0, 1.0),
+            (g + delta).clamp(0.0, 1.0),
+            (b + delta).clamp(0.0, 1.0),
+            a,
+        ],
+        None => [1.0, 1.0, 1.0, 0.14],
+    }
 }
 
 /// Real AppKit SF Pro text measurer plugged into `exact_kernel::Kernel`.
@@ -135,7 +158,7 @@ impl TextMeasurer for AppKitTextMeasurer {
 }
 
 struct RootIvars {
-    // Hit targets sorted back-to-front: (view_id, frame, is_button, view)
+    // Direct root hit targets sorted back-to-front: (frame, delegate_hit_test, view)
     interactive: RefCell<Vec<(CGRect, bool, Retained<NSView>)>>,
 }
 
@@ -158,18 +181,22 @@ define_class!(
 
         #[unsafe(method(hitTest:))]
         fn hit_test(&self, point: NSPoint) -> *mut NSView {
-            // Convert from superview coordinates to this root view's flipped coordinates.
             let superview = unsafe { self.superview() };
             let local = self.convertPoint_fromView(point, superview.as_deref());
             let items = self.ivars().interactive.borrow();
-            // Walk topmost first: buttons take priority over panels; open space returns nil
+            // Walk topmost first: interactive controls intercept clicks; open space returns nil
             // so mouse clicks & drags pass straight through to the Direct Metal 3D game.
-            for (rect, _, view) in items.iter().rev() {
+            for (rect, delegate_hit, view) in items.iter().rev() {
                 let inside = local.x >= rect.origin.x
                     && local.x <= rect.origin.x + rect.size.width
                     && local.y >= rect.origin.y
                     && local.y <= rect.origin.y + rect.size.height;
                 if inside {
+                    if *delegate_hit {
+                        if let Some(hit) = view.hitTest(local) {
+                            return Retained::as_ptr(&hit) as *mut NSView;
+                        }
+                    }
                     return Retained::as_ptr(view) as *mut NSView;
                 }
             }
@@ -211,6 +238,14 @@ define_class!(
         fn accepts_first_responder(&self) -> bool {
             false
         }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, _event: &NSEvent) {
+            // Clicking on a HUD panel background dismisses any active text field focus.
+            if let Some(win) = self.window() {
+                win.makeFirstResponder(None);
+            }
+        }
     }
 );
 
@@ -223,19 +258,122 @@ impl ExactHudBoxView {
     }
 }
 
+struct LabelIvars;
+
+define_class!(
+    #[unsafe(super(NSTextField))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = LabelIvars]
+    struct ExactHudLabel;
+
+    impl ExactHudLabel {
+        // Non-interactive labels never steal clicks from buttons or scroll views beneath them.
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, _point: NSPoint) -> *mut NSView {
+            std::ptr::null_mut()
+        }
+    }
+);
+
+impl ExactHudLabel {
+    fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(LabelIvars);
+        let label: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
+        label.setDrawsBackground(false);
+        label.setBezeled(false);
+        label.setEditable(false);
+        label.setSelectable(false);
+        label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        label
+    }
+}
+
+struct ImageIvars {
+    loaded_source: RefCell<Option<String>>,
+}
+
+define_class!(
+    #[unsafe(super(NSImageView))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = ImageIvars]
+    struct ExactHudImageView;
+
+    impl ExactHudImageView {
+        // Icons pass pointer events through to their parent button or container.
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, _point: NSPoint) -> *mut NSView {
+            std::ptr::null_mut()
+        }
+    }
+);
+
+impl ExactHudImageView {
+    fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(ImageIvars {
+            loaded_source: RefCell::new(None),
+        });
+        let img: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
+        img.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+        img
+    }
+
+    fn apply_source(&self, source: Option<&str>, tint: [f32; 4]) {
+        let needs_reload = self.ivars().loaded_source.borrow().as_deref() != source;
+        if needs_reload {
+            *self.ivars().loaded_source.borrow_mut() = source.map(str::to_string);
+            let loaded = source.and_then(resolve_ns_image);
+            self.setImage(loaded.as_deref());
+        }
+        if source.is_some_and(|s| s.starts_with("symbol:")) {
+            let color = ns_color(tint);
+            self.setContentTintColor(Some(&color));
+        } else {
+            self.setContentTintColor(None);
+        }
+    }
+}
+
+fn resolve_ns_image(source: &str) -> Option<Retained<NSImage>> {
+    if let Some(rest) = source.strip_prefix("symbol:") {
+        let sf_name = exact_kernel::apple_symbol_name(rest);
+        if sf_name.is_empty() {
+            return None;
+        }
+        let ns_name = NSString::from_str(sf_name);
+        return NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns_name, None);
+    }
+    let path = std::path::Path::new(source);
+    let candidate = if path.is_absolute() || path.exists() {
+        path.to_path_buf()
+    } else if let Ok(exe) = std::env::current_exe() {
+        exe.parent()
+            .map(|p| p.join(path))
+            .unwrap_or_else(|| path.to_path_buf())
+    } else {
+        path.to_path_buf()
+    };
+    let ns_path = NSString::from_str(&candidate.to_string_lossy());
+    NSImage::initWithContentsOfFile(NSImage::alloc(), &ns_path)
+}
+
 struct SharedState {
     session: ContractSession,
     post: Option<PostFn>,
     root: Option<Retained<ExactHudRootView>>,
     views: HashMap<ViewId, Retained<NSView>>,
+    scroll_docs: HashMap<ViewId, Retained<ExactHudBoxView>>,
     kinds: HashMap<ViewId, PaintKind>,
+    focused_input: Cell<Option<ViewId>>,
 }
 
 struct ButtonIvars {
     node_id: Cell<ViewId>,
     state: Rc<RefCell<SharedState>>,
     base_opacity: Cell<f32>,
+    base_bg: Cell<Option<[f32; 4]>>,
+    hovered: Cell<bool>,
     pressed: Cell<bool>,
+    tracking: RefCell<Option<Retained<NSTrackingArea>>>,
 }
 
 define_class!(
@@ -273,20 +411,57 @@ define_class!(
             self.addCursorRect_cursor(bounds, &cursor);
         }
 
+        #[unsafe(method(updateTrackingAreas))]
+        fn update_tracking_areas(&self) {
+            // SAFETY: Calling super's updateTrackingAreas on main thread.
+            let _: () = unsafe { msg_send![super(self), updateTrackingAreas] };
+            if let Some(old) = self.ivars().tracking.borrow_mut().take() {
+                self.removeTrackingArea(&old);
+            }
+            let opts = NSTrackingAreaOptions::MouseEnteredAndExited
+                | NSTrackingAreaOptions::ActiveAlways
+                | NSTrackingAreaOptions::InVisibleRect;
+            // SAFETY: Public NSTrackingArea designated initializer with self as owner.
+            let area = unsafe {
+                NSTrackingArea::initWithRect_options_owner_userInfo(
+                    NSTrackingArea::alloc(),
+                    self.bounds(),
+                    opts,
+                    Some(self),
+                    None,
+                )
+            };
+            self.addTrackingArea(&area);
+            *self.ivars().tracking.borrow_mut() = Some(area);
+        }
+
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, _event: &NSEvent) {
+            self.ivars().hovered.set(true);
+            self.refresh_highlight();
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _event: &NSEvent) {
+            self.ivars().hovered.set(false);
+            self.refresh_highlight();
+        }
+
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, _event: &NSEvent) {
-            self.ivars().pressed.set(true);
-            if let Some(layer) = self.layer() {
-                layer.setOpacity((self.ivars().base_opacity.get() * 0.72).clamp(0.1, 1.0));
+            if let Some(win) = self.window() {
+                if self.ivars().state.borrow().focused_input.get().is_some() {
+                    win.makeFirstResponder(None);
+                }
             }
+            self.ivars().pressed.set(true);
+            self.refresh_highlight();
         }
 
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, event: &NSEvent) {
             let was_pressed = self.ivars().pressed.replace(false);
-            if let Some(layer) = self.layer() {
-                layer.setOpacity(self.ivars().base_opacity.get());
-            }
+            self.refresh_highlight();
             if !was_pressed {
                 return;
             }
@@ -316,11 +491,142 @@ impl ExactHudButtonView {
             node_id: Cell::new(id),
             state,
             base_opacity: Cell::new(1.0),
+            base_bg: Cell::new(None),
+            hovered: Cell::new(false),
             pressed: Cell::new(false),
+            tracking: RefCell::new(None),
         });
         let view: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
         view.setWantsLayer(true);
         view
+    }
+
+    fn refresh_highlight(&self) {
+        let Some(layer) = self.layer() else {
+            return;
+        };
+        let base_op = self.ivars().base_opacity.get();
+        if self.ivars().pressed.get() {
+            layer.setOpacity((base_op * 0.72).clamp(0.1, 1.0));
+        } else {
+            layer.setOpacity(base_op);
+        }
+        if self.ivars().hovered.get() && !self.ivars().pressed.get() {
+            let lifted = cg_color(lift_rgba(self.ivars().base_bg.get(), 0.08));
+            layer.setBackgroundColor(Some(&lifted));
+        } else if let Some(bg) = self.ivars().base_bg.get() {
+            let c = cg_color(bg);
+            layer.setBackgroundColor(Some(&c));
+        } else {
+            layer.setBackgroundColor(None);
+        }
+    }
+}
+
+struct TextFieldIvars {
+    node_id: Cell<ViewId>,
+    state: Rc<RefCell<SharedState>>,
+    base_border: Cell<Option<[f32; 4]>>,
+}
+
+define_class!(
+    #[unsafe(super(NSTextField))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = TextFieldIvars]
+    struct ExactHudTextField;
+
+    impl ExactHudTextField {
+        #[unsafe(method(textDidBeginEditing:))]
+        fn text_did_begin_editing(&self, notif: &NSNotification) {
+            let _: () = unsafe { msg_send![super(self), textDidBeginEditing: notif] };
+            let id = self.ivars().node_id.get();
+            self.ivars().state.borrow().focused_input.set(Some(id));
+            if let Some(layer) = self.layer() {
+                let focus_c = cg_color([0.48, 0.85, 0.56, 0.95]);
+                layer.setBorderColor(Some(&focus_c));
+            }
+        }
+
+        #[unsafe(method(textDidChange:))]
+        fn text_did_change(&self, notif: &NSNotification) {
+            let _: () = unsafe { msg_send![super(self), textDidChange: notif] };
+            let id = self.ivars().node_id.get();
+            let text = self.stringValue().to_string();
+            let shared = self.ivars().state.clone();
+            handle_text_input(&shared, id, text);
+        }
+
+        #[unsafe(method(textDidEndEditing:))]
+        fn text_did_end_editing(&self, notif: &NSNotification) {
+            let _: () = unsafe { msg_send![super(self), textDidEndEditing: notif] };
+            let id = self.ivars().node_id.get();
+            let shared = self.ivars().state.clone();
+            if shared.borrow().focused_input.get() == Some(id) {
+                shared.borrow().focused_input.set(None);
+            }
+            if let Some(layer) = self.layer() {
+                if let Some(bc) = self.ivars().base_border.get() {
+                    let c = cg_color(bc);
+                    layer.setBorderColor(Some(&c));
+                }
+            }
+            let text = self.stringValue().to_string();
+            handle_text_change(&shared, id, text);
+        }
+
+        #[unsafe(method(exactCommitInput:))]
+        fn exact_commit_input(&self, _sender: Option<&AnyObject>) {
+            // Return commits the search field and restores keyboard focus to the 3D garden.
+            if let Some(win) = self.window() {
+                win.makeFirstResponder(None);
+            }
+        }
+
+        #[unsafe(method(cancelOperation:))]
+        fn cancel_operation(&self, _sender: Option<&AnyObject>) {
+            // Escape dismisses focus back to the 3D garden.
+            if let Some(win) = self.window() {
+                win.makeFirstResponder(None);
+            }
+        }
+    }
+);
+
+impl ExactHudTextField {
+    fn new(
+        mtm: MainThreadMarker,
+        frame: NSRect,
+        id: ViewId,
+        state: Rc<RefCell<SharedState>>,
+    ) -> Retained<Self> {
+        let this = mtm.alloc::<Self>().set_ivars(TextFieldIvars {
+            node_id: Cell::new(id),
+            state,
+            base_border: Cell::new(None),
+        });
+        let field: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
+        field.setWantsLayer(true);
+        field.setDrawsBackground(false);
+        field.setBezeled(false);
+        field.setEditable(true);
+        field.setSelectable(true);
+        field.setFocusRingType(NSFocusRingType::None);
+        field.setLineBreakMode(NSLineBreakMode::ByClipping);
+        // SAFETY: NSControl holds target unretained; exactCommitInput: is defined on Self.
+        unsafe {
+            field.setTarget(Some(&field));
+            field.setAction(Some(sel!(exactCommitInput:)));
+        }
+        field
+    }
+}
+
+fn forward_posts(shared: &Rc<RefCell<SharedState>>, posts: Vec<String>) {
+    let st = shared.borrow();
+    if let Some(post) = st.post.as_ref() {
+        for cmd in posts {
+            post(SAY.to_string(), data::encode(&cmd));
+        }
     }
 }
 
@@ -335,14 +641,37 @@ fn handle_button_press(shared: &Rc<RefCell<SharedState>>, id: ViewId) {
             }
         }
     };
-    {
-        let st = shared.borrow();
-        if let Some(post) = st.post.as_ref() {
-            for cmd in posts {
-                post(SAY.to_string(), data::encode(&cmd));
+    forward_posts(shared, posts);
+    sync_views(shared);
+}
+
+fn handle_text_input(shared: &Rc<RefCell<SharedState>>, id: ViewId, text: String) {
+    let posts = {
+        let mut st = shared.borrow_mut();
+        match st.session.input_text(id, text) {
+            Ok(posts) => posts,
+            Err(err) => {
+                eprintln!("contract input error: {err}");
+                return;
             }
         }
-    }
+    };
+    forward_posts(shared, posts);
+    sync_views(shared);
+}
+
+fn handle_text_change(shared: &Rc<RefCell<SharedState>>, id: ViewId, text: String) {
+    let posts = {
+        let mut st = shared.borrow_mut();
+        match st.session.change_text(id, text) {
+            Ok(posts) => posts,
+            Err(err) => {
+                eprintln!("contract change error: {err}");
+                return;
+            }
+        }
+    };
+    forward_posts(shared, posts);
     sync_views(shared);
 }
 
@@ -366,20 +695,45 @@ fn apply_layer_style(view: &NSView, node: &PaintNode) {
         layer.setBorderWidth(0.0);
     }
     layer.setCornerRadius(CGFloat::from(node.radius));
-    layer.setMasksToBounds(node.radius > 0.0);
+    layer.setMasksToBounds(node.radius > 0.0 || node.kind == PaintKind::ScrollView);
     layer.setOpacity(node.opacity);
 }
 
-fn make_text_view(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSTextField> {
-    let empty = NSString::from_str("");
-    let label = NSTextField::labelWithString(&empty, mtm);
-    label.setFrame(frame);
-    label.setDrawsBackground(false);
-    label.setBezeled(false);
-    label.setEditable(false);
-    label.setSelectable(false);
-    label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-    label
+fn make_scroll_view(
+    mtm: MainThreadMarker,
+    frame: NSRect,
+) -> (Retained<NSScrollView>, Retained<ExactHudBoxView>) {
+    let scroll = NSScrollView::initWithFrame(mtm.alloc::<NSScrollView>(), frame);
+    scroll.setDrawsBackground(false);
+    scroll.setBorderType(NSBorderType::NoBorder);
+    scroll.setHasVerticalScroller(true);
+    scroll.setHasHorizontalScroller(false);
+    scroll.setAutohidesScrollers(true);
+    scroll.setWantsLayer(true);
+    let doc = ExactHudBoxView::new(mtm, NSRect::new(NSPoint::new(0.0, 0.0), frame.size));
+    scroll.setDocumentView(Some(&doc));
+    (scroll, doc)
+}
+
+fn make_placeholder_attr(text: &str, font: &NSFont) -> Retained<NSAttributedString> {
+    let ns_str = NSString::from_str(text);
+    let color = ns_color([0.62, 0.74, 0.66, 0.85]);
+    let font_obj: &AnyObject = font;
+    let color_obj: &AnyObject = &color;
+    // SAFETY: Public AppKit attributed string keys with matching value types.
+    let attrs = unsafe {
+        NSDictionary::from_slices(
+            &[NSFontAttributeName, NSForegroundColorAttributeName],
+            &[font_obj, color_obj],
+        )
+    };
+    unsafe {
+        NSAttributedString::initWithString_attributes(
+            NSAttributedString::alloc(),
+            &ns_str,
+            Some(&attrs),
+        )
+    }
 }
 
 fn sync_views(shared: &Rc<RefCell<SharedState>>) {
@@ -407,7 +761,8 @@ fn sync_views(shared: &Rc<RefCell<SharedState>>) {
     };
 
     let mut alive = HashSet::with_capacity(nodes.len());
-    let mut ordered_views: Vec<Retained<NSView>> = Vec::with_capacity(nodes.len());
+    let mut root_order: Vec<Retained<NSView>> = Vec::with_capacity(nodes.len());
+    let mut scroll_orders: HashMap<ViewId, Vec<Retained<NSView>>> = HashMap::new();
     let mut interactive: Vec<(CGRect, bool, Retained<NSView>)> = Vec::new();
 
     for node in &nodes {
@@ -415,7 +770,7 @@ fn sync_views(shared: &Rc<RefCell<SharedState>>) {
         if node.kind == PaintKind::Canvas {
             continue;
         }
-        // Skip invisible non-interactive layout-only boxes to keep the AppKit view tree ultra-lean.
+        // Skip invisible non-interactive layout-only boxes to keep the AppKit view tree lean.
         if node.kind == PaintKind::Box
             && node.bg.is_none()
             && node.border_color.is_none()
@@ -425,26 +780,21 @@ fn sync_views(shared: &Rc<RefCell<SharedState>>) {
         }
 
         alive.insert(node.id);
+        let lf = node.local_frame;
         let rect = if node.kind == PaintKind::Text {
             // Compensate for NSTextFieldCell's 2 pt left/right internal text inset so
             // glyph ink is optically centered in buttons and never triggers ellipsis truncation.
             NSRect::new(
-                NSPoint::new(
-                    CGFloat::from(node.frame[0] - 2.0),
-                    CGFloat::from(node.frame[1]),
-                ),
+                NSPoint::new(CGFloat::from(lf[0] - 2.0), CGFloat::from(lf[1])),
                 NSSize::new(
-                    CGFloat::from((node.frame[2] + 4.5).max(0.0)),
-                    CGFloat::from((node.frame[3] + 1.0).max(0.0)),
+                    CGFloat::from((lf[2] + 4.5).max(0.0)),
+                    CGFloat::from((lf[3] + 1.0).max(0.0)),
                 ),
             )
         } else {
             NSRect::new(
-                NSPoint::new(CGFloat::from(node.frame[0]), CGFloat::from(node.frame[1])),
-                NSSize::new(
-                    CGFloat::from(node.frame[2].max(0.0)),
-                    CGFloat::from(node.frame[3].max(0.0)),
-                ),
+                NSPoint::new(CGFloat::from(lf[0]), CGFloat::from(lf[1])),
+                NSSize::new(CGFloat::from(lf[2].max(0.0)), CGFloat::from(lf[3].max(0.0))),
             )
         };
 
@@ -453,26 +803,49 @@ fn sync_views(shared: &Rc<RefCell<SharedState>>) {
             if let Some(old) = st.views.remove(&node.id) {
                 old.removeFromSuperview();
             }
+            st.scroll_docs.remove(&node.id);
         }
+
+        let target_container: Retained<NSView> = match node.scroll_parent {
+            Some(pid) => st
+                .scroll_docs
+                .get(&pid)
+                .map(|d| d.clone().into_super())
+                .unwrap_or_else(|| root.clone().into_super()),
+            None => root.clone().into_super(),
+        };
 
         let view: Retained<NSView> = match st.views.get(&node.id).cloned() {
             Some(existing) => existing,
             None => {
                 let created: Retained<NSView> = match node.kind {
                     PaintKind::Button => {
-                        let btn = ExactHudButtonView::new(mtm, rect, node.id, shared.clone());
-                        btn.into_super()
+                        ExactHudButtonView::new(mtm, rect, node.id, shared.clone()).into_super()
                     }
-                    PaintKind::Text => {
-                        let lbl = make_text_view(mtm, rect);
-                        lbl.into_super().into_super()
+                    PaintKind::Text => ExactHudLabel::new(mtm, rect)
+                        .into_super()
+                        .into_super()
+                        .into_super(),
+                    PaintKind::Image => ExactHudImageView::new(mtm, rect)
+                        .into_super()
+                        .into_super()
+                        .into_super(),
+                    PaintKind::TextInput => {
+                        ExactHudTextField::new(mtm, rect, node.id, shared.clone())
+                            .into_super()
+                            .into_super()
+                            .into_super()
+                    }
+                    PaintKind::ScrollView => {
+                        let (scroll, doc) = make_scroll_view(mtm, rect);
+                        st.scroll_docs.insert(node.id, doc);
+                        scroll.into_super()
                     }
                     PaintKind::Box | PaintKind::Canvas => {
-                        let bx = ExactHudBoxView::new(mtm, rect);
-                        bx.into_super()
+                        ExactHudBoxView::new(mtm, rect).into_super()
                     }
                 };
-                root.addSubview(&created);
+                target_container.addSubview(&created);
                 st.views.insert(node.id, created.clone());
                 st.kinds.insert(node.id, node.kind);
                 created
@@ -480,9 +853,11 @@ fn sync_views(shared: &Rc<RefCell<SharedState>>) {
         };
 
         view.setFrame(rect);
+        let on_root = node.scroll_parent.is_none();
+
         match node.kind {
             PaintKind::Text => {
-                if let Ok(lbl) = view.clone().downcast::<NSTextField>() {
+                if let Ok(lbl) = view.clone().downcast::<ExactHudLabel>() {
                     let s = NSString::from_str(node.text.as_deref().unwrap_or(""));
                     lbl.setStringValue(&s);
                     let font = make_ns_font(node.font_size, node.font_weight, node.tabular_nums);
@@ -492,23 +867,105 @@ fn sync_views(shared: &Rc<RefCell<SharedState>>) {
                     lbl.setAlphaValue(CGFloat::from(node.opacity));
                 }
             }
+            PaintKind::Image => {
+                apply_layer_style(&view, node);
+                if let Ok(img) = view.clone().downcast::<ExactHudImageView>() {
+                    img.apply_source(node.image_source.as_deref(), node.text_color);
+                }
+            }
+            PaintKind::ScrollView => {
+                apply_layer_style(&view, node);
+                if let Some(doc) = st.scroll_docs.get(&node.id) {
+                    let doc_w = node.content_size[0].max(node.frame[2]).max(1.0);
+                    let doc_h = node.content_size[1].max(node.frame[3]).max(1.0);
+                    let cur = doc.frame();
+                    if (cur.size.width as f32 - doc_w).abs() > 0.5
+                        || (cur.size.height as f32 - doc_h).abs() > 0.5
+                    {
+                        doc.setFrameSize(NSSize::new(CGFloat::from(doc_w), CGFloat::from(doc_h)));
+                    }
+                }
+                if on_root {
+                    interactive.push((
+                        CGRect::new(
+                            CGPoint::new(
+                                CGFloat::from(node.frame[0]),
+                                CGFloat::from(node.frame[1]),
+                            ),
+                            CGSize::new(CGFloat::from(node.frame[2]), CGFloat::from(node.frame[3])),
+                        ),
+                        true,
+                        view.clone(),
+                    ));
+                }
+            }
+            PaintKind::TextInput => {
+                apply_layer_style(&view, node);
+                if let Ok(field) = view.clone().downcast::<ExactHudTextField>() {
+                    field.ivars().base_border.set(node.border_color);
+                    let font = make_ns_font(node.font_size, node.font_weight, node.tabular_nums);
+                    field.setFont(Some(&font));
+                    let color = ns_color(node.text_color);
+                    field.setTextColor(Some(&color));
+                    if let Some(ph) = node.placeholder.as_deref() {
+                        let attr = make_placeholder_attr(ph, &font);
+                        field.setPlaceholderAttributedString(Some(&attr));
+                    } else {
+                        field.setPlaceholderAttributedString(None);
+                    }
+                    let val = node.value.as_deref().unwrap_or("");
+                    if field.stringValue().to_string() != val {
+                        let s = NSString::from_str(val);
+                        field.setStringValue(&s);
+                    }
+                    if st.focused_input.get() == Some(node.id) {
+                        if let Some(layer) = field.layer() {
+                            let focus_c = cg_color([0.48, 0.85, 0.56, 0.95]);
+                            layer.setBorderColor(Some(&focus_c));
+                        }
+                    }
+                }
+                if on_root {
+                    interactive.push((
+                        CGRect::new(
+                            CGPoint::new(
+                                CGFloat::from(node.frame[0]),
+                                CGFloat::from(node.frame[1]),
+                            ),
+                            CGSize::new(CGFloat::from(node.frame[2]), CGFloat::from(node.frame[3])),
+                        ),
+                        true,
+                        view.clone(),
+                    ));
+                }
+            }
             PaintKind::Button => {
                 apply_layer_style(&view, node);
                 if let Ok(btn) = view.clone().downcast::<ExactHudButtonView>() {
                     btn.ivars().base_opacity.set(node.opacity);
+                    btn.ivars().base_bg.set(node.bg);
+                    btn.refresh_highlight();
                 }
-                interactive.push((
-                    CGRect::new(
-                        CGPoint::new(CGFloat::from(node.frame[0]), CGFloat::from(node.frame[1])),
-                        CGSize::new(CGFloat::from(node.frame[2]), CGFloat::from(node.frame[3])),
-                    ),
-                    true,
-                    view.clone(),
-                ));
+                if on_root {
+                    interactive.push((
+                        CGRect::new(
+                            CGPoint::new(
+                                CGFloat::from(node.frame[0]),
+                                CGFloat::from(node.frame[1]),
+                            ),
+                            CGSize::new(CGFloat::from(node.frame[2]), CGFloat::from(node.frame[3])),
+                        ),
+                        false,
+                        view.clone(),
+                    ));
+                }
             }
             PaintKind::Box => {
                 apply_layer_style(&view, node);
-                if !node.pointer_events_none && (node.bg.is_some() || node.border_color.is_some()) {
+                if on_root
+                    && !node.pointer_events_none
+                    && (node.bg.is_some() || node.border_color.is_some())
+                {
                     interactive.push((
                         CGRect::new(
                             CGPoint::new(
@@ -525,10 +982,14 @@ fn sync_views(shared: &Rc<RefCell<SharedState>>) {
             PaintKind::Canvas => {}
         }
 
-        ordered_views.push(view);
+        if let Some(pid) = node.scroll_parent {
+            scroll_orders.entry(pid).or_default().push(view);
+        } else {
+            root_order.push(view);
+        }
     }
 
-    // Remove retired views.
+    // Remove retired views and clear focus if the active TextInput unmounted.
     let stale: Vec<ViewId> = st
         .views
         .keys()
@@ -536,23 +997,37 @@ fn sync_views(shared: &Rc<RefCell<SharedState>>) {
         .filter(|id| !alive.contains(id))
         .collect();
     for id in stale {
+        if st.focused_input.get() == Some(id) {
+            st.focused_input.set(None);
+            if let Some(win) = root.window() {
+                win.makeFirstResponder(None);
+            }
+        }
         if let Some(v) = st.views.remove(&id) {
             v.removeFromSuperview();
         }
+        st.scroll_docs.remove(&id);
         st.kinds.remove(&id);
     }
 
-    // Ensure z-order matches paint order (bottom to top).
-    for v in &ordered_views {
+    // Ensure z-order matches paint order (bottom to top) on root and inside each scroll doc.
+    for v in &root_order {
         root.addSubview(v);
+    }
+    for (pid, children) in &scroll_orders {
+        if let Some(doc) = st.scroll_docs.get(pid) {
+            for v in children {
+                doc.addSubview(v);
+            }
+        }
     }
     *root.ivars().interactive.borrow_mut() = interactive;
 
     CATransaction::commit();
 }
 
-/// Renders the real AppKit Contract HUD (`default` + `shop` drawer open) to PNGs
-/// in `out_dir` and prints every text node's layout vs `NSTextField::fittingSize`.
+/// Renders the real AppKit Contract HUD (`default` + every drawer open) to PNGs
+/// in `out_dir` and checks every `ExactHudLabel` against `fittingSize`.
 pub fn render_hud_audit_pngs(
     contract_source: &str,
     out_dir: &std::path::Path,
@@ -580,7 +1055,6 @@ pub fn render_hud_audit_pngs(
     let overlay = AppKitContractOverlay::new(contract_source)?;
     let bounds = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1200.0, 760.0));
     let root = ExactHudRootView::new(mtm, bounds);
-    // Give root a subtle garden-green backdrop for the standalone audit PNG.
     if let Some(layer) = root.layer() {
         let bg = cg_color([0.36, 0.56, 0.34, 1.0]);
         layer.setBackgroundColor(Some(&bg));
@@ -598,7 +1072,7 @@ pub fn render_hud_audit_pngs(
             let st = overlay.shared.borrow();
             let mut truncated = 0usize;
             for (&id, view) in &st.views {
-                if let Ok(lbl) = view.clone().downcast::<NSTextField>() {
+                if let Ok(lbl) = view.clone().downcast::<ExactHudLabel>() {
                     let fit: NSSize = unsafe { msg_send![&lbl, fittingSize] };
                     let fr = lbl.frame();
                     let s = lbl.stringValue().to_string();
@@ -633,7 +1107,6 @@ pub fn render_hud_audit_pngs(
 
     dump("hud-default")?;
 
-    // Open each drawer via real Contract button presses and verify zero truncation.
     for (tab_id, out_name) in [
         ("tab-shop", "hud-shop"),
         ("tab-bag", "hud-bag"),
@@ -674,7 +1147,9 @@ impl AppKitContractOverlay {
                 post: None,
                 root: None,
                 views: HashMap::new(),
+                scroll_docs: HashMap::new(),
                 kinds: HashMap::new(),
+                focused_input: Cell::new(None),
             })),
         })
     }
@@ -738,12 +1213,18 @@ impl Overlay for AppKitContractOverlay {
         }
     }
 
+    fn captures_keyboard(&self) -> bool {
+        self.shared.borrow().focused_input.get().is_some()
+    }
+
     fn detach(&mut self) {
         let mut st = self.shared.borrow_mut();
         st.post = None;
+        st.focused_input.set(None);
         for (_, v) in st.views.drain() {
             v.removeFromSuperview();
         }
+        st.scroll_docs.clear();
         st.kinds.clear();
         if let Some(root) = st.root.take() {
             root.removeFromSuperview();

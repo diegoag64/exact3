@@ -697,9 +697,9 @@ extension SessionView {
       #if IMAGES
         if n.kind == SceneKind.image.rawValue { type = SceneImageView.self }
       #endif
-      #if CANVAS
-        if n.kind == SceneKind.canvas.rawValue { type = SceneCanvas.self }
-      #endif
+      if n.kind == SceneKind.canvas.rawValue, let canvasType = canvasViewType() {
+        type = canvasType
+      }
       #if VECTORS
         if n.kind == SceneKind.svg.rawValue { type = SceneVectorView.self }
       #endif

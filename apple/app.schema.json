@@ -13,6 +13,14 @@
         }
       },
       "additionalProperties": false
+    },
+    "worlds": {
+      "type": "object",
+      "description": "Named 3D game world surfaces mounted through the iOS UIKit World Host link unit (LLP 1187.000): maps each Contract canvas surface name to its Rust world crate.",
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      }
     }
   }
 }

@@ -31,6 +31,8 @@ pub(super) struct SwiftHooks {
     pub alerts: bool,
     pub captured_shown: bool,
     pub captured_clock: bool,
+    pub canvas: bool,
+    pub worlds: bool,
     pub canvas_field_events: bool,
     pub resident: bool,
     pub development: bool,
@@ -192,6 +194,17 @@ impl SwiftHooks {
             out.push_str("  @inline(__always) func refreshAppearance() {}\n");
             out.push_str("  @inline(__always) func mountOrder(_ roots: [UInt32]) -> [UInt32] { snapshot?.subtree(roots) ?? [] }\n");
         }
+        let canvas_type = if self.worlds {
+            "WorldView.self"
+        } else if self.canvas {
+            "SceneCanvas.self"
+        } else {
+            "nil"
+        };
+        let _ = writeln!(
+            out,
+            "  @inline(__always) func canvasViewType() -> UIView.Type? {{ {canvas_type} }}"
+        );
         if !self.heading {
             out.push_str("  @inline(__always) func headingFont(_ id: UInt32) -> UIFont? { nil }\n");
         }

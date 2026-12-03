@@ -23,14 +23,15 @@ winit = "0.30.13"
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std", "NSAccessibility", "NSAccessibilityConstants", "NSApplication", "NSAttributedString",
-    "NSBitmapImageRep", "NSColor", "NSControl", "NSCursor", "NSEvent", "NSFont",
-    "NSFontDescriptor", "NSGraphics", "NSImageRep", "NSParagraphStyle", "NSResponder",
-    "NSStringDrawing", "NSText", "NSTextField", "NSView", "NSWindow",
+    "NSBitmapImageRep", "NSCell", "NSClipView", "NSColor", "NSControl", "NSCursor", "NSEvent",
+    "NSFont", "NSFontDescriptor", "NSGraphics", "NSImage", "NSImageCell", "NSImageRep",
+    "NSImageView", "NSParagraphStyle", "NSResponder", "NSScrollView", "NSStringDrawing", "NSText",
+    "NSTextField", "NSTrackingArea", "NSView", "NSWindow",
     "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core",
 ] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
-    "std", "NSArray", "NSAttributedString", "NSData", "NSDictionary", "NSGeometry", "NSObject",
-    "NSString",
+    "std", "NSArray", "NSAttributedString", "NSData", "NSDictionary", "NSGeometry",
+    "NSNotification", "NSObject", "NSString",
 ] }
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
     "CALayer", "CATransaction", "objc2-core-foundation", "objc2-core-graphics",
