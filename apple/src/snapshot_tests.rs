@@ -1,0 +1,232 @@
+//! What the applied snapshot answers, of scenes no engine made.
+use super::*;
+
+#[test]
+fn parent_only_removal_needs_the_scene_consumer_to_cascade() {
+    use exact_scene::*;
+    let header = Header {
+        session: 1,
+        generation: 1,
+        revision: 1,
+        schema: SCHEMA,
+        whole: 1,
+        roots: 1,
+        tables: 1,
+        ..Header::default()
+    };
+    let mut held = Snapshot::default();
+    held.apply(&Revision {
+        header,
+        nodes: vec![
+            Node {
+                node: 1,
+                generation: 1,
+                children_offset: 1,
+                children_count: 1,
+                ..Node::default()
+            },
+            Node {
+                node: 2,
+                generation: 1,
+                ..Node::default()
+            },
+        ],
+        children: vec![1, 2],
+        ..Revision::default()
+    })
+    .unwrap();
+    let change = Revision {
+        header: Header {
+            revision: 2,
+            base: 1,
+            whole: 0,
+            roots: 0,
+            ..header
+        },
+        removals: vec![Removal {
+            key: 1 | 1 << 32,
+            table: Table::Node as u32,
+        }],
+        ..Revision::default()
+    };
+    let refusal = held.apply(&change).unwrap_err();
+    assert!(
+        refusal.contains("node 2") && refusal.contains("no parent"),
+        "{refusal}"
+    );
+    assert!(held.item(1).is_some() && held.item(2).is_some());
+}
+
+#[test]
+fn node_zero_parent_is_distinct_from_no_parent() {
+    let mut p = exact_scene::Producer::new(1, 1).unwrap();
+    let r = p
+        .next(exact_scene::Tables {
+            roots: vec![0],
+            items: vec![
+                exact_scene::Item {
+                    node: exact_scene::Node {
+                        node: 0,
+                        generation: 1,
+                        ..Default::default()
+                    },
+                    children: vec![1],
+                },
+                exact_scene::Item {
+                    node: exact_scene::Node {
+                        node: 1,
+                        generation: 1,
+                        ..Default::default()
+                    },
+                    children: vec![],
+                },
+            ],
+            ..Default::default()
+        })
+        .unwrap()
+        .unwrap();
+    unsafe {
+        let h = exact_snapshot_create();
+        assert!(exact_snapshot_apply(h, (&r as *const Revision).cast()));
+        assert_eq!(exact_snapshot_parent(h, 1), 0);
+        assert_eq!(exact_snapshot_parent(h, 0), -1);
+        exact_snapshot_free(h);
+    }
+}
+
+/// A node's place is its position in the applied scene's order, whichever number it
+/// has, and follows each apply; a node the scene does not show has none.
+#[test]
+fn a_nodes_place_follows_the_applied_scenes_order() {
+    use exact_scene::*;
+    let scene = |revision: u64, roots: [u32; 2]| {
+        let node = |node, children_offset, children_count| Node {
+            node,
+            generation: 1,
+            children_offset,
+            children_count,
+            ..Node::default()
+        };
+        Revision {
+            header: Header {
+                session: 1,
+                generation: 1,
+                revision,
+                schema: SCHEMA,
+                whole: 1,
+                roots: 2,
+                tables: 1,
+                ..Header::default()
+            },
+            nodes: vec![node(9, 2, 1), node(7, 3, 1), node(8, 0, 0), node(3, 0, 0)],
+            children: vec![roots[0], roots[1], 7, 8],
+            ..Revision::default()
+        }
+    };
+    unsafe {
+        let h = exact_snapshot_create();
+        let places = |h| [9, 7, 8, 3, 5].map(|id| exact_snapshot_place(h, id));
+        let first = scene(1, [9, 3]);
+        assert!(exact_snapshot_apply(h, (&first as *const Revision).cast()));
+        assert_eq!(places(h), [0, 1, 2, 3, -1]);
+        let exchanged = scene(2, [3, 9]);
+        assert!(exact_snapshot_apply(
+            h,
+            (&exchanged as *const Revision).cast()
+        ));
+        assert_eq!(places(h), [1, 2, 3, 0, -1]);
+        exact_snapshot_free(h);
+    }
+}
+
+#[test]
+fn no_parent_is_outside_the_entire_wire_node_space() {
+    let mut p = exact_scene::Producer::new(1, 1).unwrap();
+    let r = p
+        .next(exact_scene::Tables {
+            roots: vec![u32::MAX],
+            items: vec![
+                exact_scene::Item {
+                    node: exact_scene::Node {
+                        node: u32::MAX,
+                        generation: 1,
+                        ..Default::default()
+                    },
+                    children: vec![0],
+                },
+                exact_scene::Item {
+                    node: exact_scene::Node {
+                        node: 0,
+                        generation: 1,
+                        ..Default::default()
+                    },
+                    children: vec![],
+                },
+            ],
+            ..Default::default()
+        })
+        .unwrap()
+        .unwrap();
+    unsafe {
+        let raw = exact_snapshot_create();
+        assert!(exact_snapshot_apply(raw, (&r as *const Revision).cast()));
+        assert_eq!(exact_snapshot_parent(raw, 0), i64::from(u32::MAX));
+        assert_eq!(exact_snapshot_parent(raw, u32::MAX), -1);
+        exact_snapshot_free(raw);
+    }
+}
+
+/// UIKit refuses, by name, a scene kind or authored role it does not present, and changes
+/// nothing; one it presents applies. Seeded (LLP 1177.010 W1): a canvas and a feed.
+#[test]
+fn a_kind_or_role_uikit_does_not_present_is_refused_by_name() {
+    use exact_scene::{Authored, Item, Kind, Node, Role, Tables};
+    let revision = |kind: Kind, role: Option<Role>| {
+        let mut t = Tables {
+            roots: vec![1],
+            ..Default::default()
+        };
+        let node = Node {
+            node: 1,
+            generation: 1,
+            kind: kind as u32,
+            ..Default::default()
+        };
+        t.items.push(Item {
+            node,
+            children: vec![],
+        });
+        if let Some(role) = role {
+            t.sides
+                .roles
+                .insert(1, (Authored::new(1, role as u32, 0, 0), String::new()));
+        }
+        exact_scene::Producer::new(1, 1)
+            .unwrap()
+            .walked(t)
+            .unwrap()
+            .unwrap()
+    };
+    let applied = |r: &Revision| unsafe {
+        let raw = exact_snapshot_create();
+        let ok = exact_snapshot_apply(raw, (r as *const Revision).cast());
+        let mut len = 0;
+        let at = exact_snapshot_error(raw, &mut len);
+        let error = String::from_utf8_lossy(std::slice::from_raw_parts(at, len)).into_owned();
+        let held = (*raw.cast::<Held>()).scene.item(1).is_some();
+        exact_snapshot_free(raw);
+        (ok, error, held)
+    };
+    let (ok, error, held) = applied(&revision(Kind::Canvas, None));
+    assert!(!ok && !held, "a canvas is refused and nothing is applied");
+    assert!(
+        error.contains("does not present Canvas (node 1)"),
+        "{error}"
+    );
+    let (ok, error, _) = applied(&revision(Kind::Box, Some(Role::Feed)));
+    assert!(
+        !ok && error.contains("does not present feed (node 1)"),
+        "{error}"
+    );
+    assert!(applied(&revision(Kind::Box, Some(Role::Heading))).0);
+}

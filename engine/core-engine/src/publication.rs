@@ -58,6 +58,9 @@ pub(super) fn insert<R: exact_scene::Side>(sides: &mut exact_scene::Sides, row: 
     R::of_mut(sides).insert(row.key(), (row, text));
 }
 
+/// The kind of a control whose plan sets no property word, as the kernel answers it.
+pub(super) const UNNAMED_CONTROL: ControlKind = ControlKind::Checkbox;
+
 pub(super) fn properties(
     control: Option<&str>,
     row: Option<&TextNode>,
@@ -138,18 +141,25 @@ impl<const SELECT: u16> Sites<SELECT> {
         use exact_core::scene_delta::StringProperty::{RoleTokens, Value};
         let missing = exact_core::CoreFault::InvalidPlan;
         let ty = NodeType::from_wire(s.node_type).ok_or(missing)?;
-        let props = properties(
-            s.control(plan),
-            row.filter(|_| ty == NodeType::Control),
-            &[
-                (PropId::AccessibilityRole, RoleTokens),
-                (PropId::Value, Value),
-            ],
-        )?;
-        Ok((
-            exact_scene::kind_of(ty, ControlKind::of(ty, &props)).ok_or(missing)?,
-            s,
-        ))
+        // A plan that sets no property word authors no control type and no accessibility
+        // role, so its nodes keep the implicit roles of their kinds and a product of one
+        // links no table of control kinds. Admission refuses a bare `Control` on
+        // `layout.control-metrics`; the native button it admits requires a `type` binding,
+        // which is a property word.
+        let control = if SELECT & exact_core_plan::PROPERTY_WORDS != 0 {
+            let props = properties(
+                s.control(plan),
+                row.filter(|_| ty == NodeType::Control),
+                &[
+                    (PropId::AccessibilityRole, RoleTokens),
+                    (PropId::Value, Value),
+                ],
+            )?;
+            ControlKind::of(ty, &props)
+        } else {
+            (ty == NodeType::Control).then_some(UNNAMED_CONTROL)
+        };
+        Ok((exact_scene::kind_of(ty, control).ok_or(missing)?, s))
     }
     /// A site's literal control type, read from the plan these sites were made from.
     pub(super) fn control(&self, site: Site) -> Option<&str> {

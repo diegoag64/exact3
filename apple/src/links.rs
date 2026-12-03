@@ -7,6 +7,7 @@ use exact_engine_interim::{
     LISTS_WITHOUT_SEEK, RECEIPTS, WALK,
 };
 use std::ffi::c_void;
+#[cfg(not(exact_core_product))]
 include!("../link_table.rs");
 /// Each archive constructs and consumes a registry for one engine source.
 #[repr(C)]
@@ -79,8 +80,12 @@ impl<S: Answering> Registry<S> {
 
 /// The core links, publishing by walking.
 ///
+/// A product on the incremental core has no registry, so its archive exports no row of one:
+/// an exported row would compile the current engine into the archive.
+///
 /// # Safety
 /// Transfer the returned link selection once to exact_session_create.
+#[cfg(not(exact_core_product))]
 #[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
 pub unsafe extern "C" fn exact_links_create() -> *mut c_void {
     FixedRegistry::core().into_raw()
@@ -88,6 +93,7 @@ pub unsafe extern "C" fn exact_links_create() -> *mut c_void {
 
 /// # Safety
 /// Transfer the returned registry once to the session constructor and open its URL.
+#[cfg(not(exact_core_product))]
 #[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
 pub unsafe extern "C" fn exact_links_create_deferred() -> *mut c_void {
     let mut links = FixedRegistry::core();
@@ -102,6 +108,7 @@ const SELECTED: Links = Links {
 };
 // The registry has no row for the publisher yet, so each optional link selects receipts with
 // it; a plan that changes its screen with the core alone publishes by walking until it does.
+#[cfg(not(exact_core_product))]
 macro_rules! exports {
     (@one request requests => requests) => {
         #[cfg(test)]
@@ -156,9 +163,10 @@ macro_rules! exports {
         $(exports!(@one $catalogue $name => $field);)*
     };
 }
+#[cfg(not(exact_core_product))]
 apple_links!(exports);
 
-#[cfg(all(test, not(exact_apple_canvas)))]
+#[cfg(all(test, not(any(exact_apple_canvas, exact_core_product))))]
 mod tests {
     use super::*;
 

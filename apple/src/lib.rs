@@ -30,6 +30,7 @@ macro_rules! boot_selected {
 }
 mod text;
 pub use text::*;
+#[cfg(not(exact_core_product))]
 pub mod accessibility;
 mod drive;
 #[doc(hidden)]
@@ -77,6 +78,8 @@ impl Platform for PlatformMeasure {
 pub struct Session {
     engine: Option<SessionLoader<Interim>>,
     error: String,
+    // What a driver step holds of an exchange until a later step answers it.
+    #[cfg(not(exact_core_product))]
     carried: BTreeMap<String, Exchange>,
     output: String,
     settle: fn(&mut SessionLoader<Interim>),
@@ -183,6 +186,7 @@ impl Session {
         Ok(Self {
             engine: Some(engine),
             error: String::new(),
+            #[cfg(not(exact_core_product))]
             carried: BTreeMap::new(),
             output: String::new(),
             settle: |_| {},
@@ -298,6 +302,7 @@ pub unsafe fn create<const INPUTS: bool>(
     Box::into_raw(Box::new(result.unwrap_or_else(|error| Session {
         engine: None,
         error,
+        #[cfg(not(exact_core_product))]
         carried: BTreeMap::new(),
         output: String::new(),
         settle: |_| {},
@@ -438,6 +443,9 @@ pub unsafe extern "C" fn exact_session_free(raw: *mut c_void) {
     }
 }
 #[cfg(test)]
+mod snapshot_tests;
+// The current engine's sessions, made through its link registry.
+#[cfg(all(test, not(exact_core_product)))]
 mod tests;
 
 /// # Safety
@@ -455,6 +463,7 @@ pub unsafe extern "C" fn exact_session_refuse(
     s.record(r)
 }
 
+#[cfg(not(exact_core_product))]
 mod observation;
 
 #[macro_export]

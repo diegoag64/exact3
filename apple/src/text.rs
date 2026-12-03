@@ -201,6 +201,7 @@ pub unsafe fn create_styled<const INPUTS: bool>(
     Box::into_raw(Box::new(result.unwrap_or_else(|error| Session {
         engine: None,
         error,
+        #[cfg(not(exact_core_product))]
         carried: BTreeMap::new(),
         output: String::new(),
         settle: |_| {},

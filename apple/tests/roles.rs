@@ -1,4 +1,6 @@
-//! The product screen's roles and states reach the Apple consumer, and change in place.
+//! The product screen's roles and states reach the Apple consumer, and change in place, in the
+//! current engine's sessions: a core product has no registry to select them by.
+#![cfg(not(exact_core_product))]
 use exact_apple_session::*;
 use exact_engine_api::{Acknowledgement, Engine, Event, Metrics, Platform, Verdict};
 use exact_scene::{state, Authored, Revision, Role, Snapshot};

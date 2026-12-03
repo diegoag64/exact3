@@ -61,8 +61,8 @@ cargo test -p exact-apple-tool --test ratchets -- --ignored
 engine: the session archive by the catalogue's recipe with `--cfg exact_core_product` and
 the links generated for the plan, in the product's own directory, and no link registry.
 `core-seed` is that build with the current engine in the core's place, the pair the core's
-bytes and launch are read against. The core's session has no development sites, identifier
-reader or styled constructor yet, so the build is a release build of a plan that selects
+bytes and launch are read against. The core's session has no development sites or driver,
+identifier reader or styled constructor yet, so the build is a release build of a plan that selects
 the base session archive.
 
 ```sh

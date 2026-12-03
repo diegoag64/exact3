@@ -7,11 +7,12 @@ import subprocess
 with open('target/core-engine-generated.jsonl') as build:
     (test,) = [r['executable'] for r in map(json.loads, build)
                if r.get('executable') and r['target']['name'] == 'exact_core_engine']
-name = 'fuzz_tests::checks::a_short_generated_pass_on_every_plan'
-run = subprocess.run([test, '--exact', name], text=True, stdout=subprocess.PIPE)
+names = ['fuzz_tests::checks::a_short_generated_pass_on_every_plan',
+         'initial_tests::the_written_initial_values_are_the_kernels']
+run = subprocess.run([test, '--exact', *names], text=True, stdout=subprocess.PIPE)
 print(run.stdout, end='')
-if run.returncode or f'test {name} ... ok' not in run.stdout:
-    raise SystemExit('The short turn campaign must run and pass')
+if run.returncode or any(f'test {name} ... ok' not in run.stdout for name in names):
+    raise SystemExit('The short turn campaign and the written initial values must run and pass')
 TEST"""
 measured_ms = 106
 budget_ms = 300
@@ -276,4 +277,4 @@ paths = [
     "web/Cargo.toml",
     "web/tests/routes/Cargo.toml",
 ]
-reason = "Compare short generated action, list and Notes sequences with the fresh session, rollback, queue and work oracles."
+reason = "Compare short generated action, list and Notes sequences with the fresh session, rollback, queue and work oracles. Hold the initial text values a product writes out equal to the kernel's."

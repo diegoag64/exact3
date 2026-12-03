@@ -172,14 +172,54 @@ pub struct HostInputs {
     pub column: exact_kernel::style::metrics::Column,
 }
 
+/// The run style of a measured text before its own rows: the kernel's initial run style,
+/// written out because building it from the style rows links the whole row table.
+fn measure_style() -> exact_kernel::TextStyle {
+    exact_kernel::TextStyle {
+        font_size: 16.,
+        font_weight: 400,
+        font_style: Default::default(),
+        font_stretch: 100.,
+        font_variations: Default::default(),
+        font_optical_sizing: Default::default(),
+        font_family: 0,
+        line_height: None,
+        letter_spacing: 0.,
+        font_variant_numeric: 0,
+        font_variant_ligatures: 0,
+        font_features: Default::default(),
+        bold_text: false,
+    }
+}
+
+/// The paragraph of a measured text before its own rows: the kernel's initial paragraph,
+/// with `strut` as its strut.
+fn measure_paragraph(strut: exact_kernel::TextStyle) -> exact_kernel::text::Paragraph {
+    exact_kernel::text::Paragraph {
+        markup: Default::default(),
+        strut,
+        direction: Default::default(),
+        text_align: exact_kernel::TextAlign::Left,
+        line_clamp: 0,
+        text_overflow: Default::default(),
+        overflow_wrap: Default::default(),
+        white_space: Default::default(),
+        text_wrap_style: Default::default(),
+        text_indent: 0.,
+        hyphens: Default::default(),
+        text_box_trim: Default::default(),
+        text_box_edge: Default::default(),
+    }
+}
+
 /// The kernel's request for one run of resolved text: the size, effective weight and line
 /// height the core resolved, on the default style.
 fn measure_points(
     platform: Box<dyn exact_scene::text::StyledPlatform>,
 ) -> exact_core::layout_seam::MeasurePoints {
     use exact_kernel::{text::Paragraph, AxisOffer, TextMeasureRequest, TextRun, TextStyle};
-    let base = TextStyle::from_style(&Default::default());
-    let plain = Paragraph::from_style(&Default::default());
+    let base = measure_style();
+    let plain = measure_paragraph(base);
     std::rc::Rc::new(move |r: &exact_core::layout_seam::TextRequest<'_>| {
         let style = TextStyle {
             font_size: r.size,
@@ -1069,6 +1109,37 @@ where
     }
 }
 
+#[cfg(test)]
+mod initial_tests {
+    use exact_kernel::{text::Paragraph, ControlKind, NodeType, PropList, TextStyle};
+
+    /// What a product writes out instead of linking is what the kernel answers.
+    #[test]
+    fn the_written_initial_values_are_the_kernels() {
+        let base = super::measure_style();
+        assert_eq!(base, TextStyle::from_style(&Default::default()));
+        assert_eq!(
+            super::measure_paragraph(base),
+            Paragraph::from_style(&Default::default())
+        );
+        assert_eq!(
+            Some(super::publication::UNNAMED_CONTROL),
+            ControlKind::of(NodeType::Control, &PropList::new())
+        );
+    }
+
+    /// Each written value is compared: changed, it is not the kernel's.
+    #[test]
+    fn a_changed_initial_value_is_refused() {
+        let kernel = TextStyle::from_style(&Default::default());
+        let mut base = super::measure_style();
+        base.font_stretch += 1.;
+        assert_ne!(base, kernel);
+        let mut plain = super::measure_paragraph(kernel);
+        plain.line_clamp += 1;
+        assert_ne!(plain, Paragraph::from_style(&Default::default()));
+    }
+}
 #[cfg(test)]
 mod failure_tests;
 // The generated sequences seed the structural builder, which the native carrier lacks.
