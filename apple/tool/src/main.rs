@@ -1,15 +1,20 @@
 use exact_apple_tool::{
     build::{self, Options},
-    envelope, Failure, Result,
+    envelope, envelope_of,
+    launch::Command,
+    Failure, Result,
 };
 use exact_diag::ids;
 use exact_op::Outcome;
 use std::time::Instant;
 
 const USAGE: &str =
-    "exact-apple-tool <prebuild|build> <simulator|device> [development] [reference] [core|core-seed], or test simulator";
+    "exact-apple-tool <prebuild|build> <simulator|device> [development] [reference] [core|core-seed], test simulator, stage device core <directory>, or launch device core <core-identifier> <core-seed-identifier>";
 
 fn operation(args: &[String]) -> Result<Outcome> {
+    if let Some(command) = Command::of(args) {
+        return command.run(args);
+    }
     let simulator = match args.get(1).map(String::as_str) {
         Some("simulator") => true,
         Some("device") => false,
@@ -26,6 +31,7 @@ fn operation(args: &[String]) -> Result<Outcome> {
             ))
         }
     };
+    let verb = args.first().map(String::as_str);
     if let Some(option) = args
         .iter()
         .skip(2)
@@ -38,7 +44,7 @@ fn operation(args: &[String]) -> Result<Outcome> {
             ),
         ));
     }
-    match args.first().map(String::as_str) {
+    match verb {
         Some("prebuild") => {
             build::prebuild(simulator)?;
             Ok(Outcome::new(
@@ -80,12 +86,25 @@ fn main() {
     let started = Instant::now();
     let args: Vec<_> = std::env::args().skip(1).collect();
     let result = operation(&args);
-    let verb = args.first().cloned().unwrap_or_else(|| "build".into());
-    let value = envelope(&verb, started, result);
+    let value = match Command::of(&args) {
+        Some(command) => {
+            let argv = command.template().into_iter().map(String::from).collect();
+            envelope_of(command.verb(), argv, started, result)
+        }
+        None => {
+            let verb = args.first().cloned().unwrap_or_else(|| "build".into());
+            envelope(&verb, started, result)
+        }
+    };
     println!(
         "{}",
         serde_json::to_string(&value).expect("envelope serializes")
     );
+    // What a person reads follows the envelope, so it ends the terminal's output.
+    let lines = value.result["lines"].as_array();
+    for line in lines.into_iter().flatten().filter_map(|l| l.as_str()) {
+        eprintln!("{line}");
+    }
     std::process::exit(value.exit_code);
 }
 

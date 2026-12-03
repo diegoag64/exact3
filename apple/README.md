@@ -311,16 +311,55 @@ The host's mark is `presentTargetUnix`: the `targetTimestamp` of the first
 display-link callback after the first content commit, carried to the wall clock.
 `processStartUnix` is the kernel's start of the process (`swift/Clock.c`) and
 `launchProxyMs` the difference. They are compiled under `OBSERVATION`
-(`swift/Observation.swift`), which the build defines for simulator products alone; a
-notes development build compiles that file without the definition, for its geometry
-helper. A simulator app launched with `--tree <name>` writes the three to
-`Documents/<name>` no sooner than its third display-link callback. The build refuses a device
-executable that holds the observer's log subsystem, so no device product reports this mark.
+(`swift/Observation.swift`), which the build defines for simulator products and for the
+observed pair below; a notes development build compiles that file without the definition,
+for its geometry helper. An app observed so and launched with `--tree <name>` writes the
+three to `Documents/<name>` no sooner than its third display-link callback. The build
+refuses any other device executable that holds the observer's log subsystem.
 
 The tool builds device products (`prebuild device`, then `build device` with
 `development`, `reference`, `core` or `core-seed`) and reads their bytes. They are
-unsigned. No command of the tool signs, installs or launches a product on a phone, and a
-phone reading of launch has no command.
+unsigned, and the tool signs and installs nothing on a phone. A phone reading of the core
+product beside its seed is two commands with an attended step between them:
+
+```sh
+cargo run --quiet -p exact-apple-tool -- stage device core <directory>
+cargo run --quiet -p exact-apple-tool -- launch device core <core-identifier> <core-seed-identifier>
+```
+
+The first links `core` and `core-seed` again for a device with the mark's report compiled in
+(`swift/LaunchMark.swift`), as `org.exact.skeleton.hello-core-observed.release` and
+`org.exact.skeleton.hello-core-seed-observed.release`, and puts the two unsigned bundles
+in an empty or new directory outside every application bundle, as `core.app` and
+`core-seed.app`. It creates each, refuses an entry already there by that name, and prints the
+two names and their identifiers and never the directory. The shipping pair links none of it,
+and the build refuses the report in any other executable, a simulator's included. A
+person then signs and installs both bundles by the attended step, outside this tree; a
+bundle keeps its product's name (`ExactObserved`) under whatever identifier it is signed.
+
+The second launches them on the phone `EXACT_PHONE` names by its identifier, each with
+`xcrun devicectl device process launch --terminate-existing --console`, whose documented
+console waits until the app exits. Launched with `--launch-mark <launch>`, an observed app
+arms its mark only after Hello's first revision is applied and not refused, with a label of
+text in the window whose frame has an area and lies inside the window. It prints the mark as
+one line at the first display-link callback after that content commit and ends itself, and a
+launch that presented nothing ends with an error and no mark. The tool signals nothing
+unless a launch outlasts its wait of 60 s; then it ends the local command. It reads both
+streams of the console to their end, and takes exactly one mark that ends with its newline.
+A launch that ends without a mark, with an error, or not at all is refused and is no sample.
+
+A reading is one discarded pair of launches and ten retained ones (`tool/src/launch.rs`,
+which the simulator's reading shares). The order alternates. Each launch's name holds a
+number made fresh for the reading, and a mark that does not echo that name is refused; so
+is a process that began before the last launch's mark, as warm, and a launch whose product
+is the other one. The command prints the rounds, medians, max-minus-min spreads, paired
+differences and the judgement, with the host's load average, which it reads first and does
+not judge: a reading is meaningful on a quiet machine. It exits 1 if the core launches later
+by more than the pairs scatter. A refusal names the command by its template and never by the
+arguments it was given, and nothing printed holds the phone's identifier or its name.
+
+No phone has run it. The first run on one must confirm that the attached console delivers
+the whole newline-terminated mark, and that it returns, without an error, when the app exits.
 
 The physical readings below were taken with collectors and instrumented builds that this
 tree does not hold. Their draw-grid prediction is the first display-grid instant strictly

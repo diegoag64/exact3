@@ -53,7 +53,7 @@ pub use canvas::typecheck_caltrain_canvas_inputs;
 mod captured_inputs;
 mod catalogue;
 mod core_product;
-pub use core_product::{build_core, build_core_seed};
+pub use core_product::{build_core, build_core_seed, build_observed_pair};
 mod images;
 mod origin;
 mod origin_product;
@@ -108,6 +108,8 @@ enum BuildAction<'a> {
     LinkWithLaunchAudit(&'a Path),
     /// Link the product with a session archive of its own (LLP 1190 C8).
     LinkOwn(core_product::Own),
+    /// Link that product again, with the host's launch mark compiled in.
+    LinkObserved(core_product::Own),
     LinkOrigin,
     LinkOriginProbe(origin_product::Probe<'a>),
     #[cfg(test)]
@@ -197,7 +199,8 @@ fn build_at(
         let fix = ["cargo", "run", "-p", tool, "--", "build", platform];
         let target = match action {
             _ if resident.is_some() => origin::Target::Resident,
-            BuildAction::LinkOwn(core_product::Own::Core) => origin::Target::Core,
+            BuildAction::LinkOwn(core_product::Own::Core)
+            | BuildAction::LinkObserved(core_product::Own::Core) => origin::Target::Core,
             _ => origin::Target::Standalone(app_dir, compile_only),
         };
         let (compiled, selected) =
@@ -274,6 +277,7 @@ fn build_at(
         _ => None,
     };
     let app = if reference { "reference" } else { app };
+    let observed = simulator || own.observed();
     let archive_root = if unpublished
         || origin.is_some()
         || resident.is_some()
@@ -1113,7 +1117,7 @@ fn build_at(
             args.extend(strings(&["-D", "CAPTURED_SHOWN"]));
         }
     }
-    if simulator || notes_checks {
+    if observed || notes_checks {
         sources.push(root().join("apple/swift/Observation.swift"));
     }
     if simulator {
@@ -1143,12 +1147,15 @@ fn build_at(
             sources.push(root().join("apple/tool/tests/navigation/NativeCallbacks.swift"));
             args.extend(strings(&["-D", "NATIVE_CALLBACK_ACCEPTANCE"]));
         }
+    }
+    if observed {
         if !reference {
             sources.push(root().join("apple/swift/AppliedTree.swift"));
         }
         args.extend(strings(SWIFT_OBSERVATION));
     }
-    if simulator || notes_checks || launch_marks {
+    own.mark(&mut sources, &mut args);
+    if observed || notes_checks || launch_marks {
         let mut clock = strings(&[
             "--sdk",
             sdk_name,
@@ -1363,12 +1370,17 @@ fn build_at(
             symbols.contains("sceneDidBecomeActive"),
             development,
         ),
-        ("org.exact.skeleton", holds("org.exact.skeleton"), simulator),
+        ("org.exact.skeleton", holds("org.exact.skeleton"), observed),
+        (
+            "exact-launch-mark",
+            holds("exact-launch-mark"),
+            own.observed(),
+        ),
     ];
     if let Some((marker, found, _)) = markers.iter().find(|(_, found, want)| found != want) {
         let message = if *found {
             format!(
-                "the {flavor} {platform} executable holds {marker:?}; compile the self-open under DEVELOPMENT and the event log under OBSERVATION only"
+                "the {flavor} {platform} executable holds {marker:?}; compile the self-open under DEVELOPMENT, the event log under OBSERVATION and the launch mark under LAUNCH_MARK only"
             )
         } else {
             format!(
@@ -1389,7 +1401,8 @@ fn build_at(
         ));
     }
     run("xcrun", &["strip".into(), executable.display().to_string()])?;
-    fs::write(bundle.join("Info.plist"), plist(&identifier, images)).map_err(|e| e.to_string())?;
+    let plist = own.named(plist(&identifier, images));
+    fs::write(bundle.join("Info.plist"), plist).map_err(|e| e.to_string())?;
     if simulator {
         run(
             "/usr/bin/codesign",

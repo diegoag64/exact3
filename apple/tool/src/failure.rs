@@ -65,7 +65,11 @@ impl Failure {
 
     /// The refused outcome, its records in this failure's class.
     pub fn outcome(self) -> Outcome {
-        let argv: Vec<String> = std::env::args().collect();
+        self.outcome_of(std::env::args().collect())
+    }
+
+    /// The same, of a command whose arguments are said as `argv`.
+    pub fn outcome_of(self, argv: Vec<String>) -> Outcome {
         let record = |id: Id, message: String, lost: &str, fix: &str| {
             vec![Diagnostic::new(id, message).lost(lost).fix(Fix::command(
                 fix,

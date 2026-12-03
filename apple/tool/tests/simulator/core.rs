@@ -1,10 +1,11 @@
 //! Hello on the incremental core beside Hello on the current engine, both linked by the
 //! core product's recipe (LLP 1190 C8): one first frame and the same presented ink, one
-//! frame after a text size change, and launch to the first frame as interleaved cold
-//! pairs, which the core must not lengthen.
-use super::{check, distribution, geometry, ink, label_region, named, presented_screenshot, Check};
+//! frame after a text size change, and launch to the first frame by the reading a phone's
+//! launch shares (`src/launch.rs`), which the core must not lengthen.
+use super::{check, geometry, ink, label_region, named, presented_screenshot, Check};
 use exact_apple_tool::{
     build::{self, Options, Product},
+    launch::{self, Arm, Mark},
     root,
     simulator::Simulator,
     Result,
@@ -42,53 +43,6 @@ fn same_frame(core: (&Value, &std::path::Path), current: (&Value, &std::path::Pa
     check(
         on_core.0[0] > 10 && on_core == on_current && on_core.1 == 0,
         &format!("the core's ink is {on_core:?}; the current engine's {on_current:?}"),
-    )
-}
-
-/// The median of the paired differences is within the pairs' own spread. The proxy is wall
-/// time in a simulator and scatters by tens of milliseconds, so this refuses only a core
-/// that launches later by more than the pairs scatter; the counted reading of launch work
-/// is the product test's (`engine/core-cost/tests/product.rs`).
-fn not_slower(reading: &Value) -> Check {
-    let median = reading["difference"]["medianMs"].as_f64().unwrap();
-    let spread = reading["difference"]["spreadMs"].as_f64().unwrap();
-    check(
-        median <= spread,
-        &format!("the core launches {median} ms later at the median of pairs spread {spread} ms"),
-    )
-}
-
-#[test]
-fn a_core_slower_than_the_pairs_scatter_is_refused() {
-    let reading = |median: f64| json!({"difference": {"medianMs": median, "spreadMs": 40.}});
-    assert!(not_slower(&reading(-16.)).is_ok());
-    assert!(not_slower(&reading(41.)).is_err());
-}
-
-/// Launch to the first frame as ten process-cold pairs, one launch on each engine, the
-/// order within a pair alternating so that neither engine always follows the other's exit.
-fn cold_pairs(mut launch: impl FnMut(&str, &str) -> Result<f64>) -> Result<Value> {
-    let (mut core, mut current) = ([0.; 10], [0.; 10]);
-    for n in 0..10 {
-        let order = if n % 2 == 0 {
-            ["core", "current"]
-        } else {
-            ["current", "core"]
-        };
-        for product in order {
-            let ms = launch(product, &format!("{product}-cold-{n}.json"))?;
-            match product {
-                "core" => core[n] = ms,
-                _ => current[n] = ms,
-            }
-        }
-    }
-    let difference = std::array::from_fn(|n| core[n] - current[n]);
-    Ok(
-        json!({"core": distribution(&core), "current": distribution(&current),
-        "difference": distribution(&difference),
-        "boundary": "process start to the targetTimestamp of the first display-link callback after the first content commit; an in-process proxy, not the presented frame",
-        "pairing": "ten process-cold pairs in alternating order; difference is core minus current; spread is max minus min"}),
     )
 }
 
@@ -144,18 +98,20 @@ fn hello_on_the_core_presents_and_launches_as_the_current_engines_hello() {
         &mut cases,
     );
     geometry::text_size(&mut device, &core, &current, &tree, &mut cases);
-    let reading = cold_pairs(|product, name| {
-        let product = if product == "core" { &core } else { &current };
-        let (tree, pid) = device.launch(product, name, &[])?;
+    let reading = launch::read(|arm, name| {
+        let product = match arm {
+            Arm::Core => &core,
+            Arm::Current => &current,
+        };
+        let (tree, pid) = device.launch(product, &format!("{name}.json"), &[])?;
         device.stop(pid)?;
-        Ok(tree["launchProxyMs"]
-            .as_f64()
-            .ok_or("launch proxy missing")?)
+        // The app wrote that document under the launch's own name.
+        Mark::read(&tree, arm.product(), name)
     })
     .unwrap();
     named(
         "the_core_launches_no_later_than_the_pairs_scatter",
-        not_slower(&reading),
+        launch::not_slower(&reading),
         &mut cases,
     );
     let evidence =

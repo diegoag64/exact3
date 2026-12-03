@@ -10,7 +10,9 @@ mod url;
 use exact_apple_tool::{
     artifact,
     build::{self, Options, Product},
-    envelope, qualification_outcome, ratchets, root,
+    envelope,
+    launch::{distribution, BOUNDARY},
+    qualification_outcome, ratchets, root,
     simulator::Simulator,
     Result,
 };
@@ -242,13 +244,6 @@ fn two_sessions(before: &Value, shot: &Path, after: &Value, after_shot: &Path) -
     )
 }
 
-fn distribution(values: &[f64; 10]) -> Value {
-    let mut sorted = *values;
-    sorted.sort_by(f64::total_cmp);
-    json!({"samplesMs": values, "medianMs": (sorted[4] + sorted[5]) / 2.,
-        "spreadMs": sorted[9] - sorted[0]})
-}
-
 fn sample_launches(mut sample: impl FnMut(&str, usize) -> Result<f64>) -> Result<Value> {
     let (mut hello, mut reference) = ([0.; 10], [0.; 10]);
     for n in 0..10 {
@@ -259,7 +254,7 @@ fn sample_launches(mut sample: impl FnMut(&str, usize) -> Result<f64>) -> Result
     Ok(
         json!({"hello": distribution(&hello), "reference": distribution(&reference),
         "difference": distribution(&difference),
-        "boundary": "process start to the targetTimestamp of the first display-link callback after the first content commit; an in-process proxy, not the presented frame",
+        "boundary": BOUNDARY,
         "pairing": "hello then reference, ten process-cold pairs; difference is hello minus reference; spread is max minus min"}),
     )
 }

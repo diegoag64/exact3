@@ -47,3 +47,31 @@ fn a_wrong_command_is_usage() {
     assert_eq!(class(&["build", "device", "fast"]), Usage);
     assert_eq!(class(&["deploy", "device"]), Usage);
 }
+
+/// The phone's commands are the core pair's on a device, and each refuses what it lacks
+/// before anything is built or launched.
+#[test]
+fn a_phone_command_without_its_arguments_is_usage() {
+    use exact_diag::Class::Usage;
+    for args in [
+        &["stage", "simulator", "core", "out"][..],
+        &[
+            "launch",
+            "simulator",
+            "core",
+            "org.example.a",
+            "org.example.b",
+        ],
+        &["stage", "device", "core"],
+        &["stage", "device", "core", "one", "two"],
+        &["stage", "device", "reference", "out"],
+        &["launch", "device"],
+        &["launch", "device", "core"],
+        &["launch", "device", "core", "org.example.a"],
+        &["launch", "device", "core", "org.example.a", "org.example.a"],
+        &["launch", "device", "core", "org.example.a", "a phone"],
+        &["launch", "device", "core", "org.example.a", "/a/path.app"],
+    ] {
+        assert_eq!(class(args), Usage, "{args:?}");
+    }
+}

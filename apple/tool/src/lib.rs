@@ -2,6 +2,7 @@
 pub mod build;
 pub mod failure;
 pub mod interactive;
+pub mod launch;
 pub mod ledger;
 pub mod ratchets;
 pub mod selection;
@@ -125,14 +126,24 @@ pub fn artifact(path: &Path) -> Result<Artifact> {
 }
 
 pub fn envelope(verb: &str, started: Instant, result: Result<Outcome>) -> Envelope {
-    let outcome = result.unwrap_or_else(Failure::outcome);
+    envelope_of(verb, std::env::args().collect(), started, result)
+}
+
+/// The envelope of a command whose arguments are said as `argv`, and not as they were given.
+pub fn envelope_of(
+    verb: &str,
+    argv: Vec<String>,
+    started: Instant,
+    result: Result<Outcome>,
+) -> Envelope {
+    let outcome = result.unwrap_or_else(|failure| failure.outcome_of(argv.clone()));
     Envelope::new(
         Some(verb),
         outcome,
         Receipt {
             tool: "exact-apple-tool".into(),
             version: env!("CARGO_PKG_VERSION").into(),
-            argv: std::env::args().collect(),
+            argv,
             input: serde_json::json!({"host": "ios"}),
             elapsed_ms: started.elapsed().as_millis() as u64,
         },

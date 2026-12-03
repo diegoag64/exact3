@@ -59,6 +59,9 @@ func rect(_ r: CGRect) -> [Double] { [r.minX, r.minY, r.width, r.height].map(Dou
           "launchProxyBoundary":
             "process start to the targetTimestamp of the first display-link callback after the first content commit; in-process proxy",
         ]
+        #if LAUNCH_MARK
+          reportLaunchMark()
+        #endif
       }
       ticks += 1
       // Later ticks give the system time to present before the checks screenshot from outside.
@@ -120,6 +123,38 @@ func rect(_ r: CGRect) -> [Double] { [r.minX, r.minY, r.width, r.height].map(Dou
       } catch { NSLog("tree write refused: %@", String(describing: error)) }
     }
   }
+  #if LAUNCH_MARK
+    // The console carries the mark of a launch whose container the launching machine cannot
+    // read. The app ends itself after it, which ends the console attached to it.
+    extension ScreenController {
+      var presentsFirstRevision: Bool {
+        guard let session = sessions.first, let snapshot = session.snapshot else { return false }
+        return LaunchMark.presents(
+          revision: snapshot.header.revision,
+          views: Array(session.views.values),
+          refused: session.failure != nil)
+      }
+      func armLaunchMark() {
+        guard argument("--launch-mark") != nil, observer == nil else { return }
+        guard presentsFirstRevision else {
+          exit(LaunchMark.report(nil, on: .standardOutput))
+        }
+        observer = FrameObserver(controller: self)
+        observer?.start()
+      }
+    }
+    extension FrameObserver {
+      func reportLaunchMark() {
+        guard let launch = argument("--launch-mark") else { return }
+        var mark = proxy
+        mark["launch"] = launch
+        mark["product"] = Bundle.main.object(forInfoDictionaryKey: "ExactObserved")
+        let presented = controller?.presentsFirstRevision == true
+        let status = LaunchMark.report(presented ? mark : nil, on: .standardOutput)
+        if argument("--tree") == nil { exit(status) }
+      }
+    }
+  #endif
   #if VIEWPORT && DEVELOPMENT
     private enum ViewportSample: String {
       case portrait, unchanged, landscape, plain, inset, repeated

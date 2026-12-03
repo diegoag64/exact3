@@ -24,26 +24,30 @@ pub(super) enum Own {
 impl Own {
     /// What names the product apart from the default one: its directory and identifier,
     /// and the build option that asks for it.
-    fn suffix(self) -> &'static str {
-        match self {
-            Self::Core => "-core",
-            Self::Seed => "-core-seed",
+    fn suffix(self, observed: bool) -> &'static str {
+        match (self, observed) {
+            (Self::Core, false) => "-core",
+            (Self::Seed, false) => "-core-seed",
+            (Self::Core, true) => "-core-observed",
+            (Self::Seed, true) => "-core-seed-observed",
         }
     }
 }
 
 /// What a build holds of a product with a session archive of its own: which of the pair
-/// it is, if either, and the core links generated for its plan.
+/// it is, if either, whether it reports the host's launch mark on a device, and the core
+/// links generated for its plan.
 pub(super) struct Selected {
     own: Option<Own>,
+    observed: bool,
     links: Option<String>,
 }
 
-fn hello(options: Options, own: Own) -> Result<Product> {
+fn hello(options: Options, own: Own, observed: bool) -> Result<Product> {
     // The reference app links no engine: a build of it under this product's name would
     // be measured as a product it is not.
     if options.reference {
-        let named = &own.suffix()[1..];
+        let named = &own.suffix(false)[1..];
         return Err(Failure::usage(
             exact_diag::ids::CLI_UNEXPECTED_ARGUMENT,
             format!(
@@ -52,30 +56,82 @@ fn hello(options: Options, own: Own) -> Result<Product> {
         ));
     }
     let source = root().join("apps/hello/app.contract");
-    let action = BuildAction::LinkOwn(own);
+    let action = if observed {
+        BuildAction::LinkObserved(own)
+    } else {
+        BuildAction::LinkOwn(own)
+    };
     app_product_at(options, ("hello", &source), true, false, None, action, None)
 }
 
 /// Build hello on the incremental core (LLP 1190 C8): a second, explicit build beside the
 /// default one on the current engine, under its own product name and identifier.
 pub fn build_core(options: Options) -> Result<Product> {
-    hello(options, Own::Core)
+    hello(options, Own::Core, false)
 }
 
 /// The core product's build with the current engine in the core's place: the pair its
 /// bytes and launch are read against, and the link the forbidden-object gate must refuse.
 #[doc(hidden)]
 pub fn build_core_seed(options: Options) -> Result<Product> {
-    hello(options, Own::Seed)
+    hello(options, Own::Seed, false)
+}
+
+/// The pair linked again for a device with the host's launch mark compiled in, the core
+/// first: release products under identifiers of their own, unsigned. The shipping pair
+/// links none of it.
+pub fn build_observed_pair() -> Result<[Product; 2]> {
+    let device = Options {
+        simulator: false,
+        development: false,
+        reference: false,
+    };
+    Ok([
+        hello(device, Own::Core, true)?,
+        hello(device, Own::Seed, true)?,
+    ])
 }
 
 impl Selected {
     pub(super) fn of(action: &BuildAction<'_>) -> Self {
-        let own = match action {
-            BuildAction::LinkOwn(own) => Some(*own),
-            _ => None,
+        let (own, observed) = match action {
+            BuildAction::LinkOwn(own) => (Some(*own), false),
+            BuildAction::LinkObserved(own) => (Some(*own), true),
+            _ => (None, false),
         };
-        Self { own, links: None }
+        Self {
+            own,
+            observed,
+            links: None,
+        }
+    }
+
+    /// Whether the product is the pair's second link, which a device build observes.
+    pub(super) fn observed(&self) -> bool {
+        self.observed
+    }
+
+    /// Compiles the launch mark's report into the observed link, and into no other.
+    pub(super) fn mark(&self, sources: &mut Vec<PathBuf>, args: &mut Vec<String>) {
+        if self.observed {
+            sources.push(root().join("apple/swift/LaunchMark.swift"));
+            args.extend(strings(&["-D", "LAUNCH_MARK"]));
+        }
+    }
+
+    /// The property list, which names an observed link's product to the mark it reports: a
+    /// signed bundle keeps that name under any identifier.
+    pub(super) fn named(&self, plist: String) -> String {
+        match self.own.filter(|_| self.observed) {
+            Some(own) => plist.replace(
+                "</dict></plist>",
+                &format!(
+                    "<key>ExactObserved</key><string>{}</string></dict></plist>",
+                    &own.suffix(false)[1..]
+                ),
+            ),
+            None => plist,
+        }
     }
 
     /// Whether the product links a session archive of its own, outside the catalogue.
@@ -85,7 +141,7 @@ impl Selected {
 
     /// What names the product apart from the default one; nothing for the default.
     pub(super) fn suffix(&self) -> &'static str {
-        self.own.map_or("", Own::suffix)
+        self.own.map_or("", |own| own.suffix(self.observed))
     }
 
     /// For a product on the core, the links generated for its plan and its registry in
@@ -310,7 +366,11 @@ mod tests {
         let plan = contract::compile_path_mapped(&source).unwrap().0;
         for own in [None, Some(Own::Seed), Some(Own::Core)] {
             let (mut header, mut registry) = ("header".to_owned(), "registry".to_owned());
-            let mut selected = Selected { own, links: None };
+            let mut selected = Selected {
+                own,
+                observed: false,
+                links: None,
+            };
             selected
                 .register(&plan, &mut header, &mut registry)
                 .unwrap();
@@ -383,5 +443,35 @@ mod tests {
         );
         let own = Selected::of(&BuildAction::LinkOwn(Own::Seed));
         assert_eq!((own.is_some(), own.suffix()), (true, "-core-seed"));
+    }
+
+    /// The observed link is a product of its own beside the shipping one, and it alone is
+    /// observed and named on a device.
+    #[test]
+    fn only_the_observed_link_reports_a_mark() {
+        let list = || plist("id", false);
+        let marks = |selected: &Selected| {
+            let (mut sources, mut args) = (vec![], vec![]);
+            selected.mark(&mut sources, &mut args);
+            assert_eq!(sources.len(), args.len() / 2);
+            !sources.is_empty()
+        };
+        for (own, name) in [(Own::Core, "core"), (Own::Seed, "core-seed")] {
+            let shipping = Selected::of(&BuildAction::LinkOwn(own));
+            assert!(!shipping.observed());
+            assert_eq!(shipping.suffix(), format!("-{name}"));
+            assert_eq!(shipping.named(list()), list());
+            assert!(!marks(&shipping));
+            let observed = Selected::of(&BuildAction::LinkObserved(own));
+            assert!(observed.observed() && observed.is_some());
+            assert_eq!(observed.suffix(), format!("-{name}-observed"));
+            assert!(marks(&observed));
+            let named = observed.named(list());
+            let key = format!("<key>ExactObserved</key><string>{name}</string></dict></plist>");
+            assert!(named.contains(&key), "{named}");
+        }
+        let every_other = Selected::of(&BuildAction::Link);
+        assert_eq!(every_other.named(list()), list());
+        assert!(!marks(&every_other));
     }
 }
