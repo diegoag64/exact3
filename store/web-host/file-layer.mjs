@@ -53,15 +53,17 @@ function memoryFile() {
   };
 }
 
-// Raw file 0 and 1 are the manifest's slots, and the pool's files follow. These names are
-// made once, at the first open: the module then holds each numbered file in a pool file.
 const fixed = index => index < 2 ? String(index) : `p${index - 2}`;
 
-async function namesOf(directory, pool) {
+// Bound outstanding acquisitions while the module's actual inventory is still unknown.
+const earlyHandles = 14;
+
+async function namesOf(directory, end, ready) {
   const found = new Map();
   for await (const [name, file] of directory.entries()) {
     const index = name[0] === 'p' ? Number(name.slice(1)) + 2 : Number(name);
-    if (file.kind !== 'file' || index >>> 0 !== index || !(index < 2 + await pool) || fixed(index) !== name) refuse('NotAByteStore');
+    if (file.kind !== 'file' || index >>> 0 !== index || fixed(index) !== name) refuse('NotAByteStore');
+    if (index >= end && (!ready || index >= 2 + await ready)) refuse('NotAByteStore');
     found.set(index, file);
   }
   return found;
@@ -136,33 +138,43 @@ export function fileSystem(scope) {
       // `ready` settles to the module's count of pool files: an existing slot 0 is leased meanwhile.
       async load(ready) {
         let found = saved, early = [], pool;
+        const opening = [];
+        const acquire = index => files.acquire(index, root && found.get(index));
         if (root) {
-          // The listing and the storage reads begin while the lease is being taken: they touch
-          // no file, and no other handle is asked for until the lease is held.
-          early = [namesOf(directory, ready), storage.persisted?.(), storage.estimate?.()];
+          early = [namesOf(directory, earlyHandles, ready), storage.persisted?.(), storage.estimate?.()];
           for (const read of early) read?.catch(() => {});
           const lease = await existing(() => directory.getFileHandle('0'));
-          // A directory with names and no slot 0 has lost it, and is not made whole again.
-          if (!lease && (found = await early[0]).size && !found.has(0)) refuse('CannotRecover', {reason: 'manifest file 0 is missing'});
-          await files.acquire(0, lease ?? (await ready, found.get(0)));
-          pool = await ready;
+          if (lease) await files.acquire(0, lease);
+          found = await early[0];
+          if (lease && found.size === earlyHandles && Array.from(found.keys()).every(index => index < earlyHandles)) {
+            for (let index = 1; index < earlyHandles; index++) opening[index] = acquire(index);
+          }
+          const settled = Promise.allSettled(opening);
+          try {
+            pool = await ready;
+            for (const index of found.keys()) if (index >= 2 + pool) refuse('NotAByteStore');
+          } finally {
+            // A refused open must release every acquisition that was started.
+            await settled;
+          }
+          if (!lease) {
+            if (found.size && !found.has(0)) refuse('CannotRecover', {reason: 'manifest file 0 is missing'});
+            await acquire(0);
+          }
           // Names are made and never removed: an early listing with every name, or with none
           // beside a slot 0 still empty, holds under the lease. Another is read again.
-          found = await early[0];
-          if (found.size ? found.size < 2 + pool : handles.get(0).getSize()) found = await namesOf(directory, pool);
-          // A slot that is missing beside a slot with bytes may have held the newer manifest.
-          // Opening from the other would drop every commit made since, so the open is refused.
-          // Slot 1 is made before any pool file, so only a directory that is new lacks it.
+          if (found.size ? found.size < 2 + pool : handles.get(0).getSize()) found = await namesOf(directory, 2 + pool);
+          // A missing slot may have held the newer manifest. Using the other would lose
+          // every commit since it. Only a new directory lacks slot 1.
           if (!found.has(1)) {
             if (found.size > 1 || handles.get(0).getSize() !== 0) refuse('CannotRecover', {reason: 'manifest file 1 is missing'});
             await files.acquire(1);
           }
         }
-        // A pool file's name that is missing is made again, empty (INTERFACE.md, "A lost name").
-        // The handles open together. Every one is settled before a failure is reported, so
-        // the release that follows closes each that opened.
+        // A missing pool name is made empty (INTERFACE.md, "A lost name").
+        // Settle all the handles so release can close each that opened.
         pool ??= await ready;
-        const opened = await Promise.allSettled(Array.from({length: 2 + pool}, (_, index) => files.acquire(index, root && found.get(index))));
+        const opened = await Promise.allSettled(Array.from({length: 2 + pool}, (_, index) => opening[index] ?? acquire(index)));
         const failed = opened.find(result => result.status === 'rejected');
         if (failed) throw failed.reason;
         if (!root) return;

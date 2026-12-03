@@ -766,6 +766,177 @@ test('namesOf refuses negative, fractional, and non-finite foreign filenames', a
   }
 });
 
+const existingNames = ['0', '1', ...Array.from({length: 12}, (_, index) => `p${index}`)];
+const afterTurn = () => new Promise(resolve => setTimeout(resolve, 0));
+
+async function heldOpen(listed, {onList = () => {}, gates = new Map(), deny = null,
+  missLease = false, nonFile = null} = {}) {
+  const {fileSystem} = await import('../file-layer.mjs');
+  const module = Promise.withResolvers();
+  const names = new Set(listed);
+  const acquired = [], closed = [], made = [], enumerated = [];
+  let lists = 0, touches = 0;
+  const touch = () => { touches++; };
+  const entry = name => ({
+    kind: name === nonFile ? 'directory' : 'file',
+    async createSyncAccessHandle() {
+      acquired.push(name);
+      await gates.get(name);
+      if (deny === name) {
+        deny = null;
+        throw new DOMException('handle refused', 'InvalidStateError');
+      }
+      return {getSize() { touch(); return 1; }, read: touch, write: touch, truncate: touch,
+        flush: touch, close() { closed.push(name); }};
+    },
+  });
+  const directory = {
+    async *entries() {
+      const snapshot = [...names];
+      onList(++lists, names);
+      for (const name of snapshot) {
+        enumerated.push(name);
+        yield [name, entry(name)];
+      }
+    },
+    async getFileHandle(name, options) {
+      if (missLease && name === '0') {
+        missLease = false;
+        throw new DOMException('lease was not listed', 'NotFoundError');
+      }
+      if (options?.create) {
+        names.add(name);
+        made.push(name);
+      }
+      if (!names.has(name)) throw new DOMException('missing name', 'NotFoundError');
+      return entry(name);
+    },
+  };
+  const scope = {
+    FileSystemFileHandle: {prototype: {createSyncAccessHandle() {}}},
+    navigator: {storage: {getDirectory: async () => ({
+      getDirectoryHandle: async () => directory,
+    })}},
+  };
+  const files = await fileSystem(scope)('store', module.promise);
+  const result = files.load(module.promise).finally(() => files.release());
+  result.catch(() => {});
+  return {module, result, acquired, closed, made, enumerated, touches: () => touches, lists: () => lists};
+}
+
+test('existing handles open under the lease while the module loads', async () => {
+  const wasm = await loadWasm('web', () => { throw Error('reading the pool count touched files'); });
+  const pool = wasm.pool();
+  const listed = ['0', '1', ...Array.from({length: pool}, (_, index) => `p${index}`)];
+  const lease = Promise.withResolvers();
+  const open = await heldOpen(listed, {gates: new Map([['0', lease.promise]])});
+  await afterTurn();
+  expect(open.acquired).toEqual(['0']);
+  lease.resolve();
+  await afterTurn();
+  expect(open.acquired).toEqual(listed);
+  expect(open.touches()).toBe(0);
+  open.module.resolve(pool);
+  await open.result;
+  expect(open.made).toEqual([]);
+  expect(open.closed.at(-1)).toBe('0');
+  expect(open.closed.slice().sort()).toEqual(listed.slice().sort());
+  expect(open.lists()).toBe(1);
+});
+
+test('a census must not pass a lease that its first lookup missed', async () => {
+  const lease = Promise.withResolvers();
+  const open = await heldOpen(existingNames, {missLease: true, gates: new Map([['0', lease.promise]])});
+  await afterTurn();
+  expect(open.acquired).toEqual([]);
+  open.module.resolve(12);
+  await afterTurn();
+  expect(open.acquired).toEqual(['0']);
+  lease.resolve();
+  await open.result;
+  expect(open.acquired).toEqual(existingNames);
+  expect(open.made).toEqual([]);
+});
+
+test('a refused module keeps the lease until every early acquisition settles', async () => {
+  const handle = Promise.withResolvers();
+  const open = await heldOpen(existingNames, {gates: new Map([['p11', handle.promise]])});
+  await afterTurn();
+  expect(open.acquired).toEqual(existingNames);
+  open.module.reject(Error('module refused'));
+  await afterTurn();
+  expect(open.closed).toEqual([]);
+  handle.resolve();
+  await expect(open.result).rejects.toThrow('module refused');
+  expect(open.touches()).toBe(0);
+  expect(open.closed.at(-1)).toBe('0');
+  expect(open.closed.slice().sort()).toEqual(existingNames.slice().sort());
+});
+
+test('early listing is bounded and checked against the accepted module count', async () => {
+  const tooMany = ['0', '1', ...Array.from({length: 100}, (_, index) => `p${index}`)];
+  const large = await heldOpen(tooMany);
+  await afterTurn();
+  expect(large.enumerated).toEqual(tooMany.slice(0, 15));
+  expect(large.acquired).toEqual(['0']);
+  large.module.resolve(12);
+  await expect(large.result).rejects.toEqual({kind: 'NotAByteStore'});
+  expect(large.enumerated).toEqual(tooMany.slice(0, 15));
+
+  for (const names of [existingNames, existingNames.slice(1)]) {
+    const narrow = await heldOpen(names);
+    narrow.module.resolve(4);
+    await expect(narrow.result).rejects.toEqual({kind: 'NotAByteStore'});
+    expect(narrow.made).toEqual([]);
+    expect(narrow.touches()).toBe(0);
+  }
+
+  const refreshed = await heldOpen(existingNames.slice(0, 5), {
+    onList(list, names) { if (list === 1) names.add('p4'); },
+  });
+  refreshed.module.resolve(4);
+  await expect(refreshed.result).rejects.toEqual({kind: 'NotAByteStore'});
+  expect(refreshed.lists()).toBe(2);
+  expect(refreshed.acquired).toEqual(['0']);
+  expect(refreshed.made).toEqual([]);
+});
+
+test('a complete group refuses an alias or a directory named for a pool file', async () => {
+  for (const [names, nonFile] of [[existingNames.concat('p00'), null], [existingNames, 'p11']]) {
+    const open = await heldOpen(names, {nonFile});
+    open.module.resolve(12);
+    await expect(open.result).rejects.toEqual({kind: 'NotAByteStore'});
+    expect(open.acquired).toEqual(['0']);
+    expect(open.made).toEqual([]);
+  }
+});
+
+test('an incomplete listing acquires the checked names after the census is refreshed', async () => {
+  for (const extra of [[], ['p12']]) {
+    const open = await heldOpen([...existingNames.slice(0, -1), ...extra], {
+      onList(list, names) { if (list === 1) names.add('p11'); },
+    });
+    open.module.resolve(12 + extra.length);
+    await open.result;
+    expect(open.lists()).toBe(2);
+    expect(open.made).toEqual([]);
+    expect(open.acquired).toEqual([...existingNames, ...extra]);
+  }
+});
+
+test('an early handle refusal is reported without a second acquisition or a file call', async () => {
+  const open = await heldOpen(existingNames, {deny: 'p11'});
+  await afterTurn();
+  expect(open.acquired).toEqual(existingNames);
+  open.module.resolve(12);
+  await expect(open.result).rejects.toEqual({kind: 'Busy'});
+  expect(open.acquired).toEqual(existingNames);
+  expect(open.made).toEqual([]);
+  expect(open.touches()).toBe(0);
+  expect(open.closed.at(-1)).toBe('0');
+  expect(open.closed.slice().sort()).toEqual(existingNames.filter(name => name !== 'p11').sort());
+});
+
 const crc32c = bytes => {
   let crc = -1;
   for (const byte of bytes) {
