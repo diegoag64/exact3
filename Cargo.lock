@@ -3293,17 +3293,6 @@ name = "exact-store-api"
 version = "0.1.0"
 
 [[package]]
-name = "exact-store-collection"
-version = "0.1.0"
-dependencies = [
- "exact-engine-wire",
- "exact-store-api",
- "exact-store-memory",
- "exact-store-sqlite",
- "tempfile",
-]
-
-[[package]]
 name = "exact-store-conformance"
 version = "0.1.0"
 dependencies = [

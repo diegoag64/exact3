@@ -549,10 +549,6 @@ path = "data/actor-api"
 owner = "data"
 
 [[owner]]
-path = "store/collection-slice"
-owner = "store"
-
-[[owner]]
 path = "js/admit"
 owner = "data"
 

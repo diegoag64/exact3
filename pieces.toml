@@ -4043,15 +4043,6 @@ ceiling = 900
 grow = []
 
 [[piece]]
-path = "store/collection-slice"
-check = "cargo test -p exact-store-collection"
-seeded = "cargo test -p exact-store-collection seeded_"
-interface = "store/collection-slice/src/lib.rs"
-# Collection vertical slice over store/api::Store with outbox overlay, rekey, overflow, and indexes (LLP 1192).
-ceiling = 1650
-grow = []
-
-[[piece]]
 path = "game/physics/heightfields"
 check = "cargo test --manifest-path game/physics/heightfields/Cargo.toml"
 seeded = "cargo test --manifest-path game/physics/heightfields/Cargo.toml seeded_missing_cells"

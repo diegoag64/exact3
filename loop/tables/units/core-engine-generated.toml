@@ -236,7 +236,6 @@ paths = [
     "store/api/Cargo.toml",
     "store/collection-api/Cargo.toml",
     "store/collection-host/Cargo.toml",
-    "store/collection-slice/Cargo.toml",
     "store/collection/Cargo.toml",
     "store/conformance/Cargo.toml",
     "store/faults/Cargo.toml",

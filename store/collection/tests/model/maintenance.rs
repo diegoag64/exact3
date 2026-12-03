@@ -301,4 +301,14 @@ mod sqlite {
                 .unwrap();
         }
     }
+
+    #[test]
+    fn sqlite_follower_batch_coalesces_ordered_deltas_and_cursor_atomically_across_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::source_records::check_follower_coalescing_store(
+            || SqliteDirectory::open_exclusive(dir.path(), 1).unwrap(),
+            |store| SqliteDirectory.close(store).unwrap(),
+        )
+        .unwrap();
+    }
 }
