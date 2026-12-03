@@ -56,6 +56,7 @@ mod platform_tests {
     #[test]
     fn real_shell_resources_quiet_failure_and_tree_writes_use_the_same_runner() {
         let repo = Repo::new();
+        repo.write(crate::hourly::timings::FILE, "");
         repo.write_units(
             r#"
 ---

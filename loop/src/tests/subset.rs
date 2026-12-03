@@ -79,8 +79,16 @@ paths = ["leaf"]
 "#,
     );
     let only = ["row-000,missing-a,row-002,row-001,missing-b".into()];
-    let refusal =
-        hourly_on(root, cache, Platform::Linux, Pruning::BeforeRun, 0, &only).unwrap_err();
+    let refusal = hourly_on(
+        root,
+        cache,
+        Platform::Linux,
+        Pruning::BeforeRun,
+        0,
+        &only,
+        crate::hourly::timings::Timings::load,
+    )
+    .unwrap_err();
     for expected in [
         "missing-a: unknown unit",
         "missing-b: unknown unit",
@@ -138,13 +146,15 @@ platform = "linux"
 paths = ["leaf"]
 "#,
     );
+    let records = crate::hourly::timings::RECORD_PATHS.checkout().1;
+    let ceilings = crate::pieces::REPLAY_PATHS.checkout().1;
     let controls = [
-        ("loop/src/hourly/recorded.jsonl", include_str!("../hourly/recorded.jsonl")),
+        (crate::hourly::timings::RECORD_PATHS.0[1], records.as_str()),
         (
             "loop/src/hourly/dispatcher-baseline.jsonl",
             include_str!("../hourly/dispatcher-baseline.jsonl"),
         ),
-        ("loop/src/hourly/replay-ceilings.toml", include_str!("../hourly/replay-ceilings.toml")),
+        (crate::pieces::REPLAY_PATHS.0[1], ceilings.as_str()),
         (
             "loop/src/hourly/apple-trace.json",
             r#"[{"id":"row-002","command":"false","writes":[],"provisional":true}]"#,
@@ -167,8 +177,17 @@ paths = ["leaf"]
     repo.write(&stale, "unrelated full-run target");
 
     let only = ["row-001,row-000,row-000".into()];
-    let (record, path) =
-        hourly_on(root, cache, Platform::Linux, Pruning::BeforeRun, 0, &only).unwrap().unwrap();
+    let (record, path) = hourly_on(
+        root,
+        cache,
+        Platform::Linux,
+        Pruning::BeforeRun,
+        0,
+        &only,
+        crate::hourly::timings::Timings::load,
+    )
+    .unwrap()
+    .unwrap();
     let digest = crate::tree::digest([b"row-000".as_slice(), b"row-001"]);
     assert_eq!(
         path,

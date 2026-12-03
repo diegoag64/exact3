@@ -20,7 +20,7 @@ pub fn planned_private_targets(
 ) -> Result<BTreeMap<String, Vec<String>>, String> {
     let units = crate::units::Units::load(root, None)?;
     let commands = super::commands_for(&units, platform);
-    let layout = super::Dispatch::new(&units, &commands);
+    let layout = super::Dispatch::with_timings(&units, &commands, Default::default());
     let mut targets = BTreeMap::<String, Vec<String>>::new();
     for (name, row) in layout.targets.into_iter().zip(commands) {
         if let Some(name) = name {

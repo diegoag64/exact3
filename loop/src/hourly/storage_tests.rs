@@ -8,6 +8,7 @@ fn free_space_floor_refuses_before_dispatch_and_keeps_the_record() {
     let repo = Repo::new();
     let root = repo.directory.path();
     let cache = repo.cache.path();
+    repo.write(crate::hourly::timings::FILE, "");
     repo.write_units(
         r#"
 ---
@@ -18,7 +19,17 @@ paths = ["leaf"]
 "#,
     );
     repo.commit();
-    let run = |pruning, floor| hourly_on(root, cache, Platform::Linux, pruning, floor, &[]);
+    let run = |pruning, floor| {
+        hourly_on(
+            root,
+            cache,
+            Platform::Linux,
+            pruning,
+            floor,
+            &[],
+            crate::hourly::timings::Timings::load,
+        )
+    };
     let (record, record_path) = run(Pruning::Skip, 0).unwrap().unwrap();
     assert!(record.passed);
     assert_eq!(record.commands.len(), 1);

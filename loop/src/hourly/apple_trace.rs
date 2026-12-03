@@ -1,5 +1,5 @@
 use super::{
-    artifacts::Guard, commands_for, dispatch, jobs_for, timings, Dispatch, ProcessorClass,
+    artifacts::Guard, commands_for, dispatch, jobs_with_timings, timings, Dispatch, ProcessorClass,
 };
 use crate::{
     tree::Inputs,
@@ -321,7 +321,8 @@ pub fn refresh_apple_trace(root: &Path, ids: &[String]) -> Result<Value, String>
         text.as_ref().map(|text| parse(text.as_bytes())).transpose()?.unwrap_or_default();
     let units = Units::load(&root, None)?;
     let mut commands = commands_for(&units, Platform::Macos);
-    let jobs = jobs_for(&units, &commands);
+    let recorded = timings::Timings::load(&root)?;
+    let jobs = jobs_with_timings(&units, &commands, &recorded);
     let mut requested = Vec::new();
     for id in ids {
         if !macos_hourly_units(&units).any(|u| &u.id == id) {
@@ -349,7 +350,7 @@ pub fn refresh_apple_trace(root: &Path, ids: &[String]) -> Result<Value, String>
         })
         .collect();
     let start = Instant::now();
-    let layout = Dispatch::new(&units, &commands);
+    let layout = Dispatch::with_timings(&units, &commands, recorded);
     dispatch(&root, &units, &mut commands, start, (1, 1), ProcessorClass::Uncalibrated, layout);
     let mut failures = Vec::new();
     let mut refreshed = Vec::new();

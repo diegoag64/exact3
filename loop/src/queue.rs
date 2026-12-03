@@ -1,15 +1,18 @@
 //! Squashed three-way integration under a single-writer lease (LLP 1172.025 B1, B5).
 use crate::gate::{integrated_gate, BudgetMiss, Cost};
+use crate::hourly::timings::RECORD_PATHS;
 use crate::lease::Lease;
 use crate::owners::Owners;
+use crate::pieces::{replay_bounds, REPLAY_PATHS};
 use crate::process::{capture, Interrupts};
 use crate::tree::digest;
 use crate::{write_json, Finding, GateOptions, GateReport};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
-use std::{collections::BTreeMap, fs};
 
 pub struct SubmitOptions {
     pub root: PathBuf,
@@ -242,9 +245,13 @@ fn integrate(
     let tree =
         merged.log.lines().next().ok_or("git merge-tree returned no tree; retry the merge")?;
     check_union(&root, &paths, [&base, &main, &submitted, tree], refusals)?;
-    use crate::pieces;
-    if paths.iter().any(|p| p == pieces::REPLAY) {
-        refusals.extend(pieces::replay_bounds(&revision_text(&root, tree, pieces::REPLAY)?).err());
+    if paths.iter().any(|p| REPLAY_PATHS.0.contains(&p.as_str())) {
+        let bound = REPLAY_PATHS.in_revision(&root, tree, true, &Default::default(), None);
+        if let Err(reason) = bound.and_then(|(path, text)| replay_bounds(path, &text)) {
+            if !refusals.contains(&reason) {
+                refusals.push(reason);
+            }
+        }
     }
     verdict.phase_seconds.insert("merge".into(), phase.elapsed().as_secs_f64());
     let phase = Instant::now();
@@ -496,10 +503,31 @@ fn check_union(
     args.extend(paths.iter().map(String::as_str));
     let attributes = git(root, &args)?;
     let mut fields = attributes.split_terminator('\0');
+    let mut checked = BTreeSet::new();
+    let work = Default::default();
     while let (Some(path), Some(_), Some(driver)) = (fields.next(), fields.next(), fields.next()) {
         if driver == "union" {
-            let [base, main, submitted, output] = revisions.map(|r| revision_text(root, r, path));
-            if let Err(reason) = check_union_lines(&base?, &main?, &submitted?, &output?) {
+            let aliases =
+                [RECORD_PATHS, REPLAY_PATHS].into_iter().find(|paths| paths.0.contains(&path));
+            let [base, main, submitted, output] = if let Some(paths) = aliases {
+                if !checked.insert(paths.0[0]) {
+                    continue;
+                }
+                revisions.map(|revision| {
+                    paths.in_revision(root, revision, false, &work, None).map(|(_, text)| text)
+                })
+            } else {
+                revisions.map(|r| revision_text(root, r, path))
+            };
+            let read = || -> Result<_, String> { Ok([base?, main?, submitted?, output?]) };
+            let [base, main, submitted, output] = match read() {
+                Ok(texts) => texts,
+                Err(reason) => {
+                    refusals.push(reason);
+                    continue;
+                }
+            };
+            if let Err(reason) = check_union_lines(&base, &main, &submitted, &output) {
                 refusals
                     .push(format!("merge-conflict: {path}: {reason}; repeat the edit atop main"));
             }

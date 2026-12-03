@@ -248,6 +248,249 @@ fn removing_a_replay_bound_is_refused_even_in_a_sole_edit() {
     );
 }
 
+const TIMING_PATHS: [&str; 2] = ["loop/src/hourly/recorded.jsonl", "loop/tables/recorded.jsonl"];
+const CEILING_PATHS: [&str; 2] =
+    ["loop/src/hourly/replay-ceilings.toml", "loop/tables/replay-ceilings.toml"];
+const UNUSED_READING: &str =
+    "{\"command\":\"true # retained\",\"seconds\":1,\"build_seconds\":0}\n";
+const CEILINGS: &str =
+    "[seconds]\nceiling = 1000\n[shared_writers]\nceiling = 1000\n[measured_seconds]\nceiling = 1000\n";
+
+fn timing_branch(place: usize) -> (Repo, SubmitOptions, String) {
+    let (repo, options, _) = setup();
+    let root = repo.directory.path();
+    let units = crate::units::Units::load(root, None).unwrap();
+    let mut records = UNUSED_READING.to_string();
+    for row in crate::hourly::commands_for(&units, crate::units::Platform::Macos) {
+        records.push_str(&format!(
+            "{{\"command\":{:?},\"seconds\":1,\"build_seconds\":0}}\n",
+            row.command
+        ));
+    }
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let attributes = fs::read_to_string(checkout.join(".gitattributes")).unwrap();
+    repo.write(".gitattributes", &attributes);
+    let owners = fs::read_to_string(root.join("owners.toml")).unwrap();
+    repo.write(
+        "owners.toml",
+        &format!("{owners}\n[[owner]]\npath='.gitattributes'\nowner='fixture'\n"),
+    );
+    repo.write(TIMING_PATHS[place], &records);
+    repo.write(CEILING_PATHS[place], CEILINGS);
+    repo.commit();
+    let base = git(root, &["rev-parse", "HEAD"]).unwrap();
+    repo.command(&["git", "update-ref", "refs/heads/main", &base]);
+    (repo, options, records)
+}
+
+fn timing_preview(repo: &Repo, options: &SubmitOptions) -> QueueVerdict {
+    repo.commit();
+    let main = git(repo.directory.path(), &["rev-parse", "main"]).unwrap();
+    let result = check_admission(options, false);
+    assert_eq!(
+        git(repo.directory.path(), &["rev-parse", "main"]).unwrap(),
+        main,
+        "admission changed main"
+    );
+    result
+}
+
+fn move_timings(repo: &Repo, from: usize, to: usize) {
+    for paths in [TIMING_PATHS, CEILING_PATHS] {
+        let root = repo.directory.path();
+        fs::create_dir_all(root.join(paths[to]).parent().unwrap()).unwrap();
+        fs::rename(root.join(paths[from]), root.join(paths[to])).unwrap();
+    }
+}
+
+#[test]
+fn timing_paths_admit_byte_identical_moves() {
+    for (from, to) in [(0, 0), (0, 1), (1, 0)] {
+        let (repo, options, _) = timing_branch(from);
+        if from == to {
+            repo.write(CEILING_PATHS[to], &format!("{CEILINGS}# Same bounds.\n"));
+        } else {
+            move_timings(&repo, from, to);
+        }
+        let result = timing_preview(&repo, &options);
+        assert!(result.passed, "{from} -> {to}: {result:?}");
+        assert_eq!(result.gate.unwrap().verdict.not_run.as_deref(), Some("admission only"));
+    }
+}
+
+#[test]
+fn timing_paths_retain_base_lines_across_moves() {
+    for (from, to) in [(0, 0), (0, 1), (1, 1)] {
+        for replacement in ["", &UNUSED_READING.replace("seconds\":1", "seconds\":2")] {
+            let (repo, options, records) = timing_branch(from);
+            if from != to {
+                move_timings(&repo, from, to);
+            }
+            let rest = records.strip_prefix(UNUSED_READING).unwrap();
+            repo.write(TIMING_PATHS[to], &format!("{replacement}{rest}"));
+            let result = timing_preview(&repo, &options);
+            let failures = result.gate.unwrap().verdict.failures;
+            assert!(!result.passed && failures.len() == 1, "{failures:?}");
+            assert!(failures[0].reason.contains(TIMING_PATHS[to]), "{failures:?}");
+            assert!(failures[0].reason.contains("restore base timing line 1"), "{failures:?}");
+        }
+    }
+}
+
+#[test]
+fn timing_paths_audit_configured_replay_on_unrelated_edits() {
+    for configured in [false, true] {
+        let (repo, options, _) = timing_branch(0);
+        let root = repo.directory.path();
+        fs::remove_file(root.join(TIMING_PATHS[0])).unwrap();
+        if !configured {
+            fs::remove_file(root.join(CEILING_PATHS[0])).unwrap();
+        }
+        repo.commit();
+        repo.command(&["git", "update-ref", "refs/heads/main", "HEAD"]);
+        repo.write("leaf/readme.md", "A documentation edit.\n");
+        let result = timing_preview(&repo, &options);
+        assert_eq!(result.passed, !configured, "{result:?}");
+        let failures = result.gate.unwrap().verdict.failures;
+        if configured {
+            assert_eq!(failures.len(), 1, "{failures:?}");
+            let reason = &failures[0].reason;
+            assert!(TIMING_PATHS.iter().all(|path| reason.contains(path)), "{reason}");
+            assert!(reason.contains("neither exists"), "{reason}");
+        }
+    }
+}
+
+#[test]
+fn timing_paths_report_missing_ceilings_with_a_dropped_line() {
+    let (repo, options, records) = timing_branch(0);
+    move_timings(&repo, 0, 1);
+    fs::remove_file(repo.directory.path().join(CEILING_PATHS[1])).unwrap();
+    repo.write(TIMING_PATHS[1], records.strip_prefix(UNUSED_READING).unwrap());
+    let result = timing_preview(&repo, &options);
+    assert!(!result.passed, "{result:?}");
+    let failures = result.gate.unwrap().verdict.failures;
+    assert_eq!(failures.len(), 2, "{failures:?}");
+    for (path, message) in
+        [(TIMING_PATHS[1], "restore base timing line 1"), (CEILING_PATHS[0], "neither exists")]
+    {
+        assert!(
+            failures.iter().any(|f| f.reason.contains(path) && f.reason.contains(message)),
+            "{failures:?}"
+        );
+    }
+}
+
+#[test]
+fn timing_paths_ignore_a_directory_at_an_alias_in_admission() {
+    let (repo, options, records) = timing_branch(0);
+    repo.write(&format!("{}/archive.md", TIMING_PATHS[1]), "An archive.\n");
+    repo.write(TIMING_PATHS[0], &(records + &UNUSED_READING.replace("retained", "appended")));
+    let result = timing_preview(&repo, &options);
+    assert!(result.passed, "{result:?}");
+}
+
+#[test]
+fn timing_paths_apply_the_same_ceiling_in_both_places() {
+    let mut in_place = Vec::new();
+    for (from, to) in [(0, 0), (0, 1), (1, 1)] {
+        let (repo, options, _) = timing_branch(from);
+        if from != to {
+            move_timings(&repo, from, to);
+        }
+        repo.write(CEILING_PATHS[to], &CEILINGS.replace("1000", "0"));
+        let result = timing_preview(&repo, &options);
+        let failures = result.gate.unwrap().verdict.failures;
+        assert!(!result.passed && !failures.is_empty(), "{from} -> {to}: {failures:?}");
+        let reasons: Vec<_> = failures
+            .iter()
+            .map(|failure| {
+                failure
+                    .reason
+                    .split_once(CEILING_PATHS[to])
+                    .unwrap_or_else(|| panic!("{from} -> {to}: {:?}", failure.reason))
+                    .1
+                    .to_owned()
+            })
+            .collect();
+        if from == 0 && to == 0 {
+            assert!(
+                reasons.iter().any(|reason| reason.contains("above the 0 s ceiling")),
+                "{reasons:?}"
+            );
+            in_place = reasons;
+        } else {
+            assert_eq!(reasons, in_place);
+        }
+    }
+}
+
+#[test]
+fn timing_paths_refuse_duplicates_and_missing_files() {
+    for (paths, timing) in [(TIMING_PATHS, true), (CEILING_PATHS, false)] {
+        for duplicate in [true, false] {
+            let (repo, options, records) = timing_branch(0);
+            if duplicate {
+                repo.write(paths[1], if timing { &records } else { CEILINGS });
+            } else {
+                fs::remove_file(repo.directory.path().join(paths[0])).unwrap();
+            }
+            let result = timing_preview(&repo, &options);
+            assert!(!result.passed, "{duplicate} {paths:?}: {result:?}");
+            if duplicate {
+                let expected = format!(
+                    "check-failed: keep exactly one of {} and {}; both exist",
+                    paths[0], paths[1]
+                );
+                assert_eq!(
+                    result.failures.iter().filter(|f| f.reason == expected).count(),
+                    1,
+                    "{result:?}"
+                );
+                assert!(
+                    result.failures.iter().all(|f| !f.reason.starts_with("merge-conflict:")),
+                    "{result:?}"
+                );
+            }
+            let gate = result.gate.unwrap();
+            let problem = if duplicate { "both exist" } else { "neither exists" };
+            assert!(
+                gate.verdict.failures.iter().any(|f| {
+                    paths.iter().all(|path| f.reason.contains(path))
+                        && f.reason.contains("exactly one")
+                        && f.reason.contains(problem)
+                }),
+                "{duplicate} {paths:?}: {:?}",
+                gate.verdict.failures
+            );
+        }
+    }
+}
+
+#[test]
+fn timing_paths_union_preserves_a_main_append_during_the_move() {
+    let (repo, options, records) = timing_branch(0);
+    let root = repo.directory.path();
+    for path in TIMING_PATHS.into_iter().chain(CEILING_PATHS) {
+        assert_eq!(
+            git(root, &["check-attr", "--source", "main", "merge", "--", path]).unwrap(),
+            format!("{path}: merge: union")
+        );
+    }
+    let base = git(root, &["rev-parse", "main"]).unwrap();
+    let appended = records + &UNUSED_READING.replace("retained", "appended");
+    repo.write(TIMING_PATHS[0], &appended);
+    repo.commit();
+    repo.command(&["git", "update-ref", "refs/heads/main", "HEAD"]);
+    repo.command(&["git", "reset", "--hard", &base]);
+    move_timings(&repo, 0, 1);
+    let result = timing_preview(&repo, &options);
+    assert!(result.passed, "{result:?}");
+    let tree = result.gate.unwrap().verdict.tree.unwrap();
+    let path = format!("{tree}:{}", TIMING_PATHS[1]);
+    assert_eq!(capture(root, &["git", "show", &path], &[], None).unwrap(), appended);
+}
+
 #[test]
 fn command_edits_cannot_pick_up_readings_made_for_the_old_command() {
     let file = "loop/tables/units/measured.toml";

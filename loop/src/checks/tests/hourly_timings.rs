@@ -65,6 +65,33 @@ fn replay_fixture() -> (Repo, String) {
 }
 
 #[test]
+fn timing_paths_accept_the_first_record_and_keep_checking_format() {
+    for misformatted in [false, true] {
+        let repo = fixture();
+        let records = std::fs::read_to_string(repo.directory.path().join(FILE)).unwrap();
+        repo.command(&["git", "rm", FILE]);
+        repo.write(crate::hourly::timings::AUDIT_SOURCE, "");
+        repo.write(REPLAY, &replay_ceilings("", ""));
+        let pin = super::format::channel();
+        repo.write("rust-toolchain.toml", &format!("[toolchain]\nchannel = {pin:?}\n"));
+        repo.commit();
+        let failures = revision_refusals(&repo, |repo| {
+            repo.write(crate::hourly::timings::RECORD_PATHS.0[1], &records);
+            if misformatted {
+                repo.write("leaf/src/added.rs", "fn added( ) {}\n");
+            }
+        });
+        if misformatted {
+            assert_eq!(failures.len(), 1, "{failures:?}");
+            assert_eq!(failures[0].unit, "revision:rustfmt", "{failures:?}");
+            assert!(failures[0].reason.contains("leaf/src/added.rs:1:"), "{failures:?}");
+        } else {
+            assert!(failures.is_empty(), "{failures:?}");
+        }
+    }
+}
+
+#[test]
 fn a_model_only_edit_replays_with_the_changed_worker_cap() {
     let (repo, _) = replay_fixture();
     let path = "loop/src/hourly/replay.rs";
@@ -320,9 +347,20 @@ fn changed_hourly_commands_need_readings() {
 #[test]
 fn a_configured_replay_refuses_a_missing_index() {
     let repo = Repo::new();
-    repo.write(crate::pieces::REPLAY, include_str!("../../hourly/replay-ceilings.toml"));
+    let (path, text) = crate::pieces::REPLAY_PATHS.checkout();
+    repo.write(path, &text);
     repo.commit();
     let failures = revision_refusals(&repo, changed);
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    let failure = &failures[0];
+    assert_eq!(failure.unit, "revision:hourly-timing");
+    assert!(failure.reason.contains("neither exists"), "{failure:?}");
+    for path in crate::hourly::timings::RECORD_PATHS.0 {
+        assert!(failure.reason.contains(path), "{failure:?}");
+    }
+    assert!(failure.append.is_none(), "{failure:?}");
+
+    let failures = revision_refusals(&repo, |repo| repo.write(FILE, ""));
     assert_eq!(failures.len(), 7, "{failures:?}");
     assert!(failures.iter().all(|f| f.unit == "revision:hourly-timing"));
     assert!(failures.iter().any(|f| f.append.as_ref().is_some_and(|append| append.line == NEW)));

@@ -70,6 +70,7 @@ fn workspace_plans_build_once_and_run_from_workspace_targets() {
             .filter(|row| row.command.starts_with("EXPECTED_TARGET"))
             .collect();
         assert_eq!(rows.len(), size);
+        repo.write(crate::hourly::timings::FILE, "");
         let targets =
             hourly::planned_private_targets(repo.directory.path(), crate::units::Platform::Macos)
                 .unwrap();
@@ -343,6 +344,7 @@ paths = ["side"]
         alternate.resources.iter().any(|resource| resource == "build-directory"),
         "an opaque check must retain shared ownership: {alternate:?}"
     );
+    repo.write(crate::hourly::timings::FILE, "");
     let (subset, _) = hourly::hourly_on(
         repo.directory.path(),
         repo.cache.path(),
@@ -350,6 +352,7 @@ paths = ["side"]
         hourly::Pruning::Skip,
         0,
         &["row-001".into()],
+        crate::hourly::timings::Timings::load,
     )
     .unwrap()
     .unwrap();

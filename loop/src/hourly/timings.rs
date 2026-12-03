@@ -1,16 +1,92 @@
 use super::{commands_for, replay::Projection, unit_for, Command};
-use crate::pieces::{replay_bounds, REPLAY, REPLAY_SECTIONS};
+use crate::pieces::{replay_bounds, REPLAY_PATHS, REPLAY_SECTIONS};
 use crate::tree::Inputs;
 use crate::units::{Unit, Units};
+use crate::work::Work;
 use crate::AppendLine;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::ErrorKind;
+use std::path::Path;
+use std::time::Instant;
 
 pub(crate) const FILE: &str = "loop/src/hourly/recorded.jsonl";
-pub(super) const RECORDED: &str = include_str!("recorded.jsonl");
+pub(crate) const RECORD_PATHS: Locations = Locations([FILE, "loop/tables/recorded.jsonl"]);
+pub(crate) const AUDIT_SOURCE: &str = "loop/src/hourly/timings.rs";
 pub(super) const MAX_PHASE_SECONDS: f64 = 86_400.0;
 // Leave room for rounding the sum to an integer in both the ceiling and TOML growth types.
 const MAX_RECORD_SECONDS: f64 = (1_u64 << if usize::BITS < 64 { 31 } else { 52 }) as f64;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Locations(pub [&'static str; 2]);
+
+impl Locations {
+    fn resolve<T>(
+        self,
+        [old, new]: [Option<T>; 2],
+        required: bool,
+    ) -> Result<Option<(&'static str, T)>, String> {
+        let [a, b] = self.0;
+        let problem = match (old, new) {
+            (Some(value), None) => return Ok(Some((a, value))),
+            (None, Some(value)) => return Ok(Some((b, value))),
+            (None, None) if !required => return Ok(None),
+            (None, None) => "neither exists",
+            (Some(_), Some(_)) => "both exist",
+        };
+        Err(format!("keep exactly one of {a} and {b}; {problem}"))
+    }
+
+    pub(crate) fn read(self, root: &Path) -> Result<(&'static str, String), String> {
+        let [a, b] = self.0;
+        let regular_file = |path| match root.join(path).symlink_metadata() {
+            Ok(metadata) => Ok(metadata.is_file().then_some(())),
+            Err(error)
+                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(format!("{path}: {error}")),
+        };
+        let present = [regular_file(a)?, regular_file(b)?];
+        let (file, ()) = self.resolve(present, true)?.unwrap();
+        std::fs::read_to_string(root.join(file))
+            .map(|text| (file, text))
+            .map_err(|error| format!("{file}: {error}"))
+    }
+
+    pub(crate) fn in_revision(
+        self,
+        root: &Path,
+        revision: &str,
+        required: bool,
+        work: &Work,
+        deadline: Option<Instant>,
+    ) -> Result<(&'static str, String), String> {
+        let [a, b] = self.0;
+        let args = ["git", "ls-tree", "-z", revision, "--", a, b];
+        let listing = work.capture(root, &args, &[], deadline)?;
+        let present = self.0.map(|path| {
+            listing.split_terminator('\0').find(|entry| {
+                entry.split_once('\t').is_some_and(|(header, name)| {
+                    name == path
+                        && (header.starts_with("100644 blob ")
+                            || header.starts_with("100755 blob "))
+                })
+            })
+        });
+        let Some((path, _)) = self.resolve(present, required)? else {
+            return Ok((a, String::new()));
+        };
+        let args = ["git", "show", &format!("{revision}:{path}")];
+        Ok((path, work.capture(root, &args, &[], deadline)?))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn checkout(self) -> (&'static str, String) {
+        self.read(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()).unwrap()
+    }
+}
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -33,6 +109,7 @@ pub(super) struct Timing {
 }
 
 type Identity = (String, Option<String>);
+#[derive(Default)]
 pub(crate) struct Timings(BTreeMap<Identity, Readings>);
 
 #[derive(Default)]
@@ -92,18 +169,20 @@ pub(super) fn unit_file(path: &str) -> bool {
 }
 
 fn changes_replay_input(path: &str) -> bool {
-    matches!(
-        path,
-        FILE | REPLAY
-            | "loop/src/hourly.rs"
-            | "loop/src/hourly/artifacts.rs"
-            | "loop/src/hourly/artifacts/workspaces.rs"
-            | "loop/src/hourly/replay.rs"
-            | "loop/src/hourly/schedule.rs"
-            | "loop/src/hourly/timings.rs"
-            | "loop/src/gate.rs"
-            | "loop/src/units.rs"
-    ) || matches!(path.rsplit('/').next(), Some("Cargo.toml" | "Cargo.lock"))
+    RECORD_PATHS.0.contains(&path)
+        || REPLAY_PATHS.0.contains(&path)
+        || matches!(
+            path,
+            "loop/src/hourly.rs"
+                | "loop/src/hourly/artifacts.rs"
+                | "loop/src/hourly/artifacts/workspaces.rs"
+                | "loop/src/hourly/replay.rs"
+                | "loop/src/hourly/schedule.rs"
+                | AUDIT_SOURCE
+                | "loop/src/gate.rs"
+                | "loop/src/units.rs"
+        )
+        || matches!(path.rsplit('/').next(), Some("Cargo.toml" | "Cargo.lock"))
         || unit_file(path)
 }
 
@@ -118,30 +197,59 @@ pub(crate) fn refusals<'a>(
     inputs: &Inputs,
     changed: &[String],
     previous: impl FnOnce() -> Result<String, String>,
-    work: &crate::work::Work,
+    work: &Work,
 ) -> Result<Vec<Refusal<'a>>, String> {
-    if !changed.iter().any(|p| changes_replay_input(p)) {
-        return Ok(Vec::new());
-    }
-    // Repositories without a replay have no timing index to maintain.
-    let ceilings = inputs.get(REPLAY);
-    let replay = ceilings.is_some() || changed.iter().any(|p| p == REPLAY);
-    if !inputs.contains_key(FILE) && !replay && !changed.iter().any(|p| p == FILE) {
-        return Ok(Vec::new());
-    }
-    let refusal = |reason| Refusal { file: FILE, reason, append: None };
-    let bytes = inputs.get(FILE).map(|input| input.bytes()).transpose()?.unwrap_or_default();
-    let parsed = std::str::from_utf8(bytes).map_err(|e| format!("{FILE}: {e}")).and_then(|text| {
-        Timings::parse(text, || work.add(|counts| counts.replay_timing_lines += 1))
-            .map(|timings| (text, timings))
-    });
-    let (text, timings) = match parsed {
-        Ok(parsed) => parsed,
-        Err(reason) => return Ok(vec![refusal(reason)]),
+    let audit = changed.iter().any(|p| changes_replay_input(p));
+    // A repository can omit the loop and its replay entirely.
+    let has_audit = inputs.contains_key(AUDIT_SOURCE);
+    let present = |locations: Locations| {
+        locations.0.map(|path| inputs.get(path).filter(|input| input.link.is_none()))
     };
+    let replay_configured = present(REPLAY_PATHS).iter().any(Option::is_some);
+    let edited = |locations: Locations| changed.iter().any(|p| locations.0.contains(&p.as_str()));
+    let mut refusals = Vec::new();
+    let [record, ceilings] =
+        [(RECORD_PATHS, has_audit || replay_configured), (REPLAY_PATHS, has_audit)].map(
+            |(locations, required)| {
+                locations.resolve(present(locations), required || edited(locations)).unwrap_or_else(
+                    |reason| {
+                        refusals.push(Refusal { file: locations.0[0], reason, append: None });
+                        None
+                    },
+                )
+            },
+        );
+    if !audit || (record.is_none() && ceilings.is_none()) {
+        return Ok(refusals);
+    }
+    let bounds = ceilings.and_then(|(file, input)| {
+        let result = input
+            .bytes()
+            .and_then(|bytes| std::str::from_utf8(bytes).map_err(|error| error.to_string()))
+            .and_then(|text| replay_bounds(file, text));
+        match result {
+            Ok(bounds) => Some((file, bounds)),
+            Err(reason) => {
+                refusals.push(Refusal { file, reason, append: None });
+                None
+            }
+        }
+    });
+    let file = record.map_or(FILE, |(path, _)| path);
+    let refusal = |reason| Refusal { file, reason, append: None };
     let commands = commands_for(units, crate::units::Platform::Macos);
-    let mut refusals: Vec<_> = collisions(units, &commands).into_iter().map(refusal).collect();
-    if changed.iter().any(|p| p == FILE) {
+    refusals.extend(collisions(units, &commands).into_iter().map(refusal));
+    let Some((_, input)) = record else {
+        return Ok(refusals);
+    };
+    let text = match std::str::from_utf8(input.bytes()?) {
+        Ok(text) => text,
+        Err(error) => {
+            refusals.push(refusal(format!("{file}: {error}")));
+            return Ok(refusals);
+        }
+    };
+    if edited(RECORD_PATHS) {
         let previous = previous()?;
         let mut remaining = text.split_terminator('\n');
         if let Some(i) = previous
@@ -154,13 +262,22 @@ pub(crate) fn refusals<'a>(
             )));
         }
     }
+    let timings = match Timings::parse_at(file, text, || {
+        work.add(|counts| counts.replay_timing_lines += 1)
+    }) {
+        Ok(timings) => timings,
+        Err(reason) => {
+            refusals.push(refusal(reason));
+            return Ok(refusals);
+        }
+    };
     let mut missing = BTreeSet::new();
     let mut rows = Vec::new();
     for scheduled in &commands {
         let unit = unit_for(units, scheduled);
         let id = identity(scheduled.command.as_str(), unit);
         if let Some(timing) = timings.get(id) {
-            if replay {
+            if bounds.is_some() {
                 rows.push(timing);
             }
             continue;
@@ -169,7 +286,6 @@ pub(crate) fn refusals<'a>(
             continue;
         }
         let (command, build_prepare) = id;
-        let file = unit.and_then(|u| u.source.as_deref()).unwrap_or(FILE);
         let timing = Timing {
             command: command.into(),
             build_prepare: build_prepare.map(str::to_string),
@@ -180,67 +296,74 @@ pub(crate) fn refusals<'a>(
             evidence: Evidence::Apportioned,
         };
         refusals.push(Refusal {
-            file,
+            file: unit.and_then(|u| u.source.as_deref()).unwrap_or(file),
             reason: "missing hourly reading; append the printed line".into(),
             append: Some(AppendLine {
-                file: FILE.into(),
+                file: file.into(),
                 line: serde_json::to_string(&timing).expect("serialize provisional timing"),
             }),
         });
     }
-    if replay {
-        let bounds = ceilings
-            .ok_or_else(|| "restore the replay ceiling tables".into())
-            .and_then(|input| input.bytes())
-            .and_then(|bytes| std::str::from_utf8(bytes).map_err(|error| error.to_string()))
-            .and_then(replay_bounds);
-        let complete = refusals.is_empty();
-        let mut report = |reason| refusals.push(Refusal { file: REPLAY, reason, append: None });
-        match bounds {
-            Ok([full_limit, writer_limit, measured_limit]) if complete => {
-                let (early, [full, measured]) =
-                    Projection::from_record(units, &commands, &timings, &rows);
-                let [full_section, writer_section, measured_section] = REPLAY_SECTIONS;
-                let writers = full.shared_writers().count();
-                let writer_overrun = (writers > writer_limit).then(|| {
-                    let growth = writers - writer_limit;
-                    format!("[{writer_section}] {writers} shared writers above the {writer_limit} writer ceiling; append [{growth}, \"Name the rows that add shared writers\"] to [{writer_section}].grow")
-                });
-                for reason in full
-                    .overrun(&early, full_section, full_limit, work)
-                    .into_iter()
-                    .chain(writer_overrun)
-                    .chain(measured.overrun(&early, measured_section, measured_limit, work))
-                {
-                    report(reason);
-                }
-            }
-            Err(reason) => report(reason),
-            _ => {}
-        }
+    if let Some((file, [full_limit, writer_limit, measured_limit])) =
+        bounds.filter(|_| refusals.is_empty())
+    {
+        let (early, [full, measured]) = Projection::from_record(units, &commands, &timings, &rows);
+        let [full_section, writer_section, measured_section] = REPLAY_SECTIONS;
+        let writers = full.shared_writers().count();
+        let writer_overrun = (writers > writer_limit).then(|| {
+            let growth = writers - writer_limit;
+            format!("[{writer_section}] {writers} shared writers above the {writer_limit} writer ceiling; append [{growth}, \"Name the rows that add shared writers\"] to [{writer_section}].grow")
+        });
+        refusals.extend(
+            full.overrun(&early, full_section, full_limit, work)
+                .into_iter()
+                .chain(writer_overrun)
+                .chain(measured.overrun(&early, measured_section, measured_limit, work))
+                .map(|reason| Refusal { file, reason, append: None }),
+        );
     }
     Ok(refusals)
 }
 
 impl Timings {
-    pub(crate) fn parse(text: &str, mut count: impl FnMut()) -> Result<Self, String> {
+    pub(crate) fn load(root: &Path) -> Result<Self, String> {
+        let (file, text) = RECORD_PATHS.read(root)?;
+        Self::parse_at(file, &text, || {})
+    }
+
+    #[cfg(test)]
+    pub(super) fn checkout() -> Self {
+        let (file, text) = RECORD_PATHS.checkout();
+        Self::parse_at(file, &text, || {}).unwrap()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn parse(text: &str, count: impl FnMut()) -> Result<Self, String> {
+        Self::parse_at(FILE, text, count)
+    }
+
+    pub(super) fn parse_at(
+        file: &str,
+        text: &str,
+        mut count: impl FnMut(),
+    ) -> Result<Self, String> {
         let mut rows = BTreeMap::<_, Readings>::new();
         let mut total = 0.0;
         for (i, line) in text.lines().enumerate() {
             count();
             let n = i + 1;
             let timing: Timing =
-                serde_json::from_str(line).map_err(|e| format!("{FILE}:{n}: {e}"))?;
+                serde_json::from_str(line).map_err(|e| format!("{file}:{n}: {e}"))?;
             for (phase, seconds) in
                 [("seconds", timing.seconds), ("build_seconds", timing.build_seconds)]
             {
                 if !(0.0..=MAX_PHASE_SECONDS).contains(&seconds) {
-                    return Err(format!("{FILE}:{n}: record finite {phase} from 0 through {MAX_PHASE_SECONDS} seconds, got {seconds}"));
+                    return Err(format!("{file}:{n}: record finite {phase} from 0 through {MAX_PHASE_SECONDS} seconds, got {seconds}"));
                 }
                 total += seconds;
             }
             if total > MAX_RECORD_SECONDS {
-                return Err(format!("{FILE}:{n}: phase totals exceed {MAX_RECORD_SECONDS} seconds and cannot be used for replay growth; check the timing values"));
+                return Err(format!("{file}:{n}: phase totals exceed {MAX_RECORD_SECONDS} seconds and cannot be used for replay growth; check the timing values"));
             }
             let id = (timing.command.clone(), timing.build_prepare.clone());
             let readings = rows.entry(id).or_default();
@@ -250,7 +373,7 @@ impl Timings {
             };
             if let Some((first, _)) = slot {
                 let id = (&timing.command, &timing.build_prepare);
-                return Err(format!("{FILE}:{first} and {FILE}:{n}: duplicate timing {id:?}; keep one reading of each evidence kind"));
+                return Err(format!("{file}:{first} and {file}:{n}: duplicate timing {id:?}; keep one reading of each evidence kind"));
             }
             *slot = Some((n, timing));
         }

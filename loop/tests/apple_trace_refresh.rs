@@ -33,6 +33,8 @@ fn apple_trace_refresh_records_only_successful_requested_rows() {
         "id": "trace-fixture", "command": check, "writes": [], "provisional": true
     });
     write(trace, &serde_json::json!([untouched, pending]).to_string());
+    let timing = "loop/tables/recorded.jsonl";
+    write(timing, "");
     for args in [
         vec!["add", "-A"],
         vec![
@@ -52,6 +54,16 @@ fn apple_trace_refresh_records_only_successful_requested_rows() {
         command.args(["hourly", "refresh-apple-trace", "trace-fixture"]);
         command
     };
+
+    let before = std::fs::read(root.path().join(trace)).unwrap();
+    std::fs::remove_file(root.path().join(timing)).unwrap();
+    let missing = refresh().output().unwrap();
+    let stdout = String::from_utf8_lossy(&missing.stdout);
+    assert!(!missing.status.success(), "{stdout}");
+    assert!(stdout.contains(timing) && stdout.contains("neither exists"), "{stdout}");
+    assert_eq!(std::fs::read(root.path().join(trace)).unwrap(), before);
+    assert_eq!(std::fs::read(root.path().join(product)).unwrap(), b"before\n");
+    write(timing, "");
 
     let output = refresh().output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));

@@ -22,6 +22,9 @@ impl Fixture {
             Self { root: tempfile::tempdir().unwrap(), cache: tempfile::tempdir().unwrap() };
         fs::write(fixture.root.path().join(".gitignore"), "/target/\n").unwrap();
         fixture.git(&["init", "-q"]);
+        let tables = fixture.root.path().join("loop/tables");
+        fs::create_dir_all(&tables).unwrap();
+        fs::write(tables.join("recorded.jsonl"), "").unwrap();
         fixture
     }
 
@@ -141,6 +144,62 @@ fn cargo_fixture_has_no_implicit_package_row_on_macos() {
     fixture.cargo_row("cargo test -p hourly-fixture -- first");
     let plan = planned_private_targets(fixture.root.path(), Platform::Macos).unwrap();
     assert!(plan.values().flatten().all(|id| id != "default:hourly-fixture"), "{plan:?}");
+}
+
+#[test]
+fn timing_paths_ignore_a_directory_at_an_alias_in_hourly() {
+    for (record, archive) in [
+        ("loop/tables/recorded.jsonl", "loop/src/hourly/recorded.jsonl"),
+        ("loop/src/hourly/recorded.jsonl", "loop/tables/recorded.jsonl"),
+    ] {
+        let fixture = Fixture::with_cargo();
+        fixture.cargo_row("cargo test -p hourly-fixture -- first");
+        let root = fixture.root.path();
+        fs::remove_file(root.join("loop/tables/recorded.jsonl")).unwrap();
+        fs::create_dir_all(root.join(record).parent().unwrap()).unwrap();
+        fs::write(root.join(record), "").unwrap();
+        fs::create_dir_all(root.join(archive)).unwrap();
+        fs::write(root.join(archive).join("archive.md"), "An archive.\n").unwrap();
+        fixture.commit();
+        let result = result(&fixture.run(&["--no-prune"]));
+        assert!(
+            result["commands"].as_array().unwrap().iter().any(|row| {
+                row["units"] == serde_json::json!(["fixture"]) && row["status"] == "passed"
+            }),
+            "{result}"
+        );
+    }
+}
+
+#[test]
+fn timing_paths_prune_without_parsing_dispatch_timings() {
+    let fixture = Fixture::with_cargo();
+    fixture.cargo_row("cargo test -p hourly-fixture -- first");
+    let live = planned_targets(&fixture);
+    assert_eq!(live.len(), 1);
+    let live_target = live.first().unwrap();
+    let (stale, _) = protected_paths(&fixture);
+    fs::create_dir(live_target).unwrap();
+    fs::write(live_target.join("payload"), "live").unwrap();
+    fs::write(fixture.root.path().join("loop/tables/recorded.jsonl"), "malformed\n").unwrap();
+    fixture.commit();
+
+    let pruned = fixture.run(&["--prune-only"]);
+    assert!(pruned.status.success() && pruned.stdout.is_empty(), "{pruned:?}");
+    assert!(!stale.exists(), "stale target survived pruning");
+    assert_eq!(fs::read_to_string(live_target.join("payload")).unwrap(), "live");
+    refused(&fixture.run(&["--no-prune"]), "loop/tables/recorded.jsonl:1:");
+}
+
+#[test]
+fn timing_paths_plan_private_targets_without_parsing_dispatch_timings() {
+    let fixture = Fixture::with_cargo();
+    fixture.cargo_row("cargo test -p hourly-fixture -- first");
+    let live = planned_targets(&fixture);
+    assert_eq!(live.len(), 1);
+    fs::write(fixture.root.path().join("loop/tables/recorded.jsonl"), "malformed\n").unwrap();
+    fixture.commit();
+    assert_eq!(planned_targets(&fixture), live);
 }
 
 #[test]

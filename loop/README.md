@@ -935,9 +935,12 @@ text. These paths trigger the timing audit and ceiling replay:
 - `loop/src/hourly.rs`, `loop/src/gate.rs`, and `loop/src/units.rs` group and
   construct the jobs. `loop/src/hourly/{artifacts,replay,schedule,timings}.rs`
   determine artifact ownership, admission and the timing projection.
-- `loop/src/hourly/{recorded.jsonl,replay-ceilings.toml}` supply the readings and bounds.
+- `recorded.jsonl` supplies the readings and `replay-ceilings.toml` supplies the bounds.
+  Each must be a regular file at exactly one of `loop/src/hourly/` and `loop/tables/`.
+  The queue compares the files across revisions using the path each revision contains.
 
-Other edits skip the timing audit. Each missing row carries an apportioned JSON
+Location checks also run on unrelated edits. Those edits skip the timing audit and replay.
+Each missing row carries an apportioned JSON
 line in the gate failure's `append.line` and its destination in `append.file`.
 Read the line as raw text, for example with `jq -r '.failures[].append.line // empty'`.
 Its seconds use `hourly_seconds` when declared, the blocking measurement

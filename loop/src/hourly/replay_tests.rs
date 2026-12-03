@@ -3,10 +3,10 @@ use crate::units::Units;
 use std::collections::BTreeSet;
 
 use crate::hourly::replay::{simulate, Projection, Run};
-use crate::hourly::timings::{Evidence, Timings, FILE, RECORDED};
+use crate::hourly::timings::{Evidence, Timings, FILE, RECORD_PATHS};
+use crate::pieces::{REPLAY, REPLAY_PATHS};
 use crate::work::Work;
 
-const CEILINGS: &str = include_str!("replay-ceilings.toml");
 const FOLD_MARGIN_SECONDS: f64 = 60.0;
 
 fn replay(jobs: &[schedule::Job], durations: &[f64], early: &[bool]) -> Vec<Run> {
@@ -209,22 +209,46 @@ fn print_critical_paths(jobs: &[schedule::Job], runs: &[Run], durations: &[f64],
 
 pub(super) fn acceptance() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let units = Units::load(root, None).unwrap();
     let readings = std::env::args().any(|arg| arg == "--nocapture" || arg == "--no-capture");
-    check_replay(&units, RECORDED, CEILINGS, readings);
+    acceptance_at(root, readings);
+}
+
+fn acceptance_at(root: &std::path::Path, readings: bool) {
+    let units = Units::load(root, None).unwrap();
+    let (record_path, records) = RECORD_PATHS.read(root).unwrap();
+    let (ceiling_path, ceilings) = REPLAY_PATHS.read(root).unwrap();
+    check_replay(&units, (record_path, &records), (ceiling_path, &ceilings), readings);
+}
+
+#[test]
+fn timing_paths_replay_names_the_relocated_input_on_parse_errors() {
+    let repo = crate::tests::Repo::new();
+    let root = repo.directory.path();
+    let (record, ceiling) = (RECORD_PATHS.0[1], REPLAY_PATHS.0[1]);
+    repo.write(ceiling, "");
+    for (text, diagnostic) in [
+        ("malformed\n", format!("{record}:1: expected value")),
+        ("", format!("{ceiling}#seconds: retain this bound table")),
+    ] {
+        repo.write(record, text);
+        let failure = std::panic::catch_unwind(|| acceptance_at(root, false)).unwrap_err();
+        let reason = failure.downcast::<String>().unwrap();
+        assert!(reason.contains(&diagnostic), "{reason}");
+    }
 }
 
 fn check_replay(
     units: &Units,
-    records: &str,
-    ceilings: &str,
+    (record_path, records): (&str, &str),
+    (ceiling_path, ceilings): (&str, &str),
     readings: bool,
 ) -> BTreeSet<(String, Option<String>)> {
     let commands: Vec<Command> = hourly::commands_for(units, crate::units::Platform::Macos);
     let collisions = hourly::timings::collisions(units, &commands);
     assert!(collisions.is_empty(), "{}", collisions.join("\n"));
-    let timings = Timings::parse(records, || {}).unwrap();
-    let [ceiling, writers, measured_ceiling] = crate::pieces::replay_bounds(ceilings).unwrap();
+    let timings = Timings::parse_at(record_path, records, || {}).unwrap();
+    let [ceiling, writers, measured_ceiling] =
+        crate::pieces::replay_bounds(ceiling_path, ceilings).unwrap();
     let (ceiling, measured_ceiling) = (ceiling as f64, measured_ceiling as f64);
     let rows: Vec<_> = commands
         .iter()
@@ -410,17 +434,14 @@ fn merge_records(legacy: bool) {
     let repo = crate::tests::Repo::new();
     let root = repo.directory.path();
     let timing = if legacy { "loop/src/hourly/recorded-additions.json" } else { FILE };
-    let ceiling = if legacy {
-        "loop/src/hourly/replay_tests.rs"
-    } else {
-        "loop/src/hourly/replay-ceilings.toml"
-    };
+    let ceiling = if legacy { "loop/src/hourly/replay_tests.rs" } else { REPLAY };
     let units = "loop/tables/units.toml";
     let readme = "loop/README.md";
     let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let attributes = fs::read_to_string(checkout.join(".gitattributes")).unwrap();
+    let (path, text) = REPLAY_PATHS.checkout();
     let [base_seconds, base_writers, base_measured] =
-        crate::pieces::replay_bounds(CEILINGS).unwrap();
+        crate::pieces::replay_bounds(path, &text).unwrap();
     repo.write(".gitattributes", if legacy { "pieces.toml merge=union\n" } else { &attributes });
     let row = |branch: &str, tier: &str, seconds: u64, evidence: Evidence| {
         serde_json::json!({
@@ -469,7 +490,7 @@ fn merge_records(legacy: bool) {
                 }
                 records
             });
-            repo.write(timing, &format!("{RECORDED}{extra}"));
+            repo.write(timing, &format!("{}{extra}", RECORD_PATHS.checkout().1));
             let (seconds, writers, budget) = addition.map_or_else(Default::default, |(b, s)| {
                 (
                     format!("  [{}, '{b} duration'],\n", s + 10),
@@ -540,10 +561,10 @@ fn merge_records(legacy: bool) {
     assert_eq!(fixture.exception.unwrap().bound_ms(), 44006);
     actual.units.extend(rows);
     let ceilings = fs::read_to_string(root.join(ceiling)).unwrap();
-    let [seconds, writers, _] = crate::pieces::replay_bounds(&ceilings).unwrap();
+    let [seconds, writers, _] = crate::pieces::replay_bounds(ceiling, &ceilings).unwrap();
     assert_eq!((seconds, writers), (base_seconds + 25, base_writers + 4));
-    let provisional =
-        check_replay(&actual, &fs::read_to_string(root.join(timing)).unwrap(), &ceilings, false);
+    let records = fs::read_to_string(root.join(timing)).unwrap();
+    let provisional = check_replay(&actual, (timing, &records), (ceiling, &ceilings), false);
     let fixture_rows: Vec<_> = provisional
         .into_iter()
         .filter(|(command, _)| command.starts_with("cargo test -p leaf --lib merge_"))
@@ -607,5 +628,6 @@ fn replay_refuses_distinct_jobs_with_one_reading() {
          [[copy]]\ncheck = 'true # duplicate'\nrequires = ['true']\ngate = false\npaths = ['leaf']\n",
     );
     let units = Units::load(repo.directory.path(), None).unwrap();
-    check_replay(&units, "", CEILINGS, false);
+    let (ceiling, ceilings) = REPLAY_PATHS.checkout();
+    check_replay(&units, (FILE, ""), (ceiling, &ceilings), false);
 }

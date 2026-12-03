@@ -18,8 +18,9 @@ pub use deadlines::{Phase, Timeout};
 use logs::{failure_log, LOG_LIMIT};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use timings::Timings;
 
 #[cfg(debug_assertions)]
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -233,7 +234,7 @@ pub fn hourly_with_selection(
     let platform = Platform::host()?;
     #[cfg(unix)]
     {
-        hourly_on(root, cache, platform, pruning, storage::MIN_FREE_BYTES, only)
+        hourly_on(root, cache, platform, pruning, storage::MIN_FREE_BYTES, only, Timings::load)
     }
     #[cfg(not(unix))]
     {
@@ -247,8 +248,10 @@ pub(crate) fn hourly_fixture(
     root: &std::path::Path,
     cache: &std::path::Path,
 ) -> Result<(Record, PathBuf), String> {
-    Ok(hourly_on(root, cache, Platform::Macos, Pruning::BeforeRun, 0, &[])?
-        .expect("macOS has workspace commands"))
+    Ok(hourly_on(root, cache, Platform::Macos, Pruning::BeforeRun, 0, &[], |_| {
+        Ok(timings::Timings::checkout())
+    })?
+    .expect("macOS has workspace commands"))
 }
 
 #[cfg(unix)]
@@ -259,6 +262,7 @@ pub(super) fn hourly_on(
     pruning: Pruning,
     minimum_free: u64,
     only: &[String],
+    load_timings: impl FnOnce(&Path) -> Result<timings::Timings, String>,
 ) -> Result<Option<(Record, PathBuf)>, String> {
     if pruning == Pruning::Only && !only.is_empty() {
         return Err(
@@ -271,9 +275,10 @@ pub(super) fn hourly_on(
     let units = Units::load(&root, Some(Instant::now() + Duration::from_secs(300)))?;
     let selection =
         subset::Selection::full(commands_for(&units, platform)).select(&units, platform, only)?;
-    let mut layout = Dispatch::new(&units, &selection.commands);
-    layout.label = selection.label();
     let running = pruning != Pruning::Only && !selection.commands.is_empty();
+    let recorded = running.then(|| load_timings(&root)).transpose()?.unwrap_or_default();
+    let mut layout = Dispatch::with_timings(&units, &selection.commands, recorded);
+    layout.label = selection.label();
     let capacity = running.then(worker_settings).transpose()?;
     let directory = cache.join(selection.record_directory());
     if pruning != Pruning::Skip && selection.subset.is_none() {
@@ -318,7 +323,7 @@ pub(crate) fn hourly_with(
     mut execute: impl FnMut(&std::path::Path, &str, Instant) -> Result<Output, String>,
 ) -> Result<(Record, PathBuf), String> {
     hourly_run(root, cache, 1, 1, |root, units, commands, start, _| {
-        let recorded = timings::Timings::parse(timings::RECORDED, || {}).unwrap();
+        let recorded = timings::Timings::checkout();
         for command in commands {
             command.start_offset_seconds = start.elapsed().as_secs_f64();
             let unit = unit_for(units, command);
@@ -933,10 +938,9 @@ fn prepare_admitted(
 mod replay;
 pub(crate) mod timings;
 
+#[cfg(test)]
 fn jobs_for(units: &Units, commands: &[Command]) -> Vec<schedule::Job> {
-    let recorded =
-        timings::Timings::parse(timings::RECORDED, || {}).expect("recorded scheduling timings");
-    jobs_with_timings(units, commands, &recorded)
+    jobs_with_timings(units, commands, &timings::Timings::checkout())
 }
 
 fn jobs_with_timings(
@@ -1050,9 +1054,12 @@ struct Dispatch {
 }
 
 impl Dispatch {
+    #[cfg(test)]
     fn new(units: &Units, commands: &[Command]) -> Self {
-        let recorded =
-            timings::Timings::parse(timings::RECORDED, || {}).expect("recorded scheduling timings");
+        Self::with_timings(units, commands, Timings::checkout())
+    }
+
+    fn with_timings(units: &Units, commands: &[Command], recorded: timings::Timings) -> Self {
         let jobs = jobs_with_timings(units, commands, &recorded);
         let limits = commands
             .iter()

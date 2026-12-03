@@ -217,8 +217,12 @@ pub(crate) fn for_gate(
                 report.declare(units, &inputs, Some(cache))?;
                 let command = format!("scripts/gate --base {}", change.0);
                 use crate::hourly::{apple_trace, timings};
-                for refusal in
-                    timings::refusals(units, &inputs, changed, || previous(timings::FILE), &work)?
+                let previous_timings = || {
+                    timings::RECORD_PATHS
+                        .in_revision(root, change.0, false, &work, deadline)
+                        .map(|(_, text)| text)
+                };
+                for refusal in timings::refusals(units, &inputs, changed, previous_timings, &work)?
                 {
                     report.finding(refusal.file, 1, "hourly-timing", &command);
                     let finding = report.findings.last_mut().unwrap();

@@ -415,7 +415,9 @@ fn early_private_target_cannot_be_overridden_by_nested_cargo() {
 
 #[test]
 fn recorded_replay_fixture_contains_only_row_names_and_durations() {
-    let rows: Vec<serde_json::Value> = include_str!("recorded.jsonl")
+    let rows: Vec<serde_json::Value> = super::timings::RECORD_PATHS
+        .checkout()
+        .1
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
