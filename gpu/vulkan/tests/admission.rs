@@ -2,8 +2,8 @@
 //! Vulkan executor's bars: each frame is held by the cycles its thread was counted for, both
 //! executors held to the most capable core, and its cold launch may take as long as the
 //! reference's, each read from just before the executor is asked for its device. Each test
-//! states its record's findings whole: the A069P's record holds findings, and the Pixel 5's
-//! meets every bar and is held to no findings at all.
+//! states its record's findings whole: each phone's record meets every bar and is held to no
+//! findings at all.
 #[path = "support/frame_bar_tests.rs"]
 mod frame_bar_tests;
 #[path = "../../measurements/admission.rs"]
@@ -16,7 +16,8 @@ mod processor;
 #[path = "support/processor_tests.rs"]
 mod processor_tests;
 
-/// The Adreno 722 phone's third reading (Vulkan 1.3, the core profile).
+/// The Adreno 722 phone's fourth reading (Vulkan 1.3, the core profile): the rows of one
+/// sitting's output, whole.
 const RECORD: &str = include_str!("../admission.tsv");
 /// The Pixel 5's third reading (Adreno 620, Vulkan 1.1, the legacy profile): the rows of one
 /// sitting's output, whole.
@@ -102,60 +103,90 @@ fn held_to_the_cache(record: &str) -> Result<Vec<[u32; 2]>, String> {
     Ok(said)
 }
 
-/// The frame bar's findings in a record taken before the reading held its thread or counted
-/// its cycles: each workload of each process unread, for want of a held set.
-fn uncounted(of: &str) -> [String; 2] {
-    ["2,000-draw frame", "steady frame"]
-        .map(|frame| format!("{of}: {frame} unread: the record holds no held set"))
-}
-
-/// The steady frame's elapsed time and the warm launch are met in every process. The frame
-/// bar is unread, on both workloads in every process: the record was taken before the
-/// reading held its thread to a core or counted its cycles, and what its processor times
-/// were found to be under a bar of time is not carried over. They are readings: the median
-/// of each process's paired ratios on the 2,000-draw frame is 0.813 to 0.816 and the
-/// largest of them 1.195 to 1.262. The cold launch is unread: the record's launches were
-/// read on the submission and none from before its device, so the bar finds each process
-/// and the medians unread, and the submissions are readings, longer than the reference's in
-/// the first process and no longer in the others and by the medians. Every warm launch is
-/// held to the cache: the driver reported all 24 of its pipelines as served from the cache
-/// whole, and none as served in every stage.
+/// Every bar is met in every process, and the cold launch by the medians too, so the record
+/// is held to no findings. Each frame is met by its thread's counted cycles with both
+/// executors held to core 7, the most capable of three clusters: the 2,000-draw frame at
+/// 0.662 to 0.671 of the reference's and the steady frame at 0.448 to 0.508. The free set's
+/// processor time on the 2,000-draw frame, a reading, is under the reference's by the median
+/// of each process's paired ratios, 0.755 to 0.803, and over it in the largest pair of the
+/// first and the third process. The cold launch is met on the whole in each process; its
+/// submission, a reading, is no longer than the reference's in the first process and longer
+/// in the others and by the medians. Every warm launch is held to the cache: the driver
+/// reported all 24 of its pipelines as served from the cache whole, and none as served in
+/// every stage. The rows of what the processor was doing agree with each other and with the
+/// frame rows, in each of the 24 sets of 24 blocks. Every profile the sitting printed has
+/// both robustness2 and maintenance5.
 #[test]
-fn the_adreno_722_record_meets_the_bars_it_reads_and_is_unread_on_its_frames_and_its_cold_launch() {
-    let found = findings(RECORD);
-    let processes = ["process 1", "process 2", "process 3"];
-    let mut expected: Vec<String> = processes
-        .iter()
-        .flat_map(|of| uncounted(of).into_iter().chain([unread(of)]))
-        .collect();
-    expected.push(unread("medians"));
-    assert_eq!(found, expected);
-    assert_eq!(
-        judge::vulkan(RECORD).frames,
-        processes.map(uncounted).concat()
-    );
-    let read = judge::vulkan(RECORD).readings;
+fn the_adreno_722_record_meets_every_bar_in_every_process() {
+    let judged = judge::vulkan(RECORD);
+    assert_eq!(judged.findings, [""; 0]);
     let expected = [
-        "process 1: cold pipelines (ms) 84.84880 against the reference's 73.17005, longer: a reading, held to no bar",
-        "process 2: cold pipelines (ms) 69.72990 against the reference's 70.73005, no longer: a reading, held to no bar",
-        "process 3: cold pipelines (ms) 65.73969 against the reference's 71.67234, no longer: a reading, held to no bar",
-        "medians: cold pipelines (ms) 69.72990 against the reference's 71.67234, no longer: a reading, held to no bar",
+        "process 1: 2,000-draw frame met: 0.67111 of the reference's cycles, 93214761.5 against 138897021.5 a block of 100 frames, held to core 7",
+        "process 1: steady frame met: 0.50816 of the reference's cycles, 16064602 against 31612999 a block of 100 frames, held to core 7",
+        "process 2: 2,000-draw frame met: 0.66197 of the reference's cycles, 93416828 against 141118838.5 a block of 100 frames, held to core 7",
+        "process 2: steady frame met: 0.46032 of the reference's cycles, 16395070 against 35616718 a block of 100 frames, held to core 7",
+        "process 3: 2,000-draw frame met: 0.66279 of the reference's cycles, 91371235.5 against 137858144.5 a block of 100 frames, held to core 7",
+        "process 3: steady frame met: 0.44817 of the reference's cycles, 14127731.5 against 31523404 a block of 100 frames, held to core 7",
+    ];
+    assert_eq!(judged.frames, expected);
+    let read = judged.readings;
+    let expected = [
+        "process 1: cold pipelines (ms) 58.89161 against the reference's 77.17245, no longer: a reading, held to no bar",
+        "process 2: cold pipelines (ms) 101.46109 against the reference's 98.72630, longer: a reading, held to no bar",
+        "process 3: cold pipelines (ms) 121.35891 against the reference's 86.87719, longer: a reading, held to no bar",
+        "medians: cold pipelines (ms) 101.46109 against the reference's 86.87719, longer: a reading, held to no bar",
     ];
     assert_eq!(read, expected);
+    // Its submission held to half the reference's, as every other executor's is, misses in
+    // each process, and its 2,000-draw frame's processor time held to 85 % of the reference's
+    // in none: that judge is not this record's.
+    let halved = judge::findings(RECORD);
+    let expected = [
+        "process 1: cold pipelines (ms) 58.89161 exceeds 38.58622",
+        "process 2: cold pipelines (ms) 101.46109 exceeds 49.36315",
+        "process 3: cold pipelines (ms) 121.35891 exceeds 43.43859",
+    ];
+    assert_eq!(halved, expected);
     assert_eq!(
         paired(RECORD),
-        [[0.81492, 1.22745], [0.81322, 1.19503], [0.81634, 1.26175]]
+        [[0.80298, 1.73329], [0.75464, 0.83316], [0.77952, 1.08107]]
     );
     assert_eq!(held_to_the_cache(RECORD), Ok(vec![[0, 0]; 3]));
+    let sets = processor::checked(RECORD, 100).unwrap();
+    assert_eq!(sets.len(), 24);
+    assert!(sets.iter().all(|set| set.blocks.len() == 24));
     let readme = include_str!("../README.md");
-    assert!(readme.contains(&format!("`{}`", found[0])));
-    assert!(readme.contains(&format!("`{}`", found[2])));
-    assert!(readme.contains(&format!("`{}`", read[0])));
+    assert!(readme.contains(&format!("`{}`", judged.frames[0])));
+    assert!(readme.contains(&format!("`{}`", read[1])));
     assert!(
-        readme.contains("0.81492, 0.81322 and 0.81634")
-            && readme.contains("1.22745, 1.19503 and 1.26175")
+        readme.contains("0.80298, 0.75464 and 0.77952")
+            && readme.contains("1.73329, 0.83316 and 1.08107")
     );
-    eprintln!("{}\n{}", found.join("\n"), read.join("\n"));
+    let profiles = RECORD.lines().filter(|row| row.contains(" Profile { "));
+    let granted = profiles
+        .filter(|row| row.contains("maintenance5: true, robustness2: true"))
+        .count();
+    assert_eq!(granted, RECORD.matches(" Profile { ").count());
+    assert_eq!(granted, 12);
+    eprintln!("{}\n{}", judged.frames.join("\n"), read.join("\n"));
+}
+
+/// The record as the sitting printed it meets every bar; a part of it does not. Without the
+/// third process's completion row both of that process's frames are unread, and the record
+/// is not met by its other two. With the whole taken from the reference's first launch the
+/// cold launch is unread there and by the medians.
+#[test]
+fn seeded_parts_of_the_adreno_722_record_are_unread_and_not_met() {
+    let stopped = RECORD.replacen("# complete\t3\n", "", 1);
+    assert_ne!(stopped, RECORD);
+    let why = "unread: its process printed no completion row, which ends the rows of a process that finished";
+    let expected =
+        ["2,000-draw frame", "steady frame"].map(|frame| format!("process 3: {frame} {why}"));
+    assert_eq!(findings(&stopped), expected);
+    let whole = "\t77.172448\t252.560365\t175.386302\n";
+    let narrow = RECORD.replacen(whole, "\t77.172448\n", 1);
+    assert_ne!(narrow, RECORD);
+    assert_eq!(findings(&narrow), [unread("process 1"), unread("medians")]);
 }
 
 /// Every bar is met in every process, and the cold launch by the medians too, so the record
@@ -388,17 +419,18 @@ fn the_bar_table_is_the_judge_s_findings() {
     );
 }
 
-/// A table of other readings is not the records'. A cold submission moved over the
-/// reference's is no finding, since no bar holds it: the judge's reading says it is longer,
-/// and the table's cold cell prints it. Its warm launch's bar, half that cold submission,
-/// moves with it, and no other row does.
+/// A table of other readings is not the records'. A cold submission moved under the
+/// reference's is no finding, since no bar holds it: the judge's reading says it is no
+/// longer, and the table's cold cell prints it. Its warm launch's bar, half that cold
+/// submission, moves with it, and no other row does.
 #[test]
 fn seeded_changed_cold_submission_is_refused_as_the_bar_table() {
-    let changed = RECORD.replacen("\t69.729896\n", "\t70.730062\n", 1);
+    let changed = RECORD.replacen("\t101.461094\t", "\t98.726292\t", 1);
+    assert_ne!(changed, RECORD);
     assert_eq!(findings(&changed), findings(RECORD));
     assert_eq!(
         judge::vulkan(&changed).readings[1],
-        "process 2: cold pipelines (ms) 70.73006 against the reference's 70.73005, longer: a reading, held to no bar"
+        "process 2: cold pipelines (ms) 98.72629 against the reference's 98.72630, no longer: a reading, held to no bar"
     );
     let (table, held) = (bar_table([&changed, PIXEL_5]), bar_table([RECORD, PIXEL_5]));
     assert!(!include_str!("../README.md").contains(&table));
@@ -408,26 +440,26 @@ fn seeded_changed_cold_submission_is_refused_as_the_bar_table() {
         panic!("{differing:?}")
     };
     assert!(
-        warm.starts_with("| Warm launch") && warm.contains(" ms against 42.42440, 35.36503 and ")
+        warm.starts_with("| Warm launch") && warm.contains(" ms against 29.44581, 49.36315 and ")
     );
     let cell = |second: &str| {
         format!(
-            "| unread on this clock; the submission, which no bar holds, read 84.84880, {second} and 65.73969 ms against the reference's 73.17005, "
+            " by the medians; the submission, which no bar holds, read 58.89161, {second} and 121.35891 ms against the reference's 77.17245, "
         )
     };
-    assert!(was.contains(&cell("69.72990")), "{was}");
-    assert!(row.contains(&cell("70.73006")), "{row}");
+    assert!(was.contains(&cell("101.46109")), "{was}");
+    assert!(row.contains(&cell("98.72629")), "{row}");
 }
 
-/// A record with two times more on each launch row, as the reading now prints them: the
-/// milliseconds `whole` gives its process and launch from just before the device, of which
-/// 100 are the device's creation.
+/// The record with other times on each launch row: the milliseconds `whole` gives its
+/// process and launch from just before the device, of which 50 are the device's creation.
 fn widened(record: &str, whole: impl Fn(usize, &str) -> f64) -> String {
     let rows = record.lines().map(|line| {
         let fields: Vec<&str> = line.split('\t').collect();
         match fields[..] {
-            ["launch", process, mode, ..] => {
-                format!("{line}\t{}\t100\n", whole(process.parse().unwrap(), mode))
+            ["launch", process, mode, before, after, submission, _, _] => {
+                let whole = whole(process.parse().unwrap(), mode);
+                format!("launch\t{process}\t{mode}\t{before}\t{after}\t{submission}\t{whole}\t50\n")
             }
             _ => format!("{line}\n"),
         }
@@ -435,11 +467,12 @@ fn widened(record: &str, whole: impl Fn(usize, &str) -> f64) -> String {
     rows.collect()
 }
 
-/// Once a record's launch rows hold the whole, its cold cell is the judge's verdict on the
-/// whole, with the submission beside it as a reading. The seeds give the A069P's rows wholes
-/// they do not hold. A first process whose submission is longer than the reference's and
-/// whose whole is not is met. A second process whose submission is no longer and whose whole
-/// is longer is missed, there alone; with the third it is missed by the medians too.
+/// A record's cold cell is the judge's verdict on the whole, with the submission beside it
+/// as a reading. The seeds give the A069P's rows other wholes than they hold. A second and
+/// a third process whose submissions are longer than the reference's and whose wholes are
+/// not are met. A first process whose submission is no longer and whose whole is longer is
+/// missed, there alone. The second and the third missed leave the medians met, and with the
+/// second's whole over the reference's median the cold launch is missed by the medians too.
 #[test]
 fn seeded_wholes_are_judged_in_the_bar_table_with_the_submissions_beside_them() {
     let reference = [232., 228., 236.];
@@ -449,6 +482,7 @@ fn seeded_wholes_are_judged_in_the_bar_table_with_the_submissions_beside_them() 
             "wgpu" => reference[process - 1],
             _ => 120.,
         });
+        assert_ne!(record, RECORD);
         assert_eq!(held_to_the_cache(&record), Ok(vec![[0, 0]; 3]));
         let table = bar_table([&record, PIXEL_5]);
         let (held, mut differing) = (bar_table([RECORD, PIXEL_5]), vec![]);
@@ -460,12 +494,9 @@ fn seeded_wholes_are_judged_in_the_bar_table_with_the_submissions_beside_them() 
         let [cold] = &differing[..] else {
             panic!("{differing:?}")
         };
-        // The record's frames are unread, with or without a whole on its launch rows.
-        let found = findings(&record).into_iter();
-        let found: Vec<_> = found.filter(|f| !f.contains(" frame unread: ")).collect();
-        (found, cold.clone())
+        (findings(&record), cold.clone())
     };
-    let beside = "; the submission, which no bar holds, read 84.84880, 69.72990 and 65.73969 ms against the reference's 73.17005, 70.73005 and 71.67234 | met in each process, and met by the medians: ";
+    let beside = "; the submission, which no bar holds, read 58.89161, 101.46109 and 121.35891 ms against the reference's 77.17245, 98.72630 and 86.87719 | met in each process, and met by the medians: ";
     let against = " ms against 232.00000, 228.00000 and 236.00000, and ";
     let (found, cold) = with([190., 186., 200.]);
     assert_eq!(found, [""; 0]);
@@ -474,13 +505,13 @@ fn seeded_wholes_are_judged_in_the_bar_table_with_the_submissions_beside_them() 
     );
     assert!(cold.contains(&met), "{cold}");
 
-    let (found, cold) = with([190., 228.5, 200.]);
+    let (found, cold) = with([232.5, 186., 200.]);
     let miss = |of: &str, ms: &str, limit: &str| {
         format!("{of}: cold launch from before its device (ms) {ms} exceeds {limit}")
     };
-    assert_eq!(found, [miss("process 2", "228.50000", "228.00000")]);
+    assert_eq!(found, [miss("process 1", "232.50000", "232.00000")]);
     let missed = format!(
-        "| met in two processes of three and missed in the second, and met by the medians: 190.00000, 228.50000 and 200.00000{against}200.00000 against 232.00000 by the medians{beside}"
+        "| met in two processes of three and missed in the first, and met by the medians: 232.50000, 186.00000 and 200.00000{against}200.00000 against 232.00000 by the medians{beside}"
     );
     assert!(cold.contains(&missed), "{cold}");
 
