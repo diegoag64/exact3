@@ -371,9 +371,12 @@ fn nine_rows_derive_none_and_the_seed_is_refused() {
 /// 1,024 instructions and build at most 512 term nodes (it is refused at the first past 256,
 /// and one step copies at most a term already counted) holding at most 8,192 bytes of text
 /// (refused at the first past 4,096, a step copying at most a literal of 4,096 or a term
-/// already counted); at most [`LAUNCH_ROWS`] rows are built.
+/// already counted), beside the text of the headers of the source it alone asks, charged
+/// once; at most [`LAUNCH_ROWS`] rows are built.
 fn bound(plan: &Plan) -> [u32; 8] {
     let headers = plan.fetches.iter().map(|f| f.headers.len).sum();
+    let parts = (plan.fetches.iter()).flat_map(|f| plan.fetch_parts(f.headers));
+    let text: usize = parts.map(|(n, v)| n.len() + v.len()).sum();
     let (r, f) = (plan.resources.len() as u32, plan.fetches.len() as u32);
     let rows = r.min(LAUNCH_ROWS as u32);
     [
@@ -384,7 +387,7 @@ fn bound(plan: &Plan) -> [u32; 8] {
         headers,
         plan.theme.len() as u32,
         rows,
-        8192 * r,
+        8192 * r + text as u32,
     ]
 }
 
@@ -815,9 +818,12 @@ fn every_term_node_is_charged_where_it_is_made() {
 thread_local! {
     /// The term nodes boxed on this thread: allocations of a [`Launch`]'s layout.
     static BOXED: Cell<u32> = const { Cell::new(0) };
+    /// The bytes allocated on this thread and not yet freed, and the most at once since
+    /// [`held`] began.
+    static LIVE: Cell<[usize; 2]> = const { Cell::new([0, 0]) };
 }
 
-/// The system allocator, counting each term node it boxes.
+/// The system allocator, counting each term node it boxes and the bytes it holds.
 struct Counting;
 
 unsafe impl GlobalAlloc for Counting {
@@ -825,10 +831,18 @@ unsafe impl GlobalAlloc for Counting {
         if layout == Layout::new::<Launch>() {
             let _ = BOXED.try_with(|n| n.set(n.get() + 1));
         }
+        let _ = LIVE.try_with(|l| {
+            let [live, peak] = l.get();
+            l.set([live + layout.size(), peak.max(live + layout.size())]);
+        });
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
+        let _ = LIVE.try_with(|l| {
+            let [live, peak] = l.get();
+            l.set([live.saturating_sub(layout.size()), peak]);
+        });
         unsafe { System.dealloc(at, layout) }
     }
 }
@@ -842,6 +856,20 @@ fn constructed(derive: impl Fn(&Plan) -> Set, plan: &Plan) -> (u32, u32) {
     let before = BOXED.with(Cell::get);
     let set = derive(plan);
     (BOXED.with(Cell::get) - before + 1, set.visits[2])
+}
+
+/// The most bytes `derive` holds at once on `plan`, and the bytes the set it returns keeps,
+/// each beyond what was held before.
+fn held(derive: impl Fn(&Plan) -> Set, plan: &Plan) -> [usize; 2] {
+    let before = LIVE.with(|l| {
+        let [live, _] = l.get();
+        l.set([live, live]);
+        live
+    });
+    let set = derive(plan);
+    let [live, peak] = LIVE.with(Cell::get);
+    drop(set);
+    [peak - before, live - before]
 }
 
 /// A resource refused for its argument builds its gate's nodes once, each charged: at a
@@ -901,8 +929,8 @@ fn one_literal(n: usize, len: usize) -> Plan {
     b.finish().unwrap()
 }
 
-/// The check: the terms `set` keeps, its rows' and its refusals', hold at most 4,096 bytes
-/// of text a resource.
+/// The check: the terms `set` keeps, its rows' and its refusals', and its rows' headers hold
+/// at most 4,096 bytes of text a resource, beside the `Accept` a row without one is given.
 fn within_text(set: &Set) -> Result<(), usize> {
     fn text(t: &Launch) -> usize {
         match t {
@@ -916,11 +944,14 @@ fn within_text(set: &Set) -> Result<(), usize> {
     }
     let rows =
         (set.rows.iter()).flat_map(|r| [&r.gate].into_iter().chain(r.args.iter().map(|a| &a.1)));
+    let headers = (set.rows.iter()).flat_map(|r| r.headers.iter().map(|(n, v)| n.len() + v.len()));
     let kept: usize = rows
         .chain(set.refused.iter().flat_map(|r| &r.2))
         .map(text)
+        .chain(headers)
         .sum();
-    match kept <= 4096 * (set.rows.len() + set.refused.len()) {
+    let accept = "Acceptapplication/json".len();
+    match kept <= 4096 * (set.rows.len() + set.refused.len()) + accept * set.rows.len() {
         true => Ok(()),
         false => Err(kept),
     }
@@ -946,8 +977,8 @@ fn a_literal_too_long_to_read_at_launch_is_not_kept() {
         a.str(long);
     }));
     assert_eq!(kept(&set), [("r", LONG, Some(&literal(Value::Bool(true))))]);
-    // A query parameter's name is charged as a literal, as the query, as the branch's copy of
-    // the local holding it and as that local's read: `4 * len` and "item" and "y".
+    // A query parameter's name is charged as the literal the query takes and as the branch's
+    // copy of the local holding it, whose one read keeps it: `2 * len` and "item" and "y".
     let copied = |len| {
         asked(move |a, b, nav| {
             let (q, item, y) = (b.str(&"q".repeat(len)), b.str("item"), b.str("y"));
@@ -968,9 +999,9 @@ fn a_literal_too_long_to_read_at_launch_is_not_kept() {
             a.place(no).str(y).place(end).drop_local();
         })
     };
-    let set = Set::derive(&copied(1022));
-    assert_eq!((set.rows.len(), set.visits[7]), (1, 4 * 1022 + 5));
-    let set = Set::derive(&copied(1023));
+    let set = Set::derive(&copied(2045));
+    assert_eq!((set.rows.len(), set.visits[7]), (1, 2 * 2045 + 5));
+    let set = Set::derive(&copied(2046));
     assert_eq!(kept(&set), [("r", LONG, Some(&literal(Value::Bool(true))))]);
     let shared = "another resource asks its source";
     for (len, gate) in [(64, Some(3)), (65_536, None)] {
@@ -1107,4 +1138,171 @@ fn a_query_read_otherwise_and_a_branch_of_two_kinds_derive_no_row() {
         set.rows.push(row);
         assert!(holds(&set, &[], &[("r", why)]).is_err());
     }
+}
+
+/// `top(nav)`'s query parameter named by `len` bytes, read in an argument, or compared with
+/// `""` in a gate when `gate`.
+fn queried(len: usize, gate: bool) -> impl FnOnce(&mut Asm, &mut PlanBuilder, SlotsId) {
+    move |a, b, nav| {
+        let (q, empty) = (b.str(&"q".repeat(len)), b.str(""));
+        a.load_slot(nav)
+            .call(Stdlib::Top)
+            .str(q)
+            .call(Stdlib::SearchParam);
+        if gate {
+            a.str(empty).simple(Opcode::Eq);
+        }
+    }
+}
+
+/// A literal of `len` bytes through `fn id(x) = x`, as the compiler expands it: the argument
+/// bound as a local, read, and dropped.
+fn identity(len: usize) -> impl FnOnce(&mut Asm, &mut PlanBuilder, SlotsId) {
+    move |a, b, _| {
+        let long = b.str(&"y".repeat(len));
+        a.str(long).bind_local().load_local(0).drop_local();
+    }
+}
+
+/// A term's text is charged by what the kept term holds: a query parameter's name once, not
+/// again as the query it becomes, and a literal through a function that returns it once, not
+/// again as the local's read. 4,096 bytes of either is a row, and a gate comparing the query
+/// with `""` is kept by a `PATCH`; 4,097 is not. The seed is the set a derivation charging
+/// each twice holds at 2,049: the one this derivation holds at 4,097.
+#[test]
+fn a_term_is_charged_the_text_it_holds() {
+    let refused = [("r", LONG, Some(&literal(Value::Bool(true))))];
+    for len in [2049, 4096, 4097] {
+        for plan in [asked(queried(len, false)), asked(identity(len))] {
+            let set = Set::derive(&plan);
+            match len {
+                4097 => assert_eq!(kept(&set), refused, "{len}"),
+                _ => holds(&set, &["r"], &[]).unwrap(),
+            }
+        }
+        let set = Set::derive(&gated_by("PATCH", queried(len, true)));
+        let gate = kept(&set)[0].2.map(size);
+        assert_eq!(gate, (len < 4097).then_some(3), "{len}");
+    }
+    let seed = Set::derive(&asked(queried(4097, false)));
+    assert!(holds(&seed, &["r"], &[]).is_err(), "the seed");
+}
+
+/// `n` headers `X-<i>` sharing one interned value of `len` bytes, on the source the one
+/// ungated root resource asks.
+fn headed(n: usize, len: usize) -> Plan {
+    let mut b = PlanBuilder::new(0, 1);
+    let string = b.primitive(TypeKind::String);
+    let source = b.source("s", &[], string);
+    let (value, names) = ("v".repeat(len), (0..n).map(|i| format!("X-{i}")));
+    let names: Vec<_> = names.collect();
+    let headers: Vec<_> = (names.iter())
+        .map(|k| (k.as_str(), value.as_str()))
+        .collect();
+    let origin = "https://x.example";
+    b.fetch(source, "GET", origin, origin, &[], &headers, "", "", "");
+    b.resource("r", "s", &[], string, None);
+    b.finish().unwrap()
+}
+
+/// A row copies its source's headers, so their names and values are text of the row: one
+/// header of 4,096 bytes in all is a row, one more byte is refused by name, and the set keeps
+/// at most 4,096 bytes of text a resource however many headers share one value. The table
+/// is the plan's bytes against the bytes the set keeps. The seed is the row that keeps 128
+/// headers of 4 KiB.
+#[test]
+fn a_sources_headers_are_text_of_its_row() {
+    for (n, len) in [1, 16, 128]
+        .into_iter()
+        .flat_map(|n| [64, 1024, 4096].map(|l| (n, l)))
+    {
+        let plan = headed(n, len);
+        let [peak, kept] = held(Set::derive, &plan);
+        let set = Set::derive(&plan);
+        println!(
+            "LAUNCH_SET_HEADERS=headers:{n}, value:{len}, plan:{}, kept:{kept}, peak:{peak}, rows:{}",
+            plan.encode().len(),
+            set.rows.len()
+        );
+        assert_eq!(within_text(&set), Ok(()), "{n} {len}");
+    }
+    holds(&Set::derive(&headed(1, 4093)), &["r"], &[]).unwrap();
+    let set = Set::derive(&headed(1, 4094));
+    assert_eq!(kept(&set), [("r", LONG, Some(&literal(Value::Bool(true))))]);
+    let mut seed = Set::derive(&headed(1, 64));
+    seed.rows[0].headers = (0..128)
+        .map(|i| (format!("X-{i}"), "v".repeat(4096)))
+        .collect();
+    assert!(within_text(&seed).is_err(), "the seed");
+}
+
+/// A literal past 4,096 bytes is refused before it is copied: the most deriving holds at once
+/// is the same at 4,097 bytes and at 64 KiB, and under 4,097, in a gate, an argument, a query
+/// parameter's name and a function's argument. The seed copies the literal first.
+#[test]
+fn an_over_long_literal_is_refused_before_it_is_copied() {
+    let plans: [fn(usize) -> Plan; 4] = [
+        |len| gated(named(len)),
+        |len| asked(identity(len)),
+        |len| asked(queried(len, false)),
+        |len| {
+            asked(move |a, b, _| {
+                a.str(b.str(&"z".repeat(len)));
+            })
+        },
+    ];
+    for plan in plans {
+        let [peak, _] = held(Set::derive, &plan(4097));
+        assert!(peak < 4097, "{peak}");
+        assert_eq!(held(Set::derive, &plan(65_536))[0], peak);
+    }
+    let first = |plan: &Plan| {
+        let copy = Value::str(&"x".repeat(4097));
+        let set = Set::derive(plan);
+        drop(copy);
+        set
+    };
+    assert!(held(first, &gated(named(4097)))[0] >= 4097, "the seed");
+}
+
+/// Two root `GET`s: `pair` asked with 3,000 and 2,000 bytes of literal, `plain` with none.
+fn paired(lens: [usize; 2]) -> Plan {
+    let mut b = PlanBuilder::new(0, 1);
+    let string = b.primitive(TypeKind::String);
+    let origin = "https://x.example";
+    let pair = b.source("pair", &[string, string], string);
+    b.fetch(
+        pair,
+        "GET",
+        "https://x.example/{a}/{b}",
+        origin,
+        &["a", "b"],
+        &[],
+        "",
+        "",
+        "",
+    );
+    let plain = b.source("plain", &[], string);
+    b.fetch(plain, "GET", origin, origin, &[], &[], "", "", "");
+    let args = lens.map(|len| {
+        let mut a = Asm::new();
+        a.str(b.str(&"p".repeat(len)));
+        b.code(a)
+    });
+    b.resource("pair", "pair", &args, string, None);
+    b.resource("plain", "plain", &[], string, None);
+    b.finish().unwrap()
+}
+
+/// Each resource has its own 4,096 bytes: `pair`'s 5,000 are refused though the set's two
+/// resources hold 5,000 in all. The seed is the set an allowance pooled across the set holds.
+#[test]
+fn each_resource_has_its_own_allowance_of_text() {
+    let set = Set::derive(&paired([3000, 2000]));
+    holds(&set, &["plain"], &[("pair", LONG)]).unwrap();
+    let seed = Set::derive(&paired([2048, 2048]));
+    assert!(
+        holds(&seed, &["plain"], &[("pair", LONG)]).is_err(),
+        "the seed"
+    );
 }
