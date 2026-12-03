@@ -51,10 +51,10 @@ pub struct Observation {
     /// What pressing and typing into each node does on a fresh boot, by normalised node;
     /// probed once, at boot.
     pub handlers: BTreeMap<(u32, &'static str), String>,
-    /// Where each node of the scene comes from in the plan, by normalised node, as this
-    /// host's engine stated it at the revision the scene holds; none for a node it did
-    /// not place there.
-    pub places: BTreeMap<u32, Option<Place>>,
+    /// Where each node of the scene comes from in the plan, by normalised node: every
+    /// place this host's engine stated for it at the revision the scene holds, in the
+    /// order stated; none for a node it did not place there.
+    pub places: BTreeMap<u32, Vec<Place>>,
     /// What each node the engine did not place is, by normalised node: a windowed list's
     /// row holder or gap, or none of them.
     pub unplaced: BTreeMap<u32, Option<Unplaced>>,
@@ -379,22 +379,32 @@ pub fn classify(core: &Observation, interim: &Observation) -> Difference {
     // not any row tells the two nodes apart. A node neither engine places stands by its
     // parent's child list alone, which is allowed of a node from no site and of no
     // other: it is a windowed list's row holder or gap in both scenes, the same one.
-    let stated = |place: Option<&Place>| place.map_or("none".into(), Place::to_string);
-    // The names each scene holds at each place.
+    let stated = |places: &[Place]| match places {
+        [] => "none".to_owned(),
+        places => places
+            .iter()
+            .map(Place::to_string)
+            .collect::<Vec<_>>()
+            .join(" and "),
+    };
+    // The names each scene holds at each place, a name once however often it is stated
+    // there.
     let at = |o: &'_ Observation| {
         let mut named: BTreeMap<Place, Vec<u32>> = BTreeMap::new();
-        for (node, place) in &o.places {
-            if let Some(place) = place {
-                named.entry(place.clone()).or_default().push(*node);
+        for (node, places) in &o.places {
+            for place in places {
+                let nodes = named.entry(place.clone()).or_default();
+                if !nodes.contains(node) {
+                    nodes.push(*node);
+                }
             }
         }
         named
     };
     let (named, beside) = (at(core), at(interim));
     for node in keys(&core.places, &interim.places) {
-        let place = |o: &'_ Observation| o.places.get(node).cloned().flatten();
-        match (place(core), place(interim)) {
-            (None, None) => {
+        match (claims(core, *node), claims(interim, *node)) {
+            ([], []) => {
                 let is = |o: &'_ Observation| o.unplaced.get(node).cloned().flatten();
                 let named = |is: Option<&Unplaced>| {
                     is.map_or(
@@ -414,16 +424,20 @@ pub fn classify(core: &Observation, interim: &Observation) -> Difference {
                     }
                 }
             }
-            // Counted where the place names this node alone in each scene: a pair whose
-            // place two nodes of a scene share is a difference below, and counted in none.
-            (Some(a), b) if b.as_ref() == Some(&a) => {
-                if [&named, &beside].iter().all(|at| at[&a].len() == 1) {
+            // One place, stated once by each engine. Counted where the place names this
+            // node alone in each scene: a pair whose place two nodes of a scene share is a
+            // difference below, and counted in none.
+            ([a], [b]) if a == b => {
+                if [&named, &beside].iter().all(|at| at[a].len() == 1) {
                     d.placed[0] += 1;
                     d.placed[3] += usize::from(a.keys.iter().any(|k| repeats(k)));
                 }
             }
+            // Any other answer differs: unlike places, a node one engine alone places, and
+            // a node an engine states at two places or twice at one, whichever it stated
+            // first and whatever the other engine states.
             (a, b) => {
-                let (a, b) = (stated(a.as_ref()), stated(b.as_ref()));
+                let (a, b) = (stated(a), stated(b));
                 let detail = format!("place of node {node}: core {a}, interim {b}");
                 d.note(Kind::Other, detail);
             }
@@ -439,7 +453,10 @@ pub fn classify(core: &Observation, interim: &Observation) -> Difference {
     }
     // The node the reference selects, under the core's name for the node of its place.
     let corresponding = |node: u32| {
-        let place = interim.places.get(&node).and_then(Option::as_ref);
+        let place = match claims(interim, node) {
+            [place] => Some(place),
+            _ => None,
+        };
         match place.and_then(|place| named.get(place)) {
             Some(nodes) if nodes.len() == 1 => nodes[0],
             _ => node,
@@ -478,6 +495,12 @@ pub fn classify(core: &Observation, interim: &Observation) -> Difference {
         );
     }
     d
+}
+
+/// Every place a host's engine stated for a node of its scene; none for a node the scene
+/// does not hold.
+fn claims(o: &Observation, node: u32) -> &[Place] {
+    o.places.get(&node).map_or(&[], Vec::as_slice)
 }
 
 /// The keys of either map, each once.

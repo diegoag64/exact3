@@ -2,7 +2,7 @@
 # expect: the two differ by their places and by nothing a scene holds: node children
 --- a/engine/core-engine/tests/comparison/classify.rs
 +++ b/engine/core-engine/tests/comparison/classify.rs
-@@ -432,7 +432,8 @@
+@@ -446,7 +446,8 @@ pub fn classify(core: &Observation, interim: &Observation) -> Difference {
      // A place is one live node of each scene: two nodes of a scene at one place could be
      // exchanged with every name still at its place.
      for (engine, places) in [("core", &named), ("interim", &beside)] {
@@ -14,7 +14,7 @@
          }
 --- a/engine/core-engine/tests/comparison/scene.rs
 +++ b/engine/core-engine/tests/comparison/scene.rs
-@@ -63,10 +63,8 @@
+@@ -101,10 +101,8 @@ impl std::fmt::Display for Place {
  /// and, from the key's second occurrence in the list, which repeat of it the row is,
  /// numbered from one (`d1:n:17`).
  pub fn row(key: &exact_plan::Value, repeat: u32) -> String {
@@ -27,7 +27,7 @@
  }
  
  /// Whether a row's identity is a later occurrence of a key its list repeats.
-@@ -119,7 +117,9 @@
+@@ -157,7 +155,9 @@ pub fn row_keys(address: &str) -> Option<Vec<String>> {
          };
          let number = key.strip_prefix("n:").and_then(|n| n.parse::<f64>().ok());
          let key = number.map_or_else(|| key.to_owned(), |n| format!("n:{n}"));

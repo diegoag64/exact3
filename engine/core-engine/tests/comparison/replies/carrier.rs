@@ -248,7 +248,7 @@ impl<E: Engine + Deadlines> Carrier<E> {
     /// the engine numbers them. It is held to the laws of a handle as a revision the
     /// host applies is.
     fn unpresented(
-        &self,
+        &mut self,
         revision: &exact_scene::Revision,
     ) -> (Unpresented, Option<Vec<scene::Handle>>) {
         let h = &revision.header;
@@ -260,6 +260,9 @@ impl<E: Engine + Deadlines> Carrier<E> {
         let scene = match self.host.laws.broken(revision) {
             Some(law) => Err(format!("handle law: {law}")),
             None => copy.apply(revision).map(|()| {
+                // The engine's reader is held alone to this answer as to one presented.
+                let unpresented = format!("unpresented revision {}", h.revision);
+                self.host.alone.add(&unpresented, identities.alone(&copy));
                 classify::Observation::read(true, &copy, &mut identities, BTreeMap::new())
             }),
         };

@@ -81,6 +81,11 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u16>
     fn places(&self, nodes: &[u32]) -> Vec<(u32, scene::Place)> {
         let place = |&node: &u32| {
             let (site, address) = self.place(node)?;
+            // The holder of a windowed list's row, and its gap, are of no declaration of
+            // the plan: they come from no site.
+            if site == exact_core_plan::lists::VIEW {
+                return None;
+            }
             let keys = address.map_or(Some(Vec::new()), |a| scene::row_keys(&a))?;
             Some((node, scene::Place { site, keys }))
         };
@@ -117,6 +122,9 @@ struct Host<E: Engine> {
     asked: std::collections::BTreeSet<u32>,
     /// The engine's answer at each revision this host took and has not applied.
     answers: BTreeMap<scene::At, Vec<(u32, scene::Place)>>,
+    /// The engine's reader held alone at every answer this host's scene, or a copy of
+    /// it, came to hold (`scene::Alone`).
+    alone: scene::Alone,
     scene: Snapshot,
     identities: scene::Identities,
     turns: u64,
@@ -148,6 +156,7 @@ impl<E: Engine + Deadlines + Placed> Host<E> {
             placed: E::places,
             asked: Default::default(),
             answers: BTreeMap::new(),
+            alone: scene::Alone::default(),
             scene: Snapshot::default(),
             identities,
             turns: 0,
@@ -164,16 +173,24 @@ impl<E: Engine + Deadlines + Placed> Host<E> {
     }
 }
 
-/// The sites of a plan's windowed lists: each node that declares `virtualized`.
+/// The sites of a plan's windowed lists, by what admission asks of a site
+/// (`exact_core_plan::lists::enabled`, term for term, through the literal reader admission
+/// itself uses): a list whose `virtualized` option is the literal `true`. A list that
+/// declares the option `false` is eager, and holds no row holder and no gap.
 fn windowed(plan: &Plan) -> std::collections::BTreeSet<u32> {
-    let option = |id| {
+    let enabled = |id| {
         let binding = plan.binding(id);
         binding.kind == exact_plan::BindingKind::Prop
             && binding.id == exact_kernel::PropId::Virtualized as u16
+            && exact_core_plan::literal_value(plan, &binding) == Some(exact_plan::Value::Bool(true))
     };
+    let list = exact_kernel::NodeType::List as u8;
     let sites = 0..plan.nodes.len() as u32;
     sites
-        .filter(|site| (plan.node(exact_plan::NodesId(*site)).bindings.iter()).any(option))
+        .filter(|site| {
+            let node = plan.node(exact_plan::NodesId(*site));
+            node.node_type == list && node.bindings.iter().any(enabled)
+        })
         .collect()
 }
 
@@ -188,6 +205,13 @@ impl<E: Engine + Deadlines> Host<E> {
     fn place(&mut self, at: scene::At) {
         let asked: Vec<u32> = self.asked.iter().copied().collect();
         self.answers.insert(at, (self.placed)(&self.engine, &asked));
+    }
+
+    /// Hold the engine's reader, alone, to the answer this host's scene now holds.
+    fn read_alone(&mut self) {
+        let read = self.identities.alone(&self.scene);
+        let revision = format!("revision {}", self.scene.header.revision);
+        self.alone.add(&revision, read);
     }
 
     /// The next revision, as the engine gives it.
@@ -230,6 +254,7 @@ impl<E: Engine + Deadlines> Host<E> {
         self.answers = self.answers.split_off(&at);
         if let Some(stated) = self.answers.remove(&at) {
             self.identities.state(at, stated);
+            self.read_alone();
         }
         let live = |id: &u32| self.scene.item(*id).is_some();
         self.asked.retain(live);
@@ -556,6 +581,7 @@ fn observe<E: Engine + Deadlines>(host: &mut Host<E>, published: bool) -> classi
         host.place(held);
         let stated = host.answers.remove(&held).unwrap_or_default();
         host.identities.state(held, stated);
+        host.read_alone();
     }
     let mut observation = classify::Observation::read(
         published,

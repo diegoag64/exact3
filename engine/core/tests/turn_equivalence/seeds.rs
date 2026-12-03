@@ -57,6 +57,19 @@ pub(crate) enum Defect {
     /// that conflicts stated before the node's own place or, where the flag is set, after
     /// it.
     Twice([&'static str; 2], bool),
+    /// The engine states a place for each node it would place nowhere: this site, in a
+    /// row named by the node's own number, which is the place of no other node. On a
+    /// windowed list's site each holder of a row, and each gap, is then stated as a node
+    /// of the list's rows.
+    Holders(u32),
+    /// The engine states three places one node down a windowed list of one row: the list
+    /// at the place of the row's view, the row's holder at the list's place, and the view
+    /// at none. The sites are the list's and the view's.
+    Shifted([u32; 2]),
+    /// Asked for the nodes of these two test identifiers while it has published neither,
+    /// the engine answers one node for both: the first identifier's. Where the flag is
+    /// set it answers each with the other's node instead.
+    Unseen([&'static str; 2], bool),
     /// A node the engine keeps is published as made again: the first change that carries
     /// a kept node's record states it at the next generation beside the removal of the
     /// node held, as a change may, and the node stands at that generation from then on.
@@ -111,6 +124,8 @@ pub(crate) struct Seeded<E: Engine> {
     laws: scene::Laws,
     /// The node published as made again, and the generation its host holds it at.
     remade: Option<(u32, u32)>,
+    /// Every node a revision this engine gave its host has carried.
+    shown: BTreeSet<u32>,
 }
 
 impl<E: Engine> Seeded<E> {
@@ -124,6 +139,7 @@ impl<E: Engine> Seeded<E> {
             exchanged: None,
             laws: scene::Laws::default(),
             remade: None,
+            shown: BTreeSet::new(),
         }
     }
 
@@ -161,6 +177,26 @@ impl<E: Engine + Placed> Placed for Seeded<E> {
                 );
                 let claim = (stated[node].0, stated[at].1.clone());
                 stated.insert(node + usize::from(after), claim);
+                acted = true;
+            }
+        }
+        if let Defect::Holders(site) = self.defect {
+            let placed: BTreeSet<u32> = stated.iter().map(|(node, _)| *node).collect();
+            for node in nodes.iter().filter(|node| !placed.contains(node)) {
+                let keys = vec![format!("n:{node}")];
+                stated.push((*node, scene::Place { site, keys }));
+                acted = true;
+            }
+        }
+        if let Defect::Shifted([list, view]) = self.defect {
+            let at = |site: u32| stated.iter().position(|(_, place)| place.site == site);
+            let placed: BTreeSet<u32> = stated.iter().map(|(node, _)| *node).collect();
+            let mut unplaced = nodes.iter().filter(|node| !placed.contains(node));
+            let holder = unplaced.next().filter(|_| unplaced.next().is_none());
+            if let (Some(list), Some(view), Some(&holder)) = (at(list), at(view), holder) {
+                let row = stated[view].1.clone();
+                let stood = std::mem::replace(&mut stated[list].1, row);
+                stated[view] = (holder, stood);
                 acted = true;
             }
         }
@@ -209,11 +245,38 @@ impl<E: Engine> Engine for Seeded<E> {
         self.engine.run()
     }
     fn sync(&mut self, question: Question) -> Result<Answered, Verdict> {
-        let find = matches!(question, Question::Find { .. });
+        let asked = match &question {
+            Question::Find { test_id } => Some(test_id.clone()),
+            _ => None,
+        };
+        let find = asked.is_some();
         let answer = self.engine.sync(question);
         if self.defect == Defect::RefusedFind && find && answer == Ok(Answered::Node(None)) {
             self.fire();
             return Err(Verdict::AppRefused);
+        }
+        if let (Defect::Unseen([one, two], exchanged), Some(asked)) = (self.defect, asked) {
+            let other = match &*asked {
+                asked if asked == one => two,
+                asked if asked == two => one,
+                _ => return answer,
+            };
+            let beside = self.engine.sync(Question::Find {
+                test_id: other.into(),
+            });
+            let found = (answer.clone().ok()).zip(beside.ok());
+            if let Some((Answered::Node(Some(node)), Answered::Node(Some(beside)))) = found {
+                let unseen = !self.shown.contains(&node) && !self.shown.contains(&beside);
+                let stated = if exchanged || asked == two {
+                    beside
+                } else {
+                    node
+                };
+                if unseen && stated != node {
+                    self.fired.set(self.fired.get() + 1);
+                    return Ok(Answered::Node(Some(stated)));
+                }
+            }
         }
         answer
     }
@@ -392,6 +455,8 @@ impl<E: Engine> Engine for Seeded<E> {
                 }
             }
             self.taken.push(revision.header.revision);
+            self.shown
+                .extend(revision.nodes.iter().map(|node| node.node));
         }
         Ok(revision)
     }

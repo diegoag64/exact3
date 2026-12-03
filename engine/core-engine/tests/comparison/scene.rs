@@ -49,6 +49,44 @@ impl std::fmt::Display for Unplaced {
 /// The revision a host's scene holds: its session, its document generation and its number.
 pub type At = (u64, u32, u64);
 
+/// What one engine's reader of places is held to, alone (LLP 1190 C10): its answer at a
+/// revision beside its own scene at that revision and the plan, with no other engine in
+/// the reading. Three things hold of every live node:
+///
+/// - a node that comes from a site is placed exactly once;
+/// - no place holds two live nodes;
+/// - a node with no place is the holder of a row of a windowed list, or a gap of one,
+///   and nothing else is: a child of a windowed list is one of the two, by its kind and
+///   by what it holds, and has no place.
+///
+/// A list is windowed where admission holds it so (`Identities::lists`). The comparison
+/// of two engines trusts each one's reader, and this is what the trust stands on.
+#[derive(Clone, Debug, Default)]
+pub struct Alone {
+    /// The answers read, one at each revision a host's scene, or a copy of it, came to
+    /// hold.
+    pub answers: usize,
+    /// The live nodes read that are placed once, and the row holders and the gaps of a
+    /// windowed list, which have no place.
+    pub placed: usize,
+    pub holders: usize,
+    pub gaps: usize,
+    /// Each breach of the three, as it reads.
+    pub broken: Vec<String>,
+}
+
+impl Alone {
+    /// Count another answer's reading with this one, its breaches named by `at`.
+    pub fn add(&mut self, at: &str, read: Alone) {
+        self.answers += read.answers;
+        self.placed += read.placed;
+        self.holders += read.holders;
+        self.gaps += read.gaps;
+        let named = read.broken.into_iter().map(|line| format!("{at}: {line}"));
+        self.broken.extend(named);
+    }
+}
+
 impl std::fmt::Display for Place {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "site {}", self.site)?;
@@ -169,9 +207,10 @@ pub struct Identities {
     /// What a seed makes this host read in place of a handle.
     read_as: BTreeMap<Handle, Handle>,
     /// Where each node comes from in the plan, by its engine's id: the engine's whole
-    /// answer at the revision the host's scene holds (`stated_at`). A node the engine did
-    /// not place at that revision is absent, whatever the engine stated of its id before.
-    stated: BTreeMap<u32, Place>,
+    /// answer at the revision the host's scene holds (`stated_at`), every place it stated
+    /// for the node in the order stated. A node the engine did not place at that revision
+    /// is absent, whatever the engine stated of its id before.
+    stated: BTreeMap<u32, Vec<Place>>,
     stated_at: Option<At>,
     /// The sites of the plan's windowed lists, whose row holders and gaps come from no
     /// site (`Unplaced`).
@@ -283,11 +322,15 @@ impl Identities {
         *self.unseen.entry(id).or_insert(next)
     }
 
-    /// Hold an engine's answer at the revision `at`: the place of each node it was asked
-    /// of and places. The answer is held whole and in place of the one before, so a node
-    /// the engine no longer places has no place.
+    /// Hold an engine's answer at the revision `at`: every place it stated, each under
+    /// the node it was stated for, and none in place of another. The answer is held whole
+    /// and in place of the one before, so a node the engine no longer places has no place.
     pub fn state(&mut self, at: At, places: impl IntoIterator<Item = (u32, Place)>) {
-        self.stated = places.into_iter().collect();
+        let mut stated: BTreeMap<u32, Vec<Place>> = BTreeMap::new();
+        for (node, place) in places {
+            stated.entry(node).or_default().push(place);
+        }
+        self.stated = stated;
         self.stated_at = Some(at);
     }
 
@@ -296,58 +339,144 @@ impl Identities {
         self.stated_at
     }
 
-    /// The place stated for the node an engine numbers `id`.
+    /// Every place stated for the node an engine numbers `id`, in the order stated.
+    pub fn claims(&self, id: u32) -> &[Place] {
+        self.stated.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// The place of the node an engine numbers `id`: the one its engine stated, and none
+    /// for a node stated at no place or at several.
     pub fn place(&self, id: u32) -> Option<&Place> {
-        self.stated.get(&id)
+        match self.claims(id) {
+            [place] => Some(place),
+            _ => None,
+        }
+    }
+
+    /// The place of the node an engine numbers `id` where the plan makes it a windowed
+    /// list: its site is one of `lists`.
+    fn list(&self, id: u32) -> Option<&Place> {
+        self.place(id).filter(|p| self.lists.contains(&p.site))
+    }
+
+    /// What the child `child` of the windowed list at `list` is, by its kind and by what
+    /// it holds, whatever its engine states of it: a holder is a container whose children
+    /// all stand in one row of that list, a gap is a container with no child, and `gaps`
+    /// counts the list's gaps so far, in the order of its children.
+    fn under(
+        &self,
+        snapshot: &Snapshot,
+        list: &Place,
+        child: u32,
+        gaps: &mut usize,
+    ) -> Option<Unplaced> {
+        let held = snapshot.item(child).expect("applied live node");
+        let depth = list.keys.len();
+        let rows: BTreeSet<Option<&[String]>> = (held.children.iter())
+            .map(|c| self.place(*c)?.keys.get(..=depth))
+            .collect();
+        let row = rows.first().copied().flatten().filter(|_| rows.len() == 1);
+        match row {
+            _ if held.node.kind != 0 => None,
+            None if held.children.is_empty() => {
+                *gaps += 1;
+                Some(Unplaced::Gap(list.clone(), *gaps))
+            }
+            Some(row) if row[..depth] == list.keys[..] => {
+                Some(Unplaced::Holder(list.clone(), row[depth].clone()))
+            }
+            _ => None,
+        }
     }
 
     /// What each node of `snapshot` that its engine did not place is, by the ordinal of
     /// the handle held for it: none for one that is no windowed list's holder or gap. A
-    /// holder is a container under a list of the plan whose children all stand in one row
-    /// of that list; a gap is a container there with no child.
+    /// holder is a container under a windowed list of the plan whose children all stand in
+    /// one row of that list; a gap is a container there with no child.
     pub fn unplaced(&self, snapshot: &Snapshot) -> BTreeMap<u32, Option<Unplaced>> {
         let mut found = BTreeMap::new();
         for item in snapshot.tables().items {
-            let list = self
-                .place(item.node.node)
-                .filter(|p| self.lists.contains(&p.site));
+            let list = self.list(item.node.node);
             let mut gaps = 0;
             for child in &item.children {
-                if self.place(*child).is_some() {
+                if !self.claims(*child).is_empty() {
                     continue;
                 }
-                let held = snapshot.item(*child).expect("applied live node");
-                let depth = list.map_or(0, |list| list.keys.len());
-                let rows: BTreeSet<Option<&[String]>> = (held.children.iter())
-                    .map(|c| self.place(*c)?.keys.get(..=depth))
-                    .collect();
-                let row = rows.first().copied().flatten().filter(|_| rows.len() == 1);
-                let is = match (list, row) {
-                    _ if held.node.kind != 0 => None,
-                    (Some(list), None) if held.children.is_empty() => {
-                        gaps += 1;
-                        Some(Unplaced::Gap(list.clone(), gaps))
-                    }
-                    (Some(list), Some(row)) if row[..depth] == list.keys[..] => {
-                        Some(Unplaced::Holder(list.clone(), row[depth].clone()))
-                    }
-                    _ => None,
-                };
+                let is = list.and_then(|list| self.under(snapshot, list, *child, &mut gaps));
                 found.insert(self.get(*child), is);
             }
         }
         for root in snapshot.tables().roots {
-            if self.place(root).is_none() {
+            if self.claims(root).is_empty() {
                 found.insert(self.get(root), None);
             }
         }
         found
     }
 
-    /// The place stated for each of `ids`, by the ordinal of the handle held for it;
-    /// none for one no engine placed.
-    pub fn places(&self, ids: impl IntoIterator<Item = u32>) -> BTreeMap<u32, Option<Place>> {
-        let place = |id: u32| (self.get(id), self.stated.get(&id).cloned());
+    /// One engine's answer held to its own scene and the plan, with no other engine
+    /// beside it (`Alone`): `snapshot` is the scene at the revision the answer was given
+    /// at. The nodes are read by the engine's own numbers.
+    pub fn alone(&self, snapshot: &Snapshot) -> Alone {
+        let items = snapshot.tables().items;
+        // The children of the plan's windowed lists, each as what it holds makes it.
+        let mut from_no_site = BTreeMap::new();
+        for item in &items {
+            if let Some(list) = self.list(item.node.node) {
+                let mut gaps = 0;
+                for child in &item.children {
+                    from_no_site.insert(*child, self.under(snapshot, list, *child, &mut gaps));
+                }
+            }
+        }
+        let mut read = Alone {
+            answers: 1,
+            ..Alone::default()
+        };
+        let mut named: BTreeMap<&Place, BTreeSet<u32>> = BTreeMap::new();
+        let stated = |places: &[Place]| {
+            let places: Vec<_> = places.iter().map(Place::to_string).collect();
+            places.join(" and ")
+        };
+        for item in &items {
+            let (id, claims) = (item.node.node, self.claims(item.node.node));
+            for place in claims {
+                named.entry(place).or_default().insert(id);
+            }
+            match (from_no_site.get(&id), claims) {
+                (None, [_]) => read.placed += 1,
+                (None, []) => read.broken.push(format!(
+                    "node {id} has no place and is no row holder or gap of a windowed list"
+                )),
+                (None, claims) => read.broken.push(format!(
+                    "node {id} is placed {} times: at {}",
+                    claims.len(),
+                    stated(claims)
+                )),
+                (Some(Some(Unplaced::Holder(..))), []) => read.holders += 1,
+                (Some(Some(Unplaced::Gap(..))), []) => read.gaps += 1,
+                (Some(Some(is)), claims) => read.broken.push(format!(
+                    "node {id} is {is}, which comes from no site, and is placed at {}",
+                    stated(claims)
+                )),
+                (Some(None), _) => read.broken.push(format!(
+                    "node {id} is a child of a windowed list and neither a row's holder nor a gap"
+                )),
+            }
+        }
+        for (place, nodes) in named.iter().filter(|(_, nodes)| nodes.len() > 1) {
+            read.broken.push(format!(
+                "{place} holds {} live nodes: {nodes:?}",
+                nodes.len()
+            ));
+        }
+        read
+    }
+
+    /// Every place stated for each of `ids`, by the ordinal of the handle held for it;
+    /// none for one its engine did not place.
+    pub fn places(&self, ids: impl IntoIterator<Item = u32>) -> BTreeMap<u32, Vec<Place>> {
+        let place = |id: u32| (self.get(id), self.claims(id).to_vec());
         ids.into_iter().map(place).collect()
     }
 

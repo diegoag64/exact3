@@ -2,13 +2,13 @@
 # expect: a node the core stops placing reads as placed
 --- a/engine/core-engine/tests/comparison/scene.rs
 +++ b/engine/core-engine/tests/comparison/scene.rs
-@@ -287,7 +287,8 @@
-     /// of and places. The answer is held whole and in place of the one before, so a node
-     /// the engine no longer places has no place.
-     pub fn state(&mut self, at: At, places: impl IntoIterator<Item = (u32, Place)>) {
--        self.stated = places.into_iter().collect();
+@@ -330,7 +330,8 @@ impl Identities {
+         for (node, place) in places {
+             stated.entry(node).or_default().push(place);
+         }
+-        self.stated = stated;
 +        // Seed: a place stated at an earlier revision is kept.
-+        self.stated.extend(places);
++        self.stated.extend(stated);
          self.stated_at = Some(at);
      }
  

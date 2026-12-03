@@ -2,13 +2,13 @@
 # expect: placed with the seed
 --- a/engine/core-engine/tests/comparison/classify.rs
 +++ b/engine/core-engine/tests/comparison/classify.rs
-@@ -417,7 +417,8 @@
-             // Counted where the place names this node alone in each scene: a pair whose
-             // place two nodes of a scene share is a difference below, and counted in none.
-             (Some(a), b) if b.as_ref() == Some(&a) => {
--                if [&named, &beside].iter().all(|at| at[&a].len() == 1) {
+@@ -428,7 +428,8 @@ pub fn classify(core: &Observation, interim: &Observation) -> Difference {
+             // node alone in each scene: a pair whose place two nodes of a scene share is a
+             // difference below, and counted in none.
+             ([a], [b]) if a == b => {
+-                if [&named, &beside].iter().all(|at| at[a].len() == 1) {
 +                // Seed: a pair is counted before its place is held to one node.
-+                if [&named, &beside].iter().all(|at| !at[&a].is_empty()) {
++                if [&named, &beside].iter().all(|at| !at[a].is_empty()) {
                      d.placed[0] += 1;
                      d.placed[3] += usize::from(a.keys.iter().any(|k| repeats(k)));
                  }

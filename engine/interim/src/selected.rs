@@ -44,20 +44,16 @@ impl<S: Answering> Interim<S> {
         })
     }
 
-    /// Every node the instance tree owns, each once: its number, the plan site that made
-    /// it and the rows it is in, outermost first, each as its key and which repeat of that
-    /// key the row is in its list (0 for the first), for a comparison that holds two
-    /// engines' nodes to one place.
+    /// Every claim the instance tree makes of a node it owns, in the tree's order and none
+    /// left out: the node's number, the plan site that made it and the rows it is in,
+    /// outermost first, each as its key and which repeat of that key the row is in its
+    /// list (0 for the first), for a comparison that holds two engines' nodes to one
+    /// place. A node the tree shows twice is stated twice.
     #[doc(hidden)]
     pub fn selected_places(&self) -> Vec<(Node, u32, Vec<(Value, u32)>)> {
-        let mut seen = std::collections::BTreeSet::new();
         let mut places = Vec::new();
         if let Some(runner) = &self.runner {
-            runner.rows_all(|view, site, rows| {
-                if seen.insert(view) {
-                    places.push((view, site.0, rows.to_vec()));
-                }
-            });
+            runner.rows_all(|view, site, rows| places.push((view, site.0, rows.to_vec())));
         }
         places
     }

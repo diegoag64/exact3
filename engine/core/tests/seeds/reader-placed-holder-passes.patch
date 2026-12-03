@@ -1,0 +1,16 @@
+# test: exact-core turn_equivalence readers::the_current_engines_reader_places_each_node_of_a_site_once_and_no_other
+# expect: Holders(
+--- a/engine/core-engine/tests/comparison/scene.rs
++++ b/engine/core-engine/tests/comparison/scene.rs
+@@ -453,8 +453,9 @@ impl Identities {
+                     claims.len(),
+                     stated(claims)
+                 )),
+-                (Some(Some(Unplaced::Holder(..))), []) => read.holders += 1,
+-                (Some(Some(Unplaced::Gap(..))), []) => read.gaps += 1,
++                // Seed: a holder or a gap passes whether or not its reader places it.
++                (Some(Some(Unplaced::Holder(..))), _) => read.holders += 1,
++                (Some(Some(Unplaced::Gap(..))), _) => read.gaps += 1,
+                 (Some(Some(is)), claims) => read.broken.push(format!(
+                     "node {id} is {is}, which comes from no site, and is placed at {}",
+                     stated(claims)

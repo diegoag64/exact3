@@ -739,6 +739,10 @@ pub(crate) struct Reading {
     /// The differing turns by the field each names first.
     pub findings: BTreeMap<String, Finding>,
     pub gaps: Vec<(String, String)>,
+    /// Each engine's reader of places held alone, the core's and then the current
+    /// engine's, at every answer its host's scene or a copy of it came to hold
+    /// (`scene::Alone`), each breach named by its schedule and revision.
+    pub readers: [scene::Alone; 2],
 }
 
 /// The differing turns of one plan that name one field.
@@ -785,6 +789,10 @@ impl Reading {
         self.schedules += 1;
         self.refused += pair.refused;
         self.unacknowledged += pair.unacknowledged;
+        let alone = [pair.core.host.alone, pair.reference.host.alone];
+        for (held, read) in self.readers.iter_mut().zip(alone) {
+            held.add(&pair.schedule, read);
+        }
         for turn in pair.judged {
             let first = |slot: &mut Option<(String, String)>, detail: String| {
                 slot.get_or_insert((turn.step.clone(), detail));
@@ -965,6 +973,25 @@ pub(crate) struct Draws {
     pub length: usize,
 }
 
+/// Each matrix schedule of a plan as the reading runs it, by its name: as the matrix runs
+/// it (`matrix:`), with its first revision held through the next turn (`held:`), and with
+/// its first revision refused (`refused:`).
+pub(crate) fn matrix(subject: &Subject) -> Vec<(String, Vec<Step>)> {
+    let mut schedules = Vec::new();
+    for (label, inputs) in &subject.matrix {
+        let plain: Vec<_> = inputs.iter().cloned().map(Step::In).collect();
+        let mut held = plain.clone();
+        held.insert(0, Step::In(Input::HoldNext));
+        held.insert(held.len().min(3), Step::In(Input::Acknowledge));
+        let mut refused = plain.clone();
+        refused.insert(0, Step::In(Input::RefuseNext));
+        for (kind, steps) in [("matrix", plain), ("held", held), ("refused", refused)] {
+            schedules.push((format!("{kind}:{label}"), steps));
+        }
+    }
+    schedules
+}
+
 /// Every schedule of one plan: the four every plan runs; each matrix schedule as
 /// the matrix runs it, with its first revision held through the next turn, and with its
 /// first revision refused; and the drawn schedules.
@@ -978,17 +1005,8 @@ pub(crate) fn read<A: Engine + Deadlines + Calls + Placed>(
     for (schedule, steps) in protocol() {
         reading.count(&steps, run(plan, schedule, &steps, wrap, &as_it_is));
     }
-    for (label, inputs) in &subject.matrix {
-        let plain: Vec<_> = inputs.iter().cloned().map(Step::In).collect();
-        let mut held = plain.clone();
-        held.insert(0, Step::In(Input::HoldNext));
-        held.insert(held.len().min(3), Step::In(Input::Acknowledge));
-        let mut refused = plain.clone();
-        refused.insert(0, Step::In(Input::RefuseNext));
-        for (kind, steps) in [("matrix", plain), ("held", held), ("refused", refused)] {
-            let schedule = format!("{kind}:{label}");
-            reading.count(&steps, run(plan, &schedule, &steps, wrap, &as_it_is));
-        }
+    for (schedule, steps) in matrix(subject) {
+        reading.count(&steps, run(plan, &schedule, &steps, wrap, &as_it_is));
     }
     let alphabet = Alphabet::of(plan, &subject.matrix);
     let kinds = [

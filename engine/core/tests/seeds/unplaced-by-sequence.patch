@@ -2,7 +2,7 @@
 # expect: two fields neither engine places read as agreeing
 --- a/engine/core-engine/tests/comparison/classify.rs
 +++ b/engine/core-engine/tests/comparison/classify.rs
-@@ -403,6 +403,8 @@
+@@ -413,6 +413,8 @@ pub fn classify(core: &Observation, interim: &Observation) -> Difference {
                      )
                  };
                  match (is(core), is(interim)) {
