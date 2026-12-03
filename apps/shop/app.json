@@ -1,0 +1,13 @@
+{
+  "name": "Alder & Spindle",
+  "short_name": "Alder & Spindle",
+  "id": "com.example.alderandspindle",
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#ffffff",
+  "background_color": "#ffffff",
+  "app": {
+    "id": "com.example.alderandspindle",
+    "name": "Alder & Spindle"
+  }
+}

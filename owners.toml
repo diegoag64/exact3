@@ -97,6 +97,10 @@ path = "apps"
 owner = "contract"
 
 [[owner]]
+path = "apps/shop"
+owner = "contract"
+
+[[owner]]
 path = "js/bake"
 owner = "contract"
 

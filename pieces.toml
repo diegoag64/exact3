@@ -1307,6 +1307,11 @@ exception = "data"
 reason = "App sources and workload definitions are the acceptance corpus."
 
 [[piece]]
+path = "apps/shop"
+exception = "data"
+reason = "The shop app and its invented replies form the declared-source acceptance corpus."
+
+[[piece]]
 path = "apps/duo-lab"
 exception = "copied"
 reason = "Changed in place against its oracle (copied/fixture.toml)."
