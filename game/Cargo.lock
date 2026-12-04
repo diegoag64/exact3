@@ -747,6 +747,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-foresight"
+version = "0.1.0"
+dependencies = [
+ "exact-game-cairn",
+ "exact-game-core",
+ "exact-game-data",
+ "exact-game-derive",
+ "exact-game-drift",
+ "exact-game-math",
+ "exact-game-physics-3d",
+]
+
+[[package]]
 name = "exact-game-fx"
 version = "0.1.0"
 dependencies = [

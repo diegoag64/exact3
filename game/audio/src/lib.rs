@@ -29,7 +29,9 @@ mod command;
 pub mod facts;
 mod ledger;
 mod mixer;
+pub mod modal;
 mod refusal;
+pub mod reverse;
 mod sound;
 mod voice;
 mod wire;
@@ -38,7 +40,11 @@ pub use command::{AudioCommand, AudioKind, Batch, Commands, Stream, VoiceKey, Vo
 pub use facts::{AudioExpect, AudioFacts};
 pub use ledger::{Ledger, LEDGER};
 pub use mixer::{Late, Level, Mixer, Rendered, SoundKey, Span};
+pub use modal::{
+    estimate_zero_crossing_hz, synthesize_modal_impact, MaterialProfile, ModalImpact, ModalMode,
+};
 pub use refusal::{Receipt, Refused, RECEIPT};
+pub use reverse::PcmReverseRing;
 pub use sound::{Audio, Distance, Envelope, Filter, Noise, Oscillator, Samples, Source, Wave};
 pub use wire::{decode, decode_into, encode};
 
