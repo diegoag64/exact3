@@ -95,6 +95,7 @@ impl Data for UnrelatedEntry {
                 shape: Shape::U8,
                 default: None,
             }],
+            retired: exact_game_core::data::Retired::default(),
         })
     }
 }

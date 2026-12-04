@@ -182,10 +182,65 @@ impl<K: Data + Copy + Ord + 'static, V: Data + Copy + 'static> PagedMap<K, V> {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+    /// Whether `key` is present in the map; refuses access if the map is poisoned (LLP 1183.020 P3).
+    pub fn contains_key(&self, key: &K) -> bool {
+        self.check();
+        self.index.get(key).is_some()
+    }
     pub fn get(&self, key: &K) -> Option<&V> {
         self.check();
         let (key, slot) = self.index.get(key)?;
         Some(self.at(key, *slot).1)
+    }
+    /// Mutates the value for `key` in place without a second directory lookup (LLP 1183.020 P3).
+    /// Returns `false` if `key` is absent. Preserves zero-sized set semantics, CoW page
+    /// isolation, cached-hash invalidation, and unwind poisoning across both key comparisons
+    /// and the mutation closure.
+    pub fn update(&mut self, key: &K, f: impl FnOnce(&mut V)) -> bool {
+        self.check();
+        self.poisoned = true;
+        let found = self.index.get(key).map(|(_, slot)| *slot);
+        let Some(at) = found else {
+            self.poisoned = false;
+            return false;
+        };
+        if Self::SET {
+            f(self.unit.as_mut().expect("a set's value"));
+        } else {
+            let mut guard = self.rows_mut().get_mut(at).unwrap();
+            f(&mut guard.value);
+        }
+        self.poisoned = false;
+        true
+    }
+    /// Updates an existing entry in place (returning `true`), or evaluates `initial`
+    /// outside the poison window and inserts it (returning `false`) (LLP 1183.020 P3).
+    pub fn upsert(
+        &mut self,
+        key: K,
+        initial: impl FnOnce() -> V,
+        update: impl FnOnce(&mut V),
+    ) -> bool {
+        self.check();
+        if self.update(&key, update) {
+            return true;
+        }
+        let value = initial();
+        self.insert(key, value);
+        false
+    }
+    /// Retains only entries for which `pred` returns `true` (LLP 1183.020 P3).
+    /// Evaluates `pred` across all entries before mutating so a panicking predicate
+    /// leaves the map intact and unpoisoned.
+    pub fn retain(&mut self, mut pred: impl FnMut(&K, &V) -> bool) {
+        self.check();
+        let to_remove: Vec<K> = self
+            .iter()
+            .filter_map(|(k, v)| (!pred(k, v)).then_some(*k))
+            .collect();
+        for key in to_remove {
+            self.remove(&key);
+        }
     }
     /// The entry a key finds, with the key as it was inserted: `K`'s order may read
     /// less of a key than its encoding holds.
@@ -411,6 +466,7 @@ impl<K: Data + Copy + Ord + 'static, V: Data + Copy + 'static> Data for PagedMap
                 shape: Shape::Seq(Box::new(Entry::<K, V>::shape()), crate::data::Cap::NONE),
                 default: None,
             }],
+            retired: crate::data::Retired::default(),
         })
     }
 }
@@ -457,7 +513,29 @@ impl<K: Data, V: Data> Data for Entry<K, V> {
                     default: None,
                 },
             ],
+            retired: crate::data::Retired::default(),
         })
+    }
+}
+
+/// Sparse, CoW-friendly entity-keyed map resource (`PagedMap<Entity, V>`) (LLP 1183.020 P3).
+pub type EntityMap<V> = PagedMap<exact_game_store::Entity, V>;
+
+/// Removes every entry whose entity handle (index and generation) is no longer
+/// live according to `alive`, returning how many entries were pruned (LLP 1183.020 P3).
+pub fn prune_dead_entities<V: Data + Copy + 'static>(
+    map: &mut EntityMap<V>,
+    alive: impl Fn(exact_game_store::Entity) -> bool,
+) -> usize {
+    let before = map.len();
+    map.retain(|entity, _| alive(*entity));
+    before - map.len()
+}
+
+impl<V: Data + Copy + 'static> EntityMap<V> {
+    /// Removes entries whose entity handle (index and generation) is no longer live in `world`.
+    pub fn prune_dead(&mut self, world: &crate::Read<'_>) -> usize {
+        prune_dead_entities(self, |entity| world.alive(entity))
     }
 }
 

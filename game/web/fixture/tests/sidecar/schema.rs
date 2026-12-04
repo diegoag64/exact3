@@ -116,6 +116,7 @@ fn renamed() -> Shape {
             id: 7,
             name,
             fields: vec![],
+            retired: exact_game_core::data::Retired::default(),
         })
     };
     let field = |tag, shape| Field {
@@ -128,6 +129,7 @@ fn renamed() -> Shape {
         id: 8,
         name: "outer",
         fields: vec![field(0, record("left")), field(1, record("right"))],
+        retired: exact_game_core::data::Retired::default(),
     })
 }
 

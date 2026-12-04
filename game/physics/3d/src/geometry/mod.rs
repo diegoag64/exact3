@@ -31,6 +31,7 @@ fn shape_record<T: Data>(name: &'static str, topology: &'static str) -> exact_ga
                 default: None,
             },
         ],
+        retired: exact_game_data::Retired::default(),
     })
 }
 #[derive(Clone, Debug, PartialEq, Data)]

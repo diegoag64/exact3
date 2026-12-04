@@ -371,7 +371,9 @@ fn seeded_a_capability_that_keeps_history_where_a_tick_reads_it_is_refused() {
 /// (`data`, `math`, the store's types) do not depend on it, so no function of
 /// theirs takes a world.
 const FREE_FUNCTIONS: &[(&str, bool)] = &[
+    ("assemble_autosave", false),
     ("authoring::describe", false),
+    ("compact_save", false),
     ("development::capsule_input", false),
     ("development::event", false),
     ("development::reserved", false),
@@ -386,6 +388,7 @@ const FREE_FUNCTIONS: &[(&str, bool)] = &[
     ("first_difference_shallow", false),
     ("first_order_dependence", false),
     ("list", false),
+    ("prune_dead_entities", false),
 ];
 
 /// Each function at the top level of a source text: its name and its signature.

@@ -48,6 +48,7 @@ path = "tests/present_cost.rs"
 [dependencies]
 exact-game-data.workspace = true
 exact-game-derive.workspace = true
+exact-game-durable.workspace = true
 exact-game-math.workspace = true
 exact-game-store.workspace = true
 

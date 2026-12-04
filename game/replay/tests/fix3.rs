@@ -126,6 +126,7 @@ fn capsule_text_refuses_unbounded_zero_width_input_shapes() {
         id: 1,
         name: "",
         fields: vec![],
+        retired: exact_game_core::data::Retired::default(),
     });
     let make_shapes = |payload: Shape| {
         let root = Shape::Record(ShapeRecord {
@@ -146,10 +147,13 @@ fn capsule_text_refuses_unbounded_zero_width_input_shapes() {
                             shape: payload,
                             default: None,
                         }],
+                        retired: exact_game_core::data::Retired::default(),
+                        planned: exact_game_core::data::Planned::default(),
                     }],
                 }),
                 default: None,
             }],
+            retired: exact_game_core::data::Retired::default(),
         });
         let mut w = Writer::new();
         root.encode(&mut w);
@@ -202,6 +206,7 @@ fn capsule_text_refuses_unbounded_zero_width_input_shapes() {
                 default: None,
             },
         ],
+        retired: exact_game_core::data::Retired::default(),
     });
     for payload in [rec_seq, Shape::Array(Box::new(empty), u32::MAX)] {
         let shapes = make_shapes(payload);

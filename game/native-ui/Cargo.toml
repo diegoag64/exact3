@@ -16,9 +16,18 @@ exact-runner = { path = "../../runner" }
 exact-js-api = { path = "../../js/api" }
 exact-js-ibex = { path = "../../js/ibex" }
 exact-game-core = { path = "../../game/core" }
+exact-game-durable = { path = "../../game/durable" }
 exact-game-native = { path = "../../game/native", default-features = false }
+exact-store-api = { path = "../../store/api" }
+exact-collection-api = { path = "../../store/collection-api" }
 raw-window-handle = "0.6.2"
 winit = "0.30.13"
+
+[dev-dependencies]
+exact-store-memory = { path = "../../store/memory" }
+exact-store-sqlite = { path = "../../store/sqlite" }
+exact-collection = { path = "../../store/collection" }
+exact-game-drift = { path = "../../game/fixtures/drift" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"

@@ -151,7 +151,16 @@ struct Side {
     /// rows sums to zero, so an emptied page and one never made hash alike.
     hash: Cell<u64>,
     hashed: Cell<bool>,
+    /// Epoch in which this page was CoW-copied, and which 64-row subpages were touched (LLP 1183.020 P1).
+    #[cfg(debug_assertions)]
+    copied_epoch: Cell<u64>,
+    #[cfg(debug_assertions)]
+    copied_subpages: Cell<u8>,
 }
+
+#[cfg(debug_assertions)]
+use crate::column_stats::ColumnCounters;
+pub use crate::column_stats::ColumnStats;
 
 /// One component's rows, by entity index.
 pub struct Column {
@@ -181,6 +190,8 @@ pub struct Column {
     pub(crate) fallback: Option<usize>,
     /// Least allocated page, or usize::MAX when the table is empty.
     pub(crate) first_page: usize,
+    #[cfg(debug_assertions)]
+    counters: ColumnCounters,
 }
 
 /// A whole column held for reading while it is hashed, saved or read by pages. No
@@ -222,6 +233,8 @@ impl Column {
             shift,
             fallback: None,
             first_page: usize::MAX,
+            #[cfg(debug_assertions)]
+            counters: ColumnCounters::default(),
         };
         let revision = column.shared.advance();
         for page in 0..column.table.slots.len() {
@@ -399,6 +412,17 @@ impl Column {
             self.work().add(Count::PagesCopied, 1);
             self.work()
                 .add(Count::BytesCopied, self.table.kind.page_bytes());
+            #[cfg(debug_assertions)]
+            {
+                self.counters
+                    .pages_copied
+                    .set(self.counters.pages_copied.get() + 1);
+                self.counters
+                    .bytes_copied
+                    .set(self.counters.bytes_copied.get() + self.table.kind.page_bytes());
+                self.sides[page].copied_epoch.set(self.epoch.get());
+                self.sides[page].copied_subpages.set(0);
+            }
         }
         self.sides[page].epoch.set(self.epoch.get());
     }
@@ -465,6 +489,20 @@ impl Column {
             let word = &*recent.add(row / 64);
             word.set(word.get() | 1 << (row % 64));
         }
+        #[cfg(debug_assertions)]
+        {
+            let side = &self.sides[page];
+            if side.copied_epoch.get() == self.epoch.get() {
+                let bit = 1u8 << (row / 64);
+                let prev = side.copied_subpages.get();
+                if prev & bit == 0 {
+                    side.copied_subpages.set(prev | bit);
+                    self.counters
+                        .copied_subpages_64
+                        .set(self.counters.copied_subpages_64.get() + 1);
+                }
+            }
+        }
         self.work().add(Count::RowsMarked, 1);
         (rows, row)
     }
@@ -481,6 +519,10 @@ impl Column {
     #[inline]
     pub(crate) fn write(&self, index: u32) -> *mut u8 {
         self.work().add(Count::RowsWritten, 1);
+        #[cfg(debug_assertions)]
+        self.counters
+            .rows_written
+            .set(self.counters.rows_written.get() + 1);
         self.touch(index)
     }
 
@@ -492,6 +534,10 @@ impl Column {
     #[inline]
     pub(crate) unsafe fn write_as<C>(&self, index: u32) -> *mut C {
         self.work().add(Count::RowsWritten, 1);
+        #[cfg(debug_assertions)]
+        self.counters
+            .rows_written
+            .set(self.counters.rows_written.get() + 1);
         let (page, row) = self.mark(index);
         // SAFETY: the slot holds a page of `C`, and `row` is within it.
         page.add(crate::page::offset_of::<C>()).cast::<C>().add(row)
@@ -576,6 +622,30 @@ impl Column {
         }
         side.newest.set(self.shared.revision.get());
         self.newest.set(self.shared.revision.get());
+        #[cfg(debug_assertions)]
+        {
+            let touched_rows: u64 = words.iter().map(|w| u64::from(w.count_ones())).sum();
+            self.counters
+                .rows_written
+                .set(self.counters.rows_written.get() + touched_rows);
+            if side.copied_epoch.get() == self.epoch.get() {
+                let mut mask = side.copied_subpages.get();
+                let mut added = 0u64;
+                for (i, &w) in words.iter().enumerate() {
+                    if w != 0 {
+                        let bit = 1u8 << i;
+                        if mask & bit == 0 {
+                            mask |= bit;
+                            added += 1;
+                        }
+                    }
+                }
+                side.copied_subpages.set(mask);
+                self.counters
+                    .copied_subpages_64
+                    .set(self.counters.copied_subpages_64.get() + added);
+            }
+        }
     }
 
     /// Sets each row of a page of `D` to `copy` of its row of `S` when every row of
@@ -1093,6 +1163,100 @@ impl Column {
             // hold keeps every writer away.
             unsafe { self.table.kind.encode_row(ptr, row, w) };
         }
+    }
+
+    /// Encodes a single page's entity span `[page * page_rows, (page + 1) * page_rows)`
+    /// as global-index runs `(start_entity, len)` followed by its present row bytes
+    /// (LLP 1183.019 A1). Returns `false` (writing nothing) when the page is empty
+    /// or unallocated. Holds the column for reading while encoding (Invariant 3).
+    pub fn encode_span(&self, page: usize, w: &mut Writer, at: At) -> bool {
+        let _reading = self.reading(at, "saved", None);
+        if page >= self.pages() {
+            return false;
+        }
+        let ptr = self.page(page);
+        if ptr.is_null() {
+            return false;
+        }
+        let mut runs: Vec<(u32, u32)> = Vec::new();
+        // SAFETY: `ptr` is a non-null page slot held by this table, and `_reading`
+        // excludes concurrent writes to this column (Invariants 1, 2, 3, 4).
+        for row in unsafe { self.table.kind.present(ptr) } {
+            let index = self.index(page, row);
+            match runs.last_mut() {
+                Some((start, len)) if *start + *len == index => *len += 1,
+                _ => runs.push((index, 1)),
+            }
+        }
+        if runs.is_empty() {
+            return false;
+        }
+        w.len(runs.len());
+        for (start, len) in runs {
+            w.u32(start);
+            w.u32(len);
+        }
+        // SAFETY: same as above; each present row is initialized and immutable under `_reading`.
+        for row in unsafe { self.table.kind.present(ptr) } {
+            unsafe { self.table.kind.encode_row(ptr, row, w) };
+        }
+        true
+    }
+
+    /// Resets this column's debug-only copy/write counters (LLP 1183.020 P1).
+    pub(crate) fn reset_counters(&self) {
+        #[cfg(debug_assertions)]
+        {
+            self.counters.pages_copied.set(0);
+            self.counters.bytes_copied.set(0);
+            self.counters.rows_written.set(0);
+            self.counters.copied_subpages_64.set(0);
+            for side in &self.sides {
+                side.copied_epoch.set(0);
+                side.copied_subpages.set(0);
+            }
+        }
+    }
+
+    /// Snapshot of this column's occupancy and CoW copy statistics (LLP 1183.020 P1).
+    pub fn stats(&self) -> ColumnStats {
+        self.shared.whole();
+        let kind = &self.table.kind;
+        let allocated_pages = self
+            .table
+            .slots
+            .iter()
+            .filter(|slot| !slot.get().ptr.is_null())
+            .count();
+        #[cfg(debug_assertions)]
+        let (pages_copied, bytes_copied, rows_written, copied_subpages_64) = (
+            self.counters.pages_copied.get(),
+            self.counters.bytes_copied.get(),
+            self.counters.rows_written.get(),
+            self.counters.copied_subpages_64.get(),
+        );
+        #[cfg(not(debug_assertions))]
+        let (pages_copied, bytes_copied, rows_written, copied_subpages_64) = (0, 0, 0, 0);
+        ColumnStats {
+            id: kind.id(),
+            name: kind.name(),
+            class: kind.class(),
+            row_bytes: kind.size,
+            page_rows: kind.rows,
+            live_rows: self.table.len(),
+            allocated_pages,
+            page_slots: self.table.slots.len(),
+            pages_copied,
+            bytes_copied,
+            rows_written,
+            copied_subpages_64,
+        }
+    }
+
+    /// Page indices with any row marked after `since`, including pages emptied
+    /// by removals, without touching the presentation watermark (LLP 1183.019 A1).
+    pub fn dirty_page_indices(&self, since: Revision) -> Vec<usize> {
+        self.marked_sides(since.0).map(|(page, _)| page).collect()
     }
 }
 

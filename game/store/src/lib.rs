@@ -123,6 +123,7 @@
 //! ```
 
 mod column;
+mod column_stats;
 mod component;
 mod dense;
 mod guard;
@@ -138,7 +139,7 @@ mod staged;
 mod watch;
 mod work;
 
-pub use column::Column;
+pub use column::{Column, ColumnStats};
 pub use component::{listed_slot, Class, Component, Entity, ListId, Listed, Stored};
 pub use dense::{Dense, Run};
 pub use guard::{Mut, Ref};
@@ -168,6 +169,15 @@ use std::rc::Rc;
 /// A point in a store's sequence of marking writes. It never goes back.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Revision(pub u64);
+
+/// Dirty page indices discovered for saved columns and the allocator since a baseline
+/// [`Revision`] (LLP 1183.019 A1).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DirtyPages {
+    pub columns: Vec<(usize, Vec<usize>)>,
+    pub generations: Vec<usize>,
+    pub alive: Vec<usize>,
+}
 
 /// Components to give an entity when it is spawned: one, or a tuple of up to eight.
 /// It is sealed to those, so no code outside this crate is handed the store by a
@@ -1008,6 +1018,22 @@ impl Store {
         &self.shared.work
     }
 
+    /// Per-column occupancy and CoW copy statistics (LLP 1183.020 P1).
+    pub fn column_stats(&self) -> Vec<ColumnStats> {
+        self.shared.whole();
+        self.columns.iter().map(Column::stats).collect()
+    }
+
+    /// Resets per-column debug copy and write counters (LLP 1183.020 P1).
+    pub fn reset_column_counters(&self) {
+        self.shared.whole();
+        for col in &self.columns {
+            col.reset_counters();
+        }
+        self.generations.reset_counters();
+        self.alive.reset_counters();
+    }
+
     /// The store as it is now, sharing every page.
     #[track_caller]
     pub fn capture(&mut self) -> Capture {
@@ -1111,6 +1137,49 @@ impl Store {
         w.u32(self.len);
         self.generations.encode(w, at);
         self.alive.encode(w, at);
+    }
+
+    /// Total entity indices ever allocated (`len` in the allocator section).
+    pub fn allocator_len(&self) -> u32 {
+        self.shared.whole();
+        self.len
+    }
+
+    /// Page counts `(generations_pages, alive_pages)` of the allocator columns.
+    pub fn allocator_pages(&self) -> (usize, usize) {
+        self.shared.whole();
+        (self.generations.pages(), self.alive.pages())
+    }
+
+    /// Encodes one page of the allocator's `generations` column (LLP 1183.019 A1).
+    pub fn encode_generations_span(&self, page: usize, w: &mut Writer, at: At) -> bool {
+        self.shared.whole();
+        self.generations.encode_span(page, w, at)
+    }
+
+    /// Encodes one page of the allocator's `alive` column (LLP 1183.019 A1).
+    pub fn encode_alive_span(&self, page: usize, w: &mut Writer, at: At) -> bool {
+        self.shared.whole();
+        self.alive.encode_span(page, w, at)
+    }
+
+    /// Dirty page indices for each column in `saved_slots` and the allocator's
+    /// two columns since `since`, without shifting the presentation watermark
+    /// (LLP 1183.019 A1).
+    pub fn dirty_saved_pages(&self, saved_slots: &[usize], since: Revision) -> DirtyPages {
+        self.shared.whole();
+        let mut columns = Vec::new();
+        for &slot in saved_slots {
+            let pages = self.columns[slot].dirty_page_indices(since);
+            if !pages.is_empty() {
+                columns.push((slot, pages));
+            }
+        }
+        DirtyPages {
+            columns,
+            generations: self.generations.dirty_page_indices(since),
+            alive: self.alive.dirty_page_indices(since),
+        }
     }
 
     /// Reads a saved allocator into a capture that no store holds yet, with every

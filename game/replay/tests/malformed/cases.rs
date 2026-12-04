@@ -18,7 +18,16 @@ impl Game for Heavy {
         Registration::new().list(list())
     }
     fn setup(world: &mut World, len: &u32) {
-        world.insert_resource(Ballast(vec![7; *len as usize]));
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        let bytes: Vec<u8> = (0..*len as usize)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            })
+            .collect();
+        world.insert_resource(Ballast(bytes));
     }
     fn tick(_: &mut World, _: &Input, _: &u32) {}
 }

@@ -276,6 +276,7 @@ fn reader_count_and_zero_width_sequences_are_bounded_by_input_bytes() {
         id: 1,
         name: "",
         fields: vec![],
+        retired: exact_game_core::data::Retired::default(),
     });
     for (shape, bytes) in [
         (Shape::Seq(Box::new(empty.clone()), Cap::NONE), &huge[..]),

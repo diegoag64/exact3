@@ -258,6 +258,7 @@ fn seeded_variant_tag_dropped_before_comparison_is_refused() {
         id: shape.id,
         name: shape.name,
         fields: payload.fields,
+        retired: data::Retired::default(),
     });
     // The boundary double erases the variant from both schema and wire value.
     path_receipt(

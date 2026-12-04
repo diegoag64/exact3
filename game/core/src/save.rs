@@ -509,10 +509,19 @@ impl Sim {
     /// The world as bytes that another process, architecture or release can load.
     #[track_caller]
     pub fn save(&self) -> Vec<u8> {
-        self.save_retained::<false>(&[])
+        self.save_retained::<false, true>(&[])
     }
+
+    /// The world as valid `EXACT3GS` v5 bytes with all ordinary columns and
+    /// resources stored uncompressed (`PACKED`) so compression can run off the
+    /// frame thread (LLP 1183.018 F1). Content resources remain `CONTENT`.
     #[track_caller]
-    pub(crate) fn save_retained<const OMIT: bool>(
+    pub fn save_uncompressed(&self) -> Vec<u8> {
+        self.save_retained::<false, false>(&[])
+    }
+
+    #[track_caller]
+    pub(crate) fn save_retained<const OMIT: bool, const COMPRESS: bool>(
         &self,
         omit_paged: &[crate::paged::PagedOps],
     ) -> Vec<u8> {
@@ -533,11 +542,13 @@ impl Sim {
             scratch.clear();
             columns[*slot].encode(&mut scratch, at);
             let raw = scratch.as_bytes();
-            if let Some(packed) = lz::compress(raw) {
-                col_sections.push((COMPACT, packed));
-            } else {
-                col_sections.push((PACKED, raw.to_vec()));
+            if COMPRESS {
+                if let Some(packed) = lz::compress(raw) {
+                    col_sections.push((COMPACT, packed));
+                    continue;
+                }
             }
+            col_sections.push((PACKED, raw.to_vec()));
         }
         let mut res_sections: Vec<(u8, Vec<u8>)> = Vec::with_capacity(schema.resources.len());
         for &slot in &schema.resources_by_id {
@@ -555,11 +566,13 @@ impl Sim {
                     world.resources.encode(slot, &mut scratch);
                 }
                 let raw = scratch.as_bytes();
-                if let Some(packed) = lz::compress(raw) {
-                    res_sections.push((COMPACT, packed));
-                } else {
-                    res_sections.push((PACKED, raw.to_vec()));
+                if COMPRESS {
+                    if let Some(packed) = lz::compress(raw) {
+                        res_sections.push((COMPACT, packed));
+                        continue;
+                    }
                 }
+                res_sections.push((PACKED, raw.to_vec()));
             }
         }
         w.len(schema.saved.len());
@@ -904,6 +917,29 @@ impl Sim {
         sim.world.boundary();
         Ok(sim)
     }
+}
+
+mod autosave;
+pub use autosave::{AutosaveDelta, AutosaveError, AutosaveStats, AutosaveTracker};
+
+/// Assembles the highest-generation valid committed root under `prefix` into
+/// portable `EXACT3GS` v5 bytes identical to [`Sim::save`] (LLP 1183.019 A4).
+pub fn assemble_autosave<S: exact_game_durable::Store>(
+    store: &S,
+    prefix: &str,
+) -> Result<Vec<u8>, AutosaveError> {
+    autosave::assemble_autosave(store, prefix)
+}
+
+mod frozen;
+pub use frozen::FrozenSnapshot;
+#[cfg(not(target_arch = "wasm32"))]
+pub use frozen::{BackgroundSaver, SaverStatus};
+
+/// Compresses every eligible `PACKED` column and resource section in a portable
+/// `EXACT3GS` v5 save using the same codec and threshold as [`Sim::save`] (LLP 1183.018 F1).
+pub fn compact_save(bytes: &[u8]) -> Result<Vec<u8>, LoadError> {
+    frozen::compact_save(bytes)
 }
 
 mod migration;

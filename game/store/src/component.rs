@@ -41,6 +41,7 @@ impl Data for Entity {
             id: fnv1a(b"Entity"),
             name: "Entity",
             fields: vec![field(0, "index"), field(1, "generation")],
+            retired: exact_game_data::Retired::default(),
         })
     }
 }

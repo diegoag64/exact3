@@ -11,6 +11,8 @@ fn every_test_file_is_registered() {
     registered::check();
 }
 
+#[path = "autosave_019.rs"]
+mod autosave_019;
 #[path = "before.rs"]
 mod before;
 #[path = "boundary.rs"]
@@ -19,6 +21,8 @@ mod boundary;
 mod content_difference;
 #[path = "content_initialisers.rs"]
 mod content_initialisers;
+#[path = "cow_paging_020.rs"]
+mod cow_paging_020;
 #[path = "cues.rs"]
 mod cues;
 #[path = "data.rs"]
@@ -35,6 +39,8 @@ mod description;
 mod edges;
 #[path = "fallback_contract.rs"]
 mod fallback_contract;
+#[path = "frozen_snapshot_018.rs"]
+mod frozen_snapshot_018;
 #[path = "gather.rs"]
 mod gather;
 #[path = "hash.rs"]
@@ -101,6 +107,8 @@ mod rig_fixes;
 mod roll_at;
 #[path = "sampling.rs"]
 mod sampling;
+#[path = "save_evolution_017.rs"]
+mod save_evolution_017;
 #[path = "save_loading.rs"]
 mod save_loading;
 #[path = "scopes_at_one_place.rs"]

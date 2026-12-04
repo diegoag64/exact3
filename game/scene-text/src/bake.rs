@@ -10,7 +10,7 @@ use crate::value::{Checked, Hole as Written};
 use crate::{Desc, Verdict, ROWS_HELD};
 use exact_game_core::authoring::Node;
 use exact_game_core::data::{
-    encode, fnv1a, Cap, Enum, Field, Reader, Record, Shape, Variant, Writer,
+    encode, fnv1a, Cap, Enum, Field, Planned, Reader, Record, Retired, Shape, Variant, Writer,
 };
 use exact_game_scene::{Bundle, Hole, KeyPath, Node as Made, Part, Row, Schema, Source, Table};
 use std::collections::{BTreeMap, HashMap};
@@ -735,6 +735,7 @@ pub fn shape(desc: &Desc, node: u32) -> Shape {
             id: *id,
             name: "",
             fields: fields(members),
+            retired: Retired::default(),
         }),
         Node::Enum(id, _, variants) => Shape::Enum(Enum {
             id: *id,
@@ -745,6 +746,8 @@ pub fn shape(desc: &Desc, node: u32) -> Shape {
                         tag: v.tag,
                         name: "",
                         fields: fields(members),
+                        retired: Retired::default(),
+                        planned: Planned::default(),
                     },
                     _ => unreachable!("a variant names a record"),
                 })

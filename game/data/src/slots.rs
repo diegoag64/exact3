@@ -2,8 +2,8 @@
 //! plans a decode, steps over a value and builds its shape, and the derive emits
 //! only a thin typed shell.
 
-use crate::codec::{CodecFault, DecodeError, Reader, Writer};
-use crate::shape::{Field, Shape, Variant};
+use crate::codec::{CodecFault, DecodeError, Reader, WireField, Writer};
+use crate::shape::{Field, Planned, Retired, Shape, Variant};
 use crate::Data;
 
 /// What a step or a plan returns.
@@ -21,11 +21,15 @@ pub struct Slot {
     pub default: Option<fn(&mut Writer)>,
 }
 
-/// One declared variant of a derived enum: its tag, its name and its fields.
+/// One declared variant of a derived enum: its precomputed id, tag, name,
+/// fields, retired tags, and whether its decoder emits a `Cursor` shell (LLP 1183.017 S2).
 pub struct Alt {
+    pub id: u64,
     pub tag: u32,
     pub name: &'static str,
     pub slots: &'static [Slot],
+    pub retired: &'static [u32],
+    pub planned: bool,
 }
 
 /// Steps over one value of `T` ([`Data::skip`]), refusing what its structure refuses.
@@ -53,26 +57,32 @@ pub fn variants(alts: &[Alt]) -> Vec<Variant> {
         tag: a.tag,
         name: a.name,
         fields: fields(a.slots),
+        retired: Retired(a.retired.to_vec()),
+        planned: Planned(a.planned),
     };
     alts.iter().map(variant).collect()
 }
 
-/// Steps over a saved record's fields in the order it saved them, refusing a field
-/// it no longer declares and then an absent one without a default. `at`, unless
-/// empty, hears each declared field's offset.
-fn walk(r: &mut Reader, ty: u64, saved: &[u32], slots: &[Slot], at: &mut [usize]) -> Done {
-    for &tag in saved {
-        let i = slots.iter().position(|s| s.tag == tag);
-        let i = i.ok_or(DecodeError::UnknownField { ty, tag })?;
+/// Steps over a saved record's fields in the order it saved them, skipping retired
+/// fields by their saved shape, refusing any unlisted removed field, and then
+/// refusing any absent field without a default. `at`, unless empty, hears each
+/// declared field's offset.
+fn walk(r: &mut Reader, ty: u64, saved: &[WireField], slots: &[Slot], at: &mut [usize]) -> Done {
+    for wf in saved {
+        if let Some(skip_shape) = &wf.skip {
+            skip_shape.skip(r)?;
+            continue;
+        }
+        let i = slots.iter().position(|s| s.tag == wf.tag);
+        let i = i.ok_or(DecodeError::UnknownField { ty, tag: wf.tag })?;
         if let Some(at) = at.get_mut(i) {
             *at = r.position();
         }
         (slots[i].skip)(r)?;
     }
-    match slots
-        .iter()
-        .find(|s| s.default.is_none() && saved.iter().all(|&t| t != s.tag))
-    {
+    match slots.iter().find(|s| {
+        s.default.is_none() && saved.iter().all(|wf| wf.skip.is_some() || wf.tag != s.tag)
+    }) {
         Some(s) => Err(DecodeError::MissingField { ty, tag: s.tag }),
         None => Ok(()),
     }
@@ -103,12 +113,13 @@ pub fn step(r: &mut Reader, ty: u64, slots: &[Slot]) -> Done {
     }
 }
 
-/// Steps over one value of the enum `ty`: its variant's tag, then that variant's fields.
+/// Steps over one value of the enum `ty`: its variant's tag, then that variant's
+/// fields using its precomputed `alt.id` wire plan if evolved (LLP 1183.017 S2).
 pub fn step_variant(r: &mut Reader, ty: u64, alts: &[Alt]) -> Done {
     let tag = r.u32()?;
     let alt = alts.iter().find(|a| a.tag == tag);
     let alt = alt.ok_or(DecodeError::UnknownVariant { ty, tag })?;
-    alt.slots.iter().try_for_each(|s| (s.skip)(r))
+    step(r, alt.id, alt.slots)
 }
 
 /// Where a plan found no field.

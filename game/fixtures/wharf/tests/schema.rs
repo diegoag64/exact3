@@ -63,6 +63,7 @@ fn seeded_unrelated_entry_under_the_maps_id_is_refused() {
         id,
         name: "Entry",
         fields: vec![field],
+        retired: exact_game_core::data::Retired::default(),
     });
     let refused = body::add(&mut names, &unrelated).unwrap_err();
     assert!(

@@ -11,6 +11,7 @@ fn duplicate() -> Shape {
         id: 1,
         name: "",
         fields: vec![field.clone(), field],
+        retired: exact_game_data::Retired::default(),
     })
 }
 #[test]

@@ -241,6 +241,7 @@ version = "0.1.0"
 dependencies = [
  "exact-game-data",
  "exact-game-derive",
+ "exact-game-durable",
  "exact-game-math",
  "exact-game-store",
 ]
@@ -257,6 +258,10 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "exact-game-durable"
+version = "0.1.0"
 
 [[package]]
 name = "exact-game-fx"

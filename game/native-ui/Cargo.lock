@@ -555,6 +555,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-collection"
+version = "0.1.0"
+dependencies = [
+ "exact-collection-api",
+ "exact-store-api",
+]
+
+[[package]]
+name = "exact-collection-api"
+version = "0.1.0"
+dependencies = [
+ "exact-store-api",
+ "sha2",
+]
+
+[[package]]
 name = "exact-color"
 version = "0.1.0"
 dependencies = [
@@ -609,6 +625,7 @@ version = "0.1.0"
 dependencies = [
  "exact-game-data",
  "exact-game-derive",
+ "exact-game-durable",
  "exact-game-math",
  "exact-game-store",
 ]
@@ -624,6 +641,17 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "exact-game-drift"
+version = "0.1.0"
+dependencies = [
+ "exact-game-2d",
+ "exact-game-core",
+ "exact-game-input",
+ "exact-game-mesh",
+ "exact-game-render-core",
 ]
 
 [[package]]
@@ -653,6 +681,15 @@ version = "0.1.0"
 dependencies = [
  "exact-game-data",
  "libm",
+]
+
+[[package]]
+name = "exact-game-mesh"
+version = "0.1.0"
+dependencies = [
+ "exact-game-core",
+ "exact-game-math",
+ "exact-game-render-core",
 ]
 
 [[package]]
@@ -707,13 +744,20 @@ name = "exact-game-ui"
 version = "0.1.0"
 dependencies = [
  "contract",
+ "exact-collection",
+ "exact-collection-api",
  "exact-game-core",
+ "exact-game-drift",
+ "exact-game-durable",
  "exact-game-native",
  "exact-js-api",
  "exact-js-ibex",
  "exact-kernel",
  "exact-plan",
  "exact-runner",
+ "exact-store-api",
+ "exact-store-memory",
+ "exact-store-sqlite",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
@@ -955,6 +999,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-store-api"
+version = "0.1.0"
+
+[[package]]
+name = "exact-store-memory"
+version = "0.1.0"
+dependencies = [
+ "exact-store-api",
+]
+
+[[package]]
+name = "exact-store-sqlite"
+version = "0.1.0"
+dependencies = [
+ "exact-store-api",
+ "rusqlite",
+ "rustix 1.1.6",
+]
+
+[[package]]
 name = "exact-svg-file"
 version = "0.1.0"
 dependencies = [
@@ -975,6 +1039,18 @@ dependencies = [
  "exact-num",
  "unicode-linebreak",
 ]
+
+[[package]]
+name = "fallible-iterator"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2acce4a10f12dc2fb14a218589d4f1f62ef011b2d0cc4b3cb1bba8e94da14649"
+
+[[package]]
+name = "fallible-streaming-iterator"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
 name = "fastrand"
@@ -1119,6 +1195,15 @@ checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 dependencies = [
  "allocator-api2",
  "foldhash",
+]
+
+[[package]]
+name = "hashlink"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a596f1b20ed2cc5ecac41a164aaebc7258057060f06c0cf7a2ba3991ee7990fb"
+dependencies = [
+ "hashbrown",
 ]
 
 [[package]]
@@ -1444,6 +1529,17 @@ dependencies = [
  "libc",
  "plain",
  "redox_syscall 0.9.5",
+]
+
+[[package]]
+name = "libsqlite3-sys"
+version = "0.39.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "14a5f01b87b92705d07b433c06f96cbc764637d81a0bffb5734ce17cf0f9a2b3"
+dependencies = [
+ "cc",
+ "pkg-config",
+ "vcpkg",
 ]
 
 [[package]]
@@ -2376,6 +2472,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsqlite-vfs"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "353b74f9810d5b085b6c42c9d86a5f0fdb795553235cdd48753b32e3809d18a7"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rusqlite"
+version = "0.41.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da9bba6f3506135e120a6586df05be18b48d18896600646a4bec8f993d91a594"
+dependencies = [
+ "bitflags 2.13.2",
+ "fallible-iterator",
+ "fallible-streaming-iterator",
+ "hashlink",
+ "libsqlite3-sys",
+ "smallvec",
+ "sqlite-wasm-rs",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2618,6 +2738,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd538fb6910ac1099850255cf94a94df6551fbdd602454387d0adb2d1ca6dead"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "sqlite-wasm-rs"
+version = "0.6.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a6cd504cecbfe7eef649988840f9a6cb768d11085efec138f8e99f160632d867"
+dependencies = [
+ "cc",
+ "rsqlite-vfs",
 ]
 
 [[package]]
@@ -2899,6 +3029,12 @@ name = "utf_types"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
+
+[[package]]
+name = "vcpkg"
+version = "0.2.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "version_check"

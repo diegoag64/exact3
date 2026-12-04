@@ -117,6 +117,7 @@ impl<R: Data> Data for Kept<R> {
             id: Self::ID,
             name: exact_game_data::shown("exact.physics.obstacle"),
             fields: exact_game_data::fields(Self::FIELDS),
+            retired: exact_game_data::Retired::default(),
         })
     }
     fn encode(&self, w: &mut Writer) {

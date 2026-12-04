@@ -3,7 +3,7 @@
 //! Runs candidate edits sequentially on the owning thread via [`Sim::fork`],
 //! sharing unchanged CoW pages without violating `Sim`'s `!Send` storage model.
 
-use exact_game_core::{Checkpoint, ForkBudget, Read, Sim, Tick, World};
+use exact_game_core::{Checkpoint, ForkBudget, FrozenSnapshot, Game, Read, Sim, Tick, World};
 
 /// Summary metrics extracted from a scalar probe sampled each tick.
 #[derive(Clone, Debug, PartialEq)]
@@ -123,6 +123,81 @@ pub fn sweep_forks<P: Clone>(
     Ok(results)
 }
 
+/// Multi-core counterpart to [`sweep_forks`] over a `Send + Sync`
+/// [`FrozenSnapshot`] (LLP 1183.018 F3).
+///
+/// Opens one local parent [`Sim`] per worker thread, forks each assigned
+/// candidate under `budget`, and sorts deterministically by `(error, candidate_index)`.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::too_many_arguments)]
+pub fn sweep_forks_parallel<G: Game, P: Clone + Send + Sync>(
+    snapshot: &FrozenSnapshot,
+    candidates: &[P],
+    horizon_ticks: u64,
+    budget: ForkBudget,
+    target: FeelTarget,
+    threads: usize,
+    apply_edit: &(impl Fn(&mut World, &P) + Sync),
+    probe: &(impl Fn(&Read<'_>) -> f32 + Sync),
+) -> Result<Vec<SweepOutcome<P>>, String> {
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    type WorkerOutcomes<T> = Result<Vec<(usize, SweepOutcome<T>)>, String>;
+    let worker_count = threads.max(1).min(candidates.len());
+    let worker_results: Vec<WorkerOutcomes<P>> = std::thread::scope(|s| {
+        let mut handles = Vec::with_capacity(worker_count);
+        for worker_idx in 0..worker_count {
+            handles.push(s.spawn(move || -> WorkerOutcomes<P> {
+                let mut parent = snapshot
+                    .open::<G>()
+                    .map_err(|e| format!("sweep snapshot open refused: {e}"))?;
+                let mut out = Vec::new();
+                for idx in (worker_idx..candidates.len()).step_by(worker_count) {
+                    let param = &candidates[idx];
+                    let mut child = parent
+                        .fork(budget)
+                        .map_err(|e| format!("fork refused: {e}"))?;
+                    child.edit(|w| apply_edit(w, param));
+                    #[cfg(debug_assertions)]
+                    let before_pages = child.counters().pages_copied();
+                    #[cfg(not(debug_assertions))]
+                    let before_pages = 0_u64;
+
+                    let trace = FeelTrace::capture(&mut child, horizon_ticks, |r| probe(r));
+
+                    #[cfg(debug_assertions)]
+                    let pages_copied = child.counters().pages_copied().saturating_sub(before_pages);
+                    #[cfg(not(debug_assertions))]
+                    let pages_copied = before_pages;
+
+                    let error = target.error(&trace);
+                    let satisfied = target.satisfied(&trace);
+                    out.push((
+                        idx,
+                        SweepOutcome {
+                            param: param.clone(),
+                            trace,
+                            error,
+                            satisfied,
+                            pages_copied,
+                        },
+                    ));
+                }
+                Ok(out)
+            }));
+        }
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+
+    let mut indexed = Vec::with_capacity(candidates.len());
+    for res in worker_results {
+        indexed.extend(res?);
+    }
+    indexed.sort_by(|(ia, a), (ib, b)| a.error.total_cmp(&b.error).then_with(|| ia.cmp(ib)));
+    Ok(indexed.into_iter().map(|(_, outcome)| outcome).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,5 +273,74 @@ mod tests {
         assert!(ranked[0].satisfied);
         // Original simulation is untouched.
         assert_eq!(sim.hash(), base_hash);
+    }
+
+    #[test]
+    fn parallel_sweep_matches_serial() {
+        let mut sim = Sim::new::<JumpGame>((), 7, Identity::default()).unwrap();
+        let ckpt = sim.checkpoint();
+        let snap = sim.freeze();
+        let candidates = [4.0_f32, 6.0, 8.0, 6.0, 10.0, 12.0, 8.0, 5.0];
+        let target = FeelTarget {
+            apex_value: 3.2,
+            ticks_to_apex: 48,
+            apex_tolerance: 0.25,
+            ticks_tolerance: 4,
+        };
+        let budget = ForkBudget {
+            ticks: 120,
+            bytes: 1024 * 1024,
+        };
+        let serial = sweep_forks(
+            &ckpt,
+            &candidates,
+            90,
+            budget,
+            target,
+            |w, &vy| {
+                for (_, mut j) in w.query::<&mut Jumper>().iter() {
+                    j.vy = vy;
+                }
+            },
+            |r| {
+                r.query::<&Jumper>()
+                    .iter()
+                    .next()
+                    .map(|(_, j)| j.y)
+                    .unwrap_or(0.0)
+            },
+        )
+        .unwrap();
+
+        for threads in [1, 2, 4] {
+            let parallel = sweep_forks_parallel::<JumpGame, f32>(
+                &snap,
+                &candidates,
+                90,
+                budget,
+                target,
+                threads,
+                &|w, &vy| {
+                    for (_, mut j) in w.query::<&mut Jumper>().iter() {
+                        j.vy = vy;
+                    }
+                },
+                &|r| {
+                    r.query::<&Jumper>()
+                        .iter()
+                        .next()
+                        .map(|(_, j)| j.y)
+                        .unwrap_or(0.0)
+                },
+            )
+            .unwrap();
+            assert_eq!(parallel.len(), serial.len());
+            for (p, s) in parallel.iter().zip(&serial) {
+                assert_eq!(p.param, s.param);
+                assert_eq!(p.trace, s.trace);
+                assert_eq!(p.error, s.error);
+                assert_eq!(p.satisfied, s.satisfied);
+            }
+        }
     }
 }

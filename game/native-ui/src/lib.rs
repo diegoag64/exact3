@@ -6,6 +6,7 @@
 
 pub mod anchors;
 pub mod audit;
+pub mod durable_bridge;
 pub mod session;
 
 #[cfg(target_os = "macos")]
@@ -16,6 +17,7 @@ pub use audit::{
     audit_contract_matrix, check_surface_keys, monospace_width, pseudo_localize_json, HudIssue,
     HudMatrixReport, SurfaceKeyReport, ViewportProfile, STANDARD_VIEWPORTS,
 };
+pub use durable_bridge::{slot_record_edit, ByteStoreAdapter, SlotRecord, SlotSummary};
 pub use session::{ContractSession, PaintKind, PaintNode};
 
 #[cfg(target_os = "macos")]

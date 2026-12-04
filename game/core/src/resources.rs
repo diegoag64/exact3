@@ -266,6 +266,11 @@ impl Resources {
         self.slots[slot].mark.get() > since.0
     }
 
+    /// Whether a value is currently present in `slot`.
+    pub fn is_present(&self, slot: usize) -> bool {
+        self.slots[slot].value.borrow().is_some()
+    }
+
     /// Appends the resource in a slot: whether it is set, then its encoding.
     pub fn encode(&self, slot: usize, w: &mut Writer) {
         let value = self.slots[slot].value.borrow();

@@ -690,6 +690,7 @@ dependencies = [
  "exact-game-data",
  "exact-game-derive",
  "exact-game-drift",
+ "exact-game-durable",
  "exact-game-math",
  "exact-game-replay",
  "exact-game-store",

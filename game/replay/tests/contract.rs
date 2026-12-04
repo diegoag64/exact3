@@ -297,6 +297,8 @@ fn a_contract_that_differs_is_refused_by_the_inputs_id() {
         tag: 99,
         name: "",
         fields: vec![],
+        retired: data::Retired::default(),
+        planned: data::Planned::default(),
     });
     let shapes = delivery(&crate::events::metadata(&shape));
     let error = played(&with_shapes(kept(), shapes), 0).unwrap_err();

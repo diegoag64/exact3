@@ -1,11 +1,13 @@
-//! Single-threaded host-side foresight, butterfly divergence, retroactive tuning,
+//! Host-side foresight, butterfly divergence, retroactive tuning,
 //! entity-carry rewind, retained-pose hitstop, and playable PNG moments
-//! (LLP 1183.016).
+//! (LLP 1183.016, LLP 1183.018).
 //!
-//! All rollouts run strictly between ticks on the simulation's owning thread
-//! (`&mut Sim` / `&Checkpoint`) under explicit tick, fork-byte, page-copy, and
-//! trace-sample budgets. Nothing calls `fork` inside `tick` (LLP 1183.003 T4)
-//! and nothing shares `!Send` `Rc` storage across threads.
+//! Single-threaded CoW rollouts run between ticks on the simulation's owning
+//! thread (`&mut Sim` / `&Checkpoint`) under explicit tick, fork-byte,
+//! page-copy, and trace-sample budgets. On native targets,
+//! [`rollout_branches_parallel`] fans independent branches across OS worker
+//! threads via [`exact_game_core::FrozenSnapshot`] without sharing `!Send` `Rc`
+//! storage across threads. Nothing calls `fork` inside `tick` (LLP 1183.003 T4).
 #![forbid(unsafe_code)]
 
 pub mod carry;
@@ -19,7 +21,9 @@ pub use moment::{
     PlayableMoment, CHUNK_TYPE, MAX_MOMENT_BYTES,
 };
 
-use exact_game_core::{Checkpoint, Entity, ForkBudget, InputEvent, Read, Sim, Tick, World};
+use exact_game_core::{
+    Checkpoint, Entity, ForkBudget, FrozenSnapshot, Game, InputEvent, Read, Sim, Tick, World,
+};
 use exact_game_math::Vec3;
 use std::collections::BTreeMap;
 
@@ -153,6 +157,147 @@ pub fn rollout_branches(
         total_samples,
         pages_copied,
         truncated: any_truncated,
+    })
+}
+
+/// Multi-core counterpart to [`rollout_branches`] over a `Send + Sync`
+/// [`FrozenSnapshot`] (LLP 1183.018 F3).
+///
+/// Each worker thread opens one local parent [`Sim`] from `snapshot` and forks
+/// its assigned branches under `ForkBudget`. Deterministic per-branch sample
+/// and page-copy caps prevent thread-scheduling nondeterminism; when budgets
+/// do not truncate mid-sequence, `(branch_index, samples, end_hash)` match
+/// single-threaded [`rollout_branches`] bit-for-bit.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn rollout_branches_parallel<G: Game>(
+    snapshot: &FrozenSnapshot,
+    candidates: &[Vec<BranchInput>],
+    budget: ForesightBudget,
+    threads: usize,
+    sample_pos: &(impl Fn(&Read<'_>) -> Option<Vec3> + Sync),
+) -> Result<PrecognitionReport, String> {
+    let branch_cap = candidates.len().min(budget.branches as usize);
+    let any_truncated = candidates.len() > branch_cap;
+    if branch_cap == 0 {
+        return Ok(PrecognitionReport {
+            branches: Vec::new(),
+            total_samples: 0,
+            pages_copied: 0,
+            truncated: any_truncated,
+        });
+    }
+    let worker_count = threads.max(1).min(branch_cap);
+    let fork_budget = ForkBudget {
+        ticks: u64::from(budget.horizon_ticks) + 1,
+        bytes: budget.fork_bytes,
+    };
+
+    let mut worker_results: Vec<Result<Vec<(BranchTrace, u64)>, String>> =
+        std::thread::scope(|s| {
+            let mut handles = Vec::with_capacity(worker_count);
+            for worker_idx in 0..worker_count {
+                handles.push(s.spawn(move || -> Result<Vec<(BranchTrace, u64)>, String> {
+                    let mut parent = snapshot
+                        .open::<G>()
+                        .map_err(|e| format!("foresight snapshot open refused: {e}"))?;
+                    let mut out = Vec::new();
+                    for branch_index in (worker_idx..branch_cap).step_by(worker_count) {
+                        let schedule = &candidates[branch_index];
+                        let sample_cap = (budget.max_trace_samples / branch_cap)
+                            + usize::from(branch_index < budget.max_trace_samples % branch_cap);
+                        let page_cap = (budget.max_pages_copied / branch_cap as u64)
+                            + u64::from(
+                                (branch_index as u64) < budget.max_pages_copied % branch_cap as u64,
+                            );
+
+                        let mut child = parent
+                            .fork(fork_budget)
+                            .map_err(|e| format!("foresight fork refused: {e}"))?;
+                        let mut sorted = schedule.clone();
+                        sorted.sort_by_key(|b| b.offset_tick);
+                        let mut idx = 0usize;
+                        let mut samples = Vec::new();
+                        let mut branch_truncated = false;
+
+                        #[cfg(debug_assertions)]
+                        let before_pages = child.counters().pages_copied();
+                        #[cfg(not(debug_assertions))]
+                        let before_pages = 0u64;
+
+                        for step in 0..budget.horizon_ticks {
+                            #[cfg(debug_assertions)]
+                            let copied_before =
+                                child.counters().pages_copied().saturating_sub(before_pages);
+                            #[cfg(not(debug_assertions))]
+                            let copied_before = 0u64;
+
+                            if samples.len() >= sample_cap || copied_before >= page_cap {
+                                branch_truncated = true;
+                                break;
+                            }
+                            while idx < sorted.len() && sorted[idx].offset_tick <= step {
+                                child
+                                    .input(sorted[idx].event.clone())
+                                    .map_err(|e| format!("foresight input refused: {e}"))?;
+                                idx += 1;
+                            }
+                            child.step(1);
+                            if let Some(pos) = sample_pos(&child.world()) {
+                                samples.push((child.tick(), pos));
+                            }
+                            #[cfg(debug_assertions)]
+                            {
+                                let copied_now =
+                                    child.counters().pages_copied().saturating_sub(before_pages);
+                                if copied_now > page_cap {
+                                    branch_truncated = true;
+                                    break;
+                                }
+                            }
+                        }
+
+                        #[cfg(debug_assertions)]
+                        let branch_pages =
+                            child.counters().pages_copied().saturating_sub(before_pages);
+                        #[cfg(not(debug_assertions))]
+                        let branch_pages = before_pages;
+
+                        out.push((
+                            BranchTrace {
+                                branch_index,
+                                samples,
+                                end_hash: child.hash(),
+                                truncated: branch_truncated,
+                            },
+                            branch_pages,
+                        ));
+                    }
+                    Ok(out)
+                }));
+            }
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+
+    let mut pairs = Vec::with_capacity(branch_cap);
+    for res in worker_results.drain(..) {
+        pairs.extend(res?);
+    }
+    pairs.sort_by_key(|(trace, _)| trace.branch_index);
+    let mut branches = Vec::with_capacity(branch_cap);
+    let mut total_samples = 0usize;
+    let mut pages_copied = 0u64;
+    let mut truncated = any_truncated;
+    for (trace, pages) in pairs {
+        total_samples += trace.samples.len();
+        pages_copied = pages_copied.saturating_add(pages);
+        truncated |= trace.truncated;
+        branches.push(trace);
+    }
+    Ok(PrecognitionReport {
+        branches,
+        total_samples,
+        pages_copied,
+        truncated,
     })
 }
 

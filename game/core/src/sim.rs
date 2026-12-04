@@ -43,6 +43,38 @@ pub trait Game: 'static {
     fn view(_w: &Read, _v: &mut ViewTick) {}
 }
 
+/// Structured per-column CoW copy amplification and sparse occupancy audit
+/// (LLP 1183.020 P2).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CopyAudit {
+    pub columns: Vec<exact_game_store::ColumnStats>,
+    pub findings: Vec<CopyFinding>,
+}
+
+/// Actionable storage-layout advisory emitted by [`Sim::copy_audit`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum CopyFinding {
+    /// Scattered writes under held checkpoints copy significantly more bytes at
+    /// 512 rows/page than measured for 64-row subpages; consider `.page_rows(64)`.
+    HighCopyAmplification {
+        component: &'static str,
+        bytes_copied: u64,
+        projected_64_row_bytes: u64,
+        amplification: f32,
+    },
+    /// Rare component spread thinly across many allocated pages; consider
+    /// storing in an `EntityMap<T>` resource (requires `T: Data + Copy`, trading
+    /// away ECS queries, automatic despawn removal, per-row marks, and load-time
+    /// entity liveness checks).
+    SparseColumn {
+        component: &'static str,
+        live_rows: usize,
+        allocated_pages: usize,
+        occupancy: f32,
+        row_bytes: usize,
+    },
+}
+
 /// The digests of what a simulation reads beside its inputs (LLP 1183.000 F7): its
 /// logic and its simulation content. The caller supplies them; a save carries them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Data)]
@@ -1101,8 +1133,48 @@ impl Sim {
 
     pub fn reset_counters(&self) {
         self.world.store.work().reset();
+        self.world.store.reset_column_counters();
         self.world.hier.reset();
         self.scopes.reset();
+    }
+
+    /// Per-column occupancy and CoW copy statistics (LLP 1183.020 P1).
+    pub fn column_stats(&self) -> Vec<exact_game_store::ColumnStats> {
+        self.world.store.column_stats()
+    }
+
+    /// Audits per-column CoW copy amplification and sparse occupancy (LLP 1183.020 P2).
+    pub fn copy_audit(&self) -> CopyAudit {
+        let columns = self.column_stats();
+        let mut findings = Vec::new();
+        for stat in &columns {
+            if stat.page_rows == 512 && stat.pages_copied > 0 && stat.copy_amplification() >= 8.0 {
+                if let Some(projected) = stat.projected_64_row_bytes() {
+                    if stat.bytes_copied >= projected.saturating_mul(2) {
+                        findings.push(CopyFinding::HighCopyAmplification {
+                            component: stat.name,
+                            bytes_copied: stat.bytes_copied,
+                            projected_64_row_bytes: projected,
+                            amplification: stat.copy_amplification(),
+                        });
+                    }
+                }
+            }
+            if stat.allocated_pages >= 4
+                && stat.live_rows > 0
+                && stat.occupancy() < 0.125
+                && stat.row_bytes >= 16
+            {
+                findings.push(CopyFinding::SparseColumn {
+                    component: stat.name,
+                    live_rows: stat.live_rows,
+                    allocated_pages: stat.allocated_pages,
+                    occupancy: stat.occupancy(),
+                    row_bytes: stat.row_bytes,
+                });
+            }
+        }
+        CopyAudit { columns, findings }
     }
 
     /// What `present` counted since the last reset. A release build counts nothing.

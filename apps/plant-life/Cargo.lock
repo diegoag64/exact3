@@ -661,6 +661,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-collection-api"
+version = "0.1.0"
+dependencies = [
+ "exact-store-api",
+ "sha2",
+]
+
+[[package]]
 name = "exact-color"
 version = "0.1.0"
 dependencies = [
@@ -762,6 +770,7 @@ version = "0.1.0"
 dependencies = [
  "exact-game-data",
  "exact-game-derive",
+ "exact-game-durable",
  "exact-game-math",
  "exact-game-store",
 ]
@@ -940,13 +949,16 @@ name = "exact-game-ui"
 version = "0.1.0"
 dependencies = [
  "contract",
+ "exact-collection-api",
  "exact-game-core",
+ "exact-game-durable",
  "exact-game-native",
  "exact-js-api",
  "exact-js-ibex",
  "exact-kernel",
  "exact-plan",
  "exact-runner",
+ "exact-store-api",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
@@ -1219,6 +1231,10 @@ version = "0.1.0"
 dependencies = [
  "exact-num",
 ]
+
+[[package]]
+name = "exact-store-api"
+version = "0.1.0"
 
 [[package]]
 name = "exact-svg-file"

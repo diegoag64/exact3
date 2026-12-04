@@ -117,6 +117,7 @@ fn shape<const N: usize>() -> Shape {
                 default: None,
             })
             .collect(),
+        retired: crate::data::Retired::default(),
     })
 }
 struct Earlier<const N: usize>;

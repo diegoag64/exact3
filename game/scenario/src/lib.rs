@@ -35,6 +35,8 @@ pub use run::{
 };
 pub use shrink::{shrink_schedule, ScheduledInput, ShrinkReport};
 pub use start::{Anchor, Origin, PersonSettings, PlayerStart, Start, ViewStart};
+#[cfg(not(target_arch = "wasm32"))]
+pub use sweep::sweep_forks_parallel;
 pub use sweep::{sweep_forks, FeelTarget, FeelTrace, SweepOutcome};
 #[doc(hidden)]
 pub use wasm::DriveBuffer;

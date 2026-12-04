@@ -417,8 +417,8 @@ impl crate::Sim {
             })
         };
         compare(
-            &self.save_retained::<true>(paged),
-            &other.save_retained::<true>(paged),
+            &self.save_retained::<true, true>(paged),
+            &other.save_retained::<true, true>(paged),
             true,
             Some(&retained),
             skipped,

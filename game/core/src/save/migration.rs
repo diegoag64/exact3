@@ -63,6 +63,7 @@ macro_rules! refusals {
 }
 refusals! {
     invalid_continuation(old_logic: u64, old_content: u64, current_logic: u64, current_content: u64, expected_logic: u64, expected_content: u64) = "E0138": "identity ({old_logic:#018x}, {old_content:#018x}) continues into ({current_logic:#018x}, {current_content:#018x}), conflicting with ({expected_logic:#018x}, {expected_content:#018x}); list each earlier identity once, directly under the build identity, with every step needed to reach it";
+    invalid_chain(logic: u64, content: u64, target_logic: u64, target_content: u64) = "E0139": "chained migration from ({logic:#018x}, {content:#018x}) toward ({target_logic:#018x}, {target_content:#018x}) is invalid (cycle, fork, unreachable target, duplicate source, or incompatible typed hop); provide a single acyclic chain converging to the build identity";
 }
 type Prepare =
     fn(&[u8], &Schema, Calls, &[Migration], &mut LoadReport, u8) -> Result<Vec<u8>, LoadError>;
@@ -72,6 +73,7 @@ pub(crate) struct Migrations {
     paths: Vec<(Identity, Vec<Migration>)>,
     fault: u8,
     invalid: Option<(Identity, Identity)>,
+    invalid_chain: Option<(Identity, Identity)>,
 }
 #[derive(Clone)]
 pub(crate) struct LoadHook {
@@ -94,7 +96,7 @@ impl Registration {
     /// the list for A must contain both steps with C as its destination.
     /// Registration refuses duplicate sources, self-continuations, and lists
     /// targeting different identities, including a destination listed as a source.
-    pub fn continues(mut self, current: Identity, old: Identity, steps: Vec<Migration>) -> Self {
+    pub fn continues(self, current: Identity, old: Identity, steps: Vec<Migration>) -> Self {
         let mut migrations = self
             .load_hook
             .as_ref()
@@ -104,6 +106,7 @@ impl Registration {
                 paths: Vec::new(),
                 fault: 0,
                 invalid: None,
+                invalid_chain: None,
             });
         if !(current == migrations.current
             && old != current
@@ -113,21 +116,138 @@ impl Registration {
             migrations.invalid = Some((old, current));
         }
         migrations.paths.push((old, steps));
+        self.install_migrations(migrations)
+    }
+
+    /// Compiles an acyclic multi-hop migration graph converging to `current`
+    /// eagerly into `Migrations.paths` (LLP 1183.017 S3).
+    ///
+    /// Each edge `(from, to, steps)` defines one release-to-release hop.
+    /// Refuses self-loops, duplicate sources (forks), cycles, disconnected
+    /// edges that never reach `current`, conflicting `current` identities, and
+    /// consecutive typed hops whose output shape does not evolve into the next
+    /// step's input shape (`E0139`).
+    pub fn continues_chain(
+        self,
+        current: Identity,
+        edges: Vec<(Identity, Identity, Vec<Migration>)>,
+    ) -> Self {
+        let mut migrations = self
+            .load_hook
+            .as_ref()
+            .map(|m| m.definition().clone())
+            .unwrap_or(Migrations {
+                current,
+                paths: Vec::new(),
+                fault: 0,
+                invalid: None,
+                invalid_chain: None,
+            });
+        let mut err = migrations.invalid_chain;
+        if current != migrations.current {
+            err.get_or_insert((current, migrations.current));
+        }
+        // Validate unique outgoing edges and no self-loops or conflicts with existing paths.
+        for (i, (from, to, _)) in edges.iter().enumerate() {
+            if from == to
+                || *from == current
+                || migrations.paths.iter().any(|p| p.0 == *from)
+                || edges[..i].iter().any(|(other, _, _)| other == from)
+            {
+                err.get_or_insert((*from, *to));
+            }
+        }
+        if err.is_none() {
+            for (start_from, _, _) in &edges {
+                let mut visited = Vec::new();
+                let mut cur = *start_from;
+                let mut flattened: Vec<Migration> = Vec::new();
+                while cur != current {
+                    if visited.contains(&cur) {
+                        err.get_or_insert((*start_from, cur));
+                        break;
+                    }
+                    visited.push(cur);
+                    let Some((_, next, hop_steps)) = edges.iter().find(|(f, _, _)| *f == cur)
+                    else {
+                        err.get_or_insert((*start_from, current));
+                        break;
+                    };
+                    flattened.extend(hop_steps.iter().cloned());
+                    cur = *next;
+                }
+                if err.is_some() {
+                    break;
+                }
+                // Verify consecutive typed steps along the flattened path evolve cleanly.
+                let mut live_shapes: Vec<(u64, Shape)> = Vec::new();
+                for step in &flattened {
+                    let src = step.source();
+                    if let Some((in_shape, out_shape)) = step.shapes() {
+                        if let Some(pos) = live_shapes.iter().position(|(id, _)| *id == src) {
+                            let prev_shape = &live_shapes[pos].1;
+                            if prev_shape
+                                .evolved(in_shape, src, &mut Wire::default())
+                                .is_err()
+                            {
+                                err.get_or_insert((*start_from, current));
+                                break;
+                            }
+                            live_shapes.remove(pos);
+                        }
+                        if let Some(dst) = step.destination() {
+                            if let Some(pos) = live_shapes.iter().position(|(id, _)| *id == dst) {
+                                live_shapes[pos].1 = out_shape.clone();
+                            } else {
+                                live_shapes.push((dst, out_shape.clone()));
+                            }
+                        }
+                    } else if let Some(pos) = live_shapes.iter().position(|(id, _)| *id == src) {
+                        let (_, mut shape) = live_shapes.remove(pos);
+                        if let Some(dst) = step.destination() {
+                            match &mut shape {
+                                Shape::Record(r) => r.id = dst,
+                                Shape::Enum(e) => e.id = dst,
+                                _ => {}
+                            }
+                            live_shapes.push((dst, shape));
+                        }
+                    }
+                }
+                if err.is_some() {
+                    break;
+                }
+                migrations.paths.push((*start_from, flattened));
+            }
+        }
+        migrations.invalid_chain = err;
+        self.install_migrations(migrations)
+    }
+
+    fn install_migrations(mut self, migrations: Migrations) -> Self {
         self.load_hook = Some(LoadHook {
             definition: Rc::new(migrations),
             check: |value| {
                 let m: &Migrations = value.downcast_ref().expect("migration definition");
-                match m.invalid {
-                    Some((old, current)) => Err(SimError::InitialContent(invalid_continuation(
+                if let Some((old, current)) = m.invalid {
+                    return Err(SimError::InitialContent(invalid_continuation(
                         old.logic,
                         old.content,
                         current.logic,
                         current.content,
                         m.current.logic,
                         m.current.content,
-                    ))),
-                    None => Ok(()),
+                    )));
                 }
+                if let Some((from, to)) = m.invalid_chain {
+                    return Err(SimError::InitialContent(invalid_chain(
+                        from.logic,
+                        from.content,
+                        to.logic,
+                        to.content,
+                    )));
+                }
+                Ok(())
             },
             load: |bytes, calls, schema, fault, hier, source| {
                 migrated_load(bytes, calls, schema, fault, hier, source, None)
@@ -146,7 +266,10 @@ impl Registration {
         saved == current
             || self.load_hook.as_ref().is_some_and(|m| {
                 let m = m.definition();
-                m.invalid.is_none() && current == m.current && m.paths.iter().any(|p| p.0 == saved)
+                m.invalid.is_none()
+                    && m.invalid_chain.is_none()
+                    && current == m.current
+                    && m.paths.iter().any(|p| p.0 == saved)
             })
     }
     /// The earlier identities this build accepts, for a host or a kept-save check.
@@ -162,7 +285,11 @@ impl Registration {
         self.load_hook
             .as_ref()
             .map(|m| m.definition())
-            .filter(|m| m.invalid.is_none() && m.paths.iter().any(|p| p.0 == saved))
+            .filter(|m| {
+                m.invalid.is_none()
+                    && m.invalid_chain.is_none()
+                    && m.paths.iter().any(|p| p.0 == saved)
+            })
             .map(|m| m.current)
     }
     /// Breaks migration preparation for its acceptance check.
@@ -403,10 +530,186 @@ impl<'a> Plan<'a> {
                     _ => b,
                 };
                 report.records[at].defaulted += u64::from(report.defaults(id, a, supplied, b));
+                report_nested_record_fields(
+                    report,
+                    a,
+                    b,
+                    supplied,
+                    &left,
+                    right.as_ref().unwrap(),
+                )?;
+            }
+        } else if let (Shape::Enum(a), Shape::Enum(b)) = (old, now) {
+            if let Some(after_bytes) = after {
+                if before.len() >= 4 && after_bytes.len() >= 4 {
+                    let old_tag = u32::from_le_bytes(before[..4].try_into().unwrap());
+                    let new_tag = u32::from_le_bytes(after_bytes[..4].try_into().unwrap());
+                    if old_tag == new_tag {
+                        if let (Some(va), Some(vb)) = (
+                            a.variants.iter().find(|v| v.tag == old_tag),
+                            b.variants.iter().find(|v| v.tag == new_tag),
+                        ) {
+                            let vid = crate::data::variant_id(a.id, old_tag);
+                            let vsupplied = match self.convert.as_ref().unwrap_or(now) {
+                                Shape::Enum(e) => e
+                                    .variants
+                                    .iter()
+                                    .find(|v| v.tag == new_tag)
+                                    .map_or(&vb.fields[..], |v| &v.fields[..]),
+                                _ => &vb.fields[..],
+                            };
+                            let defaulted = report_record_fields_nested(
+                                report,
+                                vid,
+                                &va.fields,
+                                &vb.fields,
+                                vsupplied,
+                                &before[4..],
+                                &after_bytes[4..],
+                            )?;
+                            report.records[at].defaulted += u64::from(defaulted);
+                        }
+                    }
+                }
             }
         }
         Ok(())
     }
+}
+
+fn fields_bytes(fields: &[crate::data::Field], bytes: &[u8]) -> Result<Vec<Vec<u8>>, DecodeError> {
+    let mut r = Reader::new(bytes);
+    fields
+        .iter()
+        .map(|f| {
+            let start = r.rest();
+            f.shape.skip(&mut r)?;
+            Ok(start[..start.len() - r.rest().len()].to_vec())
+        })
+        .collect()
+}
+
+fn report_record_fields_nested(
+    report: &mut LoadReport,
+    id: u64,
+    old_fields: &[crate::data::Field],
+    now_fields: &[crate::data::Field],
+    supplied_fields: &[crate::data::Field],
+    before: &[u8],
+    after: &[u8],
+) -> Result<bool, DecodeError> {
+    let left = fields_bytes(old_fields, before)?;
+    let right = fields_bytes(now_fields, after)?;
+    for (i, f) in old_fields.iter().enumerate() {
+        let other = now_fields.iter().position(|n| n.tag == f.tag);
+        let gone = other.is_none();
+        let changed = !gone
+            && (f
+                .shape
+                .evolved(&now_fields[other.unwrap()].shape, id, &mut Wire::default())
+                .is_err()
+                || left[i] != right[other.unwrap()]);
+        report.field(id, f.tag, changed, false, gone);
+    }
+    let mut defaulted = false;
+    for f in now_fields {
+        if !old_fields.iter().any(|o| o.tag == f.tag) {
+            let changed = supplied_fields.iter().any(|s| s.tag == f.tag);
+            report.field(id, f.tag, changed, !changed, false);
+            defaulted |= !changed;
+        }
+    }
+    let a_rec = crate::data::Record {
+        id,
+        name: "",
+        fields: old_fields.to_vec(),
+        retired: crate::data::Retired::default(),
+    };
+    let b_rec = crate::data::Record {
+        id,
+        name: "",
+        fields: now_fields.to_vec(),
+        retired: crate::data::Retired::default(),
+    };
+    let s_rec = crate::data::Record {
+        id,
+        name: "",
+        fields: supplied_fields.to_vec(),
+        retired: crate::data::Retired::default(),
+    };
+    report_nested_record_fields(report, &a_rec, &b_rec, &s_rec, &left, &right)?;
+    Ok(defaulted)
+}
+
+fn report_nested_record_fields(
+    report: &mut LoadReport,
+    a: &crate::data::Record,
+    b: &crate::data::Record,
+    supplied: &crate::data::Record,
+    left: &[Vec<u8>],
+    right: &[Vec<u8>],
+) -> Result<(), DecodeError> {
+    for (i, f_old) in a.fields.iter().enumerate() {
+        let Some(j) = b.fields.iter().position(|n| n.tag == f_old.tag) else {
+            continue;
+        };
+        let f_new = &b.fields[j];
+        let f_sup = supplied
+            .fields
+            .iter()
+            .find(|s| s.tag == f_old.tag)
+            .map(|s| &s.shape);
+        match (&f_old.shape, &f_new.shape) {
+            (Shape::Record(na), Shape::Record(nb)) if na.id == nb.id => {
+                let ns = match f_sup {
+                    Some(Shape::Record(r)) => &r.fields[..],
+                    _ => &nb.fields[..],
+                };
+                report_record_fields_nested(
+                    report, na.id, &na.fields, &nb.fields, ns, &left[i], &right[j],
+                )?;
+            }
+            (Shape::Option(oa), Shape::Option(ob)) => {
+                if let (Shape::Record(na), Shape::Record(nb)) = (oa.as_ref(), ob.as_ref()) {
+                    if na.id == nb.id && !left[i].is_empty() && !right[j].is_empty() {
+                        match (left[i][0] != 0, right[j][0] != 0) {
+                            (true, true) => {
+                                let ns = match f_sup {
+                                    Some(Shape::Option(os)) => match os.as_ref() {
+                                        Shape::Record(r) => &r.fields[..],
+                                        _ => &nb.fields[..],
+                                    },
+                                    _ => &nb.fields[..],
+                                };
+                                report_record_fields_nested(
+                                    report,
+                                    na.id,
+                                    &na.fields,
+                                    &nb.fields,
+                                    ns,
+                                    &left[i][1..],
+                                    &right[j][1..],
+                                )?;
+                            }
+                            (true, false) => {
+                                for f in &na.fields {
+                                    report.field(na.id, f.tag, false, false, true);
+                                }
+                            }
+                            (false, true) => {
+                                for f in &nb.fields {
+                                    report.field(nb.id, f.tag, true, false, false);
+                                }
+                            }
+                            (false, false) => {}
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn prepare<const REPORT: bool>(

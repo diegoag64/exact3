@@ -162,11 +162,19 @@ impl Writer {
     }
 }
 
+/// One saved field in an evolved record's wire plan: its tag, and the saved shape
+/// to skip over when the current declaration retired the tag (LLP 1183.017 S1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WireField {
+    pub tag: u32,
+    pub skip: Option<crate::shape::Shape>,
+}
+
 /// The fields a saved record holds, in the order they were written, for each type
 /// whose saved fields differ from the ones it declares now.
 #[derive(Clone, Debug, Default)]
 pub struct Wire {
-    records: Vec<(u64, Rc<[u32]>)>,
+    records: Vec<(u64, Rc<[WireField]>)>,
 }
 
 impl Wire {
@@ -174,11 +182,26 @@ impl Wire {
         self.records.is_empty()
     }
 
-    /// Records that `ty` was saved with exactly these field tags, in this order.
+    /// Records that `ty` was saved with exactly these active field tags, in this order.
     pub fn record(&mut self, ty: u64, tags: &[u32]) {
-        if !self.records.iter().any(|(id, _)| *id == ty) {
-            self.records.push((ty, tags.into()));
+        let fields: Vec<WireField> = tags
+            .iter()
+            .map(|&tag| WireField { tag, skip: None })
+            .collect();
+        let _ = self.record_fields(ty, &fields);
+    }
+
+    /// Records the full wire plan for `ty`, including any retired fields to skip.
+    /// Refuses a conflicting repeated plan for the same type id (LLP 1183.017 S1).
+    pub fn record_fields(&mut self, ty: u64, fields: &[WireField]) -> Result<(), DecodeError> {
+        if let Some((_, existing)) = self.records.iter().find(|(id, _)| *id == ty) {
+            if existing.as_ref() != fields {
+                return Err(DecodeError::Reshaped { ty });
+            }
+            return Ok(());
         }
+        self.records.push((ty, fields.into()));
+        Ok(())
     }
 }
 
@@ -414,14 +437,14 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// The field tags `ty` was saved with, when they differ from its declaration.
+    /// The field plan `ty` was saved with, when it differs from its declaration.
     #[inline]
-    pub fn saved_fields(&self, ty: u64) -> Option<Rc<[u32]>> {
+    pub fn saved_fields(&self, ty: u64) -> Option<Rc<[WireField]>> {
         let wire = self.wire?;
         wire.records
             .iter()
             .find(|(id, _)| *id == ty)
-            .map(|(_, tags)| tags.clone())
+            .map(|(_, fields)| fields.clone())
     }
 }
 
@@ -480,7 +503,7 @@ impl Hasher {
 
 /// One round of SipHash.
 #[inline(always)]
-fn round(v: &mut [u64; 4]) {
+const fn round(v: &mut [u64; 4]) {
     v[0] = v[0].wrapping_add(v[1]);
     v[1] = v[1].rotate_left(13) ^ v[0];
     v[0] = v[0].rotate_left(32);
@@ -511,17 +534,19 @@ impl<const C: usize, const D: usize> Sip<C, D> {
 
     /// Takes one word of the message into a state.
     #[inline(always)]
-    fn compress(v: &mut [u64; 4], word: u64) {
+    const fn compress(v: &mut [u64; 4], word: u64) {
         v[3] ^= word;
-        for _ in 0..C {
+        let mut i = 0;
+        while i < C {
             round(v);
+            i += 1;
         }
         v[0] ^= word;
     }
 
     /// A word, as its eight little-endian bytes.
     #[inline]
-    pub fn u64(&mut self, v: u64) {
+    pub const fn u64(&mut self, v: u64) {
         let held = (self.len % 8) as u32 * 8;
         if held == 0 {
             Self::compress(&mut self.v, v);
@@ -573,12 +598,14 @@ impl<const C: usize, const D: usize> Sip<C, D> {
 
     /// The hash of everything written so far. More may be written after it.
     #[inline]
-    pub fn finish(&self) -> u64 {
+    pub const fn finish(&self) -> u64 {
         let mut v = self.v;
         Self::compress(&mut v, self.tail | self.len << 56);
         v[2] ^= 0xff;
-        for _ in 0..D {
+        let mut i = 0;
+        while i < D {
             round(&mut v);
+            i += 1;
         }
         v[0] ^ v[1] ^ v[2] ^ v[3]
     }

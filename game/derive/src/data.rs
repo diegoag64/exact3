@@ -13,6 +13,7 @@ struct Attrs {
     default: bool,
     owned: bool,
     unit: Option<String>,
+    retired: Vec<u32>,
 }
 
 fn attrs(attrs: &[syn::Attribute]) -> Result<Attrs> {
@@ -33,9 +34,27 @@ fn attrs(attrs: &[syn::Attribute]) -> Result<Attrs> {
                     return Err(Error::new(unit.span(), "a unit is `ticks` or `srgb8`"));
                 }
                 out.unit = Some(unit.value());
+            } else if meta.path.is_ident("retired") {
+                let value = meta.value()?;
+                let content;
+                syn::bracketed!(content in value);
+                let tags =
+                    syn::punctuated::Punctuated::<LitInt, syn::Token![,]>::parse_terminated(
+                        &content,
+                    )?;
+                for lit in tags {
+                    let tag: u32 = lit.base10_parse()?;
+                    if out.retired.contains(&tag) {
+                        return Err(Error::new(
+                            lit.span(),
+                            format!("retired tag {tag} is listed twice"),
+                        ));
+                    }
+                    out.retired.push(tag);
+                }
             } else {
                 return Err(meta.error(
-                    "expected `name = \"…\"`, `tag = n`, `default`, `owned` or `unit = \"…\"`",
+                    "expected `name = \"…\"`, `tag = n`, `default`, `owned`, `unit = \"…\"` or `retired = [...]`",
                 ));
             }
             Ok(())
@@ -52,6 +71,7 @@ struct Field {
     name: String,
     ty: Type,
     tag: u32,
+    explicit_tag: bool,
     default: bool,
     owned: bool,
     unit: String,
@@ -67,15 +87,17 @@ fn head(ty: &Type) -> Option<String> {
 }
 
 /// Reads a struct's or a variant's fields, giving each its tag, and refuses by name
-/// what the type's path already shows cannot be saved.
-fn fields(fields: &Fields, variant: bool) -> Result<Vec<Field>> {
+/// what the type's path already shows cannot be saved, or any tag listed in `retired`.
+fn fields(fields: &Fields, retired: &[u32]) -> Result<Vec<Field>> {
     let mut out: Vec<Field> = Vec::new();
     for (i, field) in fields.iter().enumerate() {
         let a = attrs(&field.attrs)?;
         let name = field.ident.as_ref().map_or(i.to_string(), Ident::to_string);
-        if variant && a.default {
-            let message = "`default` is for a struct's field: a variant is saved whole";
-            return Err(Error::new(field.span(), message));
+        if !a.retired.is_empty() {
+            return Err(Error::new(
+                field.span(),
+                "`retired = [...]` belongs on the struct or enum variant, not a field",
+            ));
         }
         let refuse =
             |why: String| Err(Error::new(field.ty.span(), format!("field `{name}` {why}")));
@@ -93,9 +115,16 @@ fn fields(fields: &Fields, variant: bool) -> Result<Vec<Field>> {
             }
             _ => {}
         }
+        let explicit_tag = a.tag.is_some();
         let tag = a.tag.unwrap_or(out.last().map_or(0, |f: &Field| f.tag + 1));
         if out.iter().any(|f| f.tag == tag) {
             return Err(Error::new(field.span(), format!("tag {tag} is used twice")));
+        }
+        if retired.contains(&tag) {
+            return Err(Error::new(
+                field.span(),
+                format!("tag {tag} is listed in `retired` and cannot be reused by field `{name}`"),
+            ));
         }
         out.push(Field {
             member: field
@@ -106,6 +135,7 @@ fn fields(fields: &Fields, variant: bool) -> Result<Vec<Field>> {
             name,
             ty: field.ty.clone(),
             tag,
+            explicit_tag,
             default: a.default,
             owned: a.owned,
             unit: a.unit.unwrap_or_default(),
@@ -180,7 +210,8 @@ pub fn derive(input: TokenStream) -> Result<TokenStream> {
         return Err(Error::new(input.generics.span(), message));
     }
     let ty = &input.ident;
-    let name = attrs(&input.attrs)?.name.unwrap_or(ty.to_string());
+    let ty_attrs = attrs(&input.attrs)?;
+    let name = ty_attrs.name.unwrap_or(ty.to_string());
     let mut p = Parts {
         slots: Vec::new(),
         inline: Vec::new(),
@@ -197,25 +228,36 @@ pub fn derive(input: TokenStream) -> Result<TokenStream> {
         printed,
     } = match &input.data {
         Data::Struct(data) => {
-            let fields = fields(&data.fields, false)?;
+            let fields = fields(&data.fields, &ty_attrs.retired)?;
             parts(&fields, &mut p);
             let told = told(&fields, &data.fields);
-            let mut shell = record(&fields, &p.slots);
+            let mut shell = record(&fields, &p.slots, &ty_attrs.retired);
             shell.about = quote!(__d::About::Record(#short, #told));
             shell
         }
         Data::Enum(data) => {
+            if !ty_attrs.retired.is_empty() {
+                return Err(Error::new(
+                    input.ident.span(),
+                    "`retired = [...]` belongs on each enum variant, not on the enum itself",
+                ));
+            }
             let mut variants = Vec::new();
             for v in &data.variants {
-                let tag = attrs(&v.attrs)?.tag;
-                let tag = tag.unwrap_or(variants.last().map_or(0, |(_, t, _): &(_, u32, _)| t + 1));
-                if variants.iter().any(|(_, t, _)| *t == tag) {
+                let va = attrs(&v.attrs)?;
+                let tag = va.tag.unwrap_or(
+                    variants
+                        .last()
+                        .map_or(0, |(_, t, _, _): &(_, u32, _, _)| t + 1),
+                );
+                if variants.iter().any(|(_, t, _, _)| *t == tag) {
                     return Err(Error::new(v.span(), format!("tag {tag} is used twice")));
                 }
-                variants.push((&v.ident, tag, fields(&v.fields, true)?));
+                let vf = fields(&v.fields, &va.retired)?;
+                variants.push((&v.ident, tag, vf, va.retired));
             }
             let pairs = data.variants.iter().zip(&variants);
-            let told = pairs.map(|(v, (_, _, f))| told(f, &v.fields));
+            let told = pairs.map(|(v, (_, _, f, _))| told(f, &v.fields));
             let mut shell = choice(ty, &name, &variants, &mut p);
             shell.about = quote!(__d::About::Enum(#short, &[#(#told),*]));
             shell
@@ -287,7 +329,7 @@ struct Shell {
 
 /// A struct: its fields in order, with no tags on the wire. A save whose header
 /// records other fields for this id is planned by the driver (`Cursor`).
-fn record(fields: &[Field], slots: &[TokenStream]) -> Shell {
+fn record(fields: &[Field], slots: &[TokenStream], retired: &[u32]) -> Shell {
     let members: Vec<_> = fields.iter().map(|f| &f.member).collect();
     let reads = fields.iter().map(|f| {
         if f.default {
@@ -308,7 +350,12 @@ fn record(fields: &[Field], slots: &[TokenStream]) -> Shell {
         encode: quote!(#(__d::Data::encode(&self.#members, w);)*),
         decode,
         shape: quote! {
-            __d::Shape::Record(__d::Record { id: __DATA_ID, name: #name_of, fields: __d::fields(__DATA_SLOTS) })
+            __d::Shape::Record(__d::Record {
+                id: __DATA_ID,
+                name: #name_of,
+                fields: __d::fields(__DATA_SLOTS),
+                retired: __d::Retired(vec![#(#retired),*]),
+            })
         },
         skip: quote!(__d::step(r, __DATA_ID, __DATA_SLOTS)),
         table: quote!(static __DATA_SLOTS: &[__d::Slot] = &[#(#slots),*];),
@@ -317,30 +364,60 @@ fn record(fields: &[Field], slots: &[TokenStream]) -> Shell {
     }
 }
 
-/// An enum: a `u32` variant tag, then that variant's fields in order.
+/// An enum: a `u32` variant tag, then that variant's fields in order. Variants
+/// declaring `default`, `retired`, or explicit tags emit a `Cursor` shell; all
+/// other variants decode directly with zero extra overhead (LLP 1183.017 S2).
 fn choice(
     ty: &Ident,
     enum_name: &str,
-    variants: &[(&Ident, u32, Vec<Field>)],
+    variants: &[(&Ident, u32, Vec<Field>, Vec<u32>)],
     p: &mut Parts,
 ) -> Shell {
     let (mut encodes, mut decodes, mut alts) = (Vec::new(), Vec::new(), Vec::new());
     let mut prints = Vec::new();
-    for (ident, tag, fields) in variants {
+    for (vi, (ident, tag, fields, retired)) in variants.iter().enumerate() {
         let start = p.slots.len();
         parts(fields, p);
         let (members, bindings): (Vec<_>, Vec<_>) =
             fields.iter().map(|f| (&f.member, &f.binding)).unzip();
         let (name, slots) = (ident.to_string(), &p.slots[start..]);
+        let planned = fields.iter().any(|f| f.default || f.explicit_tag) || !retired.is_empty();
         encodes.push(quote! {
             Self::#ident { #(#members: #bindings),* } => {
                 w.u32(#tag);
                 #(__d::Data::encode(#bindings, w);)*
             }
         });
-        decodes.push(quote!(#tag => Ok(Self::#ident { #(#members: __d::Data::decode(r)?),* }),));
+        if planned {
+            let reads = fields.iter().map(|f| {
+                if f.default {
+                    quote!(c.or_default(r)?)
+                } else {
+                    quote!(c.field(r)?)
+                }
+            });
+            decodes.push(quote! {
+                #tag => {
+                    let mut c = __d::Cursor::default();
+                    c.plan(r, __DATA_ALTS[#vi].id, __DATA_ALTS[#vi].slots)?;
+                    let value = Self::#ident { #(#members: #reads,)* };
+                    c.finish(r);
+                    Ok(value)
+                }
+            });
+        } else {
+            decodes
+                .push(quote!(#tag => Ok(Self::#ident { #(#members: __d::Data::decode(r)?),* }),));
+        }
         alts.push(quote! {
-            __d::Alt { tag: #tag, name: __d::shown(#name), slots: &[#(#slots),*] }
+            __d::Alt {
+                id: __d::variant_id(__DATA_ID, #tag),
+                tag: #tag,
+                name: __d::shown(#name),
+                slots: &[#(#slots),*],
+                retired: &[#(#retired),*],
+                planned: #planned,
+            }
         });
         prints.push(quote!((#tag, __d::variant_fingerprint(#enum_name, #name))));
     }

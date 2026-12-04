@@ -198,6 +198,7 @@ fn first_difference_bounds_zero_width_sequences_and_runs() {
         id: 1,
         name: "",
         fields: vec![],
+        retired: data::Retired::default(),
     });
     let seq_empty = data::Shape::Seq(Box::new(empty_record.clone()), data::Cap::NONE);
     let sample = start(Args::default()).save();

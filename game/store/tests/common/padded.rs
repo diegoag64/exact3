@@ -28,6 +28,7 @@ impl Data for Padded {
                     default: None,
                 },
             ],
+            retired: exact_game_data::Retired::default(),
         })
     }
 }

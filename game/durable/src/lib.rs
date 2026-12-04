@@ -74,7 +74,7 @@ pub fn valid_name(name: &str) -> Result<(), Refusal> {
     allowed.then_some(()).ok_or(Refusal::Name)
 }
 
-/// A point at which a native write or page transaction can stop.
+/// A point at which a native write, drop, or page transaction can stop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
     ParentDirectoryFlush,
@@ -83,6 +83,7 @@ pub enum Step {
     Rename,
     DirectoryFlush,
     TransactionComplete,
+    Drop,
 }
 
 /// Hostless storage whose durable image is retained across `reopen`.
@@ -90,6 +91,8 @@ pub enum Step {
 pub struct FaultStore {
     durable: Vec<(String, Vec<u8>)>,
     stop: Option<Step>,
+    stop_on_call: Option<usize>,
+    calls: usize,
     #[cfg(debug_assertions)]
     seeded: Option<Seeded>,
 }
@@ -100,11 +103,24 @@ pub struct FaultStore {
 pub enum Seeded {
     WriteInPlace,
     DoneAtWrite,
+    /// Replaces the durable blob and then returns `Err(Refusal::Fault)` to model
+    /// an uncertain post-commit failure (LLP 1183.019 A2).
+    CommitButError,
 }
 
 impl FaultStore {
     pub fn stopping(mut self, step: Step) -> Self {
         self.stop = Some(step);
+        self.stop_on_call = None;
+        self
+    }
+
+    /// Stops only on the 0-based `call_index`-th operation (`put` or `drop`)
+    /// that reaches `step` (LLP 1183.019 A5).
+    pub fn stopping_on_call(mut self, step: Step, call_index: usize) -> Self {
+        self.stop = Some(step);
+        self.stop_on_call = Some(call_index);
+        self.calls = 0;
         self
     }
 
@@ -112,6 +128,8 @@ impl FaultStore {
         Self {
             durable: self.durable.clone(),
             stop: None,
+            stop_on_call: None,
+            calls: 0,
             #[cfg(debug_assertions)]
             seeded: self.seeded,
         }
@@ -124,10 +142,15 @@ impl FaultStore {
         self
     }
 
-    fn stopped(&self, step: Step) -> Result<(), Refusal> {
-        (self.stop != Some(step))
-            .then_some(())
-            .ok_or(Refusal::Fault)
+    fn matches_call(&self, call_index: usize) -> bool {
+        self.stop_on_call.is_none_or(|target| target == call_index)
+    }
+
+    fn stopped_at(&self, step: Step, call_index: usize) -> Result<(), Refusal> {
+        if self.stop == Some(step) && self.matches_call(call_index) {
+            return Err(Refusal::Fault);
+        }
+        Ok(())
     }
 
     fn replace(&mut self, name: &str, bytes: &[u8]) {
@@ -141,7 +164,9 @@ impl FaultStore {
 
     pub fn put_page(&mut self, name: &str, bytes: &[u8]) -> Result<(), Refusal> {
         valid_name(name)?;
-        self.stopped(Step::TransactionComplete)?;
+        let call = self.calls;
+        self.calls += 1;
+        self.stopped_at(Step::TransactionComplete, call)?;
         self.replace(name, bytes);
         Ok(())
     }
@@ -150,7 +175,9 @@ impl FaultStore {
 impl Store for FaultStore {
     fn put(&mut self, name: &str, bytes: &[u8]) -> Result<(), Refusal> {
         valid_name(name)?;
-        self.stopped(Step::TemporaryWrite)?;
+        let call = self.calls;
+        self.calls += 1;
+        self.stopped_at(Step::TemporaryWrite, call)?;
         #[cfg(debug_assertions)]
         if self.seeded == Some(Seeded::DoneAtWrite) {
             return Ok(());
@@ -163,9 +190,14 @@ impl Store for FaultStore {
                 old[..n].copy_from_slice(&bytes[..n]);
             }
         }
-        self.stopped(Step::FileFlush)?;
-        self.stopped(Step::Rename)?;
-        self.stopped(Step::DirectoryFlush)?;
+        self.stopped_at(Step::FileFlush, call)?;
+        self.stopped_at(Step::Rename, call)?;
+        #[cfg(debug_assertions)]
+        if self.seeded == Some(Seeded::CommitButError) && self.matches_call(call) {
+            self.replace(name, bytes);
+            return Err(Refusal::Fault);
+        }
+        self.stopped_at(Step::DirectoryFlush, call)?;
         self.replace(name, bytes);
         Ok(())
     }
@@ -181,6 +213,9 @@ impl Store for FaultStore {
 
     fn drop(&mut self, name: &str) -> Result<(), Refusal> {
         valid_name(name)?;
+        let call = self.calls;
+        self.calls += 1;
+        self.stopped_at(Step::Drop, call)?;
         self.durable.retain(|(n, _)| n != name);
         Ok(())
     }

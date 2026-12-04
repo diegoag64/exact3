@@ -1,7 +1,7 @@
 //! The description of an encoded value: what a save's header holds for each type, and
 //! what renders a value, or the first difference between two, from bytes alone.
 
-use crate::codec::{CodecFault, DecodeError, Hasher, Reader, Wire, Writer};
+use crate::codec::{CodecFault, DecodeError, Hasher, Reader, Wire, WireField, Writer};
 use std::fmt::Write as _;
 
 type Done = Result<(), DecodeError>;
@@ -34,12 +34,39 @@ pub enum Shape {
     Enum(Enum),
 }
 
+/// Build-side retired field tags declared on a record or variant (LLP 1183.017 S1).
+/// Excluded from wire encoding and shape equality, like [`Cap`].
+#[derive(Clone, Debug, Default)]
+pub struct Retired(pub Vec<u32>);
+
+impl PartialEq for Retired {
+    fn eq(&self, _: &Retired) -> bool {
+        true
+    }
+}
+
+impl Eq for Retired {}
+
+/// Build-side marker noting whether a derived enum variant emits a `Cursor` shell
+/// for schema evolution (LLP 1183.017 S2). Excluded from wire encoding and equality.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Planned(pub bool);
+
+impl PartialEq for Planned {
+    fn eq(&self, _: &Planned) -> bool {
+        true
+    }
+}
+
+impl Eq for Planned {}
+
 /// A struct: its fields in the order they are written.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
     pub id: u64,
     pub name: &'static str,
     pub fields: Vec<Field>,
+    pub retired: Retired,
 }
 
 /// A field: its tag, its name, its shape, and in a build, the encoder of its
@@ -122,10 +149,12 @@ pub struct Variant {
     pub tag: u32,
     pub name: &'static str,
     pub fields: Vec<Field>,
+    pub retired: Retired,
+    pub planned: Planned,
 }
 
 /// The id under which one variant's fields are recorded, as a record's are.
-pub fn variant_id(enum_id: u64, tag: u32) -> u64 {
+pub const fn variant_id(enum_id: u64, tag: u32) -> u64 {
     let mut h = Hasher::new();
     h.u64(enum_id);
     h.u64(tag as u64);
@@ -300,6 +329,7 @@ impl Shape {
                 id: r.u64()?,
                 name: "",
                 fields: decode_fields(r, depth)?,
+                retired: Retired::default(),
             }),
             16 => {
                 let id = r.u64()?;
@@ -309,6 +339,8 @@ impl Shape {
                         tag: r.u32()?,
                         name: "",
                         fields: decode_fields(r, depth)?,
+                        retired: Retired::default(),
+                        planned: Planned::default(),
                     });
                 }
                 Shape::Enum(Enum {
@@ -327,19 +359,44 @@ impl Shape {
     }
 
     /// Checks that a value saved in this shape decodes as `current`, and adds to
-    /// `wire` each record whose saved field tags differ from the ones declared now.
+    /// `wire` each record or planned enum variant whose saved field tags differ from
+    /// the ones declared now (LLP 1183.017 S1, S2).
     ///
     /// A field added since is accepted here and settled when a row is decoded. A
-    /// field removed, a field or variant of another shape, and a variant whose fields
-    /// changed are refused: each needs a migration.
+    /// field listed in `retired` is recorded for skipping by its saved shape. An
+    /// unlisted removed field, a field of another shape, and an unplanned variant
+    /// whose fields changed are refused.
     pub fn evolved(&self, current: &Shape, ty: u64, wire: &mut Wire) -> Result<(), DecodeError> {
-        let fields = |ty: u64, saved: &[Field], now: &[Field], wire: &mut Wire| {
+        let evolve_fields = |ty: u64,
+                             saved: &[Field],
+                             now: &[Field],
+                             retired: &[u32],
+                             wire: &mut Wire|
+         -> Result<Option<Vec<WireField>>, DecodeError> {
+            let mut has_retired = false;
             for f in saved {
-                let found = now.iter().find(|n| n.tag == f.tag);
-                let found = found.ok_or(DecodeError::UnknownField { ty, tag: f.tag })?;
-                f.shape.evolved(&found.shape, ty, wire)?;
+                if let Some(found) = now.iter().find(|n| n.tag == f.tag) {
+                    f.shape.evolved(&found.shape, ty, wire)?;
+                } else if retired.contains(&f.tag) {
+                    has_retired = true;
+                } else {
+                    return Err(DecodeError::UnknownField { ty, tag: f.tag });
+                }
             }
-            Ok(saved.iter().map(|f| f.tag).ne(now.iter().map(|f| f.tag)))
+            let differs = has_retired || saved.iter().map(|f| f.tag).ne(now.iter().map(|f| f.tag));
+            if !differs {
+                return Ok(None);
+            }
+            let mut plan = Vec::with_capacity(saved.len());
+            for f in saved {
+                let skip = if now.iter().any(|n| n.tag == f.tag) {
+                    None
+                } else {
+                    Some(f.shape.clone())
+                };
+                plan.push(WireField { tag: f.tag, skip });
+            }
+            Ok(Some(plan))
         };
         match (self, current) {
             (Shape::Seq(a, _), Shape::Seq(b, _)) | (Shape::Option(a), Shape::Option(b)) => {
@@ -347,9 +404,8 @@ impl Shape {
             }
             (Shape::Array(a, n), Shape::Array(b, m)) if n == m => a.evolved(b, ty, wire),
             (Shape::Record(a), Shape::Record(b)) if a.id == b.id => {
-                if fields(a.id, &a.fields, &b.fields, wire)? {
-                    let tags: Vec<u32> = a.fields.iter().map(|f| f.tag).collect();
-                    wire.record(a.id, &tags);
+                if let Some(plan) = evolve_fields(a.id, &a.fields, &b.fields, &b.retired.0, wire)? {
+                    wire.record_fields(a.id, &plan)?;
                 }
                 Ok(())
             }
@@ -360,8 +416,14 @@ impl Shape {
                         ty: a.id,
                         tag: v.tag,
                     })?;
-                    if fields(variant_id(a.id, v.tag), &v.fields, &found.fields, wire)? {
-                        return Err(DecodeError::Reshaped { ty: a.id });
+                    let vid = variant_id(a.id, v.tag);
+                    if let Some(plan) =
+                        evolve_fields(vid, &v.fields, &found.fields, &found.retired.0, wire)?
+                    {
+                        if !found.planned.0 {
+                            return Err(DecodeError::Reshaped { ty: a.id });
+                        }
+                        wire.record_fields(vid, &plan)?;
                     }
                 }
                 Ok(())
@@ -901,7 +963,15 @@ impl Shape {
             }
             (Shape::Record(a), Shape::Record(b)) if a.id == b.id => {
                 under = fields::<EVOLVE, HOLES>(
-                    a.id, &a.fields, &b.fields, r, holes, depth, c, placed,
+                    a.id,
+                    &a.fields,
+                    &b.fields,
+                    &b.retired.0,
+                    r,
+                    holes,
+                    depth,
+                    c,
+                    placed,
                 )?;
             }
             (Shape::Enum(a), Shape::Enum(b)) if a.id == b.id => {
@@ -917,6 +987,7 @@ impl Shape {
                     ty,
                     &v.fields,
                     &found.fields,
+                    &found.retired.0,
                     r,
                     holes,
                     depth,
@@ -940,12 +1011,14 @@ impl Shape {
 }
 
 /// A record's or a variant's fields, read in the order `old` wrote them and
-/// written in `now`'s; the holes under them, counted.
+/// written in `now`'s; retired tags are skipped by their saved shape; the holes
+/// under kept fields are counted (LLP 1183.017 S1).
 #[allow(clippy::too_many_arguments)]
 fn fields<'s, const EVOLVE: bool, const HOLES: bool>(
     ty: u64,
     old: &[Field],
     now: &'s [Field],
+    retired: &[u32],
     r: &mut Reader,
     holes: &[Hole],
     depth: usize,
@@ -962,33 +1035,64 @@ fn fields<'s, const EVOLVE: bool, const HOLES: bool>(
         }
         return Ok(under);
     }
-    let mut to = Vec::with_capacity(old.len());
+    let mut to: Vec<Option<usize>> = Vec::with_capacity(old.len());
     for f in old {
-        let found = now.iter().position(|n| n.tag == f.tag);
-        to.push(found.ok_or(DecodeError::UnknownField { ty, tag: f.tag })?);
+        if let Some(found) = now.iter().position(|n| n.tag == f.tag) {
+            to.push(Some(found));
+        } else if retired.contains(&f.tag) {
+            to.push(None);
+        } else {
+            return Err(DecodeError::UnknownField { ty, tag: f.tag });
+        }
     }
-    let mut under = 0;
-    if to.windows(2).all(|w| w[0] < w[1]) {
-        let mut next = old.iter().zip(&to).peekable();
-        for (i, f) in now.iter().enumerate() {
-            match next.next_if(|(_, t)| **t == i) {
-                Some((o, _)) => {
-                    let here = within::<HOLES>(holes, depth, f.tag);
-                    under += here.len();
-                    o.shape
-                        .conv::<EVOLVE, HOLES>(&f.shape, r, here, depth + 1, c, placed)?;
-                }
-                None => c.absent(ty, f)?,
+    let kept_in_order = {
+        let mut prev: Option<usize> = None;
+        let mut ordered = true;
+        for target in to.iter().flatten() {
+            if prev.is_some_and(|p| *target <= p) {
+                ordered = false;
+                break;
             }
+            prev = Some(*target);
+        }
+        ordered
+    };
+    let mut under = 0;
+    if kept_in_order {
+        let mut emitted = 0usize;
+        for (o, target) in old.iter().zip(&to) {
+            let Some(&idx) = target.as_ref() else {
+                // Retired field: skip its saved bytes and omit from output.
+                o.shape.skip(r)?;
+                continue;
+            };
+            while emitted < idx {
+                c.absent(ty, &now[emitted])?;
+                emitted += 1;
+            }
+            let f = &now[idx];
+            let here = within::<HOLES>(holes, depth, f.tag);
+            under += here.len();
+            o.shape
+                .conv::<EVOLVE, HOLES>(&f.shape, r, here, depth + 1, c, placed)?;
+            emitted = idx + 1;
+        }
+        while emitted < now.len() {
+            c.absent(ty, &now[emitted])?;
+            emitted += 1;
         }
         return Ok(under);
     }
-    // Reordered: each field converted apart, then written in the build's order.
+    // Reordered: each kept field converted apart, retired fields skipped, then written in build order.
     if !matches!(c.bytes, Bytes::Write(_)) {
         return Err(DecodeError::Reshaped { ty });
     }
     let mut parts = Vec::with_capacity(old.len());
-    for (o, t) in old.iter().zip(&to) {
+    for (o, target) in old.iter().zip(&to) {
+        let Some(&t) = target.as_ref() else {
+            o.shape.skip(r)?;
+            continue;
+        };
         let (mut w, mut p) = (Writer::new(), Vec::new());
         let here = within::<HOLES>(holes, depth, o.tag);
         under += here.len();
@@ -998,9 +1102,9 @@ fn fields<'s, const EVOLVE: bool, const HOLES: bool>(
             hollow: c.hollow,
         };
         o.shape
-            .conv::<EVOLVE, HOLES>(&now[*t].shape, r, here, depth + 1, sub, &mut p)?;
+            .conv::<EVOLVE, HOLES>(&now[t].shape, r, here, depth + 1, sub, &mut p)?;
         (c.met, c.hollow) = (sub.met, sub.hollow);
-        parts.push((*t, w, p));
+        parts.push((t, w, p));
     }
     let Bytes::Write(out) = c.bytes else {
         unreachable!("a reordered record is written")

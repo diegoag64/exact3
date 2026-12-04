@@ -243,10 +243,15 @@ pub use registry::{
     SimError, Writable, WrittenBy,
 };
 pub use resources::{AnyResource, Res, ResMut};
-pub use save::{LoadError, SaveHeader};
+pub use save::{
+    assemble_autosave, compact_save, AutosaveDelta, AutosaveError, AutosaveStats, AutosaveTracker,
+    FrozenSnapshot, LoadError, SaveHeader,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use save::{BackgroundSaver, SaverStatus};
 pub use sim::{
-    Checkpoint, Description, ForkBudget, ForkRefused, Game, Identity, InputRecording, Lifetime,
-    Refused, Sim,
+    Checkpoint, CopyAudit, CopyFinding, Description, ForkBudget, ForkRefused, Game, Identity,
+    InputRecording, Lifetime, Refused, Sim,
 };
 pub use view::{
     Camera, Insets, KeptView, Lens, Rect, Rig, RigTick, Shot, Size, View, ViewId, ViewReport,
@@ -256,7 +261,7 @@ pub use world::World;
 
 #[cfg(all(debug_assertions, not(doctest)))]
 pub use exact_game_store::How;
-pub use exact_game_store::Rounded;
+pub use exact_game_store::{ColumnStats, Rounded};
 #[cfg(debug_assertions)]
 pub use order::{first_order_dependence, OrderDependence, Script};
 #[cfg(debug_assertions)]
@@ -381,7 +386,10 @@ mod paged;
 mod paged_index;
 #[cfg(debug_assertions)]
 pub use paged::MapFault;
-pub use paged::{PagedDifference, PagedMap, PagedMut, PagedPage, PagedResource, PagedVec};
+pub use paged::{
+    prune_dead_entities, EntityMap, PagedDifference, PagedMap, PagedMut, PagedPage, PagedResource,
+    PagedVec,
+};
 
 mod content;
 pub use content::Content;

@@ -39,6 +39,7 @@ macro_rules! record {
                     id: exact_game_data::fnv1a(stringify!($name).as_bytes()),
                     name: stringify!($name),
                     fields: names.into_iter().enumerate().map(field).collect(),
+                    retired: exact_game_data::Retired::default(),
                 })
             }
             /// Written by position: `(1, 2, 0)`.
@@ -567,6 +568,7 @@ impl Data for Pose {
                 field(1, "rotation", Quat::shape()),
                 field(2, "scale", Vec3::shape()),
             ],
+            retired: exact_game_data::Retired::default(),
         })
     }
     /// `rotation` and `scale` default to the identity's, not to the zero quaternion.

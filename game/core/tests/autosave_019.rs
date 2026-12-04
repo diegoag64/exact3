@@ -1,0 +1,343 @@
+//! Acceptance checks for LLP 1183.019: delta-blob incremental dirty-page
+//! autosaves, byte-exact `assemble_autosave` parity, scaling, compaction,
+//! and crash-recovery matrix over `FaultStore`.
+
+use exact_game_core::{
+    assemble_autosave, components, AutosaveTracker, Data, Game, Identity, Input, Registration, Sim,
+    World,
+};
+use exact_game_durable::{FaultStore, Seeded, Step, Store};
+
+mod autosave_world {
+    use super::*;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Data)]
+    #[data(name = "llp1183_019.Pos")]
+    pub struct Pos {
+        pub x: f32,
+        pub y: f32,
+        pub id: u32,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Data)]
+    #[data(name = "llp1183_019.Mover")]
+    pub struct Mover;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Data)]
+    #[data(name = "llp1183_019.Weather")]
+    pub struct Weather {
+        pub wind: i32,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Data)]
+    #[data(name = "llp1183_019.UnusedRes")]
+    pub struct UnusedRes {
+        pub flag: u64,
+    }
+
+    components! {
+        saved: [Pos, Mover],
+        resources: [Weather, UnusedRes],
+    }
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Data)]
+    #[data(name = "llp1183_019.Args")]
+    pub struct Args {
+        pub total: u32,
+        pub movers: u32,
+    }
+
+    pub struct WorldGame<const ROWS: usize>;
+    impl<const ROWS: usize> Game for WorldGame<ROWS> {
+        type Args = Args;
+        fn registration() -> Registration {
+            Registration::new().list(list()).page_rows(ROWS)
+        }
+        fn setup(w: &mut World, args: &Args) {
+            for i in 0..args.total {
+                let e = w.spawn(Pos {
+                    x: i as f32,
+                    y: (i % 17) as f32,
+                    id: i,
+                });
+                if i < args.movers {
+                    w.insert(e, Mover);
+                }
+            }
+            // Deliberately leave `UnusedRes` absent to test Absent { shape } assembly!
+            w.insert_resource(Weather { wind: 7 });
+        }
+        fn tick(w: &mut World, _: &Input, _: &Args) {
+            for (_, mut p) in w.query::<&mut Pos>().with::<Mover>().iter() {
+                p.x += 1.5;
+            }
+        }
+    }
+}
+
+fn verify_exact_parity<const ROWS: usize>() {
+    use autosave_world::*;
+    let id = Identity {
+        logic: 0x0190 + ROWS as u64,
+        content: 1,
+    };
+    let mut sim = Sim::new::<WorldGame<ROWS>>(
+        Args {
+            total: ROWS as u32 * 4,
+            movers: 20,
+        },
+        13,
+        id,
+    )
+    .unwrap();
+    sim.hold_confirmation();
+    let mut store = FaultStore::default();
+    // Foreign blob in the same store must never be touched by reclaim.
+    store.put("whole-save", b"foreign-blob").unwrap();
+
+    let mut tracker = AutosaveTracker::new("auto").unwrap();
+
+    // 1. Cold baseline commit.
+    let d1 = tracker.capture_delta(&sim);
+    let s1 = tracker.commit(&mut store, d1).unwrap();
+    assert!(s1.puts <= 2);
+    assert_eq!(assemble_autosave(&store, "auto").unwrap(), sim.save());
+
+    // 2. Step movers, despawn a prefix of page 1, and despawn ALL of page 2 to empty!
+    let cp = sim.checkpoint();
+    sim.step(3);
+    sim.edit(|w| {
+        let page = ROWS as u32;
+        let to_despawn: Vec<_> = w
+            .query::<&Pos>()
+            .iter()
+            .filter(|(e, _)| {
+                (e.index >= page && e.index < page + 5)
+                    || (e.index >= page * 2 && e.index < page * 3)
+            })
+            .map(|(e, _)| e)
+            .collect();
+        for e in to_despawn {
+            w.despawn(e);
+        }
+    });
+    let d2 = tracker.capture_delta(&sim);
+    let s2 = tracker.commit(&mut store, d2).unwrap();
+    assert!(s2.puts <= 2);
+    let assembled2 = assemble_autosave(&store, "auto").unwrap();
+    assert_eq!(assembled2, sim.save());
+    let loaded2 = Sim::load::<WorldGame<ROWS>>(&assembled2).unwrap();
+    assert_eq!(loaded2.hash(), sim.hash());
+
+    // 3. Test Sim::restore back to cp (all replaced pages marked automatically).
+    sim.restore(&cp).unwrap();
+    let d3 = tracker.capture_delta(&sim);
+    let _s3 = tracker.commit(&mut store, d3).unwrap();
+    assert_eq!(assemble_autosave(&store, "auto").unwrap(), sim.save());
+
+    // 4. Drive many small updates to trigger delta-blob compaction & reclaim.
+    for _ in 0..24 {
+        sim.step(1);
+        let d = tracker.capture_delta(&sim);
+        let stats = tracker.commit(&mut store, d).unwrap();
+        assert!(stats.puts <= 2);
+    }
+    let assembled_final = assemble_autosave(&store, "auto").unwrap();
+    assert_eq!(assembled_final, sim.save());
+    let loaded_final = Sim::load::<WorldGame<ROWS>>(&assembled_final).unwrap();
+    assert_eq!(loaded_final.hash(), sim.hash());
+
+    // 5. Reopen tracker and adopt loaded sim baseline so next edit writes only dirty pages!
+    let mut reopened = AutosaveTracker::open("auto", &store).unwrap();
+    assert!(reopened.adopt_loaded_sim(&loaded_final));
+    let mut continued = loaded_final;
+    continued.step(1);
+    let d_cont = reopened.capture_delta(&continued);
+    assert!(
+        d_cont.spans_encoded() <= 4,
+        "adopted baseline must encode only dirty spans, got {}",
+        d_cont.spans_encoded()
+    );
+    reopened.commit(&mut store, d_cont).unwrap();
+    assert_eq!(assemble_autosave(&store, "auto").unwrap(), continued.save());
+
+    // Foreign blob untouched.
+    assert_eq!(
+        store.get("whole-save").unwrap().as_deref(),
+        Some(&b"foreign-blob"[..])
+    );
+}
+
+#[test]
+fn incremental_autosave_assemble_exact_parity() {
+    verify_exact_parity::<64>();
+    verify_exact_parity::<512>();
+}
+
+#[test]
+fn incremental_autosave_delta_scaling() {
+    use autosave_world::*;
+    let run_size = |total: u32| {
+        let mut sim = Sim::new::<WorldGame<64>>(
+            Args { total, movers: 100 },
+            99,
+            Identity {
+                logic: 77,
+                content: 1,
+            },
+        )
+        .unwrap();
+        let mut store = FaultStore::default();
+        let mut tracker = AutosaveTracker::new("scale").unwrap();
+
+        // Baseline commit.
+        let base = tracker.capture_delta(&sim);
+        tracker.commit(&mut store, base).unwrap();
+
+        // Incremental tick: only 100 clustered movers write `Pos`.
+        sim.step(1);
+        let inc = tracker.capture_delta(&sim);
+        let stats = tracker.commit(&mut store, inc).unwrap();
+        assert_eq!(assemble_autosave(&store, "scale").unwrap(), sim.save());
+        stats
+    };
+
+    let stats_8k = run_size(8_000);
+    let stats_64k = run_size(64_000);
+    assert!(stats_8k.puts <= 2 && stats_64k.puts <= 2);
+    assert_eq!(stats_8k.spans_encoded, stats_64k.spans_encoded);
+    assert_eq!(stats_8k.rows_encoded, stats_64k.rows_encoded);
+    assert_eq!(stats_8k.delta_bytes, stats_64k.delta_bytes);
+}
+
+#[test]
+fn incremental_autosave_crash_matrix() {
+    use autosave_world::*;
+    let mut sim = Sim::new::<WorldGame<64>>(
+        Args {
+            total: 256,
+            movers: 16,
+        },
+        55,
+        Identity {
+            logic: 0x019C,
+            content: 1,
+        },
+    )
+    .unwrap();
+    let mut base_store = FaultStore::default();
+    let mut tracker = AutosaveTracker::new("crash").unwrap();
+    let d0 = tracker.capture_delta(&sim);
+    tracker.commit(&mut base_store, d0).unwrap();
+    let hash_0 = sim.hash();
+
+    sim.step(5);
+    let hash_1 = sim.hash();
+    let delta_1 = tracker.capture_delta(&sim);
+
+    // 1. Fail delta put (call 0) at every write step -> recovers hash_0.
+    for step in [
+        Step::TemporaryWrite,
+        Step::FileFlush,
+        Step::Rename,
+        Step::DirectoryFlush,
+    ] {
+        let mut store = base_store.reopen().stopping_on_call(step, 0);
+        let mut t = AutosaveTracker::open("crash", &store).unwrap();
+        t.adopt_loaded_sim(
+            &Sim::load::<WorldGame<64>>(&assemble_autosave(&store, "crash").unwrap()).unwrap(),
+        );
+        let err = t.commit(&mut store, delta_1.clone());
+        assert!(err.is_err());
+        assert!(t.is_uncertain());
+        let reopened = store.reopen();
+        let recovered =
+            Sim::load::<WorldGame<64>>(&assemble_autosave(&reopened, "crash").unwrap()).unwrap();
+        assert_eq!(recovered.hash(), hash_0);
+    }
+
+    // 2. Fail root put (call 1) absent -> recovers hash_0.
+    {
+        let mut store = base_store.reopen().stopping_on_call(Step::Rename, 1);
+        let mut t = AutosaveTracker::open("crash", &store).unwrap();
+        let err = t.commit(&mut store, delta_1.clone());
+        assert!(err.is_err());
+        let reopened = store.reopen();
+        let recovered =
+            Sim::load::<WorldGame<64>>(&assemble_autosave(&reopened, "crash").unwrap()).unwrap();
+        assert_eq!(recovered.hash(), hash_0);
+    }
+
+    // 3. Uncertain CommitButError on root put (call 1): root IS written despite Err!
+    // Retrying after uncertainty must recover authoritative roots, advance attempt
+    // without overwriting the visible delta blob, and succeed cleanly.
+    {
+        let mut store = base_store
+            .reopen()
+            .seeded(Seeded::CommitButError)
+            .stopping_on_call(Step::DirectoryFlush, 1);
+        let mut t = AutosaveTracker::open("crash", &store).unwrap();
+        let err = t.commit(&mut store, delta_1.clone());
+        assert!(err.is_err());
+        assert!(t.is_uncertain());
+
+        // Visible store already holds hash_1!
+        let mut clean_store = FaultStore::default();
+        for name in store.names().unwrap() {
+            if let Some(b) = store.get(&name).unwrap() {
+                clean_store.put(&name, &b).unwrap();
+            }
+        }
+        let recovered =
+            Sim::load::<WorldGame<64>>(&assemble_autosave(&clean_store, "crash").unwrap()).unwrap();
+        assert_eq!(recovered.hash(), hash_1);
+
+        // Next commit from uncertain tracker succeeds without clobbering existing delta!
+        sim.step(3);
+        let hash_2 = sim.hash();
+        let d2 = t.capture_delta(&sim);
+        t.commit(&mut clean_store, d2).unwrap();
+        let final_sim =
+            Sim::load::<WorldGame<64>>(&assemble_autosave(&clean_store, "crash").unwrap()).unwrap();
+        assert_eq!(final_sim.hash(), hash_2);
+    }
+
+    // 4. Fail reclaim drop -> commit still succeeds (reclaim_owed = true) and recovers cleanly.
+    {
+        let mut store = base_store.reopen();
+        let mut t = AutosaveTracker::open("crash", &store).unwrap();
+        // Seed an orphan delta blob in our prefix so reclaim attempts a drop.
+        store.put("crash-d-0000000000000000", b"orphan").unwrap();
+        let mut drop_failing = store.stopping(Step::Drop);
+        let d = t.capture_delta(&sim);
+        t.commit(&mut drop_failing, d).unwrap();
+        assert!(t.reclaim_owed());
+        let recovered = Sim::load::<WorldGame<64>>(
+            &assemble_autosave(&drop_failing.reopen(), "crash").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(recovered.hash(), sim.hash());
+    }
+
+    // 5. Corrupt newer root falls back cleanly to older valid root.
+    {
+        let mut store = base_store.reopen();
+        let mut t = AutosaveTracker::open("crash", &store).unwrap();
+        let d = t.capture_delta(&sim);
+        t.commit(&mut store, d).unwrap();
+        // Corrupt the newer root (`crash-r-b` or whichever has higher generation).
+        let a = store.get("crash-r-a").unwrap().unwrap();
+        let b = store.get("crash-r-b").unwrap().unwrap();
+        let newer = if u64::from_le_bytes(b[16..24].try_into().unwrap())
+            > u64::from_le_bytes(a[16..24].try_into().unwrap())
+        {
+            "crash-r-b"
+        } else {
+            "crash-r-a"
+        };
+        store.put(newer, b"corrupted-root-bytes").unwrap();
+        let fallback =
+            Sim::load::<WorldGame<64>>(&assemble_autosave(&store, "crash").unwrap()).unwrap();
+        assert_eq!(fallback.hash(), hash_0);
+    }
+}
