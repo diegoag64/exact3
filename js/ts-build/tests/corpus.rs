@@ -716,3 +716,53 @@ fn corpus_checker_and_bundler_read_one_snapshot() {
         },
     );
 }
+
+#[test]
+fn corpus_public_env_replaces_literals_without_defining_process() {
+    use exact_js_ts_build::{build_public_env, PublicEnv};
+
+    let Some(tools) = resolve_tools_or_skip("public_env") else {
+        return;
+    };
+    let app = tempfile::tempdir().unwrap();
+    std::fs::write(
+        app.path().join("app.ts"),
+        r#"
+declare const process: { env: { NODE_ENV: string; PUBLIC_API_URL: string }; exit(n: number): void };
+export function mode(): string {
+    if (process.env.NODE_ENV !== "production") process.exit(1);
+    return process.env.PUBLIC_API_URL;
+}
+export function probe(): boolean { return typeof process === "undefined"; }
+"#,
+    )
+    .unwrap();
+    let req = BuildRequest {
+        app_dir: app.path(),
+        entry_file: "app.ts",
+        contract_dts: "export interface TypeScriptSources { mode(): string; probe(): boolean }",
+        expected_sources: &["mode".into(), "probe".into()],
+        dep_root: None,
+        grants: Default::default(),
+        mode: BuildMode::Release,
+    };
+    let env = PublicEnv::try_from_pairs([("PUBLIC_API_URL", "https://api.example")]).unwrap();
+    let built = build_public_env(&tools, &req, &env).unwrap();
+    assert!(built.bundle_mjs.contains("https://api.example"));
+    assert!(!built.bundle_mjs.contains("process.env"));
+    assert!(!built.bundle_mjs.contains("process.exit"));
+    assert!(built.bundle_mjs.contains("typeof process"));
+    assert_eq!(built.manifest.defined_env, ["NODE_ENV", "PUBLIC_API_URL"]);
+    let err = build_public_env(
+        &tools,
+        &BuildRequest {
+            mode: BuildMode::Development {
+                skip_typecheck: false,
+            },
+            ..req
+        },
+        &env,
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), "contract-ts-admission");
+}

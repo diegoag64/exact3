@@ -32,3 +32,53 @@ fn seeded_tools_resolve_relative_paths_before_running_in_the_snapshot() {
             .unwrap()
     );
 }
+
+#[test]
+fn define_args_are_mode_specific_sorted_json_literals() {
+    let env = PublicEnv::try_from_pairs([("Z_LAST", "tail"), ("A_FIRST", "quote\"\n\\")]).unwrap();
+    assert_eq!(env.keys().collect::<Vec<_>>(), ["A_FIRST", "Z_LAST"]);
+    for (mode, name) in [
+        (BuildMode::Release, "production"),
+        (
+            BuildMode::Development {
+                skip_typecheck: false,
+            },
+            "development",
+        ),
+        (
+            BuildMode::Development {
+                skip_typecheck: true,
+            },
+            "development",
+        ),
+    ] {
+        let expected = format!("--define:process.env.NODE_ENV=\"{name}\"");
+        assert_eq!(define_args(mode, &PublicEnv::default()), [expected.clone()]);
+        assert_eq!(
+            define_args(mode, &env),
+            [
+                expected,
+                r#"--define:process.env.A_FIRST="quote\"\n\\""#.into(),
+                r#"--define:process.env.Z_LAST="tail""#.into(),
+            ]
+        );
+    }
+}
+
+#[test]
+fn public_env_bounds_and_replacement_are_atomic() {
+    let mut env = PublicEnv::new();
+    let key = format!("_{}", "a".repeat(127));
+    env.insert(&key, "é".repeat(2048)).unwrap();
+    assert!(env.insert(&key, "é".repeat(2049)).is_err());
+    assert_eq!(
+        define_args(BuildMode::Release, &env)[1],
+        format!(
+            "--define:process.env.{key}={}",
+            serde_json::to_string(&"é".repeat(2048)).unwrap()
+        )
+    );
+    env.insert(&key, "replacement").unwrap();
+    assert_eq!(env.keys().count(), 1);
+    assert!(PublicEnv::try_from_pairs([("GOOD", "ok"), ("NODE_ENV", "bad")]).is_err());
+}

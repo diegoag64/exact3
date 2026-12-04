@@ -3,8 +3,10 @@
 
 mod admit;
 mod check;
+mod define;
 mod snapshot;
 pub use admit::{admit_bundle_with_origins, BundleSource, ExportClause};
+pub use define::{define_args, PublicEnv};
 
 use exact_js_admit::GrantedCapabilities;
 use serde::{Deserialize, Serialize};
@@ -119,6 +121,9 @@ pub struct BundleManifest {
     pub export_range: Option<std::ops::Range<usize>>,
     pub modules: Vec<ModuleRecord>,
     pub uses_intl: bool,
+    /// Defined key names only: NODE_ENV, then sorted declared public keys.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub defined_env: Vec<String>,
     pub bundle_sha256: String,
     pub tools: ToolDigests,
 }
@@ -191,12 +196,31 @@ pub fn build(tools: &Tools, req: &BuildRequest<'_>) -> Result<BuiltBundle, Build
     build_with_output(tools, req, &|command| command.output())
 }
 
-type ToolOutput<'a> = dyn Fn(&mut Command) -> std::io::Result<ProcessOutput> + 'a;
+pub type ToolOutput<'a> = dyn Fn(&mut Command) -> std::io::Result<ProcessOutput> + 'a;
 
 /// Build with the caller's command runner, including the compiler version probes.
 pub fn build_with_output(
     tools: &Tools,
     req: &BuildRequest<'_>,
+    output: &ToolOutput<'_>,
+) -> Result<BuiltBundle, BuildError> {
+    build_with_public_env(tools, req, &PublicEnv::default(), output)
+}
+
+/// Build with explicit public configuration literals (LLP 1209.001 D1).
+pub fn build_public_env(
+    tools: &Tools,
+    req: &BuildRequest<'_>,
+    public_env: &PublicEnv,
+) -> Result<BuiltBundle, BuildError> {
+    build_with_public_env(tools, req, public_env, &|command| command.output())
+}
+
+/// Build public configuration with the caller's runner, including version probes.
+pub fn build_with_public_env(
+    tools: &Tools,
+    req: &BuildRequest<'_>,
+    public_env: &PublicEnv,
     output: &ToolOutput<'_>,
 ) -> Result<BuiltBundle, BuildError> {
     let snapshot = snapshot::copy(req)?;
@@ -213,7 +237,7 @@ pub fn build_with_output(
     let checker = (!skip)
         .then(|| check::types(&tools.checker, &stage, req, &source, output))
         .transpose()?;
-    bundle(tools, &stage, req, grants, checker, output)
+    bundle(tools, &stage, req, public_env, grants, checker, output)
 }
 
 pub fn build_with_default_tools(req: &BuildRequest<'_>) -> Result<BuiltBundle, BuildError> {
@@ -248,6 +272,7 @@ fn bundle(
     tools: &Tools,
     stage: &Path,
     req: &BuildRequest<'_>,
+    public_env: &PublicEnv,
     grants: GrantedCapabilities,
     checker: Option<ToolDigest>,
     output: &ToolOutput<'_>,
@@ -265,6 +290,7 @@ fn bundle(
                 "--metafile=meta.json",
                 "--tsconfig-raw={}",
             ])
+            .args(define_args(req.mode, public_env))
             .arg(format!("--target={TARGET_ECMASCRIPT_EDITION}"))
             .arg(format!("--outfile={BUNDLE_FILENAME}"))
             .env_remove("NODE_PATH")
@@ -340,6 +366,10 @@ fn bundle(
         export_range: bundle_mjs.export().map(|clause| clause.range.clone()),
         modules,
         uses_intl,
+        defined_env: std::iter::once("NODE_ENV")
+            .chain(public_env.keys())
+            .map(String::from)
+            .collect(),
         bundle_sha256: sha256_hex(bundle_mjs.as_bytes()),
         tools: ToolDigests {
             bundler: tool_digest("esbuild", &tools.bundler, output)?,

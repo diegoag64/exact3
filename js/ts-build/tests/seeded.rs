@@ -6,7 +6,8 @@
 use exact_js_admit::{admit_source, GrantedCapabilities, ModuleOrigin};
 use exact_js_prelude::check_forbidden_globals;
 use exact_js_ts_build::{
-    admit_bundle_with_origins, AdmitCounts, Tools, FETCH_TOOLS_COMMAND, TOOLS_DIR_ENV,
+    admit_bundle_with_origins, build_with_output, build_with_public_env, define_args, AdmitCounts,
+    BuildMode, BuildRequest, BundleManifest, PublicEnv, Tools, FETCH_TOOLS_COMMAND, TOOLS_DIR_ENV,
 };
 use std::time::Instant;
 
@@ -366,5 +367,206 @@ fn seeded_w10_linear_admission_cost_law_and_excess_work_refused() {
             assert_admit_cost_law(excess, bundle.len(), lines, 2).is_err(),
             "W10 check must refuse seeded excess-work implementation at N={n}"
         );
+    }
+}
+
+#[test]
+fn seeded_public_env_refuses_reserved_bare_process_and_invalid_keys() {
+    let mut env = PublicEnv::new();
+    for key in [
+        "",
+        "NODE_ENV",
+        "process",
+        "process.env",
+        "A.B",
+        "1BAD",
+        "FOO=BAR",
+        "FOO BAR",
+        "A\"",
+        "A'",
+        "A\n",
+        "A\t",
+        "A\0",
+        "$A",
+        "Ä",
+        &"A".repeat(129),
+    ] {
+        let err = env.insert(key, "value").unwrap_err();
+        assert_eq!(err.code(), "contract-ts-public-env", "{key:?}");
+    }
+    assert_eq!(
+        env.insert("PUBLIC", "x".repeat(4097)).unwrap_err().code(),
+        "contract-ts-public-env"
+    );
+    assert_eq!(env.keys().count(), 0);
+    let value = "x\"; alert(1)//\n";
+    env.insert("PUBLIC", value).unwrap();
+    let args = define_args(BuildMode::Release, &env);
+    assert_eq!(
+        args[1],
+        r#"--define:process.env.PUBLIC="x\"; alert(1)//\n""#
+    );
+    let literal = args[1]
+        .strip_prefix("--define:process.env.PUBLIC=")
+        .unwrap();
+    assert_eq!(serde_json::from_str::<String>(literal).unwrap(), value);
+}
+
+#[test]
+fn seeded_build_passes_define_args_and_preserves_typeof_process_undefined() {
+    #[cfg(unix)]
+    use std::os::unix::process::ExitStatusExt;
+    #[cfg(windows)]
+    use std::os::windows::process::ExitStatusExt;
+    use std::{cell::RefCell, fs, process::Output};
+
+    let app = tempfile::tempdir().unwrap();
+    fs::write(
+        app.path().join("app.ts"),
+        "export function mode() { return process.env.NODE_ENV; }",
+    )
+    .unwrap();
+    let tool_dir = tempfile::tempdir().unwrap();
+    for name in ["bin/esbuild", "lib/tsc"] {
+        let path = tool_dir
+            .path()
+            .join(name)
+            .with_extension(std::env::consts::EXE_EXTENSION);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "fixture").unwrap();
+    }
+    let tools = Tools::resolve_in(tool_dir.path()).unwrap();
+    let calls = RefCell::new(Vec::new());
+    let runner = |command: &mut std::process::Command| {
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_str().unwrap().to_owned())
+            .collect();
+        if args.iter().any(|arg| arg == "--bundle") {
+            calls.borrow_mut().push(args.clone());
+            let stage = command.get_current_dir().unwrap();
+            fs::write(
+                stage.join("app.bundle.mjs"),
+                "function mode() { return typeof process === \"undefined\"; }\nexport { mode };\n",
+            )?;
+            fs::write(
+                stage.join("app.bundle.mjs.map"),
+                simple_sourcemap(&["app.ts"], &[Some(0), Some(0)]),
+            )?;
+            fs::write(
+                stage.join("meta.json"),
+                serde_json::json!({
+                    "inputs": {"app.ts": {}},
+                    "outputs": {
+                        "app.bundle.mjs": {"imports": [], "exports": ["mode"],
+                            "inputs": {"app.ts": {"bytesInOutput": 40}}},
+                        "app.bundle.mjs.map": {}
+                    }
+                })
+                .to_string(),
+            )?;
+        }
+        Ok(Output {
+            status: std::process::ExitStatus::from_raw(0),
+            stdout: if args == ["--version"] {
+                b"1.0.0\n".to_vec()
+            } else {
+                Vec::new()
+            },
+            stderr: Vec::new(),
+        })
+    };
+    let req = BuildRequest {
+        app_dir: app.path(),
+        entry_file: "app.ts",
+        contract_dts: "export interface TypeScriptSources { mode(): string }",
+        expected_sources: &["mode".into()],
+        dep_root: None,
+        grants: Default::default(),
+        mode: BuildMode::Release,
+    };
+    let env = PublicEnv::try_from_pairs([("PUBLIC_API_URL", "https://api.example")]).unwrap();
+    let built = build_with_public_env(&tools, &req, &env, &runner).unwrap();
+    assert_eq!(built.manifest.defined_env, ["NODE_ENV", "PUBLIC_API_URL"]);
+    assert!(!built.manifest_json.contains("https://api.example"));
+    assert!(built
+        .bundle_mjs
+        .contains("typeof process === \"undefined\""));
+    let parsed: BundleManifest = serde_json::from_str(&built.manifest_json).unwrap();
+    assert_eq!(parsed, built.manifest);
+    let mut legacy: serde_json::Value = serde_json::from_str(&built.manifest_json).unwrap();
+    legacy.as_object_mut().unwrap().remove("defined_env");
+    let legacy: BundleManifest = serde_json::from_value(legacy).unwrap();
+    assert!(legacy.defined_env.is_empty());
+    assert!(serde_json::to_value(&legacy)
+        .unwrap()
+        .get("defined_env")
+        .is_none());
+
+    for mode in [
+        BuildMode::Release,
+        BuildMode::Development {
+            skip_typecheck: false,
+        },
+        BuildMode::Development {
+            skip_typecheck: true,
+        },
+    ] {
+        let built = build_with_output(
+            &tools,
+            &BuildRequest {
+                mode,
+                ..req.clone()
+            },
+            &runner,
+        )
+        .unwrap();
+        assert_eq!(built.manifest.defined_env, ["NODE_ENV"]);
+    }
+    let calls = calls.into_inner();
+    assert_eq!(calls.len(), 4);
+    let production = r#"--define:process.env.NODE_ENV="production""#;
+    let development = r#"--define:process.env.NODE_ENV="development""#;
+    let public_url = r#"--define:process.env.PUBLIC_API_URL="https://api.example""#;
+    for (args, expected) in calls.iter().zip([
+        vec![production, public_url],
+        vec![production],
+        vec![development],
+        vec![development],
+    ]) {
+        assert_eq!(
+            args.iter()
+                .filter(|arg| arg.starts_with("--define:"))
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert!(args.iter().all(|arg| !arg.starts_with("--define:process=")
+            && !arg.starts_with("--define:process.env=")));
+    }
+}
+
+#[test]
+fn seeded_post_tree_shake_env_branch_admitted_while_bare_process_refused() {
+    let map = simple_sourcemap(&["app.ts"], &[Some(0)]);
+    for code in [
+        "export function mode() { return \"production\"; }",
+        "export function probe() { return typeof process === \"undefined\"; }",
+        "export function probe() { return typeof process !== \"undefined\"; }",
+    ] {
+        let (admitted, _, _) =
+            admit_bundle_with_origins(code, &map, &["app.ts"], Default::default()).unwrap();
+        assert_eq!(admitted, code);
+    }
+    for expr in [
+        "process.exit(1)",
+        "process.env.SECRET",
+        "process.env.NODE_ENV",
+    ] {
+        let code = format!("export function mode() {{ return {expr}; }}");
+        let err =
+            admit_bundle_with_origins(&code, &map, &["app.ts"], Default::default()).unwrap_err();
+        assert_eq!(err.code(), "contract-ts-admission");
+        assert!(err.message.contains("process"), "{err}");
     }
 }
