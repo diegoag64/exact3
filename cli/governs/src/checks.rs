@@ -191,6 +191,8 @@ impl Workspace {
             exact: false,
             ignored: Ignored::Excluded,
         };
+        let mut packages = Vec::new();
+        let mut manifest_path = None;
         let mut i = 1;
         let mut harness = false;
         while i < words.len() {
@@ -219,14 +221,10 @@ impl Workspace {
             };
             match (harness, w, value) {
                 (false, "-p" | "--package", Some(v)) => {
-                    c.packages.push((v.to_string(), self.dir_of(v)?));
+                    packages.push(v);
                 }
                 (false, "--manifest-path", Some(v)) => {
-                    let path = self.root.join(v);
-                    let dir = path.parent().unwrap_or(&path).to_path_buf();
-                    let name = package_name(&dir)
-                        .ok_or(format!("`--manifest-path {v}` names no package manifest"))?;
-                    c.packages.push((name, dir));
+                    manifest_path = Some(v);
                 }
                 (false, "--test", Some(v)) => c.tests.push(v),
                 (false, "--bin", Some(v)) => c.bins.push(v),
@@ -254,6 +252,25 @@ impl Workspace {
                 (_, _, None) if !w.starts_with('-') => c.filters.push(w),
                 _ => {}
             }
+        }
+        let mut workspace = None;
+        if let Some(path) = manifest_path {
+            let path = self.root.join(path);
+            let dir = path.parent().unwrap_or(&path);
+            if let Some(name) = package_name(dir) {
+                c.packages.push((name, dir.to_path_buf()));
+            } else {
+                workspace = Some(Self::read(dir).map_err(|why| {
+                    format!(
+                        "`--manifest-path {}`: {why}",
+                        path.strip_prefix(&self.root).unwrap_or(&path).display()
+                    )
+                })?);
+            }
+        }
+        let scope = workspace.as_ref().unwrap_or(self);
+        for name in packages {
+            c.packages.push((name.to_string(), scope.dir_of(name)?));
         }
         Ok(c)
     }

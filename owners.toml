@@ -2,11 +2,6 @@
 # `prose = true` marks text no unit reads: a change to it alone selects no gate unit.
 
 [[shared]]
-file = "pieces.toml"
-array = "piece"
-key = "path"
-
-[[shared]]
 file = "owners.toml"
 array = "owner"
 key = "path"

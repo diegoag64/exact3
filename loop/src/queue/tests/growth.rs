@@ -54,6 +54,119 @@ fn a_scalar_fold_uses_the_landing_message() {
 }
 
 #[test]
+fn raising_the_total_on_a_split_requires_the_owner_and_a_reason() {
+    let before = "[[piece]]\npath='leaf'\nceiling=20\n";
+    let after = format!("{before}[[piece]]\npath='leaf/child'\nceiling=8\n");
+    let (repo, mut options) = branches("pieces.toml", before, before, &after);
+    let root = repo.directory.path();
+    let main = git(root, &["rev-parse", "main"]).unwrap();
+    options.owner_override = None;
+    let refused = submit(&options);
+    assert!(refused.landed.is_none(), "{refused:?}");
+    let failures = refused.gate.unwrap().verdict.failures;
+    assert!(
+        failures.iter().any(|finding| finding
+            .reason
+            .contains("the split leaves 28 lines of allowance from 20")),
+        "{failures:?}"
+    );
+    assert_eq!(git(root, &["rev-parse", "main"]).unwrap(), main);
+
+    options.message.push_str("\n\nCeiling-Reason: Budget eight lines for the child interface.");
+    options.owner = "other".into();
+    let refused = submit(&options);
+    assert!(refused.landed.is_none(), "{refused:?}");
+    assert!(
+        refused.failures.iter().any(|finding| finding.reason.starts_with("ownership:")
+            && finding.reason.contains("pieces.toml")),
+        "{refused:?}"
+    );
+    assert_eq!(git(root, &["rev-parse", "main"]).unwrap(), main);
+
+    options.owner = "fixture".into();
+    let result = submit(&options);
+    assert!(result.passed, "{result:?}");
+    assert_eq!(git(root, &["show", "main:pieces.toml"]).unwrap(), after.trim_end());
+}
+
+#[test]
+fn pieces_collapse_lands_and_an_in_flight_child_append_merges_by_hand() {
+    let child = "[[piece]]\npath='leaf/child'\nceiling=5\ngrow=[[2,'retained']]\n";
+    let unchanged = "[[piece]]\npath='app'\nceiling=10\n\n[[piece]]\npath='spare'\nceiling=30\n";
+    let before = format!("{}{child}{unchanged}", piece(""));
+    let collapsed = format!("[[piece]]\npath='leaf'\nceiling=20\n\n{unchanged}");
+    let (repo, mut options) = branches("pieces.toml", &before, &before, &collapsed);
+    options.message.push_str(
+        "\n\nCeiling-Reason: Combine the parent and child allowances with room for their source.",
+    );
+    let root = repo.directory.path();
+    let base = git(root, &["merge-base", "main", "HEAD"]).unwrap();
+    repo.command(&["git", "branch", "lane/in-flight", &base]);
+
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let attributes = fs::read_to_string(checkout.join(".gitattributes")).unwrap();
+    let owners = Owners::parse(&fs::read_to_string(checkout.join("owners.toml")).unwrap()).unwrap();
+    repo.write(".gitattributes", &attributes);
+    repo.commit();
+    let result = submit(&options);
+    assert!(result.passed, "{result:?}");
+    assert_eq!(
+        git(root, &["check-attr", "--source=main", "merge", "--", "pieces.toml"]).unwrap(),
+        "pieces.toml: merge: unspecified"
+    );
+    assert!(!owners.shared_file("pieces.toml"));
+    assert_eq!(owners.row("pieces.toml").unwrap().owner, "root");
+
+    repo.command(&["git", "checkout", "-q", "lane/in-flight"]);
+    repo.write("pieces.toml", &before.replace("[2,'retained']", "[2,'retained'],[1,'added']"));
+    let source = "leaf/child/src/lib.rs";
+    repo.write(source, "fn extra() {}\n");
+    repo.commit();
+    let collapsed_revision = result.landed.unwrap();
+    options.branch = "lane/in-flight".into();
+    let refused = submit(&options);
+    assert!(!refused.passed && refused.landed.is_none() && refused.gate.is_none(), "{refused:?}");
+    assert!(
+        refused.failures.iter().any(|finding| finding.reason.starts_with("merge-conflict:")
+            && finding.reason.contains("Merge conflict in pieces.toml")),
+        "{refused:?}"
+    );
+    assert_eq!(git(root, &["rev-parse", "main"]).unwrap(), collapsed_revision);
+
+    let merged = crate::test_environment::command("git")
+        .current_dir(root)
+        .env("GIT_ATTR_SOURCE", &collapsed_revision)
+        .args(["merge", "--no-commit", "--no-ff", "main"])
+        .output()
+        .unwrap();
+    assert_eq!(merged.status.code(), Some(1), "{merged:?}");
+    assert_eq!(git(root, &["diff", "--name-only", "--diff-filter=U"]).unwrap(), "pieces.toml");
+    assert_eq!(git(root, &["rev-parse", "MERGE_HEAD"]).unwrap(), collapsed_revision);
+    repo.command(&["git", "restore", "--source=main", "--staged", "--worktree", "pieces.toml"]);
+    repo.command(&["git", "-c", "commit.gpgsign=false", "commit", "--no-edit"]);
+    let result = submit(&options);
+    assert!(result.passed, "{result:?}");
+    assert_eq!(git(root, &["show", "main:pieces.toml"]).unwrap(), collapsed.trim_end());
+    assert_eq!(git(root, &["show", &format!("main:{source}")]).unwrap(), "fn extra() {}");
+
+    // Both scalar changes survive an ordinary merge of disjoint revisions.
+    repo.command(&["git", "checkout", "-qb", "lane/direct", "main"]);
+    repo.write("pieces.toml", &collapsed.replace("ceiling=20", "ceiling=21"));
+    repo.commit();
+    repo.command(&["git", "checkout", "-q", "main"]);
+    repo.write("pieces.toml", &collapsed.replace("ceiling=30", "ceiling=31"));
+    repo.commit();
+    repo.command(&["git", "checkout", "-q", "lane/direct"]);
+    options.branch = "lane/direct".into();
+    let result = submit(&options);
+    assert!(result.passed, "{result:?}");
+    let landed = git(root, &["show", "main:pieces.toml"]).unwrap();
+    let expected =
+        collapsed.replace("ceiling=20", "ceiling=21").replace("ceiling=30", "ceiling=31");
+    assert_eq!(landed, expected.trim_end());
+}
+
+#[test]
 fn union_growths_land_through_the_queue() {
     let first = piece("[2, 'first'],\n");
     let second = piece("[3, 'second'],\n");

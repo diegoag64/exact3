@@ -18,7 +18,6 @@ mod pieces {
     }
 
     #[test]
-    #[ignore = "source-line ceilings are recorded and not enforced until M2 (LLP 1177.010 W2)"]
     fn every_fresh_piece_is_under_its_ceiling() {
         refuses_none(repository().ceilings());
     }
@@ -26,6 +25,37 @@ mod pieces {
     #[test]
     fn every_fresh_piece_names_a_check_and_a_seeded_failure() {
         refuses_none(repository().checks());
+    }
+
+    #[test]
+    fn physics_acceptance_includes_the_package_its_seed_runs() {
+        let tree = repository();
+        let physics = tree.owner("game/physics").unwrap();
+        let check = physics.check.as_deref().unwrap();
+        let args: Vec<_> = check.split_whitespace().collect();
+        for package in ["exact-game-physics-3d", "exact-game-physics-core"] {
+            assert!(
+                args.windows(2).any(|pair| pair == ["-p", package]),
+                "physics acceptance must run {package}: {check}"
+            );
+        }
+    }
+
+    #[test]
+    fn consolidated_rows_keep_live_interims() {
+        let tree = repository();
+        let observed = ["session/host/interim", "store/collection-host/tests"].map(|interim| {
+            let row = tree.owner(interim).unwrap();
+            (row.path.as_str(), row.interim.as_deref())
+        });
+        assert_eq!(
+            observed,
+            [
+                ("session", Some("session/host/interim")),
+                ("store", Some("store/collection-host/tests")),
+            ]
+        );
+        refuses_none(tree.checks());
     }
 
     #[test]
