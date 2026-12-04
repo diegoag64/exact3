@@ -6,7 +6,7 @@ export function transferCases({source, redirectSource, variant, drive, serve, ev
   async function wrongPress(engine, wrong, seed) {
     const site = release();
     const start = performance.now();
-    await drive(engine, site, async ({page, open, requested, complete, arrived}) => {
+    await drive(engine, site, async ({page, open, requested, ended, arrived}) => {
       page.setDefaultTimeout(3000);
       const records = () => page.evaluate(() => navigation.entries().map(entry => entry.getState()));
       await page.getByTestId('increment').click();
@@ -17,7 +17,7 @@ export function transferCases({source, redirectSource, variant, drive, serve, ev
       });
       await open.hover();
       await page.mouse.down();
-      await eventually(complete, 'the invalid 200 finishes during the press');
+      await eventually(ended, 'the invalid 200 finishes during the press');
       await page.mouse.up();
       await eventually(() => requested().length === 2, 'the same click requests a fresh body after the invalid press');
       if (wrong === 2) {
@@ -40,42 +40,90 @@ export function transferCases({source, redirectSource, variant, drive, serve, ev
     }});
   }
 
+  // A module load cannot be retried or aborted by URL. A press that would join one held for an
+  // earlier, unfinished navigation is left to the browser as a document load; any other press
+  // navigates in place. The held load ending late changes nothing either page shows.
+  async function hungPress(engine, {elsewhere = false, seed} = {}) {
+    const site = release(), held = Promise.withResolvers();
+    const shown = page => page.evaluate(() => ({url: location.pathname + location.search,
+      text: document.body.innerText, marker: self.marker ?? null, arrivals: self.arrivals ?? null,
+      navigations: self.navigations ?? null,
+      entries: navigation.entries().map(entry => [new URL(entry.url).pathname + new URL(entry.url).search, entry.getState()])}));
+    try {
+      await drive(engine, site, async ({page, arrived, requested, transfers, responses}) => {
+        const before = await page.evaluate(() => navigation.entries().map(entry => entry.getState()));
+        await page.mouse.down();
+        await eventually(() => requested().length === 1, 'the press reaches the held response');
+        await page.mouse.up();
+        await eventually(() => transfers.some(row => row.path === site.regions.continuation), 'the first click is pending');
+        assert.equal(requested().length, 1);
+        assert.equal(new URL(page.url()).pathname, '/');
+        assert.deepEqual(await page.evaluate(() => navigation.entries().map(entry => entry.getState())), before);
+        await page.evaluate(() => {
+          self.marker = 'same document';
+          self.arrivals = 0;
+          navigation.addEventListener('navigatesuccess', () => self.arrivals++);
+        });
+        if (elsewhere) {
+          await page.evaluate(() => {
+            const a = Object.assign(document.createElement('a'), {href: '/', textContent: 'Elsewhere'});
+            a.dataset.testid = 'elsewhere';
+            document.body.prepend(a);
+          });
+          await page.getByTestId('elsewhere').click();
+          // WebKit cancels the held fetch when the press elsewhere starts, so the first
+          // navigation's own retry is served and commits before the press elsewhere does.
+          const arrivals = engine === 'webkit' ? 2 : 1;
+          await eventually(() => page.evaluate(n => self.arrivals === n && !navigation.transition, arrivals),
+            'the press elsewhere arrives while the first body is held');
+          assert.equal((await shown(page)).url, '/');
+          assert.equal((await shown(page)).marker, 'same document', 'the press elsewhere navigates in place');
+          await page.getByTestId('increment').click();
+          assert.equal(await page.getByTestId('count').textContent(), '1', 'the page the press elsewhere produced runs');
+        } else {
+          const documents = responses.length;
+          await page.mouse.down();
+          await page.mouse.up();
+          await arrived().catch(() => assert.fail('the second click arrives while the first body is held'));
+          const loaded = responses.slice(documents).map(([path]) => path);
+          assert.ok(loaded.includes(new URL(page.url()).pathname), 'the second click loads the destination document');
+          assert.equal((await shown(page)).marker, null, 'the second click is a document load');
+        }
+        await page.evaluate(() => {
+          self.navigations = 0;
+          navigation.addEventListener('navigate', () => self.navigations++);
+        });
+        const arrival = await shown(page);
+        held.resolve();
+        await page.waitForTimeout(300);
+        assert.deepEqual(await shown(page), arrival, 'the held load ending late changes nothing');
+      }, {policy:'uncacheable', seed, reply(row, transfers) {
+        if (row.path !== site.regions.templates.item || transfers.find(r => r.path === row.path) !== row) return;
+        return new Response(new ReadableStream({async start(controller) {
+          controller.enqueue(new Uint8Array([32]));
+          await held.promise;
+          controller.close();
+        }}), {headers:{'cache-control':'no-store', 'content-type':'text/javascript'}});
+      }});
+    } finally { held.resolve(); }
+  }
+
   for (const engine of engines) {
     for (const wrong of [1, 2]) {
       test(`${engine} replaces an invalid pressed 200/${wrong}`, () => wrongPress(engine, wrong), 15000);
     }
-    test(`${engine} a second click abandons a hung press`, async () => {
-      const site = release(), held = Promise.withResolvers();
-      try {
-        await drive(engine, site, async ({page, arrived, requested, transfers}) => {
-          const before = await page.evaluate(() => navigation.entries().map(entry => entry.getState()));
-          await page.mouse.down();
-          await eventually(() => requested().length === 1, 'the press reaches the held response');
-          await page.mouse.up();
-          await eventually(() => transfers.some(row => row.path === site.regions.continuation), 'the first click is pending');
-          assert.equal(requested().length, 1);
-          assert.equal(new URL(page.url()).pathname, '/');
-          assert.deepEqual(await page.evaluate(() => navigation.entries().map(entry => entry.getState())), before);
-          await page.mouse.down();
-          await page.mouse.up();
-          await eventually(() => requested().length === 2, 'the second click requests the abandoned address');
-          await arrived();
-          assert.equal(requested().length, 2, 'the second click uses exactly one new request');
-        }, {policy:'uncacheable', reply(row, transfers) {
-          if (row.path !== site.regions.templates.item || transfers.find(r => r.path === row.path) !== row) return;
-          return new Response(new ReadableStream({async start(controller) {
-            controller.enqueue(new Uint8Array([32]));
-            await held.promise;
-            controller.close();
-          }}), {headers:{'cache-control':'no-store'}});
-        }});
-      } finally { held.resolve(); }
-    }, 15000);
+    test(`${engine} a second click on a held destination loads its document at once`, () => hungPress(engine), 15000);
+    test(`${engine} a press elsewhere while a load is held navigates in place`, () => hungPress(engine, {elsewhere: true}), 15000);
   }
 
+  test('the held-load check refuses a loader that joins the pending load', () =>
+    assert.rejects(() => hungPress('chromium', {seed: {press: html => replaceOnce(html,
+      'if(!name||need.some(([,p])=>held.has(p)))return;', 'if(!name)return;')}}),
+    /the second click arrives while the first body is held/), 15000);
+
   test('the invalid 200 check refuses a seed that keeps the invalid body', () =>
-    assert.rejects(() => wrongPress('chromium', 1, html => replaceOnce(html,
-      "try{const x=await c.text;if(typeof eval(x)=='function')return x}catch{}", 'return c.text;')),
+    assert.rejects(() => wrongPress('chromium', 1, {press: html => replaceOnce(html,
+      'w.catch(()=>name[2]=0)', 'name[2]=w.catch(()=>({}))')}),
     /the same click requests a fresh body after the invalid press/), 15000);
 
   const visitTimerSource = source
@@ -201,8 +249,8 @@ export function transferCases({source, redirectSource, variant, drive, serve, ev
     }
   }
   test('the redirect check refuses a demand that bypasses the pressed address', () =>
-    assert.rejects(() => pressedRedirect('demand', 3, html => replaceOnce(html,
-      'const get=path=>read(path,e.signal,rows[path]);', 'const get=path=>read(path,e.signal);')),
+    assert.rejects(() => pressedRedirect('demand', 3, {press: html => replaceOnce(html,
+      'get=path=>hold(path,read(path,rows[path],e.signal))', "get=path=>import(path+'?bypass')")}),
     /the pressed redirect address paints/), 15000);
 
   test('a handler that leaves the router alone agrees cold, live and in development', async () => {
@@ -244,7 +292,7 @@ export function transferCases({source, redirectSource, variant, drive, serve, ev
         await page.getByTestId('increment').click();
         const before = await page.evaluate(() => navigation.entries().map(e => e.getState()));
         const start = performance.now();
-        assert.equal(await navigate(page, '/items/one'), 'Region HTTP 503');
+        assert.ok((await navigate(page, '/items/one')).includes(target), 'the refused demand names its template');
         assert.equal(new URL(page.url()).pathname, '/');
         assert.deepEqual(await page.evaluate(() => navigation.entries().map(e => e.getState())), before);
         assert.equal(await page.getByTestId('count').textContent(), '1');
@@ -374,7 +422,7 @@ export function transferCases({source, redirectSource, variant, drive, serve, ev
     await drive('chromium', site, async ({page, transfers}) => {
       await page.getByTestId('arm').click();
       const before = await page.evaluate(() => navigation.entries().map(e => e.getState()));
-      assert.equal(await navigate(page, '/items/one'), 'Cold template threw');
+      assert.ok((await navigate(page, '/items/one')).includes(target), 'the refused body names its template');
       assert.equal(new URL(page.url()).pathname, '/');
       assert.deepEqual(await page.evaluate(() => navigation.entries().map(e => e.getState())), before);
       await page.getByTestId('increment').click();
@@ -395,7 +443,7 @@ export function transferCases({source, redirectSource, variant, drive, serve, ev
     await drive('chromium', site, async ({page, transfers}) => {
       assert.equal(await navigate(page, '/items/one'), '/items/one');
       const before = await page.evaluate(() => navigation.entries().map(e => e.getState()));
-      assert.match(await navigate(page, '/other'), /callable factory/);
+      assert.ok((await navigate(page, '/other')).includes(target), 'the refused body names its template');
       assert.equal(new URL(page.url()).pathname, '/items/one');
       assert.deepEqual(await page.evaluate(() => navigation.entries().map(e => e.getState())), before);
       assert.equal(await navigate(page, '/other'), '/other');

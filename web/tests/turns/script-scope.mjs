@@ -13,17 +13,14 @@ const globals = new Set(`
   decodeURIComponent encodeURIComponent isFinite parseFloat parseInt
 `.trim().split(/\s+/));
 
-// The region loader evaluates one fetched function in its own lexical scope.
-// Initial and later templates are evaluated in the continuation's lexical scope.
-// Only the publisher's manifest and eval calls are interpreted here. This
-// walks lexical scopes and does not execute code or model arbitrary eval.
-// At eval, eager template expressions see only initialized captured bindings.
-// The guard exceptions follow direct calls, parameter writes and indexed reads
-// within the emitted script and the region files evaluated by it.
-const regionPath = /^\/regions\/[a-f0-9]{64}\.js$/;
+// A document's classic scripts share one global scope, in document order. The
+// region modules its import map authenticates are each read in a module scope of
+// their own, after every inline script: their free names must be globals. This
+// walks lexical scopes and does not execute code. The guard exceptions follow
+// direct calls, parameter writes and indexed reads within one script or module.
 
 function scope(parent, variable = false) {
-  const result = { parent, names: new Map(), evalOrder: parent?.evalOrder };
+  const result = { parent, names: new Map() };
   result.variable = variable ? result : parent.variable;
   return result;
 }
@@ -61,104 +58,20 @@ function noMutationWrite(test, current) {
     writeIndex(test.left.property, current);
 }
 
+// `readRegion(url)` returns the text of a module the document's import map names.
 export function inspect(html, readRegion) {
   const root = scope(null, true);
-  const failed = new Set(), parsed = new Map(), loaded = new WeakMap();
-  const functions = new WeakMap();
-  let references, mutationWrites, editQueues, otherCacheTag, eagerCalls;
-  let activeCalls = [];
+  const failed = new Set(), modules = new Map();
+  let references, mutationWrites, editQueues, otherCacheTag;
   let scripts = 0, asset;
 
   function diagnostic(message, file = asset) {
     failed.add(file ? file + ': ' + message : message);
   }
 
-  function orderAt(current, stop) {
-    const order = new Map(current.evalOrder);
-    for (let owner = current; owner; owner = owner.parent) {
-      if (!order.has(owner)) order.set(owner, new Set(owner.names.keys()));
-      if (owner === stop) break;
-    }
-    return order;
-  }
-
-  function delivered(path, current, kind, deferred, invoke = false) {
-    if (!readRegion || !path) return;
-    let paths = loaded.get(current);
-    if (!paths) loaded.set(current, paths = new Set());
-    if (paths.has(path)) return;
-    paths.add(path);
-    const previous = asset;
-    asset = path;
-    try {
-      if (!parsed.has(path)) {
-        const source = readRegion(path, kind);
-        if (source === undefined) return diagnostic('missing region file');
-        parsed.set(path, parseAst(source));
-      }
-      const child = scope(current, true);
-      child.regionDepth = (lookup(current, 'regionDepth') ?? 0) + 1;
-      // A fetch callback runs after the code that installed it.
-      child.evalOrder = orderAt(current, deferred ? current.variable : undefined);
-      const program = parsed.get(path), statement = program.body[0];
-      if (invoke && program.body.length === 1 && statement.type === 'ExpressionStatement')
-        visit(statement.expression, child, false, true);
-      else visit(program, child);
-    } catch (error) {
-      diagnostic(error.message);
-    } finally {
-      asset = previous;
-    }
-  }
-
-  function lookup(current, key) {
-    for (let owner = current; owner; owner = owner.parent)
-      if (owner[key] !== undefined) return owner[key];
-  }
-
   function lookupBinding(current, name) {
     for (let owner = current; owner; owner = owner.parent)
       if (owner.names.has(name)) return owner;
-  }
-
-  function linkedEval(arg, current, invoke) {
-    if (arg?.name === 'kernel' && !asset)
-      delivered(lookup(current, 'regionKernel'), current, 'continuation', true, invoke);
-    const deferred = arg?.type === 'Identifier' && arg.name === 'code';
-    const initial = arg?.type === 'MemberExpression' && arg.computed &&
-      arg.object.name === 'regionInitial' && numericIndex(arg.property);
-    if (lookup(current, 'regionDepth') === 1 && (deferred || initial)) {
-      for (const path of lookup(current, 'regionPaths') ?? []) delivered(path, current, 'template', deferred);
-    }
-  }
-
-  function regionTransfer(call) {
-    if (call?.type !== 'CallExpression' || !['get', 'read'].includes(call.callee.name)) return;
-    const arg = call.arguments[0];
-    const path = (arg?.type === 'ArrayExpression' ? arg.elements[1] : arg)?.value;
-    if (typeof path === 'string' && regionPath.test(path)) return path;
-  }
-
-  function regionBindings(id, init, current) {
-    let paths;
-    if (id.name === 'regionPaths' && init?.type === 'ObjectExpression') {
-      paths = init.properties.map(property => property.value?.value);
-    } else if (['regionRows', 'rows'].includes(id.name) && init?.type === 'ArrayExpression') {
-      paths = init.elements.map(row => {
-        const [pattern, path] = row?.elements ?? [];
-        if (pattern?.type === 'ArrayExpression' || pattern?.value === null) return path?.value;
-      });
-      if (id.name === 'rows') paths = paths.filter((path, index) =>
-        !(Number.isSafeInteger(path) && path >= 0 && path < index && typeof paths[path] === 'string'));
-    }
-    if (paths?.length && paths.every(path => typeof path === 'string' && regionPath.test(path)))
-      current.regionPaths = paths;
-    if (id.name === 'continuation') current.regionTransfer = regionTransfer(init) ?? null;
-    if (id.type !== 'ArrayPattern' || id.elements[0]?.name !== 'kernel' || init?.type !== 'AwaitExpression') return;
-    const call = init.argument;
-    if (call.callee?.object?.name !== 'Promise' || call.callee?.property?.name !== 'all') return;
-    const first = call.arguments[0]?.elements?.[0];
-    current.regionKernel = first?.name === 'continuation' ? lookup(current, 'regionTransfer') : regionTransfer(first);
   }
 
   function declare(current, name, kind) {
@@ -197,20 +110,13 @@ export function inspect(html, readRegion) {
     }
   }
 
-  function remember(current, name, node) {
-    let bindings = functions.get(current);
-    if (!bindings) functions.set(current, bindings = new Map());
-    bindings.set(name, node);
-  }
-
-  function functionBody(node, current, order) {
+  function functionBody(node, current) {
     const fn = scope(current, true);
-    fn.evalOrder = order;
-    fn.regionMembers = node.type === 'FunctionDeclaration' && node.id.name === 'region' &&
+    fn.regionMembers = node.type === 'FunctionDeclaration' && node.id?.name === 'region' &&
       node.params[5]?.name === 'members';
-    fn.writeIndex = node.type === 'FunctionDeclaration' && node.id.name === 'applyWrite' &&
+    fn.writeIndex = node.type === 'FunctionDeclaration' && node.id?.name === 'applyWrite' &&
       node.params[0]?.name === 'i';
-    fn.editWriter = node.type === 'FunctionDeclaration' && node.id.name === 'write' &&
+    fn.editWriter = node.type === 'FunctionDeclaration' && node.id?.name === 'write' &&
       node.params[0]?.name === 'i' && node.params[1]?.name === 'v';
     if (node.type === 'FunctionExpression' && node.id) fn.names.set(node.id.name, 'self');
     if (node.type !== 'ArrowFunctionExpression') fn.names.set('arguments', 'implicit');
@@ -218,30 +124,7 @@ export function inspect(html, readRegion) {
     visit(node.body, fn);
   }
 
-  function followEagerCalls() {
-    // Resolve after collecting lexical declarations so a hoisted function is
-    // visible. Its body starts with the caller's snapshot, even across helpers.
-    for (const {name, current, order, file, callers} of eagerCalls) {
-      const owner = lookupBinding(current, name);
-      const fn = functions.get(owner)?.get(name);
-      if (!fn || fn.async || fn.generator || callers.includes(fn)) continue;
-      if (owner.names.get(name) === 'const' && !order.get(owner)?.has(name)) {
-        diagnostic(name + ' before initialization', file);
-        continue;
-      }
-      const previous = asset;
-      asset = file;
-      activeCalls = [...callers, fn];
-      try {
-        functionBody(fn, owner, order);
-      } finally {
-        activeCalls = [];
-        asset = previous;
-      }
-    }
-  }
-
-  function visit(node, current, target = false, immediate = false) {
+  function visit(node, current, target = false) {
     if (!node?.type) return;
     switch (node.type) {
       case 'Identifier':
@@ -286,12 +169,7 @@ export function inspect(html, readRegion) {
         return;
       }
       case 'CallExpression':
-        if (node.callee.type === 'Identifier' && current.evalOrder &&
-            (lookup(current, 'regionDepth') === 2 || activeCalls.length)) {
-          eagerCalls.push({name:node.callee.name, current, order:orderAt(current), file:asset, callers:activeCalls});
-        }
         if (node.callee.name === 'scopeUse' && !['b', 'r'].includes(node.arguments[0]?.value)) otherCacheTag = true;
-        if (node.callee.name === 'eval') linkedEval(node.arguments[0], current, immediate);
         if (node.callee.name === 'region') {
           const members = node.arguments[5];
           const hasMembers = node.arguments.some(arg => arg.type === 'SpreadElement') ||
@@ -315,28 +193,24 @@ export function inspect(html, readRegion) {
             lookupBinding(current, 'i') === current.variable && lookupBinding(current, 'v') === current.variable;
           references.push(['edits', current, asset, !canonical]);
         } else {
-          visit(node.callee, current, node.callee.type === 'MemberExpression', true);
+          visit(node.callee, current, node.callee.type === 'MemberExpression');
         }
         for (const arg of node.arguments) visit(arg, current);
         return;
       case 'PrivateIdentifier': return;
       case 'FunctionDeclaration':
-        declare(current, node.id.name, 'function');
-        remember(current, node.id.name, node);
+        // A module's default export may be an anonymous declaration.
+        if (node.id) declare(current, node.id.name, 'function');
         functionBody(node, current);
         return;
       case 'FunctionExpression':
       case 'ArrowFunctionExpression':
-        functionBody(node, current, immediate ? current.evalOrder : undefined);
+        functionBody(node, current);
         return;
       case 'VariableDeclaration':
         for (const {id, init} of node.declarations) {
           visit(init, current);
           pattern(id, node.kind === 'var' ? current.variable : current, current, node.kind);
-          if (node.kind === 'const' && id.type === 'Identifier' &&
-              ['FunctionExpression', 'ArrowFunctionExpression'].includes(init?.type))
-            remember(current, id.name, init);
-          if (readRegion) regionBindings(id, init, current);
           if (id.name === 'edits' && node.kind !== 'var' && emptyArray(init)) editQueues.add(current);
           if (id.name === 'writes' && node.kind === 'const' && init?.type === 'ArrayExpression' &&
               init.elements.every(entry => entry?.type === 'UnaryExpression' &&
@@ -401,20 +275,16 @@ export function inspect(html, readRegion) {
     }
   }
 
-  for (const [, attributes, source] of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
-    if (/\bsrc\s*=/i.test(attributes) || /\btype\s*=\s*["']?(?:application\/json|application\/ld\+json)/i.test(attributes)) continue;
-    scripts++;
+  function check(parse, start) {
     references = [];
     mutationWrites = new Set();
     editQueues = new Set();
     otherCacheTag = false;
-    eagerCalls = [];
     try {
-      const module = /\btype\s*=\s*["']?module\b/i.test(attributes);
-      visit(parseAst(source), module ? scope(root, true) : root);
-      followEagerCalls();
+      visit(parse(), start);
     } catch (error) {
-      failed.add(`script ${scripts}: ${error.message}`);
+      if (asset) diagnostic(error.message);
+      else failed.add(`script ${scripts}: ${error.message}`);
     }
     function unsafeBindings(name, assignmentsOnly = false) {
       return new Set(references.flatMap(([reference, current, , unsafe, target]) =>
@@ -452,9 +322,37 @@ export function inspect(html, readRegion) {
         owner = owner.parent;
       }
       if (!owner) diagnostic(name, file);
-      else if (['let', 'const', 'class'].includes(owner.names.get(name)) &&
-          current.evalOrder?.get(owner)?.has(name) === false) diagnostic(name + ' before initialization', file);
     }
   }
-  return {scripts, errors: [...failed].sort()};
+
+  for (const [, attributes, source] of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+    if (/\bsrc\s*=/i.test(attributes) || /\btype\s*=\s*["']?(?:application\/json|application\/ld\+json)/i.test(attributes)) continue;
+    // An import map is data: it names, by URL, every module the document may load.
+    if (/\btype\s*=\s*["']?importmap\b/i.test(attributes)) {
+      try {
+        for (const url of Object.keys(JSON.parse(source).integrity ?? {})) modules.set(url, undefined);
+      } catch (error) {
+        failed.add('import map: ' + error.message);
+      }
+      continue;
+    }
+    scripts++;
+    const module = /\btype\s*=\s*["']?module\b/i.test(attributes);
+    check(() => parseAst(source), module ? scope(root, true) : root);
+  }
+  for (const url of [...modules.keys()].sort()) {
+    if (!readRegion) break;
+    const source = readRegion(url);
+    asset = url;
+    if (source === undefined) diagnostic('missing region file');
+    else check(() => {
+      const program = parseAst(source);
+      const exported = program.body.find(node => node.type === 'ExportDefaultDeclaration')?.declaration;
+      modules.set(url, exported?.type === 'ArrowFunctionExpression' ? 'template'
+        : exported?.type === 'FunctionDeclaration' ? 'continuation' : 'module');
+      return program;
+    }, scope(root, true));
+    asset = undefined;
+  }
+  return {scripts, modules, errors: [...failed].sort()};
 }

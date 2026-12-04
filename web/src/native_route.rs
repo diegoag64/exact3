@@ -109,6 +109,8 @@ pub(crate) enum Reason {
 pub(crate) struct SplitOutcome {
     pub shells: Vec<(String, String)>,
     pub stripped: BTreeSet<String>,
+    /// The cold documents that carry a region boot, whose policies are read once each is final.
+    pub scripted: Vec<String>,
 }
 
 pub(crate) struct RouteRecord {

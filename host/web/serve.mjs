@@ -42,7 +42,9 @@ const PUBLIC_FILES = new Set([
 // `/stages/`: the core's staged capabilities, named by digest (LLP 1047.000).
 // `/modules/`: the app's native-module web executor (LLP 1024 D3), page code.
 const PUBLIC_TREES = ['/assets/', '/deck/', '/shaders/', '/rust/', '/gpu/', '/stages/', '/modules/', '/plans/', '/activities/'];
-const REGION_TEMPLATE = /^\/regions\/[0-9a-f]{64}\.js$/;
+// A region chunk is named by its SHA-256: unpadded base64url, or hex in documents published
+// before that, which a host keeps serving while a cached document can still name them.
+const REGION_TEMPLATE = /^\/regions\/(?:[0-9a-f]{64}|[\w-]{43})\.js$/;
 const REQUIRED_BUILD_FILES = ['app.plan', 'app.wasm', 'exact.json', 'glue.js', 'navigation.js', 'index.html', 'manifest.json'];
 // An origin's update streams (LLP 1030.000 D7; `tools/browser/origin.mjs`):
 // `.exact/blobs/<sha256>` and `.exact/<channel>/<compatibility id>/…` — the
@@ -1014,7 +1016,10 @@ export function webContentType(route) {
  * build's canonical files — is revalidated against its ETag each load. */
 export function webCacheControl(found, body = found.body) {
   const immutable = 'public, max-age=31536000, immutable';
-  if (REGION_TEMPLATE.test(found.route)) return found.route === `/regions/${sha256(body)}.js` ? immutable : 'no-cache';
+  if (REGION_TEMPLATE.test(found.route)) {
+    const name = found.route.slice('/regions/'.length, -'.js'.length), hash = createHash('sha256').update(body).digest();
+    return name === hash.toString(name.length === 64 ? 'hex' : 'base64url') ? immutable : 'no-cache';
+  }
   if (found.immutable || /^\/\.exact\/blobs\/[0-9a-f]{64}$/.test(found.route)
     || /^\/\.exact\/[^/.]+\/[^/.]+\/releases\/[^/.]+\.json$/.test(found.route)) return immutable;
   return found.route.startsWith(UPDATE_TREE) && !INSTALL_PUBLIC.includes(found.route) ? 'no-store' : 'no-cache';

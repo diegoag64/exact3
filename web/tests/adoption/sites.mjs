@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -81,6 +82,16 @@ export function publications(shapes, referencePublisher) {
 
 // Hold the actual bytes on the wire. The original inline script still executes in its document.
 export function site(dir, moment, mutate = s => s, policy = false) {
+  // Each chunk body is edited once; the import map names the digest of the body sent.
+  const bodies = new Map();
+  const chunk = path => bodies.get(path) ?? bodies.set(path, mutate(readFileSync(join(dir, path), 'utf8'))).get(path);
+  const seal = html => html.replace(/<script type="importmap">([^<]*)<\/script>/, (_, text) => {
+    const map = JSON.parse(text);
+    for (const path of Object.keys(map.integrity)) {
+      map.integrity[path] = 'sha256-' + createHash('sha256').update(chunk(path)).digest('base64url');
+    }
+    return `<script type="importmap">${JSON.stringify(map)}</script>`;
+  });
   const eof = Promise.withResolvers(), requested = Promise.withResolvers(), reply = Promise.withResolvers(), returned = Promise.withResolvers();
   const image = Promise.withResolvers(), imageRequested = Promise.withResolvers();
   let activation;
@@ -102,15 +113,15 @@ export function site(dir, moment, mutate = s => s, policy = false) {
     if (path.startsWith('/regions/')) {
       const source = await Bun.file(join(dir, path)).text();
       chunks++;
-      if (source.startsWith('(function(r,regionState,') && moment === 'chunk' || delayTemplate) {
+      if (source.startsWith('export default function({r,regionState,') && moment === 'chunk' || delayTemplate) {
         requested.resolve(); await reply.promise;
       }
-      return new Response(mutate(source), {headers:{'content-type':'text/javascript'}});
+      return new Response(chunk(path), {headers:{'content-type':'text/javascript'}});
     }
     if (!['/', '/home', '/away', '/detail'].includes(path)) return new Response(null, {status:404});
     const file = path === '/' ? 'index.html' :
       documentFor(await Bun.file(join(dir,'routes.json')).json(), path).document;
-    let html = mutate((await Bun.file(join(dir,file)).text()).replaceAll('https://rows.example', server.url.origin));
+    let html = seal(mutate((await Bun.file(join(dir,file)).text()).replaceAll('https://rows.example', server.url.origin)));
     let at = html.lastIndexOf('<script>');
     if(moment==='back-image'){
       const tag='<img src="/eager.png" alt="">';

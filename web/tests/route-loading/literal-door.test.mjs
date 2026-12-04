@@ -4,7 +4,7 @@ import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {suiteBrowser} from '../../../tools/browser/launch.mjs';
 import {literalSource} from './admission-fixtures.mjs';
-import {clickRoute, inBrowser, publicationCLI, publishLiteral} from './literal-browser.mjs';
+import {clickRoute, inBrowser, publicationCLI, publishLiteral, wrapChunk, writeChunk} from './literal-browser.mjs';
 
 const root = resolve(import.meta.dir, '../../..');
 const control = process.env.EXACT_ROUTE_LOADING_MAIN;
@@ -172,6 +172,9 @@ test('D1 Back restores focus to the second repeated link', async () => {
 
 test('D2 a superseded template demand is discarded and can be retried', async () => {
   for (const executable of [control, cli]) {
+    // The control aborts a superseded fetch and fetches again; a module load cannot be
+    // aborted, so it ends late, changes nothing, and the retry reuses it.
+    const modules = executable === cli;
     const site = build(three, executable);
     const first = Promise.withResolvers(), held = Promise.withResolvers();
     let requests = 0;
@@ -180,22 +183,33 @@ test('D2 a superseded template demand is discarded and can be retried', async ()
         await open();
         await clickRoute(page, 'open', 'item');
         if (site.regions) {
-          const failed = page.waitForEvent('requestfailed', {
+          const failed = modules ? null : page.waitForEvent('requestfailed', {
             predicate: request => new URL(request.url()).pathname === site.regions.templates.third,
           });
           await page.getByTestId('third-link').click({noWaitAfter: true});
           await first.promise;
           const before = await page.evaluate(() => navigation.currentEntry.getState());
           await clickRoute(page, 'home', 'root');
-          assert.match((await failed).failure().errorText, /ABORTED/);
+          if (!modules) assert.match((await failed).failure().errorText, /ABORTED/);
           const departing = await page.evaluate(() => navigation.entries()
             .find(entry => new URL(entry.url).pathname === '/b').getState());
           assert.deepEqual(departing.router, before.router, 'supersession leaves the accepted router record');
+          if (modules) {
+            const late = page.waitForEvent('requestfinished', {
+              predicate: request => new URL(request.url()).pathname === site.regions.templates.third,
+            });
+            held.resolve(new Response(readFileSync(join(site.out, site.regions.templates.third)),
+              {headers: {'content-type': 'text/javascript'}}));
+            await late;
+            await page.evaluate(() => new Promise(requestAnimationFrame));
+            assert.deepEqual([new URL(page.url()).pathname, await page.getByTestId('third').count()], ['/', 0],
+              'the late arrival changes nothing');
+          }
           await clickRoute(page, 'open', 'item');
         }
         await clickRoute(page, 'third-link', 'third');
         assert.deepEqual(documents, ['/']);
-        assert.equal(requests, site.regions ? 2 : 0);
+        assert.equal(requests, site.regions ? (modules ? 1 : 2) : 0);
       }, {transfer: path => {
         if (path !== site.regions?.templates.third || ++requests !== 1) return;
         first.resolve();
@@ -223,7 +237,7 @@ for (const failure of ['template 404', 'template 204', 'continuation 404', 'bloc
         await page.getByTestId('root').waitFor();
         assert.equal(new URL(page.url()).pathname, '/');
       }, {
-        csp: allowed + (failure === 'blocked fetch' ? "; connect-src 'none'" : ''),
+        csp: failure === 'blocked fetch' ? "script-src 'unsafe-inline' 'unsafe-eval'" : allowed,
         transfer: path => {
           if (failure === 'template 404' && path === site.regions.continuation) return held.promise;
           const target = failure === 'continuation 404' ? site.regions.continuation : site.regions.templates.item;
@@ -353,9 +367,17 @@ test('a literal navigation reads and builds each required template once', async 
     });
     await real('precommit');
     await real('without-precommit');
-    const observe = async (mode, repeat = false) => inBrowser(browser, site, mode, async ({page, open, transfers}) => {
+    const originals = new Map([...new Set(Object.values(site.regions.templates))]
+      .map(path => [path, readFileSync(join(site.out, path), 'utf8')]));
+    const observe = async (mode, repeat = false) => {
+      for (const [path, text] of originals) {
+        const seed = repeat && path === site.regions.templates.third ? 'draws++;view();' : '';
+        writeChunk(site.out, path, wrapChunk(text, `return ()=>{${seed}draws++;return view();};`));
+      }
+      return inBrowser(browser, site, mode, async ({page, open, transfers}) => {
       await open();
-      let previous = [0, 0];
+      // The cold load's press loader is not a navigation's transfer.
+      let previous = [transfers.length, 0];
       const step = async (path, id) => {
         const start = performance.now();
         await page.evaluate(path => { navigation.navigate(path).finished.catch(() => {}); }, path);
@@ -366,12 +388,8 @@ test('a literal navigation reads and builds each required template once', async 
         return {loads, views, ms: performance.now() - start};
       };
       return [await step('/b', 'item'), await step('/c', 'third'), await step('/b', 'item')];
-    }, {init: () => { globalThis.draws = 0; }, transfer: path => {
-      if (!Object.values(site.regions.templates).includes(path)) return;
-      const text = readFileSync(join(site.out, path), 'utf8');
-      const seed = repeat && path === site.regions.templates.third ? 'draws++;view();' : '';
-      return new Response(`(()=>{const view=(${text});return ()=>{${seed}draws++;return view();};})()`);
-    }});
+      }, {init: () => { globalThis.draws = 0; }});
+    };
     const joined = await observe('precommit');
     const limits = [[3, 2], [1, 1], [0, 1]];
     joined.forEach((reading, i) => bound(reading, limits[i]));

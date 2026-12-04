@@ -33,14 +33,18 @@ function witness({target, hold}) {
   const button = () => document.querySelector('[data-testid=mark]');
   const entry = navigation.currentEntry;
   const result = self.scrollWitness = {id:crypto.randomUUID(), key:entry?.key, opening:entry?.getState(),
-    shows:[], frames:[], loads:0, transfers:[]};
+    shows:[], frames:[], loads:0,
+    // Region chunks load as modules, so the page's resource entries count them.
+    get transfers() {
+      return performance.getEntriesByType('resource').map(entry => new URL(entry.name))
+        .filter(url => url.origin === location.origin && url.pathname.startsWith('/regions/')).map(url => url.pathname);
+    }};
   addEventListener('pageshow', e => result.shows.push(e.persisted));
   // WebKit has no cache switch here. Check the response and document identity on return.
   addEventListener('unload', () => {});
   const fetchReply = fetch.bind(self);
   self.fetch = (url, ...args) => {
     const source = new URL(url, location.href);
-    if (source.origin === location.origin && source.pathname.startsWith('/regions/')) result.transfers.push(source.pathname);
     if (source.hostname !== 'delivery.example') return fetchReply(url, ...args);
     result.loads++;
     return fetchReply('/reply' + source.pathname, ...args);
@@ -298,7 +302,7 @@ function regionTrials() {
   }
   function continuation(js) {
     const body = at(kernel.body, beforeCapture, js + beforeCapture);
-    const path = '/regions/' + createHash('sha256').update(body).digest('hex') + '.js';
+    const path = '/regions/' + createHash('sha256').update(body).digest('base64url') + '.js';
     return {mutate: html => at(html, kernel.path, path), asset:{path, body}};
   }
   return {

@@ -578,7 +578,8 @@ fn seeded_routes_ceiling_refuses_growth() {
 // First-stamp, refusal-work and cold continuation checks add 73 counted lines.
 // The cold departure record and archived reader add 14 counted lines.
 // The hostless runner runs every document script with its own element, and its seed, in 38 lines (plus 4 from main's route comments).
-const ROUTES_CHECK_CEILING: usize = 20911;
+// The cold-entry server types module chunks and seals the import map it serves: 11 lines and this note.
+const ROUTES_CHECK_CEILING: usize = 20923;
 fn ceiling(lines: usize) {
     assert!(
         lines <= ROUTES_CHECK_CEILING,

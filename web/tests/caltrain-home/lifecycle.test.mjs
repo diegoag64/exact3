@@ -26,7 +26,7 @@ function lifecycleSite(path, prerender = false, seed) {
       }
       if (pathname === '/' && request.headers.get('sec-purpose')?.includes('prerender')) preview.resolve();
       const file = pathname === '/' ? 'index.html' : pathname === '/detail'
-        ? 'detail/index.html' : /^\/regions\/[0-9a-f]{64}\.js$/.test(pathname) ? pathname.slice(1) : null;
+        ? 'detail/index.html' : /^\/regions\/[\w-]{43}\.js$/.test(pathname) ? pathname.slice(1) : null;
       if (!file) return new Response(null, {status: 404});
       if (file.endsWith('.js')) headers['content-type'] = 'text/javascript';
       const asset = Bun.file(join(path, file));

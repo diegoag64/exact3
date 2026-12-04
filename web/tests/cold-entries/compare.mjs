@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {existsSync, readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {performance} from 'node:perf_hooks';
@@ -41,17 +42,27 @@ function label(axes) {
 
 function serve(site, mutate = (_, bytes) => bytes) {
   const table = JSON.parse(readFileSync(join(site, 'routes.json')));
+  // Chunks load as modules: each needs a script type, and the import map names the digest
+  // of the body this server sends.
+  const seal = html => html.toString().replace(/<script type="importmap">([^<]*)<\/script>/, (_, text) => {
+    const map = JSON.parse(text);
+    for (const path of Object.keys(map.integrity)) {
+      map.integrity[path] = 'sha256-' + createHash('sha256').update(mutate(path, readFileSync(join(site, path)))).digest('base64url');
+    }
+    return `<script type="importmap">${JSON.stringify(map)}</script>`;
+  });
   return (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname.startsWith('/regions/') || url.pathname.startsWith('/assets/')) {
       const file = join(site, url.pathname);
       res.statusCode = existsSync(file) ? 200 : 404;
+      if (file.endsWith('.js')) res.setHeader('Content-Type', 'text/javascript');
       res.end(res.statusCode === 200 ? mutate(url.pathname, readFileSync(file)) : 'Missing region');
       return;
     }
     const row = documentFor(table, req.url);
     res.writeHead(row.status ?? 200, row.redirect ? {'Location':row.redirect} : {'Content-Type':'text/html; charset=utf-8'});
-    res.end(row.redirect ? undefined : mutate(url.pathname, readFileSync(join(site, row.document))));
+    res.end(row.redirect ? undefined : seal(mutate(url.pathname, readFileSync(join(site, row.document)))));
   };
 }
 

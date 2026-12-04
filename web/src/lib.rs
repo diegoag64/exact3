@@ -1322,6 +1322,10 @@ fn prepare_inner(
             bytes.extend_from_slice(output::DOCUMENT_END.as_bytes());
         }
     }
+    if let Some(regions) = census.regions.as_mut() {
+        regions["policies"] = chunk_api::policies(&split.scripted, &files)
+            .map_err(|why| refusal(diagnostic::STATIC, why, "Restore the region boot"))?;
+    }
     let static_route_reasons = native_route::settle_reasons(
         &plan,
         map,

@@ -7,6 +7,7 @@ import {documentFor} from '../routes-publication.mjs';
 import {webPublisher} from '../support/browser.mjs';
 import {flattenedSource, literalSource} from './admission-fixtures.mjs';
 import {byteReport, compareCorpusBuild} from './publication-bytes.mjs';
+import {wrapChunk, writeChunk} from './literal-browser.mjs';
 
 const root = resolve(import.meta.dir, '../../..');
 let executable;
@@ -240,9 +241,9 @@ test('the literal door recovers by document when a generated view function is un
   const declaration = `function ${called}(`;
   assert.equal(template.split(declaration).length, 2, 'the seed removes one definition');
   const seeded = template.replace(declaration, 'function missingDefinition(');
-  writeFileSync(path, `(()=>{const render=(${seeded});return ()=>{
-    try{return render()}catch(error){sessionStorage.setItem('templateFailure',error.name+': '+error.message);throw error;}
-  };})()`);
+  writeChunk(site.out, site.regions.templates.item, wrapChunk(seeded, `return ()=>{
+    try{return view()}catch(error){sessionStorage.setItem('templateFailure',error.name+': '+error.message);throw error;}
+  };`));
   await open(site, async (page, origin, documents) => {
     await page.goto(new URL('/b', origin).href);
     const expected = await page.locator('body').innerText();
@@ -332,7 +333,7 @@ async function adopted(source, scalar, kernelSeed, run) {
   const path = join(site.out, site.regions.continuation);
   const kernel = readFileSync(path, 'utf8');
   assert.equal(kernel.split(leaveEarly).length, 2, 'the kernel leaves early mode once, after adopting');
-  writeFileSync(path, kernelSeed(kernel));
+  writeChunk(site.out, site.regions.continuation, kernelSeed(kernel));
   let read;
   await open(site, async (page, origin, documents) => {
     await page.goto(origin.href);

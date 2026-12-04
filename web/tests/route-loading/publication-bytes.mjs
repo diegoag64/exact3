@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import {test} from 'bun:test';
 import {createHash} from 'node:crypto';
 import controls from './control-publications.json';
-import {existsSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {dirname, join, relative} from 'node:path';
 import {measureBytes} from '../bar-driver.mjs';
 import {admissionFixtures, flattenedSource, literalSource} from './admission-fixtures.mjs';
@@ -110,6 +111,22 @@ const head = bytes => bytes.toString().match(/^<!doctype html><html[^>]*>(<head>
 const scriptTag = /<script\b[^>]*>[\s\S]*?<\/script>/g;
 const markup = bytes => bytes.toString().replace(scriptTag, '');
 const scripts = bytes => bytes.toString().match(scriptTag) ?? [];
+const scriptType = script => script.match(/^<script\b([^>]*)>/)[1].match(/\btype\s*=\s*"?([^"\s>]*)/i)?.[1].toLowerCase() ?? '';
+const executable = script => ['', 'module', 'text/javascript'].includes(scriptType(script));
+// A loader names a chunk by its URL or by the bare specifier the import map resolves.
+const namesChunk = (script, path) => [path, path.replace(/^\//, '')].some(form => script.includes(JSON.stringify(form)));
+const chunkDigest = bytes => 'sha256-' + createHash('sha256').update(bytes).digest('base64url');
+
+// The single import map of a deferred document names each published chunk with its digest.
+function importMapFailure(maps, after, chunks) {
+  if (maps.length !== 1) return 'import map count ' + maps.length;
+  let map;
+  try { map = JSON.parse(maps[0].replace(/^<script\b[^>]*>/, '').replace(/<\/script>$/, '')); }
+  catch (error) { return 'import map does not parse: ' + error.message; }
+  const expected = Object.fromEntries([...chunks].sort().map(file => ['/' + file, chunkDigest(readFileSync(join(after, file)))]));
+  if (!Bun.deepEquals(map.integrity, expected)) return 'import map integrity differs from the published chunks';
+  if (Object.keys(map).some(key => key !== 'integrity' && key !== 'imports')) return 'import map holds more than imports and integrity';
+}
 
 export function compareLiteralPublication(report, name, before, after, regions) {
   const oldFiles = allFiles(before), newFiles = new Set(allFiles(after));
@@ -137,7 +154,12 @@ export function compareLiteralPublication(report, name, before, after, regions) 
         report.failures.push([name, file, 'unselected document differs']);
         continue;
       }
-      const doors = candidate.filter(script => script.includes(JSON.stringify(regions.continuation)));
+      // The boot is the executable script that names the continuation; the import map that
+      // follows it names every chunk too, and is checked on its own.
+      const doors = candidate.filter(script => executable(script) && namesChunk(script, regions.continuation));
+      const maps = candidate.filter(script => scriptType(script) === 'importmap');
+      const mapFailure = importMapFailure(maps, after, added);
+      if (mapFailure) report.failures.push([name, file, mapFailure]);
       const activationIndex = reference.indexOf(activations[0]);
       // The grouped renderer consumes the JSON tag next to its activation.
       // Literal deferral moves this data into the selected route template.
@@ -146,7 +168,7 @@ export function compareLiteralPublication(report, name, before, after, regions) 
         ? activationIndex - 1 : -1;
       if (doors.length !== 1 || !Bun.deepEquals(
         reference.filter((_, index) => index !== activationIndex && index !== shapeData),
-        candidate.filter(script => script !== doors[0]),
+        candidate.filter(script => script !== doors[0] && !maps.includes(script)),
       )) {
         report.failures.push([name, file, 'scripts outside the selected activation differ']);
       }
@@ -161,6 +183,52 @@ export function compareLiteralPublication(report, name, before, after, regions) 
   report.admitted.push({name, documents: oldFiles.filter(file => file.endsWith('.html')).length,
     files: oldFiles.length, added: added.size, changedDocuments});
 }
+
+test('the literal comparison takes the boot by type and checks the import map on its own', () => {
+  const work = mkdtempSync(join(tmpdir(), 'literal-comparison-'));
+  const write = (root, file, text) => {
+    mkdirSync(dirname(join(root, file)), {recursive: true});
+    writeFileSync(join(root, file), text);
+  };
+  const before = join(work, 'before'), after = join(work, 'after');
+  const head = '<!doctype html><html lang="en"><head><title>t</title></head><body><p>baked</p>';
+  const tail = '<script>self.other=1</script></body></html>', plain = head + '</body></html>';
+  const chunks = {'regions/c.js': 'export default function({r}){return r}', 'regions/t.js': 'export default $c=>[]'};
+  const regions = {continuation: '/regions/c.js', templates: {home: '/regions/t.js'}};
+  const integrity = Object.fromEntries(Object.entries(chunks).map(([file, text]) => ['/' + file, chunkDigest(text)]));
+  // Both forms: the loader names the continuation by URL, or by a bare specifier the map resolves.
+  const publish = (bare, map = bare ? {imports: {'regions/': '/regions/'}, integrity} : {integrity}, extra = '') => {
+    rmSync(after, {recursive: true, force: true});
+    for (const [file, text] of Object.entries(chunks)) write(after, file, text);
+    write(after, 'b/index.html', plain);
+    const boot = `<script>import(${JSON.stringify(bare ? 'regions/c.js' : '/regions/c.js')})</script>`;
+    write(after, 'index.html', head + boot + `<script type="importmap">${JSON.stringify(map)}</script>` + extra + tail);
+  };
+  const compare = () => {
+    const report = byteReport();
+    compareLiteralPublication(report, 'case', before, after, regions);
+    return report.failures;
+  };
+  try {
+    write(before, 'index.html', head + '<script>function routeURL(){}</script>' + tail);
+    write(before, 'b/index.html', plain);
+    for (const bare of [false, true]) {
+      publish(bare);
+      assert.deepEqual(compare(), [], 'a correct document whose boot and map both name the continuation');
+    }
+    publish(true);
+    write(after, 'b/index.html', head + '<script>throw Error("unexpected script")</script></body></html>');
+    assert.deepEqual(compare(), [['case', 'b/index.html', 'unselected document differs']]);
+    publish(true, {imports: {'regions/': '/regions/'}, integrity: {...integrity, '/regions/c.js': integrity['/regions/t.js']}});
+    assert.deepEqual(compare(), [['case', 'index.html', 'import map integrity differs from the published chunks']]);
+    publish(true, undefined, '<script type="importmap">{}</script>');
+    assert.deepEqual(compare(), [['case', 'index.html', 'import map count 2']]);
+    publish(true, undefined, '<script>self.added=1</script>');
+    assert.deepEqual(compare(), [['case', 'index.html', 'scripts outside the selected activation differ']]);
+  } finally {
+    rmSync(work, {recursive: true, force: true});
+  }
+});
 
 export function compareCorpusBuild(report, name, app, dev, out, {root, baseline, executable},
   expectedAdmission = false, candidateApp = app) {

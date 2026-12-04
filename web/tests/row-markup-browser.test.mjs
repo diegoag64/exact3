@@ -294,7 +294,7 @@ async function executable(files) {
       const document = new DOMParser().parseFromString(body, 'text/html');
       return [...document.querySelectorAll('*')].flatMap(node => {
         const attrs = [...node.attributes].map(attr => [attr.name, attr.value]);
-        if (node.localName === 'script' && node.type !== 'application/json') {
+        if (node.localName === 'script' && !['application/json', 'importmap'].includes(node.type)) {
           return [{name, code: node.textContent, attrs}];
         }
         return attrs.filter(([name, value]) => name.startsWith('on') ||
@@ -340,7 +340,7 @@ function functionCount(node) {
 }
 
 function inventory(files) {
-  return [...files.keys()].map(name => name.replace(/^regions\/[a-f0-9]{64}\.js$/, 'regions/*.js')).sort();
+  return [...files.keys()].map(name => name.replace(/^regions\/[\w-]{43}\.js$/, 'regions/*.js')).sort();
 }
 
 function withoutReaderData(node) {

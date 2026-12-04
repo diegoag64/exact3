@@ -22,7 +22,7 @@ export function serve(publication, compress = false, cacheable = false) {
         headers: {'content-type': 'text/html'},
       });
       const [file, mime] = files.get(path) ?? (
-        /^(\/regions\/[0-9a-f]{64}|\/drawers\/(?:[\w-]{22}|[0-9a-f]{64}))\.js$/.test(path) ? [path.slice(1), 'application/javascript'] :
+        /^(\/regions\/[\w-]{43}|\/drawers\/(?:[\w-]{22}|[0-9a-f]{64}))\.js$/.test(path) ? [path.slice(1), 'application/javascript'] :
         /^\/drawers\/(?:[\w-]{22}\d+|[0-9a-f]{64})\.wasm$/.test(path) ? [path.slice(1), 'application/wasm'] : []
       );
       if (!file) return new Response(null, {status: 404});

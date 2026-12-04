@@ -5,7 +5,7 @@ import {join, resolve} from 'node:path';
 import {suiteBrowser} from '../../../tools/browser/launch.mjs';
 import {flattenedSource, literalSource} from './admission-fixtures.mjs';
 import {assertControlPublication, byteReport, compareLiteralPublication} from './publication-bytes.mjs';
-import {clickRoute, inBrowser, publicationCLI, publishLiteral} from './literal-browser.mjs';
+import {clickRoute, inBrowser, publicationCLI, publishLiteral, wrapChunk, writeChunk} from './literal-browser.mjs';
 
 const root = resolve(import.meta.dir, '../../..');
 const control = process.env.EXACT_ROUTE_LOADING_MAIN;
@@ -187,9 +187,10 @@ test('A9 a literal link opens under a policy that blocks eval', async () => {
     await open();
     assert.equal(await page.evaluate(() => typeof NavigationPrecommitController), 'function');
     await clickRoute(page, 'open', 'item');
-    assert.deepEqual(documents, ['/', '/b']);
-    assert.ok(transfers.every(path => path === publication.regions.templates.item) && transfers.length <= 1,
-      'a blocked evaluation permits only the preceding pointer warm-up');
+    assert.deepEqual(documents, ['/'], 'a policy that blocks eval opens the link in the same document');
+    const {continuation, templates} = publication.regions;
+    assert.deepEqual([...new Set(transfers)].sort(), [continuation, templates.home, templates.item].sort(),
+      'the first link loads its continuation and both templates as modules');
   }, {csp: true});
 });
 
@@ -279,9 +280,9 @@ test('E a missing view function is detected when a destination control reveals i
   const anchor = `function ${name}(`;
   assert.equal(template.split(anchor).length, 2, 'remove only the conditional definition');
   const seeded = template.replace(anchor, 'function removed(');
-  writeFileSync(path, `(()=>{const view=(${seeded});return ()=>{
+  writeChunk(candidate.out, candidate.regions.templates.item, wrapChunk(seeded, `return ()=>{
     try{return view()}catch(error){globalThis.templateFailure=error.message;throw error;}
-  };})()`);
+  };`));
   const observation = await inBrowser(browser, candidate, 'precommit', confirmed);
   assert.deepEqual(observation, {text: [], failure: name + ' is not defined'});
   assert.throws(() => assert.deepEqual(observation, expected), {code: 'ERR_ASSERTION'});
@@ -325,28 +326,37 @@ test('cold address validation bounds route row reads before a refusal', async ()
       assert.throws(() => bound(seeded), /exceeds the route row bound/);
       readings.push({count, mode, ...normal, seededRows: seeded.rows});
     }
-    const evaluation = "try{eval('0');regionEvaluation=true;}catch{regionEvaluation=false;}";
-    assert.equal(html.split(evaluation).length, 2);
-    const probes = async (mode, countCode) => {
-      writeFileSync(file, html.replace(evaluation, evaluation.replace("eval('0')", countCode)));
+    // Nothing evaluates text: a journey makes no evaluation attempt, and one seeded call is counted.
+    const probes = async (mode, seed = '') => {
+      writeFileSync(file, html.replace(parser, seed + parser));
       return inBrowser(browser, site, mode, async ({page, open}) => {
       await open();
       assert.equal(await page.getByTestId('count').textContent(), '0');
-      assert.equal(await page.evaluate(() => globalThis.evalAttempts), 0, 'the idle document makes no evaluation attempt');
+      const idle = await page.evaluate(() => globalThis.evalAttempts);
       await clickRoute(page, 'open', 'item');
       await clickRoute(page, 'home', 'count');
-      return page.evaluate(() => globalThis.evalAttempts);
-      }, {init: () => { globalThis.evalAttempts = 0; }});
+      return {idle, total: await page.evaluate(() => globalThis.evalAttempts)};
+      }, {init: () => {
+        globalThis.evalAttempts = 0;
+        const native = globalThis.eval;
+        // The driver's own evaluate calls arrive through the page's eval; only the page's count.
+        globalThis.eval = code => {
+          if (!new Error().stack.includes('UtilityScript')) globalThis.evalAttempts++;
+          return native(code);
+        };
+      }});
     };
-    const probeBound = n => assert.equal(n, 1, 'the document probes evaluation once');
-    const counted = "++globalThis.evalAttempts;eval('0')";
-    const allowed = await probes('precommit', counted);
+    const probeBound = ({idle, total}) => {
+      assert.equal(idle, 0, 'the idle document makes no evaluation attempt');
+      assert.equal(total, 0, 'the document makes no evaluation attempt');
+    };
+    const allowed = await probes('precommit');
     probeBound(allowed);
-    const unavailable = await probes('without-precommit', counted);
-    assert.equal(unavailable, 0, 'a document without precommit makes no probe');
-    const repeated = await probes('precommit', counted + ';' + counted);
-    assert.equal(repeated, 2);
-    assert.throws(() => probeBound(repeated), /probes evaluation once/);
+    const unavailable = await probes('without-precommit');
+    probeBound(unavailable);
+    const repeated = await probes('precommit', "eval('0');");
+    assert.deepEqual(repeated, {idle: 1, total: 1});
+    assert.throws(() => probeBound(repeated), /makes no evaluation attempt/);
     readings.push({count, evalAttempts: allowed, withoutPrecommit: unavailable, repeated});
   }
   console.info('Cold address work', JSON.stringify(readings));

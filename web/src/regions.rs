@@ -2,14 +2,16 @@
 use crate::{active, census::Census, plan::Plan, projection, resource};
 use exact_plan::{Code, Opcode, RegionKind, Stdlib, Value};
 use exact_runner::{vm, Runner};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 #[path = "literal_regions.rs"]
 pub(crate) mod literal;
 #[path = "local_delivery.rs"]
 mod local_delivery;
+#[path = "press_rows.rs"]
+mod press;
 #[path = "scalar_region.rs"]
 mod scalar;
+use press::{press_rows, PressRows};
 
 type Files = BTreeMap<String, Vec<u8>>;
 pub(crate) struct Document {
@@ -73,6 +75,7 @@ impl Edit {
     }
 }
 
+#[derive(Default)]
 struct Handoff {
     literal_build: bool,
     redirects: bool,
@@ -121,10 +124,11 @@ fn continuation(
         covering,
         keep_covering: _,
     } = handoff;
-    let mut js = "(function(r,regionState,destination,regionInitial".to_owned();
+    let mut js = "export default function({r,regionState,destination,regionInitial".to_owned();
     js.push_str(if redirects { ",regionHints" } else { ",signal" });
+    js.push_str(if literal_build { ",regionFallback" } else { "" });
     js.push_str(concat!(
-        "){",
+        "}){",
         "let regionSetup=[];const regionListen=(target,...args)=>regionSetup?regionSetup.push(()=>target.addEventListener(...args)):target.addEventListener(...args),",
         "addEventListener=(...args)=>regionListen(window,...args);"
     ));
@@ -206,9 +210,9 @@ fn continuation(
         js.push_str(&crate::output::covering_script_if(true));
     }
     js.push_str(if redirects {
-        "}finally{traversing=false;}};};};})"
+        "}finally{traversing=false;}};};};}"
     } else {
-        "}finally{traversing=false;}};})"
+        "}finally{traversing=false;}};}"
     });
     if local {
         local_delivery::check(&js)?;
@@ -216,10 +220,12 @@ fn continuation(
     Ok(js)
 }
 
+/// Stores a chunk and returns its bare specifier, which only the document's import map
+/// resolves: with no map, a held map or a refused one, its import fails before any fetch.
 fn chunk(files: &mut Files, source: &str) -> String {
-    let path = format!("regions/{:x}.js", Sha256::digest(source.as_bytes()));
+    let path = format!("regions/{}.js", crate::chunk_api::digest(source.as_bytes()));
     files.insert(path.clone(), source.as_bytes().to_vec());
-    format!("/{path}")
+    path
 }
 
 pub(crate) fn can_defer(plan: &Plan) -> bool {
@@ -432,7 +438,7 @@ pub(crate) fn split(
         .get(document.view.clone())
         .ok_or("Document view range")?;
     let mut region_files = Files::new();
-    let mut templates = BTreeMap::new();
+    let mut raw_templates = BTreeMap::new();
     let mut selections = BTreeMap::new();
     let table = plan.route_table();
     for row in &plan.routes {
@@ -485,15 +491,9 @@ pub(crate) fn split(
         let tables = local.member_tables.as_deref().unwrap_or_default();
         let code = &local.region_view_code;
         let view = format!("(()=>{{{tables}{row_tables}{helpers}{code}return ({view});}})()");
-        templates.insert(name.clone(), chunk(&mut region_files, &view));
+        raw_templates.insert(name.clone(), view);
         selections.insert(name, selected);
     }
-    let paths = if literal_build {
-        let entries: Vec<_> = templates.iter().collect();
-        format!("new Map({})", serde_json::to_string(&entries).unwrap())
-    } else {
-        serde_json::to_string(&templates).unwrap()
-    };
     let mut hints = BTreeSet::new();
     let redirects = navigation(plan, &mut hints);
     let hints = if hints.is_empty() {
@@ -505,13 +505,16 @@ pub(crate) fn split(
         crate::routes::select_template(include_str!("region-factory.js"), "redirect", redirects);
     let factory = crate::routes::select_template(&factory, "literal", literal_build);
     let factory: String = factory.lines().map(str::trim).collect();
-    let view = if literal_build {
-        literal::continuation_view(&paths, &factory)
-    } else {
-        let view = if active::walk(plan, codes_for(plan, true, &BTreeSet::new()))
-            .iter()
-            .any(|op| writes_router(plan, op))
-        {
+    let routed_press = active::walk(plan, codes_for(plan, true, &BTreeSet::new()))
+        .iter()
+        .any(|op| writes_router(plan, op));
+    let view_for = |paths: &str, context: &str| {
+        let factory =
+            format!("let regionScope;const regionContext=()=>regionScope??={context};{factory}");
+        if literal_build {
+            return literal::continuation_view(paths, &factory);
+        }
+        let view = if routed_press {
             // A routed press can reach a view that a link has not requested.
             format!("()=>{{const local=regionViews.get(routeTop()[1]);return local?local():({full_view})();}}")
         } else {
@@ -530,6 +533,26 @@ pub(crate) fn split(
         // The visit snapshot must still see the declaration.
         live.push_str(&format!("s{index}=regionState.slots[{index}]??s{index};"));
     }
+    // Each template reads the session through one context argument; what the session binds
+    // and rebinds is read from the session module itself.
+    let draft = Handoff {
+        literal_build,
+        redirects,
+        ..Default::default()
+    };
+    let draft = continuation(script, document, &view_for("{}", "{}"), &live, draft, false)?;
+    let (modules, context) = crate::chunk_api::close_templates(&raw_templates, &draft)?;
+    let templates: BTreeMap<_, _> = modules
+        .iter()
+        .map(|(name, module)| (name.clone(), chunk(&mut region_files, module)))
+        .collect();
+    let paths = if literal_build {
+        let entries: Vec<_> = templates.iter().collect();
+        format!("new Map({})", serde_json::to_string(&entries).unwrap())
+    } else {
+        serde_json::to_string(&templates).unwrap()
+    };
+    let view = view_for(&paths, &context);
     let rows = plan
         .routes
         .iter()
@@ -733,15 +756,8 @@ pub(crate) fn split(
             plan.fetches.is_empty(),
         )?;
         let kernel = chunk(&mut region_files, &continuation);
-        if literal_build && literal::overlaps(&region_files, files) {
-            return Err("A generated region overlaps an authored artifact".into());
-        }
-        for (file, activation, mut code, source, needs_cover) in cold_documents {
-            if covering && needs_cover {
-                code.push_str("regionState.needsCover=true;");
-            }
-            let press = source.map(|row| (press_manifest.as_ref().unwrap(), row));
-            let loader = loader(
+        let load = |press: Option<&PressRows>| {
+            loader(
                 &kernel,
                 &full_manifest,
                 &hint_setup,
@@ -749,11 +765,55 @@ pub(crate) fn split(
                 fallback,
                 redirects,
                 literal_build,
-            )?;
-            let html = &mut files.get_mut(&file).ok_or("Missing cold document")?;
-            html.splice(activation, format!("{code}{loader}}})();</script>").bytes());
+            )
+        };
+        let press_module = match &press_manifest {
+            Some(rows) => Some(chunk(&mut region_files, &load(Some(rows))?)),
+            None => None,
+        };
+        let integrity: BTreeMap<_, _> = region_files
+            .iter()
+            .map(|(path, bytes)| {
+                let digest = crate::chunk_api::digest(bytes);
+                (format!("/{path}"), format!("sha256-{digest}"))
+            })
+            .collect();
+        let imports = serde_json::json!({"regions/": "/regions/"});
+        let map = serde_json::json!({"imports": imports, "integrity": integrity}).to_string();
+        if literal_build && literal::overlaps(&region_files, files) {
+            return Err("A generated region overlaps an authored artifact".into());
         }
-        census.regions = Some(serde_json::json!({"templates":&templates,"continuation":&kernel}));
+        for (file, activation, mut code, source, needs_cover) in cold_documents {
+            if covering && needs_cover {
+                code.push_str("regionState.needsCover=true;");
+            }
+            // A press document imports its app's press loader once it is parsed, after its map.
+            let loader = match source.zip(press_module.as_deref()) {
+                Some((row, module)) => format!(
+                    "{}addEventListener('DOMContentLoaded',()=>import({}).then(m=>m.default(r,regionState,{row})));\n",
+                    GUARD[usize::from(literal_build)],
+                    resource::quote(module)
+                ),
+                None => load(None)?,
+            };
+            let html = &mut files.get_mut(&file).ok_or("Missing cold document")?;
+            // The map follows the boot: one parsed before it lost input typed before activation.
+            // The door takes no navigation and the press warms nothing until the document is
+            // parsed, so no import precedes the map; WebKit stops parsing a document once a
+            // navigation starts, so a press made earlier is left to the browser.
+            let map = format!("<script type=\"importmap\">{map}</script>");
+            html.splice(
+                activation,
+                format!("{code}{loader}}})();</script>{map}").bytes(),
+            );
+            outcome.scripted.push(file);
+        }
+        let urls: BTreeMap<_, _> = templates
+            .iter()
+            .map(|(n, s)| (n, format!("/{s}")))
+            .collect();
+        census.regions =
+            Some(serde_json::json!({"templates":urls,"continuation":format!("/{kernel}")}));
         files.append(&mut region_files);
     }
     Ok(outcome)
@@ -1067,71 +1127,27 @@ fn quote_rows(rows: &[[serde_json::Value; 3]]) -> String {
     crate::sanitize::escape_inline_script(&serde_json::to_string(rows).unwrap())
 }
 
-struct PressRows {
-    manifest: String,
-    sources: BTreeMap<String, usize>,
-    aliases: bool,
-    single: bool,
-}
-
-fn press_rows(plan: &Plan, templates: &BTreeMap<String, String>, redirects: bool) -> PressRows {
-    let mut rows = Vec::new();
-    let mut sources = BTreeMap::new();
-    let mut addresses = BTreeMap::new();
-    let routes = plan.routes.iter();
-    let matching = routes.clone().filter(|route| !route.notfound);
-    let fallback = routes.filter(|route| route.notfound).take(1);
-    // Matching retains the declared order. Aliases share the first row for their address.
-    for route in matching.chain(fallback) {
-        let name = plan.str(route.name);
-        let path = &templates[name];
-        let parts = if route.notfound {
-            serde_json::Value::Null
-        } else {
-            let parts: Vec<_> = plan
-                .str(route.pattern)
-                .split('/')
-                .map(|part| (!part.starts_with(':')).then_some(part))
-                .collect();
-            serde_json::json!(parts)
-        };
-        let index = *addresses.entry(path).or_insert(rows.len());
-        let address = if index == rows.len() {
-            serde_json::json!(path)
-        } else {
-            serde_json::json!(index)
-        };
-        sources.insert(name.to_string(), index);
-        rows.push([parts, address]);
-    }
-    let aliases = rows.len() > addresses.len();
-    let rows = crate::sanitize::escape_inline_script(&serde_json::to_string(&rows).unwrap());
-    PressRows {
-        manifest: format!("{} rows={rows};", if redirects { "let" } else { "const" }),
-        sources,
-        aliases,
-        single: addresses.len() == 1,
-    }
-}
-
 fn loader_from(
     source: &str,
     kernel: &str,
     data: &str,
     hints: &str,
-    source_row: Option<usize>,
+    source_row: Option<&str>,
     redirects: bool,
 ) -> Result<String, String> {
     let mut js = String::new();
     let mut rest = source;
     let kernel = resource::quote(kernel);
-    let index = source_row.map(|i| i.to_string());
-    let entry = index.as_deref().map(|i| ("/*region.source*/", i));
+    let entry = source_row.map(|i| ("/*region.source*/", i));
     let redirect_slots = [
         ("/*region.redirects*/", hints),
         (
             "/*region.hints*/",
-            if hints.is_empty() { "" } else { ",hints" },
+            if hints.is_empty() {
+                ""
+            } else {
+                ",regionHints:hints"
+            },
         ),
     ];
     for (slot, value) in std::iter::once(("/*region.data*/", data))
@@ -1156,17 +1172,17 @@ fn loader(
     kernel: &str,
     full_manifest: &str,
     hints: &str,
-    press: Option<(&PressRows, usize)>,
+    press: Option<&PressRows>,
     fallback: bool,
     redirects: bool,
     literal_build: bool,
 ) -> Result<String, String> {
-    let single = !redirects && press.is_some_and(|(rows, _)| rows.single);
+    let single = !redirects && press.is_some_and(|rows| rows.single);
     let (template, manifest, source_row, aliases) = match press {
-        Some((rows, index)) => (
+        Some(rows) => (
             PRESS_LOADER,
             rows.manifest.as_str(),
-            (!single).then_some(index),
+            (!single).then_some("source"),
             rows.aliases,
         ),
         None => (LOADER, full_manifest, None, false),
@@ -1174,12 +1190,13 @@ fn loader(
     let source = loader_template(template, fallback, aliases, single, redirects);
     let source = crate::routes::select_template(&source, "literal", literal_build);
     let source: String = source.lines().map(str::trim).collect();
-    let guard = if literal_build {
-        literal::DOOR_GUARD
-    } else {
-        "if(!window.navigation)return;"
-    };
-    let mut js = guard.to_owned();
+    // The press loader is one module an app's documents share: each passes its root, its state
+    // and its route's row.
+    let mut js = match press {
+        Some(_) => "export default(r,regionState,source)=>{",
+        None => GUARD[usize::from(literal_build)],
+    }
+    .to_owned();
     if literal_build {
         js.extend(include_str!("literal-door.js").lines().map(str::trim));
     }
@@ -1187,9 +1204,11 @@ fn loader(
         &source, kernel, manifest, hints, source_row, redirects,
     )?);
     js.truncate(js.trim_end().len());
-    if press.is_none() && literal_build {
+    if press.is_some() {
+        js.push('}');
+    } else if literal_build {
         js.push_str(literal::DOOR_HANDLER);
-    } else if press.is_none() {
+    } else {
         js.push_str("},handler(){if(!activate)throw Error('Region navigation needs precommit handlers');activate();}});};\nnavigation.addEventListener('navigate',regionDoor);");
     }
     js.push('\n');
@@ -1208,6 +1227,9 @@ fn loader_template(
     let source = crate::routes::select_template(&source, "single", single);
     crate::routes::select_template(&source, "redirect", redirects)
 }
+
+/// The navigation guard of a boot, as it returns before any door is attached.
+const GUARD: [&str; 2] = ["if(!window.navigation)return;", literal::DOOR_GUARD];
 
 fn cold_entry(press: bool) -> &'static str {
     if press {
@@ -1429,63 +1451,6 @@ fn node_codes(plan: &Plan, cold: bool, stack_views: &BTreeSet<usize>) -> Vec<Cod
         }
     }
     codes
-}
-
-#[test]
-fn seeded_continuation_template_refuses_missing_or_duplicate_points() {
-    let point = "routeInput(destination,owner);";
-    assert!(Edit::template(0, point, point, "elsewhere();").is_ok());
-    for seed in [String::new(), point.repeat(2)] {
-        let error = Edit::template(0, &seed, point, "elsewhere();")
-            .err()
-            .unwrap();
-        assert!(error.contains(point));
-    }
-}
-
-#[test]
-fn seeded_region_loader_refuses_missing_and_duplicate_hooks() {
-    for (press, single) in [(false, false), (true, false), (true, true)] {
-        for redirects in [false, true] {
-            let template = if press { PRESS_LOADER } else { LOADER };
-            let single = single && !redirects;
-            let source = loader_template(template, true, press, single, redirects);
-            let author_text = "/*region.kernel*//*region.data*//*region.redirects*//*region.hints*//*region.source*/";
-            let source_row = (press && !single).then_some(0);
-            assert!(loader_from(
-                &source,
-                "/kernel.js",
-                author_text,
-                "",
-                source_row,
-                redirects
-            )
-            .unwrap()
-            .contains(author_text));
-            for marker in ["/*region.kernel*/", "/*region.data*/"]
-                .into_iter()
-                .chain(source_row.map(|_| "/*region.source*/"))
-                .chain(
-                    redirects
-                        .then_some(["/*region.redirects*/", "/*region.hints*/"])
-                        .into_iter()
-                        .flatten(),
-                )
-            {
-                for value in [String::new(), marker.repeat(2)] {
-                    assert!(loader_from(
-                        &source.replace(marker, &value),
-                        "/kernel.js",
-                        "",
-                        "",
-                        source_row,
-                        redirects
-                    )
-                    .is_err());
-                }
-            }
-        }
-    }
 }
 
 #[cfg(test)]

@@ -11,7 +11,7 @@ test('a free reference in an emitted script fails the document scope check', () 
   const first = '<script>const items = [1]; const key = "a";</script>';
   const second = '<script>(() => { const {a: local} = {a: 4}; return items.map(v => ({[key]: v + local})); })();</script>';
   const third = '<script>try { items.length } catch (local) { console.error(local); }</script>';
-  expect(inspect(first + second + third)).toEqual({ scripts: 3, errors: [] });
+  expect(inspect(first + second + third)).toEqual({ scripts: 3, modules: new Map(), errors: [] });
   expect(inspect(first + second.replace('v + local', 'v + missing') + third).errors).toEqual(['missing']);
   expect(inspect(first + second.replace('v + local', 'v + local + sibling') +
     '<script>function other(sibling) { return sibling; }</script>').errors).toEqual(['sibling']);
@@ -46,96 +46,39 @@ test('classic scripts read declarations available in document order', () => {
   }
 });
 
-test('region files use their actual eval scopes', () => {
-  const template = '/regions/' + 'a'.repeat(64) + '.js';
-  const continuation = '/regions/' + 'b'.repeat(64) + '.js';
-  const html = `<script>(()=>{const local=1,regionPaths={home:"${template}"};
-    async function load(){const [kernel,...initial]=await Promise.all([get("${continuation}"),get(regionPaths.home)]);
-      eval(kernel)(initial);}
-    const get=fetch;load();})()</script><script>const tooLate=1;</script>`;
+test('region modules named by the import map are read each in its own module scope', () => {
+  const template = '/regions/' + 'a'.repeat(43) + '.js';
+  const continuation = '/regions/' + 'b'.repeat(43) + '.js';
+  const integrity = {[continuation]: 'sha256-' + 'b'.repeat(43), [template]: 'sha256-' + 'a'.repeat(43)};
+  const html = imports => `<script>(()=>{const local=1;navigation.addEventListener('navigate',e=>import("${continuation.slice(1)}"));})()</script>` +
+    `<script type="importmap">${JSON.stringify(imports ? {imports: {'regions/': '/regions/'}, integrity} : {integrity})}</script>` +
+    '<script>const shared=1;</script>';
   const assets = new Map([
-    [continuation, '(function(regionInitial){const session=local;return eval(regionInitial[0]);})'],
-    [template, '(()=>session+local)()'],
+    [continuation, 'export default function({r,regionState}){const view=r;return ()=>view+regionState+shared;}'],
+    [template, 'export default $c=>{const{each}=$c;return (()=>each+$c.nav)()}'],
   ]);
-  const check = () => inspect(html, path => assets.get(path)).errors;
-  expect(check()).toEqual([]);
-  assets.set(template, '(()=>session+local+absent)()');
-  expect(check()).toEqual([`${template}: absent`]);
-  assets.set(template, '(()=>tooLate)()');
-  expect(check()).toEqual([`${template}: tooLate`]);
-  assets.set(template, '(()=>session)()');
-  assets.set(continuation, '(function(regionInitial){const session=local;lost();return eval(regionInitial[0]);})');
-  expect(check()).toEqual([`${continuation}: lost`]);
+  const read = [];
+  const check = (imports = true) => inspect(html(imports), path => { read.push(path); return assets.get(path); });
+  for (const imports of [true, false]) {
+    read.length = 0;
+    const result = check(imports);
+    expect(result.errors).toEqual([]);
+    expect(result.scripts).toBe(2);
+    expect([...result.modules]).toEqual([[continuation, 'continuation'], [template, 'template']]);
+    expect(read).toEqual([template, continuation]);
+  }
+  // A module does not see the boot's own scope, nor another module's.
+  assets.set(template, 'export default $c=>{const{each}=$c;return (()=>each+local)()}');
+  expect(check().errors).toEqual([`${template}: local`]);
+  assets.set(template, 'export default $c=>{const{each}=$c;return (()=>each+view)()}');
+  expect(check().errors).toEqual([`${template}: view`]);
+  assets.set(template, 'export default $c=>$c.nav');
+  assets.set(continuation, 'export default function({r}){lost();return r}');
+  expect(check().errors).toEqual([`${continuation}: lost`]);
   assets.delete(template);
-  expect(check()).toContain(`${template}: missing region file`);
+  expect(check().errors).toContain(`${template}: missing region file`);
+  expect(inspect('<script type="importmap">{"integrity":</script>').errors[0]).toStartWith('import map: ');
 });
-
-test('press and redirect loaders check their fetched continuation and templates', () => {
-  const template = '/regions/' + 'a'.repeat(64) + '.js';
-  const continuation = '/regions/' + 'b'.repeat(64) + '.js';
-  for (const [setup, transfer] of [
-    ['', `read("${continuation}")`],
-    ['', `get([,"${continuation}"])`],
-    [`const continuation=get("${continuation}");`, 'continuation'],
-  ]) {
-    const html = `<script>async function load(){
-      const rows=[[['',''],"${template}"],[['','alias'],0]];${setup}
-      const [kernel,...initial]=await Promise.all([${transfer}]);eval(kernel)(initial);
-    }const get=fetch,read=fetch;</script>`;
-    const assets = new Map([
-      [continuation, '(function(regionInitial){const scope=1;return eval(regionInitial[0]);})'],
-      [template, '(()=>scope)()'],
-    ]);
-    const loaded = new Set();
-    const check = () => inspect(html, path => { loaded.add(path); return assets.get(path); }).errors;
-    expect(check()).toEqual([]);
-    expect([...loaded]).toEqual([continuation, template]);
-    assets.set(template, '(()=>missing)()');
-    expect(check()).toEqual([`${template}: missing`]);
-  }
-});
-
-test('evaluated templates check named synchronous calls against initialization order', async () => {
-  const template = '/regions/' + 'a'.repeat(64) + '.js';
-  const continuation = '/regions/' + 'b'.repeat(64) + '.js';
-  const html = `<!doctype html><body><script>
-    async function load(){
-      const regionPaths={home:"${template}"};
-      const [kernel,...initial]=await Promise.all([get("${continuation}"),get(regionPaths.home)]);
-      return eval(kernel)(initial);
-    }
-    const get=path=>fetch(path).then(response=>response.text());
-    globalThis.regionResult=load().catch(error=>error.message);
-  </script>`;
-  const assets = new Map([[continuation, '(function(regionInitial){const view=eval(regionInitial[0]);const late=1;return typeof view==="function"?view():view;})']]);
-  const server = Bun.serve({hostname:'127.0.0.1', port:0, fetch(request) {
-    const path = new URL(request.url).pathname;
-    if (path === '/') return new Response(html, {headers:{'content-type':'text/html'}});
-    return new Response(assets.get(path), {headers:{'cache-control':'no-store'}});
-  }});
-  const { suiteBrowser } = await import('../../../tools/browser/launch.mjs');
-  let browser;
-  try {
-    browser = await suiteBrowser(engine);
-    const page = await browser.newPage();
-    for (const [source, eager] of [
-      ['(()=>{const read=()=>late;return read()})()', true],
-      ['(()=>{return read();function read(){return late}})()', true],
-      ['(()=>{const value=()=>late;const read=()=>value();return read()})()', true],
-      ['(()=>{const read=()=>late;return read})()', false],
-    ]) {
-      assets.set(template, source);
-      await page.goto(server.url.href);
-      const value = await page.evaluate(() => globalThis.regionResult);
-      if (eager) expect(value).toMatch(/(?:cannot access|can't access lexical declaration) 'late' before initialization/i);
-      else expect(value).toBe(1);
-      expect(inspect(html, path=>assets.get(path)).errors).toEqual(eager ? [template+': late before initialization'] : []);
-    }
-  } finally {
-    await browser?.close();
-    server.stop(true);
-  }
-}, 30000);
 
 test('indirect region calls and mutated write tables still need their helpers', () => {
   const cases = [
@@ -187,13 +130,15 @@ const matrices = {
 
 async function readPublication(directory) {
   const paths = (await readdir(directory, {recursive: true})).sort()
-    .filter(path => path.endsWith('.html') || /(^|\/)regions\/[a-f0-9]{64}\.js$/.test(path));
+    .filter(path => path.endsWith('.html') || /(^|\/)regions\/[^/]+\.js$/.test(path));
   return new Map(await Promise.all(paths.map(async path => [path, await readFile(join(directory, path))])));
 }
 
-function regionReader(files, document, loaded) {
-  return (path, kind) => {
-    const name = path.slice(1);
+// Reads a module a document's import map names; `assets` maps each URL to the file read.
+function regionReader(files, document) {
+  const assets = new Map();
+  const read = path => {
+    const name = path.replace(/^\//, '');
     // The turn cases keep a stand-alone copy beside the complete site.
     const candidates = [join(document.slice(0, -'.html'.length), name)];
     for (let dir = dirname(document);; dir = dirname(dir)) {
@@ -202,10 +147,12 @@ function regionReader(files, document, loaded) {
     }
     const asset = candidates.find(candidate => files.has(candidate));
     if (asset) {
-      loaded.set(asset, kind);
+      assets.set(path, asset);
       return files.get(asset).toString();
     }
   };
+  read.assets = assets;
+  return read;
 }
 
 function diagnostics(document, html) {
@@ -218,7 +165,9 @@ function scan(files, label, failures) {
   for (const [path, bytes] of files) {
     if (!path.endsWith('.html')) continue;
     documents++;
-    const result = inspect(bytes.toString(), regionReader(files, path, loaded));
+    const read = regionReader(files, path);
+    const result = inspect(bytes.toString(), read);
+    for (const [url, kind] of result.modules) if (read.assets.has(url)) loaded.set(read.assets.get(url), kind);
     scripts += result.scripts;
     for (const error of result.errors) failures.push(label + '/' + path + ': ' + error);
   }
@@ -293,18 +242,44 @@ async function compareBaseline(root, baseline, failures) {
   console.log('SCRIPT_SCOPE_BYTES', JSON.stringify({identicalDocuments, identicalRegionFiles, changes}));
 }
 
+// A read the closing pass left unbound, seeded in a real published template: a live
+// session name read without its context argument.
+function seededTemplate(files) {
+  for (const [path, bytes] of files) {
+    const text = bytes.toString(), read = text.match(/\$c\.([A-Za-z_$][\w$]*)/);
+    if (path.endsWith('.js') && text.startsWith('export default $c=>') && read)
+      return {path, name: read[1], bytes: Buffer.from(text.replace(read[0], read[1]))};
+  }
+}
+
+function seedRefusals(publications, reports, failures) {
+  const label = Object.keys(reports).find(label => reports[label].templates && reports[label].continuations);
+  const seed = label && seededTemplate(publications[label]);
+  if (!seed) return failures.push('no publication examined a region template and continuation');
+  const before = [], after = [];
+  scan(publications[label], label, before);
+  scan(new Map(publications[label]).set(seed.path, seed.bytes), label, after);
+  const added = after.filter(failure => !before.includes(failure));
+  const expected = `: /${seed.path.slice(seed.path.indexOf('regions/'))}: ${seed.name}`;
+  console.log('SCRIPT_SCOPE_SEED', label, seed.path, seed.name, JSON.stringify(added));
+  if (!added.length || !added.every(failure => failure.endsWith(expected)))
+    failures.push(`${label}: the seeded unbound read ${seed.name} in ${seed.path} was not named alone`);
+}
+
 test('publication matrices resolve every emitted identifier', async () => {
   const root = Bun.env.EXACT_SCRIPT_SCOPE_OUT ? resolve(Bun.env.EXACT_SCRIPT_SCOPE_OUT)
     : await mkdtemp(join(tmpdir(), 'exact-script-scope-'));
-  const reports = {}, failures = [];
+  const reports = {}, publications = {}, failures = [];
   try {
     for (const [label, publish] of Object.entries(matrices)) {
       const dir = join(root, label);
       await mkdir(dir, {recursive: true});
       try { await publish(dir); }
       catch (error) { failures.push(`${label}: ${error.message}`); }
-      reports[label] = scan(await readPublication(dir), label, failures);
+      publications[label] = await readPublication(dir);
+      reports[label] = scan(publications[label], label, failures);
     }
+    seedRefusals(publications, reports, failures);
     if (Bun.env.EXACT_SCRIPT_SCOPE_BASELINE)
       await compareBaseline(root, resolve(Bun.env.EXACT_SCRIPT_SCOPE_BASELINE), failures);
     console.log('SCRIPT_SCOPE', JSON.stringify(reports));
@@ -658,14 +633,16 @@ test('cold slot handoff preserves the committed count on first navigation', asyn
     expect(await page.getByTestId('one').count(), mode).toBe(0);
     await page.getByTestId('add').click();
     expect(await page.getByTestId('one').textContent(), mode).toBe('One');
+    let refusal;
     if (mode === 'release') {
       const refuse = route => route.fulfill({status: 503});
       await page.route('**/regions/*.js', refuse);
-      const refusal = await page.evaluate(async () => {
+      refusal = await page.evaluate(async () => {
         try { await navigation.navigate('/shop').finished; }
         catch (error) { return error.message; }
       });
-      expect(refusal).toBe('Region HTTP 503');
+      // A refused chunk fails its module load, and the refusal names the chunk's address.
+      expect(refusal).toMatch(/\/regions\/[\w-]+\.js/);
       await page.unroute('**/regions/*.js', refuse);
       expect(new URL(page.url()).pathname).toBe('/');
       expect(await page.getByTestId('one').textContent()).toBe('One');
@@ -708,7 +685,7 @@ test('cold slot handoff preserves the committed count on first navigation', asyn
       await page.getByTestId('shop').click();
       expect(await page.getByTestId('shop-count').textContent()).toBe('Shop 7');
       expect(await page.getByTestId('one').count()).toBe(0);
-      return ['Region HTTP 503', engine === 'firefox' ? 'The operation was aborted.' : 'Navigation was aborted'];
+      return [refusal, engine === 'firefox' ? 'The operation was aborted.' : 'Navigation was aborted'];
     }
   });
 }, 120000);
@@ -753,30 +730,6 @@ test('a press publishes the fragment written to a link slot', async () => {
     }
   });
 }, 120000);
-
-test('an immediately evaluated template cannot read a later lexical declaration', () => {
-  const template = '/regions/' + 'a'.repeat(64) + '.js';
-  const kernel = '/regions/' + 'b'.repeat(64) + '.js';
-  const continuation = '(function(regionInitial){const result=eval(regionInitial[0]);const late=1;return result;})';
-  expect((0,eval)(continuation)(['()=>late'])()).toBe(1);
-  expect(() => (0,eval)(continuation)(['(()=>late)()'])).toThrow("Cannot access 'late' before initialization");
-  const delayed = continuation.replace('const result=eval(regionInitial[0]);const late=1;return result;',
-    'function loaded(code){return eval(code)}const late=1;return loaded;');
-  expect((0,eval)(delayed)([])('(()=>late)()')).toBe(1);
-  for (const [manifest, path] of [
-    [`const regionPaths={home:"${template}"},regionRows=[["home","${kernel}",false]];`, 'regionPaths.home'],
-    [`const regionRows=[[["",""],"${template}"]];`, 'regionRows[0][1]'],
-  ]) {
-    const html = `<script>(()=>{${manifest}
-      async function load(){const [kernel,...initial]=await Promise.all([get("${kernel}"),get(${path})]);
-        eval(kernel)(initial);}
-      const get=fetch;load();})()</script>`;
-    const check = source => inspect(html, path => path === kernel ? continuation : source).errors;
-    expect(check('()=>late')).toEqual([]);
-    expect(check('(()=>late)()'), manifest).toEqual([`${template}: late before initialization`]);
-    expect(inspect(html, path => path === kernel ? delayed : '(()=>late)()').errors).toEqual([]);
-  }
-});
 
 test('an array length is outside the write-index guard', () => {
   const source = "const writes=[-1];function applyWrite(i){if(writes[i]>=0)ended.add(i);}applyWrite(0);";

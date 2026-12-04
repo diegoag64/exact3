@@ -199,7 +199,7 @@ fn navigation_helpers(
             (
                 "/*listener*/",
                 if literal_regions {
-                    "const regionLink=event=>{if(regionNative)return true;"
+                    "const regionLink=event=>{if(regionState.native)return true;"
                 } else if deferred {
                     "const regionLink=event=>{"
                 } else {

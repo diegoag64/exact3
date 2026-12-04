@@ -29,21 +29,26 @@ export function measureBytes(files, names) {
 }
 export function closureFiles(files,document,entryURL,observed=[]) {
   const found=new Set(),origin=new URL(entryURL).origin;
-  const visit=(name,url)=>{
+  const visit=(name,url,map={})=>{
     if(found.has(name))return;found.add(name);
     const bytes=files.get(name);if(!bytes)throw Error(`Missing prepared closure file ${name}; publish it beside its entry`);
     const text=bytes.toString(),refs=[];
-    const scripts=code=>refs.push(...new Bun.Transpiler({loader:'js'}).scanImports(code).map(i=>i.path));
+    // A bare specifier resolves through the document's import map, by its longest prefix.
+    const maps=name.endsWith('.html')?[...text.matchAll(/<script\b[^>]*type=["']importmap["'][^>]*>([\s\S]*?)<\/script\s*>/gi)].map(m=>JSON.parse(m[1]).imports??{}):[];
+    const imports=Object.assign({},map,...maps);
+    const bare=path=>!/^(\/|\.\.?\/|[a-z][a-z0-9+.-]*:)/i.test(path);
+    const mapped=path=>{if(!bare(path))return path;const prefix=Object.keys(imports).filter(k=>k===path||k.endsWith('/')&&path.startsWith(k)).sort((a,b)=>b.length-a.length)[0];if(prefix===undefined)throw Error(`Unmapped bare specifier ${path} in ${name}`);return imports[prefix]+path.slice(prefix.length);};
+    const scripts=code=>refs.push(...new Bun.Transpiler({loader:'js'}).scanImports(code).map(i=>mapped(i.path)));
     const css=code=>{for(const m of code.matchAll(/(?:@import\s*|url\(\s*)["']([^"']+)["']/g))refs.push(m[1]);};
     if(name.endsWith('.html')){
       for(const m of text.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)){
-        const src=m[1].match(/\bsrc=["']([^"']+)["']/i);if(src)refs.push(src[1]);else if(!/type=["']application\/(?:ld\+)?json/.test(m[1]))scripts(m[2]);
+        const src=m[1].match(/\bsrc=["']([^"']+)["']/i);if(src)refs.push(src[1]);else if(!/type=["'](?:application\/(?:ld\+)?json|importmap)/.test(m[1]))scripts(m[2]);
       }
       for(const m of text.matchAll(/<link\b([^>]*)>/gi))if(/\brel=["'](?:stylesheet|preload|modulepreload)["']/i.test(m[1])){const href=m[1].match(/\bhref=["']([^"']+)["']/i);if(href)refs.push(href[1]);}
       for(const m of text.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi))css(m[1]);
     }else if(/\.m?js$/.test(name))scripts(text);
     else if(name.endsWith('.css'))css(text);
-    for(const ref of refs){if(ref.startsWith('data:'))continue;const resolved=new URL(ref,url);if(resolved.origin!==origin)throw Error(`Outside prepared closure: ${resolved.origin}`);visit(decodeURIComponent(resolved.pathname.slice(1)),resolved);}
+    for(const ref of refs){if(ref.startsWith('data:'))continue;const resolved=new URL(ref,url);if(resolved.origin!==origin)throw Error(`Outside prepared closure: ${resolved.origin}`);visit(decodeURIComponent(resolved.pathname.slice(1)),resolved,imports);}
   };
   visit(document,new URL(entryURL));
   for(const name of observed)visit(name,new URL('/'+name,entryURL));

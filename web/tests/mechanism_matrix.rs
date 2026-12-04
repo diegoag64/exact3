@@ -424,8 +424,8 @@ fn seeded_short_repeat_after_the_url_encoder_is_refused() {
 fn seeded_short_repeat_in_a_deferred_view_is_refused() {
     let temp = tempfile::tempdir().unwrap();
     let site = temp.path();
-    let continuation = format!("/regions/{}.js", "a".repeat(64));
-    let view = format!("/regions/{}.js", "b".repeat(64));
+    let continuation = format!("/regions/{}.js", "a".repeat(43));
+    let view = format!("/regions/{}.js", "b".repeat(43));
     fs::create_dir(site.join("regions")).unwrap();
     fs::write(
         site.join("index.html"),

@@ -13,7 +13,8 @@ pub const SHORT_KEY_REFUSAL: &str =
 fn chunk_path(token: &str) -> Option<&str> {
     let path = token.strip_prefix("\"/")?.strip_suffix('"')?;
     let digest = path.strip_prefix("regions/")?.strip_suffix(".js")?;
-    (digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(path)
+    let base64url = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_';
+    (digest.len() == 43 && digest.bytes().all(base64url)).then_some(path)
 }
 
 #[derive(Default)]
@@ -115,7 +116,7 @@ fn check(
             break;
         };
         html = tail;
-        if tag.contains(r#"type="application/json""#) {
+        if tag.contains(r#"type="application/json""#) || tag.contains(r#"type="importmap""#) {
             continue;
         }
         let script = Script::scan(body)?;
