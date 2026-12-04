@@ -41,6 +41,7 @@ paths = [
     # Test inventories and library entries that attach files from them.
     "apple/images/src/lib.rs",
     "android/session/tests",
+    "android/tool/tests",
     "apple/images/tests",
     "apple/inputs/tests",
     "apple/origin/src/lib.rs",
