@@ -241,6 +241,7 @@ grow = [
   [1, "The phone instrument's hostless tests are a script row; it builds nothing, and a script row is counted as a writer."],
   [1, "The core's documentation examples are a row of their own and build in the shared game directory."],
   [2, "The iOS UIKit world host link unit and the Plant Life Web world bridge check add two hourly rows."],
+  [1, "The reusable game/native-ui Contract UI and ibex3 test unit adds one hourly row."],
 ]
 
 [measured_seconds]

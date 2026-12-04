@@ -49,6 +49,7 @@ pub fn catalogue_archive(simulator: bool, directory: &str, piece: &str) -> Resul
 include!("build/archive_recipes.rs");
 
 mod canvas;
+mod world;
 pub use canvas::typecheck_caltrain_canvas_inputs;
 mod captured_inputs;
 mod catalogue;
@@ -976,6 +977,10 @@ fn build_at(
                 .map(|name| root().join(format!("apple/canvas/swift/{name}.swift"))),
         );
     }
+    if !app_worlds.is_empty() {
+        bridge += world::header();
+        sources.push(world::swift_source(&root()));
+    }
     fs::write(out.join("Bridge.h"), bridge).map_err(|e| e.to_string())?;
     let mut args = strings(&[
         "--sdk",
@@ -1285,6 +1290,16 @@ fn build_at(
         }
     }
     args.extend(strings(SWIFT_FRAMEWORKS));
+    if !app_worlds.is_empty() {
+        let rust_target = if simulator {
+            "aarch64-apple-ios-sim"
+        } else {
+            "aarch64-apple-ios"
+        };
+        let world_archive = world::build_archive(&root(), rust_target, &out)?;
+        args.push(world_archive.display().to_string());
+        args.extend(strings(&["-framework", "Metal"]));
+    }
     args.push("-liconv".into());
     // LLP 1177.013: re-read on a new OS/device; withdraw below 15 ms paired saving,
     // above 5% unexplained first-commit image growth, or on changed byte/memory cost.

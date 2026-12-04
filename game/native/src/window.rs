@@ -408,15 +408,6 @@ struct App<E: Executor, G: Game> {
 }
 
 impl<E: Executor, G: Game<Args: Send>> App<E, G> {
-    fn new(
-        options: Option<Options<G>>,
-        command: Command,
-        proxy: EventLoopProxy<Note>,
-        early: Option<crate::Early<E::Screen>>,
-    ) -> Self {
-        Self::with_overlay(options, command, proxy, early, None)
-    }
-
     fn with_overlay(
         options: Option<Options<G>>,
         command: Command,

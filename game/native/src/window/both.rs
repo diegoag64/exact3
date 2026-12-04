@@ -50,11 +50,11 @@ impl<G: Game<Args: Send>> Both<G> {
         let (command, proxy) = (self.command.clone(), self.proxy.clone());
         match early {
             Some(early) => {
-                let app = App::new(None, command, proxy, Some(early));
+                let app = App::with_overlay(None, command, proxy, Some(early), None);
                 self.native.insert(app).start(el, options, window)
             }
             None => {
-                let app = App::new(None, command, proxy, None);
+                let app = App::with_overlay(None, command, proxy, None, None);
                 self.wgpu.insert(app).start(el, options, window)
             }
         }

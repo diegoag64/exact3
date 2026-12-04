@@ -247,6 +247,26 @@ pub fn run_with_overlay<E: Executor, G: Game<Args: Send>>(
     ended(command.and_then(|command| run_command::<E, G>(options, command, started, Some(overlay))))
 }
 
+/// Runs a game with a main-thread UI overlay on the platform's direct GPU screen
+/// (Metal on macOS, Vulkan on Linux, or wgpu where enabled).
+pub fn run_overlay<G: Game<Args: Send>>(
+    options: Options<G>,
+    overlay: Box<dyn Overlay>,
+) -> ExitCode {
+    #[cfg(target_os = "macos")]
+    {
+        metal::run_with_overlay(options, overlay)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        vulkan::run_with_overlay(options, overlay)
+    }
+    #[cfg(all(feature = "wgpu", not(any(target_os = "macos", target_os = "linux"))))]
+    {
+        run_with_overlay::<Wgpu, G>(options, overlay)
+    }
+}
+
 /// Runs `command` on executor `E`.
 fn run_command<E: Executor, G: Game<Args: Send>>(
     options: Options<G>,

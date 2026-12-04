@@ -1,18 +1,34 @@
-//! Plant Life on exact3: Direct Metal 3D garden + live native Exact Contract UI.
+//! Plant Life on exact3: Direct Metal 3D garden + reusable native Exact Contract UI
+//! (`exact-game-ui`) with live `.contract` hot-reload.
 
-mod session;
-
-#[cfg(target_os = "macos")]
-mod macos_overlay;
+use std::path::{Path, PathBuf};
 
 const EMBEDDED_CONTRACT: &str = include_str!("../app.contract");
 
-fn load_contract_source() -> String {
+fn resolve_contract_path(args: &[String]) -> Option<PathBuf> {
+    if let Some(pos) = args.iter().position(|a| a == "--watch") {
+        if let Some(path) = args.get(pos + 1) {
+            return Some(PathBuf::from(path));
+        }
+    }
     if let Some(beside) = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.join("app.contract")))
     {
-        if let Ok(text) = std::fs::read_to_string(beside) {
+        if beside.exists() {
+            return Some(beside);
+        }
+    }
+    let dev_path = Path::new("apps/plant-life/app.contract");
+    if dev_path.exists() {
+        return Some(dev_path.to_path_buf());
+    }
+    None
+}
+
+fn load_contract_source(watch_path: Option<&Path>) -> String {
+    if let Some(path) = watch_path {
+        if let Ok(text) = std::fs::read_to_string(path) {
             return text;
         }
     }
@@ -21,24 +37,71 @@ fn load_contract_source() -> String {
 
 #[cfg(target_os = "macos")]
 fn main() -> std::process::ExitCode {
-    let source = load_contract_source();
+    use exact_game_plant_life::contract_hud::{hud_json_from_sim, ContractWindowed, SAY};
+    use exact_game_ui::AppKitContractOverlay;
+
     let args: Vec<String> = std::env::args().collect();
+    let watch_path = resolve_contract_path(&args);
+    let source = load_contract_source(watch_path.as_deref());
+
     if args.len() >= 3 && args[1] == "--audit-hud-png" {
-        match macos_overlay::render_hud_audit_pngs(&source, std::path::Path::new(&args[2])) {
-            Ok(()) => return std::process::ExitCode::SUCCESS,
+        let mut sim = match exact_game_core::Sim::new::<ContractWindowed>(
+            exact_game_plant_life::Args::default(),
+            exact_game_plant_life::SEED,
+            exact_game_plant_life::IDENTITY,
+        ) {
+            Ok(s) => s,
+            Err(err) => {
+                eprintln!("sim boot failed: {err:?}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+        sim.step(1);
+        let json = hud_json_from_sim(&sim, "Planted Carrot — click Shop to buy more seeds");
+        let overlay = match AppKitContractOverlay::new("world", SAY, &source) {
+            Ok(o) => o,
+            Err(err) => {
+                eprintln!("failed to boot Contract UI: {err}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+        let states = [
+            ("hud-default", None),
+            ("hud-shop", Some("tab-shop")),
+            ("hud-bag", Some("tab-bag")),
+            ("hud-market", Some("tab-market")),
+            ("hud-garden", Some("tab-garden")),
+        ];
+        match overlay.audit_hud_pngs(
+            &json,
+            [1200.0, 760.0],
+            [0.36, 0.56, 0.34, 1.0],
+            &states,
+            Path::new(&args[2]),
+        ) {
+            Ok(reports) => {
+                if reports.iter().any(|r| r.truncated_labels > 0) {
+                    return std::process::ExitCode::FAILURE;
+                }
+                return std::process::ExitCode::SUCCESS;
+            }
             Err(err) => {
                 eprintln!("audit failed: {err}");
                 return std::process::ExitCode::FAILURE;
             }
         }
     }
-    let overlay = match macos_overlay::AppKitContractOverlay::new(&source) {
+
+    let mut overlay = match AppKitContractOverlay::new("world", SAY, &source) {
         Ok(o) => o,
         Err(err) => {
             eprintln!("failed to boot Plant Life Contract UI: {err}");
             return std::process::ExitCode::FAILURE;
         }
     };
+    if let Some(path) = watch_path {
+        overlay = overlay.with_hot_reload(path);
+    }
     match exact_game_plant_life::contract_hud::contract_window() {
         Ok(options) => exact_game_native::metal::run_with_overlay(options, Box::new(overlay)),
         Err(refused) => {
@@ -50,6 +113,116 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(not(target_os = "macos"))]
 fn main() -> std::process::ExitCode {
-    eprintln!("plant-life-contract currently targets macOS Direct Metal + AppKit");
+    eprintln!("plant-life-contract currently launches the macOS Direct Metal + AppKit overlay");
     std::process::ExitCode::FAILURE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::EMBEDDED_CONTRACT;
+    use exact_game_core::{data, Inbound, InputEvent, InputKind, Player, Sim};
+    use exact_game_plant_life::contract_hud::{hud_json_from_sim, ContractWindowed, SAY};
+    use exact_game_plant_life::{Args, IDENTITY, SEED};
+    use exact_game_ui::{ContractSession, PaintKind, PaintNode};
+    use exact_kernel::MonospaceMeasurer;
+
+    fn find_by_test_id<'a>(nodes: &'a [PaintNode], id: &str) -> &'a PaintNode {
+        nodes
+            .iter()
+            .find(|n| n.test_id.as_deref() == Some(id))
+            .unwrap_or_else(|| panic!("missing testId={id}"))
+    }
+
+    #[test]
+    fn full_round_trip_contract_ui_drives_plant_life_simulation() {
+        let mut sim = Sim::new::<ContractWindowed>(Args::default(), SEED, IDENTITY)
+            .expect("plant-life sim boots");
+        sim.step(1);
+
+        let mut ui = ContractSession::boot(
+            "world",
+            EMBEDDED_CONTRACT,
+            Box::new(MonospaceMeasurer::default()),
+            [1200.0, 760.0],
+        )
+        .expect("app.contract compiles, bakes, and boots");
+
+        let json = hud_json_from_sim(&sim, "");
+        assert!(ui.set_world_record(&json).unwrap());
+
+        let nodes = ui.layout().unwrap();
+        assert_eq!(
+            find_by_test_id(&nodes, "coins").text.as_deref(),
+            Some("20c")
+        );
+
+        // Open Shop drawer and verify non-overlap, SF Symbol, ScrollView, and TextInput Search.
+        let shop_tab = find_by_test_id(&nodes, "tab-shop").id;
+        assert!(ui.press(shop_tab).unwrap().is_empty());
+        let nodes = ui.layout().unwrap();
+        let shop_panel = find_by_test_id(&nodes, "panel-shop");
+        let panel_tabs = find_by_test_id(&nodes, "panel-tabs");
+        assert!(shop_panel.frame[1] + shop_panel.frame[3] <= panel_tabs.frame[1] - 6.0);
+
+        let coin_icon = find_by_test_id(&nodes, "icon-coins");
+        assert_eq!(coin_icon.kind, PaintKind::Image);
+        assert_eq!(
+            coin_icon.image_source.as_deref(),
+            Some("symbol:sf/dollarsign.circle.fill")
+        );
+
+        let shop_scroll = find_by_test_id(&nodes, "shop-scroll");
+        assert_eq!(shop_scroll.kind, PaintKind::ScrollView);
+        assert!(shop_scroll.content_size[1] > shop_scroll.frame[3]);
+
+        // Buy Carrot (kind 0) -> postMessage("buy 0", "world") -> coins 20c -> 10c.
+        let buy_carrot = find_by_test_id(&nodes, "buy-0").id;
+        let posts = ui.press(buy_carrot).unwrap();
+        assert_eq!(posts, vec!["buy 0"]);
+        for cmd in posts {
+            sim.input(InputEvent {
+                at: sim.tick(),
+                player: Player(0),
+                kind: InputKind::Message(Inbound {
+                    topic: SAY.into(),
+                    payload: data::encode(&cmd),
+                }),
+            })
+            .unwrap();
+        }
+        sim.step(1);
+        let json2 = hud_json_from_sim(&sim, "Bought Carrot seed (-10c)");
+        assert!(ui.set_world_record(&json2).unwrap());
+        let nodes = ui.layout().unwrap();
+        assert_eq!(
+            find_by_test_id(&nodes, "coins").text.as_deref(),
+            Some("10c")
+        );
+
+        // Live Shop Search filtering ("apple") and Clear button.
+        let search_id = find_by_test_id(&nodes, "shop-search").id;
+        assert!(ui.input_text(search_id, "apple".into()).unwrap().is_empty());
+        let filtered = ui.layout().unwrap();
+        assert!(filtered
+            .iter()
+            .any(|n| n.test_id.as_deref() == Some("buy-7")));
+        assert!(filtered
+            .iter()
+            .all(|n| n.test_id.as_deref() != Some("buy-0")));
+        let clear_id = find_by_test_id(&filtered, "shop-search-clear").id;
+        assert!(ui.press(clear_id).unwrap().is_empty());
+        let restored = ui.layout().unwrap();
+        assert!(restored
+            .iter()
+            .any(|n| n.test_id.as_deref() == Some("buy-0")));
+
+        // Verify hot-reload preserves the live Plant Life record without restarting Sim!
+        ui.reload(EMBEDDED_CONTRACT, Box::new(MonospaceMeasurer::default()))
+            .unwrap();
+        let reloaded = ui.layout().unwrap();
+        assert_eq!(
+            find_by_test_id(&reloaded, "coins").text.as_deref(),
+            Some("10c")
+        );
+    }
 }

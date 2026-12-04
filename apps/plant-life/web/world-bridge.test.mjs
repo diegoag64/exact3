@@ -147,10 +147,60 @@ describe('Plant Life Web Contract UI <-> World Bridge', () => {
       globalThis.document = prevDoc;
       rmSync(out, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test('formatHudRecord passes flat Contract Hud records through untouched', () => {
     const flat = { coins: 120, shop: [{ kind: 0, name: 'Carrot' }] };
     expect(formatHudRecord(flat)).toBe(flat);
   });
+
+  test('unified apps/plant-life/web/build.mjs emits playable index.html + world-boot.mjs and translates Contract commands', async () => {
+    const out = mkdtempSync(join(tmpdir(), 'plant-life-unified-web-'));
+    try {
+      const res = Bun.spawnSync(
+        [process.execPath, 'apps/plant-life/web/build.mjs', '--skip-wasm', '--out', out],
+        { cwd: ROOT },
+      );
+      expect(res.exitCode).toBe(0);
+      expect(existsSync(join(out, 'index.html'))).toBe(true);
+      expect(existsSync(join(out, 'world-bridge.mjs'))).toBe(true);
+      expect(existsSync(join(out, 'world-boot.mjs'))).toBe(true);
+      const html = await Bun.file(join(out, 'index.html')).text();
+      expect(html).toContain('./world-boot.mjs');
+
+      const { parseContractCommand, createHostMount } = await import(join(out, 'world-boot.mjs'));
+      expect(parseContractCommand('buy 3', {})).toEqual({
+        topic: 'plant-life.command',
+        value: { name: 'Buy', 0: 3 },
+      });
+      expect(parseContractCommand('look next', { style: { look: 1, closeup: true } })).toEqual({
+        topic: 'plant-life.style',
+        value: { look: 2, closeup: true },
+      });
+      expect(parseContractCommand('water', {})).toEqual({ action: 'water' });
+
+      const sent = [];
+      const actions = [];
+      const mount = createHostMount((_canvas, opts) => {
+        opts.onPublish('status', { coins: 50, held: 0, seeds: [2] });
+        return {
+          send: (topic, value) => sent.push([topic, value]),
+          press: (a) => actions.push(['press', a]),
+          release: (a) => actions.push(['release', a]),
+        };
+      });
+      const records = [];
+      const handle = mount({}, { onRecord: (r) => records.push(r) });
+      await handle.ready;
+      expect(records.length).toBe(1);
+      expect(records[0].status.coins).toBe(50);
+      expect(handle.post('buy 0')).toBe(true);
+      expect(sent).toEqual([['plant-life.command', { name: 'Buy', 0: 0 }]]);
+      expect(handle.post('act')).toBe(true);
+      await Promise.resolve();
+      expect(actions).toEqual([['press', 'act'], ['release', 'act']]);
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

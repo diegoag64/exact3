@@ -1,17 +1,16 @@
-//! Native macOS AppKit presenter for Exact Contract UI mounted directly over
-//! the Direct Metal `CAMetalLayer` game window (LLP 1187.000 A3, LLP 1115).
+//! Reusable native macOS AppKit presenter for Exact Contract UI mounted directly
+//! over a Direct Metal `CAMetalLayer` game window (LLP 1187.000 A3, LLP 1115).
 //!
-//! Supports `Box`, `Button` (with hover tracking, hand cursor, VoiceOver role),
+//! Supports `Box`, `Button` (hover tracking, hand cursor, VoiceOver button role),
 //! `Text` (SF Pro & tabular digits), `ScrollView` (`NSScrollView`), `TextInput`
-//! (editable `NSTextField` with keyboard focus capture), and `Image` (Apple SF
-//! Symbols + local bitmap assets).
+//! (editable `NSTextField` with keyboard focus capture), `Image` (Apple SF Symbols
+//! + portable `symbol:` roles + local images), and live `.contract` hot-reload.
 //!
 //! Uses only Apple public AppKit, QuartzCore, Foundation, and CoreGraphics APIs.
 
 use crate::session::{ContractSession, PaintKind, PaintNode};
 use exact_game_core::data;
 use exact_game_native::Overlay;
-use exact_game_plant_life::contract_hud::SAY;
 use exact_kernel::{AxisOffer, TextMeasureRequest, TextMeasurer, TextMetrics, ViewId};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -35,11 +34,22 @@ use objc2_quartz_core::CATransaction;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
 use winit::window::Window;
 
 type PostFn = Box<dyn Fn(String, Vec<u8>) + Send + Sync>;
+
+/// Per-state summary produced by [`AppKitContractOverlay::audit_hud_pngs`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuditReport {
+    pub name: String,
+    pub views: usize,
+    pub truncated_labels: usize,
+    pub png_path: PathBuf,
+}
 
 fn font_weight_ns(weight: u16) -> CGFloat {
     // SAFETY: Public AppKit extern constants.
@@ -158,7 +168,6 @@ impl TextMeasurer for AppKitTextMeasurer {
 }
 
 struct RootIvars {
-    // Direct root hit targets sorted back-to-front: (frame, delegate_hit_test, view)
     interactive: RefCell<Vec<(CGRect, bool, Retained<NSView>)>>,
 }
 
@@ -184,8 +193,6 @@ define_class!(
             let superview = unsafe { self.superview() };
             let local = self.convertPoint_fromView(point, superview.as_deref());
             let items = self.ivars().interactive.borrow();
-            // Walk topmost first: interactive controls intercept clicks; open space returns nil
-            // so mouse clicks & drags pass straight through to the Direct Metal 3D game.
             for (rect, delegate_hit, view) in items.iter().rev() {
                 let inside = local.x >= rect.origin.x
                     && local.x <= rect.origin.x + rect.size.width
@@ -210,7 +217,6 @@ impl ExactHudRootView {
         let this = mtm.alloc::<Self>().set_ivars(RootIvars {
             interactive: RefCell::new(Vec::new()),
         });
-        // SAFETY: Designated initializer of NSView on main thread.
         let view: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
         view.setWantsLayer(true);
         if let Some(layer) = view.layer() {
@@ -241,7 +247,6 @@ define_class!(
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, _event: &NSEvent) {
-            // Clicking on a HUD panel background dismisses any active text field focus.
             if let Some(win) = self.window() {
                 win.makeFirstResponder(None);
             }
@@ -267,7 +272,6 @@ define_class!(
     struct ExactHudLabel;
 
     impl ExactHudLabel {
-        // Non-interactive labels never steal clicks from buttons or scroll views beneath them.
         #[unsafe(method(hitTest:))]
         fn hit_test(&self, _point: NSPoint) -> *mut NSView {
             std::ptr::null_mut()
@@ -299,7 +303,6 @@ define_class!(
     struct ExactHudImageView;
 
     impl ExactHudImageView {
-        // Icons pass pointer events through to their parent button or container.
         #[unsafe(method(hitTest:))]
         fn hit_test(&self, _point: NSPoint) -> *mut NSView {
             std::ptr::null_mut()
@@ -342,7 +345,7 @@ fn resolve_ns_image(source: &str) -> Option<Retained<NSImage>> {
         let ns_name = NSString::from_str(sf_name);
         return NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns_name, None);
     }
-    let path = std::path::Path::new(source);
+    let path = Path::new(source);
     let candidate = if path.is_absolute() || path.exists() {
         path.to_path_buf()
     } else if let Ok(exe) = std::env::current_exe() {
@@ -356,7 +359,14 @@ fn resolve_ns_image(source: &str) -> Option<Retained<NSImage>> {
     NSImage::initWithContentsOfFile(NSImage::alloc(), &ns_path)
 }
 
+struct HotReloadWatch {
+    path: PathBuf,
+    last_mtime: Option<SystemTime>,
+    last_check: Instant,
+}
+
 struct SharedState {
+    command_topic: String,
     session: ContractSession,
     post: Option<PostFn>,
     root: Option<Retained<ExactHudRootView>>,
@@ -364,6 +374,7 @@ struct SharedState {
     scroll_docs: HashMap<ViewId, Retained<ExactHudBoxView>>,
     kinds: HashMap<ViewId, PaintKind>,
     focused_input: Cell<Option<ViewId>>,
+    watch: Option<HotReloadWatch>,
 }
 
 struct ButtonIvars {
@@ -400,7 +411,6 @@ define_class!(
 
         #[unsafe(method(accessibilityRole))]
         fn accessibility_role(&self) -> *const NSAccessibilityRole {
-            // SAFETY: Public NSAccessibilityButtonRole constant.
             unsafe { objc2_app_kit::NSAccessibilityButtonRole as *const NSAccessibilityRole }
         }
 
@@ -413,7 +423,6 @@ define_class!(
 
         #[unsafe(method(updateTrackingAreas))]
         fn update_tracking_areas(&self) {
-            // SAFETY: Calling super's updateTrackingAreas on main thread.
             let _: () = unsafe { msg_send![super(self), updateTrackingAreas] };
             if let Some(old) = self.ivars().tracking.borrow_mut().take() {
                 self.removeTrackingArea(&old);
@@ -421,7 +430,6 @@ define_class!(
             let opts = NSTrackingAreaOptions::MouseEnteredAndExited
                 | NSTrackingAreaOptions::ActiveAlways
                 | NSTrackingAreaOptions::InVisibleRect;
-            // SAFETY: Public NSTrackingArea designated initializer with self as owner.
             let area = unsafe {
                 NSTrackingArea::initWithRect_options_owner_userInfo(
                     NSTrackingArea::alloc(),
@@ -576,7 +584,6 @@ define_class!(
 
         #[unsafe(method(exactCommitInput:))]
         fn exact_commit_input(&self, _sender: Option<&AnyObject>) {
-            // Return commits the search field and restores keyboard focus to the 3D garden.
             if let Some(win) = self.window() {
                 win.makeFirstResponder(None);
             }
@@ -584,7 +591,6 @@ define_class!(
 
         #[unsafe(method(cancelOperation:))]
         fn cancel_operation(&self, _sender: Option<&AnyObject>) {
-            // Escape dismisses focus back to the 3D garden.
             if let Some(win) = self.window() {
                 win.makeFirstResponder(None);
             }
@@ -612,7 +618,6 @@ impl ExactHudTextField {
         field.setSelectable(true);
         field.setFocusRingType(NSFocusRingType::None);
         field.setLineBreakMode(NSLineBreakMode::ByClipping);
-        // SAFETY: NSControl holds target unretained; exactCommitInput: is defined on Self.
         unsafe {
             field.setTarget(Some(&field));
             field.setAction(Some(sel!(exactCommitInput:)));
@@ -625,7 +630,7 @@ fn forward_posts(shared: &Rc<RefCell<SharedState>>, posts: Vec<String>) {
     let st = shared.borrow();
     if let Some(post) = st.post.as_ref() {
         for cmd in posts {
-            post(SAY.to_string(), data::encode(&cmd));
+            post(st.command_topic.clone(), data::encode(&cmd));
         }
     }
 }
@@ -720,7 +725,6 @@ fn make_placeholder_attr(text: &str, font: &NSFont) -> Retained<NSAttributedStri
     let color = ns_color([0.62, 0.74, 0.66, 0.85]);
     let font_obj: &AnyObject = font;
     let color_obj: &AnyObject = &color;
-    // SAFETY: Public AppKit attributed string keys with matching value types.
     let attrs = unsafe {
         NSDictionary::from_slices(
             &[NSFontAttributeName, NSForegroundColorAttributeName],
@@ -766,11 +770,9 @@ fn sync_views(shared: &Rc<RefCell<SharedState>>) {
     let mut interactive: Vec<(CGRect, bool, Retained<NSView>)> = Vec::new();
 
     for node in &nodes {
-        // Skip the Canvas root itself (the Direct Metal CAMetalLayer is behind root).
         if node.kind == PaintKind::Canvas {
             continue;
         }
-        // Skip invisible non-interactive layout-only boxes to keep the AppKit view tree lean.
         if node.kind == PaintKind::Box
             && node.bg.is_none()
             && node.border_color.is_none()
@@ -782,8 +784,6 @@ fn sync_views(shared: &Rc<RefCell<SharedState>>) {
         alive.insert(node.id);
         let lf = node.local_frame;
         let rect = if node.kind == PaintKind::Text {
-            // Compensate for NSTextFieldCell's 2 pt left/right internal text inset so
-            // glyph ink is optically centered in buttons and never triggers ellipsis truncation.
             NSRect::new(
                 NSPoint::new(CGFloat::from(lf[0] - 2.0), CGFloat::from(lf[1])),
                 NSSize::new(
@@ -989,7 +989,6 @@ fn sync_views(shared: &Rc<RefCell<SharedState>>) {
         }
     }
 
-    // Remove retired views and clear focus if the active TextInput unmounted.
     let stale: Vec<ViewId> = st
         .views
         .keys()
@@ -1010,7 +1009,6 @@ fn sync_views(shared: &Rc<RefCell<SharedState>>) {
         st.kinds.remove(&id);
     }
 
-    // Ensure z-order matches paint order (bottom to top) on root and inside each scroll doc.
     for v in &root_order {
         root.addSubview(v);
     }
@@ -1026,123 +1024,27 @@ fn sync_views(shared: &Rc<RefCell<SharedState>>) {
     CATransaction::commit();
 }
 
-/// Renders the real AppKit Contract HUD (`default` + every drawer open) to PNGs
-/// in `out_dir` and checks every `ExactHudLabel` against `fittingSize`.
-pub fn render_hud_audit_pngs(
-    contract_source: &str,
-    out_dir: &std::path::Path,
-) -> Result<(), String> {
-    use objc2_app_kit::{NSApplication, NSBitmapImageFileType};
-    use objc2_foundation::NSDictionary;
-
-    let mtm = MainThreadMarker::new().ok_or("must run on main thread")?;
-    let _app = NSApplication::sharedApplication(mtm);
-    std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
-
-    let mut sim =
-        exact_game_core::Sim::new::<exact_game_plant_life::contract_hud::ContractWindowed>(
-            exact_game_plant_life::Args::default(),
-            exact_game_plant_life::SEED,
-            exact_game_plant_life::IDENTITY,
-        )
-        .map_err(|e| format!("{e:?}"))?;
-    sim.step(1);
-    let json = exact_game_plant_life::contract_hud::hud_json_from_sim(
-        &sim,
-        "Planted Carrot — click Shop to buy more seeds",
-    );
-
-    let overlay = AppKitContractOverlay::new(contract_source)?;
-    let bounds = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1200.0, 760.0));
-    let root = ExactHudRootView::new(mtm, bounds);
-    if let Some(layer) = root.layer() {
-        let bg = cg_color([0.36, 0.56, 0.34, 1.0]);
-        layer.setBackgroundColor(Some(&bg));
-    }
-    {
-        let mut st = overlay.shared.borrow_mut();
-        st.root = Some(root.clone());
-        st.session.set_viewport(1200.0, 760.0);
-        st.session.set_world_record(&json)?;
-    }
-
-    let dump = |name: &str| -> Result<(), String> {
-        sync_views(&overlay.shared);
-        {
-            let st = overlay.shared.borrow();
-            let mut truncated = 0usize;
-            for (&id, view) in &st.views {
-                if let Ok(lbl) = view.clone().downcast::<ExactHudLabel>() {
-                    let fit: NSSize = unsafe { msg_send![&lbl, fittingSize] };
-                    let fr = lbl.frame();
-                    let s = lbl.stringValue().to_string();
-                    if fit.width > fr.size.width + 0.5 || fit.height > fr.size.height + 0.5 {
-                        truncated += 1;
-                        println!(
-                            "  [TRUNC {name}] id={id:?} text={s:?} frame=({:.1}x{:.1}) fit=({:.1}x{:.1})",
-                            fr.size.width, fr.size.height, fit.width, fit.height
-                        );
-                    }
-                }
-            }
-            println!(
-                "[AUDIT {name}] views={} truncated_labels={truncated}",
-                st.views.len()
-            );
-        }
-        let Some(rep) = root.bitmapImageRepForCachingDisplayInRect(bounds) else {
-            return Err("bitmapImageRepForCachingDisplayInRect returned nil".into());
-        };
-        root.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
-        let empty_props: Retained<NSDictionary<NSString, AnyObject>> = NSDictionary::new();
-        let data = unsafe {
-            rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &empty_props)
-        }
-        .ok_or("PNG representation returned nil")?;
-        let path = out_dir.join(format!("{name}.png"));
-        std::fs::write(&path, data.to_vec()).map_err(|e| e.to_string())?;
-        println!("wrote {}", path.display());
-        Ok(())
-    };
-
-    dump("hud-default")?;
-
-    for (tab_id, out_name) in [
-        ("tab-shop", "hud-shop"),
-        ("tab-bag", "hud-bag"),
-        ("tab-market", "hud-market"),
-        ("tab-garden", "hud-garden"),
-    ] {
-        let tab = {
-            let mut st = overlay.shared.borrow_mut();
-            let nodes = st.session.layout()?;
-            nodes
-                .into_iter()
-                .find(|n| n.test_id.as_deref() == Some(tab_id))
-                .map(|n| n.id)
-                .ok_or_else(|| format!("missing {tab_id}"))?
-        };
-        handle_button_press(&overlay.shared, tab);
-        dump(out_name)?;
-    }
-    Ok(())
-}
-
-/// AppKit Contract UI overlay mounted on top of the Direct Metal game window.
+/// Reusable AppKit Contract UI overlay mounted over any Direct Metal game window.
 pub struct AppKitContractOverlay {
     shared: Rc<RefCell<SharedState>>,
 }
 
 impl AppKitContractOverlay {
-    /// Compiles and boots `contract_source` using the real AppKit SF Pro measurer.
-    pub fn new(contract_source: &str) -> Result<Self, String> {
+    /// Compiles and boots `contract_source` bound to `surface_name` and `command_topic`.
+    pub fn new(
+        surface_name: impl Into<String>,
+        command_topic: impl Into<String>,
+        contract_source: &str,
+    ) -> Result<Self, String> {
         let session = ContractSession::boot(
+            surface_name,
             contract_source,
             Box::new(AppKitTextMeasurer),
             [1200.0, 760.0],
         )?;
         Ok(Self {
             shared: Rc::new(RefCell::new(SharedState {
+                command_topic: command_topic.into(),
                 session,
                 post: None,
                 root: None,
@@ -1150,8 +1052,159 @@ impl AppKitContractOverlay {
                 scroll_docs: HashMap::new(),
                 kinds: HashMap::new(),
                 focused_input: Cell::new(None),
+                watch: None,
             })),
         })
+    }
+
+    /// Watches `path` for on-disk edits and hot-reloads the Contract UI in place
+    /// without restarting the underlying 3D Metal world.
+    pub fn with_hot_reload(self, path: PathBuf) -> Self {
+        let mtime = std::fs::metadata(&path)
+            .ok()
+            .and_then(|m| m.modified().ok());
+        self.shared.borrow_mut().watch = Some(HotReloadWatch {
+            path,
+            last_mtime: mtime,
+            last_check: Instant::now(),
+        });
+        self
+    }
+
+    fn poll_hot_reload(&self) -> bool {
+        let maybe_source = {
+            let mut st = self.shared.borrow_mut();
+            let Some(watch) = st.watch.as_mut() else {
+                return false;
+            };
+            if watch.last_check.elapsed() < Duration::from_millis(200) {
+                return false;
+            }
+            watch.last_check = Instant::now();
+            let mtime = std::fs::metadata(&watch.path)
+                .ok()
+                .and_then(|m| m.modified().ok());
+            if mtime == watch.last_mtime {
+                return false;
+            }
+            watch.last_mtime = mtime;
+            std::fs::read_to_string(&watch.path).ok()
+        };
+        let Some(source) = maybe_source else {
+            return false;
+        };
+        let mut st = self.shared.borrow_mut();
+        match st.session.reload(&source, Box::new(AppKitTextMeasurer)) {
+            Ok(()) => {
+                // Retire previous AppKit views so ViewIds from the fresh Runner recreate cleanly.
+                st.focused_input.set(None);
+                for (_, v) in st.views.drain() {
+                    v.removeFromSuperview();
+                }
+                st.scroll_docs.clear();
+                st.kinds.clear();
+                eprintln!("exact-game-ui: hot-reloaded Contract HUD");
+                true
+            }
+            Err(err) => {
+                eprintln!("exact-game-ui: hot-reload refused (keeping previous HUD): {err}");
+                false
+            }
+        }
+    }
+
+    /// Renders `states` (each `(name, optional_button_test_id_to_press)`) of this
+    /// AppKit Contract UI to PNGs in `out_dir` and checks every `ExactHudLabel`
+    /// against `NSTextField::fittingSize`.
+    pub fn audit_hud_pngs(
+        &self,
+        json: &str,
+        viewport: [f32; 2],
+        backdrop: [f32; 4],
+        states: &[(&str, Option<&str>)],
+        out_dir: &Path,
+    ) -> Result<Vec<AuditReport>, String> {
+        use objc2_app_kit::{NSApplication, NSBitmapImageFileType};
+        use objc2_foundation::NSDictionary;
+
+        let mtm = MainThreadMarker::new().ok_or("must run on main thread")?;
+        let _app = NSApplication::sharedApplication(mtm);
+        std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
+
+        let bounds = NSRect::new(
+            NSPoint::new(0.0, 0.0),
+            NSSize::new(CGFloat::from(viewport[0]), CGFloat::from(viewport[1])),
+        );
+        let root = ExactHudRootView::new(mtm, bounds);
+        if let Some(layer) = root.layer() {
+            let bg = cg_color(backdrop);
+            layer.setBackgroundColor(Some(&bg));
+        }
+        {
+            let mut st = self.shared.borrow_mut();
+            st.root = Some(root.clone());
+            st.session.set_viewport(viewport[0], viewport[1]);
+            st.session.set_world_record(json)?;
+        }
+
+        let mut reports = Vec::with_capacity(states.len());
+        for &(name, press_test_id) in states {
+            if let Some(test_id) = press_test_id {
+                let target = {
+                    let mut st = self.shared.borrow_mut();
+                    let nodes = st.session.layout()?;
+                    nodes
+                        .into_iter()
+                        .find(|n| n.test_id.as_deref() == Some(test_id))
+                        .map(|n| n.id)
+                        .ok_or_else(|| format!("missing testId={test_id}"))?
+                };
+                handle_button_press(&self.shared, target);
+            } else {
+                sync_views(&self.shared);
+            }
+
+            let (views, truncated) = {
+                let st = self.shared.borrow();
+                let mut truncated = 0usize;
+                for (&id, view) in &st.views {
+                    if let Ok(lbl) = view.clone().downcast::<ExactHudLabel>() {
+                        let fit: NSSize = unsafe { msg_send![&lbl, fittingSize] };
+                        let fr = lbl.frame();
+                        let s = lbl.stringValue().to_string();
+                        if fit.width > fr.size.width + 0.5 || fit.height > fr.size.height + 0.5 {
+                            truncated += 1;
+                            println!(
+                                "  [TRUNC {name}] id={id:?} text={s:?} frame=({:.1}x{:.1}) fit=({:.1}x{:.1})",
+                                fr.size.width, fr.size.height, fit.width, fit.height
+                            );
+                        }
+                    }
+                }
+                (st.views.len(), truncated)
+            };
+
+            let Some(rep) = root.bitmapImageRepForCachingDisplayInRect(bounds) else {
+                return Err("bitmapImageRepForCachingDisplayInRect returned nil".into());
+            };
+            root.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
+            let empty_props: Retained<NSDictionary<NSString, AnyObject>> = NSDictionary::new();
+            let data = unsafe {
+                rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &empty_props)
+            }
+            .ok_or("PNG representation returned nil")?;
+            let path = out_dir.join(format!("{name}.png"));
+            std::fs::write(&path, data.to_vec()).map_err(|e| e.to_string())?;
+            println!("[AUDIT {name}] views={views} truncated_labels={truncated}");
+            println!("wrote {}", path.display());
+            reports.push(AuditReport {
+                name: name.to_string(),
+                views,
+                truncated_labels: truncated,
+                png_path: path,
+            });
+        }
+        Ok(reports)
     }
 }
 
@@ -1184,6 +1237,7 @@ impl Overlay for AppKitContractOverlay {
     }
 
     fn resize(&mut self, points: [f32; 2], _scale: f64) {
+        self.poll_hot_reload();
         {
             let mut st = self.shared.borrow_mut();
             st.session.set_viewport(points[0], points[1]);
@@ -1198,6 +1252,7 @@ impl Overlay for AppKitContractOverlay {
     }
 
     fn record(&mut self, json: &str) {
+        let reloaded = self.poll_hot_reload();
         let changed = {
             let mut st = self.shared.borrow_mut();
             match st.session.set_world_record(json) {
@@ -1208,7 +1263,7 @@ impl Overlay for AppKitContractOverlay {
                 }
             }
         };
-        if changed {
+        if reloaded || changed {
             sync_views(&self.shared);
         }
     }

@@ -7,7 +7,9 @@
 //! commands and monotonic-timestamp touch/action inputs without blocking UIKit.
 //!
 //! Holds zero process-global state; every resource is owned by [`WorldSession`].
-#![forbid(unsafe_code)]
+
+#[allow(unsafe_code)]
+pub mod ffi;
 
 use exact_game_core::{
     data, Game, Identity, Inbound, InputEvent, InputKind, Player, Pointer, PointerPhase, Sim,
@@ -115,18 +117,17 @@ impl WorldSession {
             .name(thread_name)
             .spawn(move || {
                 let mut sim = match Sim::new::<G>(args, seed, identity) {
-                    Ok(sim) => {
-                        let _ = boot_tx.send(Ok(()));
-                        sim
-                    }
+                    Ok(sim) => sim,
                     Err(err) => {
                         let _ = boot_tx.send(Err(format!("world boot refused: {err:?}")));
                         return;
                     }
                 };
-                // Publish initial frame record immediately after first tick.
+                // Publish initial frame record before signaling boot ready so callers
+                // observe a deterministic first record immediately after `start`.
                 sim.step(1);
                 publish_record(&mut surface, &sim, &thread_slot, &wake);
+                let _ = boot_tx.send(Ok(()));
                 run_world_loop(sim, surface, rx, thread_slot, thread_posts, wake);
             })
             .map_err(|e| format!("failed to spawn world thread: {e}"))?;

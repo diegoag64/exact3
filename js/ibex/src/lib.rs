@@ -4,9 +4,10 @@
 //! deterministic fuel budgets, paged heap caps, and direct `exact_plan::Value` crossing.
 #![forbid(unsafe_code)]
 
+use exact_engine_api::{Call, Reply};
 use exact_js_api::{
     BytecodeFormat, CallOutcome as ApiCallOutcome, CallSignature, CompiledModule, EngineConfig,
-    JsEngine, RuntimeFault,
+    JsEngine, RuntimeFault, StatelessDispatcher,
 };
 use exact_js_syntax::{Mode, Options};
 use exact_js_value::Shape;
@@ -15,7 +16,8 @@ use exact_js_vm_api::{
     platform::Operation, CallOutcome, Failure, Host, HostArg, HostValue, JsRealm, LimitKind,
     Limits, RequestId, SessionInputs,
 };
-use exact_plan::Value;
+use exact_plan::{Plan, Value};
+use std::collections::BTreeMap;
 
 /// Fuel steps granted per millisecond of configured `runaway_timeout_ms`.
 const FUEL_PER_MS: u64 = 5_000;
@@ -297,12 +299,180 @@ impl IbexEngine {
     }
 }
 
+/// Extracts typed [`CallSignature`]s for every declared source in `plan` so
+/// `ibex3` validates argument and return shapes automatically from the Contract plan.
+pub fn signatures_from_plan(plan: &Plan) -> Result<BTreeMap<String, CallSignature>, RuntimeFault> {
+    let mut out = BTreeMap::new();
+    for source in &plan.sources {
+        let name = plan.str(source.name);
+        if name.starts_with("exact") {
+            continue;
+        }
+        let mut args = Vec::with_capacity(source.params.len as usize);
+        for param_id in source.params.iter() {
+            let ty = plan.source_param(param_id).ty;
+            let shape =
+                Shape::from_plan(plan, ty).map_err(|detail| RuntimeFault::RuntimeError {
+                    detail: format!("{name}: param shape: {detail}"),
+                })?;
+            args.push(shape);
+        }
+        let result =
+            Shape::from_plan(plan, source.ty).map_err(|detail| RuntimeFault::RuntimeError {
+                detail: format!("{name}: return shape: {detail}"),
+            })?;
+        out.insert(
+            name.to_string(),
+            CallSignature {
+                args,
+                result: Some(result),
+            },
+        );
+    }
+    Ok(out)
+}
+
+type IbexFactory = fn(&EngineConfig) -> Result<IbexEngine, RuntimeFault>;
+
+/// High-level pure-Rust `ibex3` runtime for iOS/macOS hosts (replaces Hermes):
+/// compiles or loads AOT `.ibex` bytecode and answers both direct [`Value`] calls
+/// and [`exact_engine_api::Call`] requests via [`StatelessDispatcher`].
+pub struct IbexRuntime {
+    dispatcher: StatelessDispatcher<IbexEngine, IbexFactory>,
+    bytecode: Vec<u8>,
+}
+
+fn make_ibex_engine(cfg: &EngineConfig) -> Result<IbexEngine, RuntimeFault> {
+    IbexEngine::new(cfg.clone())
+}
+
+impl IbexRuntime {
+    /// Compiles TypeScript/ES module `source` to verified `BytecodeFormat::Ibex`
+    /// bytecode using signatures derived automatically from `plan`.
+    pub fn from_source_with_plan(
+        name: &str,
+        source: &str,
+        plan: &Plan,
+        config: EngineConfig,
+    ) -> Result<Self, RuntimeFault> {
+        let signatures = signatures_from_plan(plan)?;
+        Self::from_source(name, source, signatures, config)
+    }
+
+    /// Compiles TypeScript/ES module `source` to verified `BytecodeFormat::Ibex` bytecode.
+    pub fn from_source(
+        name: &str,
+        source: &str,
+        signatures: BTreeMap<String, CallSignature>,
+        config: EngineConfig,
+    ) -> Result<Self, RuntimeFault> {
+        let compiler = IbexEngine::new(config.clone())?;
+        let module = compiler.compile_module(name, source)?;
+        let bytecode = module.bytes.clone();
+        let dispatcher = StatelessDispatcher::new(
+            config,
+            make_ibex_engine as fn(&EngineConfig) -> Result<IbexEngine, RuntimeFault>,
+            module,
+            signatures,
+        )?;
+        Ok(Self {
+            dispatcher,
+            bytecode,
+        })
+    }
+
+    /// Boots directly from precompiled AOT `.ibex` bytecode with zero parse/compile cost.
+    pub fn from_bytecode(
+        name: &str,
+        bytes: Vec<u8>,
+        signatures: BTreeMap<String, CallSignature>,
+        config: EngineConfig,
+    ) -> Result<Self, RuntimeFault> {
+        Realm::verify_bytecode(&bytes).map_err(|detail| RuntimeFault::InvalidBytecode {
+            detail: format!("ibex verify {name}: {detail:?}"),
+        })?;
+        let module = CompiledModule {
+            name: name.to_string(),
+            format: BytecodeFormat::Ibex,
+            bytes: bytes.clone(),
+        };
+        let dispatcher = StatelessDispatcher::new(
+            config,
+            make_ibex_engine as fn(&EngineConfig) -> Result<IbexEngine, RuntimeFault>,
+            module,
+            signatures,
+        )?;
+        Ok(Self {
+            dispatcher,
+            bytecode: bytes,
+        })
+    }
+
+    /// Raw verified `BytecodeFormat::Ibex` bytes (suitable for AOT bundle embedding).
+    pub fn bytecode(&self) -> &[u8] {
+        &self.bytecode
+    }
+
+    /// Answers an [`exact_engine_api::Call`] on the pure-Rust `ibex3` VM.
+    pub fn answer<C>(&mut self, call: &Call<C>) -> Reply {
+        self.dispatcher.answer(call)
+    }
+
+    /// Invokes exported function `source` directly with typed `exact_plan::Value` arguments.
+    pub fn call(&mut self, source: &str, args: &[Value]) -> Result<Value, RuntimeFault> {
+        let call = Call {
+            capability: (),
+            target: source.to_string(),
+            source: source.to_string(),
+            args: Value::list(args.to_vec()).to_bytes(),
+        };
+        match self.dispatcher.answer(&call) {
+            Reply::Called(Ok(bytes)) => {
+                Value::from_bytes(&bytes).map_err(|e| RuntimeFault::RuntimeError {
+                    detail: format!("decode answer for `{source}`: {e:?}"),
+                })
+            }
+            Reply::Called(Err(failure)) => Err(RuntimeFault::RuntimeError {
+                detail: failure.message,
+            }),
+            other => Err(RuntimeFault::RuntimeError {
+                detail: format!("unexpected reply for `{source}`: {other:?}"),
+            }),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use exact_engine_api::{Call, Reply};
-    use exact_js_api::StatelessDispatcher;
-    use std::collections::BTreeMap;
+
+    #[test]
+    fn aot_ibex_bytecode_round_trips_through_ibex_runtime() {
+        let mut signatures = BTreeMap::new();
+        signatures.insert(
+            "doubleScore".into(),
+            CallSignature {
+                args: vec![Shape::Number],
+                result: Some(Shape::Number),
+            },
+        );
+        let aot = IbexRuntime::from_source(
+            "game_logic",
+            "export function doubleScore(n: number): number { return n * 2 + 1; }",
+            signatures.clone(),
+            EngineConfig::default(),
+        )
+        .expect("compiles TS to Ibex bytecode");
+        let bytes = aot.bytecode().to_vec();
+        assert!(!bytes.is_empty());
+
+        // Boot a second runtime directly from AOT bytecode (zero parsing/compilation).
+        let mut loaded =
+            IbexRuntime::from_bytecode("game_logic", bytes, signatures, EngineConfig::default())
+                .expect("loads verified AOT Ibex bytecode");
+        let val = loaded.call("doubleScore", &[Value::Number(21.0)]).unwrap();
+        assert_eq!(val, Value::Number(43.0));
+    }
 
     #[test]
     fn compiles_and_runs_stateless_module_calls_via_dispatcher() {

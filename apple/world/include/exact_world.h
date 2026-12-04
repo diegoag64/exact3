@@ -14,7 +14,7 @@ typedef struct ExactWorldHandle ExactWorldHandle;
 typedef void (*ExactWorldWakeFn)(uintptr_t context);
 
 ExactWorldHandle *exact_world_mount(
-    const char *surface_name,
+    const uint8_t *surface_name,
     size_t surface_name_len,
     void *metal_layer,
     uint32_t width_px,
@@ -39,14 +39,14 @@ void exact_world_pointer(
 
 void exact_world_key(
     ExactWorldHandle *handle,
-    const char *code,
+    const uint8_t *code,
     size_t code_len,
     bool down,
     double timestamp_s);
 
 bool exact_world_post_message(
     ExactWorldHandle *handle,
-    const char *text,
+    const uint8_t *text,
     size_t text_len);
 
 size_t exact_world_take_record(

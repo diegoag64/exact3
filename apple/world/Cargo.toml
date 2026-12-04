@@ -8,6 +8,9 @@ license = "MIT"
 description = "iOS UIKit World Host link unit (LLP 1187.000): frame-thread game bridge over CAMetalLayer"
 publish = false
 
+[lib]
+crate-type = ["rlib", "staticlib"]
+
 [dependencies]
 exact-game-core = { path = "../../game/core" }
 exact-game-data = { path = "../../game/data" }

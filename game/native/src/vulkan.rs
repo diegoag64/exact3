@@ -40,6 +40,14 @@ pub fn run<G: Game<Args: Send>>(options: Options<G>) -> ExitCode {
     crate::run_with::<Vulkan, G>(options)
 }
 
+/// Runs a game on the Vulkan screen with a main-thread UI overlay (e.g. Exact Contract UI).
+pub fn run_with_overlay<G: Game<Args: Send>>(
+    options: Options<G>,
+    overlay: Box<dyn crate::Overlay>,
+) -> ExitCode {
+    crate::run_with_overlay::<Vulkan, G>(options, overlay)
+}
+
 /// The Vulkan executor selected by a game or a picture check.
 pub struct Vulkan;
 
