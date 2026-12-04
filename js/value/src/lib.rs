@@ -11,6 +11,7 @@ pub mod declared;
 mod decode;
 pub mod json;
 mod parse;
+pub mod slab;
 pub use decode::{
     from_json_text, reply_from_json_slice, reply_from_json_text, reply_reusing, Reply, Rows,
 };

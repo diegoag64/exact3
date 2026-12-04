@@ -3,3 +3,4 @@
 mod decode;
 mod json;
 mod rows;
+mod slab;
