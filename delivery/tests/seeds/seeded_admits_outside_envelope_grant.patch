@@ -1,0 +1,12 @@
+--- a/delivery/src/lib.rs
++++ b/delivery/src/lib.rs
+@@ -282,9 +282,6 @@
+             manifest.plan_format
+         )));
+     }
+-    if let Some(grant) = manifest.grants.difference(&envelope.grants).next() {
+-        return Err(Error::Envelope(format!("grant {grant}")));
+-    }
+     if let Some(cap) = manifest
+         .linked_capabilities
+         .difference(&envelope.linked_capabilities)

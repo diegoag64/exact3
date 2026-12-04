@@ -613,3 +613,7 @@ owner = "loop"
 [[owner]]
 path = "defects"
 owner = "loop"
+
+[[owner]]
+path = "delivery"
+owner = "delivery"

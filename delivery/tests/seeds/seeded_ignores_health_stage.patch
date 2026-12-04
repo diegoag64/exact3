@@ -1,0 +1,16 @@
+--- a/delivery/src/boot.rs
++++ b/delivery/src/boot.rs
+@@ -455,10 +455,9 @@
+         now_ms: u64,
+     ) -> Result<ActiveRelease> {
+         let (_lock, mut boot, _) = self.lock_boot(None)?;
+-        let BootStage::PostFirstPixel { first_pixel_ms, .. } =
+-            self.owned_attempt(&mut boot, id)?.stage
+-        else {
+-            return Err(Error::BootStage);
++        let first_pixel_ms = match self.owned_attempt(&mut boot, id)?.stage {
++            BootStage::PostFirstPixel { first_pixel_ms, .. } => first_pixel_ms,
++            _ => now_ms,
+         };
+         if !inside_window(first_pixel_ms, now_ms) {
+             return Err(Error::BootTime);

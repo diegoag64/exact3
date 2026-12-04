@@ -608,3 +608,10 @@ check = "cargo test -p exact-android-tool --lib"
 seeded = "cargo test -p exact-android-tool --lib seeded_"
 interface = "android/tool/src/lib.rs"
 ceiling = 1250
+
+[[piece]]
+path = "delivery"
+check = "cargo test -p exact-delivery"
+seeded = "cargo test -p exact-delivery --test seeds -- --ignored --nocapture"
+interface = "delivery/src/lib.rs"
+ceiling = 2705

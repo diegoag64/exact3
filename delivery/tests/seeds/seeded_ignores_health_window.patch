@@ -1,0 +1,13 @@
+--- a/delivery/src/boot.rs
++++ b/delivery/src/boot.rs
+@@ -460,9 +460,7 @@
+         else {
+             return Err(Error::BootStage);
+         };
+-        if !inside_window(first_pixel_ms, now_ms) {
+-            return Err(Error::BootTime);
+-        }
++        let _ = (first_pixel_ms, now_ms);
+         let quarantine = self
+             .demote(&mut boot, reason, schema_version)?
+             .ok_or(Error::Schema("recovery cannot read on-disk state"))?;

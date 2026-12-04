@@ -1,0 +1,11 @@
+--- a/delivery/src/boot.rs
++++ b/delivery/src/boot.rs
+@@ -366,7 +366,7 @@
+                 return Err(SuspendError { error, generation });
+             }
+         }
+-        drop(generation);
++        std::mem::forget(generation);
+         Ok(SuspendedLaunch {
+             root: self.root.clone(),
+             active: launch.active,

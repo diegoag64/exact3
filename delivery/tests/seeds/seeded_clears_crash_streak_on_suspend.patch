@@ -1,0 +1,14 @@
+--- a/delivery/src/boot.rs
++++ b/delivery/src/boot.rs
+@@ -345,9 +345,10 @@
+     }
+
+     pub fn mark_backgrounded(&mut self, id: BootId) -> Result<()> {
+-        self.change_boot(id, |_, attempt| {
++        self.change_boot(id, |boot, attempt| {
+             if let BootStage::PreFirstPixel { armed, .. } = &mut attempt.stage {
+                 *armed = false;
++                boot.abnormal = 0;
+             }
+             Ok(())
+         })?;
