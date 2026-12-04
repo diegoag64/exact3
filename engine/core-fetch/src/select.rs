@@ -685,6 +685,8 @@ impl<'b, P: Numbers> Reader<'b, P> {
 /// Whether `a` is `b` as the evaluator's sign-preserving equivalence sees it, read without
 /// descending: one allocation for a string, record or list, equal bits for a number.
 pub(crate) fn identical(a: &Value, b: &Value) -> bool {
+    #[cfg(test)]
+    crate::listed::tests::compared();
     match (a, b) {
         (Value::List(a), Value::List(b)) | (Value::Record(a), Value::Record(b)) => {
             exact_plan::Items::ptr_eq(a, b)

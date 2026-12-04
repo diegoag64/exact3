@@ -147,9 +147,9 @@ pub struct Links {
     pub product: Option<&'static Product>,
     /// The host may name a metric column distinct from its typography column.
     pub style_column: Option<StyleColumn>,
-    /// The plan sets a property whose words select layout, publication or secure input,
-    /// has a list, or declares a row of the admission table with no unit: the bits of
-    /// [`PROPERTY_WORDS`], [`LISTS`] and [`UNREAD_ROWS`].
+    /// The plan sets a property whose words select layout, publication or secure input, has a
+    /// list, a region at a delivered list's places ([`delivers`]) or a row of the admission
+    /// table with no unit: the bits [`PROPERTY_WORDS`], [`LISTS`], [`DELIVERED`], [`UNREAD_ROWS`].
     pub property_mask: u16,
     pub body: BodyLink,
     /// The opcode names admission accepts: the evaluator's own table where admission is
@@ -464,7 +464,7 @@ impl Links {
             }
         }) | (if self.run.is_some() { STATEFUL } else { 0 })
             | (if self.columns.is_some() { CARRIED } else { 0 })
-            | (self.property_mask & (PROPERTY_WORDS | LISTS | UNREAD_ROWS))
+            | (self.property_mask & (PROPERTY_WORDS | LISTS | UNREAD_ROWS | DELIVERED))
             | (if matches!(self.data, Some(d) if d.schedule) {
                 SCHEDULED
             } else {
@@ -1327,7 +1327,7 @@ fn inspect_selected<const DATA: bool, const SELECT: u16>(
             });
         }
     }
-    Ok(a)
+    Ok(state::delivered::admitted::<SELECT>(p, &links, a))
 }
 
 /// What admission counts a key against: the table's rows and the links' opcode names.
@@ -1462,4 +1462,8 @@ mod tabs;
 #[cfg(test)]
 mod tests;
 pub use columns::TAB_COLUMNS;
+pub use state::{
+    delivered_interval, delivered_regions, delivered_rows, delivered_tabs, delivering, delivers,
+    DeliveredRegion, DELIVERED,
+};
 pub use tabs::{tab_panels, tab_regions_with, TAB_REGIONS};

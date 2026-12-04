@@ -34,7 +34,7 @@ impl<const DATA: bool, const SELECT: u16> Session<DATA, SELECT> {
         };
         // The target comes from the live issuing record, and the value is checked
         // against it, before anything is reserved or staged.
-        let target = match (cap, &reply) {
+        let target = match (cap, delivered::door(&reply, &self.core)) {
             (Some(cap), Some((_, value))) => {
                 use exact_core::door::DoorVerdict;
                 let data = state.data.as_mut().ok_or(ActionError::MissingRouter)?;
@@ -152,7 +152,7 @@ impl<const DATA: bool, const SELECT: u16> Session<DATA, SELECT> {
                 }
             }
             if let (true, Some((resource, value))) = (DATA, reply) {
-                data::stage_reply(
+                delivered::staged::<SELECT>()(
                     &self.plan,
                     state,
                     turn,
@@ -484,7 +484,7 @@ impl<const DATA: bool, const SELECT: u16> Session<DATA, SELECT> {
         }
         let (prepared, written) = result.map_err(|v| refusal.unwrap_or(ActionError::Core(v)))?;
         install::<DATA>(state, &mut self.mounted, &mut self.journal, prepared);
-        Ok(written)
+        Ok(self.rested(written))
     }
 }
 

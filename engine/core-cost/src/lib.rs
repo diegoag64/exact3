@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 pub mod classes;
 pub mod drive;
+pub mod judge;
 pub mod notes;
 mod sources;
 pub use sources::keyed as keyed_source;
@@ -97,6 +98,7 @@ pub mod product {
     product!(press, "/press.plan", "/press.links.rs");
     product!(rows, "/rows.plan", "/rows.links.rs");
     product!(scroll, "/scroll.plan", "/scroll.links.rs");
+    product!(parent, "/parent.plan", "/parent.links.rs");
     product!(list, "/list.plan", "/list.links.rs");
     product!(window, "/window.plan", "/window.links.rs");
     product!(notes, "/notes.plan", "/notes.links.rs");

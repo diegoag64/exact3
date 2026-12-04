@@ -116,7 +116,7 @@ const ROOT: &str = "";
 
 /// The forest a region's program renders, with the panels or without.
 #[inline]
-fn forest(program: &dyn Any) -> Result<&Forest, Trap> {
+pub(crate) fn forest(program: &dyn Any) -> Result<&Forest, Trap> {
     let forest = match program.downcast_ref::<Tabbed>() {
         Some(tabbed) => tabbed.forest.downcast_ref(),
         None => program.downcast_ref(),
@@ -128,7 +128,7 @@ fn forest(program: &dyn Any) -> Result<&Forest, Trap> {
 /// `tabpanel` and whose nearest ancestor with a navigation key is a navigation root, which
 /// binds the back action too.
 #[inline]
-fn panel_sites(p: &Plan) -> Vec<u32> {
+pub(crate) fn panel_sites(p: &Plan) -> Vec<u32> {
     let bound = |n: NodesId, prop: PropId| {
         (p.node(n).bindings.iter())
             .map(|id| p.binding(id))

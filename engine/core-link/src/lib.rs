@@ -6,7 +6,7 @@
 use exact_core::layout_seam::Constraints;
 use exact_core_plan::{
     Admission, Declaration, Direction, Links, Session, StyleColumn, StyleUnit, StyleValue, CLIPS,
-    ROUTES, TAB_REGIONS,
+    ROUTES,
 };
 use exact_plan::{Plan, Value};
 use std::{collections::BTreeSet, fmt::Write};
@@ -44,6 +44,7 @@ pub const DYNAMIC: Links = Links {
     opcodes: exact_core_eval::supports,
     property_mask: exact_core_plan::PROPERTY_WORDS
         | exact_core_plan::LISTS
+        | exact_core_plan::DELIVERED
         | exact_core_plan::UNREAD_ROWS,
     style_column: None,
     layout: Some(exact_core_layout::driver_all_without_inline),
@@ -59,13 +60,33 @@ pub const DYNAMIC: Links = Links {
         bind: Some(exact_core_plan::bind_painted_style),
     }),
     routes: Some(ROUTES),
-    regions: Some(TAB_REGIONS),
+    regions: Some(exact_core_plan::delivering(
+        exact_core_plan::tab_regions_with::<{ exact_core_plan::UNREAD_ROWS }>(),
+        |program, p, region, scope, kept| {
+            exact_core_plan::delivered_tabs(program, p, region, scope, kept, |p, region| {
+                Some(delivered(p).find(|fed| fed.0 == region)?.1)
+            })
+        },
+    )),
     clips: Some(CLIPS),
     data: Some(&exact_core_plan::SOURCES.with_members().with_viewport()),
-    fetches: Some(exact_core_fetch::FAILURE_RECORDS),
+    fetches: Some(exact_core_fetch::listing(
+        exact_core_fetch::FAILURE_RECORDS,
+        |p, row, ty, body, held| {
+            exact_core_fetch::listed(p, row, ty, body, held, |p, resource| {
+                delivered(p).any(|fed| fed.1 == resource)
+            })
+        },
+    )),
     theme: Some(exact_core_plan::THEME),
     columns: Some(&exact_core_plan::TAB_COLUMNS),
 };
+
+/// The regions of a delivered list and their resources, found in the plan as it runs: the
+/// links of a product name its plan's own.
+fn delivered(p: &Plan) -> impl Iterator<Item = (u32, u32)> {
+    exact_core_plan::delivered_regions(p).into_iter()
+}
 
 /// The paint unit of a session that can load any plan: its walk passes by every row of
 /// the admission table with no unit.
@@ -258,6 +279,12 @@ pub fn emit(p: &Plan) -> Result<String, String> {
     // The rows of the admission table with no unit that the plan declares: the product
     // selects those, in its table and in each link that walks a node's style bindings.
     let unread = exact_core_plan::unread_rows(p);
+    // The keyed regions that match at the places of a fetched list, and the resources they
+    // read, are named here, in the decoder and the occurrences: a plan that has none selects
+    // neither, and no product decides which it has.
+    let delivered = exact_core_plan::delivered_regions(p);
+    let resources: BTreeSet<_> = delivered.iter().map(|fed| fed.1.to_string()).collect();
+    let delivers = !delivered.is_empty();
     let regions = if p.regions.is_empty() {
         None
     } else if panels {
@@ -274,6 +301,20 @@ pub fn emit(p: &Plan) -> Result<String, String> {
     // The region links by their public names shape an arm with every such row.
     let regions = match regions {
         None => "None".to_owned(),
+        Some(with) if delivers => {
+            let rows = if panels { "tabs" } else { "rows" };
+            let fed = (delivered.iter())
+                .map(|(region, resource)| format!("{region} => Some({resource}), "))
+                .collect::<String>();
+            let own = (delivered.iter())
+                .map(|(region, _)| {
+                    let row = &p.regions[*region as usize];
+                    let (subject, key) = (p.code(row.subject), p.code(row.key));
+                    format!("({region}, &{subject:?}, &{key:?}), ")
+                })
+                .collect::<String>();
+            format!("Some(exact_core_plan::delivering(exact_core_plan::RegionLinks {{ interval: |p| exact_core_plan::delivered_interval(p, &[{own}]), ..exact_core_plan::{with}::<{unread}>() }}, |program, p, region, scope, kept| exact_core_plan::delivered_{rows}(program, p, region, scope, kept, |_, region| match region {{ {fed}_ => None }})))")
+        }
         Some(with) => format!("Some(exact_core_plan::{with}::<{unread}>())"),
     };
     let mut edges = BTreeSet::new();
@@ -306,14 +347,19 @@ pub fn emit(p: &Plan) -> Result<String, String> {
             format!("Some(exact_core_plan::{link})")
         };
     }
-    let fetches = if p.fetches.is_empty() {
-        "None"
-    } else if admission.used.contains_key("opcode.FailureMutation")
-        || admission.used.contains_key("opcode.FailureResource")
-    {
-        "Some(exact_core_fetch::FAILURE_RECORDS)"
-    } else {
-        "Some(exact_core_fetch::FETCHES)"
+    let failures = admission.used.contains_key("opcode.FailureMutation")
+        || admission.used.contains_key("opcode.FailureResource");
+    let link = match failures {
+        true => "exact_core_fetch::FAILURE_RECORDS",
+        false => "exact_core_fetch::FETCHES",
+    };
+    let fetches = match (p.fetches.is_empty(), delivers) {
+        (true, _) => "None".to_owned(),
+        (_, false) => format!("Some({link})"),
+        (_, true) => {
+            let asks = Vec::from_iter(resources).join(" | ");
+            format!("Some(exact_core_fetch::listing({link}, |p, row, ty, body, held| exact_core_fetch::listed(p, row, ty, body, held, |_, resource| matches!(resource, {asks}))))")
+        }
     };
     let theme = if p.theme.is_empty() {
         "None"
@@ -334,6 +380,9 @@ pub fn emit(p: &Plan) -> Result<String, String> {
     }
     if admission.used.contains_key("node.List") {
         property_mask |= exact_core_plan::LISTS;
+    }
+    if delivers {
+        property_mask |= exact_core_plan::DELIVERED;
     }
     property_mask |= unread;
     writeln!(

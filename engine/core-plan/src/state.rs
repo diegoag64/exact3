@@ -868,3 +868,11 @@ fn admits(state: &State, plan: &Plan, writes: &BTreeMap<SlotsId, Value>) -> bool
     (state.routes.as_ref().zip(state.router))
         .is_some_and(|(routes, link)| link.admits(plan, routes, value))
 }
+
+pub(crate) mod delivered;
+pub use delivered::{
+    delivered_interval, delivered_regions, delivered_rows, delivered_tabs, delivering, delivers,
+    DeliveredRegion, DELIVERED,
+};
+#[cfg(test)]
+mod landed_tests;

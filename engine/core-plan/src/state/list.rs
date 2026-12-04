@@ -310,10 +310,10 @@ impl List {
             items[index] = row;
         }
     }
-    /// Read the subject again and take its rows. Returns the keys the turn compared and
-    /// the kept rows it read: while the order stands these are the keys that ran and one
-    /// read a row; a changed order supplies the size index every key, each kept row read
-    /// once more as it is copied into the new membership.
+    /// Read the subject again and take its rows. Returns the keys the turn compared and the
+    /// kept rows it read: while the order stands the keys that ran and the rows its matching
+    /// reads, a delivered list's named places or every row; a changed order supplies the size
+    /// index every key, and reads again each row it copies into the new membership.
     fn replace(
         &mut self,
         program: &rows::Program<'_>,
@@ -370,21 +370,21 @@ impl List {
         visits += (found.len - found.keyed.len()) as u64;
         for (at, row) in found.keyed {
             if items.len() < at {
-                items.extend_from_slice(&self.items[items.len()..at]);
+                items.extend_from_slice(&self.items[copied(&kept, items.len()..at)]);
             }
             items.push(row);
         }
         if items.len() < found.len {
-            items.extend_from_slice(&self.items[items.len()..found.len]);
+            items.extend_from_slice(&self.items[copied(&kept, items.len()..found.len)]);
         }
-        index
-            .replace_keys(
-                items
-                    .iter()
-                    .map(|r| Rc::from(r.identity.as_str()))
-                    .collect(),
-            )
-            .map_err(corrupt)?;
+        // The count returned is of the rows the index did not supply a fresh key for: each was
+        // counted again where it was read to be copied, and a copy of any other row, or of
+        // one twice, is seen here.
+        if cfg!(debug_assertions) {
+            assert_eq!(kept.1.get(), visits, "the rows a changed order read");
+        }
+        let keys = items.iter().map(|r| Rc::from(r.identity.as_str()));
+        index.replace_keys(keys.collect()).map_err(corrupt)?;
         let old_last = self
             .items
             .last()
@@ -648,6 +648,15 @@ impl<const DATA: bool, const SELECT: u16> Session<DATA, SELECT> {
         }
         numbers.target(&reader, node, generation)
     }
+}
+
+/// The kept rows a changed order copies, each counted as it is read in a development build.
+#[inline(always)]
+fn copied(kept: &Standing<'_>, at: std::ops::Range<usize>) -> std::ops::Range<usize> {
+    if cfg!(debug_assertions) {
+        kept.1.set(kept.1.get() + at.len() as u64);
+    }
+    at
 }
 
 #[cfg(test)]

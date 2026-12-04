@@ -24,7 +24,9 @@ impl<const SENDS: bool, const CALLS: bool, const MEMBERS: bool> Data<SENDS, CALL
             index
         } else {
             let start = scalar_end + self.failure_readers.len() + plan.mutations.len() * 2;
-            if !(start..start + plan.derives.len()).contains(&offset) {
+            // From here on a cell is a derive's or one that no root binding reads, such as a
+            // landing's: the map below names the derives.
+            if offset < start {
                 return None;
             }
             let derives = self.derive_cells.get_or_init(|| {

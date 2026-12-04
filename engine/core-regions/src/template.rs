@@ -623,6 +623,8 @@ impl Forest {
 #[path = "gated.rs"]
 pub mod gated;
 
+pub mod delivered;
+
 #[cfg(test)]
 mod tests {
     /// Seed: an address or a count written any other way than the formatter writes it

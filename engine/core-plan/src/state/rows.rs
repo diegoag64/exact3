@@ -460,18 +460,18 @@ impl Kept {
 
 impl Rows {
     /// Every occurrence in order, each whose key stood taken from the one kept there.
-    fn every(&self, items: Occurrences) -> Vec<Keyed> {
+    fn every(&self, items: Occurrences, kept: &Recurring<'_>) -> Vec<Keyed> {
         let mut out = Vec::with_capacity(items.len);
         for (index, keyed) in items.keyed {
             if out.len() < index {
                 let from = out.len();
-                out.extend(self.kept[from..index].iter().map(Kept::keyed));
+                out.extend(self.kept[from..index].iter().map(|k| copied(kept, k)));
             }
             out.push(keyed);
         }
         if out.len() < items.len {
             let from = out.len();
-            out.extend(self.kept[from..items.len].iter().map(Kept::keyed));
+            out.extend(self.kept[from..items.len].iter().map(|k| copied(kept, k)));
         }
         out
     }
@@ -736,7 +736,7 @@ impl Rows {
             patch.subject = Some(subject);
             turn.table_work().count(|c| {
                 c.keys_compared += items.keyed.len() as u64;
-                c.rows_visited += kept.1.get();
+                c.rows_visited += kept.1.take();
             });
             let same = items.len == self.kept.len()
                 && items
@@ -768,16 +768,16 @@ impl Rows {
             } else if width != 1 || self.positions {
                 return Ok(None);
             } else {
-                let copied = items.len - items.keyed.len();
-                turn.table_work().count(|c| c.rows_visited += copied as u64);
-                let items = self.every(items);
+                // Each occurrence copied into the new order, and each whose item is compared,
+                // is read again.
+                let items = self.every(items, &kept);
                 (first, order_edits) = self.structure(turn, &items, &mut patch);
                 for (index, keyed) in items.into_iter().enumerate() {
                     let changed = match self.get(&keyed.identity) {
                         None => true,
-                        Some(kept) => {
+                        Some(old) => {
                             dirty.contains(keyed.identity.as_str())
-                                || !equivalent(&kept.item, &keyed.item)
+                                || !equivalent(compared(&kept, old), &keyed.item)
                         }
                     };
                     if changed {
@@ -788,7 +788,7 @@ impl Rows {
                 }
                 let order = patch.order.as_ref().expect("a new order");
                 turn.table_work()
-                    .count(|c| c.keys_compared += order.len() as u64);
+                    .count(|c| ordered(c, order.len() as u64, kept.1.take()));
             }
         }
         // A nested region a change reaches turns on its own, inside its frames, in an
@@ -1196,3 +1196,18 @@ fn subtree(turn: &Turn<'_>, id: SlotId, out: &mut Vec<SlotId>) {
 }
 
 mod remade;
+
+/// An occurrence copied into a new order, and one's item compared with the reply's: each
+/// read of a kept occurrence, counted in a development build.
+fn copied(kept: &Recurring<'_>, old: &Kept) -> Keyed {
+    kept.visit();
+    old.keyed()
+}
+fn compared<'k>(kept: &Recurring<'_>, old: &'k Kept) -> &'k Value {
+    kept.visit();
+    &old.item
+}
+fn ordered(c: &mut exact_core::table_work::TableCounters, keys: u64, read: u64) {
+    c.keys_compared += keys;
+    c.rows_visited += read;
+}

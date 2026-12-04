@@ -44,7 +44,7 @@ pub(super) fn stateful<const DATA: bool, const SELECT: u16>(
     } else {
         0
     };
-    let mutations = if DATA { p.mutations.len() } else { 0 };
+    let mutations = delivered::mutations::<DATA, SELECT>(p);
     let (root_order, dependent_joins) = crate::code::derive_order::<DATA>(
         p,
         DATA && links.data.is_some_and(|d| d.members)
@@ -410,6 +410,9 @@ pub(super) fn stateful<const DATA: bool, const SELECT: u16>(
             .as_mut()
             .expect("prepared resource work")
             .install(work, state.now_ms);
+    }
+    if DATA && SELECT & delivered::DELIVERED != 0 {
+        delivered::named(&mut state, p, links.property_mask);
     }
     session.state = MountedState(Some(Box::new(state)));
     session.mounted = mounted;
