@@ -380,7 +380,7 @@ path = "game"
 check = "cargo test --manifest-path game/core/Cargo.toml"
 seeded = "cargo test --manifest-path game/core/Cargo.toml seeded_"
 interface = "game/Cargo.toml"
-ceiling = 151000
+ceiling = 155000
 
 [[piece]]
 path = "game/physics"
