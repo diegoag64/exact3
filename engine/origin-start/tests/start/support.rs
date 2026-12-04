@@ -4,8 +4,10 @@
 
 use exact_collection_door::{CollectionReply, CollectionWork};
 use exact_engine_api::{Metrics, Platform, Verdict};
-use exact_engine_interim::{Links, DEFAULT_VIEWPORT};
-use exact_engine_origin::{Collecting, CollectionCapability, Origin};
+use exact_engine_interim::{Calling, Links, DEFAULT_VIEWPORT};
+use exact_engine_origin::{
+    Collecting, CollectionCapability, CollectionLinks, Origin, SelectedCollection,
+};
 use exact_origin_start::{Collection, Launched, Progress, Starting};
 use exact_plan::collection::{Admission, CollectionPlan};
 use exact_runner::runner::Draws;
@@ -87,19 +89,7 @@ impl Collection for Engine {
 }
 
 /// Open the default-order fixture at the writer's epoch.
-pub fn open(launched: Launched) -> Result<Engine, String> {
-    open_envelope(
-        launched,
-        envelope(),
-        exact_engine_origin::CollectionLinks::FLAT,
-    )
-}
-
-pub fn open_envelope(
-    launched: Launched,
-    bytes: &[u8],
-    links: exact_engine_origin::CollectionLinks,
-) -> Result<Engine, String> {
+pub fn open(launched: Launched, selection: SelectedCollection) -> Result<Engine, String> {
     let Launched { app_id, epoch } = launched;
     let draws = Draws::Live(Box::new(|| [7; 16]));
     let origin = Origin {
@@ -107,16 +97,15 @@ pub fn open_envelope(
         epoch,
         draws,
     };
-    let host = Box::new(Fixed);
-    let opened = Collecting::new_selected(
-        bytes,
-        7,
-        host,
-        DEFAULT_VIEWPORT,
-        Links::ALL.into(),
-        links,
-        origin,
-    );
+    let opened = Collecting::opened_selected(selection, 7, DEFAULT_VIEWPORT, origin, |plan, _| {
+        Calling::new(
+            &plan.encode(),
+            7,
+            Box::new(Fixed),
+            DEFAULT_VIEWPORT,
+            Links::ALL,
+        )
+    });
     opened.map(Engine)
 }
 
@@ -422,6 +411,7 @@ pub fn begin(
 ) -> Starting<Engine> {
     let catalog = exact_engine_origin::descriptor;
     let started = exact_origin_start::start(
+        CollectionLinks::FLAT,
         envelope(),
         path.to_owned(),
         factory,

@@ -400,7 +400,12 @@ impl<'v> RowKey<'v> {
         let Value::Record(fields) = row else {
             return None;
         };
-        match fields.get(index)? {
+        Self::from_value(fields.get(index)?)
+    }
+
+    #[inline]
+    fn from_value(value: &'v Value) -> Option<Self> {
+        match value {
             Value::Number(n) => Some(Self::Number(*n)),
             value => value.as_str().map(Self::Text),
         }
@@ -745,7 +750,7 @@ impl OriginState {
             .filter(|e| !e.covered)
             .map(|e| e.steps.as_slice());
         let (run, _) = self.shape().fold(&self.base, edits);
-        run.end == self.presented.end
+        run.end() == self.presented.end()
             && run.shown(self.limit).len() == self.presented.shown(self.limit).len()
             && run.rows.len() == self.presented.rows.len()
             && (run.rows.iter().zip(&self.presented.rows))

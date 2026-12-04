@@ -5,8 +5,10 @@
 use super::support::*;
 use exact_collection_api::origin::StoreWhy;
 use exact_collection_door::OriginRefusal;
-use exact_origin_start::{Progress, Retry, StartRefused, Why};
+use exact_engine_origin::{CollectionLinks, SelectedCollection};
+use exact_origin_start::{Launched, ProductLinks, Progress, Retry, StartRefused, Why};
 use exact_partition_writer::Refused;
+use exact_plan::collection::CollectionPlan;
 use exact_store_api::Refusal;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -73,6 +75,13 @@ fn origins() -> Vec<(OriginRefusal, Retry)> {
     let mut all = vec![
         (OriginRefusal::SourceAssigned, Retry::Never),
         (OriginRefusal::IdCollision, Retry::Never),
+        (OriginRefusal::InvalidCatalog, Retry::Never),
+        (
+            OriginRefusal::ProductLinks {
+                name: "notes".into(),
+            },
+            Retry::Never,
+        ),
         (OriginRefusal::NotOpen, Retry::Never),
         (OriginRefusal::Damaged, Retry::Never),
         (OriginRefusal::RecoveryRequired, Retry::Later),
@@ -118,6 +127,11 @@ fn cases() -> Vec<(Why, Retry, String)> {
             "envelope does not open: BadMagic".into(),
         ),
         (Why::NoAppId, Retry::Never, "the app states none".into()),
+        (
+            Why::Links,
+            Retry::Never,
+            "regenerate its product links".into(),
+        ),
         (
             Why::Catalog("no key".into()),
             Retry::Never,
@@ -175,6 +189,7 @@ fn cases() -> Vec<(Why, Retry, String)> {
             | Why::NoAppId
             | Why::Catalog(_)
             | Why::Engine(_)
+            | Why::Links
             | Why::Store(_)
             | Why::Descriptor
             | Why::OtherApp { .. }
@@ -211,13 +226,13 @@ fn each_refusal_says_what_to_show_and_whether_a_retry_may_succeed() {
             .collect();
         assert!(shown.is_empty(), "{why:?} shows {shown:?}: {message}");
     }
-    assert_eq!(cases.len(), 8 + 13 + 2 * 20 + 3);
+    assert_eq!(cases.len(), 9 + 13 + 2 * 22 + 3);
 }
 
 /// An engine whose build takes longer than the start's bound.
-fn slow(launched: exact_origin_start::Launched) -> Result<Engine, String> {
+fn slow(launched: Launched, plan: SelectedCollection) -> Result<Engine, String> {
     std::thread::sleep(Duration::from_millis(1_600));
-    open(launched)
+    open(launched, plan)
 }
 
 #[test]
@@ -225,6 +240,7 @@ fn a_slow_engine_build_does_not_spend_the_stores_bound() {
     let (_dir, path) = directory();
     let signal = Arc::new(Signal::default());
     let started = exact_origin_start::start(
+        CollectionLinks::FLAT,
         envelope(),
         path,
         factory(&Log::default(), Plan::default()),
@@ -284,6 +300,7 @@ fn a_directory_the_system_denies_is_refused_until_access_is_allowed() {
 fn a_relative_path_is_refused_before_any_thread_and_never_retried() {
     let log = Log::default();
     let started = exact_origin_start::start(
+        CollectionLinks::FLAT,
         envelope(),
         PathBuf::from("data/notes"),
         factory(&log, Plan::default()),
@@ -308,11 +325,12 @@ fn refused(
     envelope: &[u8],
     catalog: exact_origin_start::Catalog,
     silent: Duration,
-    open: fn(exact_origin_start::Launched) -> Result<Engine, String>,
+    open: fn(Launched, SelectedCollection) -> Result<Engine, String>,
     plan: Plan,
 ) -> StartRefused {
     let signal = Arc::new(Signal::default());
     let started = exact_origin_start::start(
+        CollectionLinks::FLAT,
         envelope,
         path.to_owned(),
         factory(&Log::default(), plan),
@@ -345,7 +363,7 @@ fn the_store_and_the_host_refuse_a_start_by_name() {
     assert_eq!(none.why, Why::Catalog("no catalog".into()));
     // The engine is refused after the writer launched: its own directory, since the
     // refused start's writer releases its lease after the refusal returns.
-    let engine = |_| Err("no engine".to_string());
+    let engine = |_, _| Err("no engine".to_string());
     let (_launched, launched) = directory();
     let unbuilt = refused(
         &launched,
@@ -392,10 +410,109 @@ fn the_store_and_the_host_refuse_a_start_by_name() {
 }
 
 #[test]
+fn a_flat_start_refuses_projected_links_before_taking_epoch_one() {
+    let (_dir, path) = directory();
+    let signal = Arc::new(Signal::default());
+    let log = Log::default();
+    let wrong = exact_origin_start::start(
+        CollectionLinks::FLAT.with_projected_order(),
+        envelope(),
+        path.clone(),
+        factory(&log, Plan::default()),
+        exact_engine_origin::descriptor,
+        BOUND,
+        waker(&signal),
+        |_, _| -> Result<Engine, String> { panic!("a refused selection reached the opener") },
+    )
+    .err()
+    .expect("refuse before launch");
+    assert_eq!(wrong.why, Why::Links);
+    assert_eq!(wrong.name, "notes");
+    assert!(!path.exists());
+    assert!(log.whats().is_empty());
+    let valid = exact_origin_start::start(
+        CollectionLinks::FLAT,
+        envelope(),
+        path,
+        factory(&Log::default(), Plan::default()),
+        exact_engine_origin::descriptor,
+        BOUND,
+        waker(&signal),
+        |launched, selection| {
+            assert_eq!(launched.epoch, 1);
+            open(launched, selection)
+        },
+    )
+    .unwrap();
+    assert!(matches!(drive(valid, &signal).0, Progress::Ready(_)));
+}
+
+#[test]
+fn a_fresh_partition_refuses_a_catalog_missing_its_collection() {
+    let (_dir, path) = directory();
+    let missing = |_: &CollectionPlan, _: &str| {
+        Ok(exact_collection_api::Descriptor {
+            collections: &[],
+            sources: &[],
+        })
+    };
+    let wrong = refused(&path, envelope(), missing, BOUND, open, Plan::default());
+    assert_eq!(wrong.name, "notes");
+    assert_eq!(wrong.retry(), Retry::Never);
+    assert_eq!(wrong.message(), "the collection `notes` cannot open: supply a valid origin catalog containing the collection");
+    assert!(!path.exists());
+}
+
+#[test]
+fn a_mapped_served_envelope_names_the_collection_when_its_reader_is_unselected() {
+    use exact_plan::collection::Admission;
+
+    const WRONG: CollectionLinks = CollectionLinks::FLAT
+        .with_mapped_fields()
+        .with_projected_order();
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../interim/origin/tests/fixtures/mapped_served.contract");
+    let app = contract::compile_path_collection_mapped(&source).unwrap();
+    let (_dir, path) = directory();
+    let log = Log::default();
+    let start = exact_origin_start::start_reading(
+        |bytes, admission| WRONG.decode(bytes, admission),
+        |_| ProductLinks {
+            collection: WRONG,
+            writer: None,
+        },
+        &app.envelope,
+        path.clone(),
+        factory(&log, Plan::default()),
+        exact_engine_origin::descriptor,
+        BOUND,
+        || {},
+        open,
+    );
+    let refused = start.err().expect("the wrong reader refused the envelope");
+    assert_eq!(refused.why, Why::Links);
+    assert_eq!(refused.name, "items");
+    assert_eq!(
+        refused.message(),
+        "collection \"items\": regenerate its product links from the admitted plan"
+    );
+    assert!(!path.exists());
+    assert!(log.whats().is_empty());
+
+    let read = CollectionLinks::FLAT.with_mapped_fields();
+    assert_eq!(
+        read.decode(&app.envelope, Admission::Open)
+            .unwrap()
+            .declaration()
+            .name,
+        "items"
+    );
+}
+
+#[test]
 fn a_catalog_with_another_order_refuses_the_named_collection() {
-    use exact_engine_origin::CollectionLinks;
     use exact_partition_writer::ProjectedOrigin;
-    use exact_plan::collection::{encode_origin_order, Admission, CollectionPlan};
+    use exact_plan::collection::{encode_origin_order, Admission};
 
     const LINKS: CollectionLinks = CollectionLinks::FLAT.with_projected_order();
     let (_dir, path) = directory();
@@ -407,8 +524,48 @@ fn a_catalog_with_another_order_refuses_the_named_collection() {
     let unlinked = refused(&path, &descending, descriptor, BOUND, open, Plan::default());
     assert_eq!(
         unlinked.message(),
-        "the collection `notes` cannot open: open with the installed origin declaration"
+        "collection \"notes\": regenerate its product links from the admitted plan"
     );
+
+    let flat = CollectionLinks::FLAT;
+    let projected = ProjectedOrigin::LINKS;
+    let cases = [
+        (descending.as_slice(), flat, projected),
+        (envelope(), LINKS, None),
+        (descending.as_slice(), flat, None),
+        (envelope(), LINKS, projected),
+        (descending.as_slice(), LINKS, None),
+        (envelope(), flat, projected),
+    ];
+    for (bytes, links, writer) in cases {
+        let log = Log::default();
+        let signal = Arc::new(Signal::default());
+        let starting = exact_origin_start::start_reading(
+            CollectionPlan::decode,
+            |_| ProductLinks {
+                collection: links,
+                writer,
+            },
+            bytes,
+            path.clone(),
+            factory(&log, Plan::default()),
+            descriptor,
+            BOUND,
+            waker(&signal),
+            |_, _| -> Result<Engine, String> { panic!("a refused selection reached the opener") },
+        );
+        let refusal = starting.err().expect("a mismatched selection was launched");
+        assert_eq!(
+            refusal.message(),
+            "collection \"notes\": regenerate its product links from the admitted plan"
+        );
+        assert_eq!(refusal.retry(), Retry::Never);
+        assert!(
+            log.whats().is_empty(),
+            "a mismatched product touched the store"
+        );
+        assert!(!path.exists());
+    }
     assert!(
         !path.exists(),
         "a missing order entry never takes the lease"
@@ -416,17 +573,19 @@ fn a_catalog_with_another_order_refuses_the_named_collection() {
 
     let open_descending = |log: &Log| {
         let signal = Arc::new(Signal::default());
-        let bytes = descending.clone();
         let start = exact_origin_start::start_reading(
             CollectionPlan::decode,
-            |_| ProjectedOrigin::LINKS,
+            |_| ProductLinks {
+                collection: LINKS,
+                writer: ProjectedOrigin::LINKS,
+            },
             &descending,
             path.clone(),
             factory(log, Plan::default()),
             descriptor,
             BOUND,
             waker(&signal),
-            move |launched| open_envelope(launched, &bytes, LINKS),
+            open,
         )
         .unwrap();
         let Progress::Ready(live) = drive(start, &signal).0 else {
@@ -438,6 +597,7 @@ fn a_catalog_with_another_order_refuses_the_named_collection() {
     open_descending(&Log::default());
     let signal = Arc::new(Signal::default());
     let start = exact_origin_start::start(
+        CollectionLinks::FLAT,
         envelope(),
         path.clone(),
         factory(&Log::default(), Plan::default()),
@@ -481,6 +641,7 @@ fn refused_then_started(joining: bool) -> (bool, Result<(), StartRefused>) {
     };
     let signal = Arc::new(Signal::default());
     let starting = exact_origin_start::start(
+        CollectionLinks::FLAT,
         envelope(),
         path.clone(),
         factory(&log, plan),

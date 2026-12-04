@@ -64,7 +64,9 @@ pub enum EditDelivery {
 pub enum OriginRefusal {
     SourceAssigned,
     IdCollision,
+    InvalidCatalog,
     Descriptor,
+    ProductLinks { name: Box<str> },
     OtherApp { app: Box<str>, name: Box<str> },
     NotOpen,
     Damaged,
@@ -82,7 +84,14 @@ impl fmt::Display for OriginRefusal {
         match self {
             Self::SourceAssigned => f.write_str("remove the source binding from the origin"),
             Self::IdCollision => f.write_str("choose a collection name with a distinct ID"),
+            Self::InvalidCatalog => {
+                f.write_str("supply a valid origin catalog containing the collection")
+            }
             Self::Descriptor => f.write_str("open with the installed origin declaration"),
+            Self::ProductLinks { name } => write!(
+                f,
+                "collection {name:?}: regenerate its product links from the admitted plan"
+            ),
             Self::OtherApp { app, name } => {
                 write!(
                     f,
@@ -188,20 +197,27 @@ pub fn check_catalog<'a>(
     projected: bool,
 ) -> Result<&'a Collection<'a>, OriginRefusal> {
     use OriginRefusal::*;
-    let id = collection_id(app_id, name).map_err(|_| Descriptor)?;
-    let collection = catalog.collection(id).map_err(|_| Descriptor)?;
+    let id = collection_id(app_id, name).map_err(|_| InvalidCatalog)?;
+    let collection = catalog.collection(id).map_err(|_| InvalidCatalog)?;
+    let unselected = || ProductLinks { name: name.into() };
     if catalog.sources.iter().any(|s| s.collections.contains(&id)) {
-        return Err(SourceAssigned);
+        return Err(if projected {
+            unselected()
+        } else {
+            SourceAssigned
+        });
     }
     // The catalog's declarations must be sound. An origin owns its own writes.
     match catalog.validate() {
         Ok(()) | Err(DescriptorError::MissingOwner(_)) => {}
         Err(DescriptorError::DuplicateCollection(_)) => return Err(IdCollision),
-        Err(_) => return Err(Descriptor),
+        Err(_) => return Err(InvalidCatalog),
     }
-    collection.check_origin_order().map_err(|_| Descriptor)?;
+    collection
+        .check_origin_order()
+        .map_err(|_| InvalidCatalog)?;
     if collection.key_ascending() == projected {
-        return Err(Descriptor);
+        return Err(unselected());
     }
     Ok(collection)
 }

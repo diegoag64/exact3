@@ -9,7 +9,7 @@ use exact_collection_door::{
 use exact_engine_api::*;
 use exact_engine_interim::{Links, DEFAULT_VIEWPORT, LISTS_WITHOUT_SEEK};
 use exact_engine_origin::{descriptor, Collecting, CollectionLinks, Origin};
-use exact_plan::collection::{Admission, CollectionPlan};
+use exact_plan::collection::Admission;
 
 const APP: &str = "dev.exact.notebook";
 
@@ -102,7 +102,7 @@ fn drive(
     collection: CollectionLinks,
 ) -> Collecting {
     let mut engine = engine.unwrap();
-    let plan = CollectionPlan::decode(envelope, Admission::Open).unwrap();
+    let plan = collection.decode(envelope, Admission::Open).unwrap();
     let catalog = Box::leak(Box::new(descriptor(&plan, APP).unwrap()));
     let mut port =
         OriginInterim::admit_selected(catalog, APP, "notes", collection.interim_edit()).unwrap();

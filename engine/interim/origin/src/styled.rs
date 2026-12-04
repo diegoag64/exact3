@@ -18,6 +18,23 @@ impl Collecting {
         collection: CollectionLinks,
         origin: Origin,
     ) -> Result<Self, String> {
+        let plan = collection
+            .decode(envelope, Admission::Open)
+            .map_err(|e| e.to_string())?;
+        let selection = collection.select(plan)?;
+        Self::from_styled_selection::<INPUTS>(selection, session, platform, viewport, links, origin)
+    }
+
+    /// Open with a checked durable startup selection and the host's styled measurer.
+    #[inline(always)]
+    pub fn from_styled_selection<const INPUTS: bool>(
+        selection: SelectedCollection,
+        session: u64,
+        platform: Box<dyn StyledPlatform>,
+        viewport: Viewport,
+        links: SelectedLinks<OriginSource>,
+        origin: Origin,
+    ) -> Result<Self, String> {
         let inner = |plan: Plan, opened: &CollectionPlan| {
             // The inner plan's check reads no write argument: the collection plan's reads each.
             links.check(opened)?;
@@ -29,15 +46,7 @@ impl Collecting {
                 links,
             )
         };
-        Self::opened_with(
-            envelope,
-            session,
-            viewport,
-            origin,
-            collection.read_plan,
-            |_| collection,
-            inner,
-        )
+        Self::opened_selected(selection, session, viewport, origin, inner)
     }
 }
 

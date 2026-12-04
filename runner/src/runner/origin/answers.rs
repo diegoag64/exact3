@@ -232,14 +232,18 @@ impl OriginState {
         let keep_tail = rows.len() >= asked && !outside.is_empty();
         let mut base = Shape::projected_base(rows, asked);
         if keep_tail {
+            let shape = self.shape();
             let uncovered = self.admitted.iter().filter(|edit| {
                 !edit.covered && edit.posted.is_none_or(|stamp| head.seq <= stamp.seq)
             });
             for step in uncovered.flat_map(|edit| &edit.steps) {
-                if let Step::Set(key, ..) = step {
-                    self.count(|c| c.diffed += 1);
-                    base.rows.extend(outside.remove(key));
-                }
+                let key = match step {
+                    Step::Add(row) => shape.key_of(row),
+                    Step::Set(key, ..) => key,
+                    Step::Put(_) | Step::Remove(_) => continue,
+                };
+                self.count(|c| c.diffed += 1);
+                base.rows.extend(outside.remove(key));
             }
         }
         base

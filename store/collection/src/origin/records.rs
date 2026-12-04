@@ -288,27 +288,54 @@ pub(super) fn stage_ordered<const PROJECTED: bool, S: Store + ?Sized>(
             }
         }
     }
-    if PROJECTED {
-        let mut keys: Vec<_> = staged
-            .iter()
-            .filter(|entry| entry.prior)
-            .map(|entry| entry.locator.as_slice())
-            .collect();
-        let present = keys.len();
-        for point in points.iter().flatten() {
-            let destination = point.locator.as_slice();
-            if !destination.is_empty() && !keys.contains(&destination) {
-                keys.push(destination);
+    let applied = apply_points::<PROJECTED>(collection, &mut staged, points, next.seq);
+    let mut destinations = if PROJECTED {
+        // A refused edit still has to certify the old locators of the rows it touched.
+        projected_destinations(collection, store, &staged, applied.is_ok())?
+    } else {
+        Vec::new()
+    }
+    .into_iter();
+    applied?;
+    let mut operations = vec![Operation::Put(origin.head_key.clone(), encode_head(next))];
+    for entry in staged {
+        let destination = if PROJECTED {
+            destinations
+                .next()
+                .expect("a destination for each staged row")
+        } else {
+            None
+        };
+        match entry.outcome {
+            Some(Outcome::Put(row)) => {
+                if !PROJECTED {
+                    operations.push(Operation::Put(entry.locator, Vec::new()));
+                } else if let Some(at) = destination {
+                    if entry.prior {
+                        operations.push(Operation::Delete(entry.locator));
+                    }
+                    operations.push(Operation::Put(at, Vec::new()));
+                }
+                operations.push(Operation::Put(entry.key, row));
             }
-        }
-        if !keys.is_empty() {
-            let values = store.get_many(&keys).map_err(store_reason)?;
-            let expected = (0..keys.len()).map(|i| (i < present).then_some(&[][..]));
-            if !values.iter().map(Option::as_deref).eq(expected) {
-                return Err(Damaged);
+            Some(Outcome::Remove) if entry.prior => {
+                operations.push(Operation::Delete(entry.key));
+                operations.push(Operation::Delete(entry.locator));
             }
+            Some(Outcome::Remove) | None => {}
         }
     }
+    Batch::new(operations).map_err(store_reason)
+}
+
+#[inline]
+fn apply_points<const PROJECTED: bool>(
+    collection: &Collection<'_>,
+    staged: &mut [Staged],
+    points: Vec<Result<Point, Invalid>>,
+    stamp: u64,
+) -> Result<(), OriginRefusal> {
+    use OriginRefusal::*;
     for (index, point) in points.into_iter().enumerate() {
         let point = point.map_err(|reason| InvalidWrite { index, reason })?;
         let entry = staged
@@ -333,7 +360,7 @@ pub(super) fn stage_ordered<const PROJECTED: bool, S: Store + ?Sized>(
                     Some(Outcome::Put(row)) => PrimaryRecord::decode(row, None).map_err(invalid)?,
                     _ => entry.kept.take().ok_or(Damaged)?,
                 };
-                record.stamp = next.seq;
+                record.stamp = stamp;
                 let fields = fields.into_vec();
                 collection
                     .merge(&mut record.body, fields)
@@ -348,32 +375,44 @@ pub(super) fn stage_ordered<const PROJECTED: bool, S: Store + ?Sized>(
             Change::Remove => Outcome::Remove,
         });
     }
-    let mut operations = vec![Operation::Put(origin.head_key.clone(), encode_head(next))];
-    for entry in staged {
-        match entry.outcome {
-            Some(Outcome::Put(row)) => {
-                if !PROJECTED {
-                    operations.push(Operation::Put(entry.locator, Vec::new()));
-                } else {
-                    let record = PrimaryRecord::decode(&row, None).map_err(|_| Damaged)?;
-                    let at = locator(collection, &record.position).map_err(|_| Damaged)?;
-                    if !entry.prior || at != entry.locator {
-                        if entry.prior {
-                            operations.push(Operation::Delete(entry.locator));
-                        }
-                        operations.push(Operation::Put(at, Vec::new()));
-                    }
-                }
-                operations.push(Operation::Put(entry.key, row));
-            }
-            Some(Outcome::Remove) if entry.prior => {
-                operations.push(Operation::Delete(entry.key));
-                operations.push(Operation::Delete(entry.locator));
-            }
-            Some(Outcome::Remove) | None => {}
+    Ok(())
+}
+
+fn projected_destinations(
+    collection: &Collection<'_>,
+    store: &(impl Store + ?Sized),
+    staged: &[Staged],
+    applied: bool,
+) -> Result<Vec<Option<Vec<u8>>>, OriginRefusal> {
+    use OriginRefusal::Damaged;
+    let destinations = applied
+        .then_some(staged)
+        .unwrap_or_default()
+        .iter()
+        .map(|entry| {
+            let Some(Outcome::Put(row)) = &entry.outcome else {
+                return Ok(None);
+            };
+            let record = PrimaryRecord::decode(row, None).map_err(|_| Damaged)?;
+            let at = locator(collection, &record.position).map_err(|_| Damaged)?;
+            Ok((!entry.prior || at != entry.locator).then_some(at))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut keys: Vec<_> = staged
+        .iter()
+        .filter(|entry| entry.prior)
+        .map(|entry| entry.locator.as_slice())
+        .collect();
+    let present = keys.len();
+    keys.extend(destinations.iter().filter_map(Option::as_deref));
+    if !keys.is_empty() {
+        let values = store.get_many(&keys).map_err(store_reason)?;
+        let expected = (0..keys.len()).map(|i| (i < present).then_some(&[][..]));
+        if !values.iter().map(Option::as_deref).eq(expected) {
+            return Err(Damaged);
         }
     }
-    Batch::new(operations).map_err(store_reason)
+    Ok(destinations)
 }
 
 pub(crate) fn check_primary(row: &PrimaryRecord, seq: u64) -> Result<(), OriginRefusal> {

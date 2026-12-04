@@ -15,7 +15,9 @@ use exact_apple_session::links::Registry;
 use exact_collection_door::{CollectionReply, CollectionWork, Collections};
 use exact_engine_api::{StyledPlatform, Verdict, Viewport};
 use exact_engine_interim::SelectedLinks;
-use exact_engine_origin::{descriptor, Collecting, CollectionCapability, Origin, OriginSource};
+use exact_engine_origin::{
+    descriptor, Collecting, CollectionCapability, CollectionLinks, Origin, OriginSource,
+};
 use exact_origin_start::{Collection, Launched, StartRefused, Starting, Why};
 use exact_plan::collection::{Admission, CollectionPlan};
 use exact_runner::runner::Draws;
@@ -114,18 +116,46 @@ pub fn exact_apple_origin_start(
     wake: Box<dyn Fn() + Send + Sync>,
     #[cfg(feature = "startup-probe")] probe: std::sync::Arc<probe::Probe>,
 ) -> Result<Starting<OriginEngine>, StartRefused> {
+    start_with_registry(
+        envelope,
+        path,
+        session,
+        platform,
+        viewport,
+        silent,
+        wake,
+        // The generated registry transfers its product's typed links to this owner.
+        || unsafe { OriginRegistry::take(exact_apple_origin_product_links()) },
+        #[cfg(feature = "startup-probe")]
+        probe,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn start_with_registry(
+    envelope: Vec<u8>,
+    path: PathBuf,
+    session: u64,
+    platform: Box<dyn StyledPlatform>,
+    viewport: Viewport,
+    silent: Duration,
+    wake: Box<dyn Fn() + Send + Sync>,
+    registry: impl FnOnce() -> OriginRegistry,
+    #[cfg(feature = "startup-probe")] probe: std::sync::Arc<probe::Probe>,
+) -> Result<Starting<OriginEngine>, StartRefused> {
     #[cfg(feature = "startup-probe")]
     probe.begin();
-    let plan =
-        CollectionPlan::decode(&envelope, Admission::Open).map_err(|error| StartRefused {
-            name: String::new(),
-            path: path.clone(),
-            why: Why::Envelope(error.to_string()),
-        })?;
+    let plan = CollectionPlan::decode_flat(&envelope, Admission::Open)
+        .map_err(|error| StartRefused::envelope(&path, error))?;
+    let links = registry().selected();
+    links.check(&plan).map_err(|reason| StartRefused {
+        name: plan.declaration().name.clone(),
+        path: path.clone(),
+        why: Why::Engine(reason),
+    })?;
     let partition = collection_partition(&plan.plan().app_id, &plan.declaration().name);
-    let envelope = std::rc::Rc::new(envelope);
-    let delivered = envelope.clone();
     exact_origin_start::start(
+        CollectionLinks::FLAT,
         &envelope,
         path,
         move || {
@@ -137,18 +167,15 @@ pub fn exact_apple_origin_start(
         descriptor,
         silent,
         wake,
-        move |launched| {
-            // The generated registry transfers its product's typed links to this owner.
-            let links =
-                unsafe { OriginRegistry::take(exact_apple_origin_product_links()) }.selected();
-            open_styled(&delivered, session, platform, viewport, links, launched)
+        move |launched, selection| {
+            open_styled(selection, session, platform, viewport, links, launched)
         },
     )
 }
 
 #[inline(never)]
 fn open_styled(
-    envelope: &[u8],
+    selection: exact_engine_origin::SelectedCollection,
     session: u64,
     platform: Box<dyn StyledPlatform>,
     viewport: Viewport,
@@ -167,13 +194,8 @@ fn open_styled(
             key
         })),
     };
-    // The origin registry selects no served collection form: a product declaring one is
-    // refused at open by name.
-    let collection = exact_engine_origin::CollectionLinks::FLAT;
-    Collecting::from_styled_selected::<true>(
-        envelope, session, platform, viewport, links, collection, origin,
-    )
-    .map(OriginEngine)
+    Collecting::from_styled_selection::<true>(selection, session, platform, viewport, links, origin)
+        .map(OriginEngine)
 }
 
 #[cfg_attr(target_vendor = "apple", link(name = "Security", kind = "framework"))]
@@ -181,3 +203,6 @@ extern "C" {
     static kSecRandomDefault: *const c_void;
     fn SecRandomCopyBytes(random: *const c_void, count: usize, bytes: *mut u8) -> i32;
 }
+
+#[cfg(test)]
+mod startup_tests;

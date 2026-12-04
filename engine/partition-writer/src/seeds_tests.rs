@@ -363,7 +363,7 @@ fn refused_partition(early: bool) -> Check {
         _ => None,
     };
     drop(worker);
-    let descriptor = Refused::Partition(exact_collection_door::OriginRefusal::Descriptor);
+    let descriptor = Refused::Partition(exact_collection_door::OriginRefusal::InvalidCatalog);
     ensure(refused == Some(descriptor), "the catalog was not refused")?;
     let Counts { opens, nexts, .. } = dir.counts();
     ensure(

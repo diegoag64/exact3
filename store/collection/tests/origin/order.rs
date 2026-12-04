@@ -2,6 +2,7 @@ use super::{probe::*, *};
 use crate::counted::{Counted, Counts};
 use exact_collection::ProjectedOrigin;
 use exact_collection_api::origin::EditLink;
+use exact_store_api::{Batch, Durability, Operation};
 use std::time::Instant;
 
 const FIELDS: &[Field] = &[
@@ -70,6 +71,111 @@ fn visible(window: &OriginWindow) -> Vec<Row> {
     window.rows.iter().map(|row| row.row.clone()).collect()
 }
 
+fn edited_order(
+    damage: Operation,
+    check: impl FnOnce(&mut Engine<'_, Probe<Memory>>, OriginHead, Vec<(Vec<u8>, Vec<u8>)>),
+) {
+    let collection = ordered(&[Projection {
+        field: 9,
+        descending: true,
+    }]);
+    let catalog = Descriptor {
+        sources: &[],
+        collections: std::slice::from_ref(&collection),
+    };
+    let dirs = Directories::default();
+    let mut port =
+        Engine::new_origin_selected(&catalog, store(&dirs), APP, NAME, ProjectedOrigin::LINKS)
+            .unwrap();
+    let zero = OriginPort::open(&mut port, APP, NAME).unwrap();
+    let head = committed(port.edit(input(1, zero, vec![Write::Put(note(0, 10))])));
+    let mut raw = port.into_store();
+    raw.commit(&Batch::new([damage]).unwrap(), Durability::Strict)
+        .unwrap();
+    let before = snapshot(&raw);
+    let mut port = Engine::new_origin_selected(
+        &catalog,
+        Probe::new(raw, Seed::None),
+        APP,
+        NAME,
+        ProjectedOrigin::LINKS,
+    )
+    .unwrap();
+    assert_eq!(OriginPort::open(&mut port, APP, NAME), Ok(head));
+    check(&mut port, head, before);
+}
+
+fn note_locator(rank: usize) -> Vec<u8> {
+    let collection = ordered(&[Projection {
+        field: 9,
+        descending: true,
+    }]);
+    let at = collection.position(&note(0, rank)).unwrap();
+    exact_collection::storage::order_key(&collection, &at, 0).unwrap()
+}
+
+#[test]
+fn an_occupied_superseded_locator_is_outside_the_edit() {
+    let locator = note_locator(30);
+    for (last, expected) in [
+        (
+            Write::Set {
+                key: key("00000"),
+                fields: vec![(9, Value::Number(20.0))],
+            },
+            Some(note(0, 20)),
+        ),
+        (Write::Remove(key("00000")), None),
+    ] {
+        edited_order(Operation::Put(locator.clone(), vec![1]), |port, head, _| {
+            let next = committed(port.edit(input(2, head, vec![Write::Put(note(0, 30)), last])));
+            assert_eq!(next.seq, head.seq + 1);
+            assert_eq!(port.store().get(&note_locator(10)), Ok(None));
+            assert_eq!(
+                port.store().get(&note_locator(20)),
+                Ok(expected.as_ref().map(|_| Vec::new()))
+            );
+            assert_eq!(port.store().get(&locator), Ok(Some(vec![1])));
+            // Read only the committed row, before the stray locator in descending order.
+            let from = Cut::Before(
+                ordered(&[Projection {
+                    field: 9,
+                    descending: true,
+                }])
+                .position(&note(0, 20))
+                .unwrap(),
+            );
+            assert_eq!(
+                visible(&port.read(&from, false, 1).unwrap()),
+                expected.into_iter().collect::<Vec<_>>()
+            );
+        });
+    }
+}
+
+#[test]
+fn a_duplicate_add_checks_the_stored_locator_and_blocks_later_writes() {
+    edited_order(Operation::Delete(note_locator(10)), |port, head, before| {
+        let duplicate = input(2, head, vec![Write::Add(note(0, 30))]);
+        assert_eq!(
+            port.edit(duplicate.clone()),
+            refused(duplicate.op, OriginRefusal::Damaged)
+        );
+        let next = input(3, head, vec![Write::Put(note(1, 20))]);
+        assert_eq!(
+            port.edit(next.clone()),
+            refused(next.op, OriginRefusal::Damaged)
+        );
+        assert_eq!(snapshot(port.store()), before);
+        assert!(!port
+            .store()
+            .calls
+            .borrow()
+            .iter()
+            .any(|call| matches!(call, Call::Commit(..))));
+    });
+}
+
 fn moved(
     port: &mut impl OriginPort,
     head: OriginHead,
@@ -104,6 +210,44 @@ fn moved(
 }
 
 #[test]
+fn an_occupied_destination_refuses_a_projected_set_and_put_before_commit() {
+    for damage in [Vec::new(), vec![1]] {
+        let destination = note(0, 20);
+        let locator = note_locator(20);
+        for writes in [
+            vec![Write::Put(destination.clone())],
+            vec![Write::Set {
+                key: key("00000"),
+                fields: vec![(9, Value::Number(20.0))],
+            }],
+            vec![
+                Write::Put(note(0, 30)),
+                Write::Set {
+                    key: key("00000"),
+                    fields: vec![(9, Value::Number(20.0))],
+                },
+            ],
+        ] {
+            edited_order(
+                Operation::Put(locator.clone(), damage.clone()),
+                |port, head, before| {
+                    let edit = input(2, head, writes);
+                    let refusal = refused(edit.op, OriginRefusal::Damaged);
+                    assert_eq!(port.edit(edit), refusal);
+                    assert_eq!(snapshot(port.store()), before);
+                    assert!(!port
+                        .store()
+                        .calls
+                        .borrow()
+                        .iter()
+                        .any(|call| matches!(call, Call::Commit(..))));
+                },
+            );
+        }
+    }
+}
+
+#[test]
 fn a_projected_store_requires_selected_links_before_open() {
     let dirs = Directories::default();
     let collections = [ordered(&[Projection {
@@ -117,7 +261,7 @@ fn a_projected_store_requires_selected_links_before_open() {
     assert!(
         matches!(
             Engine::new_origin(&catalog, store(&dirs), APP, NAME),
-            Err(OriginRefusal::Descriptor)
+            Err(OriginRefusal::ProductLinks { name }) if &*name == NAME
         ),
         "flat store links admitted a projected origin"
     );
@@ -242,8 +386,14 @@ fn ordered_first_window_cost_is_independent_of_size_and_direction() {
             check_window_work(reads, 20).unwrap();
             println!("{size} rows, descending={descending}, {elapsed:?}: {reads:?}");
             let start = Instant::now();
-            let next =
-                committed(port.edit(input(head.seq + 1, head, vec![Write::Put(note(0, size))])));
+            let next = committed(port.edit(input(
+                head.seq + 1,
+                head,
+                vec![Write::Set {
+                    key: key("00000"),
+                    fields: vec![(9, Value::Number(size as f64))],
+                }],
+            )));
             let elapsed = start.elapsed();
             let edit = port.store().take();
             assert_eq!(next.seq, head.seq + 1);

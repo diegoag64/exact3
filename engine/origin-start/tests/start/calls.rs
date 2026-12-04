@@ -110,7 +110,10 @@ fn the_sessions(path: &Path, factory: impl FnOnce() -> Recorded + Send + 'static
     let Report::Launched(Ok(epoch)) = reported() else {
         panic!("the launch");
     };
-    let mut engine = open(Launched { app_id, epoch }).unwrap();
+    let selection = exact_engine_origin::CollectionLinks::FLAT
+        .select(plan)
+        .unwrap();
+    let mut engine = open(Launched { app_id, epoch }, selection).unwrap();
     let opening = engine.opening().unwrap();
     worker.post(Posted::Origin(opening)).unwrap();
     let Report::Answered(Answer::Origin {

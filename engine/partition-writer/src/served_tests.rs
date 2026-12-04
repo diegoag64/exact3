@@ -43,6 +43,40 @@ component Products
             text item.title
 "#;
 
+#[test]
+fn a_served_partition_refuses_surplus_origin_links_before_taking_the_lease() {
+    let bytes = envelope(PRODUCTS);
+    let plan = CollectionPlan::decode(&bytes, Admission::Open).unwrap();
+    let schema = descriptor(&plan, APP_ID).unwrap();
+    let dir = Dir::<Lite>::default();
+    let partition = Partition {
+        origin_links: ProjectedOrigin::LINKS,
+        schema: &schema,
+        app_id: APP_ID,
+        name: "items",
+    };
+    let before = dir.counts();
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("data");
+    let refused = Writer::<_, ()>::launch(dir.clone(), &path, partition)
+        .err()
+        .expect("surplus origin links must refuse a served partition");
+    assert_eq!(
+        refused.to_string(),
+        "collection \"items\": regenerate its product links from the admitted plan"
+    );
+    assert_eq!(dir.counts(), before, "the refused launch touched the store");
+    assert!(!path.exists());
+
+    let flat = Partition {
+        origin_links: None,
+        ..partition
+    };
+    let writer = Writer::<_, ()>::launch(dir.clone(), &path, flat).unwrap();
+    assert_eq!(writer.epoch(), 1);
+    assert_eq!(dir.counts().nexts, before.nexts + 1);
+}
+
 /// How the door between the engine and the writer behaves.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Door {

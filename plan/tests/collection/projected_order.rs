@@ -1,6 +1,33 @@
 use super::*;
 
 #[test]
+fn the_flat_reader_refuses_a_projected_order_as_soon_as_it_has_the_name() {
+    let (plan, mut decl) = notes(false);
+    decl.order = exact_plan::collection::encode_origin_order(decl.key, decl.key, true);
+    let mut bytes = CollectionPlan::encode(&plan, &[decl]).unwrap();
+    let mut declaration = Reader::new(&bytes[16..]);
+    assert_eq!(declaration.u8().unwrap(), 1);
+    assert_eq!(declaration.str().unwrap(), "notes");
+    let named_bytes = bytes.len() - 16 - declaration.remaining();
+    bytes.truncate(16 + named_bytes);
+    bytes[12..16].copy_from_slice(&(named_bytes as u32).to_le_bytes());
+
+    assert_eq!(
+        CollectionPlan::decode_flat(&bytes, Admission::Open)
+            .unwrap_err()
+            .to_string(),
+        "collection \"notes\": regenerate its product links from the admitted plan"
+    );
+    assert!(matches!(
+        CollectionPlan::decode_extended(&bytes, Admission::Open),
+        Err(Error::Collection {
+            reason: Refusal::Declaration(_),
+            ..
+        })
+    ));
+}
+
+#[test]
 fn a_projected_origin_has_its_own_digest_and_admits_only_required_orderable_fields() {
     let (plan, mut decl) = notes(false);
     let title = decl.key.0 + 1;

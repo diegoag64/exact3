@@ -1,6 +1,15 @@
 use super::super::{Head, OriginState};
 use super::*;
 
+#[test]
+fn a_default_order_run_fits_its_rows_and_frontier() {
+    use std::mem::size_of;
+    let flat = size_of::<(Vec<Value>, Option<String>)>();
+    let run = size_of::<Run>();
+    println!("default run: {run} bytes, rows and key frontier: {flat} bytes");
+    assert!(run <= flat);
+}
+
 fn row(key: &str, title: &str) -> Value {
     Value::record(vec![Value::str(key), Value::str(title)])
 }
@@ -92,7 +101,7 @@ fn a_row_moved_past_the_projected_cutoff_can_move_back_in_the_same_edit() {
 }
 
 #[test]
-fn projected_points_shift_at_most_one_full_window_with_retained_overflow() {
+fn projected_points_shift_at_most_one_full_window_plus_a_promotion() {
     let s = Shape {
         projected: Some((
             Order {
@@ -103,17 +112,49 @@ fn projected_points_shift_at_most_one_full_window_with_retained_overflow() {
         )),
         ..shape(MAX_WINDOW)
     };
-    let item = |n: usize| row(&format!("{n:04}"), &format!("{n:04}"));
-    let assert_shifts = |moved: Moved| assert!(moved.shifts <= 256, "{moved:?}");
-    for overflow in [16, 128] {
+    let item = |n: usize| {
+        let rank = format!("{n:04}");
+        Value::record(vec![
+            Value::str(&rank),
+            Value::str(&rank),
+            Value::str("title"),
+        ])
+    };
+    let assert_shifts = |moved: Moved| assert!(moved.shifts <= MAX_WINDOW + 1, "{moved:?}");
+    let indices = |run: &Run| -> std::collections::BTreeMap<String, usize> {
+        run.rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| (s.key_of(row).to_owned(), index))
+            .collect()
+    };
+    let shifted = |before: &std::collections::BTreeMap<String, usize>, after: &Run| {
+        after
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(index, row)| {
+                before
+                    .get(s.key_of(row))
+                    .is_some_and(|prior| prior != index)
+            })
+            .count()
+    };
+    for overflow in [16, 144] {
         let mut run = Shape::projected_base(Vec::new(), MAX_WINDOW);
         for n in 1..=MAX_WINDOW + overflow {
             assert_shifts(s.apply(&mut run, &[Step::Put(item(n))]));
         }
+        let before_insert = indices(&run);
         let then = std::time::Instant::now();
         let insert = s.apply(&mut run, &[Step::Put(item(0))]);
+        let insert_elapsed = then.elapsed();
+        assert_eq!(insert.shifts, shifted(&before_insert, &run));
         assert_shifts(s.apply(&mut run, &[Step::Put(item(MAX_WINDOW + overflow + 1))]));
+        let before_remove = indices(&run);
+        let then = std::time::Instant::now();
         let remove = s.apply(&mut run, &[Step::Remove("0000".into())]);
+        let remove_elapsed = then.elapsed();
         assert_shifts(insert);
         assert_shifts(remove);
         assert_eq!(
@@ -121,15 +162,41 @@ fn projected_points_shift_at_most_one_full_window_with_retained_overflow() {
             (1..=MAX_WINDOW).map(item).collect::<Vec<_>>()
         );
         println!(
-            "{overflow} retained beyond the prefix: {} entering shifts, {} leaving shifts, {:?}",
+            "{overflow} retained beyond the prefix: {} entering shifts in {insert_elapsed:?}, {} leaving shifts in {remove_elapsed:?}",
             insert.shifts,
             remove.shifts,
+        );
+        assert_eq!(
+            insert.shifts, MAX_WINDOW,
+            "the entering move must be counted"
+        );
+        assert_eq!(
+            remove.shifts,
+            shifted(&before_remove, &run),
+            "the leaving move counts each surviving key whose index changed"
+        );
+        assert_eq!(remove.shifts, MAX_WINDOW + 1);
+
+        let mut expected = run.shown(MAX_WINDOW).to_vec();
+        expected[0] = Value::record(vec![
+            Value::str("0001"),
+            Value::str("0001"),
+            Value::str("renamed"),
+        ]);
+        let edit = Step::Set(
+            "0001".into(),
+            vec![(2, Value::str("renamed"))],
+            Made::default(),
+        );
+        let then = std::time::Instant::now();
+        let renamed = s.apply(&mut run, &[edit]);
+        println!(
+            "{overflow} retained beyond the prefix: {} title shifts, {:?}",
+            renamed.shifts,
             then.elapsed()
         );
-        if cfg!(debug_assertions) {
-            assert_eq!(insert.shifts, MAX_WINDOW);
-            assert_eq!(remove.shifts, MAX_WINDOW);
-        }
+        assert_eq!(renamed.shifts, 0, "a title edit keeps its place");
+        assert_eq!(run.shown(MAX_WINDOW), expected);
     }
 }
 
@@ -152,7 +219,7 @@ fn a_full_run_presents_its_first_rows_and_hides_adds_past_the_base() {
     let s = shape(3);
     let mut run = base(3, &["b", "d", "f"]);
     assert_eq!(
-        run.end.as_deref(),
+        run.end(),
         Some("f"),
         "a read that filled its limit may have rows past it"
     );
@@ -186,7 +253,7 @@ fn a_full_run_presents_its_first_rows_and_hides_adds_past_the_base() {
     );
     // A run that held the whole collection shows an add past its last row.
     let mut whole = base(3, &["b"]);
-    assert_eq!(whole.end, None);
+    assert_eq!(whole.end(), None);
     s.apply(&mut whole, &[Step::Add(row("z", "end"))]);
     assert_eq!(listed(&whole), pairs(&[("b", "base b"), ("z", "end")]));
 }

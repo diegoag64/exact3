@@ -182,8 +182,16 @@ fn origin_openers_require_a_nonnullable_string_or_number_projection() {
         if admits {
             assert!(durable.is_ok() && interim.is_ok());
         } else {
-            assert_eq!(durable.err(), Some(OriginRefusal::Descriptor), "{scalar:?}");
-            assert_eq!(interim.err(), Some(OriginRefusal::Descriptor), "{scalar:?}");
+            assert_eq!(
+                durable.err(),
+                Some(OriginRefusal::InvalidCatalog),
+                "{scalar:?}"
+            );
+            assert_eq!(
+                interim.err(),
+                Some(OriginRefusal::InvalidCatalog),
+                "{scalar:?}"
+            );
         }
     }
 }

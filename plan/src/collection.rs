@@ -264,8 +264,11 @@ pub enum Error {
         /// The invalid field or unavailable operation.
         reason: Refusal,
     },
-    /// A served form read by [`CollectionPlan::decode`], whose links select none.
-    Unselected,
+    /// The product did not select the reader for this collection's declaration.
+    ProductLinks {
+        /// The name read before the refusal.
+        name: String,
+    },
 }
 
 impl From<PlanError> for Error {
@@ -278,10 +281,10 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (name, reason) = match self {
             Self::Format(error) => return error.fmt(f),
-            Self::Unselected => {
-                return f.write_str(
-                    "the collection declares a served form these collection links do not \
-                     select: regenerate its product links from the admitted plan",
+            Self::ProductLinks { name } => {
+                return write!(
+                    f,
+                    "collection {name:?}: regenerate its product links from the admitted plan"
                 )
             }
             Self::Collection { name, reason } => (name, reason),
@@ -372,6 +375,15 @@ pub struct CollectionPlan {
     declaration: Declaration,
 }
 
+/// Product entries checked against a collection plan before its writer opens.
+pub trait SelectCollection {
+    /// What the engine opens with, carrying the plan used to build the catalog.
+    type Checked: std::borrow::Borrow<CollectionPlan>;
+
+    /// Check the product's entries against the plan, retaining the checked selection.
+    fn select(self, plan: CollectionPlan) -> Result<Self::Checked, String>;
+}
+
 impl CollectionPlan {
     /// Validate and encode a plan, retaining the normalized plan and declaration.
     #[inline]
@@ -395,7 +407,7 @@ impl CollectionPlan {
         if declarations.len() != 1 {
             return Err(named(&first.name, Refusal::Count));
         }
-        first.validate()?;
+        first.validate::<true>()?;
         if !plan.snapshot_entry.is_empty() {
             return Err(PlanError::WrongEntry.into());
         }
@@ -407,7 +419,7 @@ impl CollectionPlan {
             .into());
         }
         let mut body = plan.encode();
-        let at = Body::read(&body)?.check::<true>(first, RegionKind::Each as u8)?;
+        let at = Body::read(&body)?.check::<true, true>(first, RegionKind::Each as u8)?;
         plan.validate()?;
         first.check_decoded::<true>(plan, sets)?;
         body[at] = COLLECTION_EACH;
@@ -440,21 +452,31 @@ impl CollectionPlan {
         Ok(envelope.into_vec())
     }
 
-    /// Read an origin or flat served envelope: the declaration before admitting or decoding
+    /// Read an origin (including projected order) or flat served envelope: the declaration before admitting or decoding
     /// the body. An envelope that declares a served form (a mapped field, a two-field key or
     /// `order served`) is refused by name: [`CollectionPlan::decode_extended`] reads it, and
     /// a product links that reader only through the collection links its build emitted.
     #[inline]
     pub fn decode(bytes: &[u8], admission: Admission) -> Result<Self, Error> {
-        Self::decode_with::<false>(bytes, admission, set_check())
+        Self::decode_with::<false, true>(bytes, admission, set_check())
     }
 
     /// [`CollectionPlan::decode`] of any envelope, a served form's included.
     pub fn decode_extended(bytes: &[u8], admission: Admission) -> Result<Self, Error> {
-        Self::decode_with::<true>(bytes, admission, set_check())
+        Self::decode_with::<true, true>(bytes, admission, set_check())
     }
 
-    fn decode_with<const EXTENDED: bool>(
+    /// Read an ascending-key origin or flat served envelope.
+    pub fn decode_flat(bytes: &[u8], admission: Admission) -> Result<Self, Error> {
+        Self::decode_with::<false, false>(bytes, admission, set_check())
+    }
+
+    /// Read any served form without selecting projected origin order.
+    pub fn decode_served_extended(bytes: &[u8], admission: Admission) -> Result<Self, Error> {
+        Self::decode_with::<true, false>(bytes, admission, set_check())
+    }
+
+    fn decode_with<const EXTENDED: bool, const PROJECTED: bool>(
         bytes: &[u8],
         admission: Admission,
         sets: SetCheck,
@@ -464,9 +486,6 @@ impl CollectionPlan {
             return Err(PlanError::BadMagic.into());
         }
         let digest = reader.u64()?;
-        if !EXTENDED && digest == SERVED_EXTENDED_DIGEST {
-            return Err(Error::Unselected);
-        }
         if !matches!(
             digest,
             DIGEST | ORIGIN_ORDER_DIGEST | SERVED_DIGEST | SERVED_EXTENDED_DIGEST
@@ -478,7 +497,8 @@ impl CollectionPlan {
             .into());
         }
         let len = reader.u32()? as usize;
-        let declaration = Declaration::read_block::<EXTENDED>(reader.bytes(len)?, digest)?;
+        let declaration =
+            Declaration::read_block::<EXTENDED, PROJECTED>(reader.bytes(len)?, digest)?;
         match admission {
             Admission::Open => {}
             Admission::NoPort => return Err(named(&declaration.name, Refusal::NoPort)),
@@ -489,7 +509,7 @@ impl CollectionPlan {
         if !reader.is_empty() {
             return Err(PlanError::TrailingBytes(reader.remaining()).into());
         }
-        let at = Body::read(body)?.check::<EXTENDED>(&declaration, COLLECTION_EACH)?;
+        let at = Body::read(body)?.check::<EXTENDED, PROJECTED>(&declaration, COLLECTION_EACH)?;
         let mut ordinary = body.to_vec();
         ordinary[at] = RegionKind::Each as u8;
         // A collection body is lowered with components inline: no component reader.
@@ -587,13 +607,21 @@ impl Declaration {
         self.order == [SERVED_ORDER]
     }
 
-    fn read_block<const EXTENDED: bool>(bytes: &[u8], digest: u64) -> Result<Self, Error> {
+    fn read_block<const EXTENDED: bool, const PROJECTED: bool>(
+        bytes: &[u8],
+        digest: u64,
+    ) -> Result<Self, Error> {
         let mut reader = Reader::new(bytes);
         let count = reader.u8()?;
         if count == 0 {
             return Err(PlanError::BadCount(0).into());
         }
         let name = reader.str()?;
+        if (!PROJECTED && digest == ORIGIN_ORDER_DIGEST)
+            || (!EXTENDED && digest == SERVED_EXTENDED_DIGEST)
+        {
+            return Err(Error::ProductLinks { name: name.into() });
+        }
         if count != 1 {
             return Err(named(name, Refusal::Count));
         }
@@ -614,7 +642,7 @@ impl Declaration {
                 Refusal::Declaration(PlanError::TrailingBytes(reader.remaining())),
             ));
         }
-        declaration.validate()?;
+        declaration.validate::<PROJECTED>()?;
         if matches!(digest, DIGEST | ORIGIN_ORDER_DIGEST)
             && (digest == ORIGIN_ORDER_DIGEST) != (declaration.order != [KEY_ASCENDING])
         {
@@ -623,7 +651,7 @@ impl Declaration {
         Ok(declaration)
     }
 
-    fn validate(&self) -> Result<(), Error> {
+    fn validate<const PROJECTED: bool>(&self) -> Result<(), Error> {
         let bad = |reason| named(&self.name, reason);
         if self.name.is_empty() || self.name.len() > MAX_COUNT {
             return Err(bad(Refusal::Name));
@@ -643,7 +671,7 @@ impl Declaration {
         }
         if self.order != [KEY_ASCENDING]
             && !(self.authority == SERVED && self.is_in_served_order())
-            && self.projected_order().is_none()
+            && (!PROJECTED || self.projected_order().is_none())
         {
             return Err(bad(Refusal::Order));
         }
@@ -1172,7 +1200,7 @@ impl<'a> Body<'a> {
             .then(|| &self.tables[table][index * width..][..width])
     }
 
-    fn check<const EXTENDED: bool>(
+    fn check<const EXTENDED: bool, const PROJECTED: bool>(
         &self,
         decl: &Declaration,
         expected_kind: u8,
@@ -1208,7 +1236,7 @@ impl<'a> Body<'a> {
         {
             return Err(bad(Refusal::Key));
         }
-        if let Some((field, _)) = decl.projected_order() {
+        if let Some((field, _)) = PROJECTED.then(|| decl.projected_order()).flatten() {
             let ty = self
                 .row(FIELDS, field.0)
                 .and_then(|row| self.row(TYPES, word(row, FIELDS_TY)));

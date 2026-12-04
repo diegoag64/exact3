@@ -9,7 +9,7 @@ fn main() {
     run(
         engine,
         &envelope,
-        CollectionPlan::decode,
+        CollectionPlan::decode_flat,
         BODY,
         1,
         &[("row-1", "first"), ("row-2", "second")],

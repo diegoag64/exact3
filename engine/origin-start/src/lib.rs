@@ -28,12 +28,14 @@ use exact_engine_api::Verdict;
 use exact_partition_writer::{
     Answer, NotPosted, OriginLinks, Posted, Refused, Report, Start, Worker,
 };
-use exact_plan::collection::{Admission, CollectionPlan};
+use exact_plan::collection::{
+    Admission, CollectionPlan, Declaration, SelectCollection, KEY_ASCENDING, ORIGIN,
+};
 use exact_store_api::{Epoch, StoreDirectory};
-use std::fmt::Debug;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+use std::{borrow::Borrow, fmt::Debug};
 
 mod refused;
 pub use refused::{Retry, StartRefused, Why};
@@ -74,6 +76,14 @@ pub trait Door<C> {
 /// The partition's catalog for a plan under an app's id: the origin engine's
 /// `descriptor`, which every host passes.
 pub type Catalog = fn(&CollectionPlan, &str) -> Result<Descriptor<'static>, String>;
+
+/// The collection and writer entries selected by one product.
+pub struct ProductLinks<S> {
+    /// Entries the plan's engine opens with.
+    pub collection: S,
+    /// Entries the writer keeps through reopen.
+    pub writer: OriginLinks,
+}
 
 /// What the host's engine is opened with once the writer has launched.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,48 +156,63 @@ impl<C: Send + 'static> Drop for Writer<C> {
 /// or while a dropped start's writer still closes it, is refused busy ([`Retry::Later`]).
 /// A host retries such a start on its next wake, or after a short time.
 ///
-/// The envelope is read as [`CollectionPlan::decode`] reads it: an origin's or a flat served
-/// collection's. [`start_reading`] reads it with another reader.
-pub fn start<D, F, E>(
+/// The envelope is read as [`CollectionPlan::decode_flat`] reads it: a default origin's or a flat served
+/// collection's. `collection` is checked before launch and the opener receives its checked
+/// selection. [`start_reading`] reads the envelope with another reader.
+#[allow(clippy::too_many_arguments)]
+pub fn start<D, F, E, S: SelectCollection>(
+    collection: S,
     envelope: &[u8],
     path: PathBuf,
     directory: F,
     catalog: Catalog,
     silent: Duration,
     wake: impl Fn() + Send + Sync + 'static,
-    open: impl FnOnce(Launched) -> Result<E, String> + 'static,
+    open: impl FnOnce(Launched, S::Checked) -> Result<E, String> + 'static,
 ) -> Result<Starting<E>, StartRefused>
 where
     D: StoreDirectory,
     F: FnOnce() -> D + Send + 'static,
     E: Collection,
+    S::Checked: 'static,
 {
-    let read = CollectionPlan::decode;
-    let links: fn(&CollectionPlan) -> OriginLinks = |_| None;
     start_reading(
-        read, links, envelope, path, directory, catalog, silent, wake, open,
+        CollectionPlan::decode_flat,
+        |_| ProductLinks {
+            collection,
+            writer: None,
+        },
+        envelope,
+        path,
+        directory,
+        catalog,
+        silent,
+        wake,
+        open,
     )
 }
 
-/// [`start`], with the product's envelope reader and the writer's order entries.
+/// [`start`], with the product's envelope reader and collection selection.
 /// A development host reads every admitted form with [`CollectionPlan::decode_extended`]
-/// and resolves the order entries from the admitted declaration.
+/// and resolves the entries from the admitted declaration. The engine opener receives the
+/// checked selection that supplied the writer's entries.
 #[allow(clippy::too_many_arguments)]
-pub fn start_reading<D, F, E>(
+pub fn start_reading<D, F, E, S: SelectCollection>(
     read: fn(&[u8], Admission) -> Result<CollectionPlan, exact_plan::collection::Error>,
-    origin_links: fn(&CollectionPlan) -> OriginLinks,
+    links: impl FnOnce(&Declaration) -> ProductLinks<S>,
     envelope: &[u8],
     path: PathBuf,
     directory: F,
     catalog: Catalog,
     silent: Duration,
     wake: impl Fn() + Send + Sync + 'static,
-    open: impl FnOnce(Launched) -> Result<E, String> + 'static,
+    open: impl FnOnce(Launched, S::Checked) -> Result<E, String> + 'static,
 ) -> Result<Starting<E>, StartRefused>
 where
     D: StoreDirectory,
     F: FnOnce() -> D + Send + 'static,
     E: Collection,
+    S::Checked: 'static,
 {
     let refused = |name: &str, why| StartRefused {
         name: name.into(),
@@ -195,7 +220,7 @@ where
         why,
     };
     let plan =
-        read(envelope, Admission::Open).map_err(|e| refused("", Why::Envelope(e.to_string())))?;
+        read(envelope, Admission::Open).map_err(|error| StartRefused::envelope(&path, error))?;
     let name = plan.declaration().name.clone();
     let app_id = plan.plan().app_id.clone();
     if app_id.is_empty() {
@@ -204,14 +229,27 @@ where
     if !path.is_absolute() {
         return Err(refused(&name, Why::Relative));
     }
-    let schema = catalog(&plan, &app_id).map_err(|e| refused(&name, Why::Catalog(e)))?;
+    let declaration = plan.declaration();
+    let projected = declaration.authority == ORIGIN && declaration.order != [KEY_ASCENDING];
+    let ProductLinks {
+        collection,
+        writer: origin_links,
+    } = links(declaration);
+    if projected != origin_links.is_some() {
+        return Err(refused(&name, Why::Links));
+    }
+    let selection = collection
+        .select(plan)
+        .map_err(|_| refused(&name, Why::Links))?;
+    let schema =
+        catalog(selection.borrow(), &app_id).map_err(|e| refused(&name, Why::Catalog(e)))?;
     let (send, reports) = mpsc::channel();
     let answers = send.clone();
     let launch = Start {
         directory,
         path: path.clone(),
         schema,
-        origin_links: origin_links(&plan),
+        origin_links,
         app_id: app_id.clone(),
         name: name.clone(),
     };
@@ -221,7 +259,9 @@ where
     let worker = Worker::start_reporting(launch, reply, wake);
     let worker = worker.map_err(|why| refused(&name, Why::Store(why)))?;
     Ok(Starting {
-        phase: Some(Phase::Launching(Box::new(open))),
+        phase: Some(Phase::Launching(Box::new(move |launched| {
+            open(launched, selection)
+        }))),
         writer: Writer {
             worker: Some(worker),
             joins: false,

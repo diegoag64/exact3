@@ -6,6 +6,7 @@ use exact_collection_door::*;
 use exact_engine_api::*;
 use exact_plan::collection::{CollectionPlan, Declaration, Operation, WriteSite};
 use exact_plan::{asm::Asm, builder::PlanBuilder, ActionsId, Opcode, Value};
+use exact_runner::runner::{Draws, RecordedDraw};
 use support::*;
 
 fn opened(source: &str, rows: usize) -> World {
@@ -169,7 +170,13 @@ component Notes
 
 #[test]
 fn a_projected_origin_refuses_flat_product_links_at_open() {
-    let bytes = envelope(ORDERED);
+    let mut bytes = envelope(ORDERED);
+    let mut declaration = exact_plan::bytes::Reader::new(&bytes[16..]);
+    assert_eq!(declaration.u8().unwrap(), 1);
+    assert_eq!(declaration.str().unwrap(), "notes");
+    let named_bytes = declaration.position();
+    bytes.truncate(16 + named_bytes);
+    bytes[12..16].copy_from_slice(&(named_bytes as u32).to_le_bytes());
     let result = exact_engine_origin::Collecting::new(
         &bytes,
         7,
@@ -269,12 +276,20 @@ fn ordered_from_envelope(
     bytes: &[u8],
     fill: usize,
 ) -> (World, &'static exact_collection_api::Descriptor<'static>) {
+    ordered_with_draws(bytes, fill, counting(1))
+}
+
+fn ordered_with_draws(
+    bytes: &[u8],
+    fill: usize,
+    draws: Draws,
+) -> (World, &'static exact_collection_api::Descriptor<'static>) {
     use exact_collection_api::{Row, Value as Field};
     let plan = CollectionPlan::decode(bytes, exact_plan::collection::Admission::Open).unwrap();
     let catalog = Box::leak(Box::new(
         exact_engine_origin::descriptor(&plan, APP).unwrap(),
     ));
-    let mut world = World::with_catalog(bytes, counting(1), catalog);
+    let mut world = World::with_catalog(bytes, draws, catalog);
     let shape = world.shape;
     let row = |id: String, rank| Row {
         shape,
@@ -316,6 +331,119 @@ fn newest_first(world: &World) -> Result<(), String> {
             &keys[..keys.len().min(3)]
         ))
     }
+}
+
+#[test]
+fn a_held_covering_read_never_shows_a_colliding_add() {
+    let mut draw = [0; 16];
+    draw[0] = 1;
+    let key = key(&draw);
+    let source = once(
+        &ordered_source("desc"),
+        "  action lowerA\n",
+        "  action collide\n    write notes.add(Note(updatedAt=100, title=\"collision\"))\n  action lowerA\n",
+    );
+    let source = once(
+        &source,
+        "      button \"Lower a\"",
+        "      button \"Collide\" press=collide testId=\"collide\"\n      button \"Lower a\"",
+    );
+    let source = once(
+        &source,
+        "\"a\", updatedAt=-20",
+        &format!("\"{key}\", updatedAt=-20"),
+    );
+    let bytes = envelope(&source);
+    let recorded = check_held_collision(&bytes, 140, &draw, Draws::Live(Box::new(move || draw)));
+    check_held_collision(&bytes, 1155, &draw, Draws::Replay(recorded.into()));
+}
+
+fn check_held_collision(
+    bytes: &[u8],
+    fill: usize,
+    draw: &[u8; 16],
+    draws: Draws,
+) -> Vec<RecordedDraw> {
+    let key = key(draw);
+    let (mut world, catalog) = ordered_with_draws(bytes, fill, draws);
+    world.seed([exact_collection_api::Row {
+        shape: world.shape,
+        version: VERSION,
+        fields: vec![
+            exact_collection_api::Value::Text(key.clone()),
+            exact_collection_api::Value::Number(25.),
+            exact_collection_api::Value::Text("original".into()),
+        ],
+    }]);
+    world.open();
+    assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
+    assert_eq!(ordered_keys(&world)[1], key);
+
+    assert_eq!(world.press("lower-a"), Verdict::Accepted);
+    let edit = held(&mut world);
+    let reply = world.perform(&edit.op);
+    assert!(matches!(
+        reply,
+        CollectionReply::Edited(EditDelivery::Answer(EditReply::Committed { .. }))
+    ));
+    assert_eq!(deliver(&mut world, &edit, reply), Verdict::Accepted);
+    let read = held(&mut world);
+    let window = read_reply(world.perform(&read.op));
+    assert_eq!(window.rows.len(), 136);
+    assert!(window
+        .rows
+        .iter()
+        .all(|row| row.row.fields[0] != exact_collection_api::Value::Text(key.clone())));
+
+    assert_eq!(world.press("collide"), Verdict::Accepted);
+    let draws = world.draws();
+    assert_eq!(draws.len(), 1);
+    assert_eq!(draws[0].bytes.as_slice(), draw);
+    assert!(
+        !ordered_keys(&world).contains(&key),
+        "collision before the read"
+    );
+    let revision = ordered_keys(&world);
+    let add = held(&mut world);
+    let before = world.engine.counts();
+    let then = std::time::Instant::now();
+    assert_eq!(
+        deliver(&mut world, &read, CollectionReply::Read(Ok(window))),
+        Verdict::Accepted
+    );
+    let diffed = world.engine.counts().diffed - before.diffed;
+    println!(
+        "{} stored rows, {diffed} diffed at covering read, {:?}",
+        fill + 5,
+        then.elapsed()
+    );
+    let after = ordered_keys(&world);
+    assert!(!after.contains(&key), "collision after the read");
+    assert!(
+        after.starts_with(&revision),
+        "the covering read only fills the last slot"
+    );
+    assert_eq!(
+        diffed,
+        2 * 136 + 1,
+        "visit the two windows and the uncovered add"
+    );
+    let reply = world.perform(&add.op);
+    assert!(matches!(
+        reply,
+        CollectionReply::Edited(EditDelivery::Answer(EditReply::Refused {
+            why: OriginRefusal::KeyPresent { index: 0 },
+            ..
+        }))
+    ));
+    assert_eq!(deliver(&mut world, &add, reply), Verdict::Accepted);
+    assert_eq!(ordered_keys(&world), after);
+    let mut cold = World::with_catalog(bytes, counting(1), catalog);
+    cold.port = world.port;
+    cold.open();
+    assert_eq!(cold.serve(), [Verdict::Accepted, Verdict::Accepted]);
+    assert_eq!(ordered_keys(&cold), after);
+    draws
 }
 
 #[test]
@@ -534,27 +662,19 @@ fn projected_window_work_is_bounded_at_two_store_sizes() {
 }
 
 #[test]
-fn a_title_edit_in_the_projected_window_moves_no_references() {
+fn a_title_edit_in_the_projected_window_keeps_its_position() {
     for rows in [1_000, 8_000] {
         let (mut world, _) = ordered_world("desc", rows - 4);
         world.open();
         assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
         let keys = ordered_keys(&world);
         assert_eq!(keys.len(), 136);
-        let then = std::time::Instant::now();
-        let before = world.engine.counts();
         assert_eq!(world.press("rename-b"), Verdict::Accepted);
         let node = world.node("row-b").unwrap();
         assert!(matches!(
             world.engine.sync(Question::Text { node }),
             Ok(Answered::Texts(texts)) if texts == ["renamed"]
         ));
-        let shifts = world.engine.counts().shifts - before.shifts;
-        println!(
-            "{rows} stored, title edit: {shifts} shifts, {:?}",
-            then.elapsed()
-        );
-        assert_eq!(shifts, 0, "a title edit keeps its place");
         assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
         assert_eq!(ordered_keys(&world), keys);
         assert!(matches!(

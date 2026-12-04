@@ -8,6 +8,9 @@ use crate::Token;
 // fields inside a composite key's parentheses.
 const PAIR: &str = ",";
 const TUPLE: &str = ServedForm::CompositeKey.word();
+// The suffix of `order (field…)` and whether it selects descending order.
+pub(super) const ORDER_DIRECTIONS: &[(Option<&str>, bool)] =
+    &[(None, false), (Some("asc"), false), (Some("desc"), true)];
 
 impl Parser<'_> {
     pub(super) fn implicit_collection_key(
@@ -191,7 +194,7 @@ impl Parser<'_> {
         )
     }
 
-    pub(super) fn collection(&mut self) -> R<()> {
+    pub(super) fn collection(&mut self, directions: &[(Option<&str>, bool)]) -> R<()> {
         let span = self.expect_word("collection")?;
         let name = self.named_ident(span)?;
         self.expect_punct(":")?;
@@ -299,22 +302,21 @@ impl Parser<'_> {
             } else {
                 p.expect_punct("(")?;
                 let (first, first_at) = p.field_name()?;
-                let descending = !is_served && p.at_ident("desc");
-                if descending || (!is_served && p.at_ident("asc")) {
-                    p.next();
-                }
-                if !is_served && !p.at_punct(")") {
-                    return p.err(
-                        "syntax-collection-order-field-count",
-                        "order by one field: write `order (field)`, `order (field asc)` or `order (field desc)`",
-                    );
-                }
-                let second = p.eat_punct(pair).then(|| p.field_name()).transpose()?;
+                let second = (is_served && p.eat_punct(pair))
+                    .then(|| p.field_name())
+                    .transpose()?;
+                let direction = directions.iter().copied().find(|(word, _)| {
+                    word.map_or_else(|| p.at_punct(")"), |word| p.at_ident(word))
+                });
+                let descending = direction.is_some_and(|(_, descending)| descending);
+                let explicit = direction.is_some_and(|(word, _)| word.is_some());
                 let expected = second_key.as_ref().map(|(key, _)| key);
                 if is_served
                     && (first != key
                         || second.as_ref().map(|(key, _)| key) != expected
-                        || p.at_punct(pair))
+                        || p.at_punct(pair)
+                        || descending
+                        || (expected.is_some() && explicit))
                 {
                     let spec =
                         expected.map_or_else(|| key.clone(), |second| format!("{key}, {second}"));
@@ -324,15 +326,23 @@ impl Parser<'_> {
                         first_at,
                     );
                 }
-                if is_served && p.at_ident("desc") {
-                    return bad(
-                        "syntax-collection-order-key",
-                        format!("order the served collection by its key: `order ({key})`"),
-                        first_at,
-                    );
-                }
-                if is_served && expected.is_none() && p.at_ident("asc") {
+                if explicit {
                     p.next();
+                }
+                if !is_served && (direction.is_none() || !p.at_punct(")")) {
+                    let forms: Vec<_> = directions
+                        .iter()
+                        .map(|(word, _)| {
+                            word.map_or_else(
+                                || "`order (field)`".to_owned(),
+                                |word| format!("`order (field {word})`"),
+                            )
+                        })
+                        .collect();
+                    return p.err(
+                        "syntax-collection-order-field-count",
+                        format!("order by one field: write {}", forms.join(" or ")),
+                    );
                 }
                 p.expect_punct(")")?;
                 p.newline()?;

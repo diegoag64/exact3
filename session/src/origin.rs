@@ -312,23 +312,24 @@ pub(crate) fn launch_compiled<D: Door>(
     let wake = move || drop(tell.send(Msg::Collected));
     let envelope = compiled.envelope.clone();
     let identity = identity(app);
-    let open = move |launched: Launched| {
+    let open = move |launched: Launched, selection| {
         let origin = Origin {
             app_id: launched.app_id,
             epoch: launched.epoch,
             draws: Draws::Live(Box::new(draw)),
         };
-        Collecting::compiled(&compiled, identity, origin).map(Opened)
+        Collecting::compiled_selected(&compiled, identity, origin, selection).map(Opened)
     };
     let refused = |why| rendered(app, &app_id, why);
     let directory = collection_directory(&app_id, &name);
-    let order_entries = |plan: &CollectionPlan| {
-        let links = CollectionLinks::for_plan(plan.declaration());
-        if links.has_projected_order() {
+    let order_entries = |declaration: &exact_plan::collection::Declaration| {
+        let collection = CollectionLinks::for_plan(declaration);
+        let writer = if collection.has_projected_order() {
             ProjectedOrigin::LINKS
         } else {
             None
-        }
+        };
+        exact_origin_start::ProductLinks { collection, writer }
     };
     let starting = exact_origin_start::start_reading(
         CollectionPlan::decode_extended,
@@ -379,6 +380,9 @@ pub(crate) fn rendered(app: &Path, app_id: &str, refused: StartRefused) -> Strin
     match why {
         Why::Store(why) => {
             let reason = match why {
+                why @ exact_partition_writer::Refused::Partition(
+                    exact_collection_door::OriginRefusal::ProductLinks { .. },
+                ) => return why.to_string(),
                 exact_partition_writer::Refused::Store(ByteRefusal::DifferentStoreKind {
                     found,
                 }) => format!(
@@ -401,6 +405,7 @@ pub(crate) fn rendered(app: &Path, app_id: &str, refused: StartRefused) -> Strin
             format!("the collection `{name}` cannot open {path}: {reason}")
         }
         Why::Catalog(why) | Why::Engine(why) | Why::Envelope(why) => why,
+        Why::Links => exact_plan::collection::Error::ProductLinks { name }.to_string(),
         Why::NoAppId => {
             format!("the collection `{name}` is kept under the app's id; state `id` in app.json")
         }

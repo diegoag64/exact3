@@ -12,7 +12,7 @@ use exact_collection_door::OriginRefusal;
 use exact_partition_writer::Refused;
 use exact_store_api::Refusal;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// A start refused: the collection's name (empty when the envelope does not decode), the
 /// partition's directory, and why.
@@ -34,6 +34,8 @@ pub enum Why {
     Catalog(String),
     /// The host's engine refused to open at the writer's epoch.
     Engine(String),
+    /// The product's collection links and the plan disagree.
+    Links,
     /// The store or the writer refused the launch or the start's open.
     Store(Refused),
     /// Another declaration of the collection's shape wrote its rows.
@@ -58,6 +60,19 @@ pub enum Retry {
 }
 
 impl StartRefused {
+    /// Report a failure to decode a collection before startup.
+    pub fn envelope(path: &Path, error: exact_plan::collection::Error) -> Self {
+        let (name, why) = match error {
+            exact_plan::collection::Error::ProductLinks { name } => (name, Why::Links),
+            error => (String::new(), Why::Envelope(error.to_string())),
+        };
+        Self {
+            name,
+            why,
+            path: path.into(),
+        }
+    }
+
     /// The sentence a host shows. It names the collection and no file: not the partition's
     /// directory, which on a device is a container path no person is shown (`path` stays
     /// for the host's log), and no development file (a host adds its remedy). A catalog's,
@@ -72,6 +87,12 @@ impl StartRefused {
                 )
             }
             Why::Catalog(e) | Why::Engine(e) => format!("the collection `{name}` cannot open: {e}"),
+            Why::Links => {
+                exact_plan::collection::Error::ProductLinks { name: name.clone() }.to_string()
+            }
+            Why::Store(why @ Refused::Partition(OriginRefusal::ProductLinks { .. })) => {
+                why.to_string()
+            }
             #[cfg(not(target_arch = "wasm32"))]
             // The system's text can name a file, so it stays in `why` for the host's log.
             Why::Store(Refused::Store(Refusal::AccessDenied(_))) => format!(
@@ -102,6 +123,7 @@ impl StartRefused {
             | Why::NoAppId
             | Why::Catalog(_)
             | Why::Engine(_)
+            | Why::Links
             | Why::Descriptor
             | Why::OtherApp { .. }
             | Why::Relative => Retry::Never,
@@ -168,7 +190,9 @@ fn origin(why: &OriginRefusal) -> Retry {
             | StoreWhy::RestoreIntactStore => Retry::Never,
         },
         OriginRefusal::SourceAssigned
+        | OriginRefusal::ProductLinks { .. }
         | OriginRefusal::IdCollision
+        | OriginRefusal::InvalidCatalog
         | OriginRefusal::Descriptor
         | OriginRefusal::OtherApp { .. }
         | OriginRefusal::NotOpen

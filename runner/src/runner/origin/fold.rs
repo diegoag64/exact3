@@ -9,7 +9,7 @@
 //! The projected fold is a separate link target.
 use super::{ProjectedOrderLinks, RowKey, MAX_WINDOW};
 use crate::compare::{equivalent, same};
-use exact_plan::Value;
+use exact_plan::{Items, Value};
 use std::cell::RefCell;
 use std::cmp::Ordering;
 
@@ -69,9 +69,21 @@ impl Made {
 #[derive(Clone, Default)]
 pub(super) struct Run {
     pub rows: Vec<Value>,
-    pub end: Option<String>,
-    cutoff: Option<Value>,
-    known: Option<usize>,
+    frontier: Frontier,
+}
+
+const _: () =
+    assert!(std::mem::size_of::<Run>() <= std::mem::size_of::<(Vec<Value>, Option<String>)>());
+
+#[derive(Clone, Default)]
+enum Frontier {
+    #[default]
+    Open,
+    Key(Box<str>),
+    Projected {
+        cutoff: Option<Items>,
+        known: usize,
+    },
 }
 
 impl Run {
@@ -83,14 +95,32 @@ impl Run {
     }
 
     #[inline]
+    pub fn end(&self) -> Option<&str> {
+        match &self.frontier {
+            Frontier::Key(end) => Some(end),
+            _ => None,
+        }
+    }
+
+    #[inline]
     pub fn row_references(&self) -> usize {
-        self.rows.len() + usize::from(self.cutoff.is_some())
+        self.rows.len()
+            + usize::from(matches!(
+                &self.frontier,
+                Frontier::Projected {
+                    cutoff: Some(_),
+                    ..
+                }
+            ))
     }
 
     /// The rows the list presents at `limit`.
     #[inline]
     pub fn shown(&self, limit: usize) -> &[Value] {
-        let known = self.known.unwrap_or(self.rows.len());
+        let known = match &self.frontier {
+            Frontier::Projected { known, .. } => *known,
+            _ => self.rows.len(),
+        };
         &self.rows[..known.min(limit)]
     }
 }
@@ -109,7 +139,9 @@ pub(super) struct Moved {
 impl Moved {
     #[inline]
     fn shift(&mut self, n: usize) {
-        self.shifts += if cfg!(debug_assertions) { n } else { 0 };
+        if cfg!(any(test, debug_assertions)) {
+            self.shifts += n;
+        }
     }
 }
 
@@ -134,10 +166,16 @@ pub(super) struct Order {
 impl Order {
     #[inline]
     pub fn position<'a>(self, row: &'a Value, key: usize) -> Option<(RowKey<'a>, &'a str)> {
-        let RowKey::Text(key) = RowKey::read(row, key)? else {
+        let Value::Record(fields) = row else {
             return None;
         };
-        let value = RowKey::read(row, self.index)?;
+        self.field_position(fields, key)
+    }
+
+    #[inline]
+    fn field_position<'a>(self, fields: &'a [Value], key: usize) -> Option<(RowKey<'a>, &'a str)> {
+        let key = fields.get(key)?.as_str()?;
+        let value = RowKey::from_value(fields.get(self.index)?)?;
         (!matches!(value, RowKey::Number(n) if !n.is_finite())).then_some((value, key))
     }
 
@@ -182,22 +220,27 @@ impl Shape {
     /// filled what it asked for.
     #[inline]
     pub fn base(self, rows: Vec<Value>, asked: usize) -> Run {
-        let end = (rows.len() >= asked)
-            .then(|| rows.last().map_or("", |row| self.key_of(row)).to_owned());
-        Run {
-            rows,
-            end,
-            ..Run::default()
-        }
+        let frontier = if rows.len() >= asked {
+            Frontier::Key(rows.last().map_or("", |row| self.key_of(row)).into())
+        } else {
+            Frontier::Open
+        };
+        Run { rows, frontier }
     }
 
+    #[inline(never)]
     pub(super) fn projected_base(rows: Vec<Value>, asked: usize) -> Run {
-        Run {
-            cutoff: rows.last().filter(|_| rows.len() >= asked).cloned(),
-            known: Some(rows.len()),
-            rows,
-            ..Run::default()
-        }
+        let cutoff = rows.last().filter(|_| rows.len() >= asked).map(|row| {
+            let Value::Record(fields) = row else {
+                unreachable!("a projected base contains checked rows")
+            };
+            fields.clone()
+        });
+        let frontier = Frontier::Projected {
+            cutoff,
+            known: rows.len(),
+        };
+        Run { rows, frontier }
     }
 
     /// Apply `steps` to `run` in order, untrimmed. An add inserts at its key's place, a put
@@ -220,7 +263,7 @@ impl Shape {
                 moved.probes += 1;
                 self.key_of(row).cmp(key)
             });
-            let known = run.end.as_deref().is_none_or(|end| key <= end);
+            let known = run.end().is_none_or(|end| key <= end);
             match (step, place) {
                 (Step::Add(row), Err(at)) if known => {
                     run.rows.insert(at, row.clone());
@@ -296,7 +339,8 @@ impl Shape {
     }
 
     /// Keep a sorted prefix big enough for any viewport and an unordered tail. A
-    /// point rotates within the prefix and displaces at most one retained reference.
+    /// point shifts at most `MAX_WINDOW - 1` prefix references. A promotion can move
+    /// two additional retained references: the promoted row and the tail's last row.
     fn place_projected(
         self,
         run: &mut Run,
@@ -305,8 +349,9 @@ impl Shape {
         order: Order,
         moved: &mut Moved,
     ) -> Option<usize> {
-        let known = run.known.get_or_insert(0);
-        let cutoff = &run.cutoff;
+        let Frontier::Projected { known, cutoff } = &mut run.frontier else {
+            unreachable!("projected points require a projected base");
+        };
         let rows = &mut run.rows;
         let visible = from.filter(|&at| at < *known);
         let mut tail = from.filter(|&at| at >= *known);
@@ -316,10 +361,17 @@ impl Shape {
                 order.checked_position(b, self.key),
             )
         };
+        let end = cutoff.as_ref().map(|end| {
+            order
+                .field_position(end, self.key)
+                .expect("a checked order cutoff")
+        });
         let within = |row, moved: &mut Moved| {
-            cutoff.as_ref().is_none_or(|end| {
+            end.is_none_or(|end| {
                 moved.probes += 1;
-                !compare(row, end).is_gt()
+                !order
+                    .compare(order.checked_position(row, self.key), end)
+                    .is_gt()
             })
         };
         moved.copied += usize::from(next.is_some());
@@ -347,7 +399,7 @@ impl Shape {
                 }
                 if let Some(at) = promote {
                     let promoted = rows.swap_remove(at);
-                    moved.shift(usize::from(at < rows.len()));
+                    moved.shift(1 + usize::from(at < rows.len()));
                     rows.extend(next.replace(promoted));
                     to = None;
                     shown = Some(MAX_WINDOW - 1);

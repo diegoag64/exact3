@@ -16,7 +16,7 @@ fn main() {
     run(
         engine,
         &envelope,
-        CollectionPlan::decode_extended,
+        CollectionPlan::decode_served_extended,
         BODY,
         1,
         &[("row-1", "one"), ("row-2", "two")],

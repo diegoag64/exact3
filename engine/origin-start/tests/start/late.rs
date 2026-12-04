@@ -137,7 +137,7 @@ fn reopened(
 ) -> (Started<OneEdit>, OriginHead) {
     let signal = Arc::new(Signal::default());
     let catalog = exact_engine_origin::descriptor;
-    let open = |launched| {
+    let open = |launched, _| {
         Ok(OneEdit {
             launched,
             reopened: false,
@@ -148,6 +148,7 @@ fn reopened(
         })
     };
     let starting = exact_origin_start::start(
+        exact_engine_origin::CollectionLinks::FLAT,
         envelope(),
         path.to_owned(),
         factory(log, plan),

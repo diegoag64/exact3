@@ -31,10 +31,37 @@ pub struct CollectionLinks {
     pub(super) projected: Option<&'static Projected>,
 }
 
+/// An admitted collection plan paired with the entries checked against its declaration.
+pub struct SelectedCollection {
+    pub(super) plan: CollectionPlan,
+    pub(super) links: CollectionLinks,
+}
+
+impl SelectedCollection {
+    /// The plan used to build the catalog and open the engine.
+    pub fn plan(&self) -> &CollectionPlan {
+        &self.plan
+    }
+}
+
+impl std::borrow::Borrow<CollectionPlan> for SelectedCollection {
+    fn borrow(&self) -> &CollectionPlan {
+        self.plan()
+    }
+}
+
+impl exact_plan::collection::SelectCollection for CollectionLinks {
+    type Checked = SelectedCollection;
+
+    fn select(self, plan: CollectionPlan) -> Result<Self::Checked, String> {
+        CollectionLinks::select(self, plan)
+    }
+}
+
 impl CollectionLinks {
     /// The entries for ordinary origin and flat served collections.
     pub const FLAT: Self = Self {
-        read_plan: CollectionPlan::decode,
+        read_plan: CollectionPlan::decode_flat,
         decode_mapped: None,
         window: None,
         ranked: None,
@@ -43,14 +70,14 @@ impl CollectionLinks {
 
     /// Select the decoder of a reply with mapped fields.
     pub const fn with_mapped_fields(mut self) -> Self {
-        self.read_plan = CollectionPlan::decode_extended;
+        self.read_plan = CollectionPlan::decode_served_extended;
         self.decode_mapped = Some(served::Served::decode_mapped);
         self
     }
 
     /// Select checked projection of a two-field window.
     pub const fn with_composite_window(mut self) -> Self {
-        self.read_plan = CollectionPlan::decode_extended;
+        self.read_plan = CollectionPlan::decode_served_extended;
         self.window = Some(&WindowLinks::EXTENDED);
         self
     }
@@ -67,6 +94,7 @@ impl CollectionLinks {
 
     /// Select the fold, window checks, and store edit for a projected origin order.
     pub const fn with_projected_order(mut self) -> Self {
+        self.read_plan = CollectionPlan::decode;
         self.projected = Some(&Projected {
             runner: &ProjectedOrderLinks::PROJECTED,
             interim: EditLink::PROJECTED,
@@ -77,6 +105,21 @@ impl CollectionLinks {
     /// The entry for a host opening the interim store with these collection links.
     pub fn interim_edit(self) -> Option<EditLink> {
         self.projected.map(|links| links.interim)
+    }
+
+    /// Decode the collection envelope with this product's reader.
+    pub fn decode(
+        self,
+        envelope: &[u8],
+        admission: Admission,
+    ) -> Result<CollectionPlan, exact_plan::collection::Error> {
+        (self.read_plan)(envelope, admission)
+    }
+
+    /// Pair an admitted plan with its product links, refusing a mismatched selection.
+    pub fn select(self, plan: CollectionPlan) -> Result<SelectedCollection, String> {
+        self.check(plan.declaration())?;
+        Ok(SelectedCollection { plan, links: self })
     }
 
     /// Whether a host should select its store's projected-order entries.

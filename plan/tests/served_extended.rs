@@ -108,10 +108,14 @@ fn served_extended_forms_round_trip_under_served_extended_digest() {
     assert_eq!(bytes[4..12], SERVED_EXTENDED_DIGEST.to_le_bytes());
     let opened = CollectionPlan::decode_extended(&bytes, Admission::Open).unwrap();
     assert_eq!(opened.declaration(), &decl);
-    assert_eq!(
-        CollectionPlan::decode(&bytes, Admission::Open),
-        Err(Error::Unselected)
-    );
+    for read in [CollectionPlan::decode, CollectionPlan::decode_flat] {
+        assert_eq!(
+            read(&bytes, Admission::Open),
+            Err(Error::ProductLinks {
+                name: "notes".into()
+            })
+        );
+    }
 
     for served in [false, true] {
         let (plan, declaration) = build_notes(served);

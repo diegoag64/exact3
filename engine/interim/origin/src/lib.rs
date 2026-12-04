@@ -45,7 +45,7 @@ use exact_runner::{DataError, DataSource, InFlight, Outcome, RequestOut, Runner,
 use std::collections::BTreeMap;
 
 pub use catalog::{catalog, descriptor, shape_id};
-pub use links::CollectionLinks;
+pub use links::{CollectionLinks, SelectedCollection};
 pub use served::{ServedCounts, SourceCapability};
 
 mod catalog;
@@ -270,7 +270,6 @@ impl Collecting {
         collection: CollectionLinks,
         origin: Origin,
     ) -> Result<Self, String> {
-        let inner = Self::unstyled(session, host, viewport, links);
         Self::opened_with(
             envelope,
             session,
@@ -278,21 +277,22 @@ impl Collecting {
             origin,
             collection.read_plan,
             |_| collection,
-            inner,
+            |plan, opened| Self::unstyled(plan, opened, session, host, viewport, links),
         )
     }
 
+    #[inline(never)]
     fn unstyled(
+        plan: Plan,
+        opened: &CollectionPlan,
         session: u64,
         host: Box<dyn Platform>,
         viewport: Viewport,
         links: Linked,
-    ) -> impl FnOnce(Plan, &CollectionPlan) -> Result<Calling<OriginSource>, String> {
-        move |plan, opened| {
-            // The inner plan's check reads no write argument: the collection plan's reads each.
-            links.0.check(opened)?;
-            Calling::new(&plan.encode(), session, host, viewport, links)
-        }
+    ) -> Result<Calling<OriginSource>, String> {
+        // The inner plan's check reads no write argument: the collection plan's reads each.
+        links.0.check(opened)?;
+        Calling::new(&plan.encode(), session, host, viewport, links)
     }
 
     /// [`Collecting::new`] for a development host, which loads any admitted plan: the inner
@@ -328,12 +328,41 @@ impl Collecting {
         inner: impl FnOnce(Plan, &CollectionPlan) -> Result<Calling<OriginSource>, String>,
     ) -> Result<Self, String> {
         let opened = read_plan(envelope, Admission::Open).map_err(|e| e.to_string())?;
+        let links = select(opened.declaration());
+        links.check(opened.declaration())?;
+        Self::open_checked(&opened, links, session, viewport, origin, inner)
+    }
+
+    /// Open with the admitted plan and selection already checked before durable startup.
+    pub fn opened_selected(
+        selection: SelectedCollection,
+        session: u64,
+        viewport: Viewport,
+        origin: Origin,
+        inner: impl FnOnce(Plan, &CollectionPlan) -> Result<Calling<OriginSource>, String>,
+    ) -> Result<Self, String> {
+        Self::open_checked(
+            selection.plan(),
+            selection.links,
+            session,
+            viewport,
+            origin,
+            inner,
+        )
+    }
+
+    fn open_checked(
+        opened: &CollectionPlan,
+        links: CollectionLinks,
+        session: u64,
+        viewport: Viewport,
+        origin: Origin,
+        inner: impl FnOnce(Plan, &CollectionPlan) -> Result<Calling<OriginSource>, String>,
+    ) -> Result<Self, String> {
         let declaration = opened.declaration().clone();
-        let links = select(&declaration);
-        links.check(&declaration)?;
         let mut plan = opened.plan().clone();
         let fields = row_fields(&plan, &declaration)?;
-        let shape = shape_id(&opened)?;
+        let shape = shape_id(opened)?;
         let key_index = (declaration.key.0 - plan.type_(declaration.shape).fields.start) as usize;
         let sets = set_places(&declaration.sites, |site| opened.set_fields(site));
         let window = feed_window(&mut plan, &declaration)?;
@@ -341,14 +370,12 @@ impl Collecting {
             .map_err(|e| format!("collection {:?}: {e:?}", declaration.name))?;
         let served = match declaration.authority {
             SERVED => {
-                let parts = catalog::Parts::new(&opened, &origin.app_id)?;
-                Some(Box::new(served::Served::new(
-                    &opened, &parts, shape, links,
-                )?))
+                let parts = catalog::Parts::new(opened, &origin.app_id)?;
+                Some(Box::new(served::Served::new(opened, &parts, shape, links)?))
             }
             _ => None,
         };
-        let engine = inner(plan, &opened)?;
+        let engine = inner(plan, opened)?;
         if engine.session() != session {
             let built = engine.session();
             return Err(format!(

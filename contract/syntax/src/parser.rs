@@ -563,7 +563,9 @@ impl Parser<'_> {
                     file.routes = Some(self.routes_decl()?);
                 }
                 TokenKind::Ident(w) if w == "shape" => file.shapes.push(self.shape()?),
-                TokenKind::Ident(w) if w == "collection" => self.collection()?,
+                TokenKind::Ident(w) if w == "collection" => {
+                    self.collection(collections::ORDER_DIRECTIONS)?
+                }
                 TokenKind::Ident(w) if w == "enum" => file.enums.push(self.enum_decl()?),
                 TokenKind::Ident(w) if w == "style" => file.styles.push(self.style()?),
                 TokenKind::Ident(w) if w == "decoration" => {

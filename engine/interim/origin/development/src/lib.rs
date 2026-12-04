@@ -6,8 +6,8 @@
 
 use exact_engine_api::Node;
 use exact_engine_interim::{Calling, Compiled, DEFAULT_VIEWPORT};
-use exact_engine_origin::{Collecting, Origin};
-use exact_plan::collection::CollectionPlan;
+use exact_engine_origin::{Collecting, CollectionLinks, Origin, SelectedCollection};
+use exact_plan::collection::{Admission, CollectionPlan};
 use exact_style::StyleRead;
 use exact_style_api::StyleTrace;
 
@@ -23,6 +23,14 @@ pub trait Development: Sized {
         origin: Origin,
     ) -> Result<Self, String>;
 
+    /// Open with the admitted plan and selection that supplied the durable writer.
+    fn compiled_selected(
+        app: &contract::CompiledCollection,
+        session: u64,
+        origin: Origin,
+        selection: SelectedCollection,
+    ) -> Result<Self, String>;
+
     /// The style trace of `property` on `node`, its origins read from the app compiled again
     /// through the collection entry, then what it left owed. A source changed since launch
     /// is refused: its origins would name other rows.
@@ -35,13 +43,25 @@ impl Development for Collecting {
         session: u64,
         origin: Origin,
     ) -> Result<Self, String> {
+        let plan = CollectionPlan::decode_extended(&app.envelope, Admission::Open)
+            .map_err(|error| error.to_string())?;
+        let selection = CollectionLinks::for_plan(plan.declaration()).select(plan)?;
+        Self::compiled_selected(app, session, origin, selection)
+    }
+
+    fn compiled_selected(
+        app: &contract::CompiledCollection,
+        session: u64,
+        origin: Origin,
+        selection: SelectedCollection,
+    ) -> Result<Self, String> {
         let directory = app.directory.clone();
         // Every link is selected, so no link check reads the collection plan.
         let inner = |plan, _: &CollectionPlan| {
             let compiled = Compiled::mapped(plan, &app.map, directory)?;
             Calling::compiled(&compiled, session)
         };
-        Collecting::opened(&app.envelope, session, DEFAULT_VIEWPORT, origin, inner)
+        Collecting::opened_selected(selection, session, DEFAULT_VIEWPORT, origin, inner)
     }
 
     fn style_trace(&mut self, node: Node, property: &str) -> Result<StyleTrace, String> {

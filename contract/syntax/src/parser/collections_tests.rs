@@ -1,5 +1,50 @@
 use super::*;
 
+#[test]
+fn the_origin_order_census_admits_the_declared_directions_only() {
+    assert_eq!(
+        ORDER_DIRECTIONS,
+        [(None, false), (Some("asc"), false), (Some("desc"), true)]
+    );
+    let source = |word: Option<&str>| {
+        let suffix = word.map_or_else(String::new, |word| format!(" {word}"));
+        format!("collection items: Item key id origin\n  order (name{suffix})\n")
+    };
+    for &(word, descending) in ORDER_DIRECTIONS {
+        let file = crate::parse(&source(word)).unwrap();
+        let decl = &file.collections()[0];
+        assert_eq!((decl.order.as_str(), decl.descending), ("name", descending));
+    }
+    let error = crate::parse(&source(Some("down"))).unwrap_err();
+    assert_eq!(error.id, "syntax-collection-order-field-count");
+
+    let seeded = &[(None, false), (Some("asc"), false), (Some("down"), true)];
+    let written = source(Some("desc"));
+    let mut parser = Parser::for_file(crate::Lexer::tokenize(&written, 1).unwrap(), &written);
+    let error = parser.collection(seeded).unwrap_err();
+    assert_eq!(error.id, "syntax-collection-order-field-count");
+    assert!(error.message.contains("`order (field down)`"));
+
+    let written = source(Some("down"));
+    let mut parser = Parser::for_file(crate::Lexer::tokenize(&written, 1).unwrap(), &written);
+    parser.collection(seeded).unwrap();
+    let decl = &parser.names.collections.as_ref().unwrap().declarations[0];
+    assert_eq!((decl.order.as_str(), decl.descending), ("name", true));
+}
+
+#[test]
+fn the_composite_order_remedy_preserves_both_key_fields() {
+    let declaration = "collection items: Item key (id, tag) from get()";
+    for direction in ["asc", "desc"] {
+        let error =
+            crate::parse(&format!("{declaration}\n  order (id, tag {direction})\n")).unwrap_err();
+        assert_eq!(error.id, "syntax-collection-order-key", "{direction}");
+        let remedy = error.message.split('`').nth(1).unwrap();
+        assert_eq!(remedy, "order (id, tag)");
+        crate::parse(&format!("{declaration}\n  {remedy}\n")).unwrap();
+    }
+}
+
 // Each row's example parses to that form alone, with its word written where the parser reads it.
 fn census(rows: &[(ServedForm, &str)]) -> Vec<String> {
     let mut failures = Vec::new();
