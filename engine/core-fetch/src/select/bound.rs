@@ -45,6 +45,8 @@ pub(crate) trait Numbers: Copy {
     /// reads only `errors` after this pass has validated every number in the body.
     type Errors: Numbers + Default;
 
+    const FLAT_FAILURE: bool = false;
+
     /// The number at the cursor as `shape` selects it.
     fn number(reader: &mut Reader<'_, Self>, shape: &Shape) -> Result<Got, CoreFault>;
 
@@ -90,6 +92,7 @@ impl Numbers for Converted {
 
 impl Numbers for Spelled {
     type Errors = Checked;
+    const FLAT_FAILURE: bool = true;
 
     /// The lexeme has passed the JSON number grammar and nothing more: one no `f64`
     /// holds (`1e400`) is handed over too, and the converter decides. A number where the

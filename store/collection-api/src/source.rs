@@ -61,11 +61,15 @@ pub struct Plan {
     text_room: usize,
 }
 
+/// Largest magnitude a served number key can present exactly.
+pub const NUMBER_KEY_MAX: u64 = (1 << 53) - 1;
+
 struct FieldPlan {
     number: u32,
     scalar: Scalar,
     nullable: bool,
     text_uses: usize,
+    signed_maximum: u64,
 }
 
 impl Plan {
@@ -84,6 +88,7 @@ impl Plan {
                 scalar: field.scalar,
                 nullable: field.nullable,
                 text_uses: 0,
+                signed_maximum: u64::MAX,
             });
         }
         if collection.primary.is_empty() {
@@ -137,6 +142,14 @@ impl Plan {
             position_slot: None,
             text_room: room,
         })
+    }
+
+    /// Bound signed key components for a collection that presents them as numbers.
+    pub fn bound_number_keys(mut self) -> Self {
+        for &slot in &self.primary {
+            self.fields[slot].signed_maximum = NUMBER_KEY_MAX;
+        }
+        self
     }
 
     /// Prepare a collection whose rows carry a synthesized zero-based reply-position
@@ -321,10 +334,12 @@ fn convert_field<'a>(
             Ok(Value::Text(text.to_owned()))
         }
         Scalar::Boolean => value.boolean().map(Value::Boolean).ok_or(Kind::Case),
-        Scalar::Unsigned | Scalar::Signed | Scalar::Number => {
-            number::convert(value.text().ok_or(Kind::Case)?, field.scalar)
-                .ok_or(Kind::InexactNumber)
-        }
+        Scalar::Unsigned | Scalar::Signed | Scalar::Number => number::convert(
+            value.text().ok_or(Kind::Case)?,
+            field.scalar,
+            field.signed_maximum,
+        )
+        .ok_or(Kind::InexactNumber),
         Scalar::Bytes => Err(Kind::Case),
     }
 }

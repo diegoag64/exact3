@@ -269,6 +269,8 @@ fn a_bound_reply_reads_each_byte_once_and_scans_each_number_once() {
             copied: plain.copied + selected,
             // The one number a row does not select.
             converted: k,
+            #[cfg(debug_assertions)]
+            kind_inspections: 0,
         };
         assert_eq!(counts, law, "{rows} rows");
         assert_eq!(plain.converted, 5 * k);

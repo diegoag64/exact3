@@ -7,6 +7,35 @@ use super::*;
 
 const ORIGIN: &str = "engine/interim/origin/tests/fixtures";
 
+// Stripped Linux x86_64 release builds at f81db73708cc, using the same two examples.
+const SIZE_CONTROLS: [(&str, u64, u64); 2] = [
+    ("hello-session-host", 7_317_016, 0),
+    ("flat-served-host", 8_710_200, 512),
+];
+
+fn excess_size(name: &str, bytes: u64) -> Option<String> {
+    let &(_, base, allowance) = SIZE_CONTROLS.iter().find(|&(host, _, _)| *host == name)?;
+    let growth = i128::from(bytes) - i128::from(base);
+    println!("{name}: {bytes} B against {base} B ({growth:+} B, allowed {allowance} B)");
+    (bytes > base + allowance)
+        .then(|| format!("{name} grew by {growth} B, over its allowance of {allowance} B"))
+}
+
+#[test]
+fn stripped_size_check_refuses_one_byte_over_each_allowance() {
+    for (name, base, allowance) in SIZE_CONTROLS {
+        assert_eq!(excess_size(name, base - 1), None);
+        assert_eq!(excess_size(name, base + allowance), None);
+        let growth = allowance + 1;
+        assert_eq!(
+            excess_size(name, base + growth),
+            Some(format!(
+                "{name} grew by {growth} B, over its allowance of {allowance} B"
+            ))
+        );
+    }
+}
+
 /// The decoder of a reply with mapped fields.
 fn mapped_decoder(section: &Section) -> bool {
     section.of(&["exact_core_fetch", "decode_bound_mapped"])
@@ -59,6 +88,15 @@ fn the_checks_name_the_entries_only_a_served_form_links() {
 #[ignore = "builds release products and reads the system linker's map"]
 fn served_products_link_the_mapped_decoder_only_when_selected() {
     let root = workspace();
+    let linux_sizes = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+    let mut over_size = Vec::new();
+    if linux_sizes {
+        let hello = contract::compile_path(&root.join("apps/hello/app.contract"))
+            .unwrap()
+            .encode();
+        let (_, bytes) = measured_product_in("exact-engine-origin", "hello-session-host", &hello);
+        over_size.extend(excess_size("hello-session-host", bytes));
+    }
     let notebook = root.join("apps/notebook/app.contract");
     let cases = [
         (
@@ -121,7 +159,10 @@ fn served_products_link_the_mapped_decoder_only_when_selected() {
                 .unwrap()
                 .trim()
         );
-        let map = product_in("exact-engine-origin", name, &compiled.envelope);
+        let (map, bytes) = measured_product_in("exact-engine-origin", name, &compiled.envelope);
+        if linux_sizes {
+            over_size.extend(excess_size(name, bytes));
+        }
         let decoder = map.sections.iter().any(mapped_decoder);
         assert_eq!(decoder, mapped, "{name}: mapped reply decoder");
         let linked: Vec<_> = (map.sections.iter())
@@ -137,4 +178,5 @@ fn served_products_link_the_mapped_decoder_only_when_selected() {
             assert_eq!(linked, projected, "{name}: projected entry {entry}");
         }
     }
+    assert!(over_size.is_empty(), "{over_size:#?}");
 }

@@ -33,6 +33,9 @@ pub struct Counts {
     /// Number lexemes converted to `f64`, counted in this crate's tests.
     #[cfg(test)]
     pub converted: u64,
+    /// Kind inspections made to explain a refused flat reply.
+    #[cfg(debug_assertions)]
+    pub kind_inspections: usize,
 }
 
 pub(crate) struct Selection<'a> {
@@ -51,6 +54,9 @@ pub(crate) struct Reader<'b, P> {
     limit: usize,
     lexeme: String,
     pub(crate) numbers: P,
+    wrong_kind: u8,
+    wrong_field: Option<(usize, &'static str, u8)>,
+    failed_row: Option<MappedFieldFailure>,
     #[cfg(debug_assertions)]
     counts: Counts,
 }
@@ -72,19 +78,40 @@ pub(crate) fn select_with<P: Numbers>(
     selection: &Selection<'_>,
     policy: P,
 ) -> (Option<Value>, Counts) {
+    select_with_failure(body, selection, policy, &mut None)
+}
+
+pub(crate) fn select_spelled(
+    body: &[u8],
+    selection: &Selection<'_>,
+    failure: &mut Option<MappedFieldFailure>,
+) -> (Option<Value>, Counts) {
+    select_with_failure(body, selection, Spelled, failure)
+}
+
+fn select_with_failure<P: Numbers>(
+    body: &[u8],
+    selection: &Selection<'_>,
+    policy: P,
+    failure: &mut Option<MappedFieldFailure>,
+) -> (Option<Value>, Counts) {
     let mut counts = Counts::default();
     // A root that is both projected and checked for errors is read twice.
     let twice = selection.errors && selection.pointer.first().is_none_or(|t| t == "errors");
     let result = if twice {
         let projected = read(body, &mut counts, policy, |reader| {
-            reader.document(&Selection {
+            let result = reader.document(&Selection {
                 pointer: selection.pointer,
                 shape: selection.shape,
                 errors: false,
                 held: selection.held,
                 #[cfg(test)]
                 repeat: false,
-            })
+            });
+            if P::FLAT_FAILURE {
+                *failure = reader.failed_row;
+            }
+            result
         });
         let errors = read(body, &mut counts, P::Errors::default(), |reader| {
             reader.errors_only()
@@ -92,7 +119,11 @@ pub(crate) fn select_with<P: Numbers>(
         projected.map(|value| value.filter(|_| errors == Ok(false)))
     } else {
         read(body, &mut counts, policy, |reader| {
-            reader.document(selection)
+            let result = reader.document(selection);
+            if P::FLAT_FAILURE {
+                *failure = reader.failed_row;
+            }
+            result
         })
     };
     #[cfg(test)]
@@ -123,6 +154,7 @@ fn read<P: Numbers, T>(
         counts.values += reader.counts.values;
         counts.built += reader.counts.built;
         counts.copied += reader.counts.copied;
+        counts.kind_inspections += reader.counts.kind_inspections;
         #[cfg(test)]
         {
             counts.converted += reader.counts.converted;
@@ -140,6 +172,9 @@ impl<'b, P: Numbers> Reader<'b, P> {
             limit,
             lexeme: String::new(),
             numbers,
+            wrong_kind: 0,
+            wrong_field: None,
+            failed_row: None,
             #[cfg(debug_assertions)]
             counts: Counts::default(),
         }
@@ -222,6 +257,10 @@ impl<'b, P: Numbers> Reader<'b, P> {
         level: usize,
         depth: usize,
     ) -> Result<Got, CoreFault> {
+        if P::FLAT_FAILURE {
+            self.wrong_field = None;
+            self.failed_row = None;
+        }
         let Some(token) = selection.pointer.get(level) else {
             return P::leaf(self, selection, depth);
         };
@@ -324,6 +363,22 @@ impl<'b, P: Numbers> Reader<'b, P> {
                     }
                     let Some(v) = reader.project(inner, depth + 1, kept.get(i))? else {
                         failed = true;
+                        if P::FLAT_FAILURE {
+                            let (slot, expected, actual) = reader.wrong_field.take().map_or(
+                                (None, "object", reader.wrong_kind),
+                                |(slot, expected, actual)| (Some(slot), expected, actual),
+                            );
+                            reader.failed_row = Some(MappedFieldFailure {
+                                row: i,
+                                slot,
+                                expected,
+                                actual: json_kind(actual),
+                            });
+                            #[cfg(debug_assertions)]
+                            {
+                                reader.counts.kind_inspections += 1;
+                            }
+                        }
                         return Ok(());
                     };
                     count = i + 1;
@@ -385,9 +440,11 @@ impl<'b, P: Numbers> Reader<'b, P> {
                     Some(Value::Record(items)) if items.len() == fields.len() => Some(&items[..]),
                     _ => None,
                 };
-                let mut wide: Vec<Option<Got>> = Vec::new();
-                let mut slots: [Option<Got>; 8] = Default::default();
-                let found: &mut [Option<Got>] = if fields.len() <= slots.len() {
+                // Keep the mismatch only for a member the shape did not accept.
+                type Found = Option<Result<Value, u8>>;
+                let mut wide: Vec<Found> = Vec::new();
+                let mut slots: [Found; 8] = Default::default();
+                let found: &mut [Found] = if fields.len() <= slots.len() {
                     &mut slots[..fields.len()]
                 } else {
                     wide.resize(fields.len(), None);
@@ -398,15 +455,15 @@ impl<'b, P: Numbers> Reader<'b, P> {
                         Some(i) => {
                             let k = kept.and_then(|k| k.get(i));
                             let v = reader.project(&fields[i].1, depth + 1, k)?;
-                            found[i] = Some(v);
+                            found[i] = Some(v.ok_or_else(|| reader.wrong_kind));
                             Ok(())
                         }
                         None => reader.skip(depth + 1),
                     },
                     names,
                 )?;
-                let field = |found: &Option<Got>, shape: &Shape| match (found, shape) {
-                    (Some(Some(v)), _) => Some(v.clone()),
+                let field = |found: &Found, shape: &Shape| match (found, shape) {
+                    (Some(Ok(v)), _) => Some(v.clone()),
                     (None, Shape::Option(_)) => Some(Value::NONE),
                     _ => None,
                 };
@@ -423,9 +480,16 @@ impl<'b, P: Numbers> Reader<'b, P> {
                     values.try_reserve(fields.len())?;
                     for (found, (_, shape)) in found.iter_mut().zip(fields) {
                         match (found.take(), shape) {
-                            (Some(Some(v)), _) => values.push(v),
+                            (Some(Ok(v)), _) => values.push(v),
                             (None, Shape::Option(_)) => values.push(Value::NONE),
-                            _ => return Ok(None),
+                            (value, shape) => {
+                                if P::FLAT_FAILURE {
+                                    let slot = values.len();
+                                    let kind = value.and_then(Result::err).unwrap_or(0);
+                                    self.wrong_field = Some((slot, scalar_kind(shape), kind));
+                                }
+                                return Ok(None);
+                            }
                         }
                     }
                     Some(self.built(Value::record(values)))
@@ -436,6 +500,9 @@ impl<'b, P: Numbers> Reader<'b, P> {
                 None
             }
         };
+        if P::FLAT_FAILURE && value.is_none() {
+            self.wrong_kind = next;
+        }
         #[cfg(debug_assertions)]
         {
             self.counts.values += u64::from(value.is_some());
@@ -632,6 +699,31 @@ pub(crate) fn identical(a: &Value, b: &Value) -> bool {
 }
 
 pub(super) use exact_js_value::declared::array_index;
+
+fn scalar_kind(shape: &Shape) -> &'static str {
+    let scalar = match shape {
+        Shape::Option(inner) => inner,
+        shape => shape,
+    };
+    match scalar {
+        Shape::Bool => "boolean",
+        Shape::Number => "number",
+        Shape::String => "string",
+        _ => "declared type",
+    }
+}
+
+fn json_kind(byte: u8) -> &'static str {
+    match byte {
+        0 => "missing",
+        b'n' => "null",
+        b't' | b'f' => "boolean",
+        b'"' => "string",
+        b'[' => "array",
+        b'{' => "object",
+        _ => "number",
+    }
+}
 
 mod bound;
 pub use bound::MappedFieldFailure;

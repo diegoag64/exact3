@@ -610,6 +610,10 @@ fn product(example: &str, plan: &[u8]) -> Map {
 }
 
 fn product_in(package: &str, example: &str, plan: &[u8]) -> Map {
+    measured_product_in(package, example, plan).0
+}
+
+fn measured_product_in(package: &str, example: &str, plan: &[u8]) -> (Map, u64) {
     let target = std::env::current_exe().unwrap();
     let target = target.ancestors().nth(3).unwrap().to_path_buf();
     let dir = target.join("link-map");
@@ -630,17 +634,18 @@ fn product_in(package: &str, example: &str, plan: &[u8]) -> Map {
     .unwrap_or_else(|| panic!("Cargo did not report the {example} executable"));
     let plan_path = dir.join(format!("{example}.plan"));
     std::fs::write(&plan_path, plan).unwrap();
-    println!(
-        "{example}: {} executable bytes",
-        exe.metadata().unwrap().len()
-    );
+    let bytes = exe.metadata().unwrap().len();
+    println!("{example}: {bytes} executable bytes");
     let run = Command::new(&exe).arg(&plan_path).output().unwrap();
     assert!(
         run.status.success(),
         "{example} failed: {}",
         String::from_utf8_lossy(&run.stderr)
     );
-    read_map(&String::from_utf8_lossy(&std::fs::read(&map).unwrap()))
+    (
+        read_map(&String::from_utf8_lossy(&std::fs::read(&map).unwrap())),
+        bytes,
+    )
 }
 
 fn plan(source: &str) -> exact_plan::Plan {

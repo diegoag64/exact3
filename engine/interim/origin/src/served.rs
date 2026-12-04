@@ -1,14 +1,15 @@
 //! A served collection's source (LLP 1198.001 D1, road 1): this engine asks the declared
 //! source itself, under a capability of its own, when the app opens, beside the window read
-//! of the stored rows. The reply's body is decoded once with `decode_bound`, converted once
-//! to the collection's rows, and released as one replace of the whole
+//! of the stored rows. The reply's body is projected and converted to the collection's rows,
+//! then released as one replace of the whole
 //! collection; the writer commits it in one strict batch, and its answer tells the runner's
 //! origin state the outcome. A refused reply (the request's failure, a body outside the
 //! shape, a row the converter refuses) releases nothing and leaves the stored rows.
 
 use super::*;
 use exact_collection_api::source::{self, Kind as ConvertKind, View};
-use exact_plan::{FetchesId, FieldsRange, FieldsRow, TypesId};
+use exact_core_fetch::MappedFieldFailure;
+use exact_plan::{FetchesId, TypesId};
 use exact_runner::failure::FailureCode;
 
 /// A capability for a served collection's request, minted by this engine's door.
@@ -43,6 +44,9 @@ pub struct ServedCounts {
     pub bytes: u64,
     pub numbers: u64,
     pub reread: u64,
+    /// Field kinds inspected to explain a refused flat reply.
+    #[cfg(debug_assertions)]
+    pub kind_inspections: usize,
     pub converted: usize,
     pub replaces: usize,
     pub replaced_rows: usize,
@@ -57,23 +61,17 @@ pub(super) type ConvertRows =
 pub(crate) struct Served {
     /// The collection's name, for the journal and refusals.
     name: String,
-    /// The source's name, its `fetches` row, the list type it is declared to answer and
-    /// the relaxed list type its reply is read as (each required field an option, so a
-    /// row that lacks one reaches the converter, which names the row and the field).
+    /// The source's name, its `fetches` row and the list type it is declared to answer.
     source: String,
     row: FetchesId,
     ty: TypesId,
-    relaxed: TypesId,
-    /// The plan the reply is decoded with: the app's, with the relaxed rows added. It is
-    /// kept beside the running plan, whose bytes stay what a recompile gives.
+    /// The app's plan, for source projection.
     decoding: Plan,
     key: usize,
     second_key: Option<usize>,
     /// Per-field RFC 6901 JSON Pointers, empty when all fields use their declared names.
     field_pointers: Vec<String>,
     decode_mapped: Option<DecodeMapped>,
-    /// The row shape's field names, by place, to name a refused field.
-    fields: Vec<String>,
     pub(super) convert: source::Plan,
     convert_ranked: Option<ConvertRows>,
     /// The request, formed at admission and sent once, when the app opens.
@@ -117,6 +115,9 @@ pub(crate) enum Seed {
     StagedBeforeConvert,
     /// Rows convert individually instead of as one reply, skipping composite-key checks.
     SkipDuplicateCompositeKey,
+    /// Inspect the kinds of fields in a reply even when projection succeeds.
+    #[cfg(debug_assertions)]
+    InspectSuccessfulRows,
 }
 
 impl Served {
@@ -156,6 +157,15 @@ impl Served {
                      {why:?}; a served collection's source names no kept secret in this slice"
                 )
             })?;
+        if let Some((header, _)) = request
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("Authorization"))
+        {
+            return Err(format!(
+                "collection {name:?}: remove the `{header}` header from source `{source}`"
+            ));
+        }
         let convert = parts
             .with_collection(shape, |collection| match links.ranked {
                 Some(ranked) => (ranked.prepare)(
@@ -164,12 +174,8 @@ impl Served {
                 ),
                 None => source::Plan::new(&collection),
             })
-            .map_err(|why| format!("collection {name:?}: its rows cannot be served: {why:?}"))?;
-        let fields = (inner.type_(declaration.shape).fields.iter())
-            .map(|id| inner.str(inner.field(id).name).to_owned())
-            .collect();
-        let mut decoding = inner.clone();
-        let relaxed = relaxed_rows(&mut decoding, declaration.shape, declared.ty);
+            .map_err(|why| format!("collection {name:?}: its rows cannot be served: {why:?}"))?
+            .bound_number_keys();
         let start = inner.type_(declaration.shape).fields.start;
         let key = (declaration.key.0 - start) as usize;
         let second_key = served_part.second_key.map(|id| (id.0 - start) as usize);
@@ -179,13 +185,11 @@ impl Served {
             source,
             row,
             ty: declared.ty,
-            relaxed,
-            decoding,
+            decoding: inner.clone(),
             key,
             second_key,
             field_pointers,
             decode_mapped: links.decode_mapped,
-            fields,
             convert,
             convert_ranked: links.ranked.map(|ranked| ranked.convert),
             request: Some(request),
@@ -231,35 +235,42 @@ impl Served {
         let fetch = &plan.fetches[self.row.0 as usize];
         let (value, counts) =
             exact_core_fetch::decode_bound_mapped(plan, fetch, self.ty, &self.field_pointers, body);
-        let value = value.transpose().map_err(|why| {
-            let at = match why.slot {
-                Some(slot) => {
-                    let path = self.mapped_path(slot).unwrap_or_default();
-                    format!(
-                        "row {} field `{}` at `{path}`",
-                        why.row + 1,
-                        self.fields[slot]
-                    )
-                }
-                None => format!("row {}", why.row + 1),
-            };
-            let message = format!(
-                "{}: {at} expected {}, got {}",
-                self.source, why.expected, why.actual
-            );
-            refusal("shape", &message, "FieldKind")
-        });
+        let value = value
+            .transpose()
+            .map_err(|why| self.field_refusal(why, "FieldKind"));
         (value, counts)
     }
 
-    /// The rows of `reply` or their refusal. A mapped field mismatch has its own details.
-    /// Other refusals use the ordinary declared source's code, message and reason.
+    fn field_refusal(&self, why: MappedFieldFailure, reason: &str) -> PortRefusal {
+        let at = self.location(Some(why.row), why.slot);
+        let message = if why.actual == "missing" && reason.is_empty() {
+            format!(
+                "{}: {at} is missing or not of its declared type",
+                self.source
+            )
+        } else {
+            format!(
+                "{}: {at} expected {}, got {}",
+                self.source, why.expected, why.actual
+            )
+        };
+        PortRefusal {
+            code: "shape",
+            message,
+            reason: reason.into(),
+        }
+    }
+
+    /// The rows of `reply` or their refusal. A field mismatch names its row and path.
+    /// Data errors keep the ordinary declared source's code, message and reason.
     /// The store applies the collection's declared order when it writes the rows.
     fn rows(&mut self, reply: Reply) -> Result<Vec<Row>, PortRefusal> {
         let refused = |why: exact_runner::DataError| match why {
-            exact_runner::DataError::Failed(code, message, reason) => {
-                refusal(code.name(), &message, &reason)
-            }
+            exact_runner::DataError::Failed(code, message, reason) => PortRefusal {
+                code: code.name(),
+                message,
+                reason,
+            },
             other => refusal(FailureCode::Error.name(), &format!("{other:?}"), ""),
         };
         let outcome = http(reply).map_err(|why| refusal(FailureCode::Error.name(), &why, ""))?;
@@ -277,6 +288,7 @@ impl Served {
             Outcome::Response(response) if (200..300).contains(&response.status) => response,
             outcome => return Err(ordinary(outcome)),
         };
+        let mut field_failure = None;
         let value = match self.decode_mapped {
             Some(decode) => {
                 let (value, counts) = decode(self, &response.body);
@@ -285,19 +297,40 @@ impl Served {
                 value?
             }
             None => {
-                let (value, counts) =
-                    exact_core_fetch::decode_bound(plan, fetch, self.relaxed, &response.body);
+                let (value, why, counts) =
+                    exact_core_fetch::decode_bound_flat(plan, fetch, self.ty, &response.body);
                 self.counts.bytes += counts.bytes;
                 self.counts.numbers += counts.numbers;
+                #[cfg(debug_assertions)]
+                {
+                    self.counts.kind_inspections += counts.kind_inspections;
+                }
+                field_failure = why;
                 value
             }
         };
         let Some(value) = value else {
-            // The bound decoder names no failure: the ordinary road reads the body once more
-            // to give its code, message and reason. Only a refused reply pays this pass.
+            // The ordinary decoder decides data errors before a shape refusal is enriched.
             self.counts.reread += response.body.len() as u64;
-            return Err(ordinary(Outcome::Response(response)));
+            let ordinary = ordinary(Outcome::Response(response));
+            return Err(match field_failure {
+                Some(why) if ordinary.code == "shape" => self.field_refusal(why, ""),
+                _ => ordinary,
+            });
         };
+        #[cfg(all(test, debug_assertions))]
+        if self.seed == Seed::InspectSuccessfulRows {
+            if let Value::List(items) = &value {
+                for item in items.iter() {
+                    if let Value::Record(fields) = item {
+                        for field in fields.iter() {
+                            std::hint::black_box(field.is_str());
+                            self.counts.kind_inspections += 1;
+                        }
+                    }
+                }
+            }
+        }
         #[cfg(test)]
         if self.seed == Seed::ConvertTwice {
             let _ = self.convert.convert(Decoded(&value, self.seed));
@@ -318,81 +351,66 @@ impl Served {
         let rows = match self.convert_ranked {
             Some(convert) => convert(&self.convert, decoded),
             None => self.convert.convert_flat(decoded),
-        }
-        .map_err(|why| self.convert_refusal(why))?;
-        // The view reads a number key as a number, which holds an integer exactly only to
-        // a magnitude of 2^53 - 1: a larger key would show, and order, as another.
-        let inexact = |row: &Row, slot: usize| match row.fields.get(slot) {
-            Some(records::Value::Signed(n)) => n.unsigned_abs() > EXACT_INTEGER,
-            _ => false,
         };
-        let invalid = match self.second_key {
-            None => (rows.iter().position(|row| inexact(row, self.key))).map(|at| (at, self.key)),
-            Some(second) => rows.iter().enumerate().find_map(|(at, row)| {
-                let slot = [self.key, second]
-                    .into_iter()
-                    .find(|&slot| inexact(row, slot));
-                slot.map(|slot| (at, slot))
-            }),
-        };
-        if let Some((at, slot)) = invalid {
-            return Err(self.convert_refusal(source::Refusal {
-                row: Some(at),
-                field: Some(slot as u32 + 1),
-                kind: ConvertKind::InexactNumber,
-            }));
-        }
+        let rows = rows.map_err(|why| self.convert_refusal(why))?;
         self.counts.converted += rows.len();
         Ok(rows)
     }
 
-    /// The JSON Pointer a collection with mapped fields reads field `slot` at: its declared
-    /// path, or its name's member. None for a collection that maps no field.
-    fn mapped_path(&self, slot: usize) -> Option<String> {
-        let path = self.field_pointers.get(slot)?;
-        Some(match path.is_empty() {
-            true => format!("/{}", self.fields[slot]),
-            false => path.clone(),
-        })
+    fn field_name(&self, slot: usize) -> Option<&str> {
+        let plan = &self.decoding;
+        let record = plan.type_(plan.type_(self.ty).elem?);
+        let field = plan.field(record.fields.iter().nth(slot)?);
+        Some(plan.str(field.name))
     }
 
-    /// A converter's refusal as `failure(x)` reads it: the row by its place from one and
-    /// the field by name. A number out of range in a collection with mapped fields names
-    /// the path it was read at and the kinds, as the mapped decoder's refusal does.
-    pub(super) fn convert_refusal(&self, why: source::Refusal) -> PortRefusal {
-        let slot = why.field.and_then(|number| number.checked_sub(1));
-        let field = slot.and_then(|slot| self.fields.get(slot as usize));
-        let mapped = slot.and_then(|slot| self.mapped_path(slot as usize));
-        if let (Some(row), Some(field), Some(path), ConvertKind::InexactNumber) =
-            (why.row, field, mapped, why.kind)
-        {
-            let message = format!(
-                "{}: row {} field `{field}` at `{path}` expected a number of magnitude at most \
-                 2^53 - 1, got a larger number",
-                self.source,
-                row + 1
-            );
-            return refusal(FailureCode::Shape.name(), &message, "InexactNumber");
-        }
-        let at = match (why.row, field) {
-            (Some(row), Some(field)) => format!("row {} field `{field}`", row + 1),
+    /// Name the row by its place and the field by its name and JSON Pointer.
+    fn location(&self, row: Option<usize>, slot: Option<usize>) -> String {
+        match (
+            row,
+            slot.and_then(|slot| self.field_name(slot).map(|name| (slot, name))),
+        ) {
+            (Some(row), Some((slot, field))) => {
+                let (slash, path) = self
+                    .field_pointers
+                    .get(slot)
+                    .filter(|path| !path.is_empty())
+                    .map_or(("/", field), |path| ("", path.as_str()));
+                format!("row {} field `{field}` at `{slash}{path}`", row + 1)
+            }
             (Some(row), None) => format!("row {}", row + 1),
             (None, _) => "the reply".to_owned(),
+        }
+    }
+
+    /// A converter's refusal as `failure(x)` reads it.
+    pub(super) fn convert_refusal(&self, why: source::Refusal) -> PortRefusal {
+        let slot = why
+            .field
+            .and_then(|number| number.checked_sub(1))
+            .map(|n| n as usize);
+        let is_key = slot.is_some_and(|slot| slot == self.key || Some(slot) == self.second_key);
+        let at = self.location(why.row, slot);
+        let (what, reason) = match why.kind {
+            ConvertKind::Case => ("is missing or not of its declared type", ""),
+            ConvertKind::InexactNumber if is_key => (
+                "must be an integer of magnitude at most 2^53 - 1",
+                "InexactNumber",
+            ),
+            ConvertKind::InexactNumber => {
+                ("is not a number its field holds exactly", "InexactNumber")
+            }
+            ConvertKind::RepeatedKey => ("repeats a key an earlier row holds", "RepeatedKey"),
+            ConvertKind::ProjectionTooWide => (
+                "is too long to order the collection by",
+                "ProjectionTooWide",
+            ),
         };
-        let what = match why.kind {
-            ConvertKind::Case => "is missing or not of its declared type",
-            ConvertKind::InexactNumber => "is not a number its field holds exactly",
-            ConvertKind::RepeatedKey => "repeats a key an earlier row holds",
-            ConvertKind::ProjectionTooWide => "is too long to order the collection by",
-        };
-        // A field missing or of another type is the ordinary road's shape failure, which
-        // carries no reason; the others have no ordinary twin and are named.
-        let reason = match why.kind {
-            ConvertKind::Case => String::new(),
-            kind => format!("{kind:?}"),
-        };
-        let message = format!("{}: {at} {what}", self.source);
-        refusal(FailureCode::Shape.name(), &message, &reason)
+        PortRefusal {
+            code: "shape",
+            message: format!("{}: {at} {what}", self.source),
+            reason: reason.into(),
+        }
     }
 
     /// The replaces to release: one of every row a reply converted.
@@ -412,13 +430,10 @@ impl Served {
     }
 }
 
-/// The largest integer magnitude a number holds exactly: 2^53 - 1.
-const EXACT_INTEGER: u64 = (1 << 53) - 1;
-
-/// Whether a stored row holds a number key past [`EXACT_INTEGER`].
+/// Whether a stored row holds a number key past the exact range.
 pub(crate) fn inexact(presented: &records::Presented) -> bool {
     (presented.row.fields.iter())
-        .any(|field| matches!(field, records::Value::Signed(n) if n.unsigned_abs() > EXACT_INTEGER))
+        .any(|field| matches!(field, records::Value::Signed(n) if n.unsigned_abs() > source::NUMBER_KEY_MAX))
 }
 
 #[cfg(test)]
@@ -462,13 +477,12 @@ impl<'a> View<'a> for Decoded<'a> {
         }
     }
 
-    /// A required field arrives as an option of the relaxed row: absent is no text.
     fn text(self) -> Option<&'a str> {
-        self.required()?.as_str()
+        self.0.as_str()
     }
 
     fn boolean(self) -> Option<bool> {
-        match self.required()? {
+        match self.0 {
             Value::Bool(b) => Some(*b),
             _ => None,
         }
@@ -476,14 +490,6 @@ impl<'a> View<'a> for Decoded<'a> {
 }
 
 impl<'a> Decoded<'a> {
-    /// A required field's value: the relaxed row holds it as an option, none when absent.
-    fn required(self) -> Option<&'a Value> {
-        match self.0 {
-            Value::Option(inner) => inner.as_deref(),
-            value => Some(value),
-        }
-    }
-
     /// Whether the seed reorders a record's fields; never outside tests.
     fn reordered(self) -> bool {
         #[cfg(test)]
@@ -658,70 +664,4 @@ impl Collecting {
             false => Verdict::ReplyRefused,
         }
     }
-}
-
-/// The relaxed list of `shape`'s rows, added to `plan`: a record of the same field names in
-/// which each required field is an option of its type, in a list with the maximum of the
-/// source's declared list `rows`. The decoder reads a reply into it with the same rules, so
-/// a row that lacks a required field decodes with that field absent, and the converter
-/// refuses it by its row and field, and a reply longer than the maximum is refused.
-pub(crate) fn relaxed_rows(plan: &mut Plan, shape: TypesId, rows: TypesId) -> TypesId {
-    let push = |plan: &mut Plan, row: TypesRow| {
-        plan.types.push(row);
-        TypesId(plan.types.len() as u32 - 1)
-    };
-    let declared = plan.type_(shape).clone();
-    let start = plan.fields.len() as u32;
-    for id in declared.fields.iter() {
-        let field = plan.field(id).clone();
-        let ty = match plan.type_(field.ty).kind {
-            TypeKind::Option => field.ty,
-            _ => {
-                let option = plan
-                    .types
-                    .iter()
-                    .position(|t| t.kind == TypeKind::Option && t.elem == Some(field.ty));
-                match option {
-                    Some(at) => TypesId(at as u32),
-                    None => {
-                        let name = plan.type_(field.ty).name;
-                        let row = TypesRow {
-                            kind: TypeKind::Option,
-                            elem: Some(field.ty),
-                            fields: FieldsRange::default(),
-                            name,
-                        };
-                        push(plan, row)
-                    }
-                }
-            }
-        };
-        plan.fields.push(FieldsRow {
-            name: field.name,
-            ty,
-        });
-    }
-    let fields = FieldsRange {
-        start,
-        len: declared.fields.len,
-    };
-    let record = TypesRow {
-        fields,
-        ..declared.clone()
-    };
-    let record = push(plan, record);
-    let list = TypesRow {
-        kind: TypeKind::List,
-        elem: Some(record),
-        fields: FieldsRange::default(),
-        name: declared.name,
-    };
-    let maximum = plan.list_maximum(rows);
-    let list = push(plan, list);
-    if maximum.is_some() || !plan.list_maxima.is_empty() {
-        let none = exact_plan::ListMaximaRow { maximum: 0 };
-        plan.list_maxima.resize(plan.types.len(), none);
-        plan.list_maxima[list.0 as usize].maximum = maximum.map_or(0, |m| m.get());
-    }
-    list
 }

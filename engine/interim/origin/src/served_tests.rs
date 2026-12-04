@@ -127,6 +127,8 @@ fn law(seed: Seed, n: usize) -> Result<ServedCounts, String> {
         bytes: body.len() as u64,
         numbers,
         reread: 0,
+        #[cfg(debug_assertions)]
+        kind_inspections: 0,
         converted: n,
         replaces: 1,
         replaced_rows: n,
@@ -174,7 +176,7 @@ fn seeded_replace_per_row_fails_the_law() {
 fn refused_releases_nothing(seed: Seed) -> Result<(), String> {
     let (_dir, mut engine) = opened(PRODUCTS, seed)?;
     let work = request(&mut engine);
-    let body = br#"[{"id":1,"title":"Product 1","sale":false},{"id":2,"sale":true}]"#;
+    let body = br#"[{"id":1,"title":"Product 1","sale":false},{"id":2.5,"title":"Product 2","sale":true}]"#;
     let verdict = engine.deliver(&work.capability, ok(body));
     let released = engine.take_collection_work();
     let replaces = (released.iter())
@@ -329,6 +331,8 @@ fn extended_law(seed: Seed, n: usize) -> Result<ServedCounts, String> {
         bytes: body.len() as u64,
         numbers,
         reread: 0,
+        #[cfg(debug_assertions)]
+        kind_inspections: 0,
         converted: n,
         replaces: 1,
         replaced_rows: n,

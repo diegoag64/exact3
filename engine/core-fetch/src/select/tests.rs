@@ -37,6 +37,8 @@ fn a_reply_is_read_converted_and_projected_once() {
             // Each record into the list, and each name's bytes into its string.
             copied: (k + (0..k).map(|i| format!("row {i}").len()).sum::<usize>()) as u64,
             converted: numbers as u64,
+            #[cfg(debug_assertions)]
+            kind_inspections: 0,
         };
         for repeat in [false, true] {
             let selection = Selection {

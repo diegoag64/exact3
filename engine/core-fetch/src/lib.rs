@@ -197,11 +197,23 @@ pub fn decode_bound(
     ty: TypesId,
     body: &[u8],
 ) -> (Option<Value>, select::Counts) {
-    let (value, counts) = selected::<select::Spelled>(plan, row, ty, body, None);
-    (
-        value.filter(|v| select::conforms_spelled(plan, ty, v)),
-        counts,
-    )
+    let (value, _, counts) = decode_bound_flat(plan, row, ty, body);
+    (value, counts)
+}
+
+/// As [`decode_bound`], with the first shape refusal in the selected flat list.
+pub fn decode_bound_flat(
+    plan: &Plan,
+    row: &FetchesRow,
+    ty: TypesId,
+    body: &[u8],
+) -> (Option<Value>, Option<MappedFieldFailure>, select::Counts) {
+    let mut failure = None;
+    let (value, counts) = with_selection(plan, row, ty, None, |sel| {
+        select::select_spelled(body, sel, &mut failure)
+    });
+    let value = value.filter(|v| select::conforms_spelled(plan, ty, v));
+    (value, failure, counts)
 }
 
 /// The kind mismatch found at a declared field's path.

@@ -76,7 +76,7 @@ component Items
           row height=48 testId=`row-${item.org}-${item.id}`
             text item.title
 "#;
-    let by_org = br#"[{"org":"b","id":1,"title":"b1"},{"org":"a","id":2,"title":"a2"},{"org":"a","id":1,"title":"a1"}]"#;
+    let by_org = br#"[{"org":"b","id":1,"title":"b1"},{"org":"a","id":1e1,"title":"a10"},{"org":"a","id":9,"title":"a9"},{"org":"a","id":1.0,"title":"a1"}]"#;
     let cases = [
         (
             mapped,
@@ -90,7 +90,12 @@ component Items
             emitted!(exact_engine_origin::CollectionLinks::FLAT.with_composite_window()),
             by_org.as_slice(),
             2,
-            vec![("row-a-1", "a1"), ("row-a-2", "a2"), ("row-b-1", "b1")],
+            vec![
+                ("row-a-1", "a1"),
+                ("row-a-9", "a9"),
+                ("row-a-10", "a10"),
+                ("row-b-1", "b1"),
+            ],
         ),
         (
             served,
@@ -153,4 +158,108 @@ component Items
             flat.as_ref().err()
         );
     }
+}
+
+fn check_integer_order(
+    seed: impl Fn(&mut exact_collection_api::origin::OriginWindow),
+) -> Result<(), String> {
+    use exact_collection_door::CollectionReply;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("app.contract");
+    std::fs::write(&path, format!("{PRODUCTS}  order (id)\n{VIEW}")).unwrap();
+    let compiled = contract::compile_path_collection_mapped(&path).unwrap();
+    let mut engine = Collecting::new(
+        &compiled.envelope,
+        7,
+        Box::new(Fixed),
+        DEFAULT_VIEWPORT,
+        links(),
+        origin(),
+    )
+    .unwrap();
+    let mut port = ServedPort::new(&compiled.plan, APP);
+    engine.open("/").unwrap();
+    present(&mut engine);
+    serve(&mut engine, &mut port);
+    let [work] = <[_; 1]>::try_from(engine.take_work()).expect("one source request");
+    let body = br#"[{"id":1e1,"title":"ten"},{"id":9,"title":"nine"},{"id":1.0,"title":"one"}]"#;
+    assert_eq!(
+        engine.deliver(
+            &work.capability,
+            Reply::Response {
+                status: 200,
+                headers: vec![],
+                body: body.to_vec(),
+            }
+        ),
+        Verdict::Accepted
+    );
+    present(&mut engine);
+    loop {
+        let work = engine.take_collection_work();
+        if work.is_empty() {
+            break;
+        }
+        for item in work {
+            let mut answer = port.answer(item.op);
+            if let CollectionReply::Read(Ok(window)) = &mut answer {
+                seed(window);
+                let keys: Vec<_> = window
+                    .rows
+                    .iter()
+                    .map(|row| match row.at.identity.key.as_slice() {
+                        [exact_collection_api::Value::Signed(key)] => *key,
+                        other => panic!("expected a signed key, got {other:?}"),
+                    })
+                    .collect();
+                let verdict = engine.deliver_collection(&item.capability, answer);
+                if verdict != Verdict::Accepted {
+                    return Err(format!("{verdict:?} for integer keys {keys:?}"));
+                }
+            } else {
+                assert_eq!(
+                    engine.deliver_collection(&item.capability, answer),
+                    Verdict::Accepted
+                );
+            }
+            present(&mut engine);
+        }
+    }
+    let Some(exact_plan::Value::List(rows)) = engine.runner().unwrap().slot("items") else {
+        panic!("the rendered window");
+    };
+    let titles: Vec<_> = rows
+        .iter()
+        .map(|row| match row {
+            exact_plan::Value::Record(fields) => fields[1].as_str().unwrap(),
+            other => panic!("expected a row, got {other:?}"),
+        })
+        .collect();
+    if titles == ["one", "nine", "ten"] {
+        Ok(())
+    } else {
+        Err(format!("expected numeric key order, got {titles:?}"))
+    }
+}
+
+#[test]
+fn flat_integer_keys_keep_numeric_order_in_the_rendered_window() {
+    assert_eq!(check_integer_order(|_| {}), Ok(()));
+}
+
+#[test]
+fn seeded_integer_keys_compared_as_text_fail_the_order_check() {
+    let result = check_integer_order(|window| {
+        window
+            .rows
+            .sort_by_cached_key(|row| match row.at.identity.key.as_slice() {
+                [exact_collection_api::Value::Signed(key)] => key.to_string(),
+                other => panic!("expected a signed key, got {other:?}"),
+            });
+    });
+    assert_eq!(
+        result,
+        Err("ReplyRefused for integer keys [1, 10, 9]".into())
+    );
 }

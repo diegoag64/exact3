@@ -1,5 +1,7 @@
 //! Single-pass per-field JSON Pointer extraction for bound collection replies.
-use super::super::{array_index, select_with, Counts, Got, Reader, Selection};
+use super::super::{
+    array_index, json_kind, scalar_kind, select_with, Counts, Got, Reader, Selection,
+};
 use super::{spelled_number, Checked, Numbers};
 use exact_core::CoreFault::{self, MalformedRecord as Bad};
 use exact_js_value::Shape;
@@ -79,7 +81,7 @@ impl Numbers for Mapped<'_> {
                     row,
                     slot: None,
                     expected: "object",
-                    actual: kind(byte),
+                    actual: json_kind(byte),
                 }));
                 return Ok(());
             }
@@ -94,12 +96,7 @@ impl Numbers for Mapped<'_> {
                     (Some(v), _, _) => values.push(v),
                     (None, Shape::Option(_), "missing" | "null") => values.push(Value::NONE),
                     _ => {
-                        let expected = match scalar(shape) {
-                            Shape::String => "string",
-                            Shape::Number => "number",
-                            Shape::Bool => "boolean",
-                            _ => "declared type",
-                        };
+                        let expected = scalar_kind(shape);
                         failure.set(Some(MappedFieldFailure {
                             row,
                             slot: Some(slot),
@@ -125,18 +122,6 @@ impl Numbers for Mapped<'_> {
     }
 }
 
-/// The JSON kind of the value whose first byte is `byte`.
-fn kind(byte: u8) -> &'static str {
-    match byte {
-        b'n' => "null",
-        b't' | b'f' => "boolean",
-        b'"' => "string",
-        b'[' => "array",
-        b'{' => "object",
-        _ => "number",
-    }
-}
-
 fn walk(
     r: &mut Reader<'_, Mapped<'_>>,
     depth: usize,
@@ -148,7 +133,7 @@ fn walk(
     let byte = r.json.peek().ok_or(Bad)?;
     let first = &paths[0];
     if first.path.len() == level {
-        let actual = kind(byte);
+        let actual = json_kind(byte);
         let value = r.project(first.shape, depth, None)?;
         for field in paths {
             found[field.slot] = Some((value.clone(), actual));

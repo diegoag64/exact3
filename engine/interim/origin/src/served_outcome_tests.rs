@@ -9,6 +9,7 @@ use super::development_tests::{compiled_from, mapped_at, present};
 use super::served::Seed;
 use super::served_tests::PRODUCTS;
 use super::*;
+use exact_runner::failure::FailureCode;
 
 fn origin() -> Origin {
     Origin {
@@ -95,6 +96,99 @@ fn a_number_key_past_two_to_the_fifty_three_is_inexact() {
     }
 }
 
+#[test]
+fn integer_key_refusals_name_the_row_and_its_json_pointer() {
+    let mapped = PRODUCTS.replace(
+        "  order (id)\n",
+        "  order (id)\n  id from \"/identity/key\"\n",
+    );
+    assert_ne!(mapped, PRODUCTS);
+    for (source, pointer) in [(PRODUCTS, "/id"), (&mapped, "/identity/key")] {
+        for key in [
+            "1.5",
+            "15e-1",
+            "1e-400",
+            "1e400",
+            "\"7\"",
+            "9007199254740991.1",
+            "9007199254740992",
+        ] {
+            let (_dir, mut engine) = opened(source);
+            let work = source_work(&mut engine);
+            let member = if pointer == "/id" {
+                format!(r#""id":{key}"#)
+            } else {
+                format!(r#""identity":{{"key":{key}}}"#)
+            };
+            let body = format!(
+                r#"[{{"id":9,"identity":{{"key":9}},"title":"kept","sale":false}},{{{member},"title":"bad","sale":false}}]"#
+            );
+            assert_eq!(
+                engine.deliver(&work.capability, ok(body.as_bytes())),
+                Verdict::Accepted
+            );
+            assert!(replaces(&mut engine).is_empty(), "{key}: no rows released");
+            let (diagnostic, reason) = if key == "\"7\"" {
+                (
+                    "expected number, got string",
+                    if pointer == "/id" { "" } else { "FieldKind" },
+                )
+            } else {
+                (
+                    "must be an integer of magnitude at most 2^53 - 1",
+                    "InexactNumber",
+                )
+            };
+            assert_eq!(
+                failure(&engine),
+                Some((
+                    "shape".into(),
+                    format!("products: row 2 field `id` at `{pointer}` {diagnostic}"),
+                    reason.into(),
+                )),
+                "{key}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_bad_key_keeps_the_bound_readers_validation_of_later_ignored_rows() {
+    let source = PRODUCTS.replace(
+        "  url \"https://products.example/items\"\n",
+        "  url \"https://products.example/items\"\n  pointer \"/rows\"\n",
+    );
+    assert_ne!(source, PRODUCTS);
+    let (_dir, mut engine) = opened(&source);
+    let work = source_work(&mut engine);
+    let body = br#"{"rows":[{"id":"7","title":"invalid","sale":false},{"id":1e400,"title":"ignored","sale":false}],"rows":[{"id":9,"title":"winner","sale":false}]}"#;
+    assert_eq!(
+        engine.deliver(&work.capability, ok(body)),
+        Verdict::Accepted
+    );
+    assert!(replaces(&mut engine).is_empty());
+    let (code, message, _) = failure(&engine).expect("report the invalid ignored number");
+    assert_eq!(code, "error", "{message}");
+    assert!(message.contains("number out of range"), "{message}");
+}
+
+#[test]
+fn a_served_source_refuses_authorization_before_open() {
+    let source = PRODUCTS.replace(
+        "  url \"https://products.example/items\"\n",
+        "  url \"https://products.example/items\"\n  header \"aUtHoRiZaTiOn\" \"example\"\n",
+    );
+    assert_ne!(source, PRODUCTS);
+    let (_dir, app) = compiled_from(&source);
+    let why = mapped_at(&app, origin())
+        .err()
+        .expect("refuse at admission");
+    assert!(
+        why.contains("products") && why.contains("aUtHoRiZaTiOn"),
+        "{why}"
+    );
+}
+
 /// The same replies down the served road and the ordinary declared source's road give the
 /// same code and reason. The served road may add the row and field to the message.
 #[test]
@@ -130,6 +224,10 @@ fn failure_codes_and_reasons_equal_the_ordinary_roads() {
         (
             "wrong type",
             response(200, r#"[{"id":1,"title":5,"sale":false}]"#),
+        ),
+        (
+            "wrong optional number type",
+            response(200, r#"[{"id":1,"title":"a","sale":false,"stock":"7"}]"#),
         ),
         (
             "over the maximum",
@@ -373,8 +471,7 @@ fn composite_key_and_number_field_enforce_exact_integer_bounds() {
         (code.as_str(), message.as_str(), reason.as_str()),
         (
             "shape",
-            "entries: row 1 field `score` at `/metrics/score` expected a number of magnitude \
-             at most 2^53 - 1, got a larger number",
+            "entries: row 1 field `score` at `/metrics/score` is not a number its field holds exactly",
             "InexactNumber"
         )
     );
@@ -604,4 +701,166 @@ fn named_graphql_root_decodes_and_checks_errors_in_one_pass() {
     let (code, message, _) = failure(&engine).expect("refused");
     assert_eq!(code, "error", "{message}");
     assert!(message.contains("denied"), "{message}");
+}
+
+#[test]
+fn flat_key_kind_is_distinct_from_absence() {
+    for (member, diagnostic) in [
+        (r#""id":"7","#, "expected number, got string"),
+        (r#""id":false,"#, "expected number, got boolean"),
+        (r#""id":[],"#, "expected number, got array"),
+        (r#""id":{},"#, "expected number, got object"),
+        (r#""id":null,"#, "expected number, got null"),
+        ("", "is missing or not of its declared type"),
+    ] {
+        let (_dir, mut engine) = opened(PRODUCTS);
+        let work = source_work(&mut engine);
+        let body = format!(
+            r#"[{{"id":1,"title":"kept","sale":false}},{{{member}"title":"bad","sale":false}}]"#
+        );
+        assert_eq!(
+            engine.deliver(&work.capability, ok(body.as_bytes())),
+            Verdict::Accepted
+        );
+        assert!(replaces(&mut engine).is_empty());
+        assert_eq!(
+            failure(&engine),
+            Some((
+                "shape".into(),
+                format!("products: row 2 field `id` at `/id` {diagnostic}"),
+                String::new(),
+            )),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn flat_non_key_kind_refusal_keeps_the_ordinary_data_error() {
+    let source = PRODUCTS.replace("  id: number", "  id: string\n  price: number");
+    assert_ne!(source, PRODUCTS);
+    for (body, shape_message) in [
+        (
+            br#"[{"id":"a","price":1e400,"price":"7","title":"a","sale":false}]"#.as_slice(),
+            None,
+        ),
+        (
+            br#"[{"id":"a","price":1,"title":"a","sale":false},{"id":"b","price":"7","title":"b","sale":false}]"#,
+            Some("products: row 2 field `price` at `/price` expected number, got string"),
+        ),
+    ] {
+        let (_dir, mut engine) = opened(&source);
+        let work = source_work(&mut engine);
+        let plan = engine.runner().unwrap().plan();
+        let fetch = plan.fetch_named("products").unwrap();
+        let ty = plan.sources[fetch.source.0 as usize].ty;
+        let outcome = http(ok(body)).unwrap();
+        let Err(DataError::Failed(code, message, reason)) =
+            exact_runner::runner::decode_reply_of(plan, fetch, ty, "products", outcome)
+        else {
+            panic!("the ordinary road refuses the reply");
+        };
+        let expected = match shape_message {
+            None => {
+                assert_eq!(code, FailureCode::Error);
+                assert!(message.contains("number out of range"), "{message}");
+                message
+            }
+            Some(message) => {
+                assert_eq!(code, FailureCode::Shape);
+                message.to_owned()
+            }
+        };
+        assert_eq!(engine.deliver(&work.capability, ok(body)), Verdict::Accepted);
+        assert!(replaces(&mut engine).is_empty());
+        assert_eq!(failure(&engine), Some((code.name().into(), expected, reason)));
+    }
+}
+
+#[test]
+fn unsafe_integer_is_refused_before_a_duplicate_composite_key() {
+    let flat = PRODUCTS
+        .replace("  id: number", "  org: string\n  id: number")
+        .replace("key id from", "key (org, id) from")
+        .replace("  order (id)\n", "  order (org, id)\n");
+    let mapped = flat.replace(
+        "  order (org, id)\n",
+        "  order served\n  id from \"/identity/key\"\n",
+    );
+    assert_ne!(flat, PRODUCTS);
+    assert_ne!(mapped, flat);
+    for (source, pointer) in [(&flat, "/id"), (&mapped, "/identity/key")] {
+        let (_dir, mut engine) = opened(source);
+        let work = source_work(&mut engine);
+        let row = r#"{"org":"a","id":9007199254740992,"identity":{"key":9007199254740992},"title":"a","sale":false}"#;
+        let body = format!("[{row},{row}]");
+        assert_eq!(
+            engine.deliver(&work.capability, ok(body.as_bytes())),
+            Verdict::Accepted
+        );
+        assert!(replaces(&mut engine).is_empty());
+        assert_eq!(
+            failure(&engine),
+            Some((
+                "shape".into(),
+                format!("products: row 1 field `id` at `{pointer}` must be an integer of magnitude at most 2^53 - 1"),
+                "InexactNumber".into(),
+            ))
+        );
+    }
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn successful_flat_text_rows_do_no_kind_inspections() {
+    assert_eq!(text_row_inspections(Seed::None), []);
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn seeded_successful_row_inspections_fail_the_work_bound() {
+    assert_eq!(
+        text_row_inspections(Seed::InspectSuccessfulRows),
+        [(32, 64), (256, 512), (2048, 4096)]
+    );
+}
+
+#[cfg(debug_assertions)]
+fn text_row_inspections(seed: Seed) -> Vec<(usize, usize)> {
+    let source = PRODUCTS.replace("  id: number", "  id: string").replace(
+        "  sale: bool\n  stock: option<number>\n  rating: option<number>\n",
+        "",
+    );
+    assert_ne!(source, PRODUCTS);
+    let mut excess = Vec::new();
+    for n in [32, 256, 2048] {
+        let (_dir, mut engine) = opened(&source);
+        engine.served.as_mut().unwrap().seed = seed;
+        let work = source_work(&mut engine);
+        let payload = (0..n)
+            .map(|i| format!(r#"{{"id":"{i}","title":"row"}}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        let body = format!("[{payload}]");
+        let start = std::time::Instant::now();
+        assert_eq!(
+            engine.deliver(&work.capability, ok(body.as_bytes())),
+            Verdict::Accepted
+        );
+        let [rows] = <[_; 1]>::try_from(replaces(&mut engine)).unwrap();
+        assert_eq!(rows.len(), n);
+        assert!(failure(&engine).is_none());
+        let counts = engine.served_counts().unwrap();
+        assert_eq!((counts.bytes, counts.reread), (body.len() as u64, 0));
+        println!(
+            "{n} rows, {} bytes, {} kind inspections, {:?}",
+            counts.bytes,
+            counts.kind_inspections,
+            start.elapsed()
+        );
+        if counts.kind_inspections != 0 {
+            excess.push((n, counts.kind_inspections));
+        }
+    }
+    excess
 }

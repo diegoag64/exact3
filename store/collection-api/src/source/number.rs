@@ -2,7 +2,7 @@ use crate::wire::canonical;
 use crate::{Scalar, Value};
 use std::fmt::{self, Write};
 
-pub(super) fn convert(raw: &str, scalar: Scalar) -> Option<Value> {
+pub(super) fn convert(raw: &str, scalar: Scalar, signed_maximum: u64) -> Option<Value> {
     let (negative, unsigned) = raw.strip_prefix('-').map_or((false, raw), |s| (true, s));
     // Rust's integer parsers accept leading zeros and a leading plus.
     match unsigned.as_bytes() {
@@ -22,18 +22,17 @@ pub(super) fn convert(raw: &str, scalar: Scalar) -> Option<Value> {
                 .map(Value::Unsigned)
         }
         Scalar::Signed => {
-            if let Ok(value) = raw.parse() {
-                return Some(Value::Signed(value));
-            }
-            let decimal = Decimal::read(unsigned, negative)?;
-            let magnitude = i128::from(decimal.magnitude()?);
-            i64::try_from(if decimal.negative {
-                -magnitude
-            } else {
-                magnitude
-            })
-            .ok()
-            .map(Value::Signed)
+            let value: i64 = raw.parse().ok().or_else(|| {
+                let decimal = Decimal::read(unsigned, negative)?;
+                let magnitude = i128::from(decimal.magnitude()?);
+                i64::try_from(if decimal.negative {
+                    -magnitude
+                } else {
+                    magnitude
+                })
+                .ok()
+            })?;
+            (value.unsigned_abs() <= signed_maximum).then_some(Value::Signed(value))
         }
         Scalar::Number => binary64(raw, unsigned, negative).map(Value::Number),
         _ => None,
