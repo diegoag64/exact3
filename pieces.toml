@@ -88,7 +88,7 @@ check = "cargo test -p exact-engine-interim -p exact-engine-slice -p exact-engin
 seeded = "cargo test -p exact-engine-host seeded_"
 interface = "engine/api/src/lib.rs"
 interim = "engine/interim"
-ceiling = 63000
+ceiling = 63500
 
 [[piece]]
 path = "loop"

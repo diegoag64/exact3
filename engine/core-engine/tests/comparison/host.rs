@@ -73,6 +73,10 @@ impl<P: Platform> StyledPlatform for SizeOnly<P> {
 /// C10): for each of `nodes` it holds, its place. No host asks this.
 trait Placed {
     fn places(&self, nodes: &[u32]) -> Vec<(u32, scene::Place)>;
+    /// The router it holds, where it states one.
+    fn visits(&self) -> Option<scrolled::Visits> {
+        None
+    }
 }
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u16> Placed
@@ -105,11 +109,17 @@ impl<S: exact_engine_interim::Answering> Placed for Interim<S> {
         };
         stated.filter(|s| asked.contains(&s.0)).map(place).collect()
     }
+    fn visits(&self) -> Option<scrolled::Visits> {
+        scrolled::Visits::of(self.scroll_router_value()?)
+    }
 }
 
 impl<S: exact_engine_interim::Answering> Placed for exact_engine_interim::Calling<S> {
     fn places(&self, nodes: &[u32]) -> Vec<(u32, scene::Place)> {
         Placed::places(&**self, nodes)
+    }
+    fn visits(&self) -> Option<scrolled::Visits> {
+        Placed::visits(&**self)
     }
 }
 
@@ -117,6 +127,9 @@ struct Host<E: Engine> {
     engine: E,
     /// What the engine states of its nodes' places (`Placed`).
     placed: fn(&E, &[u32]) -> Vec<(u32, scene::Place)>,
+    /// What the engine states of its router (`Placed`), and the plan's declared tabs.
+    visits: fn(&E) -> Option<scrolled::Visits>,
+    tabs: std::collections::BTreeSet<String>,
     /// Every node this host's scene holds or a revision it took has shown: each is asked
     /// of the engine at every revision taken.
     asked: std::collections::BTreeSet<u32>,
@@ -154,6 +167,10 @@ impl<E: Engine + Deadlines + Placed> Host<E> {
         Self {
             engine,
             placed: E::places,
+            visits: E::visits,
+            tabs: (plan.routes.iter().filter(|r| r.tab))
+                .map(|r| plan.str(r.name).to_owned())
+                .collect(),
             asked: Default::default(),
             answers: BTreeMap::new(),
             alone: scene::Alone::default(),
@@ -410,6 +427,11 @@ struct Run {
     given: Vec<[u64; 2]>,
     /// The nodes read at every checkpoint, as `classify::Difference::placed` counts them.
     placed: [usize; 4],
+    /// The rows of `engine/core-plan/tests/awaited.tsv` whose named differences this run's
+    /// plan may show, each held to its witness (`replies/named.rs`).
+    rows: Vec<&'static str>,
+    /// The scroll this turn makes, where the two engines' rules answer it unlike.
+    scroll: Option<scrolled::Scroll>,
 }
 
 /// A digest of everything a host holds of one checkpoint.
@@ -490,6 +512,15 @@ impl Run {
         right: Vec<Turn>,
         found: &mut classify::Difference,
     ) {
+        if let Some(scroll) = self.scroll.take() {
+            match scroll.journal(&mut left, &right) {
+                Ok(detail) => {
+                    self.every
+                        .push((step.into(), replies::named::NAMED, detail));
+                }
+                Err(why) => self.difference(step, why),
+            }
+        }
         for (a, b) in left.iter_mut().zip(&right) {
             if let (Cause::Event(a), Cause::Event(b)) = (&mut a.cause, &b.cause) {
                 classify::scroll_positions(a, b, found);
@@ -556,10 +587,17 @@ impl Run {
         );
     }
 
-    /// Equal, unit, differs, or refused by both at boot.
+    /// The named differences this run holds, each held to its witness.
+    fn named(&self) -> usize {
+        let kinds = self.every.iter().map(|(_, kind, _)| *kind);
+        kinds.filter(|kind| *kind == replies::named::NAMED).count()
+    }
+
+    /// Equal, unit, differs, or refused by both at boot. A named difference is one.
     fn class(&self) -> usize {
         match (self.other.as_ref().or(self.summed.as_ref()), &self.geometry) {
             (Some(_), _) => 2,
+            _ if self.named() != 0 => 2,
             _ if self.refused => 3,
             (None, Some(_)) => 1,
             (None, None) => 0,
@@ -748,13 +786,39 @@ fn compare_scroll(
             position: None,
         };
         let step = format!("{name} {motion:?}");
+        // What the two engines' rules say of it, on a plan that may show them unlike.
+        let scroll = match run.rows.contains(&scrolled::SCROLL) {
+            true => scrolled::Scroll::read((core, a), (interim, b), motion, || {
+                [core.scene.clone(), interim.scene.clone()]
+            }),
+            false => Ok(None),
+        };
+        let inert = interim.scene.inert(b);
         let verdicts = (core.send(event(a)), interim.send(event(b)));
+        match scroll {
+            Ok(Some(scroll)) => {
+                match scroll.verdicts(verdicts.0, verdicts.1) {
+                    Ok(()) => run.scroll = Some(scroll),
+                    Err(why) => run.difference(&step, why),
+                }
+                run.checkpoint(&step, core, interim);
+                continue;
+            }
+            Ok(None) => {}
+            Err(why) => run.difference(&step, why),
+        }
         run.compare(&step, "scroll verdicts", verdicts.0, verdicts.1);
-        if verdicts.0 != (Verdict::Queued, Verdict::Accepted) {
+        // A scroller the current engine's scene holds inert, as under a covered entry,
+        // takes no scroll: each engine drops it and neither settles a position.
+        let expected = match inert {
+            true => (Verdict::Queued, Verdict::Dropped),
+            false => (Verdict::Queued, Verdict::Accepted),
+        };
+        if verdicts.0 != expected {
             run.difference(
                 &step,
                 format!(
-                    "scroll did not commit: core {:?}, interim {:?}",
+                    "a scroll of a scroller that is inert ({inert}) was answered: core {:?}, interim {:?}",
                     verdicts.0, verdicts.1
                 ),
             );
@@ -763,7 +827,7 @@ fn compare_scroll(
             ("core", core.engine.turns(core.turns)),
             ("interim", interim.engine.turns(interim.turns)),
         ] {
-            if !turns.iter().any(|t| {
+            let settled = turns.iter().any(|t| {
                 matches!(
                     &t.cause,
                     Cause::Event(Event::Scroll {
@@ -771,10 +835,11 @@ fn compare_scroll(
                         ..
                     })
                 )
-            }) {
+            });
+            if settled == inert {
                 run.difference(
                     &step,
-                    format!("{side} published no settled scroll position"),
+                    format!("{side} published a settled scroll position: {settled}"),
                 );
             }
         }

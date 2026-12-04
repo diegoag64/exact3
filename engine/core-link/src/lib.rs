@@ -45,7 +45,10 @@ pub const DYNAMIC: Links = Links {
     property_mask: exact_core_plan::PROPERTY_WORDS
         | exact_core_plan::LISTS
         | exact_core_plan::DELIVERED
-        | exact_core_plan::UNREAD_ROWS,
+        | exact_core_plan::UNREAD_ROWS
+        | exact_core_plan::GUARD_CALLS
+        | exact_core_plan::NATIVE_BAR
+        | exact_core_plan::TABS,
     style_column: None,
     layout: Some(exact_core_layout::driver_all_without_inline),
     body: exact_core_eval::lower,
@@ -54,14 +57,16 @@ pub const DYNAMIC: Links = Links {
         borders: Some(exact_core_plan::read_border),
         named: Some(exact_core_plan::NAMED_STYLES),
         metric: Some(style::metric),
-        baked: Some(exact_core_plan::baked::prepare),
+        baked: Some(exact_core_plan::baked::prepare_guarded),
         paint: Some(&BOUND_PAINT),
         parse: style::parse,
         bind: Some(exact_core_plan::bind_painted_style),
     }),
     routes: Some(ROUTES),
     regions: Some(exact_core_plan::delivering(
-        exact_core_plan::tab_regions_with::<{ exact_core_plan::UNREAD_ROWS }>(),
+        exact_core_plan::tab_regions_with::<
+            { exact_core_plan::UNREAD_ROWS | exact_core_plan::GUARD_CALLS },
+        >(),
         |program, p, region, scope, kept| {
             exact_core_plan::delivered_tabs(program, p, region, scope, kept, |p, region| {
                 Some(delivered(p).find(|fed| fed.0 == region)?.1)
@@ -124,7 +129,7 @@ pub const fn dynamic(column: StyleColumn) -> Links {
             borders: Some(exact_core_plan::read_border),
             named: Some(exact_core_plan::NAMED_STYLES),
             metric: Some(style::metric),
-            baked: Some(exact_core_plan::baked::prepare),
+            baked: Some(exact_core_plan::baked::prepare_guarded),
             paint: Some(&BOUND_PAINT),
             parse: parse_in::<COLUMN>,
             bind: Some(exact_core_plan::bind_painted_style),
@@ -193,7 +198,7 @@ pub fn boot_at(
 /// Each solver is linked where a display form names it: a literal's keyword, or a
 /// closed alternative of a computed binding. An open domain names them all.
 pub fn layout_link(p: &Plan) -> &'static str {
-    let (flex, grid) = exact_core_plan::solvers(p);
+    let (flex, grid) = exact_core_plan::solvers::<{ exact_core_plan::GUARD_CALLS }>(p);
     let buttons = p.nodes.iter().any(|n| exact_core_plan::button_box(p, &n));
     driver(p, flex, grid, buttons)
 }
@@ -255,7 +260,7 @@ pub fn emit(p: &Plan) -> Result<String, String> {
     out.push_str("        _ => Err(\"unlinked Contract body; regenerate the evaluator links\".into()),\n    },\n");
     // A product's bodies are its admission of instructions: it names no opcode.
     out.push_str("    opcodes: |_| true,\n");
-    let (flex, grid) = exact_core_plan::solvers(p);
+    let (flex, grid) = exact_core_plan::solvers::<{ exact_core_plan::GUARD_CALLS }>(p);
     let buttons = p.nodes.iter().any(|n| exact_core_plan::button_box(p, &n));
     let layout = driver(p, flex, grid, buttons);
     let routes = if p.router.is_some() {
@@ -279,6 +284,8 @@ pub fn emit(p: &Plan) -> Result<String, String> {
     // The rows of the admission table with no unit that the plan declares: the product
     // selects those, in its table and in each link that walks a node's style bindings.
     let unread = exact_core_plan::unread_rows(p);
+    // The table's `guards` block, where a guard of the plan makes a call it names.
+    let rows = unread | exact_core_plan::guard_calls(p);
     // The keyed regions that match at the places of a fetched list, and the resources they
     // read, are named here, in the decoder and the occurrences: a plan that has none selects
     // neither, and no product decides which it has.
@@ -302,7 +309,7 @@ pub fn emit(p: &Plan) -> Result<String, String> {
     let regions = match regions {
         None => "None".to_owned(),
         Some(with) if delivers => {
-            let rows = if panels { "tabs" } else { "rows" };
+            let occurrences = if panels { "tabs" } else { "rows" };
             let fed = (delivered.iter())
                 .map(|(region, resource)| format!("{region} => Some({resource}), "))
                 .collect::<String>();
@@ -313,9 +320,9 @@ pub fn emit(p: &Plan) -> Result<String, String> {
                     format!("({region}, &{subject:?}, &{key:?}), ")
                 })
                 .collect::<String>();
-            format!("Some(exact_core_plan::delivering(exact_core_plan::RegionLinks {{ interval: |p| exact_core_plan::delivered_interval(p, &[{own}]), ..exact_core_plan::{with}::<{unread}>() }}, |program, p, region, scope, kept| exact_core_plan::delivered_{rows}(program, p, region, scope, kept, |_, region| match region {{ {fed}_ => None }})))")
+            format!("Some(exact_core_plan::delivering(exact_core_plan::RegionLinks {{ interval: |p| exact_core_plan::delivered_interval(p, &[{own}]), ..exact_core_plan::{with}::<{rows}>() }}, |program, p, region, scope, kept| exact_core_plan::delivered_{occurrences}(program, p, region, scope, kept, |_, region| match region {{ {fed}_ => None }})))")
         }
-        Some(with) => format!("Some(exact_core_plan::{with}::<{unread}>())"),
+        Some(with) => format!("Some(exact_core_plan::{with}::<{rows}>())"),
     };
     let mut edges = BTreeSet::new();
     let styles = style_entries(p, &mut edges, unread).unwrap_or_else(|| "None".into());
@@ -384,7 +391,8 @@ pub fn emit(p: &Plan) -> Result<String, String> {
     if delivers {
         property_mask |= exact_core_plan::DELIVERED;
     }
-    property_mask |= unread;
+    // The navigation choices, by what the plan sets and declares.
+    property_mask |= rows | exact_core_plan::native_bar(p) | exact_core_plan::tabs(p);
     writeln!(
         out,
         "    product: Some(&exact_core_plan::Product {{ flex: {flex}, grid: {grid}, buttons: {buttons}, bound_edges: &{edges:?} }}),\n    property_mask: {property_mask},\n    style_column: None,\n    run: {run},\n    layout: {layout},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n    data: {data},\n    fetches: {fetches},\n    theme: {theme},\n    columns: {columns},\n}}"
@@ -410,6 +418,9 @@ fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>, unread: u16) -> Op
     let mut baked = false;
     // A declaration that can name a text style: the product links the styles' reader.
     let mut named = false;
+    // A product whose plan has a guard that calls reads each binding's alternatives, and
+    // bakes them, by the links that admit the call.
+    let guarded = exact_core_plan::guard_calls(p) != 0;
     for b in p.bindings.iter() {
         named |= exact_core_plan::names_text_style(p, &b, DYNAMIC);
         if b.kind != exact_plan::BindingKind::Style {
@@ -425,6 +436,9 @@ fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>, unread: u16) -> Op
                 }
                 Declaration::Set(StyleValue::Align(a)) => {
                     format!("Set(Align(exact_core::style_ir::Align::{a:?}))")
+                }
+                Declaration::Set(StyleValue::Display(d)) => {
+                    format!("Set(Display(exact_core::style_ir::Display::{d:?}))")
                 }
                 Declaration::Set(StyleValue::Calc(c)) => {
                     format!("Set(Calc(exact_core::style_ir::{c:?}))")
@@ -514,7 +528,8 @@ fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>, unread: u16) -> Op
                 continue;
             }
         }
-        let Some(forms) = exact_core_plan::forms(p, &b, parse_style) else {
+        let forms = exact_core_plan::guarded_forms::<{ exact_core_plan::GUARD_CALLS }>;
+        let Some(forms) = forms(p, &b, parse_style) else {
             continue;
         };
         computed |= !paint;
@@ -565,19 +580,24 @@ fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>, unread: u16) -> Op
         writeln!(out, "        {arm}").unwrap();
     }
     out.push_str("        _ => None, } }, bind: ");
+    let bind = if guarded {
+        "bind_guarded_style"
+    } else {
+        "bind_style"
+    };
     if painted_edges.is_empty() {
-        out.push_str(if computed {
-            "Some(exact_core_plan::bind_style)"
+        if computed {
+            write!(out, "Some(exact_core_plan::{bind})").unwrap();
         } else {
-            "None"
-        });
+            out.push_str("None");
+        }
     } else {
         let fields = painted_edges
             .iter()
             .map(u16::to_string)
             .collect::<Vec<_>>()
             .join(" | ");
-        write!(out, "Some(|p,b,parse| match b.id {{ {fields} => exact_core_plan::bind_border(p,b,parse), _ => exact_core_plan::bind_style(p,b,parse) }})").unwrap();
+        write!(out, "Some(|p,b,parse| match b.id {{ {fields} => exact_core_plan::bind_border(p,b,parse), _ => exact_core_plan::{bind}(p,b,parse) }})").unwrap();
     }
     if metrics.is_empty() {
         out.push_str(", metric: None");
@@ -588,10 +608,10 @@ fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>, unread: u16) -> Op
         }
         out.push_str("        _ => None, } })");
     }
-    out.push_str(if baked {
-        ", baked: Some(exact_core_plan::baked::prepare)"
-    } else {
-        ", baked: None"
+    out.push_str(match (baked, guarded) {
+        (true, true) => ", baked: Some(exact_core_plan::baked::prepare_guarded)",
+        (true, false) => ", baked: Some(exact_core_plan::baked::prepare)",
+        (false, _) => ", baked: None",
     });
     let paint = match (bound_paint, paints, unread) {
         (false, false, _) => "None".to_owned(),

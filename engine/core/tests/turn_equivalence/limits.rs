@@ -243,7 +243,7 @@ fn found_before_publication<A: Engine + Deadlines + Calls + Placed>(
         .find(|(schedule, _)| schedule == "held:filled-first")
         .expect("the schedule of the reading");
     let beside = |interim| interim;
-    let mut pair = turns::Pair::boot(&subject.plan, &schedule, wrap, &beside, steps.first());
+    let mut pair = turns::Pair::boot(&subject.plan, &schedule, wrap, &beside, &[], steps.first());
     let mut acted = Vec::new();
     let mut note = |step: String, before: usize| {
         if fired.get() > before {

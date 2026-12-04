@@ -1,6 +1,7 @@
 //! A navigation tab's panel. The current engine makes a panel's contents when its tab is
 //! first selected; the core mounts every node at boot, so admission refuses a plan with
-//! such a panel by `navigation.tab-panel`.
+//! such a panel by `navigation.tab-panel`. Beside it, the navigation choices a product's
+//! links hold: whether the plan declares a tab, and whether it sets a native bar.
 use crate::{
     catalog,
     sites::{enclosing, literal_prop},
@@ -32,4 +33,25 @@ pub(super) fn deferred(p: &Plan) -> usize {
         false
     };
     (0..p.nodes.len() as u32).map(NodesId).filter(panel).count()
+}
+
+/// [`crate::NATIVE_BAR`] where the plan sets a property a native host draws a bar from.
+pub fn native_bar(p: &Plan) -> u16 {
+    use exact_kernel::PropId::{NavigationBar, NavigationKey, NavigationScroll};
+    let bar = [NavigationKey, NavigationBar, NavigationScroll].map(|id| id as u16);
+    let sets = |b: exact_plan::BindingsRow| b.kind == BindingKind::Prop && bar.contains(&b.id);
+    if p.bindings.iter().any(sets) {
+        crate::NATIVE_BAR
+    } else {
+        0
+    }
+}
+
+/// [`crate::TABS`] where a route of the plan is a tab.
+pub fn tabs(p: &Plan) -> u16 {
+    if p.routes.iter().any(|r| r.tab) {
+        crate::TABS
+    } else {
+        0
+    }
 }

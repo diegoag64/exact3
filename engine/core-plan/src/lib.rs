@@ -14,8 +14,9 @@ mod computed;
 pub mod paint;
 mod paint_field;
 pub use computed::{
-    bind_border, bind_painted_style, bind_style, display_forms, flex_columns, forms, literal_value,
-    solvers, BoundStyle, Declaration, StyleLink, StyleUnit, SCALAR_STYLES,
+    bind_border, bind_guarded_style, bind_painted_style, bind_style, display_forms, flex_columns,
+    forms, guard_calls, guarded_forms, literal_value, solvers, BoundStyle, Declaration, StyleLink,
+    StyleUnit, SCALAR_STYLES,
 };
 pub use exact_core::style_ir::{Direction, StyleValue};
 pub use exact_core_data::{
@@ -25,6 +26,7 @@ pub use exact_core_data::{
 pub use exact_core_eval::{untyped, ReadSite, Trap};
 mod field;
 mod panels;
+pub use panels::{native_bar, tabs};
 mod regions;
 mod sites;
 mod state;
@@ -149,7 +151,9 @@ pub struct Links {
     pub style_column: Option<StyleColumn>,
     /// The plan sets a property whose words select layout, publication or secure input, has a
     /// list, a region at a delivered list's places ([`delivers`]) or a row of the admission
-    /// table with no unit: the bits [`PROPERTY_WORDS`], [`LISTS`], [`DELIVERED`], [`UNREAD_ROWS`].
+    /// table with no unit, has a guard that calls, sets a native bar, or declares a tab: the
+    /// bits [`PROPERTY_WORDS`], [`LISTS`], [`DELIVERED`], [`UNREAD_ROWS`], [`GUARD_CALLS`],
+    /// [`NATIVE_BAR`] and [`TABS`].
     pub property_mask: u16,
     pub body: BodyLink,
     /// The opcode names admission accepts: the evaluator's own table where admission is
@@ -353,9 +357,9 @@ pub const REGIONS: RegionLinks = RegionLinks {
             publish,
         )
     },
-    shape: regions::check::<false, UNREAD_ROWS>,
+    shape: regions::check::<false, { UNREAD_ROWS | GUARD_CALLS }>,
     interval: exact_core_regions::template::interval,
-    lower: regions::lower::<false, UNREAD_ROWS>,
+    lower: regions::lower::<false, { UNREAD_ROWS | GUARD_CALLS }>,
     render: |program, p, scope, live, locals| {
         let forest: &exact_core_regions::template::Forest = program
             .downcast_ref()
@@ -418,8 +422,19 @@ pub const LISTS: u16 = 256;
 /// the bit of each row its plan declares ([`unread_rows`]), and the dynamic loader's hold
 /// them all; an entry compiled without a row's bit holds nothing of the row.
 pub const UNREAD_ROWS: u16 = support::UNREAD_ROWS;
+/// The bit of the admission table's `guards` block: a guard that chooses between a style's
+/// two closed values may make the calls the block names. A product's links hold it where
+/// its plan has such a guard ([`guard_calls`]), and the dynamic loader's hold it; an entry
+/// compiled without it refuses the guard and holds nothing that reads one.
+pub const GUARD_CALLS: u16 = 1 << 15;
+/// The bit of a plan that sets a navigation key, bar mode or bar scroller, from which a
+/// native host draws a bar. An entry compiled without it never asks what a bar covers.
+pub const NATIVE_BAR: u16 = 1 << 14;
+/// The bit of a plan that declares a tab among its routes. An entry compiled without it reads
+/// no route declaration to learn which entries its scrollers are under.
+pub const TABS: u16 = 1 << 13;
 const _: () = assert!(
-    UNREAD_ROWS
+    (UNREAD_ROWS | GUARD_CALLS | NATIVE_BAR | TABS)
         & (CARRIED
             | SCHEDULED
             | STATEFUL
@@ -430,6 +445,7 @@ const _: () = assert!(
             | PROPERTY_WORDS
             | LISTS)
         == 0
+        && (UNREAD_ROWS | DELIVERED) & (GUARD_CALLS | NATIVE_BAR | TABS) == 0
 );
 
 fn word_property(b: &exact_plan::BindingsRow) -> bool {
@@ -464,7 +480,14 @@ impl Links {
             }
         }) | (if self.run.is_some() { STATEFUL } else { 0 })
             | (if self.columns.is_some() { CARRIED } else { 0 })
-            | (self.property_mask & (PROPERTY_WORDS | LISTS | UNREAD_ROWS | DELIVERED))
+            | (self.property_mask
+                & (PROPERTY_WORDS
+                    | LISTS
+                    | UNREAD_ROWS
+                    | DELIVERED
+                    | GUARD_CALLS
+                    | NATIVE_BAR
+                    | TABS))
             | (if matches!(self.data, Some(d) if d.schedule) {
                 SCHEDULED
             } else {
@@ -1007,9 +1030,12 @@ fn inspect_selected<const DATA: bool, const SELECT: u16>(
                                 p.border_width_side().is_some() || p.border_style_side().is_some()
                             }) && !product.bound_edges.contains(&b.id)
                         });
+                    // The entry's own selection reads the guard, whatever binder its links name.
+                    let closed = SELECT & BOUND_STYLE != 0
+                        && code::guarded_values::<SELECT>(p, &b, |_| Some(())).is_some();
                     computed_style = !edge_missing
                         && SELECT & BOUND_STYLE != 0
-                        && (rule.style().is_some() || paint)
+                        && (rule.style().is_some() && closed || paint)
                         && styles.and_then(|unit| unit.prepare(p, &b, paint)).is_some();
                     if !computed_style
                         && !matches!(rule, Lower::Property(_) | Lower::Column(..))
@@ -1028,7 +1054,7 @@ fn inspect_selected<const DATA: bool, const SELECT: u16>(
                                     "paint.binding-unlinked".into()
                                 } else if !paint && styles.and_then(|s| s.bind).is_none() {
                                     "style.binding-unlinked".into()
-                                } else if code::closed_values(p, &b, |_| Some(())).is_some() {
+                                } else if closed {
                                     "style.value-unlinked".into()
                                 } else {
                                     "style-binding.computed".into()
@@ -1054,9 +1080,9 @@ fn inspect_selected<const DATA: bool, const SELECT: u16>(
     if SELECT & STYLED != 0 {
         if let Some(product) = links.product.filter(|g| !g.flex || !g.grid) {
             let (flex, grid) = if SELECT & links.property_mask & LISTS != 0 {
-                computed::solvers(p)
+                computed::solvers::<SELECT>(p)
             } else {
-                computed::declared_solvers(p)
+                computed::declared_solvers::<SELECT>(p)
             };
             use exact_core::layout_seam::LayoutRefusalKey::*;
             if flex && !product.flex {
@@ -1428,7 +1454,7 @@ mod dynamic_style;
 const DYNAMIC: Links = Links {
     product: None,
     opcodes: exact_core_eval::supports,
-    property_mask: PROPERTY_WORDS | LISTS | UNREAD_ROWS,
+    property_mask: PROPERTY_WORDS | LISTS | UNREAD_ROWS | GUARD_CALLS | NATIVE_BAR | TABS,
     style_column: Some(StyleColumn::Web),
     layout: Some(exact_core_layout::driver_all_without_inline),
     body: exact_core_eval::lower,
@@ -1437,7 +1463,7 @@ const DYNAMIC: Links = Links {
         borders: Some(exact_core::layout_seam::read_border),
         named: Some(NAMED_STYLES),
         metric: Some(dynamic_style::metric),
-        baked: Some(baked::prepare),
+        baked: Some(baked::prepare_guarded),
         paint: Some(const { &paint::bound_with::<UNREAD_ROWS>() }),
         parse: dynamic_style::parse,
         bind: Some(bind_painted_style),

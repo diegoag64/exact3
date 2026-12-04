@@ -2,7 +2,7 @@ use super::*;
 use exact_core_engine::{edits, routes};
 use exact_core_plan::{
     Links, BORDERS, BOUND_STYLE, CARRIED, LISTS, MOUNTED_STYLE, PROPERTY_WORDS, SCHEDULED,
-    STATEFUL, STYLED,
+    STATEFUL, STYLED, TABS,
 };
 
 #[test]
@@ -82,13 +82,14 @@ fn each_selected_entry_agrees_and_its_absence_refuses_at_admission() {
     pair!("borders", BORDERS, "style.border-unlinked");
     pair!("words", PROPERTY_WORDS, "property-words.unlinked");
     pair!("lists", LISTS, "node.List");
-    assert_eq!(bits, u16::from(u8::MAX) | LISTS);
+    // The plan of the router's pair declares a tab, and the links without a router have none.
+    pair!("routes", TABS, "routes.unlinked");
+    assert_eq!(bits, u16::from(u8::MAX) | LISTS | TABS);
     pair!("button-frame", 0, "layout.button-frame-unlinked");
     pair!("flex", 0, "layout.solver.flex");
     pair!("grid", 0, "layout.solver.grid");
     pair!("style-value", 0, "style.value-unlinked");
     pair!("body", 0, "evaluator.body-unlinked");
-    pair!("routes", 0, "routes.unlinked");
     pair!("clips", 0, "layout.clips-unlinked");
     pair!("theme", 0, "theme.unlinked");
     pair!("regions", 0, "regions.unlinked");

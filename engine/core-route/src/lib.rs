@@ -15,6 +15,23 @@ pub struct Routes {
     /// a binding calls and once for the projection, and matches every visit each time.
     last: RefCell<Option<Read>>,
 }
+/// The selected tab's stack, and how many visits the tabs before it hold.
+pub struct Selected<'a> {
+    before: usize,
+    stack: &'a [Value],
+}
+impl<'a> Selected<'a> {
+    /// The visits over the one that `order` numbers among the visits of every tab, or none
+    /// where it is not on this stack.
+    pub fn over(&self, order: u32) -> Option<impl Iterator<Item = u64> + 'a> {
+        let at = (order as usize).checked_sub(self.before)?;
+        let over = self.stack.get(at + 1..)?;
+        Some(
+            over.iter()
+                .filter_map(|visit| integer(fields(visit)?.first()?)),
+        )
+    }
+}
 /// A router value's reading and, once a caller has asked, its top visit's spelling.
 struct Read {
     value: Value,
@@ -188,6 +205,30 @@ impl Routes {
             });
         }
         router
+    }
+    /// A router value's selected tab, read where the value holds it: none where the tab is
+    /// not a declared one. `read` is told each declaration read.
+    pub fn selected<'a>(&self, value: &'a Value, read: impl Fn()) -> Option<Selected<'a>> {
+        let [tab, Value::List(tabs), _] = fields(value)? else {
+            return None;
+        };
+        let tab = tab.as_str()?;
+        let declared = |route: &exact_route::Route| {
+            read();
+            route.tab && route.name == tab
+        };
+        self.table.routes.iter().any(declared).then_some(())?;
+        let mut before = 0;
+        for held in tabs.iter() {
+            let [name, Value::List(stack)] = fields(held)? else {
+                return None;
+            };
+            if name.as_str()? == tab {
+                return Some(Selected { before, stack });
+            }
+            before += stack.len();
+        }
+        None
     }
     /// The spelling `spell` gives a router value's reading, `None` for a value that reads
     /// as no router. `spell` is a function of the router alone, so the value last read

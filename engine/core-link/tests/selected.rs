@@ -221,8 +221,8 @@ fn plans_select_the_narrowest_delegated_driver_without_inline() {
 }
 
 /// A display bound to a slot whose values are `flex` and `none` names the flex solver
-/// and no other. Admission refuses the binding today (`style-binding.computed`), so no
-/// product is built from it; the selection is read directly.
+/// and no other, and its product binds the two keywords it can take: no guard of the
+/// plan calls, so the links select nothing of the admission table's `guards` block.
 #[test]
 fn a_display_bound_to_an_expression_selects_the_solvers_its_forms_name() {
     let p = contract::compile(include_str!("fixtures/choice.contract")).unwrap();
@@ -233,8 +233,17 @@ fn a_display_bound_to_an_expression_selects_the_solvers_its_forms_name() {
         exact_core_link::layout_link(&p),
         "Some(exact_core_layout::driver_rows_without_inline)"
     );
-    let refused = exact_core_link::emit(&p).unwrap_err();
-    assert!(refused.contains("style-binding.computed"), "{refused}");
+    let links = exact_core_link::emit(&p).unwrap();
+    for keyword in ["Flex", "None"] {
+        let arm = format!("Some(Set(Display(exact_core::style_ir::Display::{keyword})))");
+        assert!(links.contains(&arm), "{keyword}: {links}");
+    }
+    assert!(
+        links.contains("bind: Some(exact_core_plan::bind_style)"),
+        "{links}"
+    );
+    assert_eq!(exact_core_plan::guard_calls(&p), 0);
+    assert!(links.contains("property_mask: 0,"), "{links}");
 }
 
 /// A flex container that may be a column takes the driver that lays one out again from the
@@ -315,6 +324,39 @@ const COLUMNS: [(&str, &str); 5] = [
         "a window that makes columns of its rows",
     ),
 ];
+
+/// The links hold the navigation choices of the plan they are emitted for: the tabs' bit
+/// where a route is a tab, and the bar's where a node sets a navigation key, with a bar mode
+/// or scroller or without. A plan with neither is emitted with no bit.
+#[test]
+fn the_links_hold_the_navigation_choices_of_their_plan() {
+    let (tabs, bar) = (exact_core_plan::TABS, exact_core_plan::NATIVE_BAR);
+    let mask = |source: &str| {
+        let p = contract::compile(source).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+        let links = exact_core_link::emit(&Plan::decode(&p.encode()).unwrap()).unwrap();
+        let mask = links.lines().find_map(|line| {
+            let mask = line.trim().strip_prefix("property_mask: ")?;
+            mask.strip_suffix(',')?.parse::<u16>().ok()
+        });
+        mask.unwrap_or_else(|| panic!("{links}")) & (tabs | bar)
+    };
+    let routed = |tab: &str, key: &str| {
+        format!("routes nav\n  {tab}home \"/\"\n  {tab}cart \"/cart\"\n  notfound\ncomponent App\n  view\n    main{key}\n      text top(nav).url\n")
+    };
+    let key = " navigationKey=`${top(nav).id}`";
+    assert_eq!(mask(&routed("", "")), 0);
+    assert_eq!(mask(&routed("tab ", "")), tabs);
+    assert_eq!(mask(&routed("", key)), bar);
+    assert_eq!(mask(&routed("tab ", key)), tabs | bar);
+    for set in ["", " navigationBar=\"none\"", " navigationScroll=\"body\""] {
+        let page = format!(
+            "component App\n  view\n    main navigationBack=\"back\"\n      view navigationKey=\"1\"{set}\n        scroll id=\"body\" height=40\n"
+        );
+        assert_eq!(mask(&page), bar, "{set}");
+    }
+    let plain = "component App\n  view\n    main\n      scroll id=\"body\" height=40\n";
+    assert_eq!(mask(plain), 0);
+}
 
 /// Unlinked layout (`layout: None`) refuses any plan with nodes.
 #[test]

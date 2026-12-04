@@ -6,8 +6,8 @@
              let mut flex = false;
              bindings.any(|b| {
                  b.kind == kind && b.id == direction && !crate::lists::every_value(p, &b, row)
--            }) && (node_display(p, &node, &mut |word| flex |= flexes(word)).is_none() || flex)
-+            }) && (node_display(p, &node, &mut |word| flex |= flexes(word)).is_none() || flex || true)
+-            }) && (guarded_display(p, &node, &mut |word| flex |= flexes(word)).is_none() || flex)
++            }) && (guarded_display(p, &node, &mut |word| flex |= flexes(word)).is_none() || flex || true)
          })
  }
  

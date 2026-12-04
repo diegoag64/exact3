@@ -3,6 +3,7 @@
 
 mod border;
 mod carried;
+mod covered;
 mod data;
 pub use data::{Capability, DataPath};
 mod input;
@@ -127,6 +128,12 @@ pub struct CoreEngine<
     /// whole projection's comparison builds for the same turn, and each difference kept.
     #[cfg(test)]
     check: Option<(usize, Vec<String>)>,
+    /// The entries that coverage has been read from.
+    #[cfg(all(test, not(exact_native)))]
+    entries_read: std::cell::Cell<u64>,
+    /// The route declarations that coverage has read.
+    #[cfg(all(test, not(exact_native)))]
+    declarations_read: std::cell::Cell<u64>,
 }
 
 /// Excess work a work check must refuse, done inside the path it checks.
@@ -141,6 +148,13 @@ pub(crate) enum Seed {
     FullProjection,
     /// Scroll resolution reads the target's subtree.
     ChildWalk,
+    /// A scroll is judged by the presented scene while a change waits behind it.
+    PresentedScroll,
+    /// A scroll is judged by the visits of every tab in one order, and not by the selected
+    /// tab's stack.
+    FlatTabs,
+    /// A plan with no tab reads its route declarations to learn that it has none.
+    ScannedRoutes,
     #[cfg(all(exact_native, debug_assertions))]
     RevisitComposition,
     /// A revision built from a delta's rows carries its removals, and a structural one its
@@ -291,7 +305,15 @@ fn layout_refusal(key: LayoutRefusalKey) -> Refusal {
 impl CoreEngine {
     /// A delivered plan gets its evaluator and launch roots from the dynamic reader.
     pub fn new(plan: impl IntoPlan, id: u64, host: HostInputs) -> Result<Self, String> {
+        use exact_core_plan::{tabs, TABS};
+        let plan = plan.into_plan();
         let links = exact_core_link::dynamic(host.column);
+        // Whether it declares a tab is its routes' to say, once.
+        let property_mask = links.property_mask & !TABS | tabs(&plan);
+        let links = Links {
+            property_mask,
+            ..links
+        };
         Self::selected(plan, id, host, links)
     }
 
@@ -372,6 +394,10 @@ where
             true => scene.fold_behind(),
             false => scene,
         };
+        let choices = SELECT & links.property_mask;
+        if ROUTES && choices & exact_core_plan::TABS == 0 && exact_core_plan::tabs(plan) != 0 {
+            return Err("routes.tab: regenerate the product links with its tabs".into());
+        }
         let sample = sample(host.viewport)
             .map_err(LayoutRefusalKey::key)?
             .ok_or("use a representable viewport and body font")?;
@@ -416,6 +442,10 @@ where
             seed: Seed::None,
             #[cfg(test)]
             check: None,
+            #[cfg(all(test, not(exact_native)))]
+            entries_read: Default::default(),
+            #[cfg(all(test, not(exact_native)))]
+            declarations_read: Default::default(),
         })
     }
 

@@ -161,8 +161,8 @@ fn every_app_style_field_has_a_count_of_whole_plans() {
     if exact_core_plan::CATALOGUE.is_empty() && !cfg!(exact_typography) {
         super::ledger::check_ledger(&table, include_str!("../app-styles.tsv")).unwrap();
     }
-    assert_eq!(fields.len(), 92);
-    assert_eq!(totals.iter().sum::<usize>(), 92);
+    assert_eq!(fields.len(), 93);
+    assert_eq!(totals.iter().sum::<usize>(), 94);
 }
 
 /// Make the change observable even when a parent would otherwise stretch the box.

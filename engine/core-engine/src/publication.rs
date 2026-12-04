@@ -16,7 +16,7 @@ pub(super) struct Sites<const SELECT: u16> {
     pub roots: Vec<SlotId>,
     plan: std::rc::Rc<Plan>,
     #[cfg(exact_native)]
-    navigation: bool,
+    pub navigation: bool,
     #[cfg(exact_native)]
     dialogs: bool,
     #[cfg(exact_native)]
@@ -104,6 +104,14 @@ impl<const SELECT: u16> Sites<SELECT> {
             "prop.navigationBar",
             "prop.navigationScroll",
         ];
+        // A development build refuses links that leave the bar out; a release build, whose
+        // links are its own plan's, pays for no check.
+        #[cfg(exact_native)]
+        debug_assert!(
+            SELECT & exact_core_plan::NATIVE_BAR != 0
+                || !chrome.iter().any(|key| _uses.contains_key(*key)),
+            "prop.navigationKey: regenerate the product links with its bar"
+        );
         Ok(Self {
             clips,
             columns,

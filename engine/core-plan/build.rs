@@ -8,7 +8,7 @@ use std::{env, fmt::Write, fs, path::PathBuf};
 mod paint_field;
 
 macro_rules! admission {
-    (lowered { $($prop:ident => $rule:expr,)* } refused { $($no:ident,)* } native_tables { $($shown:ident,)* } constructs { $(($key:literal, $lower:expr),)* } unread { $($unread:ident,)* } lists { $(($list:literal, $list_rule:expr),)* } mutation_work { $($mutation:literal,)* } native { $($native:literal,)* } field_events { $($field:literal,)* }) => {
+    (lowered { $($prop:ident => $rule:expr,)* } refused { $($no:ident,)* } native_tables { $($shown:ident,)* } constructs { $(($key:literal, $lower:expr),)* } unread { $($unread:ident,)* } guards { $(($guarded:ident, $call:ident),)* } lists { $(($list:literal, $list_rule:expr),)* } mutation_work { $($mutation:literal,)* } native { $($native:literal,)* } field_events { $($field:literal,)* }) => {
         fn admission(image_nodes: bool, native: bool, field_events: bool) -> String {
             let mut out = String::from("pub(crate) const SUPPORT: &[(&str, Lower)] = &[\n");
             // A property with no row of its own is carried as a column of the schema's
@@ -63,6 +63,9 @@ macro_rules! admission {
             }
             out.push_str("];\n");
             unread(&mut out, &[$(StyleId::$unread),*]);
+            out.push_str("pub(crate) const GUARD_CALLS: &[(u16, exact_plan::Stdlib)] = &[\n");
+            $(writeln!(out, "({}, exact_plan::Stdlib::{}),", StyleId::$guarded as u16, stringify!($call)).unwrap();)*
+            out.push_str("];\n");
             out
         }
     };

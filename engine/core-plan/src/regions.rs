@@ -40,7 +40,7 @@ fn shape<const LISTS: bool, const ROWS: u16>(
                     let f = rule.field(b.written).ok_or("regions.arm-bindings")?;
                     if let Field::Style(property, _) = f {
                         if super::literal_value(p, b).is_none() {
-                            super::code::closed_values(p, b, |v| {
+                            super::code::guarded_values::<ROWS>(p, b, |v| {
                                 crate::baked::region_value(p, b, property, &v, unit)
                             })
                             .ok_or("regions.style-binding.computed")?;

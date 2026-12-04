@@ -37,6 +37,10 @@ impl Step {
     pub(crate) fn press(id: &'static str) -> Self {
         Self::In(Input::Press(id))
     }
+    /// The host holds the next revision without acknowledging it.
+    pub(crate) fn held() -> Self {
+        Self::In(Input::HoldNext)
+    }
     pub(crate) fn typed(id: &'static str, text: &'static str) -> Self {
         Self::In(Input::Type(id, text))
     }
@@ -84,7 +88,7 @@ pub(crate) enum Class {
     /// first, and every one it holds, each once, as its node, field and texts with the
     /// two values exactly (`witness`).
     Summed(String, BTreeSet<String>),
-    /// Anything else, with the first difference.
+    /// Anything else, with the first difference, or the first that an awaited row holds.
     Differs(String),
     /// The reference gave nothing to compare with.
     Unjudged(String),
@@ -106,6 +110,18 @@ pub(crate) struct Judged {
     pub tapped: [Option<String>; 4],
     /// The nodes of the scenes compared, as `classify::Difference::placed` counts them.
     pub placed: [usize; 4],
+    /// Of a differing turn: what awaited rows explain the whole of its difference, each
+    /// held to its witness. None where anything else of the turn differs.
+    pub excused: Option<Excused>,
+}
+
+/// A differing turn that awaited rows explain whole.
+#[derive(Default)]
+pub(crate) struct Excused {
+    /// How many differences each row explains.
+    pub rows: BTreeMap<&'static str, usize>,
+    /// The coordinates past the unit that their texts sum to, as of a summed turn.
+    pub sums: BTreeSet<String>,
 }
 
 /// What a turn does to one engine. A reply is built once, from the reference's release,
@@ -128,6 +144,32 @@ enum Act<'a> {
 fn witness(detail: &str) -> &str {
     let named = detail.split(": ").last().unwrap_or(detail);
     named.strip_suffix(coordinate::SUMMED).unwrap_or(named)
+}
+
+/// Every summed coordinate of a turn's entries, each once.
+fn summed_witnesses(every: &[(String, &'static str, String)]) -> BTreeSet<String> {
+    let sums = every.iter().filter(|(_, kind, _)| *kind == "summed");
+    sums.map(|(_, _, detail)| witness(detail).to_owned())
+        .collect()
+}
+
+/// What awaited rows explain of a turn whose every other observation agrees: nothing where
+/// they explain none of it.
+fn excused(run: &Run) -> Option<Excused> {
+    let mut excused = Excused {
+        rows: BTreeMap::new(),
+        sums: summed_witnesses(&run.every),
+    };
+    for (_, _, detail) in run
+        .every
+        .iter()
+        .filter(|(_, kind, _)| *kind == named::NAMED)
+    {
+        let mut rows = run.rows.iter().filter(|row| detail.contains(**row));
+        let row = rows.next().expect("a named difference names its row");
+        *excused.rows.entry(row).or_default() += 1;
+    }
+    (!excused.rows.is_empty()).then_some(excused)
 }
 
 #[derive(Clone, Copy)]
@@ -239,6 +281,15 @@ pub(crate) struct Pair<A: Engine, B: Engine = Interim> {
     pub unacknowledged: usize,
     /// What each host last aimed at.
     aimed: Option<(exact_scene::Target, exact_scene::Target)>,
+    /// The awaited rows whose named differences this plan may show.
+    rows: Vec<&'static str>,
+    /// The plan, the step the boot was given and the steps begun since, which
+    /// `own_turn` takes again.
+    plan: Plan,
+    first: Option<Step>,
+    begun: Vec<Step>,
+    /// The turns are run and none is compared.
+    apart: bool,
 }
 
 impl<A: Engine + Deadlines + Calls + Placed, B: Engine + Deadlines + Placed> Pair<A, B> {
@@ -249,6 +300,7 @@ impl<A: Engine + Deadlines + Calls + Placed, B: Engine + Deadlines + Placed> Pai
         schedule: &str,
         wrap: &dyn Fn(CoreEngine) -> A,
         beside: &dyn Fn(Interim) -> B,
+        rows: &[&'static str],
         first: Option<&Step>,
     ) -> Self {
         let engine = CoreEngine::new(plan, 7, measured()).expect("an admitted plan constructs");
@@ -264,6 +316,11 @@ impl<A: Engine + Deadlines + Calls + Placed, B: Engine + Deadlines + Placed> Pai
             refused: 0,
             unacknowledged: 0,
             aimed: None,
+            rows: rows.to_vec(),
+            plan: plan.clone(),
+            first: first.cloned(),
+            begun: Vec::new(),
+            apart: false,
         };
         match first {
             Some(Step::RefuseFirst) => {
@@ -282,19 +339,22 @@ impl<A: Engine + Deadlines + Calls + Placed, B: Engine + Deadlines + Placed> Pai
 
     /// Count a turn. After one that differs the two engines hold different states, so the
     /// schedule ends there and what would follow is not counted as further differences.
+    /// One that awaited rows explain whole leaves them in one state, and the schedule
+    /// goes on.
     fn note(&mut self, step: String, class: Class) {
-        self.judge(step, class, Default::default(), [0; 4]);
+        self.judge(step, class, None, Default::default(), [0; 4]);
     }
 
     fn judge(
         &mut self,
         step: String,
         class: Class,
+        excused: Option<Excused>,
         taps: ([usize; 4], [Option<String>; 4]),
         placed: [usize; 4],
     ) {
         let (hits, tapped) = taps;
-        self.stopped |= matches!(class, Class::Differs(_));
+        self.stopped |= matches!(class, Class::Differs(_)) && excused.is_none();
         let checkpoint = ["Observe", "HoldNext", "RefuseNext", "Acknowledge"].contains(&&*step);
         let step = format!("{}/{} {step}", self.schedule, self.judged.len());
         self.judged.push(Judged {
@@ -305,15 +365,63 @@ impl<A: Engine + Deadlines + Calls + Placed, B: Engine + Deadlines + Placed> Pai
             hits,
             tapped,
             placed,
+            excused,
         });
+    }
+
+    /// What a scroll meets, on a plan whose turns may show the engines' rules unlike.
+    fn scroll(&self, act: &Act) -> Result<Option<scrolled::Scroll>, String> {
+        let Act::Node(normal, Touch::Scroll) = act else {
+            return Ok(None);
+        };
+        if !self.rows.contains(&scrolled::SCROLL) {
+            return Ok(None);
+        }
+        fn raw<E: Engine>(host: &Host<E>, normal: u32) -> Option<u32> {
+            let mut held = host.identities.map().into_iter();
+            held.find(|(_, n)| *n == normal).map(|(raw, _)| raw)
+        }
+        let (a, b) = (&self.core.host, &self.reference.host);
+        let (Some(x), Some(y)) = (raw(a, *normal), raw(b, *normal)) else {
+            return Ok(None);
+        };
+        scrolled::Scroll::read((a, x), (b, y), ScrollMotion::End, || self.own_turn())
+    }
+
+    /// The two scenes of the turn the engines stand at: the hosts', or, where a revision
+    /// is held and the hosts are behind, those of the steps before this one run again on
+    /// two engines apart and then presented.
+    fn own_turn(&self) -> [Snapshot; 2] {
+        if self.core.unacknowledged.is_none() {
+            return [
+                self.core.host.scene.clone(),
+                self.reference.host.scene.clone(),
+            ];
+        }
+        let (_, before) = self.begun.split_last().expect("the scroll's step");
+        let first = self.first.as_ref();
+        let mut pair = Pair::boot(&self.plan, "apart", &|core| core, &as_it_is, &[], first);
+        pair.apart = true;
+        for (at, step) in before.iter().enumerate() {
+            pair.step(at, step);
+        }
+        pair.settle(before.len());
+        assert!(!pair.stopped && pair.core.unacknowledged.is_none());
+        [pair.core.host.scene, pair.reference.host.scene]
     }
 
     /// One turn on the reference, then on the core, and their comparison.
     fn turn(&mut self, step: String, act: Act) {
+        if self.apart {
+            perform(&mut self.reference, &act, false);
+            perform(&mut self.core, &act, true);
+            return;
+        }
         let stage = Cell::new("reference");
         let pending = self.reference.refuse_next;
         self.unacknowledged += usize::from(self.reference.unacknowledged.is_some());
         let mut replaced = false;
+        let scroll = self.scroll(&act);
         let ran = catch_unwind(AssertUnwindSafe(|| {
             let expected = perform(&mut self.reference, &act, false);
             stage.set("core");
@@ -322,7 +430,28 @@ impl<A: Engine + Deadlines + Calls + Placed, B: Engine + Deadlines + Placed> Pai
             let accepted: Result<Option<Verdict>, String> = Ok(Some(Verdict::Accepted));
             replaced = actual.revision == accepted && expected.revision == accepted;
             let bases = (base(&self.core.host), base(&self.reference.host));
-            let mut run = Run::default();
+            let mut run = Run {
+                rows: self.rows.clone(),
+                ..Run::default()
+            };
+            let mut actual = actual;
+            match &scroll {
+                Err(why) => run.difference(&step, why.clone()),
+                Ok(None) => {}
+                Ok(Some(scroll)) => {
+                    use Outcome::Press;
+                    let (Press(Ok(a)), Press(Ok(b))) = (&actual.outcome, &expected.outcome) else {
+                        panic!("a scroll's outcome is two verdicts")
+                    };
+                    match scroll.verdicts(*a, *b) {
+                        Ok(()) => {
+                            actual.outcome = Press(Ok(*b));
+                            run.scroll = Some(scroll.clone());
+                        }
+                        Err(why) => run.difference(&step, why),
+                    }
+                }
+            }
             // A turn one engine refused, then a revision that did not apply, explain the
             // differences of the scene that follow them.
             run.compare(&step, "verdict", &actual.outcome, &expected.outcome);
@@ -363,7 +492,15 @@ impl<A: Engine + Deadlines + Calls + Placed, B: Engine + Deadlines + Placed> Pai
                 });
             }
         }
+        let excused = match &ran {
+            Ok((run, _)) if run.other.is_none() => excused(run),
+            _ => None,
+        };
         let class = match ran {
+            Ok((run, _)) if excused.is_some() => {
+                let mut named = run.every.into_iter().filter(|e| e.1 == named::NAMED);
+                Class::Differs(named.next().expect("an excused difference").2)
+            }
             Ok((run, unexplained)) => match (run.other, run.summed, run.geometry) {
                 // The reason a summed coordinate has no texts that sum to it is kept
                 // beside whatever the turn names first.
@@ -375,10 +512,7 @@ impl<A: Engine + Deadlines + Calls + Placed, B: Engine + Deadlines + Placed> Pai
                 },
                 (None, Some(summed), _) => {
                     let summed = detail(summed);
-                    let sums = run.every.iter().filter(|(_, kind, _)| *kind == "summed");
-                    let mut every: BTreeSet<String> = sums
-                        .map(|(_, _, detail)| witness(detail).to_owned())
-                        .collect();
+                    let mut every = summed_witnesses(&run.every);
                     every.insert(witness(&summed).to_owned());
                     Class::Summed(summed, every)
                 }
@@ -398,7 +532,7 @@ impl<A: Engine + Deadlines + Calls + Placed, B: Engine + Deadlines + Placed> Pai
         };
         // A refused revision ran where each engine sent a whole scene in its place.
         self.refused += usize::from(pending && !self.reference.refuse_next && replaced);
-        self.judge(step, class, (hits, tapped), placed);
+        self.judge(step, class, excused, (hits, tapped), placed);
     }
 
     fn reply(&mut self, step: String, index: usize, answer: Answer, replay: bool) {
@@ -431,6 +565,7 @@ impl<A: Engine + Deadlines + Calls + Placed, B: Engine + Deadlines + Placed> Pai
             return;
         }
         self.at = at;
+        self.begun.push(step.clone());
         if let Step::In(Input::Resize(viewport)) = step {
             self.body = viewport.font;
         }
@@ -519,6 +654,15 @@ impl<A: Engine + Deadlines + Calls + Placed, B: Engine + Deadlines + Placed> Pai
             // What the open's revision met was set before the open.
             Step::RefuseFirst | Step::HoldFirst => {}
         }
+    }
+
+    /// The end of the core's first scroller, as its host's scene places it.
+    pub(crate) fn end(&self) -> f64 {
+        let scene = &self.core.host.scene;
+        let mut items = scene.tables().items.into_iter();
+        let scrolls = |item: &exact_scene::Item| item.node.flags & exact_scene::flag::SCROLLS != 0;
+        let list = items.find(scrolls).expect("a scroller").node.node;
+        scrolled::maximum(scene, list)
     }
 
     /// Present whatever is held or pending, so the last turn's scene is compared.
@@ -736,8 +880,12 @@ pub(crate) struct Reading {
     /// The nodes read, over every turn and checkpoint, as
     /// `classify::Difference::placed` counts them.
     pub placed: [usize; 4],
-    /// The differing turns by the field each names first.
+    /// The differing turns by the field each names first, but for those awaited rows
+    /// explain whole.
     pub findings: BTreeMap<String, Finding>,
+    /// The differing turns and checkpoints that awaited rows explain whole, by row, and
+    /// how many differences the row explains in them.
+    pub named: BTreeMap<&'static str, [usize; 3]>,
     pub gaps: Vec<(String, String)>,
     /// Each engine's reader of places held alone, the core's and then the current
     /// engine's, at every answer its host's scene or a copy of it came to hold
@@ -760,7 +908,7 @@ impl Reading {
     #[allow(clippy::too_many_arguments)]
     fn draw<A: Engine + Deadlines + Calls + Placed>(
         &mut self,
-        plan: &Plan,
+        (plan, rows): (&Plan, &[&'static str]),
         alphabet: &Alphabet,
         kind: &str,
         count: u64,
@@ -770,7 +918,8 @@ impl Reading {
     ) {
         for seed in 1..=count {
             let mut rng = Rng::new(seed);
-            let mut pair = Pair::boot(plan, &format!("{kind}:{seed}"), wrap, &as_it_is, None);
+            let schedule = format!("{kind}:{seed}");
+            let mut pair = Pair::boot(plan, &schedule, wrap, &as_it_is, rows, None);
             let mut steps = Vec::new();
             for at in 0..length {
                 let step = match (at, &first) {
@@ -838,6 +987,19 @@ impl Reading {
                             1;
                     }
                 }
+                Class::Differs(_) if turn.excused.is_some() => {
+                    *differing += 1;
+                    let excused = turn.excused.expect("an excused turn");
+                    for (row, differences) in excused.rows {
+                        let held = self.named.entry(row).or_default();
+                        held[usize::from(turn.checkpoint)] += 1;
+                        held[2] += differences;
+                    }
+                    for witness in excused.sums {
+                        self.witnesses.entry(witness).or_default()[usize::from(turn.checkpoint)] +=
+                            1;
+                    }
+                }
                 Class::Differs(detail) => {
                     *differing += 1;
                     let finding = self.findings.entry(field(&detail)).or_insert(Finding {
@@ -862,7 +1024,7 @@ fn as_it_is(interim: Interim) -> Interim {
     interim
 }
 
-/// One schedule from boot, every turn judged.
+/// One schedule from boot, every turn judged, with no awaited row.
 pub(crate) fn run<A: Engine + Deadlines + Calls + Placed, B: Engine + Deadlines + Placed>(
     plan: &Plan,
     schedule: &str,
@@ -870,7 +1032,20 @@ pub(crate) fn run<A: Engine + Deadlines + Calls + Placed, B: Engine + Deadlines 
     wrap: &dyn Fn(CoreEngine) -> A,
     beside: &dyn Fn(Interim) -> B,
 ) -> Pair<A, B> {
-    let mut pair = Pair::boot(plan, schedule, wrap, beside, steps.first());
+    run_as(plan, &[], schedule, steps, wrap, beside)
+}
+
+/// One schedule from boot, every turn judged, where a plan may show the named differences
+/// of `rows`.
+pub(crate) fn run_as<A: Engine + Deadlines + Calls + Placed, B: Engine + Deadlines + Placed>(
+    plan: &Plan,
+    rows: &[&'static str],
+    schedule: &str,
+    steps: &[Step],
+    wrap: &dyn Fn(CoreEngine) -> A,
+    beside: &dyn Fn(Interim) -> B,
+) -> Pair<A, B> {
+    let mut pair = Pair::boot(plan, schedule, wrap, beside, rows, steps.first());
     for (at, step) in steps.iter().enumerate() {
         pair.step(at, step);
     }
@@ -1001,12 +1176,12 @@ pub(crate) fn read<A: Engine + Deadlines + Calls + Placed>(
     draws: Draws,
 ) -> Reading {
     let plan = &subject.plan;
+    let rows = &crate::awaited(&subject.name)[..];
     let mut reading = Reading::default();
-    for (schedule, steps) in protocol() {
-        reading.count(&steps, run(plan, schedule, &steps, wrap, &as_it_is));
-    }
-    for (schedule, steps) in matrix(subject) {
-        reading.count(&steps, run(plan, &schedule, &steps, wrap, &as_it_is));
+    let protocol = protocol().map(|(schedule, steps)| (schedule.to_owned(), steps));
+    for (schedule, steps) in protocol.into_iter().chain(matrix(subject)) {
+        let pair = run_as(plan, rows, &schedule, &steps, wrap, &as_it_is);
+        reading.count(&steps, pair);
     }
     let alphabet = Alphabet::of(plan, &subject.matrix);
     let kinds = [
@@ -1014,7 +1189,8 @@ pub(crate) fn read<A: Engine + Deadlines + Calls + Placed>(
         ("body", draws.body, Some(Step::body())),
     ];
     for (kind, count, first) in kinds {
-        reading.draw(plan, &alphabet, kind, count, first, draws.length, wrap);
+        let subject = (plan, rows);
+        reading.draw(subject, &alphabet, kind, count, first, draws.length, wrap);
     }
     reading
 }
@@ -1035,7 +1211,7 @@ pub(crate) fn at_body<A: Engine + Deadlines + Calls + Placed>(
     let alphabet = Alphabet::of(plan, &subject.matrix);
     let first = Some(Step::body_at(font));
     reading.draw(
-        plan,
+        (plan, &[]),
         &alphabet,
         "body",
         draws.body,
@@ -1067,6 +1243,21 @@ pub(crate) fn alone_beside<
 ) -> Reading {
     let mut reading = Reading::default();
     reading.count(steps, run(plan, "schedule", steps, wrap, beside));
+    reading
+}
+
+/// One schedule of a subject read alone, with the rows recorded for its plan and the
+/// current engine as `beside` gives it.
+pub(crate) fn alone_as<A: Engine + Deadlines + Calls + Placed, B: Engine + Deadlines + Placed>(
+    subject: &Subject,
+    rows: &[&'static str],
+    steps: &[Step],
+    wrap: &dyn Fn(CoreEngine) -> A,
+    beside: &dyn Fn(Interim) -> B,
+) -> Reading {
+    let mut reading = Reading::default();
+    let pair = run_as(&subject.plan, rows, "schedule", steps, wrap, beside);
+    reading.count(steps, pair);
     reading
 }
 

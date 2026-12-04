@@ -346,7 +346,7 @@ where
         if !matches!(self.sites.site(session.core(), id), Some((Kind::Scroll, _))) {
             return Err(Verdict::AppRefused);
         }
-        if self.scene.snapshot().inert(node) {
+        if self.covers(node) {
             return Err(Verdict::Dropped);
         }
         #[cfg(test)]
