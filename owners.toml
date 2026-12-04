@@ -16,6 +16,14 @@ path = "android/session"
 owner = "android"
 
 [[owner]]
+path = "android/tool"
+owner = "android"
+
+[[owner]]
+path = "android/ledger.toml"
+owner = "android"
+
+[[owner]]
 path = "num"
 owner = "kernel"
 

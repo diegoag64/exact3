@@ -781,6 +781,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-android-tool"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 0.8.23",
+]
+
+[[package]]
 name = "exact-apple-development"
 version = "0.1.0"
 dependencies = [

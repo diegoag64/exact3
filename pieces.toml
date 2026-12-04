@@ -559,3 +559,10 @@ check = "cargo test -p exact-android-session"
 seeded = "cargo test -p exact-android-session seeded_"
 interface = "android/session/src/lib.rs"
 ceiling = 900
+
+[[piece]]
+path = "android/tool"
+check = "cargo test -p exact-android-tool --lib"
+seeded = "cargo test -p exact-android-tool --lib seeded_"
+interface = "android/tool/src/lib.rs"
+ceiling = 1250

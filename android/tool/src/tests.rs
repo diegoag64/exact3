@@ -1,0 +1,316 @@
+use super::*;
+use crate::verify::verify;
+
+fn elf(alignment: u64) -> Vec<u8> {
+    let mut bytes = vec![0; 177];
+    bytes[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+    bytes[16..18].copy_from_slice(&3u16.to_le_bytes());
+    bytes[18..20].copy_from_slice(&183u16.to_le_bytes());
+    bytes[20..24].copy_from_slice(&1u32.to_le_bytes());
+    bytes[32..40].copy_from_slice(&64u64.to_le_bytes());
+    bytes[52..54].copy_from_slice(&64u16.to_le_bytes());
+    bytes[54..56].copy_from_slice(&56u16.to_le_bytes());
+    bytes[56..58].copy_from_slice(&2u16.to_le_bytes());
+    bytes[64..68].copy_from_slice(&1u32.to_le_bytes());
+    bytes[96..104].copy_from_slice(&176u64.to_le_bytes());
+    bytes[104..112].copy_from_slice(&176u64.to_le_bytes());
+    bytes[112..120].copy_from_slice(&16384u64.to_le_bytes());
+    bytes[120..124].copy_from_slice(&1u32.to_le_bytes());
+    bytes[128..136].copy_from_slice(&176u64.to_le_bytes());
+    bytes[136..144].copy_from_slice(&16560u64.to_le_bytes());
+    bytes[152..160].copy_from_slice(&1u64.to_le_bytes());
+    bytes[160..168].copy_from_slice(&1u64.to_le_bytes());
+    bytes[168..176].copy_from_slice(&alignment.to_le_bytes());
+    bytes
+}
+
+fn archive(method: u16, alignment: u64, signed: bool) -> Vec<u8> {
+    archive_with_descriptor(method, alignment, signed, false)
+}
+
+fn archive_with_descriptor(method: u16, alignment: u64, signed: bool, descriptor: bool) -> Vec<u8> {
+    let elf = elf(alignment);
+    let mut bytes = Vec::new();
+    let mut directory = Vec::new();
+    let stored = [
+        ("AndroidManifest.xml", &b"manifest"[..], 0),
+        ("resources.arsc", &b"resource table"[..], 0),
+        ("classes.dex", &b"dex"[..], 0),
+        ("assets/hello.plan", &b"plan"[..], 0),
+        ("lib/arm64-v8a/libhello_android.so", &elf[..], method),
+    ];
+    for (name, payload, method) in stored {
+        let compressed = if method == 8 {
+            let size = payload.len() as u16;
+            [
+                &[1][..],
+                &size.to_le_bytes(),
+                &(!size).to_le_bytes(),
+                payload,
+            ]
+            .concat()
+        } else {
+            payload.to_vec()
+        };
+        let crc = payload.iter().fold(!0u32, |mut crc, &byte| {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb88320 & 0u32.wrapping_sub(crc & 1));
+            }
+            crc
+        });
+        let mut common = Vec::new();
+        common.extend_from_slice(&20u16.to_le_bytes());
+        let descriptor = descriptor && name == PLAN;
+        let flags = if descriptor { 8u16 } else { 0 };
+        common.extend_from_slice(&flags.to_le_bytes());
+        common.extend_from_slice(&method.to_le_bytes());
+        common.extend_from_slice(&[0; 4]);
+        common.extend_from_slice(&(!crc).to_le_bytes());
+        common.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+        common.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        common.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        common.extend_from_slice(&0u16.to_le_bytes());
+
+        directory.extend_from_slice(b"PK\x01\x02\x14\0");
+        directory.extend_from_slice(&common);
+        directory.extend_from_slice(&[0; 10]);
+        directory.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        directory.extend_from_slice(name.as_bytes());
+        bytes.extend_from_slice(b"PK\x03\x04");
+        bytes.extend_from_slice(&common);
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.extend_from_slice(&compressed);
+        if descriptor {
+            bytes.extend_from_slice(b"PK\x07\x08");
+            bytes.extend_from_slice(&[0; 12]);
+        }
+    }
+    if signed {
+        // Only the framing is synthetic. The SDK check supplies the signature verdict.
+        bytes.extend_from_slice(&24u64.to_le_bytes());
+        bytes.extend_from_slice(&24u64.to_le_bytes());
+        bytes.extend_from_slice(b"APK Sig Block 42");
+    }
+    let offset = bytes.len() as u32;
+    bytes.extend_from_slice(&directory);
+    bytes.extend_from_slice(b"PK\x05\x06\0\0\0\0\x05\0\x05\0");
+    bytes.extend_from_slice(&(directory.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&offset.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes
+}
+
+const LIMIT: Sizes = Sizes {
+    apk: 4096,
+    library: 4096,
+    dex: 4096,
+    resources: 4096,
+    plan: 4096,
+    signature: 4096,
+    zip_overhead: 4096,
+};
+
+fn badging(min: u32) -> Result<(String, String)> {
+    Ok((
+        format!(
+        "package: name='com.exact.hello' versionCode='1'\nminSdkVersion:'{min}'\n\
+         targetSdkVersion:'36'\nlaunchable-activity: name='com.exact.hello.MainActivity' label=''\n"
+    ),
+        manifest_tree("false"),
+    ))
+}
+
+fn manifest_tree(extraction: &str) -> String {
+    format!(
+        r#"N: android=http://schemas.android.com/apk/res/android (line=1)
+  E: manifest (line=1)
+      E: application (line=3)
+        A: http://schemas.android.com/apk/res/android:extractNativeLibs(0x010104ea)={extraction}
+          E: activity (line=4)
+"#
+    )
+}
+
+#[test]
+fn verifies_the_control_and_accounts_for_all_bytes() {
+    let bytes = archive(0, 16384, true);
+    let sizes = verify(&bytes, Product::Hello, LIMIT, || badging(31)).unwrap();
+    assert_eq!(sizes.apk, bytes.len() as u64);
+    assert_eq!(sizes.library, 177);
+    assert_eq!(sizes.dex, 3);
+    assert_eq!(sizes.resources, 22);
+    assert_eq!(sizes.plan, 4);
+    assert_eq!(sizes.signature, 32);
+    assert_eq!(
+        sizes.apk,
+        sizes.library
+            + sizes.dex
+            + sizes.resources
+            + sizes.plan
+            + sizes.signature
+            + sizes.zip_overhead
+    );
+}
+
+fn refusal(bytes: &[u8], ceiling: Sizes, min: u32, reason: &str) {
+    let error = verify(bytes, Product::Hello, ceiling, || badging(min)).unwrap_err();
+    assert!(error.contains(reason), "expected {reason:?}, got {error:?}");
+    println!("seed refused: {error}");
+}
+
+#[test]
+fn seeded_deflated_library_is_refused() {
+    refusal(
+        &archive(8, 16384, true),
+        LIMIT,
+        31,
+        "library must be stored",
+    );
+}
+
+#[test]
+fn seeded_four_kib_load_is_refused() {
+    refusal(&archive(0, 4096, true), LIMIT, 31, "PT_LOAD #1");
+}
+
+#[test]
+fn seeded_apk_over_ceiling_is_refused() {
+    let bytes = archive(0, 16384, true);
+    let ceiling = Sizes {
+        apk: bytes.len() as u64 - 1,
+        ..LIMIT
+    };
+    refusal(&bytes, ceiling, 31, "apk exceeds its ledger ceiling");
+}
+
+#[test]
+fn seeded_unsigned_apk_is_refused() {
+    refusal(&archive(0, 16384, false), LIMIT, 31, "APK signature");
+}
+
+#[test]
+fn seeded_wrong_min_sdk_is_refused() {
+    refusal(&archive(0, 16384, true), LIMIT, 30, "minSdk must be 31");
+}
+
+#[test]
+fn seeded_internal_agent_driver_is_refused_before_strip() {
+    let production = "0000000000004000 t exact_android_session::app_create";
+    assert!(crate::verify::no_driver(production).is_ok());
+    for symbol in [
+        "0000000000004050 t exact_runner::agent::handle",
+        "0000000000004050 T exact_session::test_driver::run",
+    ] {
+        let error = crate::verify::no_driver(&format!("{production}\n{symbol}")).unwrap_err();
+        assert!(error.contains(symbol), "{error}");
+    }
+}
+
+#[test]
+fn seeded_zip_descriptor_is_refused() {
+    let bytes = archive_with_descriptor(0, 16384, true, true);
+    refusal(&bytes, LIMIT, 31, "ZIP data descriptor");
+}
+
+#[test]
+fn android_piece_ceilings_are_independent() {
+    let table: toml::Value = toml::from_str(include_str!("../../../pieces.toml")).unwrap();
+    let pieces = table["piece"].as_array().unwrap();
+    for (path, bound) in [("android", 900), ("android/tool", 1250)] {
+        let row = pieces
+            .iter()
+            .find(|row| row["path"].as_str() == Some(path))
+            .unwrap();
+        assert_eq!(row["ceiling"].as_integer(), Some(bound), "{path}");
+        assert!(row.get("grow").is_none(), "{path} has a grow entry");
+    }
+}
+
+#[test]
+fn seeded_sdk_signature_failure_refuses_an_apk_with_signature_framing() {
+    let error = verify(&archive(0, 16384, true), Product::Hello, LIMIT, || {
+        Err("APK signature: digest does not verify".into())
+    })
+    .unwrap_err();
+    assert_eq!(error, "APK signature: digest does not verify");
+}
+
+#[test]
+fn seeded_component_over_ceiling_is_refused_even_when_the_apk_fits() {
+    let limit = Sizes { dex: 2, ..LIMIT };
+    refusal(
+        &archive(0, 16384, true),
+        limit,
+        31,
+        "dex exceeds its ledger ceiling",
+    );
+}
+
+#[test]
+fn seeded_native_library_extraction_is_refused() {
+    let bytes = archive(0, 16384, true);
+    let (badge, _) = badging(31).unwrap();
+    for tree in [
+        manifest_tree("true"),
+        "      E: application (line=3)".into(),
+        r#"      E: application (line=3)
+          E: activity (line=4)
+            A: http://schemas.android.com/apk/res/android:extractNativeLibs(0x010104ea)=false
+"#
+        .into(),
+    ] {
+        let error =
+            verify(&bytes, Product::Hello, LIMIT, || Ok((badge.clone(), tree))).unwrap_err();
+        assert!(
+            error.contains("extractNativeLibs must be explicitly false"),
+            "{error}"
+        );
+        println!("seed refused: {error}");
+    }
+}
+
+#[test]
+fn seeded_ledger_ceiling_off_its_step_is_refused() {
+    let ledger = include_str!("../../ledger.toml");
+    crate::ledger::Ledger::read(ledger).unwrap();
+    let wrong_step = ledger.replacen("dex = 4096", "dex = 4097", 1);
+    let error = crate::ledger::Ledger::read(&wrong_step).err().unwrap();
+    assert!(error.contains("hello.dex ceiling 4097 B"), "{error}");
+    println!("seed refused: {error}");
+}
+
+#[test]
+fn hello_artifact_comes_from_cargo_for_this_package() {
+    use std::path::Path;
+
+    let workspace = Path::new("/workspace");
+    let artifact = "/assigned/cross/release/examples/libhello_android.so";
+    let unrelated = serde_json::json!({
+        "reason": "compiler-artifact",
+        "manifest_path": "/workspace/unrelated/Cargo.toml",
+        "target": {"name": "hello_android"},
+        "filenames": ["/unrelated/libhello_android.so"]
+    });
+    let hello = serde_json::json!({
+        "reason": "compiler-artifact",
+        "manifest_path": "/workspace/android/session/Cargo.toml",
+        "target": {"name": "hello_android"},
+        "filenames": [artifact, "/assigned/cross/release/examples/libhello_android.d"]
+    });
+    assert_eq!(
+        crate::build::hello_artifact(workspace, &format!("{unrelated}\n{hello}")).unwrap(),
+        Path::new(artifact)
+    );
+    assert!(crate::build::hello_artifact(workspace, &unrelated.to_string()).is_err());
+    assert!(crate::build::hello_artifact(workspace, &format!("{hello}\n{hello}")).is_err());
+}
+
+#[test]
+fn activity_templates_use_physical_newlines() {
+    let source = include_str!("activity.rs");
+    assert!(
+        !source.contains(r"\n"),
+        "use physical newlines in Activity templates"
+    );
+}
