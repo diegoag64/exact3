@@ -135,6 +135,7 @@ fn corpus_plans_admit_their_links() {
             format,
             geometry,
             keyframes,
+            components,
             surface_answer,
             grants,
             text_axes

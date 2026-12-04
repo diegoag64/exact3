@@ -29,6 +29,7 @@ mod buttons;
 mod cells;
 mod class;
 mod collection;
+mod components;
 pub use collection::check_collection_port;
 mod color_profile;
 mod contain;
@@ -41,8 +42,8 @@ mod disabled_look;
 mod edits;
 mod entry;
 pub use entry::{
-    lower, lower_all, lower_with_collection_port, lower_with_collection_port_captured,
-    lower_with_collection_port_mapped, LoweredPlan,
+    lower, lower_all, lower_all_inline, lower_inline, lower_with_collection_port,
+    lower_with_collection_port_captured, lower_with_collection_port_mapped, LoweredPlan,
 };
 mod error;
 pub mod expr;
@@ -340,6 +341,7 @@ pub(crate) struct Lowerer<'a> {
     /// Where the element being lowered sits relative to a navigation root.
     nav_place: routes::NavPlace,
     host_transforms: std::collections::BTreeSet<(Span, u32)>,
+    pub(crate) components: components::Compiled<'a>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -374,17 +376,18 @@ fn lower_with_sites(
     profile: Profile,
     text_styles: Option<&mut warnings::TextStyles>,
     origin: Option<&mut origin::Origin>,
+    selective: Option<&components::Prepared>,
     #[cfg(test)] svg_meter: Option<&mut sharing::SvgFold>,
 ) -> Result<(Plan, Option<Sites>), Vec<LowerError>> {
     // An earlier compile's targets and roles go first: lowering may stop
     // before the design is read, and the warnings still run.
     control_roles::unlowered();
-    // Keep the exact expansion whose root and row slots inference checked.
     let Checked {
         file,
         types,
-        expanded: ex,
+        expanded: full_ex,
     } = checked;
+    let ex = selective.map_or(full_ex, |(ex, _, _)| ex);
     let root = &ex.root;
     let is_fn = |name: &str| file.fns.iter().any(|f| f.name == name);
     let shared: Vec<Expr> = file
@@ -397,7 +400,7 @@ fn lower_with_sites(
         b: PlanBuilder::new(exact_kernel::SCHEMA_DIGEST, compiler_identity()),
         theme: Vec::new(),
         inherited_dials: Vec::new(),
-        sites: capture.is_mapped().then(|| Sites::declared(file, ex, capture)),
+        sites: capture.is_mapped().then(|| Sites::declared(file, full_ex, capture)),
         text_styles,
         origin,
         types,
@@ -461,12 +464,19 @@ fn lower_with_sites(
         library_buttons: Vec::new(),
         part_names: Vec::new(),
         library_nodes: Vec::new(),
+        components: components::Compiled::default(),
     };
     // A refusal that stops lowering is said after those collected before it
     // (a refused token, then a statement no plan can hold), never in their
     // place.
     #[cfg(test)] if let Some(meter) = &svg_meter { l.sharing.svg_fold.clone_seed = meter.clone_seed; }
-    let lowered = lower_body(&mut l, checked, asset_root);
+    let lowered = lower_body(
+        &mut l,
+        checked,
+        ex,
+        selective.map(|(_, c, e)| (c.as_slice(), e)),
+        asset_root,
+    );
     #[cfg(test)] if let Some(meter) = svg_meter { *meter = std::mem::take(&mut l.sharing.svg_fold); }
     match lowered {
         Ok(()) => {
@@ -503,15 +513,17 @@ fn lower_with_sites(
 /// [`lower_with_sites`]'s declarations, bodies and view into `l`, for its
 /// plan: a refusal of its own as `Err`, those collected left in `l.errors`
 /// (an empty `Err` when only those stop it).
-fn lower_body(
-    l: &mut Lowerer<'_>,
-    checked: &Checked<'_>,
+fn lower_body<'a>(
+    l: &mut Lowerer<'a>,
+    checked: &'a Checked<'a>,
+    ex: &'a contract_syntax::Expanded,
+    compiled: Option<(&'a [contract_syntax::Component], &BTreeMap<String, bool>)>,
     asset_root: Option<&Path>,
 ) -> Result<(), Vec<LowerError>> {
     let Checked {
         file,
         types,
-        expanded: ex,
+        expanded: full_ex,
     } = checked;
     let root = &ex.root;
     let root_types = &types.components[0];
@@ -625,7 +637,7 @@ fn lower_body(
         }
         l.resources.push(id);
     }
-    l.declare_module_sources(file, root_types, &root.view)?;
+    l.declare_module_sources(file, root_types, &full_ex.root.view)?;
     // A mutation is a slot of `option<T>`, `none` at boot, plus its row.
     for (i, m) in root.mutations.iter().enumerate() {
         let t = l.ty_id(&root_types.mutations[i])?;
@@ -807,6 +819,9 @@ fn lower_body(
         return Err(Vec::new());
     }
     l.host_transforms = tags::host_transform_recipients(l, view);
+    if let Some((called_comps, eligible)) = compiled {
+        l.declare_component_defs(called_comps, eligible, &full_ex.instances)?;
+    }
     l.nodes(view, None, None, &scope, 0, None)?;
     if !l.errors.is_empty() {
         // Row slots name regions a refused element may not have lowered.
@@ -846,6 +861,7 @@ fn lower_body(
             }
         }
     }
+    l.lower_component_bodies()?;
     l.bake_texts()?;
     // A refusal said after the elements' (none yet): never a plan beside it.
     if !l.errors.is_empty() {
@@ -1003,11 +1019,9 @@ impl<'a> Lowerer<'a> {
                 self.svg_depth -= step.enters as u32;
                 lowered
             }
-            Node::Use { name, span, .. } => err(
-                "lower-uninlined-use",
-                format!("component `{name}` was not inlined"),
-                *span,
-            ),
+            Node::Use {
+                name, args, span, ..
+            } => self.lower_component_use(name, args, *span, parent, arm, order, scope, locals),
             Node::Children { span } => err(
                 "lower-uninlined-use",
                 "`children` is inlined away before lowering",
@@ -1026,7 +1040,7 @@ impl<'a> Lowerer<'a> {
                     self.b
                         .region(RegionKind::When, parent, arm, order, subject, key, 2);
                 if let Some(sites) = &mut self.sites {
-                    sites.region(*tag, *span);
+                    sites.region(*tag, *span, self.components.active_instance);
                 }
                 let mut inner = scope.clone();
                 inner.push_none();
@@ -1055,7 +1069,7 @@ impl<'a> Lowerer<'a> {
                     origin.set_region(list, region);
                 }
                 if let Some(sites) = &mut self.sites {
-                    sites.region(*tag, *span);
+                    sites.region(*tag, *span, self.components.active_instance);
                 }
                 self.arm_scopes.insert((*tag, 0), (arms[0], inner.clone()));
                 self.nodes(body, None, Some(arms[0]), &inner, locals, parent_tag)
@@ -1073,7 +1087,7 @@ impl<'a> Lowerer<'a> {
                     self.b
                         .region(RegionKind::Match, parent, arm, order, code, unit, 2);
                 if let Some(sites) = &mut self.sites {
-                    sites.region(*tag, *span);
+                    sites.region(*tag, *span, self.components.active_instance);
                 }
                 let mut some_scope = scope.clone();
                 some_scope.push_some_of(&some.0, subject_ty);

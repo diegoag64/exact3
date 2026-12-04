@@ -34,7 +34,10 @@ mod grants;
 pub mod lean;
 mod logic;
 mod lowered;
-use lowered::{compile_file_once, compile_loaded, compile_path_warned};
+use lowered::{
+    compile_file_inline, compile_file_once, compile_loaded, compile_path_warned,
+    compile_path_warned_inline,
+};
 mod manifest;
 mod map;
 mod midi;
@@ -343,6 +346,23 @@ pub fn compile(src: &str) -> Result<Plan, CompileError> {
     }
     compile_file(file, None)
 }
+/// [`compile`] with full inline component expansion for targets not yet reading `component_defs`.
+pub fn compile_inline(src: &str) -> Result<Plan, CompileError> {
+    let mut file = contract_syntax::parse(src)?;
+    contract_syntax::resolve_clock_timelines(&mut file)?;
+    params(&mut file)?;
+    vars(&mut file)?;
+    check_text_profile(&file)?;
+    compile_file_inline(
+        &file,
+        None,
+        None,
+        CaptureSites::None,
+        contract_lower::Profile::Web,
+    )
+    .map(|(plan, _)| plan)
+    .map_err(first)
+}
 /// [`compile`], with the warnings beside its result (LLP 1116 D6): every
 /// one the text earns once it type-checks, whether it then compiled or not.
 pub fn compile_warned(src: &str) -> (Result<Plan, CompileError>, Vec<CompileError>) {
@@ -434,6 +454,22 @@ pub fn compile_path_all(
 ) -> Result<(Plan, Option<SourceMap>), Vec<CompileError>> {
     let src = read_source(path).map_err(|e| vec![e])?;
     compile_path_output(path, &src, mapped)
+}
+
+/// [`compile_path_all`] with inline expansion for a host without component frames.
+pub fn compile_path_all_inline(
+    path: &Path,
+    mapped: bool,
+) -> Result<(Plan, Option<SourceMap>), Vec<CompileError>> {
+    let src = read_source(path).map_err(|e| vec![e])?;
+    compile_path_warned_inline(
+        path,
+        &src,
+        mapped.into(),
+        true,
+        contract_lower::Profile::Web,
+        None,
+    )
 }
 
 /// [`compile_path_all`] over the exact observed root source snapshot, as
@@ -760,7 +796,7 @@ pub type Warned = (
 /// [`contract_lower::MAX_WARNINGS`] cap. Termination findings on admitted
 /// plans are reported once per site. A file the type checker refuses has none.
 pub fn compile_path_all_warned(path: &Path, mapped: bool) -> Warned {
-    compile_path_all_warned_with(path, mapped, false)
+    compile_path_all_warned_with(path, mapped, false, false)
 }
 
 /// [`compile_path_all`], surface arguments checked, with the warnings beside
@@ -768,13 +804,23 @@ pub fn compile_path_all_warned(path: &Path, mapped: bool) -> Warned {
 /// web's, a bake) prints, so they reach whoever ran it and not only
 /// `contract build` (LLP 1116.004 D7).
 pub fn compile_path_all_with_warnings(path: &Path, mapped: bool) -> Warned {
-    compile_path_all_warned_with(path, mapped, true)
+    compile_path_all_warned_with(path, mapped, true, false)
 }
 
-fn compile_path_all_warned_with(path: &Path, mapped: bool, surfaces: bool) -> Warned {
+/// Compile with warnings and inline expansion for a host without component frames.
+pub fn compile_path_all_with_warnings_inline(path: &Path, mapped: bool) -> Warned {
+    compile_path_all_warned_with(path, mapped, true, true)
+}
+
+fn compile_path_all_warned_with(path: &Path, mapped: bool, surfaces: bool, inline: bool) -> Warned {
     let mut warned = Vec::new();
+    let compile = if inline {
+        compile_path_warned_inline
+    } else {
+        compile_path_warned
+    };
     let result = read_source(path).map_err(|e| vec![e]).and_then(|src| {
-        compile_path_warned(
+        compile(
             path,
             &src,
             mapped.into(),

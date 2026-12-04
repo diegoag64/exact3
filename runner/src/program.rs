@@ -34,9 +34,11 @@ impl Program {
         }
     }
 
-    pub(crate) fn sites(&self, keyframes: crate::bridge::KeyframesLink) -> SiteIndex {
-        let data = self.0.sites.get_or_init(|| SiteIndex::new(self).data);
-        SiteIndex::sharing(self, Arc::clone(data), keyframes)
+    pub(crate) fn sites(&self, links: crate::RunnerLinks) -> SiteIndex {
+        let data = self.0.sites.get_or_init(|| {
+            SiteIndex::selected(self, crate::RunnerLinks::ALL.keyframes, links.components).data
+        });
+        SiteIndex::sharing(self, Arc::clone(data), links.keyframes, links.components)
     }
 
     pub(crate) fn strings(&self) -> vm::Strings {

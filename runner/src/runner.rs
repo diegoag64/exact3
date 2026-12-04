@@ -800,26 +800,7 @@ impl<D: DataSource> Runner<D> {
                 ),
             });
         }
-        let roots = plan
-            .nodes
-            .iter()
-            .filter(|n| n.parent.is_none() && n.arm.is_none())
-            .count()
-            + plan
-                .regions
-                .iter()
-                .filter(|r| r.parent.is_none() && r.arm.is_none())
-                .count();
-        if roots != 1 {
-            return Err(RunnerError::NotOneRoot(roots));
-        }
-        if plan
-            .regions
-            .iter()
-            .any(|r| r.parent.is_none() && r.arm.is_none())
-        {
-            return Err(RunnerError::RootRegion);
-        }
+        links::check_roots(plan, links.components)?;
         let same_logic = carried.is_none_or(|c| c.data_revision.as_deref() == data.revision());
         data.bind(plan);
         // A cold boot forgets the kept answers no resource seeds (`kept::obsolete`); an
@@ -888,7 +869,7 @@ impl<D: DataSource> Runner<D> {
             None => None,
         };
         let launched_place = crate::time::launch_place();
-        let sites = program.sites(links.keyframes);
+        let sites = program.sites(links);
         let strings = program.strings();
         // Its own buffers before its role overrides, which forget the token
         // edits keyed on them: a dropped runner's edits may key the same addresses.
@@ -1309,7 +1290,7 @@ impl<D: DataSource> Runner<D> {
         self.plan
             .derives
             .iter()
-            .position(|d| self.plan.str(d.name) == name)
+            .position(|d| self.plan.str(d.name) == name && d.owner.is_none())
             .and_then(|i| self.derives[i].as_ref())
     }
 

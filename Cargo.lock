@@ -3056,6 +3056,7 @@ dependencies = [
  "exact-grants",
  "exact-js-value",
  "exact-kernel",
+ "exact-model",
  "exact-motion",
  "exact-num",
  "exact-plan",

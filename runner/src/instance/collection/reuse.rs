@@ -114,6 +114,7 @@ impl Reuse {
                         stack.extend(sites.children(None, Some(arm)).iter().map(|(_, s)| *s));
                     }
                 }
+                Site::Component(_) => return None,
             }
         }
         if plan.slots.iter().any(|s| {

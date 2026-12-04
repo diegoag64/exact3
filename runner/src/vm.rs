@@ -474,14 +474,26 @@ pub fn eval(code: &[u8], env: &Env<'_>, allowed_writes: &[u32]) -> Result<Outcom
     eval_reusing(code, env, allowed_writes, &mut Scratch::default())
 }
 
+pub(crate) fn eval_with(
+    code: &[u8],
+    env: &Env<'_>,
+    allowed_writes: &[u32],
+    components: Option<&'static crate::instance::ComponentLinks>,
+    #[cfg_attr(not(debug_assertions), allow(unused_variables))] trace_writes: bool,
+) -> Result<Outcome, Trap> {
+    let mut scratch = Scratch {
+        #[cfg(debug_assertions)]
+        trace_writes,
+        components,
+        ..Scratch::default()
+    };
+    eval_reusing(code, env, allowed_writes, &mut scratch)
+}
+
 /// Evaluate while retaining executed assignment offsets for development provenance.
 #[cfg(debug_assertions)]
 pub fn eval_observed(code: &[u8], env: &Env<'_>, allowed: &[u32]) -> Result<Outcome, Trap> {
-    let mut scratch = Scratch {
-        trace_writes: true,
-        ..Scratch::default()
-    };
-    eval_reusing(code, env, allowed, &mut scratch)
+    eval_with(code, env, allowed, None, true)
 }
 
 /// Allocation storage shared by evaluations in one tree update. Values
@@ -489,6 +501,7 @@ pub fn eval_observed(code: &[u8], env: &Env<'_>, allowed: &[u32]) -> Result<Outc
 pub(crate) struct Scratch {
     #[cfg(debug_assertions)]
     trace_writes: bool,
+    pub(crate) components: Option<&'static crate::instance::ComponentLinks>,
     machine: Machine<Value, Extent>,
     extents: Extents,
     decoded: Decoded,
@@ -501,6 +514,7 @@ impl Default for Scratch {
         Self {
             #[cfg(debug_assertions)]
             trace_writes: false,
+            components: None,
             machine,
             extents: Extents::default(),
             decoded: Decoded::default(),
@@ -610,6 +624,7 @@ fn eval_logged<R: ReadLog>(
     let mut run = Run {
         #[cfg(debug_assertions)]
         trace_writes: scratch.trace_writes,
+        components: scratch.components,
         env,
         code,
         allowed_writes,
@@ -800,6 +815,7 @@ struct Run<'e, 'a, R> {
     reads: R,
     #[cfg(debug_assertions)]
     trace_writes: bool,
+    components: Option<&'static crate::instance::ComponentLinks>,
     extents: Extents,
     decoded: Decoded,
     steps: u32,
@@ -885,6 +901,19 @@ impl<R: ReadLog> Host<Value> for Run<'_, '_, R> {
             return Ok(out.value);
         }
         if let Some(row) = env.plan.unsettled_body(derive as u32) {
+            let nested = match self.components {
+                Some(link) => (link.derive)(env.plan, env.frames, derive as u32, pc)?,
+                None => None,
+            };
+            let (body, frames) = match nested {
+                Some((code, depth)) => (code, &env.frames[..depth]),
+                None => (
+                    row.body,
+                    env.plan
+                        .owner_frames(env.frames, row.owner, |f| f.region)
+                        .ok_or(Trap::BadScope { pc, depth: 0 })?,
+                ),
+            };
             self.calls += 1;
             if self.calls > 65_536 {
                 return Err(Trap::CallLimit { pc });
@@ -892,19 +921,16 @@ impl<R: ReadLog> Host<Value> for Run<'_, '_, R> {
             if self.depth >= 64 {
                 return Err(Trap::CallDepth { pc });
             }
-            let frames = env
-                .plan
-                .owner_frames(env.frames, row.owner, |f| f.region)
-                .ok_or(Trap::BadScope { pc, depth: 0 })?;
             let nested_env = Env {
                 frames,
                 params: &[],
                 ..*env
             };
-            let code = env.plan.code(row.body);
+            let code = env.plan.code(body);
             let mut nested = Run {
                 #[cfg(debug_assertions)]
                 trace_writes: false,
+                components: self.components,
                 env: &nested_env,
                 code,
                 allowed_writes: &[],
@@ -912,7 +938,7 @@ impl<R: ReadLog> Host<Value> for Run<'_, '_, R> {
                     .strings
                     .constants
                     .as_deref()
-                    .map(|pool| (pool, row.body.offset as usize)),
+                    .map(|pool| (pool, body.offset as usize)),
                 cursor: Reader::new(code),
                 out: Outcome::default(),
                 reads: R::default(),

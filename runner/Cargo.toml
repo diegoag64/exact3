@@ -26,6 +26,7 @@ exact-grants = { path = "../grants" }
 exact-js-value = { path = "../js/value" }
 exact-canvas = { path = "../canvas" }
 exact-kernel = { path = "../kernel" }
+exact-model = { path = "../model" }
 exact-motion = { path = "../motion" }
 exact-num = { path = "../num" }
 exact-stdlib = { path = "../engine/stdlib" }

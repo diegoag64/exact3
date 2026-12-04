@@ -373,6 +373,7 @@ pub(crate) fn runner_links() -> exact_runner::RunnerLinks {
         surface_answer: linked().surface_answer,
         router: linked().router,
         lists: linked().collections,
+        components: None,
         canvas: linked().canvas,
         format: linked().format,
         geometry: linked().geometry,
@@ -384,9 +385,28 @@ pub(crate) fn runner_links() -> exact_runner::RunnerLinks {
     }
 }
 
+/// Refuse compiled-once component sites before a web host builds their views.
+pub fn check_component_uses(plan: &exact_plan::Plan) -> Result<(), String> {
+    let subject = if let Some(site) = plan.component_uses.first() {
+        let name = plan.str(plan.component_def(site.def).name);
+        format!(
+            "compiled-once component `{name}` at component use 0 (sibling order {})",
+            site.order
+        )
+    } else if let Some(def) = plan.component_defs.first() {
+        format!("compiled-once component `{}`", plan.str(def.name))
+    } else {
+        return Ok(());
+    };
+    Err(format!(
+        "the web runtime cannot run {subject}. Rebuild for web from Contract source."
+    ))
+}
+
 /// Admit a plan only if this artifact links everything it uses (D6).
 #[cfg(any(test, feature = "reference-host"))]
 pub(crate) fn admit(plan: &exact_plan::Plan) -> Result<(), HostError> {
+    check_component_uses(plan).map_err(HostError::Unlinked)?;
     let missing = exact_runner::uses(plan).beyond(linked().uses());
     if missing.is_empty() {
         Ok(())

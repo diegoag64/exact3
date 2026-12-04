@@ -117,6 +117,8 @@ pub(crate) struct Pending {
     pub choice: Choice,
     pub scope: Scope,
     pub locals: u16,
+    /// The compiled declaration it was lowered in, `None` for the root.
+    pub def: Option<exact_plan::ComponentDefsId>,
 }
 /// Bytecode and source choices belonging only to a development build.
 #[derive(Debug, Clone)]
@@ -149,53 +151,8 @@ impl<'a> Lowerer<'a> {
         self.b = PlanBuilder::from_plan(plan.clone());
         let mut out = vec![];
         for p in pending {
-            let guard_span = self.root.span;
-            let compile = |lowerer: &mut Self, value: &Expr| {
-                let mut a = Asm::new();
-                let mut locals = p.locals;
-                expr::compile(lowerer, &mut a, value, &p.scope, &mut locals)?;
-                Ok::<_, LowerError>(lowerer.b.code(a))
-            };
-            let winner = compile(self, &p.choice.value)?;
-            let guards = (0..p.choice.candidates.len())
-                .map(|i| {
-                    compile(
-                        self,
-                        &leaves(&p.choice.value, &|e| {
-                            Expr::Bool(matches!(e,Expr::Number(n,_) if *n==i as f64), guard_span)
-                        }),
-                    )
-                })
-                .collect::<Result<_, LowerError>>()?;
-            let inputs = p
-                .choice
-                .inputs
-                .into_iter()
-                .map(|input| {
-                    let sites = self.sites.as_ref().expect("mapped");
-                    let range = input
-                        .attribute
-                        .and_then(|span| {
-                            self.authored_choices
-                                .as_ref()
-                                .unwrap_or(&authored)
-                                .get(span)?
-                                .condition_range()
-                        })
-                        .unwrap_or_else(|| {
-                            let span = input.condition.span();
-                            (span, sites.extents.get(&span).copied().unwrap_or(span))
-                        });
-                    Ok((input.name, range, compile(self, &input.condition)?))
-                })
-                .collect::<Result<_, LowerError>>()?;
-            out.push(Selection {
-                key: p.key,
-                candidates: p.choice.candidates,
-                winner,
-                guards,
-                inputs,
-            });
+            let selection = self.in_declaration(p.def, |l| l.selection(p, &authored))?;
+            out.push(selection);
         }
         let program = std::mem::take(&mut self.b)
             .finish()
@@ -216,6 +173,57 @@ impl<'a> Lowerer<'a> {
         sites.selections = out;
         sites.selection_program = Some(program);
         Ok(())
+    }
+
+    /// Compile one queued choice under the name tables now active.
+    fn selection(&mut self, p: Pending, authored: &Authored<'a>) -> Result<Selection, LowerError> {
+        let guard_span = self.root.span;
+        let compile = |lowerer: &mut Self, value: &Expr| {
+            let mut a = Asm::new();
+            let mut locals = p.locals;
+            expr::compile(lowerer, &mut a, value, &p.scope, &mut locals)?;
+            Ok::<_, LowerError>(lowerer.b.code(a))
+        };
+        let winner = compile(self, &p.choice.value)?;
+        let guards = (0..p.choice.candidates.len())
+            .map(|i| {
+                compile(
+                    self,
+                    &leaves(&p.choice.value, &|e| {
+                        Expr::Bool(matches!(e,Expr::Number(n,_) if *n==i as f64), guard_span)
+                    }),
+                )
+            })
+            .collect::<Result<_, LowerError>>()?;
+        let inputs = p
+            .choice
+            .inputs
+            .into_iter()
+            .map(|input| {
+                let sites = self.sites.as_ref().expect("mapped");
+                let range = input
+                    .attribute
+                    .and_then(|span| {
+                        self.authored_choices
+                            .as_ref()
+                            .unwrap_or(authored)
+                            .get(span)?
+                            .condition_range()
+                    })
+                    .unwrap_or_else(|| {
+                        let span = input.condition.span();
+                        (span, sites.extents.get(&span).copied().unwrap_or(span))
+                    });
+                Ok((input.name, range, compile(self, &input.condition)?))
+            })
+            .collect::<Result<_, LowerError>>()?;
+        Ok(Selection {
+            key: p.key,
+            candidates: p.choice.candidates,
+            winner,
+            guards,
+            inputs,
+        })
     }
 }
 
@@ -532,7 +540,7 @@ mod tests {
                 None,
             )
             .unwrap();
-            assert_eq!(plan.nodes.len(), 3);
+            assert_eq!(plan.nodes.len(), 2);
 
             fn check_range(
                 (first, last): (Span, Span),
@@ -559,7 +567,7 @@ mod tests {
             check_range(actual[0], ROOT, 3, 6, root_guard);
             check_range(actual[1], &panel, 9, 5, guard);
             let sites = sites.unwrap();
-            assert_eq!(sites.attribute_arms.len(), 2);
+            assert_eq!(sites.attribute_arms.len(), 1);
             for arm in sites.attribute_arms {
                 let [first, last] = arm.condition;
                 check_range((first, last), &panel, 9, 5, guard);

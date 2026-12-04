@@ -210,9 +210,9 @@ impl Origin {
 }
 
 impl Sites {
-    pub(crate) fn region(&mut self, tag: u32, span: Span) {
+    pub(crate) fn region(&mut self, tag: u32, span: Span, active: Option<u32>) {
         self.regions
-            .push(self.region_tags.get(&tag).copied().unwrap_or(0));
+            .push(self.region_tags.get(&tag).copied().or(active).unwrap_or(0));
         let end = self.extents.get(&span).copied().unwrap_or(span);
         self.region_spans.push((span, end));
     }

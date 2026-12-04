@@ -25,8 +25,8 @@ use exact_module_doubles::{
 };
 use exact_module_schema::{
     ContentionPolicy, ExecutionAffinity, FieldDecl, ModuleKind, ModuleSchema, OperationDecl,
-    PredicateOp, PredicateTerm, ProviderDecl, ReceiptClass, ResponsePredicate, SliceDecl, Target,
-    TargetSupport, TypeRef,
+    PredicateOp, PredicateTerm, ProviderDecl, ReceiptClass, ResponsePredicate, ShapeDecl,
+    SliceDecl, Target, TargetSupport, TypeRef,
 };
 use exact_session_verify::scene_checks::{
     check_covered_routes, check_modal_focus_and_back, check_pointer_reachability,
@@ -45,7 +45,24 @@ fn demo_schema() -> ModuleSchema {
         doc: "Demo protocol module".into(),
         allowed_profiles: vec![],
         coordinators: vec![],
-        shapes: vec![],
+        shapes: vec![ShapeDecl {
+            name: "ItemReply".into(),
+            fields: vec![
+                FieldDecl {
+                    name: "id".into(),
+                    ty: TypeRef::String { max_bytes: None },
+                    optional: false,
+                    doc: String::new(),
+                },
+                FieldDecl {
+                    name: "ok".into(),
+                    ty: TypeRef::Bool,
+                    optional: false,
+                    doc: String::new(),
+                },
+            ],
+            doc: String::new(),
+        }],
         enums: vec![],
         slices: vec![SliceDecl {
             name: "core".into(),
@@ -86,7 +103,7 @@ fn demo_schema() -> ModuleSchema {
                 optional: false,
                 doc: String::new(),
             }],
-            result: TypeRef::String { max_bytes: None },
+            result: TypeRef::Named { name: "ItemReply".into() },
             errors: vec!["PermDenied".into(), "Disconnected".into()],
             resources: vec![],
             coordinators: vec![],
@@ -549,7 +566,7 @@ fn e2e_verify_receipt_protocol_coverage_strict_lowering_occlusion_and_web_witnes
         response_predicates: vec![ResponsePredicate {
             name: "valid-eq".into(),
             operation: "fetchItem".into(),
-            lhs: PredicateTerm::ReplyField { field: "self".into() },
+            lhs: PredicateTerm::ReplyField { field: "id".into() },
             op: PredicateOp::Eq,
             rhs: PredicateTerm::RequestField { field: "id".into() },
             admission: true,

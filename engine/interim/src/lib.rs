@@ -88,6 +88,14 @@ impl<S: Answering> SelectedLinks<S> {
         Self::with_replies(linked, true)
     }
 
+    /// Open with the product registry, for constructors that inspect plan rows before boot.
+    #[inline(always)]
+    pub fn decode_plan(&self, bytes: &[u8]) -> Result<Plan, String> {
+        self.runner
+            .decode_plan(bytes)
+            .map_err(|error| error.to_string())
+    }
+
     #[inline(always)]
     fn with_replies(Linked(links, publish): Linked, clock_inputs: bool) -> Self {
         let (requests, replies) = match links.requests {
@@ -449,7 +457,7 @@ impl Interim<Declared> {
         links: SelectedLinks,
     ) -> Result<Self, String> {
         let platform: std::rc::Rc<dyn StyledPlatform> = platform.into();
-        let plan = Plan::decode(plan).map_err(|e| e.to_string())?;
+        let plan = links.decode_plan(plan)?;
         Self::planned(
             plan,
             session,
@@ -521,7 +529,7 @@ impl<S: Answering> Interim<S> {
         links: SelectedLinks<S>,
         input: SelectedInput<S>,
     ) -> Result<Self, String> {
-        let plan = Plan::decode(plan).map_err(|e| e.to_string())?;
+        let plan = links.decode_plan(plan)?;
         let host: std::rc::Rc<dyn Platform> = host.into();
         Self::planned(
             plan,

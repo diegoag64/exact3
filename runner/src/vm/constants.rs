@@ -151,6 +151,7 @@ mod tests {
         let mut run = vm::Run {
             #[cfg(debug_assertions)]
             trace_writes: false,
+            components: None,
             env: &environment,
             code: plan.code(code),
             allowed_writes: &[],

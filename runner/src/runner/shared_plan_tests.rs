@@ -30,7 +30,7 @@ fn concurrent_runners_share_indexing_and_keep_state_local() {
                     Default::default(),
                 )
                 .unwrap();
-                let sites = program.sites(None);
+                let sites = program.sites(crate::RunnerLinks::CORE);
                 assert!(Arc::ptr_eq(&runner.sites.data, &sites.data));
                 let add = runner.kernel.find_by_test_id("add")[0];
                 let add = runner.kernel.node_by_key(add).unwrap().id;

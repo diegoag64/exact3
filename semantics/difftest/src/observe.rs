@@ -157,6 +157,9 @@ pub(crate) fn state<D: DataSource>(r: &mut Runner<D>, plan: &Plan, out: &mut Vec
         out.push(format!("store {name} {kept}"));
     }
     for d in &plan.derives {
+        if d.owner.is_some() {
+            continue;
+        }
         let name = plan.str(d.name);
         if let Some(v) = r.derive(name) {
             out.push(format!("derive {name} {}", value(v)));

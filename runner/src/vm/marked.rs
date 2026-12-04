@@ -53,6 +53,7 @@ fn start<'e, 'a, R: ReadLog>(
     Run {
         #[cfg(debug_assertions)]
         trace_writes: scratch.trace_writes,
+        components: scratch.components,
         env,
         code,
         allowed_writes: allowed,

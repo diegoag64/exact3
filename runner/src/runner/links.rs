@@ -31,6 +31,8 @@ pub struct RunnerLinks {
     pub router: RouterLink,
     /// The list engines (LLP 1047.000 §9): [`crate::instance::LISTS`].
     pub lists: Option<&'static crate::instance::ListLinks>,
+    /// Compiled-once component frames (LLP 1191 S4a): [`crate::instance::COMPONENTS`].
+    pub components: Option<&'static crate::instance::ComponentLinks>,
     /// Canvas 2D (LLP 1056), with surfaces: [`canvas2d::engine`].
     pub canvas: CanvasLink,
     /// `formatDate` and `formatNumber` (LLP 1054.000.003 D8):
@@ -148,6 +150,11 @@ impl<D: DataSource> RunnerSelection<D> {
         }
     }
 
+    /// Decode a delivered plan with this product's selected components reader.
+    pub fn decode_plan(&self, bytes: &[u8]) -> Result<Plan, exact_plan::PlanError> {
+        Plan::decode_linked(bytes, self.links.components.map(|link| link.reader))
+    }
+
     /// Install the registry's router for the admitted plan.
     pub fn with_router(mut self, router: RouterLink, plan: &Plan) -> Result<Self, String> {
         self.links.router = router;
@@ -183,6 +190,7 @@ impl RunnerLinks {
         surface_answer: Some(crate::surface_record::answer),
         router: Some(router::routing),
         lists: Some(&crate::instance::LISTS),
+        components: Some(&crate::instance::COMPONENTS),
         canvas: Some(canvas2d::engine),
         format: Some(crate::format::formatting),
         geometry: Some(&crate::geometry::KERNEL),
@@ -198,6 +206,7 @@ impl RunnerLinks {
         surface_answer: None,
         router: None,
         lists: None,
+        components: None,
         canvas: None,
         format: None,
         geometry: None,
@@ -244,6 +253,7 @@ roster!(
     transport,
     router,
     lists,
+    components,
     canvas,
     format,
     geometry,
@@ -265,6 +275,9 @@ impl RunnerLinks {
         }
         if required.transport && self.transport.is_none() {
             missing.push("transport");
+        }
+        if required.components && self.components.is_none() {
+            missing.push("components");
         }
         if required.seek_missing(self) {
             missing.push("seek");
@@ -328,6 +341,7 @@ fn requirements(p: &Plan) -> Required {
             || !p.resources.is_empty(),
         router: p.router.is_some(),
         lists,
+        components: !p.component_defs.is_empty(),
         // A seek command in a plan with no list is refused as a missing list, as it was.
         seek: seek && lists,
         canvas: node(Canvas),
@@ -589,6 +603,34 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+pub(crate) fn check_roots(
+    plan: &Plan,
+    components: Option<&'static crate::instance::ComponentLinks>,
+) -> Result<(), super::RunnerError> {
+    let is_root = |p: Option<_>, a: Option<_>| p.is_none() && a.is_none();
+    let rr = (plan.regions.iter().enumerate())
+        .filter(|(i, r)| {
+            is_root(r.parent, r.arm)
+                && !components.is_some_and(|link| {
+                    (link.synthetic_region)(plan, exact_plan::RegionsId(*i as u32))
+                })
+        })
+        .count();
+    let roots = plan
+        .nodes
+        .iter()
+        .filter(|n| is_root(n.parent, n.arm))
+        .count()
+        + rr;
+    if roots != 1 {
+        Err(super::RunnerError::NotOneRoot(roots))
+    } else if rr > 0 {
+        Err(super::RunnerError::RootRegion)
+    } else {
+        Ok(())
     }
 }
 

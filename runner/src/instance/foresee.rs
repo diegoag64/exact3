@@ -62,6 +62,12 @@ fn walk(
                     walk(u, &n.children, frames, Some(n.view), out)?;
                 }
             }
+            Child::Region(r) if r.is_component() => {
+                if let Active::Arm { frame, roots, .. } = &r.active {
+                    let inner = with_frame(frames, frame.scope());
+                    walk(u, roots, &inner, parent, out)?;
+                }
+            }
             Child::Region(r) => {
                 if u.stale(&sites.data.deps.regions[r.region.0 as usize]) {
                     region(u, r, frames, parent, out).map_err(|e| {

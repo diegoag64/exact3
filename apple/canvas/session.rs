@@ -241,7 +241,7 @@ pub unsafe fn create<D: exact_engine_carrier::DrawingSource>(
         let drawers: Vec<String> =
             serde_json::from_slice(&roster).map_err(|error| error.to_string())?;
         let drawers: Vec<_> = drawers.iter().map(String::as_str).collect();
-        let plan = exact_plan::Plan::decode(bytes).map_err(|error| error.to_string())?;
+        let plan = links.decode_plan(bytes)?;
         for canvas in plan
             .nodes
             .iter()

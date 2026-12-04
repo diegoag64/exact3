@@ -256,7 +256,7 @@ component Rows
     let plan = contract::compile_path(&path).unwrap();
     let checked = contract::check_termination(&plan, &path).unwrap();
     std::fs::remove_dir_all(dir).unwrap();
-    assert_eq!(checked.render_loops, 2);
+    assert_eq!(checked.render_loops, 1);
     assert_eq!(checked.warnings.len(), 1);
     assert_eq!(checked.warnings[0].span.line, 12);
     let capped = source.replace("in values", "in values.slice(0, 1)");

@@ -502,13 +502,40 @@ impl<'a> Pass<'a> {
         let id = DerivesId(i as u32);
         self.visit_body(Kind::Derive, id.0);
         let scope = self.owner(row.owner);
-        let evaluation = self.evaluate(
-            row.body,
-            Scope {
-                frames: &scope.frames,
-                ..Scope::default()
-            },
-        );
+        let evaluation = if let Some((def, prop)) = self.plan.component_prop(id.0) {
+            let mut joined: Option<Evaluation> = None;
+            for u in self.plan.component_uses.iter().filter(|u| u.def == def) {
+                let arg = exact_plan::ArgsId(u.args.start + prop);
+                self.visit_body(Kind::Argument, arg.0);
+                let s = u
+                    .parent
+                    .map(|n| self.scopes[n.0 as usize].as_ref().unwrap().clone())
+                    .unwrap_or_else(|| self.owner(u.arm));
+                let eval = self.evaluate(
+                    self.plan.arg(arg).expr,
+                    Scope {
+                        frames: &s.frames,
+                        ..Scope::default()
+                    },
+                );
+                joined = Some(match joined {
+                    None => eval,
+                    Some(p) => Evaluation {
+                        value: self.join(p.value, eval.value),
+                        steps: self.graph.pair(Op::Maximum, p.steps, eval.steps),
+                    },
+                });
+            }
+            joined.unwrap_or_else(|| self.evaluate(row.body, Scope::default()))
+        } else {
+            self.evaluate(
+                row.body,
+                Scope {
+                    frames: &scope.frames,
+                    ..Scope::default()
+                },
+            )
+        };
         let placeholder = &mut self.derives[i];
         if row.owner.is_none() {
             placeholder.value = Value {
@@ -546,6 +573,32 @@ impl<'a> Pass<'a> {
         scope.clone()
     }
 
+    /// A compiled body's root scope: no frames, and the sum of its uses' instances.
+    fn uses_scope(&mut self, region: RegionsId) -> RenderScope {
+        let mut scope = Self::empty_scope();
+        scope.instances = ZERO;
+        let def =
+            (self.plan.component_defs.iter()).position(|d| self.plan.arm(d.arm).region == region);
+        for u in self.plan.component_uses.iter() {
+            if Some(u.def.0 as usize) != def {
+                continue;
+            }
+            let site = match (u.parent, u.arm) {
+                (Some(node), _) => Some(node.0 as usize),
+                (None, Some(arm)) => {
+                    Some(self.plan.nodes.len() + self.plan.arm(arm).region.0 as usize)
+                }
+                (None, None) => None,
+            };
+            self.graph.count(1);
+            let at = site
+                .and_then(|s| self.scopes[s].as_ref())
+                .map_or(ONE, |s| s.instances);
+            scope.instances = self.graph.pair(Op::Sum, scope.instances, at);
+        }
+        scope
+    }
+
     fn render(&mut self) {
         let plan = self.plan;
         let first_region = plan.nodes.len();
@@ -565,14 +618,27 @@ impl<'a> Pass<'a> {
             node.map(|id| id.0 as usize)
                 .or_else(|| arm.map(|id| first_region + plan.arm(id).region.0 as usize))
         };
-        let mut pending = Vec::new();
-        for start in 0..self.scopes.len() {
+        // A compiled component's body renders once per use: its synthetic region's
+        // scope counts every use's instances, so it waits until they are known.
+        let body = |site: usize| {
+            (site.checked_sub(first_region))
+                .is_some_and(|r| plan.is_component_region(RegionsId(r as u32)))
+        };
+        let (mut pending, sites) = (Vec::new(), self.scopes.len());
+        for (deferred, start) in [false, true]
+            .into_iter()
+            .flat_map(|d| (0..sites).map(move |s| (d, s)))
+        {
             self.graph.count(1);
             let mut at = Some(start);
             while let Some(id) = at.filter(|&id| self.scopes[id].is_none()) {
                 self.graph.count(1);
                 pending.push(id);
                 at = parent(id);
+            }
+            if !deferred && at.is_none() && pending.last().is_some_and(|&top| body(top)) {
+                pending.clear();
+                continue;
             }
             while let Some(id) = pending.pop() {
                 self.graph.count(1);
@@ -584,6 +650,7 @@ impl<'a> Pass<'a> {
                         self.graph.count(parent.frames.len());
                         parent.clone()
                     }
+                    None if body(id) => self.uses_scope(RegionsId((id - first_region) as u32)),
                     None => Self::empty_scope(),
                 };
                 if id < first_region {

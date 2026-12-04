@@ -33,3 +33,11 @@ pub fn base_digest(mut value: Value) -> u64 {
         .retain(|table| table["format_extension"] != true);
     digest(value)
 }
+
+pub fn extended_digest(mut value: Value) -> u64 {
+    value["tables"]
+        .as_array_mut()
+        .expect("format declares tables")
+        .retain(|table| table["component_extension"] != true);
+    digest(value)
+}

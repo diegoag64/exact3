@@ -307,7 +307,7 @@ fn component_copies_report_the_guard_in_the_declaring_file() {
 
     let (_, _, _, payload) = capture(&path);
     let rows = payload["attribute_rows"].as_object().unwrap();
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 1);
     for row in rows.values() {
         let arm = &row["arms"][0];
         assert_eq!(arm["file"], "panel.contract");

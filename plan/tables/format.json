@@ -1123,6 +1123,16 @@
       "format_extension": true,
       "_comment": "Present only when a list has a maximum. One row per types row, in type order; zero means no maximum. A positive maximum belongs to a List type.",
       "fields": [{"name": "maximum", "codec": "u32"}]
+    },
+    {
+      "name": "component_defs", "format_extension": true, "component_extension": true,
+      "_comment": "Compiled-once component declarations (LLP 1191 S4a).",
+      "fields": [{"name": "name", "codec": "str"}, {"name": "arm", "codec": "idx:arms"}, {"name": "props", "codec": "range:derives"}]
+    },
+    {
+      "name": "component_uses", "format_extension": true, "component_extension": true,
+      "_comment": "Use sites referencing a compiled component declaration.",
+      "fields": [{"name": "def", "codec": "idx:component_defs"}, {"name": "parent", "codec": "opt:nodes"}, {"name": "arm", "codec": "opt:arms"}, {"name": "order", "codec": "u32"}, {"name": "args", "codec": "range:args"}]
     }
   ],
   "_enums": "Wire ordinal is the 0-based index. An unknown ordinal is a typed decode rejection.",

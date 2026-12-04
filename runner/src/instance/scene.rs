@@ -36,12 +36,16 @@ fn node(n: &NodeInst, path: &mut Vec<InstanceStep>, out: &mut Sites) {
 fn region(r: &RegionInst, path: &mut Vec<InstanceStep>, out: &mut Sites) {
     match &r.active {
         Active::Arm { roots, arm, .. } => {
-            path.push(InstanceStep::Arm {
-                region: r.region,
-                arm: *arm,
-            });
+            if !r.is_component() {
+                path.push(InstanceStep::Arm {
+                    region: r.region,
+                    arm: *arm,
+                });
+            }
             children(roots, path, out);
-            path.pop();
+            if !r.is_component() {
+                path.pop();
+            }
         }
         Active::Rows { rows, .. } => {
             for row in rows {
@@ -54,6 +58,64 @@ fn region(r: &RegionInst, path: &mut Vec<InstanceStep>, out: &mut Sites) {
             }
         }
     }
+}
+
+impl Tree {
+    pub(super) fn site_in(&self, view: ViewId) -> Option<(NodesId, u32, Vec<InstanceStep>)> {
+        let mut path = Vec::new();
+        site_children(&self.children, view, &mut path).map(|(node, tuple)| (node, tuple, path))
+    }
+}
+
+pub(super) fn site_children(
+    list: &[Child],
+    view: ViewId,
+    path: &mut Vec<InstanceStep>,
+) -> Option<(NodesId, u32)> {
+    list.iter().find_map(|child| match child {
+        Child::Node(n) if n.view == view => Some((n.node, n.tuple)),
+        Child::Node(n) => n
+            .collection()
+            .and_then(|c| c.site(view, path))
+            .or_else(|| site_children(&n.children, view, path)),
+        Child::Region(r) => match &r.active {
+            Active::Arm { roots, .. } if r.is_component() => site_children(roots, view, path),
+            Active::Arm { roots, arm, .. } => site_under(
+                roots,
+                view,
+                path,
+                InstanceStep::Arm {
+                    region: r.region,
+                    arm: *arm,
+                },
+            ),
+            Active::Rows { rows, .. } => rows.iter().find_map(|row| {
+                site_under(
+                    &row.roots,
+                    view,
+                    path,
+                    InstanceStep::Row {
+                        region: r.region,
+                        key: row.key.clone(),
+                    },
+                )
+            }),
+        },
+    })
+}
+
+pub(super) fn site_under(
+    roots: &[Child],
+    view: ViewId,
+    path: &mut Vec<InstanceStep>,
+    step: InstanceStep,
+) -> Option<(NodesId, u32)> {
+    path.push(step);
+    let found = site_children(roots, view, path);
+    if found.is_none() {
+        path.pop();
+    }
+    found
 }
 
 impl Tree {

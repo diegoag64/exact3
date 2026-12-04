@@ -42,7 +42,8 @@ refusal_fields!(Ids {
     sites,
     work,
     theme,
-    tabs
+    tabs,
+    mount_seq
 });
 refusal_fields!(InstanceWork {
     nodes_visited,
@@ -79,16 +80,14 @@ const _: fn(&Active) = |value| match value {
 const _: fn(&Child) = |value| match value {
     Child::Node(_) | Child::Region(_) => (),
 };
-const _: fn(&crate::vm::Frame) = |crate::vm::Frame {
-                                      item,
-                                      index,
-                                      bound,
-                                      row,
-                                      region,
-                                      key,
-                                  }| {
-    let _ = (item, index, bound, row, region, key);
-};
+refusal_fields!(Frame {
+    item,
+    index,
+    bound,
+    row,
+    region,
+    key
+});
 
 #[derive(Debug)]
 pub(crate) struct RefusalFault {
@@ -150,30 +149,12 @@ impl Tree {
             .map(|s| slots.iter().position(|v| Rc::ptr_eq(s, v)).unwrap())
             .collect()
     }
-}
-impl Ids {
-    pub(crate) fn refusal_semantics(&self) -> String {
-        refusal_stable(
-            &format!("{:?}", (self.next, &self.sites, &self.theme, &self.tabs)),
-            true,
-        )
-    }
-}
-
-impl Tree {
     /// Change one node's in-place field, as an undo that missed it would.
     pub(crate) fn refusal_touch(&mut self) {
         if let Some(Child::Node(n)) = self.children.first_mut() {
             n.colour_moved = !n.colour_moved;
         }
     }
-}
-impl Ids {
-    pub(crate) fn refusal_burn(&mut self) {
-        self.fresh();
-    }
-}
-impl Tree {
     pub(crate) fn refusal_probe_mount(
         &mut self,
         u: &mut Update<'_>,
@@ -197,6 +178,20 @@ impl Tree {
         self.children.push(Child::Node(made));
         self.emit_roots(u);
         Ok(view)
+    }
+}
+impl Ids {
+    pub(crate) fn refusal_semantics(&self) -> String {
+        refusal_stable(
+            &format!("{:?}", (self.next, &self.sites, &self.theme, &self.tabs)),
+            true,
+        )
+    }
+    pub(crate) fn refusal_burn(&mut self) {
+        self.fresh();
+    }
+    pub(crate) fn refusal_all(&self) -> String {
+        refusal_stable(&format!("{self:?}"), false)
     }
 }
 
@@ -283,10 +278,4 @@ fn refusal_stable(input: &str, omit_work: bool) -> String {
         fields.join(", ")
     }
     group(&mut input.chars().peekable(), '\0', omit_work)
-}
-
-impl Ids {
-    pub(crate) fn refusal_all(&self) -> String {
-        refusal_stable(&format!("{self:?}"), false)
-    }
 }

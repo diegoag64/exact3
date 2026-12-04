@@ -21,6 +21,8 @@ mod candidate;
 mod candidate_tests;
 mod canonical;
 pub mod collection;
+mod component;
+pub use component::{ComponentLinks, COMPONENTS};
 mod deps;
 mod document;
 mod find;
@@ -44,7 +46,9 @@ pub(crate) use deps::{Deps, Reads as DepReads};
 pub use deps::{Input, RowDependencies, RowWrites};
 pub use document::{DocNode, DocTree, DocTreeError};
 use exact_kernel::{Kernel, NodeType, Op, StyleProps, ViewId};
-use exact_plan::{ArmsId, BindingKind, Items, NodesId, Plan, RegionKind, RegionsId, Value};
+use exact_plan::{
+    ArmsId, BindingKind, ComponentUsesId, Items, NodesId, Plan, RegionKind, RegionsId, Value,
+};
 pub use foresee::Mount;
 pub(crate) use keys::key_text;
 use keys::{disambiguate, ident, key_text_into, repeated};
@@ -211,6 +215,12 @@ pub struct RegionInst {
     subject: Option<Value>,
 }
 
+impl RegionInst {
+    pub(super) fn is_component(&self) -> bool {
+        self.region.0 & component::COMPONENT_REGION_BIT != 0
+    }
+}
+
 #[derive(Debug)]
 enum Active {
     /// `if` / `match`: the active arm and its roots.
@@ -237,12 +247,21 @@ struct ArmFrame {
 
 impl ArmFrame {
     fn scope(&self) -> Frame {
-        Frame {
+        let mut frame = Frame {
             bound: self.bound.clone(),
             row: self.row.clone(),
             region: self.region,
             ..Frame::default()
+        };
+        // A compiled component's identity travels in place of a match binding.
+        if let Some(region) = self
+            .region
+            .filter(|region| region & component::COMPONENT_REGION_BIT != 0)
+        {
+            frame.key = frame.bound.take().map(Box::new);
+            frame.region = Some(region & !component::COMPONENT_REGION_BIT);
         }
+        frame
     }
 }
 
@@ -299,12 +318,18 @@ pub struct Ids {
     /// Every row that read a theme token (LLP 1121 D7).
     pub theme: theme::ThemeIndex,
     pub(crate) tabs: tabs::Tabs, // tab panels waiting for their first selection (tabs.rs)
+    mount_seq: u64,
 }
 
 impl Ids {
     fn fresh(&mut self) -> ViewId {
         self.next += 1;
         self.next
+    }
+
+    pub(super) fn next_mount(&mut self) -> u64 {
+        self.mount_seq += 1;
+        self.mount_seq
     }
 
     /// The plan node `view` realized, if an instance node created it.
@@ -529,6 +554,8 @@ impl<'a> Update<'a> {
             retheme: std::mem::take(&mut ids.theme.moved),
             ..Default::default()
         };
+        let mut scratch = vm::Scratch::default();
+        scratch.components = sites.components;
         Update {
             #[cfg(test)]
             refusal_fault: None,
@@ -554,7 +581,7 @@ impl<'a> Update<'a> {
             renewed: Vec::new(),
             shown: Default::default(),
             reuse: collection::pair::RowPolicy::NONE,
-            scratch: vm::Scratch::default(),
+            scratch,
             frame_buffers: Vec::new(),
             scroll_padding: None,
             scroll_margin: None,
@@ -688,6 +715,7 @@ pub use index::SiteIndex;
 enum Site {
     Node(NodesId),
     Region(RegionsId),
+    Component(ComponentUsesId),
 }
 
 impl Site {
@@ -695,6 +723,7 @@ impl Site {
         match self {
             Site::Node(n) => n.0,
             Site::Region(r) => r.0,
+            Site::Component(c) => c.0,
         }
     }
 }
@@ -755,6 +784,10 @@ fn realize(
             let child = match site {
                 Site::Node(id) => Child::Node(NodeInst::create(u, id, frames)?),
                 Site::Region(id) => Child::Region(RegionInst::create(u, id, frames)?),
+                Site::Component(id) => {
+                    let links = u.sites.components.ok_or_else(unlinked_components)?;
+                    Child::Region((links.create)(u, id, frames)?)
+                }
             };
             if out.is_empty() {
                 out.reserve_exact(children.len());
@@ -798,6 +831,10 @@ fn destroy_all(u: &mut Update<'_>, children: &[Child]) {
     }
 }
 
+fn unlinked_components() -> InstanceError {
+    InstanceError::Collection("missing links: components; supply these capability links".into())
+}
+
 /// Update the children whose reads may have changed; whether the roots
 /// they contribute to their parent's child list changed.
 fn update_all(
@@ -813,6 +850,11 @@ fn update_all(
                 if u.stale(&deps.nodes[n.node.0 as usize]) {
                     u.visit_node(n, frames)?;
                 }
+            }
+            Child::Region(r) if r.is_component() => {
+                let links = u.sites.components.ok_or_else(unlinked_components)?;
+                let step = u.recording().then(|| Step::Region(r.region));
+                roots |= u.within(step, |u| (links.update)(r, u, frames))?;
             }
             Child::Region(r) => {
                 if u.stale(&deps.regions[r.region.0 as usize]) {
@@ -1405,86 +1447,6 @@ impl Tree {
     /// overridden by the pins above it, for an inspected node's report.
     pub fn tuple_of(&self, view: ViewId) -> Option<u32> {
         self.site_in(view).map(|(_, tuple, _)| tuple)
-    }
-
-    fn site_in(&self, view: ViewId) -> Option<(NodesId, u32, Vec<InstanceStep>)> {
-        let mut path = Vec::new();
-        for c in &self.children {
-            let found = match c {
-                Child::Node(n) => n.site(view, &mut path),
-                Child::Region(r) => r.site(view, &mut path),
-            };
-            if let Some((node, tuple)) = found {
-                return Some((node, tuple, path));
-            }
-        }
-        None
-    }
-}
-
-impl NodeInst {
-    fn site(&self, view: ViewId, path: &mut Vec<InstanceStep>) -> Option<(NodesId, u32)> {
-        if self.view == view {
-            return Some((self.node, self.tuple));
-        }
-        if let Some(collection) = self.collection() {
-            if let Some(found) = collection.site(view, path) {
-                return Some(found);
-            }
-        }
-        for c in &self.children {
-            let found = match c {
-                Child::Node(n) => n.site(view, path),
-                Child::Region(r) => r.site(view, path),
-            };
-            if found.is_some() {
-                return found;
-            }
-        }
-        None
-    }
-}
-
-impl RegionInst {
-    fn site(&self, view: ViewId, path: &mut Vec<InstanceStep>) -> Option<(NodesId, u32)> {
-        let walk = |roots: &[Child], path: &mut Vec<InstanceStep>| -> Option<(NodesId, u32)> {
-            for c in roots {
-                let found = match c {
-                    Child::Node(n) => n.site(view, path),
-                    Child::Region(r) => r.site(view, path),
-                };
-                if found.is_some() {
-                    return found;
-                }
-            }
-            None
-        };
-        match &self.active {
-            Active::Arm { roots, arm, .. } => {
-                path.push(InstanceStep::Arm {
-                    region: self.region,
-                    arm: *arm,
-                });
-                if let Some(found) = walk(roots, path) {
-                    return Some(found);
-                }
-                path.pop();
-                None
-            }
-            Active::Rows { rows, .. } => {
-                for r in rows {
-                    path.push(InstanceStep::Row {
-                        region: self.region,
-                        key: r.key.clone(),
-                    });
-                    if let Some(found) = walk(&r.roots, path) {
-                        return Some(found);
-                    }
-                    path.pop();
-                }
-                None
-            }
-        }
     }
 }
 

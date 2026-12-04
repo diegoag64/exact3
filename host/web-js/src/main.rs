@@ -95,7 +95,9 @@ fn scrub_design(input: &std::path::Path, text: &str) -> ExitCode {
         eprintln!("{}: no design, or the text unreadable", input.display());
         return ExitCode::from(1);
     };
-    match contract::with_design_text(&path, text, || contract::compile_path_all(input, false)) {
+    match contract::with_design_text(&path, text, || {
+        contract::compile_path_all_inline(input, false)
+    }) {
         Ok((plan, _)) => {
             let _every = modes::every(true);
             println!("{}", modes::design(&plan));
@@ -138,7 +140,7 @@ fn design_serve(input: &std::path::Path) -> ExitCode {
         let key = request["key"].as_str().unwrap_or_default().to_string();
         if held.as_ref().is_none_or(|(k, ..)| *k != key) {
             held = None;
-            match contract::compile_path_all(input, false) {
+            match contract::compile_path_all_inline(input, false) {
                 Ok((plan, _)) => {
                     let tokens = exact_runner::design::tokens(&plan);
                     let digest = format!(
@@ -426,7 +428,7 @@ fn main() -> ExitCode {
         }
     } else {
         // Every refusal, each naming its own file, as `contract build` prints them.
-        let (compiled, warnings) = contract::compile_path_all_with_warnings(path, true);
+        let (compiled, warnings) = contract::compile_path_all_with_warnings_inline(path, true);
         warned = warnings;
         match compiled {
             Ok((p, m)) => {
@@ -685,7 +687,7 @@ fn main() -> ExitCode {
             // says an error (LLP 1143 D3). A production build compiled no map,
             // so it compiles one now, on this failing path only.
             if map.is_none() && !input.ends_with(".plan") {
-                map = contract::compile_path_all_with_warnings(path, true)
+                map = contract::compile_path_all_with_warnings_inline(path, true)
                     .0
                     .ok()
                     .and_then(|(_, m)| m);

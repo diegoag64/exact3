@@ -51,7 +51,8 @@ impl PortCompiled {
 fn ported(path: &Path, capture: CaptureSites) -> Result<PortCompiled, CompileError> {
     let src = read_source(path)?;
     let (profile, port) = (contract_lower::Profile::Web, true);
-    let lowered = lowered::compile_path_lowered(path, &src, capture, true, profile, None, port);
+    let lowered =
+        lowered::compile_path_lowered(path, &src, capture, true, profile, None, port, false);
     let (lowered, map) = lowered.map_err(first)?;
     let map = map.expect("a mapped compile has a map");
     Ok(match lowered {

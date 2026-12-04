@@ -32,7 +32,11 @@ impl<D: DataSource> Runner<D> {
         let _ = crate::bridge::role_overrides(&self.plan);
         let _ = crate::bridge::role_overrides(&plan);
         self.strings = crate::vm::Strings::new(&plan);
-        self.sites = crate::instance::SiteIndex::linked(&plan, self.links.keyframes);
+        self.sites = crate::instance::SiteIndex::selected(
+            &plan,
+            self.links.keyframes,
+            self.links.components,
+        );
         self.plan = plan;
         self.design = None;
         Ok(())

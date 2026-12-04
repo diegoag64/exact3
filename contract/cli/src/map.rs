@@ -34,6 +34,7 @@ pub struct SourceMap {
 
 /// Compile for web publication with source ranges and surface signatures.
 /// Capture omitted style rows only for development provenance.
+/// Expand each component use inline for the web runtime.
 pub fn compile_path_mapped_with_omissions(
     path: &std::path::Path,
     development_provenance: bool,
@@ -42,7 +43,7 @@ pub fn compile_path_mapped_with_omissions(
     let capture = CaptureSites::Publication {
         omissions: development_provenance,
     };
-    super::compile_path_warned(path, &source, capture, true, Profile::Web, None)
+    super::compile_path_warned_inline(path, &source, capture, true, Profile::Web, None)
         .and_then(|(plan, map)| {
             crate::check_plan_target(&plan, "web", map.as_ref(), path)?;
             Ok((plan, map.expect("map requested")))

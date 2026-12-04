@@ -12,6 +12,7 @@
 //! with frame masks shifted out of the scopes the subtree introduces, so an
 //! update can skip a site when nothing its subtree reads has changed.
 
+use super::{component, Site};
 use crate::held::Held;
 use crate::vm::{self, Env, RowSlots};
 use exact_plan::{Code, Opcode, Plan, Stdlib, Value};
@@ -141,7 +142,7 @@ impl Reads {
         !self.opaque && !self.row_slots && self.frames == 0 && self.bits.is_empty()
     }
 
-    fn union(&mut self, other: &Reads, shift: u32) {
+    pub(super) fn union(&mut self, other: &Reads, shift: u32) {
         self.bits.union(&other.bits);
         let frames = out_of(other.frames, shift);
         if shift == 0 {
@@ -264,6 +265,10 @@ pub struct Deps {
     pub(crate) bodies: ReadsTable,
     /// Subject, key and body, relative to the region.
     pub(crate) regions: ReadsTable,
+    /// Value prop arguments of each component use, relative to its caller.
+    pub(crate) use_args: ReadsTable,
+    /// Whole reads of each component use (args, def body, and fill), relative to its caller.
+    pub(crate) component_uses: ReadsTable,
     /// Each derive's body.
     pub(crate) derives: Vec<Reads>,
     /// Each resource's arguments together.
@@ -311,7 +316,7 @@ impl Deps {
     }
 
     /// Scan every body once and fold sites bottom-up over `children`.
-    pub(crate) fn new(plan: &Plan, children: &super::SiteIndex) -> Self {
+    pub(super) fn new<const EXT: bool>(plan: &Plan, children: &super::SiteIndex) -> Self {
         let layout = Layout {
             slots: plan.slots.len(),
             derives: plan.derives.len(),
@@ -319,8 +324,12 @@ impl Deps {
             mutations: plan.mutations.len(),
         };
         let mut derive_reads = Vec::with_capacity(plan.derives.len());
-        for d in &plan.derives {
-            derive_reads.push(scan(plan, layout, d.body, d.owner, &derive_reads));
+        for (i, d) in plan.derives.iter().enumerate() {
+            let reads = EXT
+                .then(|| component::prop_reads(plan, i as u32))
+                .flatten()
+                .unwrap_or_else(|| scan(plan, layout, d.body, d.owner, &derive_reads));
+            derive_reads.push(reads);
         }
         let scan = |code: Code, arm| scan(plan, layout, code, arm, &derive_reads);
         let mut binding_arms = vec![None; plan.bindings.len()];
@@ -340,6 +349,9 @@ impl Deps {
                 binding_arms[b.0 as usize] = plan.node(look.node).arm;
             }
         }
+        let (use_args, mut extra_reads) = EXT
+            .then(|| component::use_reads(plan, &scan))
+            .unwrap_or_default();
         let mut deps = Deps {
             layout: Some(layout),
             bindings: plan
@@ -372,6 +384,8 @@ impl Deps {
                 .collect(),
             bodies: ReadsTable::default(),
             regions: ReadsTable::default(),
+            use_args,
+            component_uses: ReadsTable::default(),
             derives: derive_reads.clone(),
             resource_args: plan
                 .resources
@@ -390,20 +404,28 @@ impl Deps {
         let mut nodes = vec![Reads::default(); plan.nodes.len()];
         let mut bodies = vec![Reads::default(); plan.regions.len()];
         let mut regions = vec![Reads::default(); plan.regions.len()];
-        let mut stack: Vec<(super::Site, bool)> = children
+        let mut region_done = vec![false; if EXT { plan.regions.len() } else { 0 }];
+        let mut stack: Vec<(Site, bool)> = children
             .children(None, None)
             .iter()
             .map(|(_, s)| (*s, false))
             .collect();
         while let Some((site, done)) = stack.pop() {
+            if EXT && matches!(site, Site::Region(r) if !done && region_done[r.0 as usize]) {
+                continue;
+            }
             let kids = |site| match site {
-                super::Site::Node(n) => children.children(Some(n), plan.node(n).arm).to_vec(),
-                super::Site::Region(r) => plan
+                Site::Node(n) => children.children(Some(n), plan.node(n).arm).to_vec(),
+                Site::Region(r) => plan
                     .region(r)
                     .arms
                     .iter()
                     .flat_map(|arm| children.children(None, Some(arm)).iter().copied())
                     .collect(),
+                Site::Component(u) if EXT => {
+                    vec![(0, component::dependency_site(plan, u))]
+                }
+                Site::Component(_) => unreachable!("component index is unlinked"),
             };
             if !done {
                 stack.push((site, true));
@@ -411,11 +433,13 @@ impl Deps {
                 continue;
             }
             let of = |site| match site {
-                super::Site::Node(n) => &nodes[n.0 as usize],
-                super::Site::Region(r) => &regions[r.0 as usize],
+                Site::Node(n) => &nodes[n.0 as usize],
+                Site::Region(r) => &regions[r.0 as usize],
+                Site::Component(u) if EXT => &extra_reads[u.0 as usize],
+                Site::Component(_) => unreachable!("component index is unlinked"),
             };
             match site {
-                super::Site::Node(n) => {
+                Site::Node(n) => {
                     let node = plan.node(n);
                     let mut reads = Reads::default();
                     for b in node.bindings.iter() {
@@ -431,7 +455,7 @@ impl Deps {
                     }
                     nodes[n.0 as usize] = reads;
                 }
-                super::Site::Region(r) => {
+                Site::Region(r) => {
                     let i = r.0 as usize;
                     let mut body = Reads::default();
                     for (_, kid) in kids(site) {
@@ -442,12 +466,22 @@ impl Deps {
                     all.union(&body, 1);
                     bodies[i] = body;
                     regions[i] = all;
+                    if EXT {
+                        region_done[i] = true;
+                    }
                 }
+                Site::Component(u) if EXT => {
+                    extra_reads[u.0 as usize] = component::fold(plan, u, &deps.use_args, &regions);
+                }
+                Site::Component(_) => unreachable!("component index is unlinked"),
             }
         }
         deps.nodes = nodes.into_iter().collect();
         deps.bodies = bodies.into_iter().collect();
         deps.regions = regions.into_iter().collect();
+        if EXT {
+            deps.component_uses = extra_reads.into_iter().collect();
+        }
         deps
     }
 

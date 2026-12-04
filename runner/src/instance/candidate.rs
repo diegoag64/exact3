@@ -117,6 +117,7 @@ impl Ids {
             sites: self.sites.clone(),
             theme: self.theme.clone(),
             tabs: self.tabs.clone(),
+            mount_seq: self.mount_seq,
             work: crate::perf::Work {
                 #[cfg(debug_assertions)]
                 request_entries: w.request_entries.clone(),

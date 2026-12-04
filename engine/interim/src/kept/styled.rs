@@ -18,7 +18,7 @@ where
         links: SelectedLinks<KeptDeclared<T, CLOCK, SHOWN>>,
     ) -> Result<Self, String> {
         let platform: std::rc::Rc<dyn StyledPlatform> = platform.into();
-        let plan = Plan::decode(plan).map_err(|e| e.to_string())?;
+        let plan = links.decode_plan(plan)?;
         Self::planned(
             plan,
             session,

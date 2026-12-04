@@ -681,7 +681,7 @@ fn page(routes: &str, view: &str, components: &str) -> String {
 /// routed release lowers its inputs (`routes::lowered_inputs`), any other page writes the
 /// authored plan.
 fn facts(source: &str, fragment: bool, development: bool) -> [bool; 5] {
-    let compiled = contract::compile(source).unwrap_or_else(|e| panic!("{e:?}\n{source}"));
+    let compiled = contract::compile_inline(source).unwrap_or_else(|e| panic!("{e:?}\n{source}"));
     let mut plan = Plan::new(&compiled);
     plan.facts.development = development;
     let hooks = if plan.router.is_some() {

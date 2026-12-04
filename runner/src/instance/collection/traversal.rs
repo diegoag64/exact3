@@ -97,23 +97,17 @@ impl Collection {
         view: ViewId,
         path: &mut Vec<InstanceStep>,
     ) -> Option<(NodesId, u32)> {
-        for row in &self.mounted {
-            path.push(InstanceStep::Row {
-                region: self.region,
-                key: row.row.key.clone(),
-            });
-            for child in &row.row.roots {
-                let found = match child {
-                    Child::Node(n) => n.site(view, path),
-                    Child::Region(r) => r.site(view, path),
-                };
-                if found.is_some() {
-                    return found;
-                }
-            }
-            path.pop();
-        }
-        None
+        self.mounted.iter().find_map(|row| {
+            crate::instance::scene::site_under(
+                &row.row.roots,
+                view,
+                path,
+                InstanceStep::Row {
+                    region: self.region,
+                    key: row.row.key.clone(),
+                },
+            )
+        })
     }
 }
 impl Tree {
@@ -800,6 +794,15 @@ pub(super) fn validate_nesting(
                     );
                 }
             }
+            Site::Component(u) => {
+                let arm = (sites.components.ok_or_else(unlinked_components)?.arm)(plan, u);
+                stack.extend(
+                    sites
+                        .children(None, Some(arm))
+                        .iter()
+                        .map(|s| (*s, depth, Some(at))),
+                );
+            }
         }
     }
     if !nested {
@@ -813,6 +816,9 @@ pub(super) fn validate_nesting(
             let fresh = match site {
                 Site::Node(node) => paths.nodes.insert(node),
                 Site::Region(region) => paths.regions.insert(region),
+                Site::Component(u) => paths
+                    .regions
+                    .insert(RegionsId(component::COMPONENT_REGION_BIT | u.0)),
             };
             if !fresh {
                 break;

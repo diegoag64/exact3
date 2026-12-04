@@ -66,11 +66,14 @@ struct Prepared {
     flat: String,
     comp: String,
     oracle: String,
+    rust: Vec<String>,
+    has_component_defs: bool,
     events: Vec<String>,
 }
 
 fn prepare(case: &Case, i: usize) -> Result<Prepared, Verdict> {
     let plan = compile(case).map_err(Verdict::Refused)?;
+    let has_component_defs = !plan.component_defs.is_empty();
     let (flat, comp) = match &case.path {
         Some(p) => (
             contract::lean::lean_path_plain(p, &format!("p{i}")),
@@ -84,24 +87,27 @@ fn prepare(case: &Case, i: usize) -> Result<Prepared, Verdict> {
     let flat = flat.map_err(|e| Verdict::Emit(e.to_string()))?;
     let comp = comp.map_err(|e| Verdict::Emit(e.to_string()))?;
     let oracle = oracle::Oracle::for_case(&plan, case);
-    let (_, data) = observe::run(plan, oracle, &case.events);
+    // Component semantics refuses `then` and queue mutations. Its remaining
+    // programs have no modeled work for `land` to deliver.
+    let comp_events: Vec<_> = case
+        .events
+        .iter()
+        .filter(|e| {
+            !matches!(
+                e,
+                crate::script::Event::Land | crate::script::Event::InputLand
+            )
+        })
+        .cloned()
+        .collect();
+    let (rust, data) = observe::run(plan, oracle, &comp_events);
     Ok(Prepared {
         flat,
         comp,
         oracle: data.map_or_else(String::new, |o| o.text()),
-        // Component semantics refuses `then` and queue mutations. Its remaining
-        // programs have no modeled work for `land` to deliver.
-        events: case
-            .events
-            .iter()
-            .filter(|e| {
-                !matches!(
-                    e,
-                    crate::script::Event::Land | crate::script::Event::InputLand
-                )
-            })
-            .map(crate::script::Event::lean)
-            .collect(),
+        rust,
+        has_component_defs,
+        events: comp_events.iter().map(crate::script::Event::lean).collect(),
     })
 }
 
@@ -149,7 +155,7 @@ fn comparable(lines: &[String], flat: bool) -> Vec<String> {
         .collect()
 }
 
-fn verdict(lines: &[String]) -> (Verdict, Option<String>) {
+fn verdict(lines: &[String], rust: Option<&[String]>) -> (Verdict, Option<String>) {
     let mut structure = None;
     let mut types = None;
     let mut expand_error = None;
@@ -182,10 +188,24 @@ fn verdict(lines: &[String]) -> (Verdict, Option<String>) {
         .zip(&comp)
         .position(|(a, b)| a != b)
         .or((flat.len() != comp.len()).then(|| flat.len().min(comp.len())));
+    let runner_diff = rust.and_then(|r| {
+        let r = comparable(r, false);
+        r.iter()
+            .zip(&comp)
+            .position(|(a, b)| a != b)
+            .or((r.len() != comp.len()).then(|| r.len().min(comp.len())))
+            .map(|at| (at, r))
+    });
     let v = if let Some(e) = expand_error {
         Verdict::ExpandError(e)
     } else if let Some(at) = at {
         Verdict::Diverge { at, flat, comp }
+    } else if let Some((at, runner)) = runner_diff {
+        Verdict::Diverge {
+            at,
+            flat: runner,
+            comp,
+        }
     } else if let Some(d) = structure {
         Verdict::Structure(d)
     } else {
@@ -221,6 +241,8 @@ pub fn check(cases: Vec<Case>, batch: usize, tag: &str) -> Result<Vec<Outcome>, 
                                 flat: p.flat.clone(),
                                 comp: p.comp.clone(),
                                 oracle: p.oracle.clone(),
+                                rust: p.rust.clone(),
+                                has_component_defs: p.has_component_defs,
                                 events: p.events.clone(),
                             },
                         )
@@ -271,7 +293,7 @@ pub fn check(cases: Vec<Case>, batch: usize, tag: &str) -> Result<Vec<Outcome>, 
         for (i, (case, p)) in chunk.iter().zip(prep).enumerate() {
             let (verdict, types) = match p {
                 Err(v) => (v, None),
-                Ok(_) => verdict(&per[i]),
+                Ok(p) => verdict(&per[i], p.has_component_defs.then_some(p.rust.as_slice())),
             };
             outcomes.push(Outcome {
                 case: case.clone(),
@@ -400,7 +422,7 @@ mod tests {
             "slot count n3ff0000000000000",
         ]
         .map(str::to_string);
-        assert!(matches!(verdict(&lines).0, Verdict::Agree));
+        assert!(matches!(verdict(&lines, None).0, Verdict::Agree));
     }
 
     #[test]
@@ -416,11 +438,93 @@ mod tests {
             ("trace disagrees", ""),
         ] {
             let lines = ["#flat", "ran handler go ok", flat, "#comp", comp].map(str::to_string);
-            let Verdict::Diverge { at, flat: got, .. } = verdict(&lines).0 else {
+            let Verdict::Diverge { at, flat: got, .. } = verdict(&lines, None).0 else {
                 panic!("{flat:?} and {comp:?} must differ")
             };
             assert_eq!(at, 0);
             assert_eq!(got, [flat]);
         }
+    }
+
+    #[test]
+    fn compiled_component_runner_agrees_with_comp_sem_observation() {
+        let source = "\
+component App
+  state n: number = 0
+  action bump
+    n = n + 1
+  view
+    column
+      button press=bump testId=\"go\"
+        text \"bump\"
+      Label(id=\"a\", n=n)
+      Label(id=\"b\", n=n * 2)
+
+component Label
+  props
+    id: string
+    n: number
+  derive label = `${id}:${n}`
+  view
+    column
+      if id == \"a\"
+        text label testId=\"a-t\"
+      else
+        text label testId=\"b-t\"
+";
+        let case = Case {
+            name: "compiled-comp".into(),
+            source: source.into(),
+            path: None,
+            events: vec![crate::script::Event::Tap("go".into())],
+            seed: Some(0),
+            stored: false,
+            prerendered: false,
+            launch: Default::default(),
+        };
+        let prep = prepare(&case, 0).expect("prepare compiled component case");
+        assert!(prep.has_component_defs, "must use component_defs path");
+        let comp_sem = [
+            "#struct ok",
+            "#flat",
+            "== boot",
+            "outcome ok",
+            "slot n n0000000000000000",
+            "view \"go\" -",
+            "view \"a-t\" \"a:0\"",
+            "view \"b-t\" \"b:0\"",
+            "== tap \"go\"",
+            "outcome ok",
+            "ran handler bump ok",
+            "slot n n3ff0000000000000",
+            "view \"go\" -",
+            "view \"a-t\" \"a:1\"",
+            "view \"b-t\" \"b:2\"",
+            "#comp",
+            "== boot",
+            "outcome ok",
+            "slot n n0000000000000000",
+            "view \"go\" -",
+            "view \"a-t\" \"a:0\"",
+            "view \"b-t\" \"b:0\"",
+            "== tap \"go\"",
+            "outcome ok",
+            "slot n n3ff0000000000000",
+            "view \"go\" -",
+            "view \"a-t\" \"a:1\"",
+            "view \"b-t\" \"b:2\"",
+        ]
+        .map(str::to_string);
+        assert!(
+            matches!(verdict(&comp_sem, Some(&prep.rust)).0, Verdict::Agree),
+            "rust={:?}",
+            prep.rust
+        );
+        let mut mutated = prep.rust.clone();
+        mutated.push("view \"extra\" \"bug\"".into());
+        assert!(matches!(
+            verdict(&comp_sem, Some(&mutated)).0,
+            Verdict::Diverge { .. }
+        ));
     }
 }

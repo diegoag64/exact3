@@ -109,7 +109,14 @@ impl<D: DataSource> Runner<D> {
         frames: &[Frame],
     ) -> Result<Value, RunnerError> {
         let env = self.env(params, frames);
-        Ok(vm::eval(self.plan.code(code), &env, &[])?.value)
+        Ok(vm::eval_with(
+            self.plan.code(code),
+            &env,
+            &[],
+            self.links.components,
+            false,
+        )?
+        .value)
     }
 
     /// The presenter's on-demand geometry for shaped inline runs.
@@ -414,13 +421,13 @@ impl<D: DataSource> Runner<D> {
             // a row action reads and writes its row through them.
             let mut env = self.env(&args, frames);
             env.geometry = geometry.as_ref();
-            let eval = vm::eval;
+            let components = self.links.components;
             #[cfg(debug_assertions)]
-            let eval = if self.assignment_writes.is_some() {
-                vm::eval_observed
-            } else {
-                eval
-            };
+            let observed = self.assignment_writes.is_some();
+            #[cfg(not(debug_assertions))]
+            let observed = false;
+            let eval =
+                |c: &[u8], e: &Env<'_>, a: &[u32]| vm::eval_with(c, e, a, components, observed);
             Self::eval_action(self, eval, action, row.body, &env, &allowed).map_err(|t| {
                 RunnerError::from(t).evaluated(|| format!("action {:?}", self.plan.str(row.name)))
             })?

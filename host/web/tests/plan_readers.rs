@@ -129,7 +129,7 @@ fn both_readers_check_extended_plan_framing() {
     empty_extension.truncate(extension_count + 4);
     empty_extension[extension_count..].copy_from_slice(&0_u32.to_le_bytes());
 
-    let invalid = [
+    let mut invalid = vec![
         ("base writes its omitted zero count".into(), base),
         (
             "extended omits a required count".into(),
@@ -137,6 +137,28 @@ fn both_readers_check_extended_plan_framing() {
         ),
         ("extended has no extension rows".into(), empty_extension),
     ];
+    let components = contract::compile(
+        "component App\n  view\n    column\n      Badge(label=\"a\")\n      Badge(label=\"b\")\ncomponent Badge\n  props\n    label: string\n  view\n    text label\n",
+    )
+    .unwrap();
+    assert_eq!(components.component_defs.len(), 1);
+    assert_eq!(components.component_uses.len(), 2);
+    assert!(components.list_maxima.is_empty());
+    let component_bytes = components.encode();
+    let mut missing_use_tail = component_bytes.clone();
+    missing_use_tail.pop();
+    invalid.push(("component use row is truncated".into(), missing_use_tail));
+    let mut defs_only = components.clone();
+    defs_only.component_uses.clear();
+    let defs_bytes = defs_only.encode();
+    let mut no_component_rows = defs_bytes[..defs_bytes.len() - (4 + 16 + 4)].to_vec();
+    no_component_rows.extend_from_slice(&[0; 8]);
+    invalid.push(("component tables are both empty".into(), no_component_rows));
+    let mut with_maxima = PlanBuilder::from_plan(components);
+    let number = with_maxima.primitive(TypeKind::Number);
+    with_maxima.list_with_maximum(number, NonZeroU32::new(2));
+    let with_maxima = with_maxima.finish().unwrap().encode();
+
     let copied_invalid = copied_reads(&root, &invalid, false);
     let accepted: Vec<_> = invalid
         .iter()
@@ -144,15 +166,22 @@ fn both_readers_check_extended_plan_framing() {
         .map(|(name, _)| name)
         .collect();
     builder.query_param("q");
-    let bytes = builder.finish().unwrap().encode();
-    let decoded = Plan::decode(&bytes);
-    let copied_valid = copied_reads(
-        &root,
-        &[("extended includes a query row".into(), bytes)],
-        true,
-    );
+    let valid = [
+        (
+            "extended includes a query row".into(),
+            builder.finish().unwrap().encode(),
+        ),
+        ("component plan without list maxima".into(), component_bytes),
+        ("component plan with definitions alone".into(), defs_bytes),
+        ("component plan with list maxima".into(), with_maxima),
+    ];
+    let refused: Vec<_> = valid
+        .iter()
+        .filter_map(|(name, bytes)| Plan::decode(bytes).err().map(|error| (name, error)))
+        .collect();
+    let copied_valid = copied_reads(&root, &valid, true);
     assert!(
-        copied_valid && copied_invalid && accepted.is_empty() && decoded.is_ok(),
-        "generated decoder accepted {accepted:?} and decoded the control as {decoded:?}"
+        copied_valid && copied_invalid && accepted.is_empty() && refused.is_empty(),
+        "generated decoder accepted {accepted:?} and refused {refused:?}"
     );
 }

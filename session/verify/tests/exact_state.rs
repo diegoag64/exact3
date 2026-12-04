@@ -9,8 +9,16 @@ use exact_session_verify::canonical::{
 use exact_session_verify::{verify, Answers, Options, Seed};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+// Canonical state includes the process's wide-colour occupancy. Let each case
+// control which sessions change it while its own walk compares states.
+fn hostless_case() -> MutexGuard<'static, ()> {
+    static CASE: Mutex<()> = Mutex::new(());
+    CASE.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 fn tree() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -64,6 +72,7 @@ fn evidence_kind(r: &Receipt, fact: Fact) -> &'static str {
 
 #[test]
 fn hello_earns_exhaustive_under_exact_state() {
+    let _case = hostless_case();
     let r = verify(
         &tree().join("apps/hello"),
         &exact_options(None),
@@ -82,6 +91,7 @@ fn hello_earns_exhaustive_under_exact_state() {
 
 #[test]
 fn notes_earns_exhaustive_under_exact_state() {
+    let _case = hostless_case();
     let r = verify(
         &tree().join("apps/notes"),
         &exact_options(None),
@@ -104,6 +114,7 @@ fn notes_earns_exhaustive_under_exact_state() {
 
 #[test]
 fn toggle_cycle_merges_across_advancing_epoch_and_restamped_admission() {
+    let _case = hostless_case();
     let app = TempApp::new(
         "toggle",
         "component Toggle\n  state on = false\n  action flip\n    on = not on\n  view\n    column\n      text (on ? \"on\" : \"off\")\n      button \"Flip\" press=flip\n",
@@ -119,6 +130,7 @@ fn toggle_cycle_merges_across_advancing_epoch_and_restamped_admission() {
 
 #[test]
 fn seeded_raw_epoch_blocks_toggle_cycle_merge() {
+    let _case = hostless_case();
     let app = TempApp::new(
         "toggle-raw-epoch",
         "component Toggle\n  state on = false\n  action flip\n    on = not on\n  view\n    column\n      text (on ? \"on\" : \"off\")\n      button \"Flip\" press=flip\n",
@@ -136,6 +148,7 @@ fn seeded_raw_epoch_blocks_toggle_cycle_merge() {
 
 #[test]
 fn seeded_dropped_stamp_relation_detected_after_forget_input_stamp() {
+    let _case = hostless_case();
     let app = TempApp::new(
         "stamp-rel",
         "component Toggle\n  state on = false\n  action flip\n    on = not on\n  view\n    column\n      text (on ? \"on\" : \"off\")\n      button \"Flip\" press=flip\n",
@@ -164,6 +177,7 @@ fn seeded_dropped_stamp_relation_detected_after_forget_input_stamp() {
 
 #[test]
 fn seeded_lossy_projection_triggers_merge_falsification_backstop() {
+    let _case = hostless_case();
     let app = TempApp::new(
         "lossy-slot",
         "component Lossy\n  state secret = 0\n  state shown = 0\n  action bump\n    secret = secret + 1\n  action reveal\n    shown = secret\n  view\n    column\n      text `${shown}`\n      button \"Bump\" press=bump\n      button \"Reveal\" press=reveal\n",
@@ -186,6 +200,7 @@ fn seeded_lossy_projection_triggers_merge_falsification_backstop() {
 
 #[test]
 fn post_unrelated_walk_replay_yields_byte_identical_canonical_state() {
+    let _case = hostless_case();
     let app = TempApp::new(
         "cross-session",
         "component Cross\n  state n = 0\n  action inc\n    n = n + 1\n  view\n    column\n      text `${n}`\n      button \"Inc\" press=inc\n",
@@ -215,6 +230,7 @@ fn post_unrelated_walk_replay_yields_byte_identical_canonical_state() {
 
 #[test]
 fn seeded_forced_hash_collision_preserves_signed_zero_and_replays_reciprocal_suffix() {
+    let _case = hostless_case();
     let app = TempApp::new(
         "signed-zero",
         "component SignedZero\n  state x = 0\n  state sign = \"unset\"\n  action negate\n    x = -x\n  action probe\n    sign = (1 / x > 0) ? \"pos\" : \"neg\"\n  view\n    column\n      text sign\n      button \"Negate\" testId=\"negate\" press=negate\n      button \"Probe\" testId=\"probe\" press=probe\n",
@@ -278,6 +294,7 @@ impl Answers for FixedAnswer {
 
 #[test]
 fn seeded_hidden_cached_resource_refuses_to_merge() {
+    let _case = hostless_case();
     let app = TempApp::new(
         "hidden-resource",
         "shape Secret\n  code: number\n\ncomponent HiddenRes\n  resource secret = loadSecret() as shape Secret else empty()\n  state reveal = false\n  derive shown = reveal ? (pending(secret) ? \"wait\" : `${secret.code}`) : \"hidden\"\n  action show\n    reveal = true\n  view\n    column\n      text shown\n      button \"Show\" press=show\n",
@@ -315,6 +332,7 @@ fn seeded_hidden_cached_resource_refuses_to_merge() {
 
 #[test]
 fn seeded_collection_window_offset_refuses_to_merge() {
+    let _case = hostless_case();
     let app = TempApp::new(
         "collection-window",
         "component Scroller\n  state items = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]\n  view\n    list virtualized=true height=64 width=120 estimated-item-height=32 testId=\"list\"\n      for item in items key=item\n        text `${item}`\n",
@@ -345,6 +363,7 @@ fn seeded_collection_window_offset_refuses_to_merge() {
 
 #[test]
 fn seeded_performance_now_absolute_clock_refuses_to_merge() {
+    let _case = hostless_case();
     let app = TempApp::new(
         "abs-clock",
         "component Clocked\n  state seen = 0\n  action tick\n    seen = seen\n  task ticker mount\n    every(10, tick)\n  view\n    text `${seen}`\n",
@@ -367,6 +386,7 @@ fn seeded_performance_now_absolute_clock_refuses_to_merge() {
 
 #[test]
 fn seeded_non_quiescent_boundary_and_opaque_surface_downgrade_to_tested() {
+    let _case = hostless_case();
     let app = TempApp::new(
         "boundary",
         "component Bound\n  state on = false\n  action flip\n    on = not on\n  view\n    button \"Flip\" press=flip\n",
@@ -432,6 +452,7 @@ fn closed_statics_and_thread_local_inventory_covers_five_crates() {
 
 #[test]
 fn canonical_projection_obeys_linear_work_law_at_8x_and_refuses_seeded_quadratic() {
+    let _case = hostless_case();
     let make_app = |n: usize| -> TempApp {
         let mut src = String::from("component Wide\n");
         for i in 0..n {
@@ -476,6 +497,7 @@ fn canonical_projection_obeys_linear_work_law_at_8x_and_refuses_seeded_quadratic
 
 #[test]
 fn seeded_wide_color_and_nested_list_state_distinguished() {
+    let _case = hostless_case();
     let app = TempApp::new(
         "wide-color",
         "component WideColor\n  state accent = false\n  action toggle\n    accent = not accent\n  view\n    column\n      text \"Hi\" color=(accent ? \"oklch(0.65 0.25 250)\" : \"oklch(0.65 0.25 140)\")\n      button \"Toggle\" testId=\"toggle\" press=toggle\n",
@@ -503,6 +525,7 @@ fn seeded_wide_color_and_nested_list_state_distinguished() {
 
 #[test]
 fn served_cli_merge_exact_state_earns_exhaustive_and_rejects_unknown_mode() {
+    let _case = hostless_case();
     let hello = tree().join("apps/hello");
     let v = exact_session_verify::served(&hello, None, None, Some("exact-state".into()));
     assert!(v.findings.is_empty(), "hello exact-state should pass: {:?}", v.findings);

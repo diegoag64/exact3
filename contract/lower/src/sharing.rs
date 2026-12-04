@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 // Keep sixteen of the executors' 64 call frames free. Sharing is optional;
 // an unusually deep dependency stays substituted instead of spending them.
-const MAX_SHARED_DEPTH: usize = 48;
+pub(crate) const MAX_SHARED_DEPTH: usize = 48;
 
 pub(super) struct Sharing<'a> {
     thunks: &'a [Thunk],
@@ -362,6 +362,7 @@ mod svg_cost {
                             None,
                             crate::sites::CaptureSites::None,
                             crate::Profile::Web,
+                            None,
                             None,
                             None,
                             Some(&mut fold),

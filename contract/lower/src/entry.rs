@@ -10,10 +10,21 @@ use std::path::Path;
 /// Lower a checked file to a plan.
 pub fn lower(
     checked: &Checked<'_>,
-    _analysis: &Analysis,
+    analysis: &Analysis,
     asset_root: Option<&Path>,
 ) -> Result<Plan, LowerError> {
-    lower_all(checked, _analysis, asset_root, false, Profile::Web, None)
+    lower_all(checked, analysis, asset_root, false, Profile::Web, None)
+        .map(|(plan, _)| plan)
+        .map_err(|mut all| all.swap_remove(0))
+}
+
+/// Lower with full inline component expansion (the behavioral oracle, LLP 1191 S4a).
+pub fn lower_inline(
+    checked: &Checked<'_>,
+    analysis: &Analysis,
+    asset_root: Option<&Path>,
+) -> Result<Plan, LowerError> {
+    lower_all_inline(checked, analysis, asset_root, false, Profile::Web, None)
         .map(|(plan, _)| plan)
         .map_err(|mut all| all.swap_remove(0))
 }
@@ -32,7 +43,36 @@ pub fn lower_all(
     warned: Option<&mut Vec<LowerError>>,
 ) -> Result<(Plan, Option<Sites>), Vec<LowerError>> {
     check_collection_port(checked.file).map_err(|error| vec![error])?;
-    lower_for_port(checked, asset_root, capture.into(), profile, warned, None)
+    lower_for_port(
+        checked,
+        asset_root,
+        capture.into(),
+        profile,
+        warned,
+        None,
+        true,
+    )
+}
+
+/// [`lower_all`] with full inline component expansion for targets not yet reading `component_defs`.
+pub fn lower_all_inline(
+    checked: &Checked<'_>,
+    _analysis: &Analysis,
+    asset_root: Option<&Path>,
+    capture: impl Into<CaptureSites>,
+    profile: Profile,
+    warned: Option<&mut Vec<LowerError>>,
+) -> Result<(Plan, Option<Sites>), Vec<LowerError>> {
+    check_collection_port(checked.file).map_err(|error| vec![error])?;
+    lower_for_port(
+        checked,
+        asset_root,
+        capture.into(),
+        profile,
+        warned,
+        None,
+        false,
+    )
 }
 
 fn lower_for_port(
@@ -42,6 +82,7 @@ fn lower_for_port(
     profile: Profile,
     warned: Option<&mut Vec<LowerError>>,
     origin: Option<&mut Origin>,
+    compile_components: bool,
 ) -> Result<(Plan, Option<Sites>), Vec<LowerError>> {
     if capture.is_mapped() && checked.expanded.instances.is_empty() {
         return Err(vec![LowerError {
@@ -50,11 +91,16 @@ fn lower_for_port(
             span: checked.expanded.root.span,
         }]);
     }
-    let (mut asset_errors, asset_warnings) = asset_root
+    let (mut asset_errors, mut asset_warnings) = asset_root
         .filter(|_| !theme::retained::stops_at_retention())
         .map(|root| bundled::check(&checked.expanded.root.view, root))
         .unwrap_or_default();
     let mut text_styles = warnings::TextStyles::new();
+    let selective = if compile_components && origin.is_none() {
+        crate::components::prepare(checked, warned.is_some().then_some(&mut asset_warnings))
+    } else {
+        None
+    };
     let result = lower_with_sites(
         checked,
         asset_root,
@@ -62,6 +108,7 @@ fn lower_for_port(
         profile,
         warned.as_ref().map(|_| &mut text_styles),
         origin,
+        selective.as_ref(),
         #[cfg(test)]
         None,
     );
@@ -155,6 +202,7 @@ pub(super) fn lower_origin(
         Profile::Web,
         None,
         Some(origin),
+        false,
     )?;
     let (plan, bytes) = origin.encode(plan)?;
     Ok((LoweredPlan::Collection(plan, bytes), sites))

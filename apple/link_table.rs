@@ -9,6 +9,7 @@ macro_rules! apple_links {
         lists => lists [core],
         list_seek => lists [core if has_seek],
         canvas => canvas [core], format => format [core],
-        geometry => geometry [core], surface => surface_answer [core], keyframes => keyframes [core]
+        geometry => geometry [core], surface => surface_answer [core], keyframes => keyframes [core],
+        components => components [core]
     } };
 }

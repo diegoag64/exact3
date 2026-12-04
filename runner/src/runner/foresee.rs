@@ -49,10 +49,12 @@ impl<D: DataSource> Runner<D> {
             .iter()
             .map(|w| self.plan.write(w).slot.0)
             .collect();
-        let outcome = vm::eval(
+        let outcome = vm::eval_with(
             self.plan.code(action.body),
             &self.env(&args, &frames),
             &allowed,
+            self.links.components,
+            false,
         )
         .ok()?;
         if outcome.writes.is_empty() {

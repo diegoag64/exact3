@@ -181,7 +181,7 @@ fn first((expanded, mut errors): (Expanded, Vec<SyntaxError>)) -> Result<Expande
 /// when no error is returned; a file without a component returns an empty
 /// expansion and a refusal. `mapped` keeps source provenance.
 pub fn expand_all(file: &File, mapped: bool) -> (Expanded, Vec<SyntaxError>) {
-    let (mut expanded, errors) = expand_with_sites(file, mapped, false);
+    let (mut expanded, errors) = expand_with_sites(file, mapped, false, None);
     hygiene(&mut expanded, file);
     (expanded, errors)
 }
@@ -189,7 +189,7 @@ pub fn expand_all(file: &File, mapped: bool) -> (Expanded, Vec<SyntaxError>) {
 /// [`expand_all`] before [`hygiene`]: what the type pass checks, so a
 /// caller's own names are still the author's when a `let` is refused.
 pub fn expand_checked(file: &File, mapped: bool) -> (Expanded, Vec<SyntaxError>) {
-    expand_with_sites(file, mapped, false)
+    expand_with_sites(file, mapped, false, None)
 }
 
 /// [`expand_all`] with every typed prop's and inject's argument ascribed
@@ -198,9 +198,77 @@ pub fn expand_checked(file: &File, mapped: bool) -> (Expanded, Vec<SyntaxError>)
 /// semantics' checker to judge. The plan compiler expands without it.
 /// Its calls are renamed apart as the plan's are ([`hygiene`]).
 pub fn expand_typed(file: &File) -> (Expanded, Vec<SyntaxError>) {
-    let (mut expanded, errors) = expand_with_sites(file, false, true);
+    let (mut expanded, errors) = expand_with_sites(file, false, true, None);
     hygiene(&mut expanded, file);
     (expanded, errors)
+}
+
+/// Expand everything except uses of components in `compiled`, keeping those
+/// uses intact for compiled-once lowering while returning call-expanded,
+/// hygiene-renamed child components alongside the selectively expanded root.
+pub fn expand_selective(
+    file: &File,
+    compiled: &BTreeSet<String>,
+) -> (Expanded, Vec<Component>, Vec<SyntaxError>) {
+    let (called, called_errors) = calls::expand_file(file);
+    let mut called = called.into_owned();
+    let records = record_constructors(&called);
+    let prop_tys: BTreeMap<String, Vec<(String, Option<TypeExpr>)>> = called
+        .components
+        .iter()
+        .skip(1)
+        .filter(|c| compiled.contains(&c.name))
+        .map(|c| {
+            (
+                c.name.clone(),
+                c.props
+                    .iter()
+                    .map(|p| (p.name.clone(), p.ty.clone()))
+                    .collect(),
+            )
+        })
+        .collect();
+    for c in called.components.iter_mut().skip(1) {
+        if compiled.contains(&c.name) {
+            calls::hygiene(&mut c.actions, &records);
+            ascribe_use_args(&mut c.view, &prop_tys);
+        }
+    }
+    let (mut expanded, mut errors) = expand_prepared(&called, false, false, Some(compiled));
+    ascribe_use_args(&mut expanded.root.view, &prop_tys);
+    hygiene(&mut expanded, &called);
+    let mut all = called_errors;
+    all.append(&mut errors);
+    (expanded, called.components, all)
+}
+
+fn ascribe_use_args(
+    nodes: &mut [Node],
+    prop_tys: &BTreeMap<String, Vec<(String, Option<TypeExpr>)>>,
+) {
+    let mut stack: Vec<&mut Node> = nodes.iter_mut().collect();
+    while let Some(node) = stack.pop() {
+        if let Node::Use { name, args, .. } = node {
+            if let Some(props) = prop_tys.get(name) {
+                for arg in args.iter_mut() {
+                    if let Some(Some(ty)) =
+                        props.iter().find(|(p, _)| p == &arg.name).map(|(_, t)| t)
+                    {
+                        if !matches!(arg.value, Expr::Typed(..))
+                            && (untyped_leaf(&arg.value) || ty.contains_enum())
+                        {
+                            let span = arg.value.span();
+                            let v = std::mem::replace(&mut arg.value, Expr::None(span));
+                            arg.value = Expr::Typed(Box::new(v), ty.clone(), span);
+                        }
+                    }
+                }
+            }
+        }
+        for kids in node.child_lists_mut() {
+            stack.extend(kids.iter_mut());
+        }
+    }
 }
 
 /// Rename apart the parameters and binders of every action that calls
@@ -244,13 +312,24 @@ fn absent(span: crate::Span) -> Expr {
 
 fn expand_with_sites(
     file: &File,
-    _capture_sites: bool,
+    capture_sites: bool,
     typed_props: bool,
+    compiled: Option<&BTreeSet<String>>,
 ) -> (Expanded, Vec<SyntaxError>) {
     // Same-component calls first, each in its own component's scope (LLP
     // 1089 D7): lifting then substitutes caller and callee alike.
-    let (called, called_errors) = calls::expand_file(file);
-    let file: &File = &called;
+    let (called, mut called_errors) = calls::expand_file(file);
+    let (expanded, mut errors) = expand_prepared(&called, capture_sites, typed_props, compiled);
+    called_errors.append(&mut errors);
+    (expanded, called_errors)
+}
+
+fn expand_prepared(
+    file: &File,
+    _capture_sites: bool,
+    typed_props: bool,
+    compiled: Option<&BTreeSet<String>>,
+) -> (Expanded, Vec<SyntaxError>) {
     let Some(source) = file.components.first() else {
         return (
             Expanded::default(),
@@ -335,6 +414,7 @@ fn expand_with_sites(
         instance: 0,
         capture_sites: true,
         typed_props,
+        compiled,
         errors: Vec::new(),
         instances: vec![Instance {
             component: file.components[0].name.clone(),
@@ -380,8 +460,7 @@ fn expand_with_sites(
         action_instances.push(instance);
     }
     calls::resolve(&mut root.actions, &records, file, &mut ctx.errors);
-    let mut errors = called_errors;
-    errors.append(&mut ctx.errors);
+    let errors = ctx.errors;
     let expanded = Expanded {
         root,
         thunks: ctx.thunks,
@@ -434,6 +513,8 @@ struct Ctx<'a> {
     capture_sites: bool,
     /// Ascribe every typed prop's and inject's argument (`expand_typed`).
     typed_props: bool,
+    /// Components kept as `Node::Use` for compiled-once lowering.
+    compiled: Option<&'a BTreeSet<String>>,
     /// Every instantiation so far, the root first (LLP 1035.005 D3).
     instances: Vec<Instance>,
     /// Uses that could not be expanded, in the order met.
@@ -508,6 +589,33 @@ fn inline_nodes(
         }
         ctx.site_depth += usize::from(is_site);
         match n {
+            Node::Use {
+                name,
+                args,
+                children,
+                span,
+            } if children.is_empty() && ctx.compiled.is_some_and(|set| set.contains(name)) => {
+                ctx.instances.push(Instance {
+                    component: name.clone(),
+                    parent: Some(ctx.instance),
+                    span: *span,
+                });
+                let args = args
+                    .iter()
+                    .map(|a| Attr {
+                        name: a.name.clone(),
+                        value: subst_expr(&a.value, subst),
+                        span: a.span,
+                        written: a.written,
+                    })
+                    .collect();
+                out.push(Node::Use {
+                    name: name.clone(),
+                    args,
+                    children: Vec::new(),
+                    span: *span,
+                });
+            }
             Node::Use { .. } => out.extend(use_node::inline_use(n, subst, ctx)?),
             Node::Children { span } => match ctx.fill.clone() {
                 Some(fill) => {

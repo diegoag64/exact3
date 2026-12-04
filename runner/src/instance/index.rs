@@ -2,6 +2,7 @@
 use super::*;
 
 type SiteParent = (Option<NodesId>, Option<ArmsId>);
+pub(super) type SiteEntry = (SiteParent, u32, Site);
 
 /// Child sites shared by runners of one immutable plan; evaluated values stay local.
 #[derive(Debug)]
@@ -9,6 +10,7 @@ pub struct SiteIndex {
     pub(crate) data: std::sync::Arc<SiteData>,
     pub(super) keyframes: bridge::KeyframesTable,
     pub(super) resolve_keyframes: bridge::KeyframesLink,
+    pub(crate) components: Option<&'static ComponentLinks>,
     /// Values may contain runner-owned references; only indexing is shared.
     pub(super) constants: RefCell<BTreeMap<u32, Value>>,
 }
@@ -28,18 +30,43 @@ impl SiteIndex {
         Self::linked(plan, crate::RunnerLinks::ALL.keyframes)
     }
 
-    /// [`SiteIndex::new`], resolving keyframes as `keyframes` links.
+    /// Index with the caller's keyframe link; the component entry only for a plan
+    /// with component tables, so any other plan is indexed as without it.
     pub fn linked(plan: &Plan, keyframes: bridge::KeyframesLink) -> Self {
+        let components = crate::RunnerLinks::ALL.components;
+        Self::selected(
+            plan,
+            keyframes,
+            components.filter(|_| !plan.component_defs.is_empty()),
+        )
+    }
+
+    pub(crate) fn selected(
+        plan: &Plan,
+        keyframes: bridge::KeyframesLink,
+        components: Option<&'static ComponentLinks>,
+    ) -> Self {
+        match components {
+            Some(link) => (link.sites)(plan, keyframes),
+            None => Self::build::<false>(plan, keyframes, None),
+        }
+    }
+
+    pub(super) fn build<const EXT: bool>(
+        plan: &Plan,
+        keyframes: bridge::KeyframesLink,
+        components: Option<&'static ComponentLinks>,
+    ) -> Self {
         let mut entries = Vec::with_capacity(plan.nodes.len() + plan.regions.len());
         for (i, n) in plan.nodes.iter().enumerate() {
             entries.push(((n.parent, n.arm), n.order, Site::Node(NodesId(i as u32))));
         }
         for (i, r) in plan.regions.iter().enumerate() {
-            entries.push((
-                (r.parent, r.arm),
-                r.order,
-                Site::Region(RegionsId(i as u32)),
-            ));
+            let id = RegionsId(i as u32);
+            entries.push(((r.parent, r.arm), r.order, Site::Region(id)));
+        }
+        if EXT {
+            component::index(plan, &mut entries);
         }
         let key = |i: usize| (entries[i].0, entries[i].1, entries[i].2.rank());
         let order = stable_order(entries.len(), &|i, j| key(i) < key(j));
@@ -72,9 +99,10 @@ impl SiteIndex {
             }),
             keyframes: bridge::keyframes(plan),
             resolve_keyframes: keyframes,
+            components,
             constants: RefCell::default(),
         };
-        let deps = Deps::new(plan, &index);
+        let deps = Deps::new::<EXT>(plan, &index);
         std::sync::Arc::get_mut(&mut index.data).unwrap().deps = deps;
         index
     }
@@ -83,11 +111,13 @@ impl SiteIndex {
         plan: &Plan,
         data: std::sync::Arc<SiteData>,
         keyframes: bridge::KeyframesLink,
+        components: Option<&'static ComponentLinks>,
     ) -> Self {
         Self {
             data,
             keyframes: bridge::keyframes(plan),
             resolve_keyframes: keyframes,
+            components,
             constants: RefCell::default(),
         }
     }

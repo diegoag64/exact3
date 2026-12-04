@@ -114,6 +114,7 @@ pub const CLOSED_STATICS: &[(&str, &str, StaticClass)] = &[
     ("runner/src/instance/collection/mod.rs", "LEAD_SCALE", StaticClass::Fixed),
     ("runner/src/instance/collection/nest.rs", "PIN_EPOCH", StaticClass::CrossSessionCounter),
     ("runner/src/instance/collection/rekey.rs", "FULL_REKEY", StaticClass::Diagnostic),
+    ("runner/src/instance/component.rs", "COMPONENTS", StaticClass::Fixed),
     ("runner/src/launch_env.rs", "READ", StaticClass::Fixed),
     ("runner/src/local_network.rs", "FACT", StaticClass::Fixed),
     ("runner/src/local_network.rs", "ONCE", StaticClass::Fixed),

@@ -331,7 +331,7 @@ impl Collecting {
         let declaration = opened.declaration().clone();
         let links = select(&declaration);
         links.check(&declaration)?;
-        let mut plan = Plan::decode(&opened.plan().encode()).map_err(|e| e.to_string())?;
+        let mut plan = opened.plan().clone();
         let fields = row_fields(&plan, &declaration)?;
         let shape = shape_id(&opened)?;
         let key_index = (declaration.key.0 - plan.type_(declaration.shape).fields.start) as usize;

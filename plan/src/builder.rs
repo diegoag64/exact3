@@ -1223,6 +1223,27 @@ impl PlanBuilder {
         self.plan.actions[id.0 as usize].body = body;
     }
 
+    /// A compiled-once component declaration (LLP 1191 S4a).
+    pub fn component_def(
+        &mut self,
+        name: &str,
+        arm: ArmsId,
+        props: DerivesRange,
+    ) -> ComponentDefsId {
+        let name = self.str(name);
+        self.plan
+            .component_defs
+            .push(ComponentDefsRow { name, arm, props });
+        ComponentDefsId(self.plan.component_defs.len() as u32 - 1)
+    }
+
+    /// One use site of a compiled component declaration.
+    pub fn component_use(&mut self, mut row: ComponentUsesRow, args: &[Code]) -> ComponentUsesId {
+        row.args = self.args(args);
+        self.plan.component_uses.push(row);
+        ComponentUsesId(self.plan.component_uses.len() as u32 - 1)
+    }
+
     /// The plan, validated.
     pub fn finish(mut self) -> Result<Plan, PlanError> {
         for (at, text) in std::mem::take(&mut self.values) {

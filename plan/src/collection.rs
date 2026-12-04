@@ -492,7 +492,8 @@ impl CollectionPlan {
         let at = Body::read(body)?.check::<EXTENDED>(&declaration, COLLECTION_EACH)?;
         let mut ordinary = body.to_vec();
         ordinary[at] = RegionKind::Each as u8;
-        let plan = Plan::decode(&ordinary)?;
+        // A collection body is lowered with components inline: no component reader.
+        let plan = Plan::decode_linked(&ordinary, None)?;
         declaration.check_decoded::<EXTENDED>(&plan, sets)?;
         Ok(Self { plan, declaration })
     }

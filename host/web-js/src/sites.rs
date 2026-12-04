@@ -16,6 +16,7 @@ pub struct Sites {
 
 impl Sites {
     pub fn new(plan: &Plan) -> Result<Sites, String> {
+        exact_web::link::check_component_uses(plan)?;
         let mut by_node: Vec<Vec<(u32, u8, u32, Site)>> = vec![Vec::new(); plan.nodes.len()];
         let mut by_arm: Vec<Vec<(u32, u8, u32, Site)>> = vec![Vec::new(); plan.arms.len()];
         let mut root = None;

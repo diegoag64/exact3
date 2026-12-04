@@ -124,7 +124,7 @@ impl<S: Answering> Interim<S> {
     /// Replace only the design publication of the running plan. Node and code sites stay valid.
     /// The runner refuses a structural change before touching state or pending work.
     pub fn replace_design_plan(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let plan = Plan::decode(bytes).map_err(|e| e.to_string())?;
+        let plan = self.links.decode_plan(bytes).map_err(|e| e.to_string())?;
         self.runner
             .as_mut()
             .ok_or("open the app before editing")?

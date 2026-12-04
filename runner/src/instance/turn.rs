@@ -29,8 +29,8 @@ pub struct Turn {
     work: Option<InstanceWork>,
     roots: Option<Vec<ViewId>>,
     seen: Option<Seen>,
-    /// The allocator's last view when the commit began: a later one is its own.
-    next: Option<ViewId>,
+    /// The view and component mount allocators when the commit began.
+    next: Option<(ViewId, u64)>,
     /// The tab state before the commit opened a panel.
     tabs: Option<Box<tabs::Tabs>>,
     /// It saved a list, whose index records until the commit ends.
@@ -443,17 +443,18 @@ impl Turn {
 impl Ids {
     /// Before an update in the commit `turn` records.
     pub(crate) fn mark(&self, turn: &mut Turn) {
-        turn.next.get_or_insert(self.next);
+        turn.next.get_or_insert((self.next, self.mount_seq));
     }
 
     /// Forget the views the refused commit `turn` made, their sites and the
     /// panels among them, and put back the tab state it changed.
     pub(crate) fn undo(&mut self, turn: &mut Turn) {
-        if let Some(next) = turn.next {
+        if let Some((next, mount_seq)) = turn.next {
             for view in next + 1..=self.next {
                 self.sites.remove(&view);
             }
             self.next = next;
+            self.mount_seq = mount_seq;
             self.tabs.made.retain(|view| *view <= next);
         }
         if let Some(tabs) = turn.tabs.take() {

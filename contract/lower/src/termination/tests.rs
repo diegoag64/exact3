@@ -349,6 +349,8 @@ fn plan_tables_require_a_decision_for_new_input_surfaces() {
         ("nodes", "node_type parent arm order bindings handlers surface"),
         ("bindings", "kind id expr written"),
         ("looks", "node state bindings"),
+        ("component_defs", "name arm props"),
+        ("component_uses", "def parent arm order args"),
         // Declarations and literal data.
         ("types", "kind elem fields name"),
         ("list_maxima", "maximum"),

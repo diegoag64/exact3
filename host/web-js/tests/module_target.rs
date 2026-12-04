@@ -2,6 +2,62 @@ use std::path::Path;
 use std::process::Command;
 
 #[test]
+fn web_js_inlines_source_and_names_the_use_in_a_compiled_component_refusal() {
+    let dir =
+        std::env::temp_dir().join(format!("exact-web-component-target-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let source = dir.join("app.contract");
+    std::fs::write(&source, "component App\n  view\n    column\n      Badge(label=\"a\")\n      Badge(label=\"b\")\ncomponent Badge\n  props\n    label: string\n  view\n    text label\n").unwrap();
+    let compiled = contract::compile_path(&source).unwrap();
+    assert_eq!(compiled.component_uses.len(), 2);
+    let encoded = dir.join("app.plan");
+    std::fs::write(&encoded, compiled.encode()).unwrap();
+
+    let mut failures = Vec::new();
+    for (mode, flags) in [
+        ("release", &[][..]),
+        ("development", &["--sites", "--dev-reload"][..]),
+    ] {
+        let out = dir.join(mode);
+        let build = |input: &Path| {
+            Command::new(env!("CARGO_BIN_EXE_exact-web-js"))
+                .arg("js")
+                .arg(input)
+                .arg("-o")
+                .arg(&out)
+                .args(flags)
+                .output()
+                .unwrap()
+        };
+        let output = build(&source);
+        if !output.status.success() {
+            failures.push(format!("{mode} source: {output:?}"));
+            continue;
+        }
+        let plan_bytes = std::fs::read(out.join("app.plan")).unwrap();
+        let js = std::fs::read(out.join("app.js")).unwrap();
+        let plan = exact_plan::Plan::decode(&plan_bytes).unwrap();
+        if !plan.component_defs.is_empty() || plan.nodes.len() != 3 {
+            failures.push(format!(
+                "{mode}: expected an inline root with two text nodes"
+            ));
+        }
+        let denied = build(&encoded);
+        let stderr = String::from_utf8_lossy(&denied.stderr);
+        if denied.status.code() != Some(1)
+            || !stderr.contains("component `Badge` at component use 0")
+            || !stderr.contains("Rebuild for web from Contract source")
+            || std::fs::read(out.join("app.js")).unwrap() != js
+            || std::fs::read(out.join("app.plan")).unwrap() != plan_bytes
+        {
+            failures.push(format!("{mode} compiled plan: {denied:?}"));
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn web_js_refuses_the_same_package_use_from_source_and_encoded_plan() {
     let dir = std::env::temp_dir().join(format!("exact-web-module-target-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();

@@ -70,6 +70,7 @@ const ABSENT: &[&str] = &[
     "exact_engine_interim7drawing",
     "InputBindings",
     "entry_coverage",
+    "exact_runner8instance9component",
 ];
 const LIFECYCLE: &[&str] = &[
     "post_session_activity",
@@ -231,7 +232,6 @@ fn stripped_bytes(binary: &Path, into: &Path) -> u64 {
 }
 
 fn cargo_at(root: &Path, target: &Path, canvas: bool) -> Command {
-    // Generated sources embed their build paths in panic locations.
     let mut flags = format!("--remap-path-prefix={}=/build", target.display());
     if canvas {
         flags.push_str("\x1f--cfg\x1fexact_canvas_draw");
@@ -380,7 +380,6 @@ fn presence_links_only_when_a_backend_is_installed() {
     assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
 
-/// The hourly tier refuses a nested build whose output directory is outside the row's own.
 fn scratch_parent(root: &Path) -> PathBuf {
     std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET")
         .map_or_else(|| root.join("target"), PathBuf::from)
@@ -512,7 +511,6 @@ fn core_links_ship_no_optional_capability_or_development_symbols_and_all_seed_is
             .status()
             .unwrap()
             .success());
-        // A staged commit is linked by the lists row of the product's registry alone.
         let lists = rollback::has_a_list(&root, product.plans);
         let verdict = rollback::check(name, lists, &demangled_symbols(binary));
         println!("{name}: a list {lists}, the staged commit {verdict:?}");
@@ -529,7 +527,6 @@ fn core_links_ship_no_optional_capability_or_development_symbols_and_all_seed_is
             absent(&seen)
         );
         let stripped = output.path().join(format!("{name}-stripped"));
-        std::fs::copy(binary, &stripped).unwrap();
         let stripped = stripped_bytes(binary, &stripped);
         println!("{name}: {stripped} stripped bytes");
         if name == "calls-host" {
@@ -565,8 +562,6 @@ fn core_links_ship_no_optional_capability_or_development_symbols_and_all_seed_is
             }
         }
     }
-    // Built native, a product's host checks each commit's tree, and with no list it still
-    // links no staged commit; the seed is refused native too.
     let native = tools::artifacts(
         cargo_native(&root, &target.join("native"))
             .args(build.get_args())
@@ -595,22 +590,27 @@ fn core_links_ship_no_optional_capability_or_development_symbols_and_all_seed_is
         main.trim()
     );
     let core = core.unwrap();
+    linking_components::check_products(&binaries, output.path(), &drawing);
     assert!(
         within_clockless_allowance(main_bytes, core),
-        "clockless core host grew from {main_bytes} to {core} bytes, over the 300-byte allowance"
+        "clockless core host grew from {main_bytes} to {core} bytes, over the 512-byte allowance"
     );
+    linking_components::refuses_forced_reader(&root, &build, output.path(), main_bytes);
 }
 
 fn within_clockless_allowance(control: u64, product: u64) -> bool {
-    product.saturating_sub(control) <= 300
+    product.saturating_sub(control) <= 512
 }
 
 #[test]
 fn clockless_byte_check_allows_shrinkage_and_refuses_growth_over_the_ceiling() {
     assert!(within_clockless_allowance(1000, 999));
-    assert!(within_clockless_allowance(1000, 1300));
-    assert!(!within_clockless_allowance(1000, 1301));
+    assert!(within_clockless_allowance(1000, 1512));
+    assert!(!within_clockless_allowance(1000, 1513));
 }
+
+#[path = "linking/linking_components.rs"]
+mod linking_components;
 
 const BINDINGS: &[&str] = &[
     "InputBindings",

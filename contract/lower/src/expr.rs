@@ -229,13 +229,19 @@ fn emit(
                 asm.load_local(i as u16);
                 t.clone()
             }
-            Some((Ref::Prop(_), _)) => {
-                return err(
-                    "lower-prop-in-root",
-                    format!("`{name}` is a prop; props are inlined away"),
-                    *span,
-                )
-            }
+            Some((Ref::Prop(i), t)) => match l.components.active_props.iter().nth(i as usize) {
+                Some(id) => {
+                    asm.load_derive(id);
+                    t.clone()
+                }
+                None => {
+                    return err(
+                        "lower-prop-in-root",
+                        format!("`{name}` is a prop; props are inlined away"),
+                        *span,
+                    )
+                }
+            },
             Some((Ref::Action(_), _)) => {
                 return err(
                     "lower-action-as-value",

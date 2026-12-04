@@ -105,10 +105,8 @@ fn encode_region(
     let RegionInst {
         region,
         active,
-        subject,
+        subject: _,
     } = r;
-    // `subject` is a memo of the last keyed list; the active arms/rows determine behavior.
-    let _ = subject;
     enc.items += 1;
     enc.u32(region.0);
     match active {
@@ -118,14 +116,16 @@ fn encode_region(
             if let Some(a) = arm {
                 enc.u64(*a as u64);
             }
-            let ArmFrame { bound, row, region } = frame;
-            let _ = region;
-            enc.opt_value(bound.as_ref());
+            let ArmFrame {
+                bound,
+                row,
+                region: _,
+            } = frame;
+            enc.opt_value(bound.as_ref().filter(|_| !r.is_component()));
             encode_row_slots(row.as_ref(), enc);
             encode_children(roots, enc, visit_map, opaque, boundary_violations);
         }
-        Active::Rows { rows, lookup } => {
-            let _ = lookup;
+        Active::Rows { rows, lookup: _ } => {
             enc.u8(1);
             enc.u64(rows.len() as u64);
             for row in rows {
