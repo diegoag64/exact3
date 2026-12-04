@@ -80,6 +80,7 @@ pub(super) fn launch_hooks(
     audit: bool,
     transport: bool,
     origin_observation: bool,
+    observed_unmarked: bool,
 ) -> String {
     let mut out = String::from("import UIKit\n");
     if !marks {
@@ -103,6 +104,11 @@ pub(super) fn launch_hooks(
 @inline(__always) func installAppTransport(_ screen: ScreenController, _ view: SessionView) {}
 @inline(__always) func pumpAppTransport(_ view: SessionView) {}
 "#;
+    }
+    // An observed link without `LaunchMark.swift` calls nothing in its place.
+    if observed_unmarked {
+        out += "extension ScreenController { @inline(__always) func armLaunchMark() {} }\n";
+        out += "extension FrameObserver { @inline(__always) func reportLaunchMark() {} }\n";
     }
     out
 }

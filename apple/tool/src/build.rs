@@ -858,6 +858,7 @@ fn build_at(
             audit_launch.is_some(),
             launch_transport,
             origin.is_some() && simulator,
+            simulator,
         );
         fs::write(out.join("Links.h"), header).map_err(|e| e.to_string())?;
         fs::write(out.join("Links.swift"), registry).map_err(|e| e.to_string())?;
@@ -1166,7 +1167,7 @@ fn build_at(
         }
         args.extend(strings(SWIFT_OBSERVATION));
     }
-    own.mark(&mut sources, &mut args);
+    own.mark(&mut sources);
     if observed || notes_checks || launch_marks {
         let mut clock = strings(&[
             "--sdk",
@@ -1402,7 +1403,7 @@ fn build_at(
     if let Some((marker, found, _)) = markers.iter().find(|(_, found, want)| found != want) {
         let message = if *found {
             format!(
-                "the {flavor} {platform} executable holds {marker:?}; compile the self-open under DEVELOPMENT, the event log under OBSERVATION and the launch mark under LAUNCH_MARK only"
+                "the {flavor} {platform} executable holds {marker:?}; compile the self-open under DEVELOPMENT and the event log under OBSERVATION, and link the launch mark's report into the observed pair only"
             )
         } else {
             format!(

@@ -231,9 +231,7 @@ final class ScreenController: LaunchScreen {
         observer = FrameObserver(controller: self)
         observer?.start()
       }
-      #if LAUNCH_MARK
-        armLaunchMark()
-      #endif
+      armLaunchMark()
     #endif
   }
 }

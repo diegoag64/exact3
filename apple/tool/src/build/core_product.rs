@@ -112,10 +112,9 @@ impl Selected {
     }
 
     /// Compiles the launch mark's report into the observed link, and into no other.
-    pub(super) fn mark(&self, sources: &mut Vec<PathBuf>, args: &mut Vec<String>) {
+    pub(super) fn mark(&self, sources: &mut Vec<PathBuf>) {
         if self.observed {
             sources.push(root().join("apple/swift/LaunchMark.swift"));
-            args.extend(strings(&["-D", "LAUNCH_MARK"]));
         }
     }
 
@@ -451,9 +450,8 @@ mod tests {
     fn only_the_observed_link_reports_a_mark() {
         let list = || plist("id", false);
         let marks = |selected: &Selected| {
-            let (mut sources, mut args) = (vec![], vec![]);
-            selected.mark(&mut sources, &mut args);
-            assert_eq!(sources.len(), args.len() / 2);
+            let mut sources = vec![];
+            selected.mark(&mut sources);
             !sources.is_empty()
         };
         for (own, name) in [(Own::Core, "core"), (Own::Seed, "core-seed")] {

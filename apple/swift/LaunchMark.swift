@@ -26,3 +26,33 @@ enum LaunchMark {
     } catch { return EXIT_FAILURE }
   }
 }
+// The console carries the mark of a launch whose container the launching machine cannot
+// read. The app ends itself after it, which ends the console attached to it.
+extension ScreenController {
+  var presentsFirstRevision: Bool {
+    guard let session = sessions.first, let snapshot = session.snapshot else { return false }
+    return LaunchMark.presents(
+      revision: snapshot.header.revision,
+      views: Array(session.views.values),
+      refused: session.failure != nil)
+  }
+  func armLaunchMark() {
+    guard argument("--launch-mark") != nil, observer == nil else { return }
+    guard presentsFirstRevision else {
+      exit(LaunchMark.report(nil, on: .standardOutput))
+    }
+    observer = FrameObserver(controller: self)
+    observer?.start()
+  }
+}
+extension FrameObserver {
+  func reportLaunchMark() {
+    guard let launch = argument("--launch-mark") else { return }
+    var mark = proxy
+    mark["launch"] = launch
+    mark["product"] = Bundle.main.object(forInfoDictionaryKey: "ExactObserved")
+    let presented = controller?.presentsFirstRevision == true
+    let status = LaunchMark.report(presented ? mark : nil, on: .standardOutput)
+    if argument("--tree") == nil { exit(status) }
+  }
+}

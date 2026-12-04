@@ -376,6 +376,25 @@ class UIView {
 }
 final class UIWindow: UIView {}
 final class UILabel: UIView { var text: String? }
+// What it reads of the host.
+struct Header { var revision: UInt64 = 0 }
+struct Snapshot { var header = Header() }
+final class Session {
+  var snapshot: Snapshot?
+  var views: [UInt32: UIView] = [:]
+  var failure: String?
+}
+final class ScreenController {
+  var sessions: [Session] = []
+  var observer: FrameObserver?
+}
+final class FrameObserver {
+  weak var controller: ScreenController?
+  var proxy: [String: Any] = [:]
+  init(controller: ScreenController) { self.controller = controller }
+  func start() {}
+}
+func argument(_ name: String) -> String? { nil }
 let window = UIWindow()
 window.bounds = CGRect(x: 0, y: 0, width: 402, height: 874)
 func label(_ text: String, _ frame: CGRect = CGRect(x: 0, y: 62, width: 402, height: 21))
