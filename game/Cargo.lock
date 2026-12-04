@@ -1157,6 +1157,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-playtest"
+version = "0.1.0"
+dependencies = [
+ "exact-game-2d",
+ "exact-game-audio",
+ "exact-game-core",
+ "exact-game-data",
+ "exact-game-id-pass",
+ "exact-game-render-core",
+ "exact-game-scenario",
+ "exact-gpu-device",
+]
+
+[[package]]
 name = "exact-game-post"
 version = "0.1.0"
 dependencies = [

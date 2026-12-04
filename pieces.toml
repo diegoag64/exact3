@@ -380,7 +380,7 @@ path = "game"
 check = "cargo test --manifest-path game/core/Cargo.toml"
 seeded = "cargo test --manifest-path game/core/Cargo.toml seeded_"
 interface = "game/Cargo.toml"
-ceiling = 155000
+ceiling = 155300
 
 [[piece]]
 path = "game/physics"
@@ -423,6 +423,13 @@ check = "cargo test --manifest-path game/Cargo.toml -p exact-game-android"
 seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-android seeded_"
 interface = "game/android/src/lib.rs"
 ceiling = 900
+
+[[piece]]
+path = "game/playtest"
+check = "cargo test --manifest-path game/Cargo.toml -p exact-game-playtest"
+seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-playtest seeded_"
+interface = "game/playtest/src/lib.rs"
+ceiling = 2200
 
 [[piece]]
 path = "game/trials/compare"

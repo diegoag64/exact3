@@ -66,6 +66,83 @@ export async function subscribe(win, open, told = message => console.warn(messag
       try { await answer({ id, ...result }); }
       catch (error) { told(`the watch answer could not reach the serving build: ${error.message}`); }
     });
+    const checkpoints = new Map();
+    let playtestQueue = Promise.resolve();
+    const runPlaytestOp = async req => {
+      if (typeof game.playtest === 'function') return await game.playtest(req);
+      const op = req?.op;
+      if (op === 'clock') {
+        const mode = req.mode === 'live' ? 'live' : 'held';
+        if (typeof game.clock !== 'function') return { ok: false, message: 'this page exposes no game.clock; build with --development' };
+        await game.clock(mode);
+        const s = typeof game.state === 'function' ? await game.state() : { tick: 0 };
+        return { ok: true, tick: String(s.tick ?? 0), data: { clock: mode } };
+      }
+      if (op === 'step') {
+        const ticks = Number(req.ticks);
+        if (!Number.isInteger(ticks) || ticks < 1 || ticks > 6000) return { ok: false, message: 'step ticks must be an integer in 1..=6000' };
+        if (typeof game.advance !== 'function') return { ok: false, message: 'this page exposes no game.advance; build with --development' };
+        await game.advance(ticks);
+        if (req.draw !== false && typeof game.draw === 'function') await game.draw(1);
+        const s = typeof game.state === 'function' ? await game.state() : { tick: 0 };
+        return { ok: true, tick: String(s.tick ?? 0), data: { ticks_run: ticks, state: s } };
+      }
+      if (op === 'observe') {
+        const s = typeof game.state === 'function' ? await game.state() : { tick: 0 };
+        return { ok: true, tick: String(s.tick ?? 0), data: { state: s, checkpoints: [...checkpoints.keys()] } };
+      }
+      if (op === 'input') {
+        if (req.kind === 'press' && typeof game.press === 'function') await game.press(req.action);
+        else if (req.kind === 'release' && typeof game.release === 'function') await game.release(req.action);
+        else if (req.kind === 'tap' && typeof game.press === 'function' && typeof game.release === 'function' && typeof game.advance === 'function') {
+          const hold = Number(req.hold_ticks ?? 1);
+          if (!Number.isInteger(hold) || hold < 1 || hold > 6000) return { ok: false, message: 'tap hold_ticks must be an integer in 1..=6000' };
+          await game.press(req.action);
+          await game.advance(hold);
+          await game.release(req.action);
+        } else if (req.kind === 'message' && typeof game.send === 'function') await game.send(req.topic, req.payload);
+        else return { ok: false, message: `unsupported_in_live_mode: input kind '${req.kind ?? ''}' requires bridge or game.playtest; fix: run with --bin or wire game.playtest` };
+        const s = typeof game.state === 'function' ? await game.state() : { tick: 0 };
+        return { ok: true, tick: String(s.tick ?? 0), data: { accepted: true } };
+      }
+      if (op === 'checkpoint') {
+        if (typeof game.save !== 'function') return { ok: false, message: 'this page exposes no game.save' };
+        const name = String(req.name ?? '');
+        if (!name || (!checkpoints.has(name) && checkpoints.size >= 32)) return { ok: false, message: 'invalid checkpoint name or 32-slot checkpoint limit reached' };
+        checkpoints.set(name, await game.save());
+        const s = typeof game.state === 'function' ? await game.state() : { tick: 0 };
+        return { ok: true, tick: String(s.tick ?? 0), data: { checkpoint: name } };
+      }
+      if (op === 'restore') {
+        const name = String(req.name ?? '');
+        if (!checkpoints.has(name) || typeof game.load !== 'function') return { ok: false, message: `unknown checkpoint '${name}' or missing game.load` };
+        await game.load(checkpoints.get(name));
+        if (typeof game.draw === 'function') await game.draw(1);
+        const s = typeof game.state === 'function' ? await game.state() : { tick: 0 };
+        return { ok: true, tick: String(s.tick ?? 0), data: { checkpoint: name, state: s } };
+      }
+      if (op === 'batch' && Array.isArray(req.steps)) {
+        const results = [];
+        for (const step of req.steps) {
+          const r = await runPlaytestOp(step);
+          results.push(r);
+          if (!r.ok && req.stop_on_error !== false) return r;
+        }
+        const s = typeof game.state === 'function' ? await game.state() : { tick: 0 };
+        return { ok: true, tick: String(s.tick ?? 0), data: { results } };
+      }
+      return { ok: false, message: `unsupported_in_live_mode: op '${op ?? ''}' is headless-only; fix: run with --bin or wire game.playtest` };
+    };
+    source.addEventListener('playtest', event => {
+      const { id, request } = JSON.parse(event.data);
+      playtestQueue = playtestQueue.then(async () => {
+        let result;
+        try { result = await runPlaytestOp(request); }
+        catch (error) { result = { ok: false, message: String(error.message ?? error) }; }
+        try { await answer({ id, ...result }); }
+        catch (error) { told(`the playtest answer could not reach the serving build: ${error.message}`); }
+      });
+    });
   };
   const close = game.close;
   if (typeof close === 'function') {

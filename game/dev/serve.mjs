@@ -11,11 +11,11 @@ import { extname, join, resolve } from 'node:path';
 import { checkerBinary, resident } from './checker.mjs';
 import { ending, Session } from './session.mjs';
 
-const CHANGES = ['set', 'revert', 'save', 'command', 'watch'];
+const CHANGES = ['set', 'revert', 'save', 'command', 'watch', 'playtest'];
 
 /** The answer of a request under `/tune/`, or null for any other path. A change without
  * `token`, or any request from a host or an `Origin` other than `origin`, is refused. */
-export function tune(session, { token, origin, stream = () => null, receipt = () => ({ ok: false, refused: 'receipt' }), status = () => ({ ok: true, revision: session.revision, connectedPages: 0, unsaved: session.unsaved?.() ?? [], pendingCommands: 0 }), watch = () => ({ ok: false, refused: 'page', message: 'watch requires a connected game page' }) }) {
+export function tune(session, { token, origin, stream = () => null, receipt = () => ({ ok: false, refused: 'receipt' }), status = () => ({ ok: true, revision: session.revision, connectedPages: 0, unsaved: session.unsaved?.() ?? [], pendingCommands: 0 }), watch = () => ({ ok: false, refused: 'page', message: 'watch requires a connected game page' }), playtest = () => ({ ok: false, refused: 'page', message: 'playtest requires a connected game page' }) }) {
   return async request => {
     const { pathname, origin: host } = new URL(request.url);
     if (!pathname.startsWith('/tune/')) return null;
@@ -36,6 +36,7 @@ export function tune(session, { token, origin, stream = () => null, receipt = ()
       save: () => session.save(),
       command: () => session.command(body.path, body.value),
       watch: () => watch(body),
+      playtest: () => playtest(body),
       answer: () => receipt(body),
     };
     const refused = { ok: false, refused: 'request', message: `/tune/${op} is not a request: ask ${Object.keys(ops).join(', ')}` };
@@ -75,11 +76,11 @@ export function start({ session, dist, port = 8000, token = Buffer.from(crypto.g
     if (typeof id !== 'string' || typeof ok !== 'boolean' || (ok ? typeof tick !== 'string' || !/^\d+$/.test(tick) : typeof message !== 'string')) return { ok: false, refused: 'receipt', message: 'answer with the command identity and its admission or refusal' };
     return finish(id, ok ? (data === undefined ? { ok, tick } : { ok, tick, data }) : refuse(message));
   };
-  const dispatchEvent = (eventName, payload) => {
+  const dispatchEvent = (eventName, payload, timeoutMs = 2500) => {
     if (streams.size !== 1) return Promise.resolve(refuse('open exactly one game page before sending a command'));
     const stream = [...streams][0], id = crypto.randomUUID();
     return new Promise(resolve => {
-      const timer = setTimeout(() => finish(id, refuse('the page did not answer; the command may be queued: inspect the game before pressing again')), 2500);
+      const timer = setTimeout(() => finish(id, refuse('the page did not answer; the command may be queued: inspect the game before pressing again')), timeoutMs);
       pending.set(id, { resolve, timer, stream });
       try { stream.enqueue(`event: ${eventName}\ndata: ${JSON.stringify({ id, ...payload })}\n\n`); }
       catch { finish(id, refuse('the game page disconnected; open it before sending a command')); }
@@ -99,6 +100,10 @@ export function start({ session, dist, port = 8000, token = Buffer.from(crypto.g
   const watch = body => {
     const query = typeof body.query === 'string' && body.query.trim() ? body.query.trim() : 'snapshot';
     return dispatchEvent('watch', { query, entity: body.entity ?? null, component: body.component ?? null });
+  };
+  const playtest = body => {
+    const timeoutMs = Math.min(Math.max(Number(body.timeoutMs ?? 15000) || 15000, 500), 30000);
+    return dispatchEvent('playtest', { request: body }, timeoutMs);
   };
   const stream = () => {
     let held;
@@ -124,7 +129,7 @@ export function start({ session, dist, port = 8000, token = Buffer.from(crypto.g
   };
   const server = Bun.serve({ port, hostname: '127.0.0.1', idleTimeout: 0, fetch });
   const origin = `http://127.0.0.1:${server.port}`;
-  answer = tune(session, { token, origin, stream, receipt, status, watch });
+  answer = tune(session, { token, origin, stream, receipt, status, watch, playtest });
   return { server, token, origin, address: `${origin}/tune/panel#${token}` };
 }
 
