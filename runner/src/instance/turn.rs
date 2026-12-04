@@ -107,9 +107,15 @@ pub(super) struct Saved {
 }
 
 impl Turn {
+    // Share entry storage across the visitors that journal their changes.
+    #[inline(never)]
+    fn push(&mut self, parent: usize, entry: Entry) {
+        self.log.push((parent, entry));
+    }
+
     /// A row slot the commit wrote, with what it held.
     pub(crate) fn slot(&mut self, rows: RowSlots, slot: u32, old: Option<Value>) {
-        self.log.push((0, Entry::Slot(rows, slot, old)));
+        self.push(0, Entry::Slot(rows, slot, old));
     }
 }
 
@@ -179,7 +185,7 @@ impl Update<'_> {
         visit: impl FnOnce(&mut Self) -> R,
     ) -> R {
         let parent = (self.turn.as_mut().zip(step)).map(|(t, step)| {
-            t.log.push((t.at, Entry::Step(step)));
+            t.push(t.at, Entry::Step(step));
             std::mem::replace(&mut t.at, t.log.len() - 1)
         });
         let result = visit(self);
@@ -191,7 +197,7 @@ impl Update<'_> {
 
     fn record(&mut self, entry: impl FnOnce() -> Entry) {
         if let Some(t) = self.turn.as_mut() {
-            t.log.push((t.at, entry()));
+            t.push(t.at, entry());
         }
     }
 
@@ -199,7 +205,7 @@ impl Update<'_> {
     pub(super) fn record_list(&mut self, list: &mut collection::Collection) {
         if let Some(t) = self.turn.as_mut() {
             t.lists = true;
-            t.log.push((t.at, Entry::List(list.saved())));
+            t.push(t.at, Entry::List(list.saved()));
         }
     }
 
@@ -555,7 +561,7 @@ impl Tree {
                         {
                             if collection.owns_view(target) {
                                 turn.lists = true;
-                                turn.log.push((turn.at, Entry::List(collection.saved())));
+                                turn.push(turn.at, Entry::List(collection.saved()));
                                 true
                             } else {
                                 walk(&mut node.children, turn, target)
@@ -579,7 +585,7 @@ impl Tree {
                             Active::Arm { roots, .. } => {
                                 let arm_parent = turn.at;
                                 let arm_mark = turn.log.len();
-                                turn.log.push((arm_parent, Entry::Step(Step::Arm)));
+                                turn.push(arm_parent, Entry::Step(Step::Arm));
                                 turn.at = arm_mark;
                                 let hit = walk(roots, turn, target);
                                 turn.at = arm_parent;
@@ -594,7 +600,7 @@ impl Tree {
                                     let row_parent = turn.at;
                                     let row_mark = turn.log.len();
                                     let step = Step::Row(row.frame.index, row.key.clone(), row.dup);
-                                    turn.log.push((row_parent, Entry::Step(step)));
+                                    turn.push(row_parent, Entry::Step(step));
                                     turn.at = row_mark;
                                     if walk(&mut row.roots, turn, target) {
                                         turn.at = row_parent;

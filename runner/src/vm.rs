@@ -471,9 +471,10 @@ pub fn is_literal(plan: &Plan, code: &[u8]) -> bool {
 /// The interpreter is [`machine::run`], over [`Value`] and this environment.
 /// An initial row-field read is fused before the remaining instructions run.
 pub fn eval(code: &[u8], env: &Env<'_>, allowed_writes: &[u32]) -> Result<Outcome, Trap> {
-    eval_reusing(code, env, allowed_writes, &mut Scratch::default())
+    eval_with(code, env, allowed_writes, None, false)
 }
 
+#[inline(never)]
 pub(crate) fn eval_with(
     code: &[u8],
     env: &Env<'_>,
@@ -508,6 +509,7 @@ pub(crate) struct Scratch {
 }
 
 impl Default for Scratch {
+    #[inline(never)]
     fn default() -> Self {
         let mut machine = Machine::new();
         machine.stack = Vec::with_capacity(16);

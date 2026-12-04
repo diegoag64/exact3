@@ -173,7 +173,9 @@ impl Tree {
             })
             .map(|(i, _)| NodesId(i as u32))
             .unwrap();
-        let made = NodeInst::create(u, node, &[])?;
+        let Child::Node(made) = NodeInst::create(u, node, &[])? else {
+            panic!("a node site creates a node");
+        };
         let view = made.view;
         self.children.push(Child::Node(made));
         self.emit_roots(u);

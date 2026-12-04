@@ -1,11 +1,12 @@
 use super::*;
 
 impl RegionInst {
+    #[inline(never)]
     pub(super) fn create(
         u: &mut Update<'_>,
         region: RegionsId,
         frames: &[Frame],
-    ) -> Result<RegionInst, InstanceError> {
+    ) -> Result<Child, InstanceError> {
         let mut inst = RegionInst {
             region,
             subject: None,
@@ -22,7 +23,7 @@ impl RegionInst {
             },
         };
         inst.update(u, frames, true)?;
-        Ok(inst)
+        Ok(Child::Region(inst))
     }
 
     /// Bring the region up to date; whether its roots changed. `fresh`: its

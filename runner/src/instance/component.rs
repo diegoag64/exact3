@@ -10,11 +10,11 @@ pub(super) const COMPONENT_REGION_BIT: u32 = 0x4000_0000;
 #[derive(Debug)]
 pub struct ComponentLinks {
     pub(crate) reader: exact_plan::ComponentPlanLink,
-    pub(crate) synthetic_region: fn(&Plan, RegionsId) -> bool,
+    pub(crate) root_regions: fn(&Plan) -> usize,
     pub(super) sites: fn(&Plan, bridge::KeyframesLink) -> SiteIndex,
     pub(super) arm: fn(&Plan, ComponentUsesId) -> ArmsId,
-    pub(crate) create:
-        fn(&mut Update<'_>, ComponentUsesId, &[Frame]) -> Result<RegionInst, InstanceError>,
+    pub(super) create:
+        fn(&mut Update<'_>, ComponentUsesId, &[Frame]) -> Result<Child, InstanceError>,
     pub(crate) update:
         fn(&mut RegionInst, &mut Update<'_>, &[Frame]) -> Result<bool, InstanceError>,
     pub(crate) derive: fn(&Plan, &[Frame], u32, usize) -> Result<Option<(Code, usize)>, Trap>,
@@ -23,13 +23,23 @@ pub struct ComponentLinks {
 /// Linked component frame evaluator.
 pub static COMPONENTS: ComponentLinks = ComponentLinks {
     reader: exact_plan::ComponentPlanLink::LINKED,
-    synthetic_region: Plan::is_component_region,
+    root_regions,
     sites: |plan, keyframes| SiteIndex::build::<true>(plan, keyframes, Some(&COMPONENTS)),
     arm,
     create,
     update,
     derive,
 };
+
+fn root_regions(plan: &Plan) -> usize {
+    plan.regions
+        .iter()
+        .enumerate()
+        .filter(|(i, r)| {
+            r.parent.is_none() && r.arm.is_none() && !plan.is_component_region(RegionsId(*i as u32))
+        })
+        .count()
+}
 
 pub(super) fn index(plan: &Plan, entries: &mut Vec<SiteEntry>) {
     entries.retain(|(_, _, site)| !matches!(site, Site::Region(r) if plan.is_component_region(*r)));
@@ -100,7 +110,7 @@ fn create(
     u: &mut Update<'_>,
     use_id: ComponentUsesId,
     frames: &[Frame],
-) -> Result<RegionInst, InstanceError> {
+) -> Result<Child, InstanceError> {
     let plan = u.env.plan;
     let arm = arm(plan, use_id);
     let parent = frames
@@ -134,7 +144,7 @@ fn create(
         region::init_owned(u, arm, slots, &inner)?;
     }
     let roots = realize(u, None, Some(arm), &inner)?;
-    Ok(RegionInst {
+    Ok(Child::Region(RegionInst {
         region: RegionsId(COMPONENT_REGION_BIT | use_id.0),
         subject: None,
         active: Active::Arm {
@@ -142,7 +152,7 @@ fn create(
             frame,
             roots,
         },
-    })
+    }))
 }
 
 fn update(
@@ -150,25 +160,27 @@ fn update(
     u: &mut Update<'_>,
     frames: &[Frame],
 ) -> Result<bool, InstanceError> {
-    let id = (inst.region.0 & !COMPONENT_REGION_BIT) as usize;
-    if !u.stale(&u.sites.data.deps.component_uses[id]) {
-        return Ok(false);
-    }
-    let Active::Arm { frame, roots, .. } = &mut inst.active else {
-        unreachable!()
-    };
-    let dirty = if u.stale(&u.sites.data.deps.use_args[id]) {
-        !0
-    } else {
-        0
-    };
-    let saved = u.enter(dirty, frame.row.as_ref());
-    let scope = frame.scope();
-    let res = u.within(u.recording().then_some(Step::Arm), |u| {
-        u.with_frame(frames, scope, |u, inner| update_all(u, roots, inner))
-    });
-    u.leave(saved);
-    res
+    u.within(u.recording().then_some(Step::Region(inst.region)), |u| {
+        let id = (inst.region.0 & !COMPONENT_REGION_BIT) as usize;
+        if !u.stale(&u.sites.data.deps.component_uses[id]) {
+            return Ok(false);
+        }
+        let Active::Arm { frame, roots, .. } = &mut inst.active else {
+            unreachable!()
+        };
+        let dirty = if u.stale(&u.sites.data.deps.use_args[id]) {
+            !0
+        } else {
+            0
+        };
+        let saved = u.enter(dirty, frame.row.as_ref());
+        let scope = frame.scope();
+        let res = u.within(u.recording().then_some(Step::Arm), |u| {
+            u.with_frame(frames, scope, |u, inner| update_all(u, roots, inner))
+        });
+        u.leave(saved);
+        res
+    })
 }
 
 fn derive(

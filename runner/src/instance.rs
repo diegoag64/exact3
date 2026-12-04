@@ -246,6 +246,7 @@ struct ArmFrame {
 }
 
 impl ArmFrame {
+    #[inline(never)]
     fn scope(&self) -> Frame {
         let mut frame = Frame {
             bound: self.bound.clone(),
@@ -608,15 +609,18 @@ impl<'a> Update<'a> {
         visit: impl FnOnce(&mut Self, &[Frame]) -> Result<R, InstanceError>,
     ) -> Result<R, InstanceError> {
         let mut inner = self.frame_buffers.pop().unwrap_or_default();
-        inner.reserve_exact(frames.len() + 1);
-        inner.extend_from_slice(frames);
-        inner.push(frame);
+        push_frame(&mut inner, frames, frame);
         let result = visit(self, &inner);
+        self.return_frame_buffer(inner);
+        result
+    }
+
+    #[inline(never)]
+    fn return_frame_buffer(&mut self, mut inner: Vec<Frame>) {
         // A failed evaluation releases its scope too. Keep capacity, never
         // values or row slots, and let the whole pool go with this update.
         inner.clear();
         self.frame_buffers.push(inner);
-        result
     }
 
     fn eval(&mut self, code: exact_plan::Code, frames: &[Frame]) -> Result<Value, Trap> {
@@ -760,14 +764,18 @@ fn stable_order(n: usize, less: &dyn Fn(usize, usize) -> bool) -> Vec<usize> {
     a
 }
 
-/// For each of `n` texts, how many earlier texts equal it.
-// A region adds one lexical frame. Reserve it with the inherited frames so
-// row construction does not allocate and then immediately reallocate.
 fn with_frame(frames: &[Frame], frame: Frame) -> Vec<Frame> {
-    let mut inner = Vec::with_capacity(frames.len() + 1);
+    let mut inner = Vec::new();
+    push_frame(&mut inner, frames, frame);
+    inner
+}
+
+// Reserve the inherited frames and the new frame together.
+#[inline(never)]
+fn push_frame(inner: &mut Vec<Frame>, frames: &[Frame], frame: Frame) {
+    inner.reserve_exact(frames.len() + 1);
     inner.extend_from_slice(frames);
     inner.push(frame);
-    inner
 }
 
 /// Realize the sites under (`parent`, `arm`) for the first time.
@@ -782,11 +790,11 @@ fn realize(
         let mut out = Vec::new();
         for &(_, site) in children {
             let child = match site {
-                Site::Node(id) => Child::Node(NodeInst::create(u, id, frames)?),
-                Site::Region(id) => Child::Region(RegionInst::create(u, id, frames)?),
+                Site::Node(id) => NodeInst::create(u, id, frames)?,
+                Site::Region(id) => RegionInst::create(u, id, frames)?,
                 Site::Component(id) => {
                     let links = u.sites.components.ok_or_else(unlinked_components)?;
-                    Child::Region((links.create)(u, id, frames)?)
+                    (links.create)(u, id, frames)?
                 }
             };
             if out.is_empty() {
@@ -831,6 +839,7 @@ fn destroy_all(u: &mut Update<'_>, children: &[Child]) {
     }
 }
 
+#[cold]
 fn unlinked_components() -> InstanceError {
     InstanceError::Collection("missing links: components; supply these capability links".into())
 }
@@ -853,8 +862,7 @@ fn update_all(
             }
             Child::Region(r) if r.is_component() => {
                 let links = u.sites.components.ok_or_else(unlinked_components)?;
-                let step = u.recording().then(|| Step::Region(r.region));
-                roots |= u.within(step, |u| (links.update)(r, u, frames))?;
+                roots |= (links.update)(r, u, frames)?;
             }
             Child::Region(r) => {
                 if u.stale(&deps.regions[r.region.0 as usize]) {
@@ -897,11 +905,8 @@ fn update_row(
 }
 
 impl NodeInst {
-    fn create(
-        u: &mut Update<'_>,
-        node: NodesId,
-        frames: &[Frame],
-    ) -> Result<NodeInst, InstanceError> {
+    #[inline(never)]
+    fn create(u: &mut Update<'_>, node: NodesId, frames: &[Frame]) -> Result<Child, InstanceError> {
         u.work.nodes_visited += 1;
         let plan = u.env.plan;
         let row = plan.node(node);
@@ -949,9 +954,8 @@ impl NodeInst {
             Ok(())
         })();
         u.theme = saved;
-        realized
-            .map_err(|e: InstanceError| e.at_view(view, node))
-            .map(|()| inst)
+        realized.map_err(|e: InstanceError| e.at_view(view, node))?;
+        Ok(Child::Node(inst))
     }
 
     fn emit_bindings(

@@ -611,14 +611,15 @@ pub(crate) fn check_roots(
     components: Option<&'static crate::instance::ComponentLinks>,
 ) -> Result<(), super::RunnerError> {
     let is_root = |p: Option<_>, a: Option<_>| p.is_none() && a.is_none();
-    let rr = (plan.regions.iter().enumerate())
-        .filter(|(i, r)| {
-            is_root(r.parent, r.arm)
-                && !components.is_some_and(|link| {
-                    (link.synthetic_region)(plan, exact_plan::RegionsId(*i as u32))
-                })
-        })
-        .count();
+    let rr = components.map_or_else(
+        || {
+            plan.regions
+                .iter()
+                .filter(|r| is_root(r.parent, r.arm))
+                .count()
+        },
+        |link| (link.root_regions)(plan),
+    );
     let roots = plan
         .nodes
         .iter()
