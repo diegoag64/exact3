@@ -537,3 +537,312 @@ export function encodeSlabObjects(rows, layout, destBuffer = null, byteOffset = 
   }
   return totalBytes;
 }
+
+// ============================================================================
+// IBSL v1 zero-materialization reader (shared binary slab with ibex-seam).
+// ============================================================================
+
+export const IBSL_MAGIC = 0x4c534249; // "IBSL" little-endian
+export const IBSL_VERSION = 1;
+export const IBSL_HEADER_BYTES = 64;
+export const IBSL_DIR_ENTRY_BYTES = 24;
+export const IBSL_FLAG_ASCII_ONLY = 1 << 0;
+export const IBSL_FLAG_STR_OFFS_UTF16 = 1 << 1;
+export const IBSL_FLAG_HAS_NULL_MASK = 1 << 2;
+
+const IBSL_KIND_F64 = 1;
+const IBSL_KIND_I64 = 2;
+const IBSL_KIND_U32 = 3;
+const IBSL_KIND_BOOL = 4;
+const IBSL_KIND_STR = 5;
+
+const JS_MAX_SAFE_INT_BIG = 9007199254740991n;
+const JS_MIN_SAFE_INT_BIG = -9007199254740991n;
+
+function ibslFieldMeta(kindName) {
+  switch (kindName) {
+    case 'f64':
+      return { kind: IBSL_KIND_F64, align: 8, size: 8 };
+    case 'i64':
+      return { kind: IBSL_KIND_I64, align: 8, size: 8 };
+    case 'u32':
+      return { kind: IBSL_KIND_U32, align: 4, size: 4 };
+    case 'bool':
+      return { kind: IBSL_KIND_BOOL, align: 4, size: 4 };
+    case 'str':
+      return { kind: IBSL_KIND_STR, align: 4, size: 8 };
+    default:
+      throw new TypeError(`unsupported IBSL field kind \`${kindName}\``);
+  }
+}
+
+/**
+ * Compile an IBSL v1 positional schema matching `ibex_seam::TypedSlabSchema::new`.
+ * `fields` is an array of `{ name, kind: 'f64'|'i64'|'u32'|'bool'|'str', nullable?: boolean }`.
+ */
+export function compileIbslSchema(schemaId, fields) {
+  if (!Array.isArray(fields) || fields.length > 64) {
+    throw new TypeError('IBSL schema requires an array of at most 64 fields');
+  }
+  const idBig = typeof schemaId === 'bigint' ? schemaId : BigInt(schemaId);
+  const hasNullMask = fields.some((f) => Boolean(f.nullable));
+  let cursor = hasNullMask ? 8 : 0;
+  let hasProtoField = false;
+  const compiled = new Array(fields.length);
+
+  for (let i = 0; i < fields.length; i++) {
+    const f = fields[i];
+    if (!f || typeof f.name !== 'string') {
+      throw new TypeError(`IBSL field ${i} missing string name`);
+    }
+    if (f.name === '__proto__') hasProtoField = true;
+    const meta = ibslFieldMeta(f.kind);
+    cursor = (cursor + (meta.align - 1)) & ~(meta.align - 1);
+    compiled[i] = Object.freeze({
+      name: f.name,
+      kind: meta.kind,
+      nullable: Boolean(f.nullable),
+      byteOffset: cursor,
+    });
+    cursor += meta.size;
+  }
+  const rowStride = Math.max(8, (cursor + 7) & ~7);
+  return Object.freeze({
+    schemaId: idBig,
+    fields: Object.freeze(compiled),
+    hasNullMask,
+    rowStride,
+    hasProtoField,
+  });
+}
+
+function validateIbslHeader(buffer, byteOffset, byteLength, schema) {
+  if ((byteOffset & 7) !== 0) {
+    throw new RangeError('IBSL byteOffset must be 8-byte aligned');
+  }
+  if (byteLength < IBSL_HEADER_BYTES || byteOffset < 0 || byteOffset + byteLength > buffer.byteLength) {
+    throw new RangeError('truncated IBSL header');
+  }
+  const dv = new DataView(buffer, byteOffset, IBSL_HEADER_BYTES);
+  const magic = dv.getUint32(0, true);
+  if (magic !== IBSL_MAGIC) {
+    throw new TypeError(`invalid IBSL magic 0x${magic.toString(16)}`);
+  }
+  const version = dv.getUint32(4, true);
+  if (version !== IBSL_VERSION) {
+    throw new TypeError(`unsupported IBSL version ${version}`);
+  }
+  const schemaId = dv.getBigUint64(8, true);
+  if (schemaId !== schema.schemaId) {
+    throw new TypeError(`IBSL schemaId mismatch: got ${schemaId}, expected ${schema.schemaId}`);
+  }
+  const slabId = dv.getBigUint64(16, true);
+  const rowCount = dv.getUint32(24, true);
+  const rowStride = dv.getUint32(28, true);
+  const flags = dv.getUint32(32, true);
+  const dirOffset = dv.getUint32(36, true);
+  const rowsOffset = dv.getUint32(40, true);
+  const poolOffset = dv.getUint32(44, true);
+  const poolLen = dv.getUint32(48, true);
+  const poolUtf16Len = dv.getUint32(52, true);
+  const totalBytesBig = dv.getBigUint64(56, true);
+
+  if ((flags & ~(IBSL_FLAG_ASCII_ONLY | IBSL_FLAG_STR_OFFS_UTF16 | IBSL_FLAG_HAS_NULL_MASK)) !== 0) {
+    throw new TypeError(`unsupported IBSL flags 0x${flags.toString(16)}`);
+  }
+  const hasNullFlag = (flags & IBSL_FLAG_HAS_NULL_MASK) !== 0;
+  if (hasNullFlag !== schema.hasNullMask) {
+    throw new TypeError('IBSL null-mask flag does not match schema');
+  }
+  if (rowStride !== schema.rowStride || (rowStride & 7) !== 0) {
+    throw new TypeError(`IBSL row stride mismatch: got ${rowStride}, expected ${schema.rowStride}`);
+  }
+  const totalBytes = Number(totalBytesBig);
+  if (totalBytes !== byteLength) {
+    throw new RangeError(`IBSL length mismatch: header declares ${totalBytes}, buffer has ${byteLength}`);
+  }
+  const dirEnd = dirOffset + rowCount * IBSL_DIR_ENTRY_BYTES;
+  const rowsEnd = rowsOffset + rowCount * rowStride;
+  const poolEnd = poolOffset + poolLen;
+  if (
+    dirOffset < IBSL_HEADER_BYTES ||
+    (dirOffset & 7) !== 0 ||
+    (rowsOffset & 7) !== 0 ||
+    (poolOffset & 7) !== 0 ||
+    dirEnd > rowsOffset ||
+    rowsEnd > poolOffset ||
+    poolEnd > totalBytes
+  ) {
+    throw new RangeError('IBSL section bounds invalid or overlapping');
+  }
+  return {
+    slabId,
+    rowCount,
+    rowStride,
+    flags,
+    asciiOnly: (flags & IBSL_FLAG_ASCII_ONLY) !== 0,
+    utf16Offsets: (flags & IBSL_FLAG_STR_OFFS_UTF16) !== 0,
+    dirOffset,
+    rowsOffset,
+    poolOffset,
+    poolLen,
+    poolUtf16Len,
+    totalBytes,
+  };
+}
+
+/**
+ * Zero-materialization view over an IBSL v1 slab (`ibex_seam::TypedSlab` wire format).
+ */
+export class IbslSlabView {
+  constructor(buffer, schema, byteOffset = 0, byteLength = buffer.byteLength - byteOffset) {
+    const meta = validateIbslHeader(buffer, byteOffset, byteLength, schema);
+    this.buffer = buffer;
+    this.schema = schema;
+    this.byteOffset = byteOffset;
+    this.slabId = meta.slabId;
+    this.rowCount = meta.rowCount;
+    this.rowStride = meta.rowStride;
+    this.flags = meta.flags;
+    this.asciiOnly = meta.asciiOnly;
+    this.utf16Offsets = meta.utf16Offsets;
+    this.dirOffset = meta.dirOffset;
+    this.rowsOffset = meta.rowsOffset;
+    this.poolOffset = meta.poolOffset;
+    this.poolLen = meta.poolLen;
+    this.poolUtf16Len = meta.poolUtf16Len;
+    this._dv = new DataView(buffer, byteOffset, meta.totalBytes);
+    this._poolBytes = null;
+    this._decodedPool = null;
+  }
+
+  get length() {
+    return this.rowCount;
+  }
+
+  _checkRow(row) {
+    if (row < 0 || row >= this.rowCount) {
+      throw new RangeError(`row index ${row} out of bounds (len ${this.rowCount})`);
+    }
+  }
+
+  _ensurePool() {
+    if (this._decodedPool === null) {
+      const poolView = new Uint8Array(this.buffer, this.byteOffset + this.poolOffset, this.poolLen);
+      const src = isSharedBuffer(this.buffer) ? poolView.slice() : poolView;
+      if (this.asciiOnly) {
+        for (let i = 0; i < src.length; i++) {
+          if (src[i] >= 0x80) {
+            throw new TypeError('IBSL ASCII_ONLY pool contains non-ASCII byte');
+          }
+        }
+      }
+      const decoded = fatalDecoder.decode(src);
+      if (this.utf16Offsets && decoded.length !== this.poolUtf16Len) {
+        throw new RangeError('IBSL UTF-16 pool length does not match header');
+      }
+      this._poolBytes = src;
+      this._decodedPool = decoded;
+    }
+  }
+
+  rowMeta(row) {
+    this._checkRow(row);
+    const off = this.dirOffset + row * IBSL_DIR_ENTRY_BYTES;
+    return {
+      keyHash: this._dv.getBigUint64(off, true),
+      rowRev: this._dv.getBigUint64(off + 8, true),
+      flags: this._dv.getUint32(off + 16, true),
+    };
+  }
+
+  isNull(row, fieldIdx) {
+    this._checkRow(row);
+    if (!this.schema.hasNullMask) return false;
+    const mask = this._dv.getBigUint64(this.rowsOffset + row * this.rowStride, true);
+    return (mask & (1n << BigInt(fieldIdx))) !== 0n;
+  }
+
+  getField(row, fieldIdx) {
+    this._checkRow(row);
+    const f = this.schema.fields[fieldIdx];
+    if (!f) {
+      throw new RangeError(`field index ${fieldIdx} out of bounds`);
+    }
+    if (this.isNull(row, fieldIdx)) return null;
+    const off = this.rowsOffset + row * this.rowStride + f.byteOffset;
+    switch (f.kind) {
+      case IBSL_KIND_F64: {
+        const n = this._dv.getFloat64(off, true);
+        if (!Number.isFinite(n)) {
+          throw new TypeError(`row ${row} field \`${f.name}\`: non-finite f64`);
+        }
+        return n;
+      }
+      case IBSL_KIND_I64: {
+        const v = this._dv.getBigInt64(off, true);
+        if (v < JS_MIN_SAFE_INT_BIG || v > JS_MAX_SAFE_INT_BIG) {
+          throw new RangeError(`row ${row} field \`${f.name}\`: i64 outside JS safe integer range`);
+        }
+        return Number(v);
+      }
+      case IBSL_KIND_U32:
+        return this._dv.getUint32(off, true);
+      case IBSL_KIND_BOOL: {
+        const b = this._dv.getUint32(off, true);
+        if (b !== 0 && b !== 1) {
+          throw new TypeError(`row ${row} field \`${f.name}\`: invalid bool tag ${b}`);
+        }
+        return b === 1;
+      }
+      case IBSL_KIND_STR: {
+        this._ensurePool();
+        const sOff = this._dv.getUint32(off, true);
+        const sLen = this._dv.getUint32(off + 4, true);
+        const sEnd = sOff + sLen;
+        if (this.utf16Offsets || this.asciiOnly) {
+          if (sEnd > this._decodedPool.length) {
+            throw new RangeError(`row ${row} field \`${f.name}\`: UTF-16 string slice out of bounds`);
+          }
+          if (sLen > 0) {
+            const first = this._decodedPool.charCodeAt(sOff);
+            const last = this._decodedPool.charCodeAt(sEnd - 1);
+            if ((first >= 0xdc00 && first <= 0xdfff) || (last >= 0xd800 && last <= 0xdbff)) {
+              throw new TypeError(`row ${row} field \`${f.name}\`: UTF-16 slice splits surrogate pair`);
+            }
+          }
+          return this._decodedPool.slice(sOff, sEnd);
+        }
+        if (sEnd > this._poolBytes.length) {
+          throw new RangeError(`row ${row} field \`${f.name}\`: UTF-8 string slice out of bounds`);
+        }
+        return fatalDecoder.decode(this._poolBytes.subarray(sOff, sEnd));
+      }
+    }
+  }
+
+  rowObject(row) {
+    this._checkRow(row);
+    const fields = this.schema.fields;
+    const obj = {};
+    for (let i = 0; i < fields.length; i++) {
+      const val = this.getField(row, i);
+      if (this.schema.hasProtoField && fields[i].name === '__proto__') {
+        Object.defineProperty(obj, '__proto__', { value: val, enumerable: true, writable: true, configurable: true });
+      } else {
+        obj[fields[i].name] = val;
+      }
+    }
+    return obj;
+  }
+}
+
+export function decodeIbslObjects(buffer, schema, byteOffset = 0, byteLength = buffer.byteLength - byteOffset) {
+  const view = new IbslSlabView(buffer, schema, byteOffset, byteLength);
+  view._ensurePool();
+  const out = new Array(view.rowCount);
+  for (let r = 0; r < view.rowCount; r++) {
+    out[r] = view.rowObject(r);
+  }
+  return out;
+}

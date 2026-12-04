@@ -1,10 +1,14 @@
 import { describe, expect, test } from 'bun:test';
 import {
   FLAG_STR_OFFS_UTF16,
+  IBSL_MAGIC,
+  IbslSlabView,
   SLAB_HEADER_BYTES,
   SLAB_MAGIC,
   TypedSlabView,
+  compileIbslSchema,
   compileSlabLayout,
+  decodeIbslObjects,
   decodeSlabObjects,
   encodeSlabObjects,
 } from './typed-slab.js';
@@ -224,6 +228,85 @@ describe('TypedSlab v1 (LLP 1208 D6)', () => {
     const row2TextLenOff = SLAB_HEADER_BYTES + 2 * layout.rowStride + 36;
     new DataView(badSurrogate.buffer).setUint32(row2TextLenOff, 1, true);
     expect(() => decodeSlabObjects(badSurrogate.buffer, layout)).toThrow(TypeError);
+  });
+
+  test('decodes IBSL v1 golden wire vectors (UTF-8 and UTF-16 modes) bit-for-bit', () => {
+    const schema = compileIbslSchema(0xe0c00001n, [
+      { name: 'id', kind: 'str' },
+      { name: 'body', kind: 'str' },
+      { name: 'timestamp', kind: 'i64' },
+      { name: 'score', kind: 'f64' },
+      { name: 'reactions', kind: 'u32' },
+      { name: 'edited', kind: 'bool' },
+      { name: 'replyTo', kind: 'str', nullable: true },
+    ]);
+    expect(schema.rowStride).toBe(56);
+    expect(schema.hasNullMask).toBe(true);
+
+    // Pinned 272-byte IBSL v1 wire vectors matching ibex-seam::TypedSlabBuilder.
+    const ibslUtf8Hex =
+      '4942534c010000000100c0e0000000002a000000000000000200000038000000' +
+      '040000004000000070000000e00000002c000000000000001001000000000000' +
+      'e9030000000000000a000000000000000000000000000000ea03000000000000' +
+      '0b00000000000000030000000000000040000000000000000000000002000000' +
+      '020000001b000000006cf78e930100000000000000e058400400000001000000' +
+      '000000000000000000000000000000001d000000020000001f0000000b000000' +
+      'd6ffffffffffffff000000000000f43f00000000000000002a00000002000000' +
+      '6d3148656c6c6f20f09f9a8020636166c3a920e697a5e69cace8aa9e216d3270' +
+      '6c61696e2061736369696d3100000000';
+    const ibslUtf16Hex =
+      '4942534c010000000100c0e0000000002a000000000000000200000038000000' +
+      '060000004000000070000000e00000002c000000230000001001000000000000' +
+      'e9030000000000000a000000000000000000000000000000ea03000000000000' +
+      '0b00000000000000030000000000000040000000000000000000000002000000' +
+      '0200000012000000006cf78e930100000000000000e058400400000001000000' +
+      '000000000000000000000000000000001400000002000000160000000b000000' +
+      'd6ffffffffffffff000000000000f43f00000000000000002100000002000000' +
+      '6d3148656c6c6f20f09f9a8020636166c3a920e697a5e69cace8aa9e216d3270' +
+      '6c61696e2061736369696d3100000000';
+
+    const expectedRows = [
+      {
+        id: 'm1',
+        body: 'Hello 🚀 café 日本語!',
+        timestamp: 1733270400000,
+        score: 99.5,
+        reactions: 4,
+        edited: true,
+        replyTo: null,
+      },
+      {
+        id: 'm2',
+        body: 'plain ascii',
+        timestamp: -42,
+        score: 1.25,
+        reactions: 0,
+        edited: false,
+        replyTo: 'm1',
+      },
+    ];
+
+    const utf8Buf = Uint8Array.from(Buffer.from(ibslUtf8Hex, 'hex')).buffer;
+    const utf16Buf = Uint8Array.from(Buffer.from(ibslUtf16Hex, 'hex')).buffer;
+    expect(new DataView(utf8Buf).getUint32(0, true)).toBe(IBSL_MAGIC);
+
+    const view = new IbslSlabView(utf16Buf, schema);
+    expect(view.slabId).toBe(42n);
+    expect(view.rowMeta(0)).toEqual({ keyHash: 1001n, rowRev: 10n, flags: 0 });
+    expect(view.rowMeta(1)).toEqual({ keyHash: 1002n, rowRev: 11n, flags: 3 });
+    expect(decodeIbslObjects(utf8Buf, schema)).toEqual(expectedRows);
+    expect(decodeIbslObjects(utf16Buf, schema)).toEqual(expectedRows);
+
+    // Seeded IBSL fault: bad schemaId & surrogate pair split
+    const badSchema = new Uint8Array(utf16Buf).slice();
+    badSchema[8] ^= 1;
+    expect(() => decodeIbslObjects(badSchema.buffer, schema)).toThrow(TypeError);
+
+    const badSurrogate = new Uint8Array(utf16Buf).slice();
+    // Row 0 body field starts at rowsOffset(112) + fieldOffset(16) = 128; len is at 132.
+    // "Hello 🚀" starts at cu 2; len 7 ends right inside the 🚀 surrogate pair!
+    new DataView(badSurrogate.buffer).setUint32(132, 7, true);
+    expect(() => decodeIbslObjects(badSurrogate.buffer, schema)).toThrow(TypeError);
   });
 });
 
