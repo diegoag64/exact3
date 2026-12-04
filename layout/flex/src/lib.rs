@@ -22,7 +22,7 @@ enum State {
 pub struct FlexFrame {
     state: State,
     enable_fast: bool,
-    resume: Option<resume::Resume>,
+    resume: Option<Box<dyn resume::Resuming>>,
 }
 
 impl FlexFrame {
@@ -45,9 +45,10 @@ impl SolverFrame for FlexFrame {
         let State::Initial(QuestionKind::Layout(space)) = &self.state else {
             return false;
         };
-        self.resume = saved
+        let resumed = saved
             .placements()
             .and_then(|ctx| resume::Resume::new(ctx, space));
+        self.resume = resumed.map(|resume| Box::new(resume) as _);
         self.resume.is_some()
     }
     fn step(&mut self, ctx: &mut StepContext<'_>, budget: &mut Budget) -> FrameStep {
@@ -128,6 +129,20 @@ pub fn flex_factory(
     kind: &QuestionKind,
 ) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
     Ok(Box::new(FlexFrame::new(kind, true)))
+}
+
+/// A frame that neither keeps a layout nor resumes one, and links nothing that does.
+struct Whole(FlexFrame);
+impl SolverFrame for Whole {
+    fn step(&mut self, ctx: &mut StepContext<'_>, budget: &mut Budget) -> FrameStep {
+        self.0.step(ctx, budget)
+    }
+}
+
+/// `flex_factory` for trees no flex container of which is a column, so that none is laid
+/// out again from a layout it kept. In any tree it lays out what `flex_factory` does.
+pub fn row_factory(_: NodeKey, kind: &QuestionKind) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
+    Ok(Box::new(Whole(FlexFrame::new(kind, true))))
 }
 
 /// Reference path for development comparisons. Uses the same registry boundary.

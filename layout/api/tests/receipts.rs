@@ -114,8 +114,10 @@ fn receipt_chunks_skip_unchanged_entries_and_slice_long_lists() {
     });
     let mut moved = *children.get(4000).unwrap();
     moved.offset = point(-40);
+    let mut list = children.clone();
+    list.replace(&a, 4000, moved);
     let changed = a.insert(Fragment {
-        children: children.replace(4000, moved),
+        children: list,
         ..Default::default()
     });
     let (small, cost) = diff(&a, Some(root), changed);

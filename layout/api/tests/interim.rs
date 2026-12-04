@@ -73,8 +73,10 @@ fn interim_answers_only_a_root_and_recomposes_the_publication() {
     assert!(expected(done.root));
     let mut moved = *root.children.get(0).unwrap();
     moved.offset.x = moved.offset.x + LayoutUnit::from_raw(1);
+    let mut children = root.children.clone();
+    children.replace(&arena, 0, moved);
     let seeded = arena.insert(Fragment {
-        children: root.children.replace(0, moved),
+        children,
         ..root.as_ref().clone()
     });
     assert!(!expected(seeded));

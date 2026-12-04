@@ -242,7 +242,7 @@ pub struct BlockFrame {
     exclusion_visits: u32,
     #[cfg(debug_assertions)]
     exclusion_reported: u32,
-    children: Vec<PlacedChild>,
+    children: ChildList,
     pending_oof: VecDeque<OutOfFlow>,
     exported: Vec<OutOfFlow>,
     position: Option<PositionedBox>,
@@ -344,7 +344,7 @@ impl BlockFrame {
             exclusion_visits: 0,
             #[cfg(debug_assertions)]
             exclusion_reported: 0,
-            children: vec![],
+            children: ChildList::default(),
             pending_oof: VecDeque::new(),
             exported: vec![],
             position: None,
@@ -584,10 +584,11 @@ impl BlockFrame {
     }
     fn place(&mut self, ctx: &StepContext<'_>, id: FragmentId, offset: LayoutPoint) {
         let f = ctx.arena.get(id);
-        self.children.push(PlacedChild {
+        let placed = PlacedChild {
             fragment: id,
             offset,
-        });
+        };
+        self.children.extend([(ctx.arena, placed)]);
         let style = ctx.tree.style(f.node);
         let r = f.overflow_for_parent(style);
         if let Some(scroll) = &mut self.scroll_content {
@@ -1003,7 +1004,7 @@ impl BlockFrame {
             key: ctx.key.unwrap(),
             size,
             lines,
-            children: std::mem::take(&mut self.children).into(),
+            children: std::mem::take(&mut self.children),
             padding: self.metrics.padding,
             border: Some(style)
                 .filter(|s| s.display != Display::None)

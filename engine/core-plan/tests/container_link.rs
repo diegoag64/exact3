@@ -70,7 +70,7 @@ fn a_container_calls_its_selected_solver_and_propagates_a_refusal() {
     let mut links = exact_core_link::DYNAMIC;
     assert!(exact_core_link::emit(&plan)
         .unwrap()
-        .contains("exact_core_layout::driver_flex_without_inline"));
+        .contains("exact_core_layout::driver_rows_without_inline"));
     links.layout = None;
     assert_eq!(
         links

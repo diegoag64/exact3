@@ -131,7 +131,7 @@ fn text_sets_row_height(p: &Plan, arm: exact_plan::ArmsId) -> bool {
     })
 }
 
-fn every_value(p: &Plan, b: &BindingsRow, allows: impl Fn(&Value) -> bool) -> bool {
+pub(crate) fn every_value(p: &Plan, b: &BindingsRow, allows: impl Fn(&Value) -> bool) -> bool {
     match crate::literal_value(p, b) {
         Some(v) => allows(&v),
         None => crate::code::closed_values(p, b, |v| allows(&v).then_some(())).is_some(),

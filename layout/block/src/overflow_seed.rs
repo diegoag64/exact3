@@ -14,12 +14,12 @@ impl SolverFrame for Duplicate {
     fn step(&mut self, ctx: &mut StepContext<'_>, budget: &mut Budget) -> FrameStep {
         let step = self.frame.step(ctx, budget);
         // Publication takes the children; nothing is left to fold then.
-        let placed = self.frame.children.get(self.folded..).map(<[_]>::to_vec);
-        for child in placed.unwrap_or_default() {
+        for at in self.folded..self.frame.children.len() {
+            let child = *self.frame.children.get(at).unwrap();
             let r = ctx.arena.get(child.fragment).overflow;
             self.frame.include_overflow(r, child.offset);
         }
-        self.folded = self.frame.children.len();
+        self.folded = self.folded.max(self.frame.children.len());
         budget.layout_work.scroll_rectangles +=
             std::mem::take(&mut self.frame.unused_overflow_folds);
         step

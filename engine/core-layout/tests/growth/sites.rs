@@ -210,12 +210,13 @@ fn a_closing_bracket_finds_its_open_bracket_without_a_search_at_1_048_576_charac
 /// hashes 256 parts of what was written and publication 256 a charge, so every call
 /// of each layout is under the bound, and each is accepted with the output another
 /// schedule of polls gives. The moved word is read at the envelope's edge. The other
-/// two are read under it, where the rest of their layouts holds: past 6,530 atomic
-/// boxes a block's publication of its inline boxes is a site of the property
-/// (`layout/api/src/fragment.rs:396`), and a line of directional marks crosses near
-/// 70,000 of them where its paragraph's list of items doubles
-/// (`text/engine/src/items.rs:268`). Seeded by
-/// `seeds/lines-hashed-whole.patch`, a call that hashes every part it finds.
+/// two are read under it, where the rest of their layouts holds: a line of directional
+/// marks crosses near 70,000 of them, where its paragraph's list of items doubles
+/// (`text/engine/src/items.rs:268`), and one of atomic boxes at its 7,169th, where the
+/// block's table of their fragments doubles (`layout/block/src/inline.rs:309`): 721,309
+/// instructions at 4,096 boxes and 2,840,047 at 16,384, and 273,275 and 285,361 where
+/// that table has its room before. Seeded by `seeds/lines-hashed-whole.patch`, a call
+/// that hashes every part it finds.
 #[test]
 #[ignore = "release arm64 macOS instruction readings; run alone"]
 fn a_block_hashes_its_lines_a_bounded_part_a_call() {
@@ -361,4 +362,166 @@ fn a_paragraph_cancelled_with_its_brackets_open_is_released_under_the_bound() {
     });
     let (_, empty) = dearest("cancelled before the pass", size, "characters", &before);
     assert!(full > 4 * empty && full <= BOUND, "{full} over {empty}");
+}
+
+/// The dearest poll of a revalidation that stepped no frame: among them the polls in
+/// which a frame waits for what its box saved.
+fn dearest_wait(what: &str, size: usize, unit: &str, calls: &[Judged]) -> u64 {
+    let waits = calls
+        .iter()
+        .filter(|call| call.0 == Call::RevalidatePoll && call.2 == "no frame");
+    let waits: Vec<Judged> = waits.copied().collect();
+    dearest(what, size, unit, &waits).1
+}
+
+/// Both of a kept layout read a part a poll, in the script just made: a poll its frame waits
+/// in, and the frame laid out from what it read, in turns that were laid out. A frame that
+/// took what it read and laid the column out whole would have asked a question a row.
+fn resumes(what: &str, kept: &scripts::Kept) {
+    assert!(!kept.refused, "{what}: a turn was refused");
+    let waited = kept.waits > 0 && kept.resumed > 0;
+    assert!(
+        waited,
+        "{what}: {} waits, {} resumed",
+        kept.waits, kept.resumed
+    );
+    println!("SITE {what}: {} questions", kept.questions);
+    assert!(kept.questions < 8, "{what}: {} questions", kept.questions);
+}
+
+/// `layout/api/src/incremental/children.rs`, retained sibling overlays: a column laid
+/// out again from the layout it kept read every row that had held since, its
+/// bookmark's overlays, in the call that asked it: 1,002,649 instructions at 3,404
+/// overlays, 4,739,476 at 16,384 and 18,917,130 at the envelope's 65,536. They are read
+/// a part a charge while the column's frame waits, so no poll of the wait grows with
+/// them at 16,384 overlays or at 65,536: in the turn that adds a row, which reads every
+/// overlay, and in the one that restyles the middle row, which reads those on both sides
+/// of it. Seeded by `seeds/overlays-read-whole.patch`.
+#[test]
+#[ignore = "release arm64 macOS instruction readings; run alone"]
+fn a_column_reads_the_rows_that_held_a_bounded_part_a_poll_at_65_536_overlays() {
+    let (axis, cap) = edge("sibling-overlays");
+    for size in [cap / 4, cap] {
+        for kind in [scripts::Kind::InsertShared, scripts::Kind::SetStyle] {
+            let mut read = vec![];
+            let calls = thrice(|t| read.push(scripts::resumed((axis.build)(size), kind, t)));
+            let most = dearest_wait(&format!("{kind:?}"), size, axis.unit, &calls);
+            assert!(most <= BOUND, "{size} {}: {most}", axis.unit);
+            for kept in &read {
+                resumes(&format!("{kind:?} at {size} {}", axis.unit), kept);
+            }
+            under(&format!("{kind:?}"), size, axis, &calls);
+        }
+    }
+}
+
+/// The dearest call of a script, which is to be under the bound.
+fn under(what: &str, size: usize, axis: &Axis, calls: &[Judged]) {
+    let (call, most) = dearest(what, size, axis.unit, calls);
+    assert!(
+        most <= BOUND,
+        "{what} at {size} {}: {most} in {}",
+        axis.unit,
+        call.name()
+    );
+}
+
+/// One layout of a world, every call of it under the bound, accepted with the output
+/// another schedule of polls gives.
+fn published(axis: &Axis, size: usize) {
+    let mut first: Option<CanonicalTree> = None;
+    let calls = thrice(|t| {
+        let tree = scripts::once((axis.build)(size), 1, t).expect("the layout is accepted");
+        first.get_or_insert(tree);
+    });
+    under("one layout", size, axis, &calls);
+    let other = scripts::once((axis.build)(size), 64, &mut Trace::unread());
+    assert!(other == first && other.is_some(), "{size} {}", axis.unit);
+}
+
+/// The polls of the core driver's flushes over a world, the turn that mounts its
+/// boxes among them.
+fn flushes(axis: &Axis, size: usize) -> Vec<Judged> {
+    let calls = thrice(|t| driver::driven((axis.build)(size), t));
+    let polls = calls.iter().filter(|call| call.0 == Call::CoreFlushPoll);
+    polls.copied().collect()
+}
+
+/// `layout/api/src/fragment.rs`, a block's children published: the step that ended a
+/// block's frame made its list of children and took a reference for each in one call,
+/// 386,874 instructions at 7,516 children in a job's first layout and 1,512,291 at
+/// 30,064, and three times that once a cancelled layout has left gaps in the arena's
+/// directory (1,066,992 at 8,000, 10,622,182 at 65,536). The frame writes the list its
+/// fragment will hold, a child and its reference a step, so at 16,384 children and at
+/// the envelope's 65,536 every call is under the bound: of a job that lays out, is
+/// written, cancelled and dropped, of a kept job's first layout and of the turn that
+/// adds a child; and so is every poll of the core driver's flushes over as many rows,
+/// each a boundary. Seeded by `seeds/children-held-at-the-end.patch`.
+#[test]
+#[ignore = "release arm64 macOS instruction readings; run alone"]
+fn a_block_writes_its_children_as_it_places_them_at_65_536_children() {
+    let (axis, cap) = edge("children:first");
+    for size in [cap / 4, cap] {
+        let calls = thrice(|t| scripts::plain((axis.build)(size), t));
+        under("plain", size, axis, &calls);
+        for kind in [scripts::Kind::First, scripts::Kind::Insert] {
+            let calls = thrice(|t| scripts::kept((axis.build)(size), kind, t));
+            under(&format!("{kind:?}"), size, axis, &calls);
+        }
+        published(axis, size);
+    }
+    let (rows, cap) = edge("held-boundaries");
+    for size in [cap / 4, cap] {
+        under("the driver's flushes", size, rows, &flushes(rows, size));
+    }
+}
+
+/// `layout/grid/src/lib.rs`, a grid's children published: as a block's, 361,888
+/// instructions at 7,010 children and 3,287,201 at the envelope's 65,536 in a job's
+/// first layout. The frame writes the list, and its list of the items it laid out, which
+/// doubled and moved 32,768 of them in one step at the 32,769th, takes its room once.
+/// Every call is under the bound of a job that lays out, is written, cancelled and
+/// dropped at 16,384 children, and of one layout at 16,384 and at 65,536. Seeded by
+/// `seeds/children-held-at-the-end.patch` and `seeds/grid-items-doubled.patch`.
+#[test]
+#[ignore = "release arm64 macOS instruction readings; run alone"]
+fn a_grid_writes_its_children_as_it_places_them_at_65_536_children() {
+    let (axis, cap) = edge("grid-children");
+    let calls = thrice(|t| scripts::plain((axis.build)(cap / 4), t));
+    under("plain", cap / 4, axis, &calls);
+    for size in [cap / 4, cap] {
+        published(axis, size);
+    }
+}
+
+/// `layout/flex/src/layout.rs`, a flex container's children published: as a block's,
+/// 998,948 instructions at 19,740 children and 3,286,121 at the envelope's 65,536 in a
+/// job's first layout. The frame writes the list, a column laid out from the layout it
+/// kept writes over the kept one from its first changed row, and the frame's lists of
+/// items and targets, which doubled and moved 32,768 items in one step at the 32,769th
+/// (1,584,529 instructions), take their room once. At 16,384 and at 65,536
+/// every call is under the bound: of a job that lays out, is written, cancelled and
+/// dropped, and of one layout, over children on one line, over a line each and over rows
+/// in a column; of a kept job's turns that add a row to that column and restyle its
+/// middle row; and so is every poll of the core driver's flushes over the column. Seeded
+/// by `seeds/children-held-at-the-end.patch` and `seeds/flex-items-doubled.patch`.
+#[test]
+#[ignore = "release arm64 macOS instruction readings; run alone"]
+fn a_flex_container_writes_its_children_as_it_places_them_at_65_536_children() {
+    for name in ["flex-children", "flex-lines", "sibling-overlays"] {
+        let (axis, cap) = edge(name);
+        for size in [cap / 4, cap] {
+            let calls = thrice(|t| scripts::plain((axis.build)(size), t));
+            under(&format!("plain, {name}"), size, axis, &calls);
+            published(axis, size);
+        }
+    }
+    let (rows, cap) = edge("sibling-overlays");
+    for size in [cap / 4, cap] {
+        for kind in [scripts::Kind::InsertShared, scripts::Kind::SetStyle] {
+            let calls = thrice(|t| scripts::kept((rows.build)(size), kind, t));
+            under(&format!("{kind:?}"), size, rows, &calls);
+        }
+        under("the driver's flushes", size, rows, &flushes(rows, size));
+    }
 }

@@ -87,7 +87,7 @@ impl<I: Iterator> Steps for I {
 enum Release {
     Items(Box<dyn Steps>),
     Fragment(FragmentId),
-    Children(ChildList),
+    Children(crate::child_list::Released),
     Directory(Vec<Rc<crate::child_list::Chunk>>),
     Space(SpaceId),
     Exclusions(ExclusionSpaceId),
@@ -329,7 +329,7 @@ impl Storage {
                 }
                 if !f.children.is_empty() {
                     self.pending
-                        .push_back(Release::Children(f.children.clone()))
+                        .push_back(Release::Children(f.children.released()))
                 }
             }
             Release::Children(mut children) => {
@@ -339,7 +339,7 @@ impl Storage {
                     }
                     if !children.is_empty() {
                         self.pending.push_back(Release::Children(children))
-                    } else if let Some(directory) = children.into_directory() {
+                    } else if let Some(directory) = children.take_directory() {
                         if !directory.is_empty() {
                             self.pending.push_back(Release::Directory(directory))
                         }
@@ -377,6 +377,8 @@ impl Default for FragmentArena {
 }
 impl FragmentArena {
     pub fn insert(&self, mut f: Fragment) -> FragmentId {
+        f.children.hold(self);
+        f.children.give();
         if f.scroll.is_some() {
             let clamp = |baseline: LayoutUnit| baseline.clamp(LayoutUnit::ZERO, f.size.height);
             f.baselines.first = f.baselines.first.map(clamp);
@@ -393,14 +395,6 @@ impl FragmentArena {
         }
         if let Some(t) = f.break_token {
             s.breaks.retain(t.0)
-        }
-        f.children.bind(&self.store);
-        for chunk in f.children.chunks() {
-            if chunk.retain(&self.store) {
-                for child in chunk.iter() {
-                    s.retain(child.fragment)
-                }
-            }
         }
         let id = FragmentId(s.next);
         s.next = s.next.checked_add(1).expect("fragment arena exhausted");
@@ -475,16 +469,35 @@ impl FragmentArena {
             self.queue(Box::new(list.into_iter()));
         }
     }
+    /// Owns `chunk`: one that held no references takes one for each of its children.
+    pub(crate) fn own(&self, chunk: &crate::child_list::Chunk) {
+        if chunk.retain(&self.store) {
+            let mut s = self.store.borrow_mut();
+            for child in chunk.iter() {
+                s.retain(child.fragment)
+            }
+        }
+    }
+    /// Owns `chunk` no longer.
+    pub(crate) fn disown(&self, chunk: Rc<crate::child_list::Chunk>) {
+        if chunk.release() {
+            self.later(Release::Chunk(chunk, 0))
+        }
+    }
+    /// Releases a list that owns its chunks, a chunk a step.
+    pub(crate) fn retire_children(&self, list: crate::child_list::Released) {
+        self.later(Release::Children(list))
+    }
     pub(crate) fn retire_steps(&self, steps: impl Steps + 'static) {
         self.queue(Box::new(steps));
     }
+    fn queue(&self, steps: Box<dyn Steps>) {
+        self.later(Release::Items(steps))
+    }
     /// One body for every list: a caller holds only the call.
     #[inline(never)]
-    fn queue(&self, steps: Box<dyn Steps>) {
-        self.store
-            .borrow_mut()
-            .pending
-            .push_back(Release::Items(steps));
+    fn later(&self, work: Release) {
+        self.store.borrow_mut().pending.push_back(work);
     }
     /// Public for tests.
     pub fn release_queue(&self) -> ReleaseQueue {

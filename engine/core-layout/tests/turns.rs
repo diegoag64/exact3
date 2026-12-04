@@ -3,7 +3,8 @@
 //! - Every shape of turn the driver makes ends alike, polled a unit a call or run to
 //!   its end (`shapes.rs`, at the job and at the driver).
 //! - A job or a driver dropped where an operation returns unfinished leaks nothing, and
-//!   its release owner frees it a bounded part a step (`drops.rs`).
+//!   its release owner frees it a bounded part a step (`drops.rs`; `lists.rs` for a list
+//!   of children and a column that reads the rows that held).
 //! - A call out of the driver's order is refused by name in a development build.
 //! - Every public call has a place in this test (`census.rs`).
 mod heap {
@@ -49,6 +50,8 @@ mod heap {
 mod census;
 #[path = "turns/drops.rs"]
 mod drops;
+#[path = "turns/lists.rs"]
+mod lists;
 #[path = "turns/page.rs"]
 mod page;
 #[path = "turns/shapes.rs"]

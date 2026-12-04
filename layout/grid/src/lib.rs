@@ -103,7 +103,7 @@ pub struct GridFrame {
     index: usize,
     refs: ChildFragments,
     laid_out: Vec<LaidOutItem>,
-    children: Vec<PlacedChild>,
+    children: ChildList,
     out_of_flow: Vec<OutOfFlow>,
     positioned: VecDeque<OutOfFlow>,
     baselines: GridBaselines,
@@ -144,7 +144,7 @@ impl GridFrame {
             index: 0,
             refs: ChildFragments::default(),
             laid_out: Vec::new(),
-            children: Vec::new(),
+            children: ChildList::default(),
             out_of_flow: Vec::new(),
             positioned: VecDeque::new(),
             baselines: GridBaselines::default(),
@@ -645,6 +645,11 @@ impl GridFrame {
         }
         ctx.arena.retain(id);
         self.refs.retained.push(id);
+        // The list takes its room once: one that doubled would move half the items in a
+        // step.
+        if self.laid_out.capacity() == 0 {
+            self.laid_out = Vec::with_capacity(self.placement.as_ref().unwrap().items.len());
+        }
         self.laid_out.push(LaidOutItem { id, geometry });
     }
 
@@ -759,10 +764,11 @@ impl GridFrame {
                 Self::scroll_axes(style),
             );
         }
-        self.children.push(PlacedChild {
+        let placed = PlacedChild {
             offset,
             fragment: id,
-        });
+        };
+        self.children.extend([(ctx.arena, placed)]);
         if !f.out_of_flow.is_empty() {
             self.phase = Phase::Forward(0, in_flow);
         }
@@ -897,7 +903,7 @@ impl GridFrame {
             node: ctx.node,
             key: ctx.key.expect("grid layout has a space key"),
             size,
-            children: std::mem::take(&mut self.children).into(),
+            children: std::mem::take(&mut self.children),
             out_of_flow: std::mem::take(&mut self.out_of_flow).into_boxed_slice(),
             baselines: Baselines {
                 first: self.baselines.first.map(|(_, value)| value),
@@ -1084,7 +1090,7 @@ impl GridFrame {
                     }
                 }
                 Phase::Forward(index, in_flow) => {
-                    let child = self.children.last().unwrap();
+                    let child = self.children.get(self.children.len() - 1).unwrap();
                     let fragment = ctx.arena.get(child.fragment);
                     let entry =
                         fragment.out_of_flow[index].forwarded(child.offset, &fragment, ctx.tree);

@@ -350,6 +350,9 @@ pub(crate) struct Work {
     pub(crate) root: Option<FragmentId>,
     pub(crate) preserve_layout_root: bool,
     pub(crate) record_observations: bool,
+    /// What the box of the frame on top saved, while it is read: that frame waits. Only
+    /// a solver that resumes knows its type.
+    pub(crate) resuming: std::cell::Cell<Option<Box<dyn std::any::Any>>>,
     pub(crate) next_run: u32,
     pub(crate) posting: Option<Box<dyn shaping::ShapePost>>,
     pub(crate) requested: usize,
@@ -678,34 +681,19 @@ impl<T: LayoutTree> LayoutJob<T> {
         }
         let frame = self.registry.frame(&self.tree, &q);
         match frame {
-            Ok(mut solver) => {
+            Ok(solver) => {
                 self.state.caches.cache_for(&self.state.arena, q.node);
-                let run_serial = if work.record_observations
-                    && matches!(input, CacheInput::Box(CacheKind::Layout, _, _))
-                {
-                    let CacheInput::Box(_, space, _) = input else {
-                        unreachable!()
-                    };
-                    self.resume_children(&mut *solver, q.node, space)
-                        .unwrap_or_else(|| {
-                            self.state.pass_serial = self.state.pass_serial.wrapping_add(1).max(1);
-                            self.state.pass_serial
-                        })
-                } else {
-                    0
-                };
-                self.state.bookmarks.remove(&self.state.arena, &q.node);
-                self.state.txn.isolated.remove(&q.node);
                 work.stack.push(ActiveFrame {
                     solver_id: q.solver,
                     node: q.node,
                     caller,
-                    run_serial,
+                    run_serial: 0,
                     input,
                     solver,
                     shaping: Vec::new(),
                     provisional: None,
                 });
+                self.state.enter(&self.tree, work);
                 Ok(())
             }
             Err(e) => {
@@ -718,7 +706,7 @@ impl<T: LayoutTree> LayoutJob<T> {
     }
     /// Public for tests and the corpus: no product lays out outside a turn.
     pub fn cancel(&mut self) {
-        if let Some(work) = self.state.current.take() {
+        if let Some(work) = self.state.abandoned() {
             self.state.retire(work);
             self.state.cancellations = self.state.cancellations.saturating_add(1)
         }
@@ -1008,6 +996,10 @@ impl JobState {
     #[inline(always)]
     pub(crate) fn step_frame(&mut self, tree: &dyn LayoutTree, budget: &mut Budget) -> FrameStep {
         let w = self.current.as_mut().unwrap();
+        debug_assert!(
+            w.resuming.get_mut().is_none(),
+            "a frame stepped before what its box saved is read"
+        );
         let frame = w.stack.last_mut().unwrap();
         let key = match frame.input {
             CacheInput::Box(_, s, e) => Some((s, e)),

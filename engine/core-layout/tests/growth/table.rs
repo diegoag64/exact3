@@ -140,7 +140,7 @@ impl Cell {
 /// lines: a site is where a reading of the code puts the loop that the call, the world
 /// and the frame stepped point at.
 const SITES: &str = "\
-step with a large budget | * | layout/api/src/job.rs:835
+step with a large budget | * | layout/api/src/job.rs:823
 commit_txn with a large budget | * | layout/api/src/incremental/rollback.rs:14
 rollback_txn with a large budget | * | layout/api/src/incremental/rollback.rs:80
 LayoutReleases::step with a large budget | * | layout/api/src/retirement.rs:72
@@ -150,9 +150,9 @@ paint_order | * | layout/api/src/paint.rs:51
 sticky_constraints | * | layout/api/src/sticky.rs:101
 state_text | * | layout/api/src/incremental/state.rs:19
 intern_calc | calc | layout/api/src/incremental.rs:450
-write | queued | layout/api/src/job.rs:742
-write | column-c | layout/api/src/fragment.rs:647
-start | column-c | layout/api/src/fragment.rs:647
+write | queued | layout/api/src/job.rs:730
+write | column-c | layout/api/src/fragment.rs:660
+start | column-c | layout/api/src/fragment.rs:660
 write | depth refusal:u | layout/api/src/style.rs:822
 start | refusal | layout/api/src/style.rs:1091
 LayoutCheckpoints::poll | refusal | layout/api/src/style.rs:1091
@@ -179,7 +179,6 @@ txn_set_leaf | * | layout/api/src/style/undo.rs:12
 txn_insert | inserted | layout/api/src/style.rs:914
 txn_insert_shared | inserted | layout/api/src/style.rs:914
 drop of a revalidation | held | layout/api/src/incremental/revalidate.rs:36
-LayoutCheckpoints::poll | sibling | layout/api/src/incremental/children.rs:224
 LayoutCheckpoints::poll | roots | layout/api/src/incremental/revalidate.rs:106
 LayoutCheckpoints::poll | sparse | layout/api/src/pages.rs:219
 step | chars:directional | text/engine/src/items.rs:268
@@ -187,23 +186,19 @@ LayoutCheckpoints::poll | chars:directional | text/engine/src/items.rs:268
 step | column-p | layout/columns/src/lib.rs:1061
 LayoutCheckpoints::poll | column-p | layout/columns/src/lib.rs:1061
 drain_releases | column-p | layout/columns/src/lib.rs:1154
-step | column-c | layout/api/src/fragment.rs:619
+step | column-c | layout/api/src/fragment.rs:632
 LayoutReleases::step | column | layout/api/src/retirement.rs:85
 step | chars:collapsed | text/engine/src/whitespace.rs:144
 LayoutCheckpoints::poll | chars:collapsed | text/engine/src/whitespace.rs:144
 step | chars:only | layout/api/src/style.rs:718
 LayoutCheckpoints::poll | chars:only | layout/api/src/style.rs:718
 step after a failed reply | * | layout/block/src/shaper.rs:292
-drain_releases | chars shaping fonts | layout/api/src/job.rs:397
-step | chars:long chars:closing shaping | layout/api/src/job.rs:397
-LayoutReleases::step | fonts | layout/api/src/job.rs:397
+drain_releases | chars shaping fonts | layout/api/src/job.rs:400
+step | chars:long chars:closing shaping | layout/api/src/job.rs:400
+LayoutReleases::step | fonts | layout/api/src/job.rs:400
 step | fallback | layout/block/src/shaper.rs:313
 LayoutCheckpoints::poll | fallback | layout/block/src/shaper.rs:313
 step | floats | layout/block/src/lib.rs:578
-step | flex sibling | layout/flex/src/layout.rs:1108
-step | grid-c | layout/grid/src/lib.rs:900
-step | children held inserted fonts sparse | layout/api/src/fragment.rs:397
-LayoutCheckpoints::poll | children inserted | layout/api/src/fragment.rs:397
 core driver: unmount | children:of | engine/core-layout/src/unmount.rs:42
 core driver: unmount | depth | layout/api/src/incremental.rs:929
 core driver: unmount | * | layout/api/src/style/order.rs:10
@@ -213,11 +208,8 @@ core driver: set_text | chars lines | engine/core-layout/src/lib.rs:1032
 core driver: set_kind | * | engine/core-layout/src/lib.rs:1057
 core driver: mount | chars lines | engine/core-layout/src/lib.rs:844
 core driver: drop of a flush | held | engine/core-layout/src/lib.rs:1188
-core driver: poll of a flush | sibling | layout/api/src/incremental/children.rs:224
-core driver: poll of a flush | children held sparse | layout/api/src/fragment.rs:397
-core driver: poll of a flush | flex | layout/flex/src/layout.rs:1108
 core driver: poll of a flush | chars lines shaping | engine/core/src/layout_seam.rs:206
-core driver: mount | depth | layout/api/src/incremental/children.rs:368
+core driver: mount | depth | layout/api/src/incremental/children.rs:448
 core driver: mount | * | engine/core-layout/src/lib.rs:906
 ";
 
@@ -608,10 +600,8 @@ fn every_site_names_a_call() {
         "layout/api/src/style/order.rs:10"
     );
     assert_eq!(site(Call::Cancel, "depth"), "-");
-    // A block publishes its inline boxes as it does its children, and a world is
-    // named by its whole prefix: the paragraph of one script is not the one of only
-    // white space.
-    assert_eq!(site(Call::Step, "fonts"), "layout/api/src/fragment.rs:397");
+    // A world is named by its whole prefix: the paragraph of one script is not the one
+    // of only white space.
     let blank = "layout/api/src/style.rs:718";
     assert_eq!(site(Call::Step, "chars:only-whitespace"), blank);
     assert_eq!(site(Call::RevalidatePoll, "chars:only-whitespace"), blank);
@@ -627,12 +617,12 @@ fn every_site_names_a_call() {
     // a poll that takes one charge whatever it is offered, the call that ends a
     // revalidation and a release after a cancellation at its peak are at the sites of
     // the calls they are.
-    let whole = "layout/api/src/job.rs:835";
+    let whole = "layout/api/src/job.rs:823";
     assert_eq!(site(Call::StepWhole, "children:first"), whole);
     assert_eq!(site(Call::RevalidatePollWhole, deep), refusal);
     assert_eq!(site(Call::RevalidateLast, deep), refusal);
     assert_eq!(site(Call::StepLast, "chars:only-whitespace"), blank);
-    let released = "layout/api/src/job.rs:397";
+    let released = "layout/api/src/job.rs:400";
     assert_eq!(site(Call::ReleasePeak, "chars:long-word"), released);
     assert_eq!(site(Call::CancelPeak, "chars:long-word"), "-");
 }
@@ -854,10 +844,14 @@ fn the_sites_inside_the_propertys_envelope_are_counted_and_held_to_the_record() 
     let (wide, deep) = (axis("children:first", 2_000), axis("depth", 500));
     let (pieces, spans) = (axis("column-pieces", 500), axis("fonts", 1_000));
     let grows = [400_000, 1_600_000];
-    let cells = |step: [u64; 2]| {
+    let cells = |wide_rollback: [u64; 2]| {
         vec![
-            cell(Call::Step, &wide, step),
-            cell(Call::Step, &axis("children:last", 2_000), [20_000, 80_000]),
+            cell(Call::Rollback, &wide, wide_rollback),
+            cell(
+                Call::Rollback,
+                &axis("children:last", 2_000),
+                [20_000, 80_000],
+            ),
             cell(Call::PaintOrder, &wide, grows),
             cell(Call::Step, &pieces, grows),
             cell(Call::Start, &deep, [300_000, 1_200_000]),
@@ -870,16 +864,16 @@ fn the_sites_inside_the_propertys_envelope_are_counted_and_held_to_the_record() 
 site\tbeyond\t-\t1666\tstart\tdepth\tunits
 site\tcolumns\tlayout/columns/src/lib.rs:1061\t1250\tstep\tcolumn-pieces\tunits
 site\tinside\t-\t2500\tdeliver_shaping\tfonts\tunits
-site\tinside\tlayout/api/src/fragment.rs:397\t5000\tstep\tchildren:first\tunits
+site\tinside\tlayout/api/src/style/order.rs:10\t5000\trollback_txn\tchildren:first\tunits
 site\tread\tlayout/api/src/paint.rs:51\t5000\tpaint_order\tchildren:first\tunits
 sites\tproduct\t1\t1\t1\t1\t1\t0
 ";
     assert_eq!(text, expected);
     assert_eq!(differences(&text, &text), Vec::<String>::new());
-    // The wide step read flat: its site is inside by the other cell of it alone, past
+    // The wide rollback read flat: its site is inside by the other cell of it alone, past
     // 65,536 children, which is beyond the envelope.
     let bounded = sites_of(&cells([400_000, 410_000]));
-    assert!(bounded.contains("site\tbeyond\tlayout/api/src/fragment.rs:397\t100000\t"));
+    assert!(bounded.contains("site\tbeyond\tlayout/api/src/style/order.rs:10\t100000\t"));
     assert!(
         bounded.contains("sites\tproduct\t0\t1\t1\t1\t2\t0\n"),
         "{bounded}"
@@ -887,7 +881,7 @@ sites\tproduct\t1\t1\t1\t1\t1\t0
     let moved = differences(&bounded, &text);
     assert_eq!(
         moved,
-        ["site layout/api/src/fragment.rs:397: beyond, recorded inside"]
+        ["site layout/api/src/style/order.rs:10: beyond, recorded inside"]
     );
     let gone = text.replace("site\tinside\t-\t2500\tdeliver_shaping\tfonts\tunits\n", "");
     assert_ne!(gone, text);
@@ -930,17 +924,17 @@ fn a_site_is_inside_by_a_call_offered_one_unit_and_by_no_other() {
         vec![
             cell(Call::StepWhole, "children:first", dear),
             cell(Call::InternLinesWhole, "fonts", dear),
-            cell(Call::RevalidatePollWhole, "sibling-overlays", dear),
-            cell(poll, "sibling-overlays", cheap),
-            cell(Call::Step, "children:first", [400, 1_600]),
+            cell(Call::RevalidatePollWhole, "sparse-keys", dear),
+            cell(poll, "sparse-keys", cheap),
+            cell(Call::Step, "floats", [400, 1_600]),
         ]
     };
     let text = sites_of(&cells(Call::RevalidatePoll));
     let expected = "\
-site\tbeyond\tlayout/api/src/fragment.rs:397\t5000000\tstep\tchildren:first\tunits
-site\tinside\tlayout/api/src/incremental/children.rs:224\t5000\tLayoutCheckpoints::poll\tsibling-overlays\tunits
+site\tbeyond\tlayout/block/src/lib.rs:578\t5000000\tstep\tfloats\tunits
+site\tinside\tlayout/api/src/pages.rs:219\t5000\tLayoutCheckpoints::poll\tsparse-keys\tunits
 site\toffered\t-\t1000\tFragmentArena::poll_lines with a large budget\tfonts\tunits
-site\toffered\tlayout/api/src/job.rs:835\t1000\tstep with a large budget\tchildren:first\tunits
+site\toffered\tlayout/api/src/job.rs:823\t1000\tstep with a large budget\tchildren:first\tunits
 sites\tproduct\t1\t0\t0\t0\t1\t2
 ";
     assert_eq!(text, expected);
@@ -951,23 +945,23 @@ sites\tproduct\t1\t0\t0\t0\t1\t2
         differences(&changed, &text)
     };
     // A large-budget crossing counted as a site.
-    let job = "layout/api/src/job.rs:835";
+    let job = "layout/api/src/job.rs:823";
     assert_eq!(
         seeded(&format!("offered\t{job}"), &format!("inside\t{job}")),
         [format!("site {job}: inside, recorded offered")]
     );
     // A one-unit crossing left out, and one put down to the large budget beside it.
-    let children = "layout/api/src/incremental/children.rs:224";
-    let line = text.lines().find(|l| l.contains(children)).unwrap();
+    let marks = "layout/api/src/pages.rs:219";
+    let line = text.lines().find(|l| l.contains(marks)).unwrap();
     assert_eq!(
         seeded(&format!("{line}\n"), ""),
         [format!(
-            "site {children}: no site of a growing cell, recorded inside"
+            "site {marks}: no site of a growing cell, recorded inside"
         )]
     );
     let left_out = sites_of(&cells(Call::RevalidatePollWhole));
     assert_eq!(
         differences(&left_out, &text),
-        [format!("site {children}: offered, recorded inside")]
+        [format!("site {marks}: offered, recorded inside")]
     );
 }

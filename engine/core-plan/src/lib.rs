@@ -14,8 +14,8 @@ mod computed;
 pub mod paint;
 mod paint_field;
 pub use computed::{
-    bind_border, bind_painted_style, bind_style, display_forms, forms, literal_value, solvers,
-    BoundStyle, Declaration, StyleLink, StyleUnit, SCALAR_STYLES,
+    bind_border, bind_painted_style, bind_style, display_forms, flex_columns, forms, literal_value,
+    solvers, BoundStyle, Declaration, StyleLink, StyleUnit, SCALAR_STYLES,
 };
 pub use exact_core::style_ir::{Direction, StyleValue};
 pub use exact_core_data::{

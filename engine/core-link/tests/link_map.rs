@@ -329,7 +329,7 @@ const FAMILIES: &[Family] = &[
     // flow's bounds are the measured maxima on Linux, the grid product's (82,279 B of
     // driver in a product without a second solver); the job is bounded product by
     // product (`OWN`), and a product with no bound of its own is held to the largest,
-    // the flex product's. The driver makes a native button's captions boxes when
+    // the grid product's. The driver makes a native button's captions boxes when
     // it goes, keeps their order, and restores a rolled-back turn's shared styles and
     // captions; the job gives back a revalidation's answers when it is refused part-way.
     // Of the job, 2,035 B in a product without a second solver are right-to-left block
@@ -348,7 +348,7 @@ const FAMILIES: &[Family] = &[
         path: &["exact_layout"],
         named: &[],
         users: ALL,
-        bound: Some(221_963),
+        bound: Some(209_323),
     },
     Family {
         path: &["exact_layout_block"],
@@ -356,15 +356,22 @@ const FAMILIES: &[Family] = &[
         users: ALL,
         bound: Some(48_796),
     },
-    // Of the flex solver, 9,683 B over 57,500 are its resumed column (LLP 1186): the
-    // proof that each row's offer is independent of the others, the saved run it starts
-    // again from at the first changed row, and the rows after it shifted until their
-    // offsets agree.
+    // The flex product is a row, so of the flex solver it holds no resumed column
+    // (LLP 1186): the bound is of the solver with one, which a plan with a column links.
     Family {
         path: &["exact_layout_flex"],
         named: &[],
         users: &["flex"],
         bound: Some(67_183),
+    },
+    // The reader of the layout a column kept: what an earlier turn saved, read when its
+    // frame is asked again. Only a plan a flex container of which may be a column links it,
+    // and the flex product's is a row; `seed_flex_columns` is what links it.
+    Family {
+        path: &["exact_layout", "incremental", "children"],
+        named: &["SavedChildren"],
+        users: &[],
+        bound: None,
     },
     // No product links the solvers' inline phase or the text engine: every core text
     // reaches the solvers as a measured leaf, which asks the host. Of the unit crate a
@@ -511,9 +518,10 @@ const FAMILIES: &[Family] = &[
 
 /// A product's own bound on a family: its reading on Linux, with no margin, so that
 /// one more function of the family in that product is refused. Sixteen products hold
-/// the same solvers' interface, 205,080 B; the flex product holds 16,883 B beside it,
-/// what its resumed column saves and rebuilds, and the grid product 3,964 B, its
-/// solver's instances. In every product's figure is what two rules cost:
+/// the same solvers' interface, 205,351 B, the grid product 3,972 B beside it, its
+/// solver's instances, and the flex product 2,145 B: it is a row, so it holds nothing
+/// of a column laid out again from the layout it kept. In every product's figure is
+/// what two rules cost:
 ///
 /// - the interner keyed by the hash a value is offered under (LLP 1186). A
 ///   block's lines are hashed as they are written and interned under that hash, so
@@ -527,27 +535,27 @@ const FAMILIES: &[Family] = &[
 ///   know their place in their parent. A product whose plan edits a box reaches
 ///   them. The bookmarks a resuming solver keeps are a table made where one is kept,
 ///   the page table every job holds for its boxes: with the saved placements and the
-///   lists rebuilt from them they are what the flex product holds over the others,
-///   and no other product holds them.
+///   lists rebuilt from them they are what a product with a column holds over the
+///   others, and no product here is one.
 const OWN: &[(&[&str], &str, u64)] = &[
-    (&["exact_layout"], "state", 205_080),
-    (&["exact_layout"], "calls", 205_080),
-    (&["exact_layout"], "style", 205_080),
-    (&["exact_layout"], "colour", 205_080),
-    (&["exact_layout"], "scroll", 205_080),
-    (&["exact_layout"], "link", 205_080),
-    (&["exact_layout"], "flex", 221_963),
-    (&["exact_layout"], "field", 205_080),
-    (&["exact_layout"], "source", 205_080),
-    (&["exact_layout"], "fetch", 205_080),
-    (&["exact_layout"], "branch", 205_080),
-    (&["exact_layout"], "keyed", 205_080),
-    (&["exact_layout"], "grid", 209_044),
-    (&["exact_layout"], "send", 205_080),
-    (&["exact_layout"], "queued", 205_080),
-    (&["exact_layout"], "textgrid", 205_080),
-    (&["exact_layout"], "carried", 205_080),
-    (&["exact_layout"], "unread", 205_080),
+    (&["exact_layout"], "state", 205_351),
+    (&["exact_layout"], "calls", 205_351),
+    (&["exact_layout"], "style", 205_351),
+    (&["exact_layout"], "colour", 205_351),
+    (&["exact_layout"], "scroll", 205_351),
+    (&["exact_layout"], "link", 205_351),
+    (&["exact_layout"], "flex", 207_496),
+    (&["exact_layout"], "field", 205_351),
+    (&["exact_layout"], "source", 205_351),
+    (&["exact_layout"], "fetch", 205_351),
+    (&["exact_layout"], "branch", 205_351),
+    (&["exact_layout"], "keyed", 205_351),
+    (&["exact_layout"], "grid", 209_323),
+    (&["exact_layout"], "send", 205_351),
+    (&["exact_layout"], "queued", 205_351),
+    (&["exact_layout"], "textgrid", 205_351),
+    (&["exact_layout"], "carried", 205_351),
+    (&["exact_layout"], "unread", 205_351),
     (&["exact_core_plan", "paint", "prepare"], "style", 9_358),
     (&["exact_core_plan", "paint", "prepare"], "colour", 9_358),
     (&["exact_core_plan", "regions"], "branch", 788),
@@ -820,11 +828,53 @@ fn the_state_product_with_an_unused_layout_function_is_refused() {
     let bytes = map.family(&["exact_layout"]);
     assert_eq!(
         refused[0],
-        format!("state holds {bytes} B of exact_layout, over its bound 205080 B")
+        format!("state holds {bytes} B of exact_layout, over its bound 205351 B")
     );
     let interface = FAMILIES.iter().find(|f| f.path == ["exact_layout"]);
     let shared = interface.and_then(|f| f.bound).unwrap();
     assert!(bytes <= shared, "{bytes} B over the shared {shared} B");
+}
+
+/// The row-only product with the flex driver that lays a column out again from the layout it
+/// kept: the check refuses the reader of that layout by the family's name, and the product
+/// links none of it. Nor does the product of a row over a text declared a flex column: a
+/// measured leaf, whose plan emits the links of the row alone.
+#[test]
+#[ignore = "builds a release product; the hourly row runs it"]
+fn the_row_only_product_with_the_column_solver_is_refused() {
+    let flex = PRODUCTS.iter().find(|p| p.name == "flex").unwrap();
+    let bytes = plan(flex.contract).encode();
+    let whole = product("product_flex", &bytes);
+    let columns = product("seed_flex_columns", &bytes);
+    let reader = ["exact_layout", "incremental", "children"];
+    let reads = |map: &Map| {
+        let named = map.sections.iter().filter(|s| s.of(&reader));
+        named
+            .filter(|s| s.names_item("SavedChildren"))
+            .map(|s| s.size)
+            .sum::<u64>()
+    };
+    println!(
+        "the kept-column reader: {} B in the row-only product, {} B in the seed",
+        reads(&whole),
+        reads(&columns)
+    );
+    assert!(refusals("flex", &whole)
+        .iter()
+        .all(|r| !r.contains("SavedChildren")));
+    assert_eq!(reads(&whole), 0);
+    let leaves = plan(include_str!("fixtures/products/leaves.contract"));
+    assert_eq!(exact_core_link::emit(&leaves).unwrap(), flex.links);
+    let leaves = product("product_flex", &leaves.encode());
+    println!("the kept-column reader: {} B over a leaf", reads(&leaves));
+    assert_eq!(reads(&leaves), 0);
+    let refused = refusals("flex", &columns);
+    assert!(
+        refused
+            .iter()
+            .any(|r| r.contains("holds exact_layout::incremental::children naming SavedChildren")),
+        "{refused:#?}"
+    );
 }
 
 /// The state product with the scroll view's clip lowering linked in: the same
@@ -884,9 +934,9 @@ fn a_family_over_its_bound_is_refused() {
     };
     for (product, path, bytes) in [
         ("style", "exact_core_layout", 88_866),
-        ("style", "exact_layout", 205_080),
-        ("flex", "exact_layout", 221_963),
-        ("grid", "exact_layout", 209_044),
+        ("style", "exact_layout", 205_351),
+        ("flex", "exact_layout", 207_496),
+        ("grid", "exact_layout", 209_323),
         ("flex", "exact_layout_flex", 67_183),
         ("style", "exact_layout_block", 48_796),
         ("source", "exact_core_data", 112_000),

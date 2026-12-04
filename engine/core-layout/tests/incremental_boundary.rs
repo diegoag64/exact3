@@ -640,3 +640,157 @@ fn a_revalidation_under_a_deep_chain_is_the_same_polled_a_unit_and_whole_and_rol
     assert_eq!((held, laid_out), (4, 1));
     assert!(dropped > 400, "{dropped} revalidations dropped");
 }
+
+/// `rows` rows of a fixed size, each over a text, under a column that keeps its
+/// finished layout; then every text given `second` in one turn, so that every row is a
+/// boundary that held and an overlay on the column's bookmark. Both turns are
+/// committed.
+fn build_rows(rows: usize, leaves: [&Rc<dyn MeasureLeaf>; 2]) -> (LayoutSession, NodeKey) {
+    let mut job = LayoutReleases::default().into_job(1, 1, SimpleTree::default(), registry());
+    job.begin_txn();
+    let root = job.txn_insert(
+        None,
+        BoxStyle {
+            display: Display::Flex,
+            flex_direction: FlexDirection::Column,
+            ..Default::default()
+        },
+    );
+    let texts: Vec<NodeKey> = (0..rows).map(|_| insert_row(&mut job, root)).collect();
+    for (turn, leaf) in leaves.into_iter().enumerate() {
+        if turn == 1 {
+            job.begin_txn();
+        }
+        for &text in &texts {
+            job.txn_set_leaf(text, Some(leaf.clone()));
+        }
+        let roots = [(root, root_space(320, 640), Solver::Flex)];
+        let held = revalidate(&mut job, &roots, 1024).unwrap().short_circuits;
+        assert_eq!(held as usize, turn * rows);
+        assert!(job.commit_txn(&mut Budget::new(u32::MAX)));
+    }
+    (job, root)
+}
+
+/// A row of a fixed size under `root`, over a box for a text: the text's box.
+fn insert_row(job: &mut LayoutJob, root: NodeKey) -> NodeKey {
+    let row = BoxStyle {
+        display: Display::Flex,
+        size: [LengthValue::Px(100.), LengthValue::Px(20.)],
+        ..Default::default()
+    };
+    let row = job.txn_insert(Some(root), row);
+    let text = BoxStyle {
+        display: Display::Block,
+        leaf_sizing: LeafSizing::BlockText,
+        ..Default::default()
+    };
+    job.txn_insert(Some(row), text)
+}
+
+/// One turn that puts a row at the end of the column and revalidates, polled `units`
+/// a poll for `polls` polls at most: the polls taken and the answer, or none where the
+/// polls were spent and the revalidation dropped.
+fn row_turn(
+    job: &mut LayoutJob,
+    root: NodeKey,
+    (units, polls): (u32, usize),
+) -> Option<(usize, RevalidationResult)> {
+    job.begin_txn();
+    insert_row(job, root);
+    let roots = [(root, root_space(320, 640), Solver::Flex)];
+    let slices = LayoutCheckpoints::default();
+    let mut task = job.txn_revalidate_roots(&roots, &slices);
+    (1..=polls).find_map(
+        |taken| match slices.poll(task.as_mut(), &mut Budget::new(units)) {
+            std::task::Poll::Ready(result) => Some((taken, result.unwrap())),
+            std::task::Poll::Pending => None,
+        },
+    )
+}
+
+/// A column laid out again from the layout it kept reads the rows that held since, its
+/// bookmark's overlays, a part a charge, and its frame waits meanwhile (LLP 1186 §3.3).
+/// Over 600 such rows a turn that adds a row, polled a unit a poll, leaves the job,
+/// written out whole, and gives the receipts that the same turn offered every unit a poll
+/// does, and the layout a job that never held a bookmark gives the same tree; and a
+/// revalidation dropped after any of its polls, those its frame waits in among them,
+/// and rolled back leaves the job it began from, with the column's bookmark standing
+/// until its frame is asked and consumed from then on.
+#[test]
+fn a_column_resumed_over_600_held_rows_is_the_same_polled_a_unit_and_whole_and_rolls_back() {
+    let leaves = [text_of(1), text_of(3)];
+    let leaves = [&leaves[0], &leaves[1]];
+    let (mut unit, root) = build_rows(600, leaves);
+    let (mut whole, _) = build_rows(600, leaves);
+    let (mut job, _) = build_rows(600, leaves);
+    // The same tree in a job whose column is laid out whole: its rows hold the second
+    // text from their first layout, and the row the turn adds holds none.
+    let (mut fresh, fresh_root) = build_rows(0, leaves);
+    fresh.begin_txn();
+    for _ in 0..600 {
+        let text = insert_row(&mut fresh, fresh_root);
+        fresh.txn_set_leaf(text, Some(leaves[1].clone()));
+    }
+    insert_row(&mut fresh, fresh_root);
+    let roots = [(fresh_root, root_space(320, 640), Solver::Flex)];
+    revalidate(&mut fresh, &roots, 1024).unwrap();
+    assert!(fresh.commit_txn(&mut Budget::new(u32::MAX)));
+
+    assert_eq!(unit.state_text(), whole.state_text());
+    let (polls, stepped) = row_turn(&mut unit, root, (1, usize::MAX)).unwrap();
+    let (same, once) = row_turn(&mut whole, root, (u32::MAX, usize::MAX)).unwrap();
+    assert_eq!(
+        polls, same,
+        "a poll takes one charge whatever it is offered"
+    );
+    assert_eq!(
+        format!("{:?}", stepped.receipts),
+        format!("{:?}", once.receipts)
+    );
+    assert_eq!((stepped.full_roots, once.full_roots), (1, 1));
+    assert_eq!(unit.state_text(), whole.state_text(), "laid out");
+    // The column was laid out from its bookmark and kept the layout it finished.
+    let (resumed, _, kept) = unit.accepted_child_layout(root).unwrap();
+    assert!(kept && stepped.child_questions < 8, "{stepped:?}");
+    assert!(unit.commit_txn(&mut Budget::new(u32::MAX)));
+    assert!(whole.commit_txn(&mut Budget::new(u32::MAX)));
+    assert_eq!(unit.state_text(), whole.state_text(), "kept");
+    // Every box's size and place, whatever turn its fragment was made in.
+    let boxes = |job: &LayoutJob, root: FragmentId| {
+        let (mut boxes, mut next) = (vec![], vec![(root, LayoutPoint::default())]);
+        while let Some((id, offset)) = next.pop() {
+            let fragment = job.arena().get(id);
+            boxes.push((fragment.node, offset, fragment.size, fragment.overflow));
+            next.extend(fragment.children.iter().map(|c| (c.fragment, c.offset)));
+        }
+        boxes
+    };
+    assert!(
+        boxes(&unit, resumed) == boxes(&fresh, fresh.accepted_root().unwrap()),
+        "the resumed layout is not the fresh one"
+    );
+
+    let before = job.state_text();
+    // Until the poll its frame is asked in, the third, a turn given up leaves the column its
+    // bookmark, and from then on none: what the column saved is used once.
+    const ASKED: usize = 3;
+    let sampled = |last: &usize| *last < 8 || last % 13 == 0;
+    for last in (0..polls).filter(sampled) {
+        assert!(row_turn(&mut job, root, (1, last)).is_none());
+        job.rollback_txn(&mut Budget::new(u32::MAX)).unwrap();
+        assert_eq!(job.state_text(), before, "dropped after {last} polls");
+        let saved = job.accepted_child_layout(root).unwrap().2;
+        assert_eq!(saved, last < ASKED, "dropped after {last} polls");
+        if saved {
+            continue;
+        }
+        // The turn made again lays the column out whole: to the same layout.
+        let (_, again) = row_turn(&mut job, root, (1, usize::MAX)).unwrap();
+        assert!(again.child_questions > 600, "dropped after {last} polls");
+        let whole = job.accepted_child_layout(root).unwrap().0;
+        assert!(boxes(&job, whole) == boxes(&unit, resumed));
+        job = build_rows(600, leaves).0;
+        assert_eq!(job.state_text(), before);
+    }
+}

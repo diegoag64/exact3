@@ -38,9 +38,10 @@ impl Alignment {
 
     pub(super) fn step(&mut self, f: &mut BlockFrame) -> bool {
         let dy = self.shift;
-        if let Some(child) = f.children.get_mut(self.child) {
+        if self.child < f.children.len() {
+            let offset = &mut f.children[self.child];
+            offset.y = offset.y + dy;
             self.child += 1;
-            child.offset.y = child.offset.y + dy;
         } else if let Some(entry) = f.pending_oof.get_mut(self.positioned) {
             self.positioned += 1;
             entry.static_position.y = entry.static_position.y + dy;

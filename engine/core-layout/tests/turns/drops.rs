@@ -66,7 +66,7 @@ use Op::*;
 
 /// Calls `poll` until it answers that the operation is finished, `n` times at most.
 /// Whether it was still unfinished after the last.
-fn unfinished(n: usize, mut poll: impl FnMut() -> bool) -> bool {
+pub fn unfinished(n: usize, mut poll: impl FnMut() -> bool) -> bool {
     (0..n).all(|_| !poll())
 }
 
@@ -274,7 +274,7 @@ fn lookup(op: Op, n: usize) -> bool {
 
 /// Drops at every unfinished return of `op`: each leaves the thread's heap holding what
 /// it held before. The returns.
-fn every_return(op: Op, run: fn(Op, usize) -> bool) -> usize {
+fn every_return<O: Copy + std::fmt::Debug>(op: O, run: fn(O, usize) -> bool) -> usize {
     run(op, 0);
     let before = heap::held();
     for n in 0.. {
@@ -287,7 +287,7 @@ fn every_return(op: Op, run: fn(Op, usize) -> bool) -> usize {
     unreachable!()
 }
 
-fn dropped(ops: &[Op], run: fn(Op, usize) -> bool) {
+pub fn dropped<O: Copy + std::fmt::Debug>(ops: &[O], run: fn(O, usize) -> bool) {
     for &op in ops {
         let returns = every_return(op, run);
         println!("DROPS {returns} unfinished returns of {op:?}");

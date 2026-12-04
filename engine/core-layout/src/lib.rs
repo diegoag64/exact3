@@ -64,7 +64,7 @@ pub fn driver_block_buttons_without_inline() -> Box<dyn LayoutDriver> {
     let buttons: ButtonMap = Rc::new(RefCell::new(HashMap::new()));
     let reg = with_buttons(
         exact_layout_block::block_factory_without_inline,
-        false,
+        None,
         false,
         buttons.clone(),
     );
@@ -76,7 +76,7 @@ pub fn driver_flex_buttons_without_inline() -> Box<dyn LayoutDriver> {
     let buttons: ButtonMap = Rc::new(RefCell::new(HashMap::new()));
     let reg = with_buttons(
         exact_layout_block::block_factory_without_inline,
-        true,
+        Some(exact_layout_flex::flex_factory),
         false,
         buttons.clone(),
     );
@@ -105,7 +105,7 @@ pub fn driver_grid_buttons_without_inline() -> Box<dyn LayoutDriver> {
     let buttons: ButtonMap = Rc::new(RefCell::new(HashMap::new()));
     let reg = with_buttons(
         exact_layout_block::block_factory_without_inline,
-        false,
+        None,
         true,
         buttons.clone(),
     );
@@ -122,7 +122,7 @@ pub fn inspectable_driver() -> CoreLayoutDriver {
     let buttons: ButtonMap = Rc::new(RefCell::new(HashMap::new()));
     let reg = with_buttons(
         exact_layout_block::block_factory_without_inline,
-        true,
+        Some(exact_layout_flex::flex_factory),
         true,
         buttons.clone(),
     );
@@ -131,13 +131,13 @@ pub fn inspectable_driver() -> CoreLayoutDriver {
 
 fn with_buttons(
     block: SolverFactory,
-    flex: bool,
+    flex: Option<SolverFactory>,
     grid: bool,
     buttons: ButtonMap,
 ) -> SolverRegistry {
     let mut reg = SolverRegistry::new(block);
-    if flex {
-        exact_layout_flex::register_flex(&mut reg);
+    if let Some(flex) = flex {
+        reg.flex = flex;
     }
     if grid {
         exact_layout_grid::register_grid(&mut reg);
@@ -1342,4 +1342,44 @@ impl Drop for CoreLayoutDriver {
     fn drop(&mut self) {
         drop(self.detach());
     }
+}
+
+/// `driver_flex_without_inline` for a plan no flex container of which is a column: it
+/// links nothing that lays a column out again from the layout it kept.
+pub fn driver_rows_without_inline() -> Box<dyn LayoutDriver> {
+    let mut reg = SolverRegistry::new(exact_layout_block::block_factory_without_inline);
+    reg.flex = exact_layout_flex::row_factory;
+    reg.register_measured_leaves();
+    Box::new(CoreLayoutDriver::new(reg, None))
+}
+
+/// `driver_flex_buttons_without_inline` for a plan no flex container of which is a column.
+pub fn driver_rows_buttons_without_inline() -> Box<dyn LayoutDriver> {
+    rows_with_buttons(false)
+}
+
+/// `driver_grid_flex_without_inline` for a plan no flex container of which is a column.
+pub fn driver_grid_rows_without_inline() -> Box<dyn LayoutDriver> {
+    let mut reg = SolverRegistry::new(exact_layout_block::block_factory_without_inline);
+    reg.flex = exact_layout_flex::row_factory;
+    exact_layout_grid::register_grid(&mut reg);
+    reg.register_measured_leaves();
+    Box::new(CoreLayoutDriver::new(reg, None))
+}
+
+/// `driver_all_without_inline` for a plan no flex container of which is a column.
+pub fn driver_grid_rows_buttons_without_inline() -> Box<dyn LayoutDriver> {
+    rows_with_buttons(true)
+}
+
+#[inline(always)]
+fn rows_with_buttons(grid: bool) -> Box<dyn LayoutDriver> {
+    let buttons: ButtonMap = Rc::new(RefCell::new(HashMap::new()));
+    let reg = with_buttons(
+        exact_layout_block::block_factory_without_inline,
+        Some(exact_layout_flex::row_factory),
+        grid,
+        buttons.clone(),
+    );
+    Box::new(CoreLayoutDriver::new(reg, Some(buttons)))
 }

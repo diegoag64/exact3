@@ -46,13 +46,33 @@ pub(crate) fn contained(f: &Fragment, s: &BoxStyle, x: U, c: &Container) -> bool
             <= i64::from(left.raw()) + i64::from(c.inner[0].unwrap().raw())
 }
 
+/// A column laid out from its kept layout, as its frame steps it. Only a frame that resumes
+/// makes one, so a product whose frames resume nothing links none of it.
+pub(crate) trait Resuming {
+    fn check(
+        &mut self,
+        ctx: &StepContext<'_>,
+        c: &Container,
+        solve: &mut std::collections::VecDeque<NodeKey>,
+    ) -> Option<bool>;
+    fn place(&mut self, ctx: &StepContext<'_>, c: &Container, solved: &ChildList) -> Option<bool>;
+    fn finish(
+        self: Box<Self>,
+        ctx: &StepContext<'_>,
+        c: &Container,
+    ) -> Option<(ChildList, U, Baselines)>;
+}
+
 pub(crate) struct Resume {
-    old: ChildList,
+    /// The column's list, written from its first changed row: the kept rows before that
+    /// row, or every kept row where the column has as many as it had.
+    list: ChildList,
     first: usize,
     end: usize,
     /// Within the edited range, an existing fragment or a newly solved item.
     rows: Vec<Option<PlacedChild>>,
-    placed: Vec<PlacedChild>,
+    /// The row to place next.
+    next: usize,
     solved_index: usize,
     cursor: i64,
 }
@@ -64,36 +84,38 @@ impl Resume {
         if !column(&c, parent) || rendered_text(ctx.tree, ctx.node) {
             return None;
         }
-        let old = ctx.children;
+        let list = ctx.children;
         let children = ctx.tree.children(ctx.node);
-        if ctx.first > old.len() {
+        if ctx.first > list.len() {
             return None;
         }
-        let end = if children.len() == old.len() {
+        let end = if children.len() == list.len() {
             ctx.end
         } else {
             children.len()
         };
         let top = c.metrics.padding.top + c.metrics.border.top;
         let cursor = ctx.first.checked_sub(1).map_or(i64::from(top.raw()), |i| {
-            let p = old.get(i).unwrap();
+            let p = list.get(i).unwrap();
             let f = ctx.arena.get(p.fragment);
             i64::from(p.offset.y.raw()) + i64::from(f.size.height.raw()) + i64::from(c.gap[1].raw())
         });
         Some(Self {
-            old,
+            list,
             first: ctx.first,
             end,
             rows: Vec::new(),
-            placed: Vec::new(),
+            next: ctx.first,
             solved_index: 0,
             cursor,
         })
     }
+}
 
+impl Resuming for Resume {
     /// Check one edited slot. Only a row whose observed inputs changed enters
     /// the ordinary flex sizing pass.
-    pub fn check(
+    fn check(
         &mut self,
         ctx: &StepContext<'_>,
         c: &Container,
@@ -133,18 +155,13 @@ impl Resume {
     }
 
     /// Place one row, stopping at the first untouched tail whose offset stands.
-    pub fn place(
-        &mut self,
-        ctx: &StepContext<'_>,
-        c: &Container,
-        solved: &[PlacedChild],
-    ) -> Option<bool> {
-        let i = self.first + self.placed.len();
+    fn place(&mut self, ctx: &StepContext<'_>, c: &Container, solved: &ChildList) -> Option<bool> {
+        let i = self.next;
         if i == ctx.tree.children(ctx.node).len() {
             return Some(true);
         }
         let kept = if i >= self.end {
-            let p = self.old.get(i)?;
+            let p = self.list.get(i)?;
             if self.cursor == i64::from(p.offset.y.raw()) {
                 return Some(true);
             }
@@ -161,20 +178,25 @@ impl Resume {
             y: U::from_raw(i32::try_from(self.cursor).ok()?),
             ..kept.offset
         };
-        self.placed.push(PlacedChild { offset, ..kept });
+        let placed = PlacedChild { offset, ..kept };
+        if i < self.list.len() {
+            self.list.replace(ctx.arena, i, placed);
+        } else {
+            self.list.extend([(ctx.arena, placed)]);
+        }
+        self.next = i + 1;
         self.cursor += i64::from(f.size.height.raw()) + i64::from(c.gap[1].raw());
         Some(false)
     }
 
-    pub fn finish(self, ctx: &StepContext<'_>, c: &Container) -> Option<(ChildList, U, Baselines)> {
+    fn finish(
+        self: Box<Self>,
+        ctx: &StepContext<'_>,
+        c: &Container,
+    ) -> Option<(ChildList, U, Baselines)> {
         let top = c.metrics.padding.top + c.metrics.border.top;
-        let old = &self.old;
         let len = ctx.tree.children(ctx.node).len();
-        let children = if old.len() == len {
-            old.with_updates((self.first..).zip(self.placed))
-        } else {
-            old.with_suffix(self.first, self.placed)
-        };
+        let children = self.list;
         let mut baselines = Baselines::default();
         let mut height = ZERO;
         if let Some(first) = children.get(0) {

@@ -154,8 +154,8 @@ fn plans_select_the_narrowest_delegated_driver_without_inline() {
     let shipped: [(&str, &str, Driver); 5] = [
         (
             include_str!("fixtures/products/flex.contract"),
-            "exact_core_layout::driver_flex_without_inline",
-            exact_core_layout::driver_flex_without_inline,
+            "exact_core_layout::driver_rows_without_inline",
+            exact_core_layout::driver_rows_without_inline,
         ),
         (
             include_str!("fixtures/products/grid.contract"),
@@ -231,11 +231,90 @@ fn a_display_bound_to_an_expression_selects_the_solvers_its_forms_name() {
     assert_eq!(forms.into_iter().collect::<Vec<_>>(), ["flex", "none"]);
     assert_eq!(
         exact_core_link::layout_link(&p),
-        "Some(exact_core_layout::driver_flex_without_inline)"
+        "Some(exact_core_layout::driver_rows_without_inline)"
     );
     let refused = exact_core_link::emit(&p).unwrap_err();
     assert!(refused.contains("style-binding.computed"), "{refused}");
 }
+
+/// A flex container that may be a column takes the driver that lays one out again from the
+/// layout it kept, and no other plan links it: a declared column, a direction or a display
+/// bound to a value that may make one, and a list whose window makes columns of its rows.
+/// The direction of a box that is no flex container, a measured leaf's among them, makes none.
+#[test]
+fn only_a_plan_with_a_column_selects_the_flex_driver_that_keeps_one() {
+    let link = |source: &str| {
+        let p = contract::compile(source).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+        let p = Plan::decode(&p.encode()).unwrap();
+        (
+            exact_core_plan::flex_columns(&p),
+            exact_core_link::layout_link(&p),
+        )
+    };
+    let rows = "Some(exact_core_layout::driver_rows_without_inline)";
+    for (source, why) in ROWS {
+        assert_eq!(link(source), (false, rows), "{why}");
+    }
+    // So the product of the plan with the marked leaf is linked as the row-only product is.
+    let leaves = exact_core_link::emit(&contract::compile(ROWS[2].0).unwrap()).unwrap();
+    assert_eq!(leaves, include_str!("fixtures/products/flex.expr"));
+    for (column, why) in COLUMNS {
+        let (may_be_a_column, selected) = link(column);
+        assert!(may_be_a_column, "{why}");
+        // A display of any value links every solver.
+        let solvers = if why == "a column of any display" {
+            "grid_flex"
+        } else {
+            "flex"
+        };
+        let flex = format!("Some(exact_core_layout::driver_{solvers}_without_inline)");
+        assert_eq!(selected, flex, "{why}");
+    }
+}
+
+/// Sources whose every flex container is a row, whatever direction their other boxes declare.
+const ROWS: [(&str, &str); 4] = [
+    (
+        include_str!("fixtures/products/flex.contract"),
+        "a declared row",
+    ),
+    (
+        "component App\n  view\n    row width=100\n      text \"a\" flex-direction=\"column\"\n",
+        "a text's direction",
+    ),
+    (
+        include_str!("fixtures/products/leaves.contract"),
+        "a measured leaf's display and direction",
+    ),
+    (
+        "component App\n  view\n    view flex-direction=\"column\"\n      row width=100\n        view height=10\n",
+        "a block's direction",
+    ),
+];
+
+/// Sources no row-only plan is: each has one container that may be a column.
+const COLUMNS: [(&str, &str); 5] = [
+    (
+        "component App\n  view\n    column width=100\n      view height=10\n",
+        "a declared column",
+    ),
+    (
+        "component App\n  state way = \"row\"\n  action turn\n    way = \"column\"\n  view\n    view display=\"flex\" flex-direction=way width=100\n      view height=10\n",
+        "a direction that may be a column",
+    ),
+    (
+        "component App\n  state way = \"flex\"\n  action turn\n    way = \"block\"\n  view\n    view\n      row width=100\n        view height=10\n      view display=way flex-direction=\"column\" width=100\n        view height=10\n",
+        "a column that may be flex",
+    ),
+    (
+        "component App\n  state way = \"\"\n  action turn(v: string)\n    way = v\n  view\n    view\n      row width=100\n        view height=10\n      view display=way flex-direction=\"column\" width=100\n        view height=10\n",
+        "a column of any display",
+    ),
+    (
+        "component App\n  state count = 4\n  view\n    list appearance=\"none\" virtualized=true estimated-item-height=24 height=96 width=120\n      for n in range(count) key=n\n        view height=24\n",
+        "a window that makes columns of its rows",
+    ),
+];
 
 /// Unlinked layout (`layout: None`) refuses any plan with nodes.
 #[test]

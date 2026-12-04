@@ -2,11 +2,11 @@
 # expect: shortest failing subsequence
 --- a/layout/api/src/incremental/children.rs
 +++ b/layout/api/src/incremental/children.rs
-@@ -73,7 +73,6 @@
-         let obs = self.state.observed.get(&node)?;
+@@ -243,7 +243,6 @@ impl SavedChildren<'_> {
+         let obs = self.state.caches.observation(&self.node)?;
          if obs.accepted != Some(mark.fragment)
              || obs.run_serial != mark.serial
--            || self.state.arena.get(mark.fragment).key.0 != space
+-            || arena.get(mark.fragment).key.0 != self.space
              || mark.first == usize::MAX
          {
              return None;

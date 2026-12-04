@@ -1,5 +1,5 @@
 use crate::fragment::Storage;
-use crate::{FragmentId, LayoutPoint};
+use crate::{FragmentArena, FragmentId, LayoutPoint};
 use std::{
     cell::{Cell, RefCell},
     hash::{Hash, Hasher},
@@ -15,7 +15,7 @@ pub struct PlacedChild {
 /// A shared group retains its edges once per arena. A list installed in a
 /// second arena receives its own group for that arena's fragment ids.
 pub(crate) struct Chunk {
-    values: Box<[PlacedChild]>,
+    values: Vec<PlacedChild>,
     arena: RefCell<Weak<RefCell<Storage>>>,
     owners: Cell<usize>,
 }
@@ -48,7 +48,7 @@ impl std::ops::Deref for Chunk {
     }
 }
 impl Chunk {
-    fn new(values: Box<[PlacedChild]>) -> Self {
+    fn new(values: Vec<PlacedChild>) -> Self {
         Self {
             values,
             arena: Default::default(),
@@ -73,10 +73,46 @@ impl Chunk {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+/// A box's children, in chunks of 32 that lists share.
+///
+/// A list is written as a frame places its children, one `extend` or `replace` a child
+/// (LLP 1186 §3.3). A list that is written holds its chunks' references itself: a child
+/// placed takes one, and a chunk first written over takes its 32. The fragment it is
+/// given to takes them over as they are, so no step takes a list's references whole.
+/// One dropped before it has a fragment goes to its arena, which releases a chunk a step.
+#[derive(Debug, Default)]
 pub struct ChildList {
     chunks: Chunks,
-    len: usize,
+    len: u32,
+    /// The list owns its chunks in its own right, as a fragment that holds it would.
+    held: bool,
+}
+/// A list is its children: whether it owns its chunks is no part of its value.
+impl PartialEq for ChildList {
+    fn eq(&self, other: &Self) -> bool {
+        self.len == other.len && self.chunks == other.chunks
+    }
+}
+impl Eq for ChildList {}
+impl Hash for ChildList {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.chunks.hash(state);
+        self.len.hash(state)
+    }
+}
+/// A copy holds nothing.
+impl Clone for ChildList {
+    fn clone(&self) -> Self {
+        Self::of(self.chunks.clone(), self.len())
+    }
+}
+impl Drop for ChildList {
+    #[inline]
+    fn drop(&mut self) {
+        if self.held {
+            self.abandon()
+        }
+    }
 }
 /// A list's chunks. Only a list of more than one chunk holds a directory of them: a
 /// leaf's fragment and a short row's allocate none. A list is built in the least of
@@ -110,10 +146,7 @@ impl FromIterator<PlacedChild> for ChildList {
         };
         let mut len = first.len();
         let Some(second) = chunk() else {
-            return Self {
-                chunks: Chunks::One(first),
-                len,
-            };
+            return Self::of(Chunks::One(first), len);
         };
         len += second.len();
         let mut directory = vec![first, second];
@@ -121,10 +154,7 @@ impl FromIterator<PlacedChild> for ChildList {
             len += next.len();
             directory.push(next);
         }
-        Self {
-            chunks: Chunks::Many(Rc::new(directory)),
-            len,
-        }
+        Self::of(Chunks::Many(Rc::new(directory)), len)
     }
 }
 impl From<Vec<PlacedChild>> for ChildList {
@@ -133,8 +163,15 @@ impl From<Vec<PlacedChild>> for ChildList {
     }
 }
 impl ChildList {
+    fn of(chunks: Chunks, len: usize) -> Self {
+        Self {
+            chunks,
+            len: len as u32,
+            held: false,
+        }
+    }
     pub fn len(&self) -> usize {
-        self.len
+        self.len as usize
     }
     pub fn is_empty(&self) -> bool {
         self.len == 0
@@ -155,49 +192,145 @@ impl ChildList {
             .zip(other.chunks.all().get(chunk))
             .is_some_and(|(a, b)| Rc::ptr_eq(a, b))
     }
-    /// Keep complete chunks before the splice and rebuild its boundary chunk.
-    pub fn with_suffix(&self, first: usize, suffix: Vec<PlacedChild>) -> Self {
-        assert!(first <= self.len);
-        let len = first + suffix.len();
-        let whole = first / CHUNK_SIZE;
-        let mut chunks = self.chunks.all()[..whole].to_vec();
-        let boundary = self
-            .chunks
-            .all()
-            .get(whole)
-            .map_or(&[][..], |c| &c[..first % CHUNK_SIZE]);
-        let rest: Self = boundary.iter().copied().chain(suffix).collect();
-        chunks.extend(rest.chunks.all().iter().cloned());
-        let chunks = match chunks.len() {
-            0 => Chunks::Empty,
-            1 => Chunks::One(chunks.pop().unwrap()),
-            _ => Chunks::Many(Rc::new(chunks)),
-        };
-        Self { len, chunks }
-    }
-    pub fn replace(&self, idx: usize, item: PlacedChild) -> Self {
-        self.with_updates([(idx, item)])
-    }
-    pub fn with_updates(&self, updates: impl IntoIterator<Item = (usize, PlacedChild)>) -> Self {
-        let mut new = self.clone();
-        for (idx, item) in updates {
-            if new.get(idx) == Some(&item) {
-                continue;
-            }
-            assert!(idx < self.len);
-            let chunk = match &mut new.chunks {
-                Chunks::Empty => unreachable!("an index under the length names a chunk"),
-                Chunks::One(chunk) => chunk,
-                Chunks::Many(chunks) => &mut Rc::make_mut(chunks)[idx / CHUNK_SIZE],
-            };
-            Rc::make_mut(chunk).values[idx % CHUNK_SIZE] = item;
+    /// Writes `item` over the child at `idx`, in this list alone: a chunk another list
+    /// holds too is copied by the first write to it, and one whose child is `item`
+    /// already is left shared.
+    pub fn replace(&mut self, arena: &FragmentArena, idx: usize, item: PlacedChild) {
+        if self.get(idx) == Some(&item) {
+            return;
         }
-        new
+        self.hold(arena);
+        if let Chunks::Many(chunks) = &mut self.chunks {
+            Rc::make_mut(chunks);
+        }
+        let chunk = self.chunk_mut(idx / CHUNK_SIZE).expect("a child's chunk");
+        if Rc::strong_count(chunk) != 1 {
+            let copy = Rc::new((**chunk).clone());
+            arena.own(&copy);
+            arena.disown(std::mem::replace(chunk, copy));
+        }
+        let chunk = Rc::get_mut(chunk).expect("a list written alone");
+        let old = std::mem::replace(&mut chunk.values[idx % CHUNK_SIZE], item);
+        if old.fragment != item.fragment {
+            arena.retain(item.fragment);
+            arena.release(old.fragment);
+        }
+    }
+    /// Places `child` at the list's end.
+    fn push(&mut self, arena: &FragmentArena, child: PlacedChild) {
+        debug_assert!(
+            self.held || self.is_empty(),
+            "a child placed in a list that is not being written"
+        );
+        self.written_in(arena);
+        self.held = true;
+        let last = self.len() / CHUNK_SIZE;
+        if self.len() % CHUNK_SIZE == 0 {
+            let chunk = Rc::new(Chunk::new(Vec::with_capacity(1)));
+            chunk.retain(&arena.store);
+            match &mut self.chunks {
+                Chunks::Many(chunks) => {
+                    let own = Rc::get_mut(chunks);
+                    own.expect("a list written alone").push(chunk)
+                }
+                chunks => {
+                    *chunks = match std::mem::take(chunks) {
+                        Chunks::One(first) => Chunks::Many(Rc::new(vec![first, chunk])),
+                        _ => Chunks::One(chunk),
+                    }
+                }
+            }
+        }
+        let chunk = self.chunk_mut(last).and_then(Rc::get_mut);
+        chunk.expect("a list written alone").values.push(child);
+        arena.retain(child.fragment);
+        self.len += 1;
+    }
+    /// A list is written in the arena that holds it.
+    fn written_in(&self, arena: &FragmentArena) {
+        debug_assert!(
+            !self.held
+                || self
+                    .chunks()
+                    .next()
+                    .is_none_or(|chunk| !chunk.foreign(&arena.store)),
+            "a child placed in an arena that does not hold its list"
+        );
+    }
+}
+/// Places each child at the list's end, in its arena.
+impl<'a> Extend<(&'a FragmentArena, PlacedChild)> for ChildList {
+    fn extend<T: IntoIterator<Item = (&'a FragmentArena, PlacedChild)>>(&mut self, placed: T) {
+        for (arena, child) in placed {
+            self.push(arena, child)
+        }
+    }
+}
+/// The offset of a child.
+impl std::ops::Index<usize> for ChildList {
+    type Output = LayoutPoint;
+    fn index(&self, idx: usize) -> &LayoutPoint {
+        &self.get(idx).expect("a child").offset
+    }
+}
+/// The offset of a child placed in a list that shares none of its chunks, to be moved.
+impl std::ops::IndexMut<usize> for ChildList {
+    fn index_mut(&mut self, idx: usize) -> &mut LayoutPoint {
+        let chunk = self.chunk_mut(idx / CHUNK_SIZE).and_then(Rc::get_mut);
+        let chunk = chunk.expect("a list written alone");
+        &mut chunk.values[idx % CHUNK_SIZE].offset
     }
 }
 
 impl ChildList {
-    pub(crate) fn bind(&mut self, arena: &Rc<RefCell<Storage>>) {
+    /// A chunk of the list's own directory.
+    fn chunk_mut(&mut self, at: usize) -> Option<&mut Rc<Chunk>> {
+        match &mut self.chunks {
+            Chunks::Empty => None,
+            Chunks::One(chunk) => Some(chunk),
+            Chunks::Many(chunks) => Rc::get_mut(chunks)?.get_mut(at),
+        }
+    }
+    /// The list owns its chunks: those that held no references take them. A list that
+    /// owns them already has nothing to take.
+    pub(crate) fn hold(&mut self, arena: &FragmentArena) {
+        self.written_in(arena);
+        if !self.held {
+            self.bind(&arena.store);
+            for chunk in self.chunks() {
+                arena.own(chunk);
+            }
+            self.held = true;
+        }
+    }
+    /// The list gives what it owns to the fragment that holds it.
+    pub(crate) fn give(&mut self) {
+        self.held = false
+    }
+    #[cold]
+    #[inline(never)]
+    fn abandon(&mut self) {
+        let chunk = self.chunks().next();
+        let store = chunk.and_then(|chunk| chunk.arena.borrow().upgrade());
+        if let Some(store) = store {
+            FragmentArena { store }.retire_children(self.released());
+        }
+    }
+    /// Its first `len` children: whole chunks of its own, and the rest of them copied.
+    pub(crate) fn prefix(&self, arena: &FragmentArena, len: usize) -> Self {
+        let mut whole = self.chunks.all()[..len / CHUNK_SIZE].to_vec();
+        let children = whole.len() * CHUNK_SIZE;
+        let chunks = match whole.len() {
+            0 => Chunks::Empty,
+            1 => Chunks::One(whole.pop().unwrap()),
+            _ => Chunks::Many(Rc::new(whole)),
+        };
+        let mut list = Self::of(chunks, children);
+        list.hold(arena);
+        list.extend((children..len).map(|at| (arena, *self.get(at).expect("a child"))));
+        list
+    }
+    fn bind(&mut self, arena: &Rc<RefCell<Storage>>) {
         if !self.chunks().any(|chunk| chunk.foreign(arena)) {
             return;
         }
@@ -212,15 +345,29 @@ impl ChildList {
             }
         }
     }
-    pub(crate) fn into_directory(self) -> Option<Vec<Rc<Chunk>>> {
-        match self.chunks {
-            Chunks::Empty => Some(vec![]),
-            Chunks::One(chunk) => Some(vec![chunk]),
-            Chunks::Many(chunks) => Rc::try_unwrap(chunks).ok(),
-        }
-    }
     pub(crate) fn chunks(&self) -> impl Iterator<Item = &Rc<Chunk>> {
         self.chunks.all().iter()
+    }
+}
+
+/// A list being released: its chunks, taken from the last, for a step each. It has no drop of
+/// its own, so that moving it from step to step tests nothing.
+pub(crate) struct Released {
+    chunks: Chunks,
+    len: usize,
+}
+impl ChildList {
+    /// The list, with its chunks, to be released.
+    pub(crate) fn released(&self) -> Released {
+        Released {
+            chunks: self.chunks.clone(),
+            len: self.len(),
+        }
+    }
+}
+impl Released {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len == 0
     }
     // When this cursor owns the directory, retire its chunk pointers incrementally too.
     pub(crate) fn take_last_chunk(&mut self) -> Option<Rc<Chunk>> {
@@ -241,5 +388,12 @@ impl ChildList {
         };
         self.len -= chunk.len();
         Some(chunk)
+    }
+    pub(crate) fn take_directory(self) -> Option<Vec<Rc<Chunk>>> {
+        match self.chunks {
+            Chunks::Empty => Some(vec![]),
+            Chunks::One(chunk) => Some(vec![chunk]),
+            Chunks::Many(chunks) => Rc::try_unwrap(chunks).ok(),
+        }
     }
 }

@@ -174,7 +174,17 @@ pub fn layout_link(p: &Plan) -> &'static str {
     driver(p, flex, grid, buttons)
 }
 
+/// Of the flex solver's drivers the plan takes one whose frames lay a column out again from
+/// the layout it kept only where a container of it may be a column.
 fn driver(p: &Plan, flex: bool, grid: bool, buttons: bool) -> &'static str {
+    if flex && exact_core_plan::needs_layout(p) && !exact_core_plan::flex_columns(p) {
+        return match (grid, buttons) {
+            (true, true) => "Some(exact_core_layout::driver_grid_rows_buttons_without_inline)",
+            (true, false) => "Some(exact_core_layout::driver_grid_rows_without_inline)",
+            (false, true) => "Some(exact_core_layout::driver_rows_buttons_without_inline)",
+            (false, false) => "Some(exact_core_layout::driver_rows_without_inline)",
+        };
+    }
     match (exact_core_plan::needs_layout(p), grid, flex, buttons) {
         (false, ..) => "None",
         (true, true, true, true) => "Some(exact_core_layout::driver_all_without_inline)",

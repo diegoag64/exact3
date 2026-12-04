@@ -240,8 +240,7 @@ pub(super) fn declared_solvers(p: &Plan) -> (bool, bool) {
     let (mut flex, mut grid) = (false, false);
     let known = each_display(p, |word| match word {
         "grid" => grid = true,
-        "block" | "none" => (),
-        _ => flex = true,
+        _ => flex |= flexes(word),
     });
     if known.is_some() {
         (flex, grid)
@@ -250,27 +249,54 @@ pub(super) fn declared_solvers(p: &Plan) -> (bool, bool) {
     }
 }
 
+/// Whether a flex container of the plan may be a column, which the flex solver lays out
+/// again from the layout it kept: a box whose own display may be flex declares a direction
+/// that is not a row in every value it may take, or a list's window makes columns of its
+/// rows. No direction is a row.
+pub fn flex_columns(p: &Plan) -> bool {
+    let row = |v: &Value| matches!(v.as_str(), Some("row" | "row-reverse"));
+    let direction = exact_kernel::StyleId::FlexDirection as u16;
+    let kind = exact_plan::BindingKind::Style;
+    crate::lists::uses_window(p)
+        || p.nodes.iter().any(|node| {
+            let mut bindings = node.bindings.iter().map(|id| p.binding(id));
+            let mut flex = false;
+            bindings.any(|b| {
+                b.kind == kind && b.id == direction && !crate::lists::every_value(p, &b, row)
+            }) && (node_display(p, &node, &mut |word| flex |= flexes(word)).is_none() || flex)
+        })
+}
+
+/// Whether a display keyword is laid out by the flex solver.
+fn flexes(word: &str) -> bool {
+    !matches!(word, "grid" | "block" | "none")
+}
+
 fn each_display(p: &Plan, mut word: impl FnMut(&str)) -> Option<()> {
+    (p.nodes.iter()).try_for_each(|node| node_display(p, &node, &mut word))
+}
+
+/// The display keywords one node may take, or `None` where its domain is open. A measured
+/// leaf has none.
+fn node_display(p: &Plan, node: &exact_plan::NodesRow, word: &mut impl FnMut(&str)) -> Option<()> {
     let display = exact_kernel::StyleId::Display as u16;
-    for node in p.nodes.iter() {
-        for b in node.bindings.iter().map(|id| p.binding(id)) {
-            if b.kind != exact_plan::BindingKind::Style || b.id != display {
-                continue;
+    for b in node.bindings.iter().map(|id| p.binding(id)) {
+        if b.kind != exact_plan::BindingKind::Style || b.id != display {
+            continue;
+        }
+        if crate::sites::selected_layout_kind::<false>(p, node).is_some_and(|kind| {
+            kind.is_text() || kind == exact_core::layout_seam::LayoutKind::Button
+        }) {
+            continue;
+        }
+        match crate::direct(p.code(b.expr), exact_plan::Opcode::Str) {
+            Some(id) => {
+                word(p.str(exact_plan::StrId(id)));
             }
-            if crate::sites::selected_layout_kind::<false>(p, &node).is_some_and(|kind| {
-                kind.is_text() || kind == exact_core::layout_seam::LayoutKind::Button
-            }) {
-                continue;
-            }
-            match crate::direct(p.code(b.expr), exact_plan::Opcode::Str) {
-                Some(id) => {
-                    word(p.str(exact_plan::StrId(id)));
-                }
-                None => closed_values(p, &b, |v| {
-                    word(v.as_str()?);
-                    Some(())
-                })?,
-            }
+            None => closed_values(p, &b, |v| {
+                word(v.as_str()?);
+                Some(())
+            })?,
         }
     }
     Some(())

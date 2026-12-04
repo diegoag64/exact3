@@ -222,7 +222,10 @@ fn persistent_chunks_and_bounded_release_protect_shared_children() {
             offset: LayoutPoint { x: u(i), y: u(0) },
         })
         .collect();
-    let changed = list.with_updates([0, 1, 32, 1024].map(|i| (i, *list.get(700).unwrap())));
+    let mut changed = list.clone();
+    for i in [0, 1, 32, 1024] {
+        changed.replace(&a, i, *list.get(700).unwrap());
+    }
     assert!(!list.chunk_ptr_eq(&changed, 0));
     assert!(!list.chunk_ptr_eq(&changed, 1));
     for chunk in 2..32 {

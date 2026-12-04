@@ -354,7 +354,7 @@ pub(crate) struct TxnState {
 pub(crate) enum Retiring {
     Held(FragmentId),
     Fragment(FragmentId),
-    Children(ChildList),
+    Children(crate::child_list::Released),
 }
 
 impl Retiring {
@@ -638,7 +638,7 @@ impl LayoutJob {
                 let fragment = self.state.arena.get(id);
                 self.state.txn.retired.push((fragment.node, fragment.index));
                 if !fragment.children.is_empty() {
-                    let children = Retiring::Children(fragment.children.clone());
+                    let children = Retiring::Children(fragment.children.released());
                     self.state.txn.retiring.push(children);
                 }
             }
@@ -1161,7 +1161,16 @@ impl LayoutJob {
                 w.release = None;
                 return Ok(Some(ans));
             }
+            // A frame that waits for what its box saved takes a charge for each part read.
+            let waits = w.resuming.get_mut().is_some();
+            if waits {
+                budget.charge(1);
+                self.state.enter(&self.tree, &mut w);
+            }
             self.state.current = Some(w);
+            if waits {
+                continue;
+            }
             let next = self.state.step_frame(&self.tree, budget);
             let mut w = self.state.current.take().unwrap();
             match next {

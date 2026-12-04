@@ -20,9 +20,16 @@ fn solvers() -> SolverRegistry {
     r
 }
 
-/// The frame the current poll stepped last, by its solver and its question.
+/// The frame the current poll stepped last, by its solver and its question; and of the
+/// frames offered what their boxes saved, the calls that answered no since one last
+/// answered yes, those that were followed by a yes, and the yeses; and the questions the
+/// last revalidation that was laid out asked of children.
 #[derive(Default)]
-struct Seen(Cell<Option<&'static str>>);
+struct Seen {
+    stepped: Cell<Option<&'static str>>,
+    offered: Cell<(u32, u32, u32)>,
+    questions: Cell<u32>,
+}
 
 /// Names the frame a poll steps, and is that frame in everything else.
 struct Named {
@@ -35,10 +42,16 @@ impl SolverFrame for Named {
         self.inner.finished_children(run)
     }
     fn resume(&mut self, saved: &SavedChildren<'_>) -> bool {
-        self.inner.resume(saved)
+        let resumed = self.inner.resume(saved);
+        let (no, waited, yes) = self.seen.offered.get();
+        self.seen.offered.set(match resumed {
+            true => (0, waited + no, yes + 1),
+            false => (no + 1, waited, yes),
+        });
+        resumed
     }
     fn step(&mut self, ctx: &mut StepContext<'_>, budget: &mut Budget) -> FrameStep {
-        self.seen.0.set(Some(self.name));
+        self.seen.stepped.set(Some(self.name));
         self.inner.step(ctx, budget)
     }
 }
@@ -114,7 +127,7 @@ fn registry(fallback: bool) -> (SolverRegistry, Rc<Seen>) {
 impl Seen {
     /// Names the bracket just read by the frame it stepped.
     fn name(&self, t: &mut Trace) {
-        t.detail(self.0.take().unwrap_or("no frame"));
+        t.detail(self.stepped.take().unwrap_or("no frame"));
     }
 }
 
@@ -675,7 +688,9 @@ fn flush(
     };
     let around = if whole { &mut quiet } else { &mut *t };
     around.read(Call::RevalidateDrop, || drop(work));
-    answer.and_then(|answer| answer.is_ok().then_some(taken))
+    let laid_out = answer?.ok()?;
+    seen.questions.set(laid_out.child_questions);
+    Some(taken)
 }
 
 /// A turn ended, committed or rolled back a unit a call, the call that ends it read as
@@ -790,10 +805,40 @@ struct Handles {
     inserts: (NodeKey, usize),
 }
 
+/// What a kept job's turns did with the layouts their boxes kept.
+#[derive(Default)]
+pub struct Kept {
+    /// The polls a frame waited in before it was laid out from its kept layout.
+    pub waits: u32,
+    /// The frames that took one to lay out from, each in a turn that was answered.
+    pub resumed: u32,
+    /// The questions that turn asked of children: a frame that took what its box kept and
+    /// then laid it out whole asks one a child.
+    pub questions: u32,
+    /// Whether a turn that is not dropped was refused, and rolled back as it began.
+    pub refused: bool,
+}
+impl Kept {
+    /// Takes what a turn that is not dropped did with them, as its frames tell it.
+    fn answered(&mut self, seen: &Seen, answered: bool) {
+        let (_, waits, resumed) = seen.offered.take();
+        self.refused |= !answered;
+        if answered {
+            (self.waits, self.resumed) = (self.waits + waits, self.resumed + resumed);
+            self.questions = seen.questions.get();
+        }
+    }
+}
+
 /// A job kept across turns. Its first layout is a turn of its own, read where `kind`
 /// is `First`. Then three turns make the same edits: one flushed and rolled back, one
 /// whose flush is dropped half way and which is rolled back, one flushed and committed.
 pub fn kept(world: World, kind: Kind, t: &mut Trace) {
+    turns(world, kind, false, t);
+}
+
+/// `kept`, and what its first turn did with the layouts its boxes kept.
+pub fn resumed(world: World, kind: Kind, t: &mut Trace) -> Kept {
     turns(world, kind, false, t)
 }
 
@@ -802,10 +847,10 @@ pub fn kept(world: World, kind: Kind, t: &mut Trace) {
 /// otherwise the edits in a turn flushed and rolled back and in one flushed and
 /// committed.
 pub fn kept_whole(world: World, kind: Kind, t: &mut Trace) {
-    turns(world, kind, true, t)
+    turns(world, kind, true, t);
 }
 
-fn turns(world: World, kind: Kind, whole: bool, t: &mut Trace) {
+fn turns(world: World, kind: Kind, whole: bool, t: &mut Trace) -> Kept {
     let handles = Handles {
         tall: world.tall,
         edits: world.edits,
@@ -851,17 +896,23 @@ fn turns(world: World, kind: Kind, whole: bool, t: &mut Trace) {
         );
         end(&mut job, &mut unread, true, whole);
     }
+    // What the turns that follow are offered is the edits', not the ones that prepare them.
+    seen.offered.take();
+    let mut kept = Kept::default();
     if kind != Kind::First && whole {
         for (turn, commit) in [(0, false), (2, true)] {
             job.begin_txn();
             edit(&mut job, kind, &handles, &mut unread, turn);
             let flushed = flush(&mut job, roots, t, usize::MAX).is_some();
+            kept.refused |= !flushed;
             end(&mut job, t, commit && flushed, whole);
         }
     } else if kind != Kind::First {
         t.read(Call::Begin, || job.begin_txn());
         edit(&mut job, kind, &handles, t, 0);
-        let polls = flush(&mut job, roots, t, usize::MAX).unwrap_or(2);
+        let flushed = flush(&mut job, roots, t, usize::MAX);
+        kept.answered(&seen, flushed.is_some());
+        let polls = flushed.unwrap_or(2);
         end(&mut job, t, false, false);
         t.read(Call::Begin, || job.begin_txn());
         edit(&mut job, kind, &handles, t, 1);
@@ -870,16 +921,18 @@ fn turns(world: World, kind: Kind, whole: bool, t: &mut Trace) {
         t.read(Call::Begin, || job.begin_txn());
         edit(&mut job, kind, &handles, t, 2);
         let flushed = flush(&mut job, roots, t, usize::MAX).is_some();
+        kept.refused |= !flushed;
         end(&mut job, t, flushed, false);
     }
     if whole {
         let owner = job.retire();
         while !owner.step(&mut Budget::new(u32::MAX)) {}
-        return;
+        return kept;
     }
     let owner = t.read(Call::Retire, || job.retire());
     while !t.read(Call::OwnerStep, || owner.step(&mut Budget::new(1))) {}
     t.read(Call::OwnerDrop, || drop(owner));
+    kept
 }
 
 /// A kept job retired with a revalidation of an edit dropped behind it, `kept` polls of

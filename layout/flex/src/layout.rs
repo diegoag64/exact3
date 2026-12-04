@@ -79,7 +79,7 @@ pub(crate) struct Layout {
     line_offset: i64,
     auto_index: usize,
     descendants: usize,
-    placed: Vec<PlacedChild>,
+    placed: ChildList,
     pending_oof: VecDeque<OutOfFlow>,
     oof: Vec<OutOfFlow>,
     position: Option<PositionedBox>,
@@ -91,7 +91,7 @@ pub(crate) struct Layout {
     last_aligned: bool,
     proved: bool,
     pub independent: bool,
-    resume: Option<crate::resume::Resume>,
+    resume: Option<Box<dyn crate::resume::Resuming>>,
 }
 
 /// A frame holds a fragment for each item it laid out: the arena takes the items of a
@@ -164,7 +164,7 @@ impl Layout {
             line_offset: 0,
             auto_index: 0,
             descendants: 0,
-            placed: vec![],
+            placed: ChildList::default(),
             pending_oof: VecDeque::new(),
             oof: vec![],
             position: None,
@@ -182,7 +182,7 @@ impl Layout {
             resume: None,
         })
     }
-    pub fn resume(&mut self, resume: crate::resume::Resume) {
+    pub fn resume(&mut self, resume: Box<dyn crate::resume::Resuming>) {
         self.resume = Some(resume);
         self.phase = Phase::ResumeCheck;
         self.fast = false;
@@ -427,10 +427,11 @@ impl Layout {
             }
         }
         self.independent = self.independent && crate::resume::contained(&f, style, offset.x, c);
-        self.placed.push(PlacedChild {
+        let placed = PlacedChild {
             offset,
             fragment: id,
-        });
+        };
+        self.placed.extend([(ctx.arena, placed)]);
         let aligned = item.align == AlignItems::Baseline && !item.auto[before] && !item.auto[after];
         let block_start = flow_offset.y;
         // With no aligned participant, a reversed row exports the
@@ -511,7 +512,7 @@ impl Layout {
         self.i += 1;
     }
     fn forward_descendant(&mut self, ctx: &StepContext<'_>) -> bool {
-        let last = self.placed.last().unwrap();
+        let last = *self.placed.get(self.placed.len() - 1).unwrap();
         let child = ctx.arena.get(last.fragment);
         if let Some(entry) = child.out_of_flow.get(self.descendants) {
             self.pending_oof
@@ -570,10 +571,11 @@ impl Layout {
                 }
                 self.positioned_refs
                     .push(OwnedFragment::borrow(ctx.arena, id));
-                self.placed.push(PlacedChild {
+                let placed = PlacedChild {
                     fragment: id,
                     offset,
-                });
+                };
+                self.placed.extend([(ctx.arena, placed)]);
                 self.descendants = 0;
                 self.phase = Phase::PositionedDescendants;
                 FrameStep::Continue
@@ -704,6 +706,13 @@ impl Layout {
                 }
             },
             Phase::Base => {
+                // The lists of items take their room once: a list that doubled would
+                // move half the items in one step.
+                if self.items.capacity() == 0 {
+                    let items = self.in_source_order.len() + self.ordered.len();
+                    self.items = Vec::with_capacity(items);
+                    self.targets = Vec::with_capacity(items);
+                }
                 let negative_order = self
                     .ordered
                     .first_key_value()
@@ -1056,7 +1065,6 @@ impl Layout {
                 }
             }
             Phase::Finish => {
-                let mut children = None;
                 if let Some(resume) = self.resume.as_mut() {
                     if !self.independent {
                         return self.restart(ctx);
@@ -1074,7 +1082,8 @@ impl Layout {
                     self.main = height;
                     self.cross = c.inner[0].unwrap();
                     self.baselines = baselines;
-                    children = Some(joined);
+                    // The rows solved give way to the column's list.
+                    self.placed = joined;
                 } else {
                     self.independent &= self.placed.len() == ctx.tree.children(ctx.node).len()
                         && self.main < U::MAX - c.metrics.edges[1]
@@ -1105,7 +1114,7 @@ impl Layout {
                     padding: c.metrics.padding,
                     border: parent.border,
                     baselines: self.baselines,
-                    children: children.unwrap_or_else(|| std::mem::take(&mut self.placed).into()),
+                    children: std::mem::take(&mut self.placed),
                     out_of_flow: std::mem::take(&mut self.oof).into(),
                     provisional: ctx.provisional,
                     ..Default::default()

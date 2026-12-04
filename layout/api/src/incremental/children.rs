@@ -23,6 +23,19 @@ pub(crate) struct Bookmark {
 #[derive(Default)]
 pub(crate) struct Bookmarks(Option<Box<dyn Marks>>);
 
+/// What one call reads of a bookmark's overlays: so many of them, the first in each
+/// chunk of the list, which may be the write that copies it, counting as five.
+const OVERLAYS: usize = 256;
+
+/// The placements a kept layout saved, as they are read: its fragment's list, with the
+/// current layout of each retained overlay before `next` in its place.
+struct Saved {
+    children: ChildList,
+    first: usize,
+    end: usize,
+    next: usize,
+}
+
 trait Marks {
     fn get(&self, node: &NodeKey) -> Option<&Bookmark>;
     fn get_mut(&mut self, node: &NodeKey) -> Option<&mut Bookmark>;
@@ -189,82 +202,149 @@ impl StepContext<'_> {
     }
 }
 
-/// The last independent run. Only a solver that resumes prepares its placements.
+/// The last independent run. Only a solver that resumes reads its placements, so a job
+/// whose solvers resume nothing links none of what reads them.
 pub struct SavedChildren<'a> {
     tree: &'a dyn LayoutTree,
     state: &'a crate::job::JobState,
     mark: &'a Bookmark,
     node: NodeKey,
     space: SpaceId,
+    /// What earlier calls read, and what this one leaves to be read.
+    read: &'a std::cell::Cell<Option<Box<dyn std::any::Any>>>,
 }
 
 impl SavedChildren<'_> {
+    /// The placements the run saved, if they answer the box's question now. A call reads
+    /// a bounded part of the bookmark's overlays and answers none where more are left:
+    /// the frame then waits, and its solver asks again in the polls that follow.
     pub fn placements(&self) -> Option<ChildResume<'_>> {
-        let node = self.node;
-        let space = self.space;
-        let mark = self.mark;
-        let obs = self.state.caches.observation(&node)?;
-        if obs.accepted != Some(mark.fragment)
-            || obs.run_serial != mark.serial
-            || self.state.arena.get(mark.fragment).key.0 != space
-            || mark.first == usize::MAX
-        {
+        let mut saved = match self.read.take() {
+            Some(read) => read.downcast().expect("placements being read"),
+            None => self.begin()?,
+        };
+        if !self.read_part(&mut saved)? {
+            self.read.set(Some(saved));
             return None;
-        }
-        let len = self.tree.children(node).len();
-        let first = mark.first.min(len);
-        let end = mark.end.min(len);
-        let old = self.state.arena.get(mark.fragment);
-        let mut updates = Vec::new();
-        let suffix = if len == old.children.len() { end } else { len };
-        let retained = mark
-            .overlays
-            .range(..first)
-            .chain(mark.overlays.range(suffix..len));
-        for &i in retained {
-            let placed = *old.children.get(i)?;
-            let key = self.tree.children(node)[i];
-            if self.state.arena.get(placed.fragment).node != key {
-                return None;
-            }
-            let current = self.state.patched_live.get(&key).map(|p| p.0).or_else(|| {
-                self.state
-                    .caches
-                    .observation(&key)
-                    .filter(|obs| obs.parent == Some(node) && obs.parent_run == mark.serial)
-                    .and_then(|obs| obs.accepted)
-            });
-            if let Some(fragment) = current {
-                updates.push((i, PlacedChild { fragment, ..placed }));
-            }
         }
         Some(ChildResume {
             tree: self.tree,
             arena: &self.state.arena,
-            node,
-            children: old.children.with_updates(updates),
-            first,
-            end,
+            node: self.node,
+            children: std::mem::take(&mut saved.children),
+            first: saved.first,
+            end: saved.end,
         })
+    }
+
+    fn begin(&self) -> Option<Box<Saved>> {
+        let mark = self.mark;
+        let arena = &self.state.arena;
+        let obs = self.state.caches.observation(&self.node)?;
+        if obs.accepted != Some(mark.fragment)
+            || obs.run_serial != mark.serial
+            || arena.get(mark.fragment).key.0 != self.space
+            || mark.first == usize::MAX
+        {
+            return None;
+        }
+        let len = self.tree.children(self.node).len();
+        let first = mark.first.min(len);
+        let old = arena.get(mark.fragment);
+        // With as many children as it had, a column is written over its kept list, and
+        // otherwise after the children that stand before its first change.
+        let children = if len == old.children.len() {
+            old.children.clone()
+        } else {
+            old.children.prefix(arena, first.min(old.children.len()))
+        };
+        Some(Box::new(Saved {
+            children,
+            first,
+            end: mark.end.min(len),
+            next: 0,
+        }))
+    }
+
+    /// Reads a part of the retained overlays. Whether none is left; none where one is no
+    /// child the layout placed there.
+    fn read_part(&self, saved: &mut Saved) -> Option<bool> {
+        let state = self.state;
+        let old = state.arena.get(self.mark.fragment);
+        let children = self.tree.children(self.node);
+        let len = children.len();
+        let suffix = if len == old.children.len() {
+            saved.end
+        } else {
+            len
+        };
+        let next = saved.next;
+        let overlays = &self.mark.overlays;
+        let retained = overlays
+            .range(next..saved.first.max(next))
+            .chain(overlays.range(suffix.max(next)..len.max(next)));
+        let (mut left, mut chunk) = (OVERLAYS, usize::MAX);
+        for &i in retained {
+            if left == 0 {
+                saved.next = i;
+                return Some(false);
+            }
+            let begun = std::mem::replace(&mut chunk, i / CHUNK_SIZE) != chunk;
+            left = left.saturating_sub(if begun { 5 } else { 1 });
+            let placed = *old.children.get(i)?;
+            let key = children[i];
+            if state.arena.get(placed.fragment).node != key {
+                return None;
+            }
+            let current = state.patched_live.get(&key).map(|p| p.0).or_else(|| {
+                state
+                    .caches
+                    .observation(&key)
+                    .filter(|obs| obs.parent == Some(self.node))
+                    .filter(|obs| obs.parent_run == self.mark.serial)
+                    .and_then(|obs| obs.accepted)
+            });
+            if let Some(fragment) = current {
+                let current = PlacedChild { fragment, ..placed };
+                saved.children.replace(&state.arena, i, current);
+            }
+        }
+        Some(true)
     }
 }
 
-impl<T: LayoutTree> LayoutJob<T> {
-    pub(crate) fn resume_children(
-        &self,
-        frame: &mut dyn SolverFrame,
-        node: NodeKey,
-        space: SpaceId,
-    ) -> Option<u64> {
-        let mark = self.state.bookmarks.get(&node)?;
-        let saved = SavedChildren {
-            tree: &self.tree,
-            state: &self.state,
-            mark,
-            node,
-            space,
-        };
-        frame.resume(&saved).then_some(mark.serial)
+impl crate::job::JobState {
+    /// Enters the frame on top of the stack. The frame of a layout question in a
+    /// recording layout is resumed from what its box saved, under the serial of the run
+    /// that saved it, where its solver takes it. One with more to read waits: it is
+    /// entered by the poll that reads the last of it (LLP 1186 §3.3).
+    pub(crate) fn enter(&mut self, tree: &dyn LayoutTree, work: &mut crate::job::Work) {
+        let frame = work.stack.last_mut().expect("a frame to enter");
+        let node = frame.node;
+        if work.record_observations {
+            if let crate::job::CacheInput::Box(CacheKind::Layout, space, _) = frame.input {
+                let serial = self.bookmarks.get(&node).and_then(|mark| {
+                    let saved = SavedChildren {
+                        tree,
+                        state: self,
+                        mark,
+                        node,
+                        space,
+                        read: &work.resuming,
+                    };
+                    frame.solver.resume(&saved).then_some(mark.serial)
+                });
+                if work.resuming.get_mut().is_some() {
+                    return;
+                }
+                frame.run_serial = serial.unwrap_or_else(|| {
+                    self.pass_serial = self.pass_serial.wrapping_add(1).max(1);
+                    self.pass_serial
+                });
+            }
+        }
+        self.bookmarks.remove(&self.arena, &node);
+        self.txn.isolated.remove(&node);
     }
 }
 impl ObservedNode {
@@ -386,5 +466,18 @@ impl LayoutJob {
                 mark.changed(i, i + 1);
             }
         }
+    }
+}
+
+impl crate::job::JobState {
+    /// The work in progress, taken to be given up. A frame of it that waits was asked, and
+    /// what its box saved is used once: its bookmark is consumed as its entry would.
+    pub(crate) fn abandoned(&mut self) -> Option<Box<crate::job::Work>> {
+        let mut work = self.current.take()?;
+        if work.resuming.get_mut().is_some() {
+            let node = work.stack.last().expect("a frame that waits").node;
+            self.bookmarks.remove(&self.arena, &node);
+        }
+        Some(work)
     }
 }
