@@ -109,7 +109,10 @@ fn record(rust: &mut String, c: &mut String, name: &str, fields: &[Value], extra
     let pub_fields = lines(&all, |(f, ty)| format!("pub {f}: {ty},"));
     w!(
         rust,
-        "#[derive({derive})]\n#[repr(C)]\npub struct {name} {{\n{pub_fields}}}\nimpl {name} {{\n\
+        "#[derive({derive})]\n\
+         #[repr(C)]\n\
+         pub struct {name} {{\n{pub_fields}}}\n\
+         impl {name} {{\n\
          /// A record of these values, its arena ranges empty.\n#[allow(clippy::too_many_arguments)]\n\
          pub fn new({params}) -> Self {{ Self {{ {names}{rest} }} }}\n}}\n"
     );
@@ -245,13 +248,25 @@ fn revision(table: &Value, rust: &mut String, swift: &mut String) {
     let by_table = tables.iter().map(|t| {
         (s(&t["rows"]), s(t), c(t), format!("{} rows.", s(t)), t["sparse_extension"] == true)
     });
-    let arenas = list(&table["arenas"])
+    let arenas = list(&table["arenas"]).iter().map(|a| {
+        (s(a), s(&a["rust"]), s(&a["swift"]).into(), s(&a["doc"]).into(), a["sparse"] == true)
+    });
+    // Each array keeps its number in every catalogue and in each reader generated from one:
+    // the tables, the arenas, then a sparse table only some catalogues carry (its number held
+    // in the others), then a sparse arena, added last.
+    let (extensions, by_table): (Vec<_>, Vec<_>) = by_table.partition(|a| a.4);
+    let (sparse, arenas): (Vec<_>, Vec<_>) = arenas.partition(|a| a.4);
+    let held = table["reserved_arrays"].as_u64().unwrap_or(0) as usize;
+    let before = by_table.len() + arenas.len() + extensions.len();
+    let arrays: Vec<_> =
+        by_table.into_iter().chain(arenas).chain(extensions).chain(sparse).collect();
+    let names: Vec<String> = arrays.iter().map(|a| camel(a.0)).collect();
+    let numbered: Vec<(usize, &str)> = names
         .iter()
-        .map(|a| (s(a), s(&a["rust"]), s(&a["swift"]).into(), s(&a["doc"]).into(), false));
-    let mut arrays: Vec<_> = by_table.chain(arenas).collect();
-    arrays.sort_by_key(|a| a.4);
-    let names: Vec<Value> = arrays.iter().map(|a| camel(a.0).into()).collect();
-    enumeration(rust, swift, "Array", &names);
+        .enumerate()
+        .map(|(i, name)| (if i < before { i } else { i + held }, name.as_str()))
+        .collect();
+    enumeration_numbered(rust, swift, "Array", &numbered, None);
     let fields = lines(&arrays, |(f, ty, _, doc, sparse)| {
         let serde = if *sparse {
             "#[serde(default, skip_serializing_if = \"Vec::is_empty\")]\n"
@@ -265,10 +280,15 @@ fn revision(table: &Value, rust: &mut String, swift: &mut String) {
     });
     let size = lines(&arrays, |(f, ty, ..)| format!("+ self.{f}.len() * size_of::<{ty}>()"));
     let rows = lines(&sides, |t| format!("pub {}: Rows<{}>,", s(&t["rows"]), s(t)));
+    let clone_rows = lines(&sides, |t| {
+        let field = s(&t["rows"]);
+        format!("{field}: self.{field}.clone(),")
+    });
     let each = lines(&sides, |t| format!("v.side::<{}>();", s(t)));
     let derive =
         "#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]";
-    let strict = if arrays.iter().any(|a| a.4) { "" } else { "#[serde(deny_unknown_fields)]" };
+    let extended = tables.iter().any(|t| t["sparse_extension"] == true);
+    let strict = if extended { "" } else { "#[serde(deny_unknown_fields)]" };
     w!(
         rust,
         "/// One revision: a whole snapshot, or a change against the revision `header.base` names.\n\
@@ -278,7 +298,13 @@ fn revision(table: &Value, rust: &mut String, swift: &mut String) {
          pub fn array(&self, array: Array) -> (*const u8, usize) {{ match array {{\n{at}}} }}\n\
          /// The bytes a consumer reads: the header and every array.\n\
          pub fn size(&self) -> usize {{ use std::mem::size_of;\nsize_of::<Header>()\n{size}}}\n}}\n\
-         /// Each side table's rows by key, with the string each carries.\n{derive}\npub struct Sides {{\n{rows}}}\n\
+         /// Each side table's rows by key, with the string each carries.\n\
+         #[cfg_attr(not(test), derive(Clone))]\n\
+         #[derive(Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]\n\
+         pub struct Sides {{\n{rows}}}\n\
+         #[cfg(test)] impl Clone for Sides {{\nfn clone(&self) -> Self {{\n\
+         crate::apply_work::count_clone(self);\nself.clone_rows()\n}}\n}}\n\
+         #[cfg(test)] impl Sides {{\npub(crate) fn clone_rows(&self) -> Self {{\nSelf {{\n{clone_rows}}}\n}}\n}}\n\
          /// Visit every side table.\npub fn each_side<V: Visit>(v: &mut V) {{\n{each}}}\n{}",
         lines(&sides, |t| side(t))
     );
@@ -587,7 +613,10 @@ fn scene_colours() -> bool {
 }
 fn generate(table: &Value, suffix: &str) {
     let mut literal = table.clone();
-    literal["tables"].as_array_mut().unwrap().retain(|r| r["sparse_extension"] != true);
+    let tables = literal["tables"].as_array_mut().unwrap();
+    let all = tables.len();
+    tables.retain(|r| r["sparse_extension"] != true);
+    literal["reserved_arrays"] = (all - tables.len()).into();
     generate_catalogue(&literal, suffix, false);
     if scene_colours() {
         generate_catalogue(table, suffix, true);

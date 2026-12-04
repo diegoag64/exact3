@@ -214,6 +214,7 @@ extension SessionView {
     let removed = revision.removals.filter { $0.table == SceneTable.node.rawValue }.map {
       UInt32(truncatingIfNeeded: $0.key)
     }
+    let recycle = prepareRowRecycle(snapshot, revision, removed)
     if rootsChanged { containers.insert(-1) }
     #if SCROLL || NOTES
       func scrollAncestor(_ id: UInt32) -> UInt32? {
@@ -276,11 +277,13 @@ extension SessionView {
         geometry.append(id)
       }
     #endif
+    let recycled = detachRecycledViews(recycle)
     generations.forEach { remove($0) }
     if revision.header.whole != 0 {
       for id in objectIDs where snapshot.node(id) == nil { remove(id) }
     }
     if !seeded("ignores-removal") { removed.forEach { remove($0) } }
+    adoptRecycledViews(recycled)
     #if NAVIGATION
       if navChanged { try presentEntries() }
       #if BACK_GUARDS && RESIDENT

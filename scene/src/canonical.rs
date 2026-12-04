@@ -108,6 +108,8 @@ fn project_receipts(
         dialog_popovers,
         #[cfg(exact_typography)]
         decorations,
+        #[cfg(debug_assertions)]
+            pair_probes: _,
     } = r;
 
     *work_items += 1 + slots.len() + composing.len() + navigation.len();

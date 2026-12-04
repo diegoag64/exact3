@@ -554,7 +554,7 @@ impl<D: DataSource> Runner<D> {
         enc.u64(surfaces.len() as u64);
         enc.u64(renewed.len() as u64);
         enc.str(&format!("{shown:?}"));
-        enc.bool(*reuse);
+        enc.u8(reuse.bits());
         enc.u64(deferred_edges.len() as u64);
         enc.u64(held_edges.len() as u64);
         enc.u64(device_holds.len() as u64);

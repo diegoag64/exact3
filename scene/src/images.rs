@@ -17,6 +17,11 @@ mod image;
 mod native_paint {
     include!(concat!(env!("OUT_DIR"), "/paint-images.rs"));
 }
+#[cfg(test)]
+#[path = "apply_work_tests.rs"]
+mod apply_work;
+#[cfg(any(not(target_os = "ios"), exact_native))]
+mod entry_index;
 #[path = "producer.rs"]
 mod producer;
 #[path = "read.rs"]
@@ -80,3 +85,15 @@ mod paint;
 
 #[cfg(any(exact_apple_canvas, test))]
 pub mod canvas_colour;
+
+#[cfg(test)]
+pub(crate) fn populate_images(sides: &mut Sides, node: u32) {
+    let key = u64::from(node);
+    sides.images.insert(
+        key,
+        (ImageSource { node, kind: 0, ..ImageSource::default() }, format!("img-{node}")),
+    );
+    sides
+        .imagery
+        .insert(key, (ImageStyle { node, fit: 1, tint: 0, light: 0, dark: 0 }, String::new()));
+}

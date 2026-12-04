@@ -43,7 +43,7 @@ use exact_runner::{
     Runner, RunnerLinks, RunnerSelection,
 };
 use exact_scene::{Facts, Tables};
-pub use host::{Publish, RECEIPTS, WALK};
+pub use host::{Publish, RECEIPTS, ROW_PAIRS, WALK};
 use input::Firing;
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, VecDeque};
@@ -1459,6 +1459,8 @@ pub use lifecycle::Lifecycle;
 #[doc(hidden)]
 pub use lifecycle::{LifecycleCore, LifecycleDialogs, LifecyclePublisher};
 
+#[cfg(test)]
+mod row_pairs_tests;
 mod selected;
 
 mod kept;

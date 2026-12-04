@@ -442,7 +442,7 @@ pub struct Runner<D: DataSource> {
     /// Rows the next batch mounts out of their port, and those that showed (LLP 1055 D13).
     shown: crate::instance::collection::shown::RowsShown,
     /// Retiring list rows are rebound to new items ([`Runner::set_row_reuse`]).
-    reuse: bool,
+    reuse: crate::instance::collection::pair::RowPolicy,
     /// The 2D canvases (LLP 1056 D4), when Canvas 2D is linked.
     canvases: Option<Box<dyn canvas2d::CanvasEngine>>,
     #[cfg(exact_canvas_draw)]
@@ -954,7 +954,7 @@ impl<D: DataSource> Runner<D> {
             surfaces: Vec::new(),
             renewed: Vec::new(),
             shown: Default::default(),
-            reuse: false,
+            reuse: Default::default(),
             canvases: links.canvas.map(|engine| engine()),
             #[cfg(exact_canvas_draw)]
             selected_draws: canvas2d::Selected::from_seed(seed),
@@ -1464,15 +1464,6 @@ impl<D: DataSource> Runner<D> {
     pub fn set_full_evaluation(&mut self, full: bool) {
         self.full = full;
     }
-
-    /// Rebind a list row that leaves the window to the item the window
-    /// needs next, instead of destroying it and building one (LLP 1078; off
-    /// by default). The receipts name every view of a rebound row
-    /// `renewed`: a host that turns this on resets what it keeps by view
-    /// for each of them, as for a new one.
-    pub fn set_row_reuse(&mut self, on: bool) {
-        self.reuse = on;
-    }
 }
 #[cfg(test)]
 mod committed_tests;
@@ -1481,6 +1472,7 @@ pub(crate) mod font_turn_tests;
 #[cfg(test)]
 mod held_tests;
 mod origin;
+mod pairs;
 #[cfg(test)]
 mod set_capture_tests;
 #[cfg(test)]

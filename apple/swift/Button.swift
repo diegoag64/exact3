@@ -13,6 +13,12 @@ final class SceneButton: UIButton {
   }
 }
 extension SessionView {
+  func resetRecycledButton(_ view: UIView) {
+    guard let label = (view as? SceneButton)?.titleLabel else { return }
+    label.textAlignment = .natural
+    label.numberOfLines = 1
+    label.lineBreakMode = .byTruncatingMiddle
+  }
   func buttonFace(_ id: UInt32) {
     guard let snapshot = snapshot, let button = views[id] as? SceneButton else { return }
     let ids = snapshot.subtree([id])

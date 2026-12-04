@@ -183,4 +183,5 @@ fn literal_colour_keeps_its_pair_and_omits_the_extension() {
     assert_eq!(Array::Removals as u32, Array::Children as u32 + 1);
     assert_eq!(Array::Utf8 as u32, Array::Children as u32 + 2);
     assert_eq!(Array::ColourRoles as u32, Array::Children as u32 + 3);
+    assert_eq!(Array::Replaces as u32, Array::Children as u32 + 4);
 }

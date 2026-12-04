@@ -1,1 +1,1 @@
-refusal_fields!(Reuse { refused });
+refusal_fields!(Reuse { refused, steps });

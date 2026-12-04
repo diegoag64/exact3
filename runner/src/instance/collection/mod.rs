@@ -9,6 +9,7 @@ mod into_view;
 mod keep;
 mod margin;
 mod nest;
+pub(crate) mod pair;
 mod reach;
 mod rekey;
 mod reorder;
@@ -794,6 +795,8 @@ impl Collection {
         // With reuse, the rows nothing mounts are built once the retiring
         // rows are known, so one can be rebound to each (LLP 1078).
         let reusing = self.reusing(u);
+        let pairing = self.pairing(u);
+        let mut built: Vec<usize> = Vec::new();
         let mut needed: Vec<(usize, String)> = Vec::new();
         for position in ranges.into_iter().flatten() {
             let text = self.index.key(position).unwrap().to_owned();
@@ -816,6 +819,9 @@ impl Collection {
                     if reusing {
                         needed.push((position, text));
                         continue;
+                    }
+                    if pairing {
+                        built.push(self.mounted.len());
                     }
                     self.build_row(u, position, &text, frames)?
                 }
@@ -907,6 +913,9 @@ impl Collection {
         // Rows still needed after the retiring ones may take the kept rows
         // past the window, farthest first.
         let hold = port.filter(|_| reusing && !update);
+        if !built.is_empty() && !retiring.is_empty() {
+            self.pair(u, &built, &retiring);
+        }
         let kept = self.build_needed(u, needed, retiring, kept, hold, more, frames)?;
         pending |= !kept.is_empty();
         for (_, text, mut mounted) in kept {

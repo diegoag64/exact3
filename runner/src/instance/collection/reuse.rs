@@ -28,6 +28,9 @@ use exact_kernel::StyleId;
 #[derive(Debug, Default)]
 pub(super) struct Reuse {
     refused: std::collections::HashSet<NodesId>,
+    /// Steps row pairs' shape comparisons took here; development builds count.
+    #[cfg(any(test, debug_assertions))]
+    pub(super) steps: std::cell::Cell<usize>,
 }
 
 const REFUSED_TYPES: &[NodeType] = &[
@@ -122,6 +125,11 @@ impl Reuse {
         Some(Rc::new(this))
     }
 
+    /// Whether a rebind refuses the site `node`.
+    pub(super) fn refuses(&self, node: NodesId) -> bool {
+        self.refused.contains(&node)
+    }
+
     /// Whether this mounted row holds nothing a rebind refuses.
     pub(super) fn admits(&self, roots: &[Child]) -> bool {
         roots.iter().all(|c| match c {
@@ -143,7 +151,7 @@ pub(super) const HOLD: usize = 4;
 
 /// Which way an item would likely steer its row's `if` and `match` arms:
 /// per field, whether an option is present, a flag set, a list empty.
-fn steer(item: Option<&Value>) -> u64 {
+pub(super) fn steer(item: Option<&Value>) -> u64 {
     let Some(Value::Record(fields)) = item else {
         return 0;
     };
@@ -277,7 +285,7 @@ impl Collection {
     }
     /// Whether retiring rows of this list may be rebound in this update.
     pub(super) fn reusing(&self, u: &Update<'_>) -> bool {
-        self.reuse.is_some() && u.reuse && !u.discard
+        self.reuse.is_some() && u.reuse.rebinds() && !u.discard
     }
 
     /// Whether `mounted`, retiring, may be rebound to another item.

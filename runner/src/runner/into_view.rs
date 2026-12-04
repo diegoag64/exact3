@@ -251,6 +251,8 @@ impl<D: DataSource> Runner<D> {
                     }
                 },
             )?;
+        let mut pairs = Vec::new();
+        self.take_pairs(&mut pairs);
         // The queued patches' colours stay kept until this commit marks them.
         let (mut prefix, _queued) = self.take_reorder_ops();
         if !prefix.is_empty() {
@@ -287,6 +289,7 @@ impl<D: DataSource> Runner<D> {
                     status = tree.scroll_into_view(u, &request, &mut step)?;
                     Ok(())
                 })?;
+                self.take_pairs(&mut pairs);
                 live_undos.push(self.prepare_live_times(&mut phase));
                 axes = AxesBefore::join(axes, self.prepare_text_axes(&phase), &created);
                 created.extend(created_views(&phase));
@@ -320,6 +323,7 @@ impl<D: DataSource> Runner<D> {
         }
         self.check_tree(self.tree_check_for(&ops), &[], &ops)?;
         let mut receipt = self.kernel.finish_document_commit()?;
+        self.record_pairs(pairs);
         self.batch = batch;
         let arena = self.kernel.arena();
         let live_unique = |keys: Vec<exact_kernel::NodeKey>| {

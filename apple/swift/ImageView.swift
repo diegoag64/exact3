@@ -24,6 +24,9 @@ final class SceneImageView: UIImageView {
   #if DEVELOPMENT
     private var seed = ""
     private var loadFailure = ""
+    private func clearLoadFailure() { loadFailure = "" }
+  #else
+    private func clearLoadFailure() {}
   #endif
   private func seeded(_ name: String) -> Bool {
     #if DEVELOPMENT
@@ -37,12 +40,32 @@ final class SceneImageView: UIImageView {
   private var authoredTint: UIColor?
   #if COLOUR_SCOPES
     var scopeTint: UIColor? { didSet { applyImageTint() } }
+    func clearImageScopeTint() { scopeTint = nil }
     private func applyImageTint() {
       tintColor =
         (kind == 2 || image?.renderingMode == .alwaysTemplate ? authoredTint : nil) ?? scopeTint
     }
   #endif
   deinit { if let (url, ticket) = interest { loader?.cancel(url, ticket) } }
+  var recycledImage = false
+  /// The view goes to another item: it returns to what a newly made view holds, whatever its
+  /// previous source, so the entering item asks as a new view asks. The leaving item's request
+  /// and natural-size callback are dropped by identity.
+  func resetRecycledImage() {
+    recycledImage = true
+    frame = .zero
+    cancelImage()
+    source = ""
+    kind = 0
+    fit = 0
+    loader = nil
+    onNatural = nil
+    decodedOnMain = false
+    authoredTint = nil
+    tintColor = nil
+    clearImageScopeTint()
+    clearLoadFailure()
+  }
   func cancelImage() {
     cancelImageRequest()
     image = nil

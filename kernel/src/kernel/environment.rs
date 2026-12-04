@@ -24,6 +24,7 @@ impl Kernel {
             awaiting,
             symbol_revision,
             wide,
+            replaced: _,
         } = self;
         let mirror = layout.as_deref().map(|l| {
             (
@@ -36,9 +37,16 @@ impl Kernel {
             std::ptr::from_ref(measurer.as_ref()),
             measurer.measure_revision(),
         );
+        // Row pairs ride with the receipt of the commit that made them: the first at its
+        // epoch, since a later commit that changed nothing shares the epoch.
+        let mut last = None;
         let history = receipts
             .iter()
-            .map(RetainedReceipt::receipt)
+            .map(|r| {
+                let made = last.replace(r.epoch()) != Some(r.epoch());
+                let pairs = made.then(|| self.replaced_at(r.epoch())).flatten();
+                (r.receipt(), pairs)
+            })
             .collect::<Vec<_>>();
         // Region payloads belong to the host. The retained core publication and
         // admission state contribute their identities and bounded retention facts.

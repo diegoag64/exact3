@@ -12,6 +12,10 @@ struct TestIdentifiers {
 extension SessionView {
   func testIdentifier(_ id: UInt32) -> String? { testIdentifiers.names[id]?.value }
 
+  func adoptRecycledTestIdentifier(_ id: UInt32, _ view: UIView) {
+    view.accessibilityIdentifier = testIdentifier(id)
+  }
+
   func updateTestIdentifier(_ id: UInt32) {
     let identifier = testIdentifier(id)
     #if ALERTS

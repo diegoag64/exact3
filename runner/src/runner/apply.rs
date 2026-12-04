@@ -83,6 +83,8 @@ impl<D: DataSource> Runner<D> {
     ) -> Result<CommitReceipt, RunnerError> {
         let _roles = self.bind_roles(); // Its own (LLP 1121 stage 5).
                                         // The queued patches' colours stay kept until this commit marks them.
+        let mut pairs = Vec::new();
+        self.take_pairs(&mut pairs);
         let saved_reorder = self.reorder_ops.clone();
         let (mut prefix, _queued) = self.take_reorder_ops();
         if !prefix.is_empty() {
@@ -199,6 +201,7 @@ impl<D: DataSource> Runner<D> {
                 }
             }
         };
+        self.record_pairs(pairs);
         self.applied(ops, receipt, shown, axes, change, next_batch)
     }
 

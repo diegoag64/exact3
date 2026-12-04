@@ -227,6 +227,8 @@ impl<D: DataSource> Runner<D> {
         surfaces: Vec<crate::instance::SurfaceUpdate>,
     ) -> Result<CommitReceipt, RunnerError> {
         let _roles = self.bind_roles();
+        let mut pairs = Vec::new();
+        self.take_pairs(&mut pairs);
         let saved_reorder = self.reorder_ops.clone();
         let saved_reorder_owner = self.reorder_owner;
         let saved_reorder_session = self.reorder_session.clone();
@@ -321,6 +323,7 @@ impl<D: DataSource> Runner<D> {
                 return Err(error.into());
             }
         };
+        self.record_pairs(pairs);
         self.batch = next_batch;
         let shown = std::mem::take(&mut self.shown);
         let renewed = self.settle_shown(shown, &mut receipt);

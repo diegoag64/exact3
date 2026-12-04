@@ -1,5 +1,8 @@
 /// A side table's rows by key, each with its string (the record's string range is empty).
+#[cfg(not(test))]
 pub type Rows<R> = BTreeMap<u64, (R, String)>;
+#[cfg(test)]
+pub use crate::apply_work::Rows;
 /// A value, or a refusal that names its fix.
 pub(crate) type Refused<T> = Result<T, String>;
 /// Done, or a refusal that names its fix.

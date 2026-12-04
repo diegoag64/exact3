@@ -24,6 +24,8 @@ pub(super) struct SwiftHooks {
     pub scene_content: bool,
     pub scroll_only_automation_seed: bool,
     pub accessibility: bool,
+    pub colour_scopes: bool,
+    pub row_recycle: bool,
     pub scroll: bool,
     pub scroll_touch: bool,
     pub viewport: bool,
@@ -178,6 +180,9 @@ impl SwiftHooks {
                 out.push_str("extension LinkTextControl: SceneTapTarget {}\n");
             }
         }
+        if !self.row_recycle {
+            out.push_str("typealias RowRecyclePlan = Void\ntypealias RecycledViews = Void\n");
+        }
         out.push_str("extension SessionView {\n");
         let _ = writeln!(
             out,
@@ -261,6 +266,7 @@ impl SwiftHooks {
             out.push_str("  @inline(__always) func presentAccess(_ view: UIView, _ id: UInt32, inert: @autoclosure () -> Bool? = nil) {}\n");
             out.push_str("  @inline(__always) func announceModal() {}\n");
         }
+        self.emit_row_recycle_hooks(out);
         if !(self.scroll && self.viewport) {
             out.push_str("  @inline(__always) func locateScrollInset(_ id: UInt32, under parent: UIView) {}\n");
         }
@@ -580,6 +586,9 @@ impl SwiftHooks {
                 );
                 out.push_str("  @inline(__always) func notifyImageMountRequested(from: CGSize, to: CGSize, replacing: Bool) {}\n");
             }
+            if !self.colour_scopes {
+                out.push_str("  @inline(__always) func clearImageScopeTint() {}\n");
+            }
             out.push_str("}\n");
         }
         if self.clock {
@@ -649,6 +658,59 @@ impl SwiftHooks {
                 out.push_str("  @inline(__always) func mergeSceneAdmissionObservation(into data: inout [String: Any], _ controller: ScreenController) {}\n");
             }
             out.push_str("}\n");
+        }
+    }
+
+    fn emit_row_recycle_hooks(&self, out: &mut String) {
+        if !self.row_recycle {
+            out.push_str("  @inline(__always) func prepareRowRecycle(_ snapshot: Snapshot, _ revision: Revision, _ removed: [UInt32]) -> RowRecyclePlan {}\n");
+            out.push_str("  @inline(__always) func detachRecycledViews(_ plan: RowRecyclePlan) -> RecycledViews {}\n");
+            out.push_str(
+                "  @inline(__always) func adoptRecycledViews(_ recycled: RecycledViews) {}\n",
+            );
+            return;
+        }
+        let shape_flags = if self.hover {
+            "SceneFlag.pressable | SceneFlag.scrolls | SceneFlag.nativeHover"
+        } else {
+            "SceneFlag.pressable | SceneFlag.scrolls"
+        };
+        let _ = writeln!(
+            out,
+            "  @inline(__always) func rowRecycleShapeFlags() -> UInt32 {{ {shape_flags} }}"
+        );
+        if self.appearance {
+            out.push_str("  @inline(__always) func detachRecycledLayer(_ id: UInt32) -> CALayer? { layers.removeValue(forKey: id) }\n");
+            out.push_str("  @inline(__always) func adoptRecycledLayer(_ id: UInt32, _ layer: CALayer) { layers[id] = layer }\n");
+        } else {
+            out.push_str(
+                "  @inline(__always) func detachRecycledLayer(_ id: UInt32) -> CALayer? { nil }\n",
+            );
+            out.push_str(
+                "  @inline(__always) func adoptRecycledLayer(_ id: UInt32, _ layer: CALayer) {}\n",
+            );
+        }
+        if !self.hover {
+            out.push_str("  @inline(__always) func resetRecycledHover(_ view: UIView) {}\n");
+        }
+        if !self.images {
+            out.push_str(
+                "  @inline(__always) func resetRecycledImage(_ id: UInt32, _ view: UIView) {}\n",
+            );
+        }
+        if !self.accessibility {
+            out.push_str(
+                "  @inline(__always) func resetRecycledAccess(_ id: UInt32, _ view: UIView) {}\n",
+            );
+        }
+        if !self.test_identifiers {
+            out.push_str("  @inline(__always) func adoptRecycledTestIdentifier(_ id: UInt32, _ view: UIView) {}\n");
+        }
+        if !self.colour_scopes {
+            out.push_str("  @inline(__always) func resetRecycledColourScope(_ id: UInt32, _ view: UIView) {}\n");
+        }
+        if !self.button {
+            out.push_str("  @inline(__always) func resetRecycledButton(_ view: UIView) {}\n");
         }
     }
 }
@@ -770,5 +832,29 @@ mod tests {
             list_acceptance: true,
             ..default()
         }));
+    }
+
+    #[test]
+    fn row_recycle_hooks_are_void_without_lists_and_stub_only_unselected_features() {
+        let mut plain = String::new();
+        SwiftHooks::default().emit(&mut plain);
+        assert!(plain.contains("typealias RowRecyclePlan = Void"));
+        assert!(plain.contains("func prepareRowRecycle("));
+        assert!(!plain.contains("func rowRecycleShapeFlags("));
+
+        let mut list = String::new();
+        SwiftHooks {
+            row_recycle: true,
+            images: true,
+            hover: true,
+            ..SwiftHooks::default()
+        }
+        .emit(&mut list);
+        assert!(!list.contains("typealias RowRecyclePlan = Void"));
+        assert!(list.contains("SceneFlag.nativeHover"));
+        assert!(!list.contains("func resetRecycledImage("));
+        assert!(!list.contains("func resetRecycledHover("));
+        assert!(!list.contains("Field("), "a field row is never paired");
+        assert!(!list.contains("clearImageLoadFailure"));
     }
 }

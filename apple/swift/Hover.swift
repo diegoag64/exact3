@@ -6,6 +6,14 @@ final class SceneHover: UIHoverGestureRecognizer {
 }
 
 extension SessionView {
+  func resetRecycledHover(_ view: UIView) {
+    for case let hover as SceneHover in view.gestureRecognizers ?? [] {
+      hover.entered = false
+      hover.isEnabled = false
+      hover.isEnabled = true
+    }
+  }
+
   func updateHover(_ view: UIView, _ node: ExactSceneNode) {
     let existing = view.gestureRecognizers?.first { $0 is SceneHover }
     if node.flags & SceneFlag.nativeHover == 0 {

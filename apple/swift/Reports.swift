@@ -35,6 +35,18 @@ func mainAxis(_ s: UIScrollView) -> (offset: Double, maximum: Double, across: Bo
   return (Double(offset), Double(max(0, extent - port)), across)
 }
 extension SessionView: UIScrollViewDelegate {
+  func resetRecycledScroll(_ id: UInt32, _ view: UIView) {
+    guard let scroll = view as? UIScrollView else { return }
+    let delegate = scroll.delegate
+    scroll.delegate = nil
+    scroll.panGestureRecognizer.isEnabled = false
+    if #available(iOS 17.4, *) { scroll.stopScrollingAndZooming() }
+    scroll.setContentOffset(.zero, animated: false)
+    scroll.panGestureRecognizer.isEnabled = true
+    scroll.delegate = delegate
+    reports.pending.removeValue(forKey: id)
+  }
+
   func scrollViewDidScroll(_ scroll: UIScrollView) {
     let id = UInt32(clamping: scroll.tag)
     guard views[id] === scroll, let snapshot = snapshot, let node = snapshot.node(id) else {

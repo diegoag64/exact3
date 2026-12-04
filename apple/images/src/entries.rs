@@ -68,6 +68,25 @@ macro_rules! companion {
             }
 
             /// # Safety
+            /// On the owning thread, pass a live, exclusive image session from this constructor family.
+            /// Release any returned revision with `exact_images_revision_release`.
+            #[cfg(feature = "reports")]
+            #[export_name = concat!($prefix, "take_paired")]
+            pub unsafe extern "C" fn exact_images_take_paired(raw: *mut c_void) -> *mut c_void {
+                (*raw.cast::<SelectedSession>()).take_paired(None)
+            }
+
+            /// # Safety
+            /// Pass a live image session from this constructor family, with exclusive access while
+            /// the owning thread collects the revision and its accessibility data.
+            /// Release any returned revision with `exact_images_revision_release`.
+            #[cfg(feature = "reports")]
+            #[export_name = concat!($prefix, "take_accessible_paired")]
+            pub unsafe extern "C" fn exact_images_take_accessible_paired(raw: *mut c_void) -> *mut c_void {
+                (*raw.cast::<SelectedSession>()).take_paired(Some(scene::access::read))
+            }
+
+            /// # Safety
             /// On the owning thread, pass null or transfer the image session pointer from this
             /// constructor family exactly once, after all session borrows have ended.
             #[export_name = concat!($prefix, "free")]

@@ -94,8 +94,13 @@ impl CapturedInputs {
                         self.prefix()
                     }
                 );
-                if companion && accessible && name == "take" {
-                    symbol += "_accessible";
+                if companion && name == "take" {
+                    if accessible {
+                        symbol += "_accessible";
+                    }
+                    if reports {
+                        symbol += "_paired";
+                    }
                 }
                 *header += &format!("{result} {symbol}({args});\n");
                 *swift += &format!("let exact_session_{name} = {symbol}\n");
@@ -260,6 +265,42 @@ impl DialogEntries {
                  let publishDialogStack = {prefix}set_presented_dialogs\n"
             );
         }
+    }
+}
+
+#[test]
+fn image_take_selects_paired_only_when_reports_selected() {
+    let inputs = CapturedInputs {
+        clock: true,
+        shown: true,
+    };
+    for (reports, accessible, expected) in [
+        (false, false, "exact_images_clock_shown_take"),
+        (false, true, "exact_images_clock_shown_take_accessible"),
+        (true, false, "exact_images_clock_shown_take_paired"),
+        (
+            true,
+            true,
+            "exact_images_clock_shown_take_accessible_paired",
+        ),
+    ] {
+        let (mut header, mut swift) = (String::new(), String::new());
+        inputs.emit(
+            &mut header,
+            &mut swift,
+            LinkSelection {
+                native: false,
+                reports,
+                development: false,
+                inspect: false,
+                companion: true,
+                accessible,
+            },
+        );
+        assert!(
+            swift.contains(&format!("let exact_session_take = {expected}\n")),
+            "reports={reports} accessible={accessible}: {swift}"
+        );
     }
 }
 
@@ -475,7 +516,7 @@ pub(super) fn emit_field_entries(
     }
     *swift += "extension SessionView { @inline(__always) func discardFieldDraft<T>(_ id: T, retainingCapture: Bool) {} }\n";
     if !submit {
-        *swift += "extension SessionView { func rememberFieldDelivery(_ id: UInt32, _ value: String) {}; func settleFieldDelivery(_ id: UInt32, _ field: UITextField) {} }\n";
+        *swift += "extension SessionView { func rememberFieldDelivery(_ id: UInt32, _ value: String) {}; func settleFieldDelivery(_ id: UInt32, _ field: UITextField) {}; func clearRecycledFieldSubmit(_ field: UITextField) {} }\n";
         return;
     }
     let symbol = if canvas {

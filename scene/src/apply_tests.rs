@@ -1,0 +1,523 @@
+//! Cost-law (W10) and release-profile timing checks for `Snapshot::apply`, plus shared test helpers.
+use super::*;
+use std::time::Instant;
+
+/// Include the index and count when both snapshots use in-place apply.
+pub(super) fn assert_snapshot_eq(
+    actual: &Snapshot,
+    expected: &Snapshot,
+    check_counter: bool,
+    context: &str,
+) {
+    let Snapshot {
+        header: a_header,
+        roots: a_roots,
+        items: a_items,
+        parents: a_parents,
+        sides: a_sides,
+        covered: a_covered,
+        authored_inert: a_authored_inert,
+        modals: a_modals,
+        #[cfg(any(not(target_os = "ios"), exact_native))]
+            entry_index: a_entry_index,
+        copied_side_rows: a_copied,
+        work: _,
+    } = actual;
+    let Snapshot {
+        header: e_header,
+        roots: e_roots,
+        items: e_items,
+        parents: e_parents,
+        sides: e_sides,
+        covered: e_covered,
+        authored_inert: e_authored_inert,
+        modals: e_modals,
+        #[cfg(any(not(target_os = "ios"), exact_native))]
+            entry_index: e_entry_index,
+        copied_side_rows: e_copied,
+        work: _,
+    } = expected;
+    assert_eq!(a_header, e_header, "{context}: header differs");
+    assert_eq!(a_roots, e_roots, "{context}: roots differ");
+    assert_eq!(a_items, e_items, "{context}: items differ");
+    assert_eq!(a_parents, e_parents, "{context}: parents differ");
+    assert_eq!(a_sides, e_sides, "{context}: sides differ");
+    assert_eq!(a_covered, e_covered, "{context}: covered differs");
+    assert_eq!(a_authored_inert, e_authored_inert, "{context}: authored_inert differs");
+    if check_counter || *a_authored_inert != 0 {
+        assert_eq!(a_modals, e_modals, "{context}: modals differ");
+    }
+
+    if check_counter {
+        #[cfg(any(not(target_os = "ios"), exact_native))]
+        assert_eq!(a_entry_index, e_entry_index, "{context}: entry_index differs");
+        assert_eq!(a_copied, e_copied, "{context}: copied_side_rows differs");
+    }
+}
+
+/// Compare the retained navigation references with the entry rows.
+pub(super) fn assert_entry_refs_consistent(snapshot: &Snapshot, context: &str) {
+    #[cfg(all(target_os = "ios", not(exact_native)))]
+    let _ = (snapshot, context);
+    #[cfg(any(not(target_os = "ios"), exact_native))]
+    {
+        let mut expected: BTreeMap<u32, std::collections::BTreeSet<u64>> = BTreeMap::new();
+        for (&visit, (entry, _)) in &snapshot.sides.entries {
+            for node in [entry.node, entry.outlet] {
+                if node != 0 {
+                    expected.entry(node).or_default().insert(visit);
+                }
+            }
+        }
+        let actual = snapshot.entry_index.as_ref().map(|index| index.refs());
+        if snapshot.sides.entries.is_empty() {
+            assert!(actual.is_none(), "{context}: an entry-free snapshot owns an index");
+        } else {
+            assert_eq!(actual, Some(expected), "{context}: references differ from entries");
+        }
+    }
+    entry_index_matches_rebuild(snapshot).unwrap_or_else(|e| panic!("{context}: {e}"));
+}
+
+/// Every relation of the retained entry index, and the coverage it keeps, against an index
+/// built from the entry rows alone.
+pub(super) fn entry_index_matches_rebuild(snapshot: &Snapshot) -> Result<(), String> {
+    let mut rebuilt = snapshot.clone();
+    rebuilt.cover();
+    #[cfg(any(not(target_os = "ios"), exact_native))]
+    if snapshot.entry_index != rebuilt.entry_index {
+        return Err(format!(
+            "the entry index differs from a rebuild: {:?} against {:?}",
+            snapshot.entry_index, rebuilt.entry_index
+        ));
+    }
+    if (&snapshot.covered, &snapshot.modals) != (&rebuilt.covered, &rebuilt.modals) {
+        return Err("coverage differs from a rebuild".into());
+    }
+    Ok(())
+}
+
+/// Count how many `BY_NODE` side tables exist in the active catalogue.
+pub(super) fn by_node_side_table_count() -> usize {
+    struct Count(usize);
+    impl Visit for Count {
+        fn side<R: Side>(&mut self) {
+            if R::BY_NODE {
+                self.0 += 1;
+            }
+        }
+    }
+    let mut c = Count(0);
+    each_side(&mut c);
+    c.0
+}
+
+/// Assert that every side table present in this catalogue has at least one row.
+pub(super) fn assert_all_side_tables_populated(sides: &Sides) {
+    struct CheckPopulated<'a>(&'a Sides, Vec<&'static str>);
+    impl Visit for CheckPopulated<'_> {
+        fn side<R: Side>(&mut self) {
+            if R::of(self.0).is_empty() {
+                self.1.push(R::TABLE.name());
+            }
+        }
+    }
+    let mut check = CheckPopulated(sides, Vec::new());
+    each_side(&mut check);
+    assert!(check.1.is_empty(), "unpopulated side tables in test fixture: {:?}", check.1);
+}
+
+/// Populate one valid row in every `BY_NODE` side table of this catalogue for `node`,
+/// plus a valid `Entry` row if `visit` is given.
+pub(super) fn populate_all_sides_for_node(
+    sides: &mut Sides,
+    node: u32,
+    outlet: u32,
+    visit: Option<u64>,
+) {
+    let key = u64::from(node);
+    sides.texts.insert(key, (Text { node, ..Text::default() }, format!("row-{node}")));
+    sides.labels.insert(key, (Label { node, ..Label::default() }, format!("label-{node}")));
+    sides.roles.insert(
+        key,
+        (Authored { node, role: Role::Button as u32, ..Authored::default() }, String::new()),
+    );
+    sides.fonts.insert(key, (Font { node, size: 14.0 }, String::new()));
+    sides
+        .slops
+        .insert(key, (Slop { node, top: 4.0, right: 4.0, bottom: 4.0, left: 4.0 }, String::new()));
+    sides.sites.insert(key, (Site { node, site: node }, String::new()));
+    sides.paints.insert(
+        key,
+        (Paint { node, background_light: 0xff112233, ..Paint::default() }, String::new()),
+    );
+    sides.stacking.insert(
+        key,
+        (PaintOrder { node, rank: i64::from(node), isolated: 0, policy: 0 }, String::new()),
+    );
+    sides
+        .colours
+        .insert(key, (TextColour { node, light: 0xff000000, dark: 0xffffffff }, String::new()));
+    sides.clips.insert(
+        key,
+        (ClipRect { node, x: 0.0, y: 0.0, width: 100.0, height: 40.0 }, String::new()),
+    );
+    sides
+        .headings
+        .insert(key, (Heading { node, level: 2, size: 20.0, weight: 600 }, String::new()));
+    sides.typography.insert(
+        key,
+        (
+            TextStyle { node, weight: 400, alignment: 0, own_weight: 1, ..TextStyle::default() },
+            String::new(),
+        ),
+    );
+    #[cfg(exact_scene_colours)]
+    sides
+        .colour_roles
+        .insert(key, (ColourRoles { node, inset: 1, ..ColourRoles::default() }, String::new()));
+    if let Some(visit) = visit {
+        let entry = Entry {
+            visit,
+            node,
+            outlet,
+            order: (visit as u32) & 0x7fff_ffff,
+            presentation: Presentation::Push as u32,
+            ..Entry::default()
+        };
+        sides.entries.insert(visit, (entry, format!("/item/{visit}")));
+    }
+    crate::populate_images(sides, node);
+    #[cfg(exact_native)]
+    {
+        sides
+            .fields
+            .insert(key, (FieldHints { node, ..FieldHints::default() }, format!("ph-{node}")));
+        sides.dialogs.insert(key, (Dialog { node, ..Dialog::default() }, format!("dlg-{node}")));
+        sides
+            .dialogparts
+            .insert(key, (DialogPart { node, owner: outlet, part: 1, style: 0 }, String::new()));
+        sides
+            .invocations
+            .insert(key, (Invocation { node, target: outlet, command: 1 }, String::new()));
+        sides.effects.insert(
+            key,
+            (Effect { node, opacity: 1.0, interactive: 1, disabled_styled: 0 }, String::new()),
+        );
+        sides.snapports.insert(
+            key,
+            (SnapPort { node, axes: 1, mandatory: 0, width: 100.0, height: 40.0 }, String::new()),
+        );
+        sides.snapareas.insert(
+            key,
+            (SnapArea { node, owner: outlet, axes: 1, ..SnapArea::default() }, String::new()),
+        );
+        sides.hrefs.insert(
+            key,
+            (Href { node, external: 0, ..Href::default() }, format!("https://example.test/{node}")),
+        );
+        sides.chrome.insert(key, (Chrome { node, ..Chrome::default() }, format!("chr-{node}")));
+        sides.viewports.insert(key, (ViewportFit { node, cover: 0 }, String::new()));
+        sides.covered.insert(key, (Covered { node, whole: 0 }, String::new()));
+    }
+    #[cfg(exact_scene_admission)]
+    {
+        sides.titles.insert(
+            key,
+            (DocumentTitle { node, ..DocumentTitle::default() }, format!("title-{node}")),
+        );
+        sides.scopes.insert(key, (ColourScope { node, ..ColourScope::default() }, String::new()));
+    }
+    #[cfg(exact_vectors)]
+    {
+        sides.vectors.insert(key, (VectorPaint { node, ..VectorPaint::default() }, String::new()));
+    }
+}
+
+pub(super) fn node_item(id: u32, generation: u32, y: f32, flags: u32, children: Vec<u32>) -> Item {
+    Item {
+        node: Node {
+            node: id,
+            generation,
+            kind: Kind::Box as u32,
+            flags,
+            x: 0.0,
+            y,
+            width: 320.0,
+            height: 44.0,
+            children_offset: 0,
+            children_count: 0,
+        },
+        children,
+    }
+}
+
+/// Build a base snapshot with `retained` nodes (either all side tables populated or sparse
+/// `texts`+`paints` only) plus a 20-row list container (node 2, rows 10..30), and the identical
+/// 10-row list change (removes 10..15, updates 15..20, adds 30..35, removes `Label` on 15).
+fn fixture_10_row_change(retained: usize, populate_all: bool) -> (Snapshot, Revision) {
+    let list_rows: Vec<u32> = (10..30).collect();
+    let padding = retained - 3 - list_rows.len();
+    let retained_ids: Vec<u32> = (1000..1000 + padding as u32).collect();
+    let mut items = Vec::with_capacity(3 + list_rows.len() + retained);
+    items.push(node_item(1, 1, 0.0, 0, vec![2, 3]));
+    items.push(node_item(2, 1, 0.0, flag::SCROLLS, list_rows.clone()));
+    items.push(node_item(3, 1, 0.0, 0, retained_ids.clone()));
+    let mut sides = Sides::default();
+    for (i, &id) in list_rows.iter().enumerate() {
+        items.push(node_item(id, 1, (i as f32) * 44.0, flag::PRESSABLE, vec![]));
+        let k = u64::from(id);
+        sides.texts.insert(k, (Text { node: id, ..Text::default() }, format!("list-{id}")));
+        sides.labels.insert(k, (Label { node: id, ..Label::default() }, format!("l-{id}")));
+        sides.fonts.insert(k, (Font { node: id, size: 15.0 }, String::new()));
+        sides.paints.insert(
+            k,
+            (Paint { node: id, background_light: 0xffffffff, ..Paint::default() }, String::new()),
+        );
+        sides.colours.insert(
+            k,
+            (TextColour { node: id, light: 0xff111111, dark: 0xffeeeeee }, String::new()),
+        );
+    }
+    for (i, &id) in retained_ids.iter().enumerate() {
+        items.push(node_item(id, 1, (i as f32) * 20.0, 0, vec![]));
+        if populate_all {
+            populate_all_sides_for_node(&mut sides, id, 3, Some(u64::from(i as u32 + 1)));
+        } else {
+            let k = u64::from(id);
+            sides.texts.insert(k, (Text { node: id, ..Text::default() }, format!("row-{id}")));
+            sides.paints.insert(
+                k,
+                (
+                    Paint { node: id, background_light: 0xff112233, ..Paint::default() },
+                    String::new(),
+                ),
+            );
+        }
+    }
+    if populate_all {
+        assert_all_side_tables_populated(&sides);
+    }
+    let header_whole = Header {
+        schema: SCHEMA,
+        session: 1,
+        generation: 1,
+        revision: 1,
+        base: 0,
+        whole: 1,
+        ..Header::default()
+    };
+    let item_refs: Vec<&Item> = items.iter().collect();
+    let whole_rev = encode(header_whole, &[1], &item_refs, &sides, vec![]).unwrap();
+    let mut snapshot = Snapshot::default();
+    snapshot.apply(&whole_rev).unwrap();
+    assert_eq!(snapshot.items.len(), retained);
+
+    // Exact same 10-row list window change at every retained size:
+    // G = 5 removed nodes (10..15), M = 1 explicit side removal (Label 15),
+    // U = 35 upserted side rows (5 updated * 2 + 5 inserted * 5), E_up = 0, E_ref = 0.
+    let next_list_rows: Vec<u32> = (15..35).collect();
+    let mut delta_items = Vec::new();
+    delta_items.push(node_item(2, 1, 0.0, flag::SCROLLS, next_list_rows.clone()));
+    let mut delta_sides = Sides::default();
+    for (i, id) in (15u32..20).enumerate() {
+        delta_items.push(node_item(id, 1, (i as f32) * 44.0, flag::PRESSABLE, vec![]));
+        let k = u64::from(id);
+        delta_sides
+            .texts
+            .insert(k, (Text { node: id, ..Text::default() }, format!("updated-{id}")));
+        delta_sides.paints.insert(
+            k,
+            (Paint { node: id, background_light: 0xffdddddd, ..Paint::default() }, String::new()),
+        );
+    }
+    for (i, id) in (30u32..35).enumerate() {
+        delta_items.push(node_item(id, 1, ((i + 15) as f32) * 44.0, flag::PRESSABLE, vec![]));
+        let k = u64::from(id);
+        delta_sides.texts.insert(k, (Text { node: id, ..Text::default() }, format!("new-{id}")));
+        delta_sides.labels.insert(k, (Label { node: id, ..Label::default() }, format!("l-{id}")));
+        delta_sides.fonts.insert(k, (Font { node: id, size: 15.0 }, String::new()));
+        delta_sides.paints.insert(
+            k,
+            (Paint { node: id, background_light: 0xffffffff, ..Paint::default() }, String::new()),
+        );
+        delta_sides.colours.insert(
+            k,
+            (TextColour { node: id, light: 0xff111111, dark: 0xffeeeeee }, String::new()),
+        );
+    }
+    let mut removals: Vec<Removal> = (10u32..15)
+        .map(|id| Removal::new(u64::from(id) | (1u64 << 32), Table::Node as u32))
+        .collect();
+    removals.push(Removal::new(15, Table::Label as u32));
+    let delta_header = Header {
+        schema: SCHEMA,
+        session: 1,
+        generation: 1,
+        revision: 2,
+        base: 1,
+        whole: 0,
+        ..Header::default()
+    };
+    let delta_refs: Vec<&Item> = delta_items.iter().collect();
+    let delta = encode(delta_header, &[1], &delta_refs, &delta_sides, removals).unwrap();
+    (snapshot, delta)
+}
+
+/// Evaluate the W10 cost law for the 10-row change across 100, 1,000 and 8,000 retained nodes.
+/// Predeclared bound (entries & authored_inert unchanged):
+///   touched <= 2*U + 2*M + G*T_by_node  (U=35 upserted rows, M=1 side removal, G=5 gone nodes)
+/// and touched(100) == touched(1_000) == touched(8_000).
+fn check_growth_law(
+    fixtures: &[(usize, Snapshot, Revision)],
+    seed: ApplySeed,
+) -> Result<([usize; 3], Vec<Snapshot>), String> {
+    let bound = 2 * 35 + 2 * 1 + 5 * by_node_side_table_count();
+    let mut counts = [0usize; 3];
+    let mut copies = [0usize; 3];
+    let mut delta_bytes = [0usize; 3];
+    let mut applied = Vec::with_capacity(3);
+    for (idx, (retained, base, delta)) in fixtures.iter().enumerate() {
+        let mut snapshot = base.clone();
+        delta_bytes[idx] = delta.size();
+        snapshot.reset_work();
+        let start = Instant::now();
+        let result = snapshot.apply_seeded(delta, seed);
+        let work = snapshot.work.finish();
+        result?;
+        let elapsed = start.elapsed();
+        let touched = work.side_rows;
+        println!(
+            "seed={} retained={retained}: delta_bytes={}, side_rows_touched={touched}, bound={bound}, records_copied={}, elapsed={elapsed:?}",
+            seed as u8,
+            delta.size(),
+            work.record_copies
+        );
+        for id in 10u32..15 {
+            assert!(snapshot.item(id).is_none() && snapshot.row::<Text>(id).is_none());
+        }
+        assert!(snapshot.row::<Label>(15).is_none());
+        for id in 15u32..20 {
+            assert_eq!(snapshot.row::<Text>(id).unwrap().1, format!("updated-{id}"));
+        }
+        for id in 30u32..35 {
+            assert_eq!(snapshot.row::<Text>(id).unwrap().1, format!("new-{id}"));
+        }
+        assert_entry_refs_consistent(&snapshot, &format!("growth retained={retained}"));
+        counts[idx] = touched;
+        copies[idx] = work.record_copies;
+        applied.push(snapshot);
+    }
+    if delta_bytes[0] != delta_bytes[1] || delta_bytes[1] != delta_bytes[2] {
+        return Err(format!("delta byte sizes differed: {delta_bytes:?}"));
+    }
+    if counts.iter().any(|&c| c > bound) {
+        return Err(format!("side rows touched {counts:?} exceeded predeclared bound {bound}"));
+    }
+    if counts[0] != counts[1] || counts[1] != counts[2] {
+        return Err(format!(
+            "side rows touched grew with retained scene size: 100->{}, 1000->{}, 8000->{}",
+            counts[0], counts[1], counts[2]
+        ));
+    }
+    // A copy of any retained table, whole or one at a time, copies its records.
+    if copies.iter().any(|&c| c > COPY_BOUND) {
+        return Err(format!("records copied {copies:?} exceeded the change's {COPY_BOUND} rows"));
+    }
+    Ok((counts, applied))
+}
+
+/// The 10-row change's incoming side rows (`U`), each copied once into its table.
+const COPY_BOUND: usize = 35;
+
+/// Check 1 (W10): the in-place path satisfies the constant-work law across 100, 1,000 and 8,000
+/// retained nodes — both with all side tables populated and on a sparse scene — and the seeded
+/// clone path is refused by the same check on both.
+#[test]
+fn apply_10_row_change_cost_is_independent_of_retained_scene_size() {
+    let sizes = [100usize, 1_000, 8_000];
+    let dense: Vec<_> = sizes
+        .into_iter()
+        .map(|n| {
+            let (s, d) = fixture_10_row_change(n, true);
+            (n, s, d)
+        })
+        .collect();
+    let (_, dense_inplace) =
+        check_growth_law(&dense, ApplySeed::None).expect("dense in-place path must satisfy W10");
+    let dense_refusal = check_growth_law(&dense, ApplySeed::CopySides)
+        .expect_err("seeded clone path must fail dense W10 law");
+    assert!(dense_refusal.contains("exceeded predeclared bound"), "{dense_refusal}");
+    let texts_refusal = check_growth_law(&dense, ApplySeed::CopyTexts)
+        .expect_err("a copy of the text table alone must fail dense W10 law");
+    assert!(texts_refusal.contains("records copied"), "{texts_refusal}");
+    println!("text table copy refused: {texts_refusal}");
+    let mut dense_ref_100 = dense[0].1.clone();
+    dense_ref_100.apply_seeded(&dense[0].2, ApplySeed::CloneReference).unwrap();
+    assert_snapshot_eq(&dense_inplace[0], &dense_ref_100, false, "dense 100 vs clone");
+
+    // Sparse selection (only 5 tables populated by list/retained rows, 0 entries): skips empty tables.
+    let sparse: Vec<_> = sizes
+        .into_iter()
+        .map(|n| {
+            let (s, d) = fixture_10_row_change(n, false);
+            (n, s, d)
+        })
+        .collect();
+    let (_, sparse_inplace) =
+        check_growth_law(&sparse, ApplySeed::None).expect("sparse in-place path must satisfy W10");
+    let sparse_refusal = check_growth_law(&sparse, ApplySeed::CopySides)
+        .expect_err("seeded clone path must fail sparse W10 law");
+    assert!(sparse_refusal.contains("exceeded predeclared bound"), "{sparse_refusal}");
+    let texts_refusal = check_growth_law(&sparse, ApplySeed::CopyTexts)
+        .expect_err("a copy of the text table alone must fail sparse W10 law");
+    assert!(texts_refusal.contains("records copied"), "{texts_refusal}");
+    let mut sparse_ref_100 = sparse[0].1.clone();
+    sparse_ref_100.apply_seeded(&sparse[0].2, ApplySeed::CloneReference).unwrap();
+    assert_snapshot_eq(&sparse_inplace[0], &sparse_ref_100, false, "sparse 100 vs clone");
+}
+
+#[test]
+fn measuring_a_snapshot_clone_keeps_the_other_sample_independent() {
+    let (mut first, delta) = fixture_10_row_change(100, true);
+    let retained = crate::sides::count_rows(&first.sides);
+    let texts = first.sides.texts.len();
+    first.reset_work();
+    let mut second = first.clone();
+    second.reset_work();
+    first.apply_seeded(&delta, ApplySeed::CopyTexts).unwrap();
+    assert_eq!(second.work.finish().record_copies, 0);
+    assert_eq!(first.work.finish().record_copies, retained + texts + COPY_BOUND);
+}
+
+#[test]
+fn clone_reference_counts_incoming_rows_without_installing_an_index() {
+    let root = node_item(1, 1, 0., 0, vec![]);
+    let mut rows = Sides::default();
+    rows.entries.insert(7, (Entry::new(7, 1, 0, 0, 0, 0), "/".into()));
+    let h = Header {
+        schema: SCHEMA,
+        session: 1,
+        generation: 1,
+        revision: 1,
+        whole: 1,
+        ..Header::default()
+    };
+    let first = encode(h, &[1], &[&root], &rows, vec![]).unwrap();
+    let mut held = Snapshot::default();
+    held.apply_reference::<false, true>(&first).unwrap();
+    let mut incoming = Sides::default();
+    incoming.texts.insert(1, (Text { node: 1, ..Text::default() }, "changed".into()));
+    let delta =
+        encode(Header { revision: 2, base: 1, whole: 0, ..h }, &[1], &[], &incoming, vec![])
+            .unwrap();
+    held.reset_work();
+    held.apply_reference::<true, true>(&delta).unwrap();
+    let work = held.work.finish();
+    // One retained entry copy, one incoming binding check and one incoming write.
+    assert!(work.side_rows >= 3, "the reference omitted side work: {work:?}");
+    assert_eq!(held.row::<Text>(1).unwrap().1, "changed");
+    assert_eq!(held.entries()[0].0.visit, 7);
+    #[cfg(any(not(target_os = "ios"), exact_native))]
+    assert!(held.entry_index.is_none(), "the reference ran navigation maintenance");
+}

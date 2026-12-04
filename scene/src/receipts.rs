@@ -36,6 +36,9 @@ pub(crate) struct Receipts {
     pub(crate) dialog_popovers: bool,
     #[cfg(exact_typography)]
     pub(crate) decorations: BTreeMap<u32, u8>,
+    /// Index probes row pairs' publication made; development builds count.
+    #[cfg(debug_assertions)]
+    pub(crate) pair_probes: std::cell::Cell<usize>,
 }
 impl Receipts {
     pub fn new(session: u64, generation: u32) -> Self {
@@ -62,6 +65,8 @@ impl Receipts {
             dialog_popovers: false,
             #[cfg(exact_typography)]
             decorations: BTreeMap::new(),
+            #[cfg(debug_assertions)]
+            pair_probes: Default::default(),
         }
     }
     pub fn acknowledge(&mut self, ack: &Acknowledgement) -> Refusal {
@@ -565,6 +570,11 @@ impl Receipts {
             whole: u32::from(self.whole),
             ..Header::default()
         });
+        let entry_changes = self.snapshot.navigation_changes(
+            &diff.rows.entries,
+            &diff.removals,
+            1 << Table::Entry as u32,
+        );
         // Encoding can refuse before any retained state or cursor changes.
         let revision = match header {
             Some(h) if h.whole != 0 => Some(whole_revision(h, &delta)?),
@@ -679,7 +689,7 @@ impl Receipts {
             self.sequence = h.revision;
             self.flight = true;
             self.whole = false;
-            self.snapshot.cover();
+            self.snapshot.update_navigation(entry_changes);
         }
         self.stamp = Some(stamp);
         self.composing.clone_from(composing);
@@ -1037,3 +1047,6 @@ impl Receipts {
         self.generation = generation;
     }
 }
+
+#[path = "receipts/pairs.rs"]
+mod pairs;

@@ -102,6 +102,12 @@ import UIKit
         setContainerElements(object, nil, forAutomation: true)
       #endif
     }
+    func resetRecycledAccess(_ id: UInt32, _ view: UIView) {
+      accessObjects.removeValue(forKey: id)
+      presentedStates.removeValue(forKey: id)
+      view.accessibilityContainerType = .none
+      view.accessibilityViewIsModal = false
+    }
     func accessValue(_ id: UInt32) -> Float { Float(authored(id)?.value ?? 0) / 1_000_000 }
     func progressType(_ n: ExactSceneNode) -> UIView.Type? {
       guard n.kind == SceneKind.progress.rawValue else { return nil }

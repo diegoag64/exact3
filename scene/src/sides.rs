@@ -83,40 +83,167 @@ impl Visit for Diff<'_> {
     }
 }
 
-/// A change's side rows, each table checked against what is held and then applied to it: a
-/// copy, which a refusal discards.
-pub(crate) struct Apply<'a> {
+/// A change's side rows and removals against what is held, one table at a time: checked
+/// without mutating (`commit` false), then, once every check of the revision has passed, moved
+/// in place without cloning retained tables (`commit` true). Both phases share one visit per
+/// table.
+pub(crate) struct Pass<'a> {
     pub held: &'a mut Sides,
-    pub rows: &'a Sides,
+    pub rows: &'a mut Sides,
     pub removals: &'a [Removal],
+    pub removal_mask: u64,
     /// Nodes this change removes; their rows go with them.
     pub gone: &'a Ids,
     /// Whether a node exists once the change is applied.
     pub after: &'a dyn Fn(u32) -> bool,
+    pub commit: bool,
+    pub result: Refusal,
+    #[cfg(any(test, exact_canvas_measure))]
+    pub touched: &'a mut usize,
+    /// Seed: `Label` is checked during the commit, after earlier tables changed.
+    #[cfg(test)]
+    pub defer_label: bool,
+}
+
+impl Visit for Pass<'_> {
+    fn side<R: Side>(&mut self) {
+        #[cfg(test)]
+        if self.defer_label && R::TABLE == Table::Label {
+            if !self.commit || self.result.is_err() {
+                return;
+            }
+            self.table::<R>(false);
+        }
+        #[cfg(test)]
+        if self.commit && self.result.is_err() {
+            return;
+        }
+        self.table::<R>(self.commit);
+    }
+}
+
+/// A side row's refusal, out of line so each table's visit carries only the call.
+#[inline(never)]
+fn refusal(table: Table, key: u64, removal: bool) -> String {
+    let name = table.name();
+    if removal {
+        format!("removes {name} {key}, not held; republish whole")
+    } else {
+        format!("{name} row of {key} has no node; publish it")
+    }
+}
+
+impl Pass<'_> {
+    #[inline(always)]
+    fn table<R: Side>(&mut self, commit: bool) {
+        let (held, incoming, table) = (R::of_mut(self.held), R::of_mut(self.rows), R::TABLE);
+        if commit && R::BY_NODE && !held.is_empty() {
+            for &g in self.gone {
+                #[cfg(any(test, exact_canvas_measure))]
+                {
+                    *self.touched += 1;
+                }
+                held.remove(&u64::from(g));
+            }
+        }
+        if self.removal_mask & (1u64 << table as u32) != 0 {
+            for r in self.removals.iter().filter(|r| r.table == table as u32) {
+                #[cfg(any(test, exact_canvas_measure))]
+                {
+                    *self.touched += 1;
+                }
+                if commit {
+                    held.remove(&r.key);
+                } else if !held.contains_key(&r.key)
+                    || (R::BY_NODE && self.gone.contains(&(r.key as u32)))
+                {
+                    return self.result = Err(refusal(table, r.key, true));
+                }
+            }
+        }
+        if commit {
+            #[cfg(any(test, exact_canvas_measure))]
+            {
+                *self.touched += incoming.len();
+            }
+            held.extend(incoming.iter().map(|(k, v)| {
+                #[cfg(test)]
+                incoming.count(|work| work.record_copies += 1);
+                (*k, v.clone())
+            }));
+        } else if R::BY_NODE {
+            for &k in incoming.keys() {
+                #[cfg(any(test, exact_canvas_measure))]
+                {
+                    *self.touched += 1;
+                }
+                if !(self.after)(k as u32) {
+                    return self.result = Err(refusal(table, k, false));
+                }
+            }
+        }
+    }
+}
+
+/// Test-only reference side applier: operates on a cloned `Sides`, matching the previous path.
+#[cfg(test)]
+pub(crate) struct ApplyClone<'a, const COUNT: bool> {
+    pub held: &'a mut Sides,
+    pub rows: &'a Sides,
+    pub removals: &'a [Removal],
+    pub gone: &'a Ids,
+    pub after: &'a dyn Fn(u32) -> bool,
     pub result: Refusal,
 }
 
-impl Visit for Apply<'_> {
+#[cfg(test)]
+impl<const COUNT: bool> Visit for ApplyClone<'_, COUNT> {
     fn side<R: Side>(&mut self) {
         let removals = self.removals.iter().filter(|r| r.table == R::TABLE as u32);
         let (held, table) = (R::of_mut(self.held), R::TABLE.name());
         let wiped = |k: u64| R::BY_NODE && self.gone.contains(&(k as u32));
-        let stale = removals.clone().map(|r| r.key).find(|&k| !held.contains_key(&k) || wiped(k));
-        let orphan = R::of(self.rows).keys().find(|k| R::BY_NODE && !(self.after)(**k as u32));
+        let incoming = R::of(self.rows);
+        let stale = removals.clone().map(|r| r.key).find(|&k| {
+            if COUNT {
+                incoming.count(|work| work.side_rows += 1);
+            }
+            !held.contains_key(&k) || wiped(k)
+        });
+        let orphan = incoming.keys().find(|k| {
+            if COUNT {
+                incoming.count(|work| work.side_rows += 1);
+            }
+            R::BY_NODE && !(self.after)(**k as u32)
+        });
         if let Some(k) = stale {
             return self.result = Err(format!("removes {table} {k}, not held; republish whole"));
         } else if let Some(k) = orphan {
             return self.result = Err(format!("{table} row of {k} has no node; publish it"));
         }
         if R::BY_NODE {
+            if COUNT {
+                incoming.count(|work| work.side_rows += self.gone.len());
+            }
             self.gone.iter().for_each(|&g| _ = held.remove(&u64::from(g)));
         }
-        removals.for_each(|r| _ = held.remove(&r.key));
-        held.extend(R::of(self.rows).iter().map(|(k, v)| (*k, v.clone())));
+        removals.for_each(|r| {
+            if COUNT {
+                incoming.count(|work| work.side_rows += 1);
+            }
+            held.remove(&r.key);
+        });
+        if COUNT {
+            incoming.count(|work| work.side_rows += incoming.len());
+        }
+        held.extend(incoming.iter().map(|(k, v)| {
+            #[cfg(test)]
+            incoming.count(|work| work.record_copies += 1);
+            (*k, v.clone())
+        }));
     }
 }
 
-#[cfg(any(test, exact_canvas_measure))]
+#[cfg(test)]
 pub(crate) fn count_rows(held: &Sides) -> usize {
     struct Count<'a>(&'a Sides, usize);
     impl Visit for Count<'_> {

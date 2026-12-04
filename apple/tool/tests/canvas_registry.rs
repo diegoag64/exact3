@@ -1,4 +1,5 @@
-//! A standalone Canvas product links the list window and the seek driver by its plan's rows.
+//! A standalone Canvas product links the list window, the seek driver and the row-pair
+//! publisher by its plan's rows.
 #![cfg(target_os = "macos")]
 
 use exact_apple_tool::{build, Result};
@@ -21,7 +22,8 @@ fn standalone_canvas_registry_links_list_window_and_seek_by_use() -> Result<()> 
         .map_err(|error| error.to_string())?;
 
     let mut failures = Vec::new();
-    // The last plan has no list and keeps every row: its alert can become inert.
+    // The last plan keeps every row, its alert can become inert, but it has no list, so it
+    // links no list row and no row-pair publisher.
     for (app, contract, links_list) in [
         (
             "canvas-visible-row",
@@ -61,7 +63,7 @@ fn standalone_canvas_registry_links_list_window_and_seek_by_use() -> Result<()> 
         button "Hold" press=hold command="close" commandfor="notice"
         button "Close" command="close" commandfor="notice"
 "##,
-            true,
+            false,
         ),
     ] {
         // Concurrent runs in one checkout each link and read their own product.
@@ -87,7 +89,7 @@ fn standalone_canvas_registry_links_list_window_and_seek_by_use() -> Result<()> 
         );
         // The reader must see both roots where they are live, or a zero proves nothing.
         if links_list && bytes.iter().all(|&size| size != 0) {
-            assert_eq!(canvas_list_mismatches(bytes, false).count(), 2);
+            assert_eq!(canvas_list_mismatches(bytes, false).count(), 3);
         }
     }
     fs::remove_dir_all(&out).map_err(|error| error.to_string())?;
@@ -95,9 +97,9 @@ fn standalone_canvas_registry_links_list_window_and_seek_by_use() -> Result<()> 
     Ok(())
 }
 
-const CANVAS_LIST_SYMBOLS: [&str; 2] = ["realize_window", "drive_seek"];
+const CANVAS_LIST_SYMBOLS: [&str; 3] = ["realize_window", "drive_seek", "ROW_PAIRS"];
 
-fn canvas_list_mismatches(bytes: [u64; 2], links_list: bool) -> impl Iterator<Item = String> {
+fn canvas_list_mismatches(bytes: [u64; 3], links_list: bool) -> impl Iterator<Item = String> {
     CANVAS_LIST_SYMBOLS
         .into_iter()
         .zip(bytes)
@@ -107,7 +109,7 @@ fn canvas_list_mismatches(bytes: [u64; 2], links_list: bool) -> impl Iterator<It
         })
 }
 
-fn canvas_list_text(map: &str) -> [u64; 2] {
+fn canvas_list_text(map: &str) -> [u64; 3] {
     let hex = |field: &str| u64::from_str_radix(field.trim_start_matches("0x"), 16).unwrap();
     let (address, size) = map
         .lines()
@@ -119,7 +121,7 @@ fn canvas_list_text(map: &str) -> [u64; 2] {
         .split_once("# Symbols:\n")
         .expect("live link-map symbols");
     let mut has_canvas = false;
-    let mut bytes = [0; 2];
+    let mut bytes = [0; 3];
     for line in symbols
         .lines()
         .take_while(|line| *line != "# Dead Stripped Symbols:")

@@ -4,7 +4,7 @@ use crate::canvas::InputSource as RegistrySource;
 use exact_engine_interim::Declared as RegistrySource;
 use exact_engine_interim::{
     Answering, Linked, Links, ListFeedbackEntry, ReplyEntry, SeekDriver, SelectedLinks,
-    LISTS_WITHOUT_SEEK, RECEIPTS, WALK,
+    LISTS_WITHOUT_SEEK, RECEIPTS, ROW_PAIRS, WALK,
 };
 use std::ffi::c_void;
 #[cfg(not(exact_core_product))]
@@ -67,7 +67,7 @@ impl<S: Answering> Registry<S> {
 
     pub fn select_lists(&mut self) {
         self.linked.0.lists = Some(&LISTS_WITHOUT_SEEK);
-        self.linked.1 = RECEIPTS;
+        self.linked.1 = ROW_PAIRS;
         self.lists = Some(SelectedLinks::<S>::LIST_FEEDBACK);
     }
 
@@ -219,6 +219,24 @@ mod tests {
                 requests_last,
                 "requests row last: {requests_last}"
             );
+        }
+    }
+
+    #[test]
+    fn select_lists_after_core_links_installs_row_pairs() {
+        // The generator selects list rows after every core row, which selects receipts.
+        let raw = FixedRegistry::core().into_raw();
+        unsafe {
+            format::select(raw);
+            lists::select(raw);
+            let registry = FixedRegistry::take(raw);
+            assert!(std::ptr::fn_addr_eq(registry.linked.1, ROW_PAIRS));
+        }
+        let plain = FixedRegistry::core().into_raw();
+        unsafe {
+            format::select(plain);
+            let registry = FixedRegistry::take(plain);
+            assert!(std::ptr::fn_addr_eq(registry.linked.1, RECEIPTS));
         }
     }
 }

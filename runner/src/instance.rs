@@ -499,14 +499,14 @@ pub struct Update<'a> {
     /// rows' typography changed ([`Tree::update`]).
     text_styled: bool,
     /// The views of list rows rebound to another item (LLP 1078), every one
-    /// a fresh mount to motion and to the host: the commit's receipt names
-    /// them `renewed`.
+    /// a fresh mount to motion and to the host; paired rows, two views each.
+    /// The lists entry takes pairs out before the receipt names these `renewed`.
     pub renewed: Vec<ViewId>,
     /// List rows mounted out of their port, and those that showed (LLP 1055 D13).
     pub shown: collection::shown::RowsShown,
-    /// Rebind retiring list rows to new items (LLP 1078), as the runner was
-    /// told ([`crate::Runner::set_row_reuse`]).
-    pub reuse: bool,
+    /// Rebind or pair retiring list rows (LLP 1078), as the runner was told
+    /// ([`crate::Runner::set_row_reuse`], [`crate::Runner::set_row_pairing`]).
+    pub reuse: collection::pair::RowPolicy,
     /// Reuse operand and local storage while visiting this update's bindings.
     scratch: vm::Scratch,
     /// Empty lexical-frame buffers, reused within this update only.
@@ -553,7 +553,7 @@ impl<'a> Update<'a> {
             text_styled: false,
             renewed: Vec::new(),
             shown: Default::default(),
-            reuse: false,
+            reuse: collection::pair::RowPolicy::NONE,
             scratch: vm::Scratch::default(),
             frame_buffers: Vec::new(),
             scroll_padding: None,

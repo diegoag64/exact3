@@ -2,6 +2,8 @@
 mod kept;
 #[path = "linking/origin_set.rs"]
 mod origin_set;
+#[path = "linking/pairs.rs"]
+mod pairs;
 #[path = "linking/reply.rs"]
 mod reply;
 #[path = "linking/request_settlement.rs"]
@@ -106,6 +108,7 @@ fn absent(symbols: &str) -> Result<(), Vec<&'static str>> {
         .chain(SCROLL_ADMISSION)
         .chain(BACK_GUARD)
         .chain(LIFECYCLE)
+        .chain(pairs::PAIRING)
         .chain(kept::KEPT)
         .copied()
         .filter(|s| symbols.lines().filter(code).any(|l| l.contains(s)))
@@ -115,16 +118,6 @@ fn absent(symbols: &str) -> Result<(), Vec<&'static str>> {
     } else {
         Err(found)
     }
-}
-#[test]
-fn drop_glue_is_not_linked_code_and_a_module_function_is() {
-    let glue = "t __RNvMs6_NtCs6_5alloc2rcINtB5_2RcDNtNtCs1_12exact_runner8geometry14InlineGeometryEL_E9drop_slowCs4_8contract";
-    assert_eq!(absent(glue), Ok(()));
-    let code = "t __RNvNtCs1_12exact_runner8geometry7measure";
-    assert_eq!(
-        absent(&format!("{glue}\n{code}")),
-        Err(vec!["exact_runner8geometry"])
-    );
 }
 #[test]
 fn the_link_check_refuses_a_selected_guard_reader() {

@@ -17,6 +17,11 @@ extension SessionView {
     for id in views.keys { imageFace(id) }
   }
 
+  func resetRecycledImage(_ id: UInt32, _ view: UIView) {
+    pendingImageSizes.removeValue(forKey: id)
+    (view as? SceneImageView)?.resetRecycledImage()
+  }
+
   func imageFace(_ id: UInt32) {
     guard let snapshot = snapshot, let n = snapshot.node(id),
       let view = views[id] as? SceneImageView
@@ -57,7 +62,9 @@ extension SessionView {
       let revision = snapshot.header.revision
     #endif
     let initialSize =
-      view.superview == nil && !seeded("image-requests-before-frame") ? n.frame.size : nil
+      (view.superview == nil || view.recycledImage) && !seeded("image-requests-before-frame")
+      ? n.frame.size : nil
+    view.recycledImage = false
     view.configure(
       source: source, kind: row?.kind ?? 0, fit: style?.fit ?? 0, tint: tint,
       label: snapshot.name(id), loader: imageLoader, seed: imageSeed, initialSize: initialSize

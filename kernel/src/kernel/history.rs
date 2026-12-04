@@ -103,6 +103,12 @@ impl RetainedReceipt {
         self.epoch
     }
 
+    /// What this commit destroyed and created, for a record kept beside it.
+    #[inline]
+    pub(super) fn made(&self) -> (Vec<NodeKey>, Vec<NodeKey>) {
+        (self.destroyed.keys(), self.created.keys())
+    }
+
     pub(super) fn receipt(&self) -> CommitReceipt {
         CommitReceipt {
             batch: self.batch,

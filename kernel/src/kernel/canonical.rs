@@ -59,6 +59,7 @@ impl Kernel {
             awaiting,
             symbol_revision,
             wide,
+            replaced,
         } = self;
 
         let mut w = Writer::new();
@@ -71,7 +72,8 @@ impl Kernel {
         // - `selectors`: derived index over `arena`.
         // - `provisional_layouts`: diagnostic counter.
         // - `incarnation`, `receipts`, `publication`: monotonic session counters whose stored
-        //   stamp relations are projected by `Host` and `Scene`.
+        //   stamp relations are projected by `Host` and `Scene`; `replaced` rides with
+        //   `receipts`.
         let _ = (
             measurer,
             selectors,
@@ -79,6 +81,7 @@ impl Kernel {
             incarnation,
             receipts,
             publication,
+            replaced,
         );
 
         if options.include_raw_epoch {

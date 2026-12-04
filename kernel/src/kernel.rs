@@ -370,6 +370,9 @@ pub struct Kernel {
     symbol_revision: Option<u64>,
     /// This kernel as a holder of wide colours, for the table's sweep.
     wide: crate::style::wide::Holder,
+    /// Row pairs beside the receipt ring, made only by the publisher of row pairs or a list
+    /// producer that pairs.
+    replaced: std::cell::OnceCell<Box<dyn std::any::Any>>,
 }
 
 /// The engine tree, which a layout path has made sure of with `mirror`.
@@ -381,31 +384,6 @@ fn engine(layout: &mut Option<Box<dyn LayoutMirror>>) -> &mut LayoutTree {
 }
 
 impl Kernel {
-    /// Nodes the layout engine holds: the live nodes, when every removal
-    /// reached it.
-    #[cfg(test)]
-    pub(crate) fn engine_nodes(&self) -> usize {
-        self.layout
-            .as_deref()
-            .and_then(LayoutMirror::tree_ref)
-            .map_or(0, LayoutTree::node_count)
-    }
-
-    /// The engine tree (tests read its counters and presentation).
-    #[cfg(test)]
-    pub(crate) fn tree(&self) -> &LayoutTree {
-        self.layout
-            .as_deref()
-            .and_then(LayoutMirror::tree_ref)
-            .expect("a mirrored kernel")
-    }
-
-    /// The engine tree, mutably.
-    #[cfg(test)]
-    pub(crate) fn tree_mut(&mut self) -> &mut LayoutTree {
-        engine(&mut self.layout)
-    }
-
     /// A kernel with the given host text measurer.
     pub fn new(measurer: Box<dyn TextMeasurer>) -> Self {
         let mut kernel = Self::on_demand(measurer);
@@ -438,6 +416,7 @@ impl Kernel {
             awaiting: Default::default(),
             symbol_revision: None,
             wide: Default::default(),
+            replaced: Default::default(),
         }
     }
 
@@ -1154,6 +1133,7 @@ impl Kernel {
             awaiting: Default::default(),
             symbol_revision: None,
             wide: Default::default(),
+            replaced: Default::default(),
         };
         // The copy holds no receipts: only a cursor at this epoch reads on.
         kernel.publication.commit_floor = self.epoch;
@@ -1496,3 +1476,7 @@ mod locality_tests {
 
 #[cfg(test)]
 mod layout_on_demand_tests;
+
+#[cfg(test)]
+mod engine_access;
+mod replaced;

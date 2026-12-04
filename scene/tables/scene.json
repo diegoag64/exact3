@@ -2503,6 +2503,13 @@
       "rust": "u8",
       "swift": "UInt8",
       "doc": "The strings records name by offset and count."
+    },
+    {
+      "name": "replaces",
+      "rust": "Replace",
+      "swift": "ExactSceneReplace",
+      "sparse": true,
+      "doc": "List row roots the engine paired (LLP 1078): each created `node` may take the views of the removed `from`, and its descendants those of `from`'s, in order; both subtrees have the same node kinds in the same order with the same child counts. Complete for the revision: read it before the revision's removals and node records. Each `from` is a node the consumer holds and this revision removes, each `node` one it creates. A whole revision carries none; a reader that ignores it reads the revision as without it."
     }
   ],
   "records": [
@@ -2810,6 +2817,19 @@
         [
           "source",
           "str"
+        ]
+      ]
+    },
+    {
+      "name": "Replace",
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "from",
+          "u32"
         ]
       ]
     },

@@ -346,7 +346,10 @@ fn emit_registry(
     };
     let (mut header, mut swift) = (header.to_owned(), swift.to_owned());
     let mut receipts = false;
-    for name in selected {
+    // Every core row selects receipts; a list row installs row pairs, so it is selected last.
+    let list_row = |name: &&&str| matches!(**name, "lists" | "list_seek");
+    let (lists, others): (Vec<&&str>, Vec<&&str>) = selected.iter().partition(list_row);
+    for name in others.into_iter().chain(lists) {
         let Some(index) = NAMES.iter().position(|known| known == name) else {
             return Err(format!("unknown link {name}; extend apple/link_table.rs").into());
         };
@@ -359,8 +362,14 @@ fn emit_registry(
         swift += &format!("    {prefix}_{name}(links)\n");
     }
     if accessible {
-        // Protocol links preserve the publisher; presenter links choose receipts.
-        let publisher = if receipts { "receipts" } else { "walk" };
+        // Protocol links preserve the publisher; presenter links choose receipts or row pairs.
+        let publisher = if selected.contains(&"lists") {
+            "row_pairs"
+        } else if receipts {
+            "receipts"
+        } else {
+            "walk"
+        };
         header += &format!("void exact_links_accessibility_{publisher}(void *);\n");
         swift += &format!("    exact_links_accessibility_{publisher}(links)\n");
     }

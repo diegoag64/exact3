@@ -257,6 +257,19 @@ impl<S: Answering> ImageSession<S> {
             .base
             .engine()
             .and_then(|e| self.images.take_with_access(&mut e.engine, access));
+        self.finish_take(result)
+    }
+
+    #[cfg(feature = "reports")]
+    fn take_paired(&mut self, access: Option<scene::Access>) -> *mut c_void {
+        let result = self
+            .base
+            .engine()
+            .and_then(|e| self.images.take_paired_with_access(&mut e.engine, access));
+        self.finish_take(result)
+    }
+
+    fn finish_take(&mut self, result: Result<Option<scene::Revision>, String>) -> *mut c_void {
         match result {
             Ok(r) => r.map_or(ptr::null_mut(), |r| Box::into_raw(Box::new(r)).cast()),
             Err(error) => {

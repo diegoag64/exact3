@@ -10,16 +10,20 @@ use std::time::{Duration, Instant};
 
 include!("../../../link_table.rs");
 
-pub(super) fn links() -> (String, String) {
+/// Every row, reading accessibility through scene receipts; a host that may open a list
+/// (`lists`) pairs its rows, and one that cannot links no list row.
+pub(super) fn links(lists: bool) -> (String, String) {
     macro_rules! emit {
         ($($name:ident => $field:ident [$catalogue:ident $($selection:tt)*]),*) => {{
             let mut header = "void *exact_links_create(void);\nvoid *exact_links_create_deferred(void);\n".to_string();
             let mut swift = "import UIKit\nfunc appLinks(_ openAtCreation: Bool = true) -> UnsafeMutableRawPointer {\n let links = (openAtCreation ? exact_links_create() : exact_links_create_deferred())!\n".to_string();
-            $(header += concat!("void exact_links_", stringify!($name), "(void *);\n");
-              swift += concat!(" exact_links_", stringify!($name), "(links)\n");)*
-            // The resident host reads accessibility through scene receipts.
-            header += "void exact_links_accessibility_receipts(void *);\n";
-            swift += " exact_links_accessibility_receipts(links)\n";
+            $(if lists || !matches!(stringify!($name), "lists" | "list_seek") {
+                header += concat!("void exact_links_", stringify!($name), "(void *);\n");
+                swift += concat!(" exact_links_", stringify!($name), "(links)\n");
+            })*
+            let publisher = if lists { "row_pairs" } else { "receipts" };
+            header += &format!("void exact_links_accessibility_{publisher}(void *);\n");
+            swift += &format!(" exact_links_accessibility_{publisher}(links)\n");
             swift += " return links\n}\n";
             (header, swift)
         }};
@@ -30,10 +34,15 @@ pub(super) fn links() -> (String, String) {
 /// The registry source and whether it links the router. A resident host opens plans it has
 /// not seen, so it calls every row; a product calls the rows its plan requires. A Canvas
 /// product whose alert can become inert keeps every row, because the dialog host retires an
-/// inert alert only where the navigation adapter is compiled.
-pub(super) fn registry(every_row: bool, bytes: &[u8]) -> Result<((String, String), bool)> {
+/// inert alert only where the navigation adapter is compiled; it links the list rows and the
+/// row-pair publisher only where its plan has a list (`lists`).
+pub(super) fn registry(
+    every_row: bool,
+    lists: bool,
+    bytes: &[u8],
+) -> Result<((String, String), bool)> {
     if every_row {
-        Ok((links(), true))
+        Ok((links(lists), true))
     } else {
         crate::selection::swift_registry(bytes)
     }
@@ -42,9 +51,23 @@ pub(super) fn registry(every_row: bool, bytes: &[u8]) -> Result<((String, String
 #[cfg(test)]
 #[test]
 fn list_seek_registry_resident_selects_both_rows_in_order() {
-    let (header, swift) = links();
+    let (header, swift) = links(true);
     assert!(header.contains("void exact_links_lists(void *);\nvoid exact_links_list_seek(void *);"));
     assert!(swift.contains(" exact_links_lists(links)\n exact_links_list_seek(links)"));
+    assert!(swift.ends_with(" exact_links_accessibility_row_pairs(links)\n return links\n}\n"));
+}
+
+#[cfg(test)]
+#[test]
+fn every_row_registry_without_a_list_links_no_list_row_or_row_pairs() {
+    let (header, swift) = links(false);
+    for text in [&header, &swift] {
+        assert!(!text.contains("exact_links_lists"), "{text}");
+        assert!(!text.contains("exact_links_list_seek"), "{text}");
+        assert!(!text.contains("row_pairs"), "{text}");
+    }
+    assert!(swift.contains(" exact_links_router(links)\n"));
+    assert!(swift.ends_with(" exact_links_accessibility_receipts(links)\n return links\n}\n"));
 }
 
 pub(super) fn digest(bytes: &[u8]) -> String {

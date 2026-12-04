@@ -17,6 +17,11 @@ pub const ACCESSIBILITY_SWIFT: &str =
 pub mod access;
 mod canonical;
 pub use canonical::CanonicalProducer;
+#[cfg(test)]
+#[path = "apply_work_tests.rs"]
+mod apply_work;
+#[cfg(any(not(target_os = "ios"), exact_native))]
+mod entry_index;
 #[cfg(all(not(exact_scene_colours), not(exact_canvas_images)))]
 mod paint;
 mod producer;
@@ -41,6 +46,21 @@ include!("revision.rs");
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, exact_canvas_images))]
+pub(crate) fn populate_images(sides: &mut Sides, node: u32) {
+    let key = u64::from(node);
+    sides.images.insert(
+        key,
+        (ImageSource { node, kind: 0, ..ImageSource::default() }, format!("img-{node}")),
+    );
+    sides
+        .imagery
+        .insert(key, (ImageStyle { node, fit: 1, tint: 0, light: 0, dark: 0 }, String::new()));
+}
+
+#[cfg(all(test, not(exact_canvas_images)))]
+pub(crate) fn populate_images(_sides: &mut Sides, _node: u32) {}
 
 #[cfg(any(exact_native, feature = "native_headers"))]
 scene_headers!(NATIVE_C_HEADER, NATIVE_SWIFT, "-native");

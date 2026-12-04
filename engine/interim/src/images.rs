@@ -124,7 +124,17 @@ impl ImageScene {
         engine: &mut Interim<S>,
         access: Option<scene::Access>,
     ) -> Result<Option<scene::Revision>, String> {
-        self.take_checked::<S, true>(engine, access)
+        self.take_mode::<S, true, false>(engine, access)
+    }
+
+    /// Publish with row pairs (LLP 1078) when the host selects a paired list publisher.
+    #[cfg(any(feature = "reports", test))]
+    pub fn take_paired_with_access<S: Answering>(
+        &mut self,
+        engine: &mut Interim<S>,
+        access: Option<scene::Access>,
+    ) -> Result<Option<scene::Revision>, String> {
+        self.take_mode::<S, true, true>(engine, access)
     }
 
     /// Run the same publisher with the report shortcut disabled.
@@ -134,24 +144,32 @@ impl ImageScene {
         engine: &mut Interim<S>,
         access: Option<scene::Access>,
     ) -> Result<Option<scene::Revision>, String> {
+        self.take_mode::<S, STAMP, false>(engine, access)
+    }
+
+    fn take_mode<S: Answering, const STAMP: bool, const PAIRED: bool>(
+        &mut self,
+        engine: &mut Interim<S>,
+        access: Option<scene::Access>,
+    ) -> Result<Option<scene::Revision>, String> {
         match self.producer.flight {
             Flight::PlainTaken => Ok(None),
-            Flight::Plain => self.take_selected::<S, STAMP, false>(engine, access),
+            Flight::Plain => self.take_selected::<S, STAMP, false, PAIRED>(engine, access),
             Flight::First | Flight::Companion | Flight::CompanionTaken => {
                 self.select_dialogs(engine)?;
                 if self.producer.flight.taken() {
                     return Ok(None);
                 }
                 if self.dialogs.is_some() {
-                    self.take_selected::<S, STAMP, true>(engine, access)
+                    self.take_selected::<S, STAMP, true, PAIRED>(engine, access)
                 } else {
-                    self.take_selected::<S, STAMP, false>(engine, access)
+                    self.take_selected::<S, STAMP, false, PAIRED>(engine, access)
                 }
             }
         }
     }
 
-    fn take_selected<S: Answering, const STAMP: bool, const DIALOGS: bool>(
+    fn take_selected<S: Answering, const STAMP: bool, const DIALOGS: bool, const PAIRED: bool>(
         &mut self,
         engine: &mut Interim<S>,
         access: Option<scene::Access>,
@@ -217,7 +235,16 @@ impl ImageScene {
                 };
                 #[cfg(debug_assertions)]
                 self.receipt_publishes.update(|n| n + 1);
-                revision = Some(if reader_changed {
+                revision = Some(if PAIRED {
+                    let kernel = kernel.ask_pairs();
+                    if reader_changed {
+                        self.producer.inner.publish_reader_change(kernel, &facts)
+                    } else {
+                        self.producer
+                            .inner
+                            .publish_paired(kernel, &facts, &BTreeMap::new())
+                    }
+                } else if reader_changed {
                     self.producer.inner.publish_reader_change(kernel, &facts)
                 } else {
                     self.producer.inner.publish(kernel, &facts)

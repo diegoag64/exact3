@@ -548,7 +548,8 @@ fn build_at(
         let ((mut header, mut registry), router) = if let Some(origin) = &origin {
             crate::selection::swift_origin_registry(&origin.envelope)?
         } else {
-            prebuilt::registry(every_row, &bytes)?
+            let lists = resident.is_some() || crate::selection::reports(&plan);
+            prebuilt::registry(every_row, lists, &bytes)?
         };
         own.register(&plan, &mut header, &mut registry)?;
         navigation = router;
@@ -699,6 +700,7 @@ fn build_at(
             scroll && (button || hrefs || crate::selection::native(&plan, "Pressable"));
         if reports {
             sources.push(root().join("apple/swift/Reports.swift"));
+            sources.push(root().join("apple/swift/RowRecycle.swift"));
         }
         if clock {
             sources.push(root().join("apple/swift/Wake.swift"));
@@ -808,6 +810,8 @@ fn build_at(
                 BuildAction::LinkScrollOnlyAutomationSeed
             ),
             accessibility,
+            colour_scopes,
+            row_recycle: reports,
             scroll,
             scroll_touch,
             viewport,

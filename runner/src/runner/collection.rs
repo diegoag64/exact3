@@ -226,7 +226,7 @@ impl<D: DataSource> Runner<D> {
             let scroll_padding = |view| scroll_padding(&self.kernel, view);
             let mut update = Update::new(self.env(&[], &[]), &self.sites, &mut ids);
             update.fonts = Some(self.fonts.clone());
-            update.reuse = self.reuse;
+            update.reuse = self.row_policy();
             #[cfg(test)]
             {
                 update.refusal_fault = self.refusal_fault.clone();

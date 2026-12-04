@@ -74,9 +74,11 @@ impl Snapshot {
         R::of(&self.sides).get(&u64::from(node))
     }
 
-    /// The navigation entries, each with its URL, in the router's order.
+    /// The navigation entries, each with its URL, in the router's order. Out of line: each
+    /// host reads it after every apply.
+    #[inline(never)]
     pub fn entries(&self) -> Vec<&(Entry, String)> {
-        self.ordered_entries(
+        self.ordered_entries::<false>(
             #[cfg(all(test, exact_native))]
             (None, false),
         )
@@ -84,7 +86,7 @@ impl Snapshot {
 
     // The comparison counter a native test passes shares the rows' lifetime.
     #[cfg_attr(not(all(test, exact_native)), allow(clippy::needless_lifetimes))]
-    fn ordered_entries<'a>(
+    pub(crate) fn ordered_entries<'a, const COUNT: bool>(
         &'a self,
         #[cfg(all(test, exact_native))] (comparisons, seed_heap): (
             Option<&'a std::cell::Cell<usize>>,
@@ -96,6 +98,10 @@ impl Snapshot {
             .entries
             .values()
             .map(|row| {
+                #[cfg(test)]
+                if COUNT {
+                    self.work.count(|work| work.entry_reads += 1);
+                }
                 StackEntry(
                     row,
                     #[cfg(all(test, exact_native))]
@@ -618,7 +624,7 @@ fn nearly_ordered_tab_entries_take_linear_comparisons() {
         for seed_heap in [false, true] {
             let comparisons = std::cell::Cell::new(0);
             let start = std::time::Instant::now();
-            let entries = snapshot.ordered_entries((Some(&comparisons), seed_heap));
+            let entries = snapshot.ordered_entries::<false>((Some(&comparisons), seed_heap));
             println!(
                 "{visits} visits, heap seed {seed_heap}: {} comparisons in {:?}",
                 comparisons.get(),

@@ -6,6 +6,12 @@ final class ScopedPaintLayer: CALayer {
 }
 
 extension SessionView {
+  func resetRecycledColourScope(_ id: UInt32, _ view: UIView) {
+    guard installedColourScopes.remove(id) != nil else { return }
+    view.overrideUserInterfaceStyle = .unspecified
+    view.tintColor = nil
+  }
+
   func needsColourScopes(_ revision: Revision) -> Bool {
     if seeded("scope-attempts-without-rows") { return true }
     // A publication omitting the last scope still has an installed override to clear.

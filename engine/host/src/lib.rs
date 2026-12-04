@@ -42,6 +42,9 @@ pub const RECEIPTS: Publish = |h, k, f| h.scene.publish_keeping(k, f, &h.composi
 /// The settled kernel's walk, compared with what the consumer acknowledged (R6): the same
 /// revisions, at a cost that follows the screen.
 pub const WALK: Publish = |h, k, f| h.walk(k, f).and_then(|t| h.scene.walked(t));
+/// [`RECEIPTS`], with the list row roots the engine paired (LLP 1078): installing it turns
+/// pairing on, and a product without a list links none of the pairing.
+pub const ROW_PAIRS: Publish = |h, k, f| h.scene.publish_paired(k.ask_pairs(), f, &h.composing);
 type ScrollProjection =
     fn(&Admission, &exact_scene::Snapshot, Node, Option<u32>, &Kernel, &Facts) -> bool;
 

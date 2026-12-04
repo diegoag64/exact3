@@ -97,9 +97,11 @@ fn list_window_apply_work() -> Result<()> {
                     failures.push(format!("{rows} rows {}: {failure}", move_["end"]));
                 }
                 // Both list lengths and both ends must have these same counts for a given move.
+                // Each entering row takes a leaving row's three views from the revision's row
+                // pairs, so a move makes and removes none.
                 let expected = serde_json::json!({
-                    "created": 3 * entered, "framed": 3 * entered, "gates": 3 * entered,
-                    "parented": 9 + 2 * entered, "removed": 3 * entered, "updated": 3 + 4 * entered,
+                    "framed": 3 * entered, "gates": 3 * entered, "parented": 9 + 2 * entered,
+                    "recycled": 3 * entered, "updated": 3 + 4 * entered,
                 });
                 if *counts != expected {
                     failures.push(format!(

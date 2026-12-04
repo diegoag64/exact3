@@ -260,3 +260,23 @@ impl Producer {
         }
     }
 }
+
+impl Producer {
+    /// [`Producer::publish_keeping`], naming in a change the list row roots the engine paired
+    /// (LLP 1078): the publisher a plan with a list selects.
+    #[inline]
+    pub fn publish_paired(
+        &mut self,
+        kernel: &Kernel,
+        facts: &Facts,
+        composing: &BTreeMap<u32, (u32, u32, String)>,
+    ) -> Refused<Option<Revision>> {
+        self.receipt_state()?.publish_paired(kernel, facts, composing)
+    }
+
+    /// The index probes row pairs' publication made so far; development builds count.
+    #[cfg(debug_assertions)]
+    pub fn pair_probes(&self) -> usize {
+        self.receipts.as_ref().map_or(0, |r| r.pair_probes.get())
+    }
+}
