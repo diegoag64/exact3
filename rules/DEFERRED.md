@@ -1,8 +1,9 @@
 # What the beta does not do
 
 This list binds as [`RULES.md`](RULES.md) does. It comes from
-[LLP 1207](../llp/1207-refocusing-exact3-around-shipped-apps.rfc.md) (as amended 2026-12-04) and
-[LLP 1208](../llp/1208-ibex3-and-the-three-language-data-layer.rfc.md), which say why each line is
+[LLP 1207](../llp/1207-refocusing-exact3-around-shipped-apps.rfc.md) (as amended 2026-12-04),
+[LLP 1208](../llp/1208-ibex3-and-the-three-language-data-layer.rfc.md), and
+[LLP 1209](../llp/1209-substantive-apps-production-program.rfc.md), which say why each line is
 here.
 
 The beta is done when a machine without `rustc` installs the versioned `exact` toolchain, builds and
@@ -82,9 +83,23 @@ Without one of the two, a reviewer refuses the change.
 
 ## Packages
 
-- **More than the beta's packages.** The beta ships 15 to 20 packages, each qualified on the web,
-  iOS and Android on a device. A package directory that is a schema and a reducer double with no
-  native code is not a package (D5).
+- **More than the beta's packages.** The beta ships the locked 13 consumer-derived packages
+  ([LLP 1209.003](../llp/1209.003-beta-packages-lifecycle-and-external-distribution.rfc.md) D1,
+  amending LLP 1207 D5), each qualified on the web, iOS and Android on a device (or an explicit
+  schema-declared refusal on the web). Any additional beta package requires a recorded trade or
+  waiver. A package directory that is a schema and a reducer double with no native code is not a
+  package.
+
+## Recorded beta waivers (2026-12-04)
+
+- **Minimal release fault capture and offline sidecar symbolication**
+  ([LLP 1209.004](../llp/1209.004-fault-capture-symbolication-and-telemetry.rfc.md) D1): one
+  optional `P9` fault-capture link unit plus `exact symbolicate` over build-time release symbol
+  archives (0 B when unconfigured).
+- **Table-generated beta editor basics**
+  ([LLP 1209.009](../llp/1209.009-authoring-ergonomics-and-ide-tooling.rfc.md) D3): compiler-table
+  syntax grammar (`P11`/`P15`), `exact fmt`, and save-time `exact check --json` diagnostics. Full
+  `exact lsp` remains deferred until after LLP 1207 D6 settles.
 
 ## Named debt carried past M2
 
