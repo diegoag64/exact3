@@ -9,6 +9,8 @@ pub use ::jni::sys::{jboolean, jint, jlong, jobject};
 pub use ::jni::{jni_sig, jni_str, Env, EnvUnowned};
 pub use exact_engine_interim::Links;
 pub use exact_scene::Array;
+#[cfg(target_os = "android")]
+pub use exact_scene::ANDROID_CATALOGUE_FINGERPRINT;
 use std::io::Write;
 use std::sync::Arc;
 
@@ -169,6 +171,9 @@ macro_rules! android_jni {
                 session_acknowledge, session_create, session_drain, session_post_input,
                 session_revision,
             };
+
+            #[cfg(target_os = "android")]
+            $crate::android_catalogue_jni!(ANDROID_CATALOGUE_FINGERPRINT);
 
             $crate::android_jni!(@entry Java_dev_exact_core_ExactJni_appCreate(
                 env, bytes: JByteArray<'frame>, files: JString<'frame>, cache: JString<'frame>

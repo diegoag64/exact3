@@ -1,4 +1,4 @@
-//! Generates the scene's Rust records, C header and Swift readers from `tables/scene.json`.
+//! Generates Rust records and host readers from the scene and kernel tables.
 use serde_json::Value;
 use std::{env, fmt::Write, fs, path::PathBuf};
 
@@ -200,7 +200,9 @@ fn kinds(table: &Value, rust: &mut String, swift: &mut String) {
 fn raises(table: &Value, rust: &mut String, swift: &mut String) {
     let (mut held, mut named, mut uikit, mut scope) = <[String; 4]>::default().into();
     let hosts = list(&table["hosts"]);
-    for t in list(&table["tables"]).iter().filter(|t| t["raises"].is_object()) {
+    for t in list(&table["tables"]).iter().filter(|t| {
+        t["raises"].as_object().is_some_and(|raises| raises.keys().any(|host| host != "android"))
+    }) {
         let (name, rows, r) = (s(t), s(&t["rows"]), &t["raises"]);
         let (low, up) = (name.to_lowercase(), s(&r["uikit"]).to_lowercase());
         let tier = lines(hosts, |h| format!("Host::{} => Tier::{},", camel(s(h)), s(&r[s(h)])));
@@ -241,9 +243,17 @@ fn side(t: &Value) -> String {
 
 /// The revision: one array per table, then each arena, each read by one rule and named by
 /// its field; and the side tables' rows.
-fn revision(table: &Value, rust: &mut String, swift: &mut String) {
+struct RevisionArray<'a> {
+    id: usize,
+    field: &'a str,
+    rust: &'a str,
+    swift: String,
+    doc: String,
+    sparse: bool,
+}
+
+fn revision_arrays(table: &Value) -> Vec<RevisionArray<'_>> {
     let tables = list(&table["tables"]);
-    let sides: Vec<&Value> = tables.iter().filter(|t| s(t) != "Node").collect();
     let c = |t: &Value| format!("ExactScene{}", s(t));
     let by_table = tables.iter().map(|t| {
         (s(&t["rows"]), s(t), c(t), format!("{} rows.", s(t)), t["sparse_extension"] == true)
@@ -258,16 +268,31 @@ fn revision(table: &Value, rust: &mut String, swift: &mut String) {
     let (sparse, arenas): (Vec<_>, Vec<_>) = arenas.partition(|a| a.4);
     let held = table["reserved_arrays"].as_u64().unwrap_or(0) as usize;
     let before = by_table.len() + arenas.len() + extensions.len();
-    let arrays: Vec<_> =
-        by_table.into_iter().chain(arenas).chain(extensions).chain(sparse).collect();
-    let names: Vec<String> = arrays.iter().map(|a| camel(a.0)).collect();
-    let numbered: Vec<(usize, &str)> = names
-        .iter()
+    by_table
+        .into_iter()
+        .chain(arenas)
+        .chain(extensions)
+        .chain(sparse)
         .enumerate()
-        .map(|(i, name)| (if i < before { i } else { i + held }, name.as_str()))
-        .collect();
+        .map(|(i, (field, rust, swift, doc, sparse))| RevisionArray {
+            id: if i < before { i } else { i + held },
+            field,
+            rust,
+            swift,
+            doc,
+            sparse,
+        })
+        .collect()
+}
+
+fn revision(table: &Value, rust: &mut String, swift: &mut String) {
+    let sides = list(&table["tables"]).iter().filter(|t| s(t) != "Node").collect::<Vec<_>>();
+    let extended = sides.iter().any(|t| t["sparse_extension"] == true);
+    let arrays = revision_arrays(table);
+    let names = arrays.iter().map(|a| (a.id, camel(a.field))).collect::<Vec<_>>();
+    let numbered = names.iter().map(|(id, name)| (*id, name.as_str())).collect::<Vec<_>>();
     enumeration_numbered(rust, swift, "Array", &numbered, None);
-    let fields = lines(&arrays, |(f, ty, _, doc, sparse)| {
+    let fields = lines(&arrays, |RevisionArray { field: f, rust: ty, doc, sparse, .. }| {
         let serde = if *sparse {
             "#[serde(default, skip_serializing_if = \"Vec::is_empty\")]\n"
         } else {
@@ -276,9 +301,13 @@ fn revision(table: &Value, rust: &mut String, swift: &mut String) {
         format!("/// {doc}\n{serde}pub {f}: Vec<{ty}>,")
     });
     let at = lines(&arrays, |a| {
-        format!("Array::{} => (self.{f}.as_ptr().cast(), self.{f}.len()),", camel(a.0), f = a.0)
+        format!(
+            "Array::{} => (self.{f}.as_ptr().cast(), self.{f}.len()),",
+            camel(a.field),
+            f = a.field
+        )
     });
-    let size = lines(&arrays, |(f, ty, ..)| format!("+ self.{f}.len() * size_of::<{ty}>()"));
+    let size = lines(&arrays, |a| format!("+ self.{}.len() * size_of::<{}>()", a.field, a.rust));
     let rows = lines(&sides, |t| format!("pub {}: Rows<{}>,", s(&t["rows"]), s(t)));
     let clone_rows = lines(&sides, |t| {
         let field = s(&t["rows"]);
@@ -287,7 +316,6 @@ fn revision(table: &Value, rust: &mut String, swift: &mut String) {
     let each = lines(&sides, |t| format!("v.side::<{}>();", s(t)));
     let derive =
         "#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]";
-    let extended = tables.iter().any(|t| t["sparse_extension"] == true);
     let strict = if extended { "" } else { "#[serde(deny_unknown_fields)]" };
     w!(
         rust,
@@ -314,8 +342,13 @@ fn revision(table: &Value, rust: &mut String, swift: &mut String) {
         .map(|t| format!("{}.map {{ $0.node }} + ", s(&t["rows"])))
         .collect::<String>();
     w!(swift, "extension SceneRevision {{ var presented: [UInt32] {{ {presented}[] }} }}\n");
-    let typed = lines(&arrays, |(f, _, ty, _, _)| {
-        format!("var {f}: UnsafeBufferPointer<{ty}> {{ rows(.{}) }}", f.replace('_', ""))
+    let typed = lines(&arrays, |a| {
+        format!(
+            "var {}: UnsafeBufferPointer<{}> {{ rows(.{}) }}",
+            a.field,
+            a.swift,
+            a.field.replace('_', "")
+        )
     });
     w!(
         swift,
@@ -422,6 +455,8 @@ fn camel_lower(name: &str) -> String {
     c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
 }
 
+mod codegen_kotlin;
+mod codegen_layout;
 mod image_body;
 mod native_build;
 mod vector_build;
@@ -447,6 +482,8 @@ fn main() {
     }
     let prefix = if images { "../" } else { "" };
     for path in [
+        "codegen_kotlin.rs",
+        "codegen_layout.rs",
         "image_body.rs",
         "native_build.rs",
         "vector_build.rs",
@@ -465,8 +502,7 @@ fn main() {
     let paint = image_body::paint(&fs::read_to_string("src/paint.rs").unwrap())
         .expect("image colour projection");
     fs::write(out.join("paint-images.rs"), paint).unwrap();
-    let mut table: Value =
-        serde_json::from_str(&fs::read_to_string("tables/scene.json").unwrap()).unwrap();
+    let mut table = read_table("tables/scene.json");
     table["uikit_styles"]["native"] = Value::Array(
         table["native_style_groups"]
             .as_object()
@@ -484,7 +520,8 @@ fn main() {
     ] {
         generate(&vector_build::headers(&table, flavor), suffix);
     }
-    table = vector_build::select(&table, env::var_os("CARGO_CFG_EXACT_VECTORS").is_some());
+    let runtime = Runtime::from_cargo();
+    table = runtime.vectors(&table);
     for catalogue in ["native", "admission"] {
         let mut native = with_typography(&table, catalogue);
         if catalogue == "native" {
@@ -492,18 +529,16 @@ fn main() {
         }
         generate_pair(native, &format!("-{catalogue}"));
     }
-    let admission = env::var_os("CARGO_CFG_EXACT_SCENE_ADMISSION").is_some();
-    if !admission {
-        omit(&mut table, &["tables"], "admission");
+    runtime.filter(&mut table);
+    if !runtime.native && env::var_os("CARGO_FEATURE_NATIVE_HEADERS").is_none() {
+        table["uikit_styles"]["native"] = Value::Array(vec![]);
     }
-    if env::var_os("CARGO_CFG_EXACT_NATIVE").is_none() {
-        omit(&mut table, &["tables", "records"], "native");
-        if env::var_os("CARGO_FEATURE_NATIVE_HEADERS").is_none() {
-            table["uikit_styles"]["native"] = Value::Array(vec![]);
-        }
-    } else {
-        table["typography_version"] =
-            table[if admission { "admission_version" } else { "native_version" }].clone();
+    if !images && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        let selected = runtime.reader_table(table.clone());
+        let kernel = read_table("../kernel/tables/schema.json");
+        let (kotlin, rust) = codegen_kotlin::generate(&selected, &kernel);
+        fs::write(out.join("SceneGenerated.kt"), kotlin).unwrap();
+        fs::write(out.join("scene-android.rs"), rust).unwrap();
     }
     generate_pair(with_typography(&table, "typography"), "-typography");
     generate(&table, "-images");
@@ -512,11 +547,117 @@ fn main() {
     generate(&table, "");
 }
 
+pub(crate) fn read_table(path: &str) -> Value {
+    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+}
+
+pub(crate) struct Runtime {
+    pub admission: bool,
+    pub native: bool,
+    pub typography: bool,
+    pub images: bool,
+    pub vectors: bool,
+}
+
+impl Runtime {
+    fn from_cargo() -> Self {
+        let selected = |name: &str| env::var_os(format!("CARGO_CFG_EXACT_{name}")).is_some();
+        Self {
+            admission: selected("SCENE_ADMISSION"),
+            native: selected("NATIVE"),
+            typography: selected("TYPOGRAPHY"),
+            images: selected("CANVAS_IMAGES"),
+            vectors: selected("VECTORS"),
+        }
+    }
+
+    fn vectors(&self, table: &Value) -> Value {
+        let flavor = if self.admission {
+            3
+        } else if self.native {
+            2
+        } else {
+            u64::from(self.typography)
+        };
+        vector_build::select(table, self.vectors, flavor)
+    }
+
+    fn filter(&self, table: &mut Value) {
+        if !self.admission {
+            omit(table, &["tables"], "admission");
+        }
+        if self.native {
+            let version = if self.admission { "admission_version" } else { "native_version" };
+            table["typography_version"] = table[version].clone();
+        } else {
+            omit(table, &["tables", "records"], "native");
+        }
+    }
+
+    fn reader_table(&self, mut table: Value) -> Value {
+        if self.typography || self.images {
+            table = with_typography(&table, "typography");
+        } else {
+            table["version"] = table["core_version"].clone();
+        }
+        if !self.images {
+            omit_images(&mut table);
+        }
+        table
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn selected_android(source: Value, runtime: &Runtime) -> Value {
+    let mut selected = runtime.vectors(&source);
+    runtime.filter(&mut selected);
+    runtime.reader_table(selected)
+}
+
+#[cfg(test)]
+pub(crate) fn android_reader_from_source(source: Value, runtime: &Runtime) -> (String, String) {
+    codegen_kotlin::generate(
+        &selected_android(source, runtime),
+        &read_table("../kernel/tables/schema.json"),
+    )
+}
+
+fn focus_wire(layout: &codegen_layout::Layout<'_>) -> (String, String, usize) {
+    let name = layout.name;
+    let (mut decode, mut encode, mut bytes) = (String::new(), String::new(), 0);
+    for field in &layout.fields {
+        let (field, ty, offset) = (&field.name, field.ty, field.offset);
+        let width = match ty {
+            "u32" => 4,
+            "u64" | "i64" => 8,
+            _ => panic!("{name}.{field} has no focus wire width"),
+        };
+        assert_eq!(
+            bytes, offset,
+            "{name}.{field}: focus wire offset differs from the record layout"
+        );
+        let end = bytes + width;
+        w!(decode, "{field}: {ty}::from_le_bytes(head[{bytes}..{end}].try_into().ok()?),");
+        w!(encode, "out.extend_from_slice(&self.{field}.to_le_bytes());");
+        bytes = end;
+    }
+    assert_eq!(bytes, layout.size, "{name}: focus wire length differs from the record stride");
+    (decode, encode, bytes)
+}
+
+#[cfg(test)]
+pub(crate) fn assert_focus_layout(focus: &Value) {
+    for layout in codegen_layout::records(list(&focus["records"]), false) {
+        focus_wire(&layout);
+    }
+}
+
 fn focus_extension() {
     println!("cargo:rustc-check-cfg=cfg(exact_native)");
     let path = "../tables/scene.json";
     println!("cargo:rerun-if-changed={path}");
     let table: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    println!("cargo:rerun-if-changed=../codegen_layout.rs");
     let focus = &table["focus_extension"];
     let tag = &focus["tag"];
     let mut rust = format!("pub const TAG: u32 = {tag};\n");
@@ -547,24 +688,12 @@ fn focus_extension() {
     };
     bits("policy", policy.collect());
     bits("node_flags", node_flags.collect());
-    for row in list(&focus["records"]) {
+    let layouts = codegen_layout::records(list(&focus["records"]), false);
+    for (row, layout) in list(&focus["records"]).iter().zip(layouts) {
         let (name, fields) = (s(row), list(&row["fields"]));
         record(&mut rust, &mut c, name, fields, &[]);
-        let mut bytes = 0;
-        let mut decode = String::new();
-        let mut encode = String::new();
-        for field in fields {
-            let (field, ty) = (s(&field[0]), s(&field[1]));
-            let width = match ty {
-                "u32" => 4,
-                "i64" | "u64" => 8,
-                _ => panic!("{name}.{field} has no focus wire width"),
-            };
-            let end = bytes + width;
-            w!(decode, "{field}: {ty}::from_le_bytes(head[{bytes}..{end}].try_into().ok()?),");
-            w!(encode, "out.extend_from_slice(&self.{field}.to_le_bytes());");
-            bytes = end;
-        }
+        layout.rust(&mut rust);
+        let (decode, encode, bytes) = focus_wire(&layout);
         w!(
             rust,
             "impl {name} {{\npub const BYTES: usize = {bytes};\n\
@@ -574,6 +703,13 @@ fn focus_extension() {
             pub fn write(self, out: &mut Vec<u8>) {{ {encode} }}\n}}\n"
         );
     }
+    codegen_layout::rust_catalogue(
+        &mut rust,
+        "FOCUS_RECORD_LAYOUTS",
+        "exact_scene",
+        list(&focus["records"]),
+        false,
+    );
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     fs::write(out.join("scene-focus.rs"), rust).unwrap();
     fs::write(out.join("SceneFocus.h"), c).unwrap();
@@ -778,9 +914,13 @@ fn generate_catalogue(table: &Value, suffix: &str, colours: bool) {
          switch self {{\n{traits}        }}\n    }}\n}}\n#endif\n"
     );
     let native = list(&table["tables"]).iter().any(|r| r["feature"] == "native");
-    for r in list(&table["records"]).iter().chain(list(&table["tables"])) {
+    let rows = || list(&table["records"]).iter().chain(list(&table["tables"]));
+    let layouts = codegen_layout::records(rows(), native);
+    let mut layout_code = String::new();
+    for (r, layout) in rows().zip(layouts) {
         let extra = r["native_fields"].as_array().filter(|_| native);
         record(&mut rust, &mut c, s(r), list(&r["fields"]), extra.map_or(&[], Vec::as_slice));
+        layout.rust(&mut layout_code);
         if let Some(flags) = r["order_flags"].as_object() {
             let name = s(r);
             let bit = flags["backGuarded"].as_u64().expect("Entry order flag");
@@ -866,6 +1006,8 @@ impl Revision {{
 }}
 "#
     );
+    rust.push_str(&layout_code);
+    codegen_layout::rust_catalogue(&mut rust, "RECORD_LAYOUTS", "crate", rows(), native);
     fs::write(out.join(format!("scene{suffix}.rs")), rust).unwrap();
     if !colours {
         fs::write(out.join(format!("Scene{suffix}.h")), c).unwrap();

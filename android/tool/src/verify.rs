@@ -298,6 +298,7 @@ pub(crate) fn exports(symbols: &str) -> Result<()> {
         "Java_dev_exact_core_ExactJni_sessionDrain",
         "Java_dev_exact_core_ExactJni_sessionPostInput",
         "Java_dev_exact_core_ExactJni_sessionRevisionRange",
+        "Java_dev_exact_core_SceneCatalogueJni_fingerprint",
     ];
     let mut actual: Vec<_> = symbols
         .lines()

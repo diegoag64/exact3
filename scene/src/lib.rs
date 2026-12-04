@@ -112,3 +112,10 @@ mod live_input;
 #[doc(hidden)]
 pub use live_input::{live_guard_target, navigation_coverage};
 pub use live_input::{live_target, AdmissionCheck, InputBindings, LiveCoverage, LiveInput};
+
+mod record_layout;
+#[doc(hidden)]
+pub use record_layout::{FieldLayout, RecordLayout};
+
+#[cfg(target_os = "android")]
+include!(concat!(env!("OUT_DIR"), "/scene-android.rs"));

@@ -97,3 +97,7 @@ pub(crate) fn populate_images(sides: &mut Sides, node: u32) {
         .imagery
         .insert(key, (ImageStyle { node, fit: 1, tint: 0, light: 0, dark: 0 }, String::new()));
 }
+
+mod record_layout;
+#[doc(hidden)]
+pub use record_layout::{FieldLayout, RecordLayout};

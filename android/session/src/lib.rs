@@ -58,3 +58,6 @@ pub fn app_destroy(app: Arc<App>) {
 
 mod session;
 pub use session::*;
+
+#[cfg(target_os = "android")]
+mod catalogue;

@@ -3105,6 +3105,7 @@ dependencies = [
  "exact-kernel",
  "exact-plan",
  "exact-runner",
+ "exact-scene-focus",
  "exact-scene-images",
  "serde",
  "serde_json",

@@ -1,0 +1,90 @@
+use super::*;
+
+#[test]
+fn android_reader_requires_catalogue_and_explicit_row_root() {
+    let source = generator::read_table("tables/scene.json");
+    let (text, _) = generator::android_reader_from_source(source, &runtime());
+    assert!(text.contains("SCENE_CATALOGUE_FINGERPRINT"), "a schema number is insufficient");
+    assert!(text.contains("listRowRoot: Boolean): Int"), "the row root must be supplied");
+}
+
+#[test]
+fn android_reader_validates_extents_and_preserves_unsigned_values() {
+    let source = generator::read_table("tables/scene.json");
+    let (text, _) = generator::android_reader_from_source(source, &runtime());
+    assert!(text.contains("fun generation(range: SceneReader.Range<SceneNode>, index: Int): UInt"));
+    assert!(text.contains("fun session(range: SceneReader.Range<SceneHeader>, index: Int): ULong"));
+    assert!(text.contains("fun rank(range: SceneReader.Range<ScenePaintOrder>, index: Int): Long"));
+    assert!(text.contains("header.limit() == SceneHeader.LENT_EXTENT"));
+    assert!(text.contains("bytes.limit() % stride == 0"));
+}
+
+#[test]
+fn android_reader_emits_tier_changes_for_rows_and_removals() {
+    let source = generator::read_table("tables/scene.json");
+    let (text, _) = generator::android_reader_from_source(source, &runtime());
+    assert!(text.contains("fun raisingNodes("));
+    assert!(text.contains("SceneEntry.visit(entries, index)"));
+    assert!(text.contains("heldEntry(SceneRemoval.key(removals, index))"));
+}
+
+#[test]
+fn focus_wire_refuses_internal_and_tail_padding() {
+    let table = generator::read_table("tables/scene.json");
+    let focus = &table["focus_extension"];
+    generator::assert_focus_layout(focus);
+    for (record, location, field, expected) in [
+        ("FocusMember", 1, "spare", "FocusMember: focus wire length differs"),
+        ("FocusMember", 0, "spare", "focus wire offset differs"),
+    ] {
+        let mut focus = focus.clone();
+        let record = focus["records"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["name"] == record)
+            .unwrap();
+        record["fields"]
+            .as_array_mut()
+            .unwrap()
+            .insert(location, serde_json::json!([field, "u32"]));
+        let refused =
+            std::panic::catch_unwind(|| generator::assert_focus_layout(&focus)).unwrap_err();
+        let reason = refused.downcast::<String>().unwrap();
+        assert!(reason.contains(expected), "{reason}");
+        println!("{reason}");
+    }
+}
+
+#[test]
+fn header_extent_follows_the_last_declared_field() {
+    let mut table = generator::read_table("tables/scene.json");
+    let header = RECORD_LAYOUTS.iter().find(|layout| layout.name == "Header").unwrap();
+    let last = header.fields.last().unwrap();
+    assert_eq!(Header::LENT_EXTENT, last.offset + last.width);
+    let fields = table["records"][0]["fields"].as_array_mut().unwrap();
+    fields.push(serde_json::json!(["spare", "u32"]));
+    let (kotlin, _) = generator::android_reader_from_source(table, &runtime());
+    assert!(kotlin.contains("const val LENT_EXTENT: Int = 48"));
+    assert!(kotlin.contains("const val OFFSET_SPARE: Int = 44"));
+}
+
+#[test]
+fn kotlin_layout_refuses_pointer_width_fields_and_a_fourth_tier() {
+    let source = generator::read_table("tables/scene.json");
+    let mut fourth = source.clone();
+    fourth["tiers"].as_array_mut().unwrap().push("Surface".into());
+    let mut seeds = vec![(fourth, "Android requires exactly Nothing, Layer and View tiers")];
+    for ty in ["usize", "*const u8"] {
+        let mut pointer = source.clone();
+        pointer["records"][0]["fields"][0][1] = ty.into();
+        seeds.push((pointer, "Header.session"));
+    }
+    for (mutant, expected) in seeds {
+        let refused =
+            std::panic::catch_unwind(|| generator::android_reader_from_source(mutant, &runtime()))
+                .unwrap_err();
+        let diagnostic = refused.downcast::<String>().unwrap();
+        assert!(diagnostic.contains(expected), "{diagnostic}");
+    }
+}

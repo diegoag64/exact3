@@ -65,7 +65,7 @@ path = "scene"
 check = "cargo test -p exact-scene"
 seeded = "cargo test -p exact-scene --test changes seeded_"
 interface = "scene/src/lib.rs"
-ceiling = 10750
+ceiling = 11195
 
 [[piece]]
 path = "apple"

@@ -1,6 +1,6 @@
 //! Optional vector records and UIKit admission are declared beside the core table.
 use serde_json::Value;
-pub fn select(table: &Value, enabled: bool) -> Value {
+pub fn select(table: &Value, enabled: bool, flavor: u64) -> Value {
     let mut out = table.clone();
     if enabled {
         for row in out["roles"].as_array_mut().unwrap() {
@@ -8,13 +8,6 @@ pub fn select(table: &Value, enabled: bool) -> Value {
                 row["feature"] = Value::Null;
             }
         }
-        let flavor = if std::env::var_os("CARGO_CFG_EXACT_SCENE_ADMISSION").is_some() {
-            3
-        } else if std::env::var_os("CARGO_CFG_EXACT_NATIVE").is_some() {
-            2
-        } else {
-            u64::from(std::env::var_os("CARGO_CFG_EXACT_TYPOGRAPHY").is_some())
-        };
         version(&mut out, table, flavor);
         for row in out["kinds"].as_array_mut().unwrap() {
             if let Some(replacement) =
@@ -29,8 +22,7 @@ pub fn select(table: &Value, enabled: bool) -> Value {
     out
 }
 pub fn headers(table: &Value, flavor: u64) -> Value {
-    let mut out = select(table, true);
-    version(&mut out, table, flavor);
+    let mut out = select(table, true, flavor);
     if flavor < 3 {
         super::omit(&mut out, &["tables"], "admission");
     }

@@ -17,6 +17,7 @@ serde_json = "1"
 serde_json = "1"
 
 [dev-dependencies]
+exact-scene-focus = { path = "focus" }
 exact-scene-images = { path = "images" }
 contract = { path = "../contract/cli" }
 exact-engine-api = { path = "../engine/api" }

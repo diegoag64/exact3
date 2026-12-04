@@ -15,7 +15,7 @@ impl RevisionView<'_> {
     pub fn header(&self) -> BorrowedRange<'_> {
         BorrowedRange {
             address: (&raw const self.0.header).cast(),
-            byte_len: std::mem::offset_of!(Header, roots) + size_of::<u32>(),
+            byte_len: Header::LENT_EXTENT,
             _borrow: PhantomData,
         }
     }
