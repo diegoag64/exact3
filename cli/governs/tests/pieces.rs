@@ -4,11 +4,12 @@
 mod piece_table;
 
 mod pieces {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
     use exact_governs::{checks::Workspace, copied};
+    use exact_piece_table::{is_counted, source_lines};
     use serde::Deserialize;
 
     #[test]
@@ -170,16 +171,6 @@ mod pieces {
     }
 
     #[test]
-    fn line_scanner_keeps_trailing_code_and_documents_its_string_limit() {
-        assert_eq!(
-            rust_lines("/* outer /* inner */\n */ fn f() {} // tail\n// doc\n\n"),
-            1
-        );
-        // A comment-shaped line inside a multiline string is undercounted.
-        assert_eq!(rust_lines("let s = \"first\n// string data\n\";\n"), 2);
-    }
-
-    #[test]
     fn seeded_quoted_block_opener_cannot_hide_growth() {
         let tree = invented("quoted-block");
         tree.table(&fresh(2));
@@ -188,8 +179,19 @@ mod pieces {
             "let path = \"/cli/*.tmp\";\nfn acceptance() {}\nfn extra() {}\n",
         );
         refused(tree.read().ceilings(), "p: 3 source lines exceed ceiling 2");
+        tree.table(&fresh(4));
+        tree.write(
+            "p/src/lib.rs",
+            "const TEXT: &str = \"opening\n/*\nclosing\";\nfn first() {}\nfn second() {}\n",
+        );
+        refused(tree.read().ceilings(), "p: 5 source lines exceed ceiling 4");
+        tree.table(&fresh(5));
+        refuses_none(tree.read().ceilings());
         assert_eq!(
-            rust_lines("let url = \"https://example.test\";\nfn next() {}\n"),
+            source_lines(
+                "p/src/lib.rs",
+                "let url = \"https://example.test\";\nfn next() {}\n"
+            ),
             2
         );
     }
@@ -445,27 +447,27 @@ mod pieces {
 
         fn ceilings(&self) -> Vec<String> {
             let mut failures = self.problems.clone();
+            let mut counts = BTreeMap::<_, usize>::new();
+            for file in self.files.iter().filter(|file| is_counted(file)) {
+                let Some(row) = self
+                    .owner(file)
+                    .filter(|row| row.exception.is_none() && row.ceiling.is_some())
+                else {
+                    continue;
+                };
+                match std::fs::read_to_string(self.root.join(file)) {
+                    Ok(text) => {
+                        *counts.entry(row.path.as_str()).or_default() += source_lines(file, &text);
+                    }
+                    Err(e) => failures.push(format!(
+                        "{}: cannot count {file}: {e}; restore a readable tracked source",
+                        row.path
+                    )),
+                }
+            }
             for row in self.rows.iter().filter(|r| r.exception.is_none()) {
                 let Some(ceiling) = row.ceiling else { continue };
-                let mut lines = 0;
-                for file in &self.files {
-                    if self.owner(file).is_none_or(|r| r.path != row.path) || !source(file) {
-                        continue;
-                    }
-                    match std::fs::read_to_string(self.root.join(file)) {
-                        Ok(text) => {
-                            lines += if file.ends_with(".rs") {
-                                rust_lines(&text)
-                            } else {
-                                text.lines().count()
-                            }
-                        }
-                        Err(e) => failures.push(format!(
-                            "{}: cannot count {file}: {e}; restore a readable tracked source",
-                            row.path
-                        )),
-                    }
-                }
+                let lines = counts.get(row.path.as_str()).copied().unwrap_or_default();
                 println!("{}: {lines} / {ceiling} source lines", row.path);
                 if lines > ceiling {
                     failures.push(format!(
@@ -473,14 +475,6 @@ mod pieces {
                         row.path,
                         lines - ceiling
                     ));
-                } else if (lines as u128) * 10 < (ceiling as u128) * 9 {
-                    println!(
-                        "write:\n[[piece]]\npath = {:?}\ncheck = {:?}\nseeded = {:?}\ninterface = {:?}\nceiling = {lines}",
-                        row.path,
-                        row.check.as_deref().unwrap_or(""),
-                        row.seeded.as_deref().unwrap_or(""),
-                        row.interface.as_deref().unwrap_or("")
-                    );
                 }
             }
             failures
@@ -517,52 +511,6 @@ mod pieces {
             }
             failures
         }
-    }
-
-    // Source lines: tracked .rs, .swift, .c, .h, .js, .mjs and .ts files,
-    // except directories named tests and files tests.rs, *_tests.rs or *.test.*.
-    fn source(file: &str) -> bool {
-        let path = Path::new(file);
-        let name = path.file_name().unwrap().to_str().unwrap();
-        matches!(
-            path.extension().and_then(|s| s.to_str()),
-            Some("rs" | "swift" | "c" | "h" | "js" | "mjs" | "ts")
-        ) && !path
-            .parent()
-            .unwrap()
-            .components()
-            .any(|c| c.as_os_str() == "tests")
-            && name != "tests.rs"
-            && !name.ends_with("_tests.rs")
-            && !name.contains(".test.")
-    }
-
-    // A line scanner: comment markers in multiline strings are treated as comments.
-    fn rust_lines(text: &str) -> usize {
-        let mut depth = 0;
-        text.lines()
-            .filter(|line| {
-                let (mut i, mut code) = (0, false);
-                let bytes = line.as_bytes();
-                while i < bytes.len() {
-                    let pair = bytes.get(i..i + 2);
-                    if depth == 0 && pair == Some(b"//") {
-                        break;
-                    }
-                    if pair == Some(b"/*") && (depth > 0 || !bytes[..i].contains(&b'"')) {
-                        depth += 1;
-                        i += 2;
-                    } else if depth > 0 && pair == Some(b"*/") {
-                        depth -= 1;
-                        i += 2;
-                    } else {
-                        code |= depth == 0 && !bytes[i].is_ascii_whitespace();
-                        i += 1;
-                    }
-                }
-                code
-            })
-            .count()
     }
 
     struct Invented(PathBuf);

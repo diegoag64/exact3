@@ -29,6 +29,31 @@ fn piece(growths: &str) -> String {
 }
 
 #[test]
+fn a_scalar_fold_uses_the_landing_message() {
+    let legacy = piece("[-4, 'removed code'],\n");
+    let scalar = "[[piece]]\npath='leaf'\nceiling=10\n";
+    let (repo, mut options) = branches("pieces.toml", &legacy, &legacy, scalar);
+    let root = repo.directory.path();
+    let main = git(root, &["rev-parse", "main"]).unwrap();
+    let refused = submit(&options);
+    assert!(refused.landed.is_none(), "{refused:?}");
+    let failures = refused.gate.unwrap().verdict.failures;
+    assert!(
+        failures.iter().any(|finding| finding.reason.contains("piece[leaf]")
+            && finding.reason.contains("Ceiling-Reason")),
+        "{failures:?}"
+    );
+    assert_eq!(git(root, &["rev-parse", "main"]).unwrap(), main);
+
+    options
+        .message
+        .push_str("\n\nCeiling-Reason: Record the fold and allow four lines for the interface.");
+    let result = submit(&options);
+    assert!(result.passed, "{result:?}");
+    assert_eq!(git(root, &["show", "main:pieces.toml"]).unwrap(), scalar.trim_end());
+}
+
+#[test]
 fn union_growths_land_through_the_queue() {
     let first = piece("[2, 'first'],\n");
     let second = piece("[3, 'second'],\n");
@@ -64,7 +89,6 @@ fn lane_merges_main_then_three_lanes_land_in_sequence() {
     );
     let result = submit(&options);
     assert!(result.passed, "{result:?}");
-    crate::pieces::transition(&main, &output).unwrap();
     for (branch, amount, reason, expected) in
         [("lane/second", 2, "second lane", 1065), ("lane/third", 3, "third lane", 1068)]
     {
@@ -77,7 +101,6 @@ fn lane_merges_main_then_three_lanes_land_in_sequence() {
         repo.command(&["git", "checkout", "-qb", "queue-preview", "main"]);
         repo.command(&["git", "-c", "commit.gpgsign=false", "merge", "--no-edit", branch]);
         let preview = fs::read_to_string(repo.directory.path().join("pieces.toml")).unwrap();
-        crate::pieces::transition(&output, &preview).unwrap();
         repo.command(&["git", "checkout", "-q", branch]);
         repo.command(&["git", "branch", "-D", "queue-preview"]);
         assert_eq!(git(repo.directory.path(), &["rev-parse", "HEAD"]).unwrap(), parent);

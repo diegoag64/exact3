@@ -1,4 +1,29 @@
-use exact_piece_table::{ceilings, transition, validate};
+use exact_piece_table::{ceilings, source_lines, transition, validate};
+
+#[test]
+fn rust_source_counts_strings_and_code_after_comments() {
+    let text = concat!(
+        "/* nested /* block */\n */ fn first() {} // trailing comment\n",
+        "const RAW: &str = r##\"first\n/*\n\"# inside\n\"##;\n",
+        "const COOKED: &str = \"an escaped quote: \\\"\n// string data\n\";\n",
+        "const QUOTE: char = '\\\"'; // trailing comment\n",
+        "// whole comment\n\nfn last() {}\n",
+    );
+    assert_eq!(source_lines("p/src/lib.rs", text), 10);
+}
+
+#[test]
+fn a_character_or_raw_identifier_can_touch_the_next_string_token() {
+    let source = r###"macro_rules! accept { ($($tokens:tt)*) => {} }
+accept!('a'"' /*
+inside");
+accept!(r#r"a\"
+/*
+closing");
+fn later() {}
+"###;
+    assert_eq!(source_lines("p/src/lib.rs", source), 7);
+}
 
 fn piece(growths: &str) -> String {
     format!("[[piece]]\npath='leaf'\nceiling=10\ngrow=[\n{growths}]\n")

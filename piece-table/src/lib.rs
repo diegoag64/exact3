@@ -1,6 +1,11 @@
-//! Additive ceilings and the transitions that make union merges safe.
+//! Source ceilings, including legacy additive rows.
 use std::collections::{BTreeMap, BTreeSet};
 use toml::{Table, Value};
+
+mod revision;
+mod source;
+pub use revision::revision_transition;
+pub use source::{is_counted, source_lines};
 
 type Growth = (i64, String);
 type Rows = BTreeMap<String, Row>;
@@ -45,6 +50,21 @@ impl Row {
             metadata,
             total,
         })
+    }
+
+    fn retains_growth(&self, next: &Self) -> bool {
+        let mut retained = next.growth.iter().flatten();
+        let appends = self.base == next.base
+            && self
+                .growth
+                .iter()
+                .flatten()
+                .all(|entry| retained.any(|r| r == entry));
+        appends
+            || (next.total == self.total
+                && next.base.map(|n| n as usize) == self.total
+                && next.growth.as_deref() == Some(&[])
+                && self.metadata == next.metadata)
     }
 }
 
@@ -112,19 +132,13 @@ pub fn transition(before: &str, after: &str) -> Result<(), String> {
         else {
             continue;
         };
-        let mut retained = b.growth.iter().flatten();
-        let appends = a.base == b.base
-            && a.growth
-                .iter()
-                .flatten()
-                .all(|entry| retained.any(|r| r == entry));
-        if !appends
-            && !(b.base.map(|n| n as usize) == a.total
-                && b.growth.as_deref() == Some(&[])
-                && a.metadata == b.metadata)
-        {
-            return Err(error(&path, "retain existing growths in order without editing them; fold only an otherwise unchanged row to its sum with grow = []"));
+        if !a.retains_growth(b) {
+            return Err(growth_error(&path));
         }
     }
     Ok(())
+}
+
+fn growth_error(path: &str) -> String {
+    error(path, "retain existing growths in order without editing them; fold only an otherwise unchanged row to its sum with grow = []")
 }

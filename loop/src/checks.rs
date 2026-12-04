@@ -205,10 +205,19 @@ pub(crate) fn for_gate(
                     )
                 }
             };
-            if let Some(input) = inputs.get("pieces.toml") {
-                let current = String::from_utf8_lossy(input.bytes()?);
+            if changed.iter().any(|path| path == "pieces.toml") {
+                let bytes = inputs.get("pieces.toml").map(|input| input.bytes()).transpose()?;
+                let current = String::from_utf8_lossy(bytes.unwrap_or_default());
                 let before = previous("pieces.toml")?;
-                if let Err(fix) = crate::pieces::transition(&before, &current) {
+                let message = work.capture(
+                    root,
+                    &["git", "show", "-s", "--format=%B", "HEAD"],
+                    &[],
+                    deadline,
+                )?;
+                if let Err(fix) =
+                    crate::pieces::check_transition(&before, &current, &message, &inputs)
+                {
                     report.finding("pieces.toml", 1, "piece-growth", "scripts/gate");
                     report.findings.last_mut().unwrap().fix = Some(fix);
                 }

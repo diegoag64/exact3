@@ -167,7 +167,7 @@ fn shared_rows(change: &str) {
     repo.write("owners.toml", &format!("{owners}\n[[owner]]\npath = 'pieces.toml'\nowner = 'table'\n[[shared]]\nfile = 'pieces.toml'\narray = 'piece'\nkey = 'path'\n"));
     let a = "[[piece]]\npath = 'leaf'\n# Room for the interface.\nceiling = 3\n";
     let b = "[[piece]]\npath = 'loop'\nceiling = 4\n";
-    let c = "[[piece]]\npath = 'app'\nceiling = 2\n";
+    let c = "[[piece]]\npath = 'app'\nexception = 'data'\nreason = 'A fixture.'\n";
     let d = "[[piece]]\npath = 'loop/other'\nceiling = 4\n";
     let before = match change {
         "append" => b.to_string(),
@@ -208,9 +208,22 @@ fn shared_rows(change: &str) {
     }
     repo.commit();
     let result = submit(&options);
+    if matches!(change, "remove" | "remove-end") {
+        assert!(!result.passed, "{result:?}");
+        assert!(result.landed.is_none(), "{result:?}");
+        assert_eq!(git(repo.directory.path(), &["rev-parse", "main"]).unwrap(), base);
+        let failures = result.gate.unwrap().verdict.failures;
+        assert!(
+            failures.iter().any(|finding| finding
+                .reason
+                .contains("piece[app]: retain the row or name a covering parent")),
+            "{failures:?}"
+        );
+        return;
+    }
     assert_eq!(
         result.passed,
-        matches!(change, "own" | "ceiling" | "append" | "insert" | "remove" | "remove-end"),
+        matches!(change, "own" | "ceiling" | "append" | "insert"),
         "{change}: {result:?}"
     );
     if result.passed {
