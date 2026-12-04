@@ -1,13 +1,16 @@
 # What the beta does not do
 
 This list binds as [`RULES.md`](RULES.md) does. It comes from
-[LLP 1207](../llp/1207-refocusing-exact3-around-shipped-apps.rfc.md), which says why each line is here.
+[LLP 1207](../llp/1207-refocusing-exact3-around-shipped-apps.rfc.md) (as amended 2026-12-04) and
+[LLP 1208](../llp/1208-ibex3-and-the-three-language-data-layer.rfc.md), which say why each line is
+here.
 
 The beta is done when a machine without `rustc` installs the versioned `exact` toolchain, builds and
 verifies two real apps for the web, iOS and Android, and delivers a signed update and a rollback to
 physical devices (LLP 1207 D5). The two apps are the shop benchmark and an authenticated, offline
-Notes app with TypeScript logic, a declared collection and device packages (D1). Two in-tree games
-on the same three platforms are held to the same bar (D9).
+Notes app with TypeScript logic (on `ibex3`), a declared collection (on Exact's store) and device
+packages (D1, D3, D4). Two in-tree games on the same three platforms are held to the same bar, while
+continuing game capability work in parallel (D9).
 
 Anything those apps and games do not need is deferred, whether or not it is listed below.
 
@@ -23,9 +26,9 @@ Without one of the two, a reviewer refuses the change.
 
 ## Platforms
 
-- **macOS, Windows, Linux, watchOS and tvOS hosts.** They follow the beta. A change to shared code
-  keeps them compiling where they compile today; nothing is built for them, and no check is added
-  that only they read.
+- **macOS, Windows, Linux, watchOS and tvOS app hosts.** They follow the beta. A change to shared
+  code keeps them compiling where they compile today; nothing is built for them, and no check is
+  added that only they read.
 - **Direct3D 12.** Games reach Metal, Vulkan and the web's command ring first (D9).
 - **Android controls drawn or native beyond the settled set.** Text input, system dialogs, sheets,
   pickers, `WebView`, haptics, predictive back, dynamic colour and scroll physics are native; boxes,
@@ -34,19 +37,23 @@ Without one of the two, a reviewer refuses the change.
 
 ## Substrates
 
-- **A second UI engine.** One `Engine` implementation ships. `engine/core` has one qualification
-  window (D2); past it, it replaces `engine/interim` or moves to `trials/`.
-- **The standalone layout and text solvers** (`layout/`, `text/`, LLP 1186). No breadth until they
-  meet their instruction bound inside the stated envelope and their parity bar behind one
-  product-linked interface (D2).
-- **The custom JavaScript engine** (`js/vm`, `js/builtins`, LLP 1189). It is outside the root
-  workspace, the gate and the hourly tier, and nothing in a product depends on it. Work on it has
-  stopped (D3).
-- **A new unlinked crate** under `engine/`, `layout/`, `text/`, `js/vm` or a custom store format,
-  until the M2 decision record with physical-device readings is committed (D1). `game/` and `gpu/`
-  are excepted (D9).
+- **A second shipping UI engine.** One `Engine` implementation ships. Exact 3 is moving forward with
+  `engine/core` (LLP 1190) and its coupled `layout/`/`text/` solvers (LLP 1186) as that single
+  engine (LLP 1207 D2, Q1). Add no new long-term substrate investment to `engine/interim`, which
+  stays only until `engine/core` finishes its cutover checklist and deletes `engine/interim`, copied
+  `runner/`, `kernel/`, and `vendor/taffy/`.
+- **Further investment in Thin Hermes** (`js/hermes`, `js/hermes-sys`, `tools/hermes-thin`). Exact 3
+  is moving straight to `ibex3` (LLP 1207 D3, LLP 1208); Thin Hermes is retired once `ibex3` wires
+  behind `js/api`.
+- **The earlier custom JavaScript prototype** (`js/vm`, `js/builtins`, LLP 1189). It is outside the
+  root workspace, the gate and the hourly tier, and nothing in a product depends on it. Work on it
+  has stopped (D3). The accidental `js/ibex` wrapper over `js/vm` and its hourly unit
+  (`loop/tables/units/js-ibex.toml`) are to be removed and replaced by real `ibex3`.
+- **A new unlinked speculative crate** outside the committed shipping paths (`engine/core` +
+  `layout/`, `ibex3` + `TypedSlab`, Exact's store, and `game/` + `gpu/`).
 - **SQLite in an app.** `store/sqlite` is the yardstick Exact's store is measured against and an arm
-  of the power-cut rig. No app links it (D4).
+  of the power-cut rig. No app links it (D4). Exact's own store at SQLite-comparable binary size
+  (~800–880 KB) is accepted without a separate beta size-cut track.
 - **Sync server expansion** (`sync/`), until an in-tree app uses a collection end to end on a phone
   (D4).
 - **Secondary orders and counted prefixes in the collection engine.** `store/collection` holds one
@@ -56,8 +63,10 @@ Without one of the two, a reviewer refuses the change.
   maps are not needed (LLP 1203.000; D4). Last commit holding the retired `store/collection-slice`
   code: `0338d41869ead72d036025a7b58f351528f6e558`.
 - **The resident bound and its overflowed state.** No beta app consumes a bounded resident
-  collection snapshot or its `Overflowed` state (D4). Last commit holding
-  the retired `store/collection-slice` code: `0338d41869ead72d036025a7b58f351528f6e558`.
+  collection snapshot or its `Overflowed` state (D4). Last commit holding the retired
+  `store/collection-slice` code: `0338d41869ead72d036025a7b58f351528f6e558`.
+- **Stateful `explore/` JS-heap checkpointing.** `LLP 1192` actor schedules remain on the hostless
+  door explorer + `store/faults` (LLP 1208 D3).
 
 ## Authoring and verification
 
@@ -88,6 +97,6 @@ decision record.
   (LLP 1177 section 5; `explore-engine/findings.toml`).
 - Durable carriers: reload with pending durable work, and restore from a durable checkpoint
   (LLP 1177 section 5).
-- The two copied-code costs named in LLP 1207 D2: a list reply applied by walking every row, and one
-  changed row re-solving the list's flex container. They are repaired in `engine/interim` only where
-  M2 needs them, or retired with it.
+- The two copied-code costs in `engine/interim`: a list reply applied by walking every row, and one
+  changed row re-solving the list's flex container. They are retired when `engine/core` replaces
+  `engine/interim` (LLP 1207 D2).
