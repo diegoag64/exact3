@@ -62,6 +62,12 @@ fn main() {
         .define("NDEBUG", None)
         .flag_if_supported("-fexceptions")
         .flag_if_supported("-Wno-unused-parameter");
+    if env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_some() {
+        build.define("EXACT_HERMES_DEVELOPMENT", None);
+        if env::var_os("CARGO_FEATURE_WIRE_TEST").is_some() {
+            build.define("EXACT_HERMES_WIRE_TEST", None);
+        }
+    }
     if target_os == "macos" || target_os == "ios" {
         build.flag("-stdlib=libc++");
     }

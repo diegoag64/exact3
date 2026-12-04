@@ -10,9 +10,16 @@
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <iomanip>
 #include <cstring>
 #include <memory>
+#include <optional>
+#include <set>
+#include <sstream>
+#include <stdexcept>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 using namespace facebook;
@@ -20,6 +27,13 @@ using namespace facebook;
 namespace {
 
 constexpr size_t kMaxDepth = 64;
+
+#ifdef EXACT_HERMES_WIRE_TEST
+#define COUNT_WIRE_WORK(schema, field) \
+  if ((schema).work) ++(schema).work->field
+#else
+#define COUNT_WIRE_WORK(schema, field) ((void)0)
+#endif
 
 void writeErr(char* buf, size_t cap, const std::string& msg) {
   if (!buf || cap == 0) return;
@@ -86,6 +100,12 @@ class WireReader {
     return true;
   }
 
+  template <typename T> T schema(bool (WireReader::*read)(T&)) {
+    T value{};
+    if (!(this->*read)(value)) throw std::runtime_error("truncated wire shape");
+    return value;
+  }
+
  private:
   const uint8_t* data_;
   size_t len_;
@@ -122,13 +142,116 @@ class WireWriter {
   std::vector<uint8_t> buf_;
 };
 
-jsi::Value decodeWireValue(jsi::Runtime& rt, WireReader& r, size_t depth) {
+struct WireShape {
+  uint8_t tag;
+  std::vector<std::string> names;
+  std::vector<WireShape*> children;
+  std::vector<jsi::PropNameID> ids;
+  bool hasRecord = false;
+};
+
+struct WireSchema {
+  std::vector<WireShape> nodes;
+  std::vector<WireShape*> args;
+  WireShape* result = nullptr;
+  std::optional<jsi::Value> objectPrototype;
+#ifdef EXACT_HERMES_WIRE_TEST
+  ExactWireWork* work = nullptr;
+#endif
+#ifdef EXACT_HERMES_DEVELOPMENT
+  std::optional<jsi::Function> ownKeys;
+#endif
+
+  const std::vector<jsi::PropNameID>& identifiers(jsi::Runtime& rt, WireShape& shape) {
+#ifdef EXACT_HERMES_WIRE_TEST
+    if (work && work->seed == 2) shape.ids.clear();
+#endif
+    if (shape.ids.empty()) {
+      shape.ids.reserve(shape.names.size());
+      for (const auto& name : shape.names) {
+        shape.ids.push_back(jsi::PropNameID::forUtf8(rt, name));
+        COUNT_WIRE_WORK(*this, identifiers);
+      }
+    }
+    return shape.ids;
+  }
+
+  jsi::Array propertyNames(jsi::Runtime& rt, const jsi::Object& obj) {
+    COUNT_WIRE_WORK(*this, names);
+    return obj.getPropertyNames(rt);
+  }
+
+  jsi::Value readProperty(jsi::Runtime& rt, const jsi::Object& obj, const jsi::PropNameID& id) {
+    COUNT_WIRE_WORK(*this, reads);
+    return obj.getProperty(rt, id);
+  }
+
+  void load(jsi::Runtime& rt, WireReader& reader, bool diagnostics) {
+    const auto count = reader.schema(&WireReader::readU32);
+    nodes.reserve(count);
+    auto child = [&] { return &nodes.at(reader.schema(&WireReader::readU32)); };
+    for (uint32_t i = 0; i < count; ++i) {
+      WireShape shape{reader.schema(&WireReader::readU8), {}, {}, {}};
+      if (shape.tag == EXACT_WIRE_RECORD) {
+        shape.hasRecord = true;
+        const auto fields = reader.schema(&WireReader::readU32);
+        std::set<std::string> seen;
+        for (uint32_t slot = 0; slot < fields; ++slot) {
+          auto name = reader.schema(&WireReader::readStr);
+          if (!seen.insert(name).second) throw std::runtime_error("duplicate record field " + name);
+          shape.names.push_back(std::move(name));
+          shape.children.push_back(child());
+        }
+      } else if (shape.tag == EXACT_WIRE_ARRAY || shape.tag == EXACT_WIRE_OPTION) {
+        shape.children.push_back(child());
+        shape.hasRecord = shape.children[0]->hasRecord;
+      } else if (shape.tag > EXACT_WIRE_STR) {
+        throw std::runtime_error("unknown wire shape tag");
+      }
+      nodes.push_back(std::move(shape));
+    }
+    const auto argc = reader.schema(&WireReader::readU32);
+    for (uint32_t i = 0; i < argc; ++i) args.push_back(child());
+    const auto reply = reader.schema(&WireReader::readU32);
+    if (reply != UINT32_MAX) result = &nodes.at(reply);
+#ifdef EXACT_HERMES_DEVELOPMENT
+    if (diagnostics && result && result->hasRecord) {
+      auto reflect = rt.global().getPropertyAsObject(rt, "Reflect");
+      ownKeys.emplace(reflect.getPropertyAsFunction(rt, "ownKeys"));
+    }
+#endif
+    if (std::any_of(args.begin(), args.end(), [](const auto* arg) { return arg->hasRecord; })) {
+      objectPrototype.emplace(jsi::Object(rt).getPrototype(rt));
+    }
+  }
+};
+
+} // namespace
+
+struct ExactHermesRt {
+  ExactHostCallbacks callbacks;
+  std::unique_ptr<facebook::hermes::HermesRuntime> rt;
+  std::unique_ptr<jsi::Function> detach_ab;
+  std::atomic<bool> timed_out{false};
+  WireSchema schema;
+};
+
+namespace {
+
+jsi::Value decodeWireValue(jsi::Runtime& rt, WireReader& r, size_t depth,
+                           WireShape* shape = nullptr, WireSchema* schema = nullptr) {
   if (depth > kMaxDepth) {
     throw jsi::JSError(rt, "argument nests deeper than 64");
   }
   uint8_t tag = 0;
   if (!r.readU8(tag)) {
     throw jsi::JSError(rt, "truncated wire argument");
+  }
+  while (shape && shape->tag == EXACT_WIRE_OPTION && tag != EXACT_WIRE_UNIT) {
+    shape = shape->children[0];
+  }
+  if (shape && shape->tag != tag && !(tag == EXACT_WIRE_UNIT && shape->tag == EXACT_WIRE_OPTION)) {
+    throw jsi::JSError(rt, "wire argument does not match its shape");
   }
   switch (tag) {
     case EXACT_WIRE_UNIT:
@@ -153,9 +276,22 @@ jsi::Value decodeWireValue(jsi::Runtime& rt, WireReader& r, size_t depth) {
       if (!r.readU32(count)) throw jsi::JSError(rt, "truncated array");
       jsi::Array arr(rt, count);
       for (uint32_t i = 0; i < count; ++i) {
-        arr.setValueAtIndex(rt, i, decodeWireValue(rt, r, depth + 1));
+        auto element = shape ? shape->children[0] : nullptr;
+        arr.setValueAtIndex(rt, i, decodeWireValue(rt, r, depth + 1, element, schema));
       }
       return arr;
+    }
+    case EXACT_WIRE_RECORD: {
+      if (!shape || shape->tag != tag) throw jsi::JSError(rt, "missing record shape");
+      auto obj = jsi::Object::create(rt, jsi::Value::null());
+      const auto& ids = schema->identifiers(rt, *shape);
+      for (size_t slot = 0; slot < ids.size(); ++slot) {
+        auto value = decodeWireValue(rt, r, depth + 1, shape->children[slot], schema);
+        obj.setProperty(rt, ids[slot], std::move(value));
+        COUNT_WIRE_WORK(*schema, writes);
+      }
+      obj.setPrototype(rt, *schema->objectPrototype);
+      return obj;
     }
     case EXACT_WIRE_OBJECT: {
       uint32_t count = 0;
@@ -174,49 +310,183 @@ jsi::Value decodeWireValue(jsi::Runtime& rt, WireReader& r, size_t depth) {
 }
 
 struct InvalidReply {
-  const char* message;
+  std::string message;
 };
 
-void encodeWireValue(jsi::Runtime& rt, const jsi::Value& val, WireWriter& w, size_t depth) {
+std::string fieldPath(const std::string& name) {
+  constexpr std::string_view identifier = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$0123456789";
+  if (!name.empty() && (name[0] < '0' || name[0] > '9') &&
+      name.find_first_not_of(identifier) == std::string::npos) {
+    return "." + name;
+  }
+  std::ostringstream path;
+  path << '[' << std::quoted(name) << ']';
+  return path.str();
+}
+
+struct ReplyWriter : WireWriter {
+  ExactHermesRt& handle;
+  const uint8_t* replyTags;
+#ifdef EXACT_HERMES_DEVELOPMENT
+  std::vector<std::pair<jsi::Object, const WireShape*>> records{};
+  size_t uninspected = 0;
+
+  void capture(jsi::Object obj, const WireShape& shape) {
+    if (!handle.schema.ownKeys) return;
+    if (records.size() < 32) {
+      records.emplace_back(std::move(obj), &shape);
+      COUNT_WIRE_WORK(handle.schema, diagnostic_records);
+    } else {
+      ++uninspected;
+    }
+  }
+
+  void diagnose(jsi::Runtime& rt) {
+    if (records.empty()) return;
+    // ownKeys can call a proxy trap. All declared reads are complete.
+    struct Mute {
+      ExactHostCallbacks& callbacks;
+      ExactHostCallbacks saved;
+      ~Mute() { callbacks = saved; }
+    } mute{handle.callbacks, std::exchange(handle.callbacks, {})};
+    std::string warning = "[warn] ";
+    size_t names = 0;
+    size_t omitted = 0;
+    for (const auto& [obj, shape] : records) {
+      try {
+        COUNT_WIRE_WORK(handle.schema, diagnostic_scans);
+        const auto keys = handle.schema.ownKeys->call(rt, obj).getObject(rt).getArray(rt);
+        for (size_t i = 0, len = keys.size(rt); i < len; ++i) {
+          const auto key = keys.getValueAtIndex(rt, i);
+          COUNT_WIRE_WORK(handle.schema, diagnostic_keys);
+          const auto name = key.isSymbol() ? key.getSymbol(rt).toString(rt) : key.getString(rt).utf8(rt);
+          if (!key.isSymbol() &&
+              std::find(shape->names.begin(), shape->names.end(), name) != shape->names.end()) {
+            continue;
+          }
+          size_t bytes = std::min<size_t>(64, name.size());
+          while (bytes < name.size() && (name[bytes] & 0xc0) == 0x80) --bytes;
+          // Leave room for both counts and the warning prefix.
+          if (names == 16 || warning.size() + bytes + 4 > 896) {
+            ++omitted;
+            continue;
+          }
+          warning += names ? ", `" : "undeclared record field `";
+          ++names;
+          warning.append(name, 0, bytes);
+          warning += '`';
+        }
+      } catch (const jsi::JSError&) {
+        if (handle.timed_out.load(std::memory_order_acquire)) break;
+      }
+    }
+    if (handle.timed_out.load(std::memory_order_acquire)) return;
+    if (omitted) warning += "; " + std::to_string(omitted) + " more undeclared record fields";
+    if (uninspected)
+      warning += (names ? "; " : "") + std::to_string(uninspected) + " records not inspected";
+    if (names || uninspected) mute.saved.diagnostic_fn(mute.saved.ctx, nullptr, 0,
+        reinterpret_cast<const uint8_t*>(warning.data()), warning.size());
+  }
+#endif
+};
+
+uint8_t checkedTag(uint8_t expected, uint8_t actual) {
+  if (expected != UINT8_MAX && expected != actual) {
+    const char* kinds[] = {"unit", "bool", "number", "string", "list", "object", "record"};
+    throw InvalidReply{std::string(": expected ") + kinds[expected]};
+  }
+  return actual;
+}
+
+void encodeWireValue(jsi::Runtime& rt, const jsi::Value& val, ReplyWriter& w, size_t depth,
+                     WireShape* shape = nullptr) {
   if (depth > kMaxDepth) {
-    throw InvalidReply{"return value nests deeper than 64"};
+    throw InvalidReply{": return value nests deeper than 64"};
+  }
+  auto& schema = w.handle.schema;
+  const uint8_t expected = shape ? shape->tag : w.replyTags ? w.replyTags[depth] : UINT8_MAX;
+  const bool declared = expected != UINT8_MAX;
+  if (expected == EXACT_WIRE_OPTION) {
+    if (val.isUndefined() || val.isNull()) w.pushU8(EXACT_WIRE_UNIT);
+    else encodeWireValue(rt, val, w, depth + 1, shape ? shape->children[0] : nullptr);
+    return;
   }
   if (val.isUndefined() || val.isNull()) {
-    w.pushU8(EXACT_WIRE_UNIT);
+    w.pushU8(checkedTag(expected, EXACT_WIRE_UNIT));
     return;
   }
   if (val.isBool()) {
-    w.pushU8(EXACT_WIRE_BOOL);
+    w.pushU8(checkedTag(expected, EXACT_WIRE_BOOL));
     w.pushU8(val.getBool() ? 1 : 0);
     return;
   }
   if (val.isNumber()) {
+    w.pushU8(checkedTag(expected, EXACT_WIRE_F64));
     double d = val.getNumber();
     if (!std::isfinite(d)) {
-      throw InvalidReply{"non-finite number returned from JS"};
+      throw InvalidReply{": non-finite number returned from JS"};
     }
-    w.pushU8(EXACT_WIRE_F64);
     w.pushF64(d);
     return;
   }
   if (val.isString()) {
-    w.pushU8(EXACT_WIRE_STR);
+    w.pushU8(checkedTag(expected, EXACT_WIRE_STR));
     w.pushStr(val.getString(rt).utf8(rt));
     return;
   }
   if (val.isObject()) {
     jsi::Object obj = val.getObject(rt);
     if (obj.isArray(rt)) {
+      w.pushU8(checkedTag(expected, EXACT_WIRE_ARRAY));
       jsi::Array arr = obj.getArray(rt);
       const size_t len = arr.size(rt);
-      w.pushU8(EXACT_WIRE_ARRAY);
       w.pushU32(static_cast<uint32_t>(len));
       for (size_t i = 0; i < len; ++i) {
-        encodeWireValue(rt, arr.getValueAtIndex(rt, i), w, depth + 1);
+        try {
+          auto element = shape ? shape->children[0] : nullptr;
+          encodeWireValue(rt, arr.getValueAtIndex(rt, i), w, depth + 1, element);
+        } catch (InvalidReply& error) {
+          if (declared) error.message.insert(0, "[" + std::to_string(i) + "]");
+          throw;
+        } catch (const jsi::JSError& error) {
+          if (!declared) throw;
+          throw InvalidReply{"[" + std::to_string(i) + "]: property read threw: " + error.what()};
+        }
       }
       return;
     }
-    jsi::Array names = obj.getPropertyNames(rt);
+    if (declared) {
+      w.pushU8(checkedTag(expected, EXACT_WIRE_RECORD));
+#ifdef EXACT_HERMES_WIRE_TEST
+      if (schema.work && schema.work->seed == 1) schema.propertyNames(rt, obj);
+#endif
+      const auto& ids = schema.identifiers(rt, *shape);
+      for (size_t slot = 0; slot < ids.size(); ++slot) {
+        try {
+          auto field = shape->children[slot];
+#ifdef EXACT_HERMES_WIRE_TEST
+          if (schema.work && schema.work->seed == 3 && slot == 0) {
+            schema.readProperty(rt, obj, ids[slot]);
+          }
+#endif
+          auto value = schema.readProperty(rt, obj, ids[slot]);
+          if (value.isUndefined() && field->tag != EXACT_WIRE_OPTION) {
+            throw InvalidReply{": missing required record field"};
+          }
+          encodeWireValue(rt, value, w, depth + 1, field);
+        } catch (InvalidReply& error) {
+          error.message.insert(0, fieldPath(shape->names[slot]));
+          throw;
+        } catch (const jsi::JSError& error) {
+          throw InvalidReply{fieldPath(shape->names[slot]) + ": property read threw: " + error.what()};
+        }
+      }
+#ifdef EXACT_HERMES_DEVELOPMENT
+      w.capture(std::move(obj), *shape);
+#endif
+      return;
+    }
+    jsi::Array names = schema.propertyNames(rt, obj);
     const size_t len = names.size(rt);
     w.pushU8(EXACT_WIRE_OBJECT);
     w.pushU32(static_cast<uint32_t>(len));
@@ -227,7 +497,8 @@ void encodeWireValue(jsi::Runtime& rt, const jsi::Value& val, WireWriter& w, siz
     }
     return;
   }
-  throw InvalidReply{"unsupported JS return value type"};
+  if (declared) checkedTag(expected, UINT8_MAX);
+  throw InvalidReply{": unsupported JS return value type"};
 }
 
 std::string formatJsValue(jsi::Runtime& rt, const jsi::Value& v) {
@@ -254,7 +525,7 @@ std::string formatJsValue(jsi::Runtime& rt, const jsi::Value& v) {
   }
 }
 
-void installHostHooks(jsi::Runtime& rt, ExactHostCallbacks cbs) {
+void installHostHooks(jsi::Runtime& rt, const ExactHostCallbacks& cbs) {
   auto global = rt.global();
 
   global.setProperty(
@@ -264,7 +535,7 @@ void installHostHooks(jsi::Runtime& rt, ExactHostCallbacks cbs) {
           rt,
           jsi::PropNameID::forAscii(rt, "__exact_console"),
           2,
-          [cbs](jsi::Runtime& r, const jsi::Value&, const jsi::Value* args, size_t count)
+          [&cbs](jsi::Runtime& r, const jsi::Value&, const jsi::Value* args, size_t count)
               -> jsi::Value {
             if (cbs.console_fn && count >= 2) {
               std::string lvl = args[0].toString(r).utf8(r);
@@ -286,7 +557,7 @@ void installHostHooks(jsi::Runtime& rt, ExactHostCallbacks cbs) {
           rt,
           jsi::PropNameID::forAscii(rt, "__exact_random_bytes"),
           1,
-          [cbs](jsi::Runtime& r, const jsi::Value&, const jsi::Value* args, size_t count)
+          [&cbs](jsi::Runtime& r, const jsi::Value&, const jsi::Value* args, size_t count)
               -> jsi::Value {
             if (!cbs.random_bytes_fn || count < 1 || !args[0].isObject()) {
               throw jsi::JSError(r, "missing Uint8Array");
@@ -319,7 +590,7 @@ void installHostHooks(jsi::Runtime& rt, ExactHostCallbacks cbs) {
           rt,
           jsi::PropNameID::forAscii(rt, "__exact_random_uuid"),
           0,
-          [cbs](jsi::Runtime& r, const jsi::Value&, const jsi::Value*, size_t) -> jsi::Value {
+          [&cbs](jsi::Runtime& r, const jsi::Value&, const jsi::Value*, size_t) -> jsi::Value {
             if (!cbs.random_uuid_fn) {
               throw jsi::JSError(r, "crypto unavailable");
             }
@@ -339,7 +610,7 @@ void installHostHooks(jsi::Runtime& rt, ExactHostCallbacks cbs) {
           rt,
           jsi::PropNameID::forAscii(rt, "__exact_sha_digest"),
           2,
-          [cbs](jsi::Runtime& r, const jsi::Value&, const jsi::Value* args, size_t count)
+          [&cbs](jsi::Runtime& r, const jsi::Value&, const jsi::Value* args, size_t count)
               -> jsi::Value {
             if (!cbs.sha_digest_fn || count < 2 || !args[1].isObject()) {
               throw jsi::JSError(r, "missing digest arguments");
@@ -382,7 +653,7 @@ void installHostHooks(jsi::Runtime& rt, ExactHostCallbacks cbs) {
           rt,
           jsi::PropNameID::forAscii(rt, "__exact_url_parse"),
           2,
-          [cbs](jsi::Runtime& r, const jsi::Value&, const jsi::Value* args, size_t count)
+          [&cbs](jsi::Runtime& r, const jsi::Value&, const jsi::Value* args, size_t count)
               -> jsi::Value {
             if (!cbs.url_parse_fn || count < 2) {
               throw jsi::JSError(r, "missing URL arguments");
@@ -423,15 +694,10 @@ void installHostHooks(jsi::Runtime& rt, ExactHostCallbacks cbs) {
 
 }  // namespace
 
-struct ExactHermesRt {
-  std::unique_ptr<facebook::hermes::HermesRuntime> rt;
-  std::unique_ptr<jsi::Function> detach_ab;
-  std::atomic<bool> timed_out{false};
-};
-
 static int32_t settleAndEncode(
     ExactHermesRt* handle,
     jsi::Value result,
+    const uint8_t* reply_tags,
     ExactBytesOut* out_value,
     char* err_buf,
     size_t err_cap) {
@@ -443,49 +709,61 @@ static int32_t settleAndEncode(
     jsi::Value thenVal = obj.getProperty(rt, "then");
     if (thenVal.isObject() && thenVal.getObject(rt).isFunction(rt)) {
       isThenable = true;
-      int state = 0;  // 0 = pending, 1 = fulfilled, 2 = rejected
-      jsi::Value settledVal = jsi::Value::undefined();
-      auto onFulfilled = jsi::Function::createFromHostFunction(
-          rt,
-          jsi::PropNameID::forAscii(rt, "onFulfilled"),
-          1,
-          [&](jsi::Runtime& r, const jsi::Value&, const jsi::Value* args, size_t count) {
-            state = 1;
-            settledVal = count > 0 ? jsi::Value(r, args[0]) : jsi::Value::undefined();
-            return jsi::Value::undefined();
-          });
-      auto onRejected = jsi::Function::createFromHostFunction(
-          rt,
-          jsi::PropNameID::forAscii(rt, "onRejected"),
-          1,
-          [&](jsi::Runtime& r, const jsi::Value&, const jsi::Value* args, size_t count) {
-            state = 2;
-            settledVal = count > 0 ? jsi::Value(r, args[0]) : jsi::Value::undefined();
-            return jsi::Value::undefined();
-          });
+      enum class Status { Pending, Fulfilled, Rejected };
+      struct Settlement {
+        Status status = Status::Pending;
+        jsi::Value value;
+      };
+      const auto settled = std::make_shared<Settlement>();
+      // Retained callbacks cannot keep the settlement value alive after this block.
+      const auto callback = [&](const char* name, Status status) {
+        return jsi::Function::createFromHostFunction(rt, jsi::PropNameID::forAscii(rt, name), 1,
+            [state = std::weak_ptr<Settlement>(settled), status](
+                jsi::Runtime& r, const jsi::Value&, const jsi::Value* args, size_t count) {
+              const auto outcome = state.lock();
+              if (outcome && outcome->status == Status::Pending) {
+                if (count) outcome->value = jsi::Value(r, args[0]);
+                outcome->status = status;
+              }
+              return jsi::Value::undefined();
+            });
+      };
+      auto onFulfilled = callback("onFulfilled", Status::Fulfilled);
+      auto onRejected = callback("onRejected", Status::Rejected);
       thenVal.getObject(rt).getFunction(rt).callWithThis(rt, obj, onFulfilled, onRejected);
       rt.drainMicrotasks();
-      if (state == 0) {
+      if (settled->status == Status::Pending) {
         writeErr(err_buf, err_cap, "export returned a pending Promise");
         return EXACT_HERMES_UNSETTLED_PROMISE;
       }
-      if (state == 2) {
-        writeErr(err_buf, err_cap, formatJsValue(rt, settledVal));
+      if (settled->status == Status::Rejected) {
+        writeErr(err_buf, err_cap, formatJsValue(rt, settled->value));
         return EXACT_HERMES_JS_ERROR;
       }
-      result = std::move(settledVal);
+      result = std::move(settled->value);
     }
   }
   if (!isThenable) {
     rt.drainMicrotasks();
   }
-  WireWriter writer;
+  ReplyWriter writer{{}, *handle, reply_tags};
   try {
-    encodeWireValue(rt, result, writer, 0);
+    encodeWireValue(rt, result, writer, 0, handle->schema.result);
   } catch (const InvalidReply& error) {
-    writeErr(err_buf, err_cap, error.message);
+    if (handle->timed_out.load(std::memory_order_acquire)) return EXACT_HERMES_TIMEOUT;
+    const auto message = handle->schema.result || reply_tags ? "$" + error.message : error.message.substr(2);
+    auto* bytes = exact_hermes_bytes_alloc(out_value, message.size());
+    if (!bytes) {
+      writeErr(err_buf, err_cap, "could not allocate the reply refusal");
+      return EXACT_HERMES_INTERNAL_ERROR;
+    }
+    std::memcpy(bytes, message.data(), message.size());
     return EXACT_HERMES_BAD_REPLY;
   }
+#ifdef EXACT_HERMES_DEVELOPMENT
+  if (!handle->timed_out.load(std::memory_order_acquire)) writer.diagnose(rt);
+#endif
+  if (handle->timed_out.load(std::memory_order_acquire)) return EXACT_HERMES_TIMEOUT;
   writer.finish(out_value);
   return EXACT_HERMES_OK;
 }
@@ -522,6 +800,8 @@ ExactHermesRt* exact_hermes_create(
     bool disable_eval,
     bool enable_detach,
     ExactHostCallbacks callbacks,
+    const uint8_t* shapes,
+    size_t shapes_len,
     char* err_buf,
     size_t err_cap) {
   std::unique_ptr<facebook::hermes::HermesRuntime> rt;
@@ -560,8 +840,13 @@ ExactHermesRt* exact_hermes_create(
         }
       }
     }
-    installHostHooks(*rt, callbacks);
+    if (shapes_len) {
+      WireReader reader(shapes, shapes_len);
+      handle->schema.load(*rt, reader, callbacks.diagnostic_fn != nullptr);
+    }
+    handle->callbacks = callbacks;
     handle->rt = std::move(rt);
+    installHostHooks(*handle->rt, handle->callbacks);
     return handle.release();
   } catch (const std::exception& e) {
     writeErr(err_buf, err_cap, e.what());
@@ -572,11 +857,17 @@ ExactHermesRt* exact_hermes_create(
   }
 }
 
+#ifdef EXACT_HERMES_WIRE_TEST
+void exact_hermes_test_wire(ExactHermesRt* rt, ExactWireWork* work) {
+  rt->schema.work = work;
+  work->schema_rows = rt->schema.nodes.size();
+  work->intrinsics = size_t(rt->schema.objectPrototype.has_value()) +
+      size_t(rt->schema.ownKeys.has_value());
+}
+#endif
+
 bool exact_hermes_destroy(ExactHermesRt* rt) {
   if (!rt) return false;
-  // Release JSI handles before destroying HermesRuntime.
-  rt->detach_ab.reset();
-  rt->rt.reset();
   delete rt;
   return true;
 }
@@ -664,10 +955,16 @@ int32_t exact_hermes_call_export(
     size_t export_name_len,
     const uint8_t* args_wire,
     size_t args_wire_len,
+    const uint8_t* reply_tags,
     ExactBytesOut* out_value,
     char* err_buf,
     size_t err_cap) {
   if (!handle || !handle->rt) return EXACT_HERMES_INTERNAL_ERROR;
+  if (reply_tags && std::find(reply_tags, reply_tags + kMaxDepth + 1, EXACT_WIRE_RECORD)
+          != reply_tags + kMaxDepth + 1) {
+    writeErr(err_buf, err_cap, "reply tags cannot declare a record; register a wire schema");
+    return EXACT_HERMES_INTERNAL_ERROR;
+  }
   try {
     auto& rt = *handle->rt;
     jsi::Value expObjVal = rt.global().getProperty(rt, "__exact_exports");
@@ -690,12 +987,14 @@ int32_t exact_hermes_call_export(
     std::vector<jsi::Value> argv;
     argv.reserve(argc);
     for (uint32_t i = 0; i < argc; ++i) {
-      argv.push_back(decodeWireValue(rt, reader, 0));
+      auto& schema = handle->schema;
+      auto shape = i < schema.args.size() ? schema.args[i] : nullptr;
+      argv.push_back(decodeWireValue(rt, reader, 0, shape, &schema));
     }
 
     const jsi::Value* argv_ptr = argv.empty() ? nullptr : argv.data();
     jsi::Value result = fnVal.getObject(rt).getFunction(rt).call(rt, argv_ptr, argv.size());
-    return settleAndEncode(handle, std::move(result), out_value, err_buf, err_cap);
+    return settleAndEncode(handle, std::move(result), reply_tags, out_value, err_buf, err_cap);
   } catch (const ::hermes::vm::JSOutOfMemoryError& e) {
     writeErr(err_buf, err_cap, e.what());
     return EXACT_HERMES_OOM;
@@ -752,7 +1051,7 @@ int32_t exact_hermes_call_with_detached_buffer(
       result = postVal.getObject(rt).getFunction(rt).call(rt);
     }
 
-    return settleAndEncode(handle, std::move(result), out_value, err_buf, err_cap);
+    return settleAndEncode(handle, std::move(result), nullptr, out_value, err_buf, err_cap);
   } catch (const ::hermes::vm::JSOutOfMemoryError& e) {
     writeErr(err_buf, err_cap, e.what());
     return EXACT_HERMES_OOM;

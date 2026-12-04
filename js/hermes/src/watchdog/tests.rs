@@ -15,7 +15,7 @@ fn disarm_revokes_the_deadline_on_return_and_unwind() {
     let mut crypto = SessionCrypto::new(config.agent_seed);
     let mut host = CallHostState::new(&mut crypto);
     let count = Cell::new(0);
-    let rt = ScopedRt::new(&config, &mut host, false, &count).unwrap();
+    let rt = ScopedRt::new(&config, &mut host, false, &[], &count).unwrap();
     let mut watchdog = Watchdog::new(
         60_000,
         #[cfg(debug_assertions)]
@@ -49,8 +49,8 @@ fn old_deadline_cannot_signal_the_next_runtime() {
     );
     let mut first_host = CallHostState::new(&mut first_crypto);
     let mut second_host = CallHostState::new(&mut second_crypto);
-    let first = ScopedRt::new(&config, &mut first_host, false, &count).unwrap();
-    let second = ScopedRt::new(&config, &mut second_host, false, &count).unwrap();
+    let first = ScopedRt::new(&config, &mut first_host, false, &[], &count).unwrap();
+    let second = ScopedRt::new(&config, &mut second_host, false, &[], &count).unwrap();
     let mut watchdog = Watchdog::new(
         60_000,
         #[cfg(debug_assertions)]

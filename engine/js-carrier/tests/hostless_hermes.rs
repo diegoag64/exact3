@@ -38,6 +38,7 @@ export const grants = "crypto.random";
 let calls = 0;
 export function compute(mode: string): number {
   if (typeof mode !== "string") return 99;
+  if (fixtureMode === "extra-field") console.log("authored scalar console note");
   if (mode === "spin" || mode === "draw") {
     crypto.randomUUID();
     if (mode === "spin") { while (true) {} }
@@ -56,9 +57,12 @@ export function compute(mode: string): number {
 export function label(): { value: string; ready: boolean } {
   if (fixtureMode === "wrong-record") return { ready: true, value: 17 as unknown as string };
   if (fixtureMode === "extra-field") {
+    console.warn("authored console note");
     const record = { ready: true, value: "ready", extra: true };
     return record;
   }
+  if (fixtureMode === "release-diagnostic-trap")
+    return new Proxy({ ready: true, value: "ready" }, { ownKeys() { while (true) {} } });
   if (fixtureMode === "entropy") return { ready: true, value: crypto.randomUUID() };
   if (fixtureMode === "hardening") {
     return { ready: Object.isFrozen(Object.prototype), value: "ready" };
@@ -715,17 +719,16 @@ fn seeded_late_answer_is_delivered_to_the_replacement() {
     println!("{why}");
 }
 
-const WRONG_SHAPES: [&str; 6] = [
+const WRONG_SHAPES: [&str; 5] = [
     "wrong",
     "wrong-record",
-    "extra-field",
     "nan",
     "infinity",
     "negative-infinity",
 ];
 
 fn check_wrong_type(mode: BuildMode, state: &str, accept: bool) -> Result<(), String> {
-    let (source, valid) = if matches!(state, "wrong-record" | "extra-field") {
+    let (source, valid) = if state == "wrong-record" {
         (
             "label",
             Reply::Called(Ok(Value::record(vec![
@@ -772,6 +775,63 @@ fn a_wrong_type_spends_its_call_and_writes_nothing() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn extra_fields_leave_the_declared_reply_unchanged() {
+    const MODE: &str = "EXACT_TEST_EXTRA_FIELD_MODE";
+    if let Some(mode) = std::env::var_os(MODE) {
+        let (mode, fixture) = match mode.to_str().unwrap() {
+            "development" => (MODES[0], "extra-field"),
+            "release" => (MODES[1], "extra-field"),
+            "release-trap" => (MODES[1], "release-diagnostic-trap"),
+            _ => panic!("unknown diagnostic test mode"),
+        };
+        let fixture = Fixture::new(fixture);
+        let _live =
+            Live::with_answers(&fixture, options(mode), |heard, mailbox| mailbox(heard)).unwrap();
+        let mut client = Client::connect(&fixture.session).unwrap();
+        client.open("/").unwrap();
+        await_calls(&client, |calls| {
+            calls.len() == 2 && calls.iter().all(|call| call.settled == "answered")
+        });
+        assert_eq!(
+            screen(&client).last().map(String::as_str),
+            Some("Label: ready")
+        );
+        return;
+    }
+
+    for mode in ["development", "release", "release-trap"] {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "extra_fields_leave_the_declared_reply_unchanged",
+                "--nocapture",
+            ])
+            .env(MODE, mode)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "{}\n{stderr}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(
+            !stderr.contains("authored console note")
+                && !stderr.contains("authored scalar console note"),
+            "{mode}: {stderr}"
+        );
+        assert_eq!(
+            stderr
+                .lines()
+                .filter(|line| *line == "app.ts label: [warn] undeclared record field `extra`")
+                .count(),
+            usize::from(cfg!(debug_assertions) && mode == "development"),
+            "{mode}: {stderr}"
+        );
+    }
 }
 
 #[test]

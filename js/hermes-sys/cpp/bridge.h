@@ -31,6 +31,8 @@ enum ExactWireTag {
   EXACT_WIRE_STR = 3,
   EXACT_WIRE_ARRAY = 4,
   EXACT_WIRE_OBJECT = 5,
+  EXACT_WIRE_RECORD = 6,
+  EXACT_WIRE_OPTION = 7,
 };
 
 typedef struct ExactBytesOut {
@@ -89,21 +91,40 @@ typedef int32_t (*ExactUrlParseFn)(
 typedef struct ExactHostCallbacks {
   void* ctx;
   ExactConsoleFn console_fn;
+  ExactConsoleFn diagnostic_fn;
   ExactRandomBytesFn random_bytes_fn;
   ExactRandomUuidFn random_uuid_fn;
   ExactShaDigestFn sha_digest_fn;
   ExactUrlParseFn url_parse_fn;
 } ExactHostCallbacks;
 
-// Allocate a fresh isolated Thin Hermes runtime with clamped InitHeapSize, MaxHeapSize,
-// ES6 block scoping, microtask queue, and installed host hooks.
+// Allocate a fresh isolated Thin Hermes runtime with installed host hooks.
+// A nonempty shapes buffer declares the argument and reply shapes for its calls.
 ExactHermesRt* exact_hermes_create(
     size_t max_heap_bytes,
     bool disable_eval,
     bool enable_detach,
     ExactHostCallbacks callbacks,
+    const uint8_t* shapes,
+    size_t shapes_len,
     char* err_buf,
     size_t err_cap);
+
+#ifdef EXACT_HERMES_WIRE_TEST
+typedef struct ExactWireWork {
+  size_t names;
+  size_t identifiers;
+  size_t reads;
+  size_t writes;
+  size_t schema_rows;
+  size_t intrinsics;
+  size_t diagnostic_records;
+  size_t diagnostic_scans;
+  size_t diagnostic_keys;
+  uint8_t seed;
+} ExactWireWork;
+void exact_hermes_test_wire(ExactHermesRt* rt, ExactWireWork* work);
+#endif
 
 bool exact_hermes_destroy(ExactHermesRt* rt);
 
@@ -132,12 +153,15 @@ int32_t exact_hermes_run_prelude(
 
 // Invoke an export on globalThis.__exact_exports with binary-encoded arguments,
 // drain microtasks, and binary-encode the settled return value into out_value.
+// reply_tags, when present, supplies one tag per depth (0 through 64) for a
+// declared reply without a registered shape. BAD_REPLY places UTF-8 in out_value.
 int32_t exact_hermes_call_export(
     ExactHermesRt* rt,
     const uint8_t* export_name,
     size_t export_name_len,
     const uint8_t* args_wire,
     size_t args_wire_len,
+    const uint8_t* reply_tags,
     ExactBytesOut* out_value,
     char* err_buf,
     size_t err_cap);

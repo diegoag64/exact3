@@ -56,6 +56,8 @@ pub(crate) struct CallHostState<'a> {
     pub(crate) entropy_draws: u64,
     pub(crate) console_lines: Vec<String>,
     console_left: Option<usize>,
+    #[cfg(debug_assertions)]
+    pub(crate) diagnostic: Option<String>,
 }
 
 impl<'a> CallHostState<'a> {
@@ -63,6 +65,8 @@ impl<'a> CallHostState<'a> {
         Self {
             crypto,
             entropy_draws: 0,
+            #[cfg(debug_assertions)]
+            diagnostic: None,
             console_lines: Vec::new(),
             console_left: Some(CONSOLE_BYTES_PER_CALL - CONSOLE_TRUNCATED.len()),
         }
@@ -72,6 +76,10 @@ impl<'a> CallHostState<'a> {
         ExactHostCallbacks {
             ctx: (self as *mut Self).cast::<c_void>(),
             console_fn: Some(cb_console),
+            #[cfg(debug_assertions)]
+            diagnostic_fn: self.diagnostic.is_some().then_some(cb_record_diagnostic),
+            #[cfg(not(debug_assertions))]
+            diagnostic_fn: None,
             random_bytes_fn: Some(cb_random_bytes),
             random_uuid_fn: Some(cb_random_uuid),
             sha_digest_fn: Some(cb_sha_digest),
@@ -88,6 +96,21 @@ unsafe fn write_c_err(buf: *mut c_char, cap: usize, msg: &str) {
     let n = bytes.len().min(cap - 1);
     std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf.cast::<u8>(), n);
     *buf.add(n) = 0;
+}
+
+#[cfg(debug_assertions)]
+unsafe extern "C" fn cb_record_diagnostic(
+    ctx: *mut c_void,
+    _: *const u8,
+    _: usize,
+    msg: *const u8,
+    len: usize,
+) {
+    let state = &mut *ctx.cast::<CallHostState<'_>>();
+    let text = std::str::from_utf8(std::slice::from_raw_parts(msg, len)).unwrap_or("");
+    if let Some(diagnostic) = &mut state.diagnostic {
+        diagnostic.push_str(text);
+    }
 }
 
 unsafe extern "C" fn cb_console(

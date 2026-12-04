@@ -32,6 +32,24 @@ pub const EXACT_WIRE_F64: u8 = 2;
 pub const EXACT_WIRE_STR: u8 = 3;
 pub const EXACT_WIRE_ARRAY: u8 = 4;
 pub const EXACT_WIRE_OBJECT: u8 = 5;
+pub const EXACT_WIRE_RECORD: u8 = 6;
+pub const EXACT_WIRE_OPTION: u8 = 7;
+
+#[cfg(all(debug_assertions, feature = "wire-test"))]
+#[repr(C)]
+#[derive(Default)]
+pub struct ExactWireWork {
+    pub names: usize,
+    pub identifiers: usize,
+    pub reads: usize,
+    pub writes: usize,
+    pub schema_rows: usize,
+    pub intrinsics: usize,
+    pub diagnostic_records: usize,
+    pub diagnostic_scans: usize,
+    pub diagnostic_keys: usize,
+    pub seed: u8,
+}
 
 #[repr(C)]
 pub struct ExactHermesRt {
@@ -115,6 +133,7 @@ pub type ExactUrlParseFn = unsafe extern "C" fn(
 pub struct ExactHostCallbacks {
     pub ctx: *mut c_void,
     pub console_fn: Option<ExactConsoleFn>,
+    pub diagnostic_fn: Option<ExactConsoleFn>,
     pub random_bytes_fn: Option<ExactRandomBytesFn>,
     pub random_uuid_fn: Option<ExactRandomUuidFn>,
     pub sha_digest_fn: Option<ExactShaDigestFn>,
@@ -127,9 +146,14 @@ unsafe extern "C" {
         disable_eval: bool,
         enable_detach: bool,
         callbacks: ExactHostCallbacks,
+        shapes: *const u8,
+        shapes_len: usize,
         err_buf: *mut c_char,
         err_cap: usize,
     ) -> *mut ExactHermesRt;
+
+    #[cfg(all(debug_assertions, feature = "wire-test"))]
+    pub fn exact_hermes_test_wire(rt: *mut ExactHermesRt, work: *mut ExactWireWork);
 
     pub fn exact_hermes_destroy(rt: *mut ExactHermesRt) -> bool;
 
@@ -161,6 +185,7 @@ unsafe extern "C" {
         export_name_len: usize,
         args_wire: *const u8,
         args_wire_len: usize,
+        reply_tags: *const u8,
         out_value: *mut ExactBytesOut,
         err_buf: *mut c_char,
         err_cap: usize,
@@ -195,6 +220,56 @@ unsafe extern "C" {
 mod tests {
     use super::*;
 
+    fn callbacks() -> ExactHostCallbacks {
+        ExactHostCallbacks {
+            ctx: std::ptr::null_mut(),
+            console_fn: None,
+            diagnostic_fn: None,
+            random_bytes_fn: None,
+            random_uuid_fn: None,
+            sha_digest_fn: None,
+            url_parse_fn: None,
+        }
+    }
+
+    fn runtime(shapes: &[u8], err: &mut [c_char]) -> *mut ExactHermesRt {
+        unsafe {
+            exact_hermes_create(
+                16 * 1024 * 1024,
+                false,
+                false,
+                callbacks(),
+                shapes.as_ptr(),
+                shapes.len(),
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        }
+    }
+
+    #[test]
+    fn native_registration_refuses_duplicate_slots() {
+        let mut shapes = 2u32.to_le_bytes().to_vec();
+        shapes.extend([EXACT_WIRE_F64, EXACT_WIRE_RECORD]);
+        shapes.extend(2u32.to_le_bytes());
+        for _ in 0..2 {
+            shapes.extend(1u32.to_le_bytes());
+            shapes.push(b'n');
+            shapes.extend(0u32.to_le_bytes());
+        }
+        shapes.extend(0u32.to_le_bytes()); // argument count
+        shapes.extend(1u32.to_le_bytes()); // reply root
+        let mut error = [0; 256];
+        let rt = runtime(&shapes, &mut error);
+        assert!(rt.is_null(), "duplicate native slots were registered");
+        assert_eq!(
+            unsafe { std::ffi::CStr::from_ptr(error.as_ptr()) }
+                .to_str()
+                .unwrap(),
+            "duplicate record field n"
+        );
+    }
+
     #[test]
     fn seeded_hermesc_and_runtime_create_destroy_work() {
         assert!(
@@ -204,6 +279,7 @@ mod tests {
         let callbacks = ExactHostCallbacks {
             ctx: std::ptr::null_mut(),
             console_fn: None,
+            diagnostic_fn: None,
             random_bytes_fn: None,
             random_uuid_fn: None,
             sha_digest_fn: None,
@@ -216,6 +292,8 @@ mod tests {
                 true,
                 false,
                 callbacks,
+                std::ptr::null(),
+                0,
                 err.as_mut_ptr(),
                 err.len(),
             )

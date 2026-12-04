@@ -305,6 +305,17 @@ impl Execution {
             .map_err(|why| why.to_string())?;
         let engine = HermesEngine::new_with_output(options.config.clone(), &output)
             .map_err(|why| why.to_string())?;
+        #[cfg(debug_assertions)]
+        let engine = {
+            let mut engine = engine;
+            if matches!(options.mode, BuildMode::Development { .. }) {
+                engine.record_diagnostics(|source, warning| {
+                    use std::io::Write;
+                    let _ = writeln!(std::io::stderr().lock(), "app.ts {source}: {warning}");
+                });
+            }
+            engine
+        };
         let bytecode = engine
             .compile_bundle_with_output(
                 "app.bundle.mjs",

@@ -52,6 +52,7 @@ impl<'a> ScopedRt<'a> {
         config: &EngineConfig,
         host: &'a mut CallHostState<'_>,
         detach: bool,
+        shapes: &[u8],
         live_vms: &'a Cell<usize>,
     ) -> Result<Self, RuntimeFault> {
         let mut err_buf = [0 as c_char; 512];
@@ -61,6 +62,8 @@ impl<'a> ScopedRt<'a> {
                 config.disable_eval,
                 detach,
                 host.callbacks(),
+                shapes.as_ptr(),
+                shapes.len(),
                 err_buf.as_mut_ptr(),
                 err_buf.len(),
             )
@@ -89,16 +92,35 @@ fn c_err_string(buf: &[c_char]) -> String {
         .into_owned()
 }
 
+fn reply_fault(detail: String) -> RuntimeFault {
+    let mut escaped = String::with_capacity(detail.len());
+    for character in detail.chars() {
+        if character.is_control() {
+            escaped.extend(character.escape_debug());
+        } else {
+            escaped.push(character);
+        }
+    }
+    RuntimeFault::RuntimeError { detail: escaped }
+}
+
+#[cfg(debug_assertions)]
+type DiagnosticSink = Box<dyn Fn(&str, &str) + Send>;
+
 /// Thin Hermes v1 stateless JS engine implementing `exact_js_api::JsEngine`.
 pub struct HermesEngine {
     config: EngineConfig,
     prelude_hbc: Vec<u8>,
+    #[cfg(feature = "seam-bench")]
+    benchmark_named_wire: bool,
     crypto: SessionCrypto,
     retired: Option<String>,
     watchdog: Watchdog,
     #[cfg(debug_assertions)]
     watchdog_starts: Cell<usize>,
     live_vms: Cell<usize>,
+    #[cfg(debug_assertions)]
+    record_diagnostics: Option<DiagnosticSink>,
 }
 
 impl HermesEngine {
@@ -124,11 +146,26 @@ impl HermesEngine {
             config,
             prelude_hbc,
             retired: None,
+            #[cfg(feature = "seam-bench")]
+            benchmark_named_wire: false,
             watchdog,
             #[cfg(debug_assertions)]
             watchdog_starts,
             live_vms: Cell::new(0),
+            #[cfg(debug_assertions)]
+            record_diagnostics: None,
         })
+    }
+
+    /// Receive bridge warnings with the export name after a successful call.
+    #[cfg(debug_assertions)]
+    pub fn record_diagnostics(&mut self, sink: impl Fn(&str, &str) + Send + 'static) {
+        self.record_diagnostics = Some(Box::new(sink));
+    }
+
+    #[cfg(feature = "seam-bench")]
+    pub fn use_named_wire_for_benchmark(&mut self) {
+        self.benchmark_named_wire = true;
     }
 
     /// Permit a fresh runtime after retirement. The retired call's runtime has already
@@ -189,7 +226,7 @@ impl HermesEngine {
         let config = self.config.clone();
         let prelude_hbc = &self.prelude_hbc;
         let mut host = CallHostState::new(&mut self.crypto);
-        let rt = ScopedRt::new(&config, &mut host, true, &self.live_vms)?;
+        let rt = ScopedRt::new(&config, &mut host, true, &[], &self.live_vms)?;
         let (res, timed_out) = self.watchdog.guard(&rt, config.runaway_timeout_ms, || {
             run_detached_inner(
                 &config,
@@ -220,7 +257,7 @@ impl HermesEngine {
         }
         let config = self.config.clone();
         let mut host = CallHostState::new(&mut self.crypto);
-        let rt = ScopedRt::new(&config, &mut host, false, &self.live_vms)?;
+        let rt = ScopedRt::new(&config, &mut host, false, &[], &self.live_vms)?;
         let mut err_buf = [0 as c_char; 512];
         let rc = unsafe {
             exact_hermes_push_carrier_buffers(
@@ -339,6 +376,11 @@ fn run_detached_inner(
         (EXACT_HERMES_UNKNOWN_POST_EXPORT, Some(post)) => (EXACT_HERMES_UNKNOWN_EXPORT, post),
         _ => (rc, export),
     };
+    if rc == EXACT_HERMES_BAD_REPLY {
+        return Err(reply_fault(
+            String::from_utf8_lossy(out.as_slice()).into_owned(),
+        ));
+    }
     map_status(config, rc, export, &err_buf)?;
     decode_value(out.as_slice(), None).map_err(|detail| RuntimeFault::RuntimeError { detail })
 }
@@ -397,7 +439,7 @@ impl JsEngine for HermesEngine {
         signature: Option<&CallSignature>,
     ) -> Result<CallOutcome, RuntimeFault> {
         self.call_with_shape_refusal(module, export, args, signature, |detail| {
-            Err(RuntimeFault::RuntimeError { detail })
+            Err(reply_fault(detail))
         })
     }
 
@@ -421,14 +463,30 @@ impl HermesEngine {
         refuse_shape: impl FnOnce(String) -> Result<Vec<u8>, RuntimeFault>,
     ) -> Result<CallOutcome, RuntimeFault> {
         self.ensure_ready(module.format, &module.bytes)?;
-        let arg_shapes = signature.map(|s| s.args.as_slice());
-        let args_wire = encode_args(args, arg_shapes)
+        let ret_shape = signature.and_then(|s| s.result.as_ref());
+        let wire_signature = signature;
+        #[cfg(feature = "seam-bench")]
+        let wire_signature = wire_signature.filter(|_| !self.benchmark_named_wire);
+        let shapes = wire_signature
+            .map_or_else(|| Ok(Vec::new()), wire::encode_signature)
+            .map_err(|detail| RuntimeFault::BadArguments { detail })?;
+        let reply_tags = wire_signature
+            .and_then(|signature| signature.result.as_ref())
+            .filter(|_| shapes.is_empty())
+            .map(wire::reply_tags)
+            .transpose()
+            .map_err(|detail| RuntimeFault::BadArguments { detail })?;
+        let args_wire = encode_args(args, signature.map(|s| s.args.as_slice()))
             .map_err(|detail| RuntimeFault::BadArguments { detail })?;
 
         let config = self.config.clone();
         let prelude_hbc = &self.prelude_hbc;
         let mut host = CallHostState::new(&mut self.crypto);
-        let rt = ScopedRt::new(&config, &mut host, false, &self.live_vms)?;
+        #[cfg(debug_assertions)]
+        {
+            host.diagnostic = self.record_diagnostics.as_ref().map(|_| String::new());
+        }
+        let rt = ScopedRt::new(&config, &mut host, false, &shapes, &self.live_vms)?;
         let (call_res, timed_out) = self.watchdog.guard(&rt, config.runaway_timeout_ms, || {
             run_prelude_and_module(&config, prelude_hbc, rt.0, module)?;
             let mut out = ExactBytesOut::default();
@@ -440,25 +498,31 @@ impl HermesEngine {
                     export.len(),
                     args_wire.as_ptr(),
                     args_wire.len(),
+                    reply_tags
+                        .as_ref()
+                        .map_or(std::ptr::null(), |tags| tags.as_ptr()),
                     &mut out,
                     err_buf.as_mut_ptr(),
                     err_buf.len(),
                 )
             };
             if rc == EXACT_HERMES_BAD_REPLY {
-                return refuse_shape(c_err_string(&err_buf));
+                return Ok(Err(String::from_utf8_lossy(out.as_slice()).into_owned()));
             }
             map_status(&config, rc, export, &err_buf)?;
-            let ret_shape = signature.and_then(|s| s.result.as_ref());
-            match decode_value(out.as_slice(), ret_shape) {
-                Ok(value) => Ok(value.to_bytes()),
-                Err(detail) => refuse_shape(detail),
-            }
+            Ok(decode_value(out.as_slice(), ret_shape).map(|value| value.to_bytes()))
         })?;
         drop(rt);
         let entropy_draws = host.entropy_draws;
         let console_lines = host.console_lines;
-        let value_bytes = self.finalize_result(call_res, timed_out)?;
+        #[cfg(debug_assertions)]
+        let diagnostic = host.diagnostic.filter(|message| !message.is_empty());
+        let reply = self.finalize_result(call_res, timed_out)?;
+        let value_bytes = self.finalize_result(reply.or_else(refuse_shape), false)?;
+        #[cfg(debug_assertions)]
+        if let (Some(sink), Some(message)) = (&self.record_diagnostics, diagnostic) {
+            sink(export, &message);
+        }
         Ok(CallOutcome {
             value_bytes,
             entropy_draws,

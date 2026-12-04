@@ -6,5 +6,8 @@ license.workspace = true
 links = "exact_hermes_thin"
 publish = false
 
+[features]
+wire-test = []
+
 [build-dependencies]
 cc = "1"
