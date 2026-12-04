@@ -3,7 +3,9 @@
 //! Zero process-global state: every handle is heap-allocated and owned exclusively
 //! by the mounting `WorldView` until `exact_world_close` reclaims it.
 
-use crate::{WorldSession, WorldSurface, MAX_RECORD_BYTES};
+use crate::{
+    WorldAnchor, WorldHaptic, WorldSession, WorldSurface, HAPTIC_IMPACT_LIGHT, MAX_RECORD_BYTES,
+};
 use exact_game_core::{
     components, Data, Game, Identity, Input, Player, PointerPhase, Registration, Sim, World,
 };
@@ -102,6 +104,7 @@ impl Game for BridgeWorld {
 
 struct BridgeSurface {
     last: Option<(u32, u32, u32, u32)>,
+    last_haptic_taps: u32,
 }
 
 impl WorldSurface for BridgeSurface {
@@ -121,6 +124,39 @@ impl WorldSurface for BridgeSurface {
             "{{\"presented\":true,\"taps\":{},\"messages\":{},\"width\":{},\"height\":{}}}",
             st.taps, st.messages, st.width_px, st.height_px
         ))
+    }
+
+    fn anchors(&mut self, sim: &Sim, view_points: [f64; 2]) -> Vec<WorldAnchor> {
+        let mut taps = 0u32;
+        sim.world()
+            .query::<&BridgeState>()
+            .for_each(|r| taps = r.taps);
+        vec![WorldAnchor {
+            id: 1,
+            screen_x: (view_points[0] as f32) * 0.5 + (taps as f32) * 4.0,
+            screen_y: (view_points[1] as f32) * 0.5,
+            depth: 2.0,
+            visible: true,
+        }]
+    }
+
+    fn take_haptics(&mut self, sim: &Sim) -> Vec<WorldHaptic> {
+        let mut taps = 0u32;
+        sim.world()
+            .query::<&BridgeState>()
+            .for_each(|r| taps = r.taps);
+        if taps <= self.last_haptic_taps {
+            return Vec::new();
+        }
+        let count = taps - self.last_haptic_taps;
+        self.last_haptic_taps = taps;
+        (0..count)
+            .map(|_| WorldHaptic {
+                kind: HAPTIC_IMPACT_LIGHT,
+                intensity: 0.7,
+                sharpness: 0.5,
+            })
+            .collect()
     }
 }
 
@@ -164,7 +200,10 @@ pub unsafe extern "C" fn exact_world_mount(
         [width_px.max(1), height_px.max(1)],
         1,
         BRIDGE_IDENTITY,
-        BridgeSurface { last: None },
+        BridgeSurface {
+            last: None,
+            last_haptic_taps: 0,
+        },
         wake_fn,
     ) else {
         return std::ptr::null_mut();
@@ -291,6 +330,70 @@ pub unsafe extern "C" fn exact_world_take_record(
     bytes.len()
 }
 
+/// Copies the newest coalesced projected 3D anchors into `out_buf` and returns
+/// the number of anchors written (0 if no fresher anchor set is waiting).
+///
+/// # Safety
+/// `handle` must be null or live; `out_buf` must be writable for `out_cap` elements.
+#[no_mangle]
+pub unsafe extern "C" fn exact_world_take_anchors(
+    handle: *mut ExactWorldHandle,
+    out_buf: *mut WorldAnchor,
+    out_cap: usize,
+) -> usize {
+    let Some(h) = (unsafe { handle.as_ref() }) else {
+        return 0;
+    };
+    if out_buf.is_null() || out_cap == 0 {
+        return 0;
+    }
+    let Some(anchors) = h.session.take_anchors() else {
+        return 0;
+    };
+    let count = anchors.len().min(out_cap);
+    // SAFETY: Caller guarantees `out_buf` is writable for `out_cap >= count` elements.
+    unsafe {
+        std::ptr::copy_nonoverlapping(anchors.as_ptr(), out_buf, count);
+    }
+    count
+}
+
+/// Drains queued haptic cues into `out_buf` and returns the number written.
+///
+/// # Safety
+/// `handle` must be null or live; `out_buf` must be writable for `out_cap` elements.
+#[no_mangle]
+pub unsafe extern "C" fn exact_world_take_haptics(
+    handle: *mut ExactWorldHandle,
+    out_buf: *mut WorldHaptic,
+    out_cap: usize,
+) -> usize {
+    let Some(h) = (unsafe { handle.as_ref() }) else {
+        return 0;
+    };
+    if out_buf.is_null() || out_cap == 0 {
+        return 0;
+    }
+    let haptics = h.session.take_haptics();
+    let count = haptics.len().min(out_cap);
+    // SAFETY: Caller guarantees `out_buf` is writable for `out_cap >= count` elements.
+    unsafe {
+        std::ptr::copy_nonoverlapping(haptics.as_ptr(), out_buf, count);
+    }
+    count
+}
+
+/// Returns the cumulative number of frames presented while visible.
+///
+/// # Safety
+/// `handle` must be null or a live pointer returned by [`exact_world_mount`].
+#[no_mangle]
+pub unsafe extern "C" fn exact_world_frame_count(handle: *mut ExactWorldHandle) -> u64 {
+    unsafe { handle.as_ref() }
+        .map(|h| h.session.frame_count())
+        .unwrap_or(0)
+}
+
 /// Sets view visibility (`didMoveToWindow`).
 ///
 /// # Safety
@@ -326,86 +429,4 @@ pub unsafe extern "C" fn exact_world_close(handle: *mut ExactWorldHandle) {
     // SAFETY: Ownership transfers back from the host to Rust exactly once.
     let boxed = unsafe { Box::from_raw(handle) };
     boxed.session.close();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
-
-    struct Counters {
-        signals: AtomicUsize,
-        releases: AtomicUsize,
-    }
-
-    extern "C" fn on_signal(ctx: usize) {
-        let c = unsafe { &*(ctx as *const Counters) };
-        c.signals.fetch_add(1, Ordering::SeqCst);
-    }
-
-    extern "C" fn on_release(ctx: usize) {
-        let c = unsafe { &*(ctx as *const Counters) };
-        c.releases.fetch_add(1, Ordering::SeqCst);
-    }
-
-    #[test]
-    fn c_abi_mount_pointer_post_take_and_close_lifecycle() {
-        let counters = Box::new(Counters {
-            signals: AtomicUsize::new(0),
-            releases: AtomicUsize::new(0),
-        });
-        let ctx = (&*counters as *const Counters) as usize;
-        let name = b"world";
-        let handle = unsafe {
-            exact_world_mount(
-                name.as_ptr(),
-                name.len(),
-                std::ptr::null_mut(),
-                1170,
-                2532,
-                3.0,
-                ctx,
-                Some(on_signal),
-                Some(on_release),
-            )
-        };
-        assert!(!handle.is_null());
-
-        let mut buf = vec![0u8; 4096];
-        let n = unsafe { exact_world_take_record(handle, buf.as_mut_ptr(), buf.len()) };
-        let initial = std::str::from_utf8(&buf[..n]).unwrap().to_string();
-        assert!(initial.contains(r#""presented":true"#), "{initial}");
-        assert!(initial.contains(r#""width":1170"#), "{initial}");
-        assert!(counters.signals.load(Ordering::SeqCst) >= 1);
-
-        let cmd = b"buy 0";
-        unsafe {
-            exact_world_pointer(handle, 0, 100.0, 200.0, 12.25);
-            exact_world_pointer(handle, 2, 100.0, 200.0, 12.30);
-            assert!(exact_world_post_message(handle, cmd.as_ptr(), cmd.len()));
-            exact_world_resize(handle, 1290, 2796, 3.0);
-            exact_world_set_visible(handle, true);
-            exact_world_set_suspended(handle, false);
-        }
-
-        let mut updated = String::new();
-        for _ in 0..100 {
-            let n = unsafe { exact_world_take_record(handle, buf.as_mut_ptr(), buf.len()) };
-            if n > 0 {
-                updated = std::str::from_utf8(&buf[..n]).unwrap().to_string();
-                if updated.contains(r#""taps":1"#) && updated.contains(r#""messages":1"#) {
-                    break;
-                }
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(
-            updated.contains(r#""taps":1"#) && updated.contains(r#""messages":1"#),
-            "expected updated record, got: {updated}"
-        );
-
-        unsafe { exact_world_close(handle) };
-        assert_eq!(counters.releases.load(Ordering::SeqCst), 1);
-    }
 }

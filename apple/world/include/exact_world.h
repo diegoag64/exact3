@@ -13,6 +13,20 @@ extern "C" {
 typedef struct ExactWorldHandle ExactWorldHandle;
 typedef void (*ExactWorldWakeFn)(uintptr_t context);
 
+typedef struct ExactWorldAnchor {
+    uint32_t id;
+    float screen_x;
+    float screen_y;
+    float depth;
+    bool visible;
+} ExactWorldAnchor;
+
+typedef struct ExactWorldHaptic {
+    uint8_t kind;
+    float intensity;
+    float sharpness;
+} ExactWorldHaptic;
+
 ExactWorldHandle *exact_world_mount(
     const uint8_t *surface_name,
     size_t surface_name_len,
@@ -53,6 +67,18 @@ size_t exact_world_take_record(
     ExactWorldHandle *handle,
     uint8_t *out_buf,
     size_t out_cap);
+
+size_t exact_world_take_anchors(
+    ExactWorldHandle *handle,
+    ExactWorldAnchor *out_buf,
+    size_t out_cap);
+
+size_t exact_world_take_haptics(
+    ExactWorldHandle *handle,
+    ExactWorldHaptic *out_buf,
+    size_t out_cap);
+
+uint64_t exact_world_frame_count(ExactWorldHandle *handle);
 
 void exact_world_set_visible(ExactWorldHandle *handle, bool visible);
 void exact_world_set_suspended(ExactWorldHandle *handle, bool suspended);

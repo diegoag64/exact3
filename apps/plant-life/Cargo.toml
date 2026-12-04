@@ -9,7 +9,12 @@ description = "Plant Life on exact3: Direct Metal 3D garden with live Exact Cont
 publish = false
 
 [dependencies]
+exact-game-audio = { path = "../../game/audio" }
+exact-game-cairn = { path = "../../game/fixtures/cairn" }
 exact-game-core = { path = "../../game/core" }
+exact-game-durable = { path = "../../game/durable" }
+exact-game-foresight = { path = "../../game/foresight" }
+exact-game-math = { path = "../../game/math" }
 exact-game-native = { path = "../../game/native", default-features = false }
 exact-game-plant-life = { path = "../../game/fixtures/plant-life" }
 exact-game-ui = { path = "../../game/native-ui" }

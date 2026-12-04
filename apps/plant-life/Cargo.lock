@@ -747,6 +747,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-cairn"
+version = "0.1.0"
+dependencies = [
+ "exact-game-2d",
+ "exact-game-collide",
+ "exact-game-core",
+ "exact-game-physics-3d",
+ "exact-game-physics-hulls",
+ "exact-game-render-core",
+ "exact-game-web",
+]
+
+[[package]]
 name = "exact-game-clips"
 version = "0.1.0"
 dependencies = [
@@ -762,6 +775,16 @@ dependencies = [
  "exact-game-asset",
  "exact-game-clips",
  "exact-game-math",
+]
+
+[[package]]
+name = "exact-game-collide"
+version = "0.1.0"
+dependencies = [
+ "exact-game-core",
+ "exact-game-data",
+ "exact-game-math",
+ "exact-game-spatial",
 ]
 
 [[package]]
@@ -791,6 +814,15 @@ dependencies = [
 [[package]]
 name = "exact-game-durable"
 version = "0.1.0"
+
+[[package]]
+name = "exact-game-foresight"
+version = "0.1.0"
+dependencies = [
+ "exact-game-core",
+ "exact-game-data",
+ "exact-game-math",
+]
 
 [[package]]
 name = "exact-game-fx"
@@ -857,6 +889,61 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-physics-3d"
+version = "0.1.0"
+dependencies = [
+ "exact-game-collide",
+ "exact-game-core",
+ "exact-game-data",
+ "exact-game-math",
+ "exact-game-physics-core",
+ "exact-game-physics-sources",
+ "exact-game-spatial",
+]
+
+[[package]]
+name = "exact-game-physics-core"
+version = "0.1.0"
+dependencies = [
+ "exact-game-collide",
+ "exact-game-core",
+ "exact-game-data",
+ "exact-game-math",
+ "exact-game-spatial",
+]
+
+[[package]]
+name = "exact-game-physics-hulls"
+version = "0.1.0"
+dependencies = [
+ "exact-game-math",
+ "exact-game-physics-3d",
+]
+
+[[package]]
+name = "exact-game-physics-kinematic"
+version = "0.1.0"
+dependencies = [
+ "exact-game-collide",
+ "exact-game-core",
+ "exact-game-data",
+ "exact-game-math",
+ "exact-game-spatial",
+]
+
+[[package]]
+name = "exact-game-physics-sources"
+version = "0.1.0"
+dependencies = [
+ "exact-game-collide",
+ "exact-game-core",
+ "exact-game-data",
+ "exact-game-physics-core",
+ "exact-game-rigid-source",
+ "exact-game-tiles",
+]
+
+[[package]]
 name = "exact-game-plant-life"
 version = "0.1.0"
 dependencies = [
@@ -907,6 +994,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-rigid-source"
+version = "0.1.0"
+dependencies = [
+ "exact-game-collide",
+ "exact-game-core",
+ "exact-game-spatial",
+ "exact-game-tiles",
+]
+
+[[package]]
 name = "exact-game-scenario"
 version = "0.1.0"
 dependencies = [
@@ -938,10 +1035,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-spatial"
+version = "0.1.0"
+dependencies = [
+ "exact-game-core",
+ "exact-game-data",
+ "exact-game-math",
+]
+
+[[package]]
 name = "exact-game-store"
 version = "0.1.0"
 dependencies = [
  "exact-game-data",
+]
+
+[[package]]
+name = "exact-game-tiles"
+version = "0.1.0"
+dependencies = [
+ "exact-game-2d",
+ "exact-game-asset",
+ "exact-game-collide",
+ "exact-game-core",
+ "exact-game-physics-kinematic",
+ "exact-game-render-core",
 ]
 
 [[package]]
@@ -2683,7 +2801,12 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 name = "plant-life-contract"
 version = "0.1.0"
 dependencies = [
+ "exact-game-audio",
+ "exact-game-cairn",
  "exact-game-core",
+ "exact-game-durable",
+ "exact-game-foresight",
+ "exact-game-math",
  "exact-game-native",
  "exact-game-plant-life",
  "exact-game-ui",

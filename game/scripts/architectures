@@ -43,10 +43,11 @@ if [ "${1:-}" = --status-test ]; then
   exit 0
 fi
 
-usage='usage: game/scripts/architectures [--require x86_64] [--game <directory>] [--histories] <package> <drive-example>'
+usage='usage: game/scripts/architectures [--require x86_64] [--game <directory>] [--histories] [--check-static <dir>] <package> <drive-example>'
 require=
 game=
 histories=
+static_dir=
 while [ "$#" -gt 2 ]; do
   case "$1" in
     --require)
@@ -62,6 +63,9 @@ while [ "$#" -gt 2 ]; do
     --histories)
       histories='loaded restarted'
       shift ;;
+    --check-static)
+      static_dir=$2
+      shift 2 ;;
     *) echo "$usage" >&2; exit 2 ;;
   esac
 done
@@ -79,6 +83,9 @@ fi
 package=$1
 drive=$2
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+if [ -n "$static_dir" ]; then
+  bun "$root/scripts/determinism.mjs" "$static_dir"
+fi
 manifest=$root/Cargo.toml
 locked=
 proof_flags="RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }--cfg exact_architecture"

@@ -1,6 +1,8 @@
 //! Plant Life on exact3: Direct Metal 3D garden + reusable native Exact Contract UI
 //! (`exact-game-ui`) with live `.contract` hot-reload.
 
+mod showcase;
+
 use std::path::{Path, PathBuf};
 
 const EMBEDDED_CONTRACT: &str = include_str!("../app.contract");
@@ -43,6 +45,62 @@ fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let watch_path = resolve_contract_path(&args);
     let source = load_contract_source(watch_path.as_deref());
+
+    if args.len() >= 3 && args[1] == "--demo-reel" {
+        return match showcase::run_demo_reel(&source, Path::new(&args[2])) {
+            Ok(report) => {
+                println!("demo reel complete: {report:?}");
+                std::process::ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("demo reel failed: {err}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    if args.len() >= 3 && args[1] == "--save-moment" {
+        return match showcase::save_plant_life_moment(Path::new(&args[2])) {
+            Ok((tick, hash, bytes)) => {
+                println!(
+                    "saved playable moment: tick={} hash={hash:#018x} bytes={bytes}",
+                    tick.0
+                );
+                std::process::ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("save-moment failed: {err}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    if args.len() >= 3 && args[1] == "--load-moment" {
+        return match showcase::load_plant_life_moment(Path::new(&args[2])) {
+            Ok((tick, hash, _)) => {
+                println!("loaded playable moment: tick={} hash={hash:#018x}", tick.0);
+                std::process::ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("load-moment failed: {err}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    if args.len() >= 2 && args[1] == "--check-hud" {
+        return match showcase::check_plant_life_hud(&source) {
+            Ok((missing, issues)) => {
+                println!("hud check: missing_keys={missing} matrix_issues={issues}");
+                if missing == 0 {
+                    std::process::ExitCode::SUCCESS
+                } else {
+                    std::process::ExitCode::FAILURE
+                }
+            }
+            Err(err) => {
+                eprintln!("hud check failed: {err}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
 
     if args.len() >= 3 && args[1] == "--audit-hud-png" {
         let mut sim = match exact_game_core::Sim::new::<ContractWindowed>(
@@ -224,5 +282,34 @@ mod tests {
             find_by_test_id(&reloaded, "coins").text.as_deref(),
             Some("10c")
         );
+    }
+
+    #[test]
+    fn demo_reel_wires_all_engine_primitives_end_to_end() {
+        let dir = std::env::temp_dir().join(format!("exact3-demo-reel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let report = super::showcase::run_demo_reel(EMBEDDED_CONTRACT, &dir)
+            .expect("demo reel succeeds end to end");
+        assert!(report.moment_hash_matched);
+        assert!(report.moment_png_bytes > 1000);
+        assert_eq!(report.foresight_branches, 4);
+        assert!(report.foresight_parallel_matched);
+        assert!(report.retroactive_diverged_at.is_some());
+        assert!(report.butterfly_entities_diverged > 0);
+        assert!(report.forward_wav_bytes > 44);
+        assert_eq!(report.forward_wav_bytes, report.reverse_wav_bytes);
+        assert!(report.audio_peak > 0.05 && !report.audio_clipped);
+        assert_eq!(report.hitstop_frames_frozen, 4);
+        assert!(report.carry_rewind_hash_matched);
+        assert_eq!(report.anchor_contract_commits, 0);
+        assert_eq!(report.hud_missing_keys, 0);
+        assert_eq!(report.autosave_commits, 4);
+        assert!(report.autosave_exact_parity);
+        assert!(report.copy_audit_columns > 0);
+        assert!(dir.join("plant-life-moment.png").exists());
+        assert!(dir.join("cairn-impacts.wav").exists());
+        assert!(dir.join("cairn-reverse.wav").exists());
+        assert!(dir.join("demo-reel-report.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

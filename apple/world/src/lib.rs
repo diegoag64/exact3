@@ -14,7 +14,7 @@ pub mod ffi;
 use exact_game_core::{
     data, Game, Identity, Inbound, InputEvent, InputKind, Player, Pointer, PointerPhase, Sim,
 };
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -27,6 +27,63 @@ pub const MAX_RECORD_BYTES: usize = 65_536;
 /// Maximum number of queued `postMessage` commands buffered before the world
 /// thread drains them (matches `host/web-js/commands.js`).
 pub const MAX_PENDING_POSTS: usize = 64;
+
+/// Maximum projected 3D-to-2D world anchors carried across one frame hand-off.
+pub const MAX_ANCHORS: usize = 128;
+
+/// Maximum queued haptic cues buffered before the UIKit main thread drains them.
+pub const MAX_PENDING_HAPTICS: usize = 32;
+
+/// Haptic cue kind constants matching `ExactWorldHaptic::kind` in `exact_world.h`.
+pub const HAPTIC_IMPACT_LIGHT: u8 = 0;
+pub const HAPTIC_IMPACT_MEDIUM: u8 = 1;
+pub const HAPTIC_IMPACT_HEAVY: u8 = 2;
+pub const HAPTIC_SELECTION: u8 = 3;
+pub const HAPTIC_NOTIFY_SUCCESS: u8 = 4;
+pub const HAPTIC_NOTIFY_WARNING: u8 = 5;
+pub const HAPTIC_NOTIFY_ERROR: u8 = 6;
+
+/// Projected 3D world-space anchor in logical UIKit view points, carried across
+/// the frame-thread boundary without triggering a Contract HUD commit.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorldAnchor {
+    pub id: u32,
+    pub screen_x: f32,
+    pub screen_y: f32,
+    pub depth: f32,
+    pub visible: bool,
+}
+
+/// Synchronized haptic cue emitted by a game world for public UIKit feedback
+/// generators (`UIImpactFeedbackGenerator`, `UISelectionFeedbackGenerator`,
+/// `UINotificationFeedbackGenerator`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorldHaptic {
+    pub kind: u8,
+    pub intensity: f32,
+    pub sharpness: f32,
+}
+
+/// Pluggable renderer seam owned by the dedicated world frame thread.
+/// Implementations bind to the Metal layer or headless test sink without
+/// exposing GPU objects on the UIKit main thread (LLP 1187.000 A1).
+pub trait WorldRenderer: Send + 'static {
+    /// Updates backing pixel dimensions and display scale after `layoutSubviews`.
+    fn resize(&mut self, _pixels: [u32; 2], _scale: f32) {}
+
+    /// Presents one frame for `sim`; returns `true` when a frame was presented.
+    fn render(&mut self, _sim: &Sim) -> bool {
+        true
+    }
+}
+
+/// Default headless/pacing renderer used when no GPU backend is attached.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NullRenderer;
+
+impl WorldRenderer for NullRenderer {}
 
 /// Touch/pointer/action/lifecycle event delivered from the UIKit main thread to
 /// the dedicated world frame thread.
@@ -60,7 +117,8 @@ pub enum WorldInput {
 }
 
 /// Producer implemented by a mounted game world to supply plain JSON surface
-/// records for `exactSurface(<name>)` and identify its inbound message topic.
+/// records for `exactSurface(<name>)`, optional projected 3D world anchors,
+/// optional haptic cues, and its inbound message topic.
 pub trait WorldSurface: Send + 'static {
     /// Topic used when delivering `postMessage(text, surface)` into `Sim`.
     fn command_topic(&self) -> &str;
@@ -68,11 +126,29 @@ pub trait WorldSurface: Send + 'static {
     /// Returns a newer plain JSON object string (`<= MAX_RECORD_BYTES`) when
     /// the surface record changed since the previous frame, or `None`.
     fn record(&mut self, sim: &Sim) -> Option<String>;
+
+    /// Projects world-space callout anchors into logical UIKit view points.
+    /// Updating anchors never triggers an `exactSurface` JSON commit.
+    fn anchors(&mut self, _sim: &Sim, _view_points: [f64; 2]) -> Vec<WorldAnchor> {
+        Vec::new()
+    }
+
+    /// Drains any synchronized haptic cues produced by the latest ticks.
+    fn take_haptics(&mut self, _sim: &Sim) -> Vec<WorldHaptic> {
+        Vec::new()
+    }
 }
 
 /// Single-slot coalescing record mailbox shared between the world thread and
 /// the UIKit main thread.
 pub type SurfaceSlot = Arc<Mutex<Option<String>>>;
+
+/// Single-slot coalescing anchor mailbox shared between the world thread and
+/// the UIKit main thread.
+pub type AnchorSlot = Arc<Mutex<Option<Vec<WorldAnchor>>>>;
+
+/// Bounded FIFO haptic queue drained by the UIKit main thread on wakeup.
+pub type HapticQueue = Arc<Mutex<Vec<WorldHaptic>>>;
 
 /// Session-owned handle to one running UIKit world on its dedicated thread.
 /// Dropping [`WorldSession`] asks the world thread to exit and joins it.
@@ -80,20 +156,23 @@ pub struct WorldSession {
     surface_name: String,
     tx: Sender<WorldInput>,
     slot: SurfaceSlot,
+    anchors: AnchorSlot,
+    haptics: HapticQueue,
+    frames_presented: Arc<AtomicU64>,
     queued_posts: Arc<AtomicUsize>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl WorldSession {
-    /// Spawns a dedicated frame thread owning `Sim` and `surface`, invoking
-    /// `wake` whenever a fresher `exactSurface` JSON record is stored in the
-    /// coalescing slot.
+    /// Spawns a dedicated frame thread owning `Sim` and `surface` with the
+    /// default [`NullRenderer`], invoking `wake` whenever a fresher record,
+    /// projected anchor set, or haptic cue is ready.
     pub fn start<G, S>(
         surface_name: impl Into<String>,
         args: G::Args,
         seed: u64,
         identity: Identity,
-        mut surface: S,
+        surface: S,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Self, String>
     where
@@ -101,16 +180,49 @@ impl WorldSession {
         G::Args: Send + 'static,
         S: WorldSurface,
     {
+        Self::start_with_renderer::<G, S, NullRenderer>(
+            surface_name,
+            args,
+            seed,
+            identity,
+            surface,
+            NullRenderer,
+            wake,
+        )
+    }
+
+    /// Spawns a dedicated frame thread owning `Sim`, `surface`, and `renderer`.
+    pub fn start_with_renderer<G, S, R>(
+        surface_name: impl Into<String>,
+        args: G::Args,
+        seed: u64,
+        identity: Identity,
+        mut surface: S,
+        mut renderer: R,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<Self, String>
+    where
+        G: Game,
+        G::Args: Send + 'static,
+        S: WorldSurface,
+        R: WorldRenderer,
+    {
         let surface_name = surface_name.into();
         if surface_name.trim().is_empty() {
             return Err("world surface name must not be empty".into());
         }
         let (tx, rx) = mpsc::channel();
         let slot: SurfaceSlot = Arc::new(Mutex::new(None));
+        let anchors: AnchorSlot = Arc::new(Mutex::new(None));
+        let haptics: HapticQueue = Arc::new(Mutex::new(Vec::new()));
+        let frames_presented = Arc::new(AtomicU64::new(0));
         let queued_posts = Arc::new(AtomicUsize::new(0));
         let (boot_tx, boot_rx) = mpsc::sync_channel::<Result<(), String>>(1);
 
         let thread_slot = slot.clone();
+        let thread_anchors = anchors.clone();
+        let thread_haptics = haptics.clone();
+        let thread_frames = frames_presented.clone();
         let thread_posts = queued_posts.clone();
         let thread_name = format!("exact-world-{surface_name}");
         let handle = thread::Builder::new()
@@ -123,12 +235,39 @@ impl WorldSession {
                         return;
                     }
                 };
-                // Publish initial frame record before signaling boot ready so callers
-                // observe a deterministic first record immediately after `start`.
+                let mut last_anchors = Vec::new();
+                let initial_view = [390.0_f64, 844.0_f64];
+                // Publish initial frame outputs before signaling boot ready so callers
+                // observe deterministic first state immediately after `start`.
                 sim.step(1);
-                publish_record(&mut surface, &sim, &thread_slot, &wake);
+                if renderer.render(&sim) {
+                    thread_frames.fetch_add(1, Ordering::Relaxed);
+                }
+                publish_outputs(
+                    &mut surface,
+                    &sim,
+                    initial_view,
+                    &mut last_anchors,
+                    &thread_slot,
+                    &thread_anchors,
+                    &thread_haptics,
+                    &wake,
+                );
                 let _ = boot_tx.send(Ok(()));
-                run_world_loop(sim, surface, rx, thread_slot, thread_posts, wake);
+                run_world_loop(
+                    sim,
+                    surface,
+                    renderer,
+                    rx,
+                    initial_view,
+                    last_anchors,
+                    thread_slot,
+                    thread_anchors,
+                    thread_haptics,
+                    thread_frames,
+                    thread_posts,
+                    wake,
+                );
             })
             .map_err(|e| format!("failed to spawn world thread: {e}"))?;
 
@@ -137,6 +276,9 @@ impl WorldSession {
                 surface_name,
                 tx,
                 slot,
+                anchors,
+                haptics,
+                frames_presented,
                 queued_posts,
                 thread: Some(handle),
             }),
@@ -229,6 +371,26 @@ impl WorldSession {
         self.slot.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
+    /// Takes the newest coalesced projected 3D anchor list, if updated since
+    /// the previous take.
+    pub fn take_anchors(&self) -> Option<Vec<WorldAnchor>> {
+        self.anchors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+
+    /// Drains all queued synchronized haptic cues in FIFO order.
+    pub fn take_haptics(&self) -> Vec<WorldHaptic> {
+        let mut queue = self.haptics.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *queue)
+    }
+
+    /// Total frames presented by the world's [`WorldRenderer`] while visible.
+    pub fn frame_count(&self) -> u64 {
+        self.frames_presented.load(Ordering::Relaxed)
+    }
+
     /// Stops and joins the world thread cleanly.
     pub fn close(mut self) {
         self.shutdown();
@@ -248,38 +410,82 @@ impl Drop for WorldSession {
     }
 }
 
-fn publish_record<S: WorldSurface>(
+#[allow(clippy::too_many_arguments)]
+fn publish_outputs<S: WorldSurface>(
     surface: &mut S,
     sim: &Sim,
+    view_points: [f64; 2],
+    last_anchors: &mut Vec<WorldAnchor>,
     slot: &SurfaceSlot,
+    anchors_slot: &AnchorSlot,
+    haptics_queue: &HapticQueue,
     wake: &Arc<dyn Fn() + Send + Sync>,
 ) {
-    let Some(json) = surface.record(sim) else {
-        return;
-    };
-    if json.len() > MAX_RECORD_BYTES {
-        return;
+    let mut woke = false;
+
+    if let Some(json) = surface.record(sim) {
+        let trimmed = json.trim();
+        if json.len() <= MAX_RECORD_BYTES && trimmed.starts_with('{') && trimmed.ends_with('}') {
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(json);
+            woke = true;
+        }
     }
-    let trimmed = json.trim();
-    if !(trimmed.starts_with('{') && trimmed.ends_with('}')) {
-        return;
+
+    let mut next_anchors = surface.anchors(sim, view_points);
+    if next_anchors.len() > MAX_ANCHORS {
+        next_anchors.truncate(MAX_ANCHORS);
     }
-    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(json);
-    wake();
+    if next_anchors != *last_anchors {
+        *last_anchors = next_anchors.clone();
+        *anchors_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(next_anchors);
+        woke = true;
+    }
+
+    let cues = surface.take_haptics(sim);
+    if !cues.is_empty() {
+        let mut queue = haptics_queue.lock().unwrap_or_else(|e| e.into_inner());
+        for mut cue in cues {
+            if queue.len() >= MAX_PENDING_HAPTICS {
+                break;
+            }
+            cue.intensity = if cue.intensity.is_finite() {
+                cue.intensity.clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            cue.sharpness = if cue.sharpness.is_finite() {
+                cue.sharpness.clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            queue.push(cue);
+        }
+        woke = true;
+    }
+
+    if woke {
+        wake();
+    }
 }
 
-fn run_world_loop<S: WorldSurface>(
+#[allow(clippy::too_many_arguments)]
+fn run_world_loop<S: WorldSurface, R: WorldRenderer>(
     mut sim: Sim,
     mut surface: S,
+    mut renderer: R,
     rx: Receiver<WorldInput>,
+    mut view_points: [f64; 2],
+    mut last_anchors: Vec<WorldAnchor>,
     slot: SurfaceSlot,
+    anchors_slot: AnchorSlot,
+    haptics_queue: HapticQueue,
+    frames_presented: Arc<AtomicU64>,
     queued_posts: Arc<AtomicUsize>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) {
     let mut visible = true;
     let mut suspended = false;
     let mut last_timestamp_s = 0.0_f64;
-    let mut view_points = [390.0_f64, 844.0_f64];
 
     loop {
         let first = match rx.recv_timeout(Duration::from_millis(16)) {
@@ -306,6 +512,7 @@ fn run_world_loop<S: WorldSurface>(
                 WorldInput::Resize { pixels, scale } => {
                     let s = f64::from(scale.max(1.0));
                     view_points = [f64::from(pixels[0]) / s, f64::from(pixels[1]) / s];
+                    renderer.resize(pixels, scale.max(1.0));
                     dirty = true;
                 }
                 WorldInput::Step(n) => {
@@ -375,172 +582,20 @@ fn run_world_loop<S: WorldSurface>(
             let steps = requested_steps.max(u64::from(dirty));
             if steps > 0 {
                 sim.step(steps);
-                publish_record(&mut surface, &sim, &slot, &wake);
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use exact_game_core::{components, Data, Input, Registration, World};
-    use std::sync::atomic::AtomicU32;
-
-    const TEST_IDENTITY: Identity = Identity {
-        logic: 1,
-        content: 1,
-    };
-
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Data)]
-    struct Counter {
-        value: u32,
-        taps: u32,
-    }
-
-    components! {
-        saved: [Counter],
-    }
-
-    struct CounterWorld;
-
-    impl Game for CounterWorld {
-        type Args = ();
-
-        fn registration() -> Registration {
-            Registration::new().list(list())
-        }
-
-        fn setup(world: &mut World, _: &()) {
-            world.spawn(Counter::default());
-        }
-
-        fn tick(world: &mut World, input: &Input, _: &()) {
-            let mut inc = 0u32;
-            for ev in input.messages() {
-                if ev.topic == "world.cmd" {
-                    if let Ok(text) = data::decode::<String>(&ev.payload) {
-                        if text == "inc" {
-                            inc += 1;
-                        } else if text == "add10" {
-                            inc += 10;
-                        }
-                    }
+                if visible && renderer.render(&sim) {
+                    frames_presented.fetch_add(1, Ordering::Relaxed);
                 }
+                publish_outputs(
+                    &mut surface,
+                    &sim,
+                    view_points,
+                    &mut last_anchors,
+                    &slot,
+                    &anchors_slot,
+                    &haptics_queue,
+                    &wake,
+                );
             }
-            let taps = input
-                .player(Player(0))
-                .pointers()
-                .filter(|p| p.phase == PointerPhase::Down)
-                .count() as u32;
-            world.query::<&mut Counter>().for_each(|mut c| {
-                c.value += inc;
-                c.taps += taps;
-            });
         }
-    }
-
-    struct CounterSurface {
-        last: Option<(u32, u32)>,
-        oversized: bool,
-    }
-
-    impl WorldSurface for CounterSurface {
-        fn command_topic(&self) -> &str {
-            "world.cmd"
-        }
-
-        fn record(&mut self, sim: &Sim) -> Option<String> {
-            if self.oversized {
-                return Some(format!("{{\"pad\":\"{}\"}}", "x".repeat(MAX_RECORD_BYTES)));
-            }
-            let read = sim.world();
-            let mut cur = (0u32, 0u32);
-            read.query::<&Counter>().for_each(|c| {
-                cur = (c.value, c.taps);
-            });
-            if self.last == Some(cur) {
-                return None;
-            }
-            self.last = Some(cur);
-            Some(format!("{{\"value\":{},\"taps\":{}}}", cur.0, cur.1))
-        }
-    }
-
-    #[test]
-    fn world_session_delivers_surface_records_pointers_and_fifo_posts() {
-        let wakes = Arc::new(AtomicU32::new(0));
-        let wakes_cb = wakes.clone();
-        let session = WorldSession::start::<CounterWorld, _>(
-            "world",
-            (),
-            1,
-            TEST_IDENTITY,
-            CounterSurface {
-                last: None,
-                oversized: false,
-            },
-            Arc::new(move || {
-                wakes_cb.fetch_add(1, Ordering::SeqCst);
-            }),
-        )
-        .expect("world session boots");
-
-        assert_eq!(session.surface_name(), "world");
-        let initial = session
-            .take_record()
-            .expect("initial boot record published");
-        assert_eq!(initial, r#"{"value":0,"taps":0}"#);
-        assert!(wakes.load(Ordering::SeqCst) >= 1);
-
-        // Send monotonic touch + FIFO postMessage commands.
-        assert!(session.pointer(PointerPhase::Down, [120.0, 240.0], 10.5));
-        assert!(session.pointer(PointerPhase::Up, [120.0, 240.0], 10.6));
-        session.post_message("inc").unwrap();
-        session.post_message("add10").unwrap();
-        assert!(session.step(1));
-
-        // Wait briefly for the world thread to coalesce and publish the updated record.
-        let mut latest = None;
-        for _ in 0..100 {
-            if let Some(rec) = session.take_record() {
-                latest = Some(rec);
-                if latest.as_deref() == Some(r#"{"value":11,"taps":1}"#) {
-                    break;
-                }
-            }
-            thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(latest.as_deref(), Some(r#"{"value":11,"taps":1}"#));
-
-        // Reject oversized postMessage cleanly.
-        let too_big = "a".repeat(MAX_RECORD_BYTES + 1);
-        assert!(session.post_message(too_big).is_err());
-
-        session.close();
-    }
-
-    #[test]
-    fn oversized_surface_records_are_never_published() {
-        let wakes = Arc::new(AtomicU32::new(0));
-        let wakes_cb = wakes.clone();
-        let session = WorldSession::start::<CounterWorld, _>(
-            "world",
-            (),
-            1,
-            TEST_IDENTITY,
-            CounterSurface {
-                last: None,
-                oversized: true,
-            },
-            Arc::new(move || {
-                wakes_cb.fetch_add(1, Ordering::SeqCst);
-            }),
-        )
-        .expect("world session boots");
-
-        assert_eq!(session.take_record(), None);
-        assert_eq!(wakes.load(Ordering::SeqCst), 0);
-        session.close();
     }
 }

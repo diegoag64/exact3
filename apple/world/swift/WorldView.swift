@@ -9,7 +9,7 @@ private final class WorldWake {
   init(_ view: WorldView) {
     source.setEventHandler { [weak view] in
       MainActor.assumeIsolated {
-        view?.drainSurfaceRecord()
+        view?.drainWorldOutputs()
       }
     }
     source.resume()
@@ -18,6 +18,15 @@ private final class WorldWake {
   deinit {
     source.cancel()
   }
+}
+
+/// Projected 3D world-space anchor in logical UIKit view points.
+struct WorldAnchor: Equatable {
+  let id: UInt32
+  let screenX: Float
+  let screenY: Float
+  let depth: Float
+  let visible: Bool
 }
 
 /// UIKit canvas host backed directly by a `CAMetalLayer` for mounted 3D game
@@ -33,9 +42,28 @@ final class WorldView: UIView {
 
   var surfaceName: String = "world"
   var onRecord: ((String) -> Void)?
+  var onAnchors: (([WorldAnchor]) -> Void)?
+
+  var presentedFrameCount: UInt64 {
+    guard let handle else { return 0 }
+    return exact_world_frame_count(handle)
+  }
 
   private var handle: OpaquePointer?
   private var recordBuffer = [UInt8](repeating: 0, count: 65_536)
+  private var anchorBuffer = [ExactWorldAnchor](
+    repeating: ExactWorldAnchor(id: 0, screen_x: 0, screen_y: 0, depth: 0, visible: false),
+    count: 128
+  )
+  private var hapticBuffer = [ExactWorldHaptic](
+    repeating: ExactWorldHaptic(kind: 0, intensity: 0, sharpness: 0),
+    count: 32
+  )
+  private let lightImpact = UIImpactFeedbackGenerator(style: .light)
+  private let mediumImpact = UIImpactFeedbackGenerator(style: .medium)
+  private let heavyImpact = UIImpactFeedbackGenerator(style: .heavy)
+  private let selectionFeedback = UISelectionFeedbackGenerator()
+  private let notificationFeedback = UINotificationFeedbackGenerator()
   private var lastDrawableSize: CGSize = .zero
   private var lastScale: CGFloat = 0
 
@@ -88,7 +116,7 @@ final class WorldView: UIView {
     }
     if let mounted {
       handle = mounted
-      drainSurfaceRecord()
+      drainWorldOutputs()
     }
   }
 
@@ -102,6 +130,12 @@ final class WorldView: UIView {
     }
   }
 
+  func drainWorldOutputs() {
+    drainSurfaceRecord()
+    drainAnchors()
+    drainHaptics()
+  }
+
   func drainSurfaceRecord() {
     guard let handle else { return }
     let count = recordBuffer.withUnsafeMutableBufferPointer { buf in
@@ -109,6 +143,51 @@ final class WorldView: UIView {
     }
     if count > 0, let json = String(bytes: recordBuffer.prefix(count), encoding: .utf8) {
       onRecord?(json)
+    }
+  }
+
+  func drainAnchors() {
+    guard let handle else { return }
+    let count = anchorBuffer.withUnsafeMutableBufferPointer { buf in
+      exact_world_take_anchors(handle, buf.baseAddress, buf.count)
+    }
+    guard count > 0 else { return }
+    let anchors = anchorBuffer.prefix(count).map { raw in
+      WorldAnchor(
+        id: raw.id,
+        screenX: raw.screen_x,
+        screenY: raw.screen_y,
+        depth: raw.depth,
+        visible: raw.visible
+      )
+    }
+    onAnchors?(anchors)
+  }
+
+  func drainHaptics() {
+    guard let handle else { return }
+    let count = hapticBuffer.withUnsafeMutableBufferPointer { buf in
+      exact_world_take_haptics(handle, buf.baseAddress, buf.count)
+    }
+    guard count > 0 else { return }
+    for cue in hapticBuffer.prefix(count) {
+      let intensity = CGFloat(min(max(cue.intensity, 0), 1))
+      switch cue.kind {
+      case 0:
+        lightImpact.impactOccurred(intensity: intensity)
+      case 1:
+        mediumImpact.impactOccurred(intensity: intensity)
+      case 2:
+        heavyImpact.impactOccurred(intensity: intensity)
+      case 3:
+        selectionFeedback.selectionChanged()
+      case 4:
+        notificationFeedback.notificationOccurred(.success)
+      case 5:
+        notificationFeedback.notificationOccurred(.warning)
+      default:
+        notificationFeedback.notificationOccurred(.error)
+      }
     }
   }
 
