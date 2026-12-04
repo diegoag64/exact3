@@ -14,6 +14,8 @@ The interface is asynchronous and does not implement `Engine`:
   A full queue returns `QueueFull` without enqueuing or allocating a sequence;
   retry after the worker releases capacity. Calls after termination return `Ended`:
   construct a new worker. Zero capacity is an error with its fix.
+  `post_reserving_slot(Event)` counts the active call and reserves one slot for
+  settlement. Completed calls release capacity while their verdicts await drain.
 - `Notification::Verdict { sequence, verdict }` reports the engine's result;
   for `post`, this is its executed turn's result, or its admission refusal.
   `Notification::Opened { sequence, result: Result<String, Refusal> }` reports
@@ -42,8 +44,10 @@ The published URL is the engine's projection, never a host navigation model.
 
 A wake is a `Send + Sync + 'static` callback that schedules a host turn and returns
 promptly, without waiting for that turn. At most one wake is outstanding between
-atomic drains, no matter how many publications accumulate. No availability means
-no wake. Rearming and publication share the same short lock, so neither can clear
+atomic drains, no matter how many publications accumulate. Revisions, work,
+cancellations, navigation results, terminal reports and actionable verdicts wake.
+`Delayed` wakes for retry. `Accepted`, `Queued`, `Idle` and `Dropped` stay quiet on
+their own. Rearming and publication share the same short lock, so neither can clear
 the other's wake. The callback runs outside the lock; a drain can precede its invocation.
 
 Queued calls coalesce in the engine before the worker takes a revision at an empty

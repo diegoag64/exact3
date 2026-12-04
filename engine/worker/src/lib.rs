@@ -302,6 +302,7 @@ where
         &self,
         mut call: Call<E::Capability>,
         synchronous: bool,
+        reserve: bool,
     ) -> Result<Sequence, Verdict> {
         let mut s = self.mailbox.shared.state.lock().unwrap();
         while synchronous && s.queue.len() >= s.capacity && !s.stopping {
@@ -310,7 +311,8 @@ where
         if s.stopping {
             return Err(Verdict::Ended);
         }
-        let full = s.queue.len() >= s.capacity;
+        let reserved = usize::from(reserve) + usize::from(reserve && s.active.is_some());
+        let full = s.queue.len() + reserved >= s.capacity;
         #[cfg(test)]
         let full = full && s.seed != tests::Seed::Unbounded;
         if !synchronous && full {
@@ -343,33 +345,37 @@ where
     /// Nonblocking admission. `QueueFull` enqueues nothing; retry after a host drain.
     /// The notification carries the eventual turn verdict, rather than `Queued`.
     pub fn post(&self, event: Event) -> Result<Sequence, Verdict> {
-        self.enqueue(Call::Post(event, None), false)
+        self.enqueue(Call::Post(event, None), false, false)
+    }
+    /// Admit input while reserving one queue slot for settlement, counting active work too.
+    pub fn post_reserving_slot(&self, event: Event) -> Result<Sequence, Verdict> {
+        self.enqueue(Call::Post(event, None), false, true)
     }
     pub fn deliver(&self, capability: E::Capability, reply: Reply) -> Result<Sequence, Verdict> {
-        self.enqueue(Call::Deliver(capability, reply), false)
+        self.enqueue(Call::Deliver(capability, reply), false, false)
     }
     pub fn resize(&self, viewport: Viewport) -> Result<Sequence, Verdict> {
-        self.enqueue(Call::Resize(viewport), false)
+        self.enqueue(Call::Resize(viewport), false, false)
     }
     pub fn acknowledge(&self, a: Acknowledgement) -> Result<Sequence, Verdict> {
-        self.enqueue(Call::Acknowledge(a), false)
+        self.enqueue(Call::Acknowledge(a), false, false)
     }
     pub fn refuse(&self, a: Acknowledgement) -> Result<Sequence, Verdict> {
-        self.enqueue(Call::Refuse(a), false)
+        self.enqueue(Call::Refuse(a), false, false)
     }
     pub fn open(&self, url: impl Into<String>) -> Result<Sequence, Verdict> {
-        self.enqueue(Call::Open(url.into()), false)
+        self.enqueue(Call::Open(url.into()), false, false)
     }
     /// Waits behind all earlier calls. Presenters must not call this on a thread that must stay live.
     pub fn sync(&self, question: Question) -> Result<Answered, Verdict> {
         let (tx, rx) = mpsc::channel();
-        self.enqueue(Call::Sync(question, tx), true)?;
+        self.enqueue(Call::Sync(question, tx), true, false)?;
         rx.recv().unwrap_or(Err(Verdict::Ended))
     }
     /// Waits behind all earlier calls. Presenters must not call this on a thread that must stay live.
     pub fn turns(&self, from: u64) -> Result<Vec<Turn>, Verdict> {
         let (tx, rx) = mpsc::channel();
-        self.enqueue(Call::Turns(from, tx), true)?;
+        self.enqueue(Call::Turns(from, tx), true, false)?;
         rx.recv().map_err(|_| Verdict::Ended)
     }
 }
@@ -405,11 +411,21 @@ fn publish<E: Engine>(
     let work = e.take_work();
     let cancelled = e.take_cancelled();
     let url = e.url();
-    let available = !matches!(revision, Ok(None))
-        || !work.is_empty()
-        || !cancelled.is_empty()
-        || notification.is_some();
+    let actionable = match notification.as_ref() {
+        Some(Notification::Verdict { verdict, .. }) => !matches!(
+            verdict,
+            Verdict::Accepted | Verdict::Queued | Verdict::Idle | Verdict::Dropped
+        ),
+        Some(Notification::Opened { .. } | Notification::Stopped { .. }) => true,
+        None => false,
+    };
     let mut s = shared.state.lock().unwrap();
+    #[cfg(test)]
+    let actionable = actionable && !tests::quiet_delay(s.seed, notification.as_ref());
+    let available =
+        !matches!(revision, Ok(None)) || !work.is_empty() || !cancelled.is_empty() || actionable;
+    #[cfg(test)]
+    let available = available || tests::wake_on_acceptance(s.seed, notification.as_ref());
     s.active = None;
     s.url = Some(url);
     if !matches!(revision, Ok(None)) {

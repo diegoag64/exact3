@@ -547,3 +547,10 @@ check = "cargo test -p exact-hermes-thin"
 seeded = "cargo test -p exact-hermes-thin seeded_"
 interface = "tools/hermes-thin/build.sh"
 ceiling = 400
+
+[[piece]]
+path = "android"
+check = "cargo test -p exact-android-session"
+seeded = "cargo test -p exact-android-session seeded_"
+interface = "android/session/src/lib.rs"
+ceiling = 900

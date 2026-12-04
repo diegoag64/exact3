@@ -12,6 +12,10 @@ array = "copy"
 key = "path"
 
 [[owner]]
+path = "android/session"
+owner = "android"
+
+[[owner]]
 path = "num"
 owner = "kernel"
 

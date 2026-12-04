@@ -1,0 +1,3 @@
+component StaticText
+  view
+    text "Ready"

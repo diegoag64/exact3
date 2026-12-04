@@ -8,9 +8,31 @@ pub(super) enum Seed {
     None,
     Wait,
     PerItem,
+    AcceptedWake,
+    QuietDelay,
     LostWake,
     Reorder,
     Unbounded,
+}
+pub(super) fn wake_on_acceptance(seed: Seed, n: Option<&Notification>) -> bool {
+    seed == Seed::AcceptedWake
+        && matches!(
+            n,
+            Some(Notification::Verdict {
+                verdict: Verdict::Accepted,
+                ..
+            })
+        )
+}
+pub(super) fn quiet_delay(seed: Seed, n: Option<&Notification>) -> bool {
+    seed == Seed::QuietDelay
+        && matches!(
+            n,
+            Some(Notification::Verdict {
+                verdict: Verdict::Delayed,
+                ..
+            })
+        )
 }
 pub(super) fn after_drain<C>(s: &mut State<C>) {
     // A stale drain races a queued publication and leaves its wake marked as sent.
@@ -32,6 +54,7 @@ struct Probe {
     entered: mpsc::Sender<()>,
     release: Receiver<()>,
     slow: bool,
+    retry_due: bool,
     queued: Option<Event>,
     revision: Option<Revision>,
     // An engine need not be Send.
@@ -61,6 +84,11 @@ impl Engine for Probe {
             self.entered.send(()).unwrap();
             self.release.recv().unwrap();
             std::thread::sleep(Duration::from_millis(300));
+        }
+        if let Event::Clock { by_ms: Some(0.) } = e {
+            if std::mem::take(&mut self.retry_due) {
+                return Verdict::Delayed;
+            }
         }
         self.record(format!("{e:?}"))
     }
@@ -120,6 +148,7 @@ fn harness(capacity: usize, slow: bool, seed: Seed) -> Harness {
             entered: enter,
             release: released,
             slow,
+            retry_due: true,
             queued: None,
             revision: Some(Revision {
                 utf8: b"previous".to_vec(),
@@ -395,7 +424,7 @@ fn coalesced(seed: Seed) -> bool {
     let h = harness(128, false, seed);
     assert!(h.wakes.try_recv().is_err());
     for _ in 0..40 {
-        h.worker.post(Event::Back).unwrap();
+        h.worker.open("/").unwrap();
     }
     barrier(&h.worker);
     let count = h.wakes.try_iter().count();
@@ -411,11 +440,58 @@ fn exactly_one_wake_between_drains_and_none_for_idle() {
 fn seeded_a_wake_per_item() {
     assert!(!coalesced(Seed::PerItem));
 }
+
+fn accepted_acknowledgements_are_quiet(seed: Seed) {
+    for calls in [1, 8] {
+        let h = harness(16, false, seed);
+        let start = Instant::now();
+        let sequences: Vec<_> = (0..calls)
+            .map(|n| h.worker.acknowledge(ack(n)).unwrap())
+            .collect();
+        assert_eq!(
+            h.worker.sync(Question::Sources),
+            Ok(Answered::Texts(vec![]))
+        );
+        barrier(&h.worker);
+        assert!(
+            h.wakes.try_recv().is_err(),
+            "an accepted acknowledgement woke the host"
+        );
+        let opened = h.worker.open("/").unwrap();
+        h.wakes.recv_timeout(Duration::from_secs(2)).unwrap();
+        let published = h.worker.drain();
+        assert!(published.revision.unwrap().is_none());
+        assert_eq!(published.notifications.len(), sequences.len() + 1);
+        for (n, sequence) in published.notifications.iter().zip(sequences) {
+            assert!(
+                matches!(n, Notification::Verdict { sequence: got, verdict: Verdict::Accepted } if *got == sequence)
+            );
+        }
+        assert!(
+            matches!(published.notifications.last(), Some(Notification::Opened { sequence, .. }) if *sequence == opened)
+        );
+        println!(
+            "{calls} accepted acknowledgements, 0 wakes before open: {:?}",
+            start.elapsed()
+        );
+    }
+}
+
+#[test]
+fn accepted_acknowledgements_do_not_wake_or_latch_the_mailbox() {
+    accepted_acknowledgements_are_quiet(Seed::None);
+}
+
+#[test]
+#[should_panic(expected = "an accepted acknowledgement woke the host")]
+fn seeded_an_accepted_acknowledgement_wakes() {
+    accepted_acknowledgements_are_quiet(Seed::AcceptedWake);
+}
 fn stress(seed: Seed) -> bool {
     let h = harness(8, false, seed);
     for _ in 0..2000 {
         h.worker.drain();
-        h.worker.post(Event::Back).unwrap();
+        h.worker.open("/").unwrap();
         let raced = h.worker.drain().notifications.len();
         if h.wakes.recv_timeout(Duration::from_millis(100)).is_err() {
             return false;
@@ -455,6 +531,7 @@ fn drain_race(seed: Seed) -> bool {
                 entered,
                 release,
                 slow: false,
+                retry_due: true,
                 queued: None,
                 revision: None,
                 _local: std::rc::Rc::new(()),
@@ -543,3 +620,43 @@ fn a_constructor_panic_reports_all_unrun_sequences_and_closes_admission() {
 
 #[path = "tests/reader.rs"]
 mod reader;
+
+fn retry_due_clock(seed: Seed) {
+    // The core engine reports Delayed when action.retry leaves a continuation due.
+    let h = harness(8, false, seed);
+    let clock = || Event::Clock { by_ms: Some(0.) };
+    let delayed = h.worker.post(clock()).unwrap();
+    barrier(&h.worker);
+    assert_eq!(
+        h.wakes.try_recv(),
+        Ok(()),
+        "a delayed clock did not wake for retry"
+    );
+    let batch = h.worker.drain();
+    assert!(batch.revision.unwrap().is_none());
+    assert!(batch.work.is_empty() && batch.cancelled.is_empty());
+    assert!(
+        matches!(&batch.notifications[..], [Notification::Verdict { sequence, verdict: Verdict::Delayed }]
+        if *sequence == delayed)
+    );
+
+    let retried = h.worker.post(clock()).unwrap();
+    barrier(&h.worker);
+    assert_eq!(h.wakes.try_recv(), Err(mpsc::TryRecvError::Empty));
+    let batch = h.worker.drain();
+    assert!(
+        matches!(&batch.notifications[..], [Notification::Verdict { sequence, verdict: Verdict::Accepted }]
+        if *sequence == retried)
+    );
+}
+
+#[test]
+fn a_delayed_clock_wakes_for_retry() {
+    retry_due_clock(Seed::None);
+}
+
+#[test]
+#[should_panic(expected = "a delayed clock did not wake for retry")]
+fn seeded_a_delayed_clock_stays_quiet() {
+    retry_due_clock(Seed::QuietDelay);
+}

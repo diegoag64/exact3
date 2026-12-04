@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 
 struct Presenter {
     worker: Worker<Interim>,
-    wake: Receiver<()>,
     held: Published<Capability>,
     posts: VecDeque<Sequence>,
 }
@@ -20,17 +19,21 @@ impl Presenter {
         self.held.notifications.extend(p.notifications);
     }
     fn wait(&mut self, sequence: Sequence) -> Notification {
-        loop {
-            self.collect();
-            if let Some(i) = self.held.notifications.iter().position(|n| match n {
+        self.worker
+            .turns(u64::MAX)
+            .expect("settle the test adapter's calls");
+        self.collect();
+        let i = self
+            .held
+            .notifications
+            .iter()
+            .position(|n| match n {
                 Notification::Verdict { sequence: s, .. }
                 | Notification::Opened { sequence: s, .. } => *s == sequence,
                 Notification::Stopped { .. } => panic!("worker stopped"),
-            }) {
-                return self.held.notifications.remove(i);
-            }
-            self.wake.recv_timeout(Duration::from_secs(5)).unwrap();
-        }
+            })
+            .expect("completed call's notification");
+        self.held.notifications.remove(i)
     }
     fn verdict(&mut self, sequence: Sequence) -> Verdict {
         match self.wait(sequence) {
@@ -201,19 +204,15 @@ fn all_46_notes_steps_equal_direct_applied_scenes_flags_texts_urls_and_turns() {
         presentations: vec![],
     };
     let path = worker_path.clone();
-    let (tx, wake) = channel();
     let worker = Worker::start(
         64,
         move || Interim::new(&path.join("app.contract"), 1).unwrap(),
-        move || {
-            let _ = tx.send(());
-        },
+        || {},
     )
     .unwrap();
     let mut worker = Recorded {
         engine: Presenter {
             worker,
-            wake,
             held: Published::default(),
             posts: VecDeque::new(),
         },

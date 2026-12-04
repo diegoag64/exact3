@@ -222,11 +222,17 @@ component App
     let started = Instant::now();
     time.store(1, Ordering::Relaxed);
     pause.store(true, Ordering::Relaxed);
-    let resize = worker.resize(DEFAULT_VIEWPORT).unwrap();
+    // Drain the due work before a refusing resize publishes an actionable verdict.
+    let resize = worker
+        .resize(Viewport {
+            width: 0.,
+            ..DEFAULT_VIEWPORT
+        })
+        .unwrap();
     after_wake.recv_timeout(Duration::from_secs(5)).unwrap();
     let after_first = worker.drain();
     assert!(
-        matches!(after_first.notifications.as_slice(), [Notification::Verdict { sequence, verdict: Verdict::Accepted }] if *sequence == resize),
+        matches!(after_first.notifications.as_slice(), [Notification::Verdict { sequence, verdict: Verdict::AppRefused }] if *sequence == resize),
         "{:?}",
         after_first.notifications
     );
