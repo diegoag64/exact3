@@ -429,3 +429,42 @@ fn c_abi_mount_pointer_post_take_anchors_haptics_and_close_lifecycle() {
     unsafe { exact_world_close(handle) };
     assert_eq!(counters.releases.load(Ordering::SeqCst), 1);
 }
+
+#[cfg(target_vendor = "apple")]
+#[test]
+fn metal_host_renderer_presents_real_frames_resizes_and_detaches_cleanly() {
+    let wakes = Arc::new(AtomicU32::new(0));
+    let wakes_cb = wakes.clone();
+    let session = WorldSession::start_with_renderer_factory::<CounterWorld, _, _, _>(
+        "metal-world",
+        (),
+        1,
+        TEST_IDENTITY,
+        CounterSurface {
+            last: None,
+            oversized: false,
+        },
+        || exact_apple_world::metal::MetalHostRenderer::attach_standalone([64, 64]),
+        Arc::new(move || {
+            wakes_cb.fetch_add(1, Ordering::SeqCst);
+        }),
+    )
+    .expect("MetalHostRenderer boots on dedicated world frame thread");
+
+    assert!(session.frame_count() >= 1);
+    assert!(session.resize([128, 96], 2.0));
+    assert!(session.step(2));
+    for _ in 0..100 {
+        if session.frame_count() >= 2 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        session.frame_count() >= 2,
+        "expected MetalHostRenderer to present after resize + step"
+    );
+
+    assert!(session.set_visible(false));
+    session.close();
+}

@@ -124,9 +124,9 @@ component PlantLifeHud
   view
     canvas surface=world() width="100%" height="100%" position="relative" testId="world-canvas"
       // Top floating status bar + camera / look controls
-      row position="absolute" top=12 left=14 right=14 justify-content="space-between" align-items="center" gap=10 pointer-events="none"
+      row position="absolute" top=12 left=12 right=12 justify-content="space-between" align-items="center" gap=8 flex-wrap="wrap" pointer-events="none"
         // Left status capsule
-        row background-color="#0f1a14de" border="1px solid #68a66c55" border-radius=12 padding-top=8 padding-bottom=8 padding-left=14 padding-right=14 gap=12 align-items="center" pointer-events="auto" testId="status-bar"
+        row background-color="#0f1a14de" border="1px solid #68a66c55" border-radius=12 padding-top=8 padding-bottom=8 padding-left=12 padding-right=12 gap=10 align-items="center" flex-wrap="wrap" max-width="100%" pointer-events="auto" testId="status-bar"
           row gap=5 align-items="center"
             image "symbol:sf/dollarsign.circle.fill" width=14 height=14 color="#f5cb5c" aria-hidden=true testId="icon-coins"
             text `${hud.coins}c` font-size=15 font-weight=700 color="#f5cb5c" font-variant-numeric="tabular-nums" testId="coins"
@@ -147,12 +147,12 @@ component PlantLifeHud
           text `${hud.timeLabel} · ${hud.sky}` font-size=13 font-weight=500 color="#cbdcd2" font-variant-numeric="tabular-nums"
 
         // Right camera & visual look capsule
-        row background-color="#0f1a14de" border="1px solid #68a66c55" border-radius=12 padding-top=6 padding-bottom=6 padding-left=10 padding-right=10 gap=6 align-items="center" pointer-events="auto"
-          button press=say("look next") background-color="#1d3326" border="1px solid #68a66c66" border-radius=8 padding-top=5 padding-bottom=5 padding-left=10 padding-right=10 testId="btn-look"
+        row background-color="#0f1a14de" border="1px solid #68a66c55" border-radius=12 padding-top=6 padding-bottom=6 padding-left=8 padding-right=8 gap=6 align-items="center" flex-wrap="wrap" max-width="100%" pointer-events="auto"
+          button press=say("look next") min-width=44 min-height=44 background-color="#1d3326" border="1px solid #68a66c66" border-radius=8 padding-top=10 padding-bottom=10 padding-left=10 padding-right=10 testId="btn-look"
             text `Look: ${hud.lookName}` font-size=12 font-weight=600 color="#d7f3df"
-          button press=say("overview") background-color=(hud.overview ? "#2e7d52" : "#1a2b22") border="1px solid #68a66c55" border-radius=8 padding-top=5 padding-bottom=5 padding-left=10 padding-right=10 testId="btn-overview"
+          button press=say("overview") min-width=44 min-height=44 background-color=(hud.overview ? "#2e7d52" : "#1a2b22") border="1px solid #68a66c55" border-radius=8 padding-top=10 padding-bottom=10 padding-left=10 padding-right=10 testId="btn-overview"
             text "Overview" font-size=12 font-weight=600 color="#eef7f0"
-          button press=say("closeup") background-color=(hud.closeup ? "#2e7d52" : "#1a2b22") border="1px solid #68a66c55" border-radius=8 padding-top=5 padding-bottom=5 padding-left=10 padding-right=10 testId="btn-closeup"
+          button press=say("closeup") min-width=44 min-height=44 background-color=(hud.closeup ? "#2e7d52" : "#1a2b22") border="1px solid #68a66c55" border-radius=8 padding-top=10 padding-bottom=10 padding-left=10 padding-right=10 testId="btn-closeup"
             text "Close-up" font-size=12 font-weight=600 color="#eef7f0"
 
       // Live action feedback toast
@@ -286,40 +286,40 @@ component PlantLifeHud
                 text "Classic" font-size=11 font-weight=600 color="#eef7f0"
 
       // Bottom floating prompt + quick actions + panel tabs
-      row position="absolute" bottom=14 left=14 right=14 justify-content="space-between" align-items="flex-end" gap=12 pointer-events="none"
+      row position="absolute" bottom=12 left=12 right=12 justify-content="space-between" align-items="flex-end" gap=8 flex-wrap="wrap" pointer-events="none"
         // Left underfoot prompt & care controls
-        column background-color="#0f1a14de" border="1px solid #f5cb5c66" border-radius=13 padding-top=9 padding-bottom=9 padding-left=14 padding-right=14 gap=7 pointer-events="auto" testId="action-bar"
+        column background-color="#0f1a14de" border="1px solid #f5cb5c66" border-radius=13 padding-top=9 padding-bottom=9 padding-left=12 padding-right=12 gap=7 max-width="100%" pointer-events="auto" testId="action-bar"
           column gap=2
             text hud.prompt font-size=14 font-weight=700 color="#f7faf8" testId="prompt"
             text hud.hint font-size=12 color="#a4c2af"
-          row gap=6 align-items="center"
-            button press=say("act") background-color=(hud.canAct ? "#2e7d52" : "#1d3025") border="1px solid #68a66c66" border-radius=8 padding-top=5 padding-bottom=5 padding-left=11 padding-right=11 testId="btn-act"
+          row gap=6 align-items="center" flex-wrap="wrap"
+            button press=say("act") min-width=44 min-height=44 background-color=(hud.canAct ? "#2e7d52" : "#1d3025") border="1px solid #68a66c66" border-radius=8 padding-top=10 padding-bottom=10 padding-left=11 padding-right=11 testId="btn-act"
               text "Act (E)" font-size=12 font-weight=700 color="#ffffff"
-            button press=say("water") background-color=(hud.waterReady ? "#2563eb" : "#1d2c36") border="1px solid #7cc4fa55" border-radius=8 padding-top=5 padding-bottom=5 padding-left=10 padding-right=10 testId="btn-water"
+            button press=say("water") min-width=44 min-height=44 background-color=(hud.waterReady ? "#2563eb" : "#1d2c36") border="1px solid #7cc4fa55" border-radius=8 padding-top=10 padding-bottom=10 padding-left=10 padding-right=10 testId="btn-water"
               text "Water (R)" font-size=12 font-weight=600 color="#e6f2ff"
             if hud.refillReady
-              button press=say("refill") background-color="#1d6fa5" border="1px solid #7cc4fa88" border-radius=8 padding-top=5 padding-bottom=5 padding-left=10 padding-right=10 testId="btn-refill"
+              button press=say("refill") min-width=44 min-height=44 background-color="#1d6fa5" border="1px solid #7cc4fa88" border-radius=8 padding-top=10 padding-bottom=10 padding-left=10 padding-right=10 testId="btn-refill"
                 text "Refill" font-size=12 font-weight=700 color="#ffffff"
-            button press=say("feed") background-color=(hud.feedReady ? "#2e7d52" : "#1d3025") border="1px solid #68a66c55" border-radius=8 padding-top=5 padding-bottom=5 padding-left=10 padding-right=10 testId="btn-feed"
+            button press=say("feed") min-width=44 min-height=44 background-color=(hud.feedReady ? "#2e7d52" : "#1d3025") border="1px solid #68a66c55" border-radius=8 padding-top=10 padding-bottom=10 padding-left=10 padding-right=10 testId="btn-feed"
               text "Feed (F)" font-size=12 font-weight=600 color="#e6f4ea"
-            button press=say("harvest_all") background-color=(hud.ripe > 0 ? "#b8860b" : "#1f2e25") border="1px solid #f5cb5c66" border-radius=8 padding-top=5 padding-bottom=5 padding-left=10 padding-right=10 testId="btn-harvest-all"
+            button press=say("harvest_all") min-width=44 min-height=44 background-color=(hud.ripe > 0 ? "#b8860b" : "#1f2e25") border="1px solid #f5cb5c66" border-radius=8 padding-top=10 padding-bottom=10 padding-left=10 padding-right=10 testId="btn-harvest-all"
               text (hud.ripe > 0 ? `Harvest All (${hud.ripe})` : "Harvest All") font-size=12 font-weight=700 color="#fff8e1"
 
         // Right panel toggles
-        row background-color="#0f1a14de" border="1px solid #68a66c55" border-radius=13 padding-top=7 padding-bottom=7 padding-left=10 padding-right=10 gap=6 align-items="center" pointer-events="auto" testId="panel-tabs"
-          button press=togglePanel("shop") background-color=(panel == "shop" ? "#2e7d52" : "#1b2e23") border="1px solid #68a66c55" border-radius=8 padding-top=7 padding-bottom=7 padding-left=11 padding-right=12 testId="tab-shop"
+        row background-color="#0f1a14de" border="1px solid #68a66c55" border-radius=13 padding-top=7 padding-bottom=7 padding-left=8 padding-right=8 gap=6 align-items="center" flex-wrap="wrap" max-width="100%" pointer-events="auto" testId="panel-tabs"
+          button press=togglePanel("shop") min-width=44 min-height=44 background-color=(panel == "shop" ? "#2e7d52" : "#1b2e23") border="1px solid #68a66c55" border-radius=8 padding-top=10 padding-bottom=10 padding-left=11 padding-right=12 testId="tab-shop"
             row gap=5 align-items="center"
               image "symbol:sf/storefront.fill" width=13 height=13 color="#c7f0d2" aria-hidden=true
               text "Shop" font-size=13 font-weight=700 color="#f2fbf4"
-          button press=togglePanel("bag") background-color=(panel == "bag" ? "#2e7d52" : "#1b2e23") border="1px solid #68a66c55" border-radius=8 padding-top=7 padding-bottom=7 padding-left=11 padding-right=12 testId="tab-bag"
+          button press=togglePanel("bag") min-width=44 min-height=44 background-color=(panel == "bag" ? "#2e7d52" : "#1b2e23") border="1px solid #68a66c55" border-radius=8 padding-top=10 padding-bottom=10 padding-left=11 padding-right=12 testId="tab-bag"
             row gap=5 align-items="center"
               image "symbol:bag-fill" width=12 height=13 color="#c7f0d2" aria-hidden=true
               text `Bag (${hud.bag})` font-size=13 font-weight=700 color="#f2fbf4" font-variant-numeric="tabular-nums"
-          button press=togglePanel("market") background-color=(panel == "market" ? "#2e7d52" : (hud.orderReady ? "#8c6d1f" : "#1b2e23")) border="1px solid #f5cb5c66" border-radius=8 padding-top=7 padding-bottom=7 padding-left=11 padding-right=12 testId="tab-market"
+          button press=togglePanel("market") min-width=44 min-height=44 background-color=(panel == "market" ? "#2e7d52" : (hud.orderReady ? "#8c6d1f" : "#1b2e23")) border="1px solid #f5cb5c66" border-radius=8 padding-top=10 padding-bottom=10 padding-left=11 padding-right=12 testId="tab-market"
             row gap=5 align-items="center"
               image "symbol:sf/list.bullet.clipboard.fill" width=12 height=13 color="#f5cb5c" aria-hidden=true
               text "Market" font-size=13 font-weight=700 color="#f2fbf4"
-          button press=togglePanel("garden") background-color=(panel == "garden" ? "#2e7d52" : "#1b2e23") border="1px solid #68a66c55" border-radius=8 padding-top=7 padding-bottom=7 padding-left=11 padding-right=12 testId="tab-garden"
+          button press=togglePanel("garden") min-width=44 min-height=44 background-color=(panel == "garden" ? "#2e7d52" : "#1b2e23") border="1px solid #68a66c55" border-radius=8 padding-top=10 padding-bottom=10 padding-left=11 padding-right=12 testId="tab-garden"
             row gap=5 align-items="center"
               image "symbol:sparkles" width=13 height=13 color="#c7f0d2" aria-hidden=true
               text "Garden" font-size=13 font-weight=700 color="#f2fbf4"

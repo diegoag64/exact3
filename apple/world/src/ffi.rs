@@ -40,7 +40,8 @@ impl Drop for WakeCallback {
 /// Opaque handle returned by [`exact_world_mount`] and freed by [`exact_world_close`].
 pub struct ExactWorldHandle {
     session: WorldSession,
-    _metal_layer: usize,
+    #[cfg(target_vendor = "apple")]
+    host_layer: Option<exact_gpu_metal::HostLayer>,
 }
 
 // Built-in minimal deterministic world used when no external game crate is linked
@@ -195,9 +196,51 @@ pub unsafe extern "C" fn exact_world_mount(
         return std::ptr::null_mut();
     };
     let wake_fn: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake.fire());
-    let Ok(session) = WorldSession::start::<BridgeWorld, _>(
+    let pixels = [width_px.max(1), height_px.max(1)];
+    #[cfg(target_vendor = "apple")]
+    let host_layer = if !metal_layer.is_null() {
+        objc2::MainThreadMarker::new().and_then(|main| {
+            // SAFETY: `WorldView.swift` passes an unretained live `CAMetalLayer` pointer on main.
+            let layer = unsafe { &*(metal_layer as *const objc2_quartz_core::CAMetalLayer) };
+            exact_gpu_metal::HostLayer::new(layer, main).ok()
+        })
+    } else {
+        None
+    };
+
+    #[cfg(target_vendor = "apple")]
+    let started = if let Some(ref layer) = host_layer {
+        let thread_layer = layer.clone();
+        WorldSession::start_with_renderer_factory::<BridgeWorld, _, _, _>(
+            name,
+            pixels,
+            1,
+            BRIDGE_IDENTITY,
+            BridgeSurface {
+                last: None,
+                last_haptic_taps: 0,
+            },
+            move || crate::metal::MetalHostRenderer::attach(&thread_layer, pixels),
+            wake_fn,
+        )
+    } else {
+        WorldSession::start::<BridgeWorld, _>(
+            name,
+            pixels,
+            1,
+            BRIDGE_IDENTITY,
+            BridgeSurface {
+                last: None,
+                last_haptic_taps: 0,
+            },
+            wake_fn,
+        )
+    };
+
+    #[cfg(not(target_vendor = "apple"))]
+    let started = WorldSession::start::<BridgeWorld, _>(
         name,
-        [width_px.max(1), height_px.max(1)],
+        pixels,
         1,
         BRIDGE_IDENTITY,
         BridgeSurface {
@@ -205,13 +248,16 @@ pub unsafe extern "C" fn exact_world_mount(
             last_haptic_taps: 0,
         },
         wake_fn,
-    ) else {
+    );
+
+    let Ok(session) = started else {
         return std::ptr::null_mut();
     };
-    session.resize([width_px.max(1), height_px.max(1)], scale.max(1.0));
+    session.resize(pixels, scale.max(1.0));
     let handle = Box::new(ExactWorldHandle {
         session,
-        _metal_layer: metal_layer as usize,
+        #[cfg(target_vendor = "apple")]
+        host_layer,
     });
     Box::into_raw(handle)
 }
@@ -230,8 +276,14 @@ pub unsafe extern "C" fn exact_world_resize(
     let Some(h) = (unsafe { handle.as_ref() }) else {
         return;
     };
-    h.session
-        .resize([width_px.max(1), height_px.max(1)], scale.max(1.0));
+    let pixels = [width_px.max(1), height_px.max(1)];
+    #[cfg(target_vendor = "apple")]
+    if let Some(ref layer) = h.host_layer {
+        if let Some(main) = objc2::MainThreadMarker::new() {
+            let _ = layer.set_pixel_size(pixels, main);
+        }
+    }
+    h.session.resize(pixels, scale.max(1.0));
 }
 
 /// Forwards a monotonic-timestamp touch/pointer event to the world thread.
@@ -429,4 +481,8 @@ pub unsafe extern "C" fn exact_world_close(handle: *mut ExactWorldHandle) {
     // SAFETY: Ownership transfers back from the host to Rust exactly once.
     let boxed = unsafe { Box::from_raw(handle) };
     boxed.session.close();
+    #[cfg(target_vendor = "apple")]
+    if let Some(layer) = boxed.host_layer {
+        let _ = layer.release();
+    }
 }

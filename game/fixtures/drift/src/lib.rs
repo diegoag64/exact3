@@ -23,7 +23,7 @@ use exact_game_core::{
 };
 use exact_game_mesh::{Mesh, Meshes, Model, ModelId, Part, Vertex};
 use exact_game_render_core::Place;
-use std::collections::HashMap;
+use std::collections::HashMap; // exact:nondet-ok (used solely by Seeded::HashOrder fault test)
 
 /// Where a body is and how fast it moves, in units and units a second.
 #[derive(Clone, Copy, Debug, PartialEq, Data)]
@@ -482,7 +482,7 @@ fn tick<const SEEDS: bool>(w: &mut World, input: &Input, args: &Args) {
         w.tick().0 as f32 * w.dt(),
     );
     // With `SEEDS` false every seeded path folds away, and the map with them.
-    let mut order = (SEEDS && seeded == Seeded::HashOrder).then(HashMap::new);
+    let mut order = (SEEDS && seeded == Seeded::HashOrder).then(HashMap::new); // exact:nondet-ok (intentional Seeded::HashOrder fault test)
     let mut stream = w.tick().0;
     let mut crossed = Vec::new();
     let mut moved = Vec::new();

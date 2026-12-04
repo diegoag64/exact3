@@ -56,6 +56,16 @@ export async function subscribe(win, open, told = message => console.warn(messag
       try { await answer({ id, ...result }); }
       catch (error) { told(`the command answer could not reach the serving build: ${error.message}`); }
     });
+    source.addEventListener('watch', async event => {
+      const { id, query, entity, component } = JSON.parse(event.data);
+      let result;
+      try {
+        if (typeof game.watch === 'function') result = await game.watch({ query, entity, component });
+        else result = { ok: false, message: 'this page exposes no watch hook; add game.watch({ query, entity, component })' };
+      } catch (error) { result = { ok: false, message: String(error.message ?? error) }; }
+      try { await answer({ id, ...result }); }
+      catch (error) { told(`the watch answer could not reach the serving build: ${error.message}`); }
+    });
   };
   const close = game.close;
   if (typeof close === 'function') {

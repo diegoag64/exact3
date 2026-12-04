@@ -15,3 +15,9 @@ crate-type = ["rlib", "staticlib"]
 exact-game-core = { path = "../../game/core" }
 exact-game-data = { path = "../../game/data" }
 exact-game-input = { path = "../../game/input" }
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+exact-gpu-device = { path = "../../gpu/device" }
+exact-gpu-metal = { path = "../../gpu/metal" }
+objc2 = "0.6.5"
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["CALayer", "CAMetalLayer"] }

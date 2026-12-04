@@ -151,3 +151,20 @@ test('seed: a subscriber that outlives its game is refused', async () => {
   const outlives = await seeded('page.mjs', '      end();\n      return close.apply', '      return close.apply');
   await expect(lifetime(outlives)).rejects.toThrow('toEqual');
 });
+
+test('watch events invoke game.watch and post structured answers, or refuse cleanly when absent', async () => {
+  const answers = [];
+  const p = aPage(true);
+  p.game.watch = async ({ query, entity, component }) => ({ ok: true, tick: '12', data: { query, entity, component } });
+  await watched(page.subscribe(p.win, p.open, p.tell, async body => answers.push(body)), 'watch subscriber');
+  p.opened[0].dispatchEvent(new MessageEvent('watch', { data: JSON.stringify({ id: 'w1', query: 'why', entity: '7', component: 'Water' }) }));
+  await sleep(10);
+  expect(answers).toEqual([{ id: 'w1', ok: true, tick: '12', data: { query: 'why', entity: '7', component: 'Water' } }]);
+
+  delete p.game.watch;
+  p.opened[0].dispatchEvent(new MessageEvent('watch', { data: JSON.stringify({ id: 'w2', query: 'why' }) }));
+  await sleep(10);
+  expect(answers[1].id).toBe('w2');
+  expect(answers[1].ok).toBe(false);
+  expect(answers[1].message).toContain('no watch hook');
+});

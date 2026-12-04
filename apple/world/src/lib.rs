@@ -10,6 +10,8 @@
 
 #[allow(unsafe_code)]
 pub mod ffi;
+#[cfg(target_vendor = "apple")]
+pub mod metal;
 
 use exact_game_core::{
     data, Game, Identity, Inbound, InputEvent, InputKind, Player, Pointer, PointerPhase, Sim,
@@ -67,11 +69,15 @@ pub struct WorldHaptic {
 }
 
 /// Pluggable renderer seam owned by the dedicated world frame thread.
-/// Implementations bind to the Metal layer or headless test sink without
-/// exposing GPU objects on the UIKit main thread (LLP 1187.000 A1).
-pub trait WorldRenderer: Send + 'static {
+/// Constructed on the frame thread via [`WorldSession::start_with_renderer_factory`]
+/// so `!Send` GPU executors (such as `MetalDevice::for_host`) never cross threads
+/// or touch the UIKit main thread (LLP 1187.000 A1).
+pub trait WorldRenderer: 'static {
     /// Updates backing pixel dimensions and display scale after `layoutSubviews`.
     fn resize(&mut self, _pixels: [u32; 2], _scale: f32) {}
+
+    /// Updates surface visibility (`didMoveToWindow`).
+    fn set_visible(&mut self, _visible: bool) {}
 
     /// Presents one frame for `sim`; returns `true` when a frame was presented.
     fn render(&mut self, _sim: &Sim) -> bool {
@@ -197,8 +203,36 @@ impl WorldSession {
         args: G::Args,
         seed: u64,
         identity: Identity,
+        surface: S,
+        renderer: R,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<Self, String>
+    where
+        G: Game,
+        G::Args: Send + 'static,
+        S: WorldSurface,
+        R: WorldRenderer + Send,
+    {
+        Self::start_with_renderer_factory::<G, S, R, _>(
+            surface_name,
+            args,
+            seed,
+            identity,
+            surface,
+            move || Ok(renderer),
+            wake,
+        )
+    }
+
+    /// Spawns a dedicated frame thread that constructs its (`!Send`) renderer
+    /// via `make_renderer` on the frame thread itself (LLP 1187.000 A1).
+    pub fn start_with_renderer_factory<G, S, R, F>(
+        surface_name: impl Into<String>,
+        args: G::Args,
+        seed: u64,
+        identity: Identity,
         mut surface: S,
-        mut renderer: R,
+        make_renderer: F,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Self, String>
     where
@@ -206,6 +240,7 @@ impl WorldSession {
         G::Args: Send + 'static,
         S: WorldSurface,
         R: WorldRenderer,
+        F: FnOnce() -> Result<R, String> + Send + 'static,
     {
         let surface_name = surface_name.into();
         if surface_name.trim().is_empty() {
@@ -228,6 +263,13 @@ impl WorldSession {
         let handle = thread::Builder::new()
             .name(thread_name)
             .spawn(move || {
+                let mut renderer = match make_renderer() {
+                    Ok(renderer) => renderer,
+                    Err(err) => {
+                        let _ = boot_tx.send(Err(format!("world renderer refused: {err}")));
+                        return;
+                    }
+                };
                 let mut sim = match Sim::new::<G>(args, seed, identity) {
                     Ok(sim) => sim,
                     Err(err) => {
@@ -507,7 +549,10 @@ fn run_world_loop<S: WorldSurface, R: WorldRenderer>(
         for ev in iter_events {
             match ev {
                 WorldInput::Close => return,
-                WorldInput::Visible(v) => visible = v,
+                WorldInput::Visible(v) => {
+                    visible = v;
+                    renderer.set_visible(v);
+                }
                 WorldInput::Suspend(s) => suspended = s,
                 WorldInput::Resize { pixels, scale } => {
                     let s = f64::from(scale.max(1.0));

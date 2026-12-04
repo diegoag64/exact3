@@ -72,7 +72,7 @@ path = "apple"
 check = "cargo test -p exact-apple-session -p exact-apple-tool --lib"
 seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
-ceiling = 34500
+ceiling = 34750
 
 [[piece]]
 path = "session"
