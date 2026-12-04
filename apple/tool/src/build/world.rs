@@ -13,8 +13,7 @@ pub(super) fn swift_source(root: &Path) -> PathBuf {
 /// isolated target directory under `out_dir` (never touching shared `target/`).
 pub(super) fn build_archive(root: &Path, target: &str, out_dir: &Path) -> Result<PathBuf> {
     let manifest = root.join("apple/world/Cargo.toml");
-    let cargo_target = out_dir.join("world-target");
-    let status = Command::new("cargo")
+    let output = Command::new("cargo")
         .args([
             "build",
             "--manifest-path",
@@ -22,18 +21,30 @@ pub(super) fn build_archive(root: &Path, target: &str, out_dir: &Path) -> Result
             "--release",
             "--target",
             target,
+            "--message-format=json",
         ])
-        .env("CARGO_TARGET_DIR", &cargo_target)
-        .status()
+        .env("CARGO_TARGET_DIR", out_dir.join("world-target"))
+        .stderr(std::process::Stdio::inherit())
+        .output()
         .map_err(|e| format!("failed to spawn cargo for exact-apple-world: {e}"))?;
-    if !status.success() {
+    if !output.status.success() {
         return Err(format!("exact-apple-world build failed for target {target}").into());
     }
-    let archive = cargo_target
-        .join(target)
-        .join("release/libexact_apple_world.a");
-    if !archive.is_file() {
-        return Err(format!("missing compiled world archive at {}", archive.display()).into());
-    }
-    Ok(archive)
+    // Cargo names the archive it wrote, so no path inside the target directory is assumed.
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|row| {
+            row["reason"] == "compiler-artifact" && row["target"]["name"] == "exact_apple_world"
+        })
+        .filter_map(|row| {
+            row["filenames"]
+                .as_array()?
+                .iter()
+                .filter_map(|path| path.as_str())
+                .map(PathBuf::from)
+                .find(|path| path.extension().is_some_and(|ext| ext == "a"))
+        })
+        .next()
+        .ok_or_else(|| "Cargo did not report the world archive".into())
 }
