@@ -84,6 +84,7 @@ pub fn envelope(source: &str) -> Vec<u8> {
 /// The partition's catalog as the lowered source declares it, not as the engine reads it.
 pub fn partition(bytes: &[u8]) -> Partition<'static> {
     Partition {
+        origin_links: None,
         schema: Box::leak(Box::new(descriptor(bytes))),
         app_id: APP,
         name: NAME,

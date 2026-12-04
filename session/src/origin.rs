@@ -35,10 +35,10 @@ use exact_engine_api::{
     Acknowledgement, Answered, CapabilityInfo, Question, Refusal, Revision, Ticket, Turn, Viewport,
     Work,
 };
-use exact_engine_origin::{Collecting, CollectionCapability, Origin};
+use exact_engine_origin::{Collecting, CollectionCapability, CollectionLinks, Origin};
 use exact_engine_origin_development::Development;
 use exact_origin_start::{Launched, Progress, StartRefused, Started, Why};
-use exact_partition_writer::{NotPosted, Posted, Worker};
+use exact_partition_writer::{NotPosted, Posted, ProjectedOrigin, Worker};
 use exact_plan::collection::CollectionPlan;
 use exact_runner::runner::Draws;
 use exact_store_api::Refusal as ByteRefusal;
@@ -322,8 +322,17 @@ pub(crate) fn launch_compiled<D: Door>(
     };
     let refused = |why| rendered(app, &app_id, why);
     let directory = collection_directory(&app_id, &name);
+    let order_entries = |plan: &CollectionPlan| {
+        let links = CollectionLinks::for_plan(plan.declaration());
+        if links.has_projected_order() {
+            ProjectedOrigin::LINKS
+        } else {
+            None
+        }
+    };
     let starting = exact_origin_start::start_reading(
         CollectionPlan::decode_extended,
+        order_entries,
         &envelope,
         path.clone(),
         directory,

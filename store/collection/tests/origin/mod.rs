@@ -9,6 +9,7 @@ mod edges;
 mod faults;
 mod generated;
 mod held;
+mod order;
 mod probe;
 mod records;
 mod set;

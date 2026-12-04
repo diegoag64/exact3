@@ -1,7 +1,7 @@
 //! Leased views over committed collection rows.
 
 mod change;
-mod origin;
+pub(crate) mod origin;
 mod read;
 mod run;
 

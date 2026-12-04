@@ -180,49 +180,87 @@ pub fn collection_id(app_id: &str, name: &str) -> Result<CollectionId, Invalid> 
     Ok(u32::from_be_bytes(hash.finalize()[..4].try_into().unwrap()))
 }
 
+/// Check the origin declaration and its selected order before opening either store.
+pub fn check_catalog<'a>(
+    catalog: &'a Descriptor<'a>,
+    app_id: &str,
+    name: &str,
+    projected: bool,
+) -> Result<&'a Collection<'a>, OriginRefusal> {
+    use OriginRefusal::*;
+    let id = collection_id(app_id, name).map_err(|_| Descriptor)?;
+    let collection = catalog.collection(id).map_err(|_| Descriptor)?;
+    if catalog.sources.iter().any(|s| s.collections.contains(&id)) {
+        return Err(SourceAssigned);
+    }
+    // The catalog's declarations must be sound. An origin owns its own writes.
+    match catalog.validate() {
+        Ok(()) | Err(DescriptorError::MissingOwner(_)) => {}
+        Err(DescriptorError::DuplicateCollection(_)) => return Err(IdCollision),
+        Err(_) => return Err(Descriptor),
+    }
+    collection.check_origin_order().map_err(|_| Descriptor)?;
+    if collection.key_ascending() == projected {
+        return Err(Descriptor);
+    }
+    Ok(collection)
+}
+
 /// Independent sorted-map implementation of the origin port (§9).
 pub struct OriginInterim<'a> {
     names: (&'a str, &'a str),
     collection: &'a Collection<'a>,
+    edit: Option<EditLink>,
     rows: BTreeMap<Vec<u8>, Presented>,
+    positions: Option<Box<ordered::Map<Vec<u8>, Vec<u8>>>>,
     stored: Option<OriginHead>,
     blocked: Option<OriginRefusal>,
     uncertain: Option<Uncertain>,
 }
 
 type AdvanceResult = Result<Option<OriginHead>, OriginRefusal>;
+type StagedRow = (Vec<u8>, Presented);
+
+/// A product's selected edit for an interim origin with a projected order.
+#[derive(Clone, Copy)]
+pub struct EditLink(fn(&mut OriginInterim<'_>, Edit) -> AdvanceResult);
+
+impl EditLink {
+    /// Edit both the primary lookup and the position index in one commit.
+    pub const PROJECTED: Self = Self(advance_projected);
+}
+
+#[inline(never)]
+fn advance_projected(port: &mut OriginInterim<'_>, edit: Edit) -> AdvanceResult {
+    port.advance_ordered::<true>(edit, |_| {})
+}
 
 impl<'a> OriginInterim<'a> {
-    /// Admit the origin from a catalog with one entry per declaration and no binding for this ID (§3).
+    /// Admit an origin with ascending primary-key order.
     pub fn admit(
         catalog: &'a Descriptor<'a>,
         app_id: &'a str,
         name: &'a str,
     ) -> Result<Self, OriginRefusal> {
-        use OriginRefusal::*;
-        let id = collection_id(app_id, name).map_err(|_| Descriptor)?;
-        let collection = catalog.collection(id).map_err(|_| Descriptor)?;
-        if catalog.sources.iter().any(|s| s.collections.contains(&id)) {
-            return Err(SourceAssigned);
-        }
-        // The catalog's declarations must be sound. An origin owns its own writes.
-        match catalog.validate() {
-            Ok(()) | Err(DescriptorError::MissingOwner(_)) => {}
-            Err(DescriptorError::DuplicateCollection(_)) => return Err(IdCollision),
-            Err(_) => return Err(Descriptor),
-        }
-        if !matches!(collection.order, [order] if !order.descending && collection.primary == [order.field])
-            || collection.prefix_len != 0
-            || collection.fields.iter().any(|field| field.apart.is_some())
-        {
-            return Err(Descriptor);
-        }
+        Self::admit_selected(catalog, app_id, name, None)
+    }
+
+    /// Admit the origin with the interim entry selected by the product's links.
+    pub fn admit_selected(
+        catalog: &'a Descriptor<'a>,
+        app_id: &'a str,
+        name: &'a str,
+        edit: Option<EditLink>,
+    ) -> Result<Self, OriginRefusal> {
+        let collection = check_catalog(catalog, app_id, name, edit.is_some())?;
         Ok(Self {
             names: (app_id, name),
             collection,
+            edit,
             rows: BTreeMap::new(),
+            positions: None,
             stored: Some(OriginHead::default()),
-            blocked: Some(NotOpen),
+            blocked: Some(OriginRefusal::NotOpen),
             uncertain: None,
         })
     }
@@ -237,17 +275,29 @@ impl<'a> OriginInterim<'a> {
         self.stored.filter(valid).ok_or(OriginRefusal::Damaged)
     }
 
-    fn point(&self, write: Write) -> Result<(Vec<u8>, Option<Presented>), Invalid> {
+    fn point<const PROJECTED: bool>(
+        &self,
+        write: Write,
+    ) -> Result<(Vec<u8>, Option<StagedRow>), Invalid> {
         let row = match write {
             Write::Add(row) | Write::Put(row) => row,
             Write::Set { key, .. } | Write::Remove(key) => {
-                let order = key.clone();
-                let key = self.collection.position_key(&Position { order, key })?;
-                return Ok((key, None));
+                let bytes = if PROJECTED {
+                    self.collection.key(&key)?
+                } else {
+                    let order = key.clone();
+                    self.collection.position_key(&Position { order, key })?
+                };
+                return Ok((bytes, None));
             }
         };
         let position = self.collection.position(&row)?;
-        let position_bytes = self.collection.position_key(&position)?;
+        let encoded = self.collection.position_key(&position)?;
+        let (key_bytes, indexed) = if PROJECTED {
+            (self.collection.key(&position.key)?, encoded)
+        } else {
+            (encoded, Vec::new())
+        };
         let mut bytes = Vec::new();
         row.write(&mut bytes)?;
         require(bytes.len() <= MAX_BATCH_BYTES, Invalid::Length)?;
@@ -257,13 +307,35 @@ impl<'a> OriginInterim<'a> {
             identity: Identity { collection, key },
             position,
         };
-        Ok((position_bytes, Some(Presented { at, row })))
+        Ok((key_bytes, Some((indexed, Presented { at, row }))))
+    }
+
+    fn retained<const PROJECTED: bool>(&self, key: &[u8]) -> Option<&Presented> {
+        let at = if PROJECTED {
+            self.positions.as_ref()?.get(key)?.as_slice()
+        } else {
+            key
+        };
+        self.rows.get(at)
     }
 
     // One head read and at most four units per point before committing. Commit
-    // writes each distinct key and the successor head. Size and fence refusals
+    // writes each distinct key and the successor head. A projected order adds
+    // one key lookup per point and updates both indexes per changed key. Size and fence refusals
     // stop before the map is touched.
-    fn advance(&mut self, edit: Edit, mut visit: impl FnMut(usize)) -> AdvanceResult {
+    fn advance(&mut self, edit: Edit) -> AdvanceResult {
+        if let Some(EditLink(advance)) = self.edit {
+            return advance(self, edit);
+        }
+        self.advance_ordered::<false>(edit, |_| {})
+    }
+
+    #[inline(never)]
+    fn advance_ordered<const PROJECTED: bool>(
+        &mut self,
+        edit: Edit,
+        mut visit: impl FnMut(usize),
+    ) -> AdvanceResult {
         use OriginRefusal::*;
         visit(1); // current head
         let head = self.head()?;
@@ -281,7 +353,7 @@ impl<'a> OriginInterim<'a> {
             return Err(EditSize(count));
         }
 
-        let mut staged = BTreeMap::new();
+        let mut staged: Vec<(Vec<u8>, Option<StagedRow>)> = Vec::with_capacity(count);
         for (index, write) in edit.writes.into_iter().enumerate() {
             visit(4); // validation, staged and retained lookups, staging
             let invalid = |reason| InvalidWrite { index, reason };
@@ -289,22 +361,35 @@ impl<'a> OriginInterim<'a> {
             let (key, row) = match write {
                 Write::Set { key, fields } => {
                     self.collection.check_set(&fields).map_err(invalid)?;
-                    let (key, _) = self.point(Write::Remove(key)).map_err(invalid)?;
-                    let prior = staged.get(&key);
-                    let prior = prior.map_or_else(|| self.rows.get(&key), Option::as_ref);
+                    let (key, _) = self
+                        .point::<PROJECTED>(Write::Remove(key))
+                        .map_err(invalid)?;
+                    let prior = staged
+                        .iter()
+                        .find(|(staged, _)| staged == &key)
+                        .map(|(_, row)| row);
+                    let prior = prior.map_or_else(
+                        || self.retained::<PROJECTED>(&key),
+                        |row| row.as_ref().map(|(_, row)| row),
+                    );
                     let mut row = prior.ok_or(KeyMissing { index })?.row.clone();
                     self.collection.merge(&mut row, fields).map_err(invalid)?;
-                    self.point(Write::Put(row)).map_err(invalid)?
+                    self.point::<PROJECTED>(Write::Put(row)).map_err(invalid)?
                 }
-                write => self.point(write).map_err(invalid)?,
+                write => self.point::<PROJECTED>(write).map_err(invalid)?,
             };
+            let entry = staged.iter_mut().find(|(staged, _)| staged == &key);
             if add {
-                let prior = staged.get(&key).map(Option::is_some);
-                if prior.unwrap_or_else(|| self.rows.contains_key(&key)) {
+                let prior = entry.as_ref().map(|(_, row)| row.is_some());
+                if prior.unwrap_or_else(|| self.retained::<PROJECTED>(&key).is_some()) {
                     return Err(KeyPresent { index });
                 }
             }
-            staged.insert(key, row);
+            if let Some((_, prior)) = entry {
+                *prior = row;
+            } else {
+                staged.push((key, row));
+            }
         }
 
         let uncertain = self.uncertain.take();
@@ -313,7 +398,16 @@ impl<'a> OriginInterim<'a> {
         if uncertain != Some(Uncertain::Unapplied) {
             visit(1 + staged.len()); // successor head and retained mutations
             for (key, row) in staged {
-                if let Some(row) = row {
+                if PROJECTED {
+                    let positions = self.positions.get_or_insert_with(Default::default);
+                    if let Some(old) = positions.remove(&key) {
+                        self.rows.remove(&old);
+                    }
+                    if let Some((at, row)) = row {
+                        positions.insert(key, at.clone());
+                        self.rows.insert(at, row);
+                    }
+                } else if let Some((_, row)) = row {
                     self.rows.insert(key, row);
                 } else {
                     self.rows.remove(&key);
@@ -370,7 +464,7 @@ impl OriginPort for OriginInterim<'_> {
 
     fn edit(&mut self, edit: Edit) -> EditDelivery {
         let op = edit.op;
-        match self.advance(edit, |_| {}) {
+        match self.advance(edit) {
             Ok(Some(head)) => EditDelivery::Answer(EditReply::Committed { op, head }),
             Ok(None) => EditDelivery::Reconcile { op },
             Err(why) => EditDelivery::Answer(EditReply::Refused { op, why }),

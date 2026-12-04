@@ -47,6 +47,8 @@ const BUSY_COMMIT_SLICE_LIMIT: usize = 28;
 pub struct Partition<'a> {
     /// The catalog for this binding, kept for reopening.
     pub catalog: &'a Descriptor<'a>,
+    /// The authored name of the Notes collection.
+    pub notes_name: &'a str,
     /// The source and the two tables in the catalog.
     pub binding: Binding,
     /// The server incarnation this store belongs to once certified.
@@ -63,7 +65,7 @@ pub struct Partition<'a> {
 /// use exact_sync_writer::Refused;
 /// fn classify(refused: Refused) {
 ///     match refused {
-///         Refused::Store(_) | Refused::Catalog(_) | Refused::Binding => (),
+///         Refused::Store(_) | Refused::Catalog(_) | Refused::Binding | Refused::Order(_) => (),
 ///     }
 /// }
 /// ```
@@ -76,6 +78,8 @@ pub enum Refused {
     Catalog(DescriptorError),
     /// The catalog and binding do not describe one Notes source and its drafts.
     Binding,
+    /// A sync binding requires one ascending projection on the text key.
+    Order(Box<str>),
 }
 
 impl fmt::Display for Refused {
@@ -84,6 +88,10 @@ impl fmt::Display for Refused {
             Self::Store(error) => error.fmt(f),
             Self::Catalog(error) => error.fmt(f),
             Self::Binding => f.write_str("bind one Notes source and its device-only drafts table"),
+            Self::Order(collection) => write!(
+                f,
+                "collection `{collection}` requires ascending order by its primary text key; use `order (id)` with the declared key"
+            ),
         }
     }
 }
@@ -522,10 +530,11 @@ impl Partition<'_> {
                 .map(|field| field.number)
                 .ne([1, 2, 3])
             || !fits_table(draft_table, drafts, &[Scalar::Bytes; 2])
-            || note_table.prefix_len != 0
-            || !matches!(note_table.order, [order] if !order.descending && note_table.primary == [order.field])
         {
             return Err(Refused::Binding);
+        }
+        if note_table.prefix_len != 0 || !note_table.key_ascending() {
+            return Err(Refused::Order(self.notes_name.into()));
         }
         self.catalog
             .validate_with_local_collections()

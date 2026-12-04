@@ -77,6 +77,7 @@ pub fn start<B: Backing>(
     bytes: &[u8],
 ) -> Start<impl FnOnce() -> Dir<B> + Send + 'static> {
     Start {
+        origin_links: None,
         directory: dir.fresh(),
         path: path.to_owned(),
         schema: descriptor(bytes),

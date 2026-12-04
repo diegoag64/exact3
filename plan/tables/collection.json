@@ -5,6 +5,10 @@
   "declaration_prefix": ["count:u8", "name:string"],
   "origin": 0,
   "key_ascending": 0,
+  "origin_order": [
+    { "name": "field", "codec": "idx:fields" },
+    { "name": "descending", "codec": "bool" }
+  ],
   "operations": ["Add", "Put", "Remove", "Set"],
   "declaration": [
     { "name": "shape", "codec": "idx:types" },

@@ -610,10 +610,14 @@ fn refuse_notes_binding(primary: &[u32], order: &[Projection]) {
     };
     let settings = Partition {
         catalog: &catalog,
+        notes_name: "journal",
         ..partition(1)
     };
     match Writer::<_, ()>::launch(native(), &path, settings) {
         Ok(_) => panic!("writer launched with an unsupported Notes binding"),
+        Err(error) if primary == [1] => {
+            assert_eq!(error, Refused::Order("journal".into()));
+        }
         Err(error) => assert_eq!(error, Refused::Binding),
     }
     assert!(!path.exists());

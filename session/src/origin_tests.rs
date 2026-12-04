@@ -212,6 +212,7 @@ fn seeded(rows: usize) -> tempfile::TempDir {
     let compiled = contract::compile_path_collection_mapped(&app().join("app.contract")).unwrap();
     let schema = descriptor(&compiled.plan, APP).unwrap();
     let partition = Partition {
+        origin_links: None,
         schema: &schema,
         app_id: APP,
         name: "notes",

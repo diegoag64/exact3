@@ -13,7 +13,8 @@
 #![forbid(unsafe_code)]
 
 use exact_collection::Engine;
-use exact_collection_api::origin::{OriginInterim, StoreWhy};
+pub use exact_collection::{OriginLinks, ProjectedOrigin};
+use exact_collection_api::origin::{check_catalog, StoreWhy};
 use exact_collection_api::{Descriptor, DescriptorError};
 use exact_collection_door::{
     CollectionOp, CollectionReply, CollectionWork, Edit, EditDelivery, EditReply, OriginPort,
@@ -72,6 +73,8 @@ pub struct Partition<'a> {
     pub schema: &'a Descriptor<'a>,
     pub app_id: &'a str,
     pub name: &'a str,
+    /// The durable entries selected for a projected origin order.
+    pub origin_links: OriginLinks,
 }
 
 /// Why the writer refused to launch, reopen or take a post.
@@ -201,11 +204,12 @@ impl<'a, D: StoreDirectory, C> Writer<'a, D, C> {
             schema,
             app_id,
             name,
+            origin_links,
         } = partition;
         // The origin's admission computes the collection's id; only a collection it
         // refuses because a source is assigned to it looks for that source.
         let mut lookups = served::Lookups::default();
-        let served = match OriginInterim::admit(schema, app_id, name) {
+        let served = match check_catalog(schema, app_id, name, origin_links.is_some()) {
             Ok(_) => None,
             Err(OriginRefusal::SourceAssigned) => {
                 let served = served::Served::of(schema, app_id, name, &mut lookups);
@@ -290,6 +294,7 @@ impl<'a, D: StoreDirectory, C> Writer<'a, D, C> {
             schema,
             app_id,
             name,
+            origin_links,
         } = self.partition;
         match self.served {
             // A store that refuses the open's reads for now is the store's refusal, not the
@@ -300,7 +305,8 @@ impl<'a, D: StoreDirectory, C> Writer<'a, D, C> {
                 }
                 _ => Refused::Partition(OriginRefusal::Descriptor),
             }),
-            None => Engine::new_origin(schema, handle, app_id, name).map_err(Refused::Partition),
+            None => Engine::new_origin_selected(schema, handle, app_id, name, origin_links)
+                .map_err(Refused::Partition),
         }
     }
 

@@ -16,14 +16,15 @@ impl StyledPlatform for Styled {
 
 fn open(envelope: &[u8], links: SelectedLinks<exact_engine_origin::OriginSource>) -> Collecting {
     let platform = Box::new(Styled);
+    let collection = include!("notebook_origin.expr");
     let engine = Collecting::from_styled_selected::<true>(
         envelope,
         7,
         platform,
         DEFAULT_VIEWPORT,
         links,
-        include!("notebook_origin.expr"),
+        collection,
         origin(),
     );
-    drive(engine, envelope)
+    drive(engine, envelope, collection)
 }

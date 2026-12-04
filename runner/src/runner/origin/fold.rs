@@ -4,13 +4,14 @@
 //! A row's identity is its object. The base keeps its rows' objects across windows and
 //! each point carries the row it captured, so a run folded again shares every unchanged
 //! row with the run before it, and the keyed region keys and binds only the rows that
-//! entered or changed. A point finds its key's place by binary search over the run.
+//! entered or changed. An ascending key run finds a point by binary search.
 //!
-//! Every function here is `#[inline]`, as the rest of the module's non-generic code is, so
-//! a product with no collection compiles none of it.
+//! The projected fold is a separate link target.
+use super::{ProjectedOrderLinks, RowKey, MAX_WINDOW};
 use crate::compare::{equivalent, same};
 use exact_plan::Value;
 use std::cell::RefCell;
+use std::cmp::Ordering;
 
 /// One point as the fold applies it. A row carries its key at the declared key field.
 #[derive(Clone)]
@@ -63,34 +64,53 @@ impl Made {
     }
 }
 
-/// A run: the base's rows with every admitted edit's points applied, untrimmed, in
-/// strictly ascending key order, and the base's last key when rows past it may exist
-/// (`end`: the base's read filled its limit). The list presents its first `limit` rows
-/// ([`Run::shown`]), taken when it is presented and again when the limit changes, so no
-/// row the fold knows is lost to a trim.
+/// The base plus admitted points. A projected run keeps rows that edits or a larger
+/// viewport can reveal, while `shown` limits publication to the known prefix.
 #[derive(Clone, Default)]
 pub(super) struct Run {
     pub rows: Vec<Value>,
     pub end: Option<String>,
+    cutoff: Option<Value>,
+    known: Option<usize>,
 }
 
 impl Run {
+    pub(super) fn whole(rows: Vec<Value>) -> Self {
+        Self {
+            rows,
+            ..Self::default()
+        }
+    }
+
+    #[inline]
+    pub fn row_references(&self) -> usize {
+        self.rows.len() + usize::from(self.cutoff.is_some())
+    }
+
     /// The rows the list presents at `limit`.
     #[inline]
     pub fn shown(&self, limit: usize) -> &[Value] {
-        &self.rows[..self.rows.len().min(limit)]
+        let known = self.known.unwrap_or(self.rows.len());
+        &self.rows[..known.min(limit)]
     }
 }
 
-/// What applying points did: the rows a binary search read (`probes`), the row references
-/// copied, and the rows that entered, changed and left the presented rows.
+/// Work and visible changes from applying points.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(super) struct Moved {
     pub probes: usize,
     pub copied: usize,
+    pub shifts: usize,
     pub entering: usize,
     pub changed: usize,
     pub leaving: usize,
+}
+
+impl Moved {
+    #[inline]
+    fn shift(&mut self, n: usize) {
+        self.shifts += if cfg!(debug_assertions) { n } else { 0 };
+    }
 }
 
 impl std::ops::AddAssign for Moved {
@@ -98,17 +118,52 @@ impl std::ops::AddAssign for Moved {
     fn add_assign(&mut self, other: Moved) {
         self.probes += other.probes;
         self.copied += other.copied;
+        self.shifts += other.shifts;
         self.entering += other.entering;
         self.changed += other.changed;
         self.leaving += other.leaving;
     }
 }
 
-/// Where a row holds its key, and how many rows the list presents.
+#[derive(Clone, Copy)]
+pub(super) struct Order {
+    pub index: usize,
+    pub descending: bool,
+}
+
+impl Order {
+    #[inline]
+    pub fn position<'a>(self, row: &'a Value, key: usize) -> Option<(RowKey<'a>, &'a str)> {
+        let RowKey::Text(key) = RowKey::read(row, key)? else {
+            return None;
+        };
+        let value = RowKey::read(row, self.index)?;
+        (!matches!(value, RowKey::Number(n) if !n.is_finite())).then_some((value, key))
+    }
+
+    #[inline]
+    pub fn compare(self, a: (RowKey<'_>, &str), b: (RowKey<'_>, &str)) -> Ordering {
+        let field = a.0.partial_cmp(&b.0).expect("order values are finite");
+        let field = if self.descending {
+            field.reverse()
+        } else {
+            field
+        };
+        field.then_with(|| a.1.cmp(b.1))
+    }
+
+    #[inline]
+    fn checked_position(self, row: &Value, key: usize) -> (RowKey<'_>, &str) {
+        self.position(row, key).expect("a checked order field")
+    }
+}
+
+/// Where a row holds its key and order field, and how many rows the list presents.
 #[derive(Clone, Copy)]
 pub(super) struct Shape {
     pub key: usize,
     pub limit: usize,
+    pub projected: Option<(Order, &'static ProjectedOrderLinks)>,
 }
 
 impl Shape {
@@ -129,7 +184,20 @@ impl Shape {
     pub fn base(self, rows: Vec<Value>, asked: usize) -> Run {
         let end = (rows.len() >= asked)
             .then(|| rows.last().map_or("", |row| self.key_of(row)).to_owned());
-        Run { rows, end }
+        Run {
+            rows,
+            end,
+            ..Run::default()
+        }
+    }
+
+    pub(super) fn projected_base(rows: Vec<Value>, asked: usize) -> Run {
+        Run {
+            cutoff: rows.last().filter(|_| rows.len() >= asked).cloned(),
+            known: Some(rows.len()),
+            rows,
+            ..Run::default()
+        }
     }
 
     /// Apply `steps` to `run` in order, untrimmed. An add inserts at its key's place, a put
@@ -139,6 +207,9 @@ impl Shape {
     /// answers them. An add at or before the base's last key is on known ground and shows.
     #[inline]
     pub fn apply(self, run: &mut Run, steps: &[Step]) -> Moved {
+        if let Some((order, links)) = self.projected {
+            return (links.fold)(self, run, steps, order);
+        }
         let mut moved = Moved::default();
         for step in steps {
             let key = match step {
@@ -185,12 +256,156 @@ impl Shape {
         moved
     }
 
+    #[inline(never)]
+    pub(super) fn apply_projected(self, run: &mut Run, steps: &[Step], order: Order) -> Moved {
+        let mut moved = Moved::default();
+        for step in steps {
+            let key = match step {
+                Step::Add(row) | Step::Put(row) => self.key_of(row),
+                Step::Set(key, ..) | Step::Remove(key) => key,
+            };
+            let from = run.rows.iter().position(|row| {
+                moved.probes += 1;
+                self.key_of(row) == key
+            });
+            let next = match (step, from) {
+                (Step::Add(row), None) | (Step::Put(row), _) => Some(row.clone()),
+                (Step::Set(_, fields, made), Some(at)) => {
+                    let row = made.merged(&run.rows[at], fields);
+                    if same(&row, &run.rows[at]) {
+                        moved.copied += 1;
+                        continue;
+                    }
+                    Some(row)
+                }
+                (Step::Remove(_), Some(_)) => None,
+                _ => continue,
+            };
+            let before = run.shown(self.limit).len();
+            let to = self.place_projected(run, from, next, order, &mut moved);
+            let after = run.shown(self.limit).len();
+            let was_shown = from.is_some_and(|at| at < before);
+            let is_shown = to.is_some_and(|at| at < after);
+            moved.changed += usize::from(was_shown && is_shown);
+            if was_shown != is_shown {
+                moved.entering += usize::from(is_shown || before == after);
+                moved.leaving += usize::from(was_shown || before == after);
+            }
+        }
+        moved
+    }
+
+    /// Keep a sorted prefix big enough for any viewport and an unordered tail. A
+    /// point rotates within the prefix and displaces at most one retained reference.
+    fn place_projected(
+        self,
+        run: &mut Run,
+        from: Option<usize>,
+        mut next: Option<Value>,
+        order: Order,
+        moved: &mut Moved,
+    ) -> Option<usize> {
+        let known = run.known.get_or_insert(0);
+        let cutoff = &run.cutoff;
+        let rows = &mut run.rows;
+        let visible = from.filter(|&at| at < *known);
+        let mut tail = from.filter(|&at| at >= *known);
+        let compare = |a: &Value, b: &Value| {
+            order.compare(
+                order.checked_position(a, self.key),
+                order.checked_position(b, self.key),
+            )
+        };
+        let within = |row, moved: &mut Moved| {
+            cutoff.as_ref().is_none_or(|end| {
+                moved.probes += 1;
+                !compare(row, end).is_gt()
+            })
+        };
+        moved.copied += usize::from(next.is_some());
+        let mut to = next.as_ref().filter(|row| within(row, moved)).map(|row| {
+            let place = rows[..*known].partition_point(|other| {
+                moved.probes += 1;
+                compare(other, row).is_lt()
+            });
+            place - usize::from(visible.is_some_and(|at| at < place))
+        });
+        let mut shown = to.filter(|&at| at < MAX_WINDOW);
+        if let Some(from) = visible {
+            // If the prefix was full, its final slot can belong to a row in the tail.
+            if *known == MAX_WINDOW && shown.is_none_or(|at| at == MAX_WINDOW - 1) {
+                let mut best = to.and_then(|_| next.as_ref());
+                let mut promote = None;
+                for (offset, candidate) in rows[*known..].iter().enumerate() {
+                    moved.probes += 1;
+                    if best.is_none_or(|best| compare(candidate, best).is_lt())
+                        && within(candidate, moved)
+                    {
+                        best = Some(candidate);
+                        promote = Some(*known + offset);
+                    }
+                }
+                if let Some(at) = promote {
+                    let promoted = rows.swap_remove(at);
+                    moved.shift(usize::from(at < rows.len()));
+                    rows.extend(next.replace(promoted));
+                    to = None;
+                    shown = Some(MAX_WINDOW - 1);
+                }
+            }
+            if let Some(at) = shown {
+                rows[from] = next.take().expect("a placed row");
+                if from < at {
+                    rows[from..=at].rotate_left(1);
+                } else if at < from {
+                    rows[at..=from].rotate_right(1);
+                }
+                moved.shift(from.abs_diff(at));
+            } else {
+                rows[from..*known].rotate_left(1);
+                moved.shift(*known - from - 1);
+                *known -= 1;
+                tail = Some(*known);
+            }
+        } else if let Some(at) = shown {
+            let slot = (*known).min(MAX_WINDOW - 1);
+            let row = next.take().expect("a placed row");
+            if let Some(from) = tail {
+                rows[from] = row;
+                rows.swap(slot, from);
+                moved.shift(usize::from(slot != from));
+            } else if slot < rows.len() {
+                let displaced = std::mem::replace(&mut rows[slot], row);
+                rows.push(displaced);
+                moved.shift(1);
+            } else {
+                rows.push(row);
+            }
+            *known = (*known + 1).min(MAX_WINDOW);
+            rows[at..*known].rotate_right(1);
+            moved.shift(*known - at - 1);
+        }
+        if shown.is_none() {
+            match (tail, next) {
+                (Some(at), Some(row)) => rows[at] = row,
+                (None, Some(row)) => rows.push(row),
+                (Some(at), None) => {
+                    moved.shift(usize::from(at + 1 < rows.len()));
+                    rows.swap_remove(at);
+                }
+                (None, None) => {}
+            }
+        }
+        // A promotion fills the prefix with a different identity.
+        shown.filter(|_| to.is_some())
+    }
+
     /// The run `base` presents with `edits` folded over it, in order, untrimmed.
     #[inline]
     pub fn fold<'e>(self, base: &Run, edits: impl IntoIterator<Item = &'e [Step]>) -> (Run, Moved) {
         let mut run = base.clone();
         let mut moved = Moved {
-            copied: base.rows.len(),
+            copied: base.row_references(),
             ..Moved::default()
         };
         for steps in edits {

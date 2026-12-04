@@ -347,6 +347,7 @@ fn refused_partition(early: bool) -> Check {
         built
     };
     let launch = crate::worker::Start {
+        origin_links: None,
         directory,
         path: path.clone(),
         schema: descriptor(&envelope(NOTES)),

@@ -236,9 +236,9 @@ plan; a host carries none.
 
 | Form | Rule |
 | --- | --- |
-| `collection name: Shape key field origin` | Declares rows of one shape with a `string` key field (LLP 1172.026.006). |
+| `collection name: Shape key field origin` | Declares rows of one shape with a `string` key field (LLP 1172.026.006). The declaration can also put `key field` on an indented line after `collection name: Shape`. |
 | Row fields | Each field of the shape is a `string`, `number` or `bool`, or a string `enum` or `Id` carried as one; any other field is refused where it is declared (`type-collection-field`). |
-| `order (field)` | The sole indented row in the declaration. Use its key field. |
+| `order (field)`, `order (field asc)`, `order (field desc)` | Orders an origin by one required `string` or `number` field. Omitting the direction means ascending. Ties use the primary key ascending. Omitting the clause uses the primary key ascending. |
 | `write name.add(Shape(…))` | In an action, give every field except the generated key. |
 | `write name.put(Shape(…))` | In an action, give every field, including the key. |
 | `write name.set(key, field=value, …)` | In an action, give the row's string key, then one or more of its other fields. The named fields change and the others stay; an absent row is refused, *missing*. A key does not change: remove the row and write it again. The key and values are evaluated in the shape's field order, as a record literal's are, whatever order they are written in. |

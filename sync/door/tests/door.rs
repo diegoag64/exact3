@@ -137,6 +137,7 @@ impl Catalog {
 fn partition<'a>(catalog: &'a Descriptor<'a>, candidate: u8) -> Partition<'a> {
     Partition {
         catalog,
+        notes_name: NAME,
         binding: Binding {
             source: 3,
             notes: table(&catalog.collections[0]),
@@ -449,13 +450,29 @@ fn notes_binding_requires_the_single_text_key_in_ascending_order() {
         catalog.collections[0].order = order;
         let sources = catalog.source();
         let descriptor = catalog.descriptor(&sources);
+        let settings = partition(&descriptor, 1);
+        let path = root.path().join("notes");
         let answer = Door::<_, ()>::launch(
             observed.directory(native()),
-            &root.path().join("notes"),
-            partition(&descriptor, 1),
+            &path,
+            settings,
             APP_COLLECTION,
         );
-        assert!(matches!(answer, Err(Refused::Binding)));
+        let refusal = answer.err().expect("invalid binding started a writer");
+        assert_eq!(
+            Writer::<_, ()>::launch(observed.directory(native()), &path, settings).err(),
+            Some(refusal.clone()),
+            "both entry points name the same refusal for this binding"
+        );
+        if primary == [1, 2] {
+            assert_eq!(refusal, Refused::Binding);
+        } else {
+            assert_eq!(refusal, Refused::Order(APP_COLLECTION.name.into()));
+            assert_eq!(
+                refusal.to_string(),
+                "collection `notes` requires ascending order by its primary text key; use `order (id)` with the declared key"
+            );
+        }
         assert_eq!(observed.take_calls(), []);
     }
 }

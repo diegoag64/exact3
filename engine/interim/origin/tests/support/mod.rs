@@ -10,7 +10,7 @@ use exact_collection_door::Write;
 use exact_collection_door::*;
 use exact_engine_api::*;
 use exact_engine_interim::Links;
-use exact_engine_origin::{Collecting, CollectionCapability, Origin};
+use exact_engine_origin::{Collecting, CollectionCapability, CollectionLinks, Origin};
 use exact_plan::collection::{Admission, CollectionPlan};
 use exact_plan::{TypeKind, Value};
 use exact_runner::runner::{Draws, RecordedDraw};
@@ -209,20 +209,8 @@ impl World {
 
     /// A session over an envelope built by hand, whose origin holds `rows` notes.
     pub fn from_envelope(bytes: &[u8], draws: Draws, rows: usize) -> Self {
-        let origin = Origin {
-            app_id: APP.into(),
-            epoch: 3,
-            draws,
-        };
-        let engine =
-            Collecting::new(bytes, 7, Box::new(Fixed), VIEWPORT, Links::ALL, origin).unwrap();
         let (shape, declared_fields, key) = declared(bytes);
         let version = VERSION;
-        assert_eq!(
-            engine.shape(),
-            (shape, version),
-            "the engine's rows carry the source's shape at this slice's version"
-        );
         let fields: &'static [_] = Box::leak(declared_fields.into_boxed_slice());
         let order: &'static [_] = Box::leak(Box::new([Projection {
             field: key,
@@ -243,47 +231,70 @@ impl World {
             sources: &[],
             collections,
         }));
-        let mut port = OriginInterim::admit(catalog, APP, "notes").unwrap();
-        if rows > 0 {
-            let mut head = port.open(APP, "notes").unwrap();
-            let mut counter = 0;
-            for chunk in (0..rows).collect::<Vec<_>>().chunks(8) {
-                counter += 1;
-                let op = OperationId { epoch: 1, counter };
-                let writes = chunk
-                    .iter()
-                    .map(|i| {
-                        Write::Put(Row {
-                            shape,
-                            version,
-                            fields: vec![
-                                exact_collection_api::Value::Text(format!("r{i:08}")),
-                                exact_collection_api::Value::Text(format!("note {i}")),
-                            ],
-                        })
-                    })
-                    .collect();
-                let delivery = port.edit(Edit {
-                    collection: id,
-                    op,
-                    expected_head: head,
-                    writes,
-                });
-                let EditDelivery::Answer(EditReply::Committed { head: next, .. }) = delivery else {
-                    panic!("seeding rows: {delivery:?}");
-                };
-                head = next;
-            }
-        }
+        let mut world = Self::with_catalog(bytes, draws, catalog);
+        world
+            .seed((0..rows).map(|i| text_row(shape, &[&format!("r{i:08}"), &format!("note {i}")])));
+        world
+    }
+
+    pub fn with_catalog(bytes: &[u8], draws: Draws, catalog: &'static Descriptor<'static>) -> Self {
+        let origin = Origin {
+            app_id: APP.into(),
+            epoch: 3,
+            draws,
+        };
+        let plan = CollectionPlan::decode(bytes, Admission::Open).unwrap();
+        let collection = if plan.declaration().projected_order().is_some() {
+            CollectionLinks::FLAT.with_projected_order()
+        } else {
+            CollectionLinks::FLAT
+        };
+        let engine = Collecting::new_selected(
+            bytes,
+            7,
+            Box::new(Fixed),
+            VIEWPORT,
+            Links::ALL.into(),
+            collection,
+            origin,
+        )
+        .unwrap();
+        let (shape, version) = engine.shape();
+        assert_eq!((shape, version), (catalog.collections[0].shape, VERSION));
         Self {
             engine,
             shape,
-            port,
+            port: OriginInterim::admit_selected(catalog, APP, "notes", collection.interim_edit())
+                .unwrap(),
             held: VecDeque::new(),
             worker: Worker::Faithful,
             port_reads: 0,
             port_rows: 0,
             port_edits: 0,
+        }
+    }
+
+    pub fn seed(&mut self, rows: impl IntoIterator<Item = Row>) {
+        let rows: Vec<_> = rows.into_iter().collect();
+        if rows.is_empty() {
+            return;
+        }
+        let mut head = self.port.open(APP, "notes").unwrap();
+        let collection = collection_id(APP, "notes").unwrap();
+        for (i, chunk) in rows.chunks(8).enumerate() {
+            let delivery = self.port.edit(Edit {
+                collection,
+                op: OperationId {
+                    epoch: 1,
+                    counter: i as u64 + 1,
+                },
+                expected_head: head,
+                writes: chunk.iter().cloned().map(Write::Put).collect(),
+            });
+            let EditDelivery::Answer(EditReply::Committed { head: next, .. }) = delivery else {
+                panic!("seeding rows: {delivery:?}");
+            };
+            head = next;
         }
     }
 

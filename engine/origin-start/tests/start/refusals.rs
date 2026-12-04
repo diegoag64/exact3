@@ -391,6 +391,73 @@ fn the_store_and_the_host_refuse_a_start_by_name() {
     assert_eq!(silent.retry(), Retry::Later);
 }
 
+#[test]
+fn a_catalog_with_another_order_refuses_the_named_collection() {
+    use exact_engine_origin::CollectionLinks;
+    use exact_partition_writer::ProjectedOrigin;
+    use exact_plan::collection::{encode_origin_order, Admission, CollectionPlan};
+
+    const LINKS: CollectionLinks = CollectionLinks::FLAT.with_projected_order();
+    let (_dir, path) = directory();
+    let default = CollectionPlan::decode(envelope(), Admission::Open).unwrap();
+    let mut declared = default.declaration().clone();
+    declared.order = encode_origin_order(declared.key, declared.key, true);
+    let descending = CollectionPlan::encode(default.plan(), &[declared]).unwrap();
+    let descriptor = exact_engine_origin::descriptor;
+    let unlinked = refused(&path, &descending, descriptor, BOUND, open, Plan::default());
+    assert_eq!(
+        unlinked.message(),
+        "the collection `notes` cannot open: open with the installed origin declaration"
+    );
+    assert!(
+        !path.exists(),
+        "a missing order entry never takes the lease"
+    );
+
+    let open_descending = |log: &Log| {
+        let signal = Arc::new(Signal::default());
+        let bytes = descending.clone();
+        let start = exact_origin_start::start_reading(
+            CollectionPlan::decode,
+            |_| ProjectedOrigin::LINKS,
+            &descending,
+            path.clone(),
+            factory(log, Plan::default()),
+            descriptor,
+            BOUND,
+            waker(&signal),
+            move |launched| open_envelope(launched, &bytes, LINKS),
+        )
+        .unwrap();
+        let Progress::Ready(live) = drive(start, &signal).0 else {
+            panic!("the installed descending declaration opens");
+        };
+        drop(live);
+        log.until_released();
+    };
+    open_descending(&Log::default());
+    let signal = Arc::new(Signal::default());
+    let start = exact_origin_start::start(
+        envelope(),
+        path.clone(),
+        factory(&Log::default(), Plan::default()),
+        descriptor,
+        BOUND,
+        waker(&signal),
+        open,
+    )
+    .unwrap()
+    .joining();
+    let Progress::Refused(mismatch) = drive(start, &signal).0 else {
+        panic!("the default order differs from the installed order");
+    };
+    assert_eq!(mismatch.why, Why::Descriptor);
+    assert_eq!(mismatch.retry(), Retry::Never);
+    assert_eq!(mismatch.name, "notes");
+    assert!(mismatch.message().contains("`notes`"));
+    open_descending(&Log::default());
+}
+
 /// A start of the fixture over `path`, its rows written by another declaration of the
 /// shape, refused: whether the refused start's handle was dropped when its refusal was
 /// returned, and the outcome of a start right after it. `joining` is what a host whose

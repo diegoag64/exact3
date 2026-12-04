@@ -5,6 +5,7 @@
 mod coverage;
 pub mod layout;
 mod origin;
+pub use origin::{OriginLinks, ProjectedOrigin};
 mod pages;
 mod point;
 mod reclaim;

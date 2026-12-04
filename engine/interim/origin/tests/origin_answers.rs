@@ -123,6 +123,469 @@ fn a_malformed_window_is_refused_before_it_is_spent() {
     let verdict = deliver(&mut world, &read, CollectionReply::Read(Ok(faithful)));
     assert_eq!(verdict, Verdict::Accepted, "the read was not spent");
     assert_eq!(world.window().len(), 3);
+
+    let (mut world, _) = ordered_world("desc", 0);
+    world.open();
+    let open = held(&mut world);
+    let reply = world.perform(&open.op);
+    assert_eq!(deliver(&mut world, &open, reply), Verdict::Accepted);
+    let read = held(&mut world);
+    let faithful = read_reply(world.perform(&read.op));
+    let mut reversed = faithful.clone();
+    reversed.rows.reverse();
+    let mut duplicate = faithful.clone();
+    duplicate.rows[2] = duplicate.rows[0].clone();
+    duplicate.rows[2].row.fields[1] = exact_collection_api::Value::Number(10.);
+    for window in [reversed, duplicate] {
+        assert_eq!(
+            deliver(&mut world, &read, CollectionReply::Read(Ok(window))),
+            Verdict::ReplyRefused
+        );
+        assert!(ordered_keys(&world).is_empty());
+        assert_eq!(failed(&world), None);
+    }
+    assert_eq!(
+        deliver(&mut world, &read, CollectionReply::Read(Ok(faithful))),
+        Verdict::Accepted,
+        "the descending read was not spent"
+    );
+    assert_eq!(&ordered_keys(&world)[..3], ["b", "a", "c"]);
+}
+
+const ORDERED: &str = r#"shape Note
+  id: string
+  updatedAt: number
+  title: string
+collection notes: Note
+  key id
+  order (updatedAt desc)
+component Notes
+  view
+    list virtualized=true height=384 estimated-item-height=48
+      for n in notes
+        row height=48
+          text n.title
+"#;
+
+#[test]
+fn a_projected_origin_refuses_flat_product_links_at_open() {
+    let bytes = envelope(ORDERED);
+    let result = exact_engine_origin::Collecting::new(
+        &bytes,
+        7,
+        Box::new(Fixed),
+        VIEWPORT,
+        exact_engine_interim::Links::ALL,
+        exact_engine_origin::Origin {
+            app_id: APP.into(),
+            epoch: 3,
+            draws: counting(1),
+        },
+    );
+    assert_eq!(
+        result.err().as_deref(),
+        Some("collection \"notes\": regenerate its product links from the admitted plan"),
+        "flat product links admitted a projected origin"
+    );
+}
+
+#[test]
+fn a_default_origin_refuses_projected_product_links_at_open() {
+    use exact_engine_origin::{Collecting, CollectionLinks, Origin};
+    let bytes = envelope(NOTES);
+    let result = Collecting::new_selected(
+        &bytes,
+        7,
+        Box::new(Fixed),
+        VIEWPORT,
+        exact_engine_interim::Links::ALL.into(),
+        CollectionLinks::FLAT.with_projected_order(),
+        Origin {
+            app_id: APP.into(),
+            epoch: 3,
+            draws: counting(1),
+        },
+    );
+    assert_eq!(
+        result.err().as_deref(),
+        Some("collection \"notes\": regenerate its product links from the admitted plan"),
+        "projected product links admitted an ascending-key origin"
+    );
+}
+
+fn ordered_source(direction: &str) -> String {
+    let source = once(ORDERED, "updatedAt desc", &format!("updatedAt {direction}"));
+    let source = once(
+        &source,
+        "component Notes\n  view\n",
+        concat!(
+            "component Notes\n",
+            "  state divisor = 1\n",
+            "  action moveInside\n",
+            "    write notes.set(\"a\", updatedAt=40)\n",
+            "  action moveIn\n",
+            "    write notes.put(Note(id=\"outside\", updatedAt=50, title=\"outside\"))\n",
+            "  action moveOut\n",
+            "    write notes.set(\"b\", updatedAt=-20)\n",
+            "  action lowerA\n",
+            "    write notes.set(\"a\", updatedAt=-20, title=\"committed title\")\n",
+            "  action renameB\n",
+            "    write notes.set(\"b\", title=\"renamed\")\n",
+            "  action refuseMove\n",
+            "    write notes.set(\"a\", updatedAt=40)\n",
+            "    write notes.set(\"missing\", updatedAt=50)\n",
+            "  action abortMove\n",
+            "    write notes.set(\"a\", updatedAt=40)\n",
+            "    divisor = 0\n",
+            "  view\n",
+            "    column\n",
+            "      for guard in [0] key=range(2 / divisor).length\n",
+            "        text \"\"\n",
+            "      button \"Move inside\" press=moveInside testId=\"inside\"\n",
+            "      button \"Move in\" press=moveIn testId=\"enter\"\n",
+            "      button \"Move out\" press=moveOut testId=\"leave\"\n",
+            "      button \"Lower a\" press=lowerA testId=\"lower-a\"\n",
+            "      button \"Rename b\" press=renameB testId=\"rename-b\"\n",
+            "      button \"Refuse\" press=refuseMove testId=\"refuse\"\n",
+            "      button \"Abort\" press=abortMove testId=\"abort\"\n",
+        ),
+    );
+    let list = "    list virtualized=true height=384 estimated-item-height=48\n      for n in notes\n        row height=48\n          text n.title";
+    once(
+        &source,
+        list,
+        "      list virtualized=true height=384 estimated-item-height=48\n        for n in notes\n          row height=48 testId=`row-${n.id}`\n            text n.title",
+    )
+}
+
+fn ordered_world(
+    direction: &str,
+    fill: usize,
+) -> (World, &'static exact_collection_api::Descriptor<'static>) {
+    ordered_from_envelope(&envelope(&ordered_source(direction)), fill)
+}
+
+fn ordered_from_envelope(
+    bytes: &[u8],
+    fill: usize,
+) -> (World, &'static exact_collection_api::Descriptor<'static>) {
+    use exact_collection_api::{Row, Value as Field};
+    let plan = CollectionPlan::decode(bytes, exact_plan::collection::Admission::Open).unwrap();
+    let catalog = Box::leak(Box::new(
+        exact_engine_origin::descriptor(&plan, APP).unwrap(),
+    ));
+    let mut world = World::with_catalog(bytes, counting(1), catalog);
+    let shape = world.shape;
+    let row = |id: String, rank| Row {
+        shape,
+        version: VERSION,
+        fields: vec![
+            Field::Text(id.clone()),
+            Field::Number(rank),
+            Field::Text(id),
+        ],
+    };
+    world.seed(
+        [("a", 20.), ("c", 20.), ("b", 30.), ("outside", -10.)]
+            .map(|(id, rank)| row(id.into(), rank))
+            .into_iter()
+            .chain((0..fill).map(|i| row(format!("extra-{i:04}"), 0.))),
+    );
+    (world, catalog)
+}
+
+fn ordered_keys(world: &World) -> Vec<String> {
+    let Value::List(rows) = world.slot("notes") else {
+        panic!("a window")
+    };
+    rows.iter()
+        .map(|row| match row {
+            Value::Record(fields) => fields[0].as_str().unwrap().to_owned(),
+            _ => panic!("a row"),
+        })
+        .collect()
+}
+
+fn newest_first(world: &World) -> Result<(), String> {
+    let keys = ordered_keys(world);
+    if keys.starts_with(&["b".into(), "a".into(), "c".into()]) {
+        Ok(())
+    } else {
+        Err(format!(
+            "expected newest-first with ascending ties, got {:?}",
+            &keys[..keys.len().min(3)]
+        ))
+    }
+}
+
+#[test]
+fn a_held_covering_read_keeps_the_body_needed_by_a_later_move() {
+    let (mut world, _) = ordered_world("desc", 140);
+    world.open();
+    assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
+    let mut expected = ordered_keys(&world);
+    expected.swap(0, 1);
+    assert_eq!(world.press("lower-a"), Verdict::Accepted);
+    let edit = held(&mut world);
+    let reply = world.perform(&edit.op);
+    assert_eq!(deliver(&mut world, &edit, reply), Verdict::Accepted);
+    let read = held(&mut world);
+    let window = read_reply(world.perform(&read.op));
+    assert_eq!(window.rows.len(), 136);
+    assert!(window
+        .rows
+        .iter()
+        .all(|row| row.row.fields[0] != exact_collection_api::Value::Text("a".into())));
+
+    assert_eq!(world.press("inside"), Verdict::Accepted);
+    assert_eq!(ordered_keys(&world), expected);
+    assert_eq!(
+        deliver(&mut world, &read, CollectionReply::Read(Ok(window))),
+        Verdict::Accepted
+    );
+    assert_eq!(
+        ordered_keys(&world),
+        expected,
+        "the held read preserves the newer move"
+    );
+    let node = world.node("row-a").unwrap();
+    assert!(matches!(
+        world.engine.sync(Question::Text { node }),
+        Ok(Answered::Texts(texts)) if texts == ["committed title"]
+    ));
+    assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
+    assert_eq!(ordered_keys(&world), expected);
+}
+
+#[test]
+fn an_ordered_collection_opens_and_presents_rows_moving_inside_into_and_out_of_its_window() {
+    let (mut world, catalog) = ordered_world("desc", 140);
+    world.open();
+    assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
+    newest_first(&world).unwrap();
+    let mut expected = ordered_keys(&world);
+    assert_eq!(expected.len(), 136);
+    assert_eq!(expected.last().unwrap(), "extra-0132");
+    let kept = world.node("row-c").unwrap();
+
+    expected.swap(0, 1);
+    assert_eq!(world.press("inside"), Verdict::Accepted);
+    assert_eq!(
+        ordered_keys(&world),
+        expected,
+        "moved inside before the answer"
+    );
+    assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
+    assert_eq!(
+        ordered_keys(&world),
+        expected,
+        "moved inside after the read"
+    );
+    assert_eq!(world.node("row-c"), Some(kept));
+
+    expected.insert(0, "outside".into());
+    expected.pop();
+    assert_eq!(world.press("enter"), Verdict::Accepted);
+    assert_eq!(ordered_keys(&world), expected, "entered before the answer");
+    assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
+    assert_eq!(ordered_keys(&world), expected, "entered after the read");
+    let first = world.node("row-outside").unwrap();
+    assert!(matches!(
+        world.engine.sync(Question::Text { node: first }),
+        Ok(Answered::Texts(texts)) if texts == ["outside"]
+    ));
+
+    expected.remove(2);
+    assert_eq!(world.press("leave"), Verdict::Accepted);
+    assert_eq!(ordered_keys(&world), expected, "left before the answer");
+    assert_eq!(world.node("row-b"), None);
+    expected.push("extra-0132".into());
+    assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
+    assert_eq!(ordered_keys(&world), expected, "the read fills the vacancy");
+
+    let mut cold = World::with_catalog(&envelope(&ordered_source("desc")), counting(1), catalog);
+    cold.port = world.port;
+    cold.open();
+    assert_eq!(cold.serve(), [Verdict::Accepted, Verdict::Accepted]);
+    assert_eq!(
+        ordered_keys(&cold),
+        expected,
+        "cold publication matches the live window"
+    );
+}
+
+#[test]
+fn seeded_lowering_to_ascending_fails_the_newest_first_check() {
+    use exact_plan::collection::{encode_origin_order, Admission};
+    let emitted = envelope(&ordered_source("desc"));
+    let plan = CollectionPlan::decode(&emitted, Admission::Open).unwrap();
+    let mut decl = plan.declaration().clone();
+    let (field, true) = decl.projected_order().unwrap() else {
+        panic!("a descending order")
+    };
+    decl.order = encode_origin_order(decl.key, field, false);
+    let seeded = CollectionPlan::encode(plan.plan(), &[decl]).unwrap();
+    assert_eq!(seeded, envelope(&ordered_source("asc")));
+    let (mut world, _) = ordered_from_envelope(&seeded, 0);
+    world.open();
+    assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
+    let refusal = newest_first(&world).unwrap_err();
+    assert_eq!(
+        refusal,
+        "expected newest-first with ascending ties, got [\"outside\", \"a\", \"c\"]"
+    );
+}
+
+#[test]
+fn an_aborted_turn_and_a_refused_edit_keep_the_previous_order() {
+    let (mut world, _) = ordered_world("desc", 0);
+    world.open();
+    assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
+    let before = ordered_keys(&world);
+    let head = world.engine.head();
+    assert_eq!(world.press("abort"), Verdict::CommitRefused);
+    assert_eq!(world.take(), 0);
+    assert_eq!(ordered_keys(&world), before);
+    assert!(
+        world.engine.head() == head,
+        "an aborted turn keeps the head"
+    );
+
+    assert_eq!(world.press("refuse"), Verdict::Accepted);
+    assert_eq!(ordered_keys(&world), ["a", "b", "c", "outside"]);
+    assert_eq!(world.serve(), [Verdict::Accepted]);
+    assert_eq!(ordered_keys(&world), before);
+    assert!(world.engine.head() == head, "a refused edit keeps the head");
+    let raw = world
+        .port
+        .read(&exact_collection_api::Cut::Low, false, 4)
+        .unwrap();
+    assert_eq!(
+        raw.rows[1].row.fields[1],
+        exact_collection_api::Value::Number(20.)
+    );
+}
+
+fn projected_work(rows: usize, worker: Worker) -> Result<[usize; 8], &'static str> {
+    let (mut world, _) = ordered_world("desc", rows - 4);
+    world.open();
+    assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
+    newest_first(&world).unwrap();
+    let w = world.engine.window_limit().unwrap();
+    let cold = world.engine.counts();
+    assert_eq!(world.port_reads, 1);
+    assert_eq!((cold.validated, cold.diffed, cold.probes), (w, w, 0));
+    world.worker = worker;
+
+    let then = std::time::Instant::now();
+    assert_eq!(world.press("enter"), Verdict::Accepted);
+    assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
+    assert_eq!(ordered_keys(&world)[0], "outside");
+    let live = world.engine.counts();
+    let [reads, probes, validated, diffed, copied, updates, publications, port_reads] = [
+        live.reads - cold.reads,
+        live.probes - cold.probes,
+        live.validated - cold.validated,
+        live.diffed - cold.diffed,
+        live.copied - cold.copied,
+        live.updates - cold.updates,
+        live.publications - cold.publications,
+        world.port_reads - 1,
+    ];
+    let counts = [
+        reads,
+        probes,
+        validated,
+        diffed,
+        copied,
+        updates,
+        publications,
+        port_reads,
+    ];
+    println!(
+        "{rows} stored, window {w}: {counts:?}, {:?}",
+        then.elapsed()
+    );
+    if reads != 1 || port_reads != 1 {
+        return Err("a projected edit needs one covering read");
+    }
+    if probes > w + w.ilog2() as usize + 3
+        || validated != w
+        || diffed > 2 * w + 1
+        || copied > 7 * w + 4
+        || updates != 2
+        || publications > 2
+    {
+        return Err("a projected edit exceeded its window work bound");
+    }
+    Ok(counts)
+}
+
+#[test]
+fn projected_window_work_is_bounded_at_two_store_sizes() {
+    assert_eq!(
+        projected_work(1_000, Worker::Faithful).unwrap(),
+        projected_work(8_000, Worker::Faithful).unwrap()
+    );
+    assert_eq!(
+        projected_work(1_000, Worker::ReadsTwice),
+        Err("a projected edit needs one covering read")
+    );
+}
+
+#[test]
+fn a_title_edit_in_the_projected_window_moves_no_references() {
+    for rows in [1_000, 8_000] {
+        let (mut world, _) = ordered_world("desc", rows - 4);
+        world.open();
+        assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
+        let keys = ordered_keys(&world);
+        assert_eq!(keys.len(), 136);
+        let then = std::time::Instant::now();
+        let before = world.engine.counts();
+        assert_eq!(world.press("rename-b"), Verdict::Accepted);
+        let node = world.node("row-b").unwrap();
+        assert!(matches!(
+            world.engine.sync(Question::Text { node }),
+            Ok(Answered::Texts(texts)) if texts == ["renamed"]
+        ));
+        let shifts = world.engine.counts().shifts - before.shifts;
+        println!(
+            "{rows} stored, title edit: {shifts} shifts, {:?}",
+            then.elapsed()
+        );
+        assert_eq!(shifts, 0, "a title edit keeps its place");
+        assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
+        assert_eq!(ordered_keys(&world), keys);
+        assert!(matches!(
+            world.engine.sync(Question::Text { node }),
+            Ok(Answered::Texts(texts)) if texts == ["renamed"]
+        ));
+    }
+}
+
+#[test]
+fn resizing_to_the_number_of_shown_rows_owes_no_publication() {
+    let (mut world, _) = ordered_world("desc", 140);
+    world.open();
+    assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
+    assert_eq!(world.press("leave"), Verdict::Accepted);
+    let keys = ordered_keys(&world);
+    assert_eq!(keys.len(), 135);
+    let before = world.engine.counts();
+    assert_eq!(
+        world.engine.resize(Viewport {
+            height: 7. * 48.,
+            ..VIEWPORT
+        }),
+        Verdict::Accepted
+    );
+    world.present();
+    assert_eq!(world.engine.window_limit(), Some(135));
+    assert_eq!(world.engine.counts().publications, before.publications);
+    assert_eq!(ordered_keys(&world), keys);
+    assert_eq!(world.serve(), [Verdict::Accepted, Verdict::Accepted]);
+    assert_eq!(ordered_keys(&world).len(), 135);
 }
 
 #[test]

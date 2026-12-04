@@ -40,6 +40,7 @@ fn with_writers<D: StoreDirectory>(
         directory(),
         &root.path().join("origin"),
         origin::Partition {
+            origin_links: None,
             schema: &schema,
             app_id: app.app_id,
             name: app.name,

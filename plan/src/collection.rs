@@ -7,7 +7,7 @@
 //!
 //! # Executing a selected action
 //!
-//! The declaration gives one origin row type, its string key field, ascending
+//! The declaration gives one origin row type, its string key field, its
 //! order, and the window's region and estimated row height. Derive the stable
 //! collection ID from the app ID and collection name (LLP 1172.026.006 §3).
 //!
@@ -72,6 +72,21 @@ use crate::{
 use std::collections::{HashMap, HashSet};
 
 include!(concat!(env!("OUT_DIR"), "/collection.rs"));
+
+struct OriginOrder {
+    field: FieldsId,
+    descending: bool,
+}
+
+/// Encode the origin's one projection, with ascending key order in its original form.
+pub fn encode_origin_order(key: FieldsId, field: FieldsId, descending: bool) -> Vec<u8> {
+    if field == key && !descending {
+        return vec![KEY_ASCENDING];
+    }
+    let mut writer = Writer::default();
+    OriginOrder { field, descending }.write_fields(&mut writer);
+    writer.into_vec()
+}
 
 /// The most fields a collection's row holds: every field a `Field`
 /// instruction addresses, whose index is a u16. The store's catalog holds
@@ -177,7 +192,7 @@ pub struct Declaration {
     pub key: FieldsId,
     /// Authority ordinal: [`ORIGIN`] or [`SERVED`].
     pub authority: u8,
-    /// Order ordinals. The slice admits one [`KEY_ASCENDING`] entry.
+    /// The order payload. [`KEY_ASCENDING`] uses the original one-byte form.
     pub order: Vec<u8>,
     /// Repeated region under the collection list node.
     pub region: RegionsId,
@@ -277,7 +292,9 @@ impl std::fmt::Display for Error {
             Refusal::Authority => {
                 "use origin authority, or served authority with its source and no writes"
             }
-            Refusal::Order => "use ascending key order, or served order on a served collection",
+            Refusal::Order => {
+                "use `order (field asc)` or `order (field desc)` with one required string or number field on an origin. Use ascending key on a served collection, or `order served` to keep reply order"
+            }
             Refusal::Pitch => "use the list's finite positive literal estimated item height",
             Refusal::Shape => "reference a record type in the plan",
             Refusal::Key => {
@@ -409,6 +426,7 @@ impl CollectionPlan {
                     SERVED_DIGEST
                 }
             }
+            None if first.order != [KEY_ASCENDING] => ORIGIN_ORDER_DIGEST,
             None => DIGEST,
         };
         let mut envelope = Writer::default();
@@ -449,7 +467,10 @@ impl CollectionPlan {
         if !EXTENDED && digest == SERVED_EXTENDED_DIGEST {
             return Err(Error::Unselected);
         }
-        if digest != DIGEST && digest != SERVED_DIGEST && digest != SERVED_EXTENDED_DIGEST {
+        if !matches!(
+            digest,
+            DIGEST | ORIGIN_ORDER_DIGEST | SERVED_DIGEST | SERVED_EXTENDED_DIGEST
+        ) {
             return Err(PlanError::FormatDigestMismatch {
                 expected: DIGEST,
                 actual: digest,
@@ -535,6 +556,17 @@ impl CollectionPlan {
 }
 
 impl Declaration {
+    /// The origin's non-default order, if declared and admitted.
+    #[inline]
+    pub fn projected_order(&self) -> Option<(FieldsId, bool)> {
+        if self.authority != ORIGIN || self.order == [KEY_ASCENDING] {
+            return None;
+        }
+        let mut reader = Reader::new(&self.order);
+        let OriginOrder { field, descending } = OriginOrder::read_fields(&mut reader).ok()?;
+        (reader.is_empty() && (field != self.key || descending)).then_some((field, descending))
+    }
+
     /// Whether this plan selects the mapped reply decoder.
     pub fn has_mapped_fields(&self) -> bool {
         self.served
@@ -582,6 +614,11 @@ impl Declaration {
             ));
         }
         declaration.validate()?;
+        if matches!(digest, DIGEST | ORIGIN_ORDER_DIGEST)
+            && (digest == ORIGIN_ORDER_DIGEST) != (declaration.order != [KEY_ASCENDING])
+        {
+            return Err(named(name, Refusal::Order));
+        }
         Ok(declaration)
     }
 
@@ -604,7 +641,8 @@ impl Declaration {
             _ => return Err(bad(Refusal::Authority)),
         }
         if self.order != [KEY_ASCENDING]
-            && (self.authority != SERVED || self.order != [SERVED_ORDER])
+            && !(self.authority == SERVED && self.is_in_served_order())
+            && self.projected_order().is_none()
         {
             return Err(bad(Refusal::Order));
         }
@@ -1168,6 +1206,19 @@ impl<'a> Body<'a> {
                     .is_some_and(|s| s == decl.key || !key_ok(s))
         {
             return Err(bad(Refusal::Key));
+        }
+        if let Some((field, _)) = decl.projected_order() {
+            let ty = self
+                .row(FIELDS, field.0)
+                .and_then(|row| self.row(TYPES, word(row, FIELDS_TY)));
+            if !field.0.checked_sub(first_field).is_some_and(|i| {
+                i < field_count && decl.entities.get(i as usize).is_some_and(String::is_empty)
+            }) || !ty.is_some_and(|ty| {
+                [TypeKind::String as u8, TypeKind::Number as u8].contains(&ty[TYPES_KIND])
+                    && word(ty, TYPES_FIELDS + 4) == 0
+            }) {
+                return Err(bad(Refusal::Order));
+            }
         }
         let region = self
             .row(REGIONS, decl.region.0)

@@ -120,6 +120,7 @@ where
         move |path, run| {
             let partition = Partition {
                 catalog: &catalog,
+                notes_name: &name,
                 binding,
                 incarnation,
                 installation,

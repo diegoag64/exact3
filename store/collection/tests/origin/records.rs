@@ -1,5 +1,6 @@
 use super::{probe::*, *};
 use exact_collection::storage::{order_key, primary_key, PrimaryRecord};
+use exact_collection::ProjectedOrigin;
 use exact_store_api::{Batch, Durability, Operation};
 
 enum Damage {
@@ -10,14 +11,33 @@ enum Damage {
     MissingPrimary,
 }
 
-fn rejects(damage: Damage, read: bool) {
+fn rejects(damage: Damage, read: bool, collection: Collection<'_>) {
+    rejects_with(
+        damage,
+        read,
+        collection,
+        Write::Put(row("b", "before damage")),
+    );
+}
+
+fn rejects_with(damage: Damage, read: bool, collection: Collection<'_>, write: Write) {
     let dirs = Directories::default();
-    let mut engine = Engine::new_origin(&SCHEMA, store(&dirs), APP, NAME).unwrap();
+    let catalog = Descriptor {
+        sources: &[],
+        collections: &[collection],
+    };
+    let collection = &catalog.collections[0];
+    let links = if collection.key_ascending() {
+        None
+    } else {
+        ProjectedOrigin::LINKS
+    };
+    let mut engine = Engine::new_origin_selected(&catalog, store(&dirs), APP, NAME, links).unwrap();
     let zero = OriginPort::open(&mut engine, APP, NAME).unwrap();
     let value = row("b", "before damage");
-    let at = COLLECTION.position(&value).unwrap();
-    let primary = primary_key(&COLLECTION, &at.key).unwrap();
-    let locator = order_key(&COLLECTION, &at, 0).unwrap();
+    let at = collection.position(&value).unwrap();
+    let primary = primary_key(collection, &at.key).unwrap();
+    let locator = order_key(collection, &at, 0).unwrap();
     let EditDelivery::Answer(EditReply::Committed { head, .. }) =
         engine.edit(input(1, zero, vec![Write::Put(value)]))
     else {
@@ -41,16 +61,18 @@ fn rejects(damage: Damage, read: bool) {
     raw.commit(&Batch::new([changed]).unwrap(), Durability::Strict)
         .unwrap();
     let before = snapshot(&raw);
-    let mut engine = Engine::new_origin(&SCHEMA, Probe::new(raw, Seed::None), APP, NAME).unwrap();
+    let mut engine =
+        Engine::new_origin_selected(&catalog, Probe::new(raw, Seed::None), APP, NAME, links)
+            .unwrap();
     assert_eq!(OriginPort::open(&mut engine, APP, NAME), Ok(head));
     engine.store().calls.borrow_mut().clear();
     if read {
         assert_eq!(
-            engine.read(&Cut::Low, false, 1),
+            engine.read(&Cut::Low, false, 20),
             Err(OriginRefusal::Damaged)
         );
     } else {
-        let edit = input(2, head, vec![Write::Put(row("b", "must not commit"))]);
+        let edit = input(2, head, vec![write]);
         let op = edit.op;
         assert_eq!(engine.edit(edit), refused(op, OriginRefusal::Damaged));
     }
@@ -66,44 +88,104 @@ fn rejects(damage: Damage, read: bool) {
 
 #[test]
 fn origin_refuses_zero_stamp() {
-    rejects(Damage::ZeroStamp, true);
-    rejects(Damage::ZeroStamp, false);
+    rejects(Damage::ZeroStamp, true, COLLECTION);
+    rejects(Damage::ZeroStamp, false, COLLECTION);
 }
 
 #[test]
 fn origin_read_refuses_a_future_stamp() {
-    rejects(Damage::FutureStamp, true);
+    rejects(Damage::FutureStamp, true, COLLECTION);
 }
 
 #[test]
 fn origin_edit_refuses_a_future_stamp() {
-    rejects(Damage::FutureStamp, false);
+    rejects(Damage::FutureStamp, false, COLLECTION);
 }
 
 #[test]
 fn origin_refuses_later_generation() {
-    rejects(Damage::LaterGeneration, true);
-    rejects(Damage::LaterGeneration, false);
+    rejects(Damage::LaterGeneration, true, COLLECTION);
+    rejects(Damage::LaterGeneration, false, COLLECTION);
 }
 
 #[test]
 fn origin_read_refuses_missing_locator() {
-    rejects(Damage::MissingLocator, true);
+    rejects(Damage::MissingLocator, true, COLLECTION);
+    rejects(Damage::MissingLocator, true, PROJECTED);
 }
 
 #[test]
 fn origin_edit_refuses_missing_locator() {
-    rejects(Damage::MissingLocator, false);
+    rejects(Damage::MissingLocator, false, COLLECTION);
 }
 
 #[test]
 fn origin_read_refuses_missing_primary() {
-    rejects(Damage::MissingPrimary, true);
+    rejects(Damage::MissingPrimary, true, COLLECTION);
 }
 
 #[test]
 fn origin_edit_refuses_missing_primary() {
-    rejects(Damage::MissingPrimary, false);
+    rejects(Damage::MissingPrimary, false, COLLECTION);
+    rejects(Damage::MissingPrimary, false, PROJECTED);
+    rejects_with(
+        Damage::MissingPrimary,
+        false,
+        PROJECTED,
+        Write::Add(row("b", "before damage")),
+    );
+}
+
+#[test]
+fn origin_openers_require_a_nonnullable_string_or_number_projection() {
+    for (scalar, nullable, admits) in [
+        (Scalar::Boolean, false, false),
+        (Scalar::Signed, false, false),
+        (Scalar::Number, true, false),
+        (Scalar::Number, false, true),
+        (Scalar::Text, false, true),
+    ] {
+        let fields = [
+            Field {
+                number: 3,
+                scalar: Scalar::Text,
+                nullable: false,
+                apart: None,
+            },
+            Field {
+                number: 9,
+                scalar,
+                nullable,
+                apart: None,
+            },
+        ];
+        let schema = Descriptor {
+            sources: &[],
+            collections: &[Collection {
+                fields: &fields,
+                ..PROJECTED
+            }],
+        };
+        let durable = Engine::new_origin_selected(
+            &schema,
+            store(&Directories::default()),
+            APP,
+            NAME,
+            ProjectedOrigin::LINKS,
+        );
+        let interim = OriginInterim::admit_selected(
+            &schema,
+            APP,
+            NAME,
+            Some(exact_collection_api::origin::EditLink::PROJECTED),
+        );
+        if admits {
+            assert!(durable.is_ok() && interim.is_ok());
+        } else {
+            assert_eq!(durable.err(), Some(OriginRefusal::Descriptor), "{scalar:?}");
+            assert_eq!(interim.err(), Some(OriginRefusal::Descriptor), "{scalar:?}");
+        }
+    }
 }
 
 #[test]

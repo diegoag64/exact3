@@ -155,6 +155,7 @@ fn writer_of(
         exact_engine_origin::descriptor(&opened, "dev.exact.products").unwrap(),
     ));
     let partition = Partition {
+        origin_links: None,
         schema,
         app_id: "dev.exact.products",
         name: "items",

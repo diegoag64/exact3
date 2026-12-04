@@ -112,3 +112,18 @@ fn write_continuation_remedy_shows_the_result_form() {
         assert!(error.message.contains("`write result ="), "{error}");
     }
 }
+
+#[test]
+fn the_indented_order_keeps_its_direction_and_can_follow_the_repeat() {
+    let source = include_str!("../../corpus/origin-collection-order.contract.in");
+    let (declarations, component) = source.split_once("component Notes\n").unwrap();
+    let (shape, collection) = declarations.split_once("collection notes: Note\n").unwrap();
+    let reordered =
+        format!("{shape}component Notes\n{component}collection notes: Note\n{collection}");
+    let file = contract_syntax::parse(&reordered).unwrap();
+    let decl = &file.collections()[0];
+    assert_eq!((decl.order.as_str(), decl.descending), ("updatedAt", true));
+    assert_eq!(file.names.collection_reads().len(), 1);
+    let printed = contract_syntax::fmt::format(&reordered).unwrap();
+    assert_eq!(printed, reordered);
+}

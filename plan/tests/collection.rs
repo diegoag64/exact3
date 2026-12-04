@@ -1333,6 +1333,9 @@ fn a_served_declaration_round_trips_under_its_own_digest() {
     }
 }
 
+#[path = "collection/projected_order.rs"]
+mod projected_order;
+
 #[test]
 fn a_served_declaration_names_its_source_and_has_no_writes() {
     let (plan, decl) = notes_with(false, true);

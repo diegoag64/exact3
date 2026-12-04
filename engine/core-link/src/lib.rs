@@ -26,6 +26,9 @@ pub fn emit_collection(plan: &exact_plan::collection::CollectionPlan) -> String 
     } else if declaration.has_composite_key() {
         links.push_str(".with_composite_window()");
     }
+    if declaration.projected_order().is_some() {
+        links.push_str(".with_projected_order()");
+    }
     links
 }
 /// The current engine's rule for a binding written as a literal: a field's value policy.

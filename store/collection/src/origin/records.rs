@@ -4,7 +4,6 @@ use exact_collection_api::{
     origin::*, Collection, Cut, Holding, Identity, Invalid, Key, Position, Scalar, Value, Wire,
 };
 use exact_store_api::{Batch, Bound, Operation, Range, Store};
-use std::collections::BTreeMap;
 
 pub(super) const CATALOG_KEY: &[u8] = b"O\x01\x01";
 
@@ -34,7 +33,8 @@ pub(super) fn decode_head(bytes: Option<&[u8]>) -> Result<OriginHead, OriginRefu
 
 pub(super) fn catalog(origin: &Origin<'_>) -> Result<Vec<u8>, Invalid> {
     let collection = origin.collection;
-    let mut bytes = vec![1];
+    let projected = !collection.key_ascending();
+    let mut bytes = vec![if projected { 2 } else { 1 }];
     origin.names.0.to_owned().write(&mut bytes)?;
     origin.names.1.to_owned().write(&mut bytes)?;
     collection.id.write(&mut bytes)?;
@@ -45,7 +45,6 @@ pub(super) fn catalog(origin: &Origin<'_>) -> Result<Vec<u8>, Invalid> {
         Holding::Windowed => 1,
         Holding::Scoped => 2,
     });
-    // Version one orders by the single primary field, ascending, with no prefix or apart fields.
     collection.primary[0].write(&mut bytes)?;
     u32::try_from(collection.fields.len())
         .map_err(|_| Invalid::Length)?
@@ -62,6 +61,10 @@ pub(super) fn catalog(origin: &Origin<'_>) -> Result<Vec<u8>, Invalid> {
         });
         field.nullable.write(&mut bytes)?;
     }
+    if projected {
+        collection.order[0].field.write(&mut bytes)?;
+        collection.order[0].descending.write(&mut bytes)?;
+    }
     Ok(bytes)
 }
 
@@ -71,13 +74,15 @@ pub(super) fn check_catalog(origin: &Origin<'_>, installed: &[u8]) -> Result<(),
         return Ok(());
     }
     let mut bytes = installed;
-    if u8::read(&mut bytes) != Ok(1) {
-        return Err(Damaged);
-    }
+    let projected = match u8::read(&mut bytes) {
+        Ok(1) => false,
+        Ok(2) => true,
+        _ => return Err(Damaged),
+    };
     let app_id = String::read(&mut bytes).map_err(|_| Damaged)?;
     let name = String::read(&mut bytes).map_err(|_| Damaged)?;
     let id = u32::read(&mut bytes).map_err(|_| Damaged)?;
-    if collection_id(&app_id, &name) != Ok(id) || !shape_reads_whole(bytes) {
+    if collection_id(&app_id, &name) != Ok(id) || !shape_reads_whole(bytes, projected) {
         return Err(Damaged);
     }
     // Ownership first: two apps' ids can give one collection id.
@@ -93,9 +98,9 @@ pub(super) fn check_catalog(origin: &Origin<'_>, installed: &[u8]) -> Result<(),
 
 /// Whether a catalog's shape record, after its names and id, reads whole: the shape,
 /// version, a known holding, the primary field, then each six-byte field with a known
-/// scalar, and nothing after. A count the bytes left cannot hold is refused before any
+/// scalar, and the explicit projection for version 2. A count the bytes left cannot hold is refused before any
 /// field is read.
-fn shape_reads_whole(mut bytes: &[u8]) -> bool {
+fn shape_reads_whole(mut bytes: &[u8], projected: bool) -> bool {
     let known = |bytes: &mut &[u8], most: u8| matches!(u8::read(bytes), Ok(b) if b <= most);
     let head = u32::read(&mut bytes).is_ok() && u32::read(&mut bytes).is_ok();
     if !head || !known(&mut bytes, 2) || u32::read(&mut bytes).is_err() {
@@ -104,12 +109,17 @@ fn shape_reads_whole(mut bytes: &[u8]) -> bool {
     let Ok(count) = u32::read(&mut bytes) else {
         return false;
     };
-    if usize::try_from(count).ok().and_then(|n| n.checked_mul(6)) != Some(bytes.len()) {
+    if usize::try_from(count)
+        .ok()
+        .and_then(|n| n.checked_mul(6))
+        .and_then(|n| n.checked_add(5 * usize::from(projected)))
+        != Some(bytes.len())
+    {
         return false;
     }
     (0..count).all(|_| {
         u32::read(&mut bytes).is_ok() && known(&mut bytes, 5) && bool::read(&mut bytes).is_ok()
-    })
+    }) && (!projected || (u32::read(&mut bytes).is_ok() && bool::read(&mut bytes).is_ok()))
 }
 
 /// What a point does to its key's row: a put's or an add's encoded record, a set's named
@@ -129,11 +139,21 @@ struct Point {
     add: bool,
 }
 
+fn locator(collection: &Collection<'_>, position: &Position) -> Result<Vec<u8>, Invalid> {
+    let mut locator = order_prefix(collection.id, &[], 0);
+    locator.extend(collection.position_key(position)?);
+    Ok(locator)
+}
+
 impl Point {
-    fn new(collection: &Collection<'_>, write: Write, stamp: u64) -> Result<Self, Invalid> {
+    fn new<const PROJECTED: bool>(
+        collection: &Collection<'_>,
+        write: Write,
+        stamp: u64,
+    ) -> Result<Self, Invalid> {
         let add = matches!(write, Write::Add(_));
         let at = |key: Key| Position {
-            order: key.clone(),
+            order: if PROJECTED { Vec::new() } else { key.clone() },
             key,
         };
         let (position, row, set) = match write {
@@ -144,10 +164,13 @@ impl Point {
             }
             Write::Remove(key) => (at(key), None, None),
         };
-        let mut locator = order_prefix(collection.id, &[], 0);
-        locator.extend(collection.position_key(&position)?);
         let mut primary = family_key(collection.id, 1, false);
         primary.extend(collection.key(&position.key)?);
+        let locator = if !PROJECTED || row.is_some() {
+            locator(collection, &position)?
+        } else {
+            Vec::new()
+        };
         let change = match (row, set) {
             (Some(body), _) => Change::Put(
                 PrimaryRecord {
@@ -176,6 +199,8 @@ impl Point {
 }
 
 struct Staged {
+    key: Vec<u8>,
+    kept: Option<PrimaryRecord>,
     locator: Vec<u8>,
     prior: bool,
     outcome: Option<Outcome>,
@@ -192,58 +217,104 @@ pub(super) fn stage(
     writes: Vec<Write>,
     next: OriginHead,
 ) -> Result<Batch, OriginRefusal> {
+    if let Some(links) = origin.links {
+        return (links.stage)(origin, store, writes, next);
+    }
+    stage_ordered::<false, _>(origin, store, writes, next)
+}
+
+#[inline(never)]
+pub(super) fn stage_ordered<const PROJECTED: bool, S: Store + ?Sized>(
+    origin: &Origin<'_>,
+    store: &S,
+    writes: Vec<Write>,
+    next: OriginHead,
+) -> Result<Batch, OriginRefusal> {
     use OriginRefusal::*;
+    let collection = origin.collection;
     let points: Vec<_> = writes
         .into_iter()
-        .map(|write| Point::new(origin.collection, write, next.seq))
+        .map(|write| Point::new::<PROJECTED>(collection, write, next.seq))
         .collect();
-    let mut staged: BTreeMap<_, _> = points
-        .iter()
-        .flatten()
-        .map(|point| {
-            (
-                point.primary.clone(),
-                Staged {
-                    locator: point.locator.clone(),
-                    prior: false,
-                    outcome: None,
-                },
-            )
-        })
-        .collect();
+    let mut staged: Vec<Staged> = Vec::with_capacity(points.len());
+    for point in points.iter().flatten() {
+        if !staged.iter().any(|entry| entry.key == point.primary) {
+            staged.push(Staged {
+                key: point.primary.clone(),
+                kept: None,
+                locator: point.locator.clone(),
+                prior: false,
+                outcome: None,
+            });
+        }
+    }
     let keys: Vec<_> = staged
         .iter()
-        .flat_map(|(key, entry)| [key.as_slice(), entry.locator.as_slice()])
+        .flat_map(|entry| {
+            [entry.key.as_slice(), entry.locator.as_slice()]
+                .into_iter()
+                .take(2 - usize::from(PROJECTED))
+        })
         .collect();
     let values = store.get_many(&keys).map_err(store_reason)?;
     if values.len() != keys.len() {
         return Err(Damaged);
     }
-    // A stored row stays decoded only for a key some point of the edit sets.
-    let set = |key: &[u8]| {
-        (points.iter().flatten()).any(|p| p.primary == key && matches!(p.change, Change::Set(_)))
-    };
-    let mut kept = BTreeMap::new();
     let mut values = values.into_iter();
-    for (key, entry) in &mut staged {
-        let prior = read_primary(origin.collection, key, values.next().ok_or(Damaged)?)
+    for entry in &mut staged {
+        let prior = read_primary(collection, &entry.key, values.next().ok_or(Damaged)?)
             .map_err(|_| Damaged)?;
-        let locator = values.next().ok_or(Damaged)?;
-        match (prior, locator.as_deref()) {
-            (Some(prior), Some([])) => {
-                check_primary(&prior, next.seq - 1)?;
-                entry.prior = true;
-                if set(key) {
-                    kept.insert(key.clone(), prior);
-                }
+        if !PROJECTED {
+            let locator = values.next().ok_or(Damaged)?;
+            if !matches!(
+                (prior.is_some(), locator.as_deref()),
+                (true, Some([])) | (false, None)
+            ) {
+                return Err(Damaged);
             }
-            (None, None) => {}
-            _ => return Err(Damaged),
+        }
+        if let Some(prior) = prior {
+            check_primary(&prior, next.seq - 1)?;
+            entry.prior = true;
+            if PROJECTED {
+                entry.locator = locator(collection, &prior.position).map_err(|_| Damaged)?;
+            }
+            if points
+                .iter()
+                .flatten()
+                .any(|point| point.primary == entry.key && matches!(point.change, Change::Set(_)))
+            {
+                entry.kept = Some(prior);
+            }
+        }
+    }
+    if PROJECTED {
+        let mut keys: Vec<_> = staged
+            .iter()
+            .filter(|entry| entry.prior)
+            .map(|entry| entry.locator.as_slice())
+            .collect();
+        let present = keys.len();
+        for point in points.iter().flatten() {
+            let destination = point.locator.as_slice();
+            if !destination.is_empty() && !keys.contains(&destination) {
+                keys.push(destination);
+            }
+        }
+        if !keys.is_empty() {
+            let values = store.get_many(&keys).map_err(store_reason)?;
+            let expected = (0..keys.len()).map(|i| (i < present).then_some(&[][..]));
+            if !values.iter().map(Option::as_deref).eq(expected) {
+                return Err(Damaged);
+            }
         }
     }
     for (index, point) in points.into_iter().enumerate() {
         let point = point.map_err(|reason| InvalidWrite { index, reason })?;
-        let entry = staged.get_mut(point.primary.as_slice()).ok_or(Damaged)?;
+        let entry = staged
+            .iter_mut()
+            .find(|entry| entry.key == point.primary)
+            .ok_or(Damaged)?;
         let exists = match entry.outcome {
             Some(Outcome::Put(_)) => true,
             Some(Outcome::Remove) => false,
@@ -260,11 +331,17 @@ pub(super) fn stage(
                 let invalid = |reason| InvalidWrite { index, reason };
                 let mut record = match &entry.outcome {
                     Some(Outcome::Put(row)) => PrimaryRecord::decode(row, None).map_err(invalid)?,
-                    _ => kept.remove(&point.primary).ok_or(Damaged)?,
+                    _ => entry.kept.take().ok_or(Damaged)?,
                 };
                 record.stamp = next.seq;
                 let fields = fields.into_vec();
-                (origin.collection.merge(&mut record.body, fields)).map_err(invalid)?;
+                collection
+                    .merge(&mut record.body, fields)
+                    .map_err(invalid)?;
+                if PROJECTED {
+                    record.position = collection.position(&record.body).map_err(invalid)?;
+                    collection.position_key(&record.position).map_err(invalid)?;
+                }
                 Outcome::Put(record.encode(None).map_err(invalid)?)
             }
             Change::Set(_) => return Err(KeyMissing { index }),
@@ -272,14 +349,25 @@ pub(super) fn stage(
         });
     }
     let mut operations = vec![Operation::Put(origin.head_key.clone(), encode_head(next))];
-    for (key, entry) in staged {
+    for entry in staged {
         match entry.outcome {
             Some(Outcome::Put(row)) => {
-                operations.push(Operation::Put(key, row));
-                operations.push(Operation::Put(entry.locator, Vec::new()));
+                if !PROJECTED {
+                    operations.push(Operation::Put(entry.locator, Vec::new()));
+                } else {
+                    let record = PrimaryRecord::decode(&row, None).map_err(|_| Damaged)?;
+                    let at = locator(collection, &record.position).map_err(|_| Damaged)?;
+                    if !entry.prior || at != entry.locator {
+                        if entry.prior {
+                            operations.push(Operation::Delete(entry.locator));
+                        }
+                        operations.push(Operation::Put(at, Vec::new()));
+                    }
+                }
+                operations.push(Operation::Put(entry.key, row));
             }
             Some(Outcome::Remove) if entry.prior => {
-                operations.push(Operation::Delete(key));
+                operations.push(Operation::Delete(entry.key));
                 operations.push(Operation::Delete(entry.locator));
             }
             Some(Outcome::Remove) | None => {}
@@ -288,7 +376,7 @@ pub(super) fn stage(
     Batch::new(operations).map_err(store_reason)
 }
 
-fn check_primary(row: &PrimaryRecord, seq: u64) -> Result<(), OriginRefusal> {
+pub(crate) fn check_primary(row: &PrimaryRecord, seq: u64) -> Result<(), OriginRefusal> {
     (row.generation == 0 && row.identity.key == row.position.key && (1..=seq).contains(&row.stamp))
         .then_some(())
         .ok_or(OriginRefusal::Damaged)

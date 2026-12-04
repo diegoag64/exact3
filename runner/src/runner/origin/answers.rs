@@ -102,6 +102,8 @@ impl OriginState {
                     Err("the window is neither at the settled head nor at the posted edit's successor")
                 } else if rows.len() > limit {
                     Err("the window holds more rows than its read asked for")
+                } else if let Some((order, links)) = self.projected {
+                    (links.validate)(self, rows, order)
                 } else if let Some(links) = self.window_links {
                     (links.validate)(self, rows)
                 } else if !ascending(rows) {
@@ -112,6 +114,30 @@ impl OriginState {
             }
             _ => Ok(()),
         }
+    }
+
+    #[inline(never)]
+    pub(super) fn projected_window_fits(
+        &self,
+        rows: &[Value],
+        order: Order,
+    ) -> Result<(), &'static str> {
+        let mut keys = std::collections::BTreeSet::new();
+        let mut last = None;
+        let mut visited = 0;
+        let fits = rows.iter().all(|row| {
+            visited += 1;
+            let Some(position) = order.position(row, self.key_index) else {
+                return false;
+            };
+            let fits = keys.insert(position.1)
+                && last.is_none_or(|last| order.compare(last, position).is_lt());
+            last = Some(position);
+            fits
+        });
+        self.count(|c| c.validated += visited);
+        fits.then_some(())
+            .ok_or("the window repeats a key or misorders the declared projection")
     }
 
     /// The window's rows as the base. A row whose key and contents equal the row the list
@@ -177,16 +203,46 @@ impl OriginState {
             })
             .collect();
         let leaving = old.len();
+        let asked = self.reading.map_or(self.limit, |(_, asked)| asked);
+        let cutoff =
+            usize::from(self.projected.is_some() && !rows.is_empty() && rows.len() >= asked);
         self.count(|c| {
             c.diffed += visited.get();
-            c.copied += copied.get() + rows.len();
+            c.copied += copied.get() + rows.len() + cutoff;
             c.read_rows += incoming.len();
             c.entering += entering;
             c.changed += changed;
             c.leaving += leaving;
         });
-        let asked = self.reading.map_or(self.limit, |(_, asked)| asked);
-        self.shape().base(rows, asked)
+        if let Some((_, links)) = self.projected {
+            (links.repair)(self, head, rows, asked, old)
+        } else {
+            self.shape().base(rows, asked)
+        }
+    }
+
+    #[inline(never)]
+    pub(super) fn projected_base(
+        &self,
+        head: Head,
+        rows: Vec<Value>,
+        asked: usize,
+        mut outside: BTreeMap<String, Value>,
+    ) -> Run {
+        let keep_tail = rows.len() >= asked && !outside.is_empty();
+        let mut base = Shape::projected_base(rows, asked);
+        if keep_tail {
+            let uncovered = self.admitted.iter().filter(|edit| {
+                !edit.covered && edit.posted.is_none_or(|stamp| head.seq <= stamp.seq)
+            });
+            for step in uncovered.flat_map(|edit| &edit.steps) {
+                if let Step::Set(key, ..) = step {
+                    self.count(|c| c.diffed += 1);
+                    base.rows.extend(outside.remove(key));
+                }
+            }
+        }
+        base
     }
 
     /// Whether an admitted edit without an outcome names the write whose result is `result`.
@@ -321,7 +377,7 @@ impl OriginState {
             });
         }
         // Only origin edits need a frontier for deciding where a point can be folded.
-        Run { rows, end: None }
+        Run::whole(rows)
     }
 }
 

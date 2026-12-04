@@ -100,7 +100,7 @@ impl<'a, D: StoreDirectory, C> Door<'a, D, C> {
     pub fn launch(
         directory: D,
         path: &Path,
-        partition: Partition<'a>,
+        mut partition: Partition<'a>,
         app: AppCollection<'a>,
     ) -> Result<Self, Refused> {
         let table = partition.binding.notes;
@@ -111,6 +111,7 @@ impl<'a, D: StoreDirectory, C> Door<'a, D, C> {
             .catalog
             .collection(table.collection)
             .map_err(|_| Refused::Binding)?;
+        partition.notes_name = app.name;
         Ok(Self {
             writer: Writer::launch(directory, path, partition)?,
             notes,

@@ -624,6 +624,7 @@ fn worker_reads_again(seed: Seed) -> Result<(), String> {
     let opened = CollectionPlan::decode(&bytes, Admission::Open).unwrap();
     let app_id = "dev.exact.products";
     let start = Start {
+        origin_links: None,
         directory: dir.fresh(),
         path: path.clone(),
         schema: exact_engine_origin::descriptor(&opened, app_id).unwrap(),

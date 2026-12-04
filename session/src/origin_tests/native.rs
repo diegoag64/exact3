@@ -3,6 +3,38 @@ use exact_store_api::StoreDirectory;
 use shape::{assert_files, files, Entry};
 
 #[test]
+fn a_projected_origin_keeps_its_order_across_native_start_and_relaunch() {
+    let scratch = tempfile::tempdir().unwrap();
+    let data = scratch.path().join("data");
+    let source = scratch.path().join("app");
+    crate::copy_app(&app(), &source).unwrap();
+    let contract = source.join("app.contract");
+    let text = std::fs::read_to_string(&contract).unwrap();
+    let order = "  order (id)\n";
+    assert_eq!(text.matches(order).count(), 1);
+    std::fs::write(&contract, text.replacen(order, "  order (title desc)\n", 1)).unwrap();
+
+    let mut session = launched_at(&source, &data, Counting).unwrap();
+    for title in ["01 older", "03 newest", "02 middle"] {
+        session.add(title);
+        session.settle();
+    }
+    let expected = ["03 newest", "02 middle", "01 older"];
+    let titles = |session: &Hostless<Counting>| {
+        session
+            .window()
+            .into_iter()
+            .map(|(_, title)| title)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(titles(&session), expected);
+    drop(session);
+
+    let reopened = launched_at(&source, &data, Counting).unwrap();
+    assert_eq!(titles(&reopened), expected);
+}
+
+#[test]
 fn a_sqlite_directory_is_refused_without_writes() {
     let scratch = tempfile::tempdir().unwrap();
     let data = scratch.path().join("data");

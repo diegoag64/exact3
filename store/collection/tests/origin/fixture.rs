@@ -40,6 +40,13 @@ pub(super) static SCHEMA: Descriptor<'static> = Descriptor {
     sources: &[],
     collections: &[COLLECTION],
 };
+pub(super) const PROJECTED: Collection<'static> = Collection {
+    order: &[Projection {
+        field: 9,
+        descending: true,
+    }],
+    ..COLLECTION
+};
 
 pub(super) fn key(id: &str) -> Key {
     vec![Value::Text(id.into())]

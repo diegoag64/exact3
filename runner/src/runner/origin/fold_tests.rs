@@ -6,7 +6,11 @@ fn row(key: &str, title: &str) -> Value {
 }
 
 fn shape(limit: usize) -> Shape {
-    Shape { key: 0, limit }
+    Shape {
+        key: 0,
+        limit,
+        projected: None,
+    }
 }
 
 fn base(limit: usize, keys: &[&str]) -> Run {
@@ -52,6 +56,81 @@ fn each_point_finds_its_keys_place() {
         pairs(&[("a", "first"), ("c", "added"), ("d", "put")])
     );
     assert_eq!((moved.entering, moved.changed, moved.leaving), (2, 1, 1));
+}
+
+#[test]
+fn a_row_moved_past_the_projected_cutoff_can_move_back_in_the_same_edit() {
+    let s = Shape {
+        projected: Some((
+            Order {
+                index: 1,
+                descending: true,
+            },
+            &ProjectedOrderLinks::PROJECTED,
+        )),
+        ..shape(3)
+    };
+    let mut run = Shape::projected_base(vec![row("b", "za"), row("c", "za"), row("a", "z")], 3);
+    assert_eq!(listed(&run), pairs(&[("b", "za"), ("c", "za"), ("a", "z")]));
+    let set =
+        |key: &str, title| Step::Set(key.into(), vec![(1, Value::str(title))], Made::default());
+    let mut after_first = run.clone();
+    s.apply(&mut after_first, &[set("b", "v")]);
+    assert_eq!(
+        listed_rows(after_first.shown(3)),
+        pairs(&[("c", "za"), ("a", "z")])
+    );
+    assert_eq!(
+        listed(&after_first),
+        pairs(&[("c", "za"), ("a", "z"), ("b", "v")])
+    );
+    s.apply(&mut run, &[set("b", "v"), set("b", "zz")]);
+    assert_eq!(
+        listed_rows(run.shown(3)),
+        pairs(&[("b", "zz"), ("c", "za"), ("a", "z")])
+    );
+}
+
+#[test]
+fn projected_points_shift_at_most_one_full_window_with_retained_overflow() {
+    let s = Shape {
+        projected: Some((
+            Order {
+                index: 1,
+                descending: false,
+            },
+            &ProjectedOrderLinks::PROJECTED,
+        )),
+        ..shape(MAX_WINDOW)
+    };
+    let item = |n: usize| row(&format!("{n:04}"), &format!("{n:04}"));
+    let assert_shifts = |moved: Moved| assert!(moved.shifts <= 256, "{moved:?}");
+    for overflow in [16, 128] {
+        let mut run = Shape::projected_base(Vec::new(), MAX_WINDOW);
+        for n in 1..=MAX_WINDOW + overflow {
+            assert_shifts(s.apply(&mut run, &[Step::Put(item(n))]));
+        }
+        let then = std::time::Instant::now();
+        let insert = s.apply(&mut run, &[Step::Put(item(0))]);
+        assert_shifts(s.apply(&mut run, &[Step::Put(item(MAX_WINDOW + overflow + 1))]));
+        let remove = s.apply(&mut run, &[Step::Remove("0000".into())]);
+        assert_shifts(insert);
+        assert_shifts(remove);
+        assert_eq!(
+            run.shown(MAX_WINDOW),
+            (1..=MAX_WINDOW).map(item).collect::<Vec<_>>()
+        );
+        println!(
+            "{overflow} retained beyond the prefix: {} entering shifts, {} leaving shifts, {:?}",
+            insert.shifts,
+            remove.shifts,
+            then.elapsed()
+        );
+        if cfg!(debug_assertions) {
+            assert_eq!(insert.shifts, MAX_WINDOW);
+            assert_eq!(remove.shifts, MAX_WINDOW);
+        }
+    }
 }
 
 #[test]

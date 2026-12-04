@@ -32,6 +32,7 @@ fn main() {
     let (reply, reports) = mpsc::channel();
     let worker = Worker::<()>::start(
         Start {
+            origin_links: None,
             directory: || NativeDirectory::new(7, Default::default()),
             path: path.into(),
             schema,

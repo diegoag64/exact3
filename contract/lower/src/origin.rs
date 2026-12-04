@@ -9,7 +9,7 @@ use contract_types::{Scope, StatusRef, Ty};
 use exact_plan::{
     asm::Asm,
     collection::{
-        CollectionPlan, Declaration, Operation, ServedPart, WriteSite, KEY_ASCENDING, ORIGIN,
+        encode_origin_order, CollectionPlan, Declaration, Operation, ServedPart, WriteSite, ORIGIN,
         SERVED, SERVED_ORDER,
     },
     ActionsId, Code, FetchesId, FieldsId, Opcode, Plan, RegionsId, SlotsId, TypeKind, TypesId,
@@ -94,7 +94,16 @@ impl Origin {
         let order = if self.decl.order_served {
             vec![SERVED_ORDER]
         } else {
-            vec![KEY_ASCENDING]
+            let order_field = if self.decl.order == self.decl.key {
+                key
+            } else {
+                plan.type_(shape)
+                    .fields
+                    .iter()
+                    .find(|&id| plan.str(plan.field(id).name) == self.decl.order)
+                    .expect("type checking admits the collection's order field")
+            };
+            encode_origin_order(key, order_field, self.decl.descending)
         };
         let declaration = Declaration {
             name: self.decl.name.clone(),

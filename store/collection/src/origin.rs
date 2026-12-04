@@ -2,60 +2,74 @@
 
 mod records;
 
-pub(crate) use records::visit_primaries;
+pub(crate) use records::{check_primary, visit_primaries};
 
 use crate::{storage::family_key, Engine};
 use exact_collection_api::{
     origin::{
-        collection_id, Edit, EditDelivery, EditReply, OriginHead, OriginPort, OriginRefusal,
-        OriginWindow, StoreWhy,
+        check_catalog, Edit, EditDelivery, EditReply, OriginHead, OriginPort, OriginRefusal,
+        OriginWindow, StoreWhy, Write,
     },
-    Collection, Cut, Descriptor, DescriptorError,
+    Collection, Cut, Descriptor,
 };
 use exact_store_api::{Batch, Bound, Durability, Operation, Range, Refusal as StoreRefusal, Store};
 use std::cell::Cell;
 
+type Stage = fn(&Origin<'_>, &dyn Store, Vec<Write>, OriginHead) -> Result<Batch, OriginRefusal>;
+
+/// The durable origin's optional order entries, kept by the writer across reopen.
+pub type OriginLinks = Option<&'static ProjectedOrigin>;
+
+/// The operations selected for a durable origin with a non-default projection.
+pub struct ProjectedOrigin {
+    stage: Stage,
+    pub(crate) read: crate::window::origin::ReadProjected,
+}
+
+impl ProjectedOrigin {
+    /// Stage and read in the origin's declared order.
+    pub const LINKS: OriginLinks = Some(&Self {
+        stage: |origin, store, writes, next| {
+            records::stage_ordered::<true, _>(origin, store, writes, next)
+        },
+        read: crate::window::origin::visit_projected,
+    });
+}
+
 pub(crate) struct Origin<'a> {
     names: (&'a str, &'a str),
     pub(crate) collection: &'a Collection<'a>,
+    pub(crate) links: OriginLinks,
     head_key: Vec<u8>,
     blocked: Cell<Option<OriginRefusal>>,
 }
 
 impl<'a, S: Store> Engine<'a, S> {
-    /// Selects the origin port on the caller's already acquired store handle.
+    /// Selects the ascending primary-key origin port on the caller's store handle.
     pub fn new_origin(
         schema: &'a Descriptor<'a>,
         store: S,
         app_id: &'a str,
         name: &'a str,
     ) -> Result<Self, OriginRefusal> {
-        use OriginRefusal::*;
-        let id = collection_id(app_id, name).map_err(|_| Descriptor)?;
-        let collection = schema.collection(id).map_err(|_| Descriptor)?;
-        if schema
-            .sources
-            .iter()
-            .any(|source| source.collections.contains(&id))
-        {
-            return Err(SourceAssigned);
-        }
-        match schema.validate() {
-            Ok(()) | Err(DescriptorError::MissingOwner(_)) => {}
-            Err(DescriptorError::DuplicateCollection(_)) => return Err(IdCollision),
-            Err(_) => return Err(Descriptor),
-        }
-        if !matches!(collection.order, [order] if !order.descending && collection.primary == [order.field])
-            || collection.prefix_len != 0
-            || crate::storage::marker(collection).is_some()
-        {
-            return Err(Descriptor);
-        }
+        Self::new_origin_selected(schema, store, app_id, name, None)
+    }
+
+    /// Selects the origin port with the writer's entries for its declared order.
+    pub fn new_origin_selected(
+        schema: &'a Descriptor<'a>,
+        store: S,
+        app_id: &'a str,
+        name: &'a str,
+        links: OriginLinks,
+    ) -> Result<Self, OriginRefusal> {
+        let collection = check_catalog(schema, app_id, name, links.is_some())?;
         let origin = Origin {
             names: (app_id, name),
             collection,
-            head_key: family_key(id, 8, false),
-            blocked: Cell::new(Some(NotOpen)),
+            links,
+            head_key: family_key(collection.id, 8, false),
+            blocked: Cell::new(Some(OriginRefusal::NotOpen)),
         };
         Ok(Self::from_store(
             schema,

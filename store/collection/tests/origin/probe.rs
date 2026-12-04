@@ -14,6 +14,9 @@ pub(super) enum Seed {
     #[default]
     None,
     MissingLocator,
+    KeepOldLocator,
+    SkipOrderMove,
+    ScanWholeOrder,
     MissingPublishedHead,
     StaticAbsentRemove,
     SplitCreation,
@@ -57,6 +60,10 @@ impl<S: Store> Probe<S> {
             commit_failure: None,
             calls: Default::default(),
         }
+    }
+
+    pub(super) fn inner(&self) -> &S {
+        &self.store
     }
 
     pub(super) fn stop_at(&self, call: usize, phase: Stop) {
@@ -114,6 +121,22 @@ impl<S: Store> Probe<S> {
             }))?;
             assert!(changed, "the metadata seed must change an entry");
             return self.store.commit(&batch, durability);
+        }
+        if matches!(self.seed, Seed::KeepOldLocator | Seed::SkipOrderMove)
+            && batch
+                .entries()
+                .any(|(key, value)| key.get(6) == Some(&2) && value.is_none())
+        {
+            let kept = batch.entries().filter_map(|(key, value)| {
+                let locator = key.get(6) == Some(&2);
+                match value {
+                    Some(_) if locator && matches!(self.seed, Seed::SkipOrderMove) => None,
+                    Some(value) => Some(Operation::Put(key.to_vec(), value.to_vec())),
+                    None if !locator => Some(Operation::Delete(key.to_vec())),
+                    None => None,
+                }
+            });
+            return self.store.commit(&Batch::new(kept)?, durability);
         }
         let select: fn(&[u8]) -> bool = match self.seed {
             Seed::MissingLocator if !creation => |key: &[u8]| key.get(6) != Some(&2),
@@ -182,7 +205,25 @@ impl<S: Store> Store for Probe<S> {
             Bound::Unbounded => &[],
         };
         self.through(Call::Seek(key.to_vec(), range.limit), || {
-            self.store.range(range, visit)
+            if matches!(self.seed, Seed::ScanWholeOrder) && key.get(6) == Some(&2) {
+                let mut remaining = range.limit;
+                self.store.range(
+                    Range {
+                        limit: usize::MAX,
+                        ..range
+                    },
+                    &mut |key, value| {
+                        if remaining == 0 {
+                            true
+                        } else {
+                            remaining -= 1;
+                            visit(key, value)
+                        }
+                    },
+                )
+            } else {
+                self.store.range(range, visit)
+            }
         })
     }
 

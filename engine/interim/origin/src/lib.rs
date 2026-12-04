@@ -39,7 +39,7 @@ use exact_plan::collection::{Admission, CollectionPlan, Declaration, SERVED};
 use exact_plan::{Code, Opcode, Plan, SlotsId, SlotsRow, TypeKind, TypesId, TypesRow, Value};
 use exact_runner::runner::{
     DrawRefusal, Draws, Field, Head, Op, OriginAnswer, OriginCounts, OriginHooks, OriginState,
-    OriginWork, Point, PortRefusal, RecordedDraw, WindowLinks, RECOVERY,
+    OriginWork, Point, PortRefusal, ProjectedOrderLinks, RecordedDraw, WindowLinks, RECOVERY,
 };
 use exact_runner::{DataError, DataSource, InFlight, Outcome, RequestOut, Runner, Store};
 use std::collections::BTreeMap;
@@ -210,6 +210,7 @@ struct Pending {
     window: SlotsId,
     key_index: usize,
     window_links: Option<&'static WindowLinks>,
+    projected: Option<&'static ProjectedOrderLinks>,
     sets: BTreeMap<usize, Vec<u32>>,
     epoch: u64,
     draws: Draws,
@@ -235,7 +236,7 @@ pub struct Collecting {
 const SHAPE_VERSION: u32 = 1;
 
 impl Collecting {
-    /// Open a collection envelope whose collection is an origin's or a flat served one, with
+    /// Open an ascending primary-key origin or a flat served collection with
     /// [`CollectionLinks::FLAT`]: a declaration that needs another entry is refused by name,
     /// and [`Collecting::new_selected`] opens it with the links its build emitted.
     pub fn new(
@@ -373,6 +374,7 @@ impl Collecting {
                 window,
                 key_index,
                 window_links: links.window,
+                projected: links.projected.map(|projected| projected.runner),
                 sets,
                 epoch: origin.epoch,
                 draws: origin.draws,
@@ -959,7 +961,11 @@ impl Engine for Collecting {
                 pending.epoch,
                 pending.draws,
             );
-            data.state = Some(Box::new(state.with_window_links(pending.window_links)));
+            data.state = Some(Box::new(
+                state
+                    .with_window_links(pending.window_links)
+                    .with_projected_order(pending.projected),
+            ));
             // The source is asked as the app opens, beside the window read of stored rows.
             self.ask_served();
         }

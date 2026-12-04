@@ -222,6 +222,22 @@ pub(super) fn declare(file: &File, shapes: &Shapes) -> Result<Option<Box<Collect
                 decl.key_span,
             );
         }
+        if decl.served.is_none()
+            && decl.order != decl.key
+            && !matches!(
+                shapes.field(&decl.shape, &decl.order),
+                Some((_, Ty::String | Ty::Number))
+            )
+        {
+            return err(
+                "type-collection-order-field",
+                format!(
+                    "order `{}` by one declared string or number field of `{}`; declare `{}` as a required string or number, or use `order ({})`",
+                    decl.name, decl.shape, decl.order, decl.key
+                ),
+                decl.order_span,
+            );
+        }
     }
     if !checked.reads.is_empty() {
         checked.check_windows(file)?;

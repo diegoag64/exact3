@@ -20,6 +20,7 @@ fn a_replace_posted_before_its_open_waits_behind_it() {
     let opened = CollectionPlan::decode(&envelope(PRODUCTS), Admission::Open).unwrap();
     let app_id = "dev.exact.products";
     let start = Start {
+        origin_links: None,
         directory: dir.fresh(),
         path: path.clone(),
         schema: exact_engine_origin::descriptor(&opened, app_id).unwrap(),

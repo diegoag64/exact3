@@ -3,7 +3,16 @@ use exact_collection::{
     layout::layout_key,
     storage::{order_key, primary_key, PrimaryRecord},
 };
+use exact_collection::{OriginLinks, ProjectedOrigin};
 use exact_store_api::{Batch, Durability, Operation};
+
+fn links(schema: &Descriptor<'_>) -> OriginLinks {
+    if schema.collections[0].key_ascending() {
+        None
+    } else {
+        ProjectedOrigin::LINKS
+    }
+}
 
 fn install_empty(dirs: &Directories) -> OriginHead {
     let mut engine = Engine::new_origin(&SCHEMA, store(dirs), APP, NAME).unwrap();
@@ -25,7 +34,7 @@ fn refused_open(
     store: Probe<Memory>,
     expected: OriginRefusal,
 ) -> Result<(), String> {
-    let mut engine = Engine::new_origin(schema, store, APP, NAME).unwrap();
+    let mut engine = Engine::new_origin_selected(schema, store, APP, NAME, links(schema)).unwrap();
     let actual = OriginPort::open(&mut engine, APP, NAME);
     if actual != Err(expected.clone()) {
         return Err(format!("unexpected open result: {actual:?}"));
@@ -91,11 +100,12 @@ fn origin_compares_the_installed_descriptor_before_reading_rows() {
         }],
         sources: &[],
     };
-    let probe = Probe::new(store(&dirs), Seed::None);
-    assert!(matches!(
-        Engine::new_origin(&wrong_order, probe, APP, NAME),
-        Err(OriginRefusal::Descriptor)
-    ));
+    refused_open(
+        &wrong_order,
+        Probe::new(store(&dirs), Seed::None),
+        OriginRefusal::Descriptor,
+    )
+    .unwrap();
 
     let changed = Descriptor {
         collections: &[Collection {
@@ -451,17 +461,32 @@ const FROZEN_CATALOG: &[u8] = &[
     b'o', b't', b'e', b's', 0x8c, 0xe5, 0xe3, 0x7b, 0, 0, 0, 2, 0, 0, 0, 4, 1, 0, 0, 0, 3, 0, 0, 0,
     2, 0, 0, 0, 3, 4, 0, 0, 0, 0, 9, 4, 0,
 ];
+const FROZEN_PROJECTED_CATALOG: &[u8] = &[
+    2, 0, 0, 0, 10, b'o', b'r', b'i', b'g', b'i', b'n', b'.', 0xe4, 0xbe, 0x8b, 0, 0, 0, 5, b'n',
+    b'o', b't', b'e', b's', 0x8c, 0xe5, 0xe3, 0x7b, 0, 0, 0, 2, 0, 0, 0, 4, 1, 0, 0, 0, 3, 0, 0, 0,
+    2, 0, 0, 0, 3, 4, 0, 0, 0, 0, 9, 4, 0, 0, 0, 0, 9, 1,
+];
 const FROZEN_ZERO: &[u8] = &[0, 0, 0, 0, 0, 0, 0, 0];
 const FROZEN_ONE: &[u8] = &[
     0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 1,
 ];
 
-fn check_written_metadata(seed: Seed) -> Result<(), &'static str> {
+fn check_written_metadata(
+    schema: &Descriptor<'_>,
+    expected: &[u8],
+    seed: Seed,
+) -> Result<(), &'static str> {
     let dirs = Directories::default();
-    let mut engine =
-        Engine::new_origin(&SCHEMA, Probe::new(store(&dirs), seed), APP, NAME).unwrap();
+    let mut engine = Engine::new_origin_selected(
+        schema,
+        Probe::new(store(&dirs), seed),
+        APP,
+        NAME,
+        links(schema),
+    )
+    .unwrap();
     let zero = OriginPort::open(&mut engine, APP, NAME).unwrap();
-    if engine.store().get(b"O\x01\x01").unwrap().as_deref() != Some(FROZEN_CATALOG) {
+    if engine.store().get(b"O\x01\x01").unwrap().as_deref() != Some(expected) {
         return Err("catalog bytes changed");
     }
     let head_key = b"C\x01\x8c\xe5\xe3\x7b\x08";
@@ -486,14 +511,27 @@ fn check_written_metadata(seed: Seed) -> Result<(), &'static str> {
 
 #[test]
 fn origin_metadata_bytes_are_frozen() {
-    check_written_metadata(Seed::None).unwrap();
-    for (seed, error) in [
-        (Seed::ChangeCatalog, "catalog bytes changed"),
-        (Seed::ChangeHeadZero, "head zero bytes changed"),
-        (Seed::ChangeHeadOne, "head one bytes changed"),
+    let projected = Descriptor {
+        sources: &[],
+        collections: &[PROJECTED],
+    };
+    for (schema, catalog) in [
+        (&SCHEMA, FROZEN_CATALOG),
+        (&projected, FROZEN_PROJECTED_CATALOG),
     ] {
-        assert_eq!(check_written_metadata(seed), Err(error));
+        check_written_metadata(schema, catalog, Seed::None).unwrap();
+        for (seed, error) in [
+            (Seed::ChangeCatalog, "catalog bytes changed"),
+            (Seed::ChangeHeadZero, "head zero bytes changed"),
+            (Seed::ChangeHeadOne, "head one bytes changed"),
+        ] {
+            assert_eq!(check_written_metadata(schema, catalog, seed), Err(error));
+        }
+        open_frozen_metadata(schema, catalog);
     }
+}
+
+fn open_frozen_metadata(schema: &Descriptor<'_>, catalog: &[u8]) {
     let one = OriginHead {
         seq: 1,
         last_op: Some(OperationId {
@@ -506,15 +544,23 @@ fn origin_metadata_bytes_are_frozen() {
         let mut raw = store(&dirs);
         raw.commit(
             &Batch::new([
-                Operation::Put(b"O\x01\x01".to_vec(), FROZEN_CATALOG.to_vec()),
+                Operation::Put(b"O\x01\x01".to_vec(), catalog.to_vec()),
                 Operation::Put(b"C\x01\x8c\xe5\xe3\x7b\x08".to_vec(), bytes.to_vec()),
             ])
             .unwrap(),
             Durability::Strict,
         )
         .unwrap();
-        let mut engine = Engine::new_origin(&SCHEMA, raw, APP, NAME).unwrap();
+        let mut engine =
+            Engine::new_origin_selected(schema, raw, APP, NAME, links(schema)).unwrap();
         assert_eq!(OriginPort::open(&mut engine, APP, NAME), Ok(head));
+        if catalog == FROZEN_PROJECTED_CATALOG {
+            let mut other = Engine::new_origin(&SCHEMA, engine.into_store(), APP, NAME).unwrap();
+            assert_eq!(
+                OriginPort::open(&mut other, APP, NAME),
+                Err(OriginRefusal::Descriptor)
+            );
+        }
     }
 }
 

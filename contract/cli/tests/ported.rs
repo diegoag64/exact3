@@ -216,3 +216,134 @@ fn an_app_with_an_origin_collection_compiles_to_its_envelope() {
     let table = app.map.development_table(&bytes, &app.directory).unwrap();
     contract::SourceMap::read_development_table(&table, &bytes).unwrap();
 }
+
+#[test]
+fn an_ordered_collection_compiles_and_opens_in_both_directions() {
+    let path = root().join("contract/corpus/origin-collection-order.contract.in");
+    let source = std::fs::read_to_string(&path).unwrap();
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join("origin-collection-orders");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let mut encodings = Vec::new();
+    for (name, spelling) in [
+        ("newest", "updatedAt desc"),
+        ("oldest", "updatedAt asc"),
+        ("implicit", "updatedAt"),
+        ("text", "title desc"),
+        ("key", "id desc"),
+    ] {
+        let path = scratch.join(format!("{name}.contract"));
+        std::fs::write(&path, source.replace("updatedAt desc", spelling)).unwrap();
+        let app = contract::compile_path_collection_mapped(&path)
+            .unwrap_or_else(|error| panic!("{name} order was refused: {error}"));
+        let opened = CollectionPlan::decode(&app.envelope, Admission::Open).unwrap();
+        assert_eq!(opened, app.plan);
+        encodings.push(app.envelope);
+    }
+    assert_ne!(encodings[0], encodings[1], "the direction was lost");
+    assert_eq!(encodings[1], encodings[2]);
+    assert_ne!(encodings[0], encodings[3], "the order field was lost");
+    assert_ne!(encodings[0], encodings[4], "the order field was lost");
+}
+
+#[test]
+fn the_implicit_collection_order_has_the_primary_order_plan_bytes() {
+    let path = root().join("contract/corpus/origin-collection-order.contract.in");
+    let source = std::fs::read_to_string(&path).unwrap();
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join("default-collection-orders");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let plain = source.replace(
+        "collection notes: Note\n  key id\n",
+        "collection notes: Note key id origin\n",
+    );
+    let mut encodings = Vec::new();
+    for (index, order) in ["", "  order (id)\n", "  order (id asc)\n"]
+        .into_iter()
+        .enumerate()
+    {
+        let path = scratch.join(format!("default-{index}.contract"));
+        std::fs::write(&path, plain.replace("  order (updatedAt desc)\n", order)).unwrap();
+        encodings.push(
+            contract::compile_path_collection_mapped(&path)
+                .unwrap()
+                .envelope,
+        );
+    }
+    assert_eq!(encodings[0], encodings[1]);
+    assert_eq!(encodings[0], encodings[2]);
+}
+
+#[test]
+fn collection_order_refusals_name_the_fix_at_the_order_line() {
+    let path = root().join("contract/corpus/origin-collection-order.contract.in");
+    let source = std::fs::read_to_string(&path).unwrap().replace(
+        "collection notes: Note\n  key id\n",
+        "collection notes: Note key id origin\n",
+    );
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join("refused-collection-orders");
+    std::fs::create_dir_all(&scratch).unwrap();
+    for (name, source, id, remedy, line) in [
+        (
+            "two",
+            source.replace("updatedAt desc", "id, updatedAt desc"),
+            "syntax-collection-order-field-count",
+            "one field",
+            6,
+        ),
+        (
+            "missing",
+            source.replace("updatedAt desc", "unspecified desc"),
+            "type-collection-order-field",
+            "declared string or number",
+            6,
+        ),
+        (
+            "optional",
+            source.replace("updatedAt: number", "updatedAt: option<number>"),
+            "type-collection-order-field",
+            "declared string or number",
+            6,
+        ),
+        (
+            "list",
+            source.replace("updatedAt: number", "updatedAt: number[]"),
+            "type-collection-order-field",
+            "declared string or number",
+            6,
+        ),
+        (
+            "record",
+            source
+                .replace("updatedAt: number", "updatedAt: Stamp")
+                .replace("shape Note", "shape Stamp\n  tick: number\nshape Note"),
+            "type-collection-order-field",
+            "declared string or number",
+            8,
+        ),
+        (
+            "served-desc",
+            source
+                .replace("key id origin", "key id from fetchNotes()")
+                .replace("updatedAt desc", "id desc"),
+            "syntax-collection-order-key",
+            "order (id)",
+            6,
+        ),
+        (
+            "served-field",
+            source
+                .replace("key id origin", "key id from fetchNotes()")
+                .replace("updatedAt desc", "updatedAt asc"),
+            "syntax-collection-order-key",
+            "order (id)",
+            6,
+        ),
+    ] {
+        let path = scratch.join(format!("{name}.contract"));
+        std::fs::write(&path, source).unwrap();
+        let error = contract::compile_path_collection_mapped(&path)
+            .err()
+            .unwrap_or_else(|| panic!("{name} order compiled"));
+        assert_eq!((error.id.as_str(), error.span.line), (id, line), "{error}");
+        assert!(error.message.contains(remedy), "{error}");
+    }
+}

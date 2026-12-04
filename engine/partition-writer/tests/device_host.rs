@@ -118,6 +118,7 @@ impl Host {
         let name = opened.declaration().name.clone();
         let partition = collection_partition(&app_id, &name);
         let start = Start {
+            origin_links: None,
             directory: move || NativeDirectory::new(partition, Default::default()),
             path: path.to_owned(),
             schema: exact_engine_origin::descriptor(&opened, &app_id)?,
@@ -328,6 +329,7 @@ fn seeded(envelope: &[u8], path: &Path, rows: &[(&str, &str)]) {
     );
     let schema = exact_engine_origin::descriptor(&opened, app_id).unwrap();
     let partition = Partition {
+        origin_links: None,
         schema: &schema,
         app_id,
         name: &name,

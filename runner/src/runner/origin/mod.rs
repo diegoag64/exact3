@@ -50,7 +50,7 @@ use std::collections::{BTreeMap, VecDeque};
 mod answers;
 mod capture;
 mod fold;
-use fold::{Run, Shape, Step};
+use fold::{Moved, Order, Run, Shape, Step};
 
 type ActionEntry<D> = fn(&Runner<D>, ActionsId, &[u8], &Env<'_>, &[u32]) -> Result<Outcome, Trap>;
 
@@ -255,8 +255,10 @@ pub struct OriginCounts {
     /// Generated add keys materialized as VM values for write-result locals.
     #[cfg(debug_assertions)]
     pub add_result_values: usize,
-    /// Rows a point's binary search read.
+    /// Rows a point's searches or cutoff check read.
     pub probes: usize,
+    /// Retained row references moved to another slot by an effective point.
+    pub shifts: usize,
     /// Rows a window's diff visited: each row of the old base, each row of the edits it
     /// covers and each incoming row, once.
     pub diffed: usize,
@@ -392,10 +394,41 @@ pub(super) enum RowKey<'v> {
     Number(f64),
 }
 
+impl<'v> RowKey<'v> {
+    #[inline]
+    fn read(row: &'v Value, index: usize) -> Option<Self> {
+        let Value::Record(fields) = row else {
+            return None;
+        };
+        match fields.get(index)? {
+            Value::Number(n) => Some(Self::Number(*n)),
+            value => value.as_str().map(Self::Text),
+        }
+    }
+}
+
 /// Window checks and row retention selected for composite or served-position windows.
 pub struct WindowLinks {
     validate: fn(&OriginState, &[Value]) -> Result<(), &'static str>,
     base: fn(&OriginState, &[Value]) -> Run,
+}
+
+type ProjectedBase = fn(&OriginState, Head, Vec<Value>, usize, BTreeMap<String, Value>) -> Run;
+
+/// Entries for a window ordered by a projected field.
+pub struct ProjectedOrderLinks {
+    fold: fn(Shape, &mut Run, &[Step], Order) -> Moved,
+    validate: fn(&OriginState, &[Value], Order) -> Result<(), &'static str>,
+    repair: ProjectedBase,
+}
+
+impl ProjectedOrderLinks {
+    /// The product entry for a non-default origin order.
+    pub const PROJECTED: Self = Self {
+        fold: Shape::apply_projected,
+        validate: OriginState::projected_window_fits,
+        repair: OriginState::projected_base,
+    };
 }
 
 /// The collection's state, held by the selecting source.
@@ -406,6 +439,7 @@ pub struct OriginState {
     /// Each `Set` site's field places by its index, read from the plan once at open.
     sets: BTreeMap<usize, Vec<u32>>,
     key_index: usize,
+    projected: Option<(Order, &'static ProjectedOrderLinks)>,
     window_links: Option<&'static WindowLinks>,
     limit: usize,
     phase: Phase,
@@ -501,6 +535,7 @@ impl OriginState {
             markers,
             sets,
             key_index,
+            projected: None,
             window_links: None,
             limit: 0,
             phase: Phase::Opening,
@@ -556,6 +591,20 @@ impl OriginState {
         self
     }
 
+    /// Install the checked product's projected-order entries before its first read.
+    #[inline]
+    pub fn with_projected_order(mut self, links: Option<&'static ProjectedOrderLinks>) -> Self {
+        self.projected = links.map(|links| {
+            let (field, descending) = self
+                .declaration
+                .projected_order()
+                .expect("product links match the admitted declaration");
+            let index = field.0 as usize - (self.declaration.key.0 as usize - self.key_index);
+            (Order { index, descending }, links)
+        });
+        self
+    }
+
     /// The window limit: the viewport's rows at the declared pitch and the lead, at most
     /// [`MAX_WINDOW`]. When the rows the list presents change with it, the window is owed
     /// at the new limit; `true` when that publication is due.
@@ -563,8 +612,7 @@ impl OriginState {
     pub fn set_viewport(&mut self, height: f64) -> bool {
         let rows = (height.max(0.0) / self.declaration.pitch).ceil() as usize;
         let limit = rows.saturating_add(WINDOW_LEAD).min(MAX_WINDOW);
-        let len = self.presented.rows.len();
-        let changed = len.min(limit) != len.min(self.limit);
+        let changed = self.presented.shown(limit).len() != self.presented.shown(self.limit).len();
         self.limit = limit;
         self.take_owed_read();
         if changed {
@@ -676,6 +724,7 @@ impl OriginState {
         Shape {
             key: self.key_index,
             limit: self.limit,
+            projected: self.projected,
         }
     }
 
@@ -697,6 +746,7 @@ impl OriginState {
             .map(|e| e.steps.as_slice());
         let (run, _) = self.shape().fold(&self.base, edits);
         run.end == self.presented.end
+            && run.shown(self.limit).len() == self.presented.shown(self.limit).len()
             && run.rows.len() == self.presented.rows.len()
             && (run.rows.iter().zip(&self.presented.rows))
                 .all(|(a, b)| crate::compare::equivalent(a, b))
@@ -771,6 +821,7 @@ impl OriginState {
         self.count(|c| {
             c.updates += 1;
             c.probes += moved.probes;
+            c.shifts += moved.shifts;
             c.copied += moved.copied;
         });
         (self.window, self.presented_value())
@@ -779,13 +830,7 @@ impl OriginState {
     /// A window row's key as the order compares it: text, or a served number.
     #[inline]
     fn row_key<'v>(&self, row: &'v Value) -> Option<RowKey<'v>> {
-        match row {
-            Value::Record(fields) => match fields.get(self.key_index)? {
-                Value::Number(n) => Some(RowKey::Number(*n)),
-                key => key.as_str().map(RowKey::Text),
-            },
-            _ => None,
-        }
+        RowKey::read(row, self.key_index)
     }
 
     /// Demand a read of the window at the settled head; it supersedes any live read.

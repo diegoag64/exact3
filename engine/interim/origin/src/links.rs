@@ -1,5 +1,6 @@
 //! Collection entries emitted from the plan's declaration.
 use super::*;
+use records::origin::EditLink;
 
 pub(super) type CheckWindow =
     fn(&records::source::Plan, records::CollectionId, &[records::Presented]) -> bool;
@@ -15,6 +16,11 @@ pub(super) struct Ranked {
     pub(super) convert: served::ConvertRows,
 }
 
+pub(super) struct Projected {
+    pub(super) runner: &'static ProjectedOrderLinks,
+    interim: EditLink,
+}
+
 /// The optional entries a product with a collection can reach.
 #[derive(Clone, Copy)]
 pub struct CollectionLinks {
@@ -22,6 +28,7 @@ pub struct CollectionLinks {
     pub(super) decode_mapped: Option<served::DecodeMapped>,
     pub(super) window: Option<&'static WindowLinks>,
     pub(super) ranked: Option<&'static Ranked>,
+    pub(super) projected: Option<&'static Projected>,
 }
 
 impl CollectionLinks {
@@ -31,6 +38,7 @@ impl CollectionLinks {
         decode_mapped: None,
         window: None,
         ranked: None,
+        projected: None,
     };
 
     /// Select the decoder of a reply with mapped fields.
@@ -57,8 +65,30 @@ impl CollectionLinks {
         self.with_composite_window()
     }
 
+    /// Select the fold, window checks, and store edit for a projected origin order.
+    pub const fn with_projected_order(mut self) -> Self {
+        self.projected = Some(&Projected {
+            runner: &ProjectedOrderLinks::PROJECTED,
+            interim: EditLink::PROJECTED,
+        });
+        self
+    }
+
+    /// The entry for a host opening the interim store with these collection links.
+    pub fn interim_edit(self) -> Option<EditLink> {
+        self.projected.map(|links| links.interim)
+    }
+
+    /// Whether a host should select its store's projected-order entries.
+    pub const fn has_projected_order(self) -> bool {
+        self.projected.is_some()
+    }
+
     /// A development host resolves entries as it loads each admitted plan.
-    pub(super) fn for_plan(declaration: &Declaration) -> Self {
+    pub fn for_plan(declaration: &Declaration) -> Self {
+        if declaration.projected_order().is_some() {
+            return Self::FLAT.with_projected_order();
+        }
         let links = if declaration.has_mapped_fields() {
             Self::FLAT.with_mapped_fields()
         } else {
@@ -78,6 +108,7 @@ impl CollectionLinks {
         if self.decode_mapped.is_some() != declaration.has_mapped_fields()
             || self.window.is_some() != (declaration.has_composite_key() || served_order)
             || self.ranked.is_some() != served_order
+            || self.has_projected_order() != declaration.projected_order().is_some()
         {
             return Err(format!(
                 "collection {:?}: regenerate its product links from the admitted plan",

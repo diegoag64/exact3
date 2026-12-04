@@ -75,6 +75,7 @@ pub static CATALOG: Descriptor<'static> = Descriptor {
 pub fn partition(id: u8) -> Partition<'static> {
     Partition {
         catalog: &CATALOG,
+        notes_name: "notes",
         binding: BINDING,
         incarnation: INCARNATION,
         installation: [id; 16],

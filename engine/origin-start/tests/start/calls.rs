@@ -26,6 +26,7 @@ fn seeded(rows: usize) -> (tempfile::TempDir, std::path::PathBuf) {
     let name = plan.declaration().name.clone();
     let schema = exact_engine_origin::descriptor(&plan, &app_id).unwrap();
     let partition = Partition {
+        origin_links: None,
         schema: &schema,
         app_id: &app_id,
         name: &name,
@@ -94,6 +95,7 @@ fn the_sessions(path: &Path, factory: impl FnOnce() -> Recorded + Send + 'static
     let plan = CollectionPlan::decode(envelope(), Admission::Open).unwrap();
     let app_id = plan.plan().app_id.clone();
     let start = Start {
+        origin_links: None,
         directory: factory,
         path: path.to_owned(),
         schema: exact_engine_origin::descriptor(&plan, &app_id).unwrap(),

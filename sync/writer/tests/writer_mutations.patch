@@ -1221,21 +1221,23 @@ diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
 diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
 --- a/sync/writer/src/lib.rs
 +++ b/sync/writer/src/lib.rs
-@@ -518,7 +518,6 @@
-                 .ne([1, 2, 3])
-             || !fits_table(draft_table, drafts, &[Scalar::Bytes; 2])
-             || note_table.prefix_len != 0
--            || !matches!(note_table.order, [order] if !order.descending && note_table.primary == [order.field])
+@@ -533,9 +533,6 @@
          {
              return Err(Refused::Binding);
          }
+-        if note_table.prefix_len != 0 || !note_table.key_ascending() {
+-            return Err(Refused::Order(self.notes_name.into()));
+-        }
+         self.catalog
+             .validate_with_local_collections()
+             .map_err(Refused::Catalog)
 # END M72_admit_unsupported_notes_order
 
 # BEGIN M73_admit_misnumbered_notes_fields native_notes_binding_requires_numbers_by_place
 diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
 --- a/sync/writer/src/lib.rs
 +++ b/sync/writer/src/lib.rs
-@@ -511,11 +511,6 @@
+@@ -524,11 +524,6 @@
              .collection(drafts.collection)
              .map_err(|_| Refused::Binding)?;
          if !fits_table(note_table, notes, &[Scalar::Text; 3])
@@ -1245,8 +1247,8 @@ diff --git a/sync/writer/src/lib.rs b/sync/writer/src/lib.rs
 -                .map(|field| field.number)
 -                .ne([1, 2, 3])
              || !fits_table(draft_table, drafts, &[Scalar::Bytes; 2])
-             || note_table.prefix_len != 0
-             || !matches!(note_table.order, [order] if !order.descending && note_table.primary == [order.field])
+         {
+             return Err(Refused::Binding);
 # END M73_admit_misnumbered_notes_fields
 
 # BEGIN WriterReadIgnoresStart support::recovery::writer_read_follows_the_window_through_hold_and_relaunch

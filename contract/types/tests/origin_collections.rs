@@ -129,10 +129,10 @@ fn origin_refusals_are_located() {
             "declared twice",
         ),
         (
-            empty.replace("order (id)", "order (title)"),
-            "syntax-collection-order-key",
+            empty.replace("order (id)", "order (missing)"),
+            "type-collection-order-field",
             5,
-            "title",
+            "order",
             "order (id)",
         ),
         (

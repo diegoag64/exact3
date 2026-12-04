@@ -67,7 +67,7 @@ pub fn shape_id(plan: &CollectionPlan) -> Result<u32, String> {
 
 /// The partition's catalog as the plan declares its one collection, under `app_id`: each
 /// field of the row shape by its kind, one or two primary fields, and the declared key
-/// or reply-position order. The row carries the shape from [`shape_id`].
+/// order, projected origin order or reply-position order. The row carries the shape from [`shape_id`].
 pub fn descriptor(plan: &CollectionPlan, app_id: &str) -> Result<Descriptor<'static>, String> {
     catalog(plan, app_id, shape_id(plan)?)
 }
@@ -121,6 +121,7 @@ pub(crate) struct Parts {
     pub(crate) id: records::CollectionId,
     pub(crate) fields: Vec<records::Field>,
     key: u32,
+    projected: Option<(u32, bool)>,
     second_key: Option<u32>,
     pub(crate) served_position: Option<u32>,
 }
@@ -173,6 +174,9 @@ impl Parts {
             id,
             fields,
             key,
+            projected: declaration
+                .projected_order()
+                .map(|(field, descending)| (field_number(field.0 - start), descending)),
             second_key,
             served_position,
         })
@@ -182,10 +186,14 @@ impl Parts {
     pub(crate) fn with_collection<T>(&self, shape: u32, f: impl FnOnce(Collection<'_>) -> T) -> T {
         let len = 1 + usize::from(self.second_key.is_some());
         let keys = [self.key, self.second_key.unwrap_or(self.key)];
-        let order = [self.served_position.unwrap_or(self.key), keys[1]].map(|field| Projection {
-            field,
-            descending: false,
-        });
+        let mut order =
+            [self.served_position.unwrap_or(self.key), keys[1]].map(|field| Projection {
+                field,
+                descending: false,
+            });
+        if let Some((field, descending)) = self.projected {
+            order[0] = Projection { field, descending };
+        }
         let ordered = if self.served_position.is_some() {
             1
         } else {

@@ -66,17 +66,20 @@ fn served_products_link_the_mapped_decoder_only_when_selected() {
             root.join("session/tests/fixtures/served-products/app.contract"),
             "flat_served.expr",
             false,
+            false,
         ),
         (
             "mapped-served-host",
             root.join(ORIGIN).join("mapped_served.contract"),
             "mapped_served.expr",
             true,
+            false,
         ),
         (
             "notebook-origin-host",
             notebook.clone(),
             "notebook_origin.expr",
+            false,
             false,
         ),
         (
@@ -84,9 +87,32 @@ fn served_products_link_the_mapped_decoder_only_when_selected() {
             notebook,
             "notebook_origin.expr",
             false,
+            false,
+        ),
+        (
+            "notebook-projected-host",
+            root.join(ORIGIN).join("notebook_projected.contract"),
+            "notebook_projected.expr",
+            false,
+            true,
         ),
     ];
-    for (name, source, links, mapped) in cases {
+    let projected_entries: &[(&[&str], &str)] = &[
+        (
+            &["exact_runner", "runner", "origin", "fold"],
+            "apply_projected",
+        ),
+        (
+            &["exact_runner", "runner", "origin", "answers"],
+            "projected_window_fits",
+        ),
+        (
+            &["exact_runner", "runner", "origin", "answers"],
+            "projected_base",
+        ),
+        (&["exact_collection_api", "origin"], "advance_projected"),
+    ];
+    for (name, source, links, mapped, projected) in cases {
         let compiled = contract::compile_path_collection_mapped(&source).unwrap();
         let generated = exact_core_link::emit_collection(&compiled.plan);
         assert_eq!(
@@ -103,5 +129,12 @@ fn served_products_link_the_mapped_decoder_only_when_selected() {
             .map(|section| &section.name)
             .collect();
         assert!(linked.is_empty(), "{name}: unselected entries {linked:?}");
+        for &(path, entry) in projected_entries {
+            let linked = map
+                .sections
+                .iter()
+                .any(|s| s.of(path) && s.names_item(entry));
+            assert_eq!(linked, projected, "{name}: projected entry {entry}");
+        }
     }
 }

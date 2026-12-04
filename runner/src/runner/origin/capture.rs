@@ -345,12 +345,13 @@ impl<D: DataSource> Runner<D> {
             let mut latest = (capture.staged.run.clone())
                 .or_else(|| capture.kept.run.clone())
                 .unwrap_or_else(|| state.presented.clone());
-            let copied = latest.rows.len();
+            let copied = latest.row_references();
             let moved = state.shape().apply(&mut latest, &steps);
             let shown = latest.shown(state.limit);
             state.count(|c| {
                 c.updates += 1;
                 c.probes += moved.probes;
+                c.shifts += moved.shifts;
                 c.copied += copied + moved.copied + shown.len();
                 c.entering += moved.entering;
                 c.changed += moved.changed;

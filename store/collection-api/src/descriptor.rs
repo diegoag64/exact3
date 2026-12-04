@@ -87,6 +87,29 @@ impl Collection<'_> {
             .ok_or(Invalid::Projection)
     }
 
+    /// Whether a forward scan of the primary keys is also a scan in collection order.
+    pub fn key_ascending(&self) -> bool {
+        matches!(self.order, [order] if !order.descending && self.primary == [order.field])
+    }
+
+    /// Origin descriptors have one inline order, with a required string or number for a custom projection.
+    pub fn check_origin_order(&self) -> Result<(), Invalid> {
+        let orderable = |order: &Projection| {
+            self.fields.iter().any(|field| {
+                field.number == order.field
+                    && !field.nullable
+                    && matches!(field.scalar, Scalar::Text | Scalar::Number)
+            })
+        };
+        require(
+            self.primary.len() == 1
+                && self.prefix_len == 0
+                && self.fields.iter().all(|field| field.apart.is_none())
+                && (self.key_ascending() || matches!(self.order, [order] if orderable(order))),
+            Invalid::Projection,
+        )
+    }
+
     pub fn position(&self, row: &Row) -> Result<Position, Invalid> {
         require(
             (row.shape, row.version) == (self.shape, self.version),

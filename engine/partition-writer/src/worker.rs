@@ -6,7 +6,7 @@
 //! once for every answer the owner has not yet pumped. The owner delivers each on the
 //! engine's thread.
 
-use crate::{Answer, Partition, PostRefused, Posted, Refused, Step, Writer};
+use crate::{Answer, OriginLinks, Partition, PostRefused, Posted, Refused, Step, Writer};
 use exact_collection_api::Descriptor;
 use exact_collection_door::{CollectionKind, CollectionOp};
 use exact_store_api::{Epoch, Refusal, StoreDirectory};
@@ -32,6 +32,8 @@ pub struct Start<F> {
     /// starts.
     pub path: PathBuf,
     pub schema: Descriptor<'static>,
+    /// The entries selected for this partition's origin, if it projects an order.
+    pub origin_links: OriginLinks,
     pub app_id: String,
     pub name: String,
 }
@@ -352,6 +354,7 @@ impl<C: Send + 'static> Worker<C> {
             directory,
             path,
             schema,
+            origin_links,
             app_id,
             name,
         } = launch;
@@ -362,6 +365,7 @@ impl<C: Send + 'static> Worker<C> {
                     schema: &schema,
                     app_id: &app_id,
                     name: &name,
+                    origin_links,
                 };
                 run.serve(Writer::launch(directory(), path, partition));
             },

@@ -14,6 +14,7 @@ struct Envelope {
     declaration_prefix: [String; 2],
     origin: u8,
     key_ascending: u8,
+    origin_order: Vec<Field>,
     operations: Vec<String>,
     declaration: Vec<Field>,
     site: Vec<Field>,
@@ -29,18 +30,19 @@ pub(super) fn generate(schema: &Schema) {
     }
     let text = fs::read_to_string(TABLE).expect("read the collection envelope table");
     let value = serde_json::from_str::<serde_json::Value>(&text).expect("collection envelope JSON");
-    let served_extended_digest = format_digest::digest(value.clone());
-    let strip = |prefix| {
-        let mut copy = value.clone();
-        copy.as_object_mut()
+    let digest_for = |served: &str, order| {
+        let mut schema = value.clone();
+        schema
+            .as_object_mut()
             .expect("collection envelope object")
-            .retain(|key, _| !key.starts_with(prefix));
-        format_digest::digest(copy)
+            .retain(|key, _| !key.starts_with(served) && (order || key != "origin_order"));
+        format_digest::digest(schema)
     };
-    let served_digest = strip("served_extended");
-    // A key that begins with `served` is the served extension: an origin envelope's
-    // digest does not depend on it.
-    let digest = strip("served");
+    let digest = digest_for("served", false);
+    let served_digest = digest_for("served_extended", false);
+    let served_extended_digest = digest_for("origin_order", false);
+    let origin_order_digest = digest_for("served", true);
+    assert!(![digest, served_digest, served_extended_digest].contains(&origin_order_digest));
     let table: Envelope = serde_json::from_value(value).expect("collection envelope shape");
     assert_eq!(table.magic.len(), 4);
     assert!(table.magic.is_ascii() && table.magic != "EXPL");
@@ -61,6 +63,8 @@ pub(super) fn generate(schema: &Schema) {
          pub const ORIGIN: u8 = {};\n\
          /// Ascending order by the declared key.\n\
          pub const KEY_ASCENDING: u8 = {};\n\
+         /// The digest for an origin with a projected order.\n\
+         pub const ORIGIN_ORDER_DIGEST: u64 = {origin_order_digest:#018x};\n\
          const COLLECTION_EACH: u8 = {};\n\
          /// The digest of an envelope whose declaration is served.\n\
          pub const SERVED_DIGEST: u64 = {served_digest:#018x};\n\
@@ -86,6 +90,7 @@ pub(super) fn generate(schema: &Schema) {
         &table.served_part,
         &table.served_extended_part,
     );
+    write_codec(&mut out, "OriginOrder", &table.origin_order, &[]);
     let site_width: usize = table
         .site
         .iter()
@@ -134,6 +139,7 @@ fn write_codec(out: &mut String, row: &str, fields: &[Field], tail: &[Field]) {
     for (index, Field { name, codec }) in fields.iter().chain(tail).enumerate() {
         let expr = match codec.as_str() {
             "u8" | "u32" | "f64" => format!("r.{codec}()?"),
+            "bool" => format!("match r.u8()? {{ 0 => false, 1 => true, value => return Err(PlanError::UnknownEnum {{ table: \"{row}\", field: \"{name}\", value }}) }}"),
             "bytes8" => "{ let n = r.u8()?; r.bytes(n as usize)?.to_vec() }".into(),
             "sites32" => "read_sites(r)?".into(),
             // A push loop, not `collect`: a new `Vec<String>` instance in this crate moves
@@ -175,6 +181,7 @@ fn write_codec(out: &mut String, row: &str, fields: &[Field], tail: &[Field]) {
         let f = format!("self.{name}");
         let statement = match codec.as_str() {
             "u8" | "u32" | "f64" => format!("w.{codec}({f});"),
+            "bool" => format!("w.u8(u8::from({f}));"),
             "bytes8" => format!("w.u8({f}.len() as u8); w.bytes(&{f});"),
             "sites32" => {
                 format!("w.u32({f}.len() as u32); for site in &{f} {{ site.write_fields(w); }}")

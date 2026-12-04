@@ -66,7 +66,10 @@ fn origin_storage_work_is_bounded_at_two_sizes() {
                 expected_head: head,
                 writes: (from..from + 8).map(|n| Write::Add(value(n))).collect(),
             };
-            head = origin.advance(input, visit).unwrap().unwrap();
+            head = origin
+                .advance_ordered::<false>(input, visit)
+                .unwrap()
+                .unwrap();
             assert_eq!(bound(42, "eight distinct adds"), Ok(42));
         }
         let setup = start.elapsed();
@@ -81,7 +84,10 @@ fn origin_storage_work_is_bounded_at_two_sizes() {
             expected_head: head,
             writes: vec![Write::Put(value(retained / 2))],
         };
-        origin.advance(revise, visit).unwrap().unwrap();
+        origin
+            .advance_ordered::<false>(revise, visit)
+            .unwrap()
+            .unwrap();
         let edit = bound(7, "one edit").unwrap();
         let forward = origin
             .read_with(&Cut::After(position(retained / 2)), false, 3, materialize)
@@ -106,7 +112,7 @@ fn origin_storage_work_is_bounded_at_two_sizes() {
             writes: vec![Write::Put(value(0)), Write::Remove(vec![])],
         };
         assert_eq!(
-            origin.advance(invalid, visit),
+            origin.advance_ordered::<false>(invalid, visit),
             Err(OriginRefusal::InvalidWrite {
                 index: 1,
                 reason: Invalid::Projection
@@ -126,7 +132,7 @@ fn origin_storage_work_is_bounded_at_two_sizes() {
                 expected_head: head,
                 writes: vec![Write::Remove(key(retained + 1))],
             };
-            assert_eq!(origin.advance(absent, visit), Ok(None));
+            assert_eq!(origin.advance_ordered::<false>(absent, visit), Ok(None));
             let expected = if outcome == Uncertain::Applied { 7 } else { 5 };
             assert_eq!(bound(7, "uncertain edit"), Ok(expected));
             assert_eq!(
@@ -156,7 +162,10 @@ fn origin_storage_work_is_bounded_at_two_sizes() {
             expected_head: head,
             writes: vec![Write::Remove(key(retained + 1))],
         };
-        origin.advance(input, visit).unwrap().unwrap();
+        origin
+            .advance_ordered::<false>(input, visit)
+            .unwrap()
+            .unwrap();
         let error = bound(7, "one edit").unwrap_err();
         assert_eq!(
             error,

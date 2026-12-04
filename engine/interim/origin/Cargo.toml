@@ -33,6 +33,10 @@ name = "notebook-origin-host"
 path = "tests/fixtures/notebook_origin_host.rs"
 
 [[example]]
+name = "notebook-projected-host"
+path = "tests/fixtures/notebook_projected_host.rs"
+
+[[example]]
 name = "notebook-origin-styled-host"
 path = "tests/fixtures/notebook_origin_styled_host.rs"
 

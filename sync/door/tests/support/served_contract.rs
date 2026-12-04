@@ -96,6 +96,7 @@ fn adapter(
         path,
         Partition {
             catalog: &CATALOG,
+            notes_name: NAME,
             binding: BINDING,
             incarnation: INCARNATION,
             installation: [1; 16],

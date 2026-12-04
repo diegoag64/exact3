@@ -110,6 +110,7 @@ fn try_launch_with(
     let opened = CollectionPlan::decode_extended(&bytes, Admission::Open).unwrap();
     let schema = Box::leak(Box::new(descriptor(&opened, APP_ID).unwrap()));
     let partition = Partition {
+        origin_links: None,
         schema,
         app_id: APP_ID,
         name: "items",

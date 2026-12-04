@@ -78,6 +78,7 @@ fn with_partition<T>(
         NativeDirectory::new(collection_partition(app_id, name), Default::default()),
         path,
         Partition {
+            origin_links: None,
             schema: &schema,
             app_id,
             name,

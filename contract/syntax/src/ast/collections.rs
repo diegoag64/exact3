@@ -87,13 +87,15 @@ pub struct CollectionDecl {
     pub second_key: Option<(String, Span)>,
     /// The first field in the key order, or empty for `order served`.
     pub order: String,
+    /// Whether the order is descending.
+    pub descending: bool,
     /// Whether the collection keeps the order the server served (`order served`).
     pub order_served: bool,
-    /// The order keyword.
+    /// The order keyword, or the key if the order is implicit.
     pub order_span: Span,
     /// The declaration keyword.
     pub span: Span,
-    /// The authored authority word: `origin`, or `from` before a served collection's source.
+    /// The authority word, or the key line for a collection with implicit origin authority.
     pub origin_span: Span,
     /// A served collection's source; none for an origin collection.
     pub served: Option<ServedFrom>,
@@ -115,6 +117,7 @@ impl CollectionDecl {
             key_kw_span: _,
             second_key,
             order: _,
+            descending: _,
             order_served,
             order_span: _,
             span: _,

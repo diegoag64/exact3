@@ -1484,8 +1484,8 @@ mod stream_tests;
 mod txn_refusal;
 pub use origin::{
     DrawRefusal, Draws, Field, Head, Op, OriginAnswer, OriginCounts, OriginHooks, OriginState,
-    OriginWork, Point, PortRefusal, RecordedDraw, WindowLinks, MAX_POINTS, MAX_WINDOW, RECOVERY,
-    WINDOW_LEAD,
+    OriginWork, Point, PortRefusal, ProjectedOrderLinks, RecordedDraw, WindowLinks, MAX_POINTS,
+    MAX_WINDOW, RECOVERY, WINDOW_LEAD,
 };
 
 pub(crate) mod kept_declared;

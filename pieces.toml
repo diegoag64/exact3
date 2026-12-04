@@ -856,6 +856,7 @@ grow = [
   [1, "Return an undeliverable collection report to the worker for release outside the inbox lock."],
   [89, "Select a caller-provided TypeScript carrier and drive its answers through the resident session mailbox."],
   [1, "A development session reads its collection plan with the reader of every admitted form (origin.rs; 16,927 to 16,928 counted)."],
+  [38, "Select the durable entries for a development origin writer from the collection links and check that projected rows keep their order after relaunch."],
 ]
 # +4 buys `scroll --to <px>` (session/src/cli.rs).
 ceiling = 5202 # 3897: +15 records the app once for engine edits, hosts and board copies; +5 retains the named refusal for an unregistered host. Includes the qualified 516 lines for handles and stages.
@@ -1121,7 +1122,9 @@ grow = [
   [37, "An origin host whose text the platform measures constructs its engine through Collecting::from_styled_selected, the styled measurer over the registry's typed selection after the collection plan's links check, which SelectedLinks::check reads; each in a module of its own so products that never call it keep their bytes (engine/interim/origin/src/styled.rs, engine/interim/src/links/selection.rs; engine piece 25,124 to 25,161 counted)."],
   [6, "A check of a registry's links holds a stand-in for a selected router instead of naming the runner's, so a product whose registry is filled at run time links no router it does not select (engine/interim/src/links/selection.rs; engine piece 25,161 to 25,167 counted)."],
   [10, "A delivered reply lands through the selected reply entry, one reference to a static table of its collector and its landing, so a product whose registry selects none links none of the runner's fulfilment (engine/interim/src/replies.rs, lib.rs; engine piece 25,167 to 25,177 counted)."],
+  [9, "The origin catalogue passes the plan's order field and direction to the store."],
   [296, "Select a mapped decoder and served-window validation from the links a product's build emits, read an extended plan only through them, project checked collection rows, and describe the composite and served-position store layouts (engine piece 22,389 to 22,685 counted)."],
+  [30, "Select the projected origin runner and the interim edit in the collection links and expose the order selection to the writer host."],
   [27, "An image session with a list publishes row pairs through a paired take mode, compiled only with scroll reports, and the list publisher is selected beside receipts (engine/interim/src/images.rs, lib.rs; engine piece 22,389 to 22,416 counted)."],
 ]
 # +39: the development screen read and the state read (root paths in, persisted values out),
@@ -1204,6 +1207,7 @@ grow = [
   [232, "Serve either writer on one partition thread with six slots in posting order, count the work an orderly close discards, and release undeliverable reports outside the inbox lock (1,234 to 1,466 counted lines)."],
   [9, "Worker::close_and_detach: the orderly close for an owner that may not wait, which marks the close, wakes the thread and lets it end unjoined, so a dropped origin start makes no thread (worker.rs +9; 1,234 to 1,243 counted lines)."],
   [30, "A replace of a collection in served order is refused before it commits unless its positions strictly increase in the order given, with its seed arm (served.rs; 1,555 to 1,585 counted lines)."],
+  [9, "Carry the durable order entries through launch and reopen, and check the selection before taking the lease."],
 ]
 
 [[piece]]
@@ -1219,6 +1223,7 @@ ceiling = 499
 grow = [
   [34, "The end's account: served replies not known stored, a replace refused before the end with its failure never shown, the writer's orderly close through the door and a refused close (Collection::unstored_replies and unshown_refusals, Door::close, Ended's two fields); a relative path refused by name; a store's AccessDenied as Later with its own sentence; the stored collection's name in OtherApp; the drop's helper thread removed; no cargo feature (499 to 533 counted lines)."],
   [19, "A start reads its plan with the reader its host passes (start_reading): a development session reads every admitted form, a product only the forms its build links (533 to 552 counted lines)."],
+  [7, "Pass the durable order entries selected from the admitted plan to the writer."],
 ]
 
 [[piece]]
@@ -2453,7 +2458,10 @@ grow = [
   [34, "An id made by digest from named parts, as a collection's id is made, by which an origin catalog knows a shape (digest.rs, 32; lib.rs, +2)."],
   [2, "An origin open refused under another app's id carries that id (OriginRefusal::OtherApp), so the refusal is Clone, not Copy (2,224 to 2,226 counted)."],
   [5, "OtherApp carries the stored collection name beside the stored app id (2,226 to 2,231 counted)."],
+  [39, "Admit one projected order and keep a primary-to-position map in the origin reference."],
+  [31, "Share origin descriptor admission and separate bounded edit staging from the selected primary-to-position index."],
   [73, "Synthesize reply positions, check their order and matching identities, and link their conversion only for reply order."],
+  [31, "Share the origin catalog check and invoke the interim projected edit only through its selected entry."],
 ]
 
 [[piece]]
@@ -2472,6 +2480,9 @@ grow = [
   [8, "An edit with no set holds what it held before sets: a put stays its encoded bytes, a set decodes a row an earlier point staged when it meets it, and the gather keeps a stored row decoded only for a key a set names (3,457 to 3,465 counted)."],
   [4, "The catalog check names the app id it holds when it is not the opener's, and the origin's blocked refusal is cloned where it was copied (3,465 to 3,469 counted)."],
   [17, "A catalog whose shape record does not read whole is damaged, and the stored app id is compared before a shared collection id (records.rs) (3,469 to 3,486 counted)."],
+  [70, "Persist the selected origin order and stage index moves with the primary and head."],
+  [13, "Check the destination locators of projected puts and adds before staging a strict commit."],
+  [11, "Carry the durable order entries in the origin and use the selected entry for staging."],
 ]
 
 [[piece]]
@@ -2489,6 +2500,9 @@ grow = [
   [20, "A superseded point keeps the field bytes a newer commit did not put, and a patch computes each point's completion once."],
   [-25, "A commit's field puts and the whole-row read are reached through what APART carries."],
   [3, "Pass the lease collection prefix so the patch indexes only its own field puts."],
+  [25, "Gather the first window from order locators when their order differs from the primary scan."],
+  [32, "Check short complete projected runs against the bounded primary count."],
+  [9, "Read projected positions through the durable origin entry and keep the primary scan for ascending keys."],
 ]
 
 [[piece]]
@@ -3035,6 +3049,7 @@ grow = [
     [17, "Emit the opcode names a product's own plan uses as its admission predicate."],
     [-14, "A product names no opcode: its bodies are its admission of instructions."],
     [13, "Emit the collection's decoder and window entries from the admitted declaration."],
+    [3, "Emit the projected-order selector from the admitted origin declaration."],
 ]
 
 [[piece]]
@@ -4198,6 +4213,8 @@ grow = [
   [41, "One unit a step: a call refused as busy kept active across steps, its slices bounded, and a definite answer when a slice costs the writer its store"],
   [1, "Launch refuses a notes table not ordered by its key alone"],
   [15, "Retire at a superseded resume read and close the live handle through its directory on an orderly stop."],
+  [6, "Refuse an unsupported sync order with a typed diagnostic at launch."],
+  [1, "Carry the authored collection name to sync writer admission."],
 ]
 
 [[piece]]
@@ -4215,6 +4232,8 @@ grow = [
   [3, "The door makes each Damaged refusal where it gives it, as an origin refusal that carries an app id is not Copy (636 to 639 counted)."],
   [8, "A replace posted to a synced partition is refused by name: its rows are its server's (639 to 647 counted)."],
   [252, "Serve the synced door on the partition worker, bound its recovery through certification, report request bytes on demand, and account for work taken by the door at close (647 to 899 counted)."],
+  [3, "Name the app collection in the sync order refusal."],
+  [-1, "Pass the authored name to the writer before opening the synced partition."],
 ]
 
 [[piece]]

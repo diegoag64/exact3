@@ -8,7 +8,7 @@ use exact_collection_door::{
 };
 use exact_engine_api::*;
 use exact_engine_interim::{Links, DEFAULT_VIEWPORT, LISTS_WITHOUT_SEEK};
-use exact_engine_origin::{descriptor, Collecting, Origin};
+use exact_engine_origin::{descriptor, Collecting, CollectionLinks, Origin};
 use exact_plan::collection::{Admission, CollectionPlan};
 
 const APP: &str = "dev.exact.notebook";
@@ -96,11 +96,16 @@ fn press(engine: &mut Collecting, test_id: &str) {
 }
 
 /// Open the list, add a note titled "a", open it and print the title it opened with.
-fn drive(engine: Result<Collecting, String>, envelope: &[u8]) -> Collecting {
+fn drive(
+    engine: Result<Collecting, String>,
+    envelope: &[u8],
+    collection: CollectionLinks,
+) -> Collecting {
     let mut engine = engine.unwrap();
     let plan = CollectionPlan::decode(envelope, Admission::Open).unwrap();
     let catalog = Box::leak(Box::new(descriptor(&plan, APP).unwrap()));
-    let mut port = OriginInterim::admit(catalog, APP, "notes").unwrap();
+    let mut port =
+        OriginInterim::admit_selected(catalog, APP, "notes", collection.interim_edit()).unwrap();
     engine.open("/").unwrap();
     present(&mut engine);
     serve(&mut engine, &mut port);

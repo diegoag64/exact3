@@ -25,7 +25,9 @@ use exact_collection_door::{
     ReplaceRefusal,
 };
 use exact_engine_api::Verdict;
-use exact_partition_writer::{Answer, NotPosted, Posted, Refused, Report, Start, Worker};
+use exact_partition_writer::{
+    Answer, NotPosted, OriginLinks, Posted, Refused, Report, Start, Worker,
+};
 use exact_plan::collection::{Admission, CollectionPlan};
 use exact_store_api::{Epoch, StoreDirectory};
 use std::fmt::Debug;
@@ -161,14 +163,19 @@ where
     E: Collection,
 {
     let read = CollectionPlan::decode;
-    start_reading(read, envelope, path, directory, catalog, silent, wake, open)
+    let links: fn(&CollectionPlan) -> OriginLinks = |_| None;
+    start_reading(
+        read, links, envelope, path, directory, catalog, silent, wake, open,
+    )
 }
 
-/// [`start`], the envelope read by `read`: a development host, which loads any admitted
-/// plan, reads a served form's with [`CollectionPlan::decode_extended`].
+/// [`start`], with the product's envelope reader and the writer's order entries.
+/// A development host reads every admitted form with [`CollectionPlan::decode_extended`]
+/// and resolves the order entries from the admitted declaration.
 #[allow(clippy::too_many_arguments)]
 pub fn start_reading<D, F, E>(
     read: fn(&[u8], Admission) -> Result<CollectionPlan, exact_plan::collection::Error>,
+    origin_links: fn(&CollectionPlan) -> OriginLinks,
     envelope: &[u8],
     path: PathBuf,
     directory: F,
@@ -204,6 +211,7 @@ where
         directory,
         path: path.clone(),
         schema,
+        origin_links: origin_links(&plan),
         app_id: app_id.clone(),
         name: name.clone(),
     };

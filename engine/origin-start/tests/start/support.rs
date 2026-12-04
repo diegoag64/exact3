@@ -86,8 +86,20 @@ impl Collection for Engine {
     }
 }
 
-/// The device's opener: `Collecting::new` on the envelope at the writer's epoch.
+/// Open the default-order fixture at the writer's epoch.
 pub fn open(launched: Launched) -> Result<Engine, String> {
+    open_envelope(
+        launched,
+        envelope(),
+        exact_engine_origin::CollectionLinks::FLAT,
+    )
+}
+
+pub fn open_envelope(
+    launched: Launched,
+    bytes: &[u8],
+    links: exact_engine_origin::CollectionLinks,
+) -> Result<Engine, String> {
     let Launched { app_id, epoch } = launched;
     let draws = Draws::Live(Box::new(|| [7; 16]));
     let origin = Origin {
@@ -96,7 +108,15 @@ pub fn open(launched: Launched) -> Result<Engine, String> {
         draws,
     };
     let host = Box::new(Fixed);
-    let opened = Collecting::new(envelope(), 7, host, DEFAULT_VIEWPORT, Links::ALL, origin);
+    let opened = Collecting::new_selected(
+        bytes,
+        7,
+        host,
+        DEFAULT_VIEWPORT,
+        Links::ALL.into(),
+        links,
+        origin,
+    );
     opened.map(Engine)
 }
 

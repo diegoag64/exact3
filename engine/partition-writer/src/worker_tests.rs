@@ -253,6 +253,7 @@ fn launches_on_its_thread(elsewhere: bool, twice: bool) -> Check {
         fresh()
     };
     let launch = Start {
+        origin_links: None,
         directory,
         path: path.clone(),
         schema: descriptor(&envelope(NOTES)),
