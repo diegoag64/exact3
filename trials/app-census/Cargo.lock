@@ -679,6 +679,7 @@ version = "0.1.0"
 dependencies = [
  "arcstr",
  "exact-num",
+ "form_urlencoded",
  "serde",
  "serde_json",
  "sha2",

@@ -5,7 +5,7 @@
 
 use super::*;
 use contract_lower::LoweredPlan;
-use exact_plan::collection::{Admission, CollectionPlan, Declaration};
+use exact_plan::collection::{Admission, CollectionPlan, SERVED_PAGED_DIGEST};
 
 pub(crate) fn compile_path_warned(
     path: &Path,
@@ -189,7 +189,7 @@ fn compile_loaded_lowered(
             finish(&mut plan)?;
             match plan == *collection.plan() {
                 true => LoweredPlan::Collection(collection, envelope),
-                false => enveloped(path, &plan, collection.declaration())?,
+                false => enveloped(path, plan, &collection, &envelope)?,
             }
         }
     };
@@ -199,8 +199,9 @@ fn compile_loaded_lowered(
 /// The collection envelope of `plan`, which the checks after lowering changed.
 fn enveloped(
     path: &Path,
-    plan: &Plan,
-    declaration: &Declaration,
+    plan: Plan,
+    collection: &CollectionPlan,
+    original: &[u8],
 ) -> Result<LoweredPlan, Vec<CompileError>> {
     let refused = |e: exact_plan::collection::Error| CompileError {
         pass: "lower",
@@ -210,8 +211,16 @@ fn enveloped(
         file: Some(path.into()),
         related: Box::new([]),
     };
+    let declaration = collection.declaration();
+    if original.get(4..12) == Some(&SERVED_PAGED_DIGEST.to_le_bytes()) {
+        let (_, paging) =
+            CollectionPlan::decode_paged(original, Admission::Open).map_err(refused)?;
+        let (collection, envelope) =
+            CollectionPlan::from_plan_paged(plan, declaration.clone(), &paging).map_err(refused)?;
+        return Ok(LoweredPlan::Collection(collection, envelope));
+    }
     let declarations = std::slice::from_ref(declaration);
-    let envelope = CollectionPlan::encode(plan, declarations).map_err(refused)?;
+    let envelope = CollectionPlan::encode(&plan, declarations).map_err(refused)?;
     let collection =
         CollectionPlan::decode_extended(&envelope, Admission::Open).map_err(refused)?;
     Ok(LoweredPlan::Collection(collection, envelope))

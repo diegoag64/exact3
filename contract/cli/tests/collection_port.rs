@@ -119,6 +119,43 @@ fn the_development_entry_admits_the_port_with_its_source_map() {
 }
 
 #[test]
+fn manifest_finalization_keeps_collection_paging() {
+    use exact_plan::collection::{Paging, SERVED_PAGED_DIGEST};
+
+    let fixture = include_str!("../../../session/tests/fixtures/served-products/app.contract");
+    let url = "  url \"https://products.example/items\"\n";
+    assert_eq!(fixture.matches(url).count(), 1);
+    let source = fixture.replacen(url, &format!("{url}  next link\n  max-pages 25\n"), 1);
+    let app = App::new("paged", &source);
+    let path = app.path();
+    let original = contract::compile_path_collection_mapped(&path).unwrap();
+    assert!(original.plan.plan().app_id.is_empty());
+    std::fs::write(
+        app.0.join("app.json"),
+        include_str!("../../../session/tests/fixtures/served-products/app.json"),
+    )
+    .unwrap();
+    let expected = Paging::new(25, None);
+    for compiled in [
+        contract::compile_path_collection_mapped(&path).unwrap(),
+        match contract::compile_path_ported(&path).unwrap() {
+            contract::PortCompiled::Collection(app) => app,
+            _ => panic!("the served fixture compiles as a collection"),
+        },
+    ] {
+        assert_eq!(
+            &compiled.envelope[4..12],
+            &SERVED_PAGED_DIGEST.to_le_bytes()
+        );
+        let (opened, paging) =
+            CollectionPlan::decode_paged(&compiled.envelope, Admission::Open).unwrap();
+        assert_eq!(opened.plan().app_id, "dev.exact.products");
+        assert_eq!(opened, compiled.plan);
+        assert_eq!(paging, expected);
+    }
+}
+
+#[test]
 fn the_development_entry_refuses_an_app_with_no_collection() {
     let plain = NOTES
         .replace("collection notes: Note key id origin\n  order (id)\n", "")

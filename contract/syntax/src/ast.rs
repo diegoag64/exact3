@@ -10,7 +10,7 @@ mod collections;
 pub(crate) use collections::CollectionSyntax;
 pub use collections::{
     CollectionDecl, CollectionFieldPath, CollectionOp, CollectionWrite, ServedForm, ServedFrom,
-    COMPOSITE_KEY,
+    SourceForm, SourceWord, COMPOSITE_KEY,
 };
 #[cfg(test)]
 mod extent_tests;
@@ -398,7 +398,7 @@ pub struct FnDecl {
     pub span: Span,
 }
 /// `source name(param: type, …) as shape T` and its request's lines (LLP
-/// 1162.001 D1): a source the runner answers with one HTTP request.
+/// 1162.001 D1): a declared HTTP request and reply shape.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SourceDecl {
     /// The source's name, which a `resource` or a `send` calls.
@@ -412,18 +412,17 @@ pub struct SourceDecl {
     /// Where.
     pub span: Span,
 }
-/// One line of a `source`: a key (`url`, `method`, `header`, `body`,
-/// `graphql`, `pointer`) and its words, each a string literal's text or a
-/// bare word.
+/// One line of a `source`: a key and the authored kinds of its words.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SourceLine {
     /// The key.
     pub key: String,
     /// Its words.
-    pub words: Vec<String>,
+    pub words: Vec<SourceWord>,
     /// Where.
     pub span: Span,
 }
+
 /// `use A, B as C from "./file.contract"` — declarations of another Contract
 /// file, named one by one, each optionally renamed in this file (LLP 1017 P8,
 /// LLP 1091 D1/D2); never anything else (`contract-no-imports`).

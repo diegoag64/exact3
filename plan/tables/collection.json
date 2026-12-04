@@ -39,5 +39,13 @@
   "served_extended_part": [
     { "name": "second_key", "codec": "opt:fields" },
     { "name": "field_pointers", "codec": "strings32" }
+  ],
+  "served_paged_frame": ["digest:u64", "settings:bytes32", "served_envelope:bytes32"],
+  "served_paged_kinds": { "link": 0, "body_cursor": 1 },
+  "served_paged_part": [
+    { "name": "next_kind", "codec": "u8" },
+    { "name": "cursor_pointer", "codec": "string" },
+    { "name": "query_param", "codec": "string" },
+    { "name": "max_pages", "codec": "u16" }
   ]
 }

@@ -3,8 +3,15 @@
 //! the plan's `fetches` table for the runner to make.
 
 use crate::LowerError;
-use contract_syntax::{SourceDecl, Span};
+use contract_syntax::{
+    SourceDecl, SourceForm,
+    SourceWord::{Bare, Number, Quoted},
+    Span, Stmt,
+};
 use contract_types::Ty;
+use exact_plan::collection::{
+    paging_query_collision, paging_query_param_ok, parse_field_pointer, Paging,
+};
 use std::collections::BTreeMap;
 
 /// The methods a declaration may name (LLP 1162.001 D1).
@@ -46,6 +53,7 @@ pub(crate) struct Fetch {
     pub body: &'static str,
     pub document: String,
     pub pointer: String,
+    paging: Option<Paging>,
     /// The first kept secret a header names (`{secret:s}`), read by the template parser
     /// that checked it.
     pub secret: Option<String>,
@@ -154,6 +162,7 @@ pub(crate) fn check(decl: &SourceDecl, params: &[Ty]) -> Result<Fetch, Vec<Lower
         body: "",
         document: String::new(),
         pointer: String::new(),
+        paging: None,
         secret: None,
     };
     let param = |p: &str| decl.params.iter().position(|q| q.name == p);
@@ -197,7 +206,10 @@ pub(crate) fn check(decl: &SourceDecl, params: &[Ty]) -> Result<Fetch, Vec<Lower
         let at = line.span;
         let mut bad = |why: String| errors.push(fail("source-line", why, at));
         let key = line.key.as_str();
-        let one = |words: &[String]| (words.len() == 1).then(|| words[0].clone());
+        let one = || match line.words.as_slice() {
+            [Bare(word) | Quoted(word)] => Some(word.clone()),
+            _ => None,
+        };
         if key != "header" {
             if let Some(first) = seen.insert(key, at) {
                 bad(format!(
@@ -208,7 +220,7 @@ pub(crate) fn check(decl: &SourceDecl, params: &[Ty]) -> Result<Fetch, Vec<Lower
             }
         }
         match key {
-            "url" => match one(&line.words) {
+            "url" => match one() {
                 Some(url) => {
                     if url.contains('#') {
                         bad("the URL has no fragment (`#…`): a fragment never reaches the server".into());
@@ -221,12 +233,12 @@ pub(crate) fn check(decl: &SourceDecl, params: &[Ty]) -> Result<Fetch, Vec<Lower
                 }
                 None => bad("`url` takes the URL in quotes: `url \"https://api.example.com/items/{id}\"`".into()),
             },
-            "method" => match one(&line.words) {
+            "method" => match one() {
                 Some(m) if METHODS.contains(&m.as_str()) => method = Some(m),
                 _ => bad(format!("`method` is one of {}, in capitals", METHODS.map(|m| format!("`\"{m}\"`")).join(", "))),
             },
             "header" => match line.words.as_slice() {
-                [field, value] => {
+                [Bare(field) | Quoted(field), Bare(value) | Quoted(value)] => {
                     let lower = field.to_ascii_lowercase();
                     if !token(field) {
                         bad(format!("`{field}` is not a header name"));
@@ -246,24 +258,25 @@ pub(crate) fn check(decl: &SourceDecl, params: &[Ty]) -> Result<Fetch, Vec<Lower
                 }
                 _ => bad("`header` takes a name and a value, each in quotes: `header \"Authorization\" \"Bearer {secret:api.token}\"`".into()),
             },
-            "body" => match one(&line.words).as_deref() {
-                Some("json") => fetch.body = "json",
+            "body" => match line.words.as_slice() {
+                [Bare(word) | Quoted(word)] if word == "json" => fetch.body = "json",
                 _ => bad("`body json` sends the parameters as one JSON object; it is the only body a declared source sends".into()),
             },
-            "graphql" => match one(&line.words) {
+            "graphql" => match one() {
                 Some(document) if !document.trim().is_empty() => {
                     fetch.body = "graphql";
                     fetch.document = document;
                 }
                 _ => bad("`graphql` takes the operation in quotes: `graphql \"query($id: ID!) { node(id: $id) { id } }\"`".into()),
             },
-            "pointer" => match one(&line.words) {
+            "pointer" => match one() {
                 Some(p) if pointer_ok(&p) => fetch.pointer = p,
                 _ => bad("`pointer` takes a JSON Pointer in quotes (RFC 6901): `\"/data/items\"`, `\"\"` for the whole reply; `~` is written `~0` and `/` in a key `~1`".into()),
             },
-            "next" => errors.push(fail(
-                "lower-collection-next",
-                format!("`source {name}` serves its whole reply in one page: a next page is later work"),
+            key if key == SourceForm::Paged.word() || key == "max-pages" => {}
+            "parallel" | "concurrency" => errors.push(fail(
+                "lower-collection-next-parallel",
+                format!("remove `{key}`: request the next page after the current page is accepted"),
                 at,
             )),
             other => bad(format!(
@@ -277,6 +290,10 @@ pub(crate) fn check(decl: &SourceDecl, params: &[Ty]) -> Result<Fetch, Vec<Lower
             format!("`source {name}` needs a `url` line"),
             decl.span,
         ));
+    }
+    match paging(decl, &fetch, method.as_deref()) {
+        Ok(paging) => fetch.paging = paging,
+        Err(error) => errors.push(error),
     }
     if seen.contains_key("graphql") && (seen.contains_key("method") || seen.contains_key("body")) {
         errors.push(fail(
@@ -318,7 +335,102 @@ pub(crate) fn check(decl: &SourceDecl, params: &[Ty]) -> Result<Fetch, Vec<Lower
     }
 }
 
+fn paging(
+    decl: &SourceDecl,
+    fetch: &Fetch,
+    method: Option<&str>,
+) -> Result<Option<Paging>, LowerError> {
+    let line = |key| decl.lines.iter().find(|line| line.key == key);
+    let cap = line("max-pages");
+    let Some(next) = line(SourceForm::Paged.word()) else {
+        return cap.map_or(Ok(None), |cap| {
+            Err(fail(
+                "lower-collection-max-pages",
+                "declare `next` before setting `max-pages`".into(),
+                cap.span,
+            ))
+        });
+    };
+    let bad = |id, message: &str| fail(id, message.into(), next.span);
+    if method.is_some_and(|m| m != "GET") || !fetch.body.is_empty() {
+        return Err(bad(
+            "lower-collection-next-method",
+            "use `GET` without `body json` or `graphql` for `next`",
+        ));
+    }
+    let max_pages = match cap {
+        None => 50,
+        Some(cap) => {
+            let pages = match cap.words.as_slice() {
+                [Number(text)] if text.bytes().all(|b| b.is_ascii_digit()) => text.parse().ok(),
+                _ => None,
+            };
+            pages.filter(|n| (1..=1000).contains(n)).ok_or_else(|| {
+                fail(
+                    "lower-collection-max-pages",
+                    "write `max-pages` with an unquoted integer from 1 to 1000".into(),
+                    cap.span,
+                )
+            })?
+        }
+    };
+    let next = match next.words.as_slice() {
+        [Bare(link)] if link == "link" => Paging::new(max_pages, None),
+        [Bare(from), Quoted(pointer), Bare(query), Quoted(param)]
+            if from == "from" && query == "query" =>
+        {
+            let cursor = parse_field_pointer(pointer).ok_or_else(|| {
+                bad(
+                    "lower-collection-next-pointer",
+                    "give `next from` a nonempty RFC 6901 JSON Pointer with at most 127 tokens",
+                )
+            })?;
+            let items = parse_field_pointer(&fetch.pointer).unwrap_or_default();
+            if items.starts_with(&cursor) || cursor.starts_with(&items) {
+                return Err(bad(
+                    "lower-collection-next-overlap",
+                    "give the items and cursor disjoint JSON Pointers",
+                ));
+            }
+            if !paging_query_param_ok(param) {
+                return Err(bad("lower-collection-next-query", "use a query parameter name of 1 to 256 bytes without whitespace, control characters, or `?&=#`"));
+            }
+            if paging_query_collision(&fetch.url, param) {
+                return Err(fail("lower-collection-next-query", format!("remove the `{param}` parameter from `url` or choose a different name for `next`"), next.span));
+            }
+            Paging::new(max_pages, Some((pointer.clone(), param.clone())))
+        }
+        [Bare(mode), ..] if mode == "offset" || mode == "page" => {
+            return Err(bad(
+                "lower-collection-next-offset",
+                r#"use `next from "/cursor" query "cursor"` or `next link`"#,
+            ));
+        }
+        _ => {
+            return Err(bad(
+                "lower-collection-next",
+                r#"write `next from "/cursor" query "cursor"` or `next link`"#,
+            ))
+        }
+    };
+    Ok(Some(next))
+}
+
 type Signatures = BTreeMap<String, (Vec<Ty>, Ty)>;
+
+fn send_using(body: &[Stmt], name: &str) -> Option<Span> {
+    body.iter().find_map(|stmt| match stmt {
+        Stmt::Send { source, span, .. } if source == name => Some(*span),
+        Stmt::If {
+            then, otherwise, ..
+        } => send_using(then, name).or_else(|| send_using(otherwise, name)),
+        Stmt::Match { some, none, .. } => {
+            send_using(&some.1, name).or_else(|| send_using(none, name))
+        }
+        Stmt::Call { body, .. } => send_using(body, name),
+        _ => None,
+    })
+}
 
 impl crate::Lowerer<'_> {
     /// Check every `source` of `file`, and make each one a call uses the
@@ -326,7 +438,7 @@ impl crate::Lowerer<'_> {
     /// one (`type-source-declared`). The checked requests of the used ones,
     /// by name.
     pub(crate) fn declared_sources(
-        &self,
+        &mut self,
         file: &contract_syntax::File,
         sources: &mut Signatures,
     ) -> Result<BTreeMap<String, Fetch>, Vec<LowerError>> {
@@ -367,7 +479,7 @@ impl crate::Lowerer<'_> {
                 ));
                 continue;
             }
-            let fetch = match check(decl, &params) {
+            let mut fetch = match check(decl, &params) {
                 Ok(f) => f,
                 Err(e) => {
                     errors.extend(e);
@@ -377,6 +489,29 @@ impl crate::Lowerer<'_> {
             let Some((used, answers)) = sources.get(name) else {
                 continue;
             };
+            if let Some(paging) = fetch.paging.take() {
+                let resources = file.components.iter().flat_map(|c| &c.resources);
+                let actions = file.components.iter().flat_map(|c| &c.actions);
+                let used = resources
+                    .filter_map(|r| match &r.placeholder {
+                        _ if r.source == *name => Some(r.span),
+                        Some(p) if p.source == *name => Some(p.span),
+                        _ => None,
+                    })
+                    .chain(actions.filter_map(|a| send_using(&a.body, name)))
+                    .next();
+                let origin = self.origin.as_mut().filter(|o| o.serves(name));
+                if let (None, Some(origin)) = (used, origin) {
+                    origin.set_paging(paging);
+                } else {
+                    errors.push(fail(
+                        "lower-source-paged-resource",
+                        format!("use `{name}` through its served collection or remove `next` for a single reply"),
+                        used.unwrap_or(decl.span),
+                    ));
+                    continue;
+                }
+            }
             let fits = |used: &Ty, declared: &Ty| {
                 used.unify(declared).as_ref() == Some(declared)
                     || (*declared == Ty::String && matches!(used, Ty::Enum(_)))

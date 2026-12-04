@@ -243,11 +243,9 @@ impl Parser<'_> {
         // Each mapped field's first declaration, by name: one lookup a mapping.
         let mut mapped_at = std::collections::HashMap::<String, Span>::new();
         let clause = |p: &mut Self| {
+            let paging_fix = "declare `next` on the `source` that serves this collection";
             if p.at_ident("next") && !matches!(p.peek2(), TokenKind::Ident(w) if w == mapped) {
-                return p.err(
-                    "lower-collection-next",
-                    "serve the whole collection in one reply: a next page is later work",
-                );
+                return p.err("lower-collection-next", paging_fix);
             }
             if matches!(p.peek2(), TokenKind::Ident(w) if w == mapped || w == "at") {
                 let (field, field_span) = p.field_name()?;
@@ -269,6 +267,10 @@ impl Parser<'_> {
                 }
                 let pointer_span = p.peek().span;
                 let pointer = p.str_lit("a JSON Pointer in quotes")?;
+                if field == "next" && !matches!(p.peek_kind(), TokenKind::Newline | TokenKind::Eof)
+                {
+                    return bad("lower-collection-next", paging_fix, field_span);
+                }
                 p.newline()?;
                 if let Some(&first) = mapped_at.get(&field) {
                     return duplicate("collection field path", &field, field_span, first);

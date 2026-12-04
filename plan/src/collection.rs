@@ -1298,3 +1298,6 @@ impl<'a> Body<'a> {
 fn word(row: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes(row[offset..offset + 4].try_into().unwrap())
 }
+
+mod paging;
+pub use paging::*;

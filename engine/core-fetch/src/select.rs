@@ -33,12 +33,18 @@ pub struct Counts {
     /// Number lexemes converted to `f64`, counted in this crate's tests.
     #[cfg(test)]
     pub converted: u64,
+    #[cfg(all(test, debug_assertions))]
+    pub link_fields: usize,
+    #[cfg(all(test, debug_assertions))]
+    pub link_bytes: usize,
     /// Kind inspections made to explain a refused flat reply.
     #[cfg(debug_assertions)]
     pub kind_inspections: usize,
 }
 
 pub(crate) struct Selection<'a> {
+    #[cfg(test)]
+    pub(crate) cursor: Option<paged::CursorSelection<'a>>,
     pub pointer: &'a [String],
     pub shape: &'a Shape,
     pub errors: bool,
@@ -107,6 +113,8 @@ fn select_with_failure<P: Numbers>(
                 held: selection.held,
                 #[cfg(test)]
                 repeat: false,
+                #[cfg(test)]
+                cursor: None,
             });
             if P::FLAT_FAILURE {
                 *failure = reader.failed_row;
@@ -181,6 +189,13 @@ impl<'b, P: Numbers> Reader<'b, P> {
     }
 
     fn document(&mut self, selection: &Selection<'_>) -> Result<Option<Value>, CoreFault> {
+        #[cfg(test)]
+        if let Some((path, cursor)) = selection.cursor {
+            let (rows, token) = paged::walk(self, selection, path, 0, true, true)?;
+            self.end()?;
+            cursor.set(token);
+            return Ok(rows);
+        }
         let (value, errors) = self.root(selection)?;
         self.end()?;
         Ok(value.filter(|_| !errors))
@@ -264,42 +279,38 @@ impl<'b, P: Numbers> Reader<'b, P> {
         let Some(token) = selection.pointer.get(level) else {
             return P::leaf(self, selection, depth);
         };
+        let mut found = None;
+        self.children([token.as_str()], depth, |reader, _| {
+            found = reader.pointer(selection, level + 1, depth + 1)?;
+            Ok(())
+        })?;
+        Ok(found)
+    }
+
+    fn children<const N: usize>(
+        &mut self,
+        names: [&str; N],
+        depth: usize,
+        mut matched: impl FnMut(&mut Self, usize) -> Result<(), CoreFault>,
+    ) -> Result<(), CoreFault> {
         self.json.space();
+        let mut visit = |reader: &mut Self, index| match index {
+            Some(index) => matched(reader, index),
+            None => reader.skip(depth + 1),
+        };
         match self.json.peek().ok_or(Bad)? {
             b'{' => {
                 self.open(depth)?;
-                let mut found = None;
-                self.members(
-                    |reader, index| {
-                        if index.is_some() {
-                            found = reader.pointer(selection, level + 1, depth + 1)?;
-                            Ok(())
-                        } else {
-                            reader.skip(depth + 1)
-                        }
-                    },
-                    &[token.as_str()],
-                )?;
-                Ok(found)
+                self.members(visit, &names)
             }
             b'[' => {
                 self.open(depth)?;
-                let at = array_index(token);
-                let mut found = None;
+                let indices = names.map(array_index);
                 self.elements(|reader, i| {
-                    if Some(i) == at {
-                        found = reader.pointer(selection, level + 1, depth + 1)?;
-                        Ok(())
-                    } else {
-                        reader.skip(depth + 1)
-                    }
-                })?;
-                Ok(found)
+                    visit(reader, indices.iter().position(|&at| at == Some(i)))
+                })
             }
-            _ => {
-                self.skip(depth)?;
-                Ok(None)
-            }
+            _ => self.skip(depth),
         }
     }
 
@@ -733,3 +744,8 @@ pub(crate) use bound::{conforms_spelled, select_mapped, Converted, Numbers, Spel
 
 #[cfg(all(test, debug_assertions))]
 mod tests;
+
+#[cfg(test)]
+pub(crate) mod paged;
+#[cfg(test)]
+mod paged_tests;

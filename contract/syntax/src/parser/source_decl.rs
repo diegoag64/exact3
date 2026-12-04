@@ -41,14 +41,21 @@ impl Parser<'_> {
         })
     }
 
-    /// One line: a key, then its words, each a `"…"` string or a bare word.
+    /// One line: a key, then its words, retaining their authored kinds.
     fn source_line(&mut self) -> R<SourceLine> {
         let (key, span) = self.ident()?;
         let mut words = Vec::new();
         loop {
             match self.peek_kind().clone() {
-                TokenKind::Str(s) => words.push(s),
-                TokenKind::Ident(w) => words.push(w),
+                TokenKind::Str(s) => words.push(SourceWord::Quoted(s)),
+                TokenKind::Ident(w) => words.push(SourceWord::Bare(w)),
+                TokenKind::Number(_) => {
+                    let spelling = self.number_spelling(self.peek().span).to_owned();
+                    words.push(SourceWord::Number(spelling));
+                }
+                TokenKind::Punct("-") if key == "max-pages" => {
+                    words.push(SourceWord::Bare("-".into()));
+                }
                 TokenKind::Newline | TokenKind::Eof | TokenKind::Dedent => break,
                 other => {
                     return self.err(

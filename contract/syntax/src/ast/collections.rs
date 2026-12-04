@@ -45,7 +45,50 @@ served_forms! {
     MappedField = "from", "collection items: Item key id from get()\n  order (id)\n  name from \"/meta/name\"\n";
 }
 
-/// `from <source>(…)`: the declared source whose one reply holds a served collection's rows.
+/// One argument of a source line.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SourceWord {
+    /// An unquoted keyword or identifier.
+    Bare(String),
+    /// The decoded contents of a quoted string.
+    Quoted(String),
+    /// The authored spelling of a number.
+    Number(String),
+}
+impl crate::spans::VisitSpans for SourceWord {
+    fn visit_spans(&mut self, _: &mut impl FnMut(&mut Span)) {
+        match self {
+            Self::Bare(_) | Self::Quoted(_) | Self::Number(_) => {}
+        }
+    }
+}
+
+/// Optional forms declared by a collection's source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceForm {
+    /// `next` selects a cursor pointer or a Link header.
+    Paged,
+}
+
+impl SourceForm {
+    /// The word the source's admission reads.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Paged => "next",
+        }
+    }
+
+    /// A declaration that uses this form.
+    pub const fn example(self) -> &'static str {
+        match self {
+            Self::Paged => {
+                "source get() as shape Item[]\n  url \"https://example.com/items\"\n  next link\n"
+            }
+        }
+    }
+}
+
+/// `from <source>(…)`: the declared source that serves the collection's rows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ServedFrom {
     /// The source's name.

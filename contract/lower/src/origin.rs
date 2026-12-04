@@ -9,8 +9,8 @@ use contract_types::{Scope, StatusRef, Ty};
 use exact_plan::{
     asm::Asm,
     collection::{
-        encode_origin_order, CollectionPlan, Declaration, Operation, ServedPart, WriteSite, ORIGIN,
-        SERVED, SERVED_ORDER,
+        encode_origin_order, CollectionPlan, Declaration, Operation, Paging, ServedPart, WriteSite,
+        ORIGIN, SERVED, SERVED_ORDER,
     },
     ActionsId, Code, FetchesId, FieldsId, Opcode, Plan, RegionsId, SlotsId, TypeKind, TypesId,
     Value,
@@ -21,6 +21,7 @@ type Outcome = (SlotsId, SlotsId);
 
 pub(super) struct Origin {
     decl: CollectionDecl,
+    paging: Option<Paging>,
     writes: HashMap<Span, CollectionWrite>,
     reads: HashSet<Span>,
     outcomes: HashMap<Span, Outcome>,
@@ -55,6 +56,7 @@ impl Origin {
         };
         Ok(Some(Self {
             decl: decl.clone(),
+            paging: None,
             writes: file
                 .names
                 .collection_writes()
@@ -75,6 +77,17 @@ impl Origin {
             #[cfg(test)]
             rescan_seed: false,
         }))
+    }
+
+    pub(super) fn serves(&self, source: &str) -> bool {
+        self.decl
+            .served
+            .as_ref()
+            .is_some_and(|from| from.source == source)
+    }
+
+    pub(super) fn set_paging(&mut self, paging: Paging) {
+        self.paging = Some(paging);
     }
 
     pub(super) fn encode(&mut self, plan: Plan) -> Result<(CollectionPlan, Vec<u8>), LowerError> {
@@ -127,7 +140,11 @@ impl Origin {
         {
             self.work.encodes += 1;
         }
-        CollectionPlan::from_plan(plan, declaration).map_err(|error| LowerError {
+        let encoded = match &self.paging {
+            Some(paging) => CollectionPlan::from_plan_paged(plan, declaration, paging),
+            None => CollectionPlan::from_plan(plan, declaration),
+        };
+        encoded.map_err(|error| LowerError {
             id: "lower-collection-plan",
             message: error.to_string(),
             span: self.decl.span,

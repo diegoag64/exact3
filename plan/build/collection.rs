@@ -1,6 +1,6 @@
 use crate::{codec_width, format_digest, parse_codec, pascal, row_width, Field, Schema};
 use serde::Deserialize;
-use std::{fmt::Write as _, fs, path::PathBuf};
+use std::{collections::BTreeMap, fmt::Write as _, fs, path::PathBuf};
 
 const TABLE: &str = "tables/collection.json";
 const KERNEL: &str = "../kernel/tables/schema.json";
@@ -22,6 +22,9 @@ struct Envelope {
     served_part: Vec<Field>,
     served_extended_order: u8,
     served_extended_part: Vec<Field>,
+    served_paged_frame: [String; 3],
+    served_paged_kinds: BTreeMap<String, u8>,
+    served_paged_part: Vec<Field>,
 }
 
 pub(super) fn generate(schema: &Schema) {
@@ -30,19 +33,28 @@ pub(super) fn generate(schema: &Schema) {
     }
     let text = fs::read_to_string(TABLE).expect("read the collection envelope table");
     let value = serde_json::from_str::<serde_json::Value>(&text).expect("collection envelope JSON");
-    let digest_for = |served: &str, order| {
+    let digest_for = |omit: &[&str]| {
         let mut schema = value.clone();
         schema
             .as_object_mut()
             .expect("collection envelope object")
-            .retain(|key, _| !key.starts_with(served) && (order || key != "origin_order"));
+            .retain(|key, _| !omit.iter().any(|prefix| key.starts_with(prefix)));
         format_digest::digest(schema)
     };
-    let digest = digest_for("served", false);
-    let served_digest = digest_for("served_extended", false);
-    let served_extended_digest = digest_for("origin_order", false);
-    let origin_order_digest = digest_for("served", true);
-    assert!(![digest, served_digest, served_extended_digest].contains(&origin_order_digest));
+    let digest = digest_for(&["served", "origin_order"]);
+    let served_digest = digest_for(&["served_extended", "served_paged", "origin_order"]);
+    let served_extended_digest = digest_for(&["served_paged", "origin_order"]);
+    let origin_order_digest = digest_for(&["served"]);
+    let served_paged_digest = digest_for(&["origin_order"]);
+    let mut digests = [
+        digest,
+        served_digest,
+        served_extended_digest,
+        origin_order_digest,
+        served_paged_digest,
+    ];
+    digests.sort_unstable();
+    assert!(digests.windows(2).all(|pair| pair[0] != pair[1]));
     let table: Envelope = serde_json::from_value(value).expect("collection envelope shape");
     assert_eq!(table.magic.len(), 4);
     assert!(table.magic.is_ascii() && table.magic != "EXPL");
@@ -103,6 +115,29 @@ pub(super) fn generate(schema: &Schema) {
     write_body_layout(&mut out, schema);
     let dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo output directory"));
     fs::write(dir.join("collection.rs"), out).expect("write the selected collection format");
+    let mut paging = format!("/// The digest of a served envelope with paging.\npub const SERVED_PAGED_DIGEST: u64 = {served_paged_digest:#018x};\n");
+    let [digest, blocks @ ..] = table.served_paged_frame.each_ref().map(String::as_str);
+    assert_eq!(digest, "digest:u64");
+    let order = blocks.map(|block| match block {
+        "settings:bytes32" => 0,
+        "served_envelope:bytes32" => 1,
+        _ => panic!("unknown paged frame block {block}"),
+    });
+    assert_ne!(order[0], order[1]);
+    writeln!(paging, "const PAGED_BLOCK_ORDER: [usize; 2] = {order:?};").unwrap();
+    let kinds = table.served_paged_kinds;
+    assert_eq!(kinds.len(), 2);
+    assert_ne!(kinds["link"], kinds["body_cursor"]);
+    for (name, ordinal) in kinds {
+        writeln!(
+            paging,
+            "const PAGED_{}: u8 = {ordinal};",
+            name.to_ascii_uppercase()
+        )
+        .unwrap();
+    }
+    write_codec(&mut paging, "Paging", &table.served_paged_part, &[]);
+    fs::write(dir.join("paged_collection.rs"), paging).expect("write the paged collection format");
 }
 
 fn write_operations(out: &mut String, operations: &[String]) {
@@ -138,7 +173,7 @@ fn write_codec(out: &mut String, row: &str, fields: &[Field], tail: &[Field]) {
     writeln!(out, "impl {row} {{\n    fn read_fields{read_mode}(r: &mut Reader<'_>{name_arg}) -> Result<Self, PlanError> {{\n        Ok(Self {{").unwrap();
     for (index, Field { name, codec }) in fields.iter().chain(tail).enumerate() {
         let expr = match codec.as_str() {
-            "u8" | "u32" | "f64" => format!("r.{codec}()?"),
+            "u8" | "u16" | "u32" | "f64" | "string" => format!("r.{codec}()?"),
             "bool" => format!("match r.u8()? {{ 0 => false, 1 => true, value => return Err(PlanError::UnknownEnum {{ table: \"{row}\", field: \"{name}\", value }}) }}"),
             "bytes8" => "{ let n = r.u8()?; r.bytes(n as usize)?.to_vec() }".into(),
             "sites32" => "read_sites(r)?".into(),
@@ -180,7 +215,8 @@ fn write_codec(out: &mut String, row: &str, fields: &[Field], tail: &[Field]) {
     for (index, Field { name, codec }) in fields.iter().chain(tail).enumerate() {
         let f = format!("self.{name}");
         let statement = match codec.as_str() {
-            "u8" | "u32" | "f64" => format!("w.{codec}({f});"),
+            "u8" | "u16" | "u32" | "f64" => format!("w.{codec}({f});"),
+            "string" => format!("w.string(&{f});"),
             "bool" => format!("w.u8(u8::from({f}));"),
             "bytes8" => format!("w.u8({f}.len() as u8); w.bytes(&{f});"),
             "sites32" => {
