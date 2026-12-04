@@ -497,6 +497,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-android"
+version = "0.1.0"
+dependencies = [
+ "exact-game-core",
+ "exact-game-data",
+ "exact-game-host",
+ "exact-game-input",
+ "exact-game-mount",
+ "exact-gpu-device",
+]
+
+[[package]]
 name = "exact-game-arena-shooter"
 version = "0.1.0"
 dependencies = [
@@ -830,6 +842,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-id-pass"
+version = "0.1.0"
+dependencies = [
+ "exact-game-2d",
+ "exact-game-core",
+ "exact-game-data",
+ "exact-game-render-core",
+ "exact-gpu-device",
+ "exact-gpu-wgpu",
+ "pollster",
+]
+
+[[package]]
 name = "exact-game-input"
 version = "0.1.0"
 dependencies = [
@@ -924,6 +949,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-music"
+version = "0.1.0"
+dependencies = [
+ "exact-game-audio",
+ "exact-game-core",
+]
+
+[[package]]
 name = "exact-game-native"
 version = "0.1.0"
 dependencies = [
@@ -987,6 +1020,25 @@ dependencies = [
  "exact-game-web",
  "exact-game-web-sound",
  "exact-game-web-sounding",
+]
+
+[[package]]
+name = "exact-game-nav"
+version = "0.1.0"
+dependencies = [
+ "exact-game-core",
+ "exact-game-data",
+ "exact-game-tiles",
+]
+
+[[package]]
+name = "exact-game-net"
+version = "0.1.0"
+dependencies = [
+ "exact-game-core",
+ "exact-game-data",
+ "exact-game-drift",
+ "exact-game-replay",
 ]
 
 [[package]]

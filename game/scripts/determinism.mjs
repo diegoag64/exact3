@@ -12,7 +12,7 @@ const RULES = [
   {
     id: 'nondet-hash-collection',
     re: /\b(HashMap|HashSet)\b/,
-    fix: 'use BTreeMap / BTreeSet for deterministic iteration order across targets',
+    fix: 'use exact_game_data::{KeyMap, OrderedMap} in game crates (required by web build-ledger) or BTreeMap/BTreeSet in host tools',
   },
   {
     id: 'nondet-wall-clock',

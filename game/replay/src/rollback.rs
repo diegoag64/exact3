@@ -86,6 +86,22 @@ impl Rollback {
     pub fn sim(&self) -> &Sim {
         &self.sim
     }
+    /// Retained checkpoint at boundary `tick` (state after `tick - 1`), if still in window.
+    pub fn checkpoint(&self, tick: Tick) -> Option<&Checkpoint> {
+        self.checkpoints.get(tick.0)
+    }
+    /// Retained input frames at `tick`, if any.
+    pub fn retained_frames(&self, tick: Tick) -> Option<&[Frame]> {
+        self.frames.get(tick.0).map(Vec::as_slice)
+    }
+    /// Next input frontier tick expected by `advance`.
+    pub fn frontier(&self) -> Tick {
+        self.frontier
+    }
+    /// Configured rollback window in ticks.
+    pub fn window(&self) -> u64 {
+        self.window
+    }
     fn admit_slot(&self, adds: bool, advance: bool) -> Result<(), Error> {
         // Only a completed advance prunes the oldest slot before returning.
         if self.frames.len() as u64 + u64::from(adds) > self.window

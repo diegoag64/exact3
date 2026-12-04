@@ -390,6 +390,41 @@ interface = "game/physics/core/src/lib.rs"
 ceiling = 27500
 
 [[piece]]
+path = "game/net"
+check = "cargo test --manifest-path game/Cargo.toml -p exact-game-net"
+seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-net seeded_"
+interface = "game/net/src/lib.rs"
+ceiling = 1000
+
+[[piece]]
+path = "game/id-pass"
+check = "cargo test --manifest-path game/Cargo.toml -p exact-game-id-pass"
+seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-id-pass seeded_"
+interface = "game/id-pass/src/lib.rs"
+ceiling = 900
+
+[[piece]]
+path = "game/music"
+check = "cargo test --manifest-path game/Cargo.toml -p exact-game-music"
+seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-music seeded_"
+interface = "game/music/src/lib.rs"
+ceiling = 1000
+
+[[piece]]
+path = "game/nav"
+check = "cargo test --manifest-path game/Cargo.toml -p exact-game-nav"
+seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-nav seeded_"
+interface = "game/nav/src/lib.rs"
+ceiling = 900
+
+[[piece]]
+path = "game/android"
+check = "cargo test --manifest-path game/Cargo.toml -p exact-game-android"
+seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-android seeded_"
+interface = "game/android/src/lib.rs"
+ceiling = 900
+
+[[piece]]
 path = "game/trials/compare"
 exception = "trial"
 reason = "The experiment compares fixed simulations and cost laws before production depends on its result."

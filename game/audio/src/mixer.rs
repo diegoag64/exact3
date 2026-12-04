@@ -276,6 +276,7 @@ pub struct Mixer {
     filter_reads: u64,
     ear: Ear,
     seed: Option<Fault>,
+    clamp_output: bool,
 }
 
 impl Mixer {
@@ -376,6 +377,7 @@ impl Mixer {
             filter_reads: 0,
             ear,
             seed,
+            clamp_output: true,
         }
     }
 
@@ -419,6 +421,22 @@ impl Mixer {
             return Ok(());
         };
         Err(why)
+    }
+
+    /// Renders `ticks` like [`Self::render`] without clamping `out.samples` to
+    /// `[-1.0, 1.0]`, enabling opt-in pre-clamp music mixing (LLP 1183.024).
+    /// Callers combining this with an external master gain keep `BusId::MASTER`
+    /// at unity (`1.0`) so master gain is applied once before the final clamp.
+    pub fn render_unclamped(
+        &mut self,
+        ticks: Range<Tick>,
+        hz: u32,
+        out: &mut Rendered,
+    ) -> Result<(), Refused> {
+        self.clamp_output = false;
+        let res = self.render(ticks, hz, out);
+        self.clamp_output = true;
+        res
     }
 
     /// Reserves, before a thread that must not allocate renders, room for
@@ -961,7 +979,11 @@ impl Mixer {
             for x in frame {
                 let x = x * gain;
                 meters[0].add(x);
-                self.out.samples.push(x.clamp(-1.0, 1.0));
+                self.out.samples.push(if self.clamp_output {
+                    x.clamp(-1.0, 1.0)
+                } else {
+                    x
+                });
             }
         }
     }

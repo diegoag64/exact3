@@ -1126,6 +1126,13 @@ impl Sim {
         self.world.outbox.borrow().digest
     }
 
+    /// Snapshot of unconfirmed cues currently buffered in the outbox, for
+    /// speculative rollback cue reconciliation (LLP 1183.022).
+    pub fn pending_cues(&self) -> Vec<crate::Cue> {
+        self.whole();
+        self.world.outbox.borrow().cues.clone()
+    }
+
     /// Work counted since the last reset. A release build counts nothing.
     pub fn counters(&self) -> Counters {
         self.world.store.work().counters()
