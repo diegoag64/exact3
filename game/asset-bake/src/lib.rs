@@ -14,6 +14,7 @@
 
 mod bake;
 mod disk;
+pub mod facts;
 pub mod gltf;
 mod gltf_accessor;
 mod gltf_animation;

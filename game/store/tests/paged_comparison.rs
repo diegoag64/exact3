@@ -188,3 +188,97 @@ fn equal_cached_hashes_do_not_hide_different_rows() {
     assert!(!equal(&after, &before));
     assert_eq!(changes(&after, &before), [1]);
 }
+
+#[test]
+fn store_capture_install_matches_naive_btree_model_across_random_sequences() {
+    use exact_game_data::{fnv1a, Data, DecodeError, Reader, Shape, Writer};
+    use exact_game_store::{
+        Capture, Class, Component, Entity, Kind, ListId, Listed, Store, Stored,
+    };
+
+    const LIST: ListId = ListId(91);
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct Val(u32);
+    impl Data for Val {
+        fn encode(&self, w: &mut Writer) {
+            w.u32(self.0);
+        }
+        fn decode(r: &mut Reader) -> Result<Self, DecodeError> {
+            r.u32().map(Val)
+        }
+        fn shape() -> Shape {
+            Shape::U32
+        }
+    }
+    impl Component for Val {
+        const ID: u64 = fnv1a(b"oracle_val");
+        const LIST: ListId = LIST;
+        const INDEX: u32 = 0;
+        const CLASS: Class = Class::Saved;
+        const LISTED: Listed = Listed::by_the_list_macro();
+    }
+    impl Stored for Val {}
+
+    let page_size = 64;
+    let kind = Kind::saved::<Val>(Val::ID, "oracle_val", page_size);
+    let mut store = Store::new(page_size, vec![(LIST, vec![kind])]);
+    let mut model: BTreeMap<Entity, Option<u32>> = BTreeMap::new();
+    let mut captures: Vec<(Capture, BTreeMap<Entity, Option<u32>>)> = Vec::new();
+    let mut rng = 0x0015_BEEF_CAFE_u64;
+
+    let steps = if cfg!(miri) { 24 } else { 300 };
+    for _ in 0..steps {
+        let op = random(&mut rng) % 6;
+        match op {
+            0 => {
+                let (e, v) = if random(&mut rng).is_multiple_of(2) {
+                    let x = random(&mut rng);
+                    (store.spawn(Val(x)), Some(x))
+                } else {
+                    (store.spawn(()), None)
+                };
+                model.insert(e, v);
+            }
+            1 if !model.is_empty() => {
+                let idx = (random(&mut rng) as usize) % model.len();
+                let e = *model.keys().nth(idx).unwrap();
+                let x = random(&mut rng);
+                store.insert(e, Val(x));
+                model.insert(e, Some(x));
+            }
+            2 if !model.is_empty() => {
+                let idx = (random(&mut rng) as usize) % model.len();
+                let e = *model.keys().nth(idx).unwrap();
+                let prev = store.remove::<Val>(e).map(|v| v.0);
+                assert_eq!(prev, model.get(&e).copied().flatten());
+                model.insert(e, None);
+            }
+            3 if !model.is_empty() => {
+                let idx = (random(&mut rng) as usize) % model.len();
+                let e = *model.keys().nth(idx).unwrap();
+                assert!(store.despawn(e));
+                model.remove(&e);
+            }
+            4 => {
+                captures.push((store.capture(), model.clone()));
+                if captures.len() > 8 {
+                    captures.remove(0);
+                }
+            }
+            5 if !captures.is_empty() => {
+                let idx = (random(&mut rng) as usize) % captures.len();
+                let (cap, snap_model) = &captures[idx];
+                let _ = store.install(cap);
+                model = snap_model.clone();
+            }
+            _ => {}
+        }
+
+        for (&e, &expected) in &model {
+            assert!(store.alive(e));
+            let actual = store.get::<Val>(e).map(|r| r.0);
+            assert_eq!(actual, expected, "entity {e:?} mismatch");
+        }
+    }
+}

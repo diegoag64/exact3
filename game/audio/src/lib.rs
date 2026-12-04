@@ -26,6 +26,7 @@
 #![allow(clippy::result_large_err)]
 
 mod command;
+pub mod facts;
 mod ledger;
 mod mixer;
 mod refusal;
@@ -34,6 +35,7 @@ mod voice;
 mod wire;
 
 pub use command::{AudioCommand, AudioKind, Batch, Commands, Stream, VoiceKey, VoiceState};
+pub use facts::{AudioExpect, AudioFacts};
 pub use ledger::{Ledger, LEDGER};
 pub use mixer::{Late, Level, Mixer, Rendered, SoundKey, Span};
 pub use refusal::{Receipt, Refused, RECEIPT};

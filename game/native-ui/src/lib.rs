@@ -4,11 +4,16 @@
 //! and `postMessage(cmd, <name>)`) with native platform widgets and live
 //! `.contract` hot-reload without restarting the 3D world.
 
+pub mod audit;
 pub mod session;
 
 #[cfg(target_os = "macos")]
 pub mod macos;
 
+pub use audit::{
+    audit_contract_matrix, check_surface_keys, monospace_width, pseudo_localize_json, HudIssue,
+    HudMatrixReport, SurfaceKeyReport, ViewportProfile, STANDARD_VIEWPORTS,
+};
 pub use session::{ContractSession, PaintKind, PaintNode};
 
 #[cfg(target_os = "macos")]
