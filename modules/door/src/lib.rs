@@ -869,6 +869,13 @@ impl ModuleDoor {
     ) -> Result<Vec<(u64, LeaseId)>, DoorError> {
         if let Ok(reply_json) = reply {
             if let Some(call) = self.pending_calls.get(&request_id) {
+                let schema = &self.schemas[&call.package_id];
+                let op = schema
+                    .operations
+                    .iter()
+                    .find(|op| op.name == call.operation)
+                    .expect("admitted operation");
+                validate_json_value(schema, "result", &op.result, reply_json)?;
                 let key = (call.package_id.clone(), call.operation.clone());
                 if let Some(preds) = self.response_predicates.get(&key).cloned() {
                     for pred in preds.iter().filter(|p| p.admission) {

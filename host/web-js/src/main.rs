@@ -303,7 +303,7 @@ fn main() -> ExitCode {
     let path = std::path::Path::new(input);
     // The dev loop watches every package the Contract reads (LLP 1091 D10),
     // even when this compile fails: the fix may be in the library.
-    if dev_reload && !input.ends_with(".plan") {
+    let dev_sources = if dev_reload && !input.ends_with(".plan") {
         let graph = contract::source_graph(path);
         let mut roots: Vec<String> = graph
             .packages
@@ -383,9 +383,16 @@ fn main() -> ExitCode {
             pairs,
             list(&sources)
         );
-        let _ = std::fs::create_dir_all(out);
-        let _ = std::fs::write(std::path::Path::new(out).join("dev-sources.json"), json);
-    }
+        Some(json)
+    } else {
+        None
+    };
+    let watch = || {
+        if let Some(json) = dev_sources.as_ref() {
+            let _ = std::fs::create_dir_all(out);
+            let _ = std::fs::write(std::path::Path::new(out).join("dev-sources.json"), json);
+        }
+    };
     let mut map = None;
     // The compiler's warnings, as `contract build` prints them: a build says
     // them too, and counts them, or they reach no one (LLP 1116.004 D7).
@@ -427,6 +434,7 @@ fn main() -> ExitCode {
                 // nothing, and a plan every native build refuses must not
                 // pass the web loop.
                 if let Err(e) = contract::check(&p) {
+                    watch();
                     match &m {
                         Some(m) => eprintln!("{}", m.bake_error(&e)),
                         None => eprintln!("{input}: {e}"),
@@ -437,6 +445,7 @@ fn main() -> ExitCode {
                 p
             }
             Err(errors) => {
+                watch();
                 for e in errors {
                     eprintln!("{e}{}", contract::excerpt(&e));
                 }
@@ -444,6 +453,17 @@ fn main() -> ExitCode {
             }
         }
     };
+    if let Err(errors) = contract::check_plan_target(&plan, "web", map.as_ref(), path) {
+        for error in errors {
+            if map.is_some() {
+                eprintln!("{error}{}", contract::excerpt(&error));
+            } else {
+                eprintln!("{error}");
+            }
+        }
+        return ExitCode::from(1);
+    }
+    watch();
     if dump {
         dump_plan(&plan);
     }

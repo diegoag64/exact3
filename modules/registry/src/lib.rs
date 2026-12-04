@@ -6,10 +6,12 @@
 #[cfg(test)]
 mod tests;
 
+use exact_module_schema::export::{export_declaration_json, package_short_name};
 use exact_module_schema::support::HostSupportTable;
 use exact_module_schema::{ModuleSchema, SchemaError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::path::Path;
 
 /// Expected total first-party `@exact/*` package count in LLP 1172.008.000 §2.
 pub const ROSTER_PACKAGE_COUNT: usize = 62;
@@ -215,4 +217,74 @@ pub fn sanitize_public_release_record(
     };
     record.diagnostics = record.diagnostics.iter().map(|d| scrub(d)).collect();
     record
+}
+
+const DECLARATIONS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/declarations");
+
+pub fn write_declarations() -> Result<usize, Vec<String>> {
+    sync_declarations(&all_first_party_schemas(), true)
+}
+
+fn sync_declarations(schemas: &[ModuleSchema], write: bool) -> Result<usize, Vec<String>> {
+    let dir = Path::new(DECLARATIONS_DIR);
+    let mut expected = BTreeMap::new();
+    for schema in schemas {
+        let short = package_short_name(&schema.package_id)
+            .ok_or_else(|| vec![format!("invalid package id {:?}", schema.package_id)])?;
+        expected.insert(
+            format!("{short}.json"),
+            export_declaration_json(schema).map_err(|e| vec![e])?,
+        );
+    }
+    check_directory(dir, &expected)?;
+    let mut errors = Vec::new();
+    for (name, want) in &expected {
+        let path = dir.join(name);
+        if write {
+            let temporary = path.with_extension("tmp");
+            let result = std::fs::File::create_new(&temporary).and_then(|mut file| {
+                use std::io::Write;
+                let result = file.write_all(want.as_bytes());
+                drop(file);
+                let result = result.and_then(|()| std::fs::rename(&temporary, &path));
+                if result.is_err() {
+                    let _ = std::fs::remove_file(temporary);
+                }
+                result
+            });
+            if let Err(e) = result {
+                errors.push(format!("{name}: {e}"));
+            }
+        } else if std::fs::read_to_string(&path).ok().as_deref() != Some(want.as_str()) {
+            errors.push(format!(
+                "exported declaration {name} is missing or drifted; run `cargo run -p exact-module-registry --bin export-declarations`"
+            ));
+        }
+    }
+    errors.is_empty().then_some(expected.len()).ok_or(errors)
+}
+
+fn check_directory(dir: &Path, expected: &BTreeMap<String, String>) -> Result<(), Vec<String>> {
+    let fs_error = |e: std::io::Error| vec![format!("{}: {e}", dir.display())];
+    if !std::fs::symlink_metadata(dir).map_err(fs_error)?.is_dir() {
+        return Err(vec![format!(
+            "{} must be the registry's real declarations directory",
+            dir.display()
+        )]);
+    }
+    let mut errors = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(fs_error)? {
+        let entry = entry.map_err(fs_error)?;
+        let name = entry.file_name();
+        let known = name
+            .to_str()
+            .is_some_and(|name| expected.contains_key(name));
+        if !known || !entry.file_type().map_err(fs_error)?.is_file() {
+            errors.push(format!(
+                "unrecognised declaration entry {}; move it out of the declarations directory",
+                entry.path().display()
+            ));
+        }
+    }
+    errors.is_empty().then_some(()).ok_or(errors)
 }

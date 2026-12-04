@@ -7,6 +7,6 @@ gate = true
 
 package = "exact-module-registry"
 
-paths = ["modules/registry"]
+paths = ["modules/registry", "modules/packages", "modules/schema"]
 
 reason = "Unified 62-package @exact/* roster registry and end-to-end E7-E14 verification suite."

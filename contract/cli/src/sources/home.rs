@@ -67,7 +67,7 @@ pub(super) fn named_home(
         return Some((rest, None));
     }
     match origin {
-        Origin::Builtin => Some((path.to_string_lossy().into_owned(), None)),
+        Origin::Builtin | Origin::Pinned(_) => Some((path.to_string_lossy().into_owned(), None)),
         _ => None,
     }
 }

@@ -363,3 +363,36 @@ fn the_compiler_refuses_a_second_collection_before_apple_selection() {
         "{actual}"
     );
 }
+
+#[test]
+fn an_ios_build_refuses_the_reached_package_at_its_authored_use() {
+    let app = App::new(
+        "module-target",
+        include_str!(
+            "../../../../contract/cli/tests/fixtures/standard_modules/desktop-shell.contract"
+        ),
+    );
+    let source = app.source();
+    assert!(matches!(
+        contract::compile_path_ported(&source),
+        Ok(contract::PortCompiled::Ordinary(..))
+    ));
+    for development in [false, true] {
+        let error = build_preparing(
+            Options {
+                development,
+                ..OPTIONS
+            },
+            &source,
+            no_catalogue,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("app.contract:1:")
+                && error.contains("contract-module-target-unsupported")
+                && error.contains("/desktop-shell`"),
+            "{error}"
+        );
+    }
+}

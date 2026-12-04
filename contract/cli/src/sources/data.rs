@@ -84,9 +84,12 @@ impl Loader<'_> {
         let app_root = self.app_root;
         for name in names {
             let mut consulted = Vec::new();
-            let Ok(resolved) = resolve(&name, app_root, &Origin::App, app_root, &mut consulted)
-            else {
-                continue;
+            let resolved = match resolve(&name, app_root, &Origin::App, app_root, &mut consulted) {
+                Ok(resolved) => resolved,
+                Err((id @ "contract-use-standard-unavailable", message)) => {
+                    return Err(vec![super::name_error(id, message, Span::at(1, 0, 0, 0))]);
+                }
+                Err(_) => continue,
             };
             let Origin::Package {
                 version,
@@ -95,6 +98,12 @@ impl Loader<'_> {
                 ..
             } = &resolved.origin
             else {
+                if imported && matches!(resolved.origin, Origin::Pinned(_)) {
+                    let unit = self.load_resolved(resolved, &name, Span::at(1, 0, 0, 0))?;
+                    for module in &mut self.units[unit].file.modules {
+                        module.imported = true;
+                    }
+                }
                 continue;
             };
             if resolved.key.file_name().is_none_or(|f| f != "exact.json") {

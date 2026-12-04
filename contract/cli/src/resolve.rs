@@ -30,6 +30,8 @@ pub enum Origin {
     },
     /// An `exact:` module, compiled in.
     Builtin,
+    /// A checkout declaration and the name selected by the package specifier.
+    Pinned(String),
 }
 
 impl Origin {
@@ -38,7 +40,7 @@ impl Origin {
         match self {
             Origin::App => Some(app_root),
             Origin::Package { root, .. } => Some(root),
-            Origin::Builtin => None,
+            Origin::Builtin | Origin::Pinned(_) => None,
         }
     }
 }
@@ -206,21 +208,12 @@ fn contract_file(spec: &str, key: &Path, in_package: bool) -> Result<(), Refusal
     }
 }
 
-/// `@exact/<name>`'s directory in the checkout in use, when it is one of its
-/// standard modules.
-fn standard_module(name: &str) -> Option<PathBuf> {
-    let short = name.strip_prefix("@exact/")?;
-    let at = crate::root::sdk_root().join("packages").join(short);
-    let at = at.canonicalize().ok()?;
-    at.join("exact.json").is_file().then_some(at)
-}
-
 /// The nearest directory above `dir` whose `package.json` names `name` as a
 /// dependency (exact3's own packages are `workspace:*` ones). Only the
 /// message reads these, so they are not `consulted`: the dev loops watch a
 /// consulted manifest's whole directory as a package's, which for the
 /// repository root is everything. The install itself is watched (`package`).
-fn declared(dir: &Path, name: &str) -> Option<PathBuf> {
+fn declared(dir: &Path, name: &str) -> Option<(PathBuf, serde_json::Value)> {
     dir.ancestors().find_map(|root| {
         let text = std::fs::read_to_string(root.join("package.json")).ok()?;
         let manifest = serde_json::from_str::<serde_json::Value>(&text).ok()?;
@@ -231,8 +224,8 @@ fn declared(dir: &Path, name: &str) -> Option<PathBuf> {
             "peerDependencies",
         ]
         .iter()
-        .any(|key| manifest[key].get(name).is_some())
-        .then(|| root.to_path_buf())
+        .find_map(|key| manifest[key].get(name))
+        .map(|version| (root.to_path_buf(), version.clone()))
     })
 }
 
@@ -254,6 +247,16 @@ fn package(spec: &str, dir: &Path, consulted: &mut Vec<PathBuf>) -> Result<Resol
     }
     let name = parts[..take].join("/");
     let sub = parts[take..].join("/");
+    let pinned = name.strip_prefix("@exact/").map(|short| {
+        let directory = crate::root::sdk_root().join("modules/registry/declarations");
+        directory.join(format!("{short}.json"))
+    });
+    let workspace = pinned.is_some()
+        && declared(dir, &name).is_some_and(|(_, version)| {
+            version
+                .as_str()
+                .is_some_and(|version| version.starts_with("workspace:"))
+        });
     // Every nearer place an install would win from, watched even when one
     // farther up resolves: installing there changes what the name means.
     let mut nearer = Vec::new();
@@ -262,12 +265,28 @@ fn package(spec: &str, dir: &Path, consulted: &mut Vec<PathBuf>) -> Result<Resol
         .map(|a| a.join("node_modules").join(&name))
         .find(|candidate| {
             let manifest = candidate.join("package.json");
-            let here = manifest.is_file();
+            let allowed = pinned.is_none() || workspace && candidate.is_symlink();
+            let here = allowed && manifest.is_file();
+
             if !here {
                 nearer.push(manifest);
             }
             here
-        })
+        });
+    if let (None, Some(key)) = (&found, pinned) {
+        if sub.is_empty() && key.is_file() {
+            return Ok(Resolved {
+                key: key.canonicalize().unwrap_or(key),
+                builtin: None,
+                origin: Origin::Pinned(name),
+            });
+        }
+        return Err((
+            "contract-use-standard-unavailable",
+            format!("standard module `{spec}` is not available in this tree; remove its import and uses or restore its pinned checkout declaration and use the package's root name"),
+        ));
+    }
+    let found = found
         .ok_or_else(|| {
             // Where an install would put it, nearest first, watched so that
             // installing it builds again.
@@ -275,38 +294,18 @@ fn package(spec: &str, dir: &Path, consulted: &mut Vec<PathBuf>) -> Result<Resol
                 dir.ancestors()
                     .map(|a| a.join("node_modules").join(&name).join("package.json")),
             );
-            if name.starts_with("@exact/") && standard_module(&name).is_none() {
-                return (
-                    "contract-use-standard-unavailable",
-                    format!(
-                        "standard module `{name}` is not available in this tree; remove its import and uses, or build in a tree that includes the module and its host feature"
-                    ),
-                );
-            }
             // Declared above but never installed (a fresh checkout or
             // worktree): the fix is the install, not adding it again.
             let message = match declared(dir, &name) {
-                Some(root) => format!(
+                Some((root, _)) => format!(
                     "package `{name}` is declared in {} but not installed: run `bun install --frozen-lockfile` in {}",
                     root.join("package.json").display(),
                     root.display()
                 ),
-                // One of the SDK's standard modules (LLP 1133.001 D8): by a
-                // path into the checkout in use.
-                None => match standard_module(&name) {
-                    Some(at) => format!(
-                        "no package `{name}` in a `node_modules` above {}: it is exact3's standard module; `exact add {}` (bun {}/scripts/exact.mjs add {} <app>) writes `\"{name}\": \"file:{}\"` into the app's `package.json` and installs it",
-                        dir.display(),
-                        &name["@exact/".len()..],
-                        at.ancestors().nth(2).unwrap_or(&at).display(),
-                        &name["@exact/".len()..],
-                        at.display()
-                    ),
-                    None => format!(
-                        "no package `{name}` in a `node_modules` above {}: add it to the app's `package.json` and install (`bun add {name}`, or `\"{name}\": \"file:../path\"` for a local library)",
-                        dir.display()
-                    ),
-                },
+                None => format!(
+                    "no package `{name}` in a `node_modules` above {}: add it to the app's `package.json` and install (`bun add {name}`, or `\"{name}\": \"file:../path\"` for a local library)",
+                    dir.display()
+                ),
             };
             ("contract-use-package", message)
         })?;

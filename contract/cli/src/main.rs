@@ -292,6 +292,9 @@ fn sources(args: &[String]) -> ExitCode {
             let path = source.path.display().to_string();
             match &source.origin {
                 contract::Origin::App => serde_json::json!({"path": path, "origin": "app"}),
+                contract::Origin::Pinned(_) => {
+                    serde_json::json!({"path": path, "origin": "pinned"})
+                }
                 contract::Origin::Builtin => {
                     serde_json::json!({"path": path, "origin": "builtin"})
                 }

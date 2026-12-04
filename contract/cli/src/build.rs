@@ -4,7 +4,7 @@ use std::{io::Write, path::Path, process::ExitCode};
 
 mod ts;
 
-pub(crate) const USAGE: &str = "usage: contract build <file.contract> [--stdin | --stdin-as <used.contract>] [-o <file.plan>] [--json] [--errors-only] [--map (requires -o)] [--entry <kind> (requires -o; no --map or --stdin)] [--surface terminal (no --entry)] [--dev [--skip-typecheck]] [--dep-root <dir>]";
+pub(crate) const USAGE: &str = "usage: contract build <file.contract> [--stdin | --stdin-as <used.contract>] [-o <file.plan>] [--json] [--errors-only] [--map (requires -o)] [--entry <kind> (requires -o; no --map or --stdin)] [--surface terminal (no --entry)] [--dev [--skip-typecheck]] [--dep-root <dir>] [--target <ios|macos|tvos|android|web|linux|windows>]";
 
 struct Options<'a> {
     input: &'a str,
@@ -29,11 +29,13 @@ struct Options<'a> {
     dev: bool,
     skip_typecheck: bool,
     dep_root: Option<&'a str>,
+    /// `--target`: check reached first-party modules against this target's support matrix.
+    target: Option<&'a str>,
 }
 
 fn options(args: &[String]) -> Option<Options<'_>> {
     let (mut input, mut output, mut json, mut map, mut entry) = (None, None, false, false, None);
-    let (mut errors_only, mut stdin, mut profile) = (false, false, None);
+    let (mut errors_only, mut stdin, mut profile, mut target) = (false, false, None, None);
     let (mut stdin_as, mut dev, mut skip_typecheck, mut dep_root) = (None, false, false, None);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -76,6 +78,11 @@ fn options(args: &[String]) -> Option<Options<'_>> {
                     _ => return None,
                 });
             }
+            "--target" if target.is_none() => {
+                target =
+                    Some(args.next()?.as_str()).filter(|t| contract::MODULE_TARGETS.contains(t));
+                target?;
+            }
             name if !name.starts_with('-') && input.is_none() => input = Some(name),
             _ => return None,
         }
@@ -100,6 +107,7 @@ fn options(args: &[String]) -> Option<Options<'_>> {
         dev,
         skip_typecheck,
         dep_root,
+        target,
     })
 }
 
@@ -110,7 +118,8 @@ fn parent(path: &Path) -> &Path {
 }
 
 /// `--entry`: the named widget's plan, from `app.json` beside the input.
-fn build_entry(input: &str, kind: &str, output: &str, json: bool, errors_only: bool) -> ExitCode {
+fn build_entry(options: &Options, kind: &str, output: &str) -> ExitCode {
+    let (input, json) = (options.input, options.json);
     let dir = parent(Path::new(input));
     let manifest = match contract::Manifest::read(dir) {
         Ok(manifest) => manifest,
@@ -122,10 +131,11 @@ fn build_entry(input: &str, kind: &str, output: &str, json: bool, errors_only: b
             )
         }
     };
-    let entries = match contract::snapshot::compile_entries(dir, &manifest) {
-        Ok(entries) => entries,
-        Err(errors) => return report_all(&errors, &[], json, 1),
-    };
+    let entries =
+        match contract::snapshot::compile_entries_for_build(dir, &manifest, kind, options.target) {
+            Ok(entries) => entries,
+            Err(errors) => return report_all(&errors, &[], json, 1),
+        };
     let Some(entry) = entries.get(kind) else {
         let message = format!(
             "app.json declares no widget `{kind}`; its kinds are {:?}",
@@ -137,7 +147,7 @@ fn build_entry(input: &str, kind: &str, output: &str, json: bool, errors_only: b
             1,
         );
     };
-    let warnings = if errors_only {
+    let warnings = if options.errors_only {
         Vec::new()
     } else {
         contract::snapshot::entry_build_warnings(dir, &manifest, kind, entry)
@@ -255,13 +265,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
                 1,
             );
         }
-        return build_entry(
-            options.input,
-            kind,
-            output,
-            options.json,
-            options.errors_only,
-        );
+        return build_entry(&options, kind, output);
     }
     if !options.stdin {
         return build(&options);
@@ -287,6 +291,7 @@ fn build(options: &Options) -> ExitCode {
         errors_only,
         stdin,
         profile,
+        target,
         ..
     } = options;
     // A game's surface arguments are checked apart: against a declaration older than the
@@ -348,6 +353,11 @@ fn build(options: &Options) -> ExitCode {
             return report_all(&errors, &warnings, json, 1);
         }
     };
+    if let Some(errors) = target.and_then(|target| {
+        contract::check_plan_target(&plan, target, map.as_ref(), Path::new(input)).err()
+    }) {
+        return report_all(&errors, &warnings, json, 1);
+    }
     // When app.ts exists beside the contract, type-check, bundle, and admit it
     // before touching declarations, the plan, or any bundle output (LLP 1207 D3).
     let dir = parent(Path::new(input));
@@ -392,8 +402,7 @@ fn build(options: &Options) -> ExitCode {
     let bytes = plan.encode();
     let map_json = map
         .as_ref()
-        .filter(|_| options.map)
-        .map(|map| map.json(&bytes));
+        .and_then(|map| contract::module_plan_map(&plan, &bytes, map, options.map));
     if let (Some(output), Some(built)) = (output, built_ts.as_ref()) {
         let map_path = format!("{output}.map.json");
         let map = map_json

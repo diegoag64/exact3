@@ -272,9 +272,14 @@ fn the_camera_declaration_still_accepts_object_fit() {
         "camera",
         "component App\n  state fit = \"cover\"\n  view\n    exact-camera testId=\"board\" object-fit=fit width=200\n",
     );
+    let mut declaration: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/reference/packages/camera/exact.json"
+    ))
+    .unwrap();
+    declaration["name"] = json!("@fixture/pinboard");
     std::fs::write(
         app.0.join("node_modules/@fixture/pinboard/exact.json"),
-        include_str!("../../../tests/reference/packages/camera/exact.json"),
+        declaration.to_string(),
     )
     .unwrap();
     let r = boot(&app);

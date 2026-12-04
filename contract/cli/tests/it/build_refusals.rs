@@ -122,14 +122,14 @@ fn a_missing_standard_module_has_a_named_refusal_and_a_fix() {
     let app = App::new("standard-unavailable");
     app.write(
         "app.contract",
-        "use Serial from \"@exact/serial\"\ncomponent App\n  view\n    text \"hello\"\n",
+        "use Missing from \"@exact/nonexistent\"\ncomponent App\n  view\n    text \"hello\"\n",
     );
     // A declared dependency must not suggest installing an absent standard module.
     for declared in [false, true] {
         if declared {
             app.write(
                 "package.json",
-                r#"{"dependencies":{"@exact/serial":"workspace:*"}}"#,
+                r#"{"dependencies":{"@exact/nonexistent":"workspace:*"}}"#,
             );
         }
         let errors = diagnostics(&app.run(&["app.contract", "--json", "-o", "out.plan"]), 1);
@@ -137,7 +137,7 @@ fn a_missing_standard_module_has_a_named_refusal_and_a_fix() {
         assert_eq!(errors[0]["id"], "contract-use-standard-unavailable");
         let message = errors[0]["message"].as_str().unwrap();
         assert!(
-            message.contains("standard module `@exact/serial` is not available in this tree"),
+            message.contains("standard module `@exact/nonexistent` is not available in this tree"),
             "{message}"
         );
         assert!(message.contains("remove its import and uses"), "{message}");

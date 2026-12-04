@@ -1,0 +1,167 @@
+{
+  "enums": {},
+  "kind": "module-schema",
+  "name": "@exact/background",
+  "operations": [
+    {
+      "answers": "TransferReceipt",
+      "grants": [
+        {
+          "arg": "url",
+          "capability": "net.fetch",
+          "kind": "url-origin"
+        }
+      ],
+      "name": "enqueueTransfer",
+      "options": {
+        "transferId": {
+          "optional": false,
+          "type": "string",
+          "wire": {
+            "kind": "string",
+            "max_bytes": 128
+          }
+        },
+        "url": {
+          "optional": false,
+          "type": "string",
+          "wire": {
+            "kind": "string",
+            "max_bytes": 2048
+          }
+        }
+      },
+      "result": {
+        "kind": "named",
+        "name": "TransferReceipt"
+      },
+      "slice": "transfer"
+    },
+    {
+      "answers": "bool",
+      "grants": [],
+      "name": "registerSync",
+      "options": {
+        "charging": {
+          "optional": true,
+          "type": "option<bool>",
+          "wire": {
+            "kind": "bool"
+          }
+        },
+        "minIntervalMs": {
+          "optional": false,
+          "type": "number",
+          "wire": {
+            "kind": "int",
+            "max": null,
+            "min": 15000
+          }
+        },
+        "taskId": {
+          "optional": false,
+          "type": "string",
+          "wire": {
+            "kind": "string",
+            "max_bytes": 128
+          }
+        },
+        "unmetered": {
+          "optional": true,
+          "type": "option<bool>",
+          "wire": {
+            "kind": "bool"
+          }
+        }
+      },
+      "result": {
+        "kind": "bool"
+      },
+      "slice": "sync"
+    },
+    {
+      "answers": "bool",
+      "grants": [],
+      "name": "unregisterSync",
+      "options": {
+        "taskId": {
+          "optional": false,
+          "type": "string",
+          "wire": {
+            "kind": "string",
+            "max_bytes": 128
+          }
+        }
+      },
+      "result": {
+        "kind": "bool"
+      },
+      "slice": "sync"
+    }
+  ],
+  "publishedValues": {},
+  "schemaVersion": 1,
+  "shapes": {
+    "TransferReceipt": {
+      "bytesTransferred": {
+        "optional": false,
+        "type": "number",
+        "wire": {
+          "kind": "int",
+          "max": null,
+          "min": 0
+        }
+      },
+      "transferId": {
+        "optional": false,
+        "type": "string",
+        "wire": {
+          "kind": "string",
+          "max_bytes": 128
+        }
+      }
+    }
+  },
+  "slices": {
+    "sync": {
+      "grants": [
+        {
+          "kind": "capability",
+          "name": "background.sync"
+        }
+      ],
+      "linkUnit": "exact_background_sync"
+    },
+    "transfer": {
+      "grants": [
+        {
+          "kind": "capability",
+          "name": "background.transfer"
+        }
+      ],
+      "linkUnit": "exact_background_transfer"
+    }
+  },
+  "streams": {
+    "transferProgress": {
+      "contract": {
+        "kind": "latest-value",
+        "window_ms": 16
+      },
+      "doc": "Coalesced background transfer progress fraction.",
+      "grants": [],
+      "item": {
+        "kind": "float",
+        "max": 1.0,
+        "min": 0.0
+      },
+      "name": "transferProgress",
+      "slice": "transfer"
+    }
+  },
+  "targetRefusals": {
+    "tvos": "tvOS does not support persistent background sync/transfers"
+  },
+  "version": "0.1.0",
+  "views": {}
+}

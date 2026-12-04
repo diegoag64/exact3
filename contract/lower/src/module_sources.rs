@@ -39,13 +39,16 @@ impl Lowerer<'_> {
                 sub["owner"].as_str().map(str::to_owned),
             )
         };
+        let is_schema =
+            |m: &contract_syntax::ModuleDecl| m.request.starts_with("schema:") && !m.imported;
         let used: Vec<_> = (file.modules.iter())
             .filter(|m| {
-                sources.contains_key(&m.name)
-                    || m.handler.is_some()
-                    || (m.data_only && !m.view_only)
-                    || m.imported
-                    || (declaration(m).1.is_none() && views.contains(&m.extension))
+                !is_schema(m)
+                    && (sources.contains_key(&m.name)
+                        || m.handler.is_some()
+                        || (m.data_only && !m.view_only)
+                        || m.imported
+                        || (declaration(m).1.is_none() && views.contains(&m.extension)))
             })
             .flat_map(|m| [declaration(m), (m.extension.clone(), None)])
             .collect();
@@ -71,7 +74,9 @@ impl Lowerer<'_> {
             }
         }
         for m in file.modules.iter().filter(|m| {
-            used.contains(&declaration(m)) && m.kind != contract_syntax::ModuleKind::Event
+            !is_schema(m)
+                && used.contains(&declaration(m))
+                && m.kind != contract_syntax::ModuleKind::Event
         }) {
             let options = format!("{}__options", m.name);
             let params = match self.types.shapes.map.contains_key(&options) {

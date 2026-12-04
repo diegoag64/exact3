@@ -452,6 +452,22 @@ fn bounded(
     surfaces: &[String],
 ) -> Option<CompileError> {
     let sub: serde_json::Value = serde_json::from_str(&m.substitute).unwrap_or_default();
+    if m.request.starts_with("schema:") {
+        if let Some((at, rule)) = schema_bound(
+            value,
+            &sub["schemaWire"][option]["wire"],
+            &sub["schemaShapes"],
+        ) {
+            return Some(error(
+                "contract-module-bound",
+                format!(
+                    "`{}`'s `{option}` requires {rule}; change the literal to meet it",
+                    m.declared
+                ),
+                at,
+            ));
+        }
+    }
     match value {
         Expr::Number(n, at) => {
             let b = &sub["bounds"][option];
@@ -502,6 +518,80 @@ fn bounded(
         }
         _ => None,
     }
+}
+
+fn schema_bound(
+    value: &Expr,
+    wire: &serde_json::Value,
+    shapes: &serde_json::Value,
+) -> Option<(Span, String)> {
+    let kind = wire["kind"].as_str()?;
+    let value = match value {
+        Expr::Some(inner, _) => inner,
+        other => other,
+    };
+    if kind == "option" {
+        return schema_bound(value, &wire["inner"], shapes);
+    }
+    let rule = match value {
+        Expr::Unary(contract_syntax::UnOp::Neg, inner, at) => match inner.as_ref() {
+            Expr::Number(n, _) => return schema_bound(&Expr::Number(-n, *at), wire, shapes),
+            _ => return None,
+        },
+        Expr::Number(n, _) => {
+            use std::cmp::Ordering::{Greater, Less};
+            if kind == "int"
+                && (n.fract() != 0.0 || *n < i64::MIN as f64 || *n >= -(i64::MIN as f64))
+            {
+                return Some((value.span(), "a signed integer".into()));
+            }
+            let compare = |limit: &serde_json::Value| {
+                if kind == "int" {
+                    (*n as i64).partial_cmp(&limit.as_i64()?)
+                } else {
+                    n.partial_cmp(&limit.as_f64()?)
+                }
+            };
+            [("min", Less, "at least"), ("max", Greater, "at most")]
+                .into_iter()
+                .find_map(|(key, order, words)| {
+                    (compare(&wire[key]) == Some(order))
+                        .then(|| format!("a number {words} {}", wire[key]))
+                })?
+        }
+        Expr::Str(text, _) => schema_text_bound(text.len(), wire)?,
+        Expr::Template(parts, _) => match parts.as_slice() {
+            [contract_syntax::TemplatePart::Text(text)] => schema_text_bound(text.len(), wire)?,
+            _ => return None,
+        },
+        Expr::List(items, _) if kind == "list" => {
+            if let Some(max) = wire["max_len"]
+                .as_u64()
+                .filter(|max| items.len() as u64 > *max)
+            {
+                return Some((value.span(), format!("at most {max} items")));
+            }
+            return items
+                .iter()
+                .find_map(|item| schema_bound(item, &wire["item"], shapes));
+        }
+        Expr::Call(_, args, _) if kind == "named" => {
+            let fields = &shapes[wire["name"].as_str()?];
+            return args.iter().find_map(|arg| match arg {
+                Expr::NamedArg(name, value, _) => {
+                    schema_bound(value, &fields[name]["wire"], shapes)
+                }
+                _ => None,
+            });
+        }
+        _ => return None,
+    };
+    Some((value.span(), rule))
+}
+
+fn schema_text_bound(bytes: usize, wire: &serde_json::Value) -> Option<String> {
+    let max = wire["max_bytes"].as_u64()?;
+    (bytes as u64 > max).then(|| format!("at most {max} UTF-8 bytes"))
 }
 
 /// A computed value where the declaration requires a literal (LLP 1133.026

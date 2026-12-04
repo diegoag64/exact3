@@ -44,7 +44,9 @@ impl Loader<'_> {
         self.sources.digests.push(digest(&used_src));
         self.sources.texts.push(used_src.as_str().into());
         self.active.push(key.clone());
-        if key.file_name().is_some_and(|f| f == "exact.json") {
+        let is_declaration = key.file_name().is_some_and(|f| f == "exact.json")
+            || matches!(resolved.origin, crate::resolve::Origin::Pinned(_));
+        if is_declaration {
             // A package's module declaration (LLP 1133.001), whose
             // `use`s name its implementations' files.
             let file = crate::declaration::read(

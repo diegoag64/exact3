@@ -5,6 +5,7 @@
 //! implementations' words on every target, and brings their result and
 //! status shapes in by a `use` of each, as a Contract file would.
 
+use crate::resolve::Origin;
 use contract_syntax::{
     Field, File, ModuleDecl, ModuleKind, PlatformWords, ShapeDecl, Span, TypeExpr, UseDecl, UseName,
 };
@@ -14,6 +15,7 @@ use std::path::Path;
 mod implementation;
 mod json;
 mod permissions;
+mod schema;
 
 use json::{is_json, json_holds};
 
@@ -37,6 +39,17 @@ pub(crate) fn read(
     };
     let json: Value = serde_json::from_str(text).map_err(|e| refuse(format!("not JSON: {e}")))?;
     let kind = json["kind"].as_str().unwrap_or_default();
+    let selected = match origin {
+        Origin::Pinned(name) | Origin::Package { name, .. } => Some(name.as_str()),
+        _ => None,
+    };
+    let declared = json["name"].as_str().unwrap_or_default();
+    let first_party = declared.starts_with("@exact/");
+    if (kind == "module-schema" || first_party) && (!first_party || selected != Some(declared)) {
+        return Err(refuse(format!(
+            "declaration `{declared}` does not match the selected first-party package {selected:?}"
+        )));
+    }
     let mut file = File {
         shapes: shapes(&json, span).map_err(refuse)?,
         ..File::default()
@@ -102,6 +115,9 @@ pub(crate) fn read(
         "implementation" => {
             implementation::read(path, &json, origin, consulted, span, &mut file)
                 .map_err(refuse)?;
+        }
+        "module-schema" => {
+            schema::read(&json, &crate::plan_digest(text.as_bytes()), span, &mut file).map_err(refuse)?;
         }
         other => {
             return Err(refuse(format!(

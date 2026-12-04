@@ -1,0 +1,10 @@
+
+use authenticate from "@exact/local-auth"
+
+component App
+  mutation authed as shape bool
+  action unlock
+    send authed = authenticate(reason="Unlock")
+  view
+    button press=unlock
+      text "Unlock"

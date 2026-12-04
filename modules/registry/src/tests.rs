@@ -1029,3 +1029,276 @@ fn seeded_rfc_properties_release_scan_and_l1_serialized_vs_native_overhead() {
         b"exact3"
     );
 }
+
+#[test]
+fn exported_declarations_match_all_62_schemas_without_drift() {
+    let dir = Path::new(DECLARATIONS_DIR);
+    let schemas = all_first_party_schemas();
+    let count = sync_declarations(&schemas, false)
+        .unwrap_or_else(|errs| panic!("declaration drift detected:\n{}", errs.join("\n")));
+    assert_eq!(count, ROSTER_PACKAGE_COUNT);
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&text)
+            .unwrap_or_else(|e| panic!("{} failed to parse: {e}", path.display()));
+        assert_eq!(
+            parsed["kind"],
+            exact_module_schema::export::DECLARATION_KIND
+        );
+        assert_eq!(
+            parsed["schemaVersion"],
+            exact_module_schema::export::DECLARATION_SCHEMA_VERSION
+        );
+    }
+}
+
+#[test]
+fn seeded_declaration_drift_refuses_mutated_operation_result() {
+    let mut mutated = all_first_party_schemas();
+    let clipboard = mutated
+        .iter_mut()
+        .find(|s| s.package_id == "@exact/clipboard")
+        .expect("clipboard schema present");
+    let read_text = clipboard
+        .operations
+        .iter_mut()
+        .find(|op| op.name == "readText")
+        .expect("readText operation present");
+    // Seed a schema result mutation without regenerating declarations/.
+    read_text.result = exact_module_schema::TypeRef::Bool;
+
+    let errs = sync_declarations(&mutated, false)
+        .expect_err("mutating an operation result without regenerating must fail drift check");
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("clipboard.json") && e.contains("drifted")),
+        "expected clipboard.json drift refusal, got: {errs:?}"
+    );
+}
+
+#[test]
+fn optional_icon_answer_uses_the_doors_null_or_bare_value_shape() {
+    use exact_module_door::{
+        lease::HostCoordinatorRegistry, CallOrigin, DoorError, ModuleDoor, PermissionState,
+    };
+    use exact_module_doubles::ReducerEffect;
+
+    let schema = exact_pkg_app_icon::schema();
+    let exported: serde_json::Value =
+        serde_json::from_str(&export_declaration_json(&schema).unwrap()).unwrap();
+    let answer = &exported["operations"][0];
+    assert_eq!(answer["name"], "getIcon");
+    assert_eq!(answer["answers"], "option<string>");
+    let exported_result: TypeRef = serde_json::from_value(answer["result"].clone()).unwrap();
+    let icon = schema
+        .operations
+        .iter()
+        .find(|op| op.name == "getIcon")
+        .unwrap();
+    assert_eq!(icon.result, exported_result);
+    assert!(exported["shapes"].get("GetIconResult").is_none());
+
+    let package = &schema.package_id.clone();
+    let mut door =
+        ModuleDoor::new(1, 1, Target::Ios, vec![schema], Default::default(), false).unwrap();
+    door.bind_package(
+        package,
+        "default",
+        Binding::Double,
+        BTreeSet::from(["icon".into()]),
+        true,
+        PermissionState::Granted,
+    )
+    .unwrap();
+    let mut coordinators = HostCoordinatorRegistry::default();
+    let mut deliver = |value| {
+        let (call, _) = door
+            .admit_call(
+                &mut coordinators,
+                package,
+                "getIcon",
+                &BTreeMap::new(),
+                1,
+                CallOrigin::App,
+                true,
+                true,
+                false,
+                None,
+                None,
+            )
+            .unwrap();
+        let before = door.trace().len();
+        let result = door.deliver_reply(&mut coordinators, call.request_id, &Ok(value));
+        if result.is_err() {
+            assert_eq!(door.trace().len(), before);
+            door.deliver_reply(&mut coordinators, call.request_id, &Ok(json!("Spring")))
+                .unwrap();
+        }
+        result
+    };
+    let reducer = exact_pkg_app_icon::AppIconReducer;
+    let env = StepEnv {
+        now_ms: 0,
+        target: Target::Ios,
+        provider: "default".into(),
+        grants: BTreeSet::new(),
+        binding: Binding::Double,
+    };
+    let get = ReducerInput::Call {
+        request_id: 1,
+        operation: "getIcon".into(),
+        args: BTreeMap::new(),
+    };
+    let initial = reducer.initial_state();
+    let (active, _) = reducer.step(
+        &initial,
+        &ReducerInput::Call {
+            request_id: 2,
+            operation: "setIcon".into(),
+            args: BTreeMap::from([("name".into(), json!("Spring"))]),
+        },
+        &env,
+    );
+    for (state, expected) in [(initial, json!(null)), (active, json!("Spring"))] {
+        let (_, effects) = reducer.step(&state, &get, &env);
+        let [ReducerEffect::Reply {
+            result: Ok(actual), ..
+        }] = effects.as_slice()
+        else {
+            panic!("expected one successful reply, got {effects:?}");
+        };
+        assert_eq!(actual, &expected);
+        deliver(actual.clone()).unwrap();
+    }
+    assert!(
+        matches!(deliver(json!({"value": "Spring"})), Err(DoorError::InvalidArgument { field, .. }) if field == "result")
+    );
+}
+
+#[test]
+fn unknown_declaration_entry_refuses_before_writing() {
+    let dir = std::env::temp_dir().join(format!("exact-export-preflight-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let app = dir.join("app.json");
+    let known = dir.join("clipboard.json");
+    std::fs::write(&app, "keep manifest").unwrap();
+    std::fs::write(&known, "keep declaration").unwrap();
+    let result = check_directory(
+        &dir,
+        &BTreeMap::from([("clipboard.json".into(), "next".into())]),
+    );
+    let unchanged = (std::fs::read_to_string(app), std::fs::read_to_string(known));
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(result.unwrap_err().iter().any(|e| e.contains("app.json")));
+    assert_eq!(unchanged.0.unwrap(), "keep manifest");
+    assert_eq!(unchanged.1.unwrap(), "keep declaration");
+}
+
+#[test]
+fn declaration_drift_detects_bounds_stream_items_windows_and_view_fields() {
+    fn refuses(package: &str, mutate: impl FnOnce(&mut ModuleSchema)) {
+        let mut schemas = all_first_party_schemas();
+        mutate(
+            schemas
+                .iter_mut()
+                .find(|s| s.package_id == format!("@exact/{package}"))
+                .unwrap(),
+        );
+        let errors = sync_declarations(&schemas, false).unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].contains(&format!("{package}.json")) && errors[0].contains("drifted"),
+            "{errors:?}"
+        );
+    }
+    fn cpus(device: &mut ModuleSchema) -> &mut TypeRef {
+        let info = device
+            .shapes
+            .iter_mut()
+            .find(|s| s.name == "DeviceInfo")
+            .unwrap();
+        &mut info
+            .fields
+            .iter_mut()
+            .find(|f| f.name == "logicalCpus")
+            .unwrap()
+            .ty
+    }
+    refuses("device", |device| {
+        *cpus(device) = TypeRef::Float {
+            min: None,
+            max: None,
+        }
+    });
+    refuses("device", |device| {
+        *cpus(device) = TypeRef::Int {
+            min: Some(2),
+            max: None,
+        }
+    });
+    refuses("device", |device| {
+        *cpus(device) = TypeRef::Int {
+            min: Some(1),
+            max: Some(1024),
+        }
+    });
+    refuses("device", |device| {
+        let reachability = device
+            .shapes
+            .iter_mut()
+            .find(|s| s.name == "NetworkState")
+            .unwrap()
+            .fields
+            .iter_mut()
+            .find(|f| f.name == "isInternetReachable")
+            .unwrap();
+        reachability.optional = !reachability.optional;
+    });
+    refuses("device", |device| {
+        device
+            .enums
+            .iter_mut()
+            .find(|e| e.name == "ConnectionKind")
+            .unwrap()
+            .members
+            .push("other".into());
+    });
+    refuses("app-icon", |icon| {
+        let result = &mut icon
+            .operations
+            .iter_mut()
+            .find(|op| op.name == "getIcon")
+            .unwrap()
+            .result;
+        let TypeRef::Option { inner } = result else {
+            panic!("optional icon result")
+        };
+        **inner = TypeRef::String {
+            max_bytes: Some(65),
+        };
+    });
+    refuses("device", |device| device.streams[0].item = TypeRef::Bool);
+    refuses("device", |device| {
+        device.streams[0].contract = StreamContract::LatestValue { window_ms: 17 }
+    });
+    refuses("device", |device| {
+        device.streams[0].grants.push(GrantSpec::Capability {
+            name: "test-stream".into(),
+        })
+    });
+    refuses("webview", |webview| {
+        webview.views[0].props[0].ty = TypeRef::Bool
+    });
+    refuses("webview", |webview| {
+        webview.views[0].commands[0].replay = ViewReplayPolicy::Once
+    });
+    refuses("webview", |webview| {
+        webview.views[0].events[0].payload = TypeRef::Bool
+    });
+    refuses("webview", |webview| {
+        webview.views[0].grants.push(GrantSpec::Capability {
+            name: "test-view".into(),
+        })
+    });
+}

@@ -652,6 +652,9 @@ impl Loader<'_> {
                     .cloned()
                     .unwrap_or_default();
                 if found.is_empty() {
+                    if let Some(err) = unadmitted_refusal(&self.sources.texts[target], n) {
+                        return Err(err);
+                    }
                     if self.units[target]
                         .file
                         .collections()
@@ -769,6 +772,32 @@ impl Loader<'_> {
             .iter()
             .all(|n| self.units[to].file.shapes.iter().any(|s| s.name == n.name))
     }
+}
+
+fn unadmitted_refusal(text: &str, name: &contract_syntax::UseName) -> Option<CompileError> {
+    let declaration: serde_json::Value = serde_json::from_str(text).ok()?;
+    if declaration["kind"] != "module-schema" {
+        return None;
+    }
+    let (kind, id) = [
+        ("streams", "contract-module-stream-unsupported"),
+        ("views", "contract-module-view-unsupported"),
+        (
+            "publishedValues",
+            "contract-module-published-value-unsupported",
+        ),
+    ]
+    .into_iter()
+    .find(|(kind, _)| declaration[kind].get(&name.name).is_some())?;
+    let package = declaration["name"].as_str()?;
+    Some(name_error(
+        id,
+        format!(
+            "`{package}` declares `{}` under `{kind}`, which is not admitted from Contract in this slice. Remove this import.",
+            name.name
+        ),
+        name.span,
+    ))
 }
 
 /// Preserve namespace order when one spelling has several meanings.

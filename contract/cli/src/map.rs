@@ -43,7 +43,10 @@ pub fn compile_path_mapped_with_omissions(
         omissions: development_provenance,
     };
     super::compile_path_warned(path, &source, capture, true, Profile::Web, None)
-        .map(|(plan, map)| (plan, map.expect("map requested")))
+        .and_then(|(plan, map)| {
+            crate::check_plan_target(&plan, "web", map.as_ref(), path)?;
+            Ok((plan, map.expect("map requested")))
+        })
         .map_err(super::first)
 }
 

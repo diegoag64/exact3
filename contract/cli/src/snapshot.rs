@@ -30,7 +30,8 @@ pub const VIEWPORT_SLOT: &str = "snapshot_viewport";
 pub const CONFIGURATION_SLOT: &str = "snapshot_configuration";
 pub(crate) use entry::inspect_entries;
 pub use entry::{
-    compile, compile_entries, entry_build_warnings, write_entries, Declaration, Entry,
+    compile, compile_entries, compile_entries_for_build, entry_build_warnings, write_entries,
+    Declaration, Entry,
 };
 
 use crate::CompileError;

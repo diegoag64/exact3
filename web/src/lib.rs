@@ -520,6 +520,9 @@ fn prepare_inner(
                 e.message.clone(),
                 "Repair the Contract source at the compiler's range",
             );
+            if e.id == "contract-module-target-unsupported" {
+                d.id = e.id;
+            }
             let file = e.file.as_deref().unwrap_or(&entry);
             if let Ok(text) = std::fs::read_to_string(file) {
                 let start = text
@@ -580,11 +583,18 @@ fn prepare_inner(
     let selected_design = map.compiled_design();
     let mut editable_inputs = std::collections::BTreeSet::new();
     let mut inputs = BTreeMap::from([("app.json".to_string(), manifest_bytes)]);
+    let pinned: std::collections::BTreeSet<_> = graph
+        .sources
+        .iter()
+        .filter(|s| matches!(s.origin, contract::Origin::Pinned(_)))
+        .map(|s| s.path.as_path())
+        .collect();
     for path in graph
         .sources
         .iter()
         .map(|s| s.path.as_path())
         .chain(compiled_text.keys().copied())
+        .filter(|path| !pinned.contains(path))
     {
         let name = publication_input(&app, path)?;
         if editable

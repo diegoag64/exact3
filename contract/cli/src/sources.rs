@@ -94,9 +94,10 @@ impl Sources {
         let paths = self
             .paths
             .iter()
-            .map(|path| {
-                if !path.is_absolute() {
-                    // An `exact:` module: compiled in, nowhere on disk.
+            .zip(&self.origins)
+            .map(|(path, origin)| {
+                if !path.is_absolute() || matches!(origin, Origin::Builtin | Origin::Pinned(_)) {
+                    // An `exact:` module or built-in declaration, outside the app root.
                     return Ok(path.clone());
                 }
                 moves
@@ -1407,7 +1408,7 @@ fn unknown(u: &UseDecl, n: &UseName, from: &Scope) -> CompileError {
     )
 }
 
-fn name_error(id: &str, message: String, span: Span) -> CompileError {
+pub(crate) fn name_error(id: &str, message: String, span: Span) -> CompileError {
     CompileError {
         pass: "use",
         id: id.into(),

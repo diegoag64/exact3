@@ -11,5 +11,6 @@ exclusive = ["build-directory"]
 gate = false
 
 package = "exact-session"
+paths = ["contract/cli/tests/fixtures/standard_modules"]
 
 reason = "The session suite includes the positive engine Notes CLI walk and two-session whole-record byte comparison. The named-host Notes walk and engine slice remain blocking. The longer CLI seeds have their own hourly row."

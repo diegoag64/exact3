@@ -72,6 +72,39 @@ pub fn compile_entries(
     inspect_entries(app, manifest, CaptureSites::None, None, |_, entry, _| entry)
 }
 
+/// Compile the entries and check the selected plan against the build's target.
+pub fn compile_entries_for_build(
+    app: &Path,
+    manifest: &Manifest,
+    selected: &str,
+    target: Option<&str>,
+) -> Result<BTreeMap<String, Entry>, Vec<CompileError>> {
+    let Some(target) = target else {
+        return compile_entries(app, manifest);
+    };
+    inspect_entries(
+        app,
+        manifest,
+        CaptureSites::Mapped,
+        None,
+        |name, entry, map| {
+            if name == selected {
+                let path = app.join(entry.declaration.source());
+                crate::module_targets::check_target(
+                    &entry.plan,
+                    target,
+                    map.map(|(_, sources)| sources),
+                    &path,
+                )?;
+            }
+            Ok(entry)
+        },
+    )?
+    .into_iter()
+    .map(|(name, result)| result.map(|entry| (name, entry)))
+    .collect()
+}
+
 /// Place the selected entry's build warnings without changing its compiled plan.
 pub fn entry_build_warnings(
     app: &Path,

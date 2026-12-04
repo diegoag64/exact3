@@ -80,7 +80,11 @@ impl Sources {
         let mut files: BTreeMap<String, File> = BTreeMap::new();
         for (index, source) in graph.sources.into_iter().enumerate() {
             let path = source.path;
-            if source.origin == contract::Origin::Builtin || !includes(&path) {
+            if matches!(
+                source.origin,
+                contract::Origin::Builtin | contract::Origin::Pinned(_)
+            ) || !includes(&path)
+            {
                 continue;
             }
             let name = if index == 0 {

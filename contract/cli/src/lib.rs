@@ -1264,3 +1264,8 @@ fn hidden(kernel: &Kernel, node: exact_kernel::NodeRef<'_>) -> bool {
     }
     false
 }
+
+mod module_targets;
+pub use module_targets::{
+    check_plan_target, module_plan_map, reached_module_slices, MODULE_TARGETS,
+};

@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[[bin]]
+name = "export-declarations"
+path = "src/bin/export_declarations.rs"
+
 [dependencies]
 exact-builtins-parity = { path = "../builtins-parity" }
 exact-desktop-secrets = { path = "../desktop-secrets" }

@@ -6,6 +6,7 @@
 pub mod closure;
 pub mod codegen;
 pub mod digest;
+pub mod export;
 pub mod predicates;
 pub mod support;
 pub use predicates::{

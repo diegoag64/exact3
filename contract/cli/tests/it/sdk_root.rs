@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 const APP: &str =
-    "use probe from \"@exact/root-probe\"\n\ncomponent App\n  view\n    text \"hi\"\n";
+    "use probe from \"@exact/root-probe\"\n\ncomponent App\n  action go\n    probe()\n  view\n    text \"hi\"\n";
 
 struct Dir(PathBuf);
 impl Dir {
@@ -51,18 +51,17 @@ fn under_exact_root_a_standard_module_is_that_checkouts() {
     let root = Dir::new("checkout");
     root.write("contract/cli/Cargo.toml", "");
     root.write(
-        "packages/root-probe/exact.json",
-        "{\"kind\": \"interface\"}",
+        "modules/registry/declarations/root-probe.json",
+        r#"{"kind":"module-schema","schemaVersion":1,"name":"@exact/root-probe","operations":[{"name":"probe","slice":"core","answers":null}]}"#,
     );
     let binary = Path::new(env!("CARGO_BIN_EXE_contract"));
 
     let theirs = build(binary, &app.0, &[("EXACT_ROOT", &root.0)]);
-    let said = String::from_utf8_lossy(&theirs.stderr);
-    let module = root.0.join("packages/root-probe");
-    assert!(
-        said.contains("exact3's standard module")
-            && said.contains(&format!("file:{}", module.display())),
-        "{said}"
+    assert!(theirs.status.success(), "{theirs:?}");
+    let plan = exact_plan::Plan::decode(&std::fs::read(app.0.join("app.plan")).unwrap()).unwrap();
+    assert_eq!(
+        contract::reached_module_slices(&plan),
+        vec![("@exact/root-probe".into(), "core".into())]
     );
 
     // Its own checkout, found from the binary's directory, has no such module.
