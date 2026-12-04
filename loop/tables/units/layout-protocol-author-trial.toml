@@ -6,7 +6,7 @@ exclusive = ["build:trial:layout-protocol"]
 builds = "The standalone workspace compiles its declared targets."
 
 gate = false
-platform = "macos"
+platform = "linux"
 
 paths = ["trials/layout-protocol", "contract", "kernel", "runner", "plan", "apps", "web", "engine", "scene", "model", "markdown", "diag", "cli/op", "color", "num", "textflow", "vendor/taffy", "forma", "route", "location", "tools/browser/launch.mjs"]
 

@@ -7,6 +7,11 @@
 # except directories named tests and files tests.rs, *_tests.rs or *.test.*.
 
 [[piece]]
+path = "defects"
+exception = "data"
+reason = "The seeded-defect table and the ledger of unscheduled tests are read by the hourly census."
+
+[[piece]]
 path = "model"
 check = "cargo test -p exact-model"
 seeded = "cargo test -p exact-model mutants_are_found_with_minimal_schedules"

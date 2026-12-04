@@ -5,7 +5,7 @@ builds = "The script can compile generated app or oracle products through Cargo.
 exclusive = ["build-directory"]
 
 gate = false
-platform = "macos"
+platform = "linux"
 
 paths = ["toolchain", "cli", "session", "web", "tools/browser", "apps/hello", "apps/notes", "Cargo.lock"]
 
