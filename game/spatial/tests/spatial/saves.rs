@@ -169,8 +169,10 @@ impl<G: Grid> Game for Plain<G> {
 }
 
 /// The length and FNV-1a digest of [`Plain`]'s save after three ticks, with the
-/// spatial crate's default registration, as it was before offsets existed.
-const PLAIN_SAVE: (usize, u64) = (2_945, 0xf518_d528_b317_7239);
+/// spatial crate's default registration, as it was before offsets existed (LZ4
+/// COMPACT wire form and uncompressed payload).
+const PLAIN_SAVE: (usize, u64) = (2_190, 0x176a_c0c6_5107_2946);
+const PLAIN_SAVE_UNCOMPRESSED: (usize, u64) = (2_945, 0xf518_d528_b317_7239);
 
 /// A world that uses no offset saves the bytes it saved before there were
 /// offsets: no schema entry and no column for them.
@@ -187,6 +189,17 @@ fn plain<G: Grid>() -> Check {
         saved.1,
         PLAIN_SAVE.0,
         PLAIN_SAVE.1
+    );
+    let raw = sim.save_uncompressed();
+    let uncompressed = (raw.len(), data::fnv1a(&raw));
+    ensure!(
+        uncompressed == PLAIN_SAVE_UNCOMPRESSED,
+        "the uncompressed save of a world that uses no offset is {} bytes of digest {:#018x}, \
+         not {} bytes of {:#018x}",
+        uncompressed.0,
+        uncompressed.1,
+        PLAIN_SAVE_UNCOMPRESSED.0,
+        PLAIN_SAVE_UNCOMPRESSED.1
     );
     Ok(())
 }
