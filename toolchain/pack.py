@@ -245,7 +245,7 @@ def pack_staged(origin, stage, commit, core_target, executable, built_bootstrap)
     def component(root, name, parts):
         pins = stage / "parts.json"
         pins.write_text(json.dumps(parts))
-        args = [str(bootstrap), "pack", str(root), commit, target, str(origin), name, str(pins)]
+        args = [str(bootstrap), "pack", str(root), commit, target, str(origin), name, str(pins), "--verify-payload"]
         first = json.loads(subprocess.check_output(args, text=True))
         second = json.loads(subprocess.check_output(args, text=True))
         if first != second:

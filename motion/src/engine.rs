@@ -36,6 +36,16 @@ pub use animate::AnimationPlay;
 pub use hold::{HoldEnd, HoldStart, HoldToken, TransformHold};
 pub use timeline::NamedTimeline;
 
+/// Why a property target changed in [`Engine::observe_with_cause`] (LLP 1214.001 D2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LayoutCause {
+    /// Authored state or declaration change; may start or retarget transitions.
+    #[default]
+    Application,
+    /// Viewport resize, scale/DPI change, font/image load, scroll, or virtual realization.
+    Environment,
+}
+
 /// One animatable row's new target, as committed by the kernel.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Change {
@@ -242,29 +252,6 @@ impl Hasher for SlotHasher {
     }
 }
 
-std::thread_local! {
-    static STILL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// While it lives, a change any engine on this thread observes jumps to its
-/// value: no transition starts, and one running on the property stops there
-/// (a scrub's frame, which follows the tool's gesture, LLP 1121 D13): the
-/// whole commit's, its layout and heights observed after its rows
-/// included. An animation plays on.
-#[must_use]
-pub struct Still(bool);
-
-/// See [`Still`].
-pub fn still() -> Still {
-    Still(STILL.with(|s| s.replace(true)))
-}
-
-impl Drop for Still {
-    fn drop(&mut self) {
-        STILL.with(|s| s.set(self.0));
-    }
-}
-
 /// The motion state of every node the host has told it about.
 #[derive(Debug)]
 pub struct Engine {
@@ -299,6 +286,11 @@ pub struct Engine {
     // decides per node what its compositor plays faithfully (LLP 1055.000
     // D15: eligibility is per effect, not per property name).
     forced: BTreeSet<u64>,
+    // Nodes reported offscreen or clipped empty by the host; infinite
+    // animations on these nodes request zero display wakes (LLP 1214.001 D3).
+    culled: BTreeSet<u64>,
+    // Session-scoped scrub stillness replacing thread-local state (LLP 1214.001 D1).
+    still: bool,
     // Held presentations, by hold serial, for a release velocity where the
     // platform measures none (LLP 1057.001 §3). Only live holds keep one.
     held: BTreeMap<u64, crate::velocity::VelocityTracker>,
@@ -463,6 +455,7 @@ impl Engine {
         self.animations.remove(&node);
         self.animating.remove(&node);
         self.forced.remove(&node);
+        self.culled.remove(&node);
         self.forget_timelines(node);
         self.forget_clock(node);
         self.paths.remove(&node);
@@ -509,22 +502,61 @@ impl Engine {
         })
     }
 
+    /// Toggle session-scoped stillness for scrub frames (LLP 1121, LLP 1214.001 D1).
+    /// While `still` is `true`, observed changes jump directly to their target and
+    /// stop any running curve on that property; animations play on.
+    pub fn set_still(&mut self, still: bool) {
+        self.still = still;
+    }
+
+    /// Whether session-scoped scrub stillness is enabled on this engine.
+    pub fn is_still(&self) -> bool {
+        self.still
+    }
+
+    /// Report whether `node` is currently visible or culled offscreen/clipped empty
+    /// (LLP 1214.001 D3). Infinite animations on culled nodes request zero display
+    /// wakes and resume at their exact closed-form phase when made visible again.
+    pub fn set_visible(&mut self, node: u64, visible: bool) {
+        (self.links.set_visible)(self, node, visible);
+    }
+
+    /// Whether `node` is currently marked visible (default `true`).
+    pub fn is_visible(&self, node: u64) -> bool {
+        !self.culled.contains(&node)
+    }
+
     /// A committed change to one animatable row. This is CSS Transitions §3:
     /// a property the engine has never seen takes its value with no
     /// transition (there is no before-change style); otherwise a matching
     /// `transition` declaration starts one from the current value, or
     /// interrupts and possibly reverses the one running.
     pub fn observe(&mut self, change: Change) -> Result<(), EngineError> {
-        (self.links.observe)(self, change)
+        self.observe_with_cause(change, LayoutCause::Application)
     }
 
-    pub(super) fn observe_full(&mut self, change: Change) -> Result<(), EngineError> {
-        let observed = self.observe_slot(change);
+    /// Like [`Engine::observe`], attributing whether `change` came from an
+    /// authored [`LayoutCause::Application`] commit or a host
+    /// [`LayoutCause::Environment`] reflow (LLP 1214.001 D2).
+    pub fn observe_with_cause(
+        &mut self,
+        change: Change,
+        cause: LayoutCause,
+    ) -> Result<(), EngineError> {
+        (self.links.observe)(self, change, cause)
+    }
+
+    pub(super) fn observe_full(
+        &mut self,
+        change: Change,
+        cause: LayoutCause,
+    ) -> Result<(), EngineError> {
+        let observed = self.observe_slot(change, cause);
         self.slots.compact(&(change.node, change.property));
         observed
     }
 
-    fn observe_slot(&mut self, change: Change) -> Result<(), EngineError> {
+    fn observe_slot(&mut self, change: Change, cause: LayoutCause) -> Result<(), EngineError> {
         validate_value(change.property, change.value)?;
         if let Some(velocity) = change.velocity {
             validate_value(change.property, velocity)?;
@@ -532,6 +564,69 @@ impl Engine {
         let key = (change.node, change.property);
         let now = self.sample_time();
         let pend = self.start_on_frame.then_some(now);
+        // Environment cause snaps idle targets immediately and shifts running
+        // `Property::Layout` curves by the environment delta (LLP 1214.001 D2).
+        if cause == LayoutCause::Environment && !self.still {
+            if self
+                .slots
+                .get(&key)
+                .is_some_and(|slot| slot.target == change.value)
+            {
+                return Ok(());
+            }
+            let Some(slot) = self.slots.get_mut(&key) else {
+                self.keep(key, Slot::settled(change.value));
+                self.dirty.insert(key);
+                return Ok(());
+            };
+            if matches!(slot.owner(), Some(Owner::Held(_))) {
+                slot.set_target(change.value);
+                return Ok(());
+            }
+            let after = change.value;
+            let played = self.played.remove(&key);
+            if change.property == Property::Layout {
+                if let Some(mut running) = slot.take_running() {
+                    let delta = after - slot.target;
+                    let from = running.from + delta;
+                    let rev = running.reversing_adjusted_start + delta;
+                    if from.is_finite() && rev.is_finite() {
+                        running.from = from;
+                        running.to = after;
+                        running.reversing_adjusted_start = rev;
+                        let sample = running.sample(now);
+                        if !sample.done {
+                            slot.set_target(after);
+                            slot.set_running(Some(running));
+                            slot.set_presented(sample.value);
+                            self.running.insert(key);
+                            if slot.running().is_some_and(|r| r.pending.is_some()) {
+                                self.pending.insert(key);
+                            }
+                            let _ = played;
+                            self.dirty.insert(key);
+                            return Ok(());
+                        }
+                    }
+                    slot.set_owner(None);
+                    slot.set_target(after);
+                    slot.set_presented(after);
+                    self.running.remove(&key);
+                    self.pending.remove(&key);
+                    self.dirty.insert(key);
+                    return Ok(());
+                }
+            } else {
+                slot.take_running();
+                slot.set_owner(None);
+                self.running.remove(&key);
+                self.pending.remove(&key);
+            }
+            slot.set_target(after);
+            slot.set_presented(after);
+            self.dirty.insert(key);
+            return Ok(());
+        }
         // Layout moves only under `-exact-layout-transition`; a spring on a
         // property no spring drives as physics is its curve from rest (LLP
         // 1062 D3).
@@ -545,7 +640,7 @@ impl Engine {
         let covered = matching.is_some()
             || change.property != Property::Layout && !self.transitions.contains_key(&change.node);
         let declaration = matching
-            .filter(|t| t.starts() && !STILL.with(std::cell::Cell::get))
+            .filter(|t| t.starts() && !self.still)
             .map(|t| t.governing(change.property));
 
         // An unchanged settled slot (most of a touched node's) changes
@@ -852,7 +947,12 @@ impl Engine {
             || self
                 .animating
                 .iter()
-                .flat_map(|node| &self.animations[node])
+                .flat_map(|node| {
+                    let culled = self.culled.contains(node);
+                    self.animations[node]
+                        .iter()
+                        .filter(move |p| !(culled && !p.animation.end_time().is_finite()))
+                })
                 .filter(|p| {
                     p.hold.is_none() && p.local(self.sample_time()) <= p.animation.end_time()
                 })

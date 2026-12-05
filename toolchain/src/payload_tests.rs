@@ -1,0 +1,320 @@
+use crate::{pack_component, pack_component_verified, payload, Component, Pack};
+use std::{collections::BTreeMap, fs, os::unix::fs::symlink};
+
+fn build_elf64(
+    e_type: u16,
+    e_machine: u16,
+    load_align: u64,
+    include_dynamic: bool,
+    needed: &[&str],
+    rpath: Option<&str>,
+    runpath: Option<&str>,
+) -> Vec<u8> {
+    let mut strtab = vec![0u8];
+    let mut push_str = |s: &str| -> u64 {
+        let off = strtab.len() as u64;
+        strtab.extend_from_slice(s.as_bytes());
+        strtab.push(0);
+        off
+    };
+    let mut dyn_entries: Vec<(i64, u64)> = Vec::new();
+    for lib in needed {
+        dyn_entries.push((1, push_str(lib)));
+    }
+    if let Some(rp) = rpath {
+        dyn_entries.push((15, push_str(rp)));
+    }
+    if let Some(rp) = runpath {
+        dyn_entries.push((29, push_str(rp)));
+    }
+    let phnum: u16 = if include_dynamic { 2 } else { 1 };
+    let phoff: u64 = 64;
+    let ph_end = phoff + u64::from(phnum) * 56;
+    let strtab_off = (ph_end + 15) & !15;
+    if include_dynamic {
+        dyn_entries.push((5, strtab_off));
+        dyn_entries.push((10, strtab.len() as u64));
+        dyn_entries.push((0, 0));
+    }
+    let dyn_off = ((strtab_off + strtab.len() as u64) + 15) & !15;
+    let dyn_size = (dyn_entries.len() * 16) as u64;
+    let total_len = (dyn_off + dyn_size) as usize;
+    let mut out = vec![0u8; total_len];
+    out[0..4].copy_from_slice(b"\x7fELF");
+    out[4] = 2; // ELF64
+    out[5] = 1; // LE
+    out[6] = 1; // EV_CURRENT
+    out[16..18].copy_from_slice(&e_type.to_le_bytes());
+    out[18..20].copy_from_slice(&e_machine.to_le_bytes());
+    out[20..24].copy_from_slice(&1u32.to_le_bytes());
+    out[32..40].copy_from_slice(&phoff.to_le_bytes());
+    out[52..54].copy_from_slice(&64u16.to_le_bytes());
+    out[54..56].copy_from_slice(&56u16.to_le_bytes());
+    out[56..58].copy_from_slice(&phnum.to_le_bytes());
+
+    // PT_LOAD covering the entire file at vaddr 0 == offset 0.
+    let p0 = phoff as usize;
+    out[p0..p0 + 4].copy_from_slice(&1u32.to_le_bytes());
+    out[p0 + 4..p0 + 8].copy_from_slice(&5u32.to_le_bytes());
+    out[p0 + 8..p0 + 16].copy_from_slice(&0u64.to_le_bytes());
+    out[p0 + 16..p0 + 24].copy_from_slice(&0u64.to_le_bytes());
+    out[p0 + 24..p0 + 32].copy_from_slice(&0u64.to_le_bytes());
+    out[p0 + 32..p0 + 40].copy_from_slice(&(total_len as u64).to_le_bytes());
+    out[p0 + 40..p0 + 48].copy_from_slice(&(total_len as u64).to_le_bytes());
+    out[p0 + 48..p0 + 56].copy_from_slice(&load_align.to_le_bytes());
+
+    if include_dynamic {
+        let p1 = p0 + 56;
+        out[p1..p1 + 4].copy_from_slice(&2u32.to_le_bytes());
+        out[p1 + 4..p1 + 8].copy_from_slice(&6u32.to_le_bytes());
+        out[p1 + 8..p1 + 16].copy_from_slice(&dyn_off.to_le_bytes());
+        out[p1 + 16..p1 + 24].copy_from_slice(&dyn_off.to_le_bytes());
+        out[p1 + 24..p1 + 32].copy_from_slice(&dyn_off.to_le_bytes());
+        out[p1 + 32..p1 + 40].copy_from_slice(&dyn_size.to_le_bytes());
+        out[p1 + 40..p1 + 48].copy_from_slice(&dyn_size.to_le_bytes());
+        out[p1 + 48..p1 + 56].copy_from_slice(&8u64.to_le_bytes());
+    }
+    out[strtab_off as usize..strtab_off as usize + strtab.len()].copy_from_slice(&strtab);
+    for (i, (tag, val)) in dyn_entries.iter().enumerate() {
+        let at = dyn_off as usize + i * 16;
+        out[at..at + 8].copy_from_slice(&tag.to_le_bytes());
+        out[at + 8..at + 16].copy_from_slice(&val.to_le_bytes());
+    }
+    out
+}
+
+fn build_macho64(cputype: u32, build_platform: Option<u32>) -> Vec<u8> {
+    let ncmds: u32 = u32::from(build_platform.is_some());
+    let sizeofcmds: u32 = if build_platform.is_some() { 24 } else { 0 };
+    let mut out = vec![0u8; 32 + sizeofcmds as usize];
+    out[0..4].copy_from_slice(&0xFEED_FACFu32.to_le_bytes()); // CFFA EDFE on disk
+    out[4..8].copy_from_slice(&cputype.to_le_bytes());
+    out[16..20].copy_from_slice(&ncmds.to_le_bytes());
+    out[20..24].copy_from_slice(&sizeofcmds.to_le_bytes());
+    if let Some(platform) = build_platform {
+        out[32..36].copy_from_slice(&0x32u32.to_le_bytes()); // LC_BUILD_VERSION
+        out[36..40].copy_from_slice(&24u32.to_le_bytes());
+        out[40..44].copy_from_slice(&platform.to_le_bytes());
+    }
+    out
+}
+
+fn build_bsd_archive(members: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::from(&b"!<arch>\n"[..]);
+    for (name, body) in members {
+        let mut header = [b' '; 60];
+        let mut payload = Vec::new();
+        if name.len() > 16 || name.contains(' ') {
+            let mut ext = name.as_bytes().to_vec();
+            while ext.len() % 4 != 0 {
+                ext.push(0);
+            }
+            let tag = format!("#1/{}", ext.len());
+            header[..tag.len()].copy_from_slice(tag.as_bytes());
+            payload.extend_from_slice(&ext);
+            payload.extend_from_slice(body);
+        } else {
+            header[..name.len()].copy_from_slice(name.as_bytes());
+            payload.extend_from_slice(body);
+        }
+        let size_s = format!("{}", payload.len());
+        header[48..48 + size_s.len()].copy_from_slice(size_s.as_bytes());
+        header[58..60].copy_from_slice(b"`\n");
+        out.extend_from_slice(&header);
+        out.extend_from_slice(&payload);
+        if payload.len() % 2 == 1 {
+            out.push(b'\n');
+        }
+    }
+    out
+}
+
+#[test]
+fn seeded_android_so_4k_alignment_and_missing_dynamic_refused() {
+    let good = build_elf64(
+        3,
+        183,
+        16_384,
+        true,
+        &["libc.so", "libnativewindow.so"],
+        None,
+        None,
+    );
+    payload::verify_android_so(&good, "libexact.so").expect("valid 16 KiB Android .so");
+
+    let align_4k = build_elf64(3, 183, 4_096, true, &["libc.so"], None, None);
+    let err = payload::verify_android_so(&align_4k, "libexact.so")
+        .expect_err("4 KiB PT_LOAD alignment must be refused");
+    assert_eq!(err.code, "toolchain.payload-invalid");
+    assert!(err.remedy.as_deref().is_some_and(|r| r.contains("16384")));
+
+    let no_dyn = build_elf64(3, 183, 16_384, false, &[], None, None);
+    let err = payload::verify_android_so(&no_dyn, "libexact.so")
+        .expect_err("missing PT_DYNAMIC must be refused");
+    assert_eq!(err.code, "toolchain.payload-invalid");
+    assert!(err.remedy.is_some());
+}
+
+#[test]
+fn seeded_android_so_disallowed_needed_and_rpath_refused() {
+    let bad_lib = build_elf64(3, 183, 16_384, true, &["libc.so", "libfoo.so"], None, None);
+    let err = payload::verify_android_so(&bad_lib, "libexact.so")
+        .expect_err("disallowed DT_NEEDED must be refused");
+    assert_eq!(err.code, "toolchain.payload-invalid");
+    assert!(err.reason.contains("libfoo.so"));
+
+    let with_runpath = build_elf64(3, 183, 16_384, true, &["libc.so"], None, Some("$ORIGIN"));
+    let err = payload::verify_android_so(&with_runpath, "libexact.so")
+        .expect_err("Android DT_RUNPATH must be refused");
+    assert_eq!(err.code, "toolchain.payload-invalid");
+
+    let with_rpath = build_elf64(3, 183, 16_384, true, &["libc.so"], Some("/usr/lib"), None);
+    let err = payload::verify_android_so(&with_rpath, "libexact.so")
+        .expect_err("Android DT_RPATH must be refused");
+    assert_eq!(err.code, "toolchain.payload-invalid");
+}
+
+#[test]
+fn seeded_ios_archive_bsd_extended_names_and_platform_spoofing() {
+    let ios_obj = build_macho64(0x0100_000C, Some(2));
+    let ar = build_bsd_archive(&[
+        ("__.SYMDEF SORTED", &[0u8; 8]),
+        ("very_long_rust_codegen_unit.rcgu.o", &ios_obj),
+    ]);
+    payload::verify_ios_binary(&ar, "libexact.a", true).expect("valid iOS ARM64 archive");
+
+    // Mutate to x86_64 -> refused.
+    let x86_obj = build_macho64(0x0100_0007, Some(2));
+    let bad_arch = build_bsd_archive(&[("unit.o", &x86_obj)]);
+    let err = payload::verify_ios_binary(&bad_arch, "libexact.a", true)
+        .expect_err("x86_64 archive must be refused");
+    assert_eq!(err.code, "toolchain.payload-invalid");
+
+    // Mutate to PLATFORM_MACOS (1) -> refused.
+    let mac_obj = build_macho64(0x0100_000C, Some(1));
+    let err = payload::verify_ios_binary(&mac_obj, "libexact.o", false)
+        .expect_err("macOS platform must be refused in ios-arm64");
+    assert_eq!(err.code, "toolchain.payload-invalid");
+
+    // Mutate to PLATFORM_IOSSIMULATOR (7) -> refused.
+    let sim_obj = build_macho64(0x0100_000C, Some(7));
+    let err = payload::verify_ios_binary(&sim_obj, "libexact.o", false)
+        .expect_err("iOS Simulator platform must be refused in ios-arm64");
+    assert_eq!(err.code, "toolchain.payload-invalid");
+
+    // Java class file magic 0xCAFEBABE collision -> refused.
+    let mut java_class = vec![0u8; 64];
+    java_class[0..4].copy_from_slice(&0xCAFE_BABEu32.to_be_bytes());
+    java_class[4..8].copy_from_slice(&0x0000_003Du32.to_be_bytes()); // Java 17 version
+    let err = payload::verify_ios_binary(&java_class, "fake.dylib", false)
+        .expect_err("Java class magic collision must be refused");
+    assert_eq!(err.code, "toolchain.payload-invalid");
+}
+
+#[test]
+fn seeded_linux_cli_rpath_and_host_runpath_refused() {
+    let ok = build_elf64(
+        3,
+        62,
+        4_096,
+        true,
+        &["libc.so.6"],
+        None,
+        Some("$ORIGIN/../lib:/usr/lib"),
+    );
+    payload::verify_host_executable(&ok, "x86_64-unknown-linux-gnu", "bin/exact")
+        .expect("$ORIGIN and /usr/lib RUNPATH allowed");
+
+    let host_rp = build_elf64(
+        3,
+        62,
+        4_096,
+        true,
+        &["libc.so.6"],
+        None,
+        Some("/tmp/build/target/release"),
+    );
+    let err = payload::verify_host_executable(&host_rp, "x86_64-unknown-linux-gnu", "bin/exact")
+        .expect_err("host build DT_RUNPATH must be refused");
+    assert_eq!(err.code, "toolchain.payload-invalid");
+    assert!(err.remedy.is_some());
+
+    let rpath = build_elf64(3, 62, 4_096, true, &["libc.so.6"], Some("$ORIGIN"), None);
+    let err = payload::verify_host_executable(&rpath, "x86_64-unknown-linux-gnu", "bin/exact")
+        .expect_err("deprecated DT_RPATH must be refused");
+    assert_eq!(err.code, "toolchain.payload-invalid");
+}
+
+#[test]
+fn seeded_pack_component_refuses_corrupt_mobile_payload_and_symlinks() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let stage = tmp.path().join("android");
+    let origin = tmp.path().join("origin");
+    fs::create_dir_all(stage.join("android")).unwrap();
+    fs::write(stage.join("android/manifest.json"), "{}\n").unwrap();
+    let bad_so = build_elf64(3, 183, 4_096, true, &["libc.so"], None, None);
+    fs::write(stage.join("libexact.so"), &bad_so).unwrap();
+
+    let req = Pack {
+        directory: stage.clone(),
+        commit: "a".repeat(40),
+        target: "aarch64-apple-darwin".into(),
+        origin: origin.clone(),
+    };
+    let err = pack_component(&req, Component::AndroidHost, BTreeMap::new())
+        .expect_err("4 KiB Android .so must fail closed before sealing archive");
+    assert_eq!(err.code, "toolchain.payload-invalid");
+    assert!(!origin.exists(), "no archive may be written on refusal");
+
+    // Replace with valid 16 KiB .so -> packs cleanly.
+    let good_so = build_elf64(3, 183, 16_384, true, &["libc.so"], None, None);
+    fs::write(stage.join("libexact.so"), &good_so).unwrap();
+    let packed = pack_component(&req, Component::AndroidHost, BTreeMap::new())
+        .expect("valid AndroidHost component packs");
+    assert!(origin.join(format!("{}.tar.gz", packed.hash)).is_file());
+
+    // Symlink inside staged directory -> refused by both pack_component and verify_directory.
+    symlink(stage.join("libexact.so"), stage.join("alias.so")).unwrap();
+    let err = pack_component(&req, Component::AndroidHost, BTreeMap::new())
+        .expect_err("symlink in mobile archive must be refused");
+    assert_eq!(err.code, "toolchain.unsafe-path");
+    let err =
+        payload::verify_directory(Component::AndroidHost, &stage, "aarch64-apple-darwin", true)
+            .expect_err("verify_directory must also refuse symlinks directly");
+    assert_eq!(err.code, "toolchain.payload-invalid");
+
+    // Strict verified host packing refuses dummy shell scripts in bin/exact.
+    let core_stage = tmp.path().join("core");
+    fs::create_dir_all(core_stage.join("bin")).unwrap();
+    fs::write(core_stage.join("bin/exact"), b"#!/bin/sh\nexit 0\n").unwrap();
+    let core_req = Pack {
+        directory: core_stage,
+        commit: "b".repeat(40),
+        target: "aarch64-apple-darwin".into(),
+        origin: tmp.path().join("core-origin"),
+    };
+    let err = pack_component_verified(&core_req, Component::Core, BTreeMap::new())
+        .expect_err("pack_component_verified must refuse shell script in bin/exact");
+    assert_eq!(err.code, "toolchain.payload-invalid");
+}
+
+#[test]
+fn seeded_elf64_parity_with_android_tool() {
+    // Mirrors android/tool/src/verify.rs's 16 KiB PT_LOAD contract (P11):
+    // valid 16 KiB passes; misaligned offset%align != vaddr%align and <16 KiB fail.
+    let good = build_elf64(3, 183, 16_384, true, &["libc.so"], None, None);
+    payload::verify_android_so(&good, "libhello.so").expect("valid ELF64");
+
+    let mut bad_mod = good.clone();
+    // Mutate PT_LOAD p_vaddr from 0 to 4096 while p_offset remains 0 (breaks p_offset%align == p_vaddr%align).
+    bad_mod[64 + 16..64 + 24].copy_from_slice(&4096u64.to_le_bytes());
+    let err = payload::verify_android_so(&bad_mod, "libhello.so")
+        .expect_err("misaligned vaddr/offset modulo p_align must be refused");
+    assert_eq!(err.code, "toolchain.payload-invalid");
+
+    // Non-power-of-two alignment (24576 >= 16384) must also be refused.
+    let non_pow2 = build_elf64(3, 183, 24_576, true, &["libc.so"], None, None);
+    let err = payload::verify_android_so(&non_pow2, "libhello.so")
+        .expect_err("non-power-of-two alignment must be refused");
+    assert_eq!(err.code, "toolchain.payload-invalid");
+}

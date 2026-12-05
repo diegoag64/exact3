@@ -147,6 +147,14 @@ impl Refusal {
             remedy,
         }
     }
+
+    pub fn with_remedy(code: &'static str, reason: impl ToString, remedy: impl ToString) -> Self {
+        Self {
+            code,
+            reason: reason.to_string(),
+            remedy: Some(remedy.to_string()),
+        }
+    }
 }
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

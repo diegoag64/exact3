@@ -220,13 +220,14 @@ fn a_still_layout_change_jumps_and_stops_one_moving() {
         75.0,
     );
     {
-        let _still = exact_motion::engine::still();
+        engine.set_still(true);
         at(&mut engine, NODE, 0.0, 40.0);
         close(
             engine.sampled_value(NODE, Property::Layout).unwrap().y,
             40.0,
         );
         assert!(engine.quiescent(), "stopped");
+        engine.set_still(false);
     }
     at(&mut engine, NODE, 0.0, 80.0);
     engine.advance(0.5).unwrap();

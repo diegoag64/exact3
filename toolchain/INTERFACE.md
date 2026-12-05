@@ -5,7 +5,7 @@
 `Part { sha256, archive_bytes }`, `Component { Core, Javascript, Browser }`,
 `Use { Hostless, WebBuild, Browser }` and `Refusal { code, reason, remedy }`
 (`remedy` is what clears it, where the refusal knows; `Refusal::new` makes one with none).
-`pack_component` packs prepared regular files; `install_parts` admits the entire
+`pack_component` and `pack_component_verified` pack prepared regular files (verifying native binary ABI payloads per LLP 1214.002); `install_parts` admits the entire
 requested set against its use and core pins before fetching any of it.
 The archive is `<sha256>.tar.gz`; its manifest cannot contain its own hash.
 `app.json` pins the core, whose manifest pins each optional part.
@@ -13,8 +13,9 @@ The archive is `<sha256>.tar.gz`; its manifest cannot contain its own hash.
 `Target` declares `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin`.
 `exact-bootstrap target` prints the compiled-in pack target. The static Linux
 bootstrap uses the GNU core's tag.
-`exact-bootstrap pack DIRECTORY COMMIT TARGET ORIGIN COMPONENT PARTS_JSON`
+`exact-bootstrap pack [--verify-payload] DIRECTORY COMMIT TARGET ORIGIN COMPONENT PARTS_JSON`
 packs prepared files with the declared target.
+`exact-bootstrap verify-payload COMPONENT TARGET DIRECTORY` runs the pure-Rust native payload ABI verifier without sealing an archive.
 `exact-bootstrap trust-root APP ROOT_FILE` enrolls an authenticated local root
 for a pinned app. Each root path component must be a real directory or the
 regular file at the end. The path uses normal segments only: a `..` segment

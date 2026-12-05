@@ -32,28 +32,6 @@ fn appearance(kernel: &Kernel, views: &BTreeMap<u64, bool>, key: NodeKey, sessio
         .unwrap_or(session)
 }
 
-std::thread_local! {
-    static STILL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// While the returned guard lives, a commit's paint changes on this thread
-/// jump to their values with no transition, as a scrub's frame shows (LLP
-/// 1121 D13: the tool drags the value; the frame is a development preview).
-/// The motion engine's observations jump too ([`exact_motion::engine::still`]):
-/// opacity, transforms, layout and heights, all through the commit.
-pub fn still() -> impl Drop {
-    struct Still(bool, #[allow(dead_code)] exact_motion::engine::Still);
-    impl Drop for Still {
-        fn drop(&mut self) {
-            STILL.with(|s| s.set(self.0));
-        }
-    }
-    Still(
-        STILL.with(|s| s.replace(true)),
-        exact_motion::engine::still(),
-    )
-}
-
 /// How a sync's changes may move ([`PaintMotion::apply`]).
 #[derive(Clone, Copy)]
 enum Snap {
@@ -105,12 +83,8 @@ impl PaintMotion {
             |key| appearance(kernel, views, key, session),
             &mut self.owners,
         );
-        self.apply(
-            kernel,
-            sync,
-            engine,
-            Snap::Still(STILL.with(std::cell::Cell::get)),
-        )
+        let still = engine.is_still();
+        self.apply(kernel, sync, engine, Snap::Still(still))
     }
 
     /// Adopt the tree at boot, after its ordinary motion rows.

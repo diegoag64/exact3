@@ -5,16 +5,20 @@
 //! zero bytes to shipping web or native builds that do not link it.
 #![forbid(unsafe_code)]
 
+mod actionability;
 mod json;
 mod session;
+#[cfg(test)]
+mod session_tests;
 mod types;
 
 pub use json::handle_json_line;
 pub use session::PlaytestSession;
 pub use types::{
-    AdvanceOutcome, AudioProbe, AudioSummary, Cmp, FactValue, FactsDelta, FrameCapture, LookFilter,
-    LookProvider, LookSnapshot, LookSummary, NoopAdapter, Observation, ObserveMask,
-    PlaytestAdapter, PlaytestError, RecordedDrive, RecordedInput, RecordedPin, StopOn, StopReason,
-    DEFAULT_MAX_STEP_BUDGET, MAX_CHECKPOINTS, MAX_EVENTS_RETAINED, MAX_JSON_DEPTH,
-    MAX_JSON_LINE_BYTES, MAX_STOP_DEPTH,
+    AdvanceOutcome, AudioProbe, AudioSummary, Cmp, ErrorPhase, FactValue, FactsDelta, FrameCapture,
+    LookFilter, LookProvider, LookSnapshot, LookSummary, NoopAdapter, Observation, ObserveMask,
+    OwnerActionability, PlaytestAdapter, PlaytestError, RecordedDrive, RecordedInput, RecordedPin,
+    ResetInputOutcome, StopOn, StopReason, DEFAULT_MAX_STEP_BUDGET, MAX_CHECKPOINTS,
+    MAX_EVENTS_RETAINED, MAX_GESTURE_ID_BYTES, MAX_JSON_DEPTH, MAX_JSON_LINE_BYTES,
+    MAX_LOOK_OWNERS_REPORTED, MAX_RETIRED_GESTURES, MAX_STOP_DEPTH,
 };

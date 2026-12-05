@@ -236,3 +236,51 @@ fn seeded_unknown_or_missing_target_is_named() {
         );
     }
 }
+
+#[test]
+fn real_host_bootstrap_binary_passes_payload_verification() {
+    let bytes = fs::read(BOOTSTRAP).expect("read compiled exact-bootstrap binary");
+    exact_toolchain::payload::verify_host_executable(
+        &bytes,
+        exact_toolchain::TARGET,
+        "bin/exact-bootstrap",
+    )
+    .expect("real host exact-bootstrap binary must pass ABI verification");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("good/bin")).unwrap();
+    let real_bin = root.join("good/bin/exact");
+    if fs::hard_link(BOOTSTRAP, &real_bin).is_err() {
+        fs::write(&real_bin, &bytes).unwrap();
+        fs::set_permissions(&real_bin, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let verify_ok = Command::new(BOOTSTRAP)
+        .args(["verify-payload", "core", exact_toolchain::TARGET])
+        .arg(root.join("good"))
+        .output()
+        .unwrap();
+    assert!(
+        verify_ok.status.success(),
+        "verify-payload should accept real host binary: {}",
+        String::from_utf8_lossy(&verify_ok.stderr)
+    );
+
+    // A shell script staged in bin/exact must be refused by verify-payload.
+    stage(root);
+    let verify_bad = Command::new(BOOTSTRAP)
+        .args(["verify-payload", "core", exact_toolchain::TARGET])
+        .arg(root.join("input"))
+        .output()
+        .unwrap();
+    assert!(
+        !verify_bad.status.success(),
+        "verify-payload must refuse dummy shell script"
+    );
+    assert!(
+        String::from_utf8_lossy(&verify_bad.stderr).contains("toolchain.payload-invalid"),
+        "{}",
+        String::from_utf8_lossy(&verify_bad.stderr)
+    );
+}

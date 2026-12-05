@@ -4,7 +4,7 @@
 #![allow(static_mut_refs, clippy::missing_safety_doc)]
 
 use super::{Motion, TARGETS};
-use exact_motion::{Property, Value};
+use exact_motion::{LayoutCause, Property, Value};
 
 static mut STATE: Option<Motion> = None;
 static mut IO: Vec<u8> = Vec::new();
@@ -77,6 +77,53 @@ pub extern "C" fn m_observe(
             now,
         )
         .is_ok() as u32
+}
+
+/// Like `m_observe`, distinguishing application commits (`cause == 0`) from
+/// environment/viewport shifts (`cause == 1`, LLP 1214.001 D2).
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn m_observe_cause(
+    node: f64,
+    x: f64,
+    y: f64,
+    px: f64,
+    py: f64,
+    scale: f64,
+    rotate: f64,
+    opacity: f64,
+    supplied: u32,
+    vx: f64,
+    vy: f64,
+    cause: u32,
+    now: f64,
+) -> u32 {
+    let cause = if cause == 1 {
+        LayoutCause::Environment
+    } else {
+        LayoutCause::Application
+    };
+    state()
+        .observe_with_cause(
+            node as u64,
+            [x, y, px, py, scale, rotate, opacity],
+            (supplied != 0).then(|| Value::new(vx, vy)),
+            cause,
+            now,
+        )
+        .is_ok() as u32
+}
+
+/// Marks whether `node` is visible (`visible != 0`) for offscreen animation culling.
+#[no_mangle]
+pub extern "C" fn m_set_visible(node: f64, visible: u32) {
+    state().set_visible(node as u64, visible != 0);
+}
+
+/// Sets session-scoped reduced-motion stillness (`still != 0`).
+#[no_mangle]
+pub extern "C" fn m_set_still(still: u32) {
+    state().set_still(still != 0);
 }
 
 /// The height owner's numeric height at `now`.

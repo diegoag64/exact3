@@ -35,12 +35,16 @@ impl Engine {
             }
         });
         let animations = self.animating.iter().flat_map(|node| {
+            let culled = self.culled.contains(node);
             self.animations[node].iter().flat_map(move |play| {
                 play.animation
                     .keyframes
                     .properties()
                     .into_iter()
                     .filter_map(move |property| {
+                        if culled && !play.animation.end_time().is_finite() {
+                            return None;
+                        }
                         if self.lowered_for(*node, property) || play.hold.is_some() {
                             return None;
                         }

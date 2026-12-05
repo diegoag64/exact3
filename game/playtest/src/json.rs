@@ -1,7 +1,9 @@
+use crate::actionability::group_owner_actionability;
 use crate::session::PlaytestSession;
 use crate::types::{
-    AdvanceOutcome, Cmp, FactValue, LookFilter, Observation, ObserveMask, PlaytestAdapter,
-    PlaytestError, StopOn, StopReason, MAX_JSON_DEPTH, MAX_JSON_LINE_BYTES,
+    AdvanceOutcome, Cmp, ErrorPhase, FactValue, LookFilter, Observation, ObserveMask,
+    OwnerActionability, PlaytestAdapter, PlaytestError, StopOn, StopReason, MAX_JSON_DEPTH,
+    MAX_JSON_LINE_BYTES, MAX_LOOK_OWNERS_REPORTED,
 };
 use exact_game_core::{Entity, Game, Owner, Player, PointerPhase, ViewId};
 use exact_game_data::OrderedMap;
@@ -351,26 +353,48 @@ pub fn handle_json_line<G: Game, A: PlaytestAdapter<G>>(
             bytes: line.len(),
             limit: MAX_JSON_LINE_BYTES,
         };
-        return format_error(None, &err);
+        return format_error(None, session.tick().0, &err, ErrorPhase::Parse, false, None);
     }
     let val = match Parser::parse(line) {
         Ok(v) => v,
-        Err(e) => return format_error(None, &e),
+        Err(e) => {
+            return format_error(None, session.tick().0, &e, ErrorPhase::Parse, false, None);
+        }
     };
     let obj = match val.as_obj() {
         Ok(o) => o,
-        Err(e) => return format_error(None, &e),
+        Err(e) => {
+            return format_error(None, session.tick().0, &e, ErrorPhase::Parse, false, None);
+        }
     };
     let id = obj.get(&"id".to_string()).map(encode_json_scalar);
-    match dispatch_obj(session, obj) {
+    let mut mutated = false;
+    let mut failed_step = None;
+    match dispatch_obj(session, obj, &mut mutated, &mut failed_step) {
         Ok(data_json) => format_ok(id.as_deref(), session.tick().0, &data_json),
-        Err(e) => format_error(id.as_deref(), &e),
+        Err(e) => {
+            let (phase, may_have_applied) = if mutated {
+                (ErrorPhase::Execute, true)
+            } else {
+                (e.default_phase(), false)
+            };
+            format_error(
+                id.as_deref(),
+                session.tick().0,
+                &e,
+                phase,
+                may_have_applied,
+                failed_step,
+            )
+        }
     }
 }
 
 fn dispatch_obj<G: Game, A: PlaytestAdapter<G>>(
     session: &mut PlaytestSession<G, A>,
     obj: &OrderedMap<String, Json>,
+    mutated: &mut bool,
+    failed_step: &mut Option<usize>,
 ) -> Result<String, PlaytestError> {
     let op = obj
         .get(&"op".to_string())
@@ -381,24 +405,32 @@ fn dispatch_obj<G: Game, A: PlaytestAdapter<G>>(
             let mask = parse_mask(obj.get(&"mask".to_string()))?;
             let view = ViewId(opt_u64(obj, "view", 0)? as u32);
             let filter = parse_filter(obj.get(&"filter".to_string()))?;
+            if mask.is_destructive() {
+                *mutated = true;
+            }
             let obs = session.observe(mask, &filter, view);
             Ok(encode_observation(&obs))
         }
         "step" => {
             let ticks = req(obj, "ticks")?.as_u64("ticks")?;
+            let inline = parse_inline_observe_spec(obj)?;
             let out = session.step(ticks)?;
-            Ok(encode_advance_with_observe(session, &out, obj)?)
+            *mutated = true;
+            Ok(encode_advance_with_observe(session, &out, inline))
         }
         "run_until" => {
             let stop = parse_stop(req(obj, "stop")?)?;
             let max_ticks = opt_u64(obj, "max_ticks", session.max_step_budget())?;
+            let inline = parse_inline_observe_spec(obj)?;
             let out = session.run_until(&stop, max_ticks)?;
-            Ok(encode_advance_with_observe(session, &out, obj)?)
+            *mutated = true;
+            Ok(encode_advance_with_observe(session, &out, inline))
         }
-        "input" => dispatch_input(session, obj),
+        "input" => dispatch_input(session, obj, mutated),
         "checkpoint" => {
             let name = req(obj, "name")?.as_str("name")?;
             let tick = session.save_checkpoint(name)?;
+            *mutated = true;
             Ok(format!(
                 "{{\"checkpoint\":{},\"saved_at\":\"{}\"}}",
                 quote(name),
@@ -408,6 +440,7 @@ fn dispatch_obj<G: Game, A: PlaytestAdapter<G>>(
         "restore" => {
             let name = req(obj, "name")?.as_str("name")?;
             let tick = session.restore_checkpoint(name)?;
+            *mutated = true;
             Ok(format!(
                 "{{\"checkpoint\":{},\"restored_at\":\"{}\"}}",
                 quote(name),
@@ -429,24 +462,50 @@ fn dispatch_obj<G: Game, A: PlaytestAdapter<G>>(
                 .map(|v| v.as_bool("stop_on_error"))
                 .transpose()?
                 .unwrap_or(true);
-            let mut results = Vec::with_capacity(steps.len());
+            let inline = parse_inline_observe_spec(obj)?;
+            let mut step_objs = Vec::with_capacity(steps.len());
             for step in steps {
-                let s_obj = step.as_obj()?;
-                match dispatch_obj(session, s_obj) {
-                    Ok(data) => results.push(format!("{{\"ok\":true,\"data\":{data}}}")),
+                step_objs.push(step.as_obj()?);
+            }
+            let mut results = Vec::with_capacity(step_objs.len());
+            for (idx, s_obj) in step_objs.into_iter().enumerate() {
+                let mut step_mutated = false;
+                let mut nested_failed = None;
+                match dispatch_obj(session, s_obj, &mut step_mutated, &mut nested_failed) {
+                    Ok(data) => {
+                        if step_mutated {
+                            *mutated = true;
+                        }
+                        results.push(format!("{{\"ok\":true,\"data\":{data}}}"));
+                    }
                     Err(e) => {
+                        if step_mutated {
+                            *mutated = true;
+                        }
                         if stop_on_error {
+                            *failed_step = Some(idx);
                             return Err(e);
                         }
+                        let (phase, may) = if step_mutated {
+                            (ErrorPhase::Execute, true)
+                        } else {
+                            (e.default_phase(), false)
+                        };
                         results.push(format!(
-                            "{{\"ok\":false,\"refused\":{},\"message\":{}}}",
+                            "{{\"ok\":false,\"refused\":{},\"phase\":{},\"may_have_applied\":{may},\"message\":{}}}",
                             quote(e.code()),
+                            quote(phase.as_str()),
                             quote(&e.to_string())
                         ));
                     }
                 }
             }
-            let obs_tail = parse_inline_observe(session, obj)?;
+            let obs_tail = inline.map(|(mask, view)| {
+                if mask.is_destructive() {
+                    *mutated = true;
+                }
+                encode_observation(&session.observe(mask, &LookFilter::default(), view))
+            });
             let mut out = format!("{{\"results\":[{}]", results.join(","));
             if let Some(obs) = obs_tail {
                 let _ = write!(out, ",\"observation\":{obs}");
@@ -461,6 +520,7 @@ fn dispatch_obj<G: Game, A: PlaytestAdapter<G>>(
 fn dispatch_input<G: Game, A: PlaytestAdapter<G>>(
     session: &mut PlaytestSession<G, A>,
     obj: &OrderedMap<String, Json>,
+    mutated: &mut bool,
 ) -> Result<String, PlaytestError> {
     let kind = req(obj, "kind")?.as_str("kind")?;
     let p_raw = opt_u64(obj, "player", 0)?;
@@ -468,25 +528,45 @@ fn dispatch_input<G: Game, A: PlaytestAdapter<G>>(
         u8::try_from(p_raw)
             .map_err(|_| PlaytestError::InvalidJson(format!("player {p_raw} out of u8 range")))?,
     );
+    let gesture_id = obj
+        .get(&"gesture_id".to_string())
+        .map(|v| v.as_str("gesture_id"))
+        .transpose()?;
     match kind {
         "press" => {
             let action = req(obj, "action")?.as_str("action")?;
-            session.press(player, action)?;
+            session.press_leased(player, action, gesture_id)?;
+            *mutated = true;
             Ok("{\"accepted\":true}".into())
         }
         "release" => {
             let action = req(obj, "action")?.as_str("action")?;
-            session.release(player, action)?;
+            session.release_leased(player, action, gesture_id)?;
+            *mutated = true;
             Ok("{\"accepted\":true}".into())
         }
         "release_all" => {
-            let n = session.release_all(player)?;
+            let n = session.release_all_leased(player, gesture_id)?;
+            *mutated = true;
             Ok(format!("{{\"released\":{n}}}"))
+        }
+        "reset_input" => {
+            let out = session.reset_input(player)?;
+            *mutated = true;
+            let retired = out
+                .retired_gesture
+                .as_deref()
+                .map_or_else(|| "null".to_string(), quote);
+            Ok(format!(
+                "{{\"canceled_pointers\":{},\"released_actions\":{},\"retired_gesture\":{retired}}}",
+                out.canceled_pointers, out.released_actions
+            ))
         }
         "tap" => {
             let action = req(obj, "action")?.as_str("action")?;
             let hold = opt_u64(obj, "hold_ticks", 1)?;
-            session.tap(player, action, hold)?;
+            session.tap_leased(player, action, hold, gesture_id)?;
+            *mutated = true;
             Ok("{\"accepted\":true}".into())
         }
         "axis" => {
@@ -497,11 +577,13 @@ fn dispatch_input<G: Game, A: PlaytestAdapter<G>>(
                     "axis value must be a 2-element array [x, y]".into(),
                 ));
             }
-            session.axis(
+            session.axis_leased(
                 player,
                 name,
                 [arr[0].as_f32("value[0]")?, arr[1].as_f32("value[1]")?],
+                gesture_id,
             )?;
+            *mutated = true;
             Ok("{\"accepted\":true}".into())
         }
         "pointer" => {
@@ -516,21 +598,40 @@ fn dispatch_input<G: Game, A: PlaytestAdapter<G>>(
                 .map(|v| v.as_f32("scale"))
                 .transpose()?
                 .unwrap_or(1.0);
-            session.pointer(player, view, phase, x, y, [w, h], scale)?;
+            session.pointer_leased(player, view, phase, x, y, [w, h], scale, gesture_id)?;
+            *mutated = true;
+            Ok("{\"accepted\":true}".into())
+        }
+        "drag" => {
+            let from = parse_point(req(obj, "from")?, "from")?;
+            let to = parse_point(req(obj, "to")?, "to")?;
+            let steps = opt_u64(obj, "steps", 1)?;
+            let view = ViewId(opt_u64(obj, "view", 0)? as u32);
+            let w = opt_u64(obj, "view_width", 1280)? as u32;
+            let h = opt_u64(obj, "view_height", 720)? as u32;
+            let scale = obj
+                .get(&"scale".to_string())
+                .map(|v| v.as_f32("scale"))
+                .transpose()?
+                .unwrap_or(1.0);
+            session.drag_leased(player, view, from, to, steps, [w, h], scale, gesture_id)?;
+            *mutated = true;
             Ok("{\"accepted\":true}".into())
         }
         "click_owner" => {
             let owner = parse_owner(req(obj, "entity")?)?;
             let view = ViewId(opt_u64(obj, "view", 0)? as u32);
             let hold = opt_u64(obj, "hold_ticks", 1)?;
-            let pt = session.click_owner(player, &owner, view, hold)?;
+            let pt = session.click_owner_leased(player, &owner, view, hold, gesture_id)?;
+            *mutated = true;
             Ok(format!("{{\"clicked\":[{:.3},{:.3}]}}", pt[0], pt[1]))
         }
         "message" => {
             let topic = req(obj, "topic")?.as_str("topic")?;
             let hex = req(obj, "payload_hex")?.as_str("payload_hex")?;
             let bytes = hex_decode(hex)?;
-            session.message(player, topic, bytes)?;
+            session.message_leased(player, topic, bytes, gesture_id)?;
+            *mutated = true;
             Ok("{\"accepted\":true}".into())
         }
         other => Err(PlaytestError::InvalidJson(format!(
@@ -539,11 +640,32 @@ fn dispatch_input<G: Game, A: PlaytestAdapter<G>>(
     }
 }
 
+fn parse_point(v: &Json, name: &str) -> Result<[f32; 2], PlaytestError> {
+    let arr = v.as_arr(name)?;
+    if arr.len() != 2 {
+        return Err(PlaytestError::InvalidJson(format!(
+            "{name} must be a 2-element array [x, y]"
+        )));
+    }
+    Ok([arr[0].as_f32(name)?, arr[1].as_f32(name)?])
+}
+
+fn parse_inline_observe_spec(
+    obj: &OrderedMap<String, Json>,
+) -> Result<Option<(ObserveMask, ViewId)>, PlaytestError> {
+    let Some(mask_val) = obj.get(&"observe".to_string()) else {
+        return Ok(None);
+    };
+    let mask = parse_mask(Some(mask_val))?;
+    let view = ViewId(opt_u64(obj, "view", 0)? as u32);
+    Ok(Some((mask, view)))
+}
+
 fn encode_advance_with_observe<G: Game, A: PlaytestAdapter<G>>(
     session: &mut PlaytestSession<G, A>,
     out: &AdvanceOutcome,
-    obj: &OrderedMap<String, Json>,
-) -> Result<String, PlaytestError> {
+    inline: Option<(ObserveMask, ViewId)>,
+) -> String {
     let mut s = format!(
         "{{\"start_tick\":\"{}\",\"end_tick\":\"{}\",\"ticks_run\":{},\"world_hash\":\"0x{:016x}\",\"stopped_by\":{}",
         out.start_tick.0,
@@ -552,24 +674,12 @@ fn encode_advance_with_observe<G: Game, A: PlaytestAdapter<G>>(
         out.world_hash,
         encode_stop_reason(&out.stopped_by)
     );
-    if let Some(obs) = parse_inline_observe(session, obj)? {
-        let _ = write!(s, ",\"observation\":{obs}");
+    if let Some((mask, view)) = inline {
+        let obs = session.observe(mask, &LookFilter::default(), view);
+        let _ = write!(s, ",\"observation\":{}", encode_observation(&obs));
     }
     s.push('}');
-    Ok(s)
-}
-
-fn parse_inline_observe<G: Game, A: PlaytestAdapter<G>>(
-    session: &mut PlaytestSession<G, A>,
-    obj: &OrderedMap<String, Json>,
-) -> Result<Option<String>, PlaytestError> {
-    let Some(mask_val) = obj.get(&"observe".to_string()) else {
-        return Ok(None);
-    };
-    let mask = parse_mask(Some(mask_val))?;
-    let view = ViewId(opt_u64(obj, "view", 0)? as u32);
-    let obs = session.observe(mask, &LookFilter::default(), view);
-    Ok(Some(encode_observation(&obs)))
+    s
 }
 
 fn parse_mask(v: Option<&Json>) -> Result<ObserveMask, PlaytestError> {
@@ -711,17 +821,28 @@ fn format_ok(id: Option<&str>, tick: u64, data: &str) -> String {
     s
 }
 
-fn format_error(id: Option<&str>, err: &PlaytestError) -> String {
+fn format_error(
+    id: Option<&str>,
+    tick: u64,
+    err: &PlaytestError,
+    phase: ErrorPhase,
+    may_have_applied: bool,
+    failed_step: Option<usize>,
+) -> String {
     let mut s = String::from("{\"ok\":false");
     if let Some(id) = id {
         let _ = write!(s, ",\"id\":{id}");
     }
     let _ = write!(
         s,
-        ",\"refused\":{},\"message\":{}}}",
+        ",\"tick\":\"{tick}\",\"refused\":{},\"phase\":{},\"may_have_applied\":{may_have_applied}",
         quote(err.code()),
-        quote(&err.to_string())
+        quote(phase.as_str())
     );
+    if let Some(step) = failed_step {
+        let _ = write!(s, ",\"failed_step\":{step}");
+    }
+    let _ = write!(s, ",\"message\":{}}}", quote(&err.to_string()));
     s
 }
 
@@ -781,6 +902,20 @@ fn encode_observation(obs: &Observation) -> String {
             s.push(',');
         }
         let _ = write!(s, "[{p},{}]", quote(a));
+    }
+    s.push_str("],\"active_gestures\":[");
+    for (i, (p, g)) in obs.active_gestures.iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        let _ = write!(s, "[{p},{}]", quote(g));
+    }
+    s.push_str("],\"active_pointers\":[");
+    for (i, (p, v)) in obs.active_pointers.iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        let _ = write!(s, "[{p},{v}]");
     }
     s.push_str("],\"checkpoints\":[");
     for (i, c) in obs.checkpoints.iter().enumerate() {
@@ -844,14 +979,22 @@ fn encode_observation(obs: &Observation) -> String {
         s.push(']');
     }
     if let Some(ref looks) = obs.looks {
+        let (owners, truncated) = group_owner_actionability(looks, MAX_LOOK_OWNERS_REPORTED);
         let _ = write!(
             s,
-            ",\"looks\":{{\"view_size_px\":[{},{}],\"seen_count\":{},\"rejected_count\":{}}}",
+            ",\"looks\":{{\"view_size_px\":[{},{}],\"seen_count\":{},\"rejected_count\":{},\"owners\":[",
             looks.view_size_px[0],
             looks.view_size_px[1],
             looks.seen.len(),
             looks.rejected.len()
         );
+        for (i, entry) in owners.iter().enumerate() {
+            if i > 0 {
+                s.push(',');
+            }
+            encode_owner_actionability(&mut s, entry);
+        }
+        let _ = write!(s, "],\"owners_truncated\":{truncated}}}");
     }
     if let Some(audio) = obs.audio {
         let _ = write!(
@@ -865,6 +1008,34 @@ fn encode_observation(obs: &Observation) -> String {
     }
     s.push('}');
     s
+}
+
+fn encode_owner_actionability(out: &mut String, entry: &OwnerActionability) {
+    let label = match &entry.owner {
+        Owner::Entity(e) => format!("entity:{}:{}", e.index, e.generation),
+        Owner::Instance { scope, key } => {
+            format!("instance:{}:{}:{}", scope.0, scope.1, hex_encode(key))
+        }
+    };
+    let _ = write!(out, "{{\"owner\":{}", quote(&label));
+    if let Owner::Entity(e) = &entry.owner {
+        let _ = write!(out, ",\"entity\":[{},{}]", e.index, e.generation);
+    }
+    let _ = write!(
+        out,
+        ",\"rect_px\":[{:.3},{:.3},{:.3},{:.3}],\"actionable\":{},\"action_point_px\":",
+        entry.rect_px[0], entry.rect_px[1], entry.rect_px[2], entry.rect_px[3], entry.actionable
+    );
+    if let Some(pt) = entry.action_point_px {
+        let _ = write!(out, "[{:.3},{:.3}]", pt[0], pt[1]);
+    } else {
+        out.push_str("null");
+    }
+    let _ = write!(
+        out,
+        ",\"occlusion_checked\":{},\"occluded\":{}}}",
+        entry.occlusion_checked, entry.occluded
+    );
 }
 
 /// Escapes `"`, `\`, and ALL ASCII control characters `0x00..=0x1F` so JSONL framing never breaks.

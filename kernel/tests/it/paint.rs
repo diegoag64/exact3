@@ -630,7 +630,7 @@ fn a_still_commit_starts_no_transition_and_stops_one_under_way() {
         "moving"
     );
     {
-        let _still = exact_kernel::motion::still();
+        engine.set_still(true);
         change(&mut k, &mut paint, &mut engine, "#ff0000");
         assert_eq!(
             paint.shown(&engine, node, Property::BackgroundColor),
@@ -643,6 +643,7 @@ fn a_still_commit_starts_no_transition_and_stops_one_under_way() {
             None,
             "jumped"
         );
+        engine.set_still(false);
     }
     change(&mut k, &mut paint, &mut engine, "#0000ff");
     assert_eq!(
@@ -706,7 +707,7 @@ fn a_still_commit_jumps_an_opacity_transition() {
         "moving"
     );
     {
-        let _still = exact_kernel::motion::still();
+        engine.set_still(true);
         change(&mut k, &mut engine, 0.75);
         assert_eq!(
             engine.value(node, Property::Opacity),
@@ -719,6 +720,7 @@ fn a_still_commit_jumps_an_opacity_transition() {
             Some(Value::scalar(0.25)),
             "jumped"
         );
+        engine.set_still(false);
     }
     change(&mut k, &mut engine, 1.0);
     assert_eq!(

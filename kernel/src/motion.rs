@@ -24,7 +24,7 @@ mod looks;
 pub use looks::LookMotion;
 mod paint;
 pub use layout::{layout_presented, LayoutMotion};
-pub use paint::{still, PaintMotion};
+pub use paint::PaintMotion;
 
 use crate::generated::{
     BoxSizing, Display, InterpolateSize, NodeType, PropId, StyleId, StyleProps,

@@ -62,8 +62,8 @@ pub use animation::{
 pub use easing::{Easing, EasingError, LinearStop, StepPosition};
 pub use engine::{
     AnimationPlay, Change, Engine, EngineError, EngineLinks, HoldEnd, HoldStart, HoldToken,
-    NamedTimeline, PlayedCurve, PlayedTransition, Presentation, SpringDescriptor, SpringFrames,
-    TransformHold, TransitionEnds,
+    LayoutCause, NamedTimeline, PlayedCurve, PlayedTransition, Presentation, SpringDescriptor,
+    SpringFrames, TransformHold, TransitionEnds,
 };
 pub use parse::ParseError;
 pub use path::{PathCommand, PathValue};

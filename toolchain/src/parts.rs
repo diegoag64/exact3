@@ -77,10 +77,20 @@ pub fn install_parts(
             }
         })?;
         let m = manifest(&result.directory)?;
-        let component = if *name == "javascript" {
-            Component::Javascript
-        } else {
-            Component::Browser
+        let component = match *name {
+            "javascript" => Component::Javascript,
+            "browser" => Component::Browser,
+            "ios-host" => Component::IosHost,
+            "android-host" => Component::AndroidHost,
+            "game-engine" => Component::GameEngine,
+            "managed-rust" => Component::ManagedRust,
+            "debug-symbols" => Component::DebugSymbols,
+            other => {
+                return Err(refuse(
+                    "toolchain.part-mismatch",
+                    format!("unknown part {other:?}"),
+                ));
+            }
         };
         if m.component != component
             || m.commit != core.commit

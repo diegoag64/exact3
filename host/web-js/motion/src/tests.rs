@@ -288,3 +288,40 @@ fn enabling_a_spring_releases_nonzero_velocity_at_an_unchanged_endpoint() {
         );
     }
 }
+
+#[test]
+fn environment_layout_cause_snaps_without_lowering_spring_and_visibility_and_stillness_track() {
+    let mut m = Motion::new();
+    assert!(m.transitions(7, "translate -exact-spring(180, 12, 1)"));
+    m.observe(7, [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0], None, 0.0)
+        .unwrap();
+    assert!(lowered(&mut m, 0.0).is_empty());
+
+    // Environment shift snaps idle node cleanly with zero spring lowering.
+    m.observe_with_cause(
+        7,
+        [120.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0],
+        None,
+        LayoutCause::Environment,
+        0.1,
+    )
+    .unwrap();
+    assert!(lowered(&mut m, 0.1).is_empty());
+    assert_eq!(m.settle_time(), None);
+    assert_eq!(
+        m.engine.value(7, Property::Translate),
+        Some(Value::four(120.0, 0.0, 0.0, 0.0))
+    );
+
+    // Visibility and stillness toggles stay scoped to this Motion instance.
+    assert!(m.is_visible(7));
+    m.set_visible(7, false);
+    assert!(!m.is_visible(7));
+    m.set_visible(7, true);
+    assert!(m.is_visible(7));
+
+    let other = Motion::new();
+    m.set_still(true);
+    assert!(m.is_still());
+    assert!(!other.is_still());
+}

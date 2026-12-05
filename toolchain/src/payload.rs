@@ -1,0 +1,783 @@
+//! Pure-Rust pack-time native binary ABI verification (LLP 1214.002).
+#![forbid(unsafe_code)]
+
+use crate::{Component, Refusal, Result, Target};
+use std::{fs, path::Path};
+
+const PAGE_16K: u64 = 16_384;
+const CPU_TYPE_ARM64: u32 = 0x0100_000C;
+const LC_VERSION_MIN_MACOSX: u32 = 0x24;
+const LC_BUILD_VERSION: u32 = 0x32;
+const PLATFORM_IOS: u32 = 2;
+const MAX_FAT_ARCHES: usize = 64;
+
+const ANDROID_NDK_ALLOWED: &[&str] = &[
+    "libc.so",
+    "libm.so",
+    "libdl.so",
+    "liblog.so",
+    "libandroid.so",
+    "libvulkan.so",
+    "libGLESv2.so",
+    "libGLESv3.so",
+    "libEGL.so",
+    "libOpenSLES.so",
+    "libaaudio.so",
+    "libmediandk.so",
+    "libjnigraphics.so",
+    "libz.so",
+    "libcamera2ndk.so",
+    "libnativewindow.so",
+];
+
+const METADATA_EXTENSIONS: &[&str] = &[
+    "json",
+    "txt",
+    "h",
+    "modulemap",
+    "swift",
+    "kt",
+    "java",
+    "plist",
+    "md",
+    "js",
+    "mjs",
+    "wasm",
+];
+
+fn bad(path: &str, detail: impl std::fmt::Display, fix: &'static str) -> Refusal {
+    Refusal::with_remedy(
+        "toolchain.payload-invalid",
+        format!("{path}: {detail}"),
+        fix,
+    )
+}
+
+fn u16_le(b: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?))
+}
+fn u32_le(b: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
+}
+fn u32_be(b: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?))
+}
+fn u64_le(b: &[u8], at: usize) -> Option<u64> {
+    Some(u64::from_le_bytes(b.get(at..at + 8)?.try_into().ok()?))
+}
+fn u64_be(b: &[u8], at: usize) -> Option<u64> {
+    Some(u64::from_be_bytes(b.get(at..at + 8)?.try_into().ok()?))
+}
+
+fn has_native_magic(b: &[u8]) -> bool {
+    b.starts_with(b"\x7fELF")
+        || b.starts_with(b"!<arch>\n")
+        || b.get(0..4).is_some_and(|m| {
+            matches!(
+                u32::from_be_bytes([m[0], m[1], m[2], m[3]]),
+                0xFEED_FACF | 0xCFFA_EDFE | 0xCAFE_BABE | 0xBEBA_FECA | 0xCAFE_BABF | 0xBFBA_FECA
+            )
+        })
+}
+
+fn is_metadata_path(rel: &str) -> bool {
+    Path::new(rel)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            METADATA_EXTENSIONS
+                .iter()
+                .any(|m| ext.eq_ignore_ascii_case(m))
+        })
+}
+
+fn is_android_so_path(rel: &str) -> bool {
+    let name = Path::new(rel)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    name.ends_with(".so") || name.contains(".so.")
+}
+
+/// Verifies every staged native binary in `directory` for `component` and `target`.
+pub fn verify_directory(
+    component: Component,
+    directory: &Path,
+    target: &str,
+    strict_host: bool,
+) -> Result<()> {
+    Target::parse(target)?;
+    let mut verified_mobile = 0usize;
+    verify_walk(
+        component,
+        directory,
+        directory,
+        target,
+        strict_host,
+        &mut verified_mobile,
+    )?;
+    if matches!(component, Component::AndroidHost | Component::IosHost) && verified_mobile == 0 {
+        return Err(bad(
+            &directory.display().to_string(),
+            "mobile archive contains no verified native binary payload",
+            "stage the compiled native library or static archive before packing",
+        ));
+    }
+    Ok(())
+}
+
+fn verify_walk(
+    component: Component,
+    root: &Path,
+    dir: &Path,
+    target: &str,
+    strict_host: bool,
+    verified_mobile: &mut usize,
+) -> Result<()> {
+    let entries = fs::read_dir(dir).map_err(|e| {
+        bad(
+            &dir.display().to_string(),
+            format!("cannot read payload directory: {e}"),
+            "check directory permissions and retry packing",
+        )
+    })?;
+    let mut paths: Vec<_> = entries
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(|e| {
+            bad(
+                &dir.display().to_string(),
+                format!("cannot list payload directory: {e}"),
+                "check directory permissions and retry packing",
+            )
+        })?
+        .into_iter()
+        .map(|e| e.path())
+        .collect();
+    paths.sort();
+    for path in paths {
+        let meta = fs::symlink_metadata(&path).map_err(|e| {
+            bad(
+                &path.display().to_string(),
+                format!("cannot stat payload entry: {e}"),
+                "remove unreadable entries before packing",
+            )
+        })?;
+        let rel = path
+            .strip_prefix(root)
+            .ok()
+            .and_then(|p| p.to_str())
+            .unwrap_or("<non-utf8>");
+        if meta.file_type().is_symlink() {
+            return Err(bad(
+                rel,
+                "symlink is forbidden in a toolchain payload",
+                "copy the target regular file instead of staging a symlink",
+            ));
+        }
+        if meta.is_dir() {
+            verify_walk(component, root, &path, target, strict_host, verified_mobile)?;
+            continue;
+        }
+        if !meta.is_file() {
+            return Err(bad(
+                rel,
+                "non-regular file is forbidden in a toolchain payload",
+                "stage only regular files before packing",
+            ));
+        }
+        let bytes = fs::read(&path).map_err(|e| {
+            bad(
+                rel,
+                format!("cannot read payload file: {e}"),
+                "check file permissions and retry packing",
+            )
+        })?;
+        match component {
+            Component::AndroidHost => {
+                if is_android_so_path(rel) || bytes.starts_with(b"\x7fELF") {
+                    verify_android_so(&bytes, rel)?;
+                    *verified_mobile += 1;
+                } else if !is_metadata_path(rel) {
+                    return Err(bad(
+                        rel,
+                        "unrecognized non-metadata file in android-host payload",
+                        "stage only verified AArch64 .so libraries and allowed metadata files",
+                    ));
+                }
+            }
+            Component::IosHost => {
+                if !is_metadata_path(rel) {
+                    let is_ar = rel.ends_with(".a");
+                    verify_ios_binary(&bytes, rel, is_ar)?;
+                    *verified_mobile += 1;
+                }
+            }
+            Component::Core | Component::Javascript => {
+                let is_bin = rel.starts_with("bin/");
+                if (strict_host && is_bin) || (is_bin && has_native_magic(&bytes)) {
+                    verify_host_executable(&bytes, target, rel)?;
+                } else if is_android_so_path(rel) {
+                    verify_android_so(&bytes, rel)?;
+                }
+            }
+            Component::Browser
+            | Component::GameEngine
+            | Component::ManagedRust
+            | Component::DebugSymbols => {}
+        }
+    }
+    Ok(())
+}
+
+struct LoadSeg {
+    offset: u64,
+    vaddr: u64,
+    filesz: u64,
+}
+
+fn parse_elf64_segments(
+    bytes: &[u8],
+    path: &str,
+    want_machine: u16,
+    allowed_types: &[u16],
+    min_load_align: Option<u64>,
+) -> Result<(Vec<LoadSeg>, Option<(usize, usize)>)> {
+    let fix = "rebuild the ELF64 binary for the target architecture and linker flags";
+    if bytes.len() < 64 || !bytes.starts_with(b"\x7fELF\x02\x01\x01") {
+        return Err(bad(path, "not an ELF64 little-endian binary", fix));
+    }
+    let e_type = u16_le(bytes, 16).ok_or_else(|| bad(path, "truncated e_type", fix))?;
+    let e_machine = u16_le(bytes, 18).ok_or_else(|| bad(path, "truncated e_machine", fix))?;
+    let e_version = u32_le(bytes, 20).ok_or_else(|| bad(path, "truncated e_version", fix))?;
+    let e_phoff = u64_le(bytes, 32).ok_or_else(|| bad(path, "truncated e_phoff", fix))?;
+    let e_phentsize = u16_le(bytes, 54).ok_or_else(|| bad(path, "truncated e_phentsize", fix))?;
+    let e_phnum = u16_le(bytes, 56).ok_or_else(|| bad(path, "truncated e_phnum", fix))?;
+    if e_version != 1
+        || !allowed_types.contains(&e_type)
+        || e_machine != want_machine
+        || e_phentsize != 56
+        || e_phnum == 0
+        || e_phnum == 0xFFFF
+    {
+        return Err(bad(
+            path,
+            format!(
+                "unexpected ELF64 header (type={e_type}, machine={e_machine}, phnum={e_phnum})"
+            ),
+            fix,
+        ));
+    }
+    let table_len = u64::from(e_phnum) * 56;
+    let table_end = e_phoff
+        .checked_add(table_len)
+        .filter(|&end| end <= bytes.len() as u64)
+        .ok_or_else(|| bad(path, "program header table exceeds file bounds", fix))?;
+    let headers = &bytes[e_phoff as usize..table_end as usize];
+    let mut loads = Vec::new();
+    let mut dynamic = None;
+    for (idx, h) in headers.chunks_exact(56).enumerate() {
+        let p_type = u32_le(h, 0).unwrap();
+        let p_offset = u64_le(h, 8).unwrap();
+        let p_vaddr = u64_le(h, 16).unwrap();
+        let p_filesz = u64_le(h, 32).unwrap();
+        let p_memsz = u64_le(h, 40).unwrap();
+        let p_align = u64_le(h, 48).unwrap();
+        let file_end = p_offset
+            .checked_add(p_filesz)
+            .filter(|&end| end <= bytes.len() as u64)
+            .ok_or_else(|| {
+                bad(
+                    path,
+                    format!("program header #{idx} exceeds file bounds"),
+                    fix,
+                )
+            })?;
+        if p_type == 1 {
+            if p_filesz > p_memsz || p_vaddr.checked_add(p_memsz).is_none() {
+                return Err(bad(
+                    path,
+                    format!("PT_LOAD #{idx} has invalid memory bounds"),
+                    fix,
+                ));
+            }
+            if let Some(min_align) = min_load_align {
+                if p_align < min_align
+                    || !p_align.is_power_of_two()
+                    || p_offset % p_align != p_vaddr % p_align
+                {
+                    return Err(bad(
+                        path,
+                        format!("PT_LOAD #{idx} alignment {p_align} fails 16 KiB requirement"),
+                        "relink with -Wl,-z,max-page-size=16384",
+                    ));
+                }
+            } else if p_align > 1
+                && (!p_align.is_power_of_two() || p_offset % p_align != p_vaddr % p_align)
+            {
+                return Err(bad(
+                    path,
+                    format!("PT_LOAD #{idx} has invalid alignment {p_align}"),
+                    fix,
+                ));
+            }
+            loads.push(LoadSeg {
+                offset: p_offset,
+                vaddr: p_vaddr,
+                filesz: p_filesz,
+            });
+        } else if p_type == 2 {
+            if p_filesz < 16 || p_filesz % 16 != 0 {
+                return Err(bad(path, "PT_DYNAMIC has invalid size", fix));
+            }
+            dynamic = Some((p_offset as usize, file_end as usize));
+        }
+    }
+    if loads.is_empty() {
+        return Err(bad(path, "ELF64 binary has no PT_LOAD segments", fix));
+    }
+    Ok((loads, dynamic))
+}
+
+fn read_elf_dynamic_strings(
+    bytes: &[u8],
+    loads: &[LoadSeg],
+    dyn_range: (usize, usize),
+    path: &str,
+) -> Result<(Vec<String>, Vec<String>, bool)> {
+    let fix = "relink without forbidden DT_RPATH/DT_RUNPATH or non-public libraries";
+    let dyn_slice = &bytes[dyn_range.0..dyn_range.1];
+    let mut strtab_vaddr: Option<u64> = None;
+    let mut strsz: Option<u64> = None;
+    let mut needed_offs = Vec::new();
+    let mut runpath_offs = Vec::new();
+    let mut has_rpath = false;
+    let mut saw_null = false;
+    for entry in dyn_slice.chunks_exact(16) {
+        let tag = i64::from_le_bytes(entry[0..8].try_into().unwrap());
+        let val = u64::from_le_bytes(entry[8..16].try_into().unwrap());
+        match tag {
+            0 => {
+                saw_null = true;
+                break;
+            }
+            1 => needed_offs.push(val),
+            5 => strtab_vaddr = Some(val),
+            10 => strsz = Some(val),
+            15 => has_rpath = true,
+            29 => runpath_offs.push(val),
+            _ => {}
+        }
+    }
+    if !saw_null {
+        return Err(bad(path, "PT_DYNAMIC is not terminated by DT_NULL", fix));
+    }
+    if needed_offs.is_empty() && runpath_offs.is_empty() {
+        return Ok((Vec::new(), Vec::new(), has_rpath));
+    }
+    let vaddr = strtab_vaddr.ok_or_else(|| bad(path, "DT_STRTAB is missing", fix))?;
+    let size = strsz.ok_or_else(|| bad(path, "DT_STRSZ is missing", fix))?;
+    let seg = loads
+        .iter()
+        .find(|s| vaddr >= s.vaddr && s.vaddr.checked_add(s.filesz).is_some_and(|end| vaddr < end))
+        .ok_or_else(|| {
+            bad(
+                path,
+                "DT_STRTAB does not map into any PT_LOAD file range",
+                fix,
+            )
+        })?;
+    let rel = vaddr - seg.vaddr;
+    let file_off = seg
+        .offset
+        .checked_add(rel)
+        .ok_or_else(|| bad(path, "DT_STRTAB file offset overflow", fix))?;
+    let seg_file_end = seg
+        .offset
+        .checked_add(seg.filesz)
+        .ok_or_else(|| bad(path, "PT_LOAD file range overflow", fix))?;
+    let str_end = file_off
+        .checked_add(size)
+        .filter(|&end| end <= seg_file_end && end <= bytes.len() as u64)
+        .ok_or_else(|| bad(path, "DT_STRTAB + DT_STRSZ exceeds PT_LOAD file range", fix))?;
+    let strtab = &bytes[file_off as usize..str_end as usize];
+    let read_cstr = |off: u64| -> Result<String> {
+        let start = usize::try_from(off).map_err(|_| bad(path, "string offset overflow", fix))?;
+        let tail = strtab
+            .get(start..)
+            .ok_or_else(|| bad(path, "dynamic string offset out of bounds", fix))?;
+        let nul = tail
+            .iter()
+            .position(|&b| b == 0)
+            .ok_or_else(|| bad(path, "unterminated dynamic string", fix))?;
+        let text = std::str::from_utf8(&tail[..nul])
+            .map_err(|_| bad(path, "non-UTF-8 dynamic string", fix))?;
+        Ok(text.to_string())
+    };
+    let mut needed = Vec::with_capacity(needed_offs.len());
+    for off in needed_offs {
+        needed.push(read_cstr(off)?);
+    }
+    let mut runpaths = Vec::with_capacity(runpath_offs.len());
+    for off in runpath_offs {
+        runpaths.push(read_cstr(off)?);
+    }
+    Ok((needed, runpaths, has_rpath))
+}
+
+/// Verifies an Android AArch64 shared object (16 KiB PT_LOAD, no RPATH/RUNPATH, public NDK DT_NEEDED).
+pub fn verify_android_so(bytes: &[u8], path: &str) -> Result<()> {
+    let (loads, dynamic) = parse_elf64_segments(bytes, path, 183, &[3], Some(PAGE_16K))?;
+    let dyn_range = dynamic.ok_or_else(|| {
+        bad(
+            path,
+            "Android shared library lacks PT_DYNAMIC segment",
+            "relink the Android shared object with NDK clang",
+        )
+    })?;
+    let (needed, runpaths, has_rpath) = read_elf_dynamic_strings(bytes, &loads, dyn_range, path)?;
+    if has_rpath || !runpaths.is_empty() {
+        return Err(bad(
+            path,
+            "Android shared object carries forbidden DT_RPATH or DT_RUNPATH",
+            "strip RPATH/RUNPATH linker flags when building Android libraries",
+        ));
+    }
+    for lib in &needed {
+        if !ANDROID_NDK_ALLOWED.contains(&lib.as_str()) {
+            return Err(bad(
+                path,
+                format!("Android shared object links disallowed DT_NEEDED '{lib}'"),
+                "link only public Android NDK libraries or statically link the dependency",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn verify_macho_thin(bytes: &[u8], path: &str, require_ios_platform: bool) -> Result<()> {
+    let fix = "rebuild the Mach-O binary for arm64 (iOS device for ios-arm64 packs)";
+    if bytes.len() < 32 {
+        return Err(bad(path, "truncated 64-bit Mach-O header", fix));
+    }
+    let magic_be = u32_be(bytes, 0).unwrap();
+    let le = match magic_be {
+        0xCFFA_EDFE => true,
+        0xFEED_FACF => false,
+        _ => return Err(bad(path, "not a 64-bit Mach-O binary", fix)),
+    };
+    let r32 = |at: usize| {
+        if le {
+            u32_le(bytes, at)
+        } else {
+            u32_be(bytes, at)
+        }
+    };
+    let cputype = r32(4).unwrap();
+    if cputype != CPU_TYPE_ARM64 {
+        return Err(bad(
+            path,
+            format!("Mach-O cputype 0x{cputype:08x} is not ARM64"),
+            fix,
+        ));
+    }
+    let ncmds = r32(16).unwrap() as usize;
+    let sizeofcmds = r32(20).unwrap() as usize;
+    let cmds_end = 32usize
+        .checked_add(sizeofcmds)
+        .filter(|&end| end <= bytes.len())
+        .ok_or_else(|| bad(path, "Mach-O load commands exceed file bounds", fix))?;
+    if !require_ios_platform {
+        return Ok(());
+    }
+    let mut pos = 32usize;
+    for _ in 0..ncmds {
+        if pos + 8 > cmds_end {
+            return Err(bad(path, "truncated Mach-O load command", fix));
+        }
+        let cmd = r32(pos).unwrap();
+        let cmdsize = r32(pos + 4).unwrap() as usize;
+        if cmdsize < 8 || pos.checked_add(cmdsize).is_none_or(|end| end > cmds_end) {
+            return Err(bad(path, "invalid Mach-O load command size", fix));
+        }
+        if cmd == LC_VERSION_MIN_MACOSX {
+            return Err(bad(
+                path,
+                "iOS payload carries LC_VERSION_MIN_MACOSX instead of iOS platform",
+                "compile with the aarch64-apple-ios SDK and target triple",
+            ));
+        }
+        if cmd == LC_BUILD_VERSION {
+            if cmdsize < 12 {
+                return Err(bad(path, "truncated LC_BUILD_VERSION command", fix));
+            }
+            let platform = r32(pos + 8).unwrap();
+            if platform != PLATFORM_IOS {
+                return Err(bad(
+                    path,
+                    format!(
+                        "iOS payload carries LC_BUILD_VERSION platform {platform} (expected iOS=2)"
+                    ),
+                    "compile for iphoneos (aarch64-apple-ios), not macOS or iOS Simulator",
+                ));
+            }
+        }
+        pos += cmdsize;
+    }
+    Ok(())
+}
+
+fn verify_macho_fat(
+    bytes: &[u8],
+    path: &str,
+    require_ios_platform: bool,
+    allow_archive_slice: bool,
+) -> Result<()> {
+    let fix = "rebuild the universal Mach-O binary with a valid ARM64 slice";
+    if bytes.len() < 8 {
+        return Err(bad(path, "truncated fat Mach-O header", fix));
+    }
+    let magic = u32_be(bytes, 0).unwrap();
+    let (is_64, be) = match magic {
+        0xCAFE_BABE => (false, true),
+        0xBEBA_FECA => (false, false),
+        0xCAFE_BABF => (true, true),
+        0xBFBA_FECA => (true, false),
+        _ => return Err(bad(path, "not a universal Mach-O header", fix)),
+    };
+    let nfat = (if be {
+        u32_be(bytes, 4)
+    } else {
+        u32_le(bytes, 4)
+    })
+    .unwrap() as usize;
+    if nfat == 0 || nfat > MAX_FAT_ARCHES {
+        return Err(bad(
+            path,
+            format!("invalid universal Mach-O slice count {nfat}"),
+            fix,
+        ));
+    }
+    let entry_size = if is_64 { 32 } else { 20 };
+    let header_end = 8usize
+        .checked_add(nfat * entry_size)
+        .filter(|&end| end <= bytes.len())
+        .ok_or_else(|| bad(path, "universal Mach-O table exceeds file bounds", fix))?;
+    let mut found_arm64 = false;
+    for i in 0..nfat {
+        let base = 8 + i * entry_size;
+        let cputype = (if be {
+            u32_be(bytes, base)
+        } else {
+            u32_le(bytes, base)
+        })
+        .unwrap();
+        let (off, size) = if is_64 {
+            let o = (if be {
+                u64_be(bytes, base + 8)
+            } else {
+                u64_le(bytes, base + 8)
+            })
+            .unwrap();
+            let s = (if be {
+                u64_be(bytes, base + 16)
+            } else {
+                u64_le(bytes, base + 16)
+            })
+            .unwrap();
+            (o, s)
+        } else {
+            let o = (if be {
+                u32_be(bytes, base + 8)
+            } else {
+                u32_le(bytes, base + 8)
+            })
+            .unwrap();
+            let s = (if be {
+                u32_be(bytes, base + 12)
+            } else {
+                u32_le(bytes, base + 12)
+            })
+            .unwrap();
+            (u64::from(o), u64::from(s))
+        };
+        let end = off
+            .checked_add(size)
+            .filter(|&e| off >= header_end as u64 && e <= bytes.len() as u64)
+            .ok_or_else(|| {
+                bad(
+                    path,
+                    format!("universal Mach-O slice #{i} out of bounds"),
+                    fix,
+                )
+            })?;
+        if cputype == CPU_TYPE_ARM64 {
+            let slice = &bytes[off as usize..end as usize];
+            if allow_archive_slice && slice.starts_with(b"!<arch>\n") {
+                verify_bsd_archive(slice, path, require_ios_platform)?;
+            } else {
+                verify_macho_thin(slice, path, require_ios_platform)?;
+            }
+            found_arm64 = true;
+        }
+    }
+    if !found_arm64 {
+        return Err(bad(path, "universal Mach-O contains no ARM64 slice", fix));
+    }
+    Ok(())
+}
+
+fn verify_bsd_archive(bytes: &[u8], path: &str, require_ios_platform: bool) -> Result<()> {
+    let fix = "rebuild the static archive with ARM64 Mach-O object members";
+    if !bytes.starts_with(b"!<arch>\n") {
+        return Err(bad(path, "not a BSD static archive", fix));
+    }
+    let mut pos = 8usize;
+    let mut members = 0usize;
+    while pos < bytes.len() {
+        if pos + 60 > bytes.len() {
+            return Err(bad(path, "truncated archive member header", fix));
+        }
+        let header = &bytes[pos..pos + 60];
+        if &header[58..60] != b"`\n" {
+            return Err(bad(path, "malformed archive member header terminator", fix));
+        }
+        let raw_name = std::str::from_utf8(&header[0..16])
+            .map_err(|_| bad(path, "non-UTF-8 archive member name", fix))?
+            .trim_end();
+        let size_str = std::str::from_utf8(&header[48..58])
+            .map_err(|_| bad(path, "non-UTF-8 archive member size", fix))?
+            .trim();
+        let member_size: usize = size_str.parse().map_err(|_| {
+            bad(
+                path,
+                format!("invalid archive member size {size_str:?}"),
+                fix,
+            )
+        })?;
+        let data_start = pos + 60;
+        let data_end = data_start
+            .checked_add(member_size)
+            .filter(|&e| e <= bytes.len())
+            .ok_or_else(|| bad(path, "archive member exceeds file bounds", fix))?;
+        let payload = &bytes[data_start..data_end];
+        let (name, body) = if let Some(rest) = raw_name.strip_prefix("#1/") {
+            let name_len: usize = rest
+                .parse()
+                .map_err(|_| bad(path, format!("invalid BSD extended name {raw_name:?}"), fix))?;
+            if name_len > payload.len() {
+                return Err(bad(path, "BSD extended name exceeds member size", fix));
+            }
+            let ext = std::str::from_utf8(&payload[..name_len])
+                .map_err(|_| bad(path, "non-UTF-8 BSD extended member name", fix))?
+                .trim_end_matches(['\0', ' ']);
+            (ext, &payload[name_len..])
+        } else {
+            (raw_name.trim_end_matches(['\0', ' ']), payload)
+        };
+        let is_meta = matches!(
+            name,
+            "__.SYMDEF" | "__.SYMDEF SORTED" | "/" | "/SYM64/" | "//"
+        );
+        if !is_meta {
+            verify_macho_thin(body, path, require_ios_platform)?;
+            members += 1;
+        }
+        pos = data_end;
+        if member_size % 2 == 1 && pos < bytes.len() {
+            if bytes[pos] != b'\n' {
+                return Err(bad(path, "invalid odd-size archive padding byte", fix));
+            }
+            pos += 1;
+        }
+    }
+    if members == 0 {
+        return Err(bad(path, "static archive contains no object members", fix));
+    }
+    Ok(())
+}
+
+/// Verifies an iOS ARM64 Mach-O binary, universal fat binary, or BSD/GNU static archive.
+pub fn verify_ios_binary(bytes: &[u8], path: &str, is_archive: bool) -> Result<()> {
+    if bytes.starts_with(b"!<arch>\n") {
+        return verify_bsd_archive(bytes, path, true);
+    }
+    if let Some(magic) = u32_be(bytes, 0) {
+        if matches!(magic, 0xCAFE_BABE | 0xBEBA_FECA | 0xCAFE_BABF | 0xBFBA_FECA) {
+            return verify_macho_fat(bytes, path, true, is_archive);
+        }
+    }
+    verify_macho_thin(bytes, path, true)
+}
+
+fn is_allowed_linux_runpath_entry(entry: &str) -> bool {
+    entry == "$ORIGIN"
+        || entry.starts_with("$ORIGIN/")
+        || matches!(entry, "/lib" | "/usr/lib" | "/lib64" | "/usr/lib64")
+}
+
+fn verify_linux_elf_host(bytes: &[u8], want_machine: u16, path: &str) -> Result<()> {
+    let (loads, dynamic) = parse_elf64_segments(bytes, path, want_machine, &[2, 3], None)?;
+    if let Some(dyn_range) = dynamic {
+        let (_, runpaths, has_rpath) = read_elf_dynamic_strings(bytes, &loads, dyn_range, path)?;
+        if has_rpath {
+            return Err(bad(
+                path,
+                "Linux executable carries forbidden deprecated DT_RPATH",
+                "relink without -Wl,-rpath or use $ORIGIN-rooted DT_RUNPATH",
+            ));
+        }
+        for rp in &runpaths {
+            for entry in rp.split(':') {
+                if !entry.is_empty() && !is_allowed_linux_runpath_entry(entry) {
+                    return Err(bad(
+                        path,
+                        format!("Linux executable carries host DT_RUNPATH entry '{entry}'"),
+                        "relink so DT_RUNPATH contains only $ORIGIN or standard system paths",
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn verify_windows_pe_x64(bytes: &[u8], path: &str) -> Result<()> {
+    let fix = "rebuild the executable as an x86_64 Windows PE32+ binary";
+    if bytes.len() < 64 || !bytes.starts_with(b"MZ") {
+        return Err(bad(path, "not a Windows PE executable", fix));
+    }
+    let pe_off = u32_le(bytes, 60).ok_or_else(|| bad(path, "truncated DOS header", fix))? as usize;
+    let sig_end = pe_off
+        .checked_add(24)
+        .filter(|&end| end <= bytes.len())
+        .ok_or_else(|| bad(path, "PE header offset exceeds file bounds", fix))?;
+    if &bytes[pe_off..pe_off + 4] != b"PE\0\0" {
+        return Err(bad(path, "missing PE signature", fix));
+    }
+    let machine = u16_le(bytes, pe_off + 4).unwrap();
+    if machine != 0x8664 || sig_end > bytes.len() {
+        return Err(bad(
+            path,
+            format!("Windows PE machine 0x{machine:04x} is not x86_64 (0x8664)"),
+            fix,
+        ));
+    }
+    Ok(())
+}
+
+/// Verifies a host executable (`bin/exact` or `bin/bun`) for `target`.
+pub fn verify_host_executable(bytes: &[u8], target: &str, path: &str) -> Result<()> {
+    match Target::parse(target)? {
+        Target::LinuxX64 => verify_linux_elf_host(bytes, 62, path),
+        Target::LinuxArm64 => verify_linux_elf_host(bytes, 183, path),
+        Target::MacArm64 => {
+            if let Some(magic) = u32_be(bytes, 0) {
+                if matches!(magic, 0xCAFE_BABE | 0xBEBA_FECA | 0xCAFE_BABF | 0xBFBA_FECA) {
+                    return verify_macho_fat(bytes, path, false, false);
+                }
+            }
+            verify_macho_thin(bytes, path, false)
+        }
+        Target::WindowsX64 => verify_windows_pe_x64(bytes, path),
+    }
+}

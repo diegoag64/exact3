@@ -11,8 +11,8 @@
 //! Nodes are the runtime's view ids. Time is seconds on the page's clock.
 
 use exact_motion::{
-    Change, Engine, EngineError, HoldEnd, HoldToken, Property, SpringDescriptor, TransformHold,
-    Transitions, Value, VelocityTracker,
+    Change, Engine, EngineError, HoldEnd, HoldToken, LayoutCause, Property, SpringDescriptor,
+    TransformHold, Transitions, Value, VelocityTracker,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -95,6 +95,19 @@ impl Motion {
         velocity: Option<Value>,
         now: f64,
     ) -> Result<(), EngineError> {
+        self.observe_with_cause(node, values, velocity, LayoutCause::Application, now)
+    }
+
+    /// Like [`Motion::observe`], distinguishing `LayoutCause::Application`
+    /// commits from `LayoutCause::Environment` (viewport/scroll) shifts (`LLP 1214.001` D2).
+    pub fn observe_with_cause(
+        &mut self,
+        node: u64,
+        values: [f64; 7],
+        velocity: Option<Value>,
+        cause: LayoutCause,
+        now: f64,
+    ) -> Result<(), EngineError> {
         self.seek(now)?;
         let enabled = self.enabled_translate.remove(&node);
         let [x, y, px, py, scale, rotate, opacity] = values;
@@ -105,20 +118,44 @@ impl Motion {
             Value::scalar(opacity),
         ];
         for (property, value) in TARGETS.into_iter().zip(targets) {
-            self.engine.observe(Change {
-                node,
-                property,
-                value,
-                velocity: if property == Property::Translate
-                    && (enabled || self.engine.target(node, property) != Some(value))
-                {
-                    velocity
-                } else {
-                    None
+            self.engine.observe_with_cause(
+                Change {
+                    node,
+                    property,
+                    value,
+                    velocity: if property == Property::Translate
+                        && (enabled || self.engine.target(node, property) != Some(value))
+                    {
+                        velocity
+                    } else {
+                        None
+                    },
                 },
-            })?;
+                cause,
+            )?;
         }
         Ok(())
+    }
+
+    /// Marks whether `node` is visible on screen so offscreen infinite animations
+    /// can be culled without phase drift (`LLP 1214.001` D1).
+    pub fn set_visible(&mut self, node: u64, visible: bool) {
+        self.engine.set_visible(node, visible);
+    }
+
+    /// Whether `node` is currently marked visible (defaults to `true`).
+    pub fn is_visible(&self, node: u64) -> bool {
+        self.engine.is_visible(node)
+    }
+
+    /// Sets session-scoped reduced-motion stillness on this engine (`LLP 1214.001` D3).
+    pub fn set_still(&mut self, still: bool) {
+        self.engine.set_still(still);
+    }
+
+    /// Whether session-scoped reduced-motion stillness is active on this engine.
+    pub fn is_still(&self) -> bool {
+        self.engine.is_still()
     }
 
     /// The height owner's numeric border-box height at `now` (the kernel's

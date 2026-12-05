@@ -23,9 +23,10 @@ type TimelineBinding = Option<(NamedTimeline, [f64; 2])>;
 /// The engine's animation entry points.
 pub struct EngineLinks {
     name: &'static str,
-    pub(super) observe: fn(&mut Engine, Change) -> Answer<()>,
+    pub(super) observe: fn(&mut Engine, Change, LayoutCause) -> Answer<()>,
     pub(super) advance: fn(&mut Engine, f64) -> Answer<()>,
     pub(super) next_change: fn(&Engine) -> Option<f64>,
+    pub(super) set_visible: fn(&mut Engine, u64, bool),
     pub(super) set_transitions: fn(&mut Engine, u64, Transitions) -> Answer<()>,
     pub(super) set_layout_transition: fn(&mut Engine, u64, &Transitions) -> Answer<()>,
     pub(super) spring_descriptor: fn(&Engine, u64, Property) -> Option<SpringDescriptor>,
@@ -60,6 +61,7 @@ impl EngineLinks {
         observe: Engine::observe_full,
         advance: Engine::advance_full,
         next_change: Engine::next_change_full,
+        set_visible: Engine::set_visible_full,
         set_transitions: Engine::set_transitions_full,
         set_layout_transition: Engine::set_layout_transition_full,
         spring_descriptor: Engine::spring_descriptor_full,
@@ -95,6 +97,7 @@ impl EngineLinks {
         observe: settle_observe,
         advance: settle_advance,
         next_change: |_| None,
+        set_visible: |_, _, _| {},
         set_transitions: |_, _, _| Ok(()),
         set_layout_transition: |_, _, _| Ok(()),
         spring_descriptor: |_, _, _| None,
@@ -147,6 +150,8 @@ impl Engine {
             animating: Default::default(),
             lowered: Default::default(),
             forced: Default::default(),
+            culled: Default::default(),
+            still: false,
             held: Default::default(),
             layout: Default::default(),
             dark: Default::default(),
@@ -167,7 +172,7 @@ impl Default for Engine {
 
 /// [`Engine::observe`] with nothing declared: the value is presented now, as
 /// an idle property with no transition takes it.
-fn settle_observe(engine: &mut Engine, change: Change) -> Answer<()> {
+fn settle_observe(engine: &mut Engine, change: Change, _cause: LayoutCause) -> Answer<()> {
     validate_value(change.property, change.value)?;
     if let Some(velocity) = change.velocity {
         validate_value(change.property, velocity)?;

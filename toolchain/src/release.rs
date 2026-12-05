@@ -269,7 +269,7 @@ impl CommitRecord {
             || row
                 .parts
                 .keys()
-                .any(|name| !["javascript", "browser"].contains(&name.as_str()))
+                .any(|name| !crate::ALLOWED_PARTS.contains(&name.as_str()))
         {
             return Err(invalid());
         }

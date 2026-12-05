@@ -26,23 +26,43 @@ fn run() -> Result<i32> {
         println!("{TARGET}");
         return Ok(0);
     }
-    if args.first().is_some_and(|s| s == "pack") && args.len() == 7 {
-        let component: Component = serde_json::from_str(&format!("\"{}\"", args[5]))
+    if args.first().is_some_and(|s| s == "verify-payload") && args.len() == 4 {
+        let component: Component = serde_json::from_str(&format!("\"{}\"", args[1]))
+            .map_err(|e| Refusal::new("toolchain.usage", e))?;
+        payload::verify_directory(component, Path::new(&args[3]), &args[2], true)?;
+        return Ok(0);
+    }
+    if args.first().is_some_and(|s| s == "pack") && matches!(args.len(), 7 | 8) {
+        let (verified, base) = if args.len() == 8 && args[1] == "--verify-payload" {
+            (true, 2)
+        } else if args.len() == 8 && args[7] == "--verify-payload" {
+            (true, 1)
+        } else if args.len() == 7 {
+            (false, 1)
+        } else {
+            return Err(Refusal::new(
+                "toolchain.usage",
+                "use pack [--verify-payload] DIRECTORY COMMIT TARGET ORIGIN COMPONENT PARTS_JSON [--verify-payload]",
+            ));
+        };
+        let component: Component = serde_json::from_str(&format!("\"{}\"", args[base + 4]))
             .map_err(|e| Refusal::new("toolchain.usage", e))?;
         let parts = serde_json::from_str(
-            &std::fs::read_to_string(&args[6]).map_err(|e| Refusal::new("toolchain.io", e))?,
+            &std::fs::read_to_string(&args[base + 5])
+                .map_err(|e| Refusal::new("toolchain.io", e))?,
         )
         .map_err(|e| Refusal::new("toolchain.manifest-mismatch", e))?;
-        let packed = pack_component(
-            &Pack {
-                directory: args[1].clone().into(),
-                commit: args[2].clone(),
-                target: args[3].clone(),
-                origin: args[4].clone().into(),
-            },
-            component,
-            parts,
-        )?;
+        let req = Pack {
+            directory: args[base].clone().into(),
+            commit: args[base + 1].clone(),
+            target: args[base + 2].clone(),
+            origin: args[base + 3].clone().into(),
+        };
+        let packed = if verified {
+            pack_component_verified(&req, component, parts)?
+        } else {
+            pack_component(&req, component, parts)?
+        };
         println!("{}", serde_json::to_string(&packed).unwrap());
         return Ok(0);
     }
@@ -61,8 +81,8 @@ fn run() -> Result<i32> {
     let usage = || {
         Refusal::new(
             "toolchain.usage",
-            "use target, trust-root APP ROOT_FILE, APP ORIGIN CACHE [--airgapped-origin] [--verify] -- ARGS, \
-             or pack DIRECTORY COMMIT TARGET ORIGIN COMPONENT PARTS_JSON",
+            "use target, verify-payload COMPONENT TARGET DIRECTORY, trust-root APP ROOT_FILE, APP ORIGIN CACHE [--airgapped-origin] [--verify] -- ARGS, \
+             or pack [--verify-payload] DIRECTORY COMMIT TARGET ORIGIN COMPONENT PARTS_JSON",
         )
     };
     let split = args.iter().position(|arg| arg == "--").ok_or_else(usage)?;

@@ -87,12 +87,18 @@ impl Engine {
         }
         self.start_clocks(frame, all);
         let mut started = Vec::new();
-        let nodes: Vec<u64> = self.animating.iter().copied().collect();
+        let nodes: Vec<u64> = if all {
+            self.animations.keys().copied().collect()
+        } else {
+            self.animating.iter().copied().collect()
+        };
         for node in nodes {
+            let culled = self.culled.contains(&node);
             let starts = self.animations.get(&node).is_some_and(|plays| {
-                plays
-                    .iter()
-                    .any(|p| p.pending.is_some_and(|b| at(b).is_some()))
+                plays.iter().any(|p| {
+                    (all || !(culled && !p.animation.end_time().is_finite()))
+                        && p.pending.is_some_and(|b| at(b).is_some())
+                })
             });
             if !starts {
                 continue;
@@ -103,6 +109,9 @@ impl Engine {
             };
             let mut any = false;
             for play in plays.iter_mut() {
+                if !all && culled && !play.animation.end_time().is_finite() {
+                    continue;
+                }
                 if let Some((begin, t)) = play.pending.and_then(|b| Some((b, at(b)?))) {
                     // A member that joined a waiting clock origin takes its
                     // phase at the frame, from the origin that frame started
@@ -118,6 +127,9 @@ impl Engine {
             }
             if any {
                 for play in self.animations[&node].iter() {
+                    if culled && !play.animation.end_time().is_finite() {
+                        continue;
+                    }
                     for p in play.animation.keyframes.properties() {
                         self.dirty.insert((node, p));
                     }

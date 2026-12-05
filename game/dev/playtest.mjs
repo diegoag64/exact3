@@ -26,10 +26,11 @@ export function buildRequest(rest) {
   }
   if (op === 'observe') return { op: 'observe', ...(a ? { mask: a.split(',').filter(Boolean) } : {}) };
   if (op === 'input') {
-    if (!a) throw new Error('input requires kind (press|release|release_all|tap|axis|pointer|click_owner|message)');
+    if (!a) throw new Error('input requires kind (press|release|release_all|reset_input|tap|axis|pointer|drag|click_owner|message)');
     if (a === 'press' || a === 'release') return { op: 'input', kind: a, action: b, ...(c !== undefined ? { player: Number(c) } : {}) };
     if (a === 'tap') return { op: 'input', kind: 'tap', action: b, hold_ticks: c !== undefined ? Number(c) : 1 };
-    if (a === 'release_all') return { op: 'input', kind: 'release_all', ...(b !== undefined ? { player: Number(b) } : {}) };
+    if (a === 'release_all' || a === 'release-all') return { op: 'input', kind: 'release_all', ...(b !== undefined ? { player: Number(b) } : {}) };
+    if (a === 'reset_input' || a === 'reset-input') return { op: 'input', kind: 'reset_input', ...(b !== undefined ? { player: Number(b) } : {}) };
     if (a === 'axis') return { op: 'input', kind: 'axis', name: b, value: JSON.parse(c ?? '[0,0]') };
     return { op: 'input', kind: a, ...(b ? JSON.parse(b) : {}) };
   }
@@ -42,19 +43,23 @@ export function buildRequest(rest) {
 
 /** Parses CLI arguments into `{ mode, bin, url, token, script, request }`. */
 export function parsePlaytestArgs(argv) {
-  let bin = '', url = '', token = '', script = '';
+  let bin = '', url = '', token = '', script = '', gestureId = '';
   const rest = [];
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--bin') bin = argv[++i] ?? '';
     else if (argv[i] === '--url') url = argv[++i] ?? '';
     else if (argv[i] === '--token') token = argv[++i] ?? '';
     else if (argv[i] === '--script') script = argv[++i] ?? '';
+    else if (argv[i] === '--gesture-id') gestureId = argv[++i] ?? '';
     else rest.push(argv[i]);
   }
   if ((bin && url) || (!bin && !url)) {
-    throw new Error('usage: bun game/dev/playtest.mjs (--bin "<cmd>" | --url <origin> [--token <tok>]) [--script <file|->] <op> [args...]');
+    throw new Error('usage: bun game/dev/playtest.mjs (--bin "<cmd>" | --url <origin> [--token <tok>]) [--script <file|->] [--gesture-id <id>] <op> [args...]');
   }
   const request = script ? null : buildRequest(rest);
+  if (gestureId && request && request.op === 'input') {
+    request.gesture_id = gestureId;
+  }
   return { mode: bin ? 'bin' : 'url', bin, url, token, script, request };
 }
 

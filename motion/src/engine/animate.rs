@@ -181,7 +181,16 @@ impl Engine {
                     }
             });
         if !resumed {
-            for play in old.iter().chain(&plays) {
+            let culled = self.culled.contains(&node);
+            for play in &old {
+                for p in play.animation.keyframes.properties() {
+                    self.dirty.insert((node, p));
+                }
+            }
+            for play in &plays {
+                if culled && !play.animation.end_time().is_finite() {
+                    continue;
+                }
                 for p in play.animation.keyframes.properties() {
                     self.dirty.insert((node, p));
                 }
@@ -205,21 +214,48 @@ impl Engine {
     /// Keep the clock running for `node` while a play of it is live and
     /// sampled, after its plays or their starts change.
     pub(super) fn schedule_animations(&mut self, node: u64) {
-        let (now, lowered, forced) = (
+        let (now, lowered, forced, culled) = (
             self.sample_time(),
             self.lowered,
             self.forced.contains(&node),
+            self.culled.contains(&node),
         );
         let plays = self.animations.get(&node).map_or(&[][..], Vec::as_slice);
         // A pending play keeps the clock until the frame starts it, lowered
-        // or not (LLP 1003.001 D1).
-        if plays
-            .iter()
-            .any(|p| p.pending.is_some() || (p.live(now) && p.sampled(&lowered, forced)))
-        {
+        // or not (LLP 1003.001 D1). Culled infinite plays request zero wakes
+        // (LLP 1214.001 D3).
+        if plays.iter().any(|p| {
+            !(culled && !p.animation.end_time().is_finite())
+                && (p.pending.is_some() || (p.live(now) && p.sampled(&lowered, forced)))
+        }) {
             self.animating.insert(node);
         } else {
             self.animating.remove(&node);
+        }
+    }
+
+    pub(super) fn set_visible_full(&mut self, node: u64, visible: bool) {
+        if visible {
+            if !self.culled.remove(&node) {
+                return;
+            }
+            let now = self.sample_time();
+            let forced = self.forced.contains(&node);
+            let lowered = self.lowered;
+            if let Some(plays) = self.animations.get(&node) {
+                for play in plays {
+                    if play.live(now) || play.pending.is_some() {
+                        for p in play.animation.keyframes.properties() {
+                            if forced || !lowered[p as usize] {
+                                self.dirty.insert((node, p));
+                            }
+                        }
+                    }
+                }
+            }
+            self.schedule_animations(node);
+        } else if self.culled.insert(node) {
+            self.schedule_animations(node);
         }
     }
 
@@ -278,22 +314,18 @@ impl Engine {
         if !changed {
             return;
         }
-        let now = self.sample_time();
+        let culled = self.culled.contains(&node);
         if let Some(plays) = self.animations.get(&node) {
             for play in plays {
+                if culled && !play.animation.end_time().is_finite() {
+                    continue;
+                }
                 for p in play.animation.keyframes.properties() {
                     self.dirty.insert((node, p));
                 }
             }
-            if plays
-                .iter()
-                .any(|p| p.pending.is_some() || (p.live(now) && p.sampled(&self.lowered, sampled)))
-            {
-                self.animating.insert(node);
-            } else {
-                self.animating.remove(&node);
-            }
         }
+        self.schedule_animations(node);
     }
 
     /// One property's animated value over `underlying` now: the last entry
@@ -415,17 +447,21 @@ impl Engine {
         for node in &self.animating {
             let plays = &self.animations[node];
             let forced = self.forced.contains(node);
+            let culled = self.culled.contains(node);
             for play in plays {
+                if culled && !play.animation.end_time().is_finite() {
+                    continue;
+                }
                 for p in play.animation.keyframes.properties() {
                     if forced || !lowered[p as usize] {
                         self.dirty.insert((*node, p));
                     }
                 }
             }
-            if !plays
-                .iter()
-                .any(|p| p.pending.is_some() || (p.live(now) && p.sampled(&lowered, forced)))
-            {
+            if !plays.iter().any(|p| {
+                !(culled && !p.animation.end_time().is_finite())
+                    && (p.pending.is_some() || (p.live(now) && p.sampled(&lowered, forced)))
+            }) {
                 ended.push(*node);
             }
         }

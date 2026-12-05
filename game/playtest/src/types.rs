@@ -10,6 +10,27 @@ pub const MAX_CHECKPOINTS: usize = 32;
 pub const MAX_EVENTS_RETAINED: usize = 512;
 pub const MAX_JSON_LINE_BYTES: usize = 65_536;
 pub const MAX_JSON_DEPTH: usize = 32;
+pub const MAX_GESTURE_ID_BYTES: usize = 128;
+pub const MAX_RETIRED_GESTURES: usize = 64;
+pub const MAX_LOOK_OWNERS_REPORTED: usize = 128;
+
+/// Failure phase reported on JSONL error envelopes (`LLP 1214.000` D3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorPhase {
+    Parse,
+    Validate,
+    Execute,
+}
+
+impl ErrorPhase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Parse => "parse",
+            Self::Validate => "validate",
+            Self::Execute => "execute",
+        }
+    }
+}
 
 /// Structured refusal returned by [`crate::PlaytestSession`] operations.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,6 +48,9 @@ pub enum PlaytestError {
     NoLookProvider,
     OwnerNotVisible(String),
     OwnerOccluded { occluders: Vec<(Owner, u64)> },
+    GestureOwned { player: u8, owner: String },
+    GestureRetired(String),
+    InvalidGestureId(String),
     InvalidJson(String),
     LineTooLarge { bytes: usize, limit: usize },
 }
@@ -47,8 +71,32 @@ impl PlaytestError {
             Self::NoLookProvider => "no_look_provider",
             Self::OwnerNotVisible(_) => "owner_not_visible",
             Self::OwnerOccluded { .. } => "owner_occluded",
+            Self::GestureOwned { .. } => "gesture_owned",
+            Self::GestureRetired(_) => "gesture_retired",
+            Self::InvalidGestureId(_) => "invalid_gesture_id",
             Self::InvalidJson(_) => "invalid_json",
             Self::LineTooLarge { .. } => "line_too_large",
+        }
+    }
+
+    pub fn default_phase(&self) -> ErrorPhase {
+        match self {
+            Self::InvalidJson(_) | Self::LineTooLarge { .. } => ErrorPhase::Parse,
+            Self::InitFailed(_) | Self::InputRefused(_) => ErrorPhase::Execute,
+            Self::BudgetExceeded { .. }
+            | Self::InvalidStopCondition(_)
+            | Self::NonFiniteInput(_)
+            | Self::InvalidScale(_)
+            | Self::InvalidCoordinate(_)
+            | Self::CheckpointLimitReached { .. }
+            | Self::UnknownCheckpoint(_)
+            | Self::PausedWorldCannotExportDrive { .. }
+            | Self::NoLookProvider
+            | Self::OwnerNotVisible(_)
+            | Self::OwnerOccluded { .. }
+            | Self::GestureOwned { .. }
+            | Self::GestureRetired(_)
+            | Self::InvalidGestureId(_) => ErrorPhase::Validate,
         }
     }
 }
@@ -91,6 +139,18 @@ impl fmt::Display for PlaytestError {
                 f,
                 "target owner is occluded by {} covering owner(s); fix: clear or dismiss occluders first",
                 occluders.len()
+            ),
+            Self::GestureOwned { player, owner } => write!(
+                f,
+                "player {player} has an active input gesture '{owner}'; fix: pass matching gesture_id or call reset_input"
+            ),
+            Self::GestureRetired(id) => write!(
+                f,
+                "gesture_id '{id}' is retired; fix: allocate a fresh gesture_id"
+            ),
+            Self::InvalidGestureId(m) => write!(
+                f,
+                "invalid gesture_id ({m}); fix: pass a non-empty string up to {MAX_GESTURE_ID_BYTES} bytes"
             ),
             Self::InvalidJson(m) => write!(f, "invalid JSON request: {m}"),
             Self::LineTooLarge { bytes, limit } => write!(
@@ -262,6 +322,33 @@ impl ObserveMask {
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
     }
+
+    /// Whether observing this mask mutates session state (drains events/audio or updates delta baseline).
+    pub const fn is_destructive(self) -> bool {
+        self.contains(Self::FACTS_DELTA)
+            || self.contains(Self::EVENTS)
+            || self.contains(Self::AUDIO)
+    }
+}
+
+/// Summary returned by [`crate::PlaytestSession::reset_input`] (`LLP 1214.000` D1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResetInputOutcome {
+    pub canceled_pointers: usize,
+    pub released_actions: usize,
+    pub retired_gesture: Option<String>,
+}
+
+/// Grouped per-owner actionability derived from a [`LookSnapshot`] (`LLP 1214.000` D4).
+#[derive(Clone, Debug, PartialEq)]
+pub struct OwnerActionability {
+    pub owner: Owner,
+    pub rect_px: [f32; 4],
+    pub actionable: bool,
+    pub action_point_px: Option<[f32; 2]>,
+    pub occlusion_checked: bool,
+    pub occluded: bool,
+    pub occluded_by: Vec<(Owner, u64)>,
 }
 
 /// Optional filter limiting `LOOKS` output size for LLM context efficiency.
@@ -321,6 +408,8 @@ pub struct Observation {
     pub world_hash: u64,
     pub total_ticks_run: u64,
     pub held_actions: Vec<(u8, String)>,
+    pub active_gestures: Vec<(u8, String)>,
+    pub active_pointers: Vec<(u8, u32)>,
     pub checkpoints: Vec<String>,
     pub facts: Option<Vec<(String, FactValue)>>,
     pub facts_delta: Option<FactsDelta>,

@@ -14,6 +14,29 @@ describe('playtest CLI & live dev-host hook (LLP 1183.027)', () => {
       action: 'jump',
       hold_ticks: 2,
     });
+    expect(buildRequest(['input', 'reset-input', '1'])).toEqual({
+      op: 'input',
+      kind: 'reset_input',
+      player: 1,
+    });
+    expect(buildRequest(['input', 'reset_input'])).toEqual({
+      op: 'input',
+      kind: 'reset_input',
+    });
+    expect(buildRequest(['input', 'drag', '{"from":[10,20],"to":[50,60],"steps":3}'])).toEqual({
+      op: 'input',
+      kind: 'drag',
+      from: [10, 20],
+      to: [50, 60],
+      steps: 3,
+    });
+    expect(parsePlaytestArgs(['--bin', 'game', '--gesture-id', 'g-1', 'input', 'press', 'jump', '0']).request).toEqual({
+      op: 'input',
+      kind: 'press',
+      action: 'jump',
+      player: 0,
+      gesture_id: 'g-1',
+    });
     expect(parsePlaytestArgs(['--url', 'http://127.0.0.1:8000', '--token', 't', 'observe', 'state,facts'])).toMatchObject({
       mode: 'url',
       token: 't',

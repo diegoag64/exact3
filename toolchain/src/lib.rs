@@ -7,6 +7,9 @@ mod fetch;
 pub mod http;
 pub mod local;
 mod parts;
+pub mod payload;
+#[cfg(test)]
+mod payload_tests;
 pub mod release;
 pub mod trust_bridge;
 pub mod trust_publish;
@@ -104,12 +107,33 @@ pub fn pack_component(
     component: Component,
     parts: BTreeMap<String, Part>,
 ) -> Result<Packed> {
+    let strict_host = matches!(component, Component::AndroidHost | Component::IosHost);
+    pack_component_inner(p, component, parts, strict_host)
+}
+
+/// Like [`pack_component`], enforcing strict binary ABI verification on host executables
+/// (`core` and `javascript`) as well as mobile payloads (`LLP 1214.002` D3).
+pub fn pack_component_verified(
+    p: &Pack,
+    component: Component,
+    parts: BTreeMap<String, Part>,
+) -> Result<Packed> {
+    pack_component_inner(p, component, parts, true)
+}
+
+fn pack_component_inner(
+    p: &Pack,
+    component: Component,
+    parts: BTreeMap<String, Part>,
+    strict_host: bool,
+) -> Result<Packed> {
     Target::parse(&p.target)?;
     if !hex(&p.commit, 40) {
         return Err(refuse("toolchain.manifest-mismatch", "use a full commit"));
     }
     let mut files = Files::new();
     walk(&p.directory, &p.directory, &mut files)?;
+    payload::verify_directory(component, &p.directory, &p.target, strict_host)?;
     if files.keys().any(|name| name.starts_with("bin/exact-")) {
         return Err(refuse(
             "toolchain.extra-executable",
@@ -255,6 +279,15 @@ fn required_file(component: Component) -> &'static str {
         Component::DebugSymbols => "symbols/manifest.json",
     }
 }
+pub(crate) const ALLOWED_PARTS: &[&str] = &[
+    "javascript",
+    "browser",
+    "ios-host",
+    "android-host",
+    "game-engine",
+    "managed-rust",
+    "debug-symbols",
+];
 fn validate_manifest(m: &Manifest, target: &str) -> Result<()> {
     Target::parse(&m.target)?;
     if m.target != target {
@@ -274,7 +307,7 @@ fn validate_manifest(m: &Manifest, target: &str) -> Result<()> {
         || m.files.keys().any(|p| p.starts_with("bin/exact-"))
         || (m.component != Component::Core && !m.parts.is_empty())
         || m.parts.iter().any(|(name, part)| {
-            !["javascript", "browser"].contains(&name.as_str())
+            !ALLOWED_PARTS.contains(&name.as_str())
                 || !hex(&part.sha256, 64)
                 || part.archive_bytes == 0
                 || part.archive_bytes > LIMIT
