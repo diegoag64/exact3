@@ -7,6 +7,7 @@ description = "Opt-in Android standalone Vulkan game host adapter over exact-gam
 publish = false
 
 [dependencies]
+exact-android-shell = { path = "../../android/shell" }
 exact-game-core.workspace = true
 exact-game-data.workspace = true
 exact-game-host.workspace = true
@@ -16,3 +17,7 @@ exact-gpu-device.workspace = true
 
 [target.'cfg(any(target_os = "android", target_os = "linux"))'.dev-dependencies]
 exact-gpu-vulkan = { path = "../../gpu/vulkan", features = ["frame-pacing"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
+jni = { version = "0.22.4", features = ["invocation"] }
+libc = "0.2"

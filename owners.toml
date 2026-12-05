@@ -16,6 +16,10 @@ path = "android/session"
 owner = "android"
 
 [[owner]]
+path = "android/shell"
+owner = "android"
+
+[[owner]]
 path = "android/tool"
 owner = "android"
 

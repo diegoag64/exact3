@@ -7,8 +7,8 @@ import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 
-/** The inputs of a build, from an engine checkout's root: the line's commit fixes each. */
-export const INPUTS = ['game', 'gpu', 'rust-toolchain.toml', 'package.json', 'bun.lock'];
+/** The inputs of a build, from an engine checkout's root (including android/shell and root Cargo.toml). */
+export const INPUTS = ['game', 'gpu', 'android/shell', 'Cargo.toml', 'rust-toolchain.toml', 'package.json', 'bun.lock'];
 
 /** What the engine's own builds and a desktop write under those inputs, which no commit holds
  * and no build of a game reads: a directory or a file of one of these names wherever it is,

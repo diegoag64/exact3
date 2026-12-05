@@ -1,6 +1,6 @@
 // Law 2 of LLP 1183.009 §5: the engine line holds. With the checkout at another commit; with
-// a file changed under its `game/` or `gpu/`, or in the root toolchain file or a JavaScript
-// manifest; with a profile or a package field in the game's manifest that is not the engine's;
+// a file changed under its `game/`, `gpu/` or `android/shell/`, or in the root manifest, the root
+// toolchain file or a JavaScript manifest; with a profile or a package field in the game's manifest that is not the engine's;
 // or with the game's lock resolving a crate the engine's lock names to another version: every
 // command of a game's directory refuses and names the fix, the crate among it, and runs
 // nothing. Each case is a game made on a scratch engine with a Git of its own, read by Git as
@@ -68,11 +68,20 @@ const BROKEN = {
   },
   'a file changed under game/': ({ engine }) => {
     appendFileSync(join(engine, 'game/starter/2d/src/lib.rs'), '// changed\n');
-    return /^1 of the engine's build inputs differ from its commit \(game\/starter\/2d\/src\/lib\.rs\); fix: put them back with git -C engine restore --source HEAD --staged --worktree -- game gpu rust-toolchain\.toml package\.json bun\.lock \(an untracked file is removed by hand\), or commit them there and run \.\/game engine <that commit>$/;
+    return /^1 of the engine's build inputs differ from its commit \(game\/starter\/2d\/src\/lib\.rs\); fix: put them back with git -C engine restore --source HEAD --staged --worktree -- game gpu android\/shell Cargo\.toml rust-toolchain\.toml package\.json bun\.lock \(an untracked file is removed by hand\), or commit them there and run \.\/game engine <that commit>$/;
   },
   'a file added under gpu/, which no commit holds': ({ engine }) => {
     writeFileSync(join(engine, 'gpu/added.txt'), 'new\n');
     return /^1 of the engine's build inputs differ from its commit \(gpu\/added\.txt\); fix: put them back/;
+  },
+  'a file added under android/shell/, the Android host\'s path dependency': ({ engine }) => {
+    mkdirSync(join(engine, 'android/shell/src'), { recursive: true });
+    writeFileSync(join(engine, 'android/shell/src/lib.rs'), '// added\n');
+    return /^1 of the engine's build inputs differ from its commit \(android\/shell\/src\/lib\.rs\); fix: put them back/;
+  },
+  'the root manifest, whose package fields the shell takes, added': ({ engine }) => {
+    writeFileSync(join(engine, 'Cargo.toml'), '[workspace.package]\nedition = "2021"\n');
+    return /^1 of the engine's build inputs differ from its commit \(Cargo\.toml\); fix: put them back/;
   },
   'a build script added under game/ and hidden by an ignore rule of this checkout alone': ({ engine }) => {
     writeFileSync(join(engine, 'game/starter/2d/build.rs'), 'fn main() {}\n');
@@ -181,7 +190,7 @@ describe('law 2: the engine line holds', () => {
       await main(['--dir', game, command], { commands });
       assert.deepEqual(ran, [command]);
     }
-    assert.deepEqual(INPUTS, ['game', 'gpu', 'rust-toolchain.toml', 'package.json', 'bun.lock']);
+    assert.deepEqual(INPUTS, ['game', 'gpu', 'android/shell', 'Cargo.toml', 'rust-toolchain.toml', 'package.json', 'bun.lock']);
     assert.deepEqual(NAMES.filter(name => name !== 'ship').sort(), Object.keys(BODIES).sort(), 'ship is the one body the entry adds');
   });
 

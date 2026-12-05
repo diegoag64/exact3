@@ -684,6 +684,7 @@ check = "cargo test -p exact-android-session"
 seeded = "cargo test -p exact-android-session seeded_"
 interface = "android/session/src/lib.rs"
 ceiling = 900
+grow = [[38, "Count production Java sources in android/session under the piece-table Java extension rule."]]
 
 [[piece]]
 path = "android/tool"
@@ -723,3 +724,13 @@ check = "cargo test -p exact-auth-test-idp -p exact-auth-oauth"
 seeded = "cargo test -p exact-auth-oauth seeded_"
 interface = "auth/oauth/src/lib.rs"
 ceiling = 0 # Each crate owns its source.
+
+[[piece]]
+path = "android/shell"
+# W1 landing-order exception (LLP 1183.014 N6, LLP 1177.010 §3). The queue
+# lands the edge, its N4–N6 checks and their seeds in one squashed commit.
+# The checks were observed failing on their seeds before passing.
+check = "cargo test -p exact-android-shell"
+seeded = "cargo test -p exact-android-shell seeded_"
+interface = "android/shell/src/lib.rs"
+ceiling = 3496

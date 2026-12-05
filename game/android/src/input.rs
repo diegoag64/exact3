@@ -3,8 +3,11 @@
 //! multi-hold capacity reservation, and derived focus tracking (LLP 1183.014 N6).
 
 use crate::keys::android_keycode_to_physical;
+use exact_android_shell::{Input as ShellInput, Phase};
 use exact_game_core::PointerPhase;
-use exact_game_host::{HostTime, MAX_INPUTS};
+use exact_game_host::{HostTime, WallTime, MAX_INPUTS};
+use exact_game_mount::Posted;
+use std::collections::HashMap;
 
 /// Raw Android motion action kinds matching `AMOTION_EVENT_ACTION_*`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +33,8 @@ pub struct AndroidMotionSample {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AndroidTouchBatch {
     pub action: AndroidMotionAction,
+    /// Event time independent of the pointer samples.
+    pub timestamp_ns: u64,
     pub history: Vec<AndroidMotionSample>,
     pub current: Vec<AndroidMotionSample>,
 }
@@ -56,8 +61,58 @@ pub enum AndroidEvent {
     },
     Focus {
         at: HostTime,
+        wall: WallTime,
         focused: bool,
     },
+}
+
+impl From<AndroidEvent> for Posted<AndroidEvent> {
+    fn from(event: AndroidEvent) -> Self {
+        match event {
+            AndroidEvent::Focus { at, wall, focused } => Self::Focus { at, wall, focused },
+            AndroidEvent::Pointer { at, .. } | AndroidEvent::Key { at, .. } => {
+                Self::Device { at, event }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ActivePointer {
+    id: i32,
+    points: [f32; 2],
+}
+
+/// A key's holder: the shell's device and scan code. A raw key event has one.
+type KeyContact = (i32, i32);
+const RAW_KEY: KeyContact = (i32::MIN, 0);
+type TailMove = fn(&[AndroidEvent], &mut usize) -> bool;
+type KeyLookup = for<'a> fn(
+    &'a mut HashMap<i32, Vec<KeyContact>>,
+    i32,
+    &mut usize,
+) -> Option<&'a mut Vec<KeyContact>>;
+
+fn tail_is_move(pending: &[AndroidEvent], visits: &mut usize) -> bool {
+    pending.last().is_some_and(|last| {
+        *visits += 1;
+        matches!(
+            last,
+            AndroidEvent::Pointer {
+                phase: PointerPhase::Move,
+                ..
+            }
+        )
+    })
+}
+
+fn lookup_key<'a>(
+    held_keys: &'a mut HashMap<i32, Vec<KeyContact>>,
+    keycode: i32,
+    visits: &mut usize,
+) -> Option<&'a mut Vec<KeyContact>> {
+    *visits += 1;
+    held_keys.get_mut(&keycode)
 }
 
 /// Pre-admission Android input adapter enforcing:
@@ -65,22 +120,35 @@ pub enum AndroidEvent {
 /// - oldest-first historical move emission
 /// - pre-admission move coalescing (never crossing Down/Up/Cancel/Key/Focus boundaries)
 /// - multi-hold capacity reservation (`pending.len() + active_holds + 2 <= MAX_INPUTS`)
-/// - derived focus `resumed && window_focused` reconciled against `game/mount::Handle`'s initial state
+/// - derived focus `resumed && window_focused`: both start unobserved, and a
+///   focus record is sent only when the derived focus changes and differs from
+///   the world's, which begins focused like `game/mount::Handle`
+/// - one world key per key code: its down when the first contact (keyboard)
+///   presses it, its up when the last contact holding it releases
+/// - the shared crossing's focus bound: new downs only under the focus the world
+///   was given, a loss always placed (at most `MAX_INPUTS + 1` records), and a
+///   gain without room waiting with both stamps until the next drain. A loss
+///   while that gain waits withdraws it, since the world never saw focus return.
 #[derive(Clone, Debug)]
 pub struct AndroidInputAdapter {
     density: f32,
-    active_pointer_id: Option<i32>,
-    held_keys: Vec<i32>,
+    active_pointer: Option<ActivePointer>,
+    held_keys: HashMap<i32, Vec<KeyContact>>,
     resumed: bool,
     window_focused: bool,
-    derived_focused: bool,
+    focused: bool,
+    waiting_gain: Option<(HostTime, WallTime)>,
     pending: Vec<AndroidEvent>,
     pub dropped_downs: u64,
+    /// Retained records (pending events, key contacts) read per input.
+    #[cfg(test)]
+    visits: usize,
 }
 
 impl AndroidInputAdapter {
-    /// Creates an adapter synchronized with `game/mount::Handle`'s initial `focused = true`
-    /// state (reconciling startup `onResume`/`onWindowFocusChanged` order cleanly).
+    /// Creates an adapter whose world begins focused, as `game/mount::Handle`
+    /// does, and admits no down until `onResume` and `onWindowFocusChanged(true)`
+    /// have both arrived, in either order.
     pub fn new(density: f32) -> Self {
         Self {
             density: if density.is_finite() && density > 0.0 {
@@ -88,14 +156,29 @@ impl AndroidInputAdapter {
             } else {
                 1.0
             },
-            active_pointer_id: None,
-            held_keys: Vec::new(),
-            resumed: true,
-            window_focused: true,
-            derived_focused: true,
+            active_pointer: None,
+            held_keys: HashMap::new(),
+            resumed: false,
+            window_focused: false,
+            focused: true,
+            waiting_gain: None,
             pending: Vec::new(),
             dropped_downs: 0,
+            #[cfg(test)]
+            visits: 0,
         }
+    }
+
+    fn visited(&mut self, _records: usize) {
+        #[cfg(test)]
+        {
+            self.visits += _records;
+        }
+    }
+
+    /// New downs need the focus the world was given and the platform's.
+    fn admits_downs(&self) -> bool {
+        self.focused && self.derived_focused()
     }
 
     pub fn set_density(&mut self, density: f32) {
@@ -105,19 +188,24 @@ impl AndroidInputAdapter {
     }
 
     pub fn active_pointer_id(&self) -> Option<i32> {
-        self.active_pointer_id
+        self.active_pointer.map(|pointer| pointer.id)
     }
 
     pub fn active_holds(&self) -> usize {
-        usize::from(self.active_pointer_id.is_some()) + self.held_keys.len()
+        usize::from(self.active_pointer.is_some()) + self.held_keys.len()
     }
 
     pub fn derived_focused(&self) -> bool {
-        self.derived_focused
+        self.resumed && self.window_focused
     }
 
+    /// Takes the admitted events. A waiting gain becomes the first of the next.
     pub fn drain(&mut self) -> Vec<AndroidEvent> {
-        std::mem::take(&mut self.pending)
+        let drained = std::mem::take(&mut self.pending);
+        if let Some((at, wall)) = self.waiting_gain.take() {
+            self.admit_focus(true, at, wall);
+        }
+        drained
     }
 
     fn has_room_for_new_hold(&self) -> bool {
@@ -125,24 +213,87 @@ impl AndroidInputAdapter {
         self.pending.len() + self.active_holds() + 2 <= MAX_INPUTS
     }
 
-    fn push_pointer(&mut self, phase: PointerPhase, sample: AndroidMotionSample) {
+    /// Applies one input the shell's crossing admitted (`FrameHandle::drain`).
+    /// A down that did not begin its gesture is a further finger, ignored like
+    /// `ACTION_POINTER_DOWN`, so the world keeps one pointer (LLP 1183.014 N6).
+    pub fn on_shell_input(&mut self, input: ShellInput) {
+        self.on_shell_input_with(input, tail_is_move, lookup_key);
+    }
+
+    fn on_shell_input_with(&mut self, input: ShellInput, tail_move: TailMove, lookup: KeyLookup) {
+        let (action, timestamp_ns, current) = match input {
+            ShellInput::Pointer(sample) => {
+                self.set_density(sample.density);
+                let action = match sample.phase {
+                    Phase::Down if sample.primary => AndroidMotionAction::Down,
+                    Phase::Down => AndroidMotionAction::PointerDown { action_index: 0 },
+                    Phase::Move => AndroidMotionAction::Move,
+                    Phase::Up => AndroidMotionAction::PointerUp { action_index: 0 },
+                    Phase::Cancel if self.active_pointer_id() != Some(sample.id) => return,
+                    Phase::Cancel => AndroidMotionAction::Cancel,
+                };
+                let current = vec![AndroidMotionSample {
+                    pointer_id: sample.id,
+                    x_px: sample.x_px,
+                    y_px: sample.y_px,
+                    timestamp_ns: sample.at_ns,
+                }];
+                (action, sample.at_ns, current)
+            }
+            ShellInput::Cancel { at_ns } => (AndroidMotionAction::Cancel, at_ns, vec![]),
+            ShellInput::Key(key) => {
+                let action = if key.phase == Phase::Down {
+                    AndroidKeyAction::Down
+                } else {
+                    AndroidKeyAction::Up
+                };
+                return self.on_key_with(
+                    key.code,
+                    (key.device, key.scan_code),
+                    action,
+                    key.at_ns,
+                    lookup,
+                );
+            }
+            ShellInput::Focus {
+                focused,
+                at_ns,
+                wall_ns,
+            } => {
+                (self.resumed, self.window_focused) = (focused, focused);
+                return self.admit_focus(focused, HostTime(at_ns), WallTime(wall_ns));
+            }
+        };
+        let batch = AndroidTouchBatch {
+            action,
+            timestamp_ns,
+            history: vec![],
+            current,
+        };
+        self.on_touch_batch_with(&batch, tail_move);
+    }
+
+    fn push_pointer(&mut self, phase: PointerPhase, sample: AndroidMotionSample, tail: TailMove) {
         let points = [sample.x_px / self.density, sample.y_px / self.density];
         let at = HostTime(sample.timestamp_ns);
         if phase == PointerPhase::Move {
-            // Pre-admission move coalescing ONLY when the tail is also a Move (never across boundaries).
-            if let Some(AndroidEvent::Pointer {
-                phase: PointerPhase::Move,
-                at: tail_at,
-                points: tail_pts,
-            }) = self.pending.last_mut()
+            let mut visits = 0;
+            let replaces_tail = tail(&self.pending, &mut visits);
+            self.visited(visits);
+            if !points.into_iter().all(f32::is_finite)
+                || (!replaces_tail && self.pending.len() + self.active_holds() >= MAX_INPUTS)
             {
-                *tail_at = at;
-                *tail_pts = points;
                 return;
             }
-            if self.pending.len() + self.active_holds() >= MAX_INPUTS {
-                return;
+            if replaces_tail {
+                self.pending.pop();
             }
+        }
+        if matches!(phase, PointerPhase::Down | PointerPhase::Move) {
+            self.active_pointer = Some(ActivePointer {
+                id: sample.pointer_id,
+                points,
+            });
         }
         self.pending
             .push(AndroidEvent::Pointer { at, phase, points });
@@ -150,137 +301,190 @@ impl AndroidInputAdapter {
 
     /// Processes one `AMotionEvent` batch strictly following `LLP 1183.014` N6.
     pub fn on_touch_batch(&mut self, batch: &AndroidTouchBatch) {
+        self.on_touch_batch_with(batch, tail_is_move);
+    }
+
+    fn on_touch_batch_with(&mut self, batch: &AndroidTouchBatch, tail: TailMove) {
         match batch.action {
             AndroidMotionAction::Down => {
-                if self.active_pointer_id.is_some() {
-                    return;
+                if let Some(previous) = self.active_pointer.take() {
+                    self.pending.push(AndroidEvent::Pointer {
+                        at: HostTime(batch.timestamp_ns),
+                        phase: PointerPhase::Cancel,
+                        points: previous.points,
+                    });
                 }
                 let Some(&sample) = batch.current.first() else {
                     return;
                 };
+                if !(0..32).contains(&sample.pointer_id)
+                    || !self.admits_downs()
+                    || ![sample.x_px / self.density, sample.y_px / self.density]
+                        .into_iter()
+                        .all(f32::is_finite)
+                {
+                    return;
+                }
                 if !self.has_room_for_new_hold() {
                     self.dropped_downs += 1;
                     return;
                 }
-                self.active_pointer_id = Some(sample.pointer_id);
-                self.push_pointer(PointerPhase::Down, sample);
+                self.push_pointer(PointerPhase::Down, sample, tail);
             }
-            AndroidMotionAction::PointerDown { .. } => {
-                // Secondary finger ignored, never merged into the primary pointer.
-            }
+            AndroidMotionAction::PointerDown { .. } => {}
             AndroidMotionAction::Move => {
-                let Some(active_id) = self.active_pointer_id else {
+                let Some(active_id) = self.active_pointer_id() else {
                     return;
                 };
                 for &sample in &batch.history {
                     if sample.pointer_id == active_id {
-                        self.push_pointer(PointerPhase::Move, sample);
+                        self.push_pointer(PointerPhase::Move, sample, tail);
                     }
                 }
                 if let Some(&sample) = batch.current.iter().find(|s| s.pointer_id == active_id) {
-                    self.push_pointer(PointerPhase::Move, sample);
+                    self.push_pointer(PointerPhase::Move, sample, tail);
                 }
             }
             AndroidMotionAction::PointerUp { action_index } => {
-                let Some(active_id) = self.active_pointer_id else {
-                    return;
-                };
-                if let Some(&sample) = batch.current.get(action_index) {
-                    if sample.pointer_id == active_id {
-                        self.active_pointer_id = None;
-                        self.push_pointer(PointerPhase::Up, sample);
-                    }
+                let changed = batch.current.get(action_index).map(|s| s.pointer_id);
+                if changed.is_some() && changed == self.active_pointer_id() {
+                    self.release(PointerPhase::Up, batch);
                 }
             }
-            AndroidMotionAction::Up => {
-                let Some(active_id) = self.active_pointer_id.take() else {
-                    return;
-                };
-                if let Some(&sample) = batch
-                    .current
-                    .iter()
-                    .find(|s| s.pointer_id == active_id)
-                    .or_else(|| batch.current.first())
-                {
-                    self.push_pointer(PointerPhase::Up, sample);
-                }
-            }
-            AndroidMotionAction::Cancel => {
-                let Some(active_id) = self.active_pointer_id.take() else {
-                    return;
-                };
-                if let Some(&sample) = batch
-                    .current
-                    .iter()
-                    .find(|s| s.pointer_id == active_id)
-                    .or_else(|| batch.current.first())
-                {
-                    self.push_pointer(PointerPhase::Cancel, sample);
-                }
-            }
+            AndroidMotionAction::Up => self.release(PointerPhase::Up, batch),
+            AndroidMotionAction::Cancel => self.release(PointerPhase::Cancel, batch),
         }
+    }
+
+    /// Releases the active pointer at its sample in `batch`, or at its last
+    /// admitted points at the batch's time when the batch lacks it.
+    fn release(&mut self, phase: PointerPhase, batch: &AndroidTouchBatch) {
+        let Some(active) = self.active_pointer.take() else {
+            return;
+        };
+        let sample = batch.current.iter().find(|s| s.pointer_id == active.id);
+        let points = sample.map_or(active.points, |s| {
+            [s.x_px / self.density, s.y_px / self.density]
+        });
+        self.pending.push(AndroidEvent::Pointer {
+            at: HostTime(sample.map_or(batch.timestamp_ns, |s| s.timestamp_ns)),
+            phase,
+            points: if points.into_iter().all(f32::is_finite) {
+                points
+            } else {
+                active.points
+            },
+        });
     }
 
     /// Processes one hardware `AKeyEvent` with multi-hold reservation.
     pub fn on_key_event(&mut self, keycode: i32, action: AndroidKeyAction, timestamp_ns: u64) {
+        self.on_key_with(keycode, RAW_KEY, action, timestamp_ns, lookup_key);
+    }
+
+    fn on_key_with(
+        &mut self,
+        keycode: i32,
+        contact: KeyContact,
+        action: AndroidKeyAction,
+        timestamp_ns: u64,
+        lookup: KeyLookup,
+    ) {
         let Some(code) = android_keycode_to_physical(keycode) else {
             return;
         };
-        let at = HostTime(timestamp_ns);
-        match action {
+        let admits = self.admits_downs();
+        let mut visits = 0;
+        let down = match action {
             AndroidKeyAction::Down => {
-                if self.held_keys.contains(&keycode) {
+                if let Some(held) = lookup(&mut self.held_keys, keycode, &mut visits) {
+                    let holds = held.iter().any(|&entry| {
+                        visits += 1;
+                        entry == contact
+                    });
+                    if !holds && admits {
+                        held.push(contact);
+                    }
+                    return self.visited(visits);
+                }
+                self.visited(visits);
+                if !admits {
                     return;
                 }
                 if !self.has_room_for_new_hold() {
                     self.dropped_downs += 1;
                     return;
                 }
-                self.held_keys.push(keycode);
-                self.pending.push(AndroidEvent::Key {
-                    at,
-                    code,
-                    down: true,
-                });
+                self.held_keys.insert(keycode, vec![contact]);
+                true
             }
             AndroidKeyAction::Up => {
-                if let Some(pos) = self.held_keys.iter().position(|&k| k == keycode) {
-                    self.held_keys.remove(pos);
-                    self.pending.push(AndroidEvent::Key {
-                        at,
-                        code,
-                        down: false,
-                    });
+                let Some(held) = lookup(&mut self.held_keys, keycode, &mut visits) else {
+                    return self.visited(visits);
+                };
+                let mut holds = false;
+                held.retain(|&entry| {
+                    visits += 1;
+                    let keep = entry != contact;
+                    holds |= !keep;
+                    keep
+                });
+                let empty = held.is_empty();
+                self.visited(visits);
+                if !holds || !empty {
+                    return;
                 }
+                self.held_keys.remove(&keycode);
+                false
             }
-        }
+        };
+        self.pending.push(AndroidEvent::Key {
+            at: HostTime(timestamp_ns),
+            code,
+            down,
+        });
     }
 
-    /// Updates `resumed` or `window_focused` and emits one stamped `Focus`
+    /// Updates `resumed` or `window_focused` and admits one stamped `Focus`
     /// transition whenever `resumed && window_focused` changes. Focus loss uses
-    /// the reserved slot (never dropped) and clears active hold tracking.
-    pub fn set_resumed(&mut self, resumed: bool, timestamp_ns: u64) {
+    /// the reserved slot (never dropped) and clears active hold tracking; a
+    /// gain without room waits for the next drain.
+    pub fn set_resumed(&mut self, resumed: bool, at: HostTime, wall: WallTime) {
+        let before = self.derived_focused();
         self.resumed = resumed;
-        self.sync_focus(timestamp_ns);
+        self.observed_focus(before, at, wall);
     }
 
-    pub fn set_window_focused(&mut self, focused: bool, timestamp_ns: u64) {
+    pub fn set_window_focused(&mut self, focused: bool, at: HostTime, wall: WallTime) {
+        let before = self.derived_focused();
         self.window_focused = focused;
-        self.sync_focus(timestamp_ns);
+        self.observed_focus(before, at, wall);
     }
 
-    fn sync_focus(&mut self, timestamp_ns: u64) {
-        let next = self.resumed && self.window_focused;
-        if next != self.derived_focused {
-            self.derived_focused = next;
-            if !next {
-                self.active_pointer_id = None;
-                self.held_keys.clear();
-            }
-            self.pending.push(AndroidEvent::Focus {
-                at: HostTime(timestamp_ns),
-                focused: next,
-            });
+    fn observed_focus(&mut self, before: bool, at: HostTime, wall: WallTime) {
+        let focused = self.derived_focused();
+        if focused != before {
+            self.admit_focus(focused, at, wall);
         }
+    }
+
+    fn admit_focus(&mut self, focused: bool, at: HostTime, wall: WallTime) {
+        if (!focused && self.waiting_gain.take().is_some()) || focused == self.focused {
+            return;
+        }
+        if focused && (self.waiting_gain.is_some() || self.pending.len() >= MAX_INPUTS) {
+            self.waiting_gain.get_or_insert((at, wall));
+            return;
+        }
+        self.focused = focused;
+        if !focused {
+            self.active_pointer = None;
+            self.held_keys.clear();
+        }
+        self.pending.push(AndroidEvent::Focus { at, wall, focused });
     }
 }
+
+#[cfg(test)]
+#[path = "input_tests.rs"]
+mod tests;

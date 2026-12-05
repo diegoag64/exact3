@@ -6,7 +6,7 @@ pub fn is_counted(file: &str) -> bool {
     let extension = Path::new(name).extension().and_then(|ext| ext.to_str());
     matches!(
         extension,
-        Some("rs" | "swift" | "c" | "h" | "js" | "mjs" | "ts")
+        Some("rs" | "swift" | "c" | "h" | "js" | "mjs" | "ts" | "java")
     ) && !parent.split('/').any(|part| part == "tests")
         && name != "tests.rs"
         && !name.ends_with("_tests.rs")
@@ -135,4 +135,20 @@ fn char_literal(body: &[u8]) -> Option<usize> {
         [byte, ..] => byte.leading_ones().max(1) as usize,
     };
     (body.get(width) == Some(&b'\'')).then_some(width + 2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn production_java_counts_and_java_fixtures_do_not() {
+        assert!(is_counted("shell/java/Activity.java"));
+        assert_eq!(
+            source_lines("shell/java/Activity.java", "class Activity {\n}\n"),
+            2
+        );
+        assert!(!is_counted("shell/tests/jvm/Activity.java"));
+        assert!(!is_counted("shell/java/tests/Activity.java"));
+    }
 }

@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "android/session",
+    "android/shell",
     "android/tool",
     "apple",
     "apple/images",

@@ -6,7 +6,6 @@
 //! `Lifecycle`, and `FrameHost` directly from `exact-game-mount`.
 #![forbid(unsafe_code)]
 
-mod abi;
 mod facts;
 mod host;
 mod input;
@@ -14,9 +13,13 @@ mod keys;
 mod pressure;
 mod save;
 
-pub use abi::{compute_abi_version, verify_java_activity_source, ABI_ENTRIES, ABI_VERSION};
+#[cfg(target_os = "android")]
+pub use exact_android_shell::android;
+pub use exact_android_shell::boundary::Surface as SurfaceStage;
 pub use facts::facts_from_holder_pixels;
-pub use host::{AndroidClocks, AndroidFrameHost, AndroidSurfaceOps, SurfaceStage, ANDROID_FORMAT};
+#[cfg(any(target_os = "android", target_os = "linux"))]
+pub use host::PlatformClocks;
+pub use host::{AndroidClocks, AndroidFrameHost, AndroidSurfaceOps, ANDROID_FORMAT};
 pub use input::{
     AndroidEvent, AndroidInputAdapter, AndroidKeyAction, AndroidMotionAction, AndroidMotionSample,
     AndroidTouchBatch,

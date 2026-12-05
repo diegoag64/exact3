@@ -1,5 +1,6 @@
 #![cfg(any(target_os = "android", target_os = "linux"))]
 
+use exact_android_shell::LaunchClock;
 use exact_game_android::{AndroidClocks, AndroidFrameHost, AndroidSurfaceOps, AtomicSaveWriter};
 use exact_game_host::{Refusal, WallTime};
 use exact_game_mount::{channel, Closure, FrameHost};
@@ -13,7 +14,7 @@ impl AndroidClocks for HostServices {
         monotonic_ns()
     }
 
-    fn wall_ns(&self) -> u64 {
+    fn boottime_ns(&self) -> u64 {
         0
     }
 }
@@ -121,7 +122,14 @@ fn executor() -> VulkanFrameExecutor<hostless::DisabledSource> {
 #[test]
 fn android_host_drives_the_vulkan_executor_through_the_shared_wake() {
     let saves = AtomicSaveWriter::open(std::env::temp_dir(), "exact-android-vulkan-wake").unwrap();
-    let mut host = AndroidFrameHost::new(executor(), HostServices, HostServices, saves, 1);
+    let mut host = AndroidFrameHost::new(
+        executor(),
+        HostServices,
+        HostServices,
+        LaunchClock::start(|| (0, 0)),
+        saves,
+        1,
+    );
     let (mut handle, notices) =
         channel::<(), <HostServices as AndroidSurfaceOps<PacedVulkanDevice>>::Window>();
     let wake = notices.wake();

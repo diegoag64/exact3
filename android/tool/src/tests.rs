@@ -217,13 +217,30 @@ fn seeded_zip_descriptor_is_refused() {
 fn android_piece_ceilings_are_independent() {
     let table: toml::Value = toml::from_str(include_str!("../../../pieces.toml")).unwrap();
     let pieces = table["piece"].as_array().unwrap();
-    for (path, bound) in [("android", 900), ("android/tool", 1250)] {
+    for (path, bound, un_grown) in [
+        ("android", 938, false),
+        ("android/tool", 1250, true),
+        ("android/shell", 3496, true),
+    ] {
         let row = pieces
             .iter()
             .find(|row| row["path"].as_str() == Some(path))
             .unwrap();
-        assert_eq!(row["ceiling"].as_integer(), Some(bound), "{path}");
-        assert!(row.get("grow").is_none(), "{path} has a grow entry");
+        let grow: i64 = row
+            .get("grow")
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|entry| entry[0].as_integer().unwrap())
+            .sum();
+        assert_eq!(
+            row["ceiling"].as_integer().map(|base| base + grow),
+            Some(bound),
+            "{path}"
+        );
+        if un_grown {
+            assert!(row.get("grow").is_none(), "{path} has a grow entry");
+        }
     }
 }
 
