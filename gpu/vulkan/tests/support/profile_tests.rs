@@ -1,3 +1,4 @@
+use crate::presentation_mode::{Paced, Plain};
 use crate::{Capabilities, VulkanDevice, profile::Path};
 use ash::vk;
 use std::ffi::CStr;
@@ -156,11 +157,12 @@ fn profile_matches_requested_device_and_removals() {
 
 #[test]
 fn seeded_missing_robust_buffer_access_refuses_the_adapter() {
-    let result = crate::Profile::select(
+    let result = crate::Profile::select::<Plain>(
         vk::API_VERSION_1_1,
         &Default::default(),
         |_| false,
         &Default::default(),
+        None,
     );
     assert!(matches!(result, Err(reason) if reason.contains("robustBufferAccess")));
 }
@@ -183,10 +185,11 @@ fn a_device_below_vulkan_1_3_reads_creation_feedback_only_through_the_extension_
         (vk::API_VERSION_1_3, false, Core),
     ] {
         let has = |name: &CStr| offered && name == NAME;
-        let p = crate::Profile::select(api, &robust, has, &Default::default()).unwrap();
+        let p =
+            crate::Profile::select::<Plain>(api, &robust, has, &Default::default(), None).unwrap();
         assert_eq!(p.feedback, path, "{api:#x}, offered {offered}");
         // Only the extension path enables the extension.
-        let enabled = p.extension_names().contains(&NAME);
+        let enabled = p.extension_names::<Plain>().contains(&NAME);
         assert_eq!(enabled, path == Extension, "{api:#x}, offered {offered}");
     }
 }
@@ -273,4 +276,100 @@ fn seeded_ranking_before_the_grant_is_refused() {
         .collect();
     let chosen = crate::ffi::adapter::choose(ranked).unwrap();
     assert_eq!(chosen, Ok(1));
+}
+
+#[test]
+fn the_profile_enables_only_listed_display_timing_with_swapchain_support() {
+    use crate::SurfacePlatform;
+    use crate::profile::{Features, Profile};
+    use ash::{google, khr};
+    let mut features = Features::default();
+    features.core.robust_buffer_access = vk::TRUE;
+    for (timing, swapchain) in [(true, true), (true, false), (false, true), (false, false)] {
+        let listed = |name: &CStr| {
+            (timing && name == google::display_timing::NAME)
+                || (swapchain && name == khr::swapchain::NAME)
+        };
+        let selected = Profile::select::<Paced>(
+            vk::API_VERSION_1_1,
+            &features,
+            listed,
+            &Default::default(),
+            Some(SurfacePlatform::Android),
+        )
+        .unwrap();
+        assert_eq!(selected.display_timing, timing && swapchain);
+        assert_eq!(
+            selected
+                .extension_names::<Paced>()
+                .contains(&google::display_timing::NAME),
+            timing && swapchain
+        );
+    }
+    for platform in [
+        None,
+        Some(SurfacePlatform::Headless),
+        Some(SurfacePlatform::Xlib),
+        Some(SurfacePlatform::Wayland),
+    ] {
+        let selected = Profile::select::<Paced>(
+            vk::API_VERSION_1_1,
+            &features,
+            |name| {
+                assert_ne!(name, google::display_timing::NAME, "{platform:?}");
+                true
+            },
+            &Default::default(),
+            platform,
+        )
+        .unwrap();
+        assert!(!selected.display_timing);
+        assert!(
+            !selected
+                .extension_names::<Paced>()
+                .contains(&google::display_timing::NAME)
+        );
+    }
+}
+
+#[test]
+fn plain_android_profile_does_not_probe_or_request_display_timing() {
+    use ash::google::display_timing;
+    let mut features = crate::profile::Features::default();
+    features.core.robust_buffer_access = vk::TRUE;
+    let profile = crate::Profile::select::<Plain>(
+        vk::API_VERSION_1_1,
+        &features,
+        |name| {
+            assert_ne!(
+                name,
+                display_timing::NAME,
+                "plain Android must not probe display timing"
+            );
+            true
+        },
+        &Default::default(),
+        Some(crate::SurfacePlatform::Android),
+    )
+    .unwrap();
+    assert!(!profile.display_timing);
+    assert!(
+        !profile
+            .extension_names::<Plain>()
+            .contains(&display_timing::NAME)
+    );
+    let advertised = crate::Profile {
+        display_timing: true,
+        ..profile
+    };
+    assert!(
+        !advertised
+            .extension_names::<Plain>()
+            .contains(&display_timing::NAME)
+    );
+    assert!(
+        advertised
+            .extension_names::<Paced>()
+            .contains(&display_timing::NAME)
+    );
 }

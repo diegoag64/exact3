@@ -256,7 +256,7 @@ pub(super) fn vertex_width(format: VertexFormat) -> u64 {
 }
 
 impl<'a> Preflight<'a> {
-    pub fn new(device: &'a VulkanDevice, frame: &'a Frame) -> Self {
+    pub fn new<M: Mode>(device: &'a GraphicsQueue<M>, frame: &'a Frame) -> Self {
         Self {
             cx: &device.cx,
             formats: &device.formats,

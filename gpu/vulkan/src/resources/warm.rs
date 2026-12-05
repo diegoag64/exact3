@@ -7,7 +7,7 @@
 //! pipeline is no product's: two modules of its own, a layout with no set and one colour
 //! target, made with no pipeline cache.
 use super::*;
-use crate::kept;
+use crate::{kept, presentation_mode::Warmth};
 
 /// Registered vertex entries from which a device expects a run of pipelines and keeps
 /// compile threads, made ahead of any frame: two batches' worth. A warmed thread makes a
@@ -16,9 +16,9 @@ use crate::kept;
 /// made ahead is warm by then. Below this count the asking thread makes every batch alone.
 pub(crate) const RUN: usize = 16;
 
-pub(crate) struct Launch {
+pub(crate) struct Launch<W: Warmth> {
     /// Ended before the kit its threads warm from is destroyed: the fields drop in order.
-    pub kept: kept::Kept,
+    pub kept: kept::Kept<W>,
     pub kit: Option<Kit>,
     /// Vertex entries registered with the device, counted to [`RUN`] and no further.
     entries: usize,
@@ -28,7 +28,7 @@ pub(crate) struct Launch {
     placed: bool,
 }
 
-impl Launch {
+impl<W: Warmth> Launch<W> {
     /// Opens with the calling thread warmed, or fails where warming it lost the device. A
     /// device a probe's setting opened cold warms nothing and has nothing to warm from until
     /// the probe asks.
@@ -67,15 +67,18 @@ impl Launch {
         }
     }
 
-    /// Ends the kept threads by a deadline, and says whether each was joined: one still
-    /// inside a native call then is left, and nothing it can touch may be released.
-    pub fn end(&mut self, until: std::time::Instant) -> bool {
-        self.kept.end_by(Some(until))
+    /// Ends the kept threads before releasing anything they can touch.
+    pub fn end(&mut self, until: std::time::Instant) -> ffi::Result<()> {
+        match self.kept.end_by(Some(until)) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(vk::Result::TIMEOUT),
+            Err(_) => Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY),
+        }
     }
 
     /// What a thread that did not end in time can still touch, for its generation to keep
     /// with everything else it gives up: the threads, and what a thread warms from.
-    pub fn abandon(&mut self) -> (kept::Kept, Option<Kit>) {
+    pub fn abandon(&mut self) -> (kept::Kept<W>, Option<Kit>) {
         (std::mem::take(&mut self.kept), self.kit.take())
     }
 

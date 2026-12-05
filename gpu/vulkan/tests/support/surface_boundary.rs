@@ -3,6 +3,10 @@ use crate::ffi::Point;
 use crate::present::Release;
 use ash::vk;
 
+#[path = "timing_script.rs"]
+mod timing_script;
+pub(crate) use timing_script::TimingScript;
+
 #[derive(Debug)]
 pub(crate) enum Event {
     Completed(u64),
@@ -205,6 +209,7 @@ impl ChainModel {
 
 #[derive(Default)]
 pub(crate) struct Boundary {
+    pub timing: Option<TimingScript>,
     pub profile: Profile,
     pub current_extent: Option<vk::Extent2D>,
     pub bgra_only: bool,
@@ -227,6 +232,7 @@ pub(crate) struct Boundary {
     pub native_fences: bool,
     pub idle_return: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
     pub destroyed_device: bool,
+    pub reopened_after_destroy: Option<bool>,
     pub native_suboptimal: usize,
     pub native_out_of_date: usize,
     pub simulated: std::collections::BTreeMap<vk::Fence, (vk::SwapchainKHR, Simulated)>,
@@ -268,6 +274,14 @@ pub(crate) struct Boundary {
 pub(crate) const ANDROID_MIN_IMAGES: u32 = 2;
 
 impl Boundary {
+    pub fn release_chain(&mut self, chain: vk::SwapchainKHR, rule: Option<Release>) {
+        self.simulated.retain(|_, (owner, _)| *owner != chain);
+        if let Some(timing) = &mut self.timing {
+            timing.release(chain);
+        }
+        self.events.push(Event::Release(chain, rule));
+    }
+
     /// The double a recovered device begins with. The window system is the same one, a
     /// dealt result still to come is still to come, and what was observed begins again.
     /// A turn is the display's and outlives the device, as do an Android window's extent,
@@ -576,7 +590,7 @@ impl Boundary {
 impl Boundary {
     /// Reconstructs the binary waits and signals from native calls, independently of the
     /// slot pool. A failed acquire makes no wait. Only reacquisition frees an image signal.
-    pub fn check(&self, d: &crate::VulkanDevice) -> Result<(), String> {
+    pub fn check<M: crate::Mode>(&self, d: &crate::GraphicsQueue<M>) -> Result<(), String> {
         use std::collections::{BTreeMap, BTreeSet};
         let mut acquired = BTreeMap::new();
         let mut waits = BTreeMap::new();

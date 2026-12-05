@@ -715,7 +715,7 @@ fn reads_constant(desc: &PipelineDesc) -> bool {
         .any(|t| t.blend.as_ref().is_some_and(BlendState::reads_constant))
 }
 
-impl VulkanDevice {
+impl<M: Mode> GraphicsQueue<M> {
     /// Makes this frame's objects. A failure names its command; nothing is kept from it.
     pub(super) fn stage(
         &mut self,
@@ -895,9 +895,9 @@ fn panicked() -> ffi::Error {
 /// ended when this returns. Each comes back as a pipeline the device owns, released if the
 /// batch fails, or as a failure at its command, which a panic is too. The earliest failure
 /// is the one reported, and a lost device is reported beside it.
-fn finish_pipelines(
+fn finish_pipelines<W: crate::presentation_mode::Warmth>(
     cx: &Rc<ffi::Context>,
-    launch: &mut Launch,
+    launch: &mut Launch<W>,
     counters: &mut Counters,
     report: &mut PipelineCacheReport,
     pending: &mut Vec<Pending>,
@@ -1017,9 +1017,9 @@ fn stage_made(
 /// What a batch made where a probe's setting says its native calls run, or nothing where no
 /// setting is in force and the executor has them.
 #[cfg(test)]
-fn probe_made(
+fn probe_made<W: crate::presentation_mode::Warmth>(
     cx: &Rc<ffi::Context>,
-    launch: &Launch,
+    launch: &Launch<W>,
     jobs: &[Pending],
     compiler: &Arc<ffi::Compiler>,
     dealt: &[ffi::Dealt],

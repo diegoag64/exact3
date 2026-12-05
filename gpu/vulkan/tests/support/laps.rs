@@ -54,6 +54,9 @@ kinds! {
     /// The kinds of native call a frame makes. Where the paths of a profile differ, the
     /// core path's call is named first and the legacy path's after the stroke.
     Call, CALLS:
+    CreatePool = "vkCreateCommandPool",
+    ResetPool = "vkResetCommandPool",
+    ResetBuffer = "vkResetCommandBuffer",
     Allocate = "vkAllocateCommandBuffers",
     BeginBuffer = "vkBeginCommandBuffer",
     Barrier = "vkCmdPipelineBarrier2|vkCmdPipelineBarrier",
@@ -77,6 +80,7 @@ kinds! {
     Status = "vkWaitSemaphores, no timeout|vkWaitForFences, no timeout",
     Wait = "vkWaitSemaphores, one second|vkWaitForFences, one second",
     Free = "vkFreeCommandBuffers",
+    DestroyPool = "vkDestroyCommandPool",
     Acquire = "vkAcquireNextImageKHR",
     Present = "vkQueuePresentKHR",
 }
@@ -111,6 +115,7 @@ impl Call {
     /// The one phase a call of this kind is made in, where there is one.
     pub fn phase(self) -> Option<Phase> {
         Some(match self {
+            Self::CreatePool | Self::ResetPool | Self::ResetBuffer => Phase::Record,
             Self::Allocate | Self::BeginBuffer => Phase::Record,
             Self::BeginPass => Phase::PassBegin,
             Self::BlendConstants | Self::BindPipeline | Self::BindSets => Phase::Commands,
@@ -124,12 +129,12 @@ impl Call {
             Self::Present => Phase::Present,
             // A barrier, a clear or a copy is recorded in or outside a pass's preparation,
             // a viewport or a scissor at a pass's start or among its commands, and
-            // completion is read and a finished frame's buffer freed wherever the frame
-            // settles.
+            // completion is read and a finished frame's buffer or pool released wherever
+            // the frame settles.
             Self::Barrier | Self::Clear | Self::Copy | Self::Viewport | Self::Scissor => {
                 return None;
             }
-            Self::Status | Self::Free => return None,
+            Self::Status | Self::Free | Self::DestroyPool => return None,
         })
     }
 }

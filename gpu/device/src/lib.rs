@@ -98,6 +98,7 @@ pub struct Recorder {
     table: ResourceTable,
     frames: Vec<Frame>,
     replies: Vec<Reply>,
+    shown: bool,
 }
 impl Recorder {
     pub fn new(generation: u32, capabilities: Capabilities) -> Self {
@@ -105,6 +106,7 @@ impl Recorder {
             table: ResourceTable::new(generation, capabilities),
             frames: vec![],
             replies: vec![],
+            shown: true,
         }
     }
     /// Sets the identity used to validate completed-image targets.
@@ -115,6 +117,14 @@ impl Recorder {
     /// Records a host surface attachment before recording presents to it.
     pub fn attach(&mut self, surface: SurfaceId) {
         self.table.attach(surface);
+    }
+    /// Sets whether attached surfaces can be presented.
+    pub fn set_visible(&mut self, shown: bool) {
+        self.shown = shown;
+    }
+    /// Whether a poll will return a reply without waiting.
+    pub fn has_replies(&self) -> bool {
+        !self.replies.is_empty()
     }
     pub fn frames(&self) -> &[Frame] {
         &self.frames
@@ -140,12 +150,35 @@ impl Device for Recorder {
                     generation: self.generation(),
                     body: ReplyBody::Committed,
                 });
-                if frame.picture().is_some() {
+                if let Some(target) = frame.picture() {
+                    let outcome = match target {
+                        PresentTarget::Surface { .. } if !self.shown => {
+                            Presentation::PresentSkipped
+                        }
+                        _ => Presentation::NotReported,
+                    };
                     self.replies.push(Reply {
                         submission,
                         generation: self.generation(),
-                        body: ReplyBody::Presentation(Presentation::NotReported),
+                        body: ReplyBody::Presentation(outcome),
                     });
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if !self.shown {
+                    let mut skipped = std::collections::BTreeSet::new();
+                    for command in &frame.commands {
+                        if let Command::Present {
+                            target: PresentTarget::Surface { surface, .. },
+                        } = command
+                            && skipped.insert(*surface)
+                        {
+                            self.replies.push(Reply {
+                                submission,
+                                generation: self.generation(),
+                                body: ReplyBody::PresentSkipped { surface: *surface },
+                            });
+                        }
+                    }
                 }
             }
             Err(e) => self.replies.push(Reply {

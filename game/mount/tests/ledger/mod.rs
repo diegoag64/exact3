@@ -42,7 +42,7 @@ fn sequence(seed: u64) {
                 _ => PresentSkipped,
             };
             history.push((SubmissionId(id), update, outcome.clone()));
-            ledger.picture(SubmissionId(id), update, false);
+            ledger.picture(SubmissionId(id), update, Some(0), SurfaceId(1));
             ledger.commit(SubmissionId(id), |_| u64::MAX);
             match outcome {
                 Presented { at } => {

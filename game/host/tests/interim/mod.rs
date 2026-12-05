@@ -443,9 +443,6 @@ impl World<DeviceEvent> for Interim {
                 Refusal("install shaders on the recovered device before drawing".into()).into(),
             );
         }
-        if c.period == 0 {
-            return Err(Refusal("supply a positive display period".into()).into());
-        }
         let facts = self
             .facts
             .ok_or_else(|| Refusal("attach the view before drawing".into()))?;
@@ -498,7 +495,7 @@ impl World<DeviceEvent> for Interim {
             self.last = None;
             self.owed = 0;
             Next::Rest
-        } else if wait > c.period {
+        } else if c.period != 0 && wait > c.period {
             Next::Sleep(HostTime(c.target.0.saturating_add(wait)))
         } else {
             Next::Frame

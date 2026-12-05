@@ -9,11 +9,16 @@
 //! no thread is asked for after it, the next batch of two or more tasks is run by the asking
 //! thread alone, the threads that did start are ended with it at the latest, and the batch
 //! after it asks again.
+use crate::{
+    presentation_mode::{Untracked, Warmth},
+    thread_join::ThreadJoin,
+};
+#[cfg(any(target_os = "android", feature = "frame-pacing", test))]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{
     collections::VecDeque,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, Condvar, Mutex},
-    thread::JoinHandle,
     time::Instant,
 };
 
@@ -30,16 +35,16 @@ struct Queue {
     /// Tasks a kept thread has taken and not ended.
     running: usize,
     closed: bool,
-    /// Threads that have left their loop since the end was asked for.
-    gone: usize,
 }
 
 #[derive(Default)]
-struct Shared {
+struct Shared<W> {
     queue: Mutex<Queue>,
+    /// Kept threads whose warming task has yet to finish.
+    warming: W,
     /// Wakes a parked thread for a task, or for the end.
     work: Condvar,
-    /// Wakes the asking thread when a kept thread's task ends, or the thread does.
+    /// Wakes the asking thread when a kept thread's task ends.
     ended: Condvar,
     #[cfg(test)]
     tally: Arc<Tally>,
@@ -68,9 +73,9 @@ impl Tally {
 }
 
 #[derive(Default)]
-pub(crate) struct Kept {
-    shared: Arc<Shared>,
-    threads: Vec<JoinHandle<()>>,
+pub(crate) struct Kept<W: Warmth = Untracked> {
+    shared: Arc<Shared<W>>,
+    threads: Vec<ThreadJoin>,
     /// A thread could not start, and no batch of two or more tasks has run since.
     short: bool,
     /// An end met its deadline with a thread still inside a task. The threads are asked for
@@ -85,9 +90,12 @@ fn run(task: Task) {
 }
 
 /// A kept thread: its warming task, then each task that falls to it, until the end.
-fn serve(shared: &Shared, warm: Option<Task>) {
+fn serve<W: Warmth>(shared: &Shared<W>, warm: Option<Task>) {
     if let Some(warm) = warm {
         run(warm);
+        if W::TRACKED {
+            shared.warming.ended();
+        }
     }
     let mut queue = shared.queue.lock().unwrap();
     loop {
@@ -99,8 +107,6 @@ fn serve(shared: &Shared, warm: Option<Task>) {
             queue.running -= 1;
             shared.ended.notify_all();
         } else if queue.closed {
-            queue.gone += 1;
-            shared.ended.notify_all();
             break;
         } else {
             queue = shared.work.wait(queue).unwrap();
@@ -114,7 +120,14 @@ fn serve(shared: &Shared, warm: Option<Task>) {
         .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
 }
 
-impl Kept {
+#[cfg(any(target_os = "android", feature = "frame-pacing", test))]
+impl Kept<AtomicUsize> {
+    pub fn warming(&self) -> bool {
+        self.shared.warming.load(Ordering::Acquire) != 0
+    }
+}
+
+impl<W: Warmth> Kept<W> {
     /// Threads kept now.
     #[cfg(test)]
     pub fn count(&self) -> usize {
@@ -130,12 +143,16 @@ impl Kept {
         mut warm: impl FnMut() -> Option<Task>,
         mut allowed: impl FnMut() -> std::io::Result<()>,
     ) {
-        if self.short || self.ending && !self.end_by(Some(Instant::now())) {
+        if self.short || self.ending && !matches!(self.end_by(Some(Instant::now())), Ok(true)) {
             return;
         }
         for _ in self.threads.len()..wanted.min(MOST) {
             let shared = self.shared.clone();
             let task = warm();
+            let warming = W::TRACKED && task.is_some();
+            if warming {
+                shared.warming.began();
+            }
             let thread = std::thread::Builder::new().name("exact-gpu-pipeline".into());
             let start = allowed();
             // A start refused before the host is asked is a test's, and no phone's.
@@ -145,7 +162,7 @@ impl Kept {
             }
             match start.and_then(|()| thread.spawn(move || serve(&shared, task))) {
                 Ok(thread) => {
-                    self.threads.push(thread);
+                    self.threads.push(ThreadJoin::new(thread));
                     #[cfg(test)]
                     self.shared
                         .tally
@@ -153,6 +170,9 @@ impl Kept {
                         .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                 }
                 Err(_) => {
+                    if warming {
+                        self.shared.warming.ended();
+                    }
                     self.short = true;
                     return;
                 }
@@ -168,7 +188,7 @@ impl Kept {
             return false;
         }
         if self.short {
-            self.end_by(Some(Instant::now() + crate::present::BOUND));
+            let _ = self.end_by(Some(Instant::now() + crate::present::BOUND));
             self.short = false;
         }
         if self.ending || self.threads.is_empty() {
@@ -219,13 +239,13 @@ impl Kept {
     /// Ends the threads: a task none has begun is dropped unrun, a task one is running ends
     /// first, and every thread is joined.
     pub fn end(&mut self) {
-        self.end_by(None);
+        let _ = self.end_by(None);
     }
 
     /// Ends the threads by a deadline, and says whether each was joined. A thread still
     /// inside a task at the deadline is left there, with its end asked for: nothing it can
     /// touch may be released until a later end has seen it return (LLP 1187 R2).
-    pub fn end_by(&mut self, until: Option<Instant>) -> bool {
+    pub fn end_by(&mut self, until: Option<Instant>) -> std::io::Result<bool> {
         let unrun = {
             let mut queue = self.shared.queue.lock().unwrap();
             queue.closed = true;
@@ -233,38 +253,28 @@ impl Kept {
         };
         drop(unrun);
         self.shared.work.notify_all();
-        let mut queue = self.shared.queue.lock().unwrap();
-        while queue.gone < self.threads.len() {
-            let Some(until) = until else {
-                queue = self.shared.ended.wait(queue).unwrap();
-                continue;
-            };
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                self.ending = true;
-                return false;
+        self.ending = true;
+        while let Some(thread) = self.threads.last_mut() {
+            if thread.collect(until, None)?.is_none() {
+                return Ok(false);
             }
-            queue = self.shared.ended.wait_timeout(queue, left).unwrap().0;
-        }
-        (queue.gone, queue.closed) = (0, false);
-        drop(queue);
-        for thread in self.threads.drain(..) {
-            let _joined = thread.join();
+            self.threads.pop();
             #[cfg(test)]
             self.shared
                 .tally
                 .joined
                 .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         }
+        self.shared.queue.lock().unwrap().closed = false;
         self.ending = false;
-        true
+        Ok(true)
     }
 
     /// Ends the threads where one could not start, ahead of the batch that is left to the
     /// asking thread, so none is kept short.
     pub fn whole(&mut self) {
         if self.short {
-            self.end_by(Some(Instant::now() + crate::present::BOUND));
+            let _ = self.end_by(Some(Instant::now() + crate::present::BOUND));
         }
     }
 
@@ -279,12 +289,26 @@ impl Kept {
     }
 
     #[cfg(test)]
+    pub fn wait_for_closure(&self) -> impl FnOnce() + Send + use<W> {
+        let shared = self.shared.clone();
+        move || {
+            let queue = shared.queue.lock().unwrap();
+            drop(shared.work.wait_while(queue, |q| !q.closed).unwrap());
+        }
+    }
+
+    #[cfg(test)]
     pub fn tally(&self) -> Arc<Tally> {
         self.shared.tally.clone()
     }
+
+    #[cfg(all(test, feature = "surface-tests"))]
+    pub fn refuse_join_spawn(&mut self) {
+        self.threads.last_mut().unwrap().refuse_spawn();
+    }
 }
 
-impl Drop for Kept {
+impl<W: Warmth> Drop for Kept<W> {
     fn drop(&mut self) {
         self.end();
     }

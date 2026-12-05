@@ -14,7 +14,7 @@ impl VulkanAdapter {
     }
 }
 
-impl VulkanDevice {
+impl<M: Mode> GraphicsQueue<M> {
     /// Attaches a view's RGBA8 render target without a window system. Its last texture
     /// remains the picture. Resizing the view replaces this extent between frames.
     pub fn offscreen_target(&mut self, id: SurfaceId, size: Size) -> Result<(), String> {

@@ -195,7 +195,9 @@ fn reopened(
     deal: impl FnOnce(&Rc<crate::ffi::Context>),
 ) -> Result<VulkanDevice, String> {
     let caps = Capabilities::default();
-    let cx = first.cx.reopen(first.timeline, caps)?;
+    let cx = first
+        .cx
+        .reopen::<crate::presentation_mode::Plain>(first.timeline, caps)?;
     deal(&cx);
     VulkanDevice::from_context(cx, caps, first.validation, first.timeline)
 }

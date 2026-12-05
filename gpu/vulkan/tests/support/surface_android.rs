@@ -22,13 +22,13 @@ fn extent(size: Size) -> vk::Extent2D {
     }
 }
 
-fn boundary<T>(d: &VulkanDevice, read: impl FnOnce(&mut Boundary) -> T) -> T {
+fn boundary<T, M: Mode>(d: &GraphicsQueue<M>, read: impl FnOnce(&mut Boundary) -> T) -> T {
     read(d.cx.trace.borrow_mut().boundary.as_mut().unwrap())
 }
 
 /// A device whose window is the Android double's, at `SIZE` in its natural orientation.
-fn android() -> VulkanDevice {
-    let d = open(true, false);
+fn android() -> PacedVulkanDevice {
+    let d = open_as(true, false);
     boundary(&d, |b| {
         b.profile = Profile::Android;
         b.current_extent = Some(extent(SIZE));
@@ -59,7 +59,13 @@ fn target(surface: u32, texture: u32, generation: u32) -> Command {
 }
 
 /// One frame that makes texture `texture` at `size` and presents it to each surface.
-fn first(d: &mut VulkanDevice, id: u64, texture: u32, size: Size, surfaces: &[u32]) -> Vec<Reply> {
+fn first<M: Mode>(
+    d: &mut GraphicsQueue<M>,
+    id: u64,
+    texture: u32,
+    size: Size,
+    surfaces: &[u32],
+) -> Vec<Reply> {
     let generation = d.generation();
     let mut f = setup_as(texture, size, generation, RGBA);
     f.commands
@@ -69,7 +75,7 @@ fn first(d: &mut VulkanDevice, id: u64, texture: u32, size: Size, surfaces: &[u3
 }
 
 /// One frame that draws texture `texture` again and presents it to each surface.
-fn next(d: &mut VulkanDevice, id: u64, texture: u32, surfaces: &[u32]) -> Vec<Reply> {
+fn next<M: Mode>(d: &mut GraphicsQueue<M>, id: u64, texture: u32, surfaces: &[u32]) -> Vec<Reply> {
     let generation = d.generation();
     let mut commands = draw(texture, generation, 7 * id as u8);
     commands.extend(surfaces.iter().map(|s| target(*s, texture, generation)));
@@ -82,7 +88,7 @@ fn next(d: &mut VulkanDevice, id: u64, texture: u32, surfaces: &[u32]) -> Vec<Re
 }
 
 /// Recovers, and asks the new generation to read each presented image again.
-fn recover(d: &mut VulkanDevice) {
+fn recover<M: Mode>(d: &mut GraphicsQueue<M>) {
     d.recover_device().unwrap();
     d.cx.trace.borrow_mut().read_surface = true;
 }
@@ -106,13 +112,13 @@ fn skipped(replies: &[Reply], surface: u32) -> bool {
     })
 }
 
-fn received(d: &VulkanDevice, point: Point, result: vk::Result) -> usize {
+fn received<M: Mode>(d: &GraphicsQueue<M>, point: Point, result: vk::Result) -> usize {
     boundary(d, |b| {
         b.received.iter().filter(|r| **r == (point, result)).count()
     })
 }
 
-fn readable(d: &VulkanDevice, surface: u32) -> bool {
+fn readable<M: Mode>(d: &GraphicsQueue<M>, surface: u32) -> bool {
     d.surfaces[&surface].account().unwrap().readable
 }
 
@@ -405,7 +411,7 @@ fn android_window_end_is_a_lost_surface_through_recovery() {
 
 /// A frame on a window that holds every buffer: its acquire is answered with a timeout at
 /// the positive bound the executor gave, and as built that ends the generation.
-fn starved_frame(d: &mut VulkanDevice, id: u64) {
+fn starved_frame<M: Mode>(d: &mut GraphicsQueue<M>, id: u64) {
     let asked = boundary(d, |b| b.timeouts.len());
     let r = first(d, id, 1, SIZE, &[0]);
     assert!(
@@ -524,7 +530,12 @@ fn names(reason: &str, turn: Turn) -> bool {
 
 /// The frame's present was skipped with one fault that names the transform, and the
 /// surface was asked for no image and given no chain.
-fn refused_frame(d: &VulkanDevice, replies: &[Reply], turn: Turn, before: (usize, usize)) {
+fn refused_frame<M: Mode>(
+    d: &GraphicsQueue<M>,
+    replies: &[Reply],
+    turn: Turn,
+    before: (usize, usize),
+) {
     assert!(
         matches!(faults(replies)[..], [reason] if names(reason, turn)) && skipped(replies, 0),
         "a frame on a turned surface names the transform: {replies:?}"
@@ -538,7 +549,7 @@ fn refused_frame(d: &VulkanDevice, replies: &[Reply], turn: Turn, before: (usize
 }
 
 /// The chains made and the acquires called so far.
-fn counts(d: &VulkanDevice) -> (usize, usize) {
+fn counts<M: Mode>(d: &GraphicsQueue<M>) -> (usize, usize) {
     boundary(d, |b| {
         (
             b.made.len(),
@@ -642,7 +653,7 @@ fn seeded_turn_the_executor_cannot_see_is_not_refused() {
 }
 
 /// A device whose window is `profile`'s and reports `turn` as its current transform.
-fn window_at(profile: Profile, turn: Turn) -> VulkanDevice {
+fn window_at(profile: Profile, turn: Turn) -> PacedVulkanDevice {
     let d = android();
     boundary(&d, |b| {
         b.profile = profile;
@@ -653,7 +664,7 @@ fn window_at(profile: Profile, turn: Turn) -> VulkanDevice {
 
 /// Attaches a window, presents two frames that show the target's bytes, and returns the
 /// one chain they took.
-fn presents(d: &mut VulkanDevice) -> Made {
+fn presents<M: Mode>(d: &mut GraphicsQueue<M>) -> Made {
     let window = Rc::new(ffi::Window::default());
     window
         .attach_with(d, ID, SIZE, RGBA, ())
@@ -789,4 +800,670 @@ fn a_window_turned_between_two_capability_queries_is_judged_by_the_last() {
 #[should_panic(expected = "a chain was made for a window that had turned")]
 fn seeded_window_turned_after_both_capability_queries_is_not_refused() {
     turned_between_queries(2);
+}
+
+#[test]
+#[ignore = "requires headless Vulkan and synchronization validation"]
+fn visible_executor_hides_without_an_acquire_and_resumes() {
+    use exact_gpu_device::{FrameExecutor, NoticeWake, Wait};
+    let mut d = android();
+    let mut executor = crate::VulkanFrameExecutor::with_source(
+        crate::pacing::tests::Source::default(),
+        Default::default(),
+        false,
+        Some(SurfacePlatform::Headless),
+    );
+    let window = Rc::new(ffi::Window::default());
+    window.attach_with(&mut d, ID, SIZE, RGBA, ()).unwrap();
+    executor.updates(true).unwrap();
+    executor.visible(&mut d, false).unwrap();
+    let wake = NoticeWake::default();
+    wake.bind();
+    assert!(matches!(
+        executor.wait(&wake, None, 100).unwrap(),
+        Wait::Rest
+    ));
+    let before = received(&d, Point::Acquire, vk::Result::SUCCESS);
+    let replies = first(&mut d, 1, 0, SIZE, &[0]);
+    assert!(
+        replies
+            .iter()
+            .any(|r| r.body
+                == ReplyBody::Presentation(exact_gpu_device::Presentation::PresentSkipped))
+    );
+    assert_eq!(received(&d, Point::Acquire, vk::Result::SUCCESS), before);
+
+    executor.visible(&mut d, true).unwrap();
+    let replies = next(&mut d, 2, 0, &[0]);
+    compare(&replies, 2, 0, readable(&d, 0), SIZE);
+    assert_eq!(
+        received(&d, Point::Acquire, vk::Result::SUCCESS),
+        before + 1
+    );
+    assert!(readable(&d, 0));
+}
+
+#[test]
+#[ignore = "requires headless Vulkan and synchronization validation"]
+fn a_hidden_offscreen_present_submits_no_commands() {
+    check_hidden_offscreen_presents(&[ID], true);
+}
+
+#[test]
+#[ignore = "requires headless Vulkan and synchronization validation"]
+fn earlier_hidden_offscreen_targets_get_their_own_notices() {
+    check_hidden_offscreen_presents(&[ID, SurfaceId(1)], false);
+}
+
+#[test]
+#[ignore = "requires headless Vulkan and synchronization validation"]
+fn a_hidden_offscreen_present_does_not_wait_for_a_full_queue() {
+    use exact_gpu_device::FrameExecutor;
+    let mut d: PacedVulkanDevice = open_as(true, false);
+    let mut executor = crate::VulkanFrameExecutor::with_source(
+        crate::pacing::tests::Source::default(),
+        Default::default(),
+        true,
+        None,
+    );
+    executor.visible(&mut d, false).unwrap();
+    check_offscreen_present_with_a_full_queue(d, true);
+}
+
+#[test]
+#[ignore = "requires headless Vulkan and synchronization validation"]
+fn a_visible_offscreen_present_does_not_wait_for_a_full_queue() {
+    check_offscreen_present_with_a_full_queue(
+        open_as::<crate::presentation_mode::Paced>(true, false),
+        false,
+    );
+}
+
+#[test]
+#[ignore = "requires headless Vulkan and synchronization validation"]
+fn a_plain_offscreen_present_does_not_wait_for_a_full_queue() {
+    check_offscreen_present_with_a_full_queue(open(true, false), false);
+}
+
+fn check_offscreen_present_with_a_full_queue<M: Mode>(mut d: GraphicsQueue<M>, hidden: bool) {
+    use exact_gpu_device::Presentation;
+    d.offscreen_target(ID, SIZE).unwrap();
+    Rc::new(ffi::Window::default())
+        .attach_with(&mut d, SurfaceId(1), SIZE, RGBA, ())
+        .unwrap();
+    d.cx.trace.borrow_mut().held = Some((0, 1));
+    d.submit(SubmissionId(1), &setup_as(0, SIZE, 1, RGBA));
+    for id in 2..=3 {
+        d.submit(SubmissionId(id), &frame(draw(0, 1, id as u8)));
+    }
+    for id in 1..=3 {
+        committed(&d.replies, id);
+    }
+    let _ = d.poll();
+    assert_eq!(d.flight.len(), 3);
+    let serial = d.serial;
+    let acquisitions = received(&d, Point::Acquire, vk::Result::SUCCESS);
+    let id = SubmissionId(4);
+    d.submit(id, &frame(vec![target(ID.0, 0, 1)]));
+    let mut expected = vec![
+        ReplyBody::Committed,
+        ReplyBody::Presentation(if hidden {
+            Presentation::PresentSkipped
+        } else {
+            Presentation::NotReported
+        }),
+    ];
+    if hidden {
+        expected.push(ReplyBody::PresentSkipped { surface: ID });
+    }
+    let expected: Vec<_> = expected
+        .into_iter()
+        .map(|body| Reply {
+            submission: id,
+            generation: 1,
+            body,
+        })
+        .collect();
+    assert_eq!(
+        d.poll(),
+        expected,
+        "offscreen present must classify with a full queue"
+    );
+    assert_eq!(
+        received(&d, Point::Acquire, vk::Result::SUCCESS),
+        acquisitions
+    );
+    assert_eq!(
+        d.cx.trace.borrow().held,
+        Some((0, 1)),
+        "offscreen present must never wait"
+    );
+    assert_eq!((d.flight.len(), d.serial), (3, serial));
+    d.cx.trace.borrow_mut().held = None;
+    clean(d);
+}
+
+fn check_hidden_offscreen_presents(surfaces: &[SurfaceId], count_work: bool) {
+    use exact_gpu_device::{FrameExecutor, Presentation};
+    let mut d: PacedVulkanDevice =
+        GraphicsQueue::open_for(Default::default(), true, true, None).unwrap();
+    let mut executor = crate::VulkanFrameExecutor::with_source(
+        crate::pacing::tests::Source::default(),
+        Default::default(),
+        true,
+        None,
+    );
+    for &surface in surfaces {
+        d.offscreen_target(surface, SIZE).unwrap();
+    }
+    let created = setup_as(0, SIZE, 1, RGBA);
+    d.submit(SubmissionId(1), &created);
+    committed(&output(&mut d), 1);
+    executor.visible(&mut d, false).unwrap();
+    let serial = d.serial;
+    #[cfg(debug_assertions)]
+    let counters = d.counters();
+    let id = SubmissionId(2);
+    let commands = surfaces
+        .iter()
+        .map(|surface| target(surface.0, 0, 1))
+        .collect();
+    d.submit(id, &frame(commands));
+    let replies = output(&mut d);
+    if count_work {
+        assert_eq!(
+            d.serial, serial,
+            "hidden present must submit no Vulkan work"
+        );
+        #[cfg(debug_assertions)]
+        assert_eq!(
+            (d.counters().queue_submissions, d.counters().command_buffers),
+            (counters.queue_submissions, counters.command_buffers)
+        );
+    }
+    let mut expected = vec![
+        ReplyBody::Committed,
+        ReplyBody::Presentation(Presentation::PresentSkipped),
+    ];
+    expected.extend(
+        surfaces
+            .iter()
+            .map(|&surface| ReplyBody::PresentSkipped { surface }),
+    );
+    assert!(
+        replies
+            .iter()
+            .all(|r| r.submission == id && r.generation == 1)
+    );
+    assert_eq!(
+        replies.into_iter().map(|r| r.body).collect::<Vec<_>>(),
+        expected
+    );
+    executor.visible(&mut d, true).unwrap();
+    let shown = next(&mut d, 3, 0, &[0]);
+    committed(&shown, 3);
+    assert_eq!(
+        shown
+            .iter()
+            .filter_map(|r| r.body.presentation_outcome())
+            .collect::<Vec<_>>(),
+        [Presentation::NotReported]
+    );
+    clean(d);
+}
+
+#[test]
+#[ignore = "requires headless Vulkan and synchronization validation"]
+fn visible_executor_recovers_for_the_first_acquire_after_showing_during_loss() {
+    use exact_gpu_device::FrameExecutor;
+    let mut d = android();
+    let window = Rc::new(ffi::Window::default());
+    window.attach_with(&mut d, ID, SIZE, RGBA, ()).unwrap();
+    let mut executor = crate::VulkanFrameExecutor::with_source(
+        crate::pacing::tests::Source::default(),
+        Default::default(),
+        true,
+        Some(SurfacePlatform::Headless),
+    );
+    executor.visible(&mut d, false).unwrap();
+    d.lose_device();
+    assert!(
+        executor
+            .visible(&mut d, true)
+            .unwrap_err()
+            .contains("recover")
+    );
+    let (profile, current_extent) = boundary(&d, |b| (b.profile, b.current_extent));
+    let mut replacement = executor.recover(Some(d), 2).unwrap();
+    assert!(replacement.surfaces.is_empty() && !window.in_use());
+    replacement.cx.trace.borrow_mut().boundary = Some(Boundary {
+        profile,
+        current_extent,
+        ..Default::default()
+    });
+    replacement.cx.trace.borrow_mut().read_surface = true;
+    window
+        .attach_with(&mut replacement, ID, SIZE, RGBA, ())
+        .unwrap();
+    let replies = first(&mut replacement, 1, 0, SIZE, &[0]);
+    assert_eq!(
+        received(&replacement, Point::Acquire, vk::Result::SUCCESS),
+        1
+    );
+    compare(&replies, 1, 0, readable(&replacement, 0), SIZE);
+}
+
+#[test]
+#[ignore = "requires headless Vulkan and synchronization validation"]
+fn executor_recovery_publishes_completed_readback_and_present_fault() {
+    check_recovery_publication(None);
+}
+
+#[test]
+#[ignore = "requires headless Vulkan and synchronization validation"]
+fn executor_recovery_refusal_keeps_readback_and_present_fault_for_retry() {
+    check_recovery_publication(Some(ClosureRefusal::QueueIdle));
+}
+
+#[test]
+#[ignore = "requires headless Vulkan and synchronization validation"]
+fn executor_recovery_retries_join_helper_spawn_without_losing_the_readback() {
+    check_recovery_publication(Some(ClosureRefusal::JoinHelper));
+}
+
+enum ClosureRefusal {
+    QueueIdle,
+    JoinHelper,
+}
+
+#[test]
+#[ignore = "requires headless Vulkan and synchronization validation"]
+fn recovery_publishes_idle_readback_even_when_a_present_fence_times_out() {
+    use crate::{generation::Close, surface_boundary::Event};
+
+    let mut device: PacedVulkanDevice = open_as(true, false);
+    boundary(&device, |b| {
+        b.profile = Profile::Fenced;
+        b.stall = Some(1);
+    });
+    Rc::new(ffi::Window::default())
+        .attach_with(&mut device, ID, SIZE, RGBA, ())
+        .unwrap();
+    let submission = SubmissionId(1);
+    let mut work = setup_as(0, SIZE, 1, RGBA);
+    work.commands.push(target(ID.0, 0, 1));
+    device.submit(submission, &work);
+    assert_eq!(device.flight.len(), 1);
+    let handles = device.surfaces[&ID.0].handles();
+    assert_eq!(
+        device.close_generation(Instant::now() + present::BOUND, Close::Recover),
+        Err(vk::Result::TIMEOUT)
+    );
+    assert_eq!(device.surfaces[&ID.0].handles(), handles);
+    boundary(&device, |b| {
+        let idle = b
+            .events
+            .iter()
+            .position(|event| matches!(event, Event::QueueIdle(1)))
+            .unwrap();
+        let expired = b
+            .events
+            .iter()
+            .position(|event| matches!(event, Event::FenceExpired))
+            .unwrap();
+        assert!(idle < expired);
+        assert!(
+            !b.events
+                .iter()
+                .any(|event| matches!(event, Event::Release(..) | Event::DestroySync(..)))
+        );
+    });
+    let replies = device.poll();
+    let pixels = [255, 128, 0, 255].repeat((SIZE.width * SIZE.height) as usize);
+    let readbacks: Vec<_> = replies
+        .iter()
+        .filter(|reply| matches!(reply.body, ReplyBody::Readback { .. }))
+        .cloned()
+        .collect();
+    assert_eq!(
+        readbacks,
+        [Reply {
+            generation: 1,
+            submission,
+            body: ReplyBody::Readback {
+                id: 1,
+                width: SIZE.width,
+                height: SIZE.height,
+                format: RGBA,
+                bytes: pixels
+            },
+        }],
+        "queue idle must publish the readback before the present fence closes"
+    );
+    device.recover_device().unwrap();
+    assert_eq!(device.generation(), 2);
+    assert!(
+        device.poll().is_empty(),
+        "recovery must publish the readback once"
+    );
+    clean(device);
+}
+
+fn check_recovery_publication(refuse_first: Option<ClosureRefusal>) {
+    use exact_gpu_device::FrameExecutor;
+    let mut d = android();
+    Rc::new(ffi::Window::default())
+        .attach_with(&mut d, ID, SIZE, RGBA, ())
+        .unwrap();
+    arm(&d, Point::Present, 0, vk::Result::ERROR_OUT_OF_HOST_MEMORY);
+    let mut work = setup_as(0, SIZE, 1, RGBA);
+    work.commands.push(target(0, 0, 1));
+    d.submit(SubmissionId(1), &work);
+    assert_eq!(d.flight.len(), 1);
+    assert_eq!(d.faults.len(), 1);
+    let mut executor = crate::VulkanFrameExecutor::with_source(
+        crate::pacing::tests::Source::default(),
+        Default::default(),
+        true,
+        Some(SurfacePlatform::Headless),
+    );
+    let mut replacement = if let Some(refusal) = refuse_first {
+        match refusal {
+            ClosureRefusal::QueueIdle => {
+                arm(&d, Point::Idle, 0, vk::Result::ERROR_OUT_OF_HOST_MEMORY)
+            }
+            ClosureRefusal::JoinHelper => {
+                d.launch.kept.grow(1, || None, || Ok(()));
+                d.launch.kept.refuse_join_spawn();
+            }
+        }
+        let refusal = executor.recover(Some(d), 2).err().unwrap();
+        assert!(refusal.contains("ERROR_OUT_OF_HOST_MEMORY"), "{refusal}");
+        executor.recover(None, 2).unwrap()
+    } else {
+        executor.recover(Some(d), 2).unwrap()
+    };
+    let replies = replacement.poll();
+    assert_eq!(
+        replies
+            .iter()
+            .filter(|r| matches!(r.body, ReplyBody::Committed))
+            .count(),
+        1
+    );
+    assert!(
+        replies
+            .iter()
+            .all(|r| r.generation == 1 && r.submission == SubmissionId(1))
+    );
+    let readbacks: Vec<_> = replies
+        .iter()
+        .filter_map(|reply| match &reply.body {
+            ReplyBody::Readback {
+                id: 1,
+                width,
+                height,
+                format,
+                bytes,
+            } => Some((*width, *height, *format, bytes.as_slice())),
+            _ => None,
+        })
+        .collect();
+    let pixels = [255, 128, 0, 255].repeat((SIZE.width * SIZE.height) as usize);
+    assert_eq!(
+        readbacks,
+        [(SIZE.width, SIZE.height, RGBA, pixels.as_slice())]
+    );
+    let present_faults: Vec<_> = replies
+        .iter()
+        .filter_map(|reply| match &reply.body {
+            ReplyBody::Fault {
+                command_index,
+                reason,
+            } => Some((*command_index, reason.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(present_faults.as_slice(), [(Some(5), reason)] if reason.contains("ERROR_OUT_OF_HOST_MEMORY")),
+        "{replies:?}"
+    );
+    assert!(replacement.poll().is_empty());
+}
+
+#[test]
+#[ignore = "requires headless Vulkan and synchronization validation"]
+fn executor_releases_the_old_device_before_reopening_and_keeps_replies_on_failure() {
+    use exact_gpu_device::FrameExecutor;
+
+    let mut device = android();
+    device.submit(SubmissionId(9), &setup_as(0, SIZE, 1, RGBA));
+    let old = device.cx.trace.clone();
+    arm(
+        &device,
+        Point::Reopen,
+        0,
+        vk::Result::ERROR_OUT_OF_DEVICE_MEMORY,
+    );
+    let mut executor = crate::VulkanFrameExecutor::with_source(
+        crate::pacing::tests::Source::default(),
+        Default::default(),
+        true,
+        Some(SurfacePlatform::Headless),
+    );
+    let error = executor.recover(Some(device), 2).err().unwrap();
+    assert!(error.contains("ERROR_OUT_OF_DEVICE_MEMORY"), "{error}");
+    assert_eq!(
+        old.borrow()
+            .boundary
+            .as_ref()
+            .unwrap()
+            .reopened_after_destroy,
+        Some(true),
+        "replacement allocation still holds the old device"
+    );
+    let mut replacement = executor.recover(None, 2).unwrap();
+    let replies = replacement.poll();
+    assert!(
+        matches!(
+            replies.as_slice(),
+            [
+                Reply { generation: 1, submission: SubmissionId(9), body: ReplyBody::PassTime { .. } },
+                Reply { generation: 1, submission: SubmissionId(9), body: ReplyBody::Committed },
+                Reply { generation: 1, submission: SubmissionId(9), body: ReplyBody::Readback { id: 1, bytes, .. } },
+            ] if bytes == &[255, 128, 0, 255].repeat((SIZE.width * SIZE.height) as usize)
+        ),
+        "{replies:?}"
+    );
+    assert_eq!(replacement.generation(), 2);
+    assert!(replacement.poll().is_empty());
+}
+
+#[path = "surface_timing.rs"]
+mod timing;
+
+#[test]
+#[ignore = "requires headless Vulkan and synchronization validation"]
+fn executor_recovery_stops_updates_before_the_window_owner_drops() {
+    use exact_gpu_device::{FrameExecutor, NoticeWake, Wait};
+    use std::num::NonZeroU32;
+
+    struct OwnedWindow {
+        source: crate::pacing::tests::Source,
+        stopped_at: Rc<Cell<usize>>,
+    }
+    impl Drop for OwnedWindow {
+        fn drop(&mut self) {
+            self.stopped_at.set(self.source.ends());
+        }
+    }
+
+    let mut device = android();
+    let source = crate::pacing::tests::Source::default();
+    let mut executor = crate::VulkanFrameExecutor::with_source(
+        source.clone(),
+        Default::default(),
+        true,
+        Some(SurfacePlatform::Headless),
+    );
+    let stopped_at = Rc::new(Cell::new(0));
+    let window = Rc::new(ffi::Window::default());
+    window
+        .attach_with(
+            &mut device,
+            ID,
+            SIZE,
+            RGBA,
+            OwnedWindow {
+                source: source.clone(),
+                stopped_at: stopped_at.clone(),
+            },
+        )
+        .unwrap();
+    executor
+        .rate(&mut device, ID, NonZeroU32::new(30).unwrap())
+        .unwrap();
+    executor.updates(true).unwrap();
+    let wake = NoticeWake::default();
+    wake.bind();
+    assert!(source.offer(0, 40_000_000, 8_333_334));
+    assert!(matches!(
+        executor.wait(&wake, None, 0).unwrap(),
+        Wait::Update { .. }
+    ));
+    assert!(source.offer(1, 48_333_334, 8_333_334));
+    assert!(matches!(executor.wait(&wake, None, 0).unwrap(), Wait::Rest));
+    let old = source.sink();
+
+    let replacement = executor.recover(Some(device), 2).unwrap();
+    assert_eq!(replacement.generation(), 2);
+    assert!(replacement.surfaces.is_empty());
+    assert_eq!(stopped_at.get(), 1);
+    assert!(old.requested().is_none());
+}
+
+#[test]
+#[ignore = "requires headless Vulkan and synchronization validation"]
+fn executor_recovery_reports_native_loss_discovered_while_closing() {
+    use exact_gpu_device::FrameExecutor;
+
+    let mut device = android();
+    device.submit(SubmissionId(9), &setup_as(0, SIZE, 1, RGBA));
+    assert_eq!(device.flight.len(), 1);
+    // The test driver is healthy, so establish native completion before
+    // substituting the loss result at the recovery idle boundary.
+    device.cx.queue_idle().unwrap();
+    arm(&device, Point::Idle, 0, vk::Result::ERROR_DEVICE_LOST);
+    let mut executor = crate::VulkanFrameExecutor::with_source(
+        crate::pacing::tests::Source::default(),
+        Default::default(),
+        true,
+        Some(SurfacePlatform::Headless),
+    );
+    let mut replacement = executor.recover(Some(device), 2).unwrap();
+    let replies = replacement.poll();
+    assert!(
+        matches!(
+            replies.as_slice(),
+            [
+                Reply { generation: 1, submission: SubmissionId(9), body: ReplyBody::PassTime { .. } },
+                Reply { generation: 1, submission: SubmissionId(9), body: ReplyBody::Committed },
+                Reply { generation: 1, submission: SubmissionId(9), body: ReplyBody::Fault { reason, .. } },
+                Reply { generation: 1, submission: SubmissionId(0), body: ReplyBody::DeviceLost { generation: 1 } },
+            ] if reason.contains("ERROR_DEVICE_LOST")
+        ),
+        "{replies:?}"
+    );
+    assert!(replacement.poll().is_empty());
+}
+
+#[test]
+#[ignore = "requires headless Vulkan and synchronization validation"]
+fn executor_recovery_shares_one_deadline_for_source_and_queue() {
+    use exact_gpu_device::FrameExecutor;
+    use std::{sync::mpsc, thread, time::Duration};
+
+    let mut device = android();
+    device.submit(SubmissionId(9), &setup_as(0, SIZE, 1, RGBA));
+    assert_eq!(device.flight.len(), 1);
+    let source = crate::pacing::tests::Source::default();
+    let delay = Duration::from_millis(650);
+    source.delay_end(delay);
+    let mut executor = crate::VulkanFrameExecutor::with_source(
+        source.clone(),
+        Default::default(),
+        true,
+        Some(SurfacePlatform::Headless),
+    );
+    executor.updates(true).unwrap();
+    let (entered, queue) = mpsc::channel();
+    let (release, paused) = mpsc::channel();
+    boundary(&device, |b| b.idle_return = Some((entered, paused)));
+    thread::scope(|scope| {
+        let queue = scope.spawn(move || {
+            queue.recv_timeout(Duration::from_secs(3)).unwrap();
+            thread::sleep(delay);
+            release.send(()).unwrap();
+        });
+        let result = executor.recover(Some(device), 2);
+        queue.join().unwrap();
+        let refusal = result
+            .err()
+            .expect("source and queue exceeded their shared deadline");
+        assert!(refusal.contains("TIMEOUT"), "{refusal}");
+    });
+    let mut replacement = executor.recover(None, 2).unwrap();
+    let replies = replacement.poll();
+    assert!(
+        matches!(
+            replies.as_slice(),
+            [
+                Reply { generation: 1, submission: SubmissionId(9), body: ReplyBody::PassTime { .. } },
+                Reply { generation: 1, submission: SubmissionId(9), body: ReplyBody::Committed },
+                Reply { generation: 1, submission: SubmissionId(9), body: ReplyBody::Fault { reason, .. } },
+                Reply { generation: 1, submission: SubmissionId(0), body: ReplyBody::DeviceLost { generation: 1 } },
+                Reply { generation: 1, submission: SubmissionId(9), body: ReplyBody::Readback { id: 1, width, height, format: RGBA, bytes } },
+            ] if reason.contains("TIMEOUT") && (*width, *height) == (SIZE.width, SIZE.height)
+                && bytes == &[255, 128, 0, 255].repeat((SIZE.width * SIZE.height) as usize)
+        ),
+        "{replies:?}"
+    );
+    assert!(replacement.poll().is_empty());
+}
+
+#[test]
+#[ignore = "requires headless Vulkan and synchronization validation"]
+fn final_drop_drains_the_queue_without_reading_back_pixels() {
+    for recover in [false, true] {
+        let mut device = android();
+        device.submit(SubmissionId(9), &setup_as(0, SIZE, 1, RGBA));
+        assert_eq!(device.flight.len(), 1);
+        assert_eq!(device.flight[0].transfers.reads.len(), 1);
+        let trace = device.cx.trace.clone();
+        if recover {
+            use exact_gpu_device::FrameExecutor;
+            let mut executor = crate::VulkanFrameExecutor::with_source(
+                crate::pacing::tests::Source::default(),
+                Default::default(),
+                true,
+                Some(SurfacePlatform::Headless),
+            );
+            let _replacement = executor.recover(Some(device), 2).unwrap();
+        } else {
+            drop(device);
+        }
+        let trace = trace.borrow();
+        let events = &trace.boundary.as_ref().unwrap().events;
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, surface_boundary::Event::QueueIdle(1)))
+        );
+        let bytes = u64::from(SIZE.width * SIZE.height * 4);
+        assert_eq!(
+            trace.readback_bytes,
+            if recover { bytes } else { 0 },
+            "discarded readback copied pixels"
+        );
+    }
 }

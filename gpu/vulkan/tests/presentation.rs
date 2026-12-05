@@ -18,7 +18,12 @@ mod generation;
 mod native_result;
 #[path = "../src/present.rs"]
 mod present;
+#[path = "../src/presentation_mode.rs"]
+mod presentation_mode;
+#[path = "../src/timing.rs"]
+mod timing;
 use present::SurfacePlatform;
+use presentation_mode::Mode;
 #[path = "support/presentation_model.rs"]
 mod presentation_model;
 mod surface_boundary {
@@ -32,6 +37,9 @@ mod trace {
         None,
         WrongFault,
         ForgetSurface,
+        FreshDropDeadline,
+        OneClosureAttempt,
+        KeepClosedChains,
     }
     #[derive(Default)]
     pub struct Boundary {
@@ -40,6 +48,8 @@ mod trace {
     #[derive(Default)]
     pub struct Trace {
         pub read_surface: bool,
+        pub receipt_picture_lookups: usize,
+        pub receipt_queue_lookups: usize,
         pub seed: Seed,
         pub boundary: Option<Boundary>,
     }
@@ -53,9 +63,14 @@ impl Hazards {
     fn remove_surface(&mut self, _: u32) {}
 }
 
-struct VulkanDevice {
+type VulkanDevice = GraphicsQueue<presentation_mode::Plain>;
+type PacedVulkanDevice = GraphicsQueue<presentation_mode::Paced>;
+
+struct GraphicsQueue<M: Mode> {
     cx: Rc<ffi::Context>,
+    command_pools: M::PoolCache,
     surfaces: BTreeMap<u32, present::Surface>,
+    mode: M,
     offscreen: BTreeMap<u32, Size>,
     table: ResourceTable,
     serial: u64,
@@ -75,19 +90,21 @@ struct VulkanDevice {
 /// The model keeps no compile thread and warms none.
 struct Launch;
 impl Launch {
-    fn end(&mut self, _until: Instant) -> bool {
-        true
+    fn end(&mut self, _until: Instant) -> Result<(), vk::Result> {
+        Ok(())
     }
     fn abandon(&mut self) {}
 }
-impl VulkanDevice {
+impl<M: Mode> GraphicsQueue<M> {
     fn new() -> Self {
         Self::with_context(ffi::Context::new(Default::default()))
     }
     fn with_context(cx: Rc<ffi::Context>) -> Self {
         Self {
             cx,
+            command_pools: Default::default(),
             surfaces: Default::default(),
+            mode: M::default(),
             offscreen: Default::default(),
             table: ResourceTable::new(1, Capabilities::default()),
             serial: 0,
@@ -115,6 +132,9 @@ impl VulkanDevice {
     }
     fn reap(&mut self) -> Result<(), vk::Result> {
         Ok(())
+    }
+    fn complete_front(&mut self) {
+        unreachable!("the WSI model keeps no in-flight transfers");
     }
 
     fn show(&mut self, id: u32) -> Result<(), String> {

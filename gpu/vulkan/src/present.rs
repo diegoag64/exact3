@@ -71,8 +71,7 @@ pub(crate) enum Release {
 pub(super) const BOUND: Duration = Duration::from_secs(1);
 const REATTACH: &str = "detach the surface and attach it again";
 /// `VK_ERROR_PRESENT_TIMING_QUEUE_FULL_EXT`, the first error of registered extension 209,
-/// which the bindings do not name. The executor enables no present timing, so a driver
-/// has no reason to return it.
+/// which the bindings do not name. The executor enables only the GOOGLE timing extension.
 const TIMING_QUEUE_FULL: R = R::from_raw(-1_000_208_000);
 
 /// What the specification says a result of the present call did with its queue operations.
@@ -385,8 +384,7 @@ impl Surface {
     }
 }
 
-impl VulkanDevice {
-    /// A refused host call, with a fix the host can make in the state the call left.
+impl<M: Mode> GraphicsQueue<M> {
     pub(super) fn surface_error(&mut self, call: Call, e: ffi::Error) -> String {
         match (call, e) {
             // A failed attach attached nothing, so there is nothing to detach.
@@ -531,7 +529,10 @@ impl VulkanDevice {
             s.retired.take().unwrap().chain.destroy(Release::Closure);
         }
         self.hazards.remove_surface(id.0);
-        s.replace(&self.cx, size, &config)
+        let result = s.replace(&self.cx, size, &config);
+        #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
+        self.flush_timing(id.0);
+        result
     }
 
     pub fn resize_surface(&mut self, id: SurfaceId, size: Size) -> Result<(), String> {
@@ -623,6 +624,10 @@ impl VulkanDevice {
             }
         }
         s.release(Release::Closure);
+        #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
+        if M::PACED {
+            self.flush_timing(id.0);
+        }
         self.surfaces.remove(&id.0);
         self.hazards.remove_surface(id.0);
         self.table.detach(id);
@@ -715,6 +720,7 @@ impl VulkanDevice {
     pub(super) fn acquire_surfaces(&mut self, frame: &Frame) -> Result<Presentation, Refusal> {
         let mut batch = Presentation::default();
         let mut tried = std::collections::BTreeSet::new();
+        let shown = !M::PACED || self.mode.shown();
         for (i, c) in frame.commands.iter().enumerate() {
             let Command::Present {
                 target: PresentTarget::Surface { surface: id, .. },
@@ -722,7 +728,11 @@ impl VulkanDevice {
             else {
                 continue;
             };
-            if self.offscreen.contains_key(&id.0) || !tried.insert(id.0) {
+            if (shown && self.offscreen.contains_key(&id.0)) || !tried.insert(id.0) {
+                continue;
+            }
+            if !shown {
+                batch.skipped.push(id.0);
                 continue;
             }
             let acquired = self.acquire_surface(id.0, i as u32);
@@ -760,7 +770,7 @@ impl VulkanDevice {
 
     pub(super) fn present(&mut self, batch: &mut Presentation) {
         for &id in &batch.order {
-            let picture = &batch.pictures[&id];
+            let picture = batch.pictures.get_mut(&id).unwrap();
             let s = self.surfaces.get_mut(&id).unwrap();
             let chain = s.chain.as_mut().unwrap();
             let (slot, _) = chain.pending.take().expect("submitted acquisition");
@@ -772,7 +782,23 @@ impl VulkanDevice {
             }
             let image = &mut chain.images[picture.index as usize];
             let fence = image.fence.as_ref().map(|f| f.raw);
-            let result = chain.chain.present(picture.index, picture.signal, fence);
+            #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
+            let tag = (M::PACED && self.cx.display_timing()).then(|| {
+                let pacing = self.mode.pacing();
+                let timing = pacing.queues.entry(id).or_default();
+                let tag = timing.tag();
+                if timing.exhausted() {
+                    s.status = SurfaceStatus::Rebuild;
+                }
+                (tag, pacing.native_timing.is_some())
+            });
+            let result = chain.chain.present::<M>(
+                picture.index,
+                picture.signal,
+                fence,
+                #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
+                tag,
+            );
             #[cfg(all(test, feature = "surface-tests"))]
             self.cx
                 .received(ffi::Point::Present, &result, result == Ok(true));
@@ -822,6 +848,158 @@ impl VulkanDevice {
         }
     }
 
+    pub(super) fn picture_receipt(
+        &mut self,
+        id: SubmissionId,
+        target: &PresentTarget,
+        batch: &Presentation,
+    ) {
+        use exact_gpu_device::Presentation::{NotReported, PresentSkipped};
+        let answer = match target {
+            PresentTarget::Surface { surface, .. } if batch.skipped.contains(&surface.0) => {
+                PresentSkipped
+            }
+            #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
+            PresentTarget::Surface { surface, .. } if M::PACED && self.cx.display_timing() => {
+                let pacing = self.mode.pacing();
+                #[cfg(test)]
+                {
+                    self.cx.trace.borrow_mut().receipt_picture_lookups += 1;
+                }
+                if batch.pictures.contains_key(&surface.0)
+                    && let Some(timing) = {
+                        #[cfg(test)]
+                        {
+                            self.cx.trace.borrow_mut().receipt_queue_lookups += 1;
+                        }
+                        pacing.queues.get_mut(&surface.0)
+                    }
+                {
+                    let at = self.cx.timing_now();
+                    let oldest = timing.push(timing.latest_tag(), id, at);
+                    pacing.pending.insert(surface.0);
+                    if let Some(oldest) = oldest {
+                        self.reply(oldest, ReplyBody::Presentation(NotReported));
+                    }
+                    return;
+                }
+                NotReported
+            }
+            _ => NotReported,
+        };
+        self.reply(id, ReplyBody::Presentation(answer));
+    }
+}
+
+#[cfg(any(target_os = "android", feature = "frame-pacing", test))]
+impl<M: Mode> GraphicsQueue<M> {
+    fn unreported(&mut self, timing: &mut crate::timing::TimingQueue) {
+        for id in timing.drain() {
+            self.reply(
+                id,
+                ReplyBody::Presentation(exact_gpu_device::Presentation::NotReported),
+            );
+        }
+    }
+
+    pub(super) fn flush_timing(&mut self, id: u32) {
+        if M::PACED {
+            let pacing = self.mode.pacing();
+            pacing.pending.remove(&id);
+            if let Some(mut timing) = pacing.queues.remove(&id) {
+                self.unreported(&mut timing);
+            }
+        }
+    }
+
+    pub(super) fn flush_all_timings(&mut self) {
+        if M::PACED {
+            let pacing = self.mode.pacing();
+            pacing.pending.clear();
+            for (_, mut timing) in std::mem::take(&mut pacing.queues) {
+                self.unreported(&mut timing);
+            }
+        }
+    }
+
+    pub(super) fn poll_timings(&mut self) {
+        use crate::timing::MAX_TIMING_INFOS;
+
+        if self.mode.pacing().pending.is_empty() {
+            return;
+        }
+        let now = self.cx.timing_now();
+        let generation = self.generation();
+        let mut lost = false;
+        let pacing = self.mode.pacing();
+        pacing.pending.retain(|id| {
+            if lost {
+                return true;
+            }
+            let chain = self.surfaces.get_mut(id).unwrap().chain.as_mut().unwrap();
+            let timing = pacing.queues.get_mut(id).unwrap();
+            let mut reply = |submission, answer| {
+                self.replies.push(Reply {
+                    submission,
+                    generation,
+                    body: ReplyBody::Presentation(answer),
+                })
+            };
+            let mut records = [vk::PastPresentationTimingGOOGLE::default(); MAX_TIMING_INFOS];
+            match chain
+                .chain
+                .past_timing(&mut records, pacing.native_timing.as_ref())
+            {
+                Ok(n) => {
+                    for record in &records[..n] {
+                        if let Some((id, answer)) = timing.reported(record) {
+                            reply(id, answer);
+                        }
+                    }
+                }
+                Err(R::ERROR_DEVICE_LOST) => lost = true,
+                // WSI may temporarily fail to read a timing. Expiry still answers it.
+                Err(_) => {}
+            }
+            timing.expire(now, &mut reply);
+            !timing.is_empty()
+        });
+        if lost {
+            self.cx.observe(R::ERROR_DEVICE_LOST);
+            self.mark_lost(ffi::Error::from(R::ERROR_DEVICE_LOST).reason());
+        }
+    }
+}
+
+#[cfg(any(target_os = "android", feature = "frame-pacing", test))]
+impl PacedVulkanDevice {
+    pub(super) fn timing_expiry(&self, id: SubmissionId, began: u64) -> u64 {
+        self.mode
+            .pending
+            .iter()
+            .find_map(|s| self.mode.queues[s].expires(id, began))
+            .unwrap_or(began)
+    }
+
+    pub(super) fn earliest_timing_expiry(&self) -> Option<u64> {
+        self.mode
+            .pending
+            .iter()
+            .filter_map(|s| self.mode.queues[s].earliest_expiry())
+            .min()
+    }
+
+    #[cfg(all(test, feature = "surface-tests"))]
+    pub(super) fn pending_timings(&self) -> usize {
+        self.mode
+            .queues
+            .values()
+            .map(crate::timing::TimingQueue::len)
+            .sum()
+    }
+}
+
+impl<M: Mode> GraphicsQueue<M> {
     pub(super) fn answer_presents(&mut self, id: SubmissionId, batch: Presentation) {
         for s in batch.skipped {
             self.reply(

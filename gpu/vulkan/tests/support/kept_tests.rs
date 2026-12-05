@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 const WATCHDOG: Duration = Duration::from_secs(120);
 
 fn kept(threads: usize) -> Kept {
-    let mut kept = Kept::default();
+    let mut kept: Kept = Kept::default();
     kept.grow(threads, || None, || Ok(()));
     kept
 }
@@ -211,7 +211,7 @@ fn an_end_by_a_deadline_leaves_a_thread_inside_its_task_for_a_later_end_to_join(
             released.recv().unwrap();
         })]);
         begun.recv().unwrap();
-        assert!(!kept.end_by(Some(Instant::now())));
+        assert!(!kept.end_by(Some(Instant::now())).unwrap());
         assert_eq!((kept.count(), kept.tally().read()), (1, [1, 0, 0]));
         kept.grow(MOST, || None, || Ok(()));
         let ran = Arc::new(Mutex::new(Vec::new()));
@@ -227,13 +227,52 @@ fn an_end_by_a_deadline_leaves_a_thread_inside_its_task_for_a_later_end_to_join(
     });
 }
 
+#[test]
+fn an_end_by_a_deadline_retains_a_worker_in_thread_local_destruction() {
+    struct Exit(mpsc::Sender<()>, mpsc::Receiver<()>);
+    impl Drop for Exit {
+        fn drop(&mut self) {
+            self.0.send(()).unwrap();
+            let _ = self.1.recv_timeout(Duration::from_millis(500));
+        }
+    }
+
+    thread_local! {
+        static EXIT: std::cell::RefCell<Option<Exit>> = const { std::cell::RefCell::new(None) };
+    }
+
+    let mut kept = kept(1);
+    let (entered, exiting) = mpsc::channel();
+    let (release, stalled) = mpsc::channel();
+    let mut setup = Some(Exit(entered, stalled));
+    let (ready, installed) = mpsc::channel();
+    kept.leave(vec![Box::new(move || {
+        EXIT.with(|exit| *exit.borrow_mut() = setup.take());
+        ready.send(()).unwrap();
+    })]);
+    installed.recv_timeout(Duration::from_secs(2)).unwrap();
+    let began = Instant::now();
+    let closed = kept
+        .end_by(Some(began + Duration::from_millis(40)))
+        .unwrap();
+    let elapsed = began.elapsed();
+    exiting.recv_timeout(Duration::from_secs(2)).unwrap();
+    let retained = (kept.count(), kept.tally().read());
+    let _ = release.send(());
+    kept.end();
+    assert!(!closed, "thread-local destructor was still running");
+    assert!(elapsed < Duration::from_millis(300), "{elapsed:?}");
+    assert_eq!(retained, (1, [1, 1, 0]));
+    assert_eq!((kept.count(), kept.tally().read()), (0, [1, 1, 1]));
+}
+
 /// No batch waits for a thread that is starting or warming: the asking thread makes every
 /// task no kept thread has begun. The one kept thread is held inside its warming task until
 /// the batch has returned.
 #[test]
 fn the_asking_thread_makes_what_no_kept_thread_has_begun() {
     bounded(|| {
-        let mut kept = Kept::default();
+        let mut kept: Kept = Kept::default();
         let (release, held) = mpsc::channel::<()>();
         let mut warm = Some(Box::new(move || held.recv().unwrap()) as Task);
         kept.grow(1, || warm.take(), || Ok(()));
@@ -253,7 +292,7 @@ fn the_asking_thread_makes_what_no_kept_thread_has_begun() {
 #[test]
 fn a_thread_that_cannot_start_leaves_its_batch_to_the_asking_thread() {
     let here = std::thread::current().id();
-    let mut kept = Kept::default();
+    let mut kept: Kept = Kept::default();
     let mut asked = 0;
     let allowed = || {
         asked += 1;
@@ -280,7 +319,7 @@ fn a_thread_that_cannot_start_leaves_its_batch_to_the_asking_thread() {
 #[test]
 fn a_start_refused_ahead_of_a_batch_leaves_the_next_batch_to_the_asking_thread() {
     let here = std::thread::current().id();
-    let mut kept = Kept::default();
+    let mut kept: Kept = Kept::default();
     let asked = std::cell::Cell::new(0);
     let allowed = || {
         asked.set(asked.get() + 1);

@@ -506,6 +506,7 @@ dependencies = [
  "exact-game-input",
  "exact-game-mount",
  "exact-gpu-device",
+ "exact-gpu-vulkan",
 ]
 
 [[package]]

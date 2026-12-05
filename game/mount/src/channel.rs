@@ -142,7 +142,8 @@ impl<E, W> Notices<E, W> {
     pub(crate) fn bind(&self) {
         self.shared.wake.bind();
     }
-    pub(crate) fn wake(&self) -> NoticeWake {
+    /// Arms the receiver's wake before the frame thread checks for work or waits.
+    pub fn wake(&self) -> NoticeWake {
         self.shared.wake.arm()
     }
     pub(crate) fn feedback(&self) -> bool {

@@ -1,8 +1,8 @@
 //! The executor supplies outcomes. Only a shown time measures a stamp.
 use crate::FrameTiming;
 use exact_game_host::{HostTime, MAX_INPUTS};
-use exact_gpu_device::{Presentation, SubmissionId};
-use std::collections::VecDeque;
+use exact_gpu_device::{Presentation, SubmissionId, SurfaceId};
+use std::{cmp::Ordering, collections::VecDeque};
 
 /// Ten unanswered targets fit the executor's timing history. Wait for a reply at capacity.
 pub const MAX_PICTURES: usize = 10;
@@ -36,14 +36,31 @@ struct Picture {
     successor: Option<Presentation>,
     committed: bool,
     early: Option<Presentation>,
-    missed_extent: bool,
+    command: Option<u32>,
     expires: Option<u64>,
+    surface: SurfaceId,
 }
+
+pub(super) fn prefer(outcome: &Presentation, buffered: &Presentation) -> bool {
+    matches!(
+        (outcome, buffered),
+        (
+            Presentation::Presented { .. },
+            Presentation::NotReported | Presentation::PresentSkipped
+        ) | (Presentation::PresentSkipped, Presentation::NotReported)
+    )
+}
+
 #[derive(Default)]
 pub(crate) struct Ledger {
     pub(crate) accepted: VecDeque<HostTime>,
     waiting: VecDeque<HostTime>,
     pictures: VecDeque<Picture>,
+    /// Each run of this generation's submissions made while one surface was attached: its
+    /// first submission and that surface. A typed skip names its own run's surface however
+    /// many pictures have settled since.
+    #[cfg(not(target_arch = "wasm32"))]
+    drawn: Vec<(SubmissionId, SurfaceId)>,
     live: usize,
     pub(crate) counts: Outcomes,
 }
@@ -73,12 +90,34 @@ impl Ledger {
         self.accepted.clear();
         self.waiting.clear();
         self.pictures.clear();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.drawn.clear();
     }
-    pub fn lose(&mut self) {
-        while let Some(mut p) = self.pictures.pop_back() {
-            p.stamps.append(&mut self.waiting);
-            self.waiting = p.stamps;
+    /// An omitted present whose successor has answered learns nothing more.
+    pub fn settle_known_omissions(&mut self, mut emit: impl FnMut(Reading)) {
+        // From the newest, so a settled omission's end reaches an omission before it.
+        for i in (0..self.pictures.len()).rev() {
+            let p = &self.pictures[i];
+            if p.command.is_none() && p.successor.is_some() {
+                let p = self.pictures.remove(i).unwrap();
+                let end = p.successor.clone();
+                self.settle(i, p, end, &mut emit);
+            }
         }
+    }
+    pub fn lose(&mut self, mut emit: impl FnMut(Reading)) {
+        while let Some(mut p) = self.pictures.pop_back() {
+            // An omitted present could only have shown its inputs through a successor.
+            let end = if p.command.is_none() {
+                p.successor.take()
+            } else {
+                None
+            };
+            self.settle(self.pictures.len(), p, end, &mut emit);
+        }
+        // The replies of a retired generation answer no picture.
+        #[cfg(not(target_arch = "wasm32"))]
+        self.drawn.clear();
     }
     pub fn admitted(&mut self, n: usize) {
         self.waiting.extend(self.accepted.drain(..n));
@@ -89,7 +128,16 @@ impl Ledger {
     pub fn full(&self) -> bool {
         self.pictures.len() == MAX_PICTURES
     }
-    pub fn picture(&mut self, id: SubmissionId, update: FrameTiming, missed_extent: bool) {
+    pub fn is_empty(&self) -> bool {
+        self.pictures.is_empty()
+    }
+    pub fn picture(
+        &mut self,
+        id: SubmissionId,
+        update: FrameTiming,
+        command: Option<u32>,
+        surface: SurfaceId,
+    ) {
         debug_assert!(!self.full());
         self.pictures.push_back(Picture {
             id,
@@ -98,9 +146,29 @@ impl Ledger {
             successor: None,
             committed: false,
             early: None,
-            missed_extent,
+            command,
             expires: None,
+            surface,
         });
+    }
+    /// Where a faulted command stands against its submission's mounted present.
+    pub fn fault_at(&self, id: SubmissionId, index: u32) -> Option<Ordering> {
+        let p = self.pictures.iter().find(|p| p.id == id)?;
+        p.command.map(|present| index.cmp(&present))
+    }
+    /// Records the surface attached when `id` was submitted.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn submitted(&mut self, id: SubmissionId, surface: SurfaceId) {
+        if self.drawn.last().is_none_or(|(_, last)| *last != surface) {
+            self.drawn.push((id, surface));
+        }
+    }
+    /// The surface attached when this generation submitted `id`, or the current one for a
+    /// submission before its first.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn drawn_for(&self, id: SubmissionId, current: SurfaceId) -> SurfaceId {
+        let runs = self.drawn.partition_point(|(first, _)| first.0 <= id.0);
+        runs.checked_sub(1).map_or(current, |run| self.drawn[run].1)
     }
     /// A withheld present or failed submission can leave its stamps to a successor.
     pub fn withdraw(&mut self, id: SubmissionId, emit: impl FnMut(Reading)) -> bool {
@@ -111,46 +179,78 @@ impl Ledger {
         let end = p.successor.clone();
         self.settle(i, p, end, emit)
     }
-    /// Report whether the omitted present needs a retry and any early executor outcome.
+    /// Report the surface an omitted present must retry and any early executor outcome.
     pub fn commit(
         &mut self,
         id: SubmissionId,
         expires: impl FnOnce(u64) -> u64,
-    ) -> Option<(bool, Option<Presentation>)> {
+    ) -> Option<(Option<SurfaceId>, Option<Presentation>)> {
         let p = self.pictures.iter_mut().find(|p| p.id == id)?;
         if p.committed {
             return None;
         }
         p.committed = true;
-        if !p.missed_extent {
+        if p.command.is_some() {
             p.expires = Some(expires(p.update.clock.began.0));
         }
-        Some((p.missed_extent, p.early.take()))
+        Some((p.command.is_none().then_some(p.surface), p.early.take()))
     }
-    /// A shown time is itself proof the present ran if loss prevents its command acknowledgement.
-    pub fn shown_before_loss(&mut self) -> Option<(SubmissionId, Presentation)> {
-        let p = self
-            .pictures
-            .iter_mut()
-            .find(|p| matches!(p.early, Some(Presentation::Presented { .. })))?;
+    /// A receipt can stand in for the command acknowledgement at teardown. Until the
+    /// retiring replies are compared, only a shown time is final: a fallback waits.
+    pub fn confirmed_before_close(
+        &mut self,
+        fallbacks: bool,
+    ) -> Option<(SubmissionId, Presentation)> {
+        let p = self.pictures.iter_mut().find(|p| {
+            p.early
+                .as_ref()
+                .is_some_and(|early| fallbacks || matches!(early, Presentation::Presented { .. }))
+        })?;
         p.committed = true;
         Some((p.id, p.early.take().unwrap()))
+    }
+    /// A fault or terminal close still allows the mounted present's own receipt.
+    pub fn confirm_presentation(&mut self, id: SubmissionId, in_batch: bool) -> bool {
+        let Some(p) = self
+            .pictures
+            .iter_mut()
+            .find(|p| p.id == id && p.command.is_some() && (in_batch || p.early.is_some()))
+        else {
+            return false;
+        };
+        p.committed = true;
+        true
+    }
+
+    pub fn take_confirmed(&mut self, id: SubmissionId) -> Option<Presentation> {
+        self.pictures
+            .iter_mut()
+            .find(|p| p.id == id && p.committed)?
+            .early
+            .take()
     }
     pub fn answer(
         &mut self,
         id: SubmissionId,
         outcome: Presentation,
         mut emit: impl FnMut(Reading),
-    ) -> Option<bool> {
-        let i = self.pictures.iter().position(|p| p.id == id)?;
-        if self.pictures[i].missed_extent {
+    ) -> Option<(bool, Presentation, SurfaceId)> {
+        let i = self
+            .pictures
+            .iter()
+            .position(|p| p.id == id && p.command.is_some())?;
+        let p = &mut self.pictures[i];
+        if p.early
+            .as_ref()
+            .is_none_or(|buffered| prefer(&outcome, buffered))
+        {
+            p.early = Some(outcome);
+        }
+        if !p.committed {
             return None;
         }
-        if !self.pictures[i].committed {
-            self.pictures[i].early.get_or_insert(outcome);
-            return None;
-        }
-        let p = self.pictures.remove(i)?;
+        let mut p = self.pictures.remove(i)?;
+        let outcome = p.early.take().unwrap();
         let end = match outcome {
             Presentation::Presented { .. } => {
                 self.counts.presented += 1;
@@ -168,9 +268,10 @@ impl Ledger {
         emit(Reading::Picture {
             id,
             update: p.update,
-            outcome,
+            outcome: outcome.clone(),
         });
-        Some(self.settle(i, p, end, emit))
+        let surface = p.surface;
+        Some((self.settle(i, p, end, emit), outcome, surface))
     }
     fn settle(
         &mut self,

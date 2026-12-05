@@ -23,20 +23,31 @@ mod convert;
 mod encode;
 mod ffi;
 pub use cache::{PIPELINE_CACHE_LIMIT, PipelineCacheReport, read_saved_pipeline_cache};
-pub use ffi::VulkanAdapter;
+#[cfg(target_os = "android")]
+pub use ffi::pacing::{AndroidUpdateSource, AndroidWindow};
+pub use ffi::{VulkanAdapter, clock::monotonic_ns};
 mod generation;
 mod hazards;
 mod host;
 mod kept;
 mod legacy;
 mod native_result;
+#[cfg(any(target_os = "android", feature = "frame-pacing", test))]
+mod pacing;
+#[cfg(any(target_os = "android", feature = "frame-pacing", test))]
+pub use pacing::{DisplayUpdate, UpdateRequest, UpdateSink, UpdateSource, VulkanFrameExecutor};
 mod preflight;
 mod present;
+mod presentation_mode;
 pub use present::SurfacePlatform;
+use presentation_mode::Mode;
 mod profile;
 mod render;
 mod resources;
 mod slots;
+mod thread_join;
+#[cfg(any(target_os = "android", feature = "frame-pacing", test))]
+mod timing;
 mod transfer;
 
 use ash::vk;
@@ -106,22 +117,31 @@ counters!(
     retired,
 );
 
-struct Flight {
+struct Flight<M: Mode> {
     serial: u64,
     id: SubmissionId,
-    _encoder: ffi::Encoder,
+    _encoder: ffi::OwnedEncoder<M>,
     _unaccepted_passes: Option<legacy::Cache>,
     transfers: Transfers,
 }
 
-/// A session-owned graphics queue. Use it on the session's GPU thread.
-pub struct VulkanDevice {
+/// A session-owned graphics queue without a display update source.
+pub type VulkanDevice = GraphicsQueue<presentation_mode::Plain>;
+
+/// The device driven by a Vulkan frame executor.
+#[cfg(any(target_os = "android", feature = "frame-pacing", test))]
+pub type PacedVulkanDevice = GraphicsQueue<presentation_mode::Paced>;
+
+/// Shared device implementation, selected by its presentation mode.
+pub struct GraphicsQueue<M: Mode> {
     cx: Rc<ffi::Context>,
+    command_pools: M::PoolCache,
     table: ResourceTable,
+    mode: M,
     surfaces: BTreeMap<u32, present::Surface>,
     offscreen: BTreeMap<u32, Size>,
     shaders: BTreeMap<ShaderKey, Rc<Shader>>,
-    flight: VecDeque<Flight>,
+    flight: VecDeque<Flight<M>>,
     passes: legacy::Cache,
     objects: Objects,
     hazards: hazards::Hazards,
@@ -140,7 +160,7 @@ pub struct VulkanDevice {
     counters: Counters,
     cache: PipelineCacheReport,
     /// The kept compile threads and what warms a thread.
-    launch: resources::Launch,
+    launch: resources::Launch<M::Warmth>,
 }
 
 impl VulkanDevice {
@@ -164,14 +184,18 @@ impl VulkanDevice {
     ) -> Result<Self, String> {
         Self::open_for(requested, validation, true, Some(platform))
     }
+}
 
+impl<M: Mode> GraphicsQueue<M> {
     fn open_for(
         requested: Capabilities,
         validation: bool,
         timeline: bool,
         platform: Option<SurfacePlatform>,
     ) -> Result<Self, String> {
-        VulkanAdapter::configured(validation, timeline, requested, platform)?.open()
+        VulkanAdapter::configured::<M>(validation, timeline, requested, platform)?
+            .open_as::<M>(&[])
+            .map(|(device, _)| device)
     }
 
     fn from_context(
@@ -186,10 +210,21 @@ impl VulkanDevice {
         let launch = resources::Launch::open(&cx).map_err(|e| {
             format!("Vulkan device lost as it opened ({e:?}); fix: open the device again")
         })?;
+        let mode = M::default();
+        #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
+        let mode = {
+            let mut mode = mode;
+            if M::PACED {
+                mode.pacing().native_timing = cx.load_display_timing();
+            }
+            mode
+        };
         Ok(Self {
+            command_pools: Default::default(),
             cx,
             formats,
             table: ResourceTable::new(1, requested).with_adapter(adapter),
+            mode,
             surfaces: BTreeMap::new(),
             offscreen: BTreeMap::new(),
             shaders: BTreeMap::new(),
@@ -221,10 +256,10 @@ impl VulkanDevice {
         validation: bool,
         saved: Option<&[u8]>,
     ) -> Result<Self, String> {
-        let adapter = VulkanAdapter::configured(validation, true, requested, None)?;
+        let adapter = VulkanAdapter::configured::<M>(validation, true, requested, None)?;
         let opened = saved.map(|bytes| cache::open(bytes, adapter.properties()));
         let native = opened.as_ref().and_then(|o| o.as_ref().ok());
-        let (mut device, refused) = adapter.open_with(native.copied().unwrap_or_default())?;
+        let (mut device, refused) = adapter.open_as::<M>(native.copied().unwrap_or_default())?;
         device.cache.loaded = native.is_some() && refused.is_none();
         device.cache.refusal = match refused {
             Some(result) => Some(cache::refused_by_driver(result)),
@@ -340,7 +375,13 @@ impl VulkanDevice {
     }
 
     pub fn profile(&self) -> Profile {
-        self.cx.profile
+        let profile = self.cx.profile;
+        #[cfg(all(test, feature = "surface-tests"))]
+        let profile = Profile {
+            display_timing: self.cx.display_timing(),
+            ..profile
+        };
+        profile
     }
 
     pub fn adapter_identity(&self) -> AdapterIdentity {
@@ -367,7 +408,7 @@ impl VulkanDevice {
         };
         let cx = self
             .cx
-            .reopen(self.timeline, self.capabilities())
+            .reopen::<M>(self.timeline, self.capabilities())
             .map_err(failed)?;
         let mut next = Self::from_context(cx, self.capabilities(), self.validation, self.timeline)
             .map_err(failed)?;
@@ -439,16 +480,7 @@ impl VulkanDevice {
             if self.cx.trace.borrow().hold_completion() {
                 break Ok(());
             }
-            let f = self.flight.pop_front().unwrap();
-            self.completed = f.serial;
-            #[cfg(all(test, feature = "surface-tests"))]
-            if let Some(b) = self.cx.trace.borrow_mut().boundary.as_mut() {
-                b.events.push(surface_boundary::Event::Completed(f.serial));
-            }
-            for body in self.belt.finish(f.transfers) {
-                self.reply(f.id, body);
-            }
-            self.publish_faults(self.completed);
+            self.complete_front();
         };
         while self
             .retired
@@ -465,6 +497,19 @@ impl VulkanDevice {
         }
         self.passes.evict(self.completed);
         status
+    }
+
+    fn complete_front(&mut self) {
+        let f = self.flight.pop_front().unwrap();
+        self.completed = f.serial;
+        #[cfg(all(test, feature = "surface-tests"))]
+        if let Some(b) = self.cx.trace.borrow_mut().boundary.as_mut() {
+            b.events.push(surface_boundary::Event::Completed(f.serial));
+        }
+        for body in self.belt.finish(f.transfers) {
+            self.reply(f.id, body);
+        }
+        self.publish_faults(self.completed);
     }
 
     fn wait_oldest(&mut self) -> Result<(), String> {
@@ -485,6 +530,7 @@ impl VulkanDevice {
         &mut self,
         id: SubmissionId,
         frame: &Frame,
+        work: encode::Work,
         staged: &Objects,
         pass_delta: &mut legacy::Cache,
     ) -> Result<present::Presentation, (Refusal, bool)> {
@@ -499,6 +545,15 @@ impl VulkanDevice {
         };
         self.settle();
         lap!(self.cx, Completion);
+        let shown = self.mode.shown();
+        if work == encode::Work::Surfaces {
+            self.surface_live().map_err(unavailable)?;
+            return if shown {
+                Ok(present::Presentation::default())
+            } else {
+                self.acquire_surfaces(frame).map_err(|r| (r, false))
+            };
+        }
         if self.loss.is_none() && self.flight.len() == 3 {
             match self.wait_oldest() {
                 Ok(()) => self.settle(),
@@ -516,7 +571,7 @@ impl VulkanDevice {
             .serial
             .checked_add(1)
             .ok_or_else(|| unavailable("Vulkan serial exhausted".into()))?;
-        let mut batch = if self.surfaces.is_empty() {
+        let mut batch = if self.surfaces.is_empty() && shown {
             present::Presentation::default()
         } else {
             self.acquire_surfaces(frame).map_err(|r| (r, false))?
@@ -525,11 +580,13 @@ impl VulkanDevice {
         if !self.surfaces.is_empty() {
             self.cx.laps.lap(laps::Phase::Acquire);
         }
-        if !batch.skipped.is_empty() && batch.pictures.is_empty() && !encode::has_work(frame, false)
+        if !batch.skipped.is_empty()
+            && batch.pictures.is_empty()
+            && !work.records_after_skipped_acquires(frame)
         {
             return Ok(batch);
         }
-        let encoder = match self.cx.begin() {
+        let encoder = match self.cx.begin::<M>(&self.command_pools) {
             Ok(encoder) => encoder,
             Err(e) => return Err((self.stopped(0, e.into()), false)),
         };
@@ -544,7 +601,7 @@ impl VulkanDevice {
             pending: pass_delta,
         };
         let recorded = recording.run(
-            &encoder,
+            &encoder.commands,
             frame,
             &resources,
             &mut self.belt,
@@ -555,7 +612,8 @@ impl VulkanDevice {
             access, transfers, ..
         } = recording;
         let hazards = access.changes;
-        let ended = recorded.and_then(|()| self.cx.end(&encoder).map_err(|e| (0, e.into())));
+        let ended =
+            recorded.and_then(|()| self.cx.end(&encoder.commands).map_err(|e| (0, e.into())));
         lap!(self.cx, End);
         if let Err((index, e)) = ended {
             #[cfg(all(test, feature = "surface-tests"))]
@@ -568,7 +626,7 @@ impl VulkanDevice {
             self.belt.abort(transfers);
             return Err((self.stopped(index, e), false));
         }
-        match self.cx.submit(&encoder, serial, &batch) {
+        match self.cx.submit(&encoder.commands, serial, &batch) {
             Ok(()) => {}
             Err(ffi::SubmitError::Queue(vk::Result::ERROR_DEVICE_LOST)) => {
                 // The submission counts as made: it is refused, and kept until lost-device
@@ -653,8 +711,14 @@ impl VulkanDevice {
         };
         lap!(self.cx, Stage);
         let mut batch = present::Presentation::default();
-        if encode::has_work(frame, true) {
-            match self.submit_work(id, frame, &staged, &mut pass_delta) {
+        let shown = self.mode.shown();
+        // Preflight has validated every present target.
+        let windows_only = self.offscreen.is_empty();
+        let work = encode::classify(frame.commands.iter(), |id| {
+            shown && (windows_only || self.surfaces.contains_key(&id.0))
+        });
+        if work != encode::Work::None {
+            match self.submit_work(id, frame, work, &staged, &mut pass_delta) {
                 Ok(b) => batch = b,
                 Err((refusal, submitted)) => {
                     if submitted {
@@ -672,13 +736,14 @@ impl VulkanDevice {
                     commands: vec![],
                     bytes: vec![],
                 };
-                self.submit_work(id, &empty, &staged, &mut pass_delta)
+                self.submit_work(id, &empty, encode::Work::Commands, &staged, &mut pass_delta)
                     .map_err(|(r, _)| r)?;
             }
         }
         self.passes.commit(pass_delta, self.serial);
         self.objects.extend(staged);
         self.table.commit(changes);
+        let mut picture = None;
         for c in &frame.commands {
             match c {
                 Command::Destroy(kind, h) => {
@@ -701,6 +766,7 @@ impl VulkanDevice {
                         nanos: None,
                     },
                 ),
+                Command::Present { target } => picture = Some(target),
                 _ => {}
             }
         }
@@ -712,14 +778,8 @@ impl VulkanDevice {
             });
         }
         self.reply(id, ReplyBody::Committed);
-        if let Some(picture) = frame.picture() {
-            let answer = match picture {
-                PresentTarget::Surface { surface, .. } if batch.skipped.contains(&surface.0) => {
-                    Presentation::PresentSkipped
-                }
-                _ => Presentation::NotReported,
-            };
-            self.reply(id, ReplyBody::Presentation(answer));
+        if let Some(picture) = picture {
+            self.picture_receipt(id, picture, &batch);
         }
         self.answer_presents(id, batch);
         Ok(())
@@ -742,7 +802,7 @@ fn identity(cx: &ffi::Context) -> AdapterIdentity {
     }
 }
 
-impl Device for VulkanDevice {
+impl<M: Mode> Device for GraphicsQueue<M> {
     fn capabilities(&self) -> Capabilities {
         self.table.capabilities
     }
@@ -764,6 +824,13 @@ impl Device for VulkanDevice {
 
     fn poll(&mut self) -> Vec<Reply> {
         self.settle();
+        #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
+        if M::PACED {
+            self.poll_timings();
+            if let Some(deadline) = self.mode.pacing().deadlines.get_mut().upgrade() {
+                deadline.set(None);
+            }
+        }
         lap!(self.cx, Poll);
         std::mem::take(&mut self.replies)
     }
@@ -778,6 +845,9 @@ pub mod host_window;
 #[cfg(test)]
 #[path = "../tests/support/laps.rs"]
 mod laps;
+#[cfg(test)]
+#[path = "../tests/support/pacing_driver.rs"]
+mod pacing_driver;
 #[cfg(test)]
 #[path = "../tests/support/profile_tests.rs"]
 mod profile_tests;

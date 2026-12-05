@@ -1,5 +1,6 @@
 //! Capability selection from the effective Vulkan API, advertised extensions and features.
-use ash::{ext, khr, vk};
+use crate::SurfacePlatform;
+use ash::{ext, google, khr, vk};
 use exact_gpu_device::{Capabilities, Capability};
 use std::ffi::CStr;
 
@@ -39,6 +40,7 @@ pub struct Profile {
     pub feedback: Path,
     pub maintenance5: bool,
     pub robustness2: bool,
+    pub display_timing: bool,
     pub independent_blend: bool,
     pub indirect_first_instance: bool,
     pub sample_count_two: bool,
@@ -47,11 +49,12 @@ pub struct Profile {
 }
 
 impl Profile {
-    pub(super) fn select(
+    pub(super) fn select<M: crate::Mode>(
         api: u32,
         features: &Features,
         has: impl Fn(&CStr) -> bool,
         limits: &vk::PhysicalDeviceLimits,
+        platform: Option<SurfacePlatform>,
     ) -> Result<Self, &'static str> {
         if features.core.robust_buffer_access == vk::FALSE {
             return Err(
@@ -93,6 +96,10 @@ impl Profile {
                 && (core13 || rendering == Path::Extension),
             robustness2: has(ext::robustness2::NAME)
                 && features.robustness.robust_buffer_access2 != vk::FALSE,
+            display_timing: M::PACED
+                && platform == Some(SurfacePlatform::Android)
+                && has(google::display_timing::NAME)
+                && has(khr::swapchain::NAME),
             independent_blend: features.core.independent_blend != vk::FALSE,
             indirect_first_instance: features.core.draw_indirect_first_instance != vk::FALSE,
             full_draw_index: features.core.full_draw_index_uint32 != vk::FALSE,
@@ -102,13 +109,13 @@ impl Profile {
         })
     }
 
-    pub(super) fn extensions(self) -> Vec<*const std::ffi::c_char> {
-        let names = self.extension_names();
+    pub(super) fn extensions<M: crate::Mode>(self) -> Vec<*const std::ffi::c_char> {
+        let names = self.extension_names::<M>();
         names.into_iter().map(CStr::as_ptr).collect()
     }
 
     /// The device extensions this profile enables.
-    pub(super) fn extension_names(self) -> Vec<&'static CStr> {
+    pub(super) fn extension_names<M: crate::Mode>(self) -> Vec<&'static CStr> {
         let mut names = Vec::new();
         for (enabled, name) in [
             (
@@ -146,6 +153,9 @@ impl Profile {
             if enabled {
                 names.push(name);
             }
+        }
+        if M::PACED && self.display_timing {
+            names.push(google::display_timing::NAME);
         }
         names
     }

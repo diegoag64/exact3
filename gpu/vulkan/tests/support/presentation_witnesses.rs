@@ -29,7 +29,8 @@ fn miss_idle(old: &ffi::Context) -> std::sync::mpsc::Sender<()> {
 
 fn late_idle(root: &Driver, close: Call) -> Result<(), String> {
     let mut d = VulkanDevice::from_context(
-        root.root.reopen(false, Capabilities::default())?,
+        root.root
+            .reopen::<crate::presentation_mode::Plain>(false, Capabilities::default())?,
         Capabilities::default(),
         true,
         false,

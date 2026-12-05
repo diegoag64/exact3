@@ -2,10 +2,21 @@
 #![allow(unsafe_code)]
 
 pub(crate) mod adapter;
+mod buffer;
+pub(super) use buffer::Buffer;
+pub(super) mod clock;
+mod commands;
+#[cfg(any(target_os = "android", feature = "frame-pacing", test))]
+pub(crate) use commands::DedicatedPools;
+pub(crate) use commands::PoolCache;
+use commands::SharedPool;
+pub(super) use commands::{Encoder, OwnedEncoder};
 mod copies;
 #[cfg(test)]
 mod layer_fault;
 mod legacy_barriers;
+#[cfg(target_os = "android")]
+pub(super) mod pacing;
 mod pipelines;
 #[cfg(all(test, feature = "corpus"))]
 pub(crate) use pipelines::{Call, Turn, cpu};
@@ -13,6 +24,10 @@ pub(crate) use pipelines::{Compiler, Dealt, Made};
 #[cfg(test)]
 pub(crate) mod model;
 mod render_pass;
+#[cfg(any(target_os = "android", feature = "frame-pacing", test))]
+mod reopen;
+#[cfg(any(target_os = "android", feature = "frame-pacing", test))]
+pub(super) use reopen::ReopenInstance;
 mod swapchain;
 #[cfg(all(test, feature = "surface-tests"))]
 pub(crate) use swapchain::Window;
@@ -66,7 +81,7 @@ impl Drop for Instance {
 
 unsafe extern "system" fn diagnostic(
     severity: vk::DebugUtilsMessageSeverityFlagsEXT,
-    _: vk::DebugUtilsMessageTypeFlagsEXT,
+    _kind: vk::DebugUtilsMessageTypeFlagsEXT,
     info: *const vk::DebugUtilsMessengerCallbackDataEXT<'_>,
     data: *mut std::ffi::c_void,
 ) -> vk::Bool32 {
@@ -78,6 +93,15 @@ unsafe extern "system" fn diagnostic(
         )
     };
     let message = message.to_string_lossy();
+    // The boundary tests assert exact flags for both kinds of pool. Plain queues
+    // reset completed buffers individually while their peers are in flight.
+    #[cfg(test)]
+    if severity == vk::DebugUtilsMessageSeverityFlagsEXT::WARNING
+        && _kind == vk::DebugUtilsMessageTypeFlagsEXT::PERFORMANCE
+        && message.contains("[ UNASSIGNED-BestPractices-vkCreateCommandPool-command-buffer-reset ]")
+    {
+        return vk::FALSE;
+    }
     // Tests judge the executor: this performance warning is about content that loads or
     // stores a multisampled attachment, and only the first-generation constructor reports it.
     #[cfg(all(test, not(feature = "surface-tests")))]
@@ -241,8 +265,8 @@ pub(super) struct Context {
     physical: vk::PhysicalDevice,
     wsi: Option<swapchain::Wsi>,
     queue: vk::Queue,
-    pool: vk::CommandPool,
-    free_cmds: RefCell<Vec<vk::CommandBuffer>>,
+    family: u32,
+    commands: RefCell<SharedPool>,
     cache: vk::PipelineCache,
     semaphore: vk::Semaphore,
     fences: [vk::Fence; 3],
@@ -281,7 +305,11 @@ impl Drop for Context {
                 self.raw.destroy_fence(fence, None);
             }
             self.raw.destroy_pipeline_cache(self.cache, None);
-            self.raw.destroy_command_pool(self.pool, None);
+            let pool = self.commands.get_mut().handle();
+            if pool != vk::CommandPool::null() {
+                native!(self, DestroyPool);
+                self.raw.destroy_command_pool(pool, None);
+            }
             self.memory.get_mut().take();
             self.raw.destroy_device(None);
         }
@@ -303,17 +331,17 @@ impl VulkanAdapter {
         requested: Capabilities,
         platform: Option<SurfacePlatform>,
     ) -> std::result::Result<Self, String> {
-        Self::configured(false, true, requested, platform)
+        Self::configured::<crate::presentation_mode::Plain>(false, true, requested, platform)
     }
 
-    pub(super) fn configured(
+    pub(super) fn configured<M: crate::Mode>(
         validation: bool,
         timeline: bool,
         requested: Capabilities,
         platform: Option<SurfacePlatform>,
     ) -> std::result::Result<Self, String> {
         let instance = Rc::new(Instance::open(validation, platform)?);
-        let adapter = Adapter::select(&instance, timeline, requested)?;
+        let adapter = Adapter::select::<M>(&instance, timeline, requested)?;
         Ok(Self {
             instance,
             adapter,
@@ -333,21 +361,26 @@ impl VulkanAdapter {
     }
 
     pub fn open(self) -> std::result::Result<crate::VulkanDevice, String> {
-        self.open_with(&[]).map(|(device, _)| device)
+        self.open_as::<crate::presentation_mode::Plain>(&[])
+            .map(|(device, _)| device)
     }
 
     /// Opens the device with a pipeline cache that begins with these bytes: none, or bytes
     /// the caller has checked against this adapter and that this driver exported (the
     /// precondition of [`crate::VulkanDevice::with_trusted_pipeline_cache`]). Beside the
     /// device is the driver's refusal of them, after which the cache began empty.
-    pub(crate) fn open_with(
+    pub(super) fn open_as<M: crate::Mode>(
         self,
         cache: &[u8],
-    ) -> std::result::Result<(crate::VulkanDevice, Option<vk::Result>), String> {
+    ) -> std::result::Result<(crate::GraphicsQueue<M>, Option<vk::Result>), String> {
         let (cx, refused) =
-            Context::on_adapter(self.instance, self.adapter, self.requested, cache)?;
-        let device =
-            crate::VulkanDevice::from_context(cx, self.requested, self.validation, self.timeline)?;
+            Context::on_adapter::<M>(self.instance, self.adapter, self.requested, cache)?;
+        let device = crate::GraphicsQueue::<M>::from_context(
+            cx,
+            self.requested,
+            self.validation,
+            self.timeline,
+        )?;
         Ok((device, refused))
     }
 }
@@ -362,10 +395,10 @@ impl Context {
         // A fixed FIFO swapchain can pass maintenance fences without requesting a list
         // of switchable modes, even on a headless surface with an empty compatibility list.
         instance.fixed_fifo = fenced;
-        Self::on_instance(Rc::new(instance), false, requested)
+        Self::on_instance::<crate::presentation_mode::Plain>(Rc::new(instance), false, requested)
     }
 
-    pub fn reopen(
+    pub fn reopen<M: crate::Mode>(
         &self,
         timeline: bool,
         requested: Capabilities,
@@ -373,26 +406,26 @@ impl Context {
         #[cfg(all(test, feature = "surface-tests"))]
         self.inject(Point::Reopen)
             .map_err(|e| format!("open Vulkan device: {e:?}"))?;
-        Self::on_instance(self.instance.clone(), timeline, requested)
+        Self::on_instance::<M>(self.instance.clone(), timeline, requested)
     }
 
-    fn on_instance(
+    fn on_instance<M: crate::Mode>(
         instance: Rc<Instance>,
         timeline: bool,
         requested: Capabilities,
     ) -> std::result::Result<Rc<Self>, String> {
-        let a = Adapter::select(&instance, timeline, requested)?;
-        Self::on_adapter(instance, a, requested, &[]).map(|(cx, _)| cx)
+        let a = Adapter::select::<M>(&instance, timeline, requested)?;
+        Self::on_adapter::<M>(instance, a, requested, &[]).map(|(cx, _)| cx)
     }
 
-    fn on_adapter(
+    fn on_adapter<M: crate::Mode>(
         instance: Rc<Instance>,
         a: Adapter,
         requested: Capabilities,
         cache: &[u8],
     ) -> std::result::Result<(Rc<Self>, Option<vk::Result>), String> {
         let platform = instance.platform;
-        let (raw, queue) = a.create(&instance, requested)?;
+        let (raw, queue) = a.create::<M>(&instance, requested)?;
         let extensions = Extensions::load(a.profile, &instance.raw, &raw);
         let wsi = platform.map(|_| swapchain::Wsi::new(&instance, &raw, &a));
         let mut device = Self {
@@ -414,15 +447,15 @@ impl Context {
             laps: Default::default(),
             compiler: Arc::new(Compiler::new(raw.clone(), vk::PipelineCache::null())),
             raw,
-            pool: vk::CommandPool::null(),
-            free_cmds: RefCell::new(Vec::new()),
+            family: a.family,
+            commands: RefCell::new(SharedPool::new(vk::CommandPool::null())),
             cache: vk::PipelineCache::null(),
             semaphore: vk::Semaphore::null(),
             fences: [vk::Fence::null(); 3],
             memory: RefCell::new(None),
         };
         let refused = device
-            .prepare(a.family, cache)
+            .prepare::<M>(cache)
             .map_err(|e| format!("initialize Vulkan queue: {e:?}"))?;
         device.compiler = Arc::new(Compiler::new(device.raw.clone(), device.cache));
         let allocator = || {
@@ -444,10 +477,10 @@ impl Context {
         Ok((Rc::new(device), refused))
     }
 
-    /// Makes the queue's command pool, pipeline cache and completion objects. The cache begins
-    /// with `saved`; where the driver refuses those bytes it begins empty, and the driver's
-    /// result is returned.
-    fn prepare(&mut self, family: u32, saved: &[u8]) -> Result<Option<vk::Result>> {
+    /// Prepares the shared pool where used, the cache and the completion objects.
+    /// The cache begins with `saved`. When the driver refuses those bytes, the
+    /// cache begins empty and the driver's result is returned.
+    fn prepare<M: crate::Mode>(&mut self, saved: &[u8]) -> Result<Option<vk::Result>> {
         #[cfg(test)]
         let dealt = (!saved.is_empty())
             .then(crate::model::refused_saved_cache)
@@ -455,16 +488,16 @@ impl Context {
         #[cfg(not(test))]
         let dealt = None;
         let mut refused = None;
-        // SAFETY: This queue family owns all command buffers and the initial queue has no work.
-        // The cache's first bytes are none, or bytes this driver exported, which the caller of
+        // SAFETY: The initial queue has no work. The cache's first bytes are none, or
+        // bytes this driver exported, which the caller of
         // `with_trusted_pipeline_cache` vouched for.
         unsafe {
-            self.pool = self.raw.create_command_pool(
-                &vk::CommandPoolCreateInfo::default()
-                    .queue_family_index(family)
-                    .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER),
-                None,
-            )?;
+            if !M::PACED {
+                let info = self.command_pool_info(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
+                native!(self, CreatePool);
+                let pool = self.raw.create_command_pool(&info, None)?;
+                *self.commands.get_mut() = SharedPool::new(pool);
+            }
             let begin = |bytes: &[u8]| {
                 let info = vk::PipelineCacheCreateInfo::default().initial_data(bytes);
                 self.raw.create_pipeline_cache(&info, None)
@@ -539,43 +572,6 @@ impl Context {
         Ok(limits)
     }
 
-    pub fn begin(self: &Rc<Self>) -> Result<Encoder> {
-        self.inject(Point::AllocateCommand)?;
-        // SAFETY: The executor owns this command pool exclusively. Recycled command buffers
-        // returned on Encoder drop have already completed on the GPU.
-        unsafe {
-            let recycled = self.free_cmds.borrow_mut().pop();
-            let cmd = match recycled {
-                Some(cmd) => {
-                    self.raw
-                        .reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty())?;
-                    cmd
-                }
-                None => {
-                    let info = vk::CommandBufferAllocateInfo::default()
-                        .command_pool(self.pool)
-                        .level(vk::CommandBufferLevel::PRIMARY)
-                        .command_buffer_count(1);
-                    native!(self, Allocate);
-                    self.raw.allocate_command_buffers(&info)?[0]
-                }
-            };
-            self.count(true);
-            let encoder = Encoder {
-                cmd,
-                cx: self.clone(),
-            };
-            self.inject(Point::Begin)?;
-            native!(self, BeginBuffer);
-            self.raw.begin_command_buffer(
-                cmd,
-                &vk::CommandBufferBeginInfo::default()
-                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
-            )?;
-            Ok(encoder)
-        }
-    }
-
     pub fn end(&self, encoder: &Encoder) -> Result<()> {
         #[cfg(test)]
         self.inject(Point::End)?;
@@ -603,13 +599,7 @@ impl Context {
         let (mut h_waits, mut h_stages, mut h_sigs, mut h_wvals, mut h_svals) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let has_tl = self.semaphore != vk::Semaphore::null();
-        let (waits, stages, signals, wait_values, values): (
-            &[vk::Semaphore],
-            &[vk::PipelineStageFlags],
-            &[vk::Semaphore],
-            &[u64],
-            &[u64],
-        ) = if count <= 2 {
+        let (waits, stages, signals, wait_values, values) = if count <= 2 {
             for (i, p) in batch.pictures.values().enumerate() {
                 s_waits[i] = p.wait;
                 s_sigs[i] = p.signal;
@@ -638,7 +628,13 @@ impl Context {
                 h_sigs.push(self.semaphore);
                 h_svals.push(serial);
             }
-            (&h_waits, &h_stages, &h_sigs, &h_wvals, &h_svals)
+            (
+                h_waits.as_slice(),
+                h_stages.as_slice(),
+                h_sigs.as_slice(),
+                h_wvals.as_slice(),
+                h_svals.as_slice(),
+            )
         };
         // SAFETY: The encoder belongs to this queue. Every wait has an acquisition and every
         // binary signal belongs to its acquired image. Only a retired fence slot is reset.
@@ -764,12 +760,7 @@ impl Context {
         dealt?;
         self.wait_queue(until)?;
         #[cfg(all(test, feature = "surface-tests"))]
-        if let Some(w) = &self.wsi
-            && let Some(b) = self.trace.borrow_mut().boundary.as_mut()
-        {
-            b.events
-                .push(crate::surface_boundary::Event::QueueIdle(w.submitted.get()));
-        }
+        self.note_queue_idle();
         Ok(())
     }
 
@@ -779,17 +770,22 @@ impl Context {
     }
 
     // A later device loss permits destruction only once the outstanding host call returns.
-    pub fn finish_idle_wait(&self, until: std::time::Instant) -> Result<()> {
+    pub fn finish_idle_wait(&self, until: std::time::Instant) -> Result<bool> {
         if self.idle_wait.borrow().is_some() {
             match self.wait_queue(until) {
+                Ok(()) => {
+                    #[cfg(all(test, feature = "surface-tests"))]
+                    self.note_queue_idle();
+                    Ok(true)
+                }
                 Err(e @ vk::Result::ERROR_DEVICE_LOST) => {
                     self.observe(e);
-                    Ok(())
+                    Ok(false)
                 }
-                result => result,
+                Err(e) => Err(e),
             }
         } else {
-            Ok(())
+            Ok(false)
         }
     }
 
@@ -970,7 +966,7 @@ impl Context {
     }
 }
 
-impl crate::VulkanDevice {
+impl<M: crate::Mode> crate::GraphicsQueue<M> {
     /// Registers baked shaders, all of the call's records or none.
     ///
     /// # Safety
@@ -1156,36 +1152,6 @@ impl Drop for Memory {
     }
 }
 
-pub(super) struct Buffer {
-    handle: Owned<vk::Buffer>,
-    memory: Memory,
-    pub size: u64,
-}
-
-impl Buffer {
-    pub fn raw(&self) -> vk::Buffer {
-        self.handle.raw
-    }
-    pub fn write(&mut self, offset: usize, length: usize) -> &mut [u8] {
-        &mut self
-            .memory
-            .allocation
-            .as_mut()
-            .unwrap()
-            .mapped_slice_mut()
-            .expect("staging allocation is mapped")[offset..offset + length]
-    }
-    pub fn read(&self, offset: usize, length: usize) -> &[u8] {
-        &self
-            .memory
-            .allocation
-            .as_ref()
-            .unwrap()
-            .mapped_slice()
-            .expect("readback allocation is mapped")[offset..offset + length]
-    }
-}
-
 pub(super) struct Image {
     handle: Owned<vk::Image>,
     _memory: Memory,
@@ -1194,26 +1160,6 @@ pub(super) struct Image {
 impl Image {
     pub fn raw(&self) -> vk::Image {
         self.handle.raw
-    }
-}
-
-pub(super) struct Encoder {
-    cmd: vk::CommandBuffer,
-    pub cx: Rc<Context>,
-}
-
-impl Drop for Encoder {
-    fn drop(&mut self) {
-        let mut free = self.cx.free_cmds.borrow_mut();
-        if free.len() < 4 {
-            free.push(self.cmd);
-        } else {
-            drop(free);
-            native!(self.cx, Free);
-            // SAFETY: Unsubmitted encoders or completed submissions may free their buffer.
-            unsafe { self.cx.raw.free_command_buffers(self.cx.pool, &[self.cmd]) };
-        }
-        self.cx.count(false);
     }
 }
 

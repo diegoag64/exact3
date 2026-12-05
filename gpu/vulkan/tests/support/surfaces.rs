@@ -1,6 +1,12 @@
 //! D2 lifetime and submission checks over actual swapchain images.
 use super::*;
 
+#[test]
+#[ignore = "requires a Vulkan driver"]
+fn final_drop_spends_only_one_deadline_on_a_worker_in_thread_local_destruction() {
+    pacing::tests::workers::final_drop_spends_only_one_deadline_on_a_worker_in_thread_local_destruction();
+}
+
 fn frame(commands: Vec<Command>) -> Frame {
     Frame {
         commands,
@@ -62,7 +68,11 @@ fn present(surface: u32) -> Command {
 }
 
 fn open(timeline: bool, strict: bool) -> VulkanDevice {
-    let d = VulkanDevice::open_for(
+    open_as(timeline, strict)
+}
+
+fn open_as<M: Mode>(timeline: bool, strict: bool) -> GraphicsQueue<M> {
+    let d = GraphicsQueue::<M>::open_for(
         Capabilities::default(),
         true,
         timeline,
@@ -81,7 +91,7 @@ fn window_format() -> Format {
     surface_boundary::Profile::default().format()
 }
 
-fn attach(d: &mut VulkanDevice, id: u32) {
+fn attach<M: Mode>(d: &mut GraphicsQueue<M>, id: u32) {
     d.attach_headless_surface(SurfaceId(id), SIZE, window_format())
         .unwrap();
 }
@@ -130,7 +140,7 @@ fn draw(index: u32, generation: u32, value: u8) -> Vec<Command> {
     ]
 }
 
-fn output(d: &mut VulkanDevice) -> Vec<Reply> {
+fn output<M: Mode>(d: &mut GraphicsQueue<M>) -> Vec<Reply> {
     d.cx.idle().unwrap();
     d.cx.trace.borrow_mut().held = None;
     d.poll()
@@ -179,7 +189,7 @@ fn compare(r: &[Reply], id: u64, surface: u32, readable: bool, size: Size) {
     }
 }
 
-fn account(d: &VulkanDevice) {
+fn account<M: Mode>(d: &GraphicsQueue<M>) {
     d.cx.trace
         .borrow()
         .boundary
@@ -189,7 +199,7 @@ fn account(d: &VulkanDevice) {
         .unwrap();
 }
 
-fn clean(d: VulkanDevice) {
+fn clean<M: Mode>(d: GraphicsQueue<M>) {
     let cx = d.cx.clone();
     let log = cx.diagnostic_log();
     drop(d);
@@ -315,7 +325,7 @@ fn validated_window_resize_skips_until_its_native_extent_matches() {
     clean(d);
 }
 
-fn real_frames(d: &mut VulkanDevice, size: Size) {
+fn real_frames<M: Mode>(d: &mut GraphicsQueue<M>, size: Size) {
     let s = &d.surfaces[&0];
     let format = s.format;
     let config = s
@@ -394,8 +404,46 @@ fn seeded_real_path_refuses_the_double() {
     d.submit(SubmissionId(1), &f);
 }
 
-fn arm(d: &VulkanDevice, point: ffi::Point, nth: usize, result: vk::Result) {
+fn arm<M: Mode>(d: &GraphicsQueue<M>, point: ffi::Point, nth: usize, result: vk::Result) {
     d.cx.trace.borrow_mut().boundary.as_mut().unwrap().armed = Some((point, nth, result));
+}
+
+#[test]
+#[ignore = "requires headless Vulkan and synchronization validation"]
+fn skipped_native_present_preserves_a_trailing_readback() {
+    let mut d = open(false, false);
+    attach(&mut d, 0);
+    d.submit(SubmissionId(1), &setup(0, SIZE, 1));
+    let initial = output(&mut d);
+    committed(&initial, 1);
+    let readback = initial
+        .into_iter()
+        .find_map(|r| matches!(r.body, ReplyBody::Readback { id: 1, .. }).then_some(r.body))
+        .expect("initial readback");
+
+    arm(&d, ffi::Point::Acquire, 0, vk::Result::NOT_READY);
+    let commands = vec![
+        present(0),
+        Command::ReadTexture {
+            texture: Handle::new(0, 1),
+            into: 1,
+        },
+    ];
+    d.submit(SubmissionId(2), &frame(commands));
+    let replies = output(&mut d);
+    assert!(replies.iter().all(|r| r.submission == SubmissionId(2)));
+    assert_eq!(
+        replies.into_iter().map(|r| r.body).collect::<Vec<_>>(),
+        [
+            ReplyBody::Committed,
+            ReplyBody::Presentation(exact_gpu_device::Presentation::PresentSkipped),
+            ReplyBody::PresentSkipped {
+                surface: SurfaceId(0)
+            },
+            readback,
+        ]
+    );
+    clean(d);
 }
 
 #[test]

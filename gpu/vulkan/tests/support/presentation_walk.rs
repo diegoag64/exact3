@@ -116,7 +116,10 @@ fn instance() -> Driver {
 
 fn fixture(driver: &Driver) -> VulkanDevice {
     let caps = Capabilities::default();
-    let root = driver.root.reopen(false, caps).unwrap();
+    let root = driver
+        .root
+        .reopen::<crate::presentation_mode::Plain>(false, caps)
+        .unwrap();
     let mut d = VulkanDevice::from_context(root, caps, true, false).unwrap();
     install(&d, driver.start.fenced);
     texture(&mut d);

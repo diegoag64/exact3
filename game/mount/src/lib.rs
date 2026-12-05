@@ -2,14 +2,13 @@
 #![forbid(unsafe_code)]
 
 mod channel;
-mod executor;
 mod forecast;
-pub use executor::*;
 mod host;
 mod ledger;
 mod record;
 mod windows;
 pub use channel::{channel, channel_with_wake, Handle, Notices, Posted, Unsent};
+pub use exact_gpu_device::{FrameExecutor, NoticeWake, TargetKind, Wait};
 pub use forecast::Forecast;
 pub use host::*;
 pub use ledger::{Outcomes, Reading, MAX_PICTURES, MAX_STAMPS};
@@ -25,8 +24,14 @@ use exact_gpu_device::{
     Command, Device, PresentTarget, Presentation, Reply, ReplyBody, SubmissionId, Submissions,
     SurfaceId,
 };
-use ledger::Ledger;
-use std::{num::NonZeroU32, sync::mpsc::TryRecvError, thread, time::Duration};
+use ledger::{prefer, Ledger};
+use std::{
+    cmp::Ordering, collections::HashMap, num::NonZeroU32, sync::mpsc::TryRecvError, thread,
+    time::Duration,
+};
+
+/// Each reply's receipt kind, the preferred outcome per submission, and failure positions.
+type Receipts = (Vec<bool>, HashMap<u64, Presentation>, Vec<usize>);
 
 /// Arguments and envelope are borrowed only while constructing the world.
 pub struct Launch<'a, M, W> {
@@ -71,6 +76,9 @@ pub struct Mount<E, D: Device, H: FrameHost<D>> {
     back: usize,
     serial: Submissions,
     ledger: Ledger,
+    /// Polls that built a receipt index, counted in development builds.
+    #[cfg(debug_assertions)]
+    indexed: usize,
 }
 
 impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
@@ -152,6 +160,8 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
             back: 0,
             serial: Submissions::default(),
             ledger: Ledger::default(),
+            #[cfg(debug_assertions)]
+            indexed: 0,
         };
         let attached = if mount.notices.shared.ended() {
             Ok(())
@@ -182,6 +192,12 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
     /// Timing observations accepted by the world and still owed.
     pub fn retained_stamps(&self) -> usize {
         self.ledger.retained()
+    }
+
+    /// Polls that indexed their replies' receipts: only those with a picture pending.
+    #[cfg(debug_assertions)]
+    pub fn receipt_indexes(&self) -> usize {
+        self.indexed
     }
 
     /// Drive the executor wait until the mount retires.
@@ -224,11 +240,14 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
             .and_then(|d| self.host.executor().poll_by(d))
     }
     fn check_replies(&mut self, feedback: bool) -> Result<(), Refusal> {
+        if self.lost {
+            return Ok(());
+        }
         let now = self.host.monotonic().0;
         let due = |at: u64| at <= now;
         if feedback || self.ledger.expiry().is_some_and(due) || self.poll_by().is_some_and(due) {
             self.poll()?;
-            if self.ledger.expiry().is_some_and(due) {
+            if !self.lost && self.ledger.expiry().is_some_and(due) {
                 return Err(Refusal(
                     "executor missed its presentation expiry; supply a terminal reply".into(),
                 ));
@@ -257,7 +276,7 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
         let deadline = sleep
             .into_iter()
             .chain(self.poll_by())
-            .chain(self.ledger.expiry())
+            .chain(self.ledger.expiry().filter(|_| !self.lost))
             .min();
         let idle = if asking {
             Next::Frame
@@ -348,14 +367,16 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
         };
         let world = self.world.as_mut().unwrap();
         let answer = world.frame(update.clock, &mut frame)?;
-        if let Some(texture) = answer.picture.filter(|_| fits) {
+        let present = answer.picture.filter(|_| fits).map(|texture| {
+            let index = frame.commands.len() as u32;
             frame.commands.push(Command::Present {
                 target: PresentTarget::Surface {
                     surface: self.surface,
                     texture,
                 },
             });
-        }
+            index
+        });
         let restored = self.occupancy.entries - self.ledger.accepted.len();
         let consumed = self
             .occupancy
@@ -373,6 +394,10 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
         }
         let id = (!frame.commands.is_empty() || answer.picture.is_some())
             .then(|| self.serial.submit(d, &frame));
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(id) = id {
+            self.ledger.submitted(id, self.surface);
+        }
         drop(binding);
         self.notices.shared.consumed(
             self.occupancy.entries - answer.occupancy.entries,
@@ -383,13 +408,13 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
         self.next = answer.next;
         if answer.picture.is_some() {
             let id = id.unwrap();
-            self.ledger.picture(id, update, !fits);
+            self.ledger.picture(id, update, present, self.surface);
         }
         self.poll()?;
         if !self.lost && self.hz != Some(answer.max_hz) {
             self.host
                 .executor()
-                .rate(self.device.as_mut().unwrap(), answer.max_hz)
+                .rate(self.device.as_mut().unwrap(), self.surface, answer.max_hz)
                 .map_err(Refusal)?;
             self.hz = Some(answer.max_hz);
         }
@@ -418,12 +443,12 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
         Ok(Turn::Frame(answer))
     }
 
-    fn tell_presentation(&mut self, id: SubmissionId, outcome: Presentation) {
+    /// A skip names the surface its picture was drawn for, which a later window may replace.
+    #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
+    fn tell_presentation(&mut self, id: SubmissionId, outcome: Presentation, surface: SurfaceId) {
         let body = match outcome {
             #[cfg(not(target_arch = "wasm32"))]
-            Presentation::PresentSkipped => ReplyBody::PresentSkipped {
-                surface: self.surface,
-            },
+            Presentation::PresentSkipped => ReplyBody::PresentSkipped { surface },
             other => ReplyBody::Presentation(other),
         };
         self.world.as_mut().unwrap().replies(&[Reply {
@@ -433,10 +458,11 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
         }]);
     }
     fn presentation(&mut self, id: SubmissionId, outcome: Presentation) {
-        if let Some(owed) = self.ledger.answer(id, outcome.clone(), |r| {
-            self.host.output(Output::Reading(r))
-        }) {
-            self.tell_presentation(id, outcome);
+        if let Some((owed, outcome, surface)) = self
+            .ledger
+            .answer(id, outcome, |r| self.host.output(Output::Reading(r)))
+        {
+            self.tell_presentation(id, outcome, surface);
             if owed {
                 self.next = Next::Frame;
             }
@@ -453,32 +479,114 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
             return false;
         }
         let batch = self.device.as_mut().unwrap().poll();
-        let mut lost = false;
-        // A refusal or backend fault invalidates its submission, even when its
-        // acknowledgement or display callback is earlier in this poll.
-        for r in &batch {
-            if r.generation == self.generation
-                && matches!(r.body, ReplyBody::Refused(_) | ReplyBody::Fault { .. })
+        self.apply_replies(batch)
+    }
+    fn receipt(&self, reply: &Reply) -> Option<Presentation> {
+        if reply.generation != self.generation {
+            return None;
+        }
+        match &reply.body {
+            ReplyBody::Presentation(outcome) => Some(outcome.clone()),
+            // A typed skip answers the picture drawn for that surface.
+            #[cfg(not(target_arch = "wasm32"))]
+            ReplyBody::PresentSkipped { surface }
+                if *surface == self.ledger.drawn_for(reply.submission, self.surface) =>
             {
-                let owed = self
-                    .ledger
-                    .withdraw(r.submission, |v| self.host.output(Output::Reading(v)));
-                if owed && matches!(r.body, ReplyBody::Fault { .. }) {
-                    self.next = Next::Frame;
+                Some(Presentation::PresentSkipped)
+            }
+            _ => None,
+        }
+    }
+    /// Which replies are picture receipts, read once before any of them settles a picture,
+    /// the preferred outcome for each submission, and in the same pass the positions of
+    /// this generation's failures.
+    fn receipts(&self, batch: &[Reply]) -> Receipts {
+        let mut best = HashMap::new();
+        let mut failures = Vec::new();
+        let kinds = batch
+            .iter()
+            .enumerate()
+            .map(|(i, reply)| {
+                let outcome = self.receipt(reply);
+                if let Some(outcome) = &outcome {
+                    let kept = best
+                        .entry(reply.submission.0)
+                        .or_insert_with(|| outcome.clone());
+                    if prefer(outcome, kept) {
+                        *kept = outcome.clone();
+                    }
+                } else if reply.generation == self.generation
+                    && matches!(reply.body, ReplyBody::Refused(_) | ReplyBody::Fault { .. })
+                {
+                    failures.push(i);
                 }
+                outcome.is_some()
+            })
+            .collect();
+        (kinds, best, failures)
+    }
+    /// A fault can leave the mounted present intact or accompany its receipt.
+    fn withdraw_failed(&mut self, r: &Reply, receipts: &HashMap<u64, Presentation>) {
+        if let ReplyBody::Fault { command_index, .. } = r.body {
+            let at = command_index.and_then(|index| self.ledger.fault_at(r.submission, index));
+            if at == Some(Ordering::Less) {
+                return;
+            }
+            let in_batch = receipts.contains_key(&r.submission.0);
+            if self.ledger.confirm_presentation(r.submission, in_batch) {
+                return;
+            }
+            // A fault at the mounted present acknowledges it. Its own receipt
+            // settles it once, by the expiry the acknowledgement starts.
+            if at == Some(Ordering::Equal) {
+                self.ledger.commit(r.submission, |began| {
+                    self.host
+                        .executor()
+                        .expires(self.device.as_ref().unwrap(), r.submission, began)
+                });
+                return;
             }
         }
-        for reply in batch {
+        let owed = self
+            .ledger
+            .withdraw(r.submission, |v| self.host.output(Output::Reading(v)));
+        if owed && matches!(r.body, ReplyBody::Fault { .. }) {
+            self.next = Next::Frame;
+        }
+    }
+    fn apply_replies(&mut self, batch: Vec<Reply>) -> bool {
+        let mut lost = false;
+        // With no picture pending, no reply can settle one: each is classified where it
+        // is met, and nothing is indexed.
+        let (kinds, mut receipts) = if self.ledger.is_empty() {
+            (None, HashMap::new())
+        } else {
+            #[cfg(debug_assertions)]
+            {
+                self.indexed += 1;
+            }
+            let (kinds, receipts, failures) = self.receipts(&batch);
+            for i in failures {
+                self.withdraw_failed(&batch[i], &receipts);
+            }
+            (Some(kinds), receipts)
+        };
+        for (i, reply) in batch.into_iter().enumerate() {
             if reply.generation != self.generation {
                 continue;
             }
+            let receipt = match &kinds {
+                Some(kinds) => kinds[i],
+                None => self.receipt(&reply).is_some(),
+            };
             let id = reply.submission;
-            match reply.body {
-                ReplyBody::Presentation(outcome) => self.presentation(id, outcome),
-                #[cfg(not(target_arch = "wasm32"))]
-                ReplyBody::PresentSkipped { .. } => {
-                    self.presentation(id, Presentation::PresentSkipped)
+            if receipt {
+                if let Some(outcome) = receipts.remove(&id.0) {
+                    self.presentation(id, outcome);
                 }
+                continue;
+            }
+            match reply.body {
                 ReplyBody::Committed => {
                     self.world.as_mut().unwrap().replies(&[reply]);
                     if let Some((missed, early)) = self.ledger.commit(id, |began| {
@@ -486,15 +594,20 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
                             .executor()
                             .expires(self.device.as_ref().unwrap(), id, began)
                     }) {
-                        if missed {
+                        if let Some(surface) = missed {
                             if self
                                 .ledger
                                 .withdraw(id, |v| self.host.output(Output::Reading(v)))
                             {
-                                self.tell_presentation(id, Presentation::PresentSkipped);
+                                self.tell_presentation(id, Presentation::PresentSkipped, surface);
                                 self.next = Next::Frame;
                             }
-                        } else if let Some(outcome) = early {
+                        } else if let Some(early) = early {
+                            // A receipt later in this batch can supersede the buffered one.
+                            let outcome = match receipts.remove(&id.0) {
+                                Some(polled) if prefer(&polled, &early) => polled,
+                                _ => early,
+                            };
                             self.presentation(id, outcome);
                         }
                     }
@@ -510,6 +623,11 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
                             lost = true;
                         }
                         ReplyBody::Fault { reason, .. } => {
+                            if !receipts.contains_key(&id.0) {
+                                if let Some(outcome) = self.ledger.take_confirmed(id) {
+                                    self.presentation(id, outcome);
+                                }
+                            }
                             self.host.output(Output::Refused(Refusal(reason.clone())))
                         }
                         _ => {}
@@ -520,12 +638,15 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
         }
         lost
     }
-    fn lose(&mut self) -> Result<(), Refusal> {
-        self.lost = true;
-        while let Some((id, shown)) = self.ledger.shown_before_loss() {
+    fn settle_buffered_presentations(&mut self, fallbacks: bool) {
+        while let Some((id, shown)) = self.ledger.confirmed_before_close(fallbacks) {
             self.presentation(id, shown);
         }
-        self.ledger.lose();
+    }
+    fn lose(&mut self) -> Result<(), Refusal> {
+        self.lost = true;
+        // A fallback waits for the retiring replies, which can carry a shown time.
+        self.settle_buffered_presentations(false);
         self.updates(false)?;
         self.hz = None;
         self.next = Next::Frame;
@@ -549,6 +670,11 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
                 "open the replacement device at the requested generation".into(),
             ));
         }
+        let mut batch = d.poll();
+        self.settle_retired_replies(&mut batch);
+        // The retiring generation settles before the replacement can refuse.
+        self.settle_buffered_presentations(true);
+        self.ledger.lose(|r| self.host.output(Output::Reading(r)));
         let surface = self
             .host
             .attach(&mut d, self.window.as_ref().unwrap(), self.pixels)?;
@@ -562,7 +688,50 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
         self.surface = surface;
         self.lost = false;
         self.next = Next::Frame;
+        if self.apply_replies(batch) {
+            self.lose()?;
+        }
         Ok(())
+    }
+
+    /// Receipts, readbacks and failures of the retiring generation reach the world and
+    /// host before the generation advances past them.
+    fn settle_retired_replies(&mut self, batch: &mut Vec<Reply>) {
+        let (kinds, mut receipts, _) = self.receipts(batch);
+        let mut kinds = kinds.into_iter();
+        batch.retain(|reply| {
+            let answered = kinds.next() == Some(true);
+            if answered {
+                if let Some(outcome) = receipts.remove(&reply.submission.0) {
+                    if self.ledger.confirm_presentation(reply.submission, true) {
+                        self.presentation(reply.submission, outcome);
+                    }
+                }
+                return false;
+            }
+            if reply.generation != self.generation {
+                return true;
+            }
+            match &reply.body {
+                ReplyBody::Readback { .. } => {}
+                ReplyBody::Fault { reason, .. }
+                | ReplyBody::Refused(exact_gpu_device::Refusal { reason, .. }) => {
+                    self.host.output(Output::Refused(Refusal(reason.clone())))
+                }
+                _ => return true,
+            }
+            // A refused submission showed nothing. Its stamps go to its successor, whose
+            // receipt can be in this batch or already settled.
+            if matches!(reply.body, ReplyBody::Refused(_)) {
+                self.ledger
+                    .withdraw(reply.submission, |v| self.host.output(Output::Reading(v)));
+            }
+            self.world
+                .as_mut()
+                .unwrap()
+                .replies(std::slice::from_ref(reply));
+            false
+        });
     }
 }
 

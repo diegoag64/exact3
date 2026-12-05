@@ -23,7 +23,7 @@ pub(super) struct Adapter {
 impl Adapter {
     /// Ranks only the adapters that grant every requested capability, so a preferred adapter
     /// lacking one does not hide another that has it.
-    pub fn select(
+    pub fn select<M: crate::Mode>(
         instance: &Instance,
         timeline: bool,
         requested: Capabilities,
@@ -34,7 +34,7 @@ impl Adapter {
         let candidates = physicals.into_iter().map(|physical| {
             // SAFETY: The adapter belongs to this live instance.
             let kind = unsafe { instance.raw.get_physical_device_properties(physical) }.device_type;
-            let probed = Self::probe(instance, physical, timeline);
+            let probed = Self::probe::<M>(instance, physical, timeline);
             (
                 kind,
                 probed.and_then(|a| a.profile.grant(requested).map(|()| a)),
@@ -43,7 +43,7 @@ impl Adapter {
         choose(candidates.collect())
     }
 
-    fn probe(
+    fn probe<M: crate::Mode>(
         instance: &Instance,
         physical: vk::PhysicalDevice,
         timeline: bool,
@@ -107,7 +107,8 @@ impl Adapter {
             features.core = query.features;
             #[cfg(test)]
             let properties = crate::model::adapter(properties, &mut features.core);
-            let mut profile = Profile::select(api, &features, has, &properties.limits)?;
+            let mut profile =
+                Profile::select::<M>(api, &features, has, &properties.limits, instance.platform)?;
             #[cfg(test)]
             crate::profile_tests::restrict(&mut profile);
             if !timeline {
@@ -187,7 +188,7 @@ impl Adapter {
         }
     }
 
-    pub fn create(
+    pub fn create<M: crate::Mode>(
         &self,
         instance: &Instance,
         requested: Capabilities,
@@ -209,7 +210,7 @@ impl Adapter {
             vk::PhysicalDeviceMaintenance5FeaturesKHR::default().maintenance5(true);
         let mut robustness =
             vk::PhysicalDeviceRobustness2FeaturesEXT::default().robust_buffer_access2(true);
-        let mut extensions = p.extensions();
+        let mut extensions = p.extensions::<M>();
         let mut maintenance1 = vk::PhysicalDeviceSwapchainMaintenance1FeaturesEXT::default()
             .swapchain_maintenance1(true);
         if instance.platform.is_some() {
@@ -247,7 +248,7 @@ impl Adapter {
         }
         #[cfg(test)]
         matched.log(|| {
-            let names = p.extension_names();
+            let names = p.extension_names::<M>();
             format!(
                 "device: extensions {names:?}; {features:?}; chained: image robustness {}, dynamic rendering {}, synchronization2 {}, timeline semaphore {}, extended dynamic state {}, maintenance5 {}, {robustness:?}",
                 matched.features && p.api_version >= vk::API_VERSION_1_3,

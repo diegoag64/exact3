@@ -45,24 +45,40 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
     fn end_window(&mut self) -> Result<bool, Refusal> {
         self.updates(false)?;
         let mut loss = self.drain_replies();
+        let terminal = self.notices.shared.ended();
         if !self.lost && !loss {
+            if terminal {
+                // What the closing window showed is measured before it goes.
+                self.settle_buffered_presentations(true);
+                self.ledger
+                    .settle_known_omissions(|r| self.host.output(Output::Reading(r)));
+            }
             let closure = self.host.detach(self.device.as_mut().unwrap())?;
             loss = self.drain_replies() || closure == Closure::DeviceLost;
         }
         if self.lost || loss {
             self.close_generation();
+        } else if terminal {
+            self.settle_buffered_presentations(true);
         }
         self.hz = None;
         Ok(loss)
     }
 
     fn close_generation(&mut self) {
+        let mut replies = if let Some(device) = self.device.as_mut() {
+            self.host.executor().end_generation(device)
+        } else {
+            self.host.executor().close_retained_generation()
+        };
+        self.settle_retired_replies(&mut replies);
+        self.settle_buffered_presentations(true);
         if let Some(device) = self.device.as_mut() {
             self.host.close_lost(device);
         }
-        if !self.notices.shared.ended() {
-            self.device.take();
-        }
+        // The device owns the native surface. It closes before the window's end completes,
+        // a terminal end included.
+        self.device.take();
     }
 
     pub(super) fn windows(&mut self, through: u64) -> Result<(), Refusal> {
@@ -145,6 +161,10 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
         while self.notices.windows.lock().unwrap().pending() {
             ended = ended.and(self.windows(u64::MAX));
         }
+        // A window that ended cleanly can leave a receipt waiting for its commit, and a
+        // loss can leave an omitted present measured by its successor.
+        self.settle_buffered_presentations(true);
+        self.ledger.lose(|r| self.host.output(Output::Reading(r)));
         let saved = if save { self.save(at) } else { Ok(()) };
         let detached = if self.viewed {
             self.world.as_mut().unwrap().state(Event::Detach, at)

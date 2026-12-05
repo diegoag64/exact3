@@ -109,8 +109,8 @@ impl FrameExecutor<Recorder> for Forecast {
         self.asking = enabled;
         Ok(())
     }
-    fn poll_by(&self, _: &Recorder) -> Option<u64> {
-        None
+    fn poll_by(&self, d: &Recorder) -> Option<u64> {
+        d.has_replies().then_some(0)
     }
     fn expires(&self, _: &Recorder, _: SubmissionId, began: u64) -> u64 {
         began
@@ -118,12 +118,19 @@ impl FrameExecutor<Recorder> for Forecast {
     fn register(&mut self, _: &mut Recorder, _: &[u8]) -> Result<(), String> {
         Err("supply a bundle-capable device for this world".into())
     }
-    fn visible(&mut self, _: &mut Recorder, _: bool) -> Result<(), String> {
+    fn visible(&mut self, d: &mut Recorder, shown: bool) -> Result<(), String> {
+        d.set_visible(shown);
         Ok(())
     }
-    fn rate(&mut self, _: &mut Recorder, hz: NonZeroU32) -> Result<(), String> {
+    fn rate(&mut self, _: &mut Recorder, _: SurfaceId, hz: NonZeroU32) -> Result<(), String> {
         self.cap(hz);
         Ok(())
+    }
+    fn end_generation(&mut self, device: &mut Recorder) -> Vec<Reply> {
+        device.poll()
+    }
+    fn close_retained_generation(&mut self) -> Vec<Reply> {
+        Vec::new()
     }
     fn recover(&mut self, _: Option<Recorder>, generation: u32) -> Result<Recorder, String> {
         Ok(Recorder::new(generation, Capabilities(0)))

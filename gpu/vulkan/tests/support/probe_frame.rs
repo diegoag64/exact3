@@ -66,16 +66,22 @@ fn split(d: &mut VulkanDevice, work: &Frame, frames: u64, serial: &mut u64) -> (
 }
 
 /// The native calls one frame of `draws` draws makes on a profile, whatever the driver:
-/// each kind that is the same every frame, and its count.
+/// each kind that is the same every frame, and its count. The plain queue records into
+/// buffers of its one pool, so it makes, resets and destroys no pool and frees no buffer.
 fn calls_a_frame(draws: u64, profile: &Profile) -> Vec<(Call, u64)> {
     use Call::*;
     let fences = u64::from(profile.completion == Path::Legacy);
-    let made = [Allocate, BeginBuffer, BeginPass, Viewport, Scissor];
+    let made = [BeginBuffer, BeginPass, Viewport, Scissor];
     let bound = [BindPipeline, BindSets, EndPass, EndBuffer, Submit];
     let none = [Clear, Copy, BlendConstants, BindIndex, DrawIndexed];
     let never = [DrawIndirect, Acquire, Present];
+    let pooled = [CreatePool, ResetPool, Free, DestroyPool];
     let once = made.into_iter().chain(bound).map(|call| (call, 1));
-    let unmade = none.into_iter().chain(never).map(|call| (call, 0));
+    let unmade = none
+        .into_iter()
+        .chain(never)
+        .chain(pooled)
+        .map(|call| (call, 0));
     once.chain(unmade)
         .chain([(BindVertex, 2), (Draw, draws), (ResetFences, fences)])
         .collect()
@@ -94,6 +100,18 @@ fn held(
     if sums.frames != frames {
         return Err(format!("{} frames marked of {frames}", sums.frames));
     }
+    // A frame begins one buffer: a recycled one, reset, or a new one while the queue holds
+    // fewer than it can use, which are three in flight and the one recording.
+    let (allocated, reset) = (
+        sums.calls[Call::Allocate as usize],
+        sums.calls[Call::ResetBuffer as usize],
+    );
+    if allocated + reset != frames || allocated > 4 {
+        return Err(format!(
+            "command buffers: {allocated} allocated and {reset} reset in {frames} frames, \
+             not one a frame and at most four allocated"
+        ));
+    }
     for (call, each) in calls_a_frame(draws, p) {
         let made = sums.calls[call as usize];
         if made != each * frames {
@@ -105,19 +123,12 @@ fn held(
     }
     let made = |call: Call| sums.calls[call as usize];
     // A frame's poll reads the completion of the frame it submitted, unless the test's
-    // double withholds the answer; a frame waits for the oldest at most once, and frees a
-    // buffer for each frame that finished, which is all but those in flight.
+    // double withholds the answer; a frame waits for the oldest at most once.
     if (!late && made(Call::Status) < frames) || made(Call::Wait) > frames {
         return Err(format!(
             "{} completion reads and {} waits in {frames} frames",
             made(Call::Status),
             made(Call::Wait)
-        ));
-    }
-    if made(Call::Free).abs_diff(frames) > 3 {
-        return Err(format!(
-            "{} buffers freed in {frames} frames",
-            made(Call::Free)
         ));
     }
     for (clock, name) in ["CPU", "elapsed"].into_iter().enumerate() {
@@ -151,6 +162,16 @@ fn held(
 /// seed of the record, a seed of the executor, or neither. With `waited` the device reads
 /// each frame's completion late, so that every frame waits for the oldest on any driver.
 fn checked(fault: Fault, seed: crate::trace::Seed, waited: bool) -> Result<(), String> {
+    checked_as(fault, seed, waited, |_| {})
+}
+
+/// `checked`, with the block's record changed before it is held.
+fn checked_as(
+    fault: Fault,
+    seed: crate::trace::Seed,
+    waited: bool,
+    change: impl FnOnce(&mut Sums),
+) -> Result<(), String> {
     let (frames, draws) = (80, 2000);
     let mut d = native(Capabilities::default());
     let mut serial = 0;
@@ -162,7 +183,8 @@ fn checked(fault: Fault, seed: crate::trace::Seed, waited: bool) -> Result<(), S
         d.cx.trace.borrow_mut().late.delay = crate::trace::Delay::Fixed(64);
     }
     d.cx.laps.fault.set(fault);
-    let (times, sums) = split(&mut d, &work, frames, &mut serial);
+    let (times, mut sums) = split(&mut d, &work, frames, &mut serial);
+    change(&mut sums);
     if waited && sums.calls[Call::Wait as usize] < frames - 3 {
         return Err("a frame did not wait for the oldest of three".into());
     }
@@ -194,8 +216,43 @@ fn seeded_uncounted_draws_are_refused_by_the_call_counts() {
 fn seeded_second_submission_is_refused_by_the_call_counts() {
     let seed = crate::trace::Seed::ExtraSubmit;
     let reason = checked(Fault::None, seed, false).unwrap_err();
+    // Timing decides how many of the second buffers are new; each frame begins two.
+    let begun: Option<u64> = reason
+        .strip_prefix("command buffers: ")
+        .and_then(|rest| rest.split_once(" reset in 80 frames"))
+        .and_then(|(counts, _)| counts.split_once(" allocated and "))
+        .and_then(|(made, reset)| Some(made.parse::<u64>().ok()? + reset.parse::<u64>().ok()?));
+    assert_eq!(begun, Some(160), "{reason}");
+}
+
+/// A record of a pool made, reset or destroyed, or a buffer freed, each frame is refused
+/// by that kind's count, and one of a frame that allocates past the queue's four buffers
+/// by the buffers' count.
+#[test]
+fn seeded_pool_calls_and_extra_allocations_are_refused_by_the_call_counts() {
+    use Call::*;
+    let pooled = [
+        (CreatePool, "vkCreateCommandPool"),
+        (ResetPool, "vkResetCommandPool"),
+        (Free, "vkFreeCommandBuffers"),
+        (DestroyPool, "vkDestroyCommandPool"),
+    ];
+    for (call, name) in pooled {
+        let made = |sums: &mut Sums| sums.calls[call as usize] += 80;
+        let reason = checked_as(Fault::None, Default::default(), false, made).unwrap_err();
+        assert!(
+            reason.contains(&format!("{name}: 80 calls in 80 frames, not 0 a frame")),
+            "{reason}"
+        );
+    }
+    // Set, not shifted: timing decides whether the window already allocated a buffer.
+    let allocated = |sums: &mut Sums| {
+        sums.calls[Allocate as usize] = 5;
+        sums.calls[ResetBuffer as usize] = 75;
+    };
+    let reason = checked_as(Fault::None, Default::default(), false, allocated).unwrap_err();
     assert!(
-        reason.contains("vkAllocateCommandBuffers: 160 calls in 80 frames"),
+        reason.contains("command buffers: 5 allocated and 75 reset in 80 frames"),
         "{reason}"
     );
 }
@@ -579,4 +636,4 @@ fn seeded_reading_whose_allowed_cores_are_unread_holds_no_set_and_says_why() {
     assert!(!rows.iter().any(|row| row.starts_with("held ")));
 }
 
-const _: () = assert!(PHASES == 15 && CALLS == 25);
+const _: () = assert!(PHASES == 15 && CALLS == 29);

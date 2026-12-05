@@ -46,7 +46,7 @@ pub struct RecordAnswer {
 }
 
 /// Advance at the display target. Place inputs relative to began at the simulation rate.
-/// The observed display period is in nanoseconds.
+/// The observed display period is in nanoseconds. Zero means it is still unknown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameClock {
     pub began: HostTime,

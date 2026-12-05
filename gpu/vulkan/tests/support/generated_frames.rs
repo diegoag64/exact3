@@ -500,5 +500,14 @@ pub fn command_kind(c: &Command) -> &'static str {
         Present { .. } => "present",
         CreateMipTexture(..) => "mips",
         WriteTextureMip(..) => "mip write",
+        CreateComputePipeline(..) => "compute pipeline",
+        BeginComputePass(..) => "compute pass",
+        SetComputePipeline(..) => "bind compute pipeline",
+        SetComputeBindGroup(..) => "compute bind group",
+        DispatchWorkgroups(..) => "dispatch",
+        DispatchWorkgroupsIndirect(..) => "indirect dispatch",
+        EndComputePass => "end compute pass",
+        ReadBuffer { .. } => "buffer readback",
+        CreateTextureViewMip { .. } => "mip view",
     }
 }

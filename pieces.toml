@@ -406,6 +406,20 @@ check = "cargo test --manifest-path gpu/device/Cargo.toml"
 seeded = "cargo test --manifest-path gpu/device/Cargo.toml seeded_"
 interface = "gpu/Cargo.toml"
 ceiling = 40000
+grow = [
+    [1020, "Vulkan frame pacing, Android window rate control, and bounded display-timing receipts"],
+    [140, "Vulkan timing replies across recovery, source shutdown, and polling deadlines"],
+    [45, "Preserve Vulkan completions at recovery and bound presentation timing and pacing shutdown"],
+    [224, "Share Vulkan closure deadlines, retain refused generations, and isolate pacing and timing state"],
+    [299, "Bound Vulkan worker shutdown, retain terminal recovery replies, and specialize paced presentation"],
+    [90, "Bound Vulkan source transitions and final drop and preserve retryable join refusals"],
+    [47, "Preserve callback periods, classify hidden presents before encoding, and expose recorder reply readiness"],
+    [24, "Skip hidden presents before queue waits, preserve recorder surface notices, and retain Android window references"],
+    [44, "Classify offscreen presents before queue waits, preserve completed readbacks, and target pacing by surface"],
+    [55, "Share plain Vulkan command pools and preserve pacing target and retirement bounds"],
+    [31, "Main's GPU growth meets this lane's qualified Vulkan pacing work at the merge"],
+    [26, "Share one Vulkan window-end closure deadline with the drop and retry transient closure failures"],
+]
 
 [[piece]]
 path = "game"
@@ -413,6 +427,11 @@ check = "cargo test --manifest-path game/core/Cargo.toml"
 seeded = "cargo test --manifest-path game/core/Cargo.toml seeded_"
 interface = "game/Cargo.toml"
 ceiling = 155300
+grow = [
+    [51, "Settle original-generation presentation replies before carrying unresolved input stamps"],
+    [6, "Main's game growth meets this lane's qualified mount presentation work at the merge"],
+    [1, "Map typed skips to the surface of their submission run for the whole generation"],
+]
 
 [[piece]]
 path = "game/physics"

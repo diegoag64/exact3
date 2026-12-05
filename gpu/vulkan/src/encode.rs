@@ -442,12 +442,52 @@ fn copy(
         )
 }
 
-pub(super) fn has_work(frame: &Frame, surface: bool) -> bool {
-    frame.commands.iter().any(|c| match c {
-        Command::WriteBuffer { bytes, .. } => bytes.length != 0,
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Work {
+    None,
+    Surfaces,
+    NativePresent { tail: usize },
+    Commands,
+}
+
+impl Work {
+    pub(super) fn records_after_skipped_acquires(&self, frame: &Frame) -> bool {
+        match *self {
+            Self::NativePresent { tail } => frame.commands[tail..].iter().any(records_commands),
+            Self::Commands => true,
+            Self::Surfaces | Self::None => false,
+        }
+    }
+}
+
+pub(super) fn classify<'a>(
+    commands: impl Iterator<Item = &'a Command>,
+    native: impl Fn(SurfaceId) -> bool,
+) -> Work {
+    let mut work = Work::None;
+    for (index, command) in commands.enumerate() {
+        match command {
+            Command::Present {
+                target: PresentTarget::Surface { surface, .. },
+            } => {
+                if native(*surface) {
+                    return Work::NativePresent { tail: index + 1 };
+                }
+                work = Work::Surfaces;
+            }
+            command if records_commands(command) => return Work::Commands,
+            _ => {}
+        }
+    }
+    work
+}
+
+fn records_commands(command: &Command) -> bool {
+    match command {
         Command::Present {
             target: PresentTarget::Surface { .. },
-        } => surface,
+        } => false,
+        Command::WriteBuffer { bytes, .. } => bytes.length != 0,
         Command::CreateBuffer(..)
         | Command::CreateTexture(..)
         | Command::CreateMipTexture(..)
@@ -458,5 +498,5 @@ pub(super) fn has_work(frame: &Frame, surface: bool) -> bool {
         | Command::CopyTexture { .. }
         | Command::Present { .. } => true,
         _ => false,
-    })
+    }
 }

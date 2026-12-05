@@ -6,8 +6,12 @@ mod surface_tests;
 #[cfg(all(test, feature = "surface-tests"))]
 use crate::surface_boundary::{Boundary, Event};
 use exact_gpu_device::{Format, Size, SurfaceId};
+#[cfg(any(target_os = "android", feature = "frame-pacing", test))]
+use std::num::NonZeroU32;
 #[cfg(all(test, feature = "surface-tests"))]
 pub(crate) use surface_tests::Window;
+#[cfg(all(test, feature = "surface-tests"))]
+use vk::Handle;
 
 pub(super) struct Wsi {
     surface: khr::surface::Instance,
@@ -93,10 +97,8 @@ impl Drop for Chain {
         unsafe { self.cx.wsi().chain.destroy_swapchain(self.raw, None) };
         self.cx.count(false);
         #[cfg(all(test, feature = "surface-tests"))]
-        self.cx.boundary(|b| {
-            b.simulated.retain(|_, (chain, _)| *chain != self.raw);
-            b.events.push(Event::Release(self.raw, self.rule.get()));
-        });
+        self.cx
+            .boundary(|b| b.release_chain(self.raw, self.rule.get()));
     }
 }
 
@@ -184,6 +186,41 @@ impl Context {
     #[cfg(all(test, feature = "surface-tests"))]
     pub(super) fn boundary<T>(&self, tell: impl FnOnce(&mut Boundary) -> T) -> Option<T> {
         self.trace.borrow_mut().boundary.as_mut().map(tell)
+    }
+
+    #[cfg(all(test, feature = "surface-tests"))]
+    pub(super) fn note_queue_idle(&self) {
+        if let Some(wsi) = &self.wsi {
+            self.boundary(|b| b.events.push(Event::QueueIdle(wsi.submitted.get())));
+        }
+    }
+
+    #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
+    pub fn load_display_timing(&self) -> Option<ash::google::display_timing::Device> {
+        self.profile
+            .display_timing
+            .then(|| ash::google::display_timing::Device::new(&self.instance.raw, &self.raw))
+    }
+
+    #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
+    pub fn display_timing(&self) -> bool {
+        #[cfg(all(test, feature = "surface-tests"))]
+        if self.boundary(|b| b.timing.is_some()) == Some(true) {
+            return true;
+        }
+        self.profile.display_timing
+    }
+
+    #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
+    pub fn timing_now(&self) -> u64 {
+        #[cfg(all(test, feature = "surface-tests"))]
+        if let Some(at) = self
+            .boundary(|b| b.timing.as_ref().map(|timing| timing.now))
+            .flatten()
+        {
+            return at;
+        }
+        crate::monotonic_ns()
     }
 
     pub fn platform(&self) -> Option<SurfacePlatform> {
@@ -331,7 +368,32 @@ impl Context {
     }
 }
 
-impl crate::VulkanDevice {
+impl<M: crate::Mode> crate::GraphicsQueue<M> {
+    #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
+    pub(crate) fn request_surface_rate(
+        &self,
+        id: SurfaceId,
+        _hz: NonZeroU32,
+    ) -> std::result::Result<(), String> {
+        let surface = self.surfaces.get(&id.0);
+        if surface.is_none() && !self.offscreen.contains_key(&id.0) {
+            return Err(format!(
+                "unknown Vulkan surface {}; fix: attach it first",
+                id.0
+            ));
+        }
+        #[cfg(any(target_os = "android", all(test, feature = "surface-tests")))]
+        if let Some(surface) = surface {
+            let android = self.cx.platform() == Some(SurfacePlatform::Android);
+            #[cfg(all(test, feature = "surface-tests"))]
+            let android = android || self.cx.boundary(|b| b.android()) == Some(true);
+            if android {
+                return surface.native.set_android_frame_rate(_hz);
+            }
+        }
+        Ok(())
+    }
+
     /// Attaches a host window and retains it until its surface and swapchain are released.
     ///
     /// # Safety
@@ -408,6 +470,25 @@ fn enumerate<T: Default + Clone>(
 }
 
 impl NativeSurface {
+    #[cfg(any(target_os = "android", all(test, feature = "surface-tests")))]
+    pub fn set_android_frame_rate(
+        &self,
+        hz: std::num::NonZeroU32,
+    ) -> std::result::Result<(), String> {
+        #[cfg(all(test, feature = "surface-tests"))]
+        if self.record_android_rate(hz) {
+            return Ok(());
+        }
+        #[cfg(target_os = "android")]
+        return self
+            ._window
+            .downcast_ref::<super::pacing::AndroidWindow>()
+            .ok_or("ANativeWindow is unavailable; fix: attach an AndroidWindow")?
+            .set_rate(hz);
+        #[cfg(not(target_os = "android"))]
+        Ok(())
+    }
+
     fn call(&self, cx: &Context, point: Point) -> Result<()> {
         let result = cx.inject(point);
         #[cfg(all(test, feature = "surface-tests"))]
@@ -886,11 +967,13 @@ impl Chain {
         suboptimal
     }
 
-    pub fn present(
+    pub fn present<M: crate::Mode>(
         &self,
         index: u32,
         finished: vk::Semaphore,
         fence: Option<vk::Fence>,
+        #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
+        presentation_stamp: Option<(NonZeroU32, bool)>,
     ) -> Result<bool> {
         #[cfg(all(test, feature = "surface-tests"))]
         let cx = &self.cx;
@@ -909,7 +992,13 @@ impl Chain {
         let native = if unqueued {
             scripted.map(|_| false)
         } else {
-            self.queue_present(index, finished, given)
+            self.queue_present::<M>(
+                index,
+                finished,
+                given,
+                #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
+                presentation_stamp,
+            )
         };
         let result = native.and_then(|suboptimal| match scripted {
             Ok(()) => Ok(self.answered(suboptimal)),
@@ -951,11 +1040,13 @@ impl Chain {
         result
     }
 
-    fn queue_present(
+    fn queue_present<M: crate::Mode>(
         &self,
         index: u32,
         finished: vk::Semaphore,
         fence: Option<vk::Fence>,
+        #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
+        presentation_stamp: Option<(NonZeroU32, bool)>,
     ) -> Result<bool> {
         let cx = &self.cx;
         let mut info = vk::PresentInfoKHR::default()
@@ -966,9 +1057,97 @@ impl Chain {
         if fence.is_some() {
             info = info.push_next(&mut fenced);
         }
+
+        #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
+        let (stamp, mut times);
+        #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
+        if M::PACED
+            && let Some((id, native_timing)) = presentation_stamp
+        {
+            stamp = [vk::PresentTimeGOOGLE::default()
+                .present_id(id.get())
+                .desired_present_time(0)];
+            times = vk::PresentTimesInfoGOOGLE::default().times(&stamp);
+            #[cfg(all(test, feature = "surface-tests"))]
+            let native_info = info;
+            let include_times = native_timing;
+            #[cfg(all(test, feature = "surface-tests"))]
+            let include_times = cx
+                .boundary(|b| b.timing.as_ref().map(|t| !t.omit_times))
+                .flatten()
+                .unwrap_or(include_times);
+            if include_times {
+                info = info.push_next(&mut times);
+            }
+            #[cfg(all(test, feature = "surface-tests"))]
+            {
+                cx.boundary(|b| {
+                    if let Some(timing) = &mut b.timing
+                        && let Some(stamp) = present_time(&info)
+                    {
+                        timing.tag(self.raw, stamp);
+                    }
+                });
+                // A driver without this extension receives only the nodes it supports.
+                if !native_timing {
+                    info = native_info;
+                }
+            }
+        }
         native!(cx, Present);
         // SAFETY: The image is acquired in PRESENT_SRC. The queue signalled each binary wait after rendering.
         unsafe { cx.wsi().chain.queue_present(cx.queue, &info) }
+    }
+
+    #[cfg(any(target_os = "android", feature = "frame-pacing", test))]
+    pub fn past_timing(
+        &self,
+        output: &mut [vk::PastPresentationTimingGOOGLE; crate::timing::MAX_TIMING_INFOS],
+        timing: Option<&ash::google::display_timing::Device>,
+    ) -> Result<usize> {
+        let mut query = |call: vk::PFN_vkGetPastPresentationTimingGOOGLE, device, _extra_query| {
+            let invoke = |records: &mut [vk::PastPresentationTimingGOOGLE]| {
+                let mut count = records.len() as u32;
+                // SAFETY: The selected function accepts this device and chain.
+                // The count gives the capacity of the writable output.
+                let result = unsafe { call(device, self.raw, &mut count, records.as_mut_ptr()) };
+                match result {
+                    vk::Result::SUCCESS | vk::Result::INCOMPLETE => Ok(count as usize),
+                    error => Err(error),
+                }
+            };
+            let result = invoke(output);
+            #[cfg(all(test, feature = "surface-tests"))]
+            if _extra_query {
+                let mut duplicate =
+                    [vk::PastPresentationTimingGOOGLE::default(); crate::timing::MAX_TIMING_INFOS];
+                invoke(&mut duplicate).unwrap();
+            }
+            result
+        };
+        #[cfg(all(test, feature = "surface-tests"))]
+        if let Some(result) = self
+            .cx
+            .boundary(|b| {
+                b.timing.as_mut().map(|timing| {
+                    let extra = std::mem::take(&mut timing.extra_query);
+                    // Only the test function interprets this handle. It can access
+                    // the script for the duration of this synchronous call.
+                    let device =
+                        vk::Device::from_raw(std::ptr::from_mut(timing).expose_provenance() as u64);
+                    query(scripted_past_timing, device, extra)
+                })
+            })
+            .flatten()
+        {
+            return result;
+        }
+        let timing = timing.expect("display timing enabled");
+        query(
+            timing.fp().get_past_presentation_timing_google,
+            timing.device(),
+            false,
+        )
     }
 
     fn next_image(
@@ -1001,8 +1180,47 @@ impl Chain {
     }
 }
 
+#[cfg(all(test, feature = "surface-tests"))]
+unsafe extern "system" fn scripted_past_timing(
+    device: vk::Device,
+    chain: vk::SwapchainKHR,
+    count: *mut u32,
+    records: *mut vk::PastPresentationTimingGOOGLE,
+) -> vk::Result {
+    // SAFETY: The caller lends a script in the test handle and provides two
+    // writable outputs. The on-entry count gives the records' capacity.
+    unsafe {
+        let timing = &mut *std::ptr::with_exposed_provenance_mut::<
+            crate::surface_boundary::TimingScript,
+        >(device.as_raw() as usize);
+        let count = &mut *count;
+        let records = std::slice::from_raw_parts_mut(records, *count as usize);
+        *count = timing.read(chain, count, records) as u32;
+    }
+    vk::Result::SUCCESS
+}
+
+#[cfg(all(test, feature = "surface-tests"))]
+fn present_time(info: &vk::PresentInfoKHR<'_>) -> Option<vk::PresentTimeGOOGLE> {
+    let mut next = info.p_next.cast::<vk::BaseInStructure<'_>>();
+    // SAFETY: ash built this chain from live nodes with matching structure types.
+    // The timing node borrows its stamp array until the present call returns.
+    unsafe {
+        while let Some(node) = next.as_ref() {
+            if node.s_type == vk::StructureType::PRESENT_TIMES_INFO_GOOGLE {
+                let timing = &*next.cast::<vk::PresentTimesInfoGOOGLE<'_>>();
+                assert_eq!(timing.swapchain_count, info.swapchain_count);
+                assert_eq!(timing.swapchain_count, 1);
+                return Some(*timing.p_times);
+            }
+            next = node.p_next;
+        }
+    }
+    None
+}
+
 #[cfg(target_os = "linux")]
-impl crate::VulkanDevice {
+impl<M: crate::Mode> crate::GraphicsQueue<M> {
     /// Attaches an owned desktop window. The game's target is RGBA8. On a
     /// BGRA8-only window the presentation copy converts the channels.
     pub fn attach_window<W>(

@@ -13,3 +13,6 @@ exact-game-host.workspace = true
 exact-game-input.workspace = true
 exact-game-mount.workspace = true
 exact-gpu-device.workspace = true
+
+[target.'cfg(any(target_os = "android", target_os = "linux"))'.dev-dependencies]
+exact-gpu-vulkan = { path = "../../gpu/vulkan", features = ["frame-pacing"] }

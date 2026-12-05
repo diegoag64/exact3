@@ -11,6 +11,16 @@ pub struct Trace {
     pub releases_at_completion: Vec<usize>,
     pub after_binding: Option<Box<dyn FnOnce()>>,
     pub during_detach: Vec<Reply>,
+    pub during_window_close: Vec<Reply>,
+    pub settled_at_close: Vec<Reading>,
+    pub during_recover: Vec<Reply>,
+    pub refuse_recovery: Option<Box<dyn FnOnce()>>,
+    pub refuse_rotated_attach: bool,
+    /// Readings the host held when it refused an attachment.
+    pub at_refused_attach: Option<Vec<Reading>>,
+    /// The surface the next attachment names, in place of `SURFACE`.
+    pub attach_as: Option<SurfaceId>,
+    pub earlier_present: bool,
     pub hold_commits: bool,
     pub expiry_requests: Vec<SubmissionId>,
     pub timeouts: Vec<WindowId>,
@@ -126,6 +136,7 @@ impl Drop for Window {
 pub struct Script {
     pub trace: TraceRef,
     pub format: Format,
+    pub retained: Option<Observed>,
 }
 pub struct Binding(TraceRef);
 impl Drop for Binding {
@@ -203,24 +214,39 @@ impl FrameExecutor<Observed> for Script {
     fn visible(&mut self, _: &mut Observed, _: bool) -> Result<(), String> {
         Ok(())
     }
-    fn rate(&mut self, _: &mut Observed, hz: NonZeroU32) -> Result<(), String> {
-        self.trace.borrow_mut().rate.push(hz.get());
+    fn rate(&mut self, _: &mut Observed, surface: SurfaceId, hz: NonZeroU32) -> Result<(), String> {
+        let mut t = self.trace.borrow_mut();
+        assert_eq!(surface, t.attach_as.unwrap_or(SURFACE));
+        t.rate.push(hz.get());
         Ok(())
     }
+    fn end_generation(&mut self, device: &mut Observed) -> Vec<Reply> {
+        let terminal = std::mem::take(&mut self.trace.borrow_mut().during_window_close);
+        self.trace.borrow_mut().replies.extend(terminal);
+        device.poll()
+    }
+    fn close_retained_generation(&mut self) -> Vec<Reply> {
+        self.retained
+            .take()
+            .map_or_else(Vec::new, |mut device| device.poll())
+    }
     fn recover(&mut self, old: Option<Observed>, g: u32) -> Result<Observed, String> {
-        self.trace.borrow_mut().log.push(if old.is_some() {
+        let mut trace = self.trace.borrow_mut();
+        trace.log.push(if old.is_some() {
             "recover live window"
         } else {
             "open after end"
         });
-        Ok(Observed::new(
-            if self.trace.borrow().wrong_generation {
-                1
-            } else {
-                g
-            },
-            self.trace.clone(),
-        ))
+        if let Some(end_window) = trace.refuse_recovery.take() {
+            drop(trace);
+            self.retained = old;
+            end_window();
+            return Err("ERROR_OUT_OF_HOST_MEMORY; retry generation closure".into());
+        }
+        let generation = if trace.wrong_generation { 1 } else { g };
+        let closing = std::mem::take(&mut trace.during_recover);
+        trace.replies.extend(closing);
+        Ok(Observed::new(generation, self.trace.clone()))
     }
 }
 impl FrameHost<Observed> for Script {
@@ -239,10 +265,17 @@ impl FrameHost<Observed> for Script {
         WallTime(self.trace.borrow().wall)
     }
     fn attach(&mut self, d: &mut Observed, _: &Window, p: [u32; 2]) -> Result<SurfaceId, Refusal> {
-        d.recorder.attach(SURFACE);
+        let mut t = self.trace.borrow_mut();
+        if t.refuse_rotated_attach {
+            t.at_refused_attach = Some(t.readings.clone());
+            return Err(Refusal("unsupported surface transform ROTATE_90".into()));
+        }
+        let surface = t.attach_as.unwrap_or(SURFACE);
+        d.recorder.attach(surface);
+        d.recorder.attach(SurfaceId(SURFACE.0 + 1));
         d.surface = Some(NativeSurface(self.trace.clone()));
-        self.trace.borrow_mut().sizes.push(p);
-        Ok(SURFACE)
+        t.sizes.push(p);
+        Ok(surface)
     }
     fn resize(&mut self, _: &mut Observed, p: [u32; 2]) -> Result<(), Refusal> {
         self.trace.borrow_mut().sizes.push(p);
@@ -254,6 +287,7 @@ impl FrameHost<Observed> for Script {
     fn detach(&mut self, d: &mut Observed) -> Result<Closure, Refusal> {
         let mut t = self.trace.borrow_mut();
         t.log.push("detach");
+        t.settled_at_close = t.readings.clone();
         let ready = std::mem::take(&mut t.during_detach);
         t.replies.extend(ready);
         Ok(if t.lose_at_end {
@@ -265,6 +299,9 @@ impl FrameHost<Observed> for Script {
         })
     }
     fn close_lost(&mut self, device: &mut Observed) {
+        let mut t = self.trace.borrow_mut();
+        t.settled_at_close = t.readings.clone();
+        drop(t);
         device.surface.take();
     }
     fn envelope(&mut self, b: &[u8], aside: Option<&Refusal>) -> Result<(), Refusal> {
@@ -347,6 +384,14 @@ impl World<E> for Watch {
         if t.commands_only {
             answer.picture = None;
         }
+        if let Some(texture) = answer.picture.filter(|_| t.earlier_present) {
+            out.commands.push(Command::Present {
+                target: exact_gpu_device::PresentTarget::Surface {
+                    surface: SurfaceId(SURFACE.0 + 1),
+                    texture,
+                },
+            });
+        }
         if let Played::Recording(inner) = &mut self.inner {
             t.tape.append(inner.tape.as_mut().unwrap());
             t.play = inner.play.clone();
@@ -360,6 +405,9 @@ impl World<E> for Watch {
         let mut t = self.trace.borrow_mut();
         t.events.push(e);
         t.states.push((e, w));
+        if e == Event::Recover {
+            t.log.push("recover event");
+        }
         drop(t);
         self.world().state(e, w)
     }
@@ -368,7 +416,14 @@ impl World<E> for Watch {
         self.world().pressure(m, t)
     }
     fn replies(&mut self, r: &[Reply]) {
-        self.trace.borrow_mut().delivered.extend_from_slice(r);
+        let mut t = self.trace.borrow_mut();
+        if r.iter()
+            .any(|reply| matches!(reply.body, ReplyBody::Readback { .. }))
+        {
+            t.log.push("readback delivered");
+        }
+        t.delivered.extend_from_slice(r);
+        drop(t);
         self.world().replies(r)
     }
     fn save(&mut self, w: WallTime) -> Result<Vec<u8>, Refusal> {
@@ -409,6 +464,7 @@ fn fixture(
     let script = Script {
         format,
         trace: trace.clone(),
+        retained: None,
     };
     let device = Observed::new(g, trace.clone());
     let make = |a: &str, k: Option<&[u8]>, w: WallTime| {

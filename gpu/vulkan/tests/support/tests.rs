@@ -1,4 +1,65 @@
 use super::*;
+
+#[test]
+fn visible_native_present_ends_queue_classification() {
+    check_native_present_classification(false);
+}
+
+#[test]
+#[should_panic(expected = "classification must stop at the first visible native present")]
+fn seeded_classification_scanning_past_a_visible_present_is_refused() {
+    check_native_present_classification(true);
+}
+
+fn check_native_present_classification(scan_tail: bool) {
+    use std::cell::Cell;
+
+    for count in [75, 600] {
+        let texture = Handle::new(0, 1);
+        let mut frame = Frame {
+            commands: vec![
+                Command::Present {
+                    target: PresentTarget::Surface {
+                        surface: SurfaceId(0),
+                        texture
+                    },
+                };
+                count
+            ],
+            bytes: vec![],
+        };
+        let visits = Cell::new(0);
+        let mut commands = frame
+            .commands
+            .iter()
+            .inspect(|_| visits.set(visits.get() + 1));
+        let began = Instant::now();
+        let work = encode::classify(&mut commands, |_| true);
+        if scan_tail {
+            commands.for_each(drop);
+        }
+        eprintln!(
+            "{count} presents: {} classified in {:?}",
+            visits.get(),
+            began.elapsed()
+        );
+        assert_eq!(
+            visits.get(),
+            1,
+            "classification must stop at the first visible native present"
+        );
+        assert_eq!(work, encode::Work::NativePresent { tail: 1 });
+        assert!(!work.records_after_skipped_acquires(&frame));
+        frame
+            .commands
+            .push(Command::ReadTexture { texture, into: 1 });
+        assert!(work.records_after_skipped_acquires(&frame));
+        assert_eq!(
+            encode::classify(frame.commands.iter(), |_| false),
+            encode::Work::Commands
+        );
+    }
+}
 use std::time::{Duration, Instant};
 
 pub(super) fn clear(clear: [f32; 4]) -> Frame {

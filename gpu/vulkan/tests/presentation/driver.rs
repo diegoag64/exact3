@@ -6,6 +6,11 @@ use ash::vk::Handle as NativeHandle;
 use std::cell::{Cell, RefCell};
 use vk::Result as R;
 
+// The WSI model never records a command buffer.
+pub trait PoolCache: Clone + Default {}
+impl PoolCache for () {}
+pub type DedicatedPools = ();
+
 pub struct Owned<T: NativeHandle + Copy> {
     pub raw: T,
     cx: Rc<Context>,
@@ -97,6 +102,20 @@ pub struct Context {
     pub trace: RefCell<trace::Trace>,
 }
 impl Context {
+    pub fn destroy_cached_commands<M: Mode>(&self, _: &mut M::PoolCache) {}
+
+    pub fn warming_lost(&self) -> bool {
+        false
+    }
+
+    pub fn display_timing(&self) -> bool {
+        false
+    }
+
+    pub fn timing_now(&self) -> u64 {
+        unreachable!("this WSI model does not advertise display timing")
+    }
+
     pub fn new(handles: Rc<Cell<u64>>) -> Rc<Self> {
         Rc::new(Self {
             handles,
@@ -195,8 +214,8 @@ impl Context {
         }
         Ok(())
     }
-    pub fn finish_idle_wait(&self, _: Instant) -> Result<(), R> {
-        Ok(())
+    pub fn finish_idle_wait(&self, _: Instant) -> Result<bool, R> {
+        Ok(false)
     }
     #[cfg(feature = "surface-tests")]
     pub fn received<T>(&self, _: Point, _: &Result<T, R>, _: bool) {}
@@ -322,12 +341,15 @@ impl Chain {
         );
         Ok((index, suboptimal))
     }
-    pub fn present(
+    pub fn present<M: crate::Mode>(
         &self,
         index: u32,
         sem: vk::Semaphore,
         fence: Option<vk::Fence>,
+        tag: Option<(std::num::NonZeroU32, bool)>,
     ) -> Result<bool, R> {
+        assert!(tag.is_none());
+
         let result = self.surface.call(&self.cx, Point::Present);
         let mut l = self.cx.ledger.borrow_mut();
         let enqueued = matches!(
@@ -382,6 +404,14 @@ impl Chain {
             r => r.map(|()| self.surface.turned.get().is_some()),
         }
     }
+    pub fn past_timing(
+        &self,
+        _: &mut [vk::PastPresentationTimingGOOGLE],
+        _: Option<&ash::google::display_timing::Device>,
+    ) -> Result<usize, R> {
+        unreachable!("this WSI model does not advertise display timing")
+    }
+
     pub fn destroy(self, rule: present::Release) {
         let mut l = self.cx.ledger.borrow_mut();
         let id = self.id.as_raw();
@@ -418,7 +448,9 @@ fn idle_alone_cannot_release_a_chain_with_a_given_fence() {
     let ready = cx.binary().unwrap();
     let finished = cx.fence().unwrap();
     let (image, _) = chain.acquire(&mut acquire, &mut acquired).unwrap();
-    chain.present(image, ready.raw, Some(finished.raw)).unwrap();
+    chain
+        .present::<crate::presentation_mode::Plain>(image, ready.raw, Some(finished.raw), None)
+        .unwrap();
     cx.idle_until(Instant::now() + present::BOUND).unwrap();
     let premature = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         chain.destroy(present::Release::Closure)

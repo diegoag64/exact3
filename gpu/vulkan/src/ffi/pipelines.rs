@@ -330,7 +330,7 @@ impl Context {
     }
 
     /// Deals the device's `nth` warming call, from one, a result in place of the driver's.
-    #[cfg(all(test, feature = "corpus"))]
+    #[cfg(test)]
     pub fn deal_warming(&self, nth: u64, result: vk::Result) {
         crate::trace::injected();
         self.compiler.warming.lock().unwrap().1.push((nth, result));

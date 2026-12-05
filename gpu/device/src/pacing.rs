@@ -5,7 +5,7 @@
 //! the frame thread, drives any executor through [`FrameExecutor`] and waits nowhere
 //! else. Every time here is nanoseconds on the executor's monotonic clock, the one
 //! its update targets and its presented times are read on; a deadline is absolute.
-use crate::{Device, SubmissionId};
+use crate::{Device, Reply, SubmissionId, SurfaceId};
 use std::{
     num::NonZeroU32,
     sync::{
@@ -99,15 +99,27 @@ pub trait FrameExecutor<D: Device> {
     /// platform takes one, and may hand out fewer updates than the display gives.
     /// No spacing is promised, and the frame thread assumes none: each update's
     /// `period` says what the display does, whatever was asked. The request is
-    /// of the surface attached when it is made: the frame thread asks again once
-    /// it has attached another, and after every `recover`.
-    fn rate(&mut self, d: &mut D, hz: NonZeroU32) -> Result<(), String>;
+    /// for the named attached surface. The frame thread asks again once it has
+    /// attached another, and after every `recover`.
+    fn rate(&mut self, d: &mut D, surface: SurfaceId, hz: NonZeroU32) -> Result<(), String>;
 
     /// Registers one baked shader bundle with `d` for its generation: the bytes
     /// the bake wrote for this executor. Called for each of a world's bundles
     /// before a generation's first frame, so again after every `recover`;
     /// registering a bundle twice is no error.
     fn register(&mut self, d: &mut D, bundle: &[u8]) -> Result<(), String>;
+
+    /// Returns the terminal replies of a failed generation that loses its
+    /// window: presentation receipts, readbacks of the work that finished and
+    /// the faults queued behind it. The frame thread settles them before
+    /// dropping the device. The closure that finds them and that drop wait at
+    /// most one bound together.
+    fn end_generation(&mut self, device: &mut D) -> Vec<Reply>;
+
+    /// Closes a generation retained after a refused recovery and returns its
+    /// terminal replies. Called before acknowledging its window end when the
+    /// frame thread no longer holds the device.
+    fn close_retained_generation(&mut self) -> Vec<Reply>;
 
     /// Ends the generation of `old` and returns the device of `generation`, with
     /// no surface attached: `old` recovered in place, or a replacement opened at
@@ -120,7 +132,9 @@ pub trait FrameExecutor<D: Device> {
     /// then holds nothing of the surface it paced, so the frame thread attaches
     /// its surface at once and registers its bundles again. An executor that
     /// cannot end that source refuses, by name and with the fix, and returns no
-    /// device.
+    /// device. The replacement's first poll can return presentation outcomes
+    /// and completed readbacks for the old generation. The frame thread delivers
+    /// these before attaching a surface or retiring unresolved pictures.
     fn recover(&mut self, old: Option<D>, generation: u32) -> Result<D, String>;
 }
 
@@ -130,8 +144,7 @@ pub enum Wait<B> {
     Update {
         /// When the display will show a frame presented on this update.
         target: u64,
-        /// The display's interval at this update, the distance from the update
-        /// before it. Never zero.
+        /// The display interval in nanoseconds. Zero means it is still unknown.
         period: u64,
         kind: TargetKind,
         binding: B,

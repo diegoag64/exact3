@@ -65,6 +65,38 @@ fn seeded_rest_requests_an_update() {
     rest_work(true)
 }
 
+// An upload-only poll, with no picture pending, indexes nothing; a poll with a picture
+// pending indexes its batch once.
+#[cfg(debug_assertions)]
+#[test]
+fn upload_only_polls_build_no_receipt_index() {
+    for n in [8, 64] {
+        let mut h = Host::new();
+        h.trace.borrow_mut().commands_only = true;
+        for i in 1..=n {
+            h.post(i * P, &format!("set {i}")).unwrap();
+            let (answer, frame) = h.frame(clock(i * P, i * P, P)).unwrap();
+            assert!(answer.picture.is_none() && !frame.commands.is_empty());
+        }
+        let t = h.trace.borrow();
+        let commits = t
+            .delivered
+            .iter()
+            .filter(|r| r.body == ReplyBody::Committed);
+        assert_eq!(commits.count() as u64, n);
+        drop(t);
+        assert_eq!(
+            h.mount.receipt_indexes(),
+            0,
+            "upload-only polls built a receipt index ({n} frames)"
+        );
+        h.trace.borrow_mut().commands_only = false;
+        h.post((n + 1) * P, "set 0").unwrap();
+        h.frame(clock((n + 1) * P, (n + 1) * P, P)).unwrap();
+        assert_eq!(h.mount.receipt_indexes(), 1, "{n} frames");
+    }
+}
+
 #[test]
 fn no_update_inside_the_bound_rests_and_a_size_wakes_it() {
     let mut h = Host::new();
@@ -710,6 +742,7 @@ fn window_end_signals_an_executor_owned_wait() {
         script::Script {
             format: Format::Rgba8Unorm,
             trace: trace.clone(),
+            retained: None,
         },
         script::Observed::new(7, trace.clone()),
         notices,

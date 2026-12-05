@@ -99,9 +99,9 @@ impl Window {
     /// Attaches in a format the test names, with a value of the test's that is dropped
     /// with the window owner. The headless surface stands in for the surface a window
     /// system's own call makes, as `vkCreateAndroidSurfaceKHR` does on an `ANativeWindow`.
-    pub fn attach_with<T: 'static>(
+    pub fn attach_with<T: 'static, M: crate::Mode>(
         self: &Rc<Self>,
-        d: &mut crate::VulkanDevice,
+        d: &mut crate::GraphicsQueue<M>,
         id: SurfaceId,
         size: Size,
         format: Format,
@@ -129,6 +129,15 @@ impl Window {
 }
 
 impl NativeSurface {
+    pub(super) fn record_android_rate(&self, hz: NonZeroU32) -> bool {
+        type Requests = Rc<RefCell<Vec<NonZeroU32>>>;
+        if let Some((_, requests)) = self._window.downcast_ref::<(Rc<Window>, Requests)>() {
+            requests.borrow_mut().push(hz);
+            return true;
+        }
+        false
+    }
+
     /// The window's end. Under the Android double every later call on the surface and on
     /// its chains is answered surface lost, which is that fixture's choice.
     pub(crate) fn end(&self) {

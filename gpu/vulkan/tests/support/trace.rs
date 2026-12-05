@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 pub(super) enum Seed {
     #[default]
     None,
+    #[cfg(feature = "surface-tests")]
+    PacedPoolReset,
     /// Drops every image layout transition after initialization.
     Transition,
     /// Drops visibility between a transfer clear and a later upload in the same layout.
@@ -59,6 +61,15 @@ pub(super) enum Seed {
     RetryFailedInspection,
     #[cfg(feature = "surface-tests")]
     RefuseExecuted,
+    /// A window end leaves the device's drop a deadline of its own.
+    #[cfg(feature = "surface-tests")]
+    FreshDropDeadline,
+    /// A window end gives up its closure at the first transient failure.
+    #[cfg(feature = "surface-tests")]
+    OneClosureAttempt,
+    /// A window end that closed its generation leaves the chains to the device's drop.
+    #[cfg(feature = "surface-tests")]
+    KeepClosedChains,
 }
 
 /// How many observations (completion reads and timed waits) each submission reads as
@@ -256,6 +267,14 @@ pub(super) struct Trace {
     #[cfg(feature = "surface-tests")]
     pub read_surface: bool,
     #[cfg(all(test, feature = "surface-tests"))]
+    pub readback_bytes: u64,
+    #[cfg(all(test, feature = "surface-tests"))]
+    pub command_pool_flags: Vec<vk::CommandPoolCreateFlags>,
+    #[cfg(test)]
+    pub receipt_picture_lookups: usize,
+    #[cfg(test)]
+    pub receipt_queue_lookups: usize,
+    #[cfg(all(test, feature = "surface-tests"))]
     pub boundary: Option<crate::surface_boundary::Boundary>,
     /// Calls at a point fail with a result, the given number of times.
     pub faults: Vec<(crate::ffi::Point, vk::Result, u32)>,
@@ -300,6 +319,14 @@ impl Default for Trace {
             seed: Seed::None,
             #[cfg(feature = "surface-tests")]
             read_surface: false,
+            #[cfg(all(test, feature = "surface-tests"))]
+            readback_bytes: 0,
+            #[cfg(all(test, feature = "surface-tests"))]
+            command_pool_flags: Vec::new(),
+            #[cfg(test)]
+            receipt_picture_lookups: 0,
+            #[cfg(test)]
+            receipt_queue_lookups: 0,
             #[cfg(all(test, feature = "surface-tests"))]
             boundary: None,
             faults: vec![],

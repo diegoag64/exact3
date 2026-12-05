@@ -139,8 +139,8 @@ pub(super) fn compare_with_the_whole_check(
 /// frame the tests check: the same refusal at the same command, or the same changes and the
 /// same count of entries visited. The frame reading's device makes the one check a product
 /// makes, and a frame whose phases are timed is not checked twice inside one of them.
-pub(crate) fn held_to_the_whole_check(
-    d: &VulkanDevice,
+pub(crate) fn held_to_the_whole_check<M: Mode>(
+    d: &GraphicsQueue<M>,
     frame: &Frame,
     answer: &Result<ResourceChanges, Refusal>,
 ) {
