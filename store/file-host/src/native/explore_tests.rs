@@ -198,12 +198,16 @@ pub fn role(root: &Path, path: &Path) -> &'static str {
     if path == root.parent().unwrap_or(root) {
         return "parent";
     }
-    let name = path.file_name().unwrap().to_str().unwrap();
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return "other";
+    };
     match name {
+        ANCESTOR_PENDING => "publication-marker",
         "selector" => "selector",
         "selector.stage" => "selector-stage",
         "0" => "slots",
         "0.stage" => "slots-stage",
+        _ if name.starts_with(publication::MARKER_DRAFT_PREFIX) => "publication-marker-draft",
         _ if incarnation_name(name) => "incarnation",
         _ if name.starts_with('l') => "log",
         _ if name.starts_with('t') => "staged",

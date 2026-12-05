@@ -33,6 +33,7 @@ pub mod client;
 #[cfg(test)]
 mod close_tests;
 mod condition;
+mod directories;
 pub mod edit;
 mod handles;
 mod hosts;
@@ -46,6 +47,8 @@ pub mod test_driver;
 mod test_faults;
 
 pub use carried::{built as built_carrier, CarrierChannel, CarrierStarts, Carrying, Starts};
+use directories::{canonical_destination, ignore_session_root, socket_at, under_session_root};
+pub use directories::{default_dir, id, socket};
 pub use hosts::Hosts;
 /// What serves `verify` (LLP 1172.025 A8): given the app's directory and the walk's depth and
 /// states, the receipt as a handle's verdict. It
@@ -75,45 +78,6 @@ use std::sync::mpsc::{self, RecvTimeoutError as Woke};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
-
-/// The socket of the session kept under `dir`. A socket's path is at most 103 bytes on
-/// Darwin (`sun_path`), so it is not under `dir`, which an app's path can make any length:
-/// it is a short name in the user's temporary directory, drawn from `dir`'s canonical
-/// path, so a second session, or a client, for the same directory derives the same name.
-/// It is held while the session runs and removed when it ends.
-pub fn socket(dir: &Path) -> PathBuf {
-    let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-    let name = digest(0, dir.as_os_str().as_encoded_bytes());
-    std::env::temp_dir().join(format!("exact-sock-{name:016x}"))
-}
-
-/// The session's id for an app directory: one per app and worktree.
-pub fn id(app: &Path) -> io::Result<String> {
-    let id = digest(0, app.canonicalize()?.as_os_str().as_encoded_bytes()) as u32;
-    Ok(format!("{id:08x}"))
-}
-
-/// `<app>/.exact/<id>`, created, where `.exact` holds a `.gitignore` that ignores itself.
-pub fn default_dir(app: &Path) -> io::Result<PathBuf> {
-    Ok(exact_root(app)?.join(id(app)?))
-}
-
-/// `<app>/.exact/data`, under `.exact` created: where the development session keeps an
-/// origin app's rows, beside its own state, across sessions and rebuilds, one per checkout.
-/// Nothing removes it; only the start of an app with an origin collection asks for it.
-pub(crate) fn data_dir(app: &Path) -> io::Result<PathBuf> {
-    Ok(exact_root(app)?.join("data"))
-}
-
-/// `<app>/.exact`, created, holding a `.gitignore` that ignores it.
-fn exact_root(app: &Path) -> io::Result<PathBuf> {
-    let root = app.join(".exact");
-    std::fs::create_dir_all(&root)?;
-    if !root.join(".gitignore").exists() {
-        std::fs::write(root.join(".gitignore"), "*\n")?;
-    }
-    Ok(root)
-}
 
 /// A copy of the app directory `from` at `to`, without any session's state under `.exact`,
 /// for a host whose edits must change its own copy and not the session's files.
@@ -528,6 +492,9 @@ where
     F: Fn() -> Result<E, String> + Send + 'static,
 {
     begin(app, dir, hosts, move |begun, ready| {
+        if let Err(why) = begun.prepare_dir() {
+            return drop(ready.send(Err(why)));
+        }
         let engine = match make() {
             Ok(engine) => engine,
             Err(e) => return ready.send(Err(e)).unwrap_or(()),
@@ -597,6 +564,9 @@ fn start_chosen(
             Ok(None) => return origin::start(begun, ready, &app, data),
             Err(e) => return ready.send(Err(e)).unwrap_or(()),
         };
+        if let Err(why) = begun.prepare_dir() {
+            return drop(ready.send(Err(why)));
+        }
         if !calls(&plain, &app) {
             let _ = ready.send(Ok(()));
             return begun.run(plain, Box::new(move || interim(&app)), None);
@@ -635,6 +605,21 @@ struct Begun {
 }
 
 impl Begun {
+    fn prepare_dir(&self) -> Result<(), String> {
+        (|| {
+            std::fs::create_dir_all(&self.dir)?;
+            if let Some(app) = self
+                .app
+                .as_deref()
+                .filter(|app| under_session_root(app, &self.dir))
+            {
+                ignore_session_root(&app.join(".exact"))?;
+            }
+            Ok::<_, io::Error>(())
+        })()
+        .map_err(|error| format!("{}: {error}", self.dir.display()))
+    }
+
     fn run<E: Carries + Resolved + Provenance>(
         self,
         engine: E,
@@ -681,8 +666,8 @@ fn begin(
     hosts: Hosts,
     body: impl FnOnce(Begun, Ready) + Send + 'static,
 ) -> Result<Started, String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let path = socket(dir);
+    let dir = canonical_destination(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = socket_at(&dir);
     if UnixStream::connect(&path).is_ok() {
         return Ok(Started::Attached);
     }
@@ -709,7 +694,7 @@ fn begin(
         app,
         verifier: None,
         test_faults: None,
-        dir: dir.to_path_buf(),
+        dir,
         hosts,
         inbox,
         tell: calls.clone(),

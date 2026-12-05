@@ -8,14 +8,16 @@
 //! changes at every start and is not read. SQLite's close is its handle's drop; the same
 //! drive passes on it whichever way the first launch ends.
 
-use crate::session_tests::Session;
+use crate::session_tests::{Session, BOUND};
 use crate::tests::*;
+use crate::worker_tests::{read, Owner};
 use crate::*;
 use exact_collection_door::CollectionKind::{Open, Read};
 use exact_engine_api::Verdict;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::{mpsc, Arc};
 
 /// How the first launch ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -367,4 +369,313 @@ fn a_close_during_launch_keeps_admission_closed() {
         );
         assert_eq!(closing.join().unwrap(), Ok(0));
     });
+}
+
+#[test]
+fn a_close_notification_counts_discarded_work_and_answers_after_end() {
+    let (_root, path) = directory();
+    let dir = <Dir>::default();
+    let mut owner = Owner::new(&dir, &path, Seed::None).unwrap();
+    owner.opened().unwrap();
+    let gate = dir.hold('g');
+    owner.post(1, read(16)).unwrap();
+    assert!(gate.entered());
+    owner.post(2, read(16)).unwrap();
+    let wakes = owner.signal.wakes();
+    let (send, received) = mpsc::channel();
+    owner
+        .worker
+        .begin_close(move |result| send.send(result).unwrap());
+    assert!(received.try_recv().is_err());
+    assert_eq!(owner.post(3, read(16)).unwrap_err().why, Refused::Ended);
+    owner.worker.pumped();
+    drop(gate);
+    assert_eq!(received.recv_timeout(BOUND).unwrap(), Ok(1));
+    assert_eq!(owner.signal.wakes(), wakes);
+    assert_eq!(owner.worker.close(), Err(Refused::Ended));
+    let (send, received) = mpsc::channel();
+    owner
+        .worker
+        .begin_close(move |result| send.send(result).unwrap());
+    assert_eq!(received.recv_timeout(BOUND).unwrap(), Err(Refused::Ended));
+}
+
+#[test]
+fn subsequent_close_callers_wait_for_the_first_close_to_release_the_lease() {
+    let (_root, path) = directory();
+    let dir = Dir::<Native>::default();
+    let mut owner = Owner::new(&dir, &path, Seed::None).unwrap();
+    owner.opened().unwrap();
+    let gate = dir.hold('g');
+    owner.post(1, read(16)).unwrap();
+    assert!(gate.entered());
+    owner.post(2, read(16)).unwrap();
+
+    let (first, first_result) = mpsc::channel();
+    let (second, second_result) = mpsc::channel();
+    let reopened = path.clone();
+    let probe = dir.clone();
+    owner.worker.begin_close(move |result| {
+        first.send(result).unwrap();
+    });
+    owner.worker.begin_close(move |result| {
+        let (handle, _) = probe.open_next(&reopened).expect("the lease was released");
+        probe.close(handle).unwrap();
+        second.send(result).unwrap();
+    });
+
+    std::thread::scope(|scope| {
+        let blocking = scope.spawn(|| owner.worker.close());
+        let waiting = owner.worker.wait_for_close_callers(1);
+        let first_pending = first_result.try_recv();
+        let second_pending = second_result.try_recv();
+        drop(gate);
+        assert!(waiting, "the blocking close never waited for end");
+        assert_eq!(first_pending, Err(mpsc::TryRecvError::Empty));
+        assert_eq!(second_pending, Err(mpsc::TryRecvError::Empty));
+        assert_eq!(blocking.join().unwrap(), Err(Refused::Ended));
+    });
+    assert_eq!(first_result.recv_timeout(BOUND).unwrap(), Ok(1));
+    assert_eq!(
+        second_result.recv_timeout(BOUND).unwrap(),
+        Err(Refused::Ended)
+    );
+}
+
+#[test]
+fn panicking_close_callbacks_leave_other_callers_answered_during_unwind() {
+    const CHILD: &str = "EXACT_PANICKING_CLOSE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let root = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .current_dir(root.path())
+            .args([
+                "--exact",
+                "close_tests::panicking_close_callbacks_leave_other_callers_answered_during_unwind",
+            ])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "close callbacks stopped the test process: {status}"
+        );
+        return;
+    }
+
+    let (_root, path) = directory();
+    let dir = Dir::<Native>::default();
+    let opened = dir.clone();
+    let (holding, held) = mpsc::channel();
+    let (stop, stopping) = mpsc::channel();
+    let worker = Worker::<u32>::start_serving(
+        path.clone(),
+        move |path, _| {
+            let (_store, _) = opened.open_next(path).unwrap();
+            holding.send(()).unwrap();
+            stopping.recv_timeout(BOUND).unwrap();
+            panic!("the worker unwinds holding the store");
+        },
+        |_| Ok(()),
+        || {},
+    )
+    .unwrap();
+    held.recv_timeout(BOUND).unwrap();
+
+    let (first, first_result) = mpsc::channel();
+    worker.begin_close(move |result| {
+        first.send(result).unwrap();
+        panic!("the first close callback panics");
+    });
+    worker.begin_close(|_| panic!("a subsequent close callback panics"));
+    let (last, last_result) = mpsc::channel();
+    worker.begin_close(move |result| {
+        let (handle, _) = dir.open_next(&path).expect("the unwind released the lease");
+        dir.close(handle).unwrap();
+        last.send(result).unwrap();
+    });
+    assert_eq!(first_result.try_recv(), Err(mpsc::TryRecvError::Empty));
+    assert_eq!(last_result.try_recv(), Err(mpsc::TryRecvError::Empty));
+    stop.send(()).unwrap();
+    assert_eq!(
+        first_result.recv_timeout(BOUND).unwrap(),
+        Err(Refused::Ended)
+    );
+    assert_eq!(
+        last_result.recv_timeout(BOUND).unwrap(),
+        Err(Refused::Ended)
+    );
+}
+
+#[test]
+fn a_second_blocking_close_waits_without_taking_the_first_result() {
+    let (_root, path) = directory();
+    let dir = <Dir>::default();
+    let mut owner = Owner::new(&dir, &path, Seed::None).unwrap();
+    owner.opened().unwrap();
+    let gate = dir.hold('g');
+    owner.post(1, read(16)).unwrap();
+    assert!(gate.entered());
+    owner.post(2, read(16)).unwrap();
+
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| owner.worker.close());
+        let first_waiting = owner.worker.wait_for_close_callers(1);
+        let second = scope.spawn(|| owner.worker.close());
+        let both_waiting = owner.worker.wait_for_close_callers(2);
+        drop(gate);
+        assert!(
+            first_waiting && both_waiting,
+            "both close callers must wait for end"
+        );
+        assert_eq!(first.join().unwrap(), Ok(1));
+        assert_eq!(second.join().unwrap(), Err(Refused::Ended));
+    });
+}
+
+#[test]
+fn a_close_callback_can_drop_the_last_worker_reference() {
+    let (_root, path) = directory();
+    let dir = <Dir>::default();
+    let worker = Arc::new(Owner::new(&dir, &path, Seed::None).unwrap().worker);
+    let last = Arc::clone(&worker);
+    let (release, released) = mpsc::channel();
+    let (finished, received) = mpsc::channel();
+    worker.begin_close(move |result| {
+        released.recv_timeout(BOUND).unwrap();
+        assert_eq!(std::thread::current().name(), Some("exact.partition"));
+        assert_eq!(Arc::strong_count(&last), 1);
+        drop(last);
+        finished.send(result).unwrap();
+    });
+    drop(worker);
+    release.send(()).unwrap();
+    assert_eq!(received.recv_timeout(BOUND).unwrap(), Ok(0));
+}
+
+#[test]
+fn a_panicking_terminal_wake_does_not_abort_an_unwinding_worker() {
+    const CHILD: &str = "EXACT_WORKER_TERMINAL_WAKE";
+    if std::env::var_os(CHILD).is_none() {
+        let root = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .current_dir(root.path())
+            .args([
+                "--exact",
+                "close_tests::a_panicking_terminal_wake_does_not_abort_an_unwinding_worker",
+            ])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "terminal wake stopped the process: {status}"
+        );
+        return;
+    }
+
+    struct PanickingStep(mpsc::Receiver<()>);
+    impl crate::worker::Serve for PanickingStep {
+        type Work = Posted<u32>;
+
+        fn epoch(&self) -> u64 {
+            1
+        }
+        fn accepts(&self, _: SlotKind) -> bool {
+            false
+        }
+        fn post(&mut self, _: Self::Work) -> Option<Answer<u32>> {
+            unreachable!()
+        }
+        fn step(&mut self) -> crate::worker::Served<Answer<u32>> {
+            self.0.recv_timeout(BOUND).unwrap();
+            panic!("the worker step panics");
+        }
+        fn unanswered(&self) -> usize {
+            0
+        }
+        fn close(self) -> Result<(), Refused> {
+            Ok(())
+        }
+    }
+
+    let (_root, path) = directory();
+    let dir = Dir::<Native>::default();
+    let opened = dir.clone();
+    let (release, released) = mpsc::channel();
+    let (woke, woken) = mpsc::channel();
+    let wakes = std::sync::atomic::AtomicUsize::new(0);
+    let worker = Worker::<u32>::start_serving(
+        path.clone(),
+        move |path, run| {
+            let _store = opened.open_next(path).unwrap().0;
+            run.serve(Ok(PanickingStep(released)));
+        },
+        |_| Ok(()),
+        move || {
+            let wake = wakes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if wake == 1 {
+                // The terminal wake must follow lease release.
+                let (handle, _) = dir.open_next(&path).unwrap();
+                dir.close(handle).unwrap();
+            }
+            let _ = woke.send(wake);
+            if wake == 1 {
+                panic!("the terminal wake panics");
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(woken.recv_timeout(BOUND).unwrap(), 0);
+    worker.pumped();
+    release.send(()).unwrap();
+    assert_eq!(woken.recv_timeout(BOUND).unwrap(), 1);
+    drop(worker);
+}
+
+#[test]
+fn a_panicking_close_observer_drops_its_payload_and_leaves_close_answered() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Payload(Arc<AtomicUsize>, bool);
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            if self.1 {
+                panic!("the payload destructor panics");
+            }
+        }
+    }
+
+    let (_root, path) = directory();
+    let dir = <Dir>::default();
+    let mut owner = Owner::new(&dir, &path, Seed::None).unwrap();
+    owner.opened().unwrap();
+    let gate = dir.hold('g');
+    owner.post(1, read(16)).unwrap();
+    assert!(gate.entered());
+
+    let (first, closed) = mpsc::channel();
+    owner.worker.begin_close(move |result| {
+        let _ = first.send(result);
+    });
+    let drops = Arc::new(AtomicUsize::new(0));
+    for destructor_panics in [false, true] {
+        let drops = drops.clone();
+        owner.worker.begin_close(move |_| {
+            std::panic::panic_any(Payload(drops, destructor_panics));
+        });
+    }
+    let (last, observed) = mpsc::channel();
+    owner.worker.begin_close(move |result| {
+        let _ = last.send(result);
+    });
+    drop(gate);
+    assert_eq!(closed.recv_timeout(BOUND).unwrap(), Ok(0));
+    assert_eq!(observed.recv_timeout(BOUND).unwrap(), Err(Refused::Ended));
+    // Both destructors ran. A destructor that panics still has its fields dropped as the
+    // panic unwinds, so the second payload's `Arc` is released too; the isolation forgets
+    // only that destructor's own panic payload, a string.
+    assert_eq!(drops.load(Ordering::Relaxed), 2);
+    assert_eq!(Arc::strong_count(&drops), 1);
 }

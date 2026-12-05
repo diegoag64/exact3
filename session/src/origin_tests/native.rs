@@ -140,9 +140,12 @@ fn a_start_creates_missing_ancestors() {
         after.get(Path::new("parent/data/selector")),
         Some(Entry::File(_))
     ));
-    assert!(after
-        .keys()
-        .all(|name| name == Path::new("parent") || name.starts_with("parent/data")));
+    // The published ancestor holds its witness and nothing else beside the data.
+    let witness = Path::new("parent/.exact-ancestor-published");
+    assert!(matches!(after.get(witness), Some(Entry::File(_))));
+    assert!(after.keys().all(|name| name == Path::new("parent")
+        || name == witness
+        || name.starts_with("parent/data")));
 }
 
 #[test]

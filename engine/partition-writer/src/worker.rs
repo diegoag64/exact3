@@ -11,8 +11,9 @@ use exact_collection_api::Descriptor;
 use exact_collection_door::{CollectionKind, CollectionOp};
 use exact_store_api::{Epoch, Refusal, StoreDirectory};
 use std::marker::PhantomData;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -194,8 +195,8 @@ where
 /// even though one is running. A host that keeps its mark set until the turn ends strands
 /// an answer: the wake for it came while the mark was set, and no other comes.
 ///
-/// Dropping the worker ends the thread after the unit it is running and joins it: the
-/// store's handle is released before `drop` returns. Accepted work not yet answered is
+/// Dropping the attached worker on its owner's thread joins it after the running unit:
+/// the store's handle is released before `drop` returns. Accepted work not yet answered is
 /// discarded. That relies on one rule: a worker is dropped only together with the engine
 /// whose capabilities it holds, so no one waits for those answers. A worker whose handle
 /// a host failure fenced answers every item recovery required; the process launches a
@@ -210,11 +211,43 @@ pub struct Worker<C, W = Posted<C>> {
 struct Inbox<W> {
     state: Mutex<Slots<W>>,
     changed: Condvar,
-    /// Set when a report wakes the owner; cleared by [`Worker::pumped`].
-    unpumped: AtomicBool,
+    /// One wake per outstanding burst of reports, suppressed after an async close request.
+    wake: AtomicU8,
 }
 
+const READY: u8 = 0;
+const UNPUMPED: u8 = 1;
+const SUPPRESSED: u8 = 2;
+
 type Message<W> = ServedReport<<W as ServedWork>::Answer, <W as ServedWork>::LaunchError>;
+type CloseCallback = Box<dyn FnOnce(Result<usize, Refused>) + Send>;
+
+// Close observers and terminal wakes can run while the worker is unwinding.
+// External callback isolation applies under panic = "unwind". With panic = "abort"
+// callbacks must return normally. Exact's callbacks tolerate a dropped receiver.
+fn isolate_callback(callback: impl FnOnce()) {
+    if let Err(payload) = catch_unwind(AssertUnwindSafe(callback)) {
+        if let Err(during_drop) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
+            // Dropping another payload here could start an unbounded chain of panics.
+            std::mem::forget(during_drop);
+        }
+    }
+}
+
+#[derive(Default)]
+enum Close {
+    #[default]
+    Idle,
+    Blocking,
+    Notify(Box<Notification>),
+    Answered(Result<usize, Refused>),
+}
+
+struct Notification {
+    waiting: usize,
+    callback: CloseCallback,
+    result: Result<usize, Refused>,
+}
 
 // The owner has a legacy concrete Worker<C> type. Only its immediate read replacement
 // callback erases the closure type; the worker's thread uses the original closures.
@@ -235,12 +268,13 @@ struct Slots<W> {
     /// Whether posts are taken: from a successful launch until the thread ends.
     admitting: bool,
     stop: bool,
-    /// The stop is an orderly close: the thread closes the store's handle.
-    close: bool,
-    /// The close's answer, once the thread has given it.
-    closed: Option<Result<usize, Refused>>,
+    close: Close,
     /// The thread has ended and released the store's handle.
     ended: bool,
+    /// Close callers waiting to be told the lease has been released.
+    close_observers: Option<Box<Vec<CloseCallback>>>,
+    #[cfg(test)]
+    close_waiters: usize,
     #[cfg(test)]
     seed: crate::tests::Seed,
     /// The answers reported before each time the thread waited for a post.
@@ -408,9 +442,11 @@ impl<C, W: ServedWork> Worker<C, W> {
                 waiting: [None; SLOT_COUNT],
                 admitting: false,
                 stop: false,
-                close: false,
-                closed: None,
+                close: Close::Idle,
                 ended: false,
+                close_observers: None,
+                #[cfg(test)]
+                close_waiters: 0,
                 #[cfg(test)]
                 seed: Default::default(),
                 #[cfg(test)]
@@ -421,7 +457,7 @@ impl<C, W: ServedWork> Worker<C, W> {
                 rests: 0,
             }),
             changed: Condvar::new(),
-            unpumped: AtomicBool::new(false),
+            wake: AtomicU8::new(READY),
         });
         let callbacks = Arc::new((reply, wake));
         let shared = inbox.clone();
@@ -429,7 +465,7 @@ impl<C, W: ServedWork> Worker<C, W> {
         let spawned = std::thread::Builder::new()
             .name("exact.partition".into())
             .spawn(move || {
-                let _closing = Closing(&shared);
+                let _closing = Closing(&shared, &callbacks.1);
                 launch(
                     &path,
                     Run {
@@ -481,7 +517,15 @@ impl<C, W> Worker<C, W> {
     /// The owner calls this at the start of each pump, before it drains the answers its
     /// reply closure queued: the next answer after it wakes the owner again.
     pub fn pumped(&self) {
-        self.inbox.unpumped.store(false, Ordering::Release);
+        let _ =
+            self.inbox
+                .wake
+                .compare_exchange(UNPUMPED, READY, Ordering::Release, Ordering::Relaxed);
+    }
+
+    /// Whether the worker has released its handle, including after an unwind.
+    pub fn worker_ended(&self) -> bool {
+        self.inbox.lock().ended
     }
 
     /// The orderly close: the thread ends after the unit it is running, which is answered,
@@ -494,7 +538,14 @@ impl<C, W> Worker<C, W> {
     /// thread as a drop does, so a store call that never returns holds it.
     pub fn close(&self) -> Result<usize, Refused> {
         let mut state = self.inbox.lock();
-        state.close = !state.ended;
+        if state.ended {
+            return Err(Refused::Ended);
+        }
+        if !matches!(state.close, Close::Idle) {
+            drop(self.inbox.wait_ended(state));
+            return Err(Refused::Ended);
+        }
+        state.close = Close::Blocking;
         let (slots, waiting) = state.stop();
         #[cfg(test)]
         let counted = state.seed != crate::tests::Seed::Uncounted;
@@ -505,12 +556,39 @@ impl<C, W> Worker<C, W> {
         #[cfg(test)]
         let waiting = waiting * usize::from(counted);
         self.inbox.changed.notify_all();
-        let state = self.inbox.lock();
-        let mut state = (self.inbox.changed)
-            .wait_while(state, |s| !s.ended)
-            .unwrap_or_else(PoisonError::into_inner);
-        let closed = state.closed.take().unwrap_or(Err(Refused::Ended));
-        closed.map(|held| held + waiting)
+        let mut state = self.inbox.wait_ended(self.inbox.lock());
+        match std::mem::take(&mut state.close) {
+            Close::Answered(result) => result.map(|held| held + waiting),
+            _ => Err(Refused::Ended),
+        }
+    }
+
+    /// Ask for an orderly close without waiting for the store or joining the worker.
+    /// The callback runs after the writer and its lease are released, outside the inbox
+    /// lock. It replaces the wake for reports still being queued. A later caller gets
+    /// `Refused::Ended` after the same lease release.
+    pub fn begin_close(&self, on_closed: impl FnOnce(Result<usize, Refused>) + Send + 'static) {
+        let mut state = self.inbox.lock();
+        if state.ended {
+            drop(state);
+            isolate_callback(|| on_closed(Err(Refused::Ended)));
+            return;
+        }
+        if !matches!(state.close, Close::Idle) {
+            let observers = state.close_observers.get_or_insert_with(Default::default);
+            observers.push(Box::new(on_closed));
+            return;
+        }
+        let (slots, waiting) = state.stop();
+        state.close = Close::Notify(Box::new(Notification {
+            waiting: waiting.into_iter().flatten().count(),
+            callback: Box::new(on_closed),
+            result: Err(Refused::Ended),
+        }));
+        self.inbox.wake.store(SUPPRESSED, Ordering::Release);
+        drop(state);
+        self.inbox.changed.notify_all();
+        drop(slots);
     }
 
     /// The orderly close for an owner that may not wait: as [`Worker::close`], the thread
@@ -518,22 +596,22 @@ impl<C, W> Worker<C, W> {
     /// on its own thread and ends; this returns at once, without the close's answer, and
     /// the thread is not joined. It makes no thread.
     pub fn close_and_detach(mut self) {
-        // Released first: a capability's drop that panics below must not leave `Drop` a
-        // thread to join.
+        self.detach_on_drop();
+    }
+
+    /// When dropped, request an orderly close and leave the thread to finish by itself.
+    /// Admission stays open until close or drop.
+    pub fn detach_on_drop(&mut self) {
         drop(self.thread.take());
-        let mut state = self.inbox.lock();
-        state.close = !state.ended;
-        let slots = state.stop();
-        drop(state);
-        self.inbox.changed.notify_all();
-        // Their capabilities' drops run outside the lock.
-        drop(slots);
     }
 }
 
 impl<C, W> Drop for Worker<C, W> {
     fn drop(&mut self) {
         let mut state = self.inbox.lock();
+        if self.thread.is_none() && !state.ended && matches!(state.close, Close::Idle) {
+            state.close = Close::Blocking;
+        }
         let waiting = state.stop();
         #[cfg(test)]
         let detach = state.seed == crate::tests::Seed::Detach;
@@ -546,16 +624,19 @@ impl<C, W> Drop for Worker<C, W> {
             return;
         }
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            if thread.thread().id() != std::thread::current().id() {
+                let _ = thread.join();
+            }
         }
     }
 }
 
 /// Closes admission when the thread ends, however it ends, unwinding included.
-struct Closing<'a, W>(&'a Inbox<W>);
+struct Closing<'a, W, N: Fn()>(&'a Inbox<W>, &'a N);
 
-impl<W> Drop for Closing<'_, W> {
+impl<W, N: Fn()> Drop for Closing<'_, W, N> {
     fn drop(&mut self) {
+        // The launch has returned or unwound, so it no longer holds the writer or lease.
         let mut state = self.0.lock();
         state.ended = true;
         self.0.changed.notify_all();
@@ -563,13 +644,65 @@ impl<W> Drop for Closing<'_, W> {
         if state.seed == crate::tests::Seed::Unguarded {
             return;
         }
-        state.admitting = false;
+        let terminal_wake = std::mem::replace(&mut state.admitting, false);
+        let notification = match &mut state.close {
+            Close::Notify(_) => {
+                let Close::Notify(note) = std::mem::take(&mut state.close) else {
+                    unreachable!("the close has a notification")
+                };
+                Some(note)
+            }
+            _ => None,
+        };
+        let observers = state.close_observers.take();
+        drop(state);
+        if let Some(note) = notification {
+            isolate_callback(|| (note.callback)(note.result.map(|held| held + note.waiting)));
+        } else if terminal_wake {
+            isolate_callback(|| self.0.notify(self.1));
+        }
+        if let Some(observers) = observers {
+            for observer in *observers {
+                isolate_callback(|| observer(Err(Refused::Ended)));
+            }
+        }
     }
 }
 
 impl<W> Inbox<W> {
     fn lock(&self) -> MutexGuard<'_, Slots<W>> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wait_ended<'a>(&self, state: MutexGuard<'a, Slots<W>>) -> MutexGuard<'a, Slots<W>> {
+        #[cfg(test)]
+        let state = {
+            let mut state = state;
+            state.close_waiters += 1;
+            self.changed.notify_all();
+            state
+        };
+        let state = self
+            .changed
+            .wait_while(state, |state| !state.ended)
+            .unwrap_or_else(PoisonError::into_inner);
+        #[cfg(test)]
+        let state = {
+            let mut state = state;
+            state.close_waiters -= 1;
+            state
+        };
+        state
+    }
+
+    fn notify(&self, wake: &impl Fn()) {
+        if self
+            .wake
+            .compare_exchange(READY, UNPUMPED, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+        {
+            wake();
+        }
     }
 }
 
@@ -588,8 +721,8 @@ impl<W: ServedWork> Inbox<W> {
         #[cfg(not(test))]
         let _ = &mut state;
         let rejected = reply(report).err();
-        if rejected.is_none() && !self.unpumped.swap(true, Ordering::AcqRel) {
-            wake();
+        if rejected.is_none() {
+            self.notify(wake);
         }
         drop(state);
         drop(rejected);
@@ -637,16 +770,22 @@ impl<W: ServedWork> Inbox<W> {
         }
         // After the last unit: an orderly close closes the handle here, on its owner's
         // thread; a drop without a close leaves the handle to drop with the writer.
-        if self.lock().close {
+        if !matches!(self.lock().close, Close::Idle) {
             let held = writer.unanswered();
             #[cfg(test)]
-            if self.lock().seed == crate::tests::Seed::NoClose {
-                drop(writer);
-                self.lock().closed = Some(Ok(held));
-                return;
+            let skip = self.lock().seed == crate::tests::Seed::NoClose;
+            #[cfg(not(test))]
+            let skip = false;
+            let result = if skip {
+                Ok(held)
+            } else {
+                writer.close().map(|()| held)
+            };
+            let mut state = self.lock();
+            match &mut state.close {
+                Close::Notify(note) => note.result = result,
+                _ => state.close = Close::Answered(result),
             }
-            let closed = writer.close().map(|()| held);
-            self.lock().closed = Some(closed);
         }
     }
 

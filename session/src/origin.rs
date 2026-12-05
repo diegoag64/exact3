@@ -125,6 +125,23 @@ impl<D: Door> exact_origin_start::Door<CollectionCapability> for Posts<D> {
     }
 }
 
+impl<D: exact_origin_start::AsyncClose> exact_origin_start::AsyncClose for Posts<D> {
+    fn detach_on_drop(&mut self) {
+        self.0.detach_on_drop();
+    }
+
+    fn worker_ended(&self) -> bool {
+        self.0.worker_ended()
+    }
+
+    fn begin_close(
+        &mut self,
+        closed: impl FnOnce(Result<usize, exact_partition_writer::Refused>) + Send + 'static,
+    ) {
+        self.0.begin_close(closed);
+    }
+}
+
 /// The origin engine as the start drives it; it reads as the engine itself.
 pub(crate) struct Opened(Collecting);
 
@@ -205,7 +222,14 @@ pub(crate) fn start_with<D: Door>(
     data: Option<PathBuf>,
     door: impl FnOnce(Worker<CollectionCapability>) -> D,
 ) {
-    match launch(&begun.inbox, begun.tell.clone(), app, data, door) {
+    match launch(
+        &begun.inbox,
+        begun.tell.clone(),
+        app,
+        data,
+        || begun.prepare_dir(),
+        door,
+    ) {
         Ok(engine) => {
             let _ = ready.send(Ok(()));
             begun.run(engine, Box::new(|| Err(NO_REMAKE.into())), None)
@@ -246,11 +270,12 @@ pub(crate) fn launch<D: Door>(
     tell: mpsc::Sender<Msg>,
     app: &Path,
     data: Option<PathBuf>,
+    prepare_session: impl FnOnce() -> Result<(), String>,
     door: impl FnOnce(Worker<CollectionCapability>) -> D,
 ) -> Result<Collected<D>, String> {
     let compiled = contract::compile_path_collection_mapped(&app.join("app.contract"))
         .map_err(|e| e.to_string())?;
-    launch_compiled(inbox, tell, app, compiled, data, door)
+    launch_compiled(inbox, tell, app, compiled, data, prepare_session, door)
 }
 
 pub(super) fn collection_directory(app_id: &str, name: &str) -> impl FnOnce() -> NativeDirectory {
@@ -266,13 +291,13 @@ pub(crate) fn launch_compiled<D: Door>(
     app: &Path,
     compiled: contract::CompiledCollection,
     data: Option<PathBuf>,
+    prepare_session: impl FnOnce() -> Result<(), String>,
     door: impl FnOnce(Worker<CollectionCapability>) -> D,
 ) -> Result<Collected<D>, String> {
     let name = compiled.plan.declaration().name.clone();
-    let path = match data {
-        Some(path) => path,
-        None => crate::data_dir(app).map_err(|e| format!("{}: {e}", app.display()))?,
-    };
+    let root = app.join(".exact");
+    let default_data = data.is_none();
+    let path = data.unwrap_or_else(|| root.join("data"));
     // The identity the compile read; the authored manifest must state it.
     let app_id = compiled.plan.plan().app_id.clone();
     match authored_id(app)? {
@@ -304,12 +329,22 @@ pub(crate) fn launch_compiled<D: Door>(
     if path.is_file() {
         return Err(cannot_open("the data path is a file. Provide a directory."));
     }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| cannot_open(&error.to_string()))?;
+    if default_data
+        || path.is_absolute()
+            && crate::canonical_destination(&path)
+                .is_ok_and(|path| crate::under_session_root(app, &path))
+    {
+        NativeDirectory::new(0, Default::default())
+            .prepare_parent(&root.join(".gitignore"))
+            .map_err(|error| cannot_open(&error.to_string()))?;
+        crate::ignore_session_root(&root).map_err(|error| cannot_open(&error.to_string()))?;
     }
+    prepare_session()?;
     #[cfg(test)]
     let told = tell.clone();
-    let wake = move || drop(tell.send(Msg::Collected));
+    let wake = move || {
+        let _ = tell.send(Msg::Collected);
+    };
     let envelope = compiled.envelope.clone();
     let identity = identity(app);
     let open = move |launched: Launched, selection| {
@@ -375,9 +410,9 @@ pub(crate) fn launch_compiled<D: Door>(
 /// The session's sentence for a refused start of the app at `app`, whose id is `app_id`,
 /// with its remedy: the manifests that state the id are named here, not in the start.
 pub(crate) fn rendered(app: &Path, app_id: &str, refused: StartRefused) -> String {
-    let StartRefused { name, path, why } = refused;
-    let path = path.display();
-    match why {
+    let name = &refused.name;
+    let path = refused.path.display();
+    match refused.why {
         Why::Store(why) => {
             let reason = match why {
                 why @ exact_partition_writer::Refused::Partition(
@@ -405,11 +440,14 @@ pub(crate) fn rendered(app: &Path, app_id: &str, refused: StartRefused) -> Strin
             format!("the collection `{name}` cannot open {path}: {reason}")
         }
         Why::Catalog(why) | Why::Engine(why) | Why::Envelope(why) => why,
-        Why::Links => exact_plan::collection::Error::ProductLinks { name }.to_string(),
+        Why::Links => {
+            exact_plan::collection::Error::ProductLinks { name: refused.name }.to_string()
+        }
         Why::NoAppId => {
             format!("the collection `{name}` is kept under the app's id; state `id` in app.json")
         }
         Why::Silent => format!("the collection `{name}`'s writer did not launch"),
+        Why::AccountKey => refused.message(),
         Why::Relative => format!(
             "the collection `{name}` cannot open {path}: the path is not absolute; give an \
              absolute data directory"

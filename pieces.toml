@@ -81,6 +81,7 @@ seeded = "cargo test -p exact-session seeded_ -- --include-ignored"
 interface = "session/api/src/lib.rs"
 interim = "session/host/interim"
 ceiling = 31500
+grow = [[82, "Resolve session paths without storage work and prepare shared storage only at origin startup."]]
 
 [[piece]]
 path = "engine"
@@ -89,6 +90,7 @@ seeded = "cargo test -p exact-engine-host seeded_"
 interface = "engine/api/src/lib.rs"
 interim = "engine/interim"
 ceiling = 63500
+grow = [[2, "Guard the terminal wake and dispose of caught callback payloads."]]
 
 [[piece]]
 path = "loop"
@@ -494,6 +496,10 @@ check = "cargo test -p exact-store-file-host --lib cut_preserves_promised_prefix
 seeded = "cargo test -p exact-store-file-host --lib cut_preserves_promised_prefix"
 interface = "store/files/src/lib.rs"
 ceiling = 6250
+grow = [
+  [151, "Validate and recover durable publication for native ancestors and partitions."],
+  [88, "Resolve physical ancestry and renew publication markers before recovering names."],
+]
 
 [[piece]]
 path = "layout"

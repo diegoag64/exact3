@@ -845,4 +845,4 @@ mod native;
 pub use native::DescriptorSeed;
 #[cfg(any(test, feature = "observe"))]
 pub use native::FillSeed;
-pub use native::{collection_partition, NativeDirectory};
+pub use native::{account_collection_partition, collection_partition, NativeDirectory};

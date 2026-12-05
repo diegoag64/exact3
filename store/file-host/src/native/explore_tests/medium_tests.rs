@@ -116,6 +116,8 @@ pub struct Medium {
     pub refused: bool,
     /// The injected operation was the fill's own speculative zero write.
     pub optional_zero_failure: bool,
+    /// Name faults left in a test that injects more than one operation failure.
+    pub name_failures: usize,
     /// Bytes charged to each file, by inode, in whole units.
     held: BTreeMap<u64, u64>,
     /// Inodes a reader in another process holds: unlinked, they stay charged.
@@ -130,6 +132,7 @@ impl Default for Medium {
             free: None,
             refused: false,
             optional_zero_failure: false,
+            name_failures: 0,
             held: BTreeMap::new(),
             pinned: Vec::new(),
         }

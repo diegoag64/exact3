@@ -125,7 +125,14 @@ fn launched_at<D: Door>(
     let (tell, inbox) = mpsc::channel();
     let count = Shared::default();
     let shared = count.clone();
-    let engine = launch(&inbox, tell, app, Some(data.into()), |w| door(w, shared))?;
+    let engine = launch(
+        &inbox,
+        tell,
+        app,
+        Some(data.into()),
+        || Ok(()),
+        |w| door(w, shared),
+    )?;
     let mut me = Hostless {
         engine,
         inbox,

@@ -8,6 +8,16 @@ use crate::tests::Seed;
 use crate::Posted;
 
 impl<C> Worker<C> {
+    pub(crate) fn wait_for_close_callers(&self, count: usize) -> bool {
+        let state = self.inbox.lock();
+        let (state, _) = self
+            .inbox
+            .changed
+            .wait_timeout_while(state, BOUND, |s| s.close_waiters < count)
+            .unwrap();
+        state.close_waiters >= count
+    }
+
     /// A wait, within [`BOUND`], until the worker is being dropped; true if it was.
     pub(crate) fn stopping(&self) -> impl Fn() -> bool + Send + 'static
     where

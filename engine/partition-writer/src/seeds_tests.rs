@@ -79,8 +79,17 @@ fn a_competing_opener_is_refused_busy() {
 /// Seed 2. An edit's reply is lost after the store committed it; at the relaunch the row
 /// is there once, the head counts it, nothing is outstanding and the next edit commits.
 fn lost_reply<B: Backing>(fault: Fault) -> Check {
+    let (_root, path, bytes, next, dir) = commit_without_reply::<B>(fault);
+    check_reopened_after_lost_reply(&dir, &path, &bytes, &next)
+}
+
+// Keep the first engine's stack frame out of the reopen and edit checks.
+#[inline(never)]
+fn commit_without_reply<B: Backing>(
+    fault: Fault,
+) -> (tempfile::TempDir, PathBuf, Vec<u8>, Rc<Cell<u8>>, Dir<B>) {
     let dir = Dir::<B>::default();
-    let (_root, path, bytes, next, mut launch) = session(&dir, Seed::None);
+    let (root, path, bytes, next, mut launch) = session(&dir, Seed::None);
     launch.type_draft("alpha");
     assert_eq!(launch.press("add"), Accepted);
     let [work] = <[_; 1]>::try_from(launch.engine.take_collection_work()).unwrap();
@@ -94,7 +103,17 @@ fn lost_reply<B: Backing>(fault: Fault) -> Check {
         CollectionReply::Edited(EditDelivery::Answer(EditReply::Committed { .. }))
     ));
     drop(launch);
-    let mut launch = relaunch(&dir, &path, &bytes, &next, Seed::None);
+    (root, path, bytes, next, dir)
+}
+
+#[inline(never)]
+fn check_reopened_after_lost_reply<B: Backing>(
+    dir: &Dir<B>,
+    path: &Path,
+    bytes: &[u8],
+    next: &Rc<Cell<u8>>,
+) -> Check {
+    let mut launch = relaunch(dir, path, bytes, next, Seed::None);
     let alpha = (drawn(1), "alpha".to_owned());
     ensure(
         launch.window() == [alpha.clone()],

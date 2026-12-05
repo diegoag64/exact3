@@ -388,6 +388,14 @@ impl Lease {
             && !path.symlink_metadata().is_ok_and(|meta| meta.is_symlink());
         Self::take(fd, wait)
     }
+
+    pub(super) fn namespace_if_present(path: &Path) -> Result<Option<Self>, Refusal> {
+        match File::open(Self::parent(path)) {
+            Ok(fd) => Self::claim(fd).map(Some),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(host_error(error)),
+        }
+    }
 }
 
 impl AsFd for Lease {

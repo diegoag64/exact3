@@ -2,7 +2,7 @@
 use super::{exact_apple_origin_start, OriginEngine};
 use crate::presentation::Presentation;
 #[cfg(feature = "startup-probe")]
-use crate::probe::Probe;
+use crate::probe::{Probe, ProbeWake};
 use exact_apple_session::{PlatformStyledMeasure, StyledMeasure};
 use exact_engine_api::Viewport;
 use exact_origin_start::{Progress, Retry, StartRefused, Started, Starting, Why};
@@ -47,6 +47,8 @@ pub struct Attempt {
     phase: Phase,
     #[cfg(feature = "startup-probe")]
     pub(crate) probe: Arc<Probe>,
+    #[cfg(feature = "startup-probe")]
+    probe_wake: ProbeWake,
 }
 
 enum Phase {
@@ -85,6 +87,7 @@ impl From<StartRefused> for Phase {
 /// # Safety
 /// Both paths are readable and NUL-terminated. The measurer is callable on the owning
 /// thread until drop. The signal context transfers once, even on immediate refusal.
+/// Signal and release must return normally on any thread.
 #[no_mangle]
 pub unsafe extern "C" fn exact_origin_begin(
     envelope_path: *const c_char,
@@ -98,15 +101,28 @@ pub unsafe extern "C" fn exact_origin_begin(
     signal: Signal,
     release: Release,
 ) -> *mut Attempt {
-    #[cfg(feature = "startup-probe")]
-    let probe = Arc::new(Probe::default());
-    #[cfg(feature = "startup-probe")]
-    let observed = probe.clone();
     let wake = Wake {
         context,
         attempt,
         signal,
         release,
+    };
+    #[cfg(not(feature = "startup-probe"))]
+    let signal = move || wake.signal();
+    #[cfg(feature = "startup-probe")]
+    let probe = Arc::new(Probe::default());
+    #[cfg(feature = "startup-probe")]
+    let probe_wake: ProbeWake = {
+        let probe = probe.clone();
+        Arc::new(move || {
+            probe.notification();
+            wake.signal();
+        })
+    };
+    #[cfg(feature = "startup-probe")]
+    let signal = {
+        let wake = probe_wake.clone();
+        move || wake()
     };
     let path = PathBuf::from(CStr::from_ptr(path).to_string_lossy().into_owned());
     let envelope_path = CStr::from_ptr(envelope_path).to_string_lossy();
@@ -122,11 +138,7 @@ pub unsafe extern "C" fn exact_origin_begin(
                 font,
             },
             Duration::from_secs(2),
-            Box::new(move || {
-                #[cfg(feature = "startup-probe")]
-                observed.notification();
-                wake.signal()
-            }),
+            Box::new(signal),
             #[cfg(feature = "startup-probe")]
             probe.clone(),
         ),
@@ -144,6 +156,8 @@ pub unsafe extern "C" fn exact_origin_begin(
         phase,
         #[cfg(feature = "startup-probe")]
         probe,
+        #[cfg(feature = "startup-probe")]
+        probe_wake,
     }))
 }
 
@@ -169,6 +183,8 @@ pub unsafe extern "C" fn exact_origin_pump(raw: *mut Attempt, ready: *mut *mut c
                     started,
                     #[cfg(feature = "startup-probe")]
                     attempt.probe.clone(),
+                    #[cfg(feature = "startup-probe")]
+                    attempt.probe_wake.clone(),
                 );
                 Phase::Transferred
             }

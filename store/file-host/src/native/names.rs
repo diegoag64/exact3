@@ -310,11 +310,14 @@ impl Names {
         Ok(())
     }
     pub fn exists(&mut self, path: &Path) -> io::Result<bool> {
+        self.metadata(path).map(|metadata| metadata.is_some())
+    }
+    pub(super) fn metadata(&mut self, path: &Path) -> io::Result<Option<std::fs::Metadata>> {
         #[cfg(any(test, feature = "powercut-native"))]
         self.record(|| Ok(NativeOp::Exists(path.to_owned())))?;
         match path.symlink_metadata() {
-            Ok(_) => Ok(true),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Ok(meta) => Ok(Some(meta)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
         }
     }
@@ -481,9 +484,9 @@ impl Names {
     /// A failed read refuses before any write.
     pub fn draw(&mut self) -> io::Result<u128> {
         loop {
-            let mut b = [0; 16];
             #[cfg(any(test, feature = "observe"))]
             if self.draws.get() != 0 {
+                let mut b = [0; 16];
                 for half in b.chunks_exact_mut(8) {
                     // SplitMix64: a check's identities differ and repeat run to run.
                     let x = self.draws.get().wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -494,11 +497,7 @@ impl Names {
                 }
                 return Ok(u128::from_le_bytes(b));
             }
-            use std::io::Read;
-            File::open("/dev/urandom")?.read_exact(&mut b)?;
-            tally(Path::new("/dev/urandom"), Op::Open);
-            tally(Path::new("/dev/urandom"), Op::Read(b.len()));
-            let x = u128::from_le_bytes(b);
+            let x = random_bits()?;
             if x as u64 != 0 && x >> 64 != 0 {
                 return Ok(x);
             }
@@ -508,6 +507,17 @@ impl Names {
     pub fn draw64(&mut self) -> io::Result<u64> {
         Ok(self.draw()? as u64)
     }
+}
+
+pub(super) fn random_bits() -> io::Result<u128> {
+    use std::io::Read;
+
+    let source = Path::new("/dev/urandom");
+    let mut bytes = [0; 16];
+    File::open(source)?.read_exact(&mut bytes)?;
+    tally(source, Op::Open);
+    tally(source, Op::Read(bytes.len()));
+    Ok(u128::from_le_bytes(bytes))
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]

@@ -13,9 +13,9 @@
 //! start is ready, and after it is dropped. A host coalesces wakes and follows the writer's
 //! wake rule ([`Worker`]): clear its own mark, then pump.
 //!
-//! Dropping a [`Starting`] or a [`Started`] blocks nothing and makes no thread. The writer's
-//! thread ends after the unit it is running and closes the store's handle there, which
-//! releases its lease, then ends by itself ([`Writer`]).
+//! By default, dropping a [`Starting`] or a [`Started`] blocks nothing and makes no thread.
+//! The writer closes the store's handle after its running unit, releases the lease and
+//! ends by itself ([`Writer`]).
 #![forbid(unsafe_code)]
 
 use exact_collection_api::origin::StoreWhy;
@@ -32,13 +32,34 @@ use exact_plan::collection::{
     Admission, CollectionPlan, Declaration, SelectCollection, KEY_ASCENDING, ORIGIN,
 };
 use exact_store_api::{Epoch, StoreDirectory};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use std::{borrow::Borrow, fmt::Debug};
 
 mod refused;
 pub use refused::{Retry, StartRefused, Why};
+
+/// Derive `<base>/Accounts/<account_key>/Origin` without touching the filesystem.
+/// The base is absolute and the key is 64 lowercase hexadecimal digits.
+pub fn account_directory(base: &Path, account_key: &str) -> Result<PathBuf, StartRefused> {
+    let why = if !base.is_absolute() {
+        Why::Relative
+    } else if account_key.len() == 64
+        && account_key
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Ok(base.join("Accounts").join(account_key).join("Origin"));
+    } else {
+        Why::AccountKey
+    };
+    Err(StartRefused {
+        name: "origin".into(),
+        path: base.into(),
+        why,
+    })
+}
 
 /// The engine a start opens and a started collection drives: the origin engine, or a
 /// check's. Each method is the origin engine's of the same name.
@@ -71,6 +92,30 @@ pub trait Door<C> {
     /// The writer's orderly close at the end ([`Worker::close`]): it waits for the
     /// writer's thread, which closes the store's handle.
     fn close(&self) -> Result<usize, Refused>;
+}
+
+/// A door that supports orderly close without waiting on the store thread.
+pub trait AsyncClose {
+    /// Make a later drop request close without joining, while still admitting work.
+    fn detach_on_drop(&mut self);
+    /// Whether the worker has released its handle, including after an unwind.
+    fn worker_ended(&self) -> bool;
+    /// Stop admission and answer once the store has released its lease.
+    fn begin_close(&mut self, closed: impl FnOnce(Result<usize, Refused>) + Send + 'static);
+}
+
+impl<C, W> AsyncClose for Worker<C, W> {
+    fn detach_on_drop(&mut self) {
+        Worker::detach_on_drop(self);
+    }
+
+    fn worker_ended(&self) -> bool {
+        Worker::worker_ended(self)
+    }
+
+    fn begin_close(&mut self, closed: impl FnOnce(Result<usize, Refused>) + Send + 'static) {
+        Worker::begin_close(self, closed);
+    }
 }
 
 /// The partition's catalog for a plan under an app's id: the origin engine's
@@ -114,6 +159,20 @@ impl<C: Send + 'static> Writer<C> {
     fn worker(&self) -> &Worker<C> {
         let worker = self.worker.as_ref();
         worker.expect("a writer holds its worker until it is dropped")
+    }
+}
+
+impl<C: Send + 'static> AsyncClose for Writer<C> {
+    fn detach_on_drop(&mut self) {
+        self.joins = false;
+    }
+
+    fn worker_ended(&self) -> bool {
+        self.worker().worker_ended()
+    }
+
+    fn begin_close(&mut self, closed: impl FnOnce(Result<usize, Refused>) + Send + 'static) {
+        self.worker().begin_close(closed);
     }
 }
 
@@ -396,8 +455,7 @@ impl<E: Collection> Starting<E> {
     }
 }
 
-/// What [`Started::end`] left of the edits taken when it began, of the served replies, and
-/// of the store's close.
+/// What closing a collection left of the edits, served replies and store close.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ended {
     /// Edits without an outcome or refused: `refused` and the engine's unsaved.
@@ -434,6 +492,84 @@ pub struct Started<E: Collection, D = Writer<<E as Collection>::Capability>> {
     replies_refused: usize,
     /// The end ran: nothing is left to wait for.
     ended: bool,
+}
+
+/// The partition's orderly close, ready to pump again after the wake.
+pub struct Closing<E: Collection, D = Writer<<E as Collection>::Capability>> {
+    started: Started<E, D>,
+    ending: Option<Ending>,
+    notify: Option<Box<dyn FnOnce(Result<usize, Refused>) + Send>>,
+    closed: mpsc::Receiver<Result<usize, Refused>>,
+}
+
+/// Whether the worker still owns its partition or has released it and answered.
+pub enum CloseProgress<E: Collection, D = Writer<<E as Collection>::Capability>> {
+    Closing(Closing<E, D>),
+    Closed(Ended),
+}
+
+struct Ending {
+    refused: usize,
+    replies_refused: usize,
+    owed: usize,
+    unshown: usize,
+}
+
+impl<E: Collection, D: Door<E::Capability> + AsyncClose> Started<E, D> {
+    /// Cancel the served request and settle admitted work without waiting. Pump on the
+    /// usual report wakes until the drain finishes. `on_closed` runs once the lease is
+    /// released and wakes the host for its final pump. Dropping detaches a joining door
+    /// and disconnects the result receiver, so a later close skips the wake. Hosts must
+    /// provide panic-free callbacks under `panic = "abort"`.
+    pub fn begin_close(mut self, on_closed: impl FnOnce() + Send + 'static) -> Closing<E, D> {
+        self.door.detach_on_drop();
+        let ending = (!self.ended).then(|| self.ending());
+        let (send, closed) = mpsc::channel();
+        let notify = Box::new(move |result| {
+            if send.send(result).is_ok() {
+                on_closed();
+            }
+        });
+        let mut closing = Closing {
+            started: self,
+            ending,
+            notify: Some(notify),
+            closed,
+        };
+        closing.advance();
+        closing
+    }
+}
+
+impl<E: Collection, D: Door<E::Capability> + AsyncClose> Closing<E, D> {
+    fn advance(&mut self) {
+        if self.notify.is_some() {
+            self.started.door.pumped();
+            let worker_ended = self.started.door.worker_ended();
+            if self.ending.is_some() {
+                self.started.drain_and_post();
+            }
+            if worker_ended || self.started.outstanding == 0 || self.ending.is_none() {
+                self.started.door.begin_close(self.notify.take().unwrap());
+            }
+        }
+    }
+
+    /// Deliver answers and post work they release, then close when all are settled.
+    /// Closed means a fresh writer can acquire the lease. No caller wait is recorded.
+    pub fn pump(mut self) -> CloseProgress<E, D> {
+        self.advance();
+        let store_close = match self.closed.try_recv() {
+            Ok(result) => result.err(),
+            Err(mpsc::TryRecvError::Disconnected) => Some(Refused::Ended),
+            Err(mpsc::TryRecvError::Empty) => return CloseProgress::Closing(self),
+        };
+        let ended = self.ending.map_or_else(Ended::default, |ending| Ended {
+            store_close,
+            ..self.started.end_counts(ending, Duration::ZERO)
+        });
+        CloseProgress::Closed(ended)
+    }
 }
 
 impl<E: Collection, D: Door<E::Capability>> Started<E, D> {
@@ -476,6 +612,16 @@ impl<E: Collection, D: Door<E::Capability>> Started<E, D> {
     /// The count of answers delivered.
     pub fn pump(&mut self) -> usize {
         self.door.pumped();
+        self.drain_and_post()
+    }
+
+    fn drain_and_post(&mut self) -> usize {
+        let delivered = self.drain_answers();
+        self.post_released();
+        delivered
+    }
+
+    fn drain_answers(&mut self) -> usize {
         let mut delivered = 0;
         while let Ok(report) = self.reports.try_recv() {
             let Report::Answered(answer) = report else {
@@ -484,7 +630,6 @@ impl<E: Collection, D: Door<E::Capability>> Started<E, D> {
             self.deliver(answer);
             delivered += 1;
         }
-        self.post_released();
         delivered
     }
 
@@ -583,17 +728,13 @@ impl<E: Collection, D: Door<E::Capability>> Started<E, D> {
     /// nothing to the user who closed, so the last of each are read as it begins, and a
     /// refusal while it runs is counted once, by [`Started::hand`]. Then, whether or not the wait
     /// ran out, the writer's orderly close through the door: the store's handle is closed
-    /// on the writer's thread. It waits on the calling thread: a host whose thread may not
-    /// wait drops the collection instead.
+    /// on the writer's thread. A host whose thread may not wait can use [`Started::begin_close`].
     pub fn end(&mut self, wait: Duration) -> Ended {
         if std::mem::replace(&mut self.ended, true) {
             return Ended::default();
         }
-        // A served request still out is cancelled: its reply would change nothing.
-        self.engine.close_served();
-        let (began, refused) = (Instant::now(), self.refused);
-        let replies_refused = self.replies_refused;
-        let (owed, unshown) = (self.engine.rollbacks_owed(), self.engine.unshown_refusals());
+        let ending = self.ending();
+        let began = Instant::now();
         let (waits, mut timed_out) = (self.outstanding > 0, false);
         while self.outstanding > 0 {
             self.door.pumped();
@@ -613,18 +754,33 @@ impl<E: Collection, D: Door<E::Capability>> Started<E, D> {
             (true, true) => wait,
             (true, false) => began.elapsed(),
         };
-        let (open, refused) = (self.engine.unsaved(), self.refused - refused + owed);
-        // Replies released and unanswered, and those the writer refused while the end ran.
-        let refused_replies = self.replies_refused - replies_refused;
-        let unstored_replies = self.engine.unstored_replies() + refused_replies + unshown;
-        let store_close = self.door.close().err();
+        let mut ended = self.end_counts(ending, waited);
+        ended.store_close = self.door.close().err();
+        ended
+    }
+
+    fn ending(&mut self) -> Ending {
+        self.engine.close_served();
+        Ending {
+            refused: self.refused,
+            replies_refused: self.replies_refused,
+            owed: self.engine.rollbacks_owed(),
+            unshown: self.engine.unshown_refusals(),
+        }
+    }
+
+    fn end_counts(&self, ending: Ending, waited: Duration) -> Ended {
+        let refused = self.refused - ending.refused + ending.owed;
+        let unstored_replies = self.engine.unstored_replies()
+            + (self.replies_refused - ending.replies_refused)
+            + ending.unshown;
         Ended {
-            unsaved: open + refused,
+            unsaved: self.engine.unsaved() + refused,
             refused,
             unconfirmed: self.engine.unconfirmed(),
             waited,
             unstored_replies,
-            store_close,
+            store_close: None,
         }
     }
 }

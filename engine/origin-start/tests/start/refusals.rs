@@ -156,6 +156,11 @@ fn cases() -> Vec<(Why, Retry, String)> {
             "are the collection `kept` of the app with id `dev.exact.other`".into(),
         ),
         (Why::Relative, Retry::Never, "is not absolute".into()),
+        (
+            Why::AccountKey,
+            Retry::Never,
+            "64 lowercase hexadecimal digits".into(),
+        ),
         (Why::Silent, Retry::Later, "did not answer in time".into()),
     ];
     for (why, retry) in stores() {
@@ -193,6 +198,7 @@ fn cases() -> Vec<(Why, Retry, String)> {
             | Why::Store(_)
             | Why::Descriptor
             | Why::OtherApp { .. }
+            | Why::AccountKey
             | Why::Relative
             | Why::Silent => {}
         }
@@ -226,7 +232,7 @@ fn each_refusal_says_what_to_show_and_whether_a_retry_may_succeed() {
             .collect();
         assert!(shown.is_empty(), "{why:?} shows {shown:?}: {message}");
     }
-    assert_eq!(cases.len(), 9 + 13 + 2 * 22 + 3);
+    assert_eq!(cases.len(), 10 + 13 + 2 * 22 + 3);
 }
 
 /// An engine whose build takes longer than the start's bound.

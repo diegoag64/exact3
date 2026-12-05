@@ -1,4 +1,4 @@
-//! The writer prepares Application Support before NativeDirectory opens its partition.
+//! The native directory, optionally measured at the store boundary.
 #[cfg(feature = "startup-probe")]
 use crate::probe::MeasuredDirectory as NativeDirectory;
 use exact_store_api::{Epoch, Refusal, StoreDirectory};
@@ -12,14 +12,6 @@ impl StoreDirectory for Directory {
     type Handle = <NativeDirectory as StoreDirectory>::Handle;
 
     fn open_next(&self, path: &Path) -> Result<(Self::Handle, Epoch), Refusal> {
-        let parent = path.parent().expect("an absolute store path has a parent");
-        std::fs::create_dir_all(parent).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::PermissionDenied {
-                Refusal::AccessDenied(error.to_string())
-            } else {
-                Refusal::HostFailure(error.to_string())
-            }
-        })?;
         self.0.open_next(path)
     }
 
@@ -34,4 +26,24 @@ impl StoreDirectory for Directory {
     fn destroy(&self, path: &Path) -> Result<(), Refusal> {
         self.0.destroy(path)
     }
+}
+
+#[cfg(all(test, not(feature = "startup-probe")))]
+#[test]
+fn the_carrier_leaves_ancestor_publication_to_the_store() {
+    let root = tempfile::tempdir().unwrap();
+    let support = root.path().join("Application Support");
+    let path = support.join("Accounts/Origin");
+    let directory = Directory(NativeDirectory::new(1, Default::default()));
+    assert!(!support.exists());
+    let (handle, _) = directory.open_next(&path).unwrap();
+    directory.close(handle).unwrap();
+    assert!(path.join("selector").is_file());
+
+    let stage = support.join("account.stage");
+    let result = directory.open_next(&stage.join("nested/Origin"));
+    assert!(
+        matches!(result, Err(Refusal::CannotRecover(reason)) if reason.contains("name ends in .stage"))
+    );
+    assert!(!stage.exists());
 }

@@ -24,16 +24,14 @@ fn creation(present: bool) -> Count {
     c
 }
 
-/// Creation's figures (§5): 4 barriers, 4 directory syncs, 3 files made (the slots, the
-/// first log and the selector's staging name; no manifest), no unlink, and 3 renames, 4
-/// when the partition directory was present.
+/// Creation's steps include making and clearing the directory publication marker.
 #[test]
 fn creation_costs_what_its_steps_write() {
-    for (present, renames) in [(false, 3), (true, 4)] {
+    for (present, renames) in [(false, 4), (true, 5)] {
         let c = creation(present);
         println!("creation, partition present {present}: {c:?}");
         let got = (c.barriers, c.directories, c.made, c.unlinks, c.renames);
-        assert_eq!(got, (4, 4, 3, 0, renames), "{c:?}");
+        assert_eq!(got, (5, 6, 4, 1, renames), "{c:?}");
     }
 }
 

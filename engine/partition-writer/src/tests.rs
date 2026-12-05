@@ -1025,7 +1025,8 @@ pub fn directory() -> (tempfile::TempDir, PathBuf) {
 
 /// One launch: a new engine and a new writer over the same directory.
 pub struct Launch<B: Backing = Lite> {
-    pub engine: Collecting,
+    // The test harness keeps multiple launches on its default stack during a reopen.
+    pub engine: Box<Collecting>,
     pub writer: Writer<'static, Dir<B>, CollectionCapability>,
     /// Every reply the writer gave, in order.
     pub replies: Vec<CollectionReply>,
@@ -1050,7 +1051,7 @@ impl<B: Backing> Launch<B> {
         let engine =
             Collecting::new(bytes, 7, Box::new(Fixed), VIEWPORT, Links::ALL, origin).unwrap();
         let mut launch = Self {
-            engine,
+            engine: Box::new(engine),
             writer,
             replies: Vec::new(),
             seed,

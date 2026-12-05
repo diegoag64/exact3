@@ -1,7 +1,7 @@
 //! The origin's selected entries feed the same revision applier as any other product.
 use crate::attempt::Certified;
 #[cfg(feature = "startup-probe")]
-use crate::probe::{EditDoor, Probe};
+use crate::probe::{EditDoor, Probe, ProbeWake};
 #[cfg(feature = "startup-probe")]
 use crate::OriginEngine;
 use exact_apple_session::identifiers::{self, Cursor, Receive};
@@ -26,9 +26,13 @@ impl Presentation {
     pub(super) fn new(
         started: Certified,
         #[cfg(feature = "startup-probe")] probe: Arc<Probe>,
+        #[cfg(feature = "startup-probe")] probe_wake: ProbeWake,
     ) -> *mut c_void {
         #[cfg(feature = "startup-probe")]
-        let started = started.with_door(EditDoor::new);
+        let started = {
+            let answers = started.answers();
+            started.with_door(|writer| EditDoor::new(writer, answers, probe_wake))
+        };
         Box::into_raw(Box::new(Self {
             started,
             error: String::new(),

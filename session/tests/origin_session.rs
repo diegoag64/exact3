@@ -25,10 +25,19 @@ fn fixture() -> PathBuf {
 
 /// Start the session for `app` in `<scratch>/<name>`, its collection kept under `data`.
 fn start(scratch: &Scratch, name: &str, app: &Path, data: &Path) -> Result<Client, String> {
+    start_with(scratch, name, app, Some(data.to_path_buf()))
+}
+
+/// [`start`], with no data directory given keeping the collection in the app's default.
+fn start_with(
+    scratch: &Scratch,
+    name: &str,
+    app: &Path,
+    data: Option<PathBuf>,
+) -> Result<Client, String> {
     let dir = scratch.0.join(name);
     let hosts = exact_session::Hosts::default();
     let unused = Arc::new(|_: &Path| unreachable!("the app has no app source"));
-    let data = Some(data.to_path_buf());
     let client = match exact_session::start_app_with_data(&dir, app, hosts, unused, data)? {
         Started::New(_) => Client::connect(&dir).map_err(|e| e.to_string())?,
         Started::Attached => return Err(format!("a session already answers at {}", dir.display())),
@@ -101,7 +110,7 @@ fn a_note_added_in_one_session_is_there_in_the_next() {
     let scratch = Scratch::new("origin-relaunch");
     let app = scratch.0.join("app");
     exact_session::copy_app(&fixture(), &app).unwrap();
-    let data = scratch.0.join("data");
+    let data = scratch.0.join("first launch/nested/data");
     let first = start(&scratch, "s", &app, &data).expect("the first session starts");
     add(&first, "first note");
     shows(&first, "first note");
@@ -109,6 +118,20 @@ fn a_note_added_in_one_session_is_there_in_the_next() {
     let second = start(&scratch, "s", &app, &data).expect("the second session starts");
     shows(&second, "first note");
     second.call(Op::Close).expect("the second session ends");
+}
+
+#[test]
+fn session_leaves_a_missing_reserved_ancestor_uncreated() {
+    let scratch = Scratch::new("origin-reserved-parent");
+    let app = scratch.0.join("app");
+    exact_session::copy_app(&fixture(), &app).unwrap();
+    let stage = scratch.0.join("account.stage");
+    let result = start(&scratch, "s", &app, &stage.join("nested/data"));
+    let Err(error) = result else {
+        panic!("the session accepted a reserved ancestor");
+    };
+    assert!(error.contains("name ends in .stage"), "{error}");
+    assert!(!stage.exists());
 }
 
 struct Resident(std::process::Child);
@@ -239,6 +262,168 @@ fn started(scratch: &Scratch, name: &str, app: &Path, data: Option<PathBuf>) -> 
     exact_session::start_app_with_data(&dir, app, hosts, unused, data).map(drop)
 }
 
+#[test]
+fn first_launch_publishes_the_default_data_ancestor() {
+    let scratch = Scratch::new("origin-default");
+    for location in ["separate", "default", "inside"] {
+        let app = scratch.0.join(format!("app-{location}"));
+        exact_session::copy_app(&fixture(), &app).unwrap();
+        let stage = app.join(".exact.stage");
+        std::fs::create_dir(&stage).unwrap();
+        assert!(!app.join(".exact").exists());
+        let dir = match location {
+            "default" => exact_session::default_dir(&app).unwrap(),
+            "inside" => app.join(".exact/session"),
+            _ => scratch.0.join("session"),
+        };
+        let unused = Arc::new(|_: &Path| unreachable!("the app has no app source"));
+        let session = exact_session::start_app_with_data(
+            &dir,
+            &app,
+            exact_session::Hosts::default(),
+            unused,
+            None,
+        )
+        .unwrap();
+        assert!(matches!(session, Started::New(_)));
+        assert!(
+            !stage.exists(),
+            "publication resumes the staged .exact directory"
+        );
+        assert_eq!(
+            std::fs::read(app.join(".exact/.gitignore")).unwrap(),
+            b"*\n"
+        );
+        assert!(app.join(".exact/data/selector").is_file());
+        let client = Client::connect(&dir).unwrap();
+        client.call(Op::Close).unwrap();
+    }
+}
+
+#[test]
+fn relative_app_uses_the_durably_published_default_data_directory() {
+    const CHILD: &str = "EXACT_SESSION_RELATIVE_APP";
+    if let Some(dir) = std::env::var_os(CHILD).map(PathBuf::from) {
+        let unused = Arc::new(|_: &Path| unreachable!("the app has no app source"));
+        let session = exact_session::start_app_with_data(
+            &dir,
+            Path::new("app"),
+            exact_session::Hosts::default(),
+            unused,
+            None,
+        )
+        .unwrap();
+        let Started::New(handle) = session else {
+            panic!("a new session starts");
+        };
+        let client = Client::connect(&dir).unwrap();
+        assert!(matches!(
+            client.call(Op::Open("/".into())),
+            Ok(Answer::Opened(_))
+        ));
+        shown(&client, "ready", "Ready");
+        add(&client, "durable note");
+        shows(&client, "durable note");
+        assert!(matches!(client.call(Op::Close), Ok(Answer::Closed(_))));
+        handle.join();
+        return;
+    }
+
+    let scratch = Scratch::new("origin-relative");
+    let app = scratch.0.join("app");
+    exact_session::copy_app(&fixture(), &app).unwrap();
+    // A prior publication left this directory at its staging name.
+    let staged = app.join(".exact.stage");
+    std::fs::create_dir(&staged).unwrap();
+    std::fs::write(
+        staged.join(".exact-ancestor-pending"),
+        b"exact-native-ancestor-v1\n",
+    )
+    .unwrap();
+    std::fs::write(staged.join("kept"), b"kept").unwrap();
+    let dir = app.join(".exact/session");
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .current_dir(&scratch.0)
+        .env(CHILD, &dir)
+        .args([
+            "--exact",
+            "relative_app_uses_the_durably_published_default_data_directory",
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(!staged.exists());
+    assert_eq!(std::fs::read(app.join(".exact/kept")).unwrap(), b"kept");
+    let data = app.join(".exact/data");
+    let client = start(&scratch, "reopen", &app, &data).unwrap();
+    shows(&client, "durable note");
+    client.call(Op::Close).unwrap();
+}
+
+fn hello(scratch: &Scratch) -> PathBuf {
+    let app = scratch.0.join("app");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/hello");
+    exact_session::copy_app(&source, &app).unwrap();
+    app
+}
+
+fn start_hello(app: &Path, dir: &Path) -> Result<Started, String> {
+    exact_session::start_app(
+        dir,
+        app,
+        exact_session::Hosts::default(),
+        Arc::new(|_: &Path| unreachable!("Hello has no app source")),
+    )
+}
+
+#[test]
+fn hello_lookup_and_launch_leave_an_unrelated_stage_untouched() {
+    let scratch = Scratch::new("plain-no-store");
+    let app = hello(&scratch);
+    let stage = app.join(".exact.stage");
+    std::fs::create_dir(&stage).unwrap();
+    std::fs::write(stage.join("unrelated"), b"kept").unwrap();
+
+    let dir = exact_session::default_dir(&app).unwrap();
+    assert!(!app.join(".exact").exists(), "lookup creates no directory");
+    let Started::New(handle) = start_hello(&app, &dir).unwrap() else {
+        panic!("Hello starts");
+    };
+    let client = Client::connect(&dir).unwrap();
+    assert!(matches!(
+        client.call(Op::Open("/".into())),
+        Ok(Answer::Opened(_))
+    ));
+    assert_eq!(std::fs::read(stage.join("unrelated")).unwrap(), b"kept");
+    assert!(!app.join(".exact/data").exists());
+    assert!(matches!(client.call(Op::Close), Ok(Answer::Closed(_))));
+    handle.join();
+}
+
+#[test]
+fn attaching_to_hello_does_not_lock_or_publish_storage() {
+    let scratch = Scratch::new("plain-attach-no-store");
+    let app = hello(&scratch);
+    let dir = exact_session::default_dir(&app).unwrap();
+    let Started::New(handle) = start_hello(&app, &dir).unwrap() else {
+        panic!("Hello starts");
+    };
+    let client = Client::connect(&dir).unwrap();
+
+    // Held namespaces and a foreign marker would both refuse storage preparation.
+    let namespace = std::fs::File::open(&app).unwrap();
+    namespace.try_lock().unwrap();
+    let storage = std::fs::File::open(app.join(".exact")).unwrap();
+    storage.try_lock().unwrap();
+    let marker = app.join(".exact/.exact-ancestor-pending");
+    std::fs::write(&marker, b"foreign").unwrap();
+    assert!(matches!(start_hello(&app, &dir), Ok(Started::Attached)));
+    assert_eq!(std::fs::read(&marker).unwrap(), b"foreign");
+    assert!(!app.join(".exact/data").exists());
+    assert!(matches!(client.call(Op::Close), Ok(Answer::Closed(_))));
+    handle.join();
+}
+
 /// A second session on a directory another holds fails its start with the launch's reason,
 /// and the first keeps working.
 #[test]
@@ -253,6 +438,61 @@ fn a_second_session_on_a_held_directory_is_refused_and_the_first_keeps_working()
     add(&first, "after the refusal");
     shows(&first, "after the refusal");
     first.call(Op::Close).expect("the first session ends");
+}
+
+/// Starts two sessions on one app's default data directory, the second refused while the
+/// first works on; with `seeded`, the witness the first's launch left in `.exact` is
+/// removed between the two. Answers whether the second's start changed an entry of the
+/// app's directory, as moving `.exact` away and back does.
+fn second_on_default_data(seeded: bool) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let name = ["origin-two-default", "origin-two-seed"][usize::from(seeded)];
+    let scratch = Scratch::new(name);
+    let app = scratch.0.join("app");
+    exact_session::copy_app(&fixture(), &app).unwrap();
+    let first = start_with(&scratch, "a", &app, None).expect("the first session starts");
+    let witness = app.join(".exact/.exact-ancestor-published");
+    assert!(witness.is_file(), "the first launch leaves its witness");
+    if seeded {
+        std::fs::remove_file(&witness).unwrap();
+    }
+    let changed = |path: &Path| {
+        let meta = std::fs::metadata(path).unwrap();
+        (
+            meta.mtime(),
+            meta.mtime_nsec(),
+            meta.ctime(),
+            meta.ctime_nsec(),
+        )
+    };
+    let before = changed(&app);
+    let refused = started(&scratch, "b", &app, None).expect_err("refused");
+    assert!(
+        refused.contains("another session holds the directory open"),
+        "{refused}"
+    );
+    let moved = changed(&app) != before;
+    add(&first, "after the refusal");
+    shows(&first, "after the refusal");
+    first.call(Op::Close).expect("the first session ends");
+    moved
+}
+
+/// The same on the default data directory: the first session's launch published `.exact`
+/// and left its witness there, so the second's start, refused because the first holds the
+/// data, changes no entry of the app's directory and the first keeps working. Seed: with the
+/// witness removed, the second's start moves `.exact`, and the check sees it.
+#[test]
+fn a_second_session_on_held_default_data_is_refused_and_leaves_exact_in_place() {
+    assert!(
+        !second_on_default_data(false),
+        "the refused start moved .exact"
+    );
+    assert!(
+        second_on_default_data(true),
+        "the seed's move of .exact is not seen"
+    );
 }
 
 /// A reopen, which rebuilds the engine, is refused by name on an origin session, and the

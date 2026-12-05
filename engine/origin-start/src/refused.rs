@@ -45,6 +45,8 @@ pub enum Why {
     OtherApp { app: Box<str>, name: Box<str> },
     /// The partition's directory is not an absolute path.
     Relative,
+    /// The account key cannot name a directory.
+    AccountKey,
     /// No report came within the host's bound.
     Silent,
 }
@@ -112,6 +114,9 @@ impl StartRefused {
                 "the collection `{name}`'s directory is not absolute: a host gives an absolute \
                  path"
             ),
+            Why::AccountKey => format!(
+                "the collection `{name}` needs an account key of 64 lowercase hexadecimal digits"
+            ),
             Why::Silent => format!("the collection `{name}`'s writer did not answer in time"),
         }
     }
@@ -126,6 +131,7 @@ impl StartRefused {
             | Why::Links
             | Why::Descriptor
             | Why::OtherApp { .. }
+            | Why::AccountKey
             | Why::Relative => Retry::Never,
             Why::Silent => Retry::Later,
             Why::Store(why) => writer(why),

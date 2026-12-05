@@ -1,7 +1,7 @@
 //! Explicit creation and lookup of a format 2 partition.
 use super::*;
 use crate::disk::{file_error, Lease};
-use exact_store_files::{FileLayer, Refusal as FileError};
+use exact_store_files::{FileLayer, NativeNames, Refusal as FileError};
 use exact_store_web::native::runs::Layout;
 use exact_store_web::native::{
     change_header, layout_slot_bytes, manifest_files, manifest_logs, manifest_shown, read_selector,
@@ -27,6 +27,7 @@ pub use handles::Seed as DescriptorSeed;
 mod log;
 mod names;
 mod open;
+mod publication;
 mod retire;
 mod segments;
 mod volume;
@@ -34,6 +35,10 @@ mod witness;
 use log::STEP;
 use names::Names;
 pub(crate) use open::Opened;
+use publication::{
+    claim_directory, clear_publication, mark_publication, publication_stage, recovery_destination,
+    resolve_partition, verified_marker, verify_directory, ANCESTOR_PENDING,
+};
 pub(crate) use volume::Volume;
 
 fn damage(s: &str) -> Refusal {
@@ -105,24 +110,27 @@ fn partition_directory_name(path: &Path) -> Result<&std::ffi::OsStr, Refusal> {
     }
     Ok(name)
 }
-/// The partition directory's name with `.stage`, beside it in its parent.
+/// The partition's ordinary staging name beside it.
 fn staging(path: &Path) -> Result<PathBuf, Refusal> {
-    let mut name = partition_directory_name(path)?.to_owned();
-    name.push(".stage");
-    Ok(path.with_file_name(name))
+    publication::stage(path, ".stage")
 }
-/// The format 2 partition number for an app's declared collection (LLP 1172.026.004.002.001 §2).
-pub fn collection_partition(app_id: &str, name: &str) -> u128 {
+fn name_hash(bytes: impl IntoIterator<Item = u8>) -> u128 {
     const OFFSET: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
     const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
-    (app_id.len() as u64)
-        .to_le_bytes()
-        .into_iter()
-        .chain(app_id.bytes())
-        .chain(name.bytes())
-        .fold(OFFSET, |hash, byte| {
-            (hash ^ u128::from(byte)).wrapping_mul(PRIME)
-        })
+    bytes.into_iter().fold(OFFSET, |hash, byte| {
+        (hash ^ u128::from(byte)).wrapping_mul(PRIME)
+    })
+}
+
+/// The format 2 partition number for an app's declared collection (LLP 1172.026.004.002.001 §2).
+pub fn collection_partition(app_id: &str, name: &str) -> u128 {
+    name_hash(
+        (app_id.len() as u64)
+            .to_le_bytes()
+            .into_iter()
+            .chain(app_id.bytes())
+            .chain(name.bytes()),
+    )
 }
 
 #[cfg(test)]
@@ -144,6 +152,26 @@ fn collection_partition_numbers_are_stable() {
             "changing collection_partition makes every existing store refuse to open ({app_id:?}, {name:?})"
         );
     }
+}
+
+#[cfg(test)]
+mod account_tests;
+
+/// The format 2 partition number for an account-scoped declared collection
+/// (LLP 1172.026 §1.2 and LLP 1172.026.004.002.001 §2).
+pub fn account_collection_partition(app_id: &str, issuer: &str, subject: &str, name: &str) -> u128 {
+    name_hash(
+        b"exact.account.v1".iter().copied().chain(
+            [app_id, issuer, subject, name]
+                .into_iter()
+                .flat_map(|segment| {
+                    (segment.len() as u64)
+                        .to_le_bytes()
+                        .into_iter()
+                        .chain(segment.bytes())
+                }),
+        ),
+    )
 }
 
 pub struct NativeDirectory {
@@ -169,6 +197,16 @@ pub struct NativeDirectory {
 }
 
 impl NativeDirectory {
+    /// The format 2 partition number for an account-scoped declared collection.
+    pub fn account_collection_partition(
+        app_id: &str,
+        issuer: &str,
+        subject: &str,
+        name: &str,
+    ) -> u128 {
+        account_collection_partition(app_id, issuer, subject, name)
+    }
+
     /// Selects the native policy for a store using the shared defaults.
     pub fn new(partition: u128, mut options: Options) -> Self {
         let defaults = Options::default();
@@ -401,9 +439,11 @@ impl NativeDirectory {
     /// Creation (LLP 1172.026.004.002.001 §5).
     pub fn create(&self, path: &Path, _incarnation: u128, epoch: Epoch) -> Result<Handle, Refusal> {
         validate_epoch(epoch)?;
-        partition_directory_name(path)?;
+        let resolved = resolve_partition(path)?;
+        let alias = (resolved.as_ref() != path).then_some(path);
+        let path = resolved.as_ref();
         exact_store_web::native::validate_options::<Locked>(&self.options)?;
-        let namespace = Lease::namespace(path, true)?;
+        let namespace = self.publication_namespace(path, alias, None, true)?;
         let (lease, fresh) = self.lock_or_make(path)?;
         self.create_locked(path, lease, namespace, fresh, epoch)
     }
@@ -415,22 +455,22 @@ impl NativeDirectory {
             return Ok((lease, false));
         }
         let mut names = self.names();
-        let staged = staging(path)?;
+        let staged = publication_stage(path, &mut names)?;
         let present = names.exists(&staged).map_err(host_error)?;
         if !present {
             names.mkdir(&staged).map_err(host_error)?;
         }
         // Publish the partition name only after the inode carrying its lease is locked.
-        let lease = self
-            .claim_present(&staged)?
-            .ok_or_else(|| damage("the staged partition directory is missing"))?;
+        let lease = claim_directory(&staged, &mut names)?;
         if present {
             kind::before_native(&staged, &mut names)?;
             self.resumable(&staged, &mut names)?;
         }
-        if let Err(error) =
-            exact_store_files::NativeNames::rename(&mut names, &staged, &path.to_owned())
-        {
+        let marker_created = mark_publication(&staged, &mut names)?;
+        if let Err(error) = names.rename(&staged, &path.to_owned()) {
+            if marker_created {
+                let _ = names.unlink(&staged.join(ANCESTOR_PENDING));
+            }
             if !present {
                 let _ = names.rmdir(&staged);
             }
@@ -449,16 +489,29 @@ impl NativeDirectory {
     ) -> Result<Handle, Refusal> {
         let mut names = self.names();
         self.resumable(path, &mut names)?;
-        if !fresh && !self.seeded("ParentSyncOnly") {
-            let staged = staging(path)?;
-            kind::before_native(&staged, &mut names)?;
-            self.resumable(&staged, &mut names)?;
-            exact_store_files::NativeNames::rename(&mut names, &path.to_owned(), &staged)
+        let republish = !fresh && !self.seeded("ParentSyncOnly");
+        if republish {
+            verify_directory(path)?;
+            let staged = if verified_marker(path, &mut names)? {
+                recovery_destination(path, &mut names)?
+            } else {
+                let staged = staging(path)?;
+                kind::before_native(&staged, &mut names)?;
+                self.resumable(&staged, &mut names)?;
+                staged
+            };
+            mark_publication(path, &mut names)?;
+            names
+                .rename(&path.to_owned(), &staged)
                 .map_err(host_error)?;
-            exact_store_files::NativeNames::rename(&mut names, &staged, &path.to_owned())
+            names
+                .rename(&staged, &path.to_owned())
                 .map_err(host_error)?;
         }
         names.directory(Lease::parent(path)).map_err(host_error)?;
+        if fresh || republish {
+            clear_publication(path, &mut names)?;
+        }
         drop(namespace);
         self.resume(path, &mut names)?;
         self.initialize(path, lease, epoch)
@@ -602,18 +655,22 @@ impl StoreDirectory for NativeDirectory {
 
     /// Refuses Busy before reading the store. The returned handle retains the lease.
     fn open_next(&self, path: &Path) -> Result<(Handle, Epoch), Refusal> {
-        partition_directory_name(path)?;
+        let resolved = resolve_partition(path)?;
+        let alias = (resolved.as_ref() != path).then_some(path);
+        let path = resolved.as_ref();
         let (lease, namespace, fresh) = match self.lock_present(path)? {
             Some(lease) => (lease, None, false),
             None => {
-                let namespace = Lease::namespace(path, false)?;
+                let namespace = Lease::namespace_if_present(path)?;
                 exact_store_web::native::validate_options::<Locked>(&self.options)?;
+                let namespace = self.publication_namespace(path, alias, namespace, false)?;
                 let (lease, fresh) = self.lock_or_make(path)?;
                 (lease, Some(namespace), fresh)
             }
         };
         if let Some(selector) = self.selection(path)? {
             drop(namespace);
+            self.recover_ancestors(path, alias)?;
             return self.open_locked(path, selector, lease, None);
         }
         let namespace = match namespace {
@@ -621,7 +678,7 @@ impl StoreDirectory for NativeDirectory {
             None => {
                 let namespace = Lease::namespace(path, true)?;
                 exact_store_web::native::validate_options::<Locked>(&self.options)?;
-                namespace
+                self.publication_namespace(path, alias, Some(namespace), true)?
             }
         };
         self.create_locked(path, lease, namespace, fresh, 1)

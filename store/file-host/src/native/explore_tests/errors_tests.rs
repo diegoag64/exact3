@@ -288,7 +288,11 @@ fn tree_bytes(root: &Path) -> u64 {
     let mut dirs = vec![root.to_owned()];
     let mut bytes = 0;
     while let Some(dir) = dirs.pop() {
-        for e in fs::read_dir(&dir).unwrap() {
+        let entries = match fs::read_dir(&dir) {
+            Err(error) if dir == root && error.kind() == io::ErrorKind::NotFound => return 0,
+            result => result.unwrap(),
+        };
+        for e in entries {
             let meta = e.as_ref().unwrap().metadata().unwrap();
             if meta.is_dir() {
                 dirs.push(e.unwrap().path());

@@ -91,7 +91,12 @@ impl Collection for Engine {
 /// Open the default-order fixture at the writer's epoch.
 pub fn open(launched: Launched, selection: SelectedCollection) -> Result<Engine, String> {
     let Launched { app_id, epoch } = launched;
-    let draws = Draws::Live(Box::new(|| [7; 16]));
+    let mut next = u128::from_be_bytes([7; 16]);
+    let draws = Draws::Live(Box::new(move || {
+        let bytes = next.to_be_bytes();
+        next += 1;
+        bytes
+    }));
     let origin = Origin {
         app_id,
         epoch,
@@ -194,6 +199,8 @@ pub struct Plan {
     /// Once a check sets it, a commit, its batch in the store, waits on this gate before
     /// it returns.
     pub hold_commit: Arc<Mutex<Option<Arc<Gate>>>>,
+    pub committing: Option<std::sync::mpsc::Sender<()>>,
+    pub unwind_after_held_commit: bool,
 }
 
 /// The native directory of the fixture's partition, the one the development session passes,
@@ -206,11 +213,19 @@ pub struct Recorded {
 
 /// The factory a host passes: it builds the directory, logging where it ran.
 pub fn factory(log: &Log, plan: Plan) -> impl FnOnce() -> Recorded + Send + 'static {
+    recorded(native, log, plan)
+}
+
+pub fn recorded(
+    inner: impl FnOnce() -> NativeDirectory + Send,
+    log: &Log,
+    plan: Plan,
+) -> impl FnOnce() -> Recorded + Send {
     let log = log.clone();
     move || {
         log.push("factory");
         Recorded {
-            inner: native(),
+            inner: inner(),
             log,
             plan,
         }
@@ -233,6 +248,8 @@ pub struct Handle {
     forget: bool,
     hold: Option<Arc<Gate>>,
     hold_commit: Arc<Mutex<Option<Arc<Gate>>>>,
+    committing: Option<std::sync::mpsc::Sender<()>>,
+    unwind_after_held_commit: bool,
 }
 
 impl Recorded {
@@ -246,6 +263,8 @@ impl Recorded {
             forget,
             hold,
             hold_commit,
+            committing: self.plan.committing.clone(),
+            unwind_after_held_commit: self.plan.unwind_after_held_commit,
         }
     }
 }
@@ -329,7 +348,14 @@ impl Store for Handle {
         let hold = self.hold_commit.lock().unwrap().clone();
         if let Some(gate) = hold {
             self.log.push("committed");
+            if let Some(committing) = &self.committing {
+                committing.send(()).unwrap();
+            }
             gate.wait();
+            assert!(
+                !self.unwind_after_held_commit,
+                "the held commit lost its reply"
+            );
         }
         committed
     }
@@ -367,7 +393,7 @@ impl Signal {
         *self.wakes.lock().unwrap()
     }
     /// Wait until the count passes `seen` or `deadline` comes; the count.
-    fn after(&self, seen: u64, deadline: Instant) -> u64 {
+    pub fn after(&self, seen: u64, deadline: Instant) -> u64 {
         let wakes = self.wakes.lock().unwrap();
         let left = deadline.saturating_duration_since(Instant::now());
         let waited = self.changed.wait_timeout_while(wakes, left, |w| *w == seen);
@@ -404,9 +430,9 @@ pub fn drive<E: Collection>(mut starting: Starting<E>, signal: &Signal) -> (Prog
 }
 
 /// Start the fixture over `path` with `factory`'s directory, waking `signal`.
-pub fn begin(
+pub fn begin<D: StoreDirectory>(
     path: &Path,
-    factory: impl FnOnce() -> Recorded + Send + 'static,
+    factory: impl FnOnce() -> D + Send + 'static,
     signal: &Arc<Signal>,
 ) -> Starting<Engine> {
     let catalog = exact_engine_origin::descriptor;

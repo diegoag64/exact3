@@ -63,6 +63,13 @@ impl Entry {
             Self::Move(from, to) => from == p || to == p,
         }
     }
+    /// Whether `other` changes a name this entry changes.
+    fn shares(&self, other: &Entry) -> bool {
+        match self {
+            Self::Set(p, _) | Self::Remove(p) => other.names(p),
+            Self::Move(from, to) => other.names(from) || other.names(to),
+        }
+    }
     fn apply(&self, names: &mut BTreeMap<PathBuf, u32>) {
         match self {
             Self::Set(p, n) => {
@@ -140,13 +147,13 @@ impl NativeCut {
             None => self.names.get(path) == Some(&FOLDER),
         }
     }
-    /// An entry of a directory changed: one whose sync failed is marked again, with what
-    /// that sync left.
+    /// An entry of a directory changed: an entry whose sync failed and that this change
+    /// names is marked again, with what that sync left. A change to another name in the
+    /// directory leaves it unwritten (LLP 1172.026.004.002.001 §5).
     fn change(&mut self, e: Entry) {
-        let dir = e.parent().map(Path::to_owned);
         let (again, kept) = std::mem::take(&mut self.stuck)
             .into_iter()
-            .partition(|s| s.parent() == dir.as_deref());
+            .partition(|s| s.parent() == e.parent() && s.shares(&e));
         self.stuck = kept;
         self.pending.extend::<Vec<Entry>>(again);
         self.pending.push(e);

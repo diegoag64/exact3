@@ -45,7 +45,7 @@ fn r4_open_classes_keep_their_write_and_barrier_counts() {
         (measured.writes, measured.barriers, measured.directories)
     }
 
-    let baseline = [(7, 4, 4), (0, 0, 0), (2, 1, 0), (4, 3, 2), (3, 2, 0)];
+    let baseline = [(8, 5, 6), (0, 0, 0), (2, 1, 0), (4, 3, 2), (3, 2, 0)];
     for retained in [1, 8] {
         let root = tempfile::tempdir().unwrap();
         let host = plain_host();

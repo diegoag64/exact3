@@ -39,8 +39,18 @@ fn notebook(path: &Path) -> (*mut c_void, mpsc::Receiver<()>) {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/notebook/app.contract");
     let app = contract::compile_path_collection_mapped(&source).unwrap();
     let (wake, reports) = mpsc::channel();
+    let signal = move || {
+        let _ = wake.send(());
+    };
     #[cfg(feature = "startup-probe")]
     let probe = std::sync::Arc::new(Probe::default());
+    #[cfg(feature = "startup-probe")]
+    let probe_wake: ProbeWake = std::sync::Arc::new(signal);
+    #[cfg(feature = "startup-probe")]
+    let signal = {
+        let wake = probe_wake.clone();
+        move || wake()
+    };
     let mut starting = exact_apple_origin_start(
         app.envelope,
         path.join("Origin"),
@@ -52,9 +62,7 @@ fn notebook(path: &Path) -> (*mut c_void, mpsc::Receiver<()>) {
             font: 17.,
         },
         Duration::from_secs(5),
-        Box::new(move || {
-            let _ = wake.send(());
-        }),
+        Box::new(signal),
         #[cfg(feature = "startup-probe")]
         probe.clone(),
     )
@@ -72,6 +80,8 @@ fn notebook(path: &Path) -> (*mut c_void, mpsc::Receiver<()>) {
         started,
         #[cfg(feature = "startup-probe")]
         probe,
+        #[cfg(feature = "startup-probe")]
+        probe_wake,
     );
     (session, reports)
 }

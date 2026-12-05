@@ -441,6 +441,7 @@ impl CarrierChannel {
         crate::begin(Some(app), dir, hosts, move |begun, ready| {
             let open = || -> Result<(), String> {
                 use exact_engine_interim::{Calling, Compiled, Interim};
+                begun.prepare_dir()?;
                 let app = begun.app.clone().expect("app session");
                 let compiled = match Compiled::new(&app.join("app.contract")) {
                     Ok(compiled) => compiled,

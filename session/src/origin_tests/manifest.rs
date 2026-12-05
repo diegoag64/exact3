@@ -29,7 +29,15 @@ fn a_manifest_changed_after_the_compile_is_refused() {
     let (tell, inbox) = mpsc::channel();
     let shared = Shared::default();
     let door = |w| Counting(w, shared);
-    let started = launch_compiled(&inbox, tell, app, compiled, Some(data.clone()), door);
+    let started = launch_compiled(
+        &inbox,
+        tell,
+        app,
+        compiled,
+        Some(data.clone()),
+        || Ok(()),
+        door,
+    );
     let refusal = format!(
         "the collection `notes` is kept under the app's id, and app.json states \
          `dev.exact.b` where the compile read `dev.exact.a` from `{}`: make both state \

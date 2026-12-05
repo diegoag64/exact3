@@ -2,8 +2,8 @@
 use crate::{attempt::Attempt, directory::Directory, presentation::Presentation};
 use exact_collection_door::CollectionOp;
 use exact_engine_origin::CollectionCapability;
-use exact_origin_start::{Door, Writer};
-use exact_partition_writer::{NotPosted, Posted, Refused};
+use exact_origin_start::{AsyncClose, Door, Writer};
+use exact_partition_writer::{replaced_read, Answer, NotPosted, Posted, Refused, Report};
 use exact_store_api::{
     Batch, Durability, Epoch, Range, Refusal, Space, Store, StoreDirectory, Value,
 };
@@ -14,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
-        Arc, Condvar, Mutex,
+        mpsc, Arc, Condvar, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -38,8 +38,12 @@ pub(crate) struct Probe {
     changed: Condvar,
 }
 
+pub(crate) type ProbeWake = Arc<dyn Fn() + Send + Sync>;
+
 pub(crate) struct EditDoor {
     writer: Writer<CollectionCapability>,
+    answers: mpsc::Sender<Report<CollectionCapability>>,
+    wake: ProbeWake,
     covering: Mutex<CoveringReads>,
     #[cfg(test)]
     posts: AtomicU64,
@@ -54,29 +58,82 @@ struct CoveringReads {
 }
 
 impl EditDoor {
-    pub(crate) fn new(writer: Writer<CollectionCapability>) -> Self {
+    pub(crate) fn new(
+        writer: Writer<CollectionCapability>,
+        answers: mpsc::Sender<Report<CollectionCapability>>,
+        wake: ProbeWake,
+    ) -> Self {
         Self {
             writer,
+            answers,
+            wake,
             covering: Mutex::new(CoveringReads::default()),
             #[cfg(test)]
             posts: AtomicU64::new(0),
         }
     }
 
-    fn return_next_read(&self, reads: &mut CoveringReads) {
-        if !reads.withhold {
-            if let Some(work) = reads.work.pop_front() {
-                self.writer
-                    .post(work)
-                    .expect("return a withheld covering read");
+    fn return_next_read(&self, reads: &mut CoveringReads) -> bool {
+        let mut queued = false;
+        while !reads.withhold {
+            let Some(work) = reads.work.pop_front() else {
+                break;
+            };
+            if self.return_read(work) {
                 reads.in_flight = true;
+                break;
             }
+            queued = true;
+        }
+        queued
+    }
+
+    fn return_read(&self, work: Posted<CollectionCapability>) -> bool {
+        let Err(refused) = self.writer.post(work) else {
+            return true;
+        };
+        assert_eq!(
+            refused.why,
+            Refused::Ended,
+            "return a withheld covering read"
+        );
+        let Posted::Origin(work) = refused.work else {
+            unreachable!("the probe only withholds origin covering reads")
+        };
+        let _ = self.answers.send(Report::Answered(Answer::Origin {
+            capability: work.capability,
+            reply: replaced_read(),
+        }));
+        false
+    }
+
+    fn drain_reads(&self) {
+        let mut reads = self.covering.lock().unwrap();
+        reads.withhold = false;
+        for work in reads.work.drain(..) {
+            self.return_read(work);
         }
     }
 
     #[cfg(test)]
     pub(crate) fn posts(&self) -> u64 {
         self.posts.load(Relaxed)
+    }
+}
+
+impl AsyncClose for EditDoor {
+    fn detach_on_drop(&mut self) {
+        self.drain_reads();
+        self.writer.detach_on_drop();
+    }
+
+    fn worker_ended(&self) -> bool {
+        self.writer.worker_ended()
+    }
+
+    fn begin_close(&mut self, closed: impl FnOnce(Result<usize, Refused>) + Send + 'static) {
+        self.drain_reads();
+        self.writer.begin_close(closed);
     }
 }
 
@@ -155,11 +212,12 @@ impl Probe {
             let began = self
                 .began
                 .lock()
-                .unwrap()
-                .take()
-                .expect("record the carrier start");
-            self.opened_ns
-                .store(began.elapsed().as_nanos() as u64, Relaxed);
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(began) = began {
+                self.opened_ns
+                    .store(began.elapsed().as_nanos() as u64, Relaxed);
+            }
         }
     }
     pub(crate) fn certify(&self) {
@@ -341,12 +399,17 @@ unsafe extern "C" fn exact_origin_probe_hold_covering_reads(raw: *mut c_void, ho
         return;
     }
     reads.withhold = hold;
-    if !hold {
-        assert!(
-            !reads.work.is_empty(),
-            "withhold a covering read before returning it"
-        );
-        door.return_next_read(&mut reads);
+    if hold {
+        return;
+    }
+    assert!(
+        !reads.work.is_empty(),
+        "withhold a covering read before returning it"
+    );
+    let queued = door.return_next_read(&mut reads);
+    drop(reads);
+    if queued {
+        (door.wake)();
     }
 }
 

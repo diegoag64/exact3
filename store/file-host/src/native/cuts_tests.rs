@@ -399,12 +399,25 @@ impl Names {
         let kind = self.fail.borrow_mut().as_mut().and_then(|f| f(&op));
         self.events.borrow_mut().push(op);
         if let Some(kind) = kind {
-            *self.fail.borrow_mut() = None;
+            let mut medium = self.medium.borrow_mut();
+            medium.name_failures = medium.name_failures.saturating_sub(1);
+            if medium.name_failures == 0 {
+                *self.fail.borrow_mut() = None;
+            }
             return Err(io::Error::new(kind, "uncertain native sync"));
         }
         Ok(())
     }
     pub(super) fn inject(&self, f: impl FnMut(&NativeOp) -> Option<io::ErrorKind> + 'static) {
+        self.inject_failures(1, f);
+    }
+
+    pub(super) fn inject_failures(
+        &self,
+        failures: usize,
+        f: impl FnMut(&NativeOp) -> Option<io::ErrorKind> + 'static,
+    ) {
+        self.medium.borrow_mut().name_failures = failures;
         *self.fail.borrow_mut() = Some(Box::new(f));
     }
 }
