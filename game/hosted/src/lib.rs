@@ -1,0 +1,629 @@
+//! A game session on a host-owned frame thread (LLP 1187.000 E2). A native
+//! host's adapter: a page runs its session through the web host instead.
+#![cfg(not(target_arch = "wasm32"))]
+#![forbid(unsafe_code)]
+
+mod envelope;
+#[cfg(feature = "dev-observer")]
+mod observer;
+mod publications;
+
+pub use exact_game_host;
+pub use exact_game_session::DeviceEvent;
+#[cfg(feature = "dev-observer")]
+pub use observer::TickSample;
+#[cfg(all(debug_assertions, feature = "dev-observer"))]
+pub use observer::WorkCounters;
+pub use publications::Field;
+
+use exact_game_host::{
+    Event, Failed, Format, Frame, FrameAnswer, FrameClock, HostTime, Input, InputQueue, Level,
+    Made, Message, Next, Origin, RecordAnswer, Refusal, RegisterBundle, Reply, ViewFacts, WallTime,
+    World,
+};
+use exact_game_render_core::{ShaderKeys, TARGET_FORMAT};
+use exact_game_session::{
+    core::{data, Inbound, InputEvent, InputKind, Insets, Player, Sim, Tick, ViewId},
+    Clock, Session, CAP,
+};
+use exact_gpu_device::{Command, Lifecycle, PresentTarget, Presentation, ReplyBody, Scalar, Size};
+use std::{cell::Cell, num::NonZeroU32};
+
+/// The one view a mount serves.
+pub const VIEW: ViewId = ViewId(0);
+
+/// Canonical topic used when delivering accrued wall-clock absence nanoseconds
+/// to a game that did not install a custom absence translator.
+pub const ABSENCE_TOPIC: &str = "exact.absence";
+
+/// Topic of a post recorded as posted, its origin mark included, at the tick
+/// that admits it and ahead of the game's message (LLP 1187.000 A6).
+pub const POST_TOPIC: &str = "exact.post";
+
+/// The largest device travel a sample may carry: integers stay exact to here.
+const MAX_TRAVEL: f64 = (1u64 << 53) as f64;
+
+/// Validate an authored command and translate it to the game's canonical message.
+pub type Post = fn(Origin, &str) -> Result<Inbound, Refusal>;
+
+/// Translate accrued wall-clock absence nanoseconds into a game message
+/// delivered on the first resumed tick.
+pub type Absence = fn(u64) -> Inbound;
+
+/// A made session, bridged to a mount. Only the frame thread calls it.
+pub struct HostedWorld {
+    session: Session,
+    queue: InputQueue<DeviceEvent>,
+    lifecycle: Lifecycle,
+    shaders: Option<u32>,
+    target_format: Format,
+    bundle: Option<Vec<u8>>,
+    facts: Option<ViewFacts>,
+    clock: Clock,
+    hz: NonZeroU32,
+    max_hz: NonZeroU32,
+    owed: bool,
+    detached: bool,
+    focused: bool,
+    away: Option<WallTime>,
+    returning: Option<u64>,
+    last_absence: Option<u64>,
+    last_save: Option<WallTime>,
+    post: Option<Post>,
+    absence: Option<Absence>,
+    least_origin: Origin,
+    publications: publications::Publications,
+    #[cfg(feature = "dev-observer")]
+    dev: observer::Dev,
+}
+
+impl HostedWorld {
+    /// Adopt a fresh, made session at generation zero, with its producers, bindings,
+    /// and optional asset catalogue installed. A bundle needs shader selections
+    /// recorded on the session before make.
+    pub fn new(mut session: Session, bundle: Option<Vec<u8>>) -> Result<Self, Refusal> {
+        let hz = session
+            .sim()
+            .and_then(|sim| NonZeroU32::new(sim.world().hz()))
+            .ok_or_else(|| refusal("make a healthy session before hosting it"))?;
+        if session.device_bindings().is_none() {
+            session
+                .devices(Default::default())
+                .map_err(session_refusal)?;
+        }
+        Ok(Self {
+            session,
+            queue: InputQueue::default(),
+            lifecycle: Lifecycle::new(0),
+            shaders: None,
+            target_format: TARGET_FORMAT,
+            bundle,
+            facts: None,
+            clock: Clock::live(hz.get(), CAP),
+            hz,
+            max_hz: NonZeroU32::new(120).unwrap(),
+            owed: true,
+            detached: false,
+            focused: true,
+            away: None,
+            returning: None,
+            last_absence: None,
+            last_save: None,
+            post: None,
+            absence: None,
+            least_origin: Origin::App,
+            publications: publications::Publications::default(),
+            #[cfg(feature = "dev-observer")]
+            dev: Default::default(),
+        })
+    }
+
+    /// Commands are enabled by the game's registration. Silent mounts leave this unset.
+    pub fn with_posts(mut self, post: Post) -> Self {
+        self.post = Some(post);
+        self
+    }
+
+    /// Translate accrued wall-clock absence nanoseconds into a custom game
+    /// message delivered before the first resumed tick.
+    pub fn with_absence(mut self, absence: Absence) -> Self {
+        self.absence = Some(absence);
+        self
+    }
+
+    /// The game's declarations give the shape of the fields that leave this world.
+    pub fn with_fields(mut self, fields: impl IntoIterator<Item = Field>) -> Self {
+        self.publications = publications::Publications::new(fields);
+        self
+    }
+
+    /// Read-only access to the hosted session.
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    /// The least privileged origin of a command admitted at a completed tick.
+    pub fn post_origin(&self) -> Origin {
+        self.least_origin
+    }
+
+    /// The last accepted host facts, in upright coordinates.
+    pub fn view_facts(&self) -> Option<ViewFacts> {
+        self.facts
+    }
+
+    /// Wall nanoseconds credited to the most recent return, after its first tick.
+    pub fn last_absence(&self) -> Option<u64> {
+        self.last_absence
+    }
+
+    /// Return a fresh world and its refused envelope's diagnosis when it cannot load.
+    pub fn into_made(
+        mut self,
+        kept: Option<&[u8]>,
+        now: WallTime,
+    ) -> Result<Made<DeviceEvent>, Refusal> {
+        if let Some(bytes) = kept {
+            if let Err(why) = self.load(bytes, now) {
+                self.session.healthy().map_err(session_refusal)?;
+                return Ok(Made::SetAside {
+                    occupancy: self.queue.occupancy(),
+                    fresh: Box::new(self),
+                    why,
+                });
+            }
+        }
+        Ok(Made::Ready {
+            occupancy: self.queue.occupancy(),
+            world: Box::new(self),
+        })
+    }
+
+    fn healthy(&self) -> Result<(), Refusal> {
+        if self.detached {
+            return Err(refusal("world is detached; mount a new world"));
+        }
+        self.session.healthy().map_err(session_refusal)
+    }
+
+    fn release(&mut self) -> Result<(), Refusal> {
+        self.session.resume_live().map_err(session_refusal)?;
+        self.queue.release_devices(|_| true);
+        // The releases of held controls run at the next tick, as after a cold
+        // restore, so a resting world wakes for them (LLP 1187.000 A14).
+        if self
+            .session
+            .sim()
+            .is_some_and(|sim| !sim.holding().is_empty())
+        {
+            self.session.wake();
+            self.owed = true;
+        }
+        Ok(())
+    }
+
+    fn deliver_inputs(
+        session: &mut Session,
+        mut focused: bool,
+        mut least_origin: Origin,
+        post: Option<Post>,
+        batch: &[(HostTime, Message<DeviceEvent>)],
+    ) -> Result<(bool, Origin), Refusal> {
+        for (_, message) in batch {
+            match message {
+                Message::Device {
+                    event,
+                    released: false,
+                } if focused => {
+                    session.device(event.clone()).map_err(session_refusal)?;
+                }
+                Message::Device { .. } => {}
+                Message::Focus(on) => {
+                    session
+                        .device(DeviceEvent::Focus(*on))
+                        .map_err(session_refusal)?;
+                    focused = *on;
+                }
+                Message::Post(text) => {
+                    let (origin, message) = command(post, text)?;
+                    least_origin = least_origin.min(origin);
+                    let posted = Inbound {
+                        topic: POST_TOPIC.into(),
+                        payload: data::encode(&text.to_string()),
+                    };
+                    let at = next_tick(session)?;
+                    for message in [posted, message] {
+                        session
+                            .input(InputEvent {
+                                at,
+                                player: Player(0),
+                                kind: InputKind::Message(message),
+                            })
+                            .map_err(session_refusal)?;
+                    }
+                }
+            }
+        }
+        Ok((focused, least_origin))
+    }
+}
+
+fn command(post: Option<Post>, text: &str) -> Result<(Origin, Inbound), Refusal> {
+    let parse = post
+        .ok_or_else(|| refusal("unsupported post; remove the command or register its handler"))?;
+    let (origin, body) = Origin::read(text);
+    Ok((origin, parse(origin, body)?))
+}
+
+fn next_tick(session: &Session) -> Result<Tick, Refusal> {
+    session
+        .next_tick()
+        .ok_or_else(|| refusal("remount the failed session"))
+}
+
+fn refusal(message: &str) -> Refusal {
+    Refusal(message.into())
+}
+
+fn session_refusal(why: exact_game_session::Refusal) -> Refusal {
+    Refusal(why.to_string())
+}
+
+impl World<DeviceEvent> for HostedWorld {
+    fn shaders(
+        &mut self,
+        format: Format,
+        generation: u32,
+        register: &mut RegisterBundle<'_>,
+    ) -> Result<(), Refusal> {
+        self.healthy()?;
+        if !matches!(format, Format::Rgba8Unorm | Format::Bgra8Unorm) {
+            return Err(refusal(
+                "unsupported target format; supply RGBA8 or BGRA8 unorm",
+            ));
+        }
+        let first = self.shaders.is_none();
+        // The mount states its surface's format once (LLP 1187.000 A13).
+        if !first && self.target_format != format {
+            return Err(refusal(
+                "the target format is the mount's for its lifetime; mount a new world for another",
+            ));
+        }
+        if self.lifecycle.state().lost || (!first && self.lifecycle.generation() != generation) {
+            return Err(refusal(
+                "recover the device before binding its shader generation",
+            ));
+        }
+        if self.shaders == Some(generation) {
+            return Ok(());
+        }
+        // Check the table while the first renderer still holds no device objects.
+        // On recovery rebuild keeps the same keys; only the new device needs the manifest.
+        if let Some(bundle) = &self.bundle {
+            let (keys, manifest) = ShaderKeys::decode(bundle).map_err(Refusal)?;
+            let prepared = first
+                .then(|| self.session.prepare_shader_keys(keys))
+                .transpose()
+                .map_err(Refusal)?;
+            register(manifest).map_err(Refusal)?;
+            if let Some(prepared) = prepared {
+                self.session.commit_shader_keys(prepared);
+            }
+        }
+        if generation != 0 {
+            self.session
+                .rebuild_for(generation, format)
+                .map_err(Refusal)?;
+        } else {
+            self.session.set_target_format(format).map_err(Refusal)?;
+        }
+        if first {
+            self.lifecycle = Lifecycle::new(generation);
+        }
+        self.target_format = format;
+        self.shaders = Some(generation);
+        self.owed = true;
+        Ok(())
+    }
+
+    fn view(&mut self, facts: ViewFacts) -> Result<[u32; 2], Refusal> {
+        self.healthy()?;
+        if self.shaders.is_none() {
+            return Err(refusal("bind the device before attaching a view"));
+        }
+        let pixels = facts.pixels()?;
+        if self.facts == Some(facts) {
+            return Ok(pixels);
+        }
+        let attach = self.facts.is_none();
+        let size = Size {
+            width: pixels[0],
+            height: pixels[1],
+        };
+        let scale = Scalar::new(facts.scale);
+        let mut lifecycle = self.lifecycle.clone();
+        lifecycle
+            .apply(if attach {
+                Event::Attach(size, scale)
+            } else {
+                Event::Resize(size, scale)
+            })
+            .map_err(Refusal)?;
+        let safe = Insets {
+            top: facts.safe[0],
+            right: facts.safe[1],
+            bottom: facts.safe[2],
+            left: facts.safe[3],
+        };
+        if attach {
+            self.session
+                .attach_with_safe_area(VIEW, facts.points, facts.scale, safe)
+                .map_err(session_refusal)?;
+        } else {
+            self.session
+                .resize_with_safe_area(VIEW, facts.points, facts.scale, safe)
+                .map_err(session_refusal)?;
+        }
+        self.lifecycle = lifecycle;
+        self.facts = Some(facts);
+        self.owed = true;
+        Ok(pixels)
+    }
+
+    fn admit(&mut self, input: Input<'_, DeviceEvent>) -> Result<(), Refusal> {
+        self.healthy()?;
+        let state = self.lifecycle.state();
+        match &input {
+            Input::Device {
+                event: DeviceEvent::Pad(index, _),
+                ..
+            } => {
+                return Err(Refusal(format!(
+                    "unsupported controller {index}; use touch, pointer or keys"
+                )));
+            }
+            Input::Device {
+                event: DeviceEvent::Focus(_),
+                ..
+            } => {
+                return Err(refusal("send focus as stamped Input::Focus"));
+            }
+            Input::Device {
+                event: DeviceEvent::Pointer(at),
+                ..
+            } if at.view != VIEW
+                || at.ratio <= 0.
+                || !at.ratio.is_finite()
+                || at.at.iter().chain(&at.origin).any(|p| !p.is_finite()) =>
+            {
+                return Err(refusal(
+                    "supply finite pointer coordinates and scale for the mounted view",
+                ));
+            }
+            Input::Device {
+                event: DeviceEvent::Motion(delta) | DeviceEvent::Wheel(delta),
+                ..
+            } if delta.iter().any(|d| !(0.0..=MAX_TRAVEL).contains(&d.abs())) => {
+                return Err(refusal("supply finite device travel within 2^53"));
+            }
+            Input::Post { text, .. } => {
+                if text.len() > exact_game_host::MAX_POST_BYTES - self.queue.occupancy().post_bytes
+                {
+                    return Err(refusal("post bytes full; shorten or retry after a tick"));
+                }
+                command(self.post, text)?;
+            }
+            _ => {}
+        }
+        if let Input::Device { at, event } = input {
+            if state.hidden || state.interrupted {
+                return self.queue.admit_released(at, event);
+            }
+            return self.queue.admit(Input::Device { at, event });
+        }
+        self.queue.admit(input)?;
+        Ok(())
+    }
+
+    fn frame(&mut self, c: FrameClock, out: &mut Frame) -> Result<FrameAnswer, Failed> {
+        self.healthy()?;
+        let mut answer = FrameAnswer {
+            next: Next::Rest,
+            inputs: Default::default(),
+            occupancy: self.queue.occupancy(),
+            picture: None,
+            max_hz: self.max_hz,
+        };
+        if !self.lifecycle.may_submit() {
+            return Ok(answer);
+        }
+        if self.shaders != Some(self.lifecycle.generation()) {
+            return Err(refusal("bind shaders for the recovered generation before drawing").into());
+        }
+        if c.period == 0 {
+            return Err(refusal("supply a positive display period").into());
+        }
+        if !self.session.arrived() {
+            self.session.advance(0).map_err(session_refusal)?;
+            *out = self.session.upload().map_err(session_refusal)?;
+            answer.next = Next::Frame;
+            return Ok(answer);
+        }
+
+        let paused = self.session.sim().is_some_and(Sim::is_paused);
+        let (ticks, phase) = if paused {
+            self.clock.stop();
+            (0, 0.0)
+        } else {
+            self.clock.due(c.target.0)
+        };
+        let session = &mut self.session;
+        let post = self.post;
+        let absence = self.absence;
+        let focus = &mut self.focused;
+        let origin = &mut self.least_origin;
+        let returning = &mut self.returning;
+        let last_absence = &mut self.last_absence;
+        #[cfg(feature = "dev-observer")]
+        let dev = &mut self.dev;
+        // A tick that pauses the game ends the reading: later ticks' inputs wait.
+        let pausing = Cell::new(false);
+        let tick = |_, batch: &[_]| {
+            let (focus_after, origin_after) =
+                Self::deliver_inputs(session, *focus, *origin, post, batch)?;
+            if let Some(duration) = *returning {
+                let message = match absence {
+                    Some(translate) => translate(duration),
+                    None => Inbound {
+                        topic: ABSENCE_TOPIC.into(),
+                        payload: data::encode(&duration),
+                    },
+                };
+                session
+                    .input(InputEvent {
+                        at: next_tick(session)?,
+                        player: Player(0),
+                        kind: InputKind::Message(message),
+                    })
+                    .map_err(session_refusal)?;
+            }
+            let before = session.next_tick();
+            #[cfg(feature = "dev-observer")]
+            let duration_ns = dev.advance(session)?;
+            #[cfg(not(feature = "dev-observer"))]
+            session.advance(1).map_err(session_refusal)?;
+            *focus = focus_after;
+            *origin = origin_after;
+            if session.next_tick() != before {
+                if let Some(duration) = returning.take() {
+                    *last_absence = Some(duration);
+                }
+                if !session.reading() {
+                    session.discard_confirmed().map_err(session_refusal)?;
+                }
+                #[cfg(feature = "dev-observer")]
+                dev.observe(session, duration_ns)?;
+            }
+            pausing.set(session.sim().is_some_and(Sim::is_paused));
+            Ok(())
+        };
+        answer.inputs = self
+            .queue
+            .run_until(c.began, self.hz, ticks as u8, tick, || pausing.get())?;
+        answer.occupancy = self.queue.occupancy();
+        #[cfg(all(debug_assertions, feature = "dev-observer"))]
+        self.dev.report(ticks, &mut answer.occupancy);
+
+        let frame_refusal = |why| Failed {
+            inputs: answer.inputs,
+            why: session_refusal(why),
+        };
+        let wants = session.wants_frame(VIEW).map_err(frame_refusal)?;
+        if self.owed || wants {
+            let (mut frame, _) = session.frame(VIEW, phase).map_err(frame_refusal)?;
+            #[cfg(all(debug_assertions, feature = "dev-observer"))]
+            self.dev.encoded();
+            // The session finishes its view; the mount owns the actual surface
+            // and appends the single present after checking the drawable's size.
+            let Some(Command::Present {
+                target: PresentTarget::Surface { texture, .. },
+            }) = frame.commands.pop()
+            else {
+                return Err(Failed {
+                    inputs: answer.inputs,
+                    why: refusal("finish the view with its mounted picture texture"),
+                });
+            };
+            *out = frame;
+            answer.picture = Some(texture);
+            self.owed = false;
+        }
+        let wait = self.clock.until_next().as_nanos() as u64;
+        let paused_after = session.sim().is_some_and(Sim::is_paused);
+        answer.next = if paused_after || session.rest(!self.queue.is_empty()) {
+            self.clock.stop();
+            Next::Rest
+        } else if wait > c.period && !session.wants_frame(VIEW).map_err(frame_refusal)? {
+            Next::Sleep(HostTime(c.target.0.saturating_add(wait)))
+        } else {
+            Next::Frame
+        };
+        Ok(answer)
+    }
+
+    fn record(&mut self, out: &mut String) -> Result<RecordAnswer, Refusal> {
+        self.healthy()?;
+        self.publications.record(&mut self.session, out)
+    }
+
+    fn state(&mut self, event: Event, at: WallTime) -> Result<(), Refusal> {
+        self.healthy()?;
+        if matches!(event, Event::Attach(..) | Event::Resize(..)) {
+            return Err(refusal("supply view facts to attach or resize"));
+        }
+        let mut lifecycle = self.lifecycle.clone();
+        lifecycle.apply(event).map_err(Refusal)?;
+        if matches!(event, Event::Hide | Event::Interrupt | Event::Detach) {
+            self.release()?;
+            self.away.get_or_insert(at);
+        }
+        let state = lifecycle.state();
+        if matches!(event, Event::Show | Event::Restore) && !state.hidden && !state.interrupted {
+            if let Some(since) = self.away.take() {
+                let elapsed = at.0.saturating_sub(since.0);
+                self.returning = Some(self.returning.unwrap_or(0).saturating_add(elapsed));
+                self.session.wake();
+            }
+        }
+        if !lifecycle.may_submit() {
+            self.clock.stop();
+        }
+        if event == Event::Restore {
+            self.publications.whole();
+        }
+        self.lifecycle = lifecycle;
+        self.owed = true;
+        self.detached = event == Event::Detach;
+        Ok(())
+    }
+
+    fn pressure(&mut self, memory: Level, thermal: Level) {
+        self.max_hz = NonZeroU32::new(match memory.max(thermal) {
+            Level::Nominal | Level::Fair => 120,
+            Level::Serious => 30,
+            Level::Critical => 15,
+        })
+        .unwrap();
+    }
+
+    fn replies(&mut self, replies: &[Reply]) {
+        self.owed |= replies.iter().any(|r| {
+            Some(r.generation) == self.shaders
+                && (r.body.presentation_outcome() == Some(Presentation::PresentSkipped)
+                    || matches!(r.body, ReplyBody::Fault { .. }))
+        });
+    }
+
+    fn save(&mut self, at: WallTime) -> Result<Vec<u8>, Refusal> {
+        self.healthy()?;
+        if self.last_save.is_some_and(|last| at.0 < last.0) {
+            return Err(refusal(
+                "save predates the last capture; retain the newer envelope",
+            ));
+        }
+        let sim = self.session.save_whole().map_err(session_refusal)?;
+        let queue = self.queue.snapshot()?;
+        let settings = self.session.settings().encode();
+        let record = self.publications.snapshot()?;
+        let bytes = envelope::write(
+            self.away.unwrap_or(at),
+            self.returning,
+            self.least_origin,
+            self.focused,
+            [&sim, &settings, &queue, &record],
+        )?;
+        self.release()?;
+        self.last_save = Some(at);
+        Ok(bytes)
+    }
+}

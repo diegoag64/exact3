@@ -187,6 +187,8 @@ pub(crate) struct Gpu {
     /// Bounded by the named pass targets declared in the renderer's pass schedule.
     named: Vec<((u32, &'static str), Named)>,
     pub(crate) samples: SampleCount,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) target_format: Format,
     pub(crate) transient: bool,
     pub(crate) has_lit_post: bool,
     /// Multisample attachments keyed by `(size, format)`.
@@ -239,6 +241,8 @@ impl Gpu {
             depths: KeyMap::new(),
             named: Vec::new(),
             samples: SampleCount::One,
+            #[cfg(not(target_arch = "wasm32"))]
+            target_format: TARGET_FORMAT,
             transient,
             has_lit_post: false,
             msaa: Vec::new(),
@@ -253,6 +257,16 @@ impl Gpu {
 
     pub(crate) fn is_prepared(&self) -> bool {
         !self.made.is_empty()
+    }
+
+    /// The colour format of non-linear targets and pipelines: a native host's
+    /// statement, and on the web the one format a page's canvas takes.
+    #[inline(always)]
+    pub(crate) fn target_format(&self) -> Format {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.target_format;
+        #[cfg(target_arch = "wasm32")]
+        TARGET_FORMAT
     }
 
     pub(crate) fn fault(&self, fault: RenderFault) -> bool {
@@ -834,7 +848,7 @@ impl Gpu {
             Role::Color => vec![ColorTarget {
                 format: match pipeline.linear {
                     true => LINEAR_FORMAT,
-                    false => TARGET_FORMAT,
+                    false => self.target_format(),
                 },
                 blend,
                 write_mask: 15,

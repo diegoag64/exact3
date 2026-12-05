@@ -440,7 +440,15 @@ grow = [
     [1, "Map typed skips to the surface of their submission run for the whole generation"],
     [32, "Generate git-ignored plant-life barrel.glb into a temp dir when absent in asset-bake facts test"],
     [117, "Pin native Vulkan and Metal manifests through Wharf and system admission, and test unpinned and extended manifest refusals."],
+    [500, "Mount Drift and Grey Box on a host-owned surface: the session's native surface parts, the renderer's stated target format, the queue's pausing reading, timestamp-ordered partial ledger admission, and the outbox's in-place drain (LLP 1187.000)."],
 ]
+
+[[piece]]
+path = "game/hosted"
+check = "cargo test --manifest-path game/Cargo.toml -p exact-game-hosted --features dev-observer"
+seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-hosted --features dev-observer seeded_"
+interface = "game/host/src/lib.rs"
+ceiling = 1500
 
 [[piece]]
 path = "game/physics"

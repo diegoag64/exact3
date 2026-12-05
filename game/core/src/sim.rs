@@ -1120,6 +1120,16 @@ impl Sim {
         Ok(out)
     }
 
+    /// Drops what left the confirmed ticks, in place, for a host that reads
+    /// none: the emission digest and what is not yet confirmed are kept. A fork
+    /// hands nothing over, so it drops nothing.
+    pub fn discard_confirmed(&mut self) {
+        self.whole();
+        if self.fork.is_none() {
+            self.world.outbox.get_mut().discard(self.confirmed);
+        }
+    }
+
     /// The running digest of every message and cue emitted, in order.
     pub fn emitted_digest(&self) -> u64 {
         self.whole();

@@ -46,10 +46,13 @@ fn split_motion_adds_to_the_keys_for_one_tick() {
 }
 
 use exact_game_core::{Tick, Transform, ViewId};
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 use exact_game_native::{Event, World};
 
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 const CASES: &str = include_str!("../../../session/tests/fixtures/pointer-travel.txt");
 
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 fn host_grid(round_callbacks: bool) -> Result<(), String> {
     for row in CASES.lines().filter(|r| !r.starts_with('#')) {
         let mut pairs = row.split('|').map(|pair| {
@@ -87,10 +90,12 @@ fn host_grid(round_callbacks: bool) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 #[test]
 fn window_callbacks_sum_before_the_tick_grid() {
     host_grid(false).unwrap();
 }
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 #[test]
 #[cfg(debug_assertions)]
 fn rounding_each_callback_loses_subgrid_motion() {
@@ -132,6 +137,7 @@ fn granting_the_replaced_world_turns_the_camera() {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 #[test]
 fn the_window_rejects_a_grant_and_motion_queued_before_load() {
     use exact_game_native::Capture;
@@ -278,6 +284,7 @@ fn a_recording_that_keeps_turning_the_next_tick_is_refused() {
     assert!(!corrected_turn(false));
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 fn pause_drops_capture(game_pause: bool) {
     let mut world = World::new(
         session(Args::default()),
@@ -327,11 +334,13 @@ fn pause_drops_capture(game_pause: bool) {
     assert_ne!(rotation(&world), neutral);
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 #[test]
 fn argument_pause_ends_capture() {
     pause_drops_capture(true);
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 #[test]
 fn host_suspension_ends_capture() {
     pause_drops_capture(false);

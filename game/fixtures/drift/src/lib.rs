@@ -425,23 +425,25 @@ impl Game for Pinned {
 /// is drawn.
 pub fn drawn(args: Args) -> Sim {
     let mut sim = start(args);
-    sim.edit(|w| {
-        let mut bodies = Vec::new();
-        w.query::<&Body>()
-            .for_each_entity(|entity, body| bodies.push((entity, body.position)));
-        for (entity, position) in bodies {
-            w.insert(entity, Transform(at(position)));
-        }
-        let (places, behind) = PROPS;
-        for [x, y] in places {
-            let translation = Vec3::new(x, y, behind);
-            w.spawn(Transform(Pose {
-                translation,
-                ..Pose::IDENTITY
-            }));
-        }
-    });
+    sim.edit(place_picture);
     sim
+}
+
+fn place_picture(w: &mut World) {
+    let mut bodies = Vec::new();
+    w.query::<&Body>()
+        .for_each_entity(|entity, body| bodies.push((entity, body.position)));
+    for (entity, position) in bodies {
+        w.insert(entity, Transform(at(position)));
+    }
+    let (places, behind) = PROPS;
+    for [x, y] in places {
+        let translation = Vec3::new(x, y, behind);
+        w.spawn(Transform(Pose {
+            translation,
+            ..Pose::IDENTITY
+        }));
+    }
 }
 
 /// The world's hash after `ticks` ticks of the pinned run, stepped by the tick a
@@ -550,3 +552,10 @@ fn tick<const SEEDS: bool>(w: &mut World, input: &Input, args: &Args) {
         w.cue(CROSSED, Some(entity), w.require::<Body>(entity).position);
     }
 }
+
+pub mod interactive;
+
+#[cfg(not(target_arch = "wasm32"))]
+mod hosted;
+#[cfg(not(target_arch = "wasm32"))]
+pub use hosted::{hosted, hosted_with_bundle, make_hosted, make_hosted_with_bundle};

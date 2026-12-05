@@ -312,6 +312,7 @@ fn the_page_delivers_the_window_callback_table_to_the_tick() {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 #[test]
 fn split_wheel_pixels_reach_both_hosts_across_ticks_load_and_rewind() {
     use exact_game_core::{InputKind, Player};

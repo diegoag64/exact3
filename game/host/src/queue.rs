@@ -206,7 +206,21 @@ impl<E> InputQueue<E> {
         began: HostTime,
         hz: NonZeroU32,
         k: u8,
+        tick: impl FnMut(u8, &[(HostTime, Message<E>)]) -> Result<(), Refusal>,
+    ) -> Result<Counts, Failed> {
+        self.run_until(began, hz, k, tick, || false)
+    }
+
+    /// Run as [`run`](Self::run), ending the reading after the first tick at which
+    /// `stop` holds (a pause that began): the inputs of the ticks it does not run
+    /// keep waiting in order and are not counted, as a reading that runs no tick.
+    pub fn run_until(
+        &mut self,
+        began: HostTime,
+        hz: NonZeroU32,
+        k: u8,
         mut tick: impl FnMut(u8, &[(HostTime, Message<E>)]) -> Result<(), Refusal>,
+        mut stop: impl FnMut() -> bool,
     ) -> Result<Counts, Failed> {
         self.live()?;
         let mut inputs = Counts::default();
@@ -239,10 +253,16 @@ impl<E> InputQueue<E> {
             }
             inputs = next;
             start = end;
+            if stop() {
+                break;
+            }
         }
-        self.waiting.clear();
+        for (_, message) in self.waiting.drain(..end) {
+            if let Message::Post(text) = message {
+                self.bytes -= text.len();
+            }
+        }
         self.carried = 0;
-        self.bytes = 0;
         Ok(inputs)
     }
 }

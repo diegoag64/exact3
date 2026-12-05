@@ -27,6 +27,7 @@ fn played_hash<G: Game<Args = Args>>() -> u64 {
 #[test]
 fn the_drawn_garden_plays_to_the_simulations_pinned_hash() {
     assert_eq!(played_hash::<Drawn>(), PINNED);
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     assert_eq!(played_hash::<window::Windowed>(), PINNED, "the window's");
 }
 
@@ -310,12 +311,15 @@ fn captions<G: Game<Args = Args>>() -> usize {
 #[test]
 fn the_page_draws_no_caption_and_the_window_draws_its_two() {
     assert_eq!(captions::<Drawn>(), 0, "the page's view draws captions");
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     assert_eq!(captions::<window::Windowed>(), 2, "the window's captions");
 }
 
 /// A page whose view draws the window's captions.
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 struct CaptionedPage;
 
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 impl Game for CaptionedPage {
     type Args = Args;
     fn registration() -> Registration {
@@ -336,6 +340,7 @@ impl Game for CaptionedPage {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 #[test]
 fn seeded_captions_in_the_pages_view_are_refused() {
     assert_ne!(captions::<CaptionedPage>(), 0);

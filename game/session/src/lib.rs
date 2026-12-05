@@ -30,7 +30,7 @@ pub use refusal::Refusal;
 use exact_game_core::data::refusal::Fragment;
 use exact_game_core::{data, Game, Identity, InputEvent, InputKind, PointerPhase, Settings, Sim};
 use exact_game_core::{Size, Tick, View, ViewId};
-use exact_game_render_core::{LookReport, HANDLE_BASE, TARGET_FORMAT};
+use exact_game_render_core::{LookReport, HANDLE_BASE};
 use exact_gpu_device::{Capabilities, Command, Frame, Handle, Kind, PresentTarget, SampleCount};
 use exact_gpu_device::{SurfaceId, TextureDesc, TextureUsage};
 #[cfg(not(target_arch = "wasm32"))]
@@ -82,6 +82,9 @@ pub struct Origin {
     pub seed: u64,
     new: fn(&[u8], u64, Identity) -> Result<Sim, Refusal>,
     load: fn(&[u8]) -> Result<Sim, Refusal>,
+    /// The save in the form `load` reads, which a native host stores whole.
+    #[cfg(not(target_arch = "wasm32"))]
+    whole: fn(&Session, Vec<u8>) -> Vec<u8>,
     accepts: Option<fn(&Sim, Identity, Identity) -> bool>,
     producers: fn(&mut Renderer),
     #[cfg(not(target_arch = "wasm32"))]
@@ -113,6 +116,8 @@ impl Origin {
             load: |bytes| {
                 Sim::load::<G>(bytes).map_err(|e| refusal::load_failed(refusal::load_error(e)))
             },
+            #[cfg(not(target_arch = "wasm32"))]
+            whole: |_, save| save,
             producers,
             #[cfg(not(target_arch = "wasm32"))]
             typed: None,
@@ -152,52 +157,11 @@ impl Origin {
             let (source, _, _) = supplied(&bytes[save..at])?;
             Sim::load_with::<G>(&bytes[..save], &source).map_err(refused)
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            origin.whole = |session, save| session.with_content(&save);
+        }
         origin
-    }
-
-    /// This origin drawn natively by `producers`, before any the session adds
-    /// when it is given a catalogue ([`Session::shelve`]).
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn drawn_by(self, producers: NativeProducers) -> Origin {
-        let native_producers = Some(producers);
-        Origin {
-            native_producers,
-            ..self
-        }
-    }
-
-    /// Native game `G`, retaining its arguments for the first construction while
-    /// keeping their encoding for a seeded restart and its save schema.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn native<G: Game>(
-        identity: Identity,
-        args: G::Args,
-        seed: u64,
-        producers: NativeProducers,
-    ) -> Origin {
-        Origin {
-            identity,
-            args: data::encode(&args),
-            seed,
-            new: |args, seed, identity| {
-                let args = data::decode::<G::Args>(args)
-                    .map_err(|e| refusal::bad_args(refusal::decode_error(e)))?;
-                Sim::new::<G>(args, seed, identity).map_err(refusal::sim_error)
-            },
-            accepts: None,
-            load: |bytes| {
-                Sim::load::<G>(bytes).map_err(|e| refusal::load_failed(refusal::load_error(e)))
-            },
-            producers: |_| {},
-            typed: Some(Box::new(args)),
-            typed_new: Some(|args, seed, identity| {
-                let args = *args
-                    .downcast::<G::Args>()
-                    .expect("the native origin keeps its game's arguments");
-                Sim::new::<G>(args, seed, identity).map_err(refusal::sim_error)
-            }),
-            native_producers: Some(producers),
-        }
     }
 }
 
@@ -221,6 +185,8 @@ fn supplied(bytes: &[u8]) -> Result<Supplied<'_>, Refusal> {
 pub struct Seat {
     pub size: Size,
     pub scale: f32,
+    #[cfg(not(target_arch = "wasm32"))]
+    safe_area: exact_game_core::Insets,
     target: Handle<()>,
 }
 
@@ -246,6 +212,8 @@ pub struct Session {
     seats: Vec<Seat>,
     pending: Vec<Command>,
     targets: u32,
+    #[cfg(not(target_arch = "wasm32"))]
+    target_format: exact_gpu_device::Format,
     generation: u32,
     lifetime: u64,
     origin: Option<Origin>,
@@ -321,6 +289,7 @@ macro_rules! call {
 
 mod arrive;
 mod devices;
+mod hosted;
 #[cfg(not(target_arch = "wasm32"))]
 mod keys;
 #[cfg(not(target_arch = "wasm32"))]
@@ -357,6 +326,8 @@ impl Session {
             seats: vec![],
             pending: vec![],
             targets: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            target_format: exact_game_render_core::TARGET_FORMAT,
             generation,
             lifetime,
             origin: None,
@@ -454,6 +425,8 @@ impl Session {
             let dropped = s.seeded(Seed::IdentityDropped);
             let identity = [origin.identity, Identity::default()][usize::from(dropped)];
             let mut renderer = renderer(s.generation, s.lifetime);
+            #[cfg(not(target_arch = "wasm32"))]
+            renderer.set_target_format(s.target_format);
             #[cfg(not(target_arch = "wasm32"))]
             if s.record_selections {
                 let new = renderer.record_selections();
@@ -566,7 +539,7 @@ impl Session {
             | TextureUsage::TEXTURE_BINDING;
         let desc = TextureDesc {
             size: exact_gpu_device::Size { width, height },
-            format: TARGET_FORMAT,
+            format: self.target_format(),
             samples: SampleCount::One,
             usage,
             layers: 0,
@@ -593,19 +566,6 @@ impl Session {
         self.pending.extend(frame.commands);
         let old = self.seats[at].target;
         self.pending.push(Command::Destroy(Kind::Texture, old));
-    }
-
-    /// Installs the game's shader keys in its renderer, for a device that compiles
-    /// no source (`Device::compiles_source`): each module is then made by key.
-    /// Refuses, naming each, a registration the table lacks (LLP 1187 D3).
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn install_shader_keys(
-        &mut self,
-        keys: exact_game_render_core::ShaderKeys,
-    ) -> Result<(), String> {
-        let prepared = self.prepare_shader_keys(keys)?;
-        self.commit_shader_keys(prepared);
-        Ok(())
     }
 
     /// Replaces presentation's rows, presenting without input or a tick.
@@ -662,19 +622,24 @@ impl Session {
         Ok(self.target_of(self.at(id)?))
     }
 
-    /// Attaches a view of `[width, height]` points at `scale` pixels a point, and
-    /// makes its target before the next frame: the target's pixels.
+    /// Attaches a view, with its safe-area insets in points when a host gives
+    /// them, and makes its target before the next frame: the target's pixels.
     #[inline]
-    pub fn attach(
+    pub(crate) fn attach_inner(
         &mut self,
         id: ViewId,
         points: [f32; 2],
         scale: f32,
+        safe_area: Option<exact_game_core::Insets>,
     ) -> Result<[u32; 2], Refusal> {
         call!(self, |s| {
             s.ready()?;
             let size = s.size(points, scale)?;
             let view = View::new(id, size, scale);
+            let view = match safe_area {
+                Some(insets) => view.with_safe_area(insets),
+                None => view,
+            };
             // A view is lit when its game asked, on the renderer it gave producers.
             let lit = s.renderer.as_ref().is_some_and(|r| r.lit(id));
             let view = if lit { view.lit() } else { view };
@@ -688,6 +653,8 @@ impl Session {
             s.seats.push(Seat {
                 size,
                 scale,
+                #[cfg(not(target_arch = "wasm32"))]
+                safe_area: safe_area.unwrap_or_default(),
                 target,
             });
             s.make_target(s.seats.len() - 1, index);
@@ -696,15 +663,16 @@ impl Session {
         })
     }
 
-    /// Follows a new size or scale: the old target is retired in submission order,
-    /// and a new one made before the next frame draws to it; the target's pixels.
-    /// The size and scale a view has already are no work.
+    /// Follows a new size, scale, or, when a host gives them, safe-area insets.
+    /// An inset-only change updates the view and re-runs `Game::view` without
+    /// remaking the target.
     #[inline]
-    pub fn resize(
+    pub(crate) fn resize_inner(
         &mut self,
         id: ViewId,
         points: [f32; 2],
         scale: f32,
+        safe_area: Option<exact_game_core::Insets>,
     ) -> Result<[u32; 2], Refusal> {
         call!(self, |s| {
             s.ready()?;
@@ -712,12 +680,16 @@ impl Session {
             let was = (s.seats[at].size, s.seats[at].scale);
             let scale = [scale, was.1][usize::from(s.seeded(Seed::ResizeIgnoresScale))];
             if was == (size, scale) && !s.seeded(Seed::ResizeRemakes) {
+                if s.inset(at, safe_area) {
+                    s.sync(0);
+                }
                 return Ok(s.sides(&s.views[at], size, scale));
             }
             // The view is sized to see its target; a refusal sizes it back.
             s.views[at].resize(size, scale);
             let index = within(s.sides(&s.views[at], size, scale)).and_then(|_| s.fresh());
             let index = index.inspect_err(|_| s.views[at].resize(was.0, was.1))?;
+            s.inset(at, safe_area);
             s.retire(at);
             (s.seats[at].size, s.seats[at].scale) = (size, scale);
             s.make_target(at, index);
@@ -1286,11 +1258,14 @@ impl Session {
         })
     }
 
-    /// After a lost device: every resource is made again in `generation`, and a
-    /// session given a catalogue arrives again until the device holds every row
-    /// of `start`. Refuses a generation no later than the one it holds.
+    /// After a lost device: rebuilds resources in `generation`. `retarget` runs
+    /// on the new renderer before each view's target is made again.
     #[inline]
-    pub fn rebuild(&mut self, generation: u32) -> Result<(), Refusal> {
+    pub(crate) fn rebuild_inner(
+        &mut self,
+        generation: u32,
+        retarget: impl FnOnce(&mut Session),
+    ) -> Result<(), Refusal> {
         call!(self, |s| {
             s.ready()?;
             if generation <= s.generation {
@@ -1301,6 +1276,7 @@ impl Session {
                 .as_mut()
                 .expect("checked ready")
                 .rebuild(generation);
+            retarget(s);
             // Each view's target is made again at its index, in the new generation.
             for at in 0..s.seats.len() {
                 s.make_target(at, s.seats[at].target.index);

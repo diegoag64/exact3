@@ -367,6 +367,25 @@ impl Renderer {
         self.gpu.samples = samples;
     }
 
+    /// Configures the swapchain/target colour format for non-linear colour targets
+    /// and pipelines. Must be called before the first frame of a generation is drawn.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_target_format(&mut self, format: exact_gpu_device::Format) {
+        if self.gpu.target_format == format {
+            return;
+        }
+        assert!(
+            !self.gpu.is_prepared(),
+            "set target format before drawing the first frame"
+        );
+        self.gpu.target_format = format;
+    }
+
+    /// Whether device resources have been prepared in the current generation.
+    pub fn is_prepared(&self) -> bool {
+        self.gpu.is_prepared()
+    }
+
     /// The device capabilities the renderer was made for.
     pub fn capabilities(&self) -> Capabilities {
         self.capabilities
@@ -1180,10 +1199,13 @@ impl Renderer {
             self.gpu.transient,
             self.gpu.has_lit_post,
         );
+        #[cfg(not(target_arch = "wasm32"))]
+        let target_format = self.gpu.target_format;
         self.gpu = Gpu::new(generation, transient);
         (self.gpu.samples, self.gpu.has_lit_post) = (samples, has_lit_post);
         #[cfg(not(target_arch = "wasm32"))]
         {
+            self.gpu.target_format = target_format;
             let pixel = self.keys.as_ref().and_then(|k| k.0.get(&pixel_clear()));
             self.gpu.pixel_key = pixel.map(|row| row.key);
         }

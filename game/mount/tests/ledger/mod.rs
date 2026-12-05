@@ -111,3 +111,33 @@ fn generated_pictures_answer_once_in_every_order() {
         sequence(seed);
     }
 }
+
+#[test]
+fn partial_admission_drains_oldest_stamps_first() {
+    let mut ledger = Ledger::default();
+    ledger.accept(HostTime(300));
+    ledger.accept(HostTime(100));
+    ledger.accept(HostTime(200));
+    ledger.admitted(1);
+    let update = FrameTiming {
+        kind: TargetKind::Display,
+        clock: FrameClock {
+            began: HostTime(300),
+            target: HostTime(316),
+            period: 16,
+        },
+    };
+    ledger.picture(SubmissionId(1), update, Some(0), SurfaceId(1));
+    ledger.commit(SubmissionId(1), |_| u64::MAX);
+    let mut seen = Vec::new();
+    ledger.answer(SubmissionId(1), Presentation::Presented { at: 400 }, |r| {
+        if let Reading::Input { stamp, shown } = r {
+            seen.push((stamp, shown));
+        }
+    });
+    assert_eq!(seen, vec![(HostTime(100), HostTime(400))]);
+    assert_eq!(
+        ledger.accepted.iter().copied().collect::<Vec<_>>(),
+        vec![HostTime(200), HostTime(300)]
+    );
+}

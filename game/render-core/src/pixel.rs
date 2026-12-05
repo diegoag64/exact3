@@ -1,7 +1,7 @@
 //! Optional per-view pixel-art runtime, linked only when a producer registers it.
 
 use crate::frame::ScheduledPass;
-use crate::gpu::{whole, Gpu, Writer, TARGET_FORMAT};
+use crate::gpu::{whole, Gpu, Writer};
 use crate::producer::{PixelView, Role};
 use crate::view::ViewMath;
 use exact_game_core::{Camera, ViewId};
@@ -102,12 +102,25 @@ pub(crate) trait PixelHook: 'static {
 }
 
 struct PixelClear {
+    #[cfg(not(target_arch = "wasm32"))]
+    target_format: Format,
     pipelines: Vec<(Format, exact_gpu_device::Handle<RenderPipeline>)>,
     layout: exact_gpu_device::Handle<BindGroupLayout>,
     uniforms: Vec<(
         exact_gpu_device::Handle<Buffer>,
         exact_gpu_device::Handle<BindGroup>,
     )>,
+}
+
+impl PixelClear {
+    /// The format its pipelines were made for, fixed on the web.
+    #[inline(always)]
+    fn target_format(&self) -> Format {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.target_format;
+        #[cfg(target_arch = "wasm32")]
+        crate::TARGET_FORMAT
+    }
 }
 
 fn pixel_scene(pass: &ScheduledPass) -> bool {
@@ -117,11 +130,11 @@ fn pixel_scene(pass: &ScheduledPass) -> bool {
             && matches!(pass.target, crate::frame::PassTarget::View))
 }
 
-fn clear_format(pass: &ScheduledPass) -> Format {
+fn clear_format(pass: &ScheduledPass, target_format: Format) -> Format {
     if matches!(pass.target, crate::PassTarget::Linear(..)) {
         crate::gpu::LINEAR_FORMAT
     } else {
-        TARGET_FORMAT
+        target_format
     }
 }
 
@@ -224,6 +237,8 @@ impl PixelRuntime {
             },
         ));
         let clear = self.clear.get_or_insert_with(|| PixelClear {
+            #[cfg(not(target_arch = "wasm32"))]
+            target_format: gpu.target_format,
             pipelines: Vec::new(),
             layout,
             uniforms: Vec::new(),
@@ -236,7 +251,7 @@ impl PixelRuntime {
             .iter()
             .filter(|p| pixel_scene(p) && p.clear_color.is_some())
         {
-            let format = clear_format(pass);
+            let format = clear_format(pass, gpu.target_format());
             if self
                 .clear
                 .as_ref()
@@ -441,7 +456,7 @@ impl PixelHook for PixelRuntime {
             let pipeline = clear
                 .pipelines
                 .iter()
-                .find(|p| p.0 == clear_format(pass))
+                .find(|p| p.0 == clear_format(pass, clear.target_format()))
                 .expect("pixel clear target prepared")
                 .1;
             w.push(Command::SetPipeline(pipeline));

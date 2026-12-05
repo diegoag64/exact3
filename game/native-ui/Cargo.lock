@@ -803,9 +803,12 @@ version = "0.1.0"
 dependencies = [
  "exact-game-2d",
  "exact-game-core",
+ "exact-game-hosted",
  "exact-game-input",
  "exact-game-mesh",
  "exact-game-render-core",
+ "exact-game-session",
+ "serde_json",
 ]
 
 [[package]]
@@ -819,6 +822,24 @@ dependencies = [
  "exact-game-asset",
  "exact-game-core",
  "exact-game-math",
+]
+
+[[package]]
+name = "exact-game-host"
+version = "0.1.0"
+dependencies = [
+ "exact-gpu-device",
+]
+
+[[package]]
+name = "exact-game-hosted"
+version = "0.1.0"
+dependencies = [
+ "exact-game-host",
+ "exact-game-render-core",
+ "exact-game-session",
+ "exact-gpu-device",
+ "serde_json",
 ]
 
 [[package]]

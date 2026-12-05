@@ -33,15 +33,7 @@ impl Live {
 }
 
 fn texture_bytes(d: &TextureDesc, levels: u32) -> u64 {
-    let texel = match d.format {
-        Format::Rgba16Float => 8,
-        Format::R8Unorm => 1,
-        Format::Rgba8Unorm
-        | Format::Rgba8UnormSrgb
-        | Format::Bgra8Unorm
-        | Format::Bgra8UnormSrgb
-        | Format::Depth32Float => 4,
-    };
+    let texel = u64::from(d.format.bytes_per_pixel());
     (0..levels)
         .map(|n| {
             let side = |s: u32| u64::from((s >> n).max(1));

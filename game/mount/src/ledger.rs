@@ -120,6 +120,9 @@ impl Ledger {
         self.drawn.clear();
     }
     pub fn admitted(&mut self, n: usize) {
+        if n > 0 && n < self.accepted.len() {
+            self.accepted.make_contiguous().sort();
+        }
         self.waiting.extend(self.accepted.drain(..n));
     }
     pub fn expiry(&self) -> Option<u64> {

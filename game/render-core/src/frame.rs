@@ -685,7 +685,7 @@ impl Renderer {
                 PassTarget::Color(name, size) | PassTarget::Linear(name, size) => {
                     let format = match pass.target {
                         PassTarget::Linear(..) => crate::LINEAR_FORMAT,
-                        _ => crate::TARGET_FORMAT,
+                        _ => self.gpu.target_format(),
                     };
                     let (colour, depth) =
                         self.gpu
@@ -698,7 +698,7 @@ impl Renderer {
                     let format = if matches!(pass.depth_from, Some(PassTarget::Linear(..))) {
                         crate::LINEAR_FORMAT
                     } else {
-                        crate::TARGET_FORMAT
+                        self.gpu.target_format()
                     };
                     self.gpu
                         .named::<MULTI>(&mut w, id.0, name, size, format, false)
@@ -795,7 +795,7 @@ impl Renderer {
             let (colors, depth) = if pass_msaa {
                 let color_format = match pass.target {
                     PassTarget::Linear(..) => crate::LINEAR_FORMAT,
-                    _ => crate::TARGET_FORMAT,
+                    _ => self.gpu.target_format(),
                 };
                 let msaa_color = self.gpu.msaa_attachment(&mut w, size, color_format);
                 let msaa_depth = self.gpu.msaa_attachment(&mut w, size, Format::Depth32Float);

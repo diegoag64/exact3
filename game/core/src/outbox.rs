@@ -143,6 +143,21 @@ impl Outbox {
     /// Takes what was emitted in ticks before `confirmed`: messages in order, then
     /// cues in order.
     pub fn take(&mut self, confirmed: u64) -> (Vec<Message>, Vec<Cue>) {
+        let (messages, cues) = self.confirmed(confirmed);
+        (
+            self.messages.drain(..messages).collect(),
+            self.cues.drain(..cues).collect(),
+        )
+    }
+
+    /// Drops in place what `take` would hand over, for a host that reads none.
+    pub fn discard(&mut self, confirmed: u64) {
+        let (messages, cues) = self.confirmed(confirmed);
+        self.messages.drain(..messages);
+        self.cues.drain(..cues);
+    }
+
+    fn confirmed(&mut self, confirmed: u64) -> (usize, usize) {
         let messages = self
             .messages
             .iter()
@@ -156,10 +171,7 @@ impl Outbox {
         if cues > 0 {
             self.counts.tick = None;
         }
-        (
-            self.messages.drain(..messages).collect(),
-            self.cues.drain(..cues).collect(),
-        )
+        (messages, cues)
     }
 }
 

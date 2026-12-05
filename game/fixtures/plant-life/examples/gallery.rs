@@ -5,7 +5,7 @@
 //! --release --held --ticks 2 --screenshot gallery.png`.
 #![forbid(unsafe_code)]
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod gallery {
     use exact_game_core::*;
     use exact_game_plant_life::balance::{CHILLED, FROZEN, GOLD, KINDS, RAINBOW, SHOCKED, WET};
@@ -87,10 +87,10 @@ mod gallery {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 fn main() -> std::process::ExitCode {
     gallery::main()
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 fn main() {}
