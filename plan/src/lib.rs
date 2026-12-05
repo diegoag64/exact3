@@ -38,6 +38,7 @@ pub mod asm;
 pub mod builder;
 pub mod bytes;
 mod entry;
+pub mod i18n;
 pub mod pool;
 mod unsettled;
 pub use entry::entry_identifier;

@@ -2,7 +2,12 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 
+pub mod cohort;
 pub mod release_matrix;
+pub use cohort::{
+    plan_exact_update, plan_per_cohort_ota, CodemodEdit, CohortBuildPlan, CohortReceipt,
+    CohortRefusal, ManualStep, UpdatePlan,
+};
 pub use release_matrix::{
     generate_privacy_manifest, plan_host_target, DistributionProfile, HostBuildMode,
     HostEnvironment, OsSupportPolicy, ReleasePlatform, StabilityRow, StabilityStatus,
