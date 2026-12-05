@@ -69,21 +69,29 @@ export function move(T, nav, op, raw, destination) {
     return out;
   }
   const d = destination ?? T.match(raw);
-  const chain = op === 'open' ? T.chain(d) : null;
+  if (op === 'reset') {
+    out.tabs = [];
+    out.tab = '';
+  }
+  const chain = op === 'open' || op === 'reset' ? T.chain(d) : null;
   if (!out.tabs.length) {
     for (const r of T.roots) out.tabs.push({ name: r.name, stack: [mint(r.name, r === d.route ? d.url : r.pattern, r.name)] });
   }
-  if (op === 'open') out.tab = chain[0].route;
+  if (op === 'open' || op === 'reset') out.tab = chain[0].route;
   if (op === 'go' && !stackOf(out).some((v) => v.url === d.url)) {
     const other = out.tabs.find((t) => t.name !== out.tab && t.stack.at(-1)?.url === d.url);
     if (other) { out.tab = other.name; return out; }
   }
   const tab = selected(out);
-  if (op === 'open') {
+  if (op === 'open' || op === 'reset') {
     tab.stack = chain.map((c, i) => (tab.stack[i]?.url === c.url ? tab.stack[i] : mint(c.route, c.url)));
   } else if (op === 'replace') {
     if (tab.stack.length === 1 && tab.stack[0].route !== d.route.name) throw refusal('replace cannot change the root route');
-    tab.stack[tab.stack.length - 1] = { ...tab.stack.at(-1), route: d.route.name, url: d.url };
+    const old = tab.stack.at(-1);
+    const oldPath = old.url.split('?', 1)[0];
+    const newPath = d.url.split('?', 1)[0];
+    const sameEntity = old.route === d.route.name && oldPath === newPath;
+    tab.stack[tab.stack.length - 1] = { ...old, id: sameEntity ? old.id : out.next++, route: d.route.name, url: d.url };
   } else {
     const found = op === 'go' ? tab.stack.findLastIndex((v) => v.url === d.url) : -1;
     if (found >= 0) tab.stack.length = found + 1;

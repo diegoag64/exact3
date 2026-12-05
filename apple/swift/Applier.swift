@@ -46,6 +46,10 @@ final class SessionView: UIView {
   #if NAVIGATION
     var navigation: [UInt32: UINavigationController] = [:],
       controllers: [UInt64: UIViewController] = [:]
+    var modalNavigation: [UInt32: UINavigationController] = [:]
+    var modalGroupOutlet: [UInt32: UInt32] = [:]
+    var modalOrder: [UInt32] = []
+    var committedWebpageURL: String?
     var installing = false
     #if BACK_GUARDS
       var departingLayers: Set<CALayer> = [], pendingGuardedPops: [UInt32: UIViewController] = [:]

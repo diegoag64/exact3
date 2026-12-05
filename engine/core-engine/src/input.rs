@@ -312,6 +312,7 @@ where
                 routing::reproject::<DATA, ROUTES, SELECT>(
                     &self.plan,
                     session,
+                    self.viewport,
                     &mut self.url,
                     &mut self.entries,
                     &self.covered,

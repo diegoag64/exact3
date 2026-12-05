@@ -1,6 +1,6 @@
 import UIKit
 
-extension SessionView: UINavigationControllerDelegate {
+extension SessionView: UINavigationControllerDelegate, UIAdaptivePresentationControllerDelegate {
   /// The outlet whose top controller sets the viewport: the first in the scene's order
   /// that has a stack. An outlet's id says which node it is and never which outlet comes
   /// first.
@@ -15,7 +15,8 @@ extension SessionView: UINavigationControllerDelegate {
       let entries = snapshot?.entries ?? []
       let tabbed = entries.contains { $0.presented_stack != 0 }
       var groups: [UInt32: [ExactSceneEntry]] = [:]
-      for entry in entries where entry.outlet != 0 && (!tabbed || entry.presented_stack != 0) {
+      for entry in entries
+      where entry.modal_group == 0 && entry.outlet != 0 && (!tabbed || entry.presented_stack != 0) {
         groups[entry.outlet, default: []].append(entry)
       }
       #if DEVELOPMENT
@@ -31,10 +32,38 @@ extension SessionView: UINavigationControllerDelegate {
       var groups: [UInt32: [ExactSceneEntry]] = [:]
       for entry in snapshot?.entries ?? [] {
         if entry.node != 0 { outlet = entry.outlet }
-        groups[outlet, default: []].append(entry)
+        if entry.modal_group == 0 {
+          groups[outlet, default: []].append(entry)
+        }
       }
       return groups
     #endif
+  }
+  func modalEntryGroups() -> [(
+    group: UInt32, outlet: UInt32, presentation: ScenePresentation, entries: [ExactSceneEntry]
+  )] {
+    let entries = snapshot?.entries ?? []
+    #if NATIVE_HINTS
+      let tabbed = entries.contains { $0.presented_stack != 0 }
+    #endif
+    var grouped: [UInt32: [ExactSceneEntry]] = [:]
+    var order: [UInt32] = []
+    var outlet: UInt32 = 0
+    for entry in entries {
+      if entry.node != 0 { outlet = entry.outlet }
+      guard entry.modal_group != 0 else { continue }
+      #if NATIVE_HINTS
+        if tabbed && entry.presented_stack == 0 { continue }
+      #endif
+      if grouped[entry.modal_group] == nil { order.append(entry.modal_group) }
+      grouped[entry.modal_group, default: []].append(entry)
+    }
+    return order.compactMap { group in
+      guard let rows = grouped[group], let root = rows.first else { return nil }
+      let pres = ScenePresentation(rawValue: root.presentation) ?? .sheet
+      let resolvedOutlet = root.outlet != 0 ? root.outlet : outlet
+      return (group: group, outlet: resolvedOutlet, presentation: pres, entries: rows)
+    }
   }
   func entriesForPop(_ outlet: UInt32) -> [ExactSceneEntry] {
     #if DEVELOPMENT
@@ -183,9 +212,132 @@ extension SessionView: UINavigationControllerDelegate {
       nav.view.layoutIfNeeded()
     }
     layoutEntries()
+    presentModals(entries)
+    publishWebpageURL()
     for visit in Array(controllers.keys) where !entries.contains(where: { $0.visit == visit }) {
       controllers.removeValue(forKey: visit)
     }
+  }
+  private func hostViewController() -> UIViewController? {
+    var responder: UIResponder? = self
+    while responder != nil && !(responder is UIViewController) { responder = responder?.next }
+    return responder as? UIViewController
+  }
+  private func modalEntryController(_ entry: ExactSceneEntry) -> UIViewController {
+    #if NATIVE_HINTS
+      return entryController(entry)
+    #else
+      if let existing = controllers[entry.visit] {
+        existing.view.tag = Int(entry.node)
+        return existing
+      }
+      let modalController = UIViewController()
+      let content = SceneContent()
+      content.host = self
+      content.tag = Int(entry.node)
+      content.backgroundColor = .systemBackground
+      modalController.view = content
+      controllers[entry.visit] = modalController
+      return modalController
+    #endif
+  }
+  private func presentModals(_ entries: [ExactSceneEntry]) {
+    let desired = modalEntryGroups()
+    let desiredGroups = Set(desired.map(\.group))
+    for group in modalOrder.reversed() where !desiredGroups.contains(group) {
+      if let nav = modalNavigation.removeValue(forKey: group) {
+        if nav.presentingViewController != nil {
+          nav.dismiss(animated: false)
+        }
+      }
+      modalGroupOutlet.removeValue(forKey: group)
+    }
+    var nextOrder: [UInt32] = []
+    var presenter: UIViewController? = hostViewController()
+    for item in desired {
+      let stack = item.entries.map(modalEntryController)
+      #if BACK_GUARDS && RESIDENT
+        let nav =
+          modalNavigation[item.group]
+          ?? (usesBackGuards
+            ? GuardedNavigationController(outlet: item.outlet) : UINavigationController())
+      #elseif BACK_GUARDS
+        let nav = modalNavigation[item.group] ?? GuardedNavigationController(outlet: item.outlet)
+      #else
+        let nav = modalNavigation[item.group] ?? UINavigationController()
+      #endif
+      nav.delegate = self
+      if nav.viewControllers != stack {
+        nav.setViewControllers(stack, animated: false)
+      }
+      let guarded = item.entries.contains { $0.backGuarded }
+      nav.isModalInPresentation = guarded
+      switch item.presentation {
+      case .fullScreen:
+        nav.modalPresentationStyle = .fullScreen
+      default:
+        nav.modalPresentationStyle = .pageSheet
+        if let sheet = nav.sheetPresentationController {
+          sheet.detents = [.medium(), .large()]
+          sheet.prefersGrabberVisible = true
+        }
+      }
+      nav.presentationController?.delegate = self
+      if modalNavigation[item.group] == nil {
+        modalNavigation[item.group] = nav
+      }
+      modalGroupOutlet[item.group] = item.outlet
+      if nav.presentingViewController == nil, let host = presenter,
+        host.viewIfLoaded?.window != nil, host.presentedViewController == nil
+      {
+        host.present(nav, animated: false)
+      }
+      presenter = nav
+      nextOrder.append(item.group)
+    }
+    modalOrder = nextOrder
+  }
+  private func publishWebpageURL() {
+    guard let session = session else { return }
+    let canonical = stringBytes { exact_session_url(session, $0) }
+    guard !canonical.isEmpty, canonical != committedWebpageURL else { return }
+    committedWebpageURL = canonical
+    guard let url = URL(string: canonical),
+      let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https"
+    else { return }
+    let activity = NSUserActivity(activityType: NSUserActivityTypeBrowsingWeb)
+    activity.webpageURL = url
+    if let controller = hostViewController() {
+      controller.userActivity = activity
+    } else {
+      userActivity = activity
+    }
+  }
+  func presentationControllerShouldDismiss(_ presentationController: UIPresentationController)
+    -> Bool
+  {
+    guard
+      let group = modalNavigation.first(where: {
+        $0.value === presentationController.presentedViewController
+      })?.key
+    else { return true }
+    let rows = (snapshot?.entries ?? []).filter { $0.modal_group == group }
+    if rows.contains(where: { $0.backGuarded }) {
+      if let outlet = modalGroupOutlet[group] { postBack(outlet) }
+      return false
+    }
+    return true
+  }
+  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+    guard
+      let group = modalNavigation.first(where: {
+        $0.value === presentationController.presentedViewController
+      })?.key
+    else { return }
+    modalNavigation.removeValue(forKey: group)
+    modalOrder.removeAll { $0 == group }
+    let outlet = modalGroupOutlet.removeValue(forKey: group) ?? 0
+    if !installing { postBack(outlet) }
   }
   #if BACK_GUARDS
     func finishGuardedPops() {
@@ -287,7 +439,8 @@ extension SessionView: UINavigationControllerDelegate {
         #endif
         return old.visit != entry.visit || old.node != entry.node || old.outlet != entry.outlet
           || old.presentation != entry.presentation || old.route != entry.route
-          || old.stackOrder != entry.stackOrder || old.backGuarded == entry.backGuarded
+          || old.modal_group != entry.modal_group || old.stackOrder != entry.stackOrder
+          || old.backGuarded != entry.backGuarded
       }
     }
 
@@ -311,8 +464,14 @@ extension SessionView: UINavigationControllerDelegate {
         worked("back-guard-check", entry.node)
       #endif
       guard let controller = controllers[entry.visit],
-        let nav = navigation[entry.outlet] as? GuardedNavigationController
+        let nav =
+          (entry.modal_group != 0
+          ? modalNavigation[entry.modal_group] : navigation[entry.outlet])
+          as? GuardedNavigationController
       else { return }
+      if entry.modal_group != 0 {
+        nav.isModalInPresentation = entry.backGuarded
+      }
       let item = controller.navigationItem
       let guarded = entry.backGuarded && nav.viewControllers.first !== controller
       guard (item.backAction != nil) != guarded else { return }
@@ -581,6 +740,26 @@ extension SessionView: UINavigationControllerDelegate {
       guardedNavigation?.updatePopGuard()
       defer { guardedNavigation?.expectCompletion(nil) }
     #endif
+    if !installing,
+      let group = modalNavigation.first(where: { $0.value === navigationController })?.key,
+      let modalOutlet = modalGroupOutlet[group]
+    {
+      let modalEntries = (snapshot?.entries ?? []).filter { $0.modal_group == group }
+      guard let top = modalEntries.last, controllers[top.visit] !== viewController else { return }
+      guard modalEntries.dropLast().last.map({ controllers[$0.visit] === viewController }) == true
+      else {
+        refuse("pop destination differs from the previous scene entry; request a whole snapshot")
+        return
+      }
+      #if BACK_GUARDS
+        if let guardedNavigation {
+          if guardedNavigation.consumeCompletion(viewController) { postBack(modalOutlet) }
+          return
+        }
+      #endif
+      postBack(modalOutlet)
+      return
+    }
     guard !installing,
       let outlet = navigation.first(where: {
         $0.value === navigationController || seeded("ignores-pop-outlet")

@@ -572,13 +572,22 @@ impl RouterSession {
             _ => {}
         }
         let r = reads.router.clone();
+        let id_queries: Vec<&str> = plan
+            .route_params
+            .iter()
+            .filter(|rp| rp.is_query && rp.identity)
+            .map(|rp| plan.str(rp.name))
+            .collect();
         let (after, refusal) = match f {
             Stdlib::Open => exact_route::open(&self.metadata.table, r, arg()?),
             Stdlib::Push => exact_route::push(&self.metadata.table, r, arg()?),
-            Stdlib::Replace => exact_route::replace(&self.metadata.table, r, arg()?),
+            Stdlib::Replace => {
+                exact_route::replace_entity(&self.metadata.table, r, arg()?, &id_queries)
+            }
             Stdlib::Back => exact_route::back(&self.metadata.table, r),
             Stdlib::Select => exact_route::select(&self.metadata.table, r, arg()?),
             Stdlib::Go => exact_route::go(&self.metadata.table, r, arg()?),
+            Stdlib::Reset => exact_route::reset(&self.metadata.table, r, arg()?),
             _ => return None,
         };
         if let Some(reason) = refusal {

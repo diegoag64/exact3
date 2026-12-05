@@ -40,6 +40,7 @@ body_kinds! {
     Timer => "timer expressions": timers [gate, key],
     Sequence => "sequence expressions": sequences [gate, key, tracks, bpm, from, count_in, clock, clock_out],
     SurfaceArgument => "surface arguments": surface_args [expr],
+    RouteGuard => "route guards": route_guards [predicate],
     State => "state initializers": slots [init],
     Resource => "resources": resources [],
 }

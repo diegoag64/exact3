@@ -1137,6 +1137,67 @@ impl Lowerer<'_> {
             };
             look_rows.push((state, bindings));
         }
+        // Synthesize navigation IR props from declarative `routes` when not authored explicitly (LLP 1212 D2/D3).
+        let is_first_root = parent_tag.is_none() && arm.is_none() && order == 0;
+        let has_prop = |rows: &[BindingsRow], prop: exact_kernel::PropId| {
+            rows.iter()
+                .any(|b| b.kind == BindingKind::Prop && b.id == prop as u16)
+        };
+        if is_first_root {
+            if let Some(meta) = self.declared_routes.clone() {
+                if !has_prop(&bindings, exact_kernel::PropId::NavigationKey) {
+                    let key_expr = routes::top_id_expr(&meta.slot, *span);
+                    let key_code = self.expr_code(&key_expr, scope, locals)?;
+                    bindings.push(prop_row(
+                        exact_kernel::PropId::NavigationKey,
+                        key_code,
+                        IMPLIED,
+                    ));
+                }
+                if !has_prop(&bindings, exact_kernel::PropId::NavigationBack) {
+                    let back_code = self.b.constant(&Value::str(&meta.back));
+                    bindings.push(prop_row(
+                        exact_kernel::PropId::NavigationBack,
+                        back_code,
+                        IMPLIED,
+                    ));
+                }
+                if let Some(origins) = &mut origins {
+                    origins.resize(bindings.len(), Origin::Tag);
+                }
+            }
+        } else if let Some(entry_var) = self.route_entry_var.as_deref() {
+            let nav_exprs = self.declared_routes.as_ref().map(|meta| {
+                let arm_name = self.route_arm_name.as_deref();
+                (
+                    routes::entry_id_expr(entry_var, *span),
+                    meta.scroll_expr(entry_var, arm_name, *span),
+                )
+            });
+            if let Some((key_expr, scroll_expr)) = nav_exprs {
+                if !has_prop(&bindings, exact_kernel::PropId::NavigationKey) {
+                    let key_code = self.expr_code(&key_expr, scope, locals)?;
+                    bindings.push(prop_row(
+                        exact_kernel::PropId::NavigationKey,
+                        key_code,
+                        IMPLIED,
+                    ));
+                }
+                if let Some(scroll_expr) = scroll_expr {
+                    if !has_prop(&bindings, exact_kernel::PropId::NavigationScroll) {
+                        let scroll_code = self.expr_code(&scroll_expr, scope, locals)?;
+                        bindings.push(prop_row(
+                            exact_kernel::PropId::NavigationScroll,
+                            scroll_code,
+                            IMPLIED,
+                        ));
+                    }
+                }
+                if let Some(origins) = &mut origins {
+                    origins.resize(bindings.len(), Origin::Tag);
+                }
+            }
+        }
         let id = self.b.node(
             t.node_type as u8,
             parent,

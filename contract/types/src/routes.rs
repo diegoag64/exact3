@@ -92,6 +92,46 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError>
             routes.rows.get(e.route).map_or(routes.span, |r| r.span),
         );
     }
+    // Validate optional `shell=<Component>` header attribute (`LLP 1209` D2).
+    for field in &routes.fields {
+        if field.name == "shell" {
+            let Expr::Ident(comp_name, _) = &field.value else {
+                return err(
+                    "route-shell",
+                    "`shell=` on `routes` takes a component name (e.g. `shell=ShopShell`)",
+                    field.span,
+                );
+            };
+            if !file.components.iter().any(|c| c.name == *comp_name) {
+                return err(
+                    "syntax-unknown-component",
+                    file.unknown_component_message(comp_name),
+                    field.span,
+                );
+            }
+        }
+    }
+    let check_enum = |kind: &contract_syntax::RouteParamKindAst,
+                      span: Span|
+     -> Result<(), TypeError> {
+        if let contract_syntax::RouteParamKindAst::Enum(ename) = kind {
+            let Some(decl) = file.enums.iter().find(|e| e.name == *ename) else {
+                return err(
+                    "route-param-type",
+                    format!("route parameter enum `{ename}` is not declared"),
+                    span,
+                );
+            };
+            if decl.variants.is_empty() || decl.variants.iter().any(|v| !v.fields.is_empty()) {
+                return err(
+                    "route-param-type",
+                    format!("route parameter enum `{ename}` must be a non-empty closed unit enum"),
+                    span,
+                );
+            }
+        }
+        Ok(())
+    };
     for row in &routes.rows {
         if let Some(message) = escape_spelling(&row.pattern) {
             return err(
@@ -100,6 +140,122 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError>
                 row.span,
             );
         }
+        for pp in &row.path_params {
+            check_enum(&pp.kind, pp.span)?;
+            shapes
+                .route_param_kinds
+                .insert((row.name.clone(), pp.name.clone()), pp.kind.clone());
+        }
+        for qp in &row.query_params {
+            check_enum(&qp.kind, qp.span)?;
+        }
+        if let Some(guard) = &row.guard {
+            if !routes
+                .rows
+                .iter()
+                .any(|r| !r.notfound && r.name == guard.redirect_to)
+            {
+                return err(
+                    "route-guard-target",
+                    format!(
+                        "guard on route `{}` redirects to unknown route `{}`",
+                        row.name, guard.redirect_to
+                    ),
+                    guard.span,
+                );
+            }
+        }
+    }
+    // Validate static acyclic single-hop redirect rows (`LLP 1209` D1/D2).
+    fn segs_of(p: &str) -> Vec<&str> {
+        p.split('/').filter(|s| !s.is_empty()).collect()
+    }
+    fn intersects(a: &[&str], b: &[&str]) -> bool {
+        a.len() == b.len()
+            && a.iter()
+                .zip(b)
+                .all(|(x, y)| x == y || x.starts_with(':') || y.starts_with(':'))
+    }
+    let mut redirect_patterns: Vec<Vec<&str>> = Vec::with_capacity(routes.redirects.len());
+    for rd in &routes.redirects {
+        if !matches!(rd.status, 301 | 302 | 307 | 308) {
+            return err(
+                "route-redirect",
+                format!(
+                    "redirect status `{}` must be 301, 302, 307, or 308",
+                    rd.status
+                ),
+                rd.span,
+            );
+        }
+        if !rd.from_pattern.starts_with('/') {
+            return err(
+                "route-redirect",
+                format!("redirect pattern `{}` must start with `/`", rd.from_pattern),
+                rd.span,
+            );
+        }
+        for tp in &rd.typed_params {
+            check_enum(&tp.kind, tp.span)?;
+        }
+        let rsegs = segs_of(&rd.from_pattern);
+        if redirect_patterns
+            .iter()
+            .any(|prev| intersects(prev, &rsegs))
+        {
+            return err(
+                "route-redirect",
+                format!(
+                    "redirect pattern `{}` overlaps an earlier redirect",
+                    rd.from_pattern
+                ),
+                rd.span,
+            );
+        }
+        if routes
+            .rows
+            .iter()
+            .filter(|r| !r.notfound)
+            .any(|r| intersects(&segs_of(&r.pattern), &rsegs))
+        {
+            return err(
+                "route-redirect",
+                format!(
+                    "redirect pattern `{}` overlaps a declared route pattern (redirects must be disjoint and acyclic)",
+                    rd.from_pattern
+                ),
+                rd.span,
+            );
+        }
+        let Some(target) = routes
+            .rows
+            .iter()
+            .find(|r| !r.notfound && r.name == rd.to_route)
+        else {
+            return err(
+                "route-redirect",
+                format!("redirect targets unknown route `{}`", rd.to_route),
+                rd.span,
+            );
+        };
+        let src_captures: std::collections::BTreeSet<&str> =
+            rsegs.iter().filter_map(|s| s.strip_prefix(':')).collect();
+        for dst in segs_of(&target.pattern)
+            .iter()
+            .filter_map(|s| s.strip_prefix(':'))
+        {
+            if !src_captures.contains(dst) {
+                return err(
+                    "route-redirect",
+                    format!(
+                        "redirect `{}` -> `{}` is missing capture `:{dst}` required by target pattern `{}`",
+                        rd.from_pattern, rd.to_route, target.pattern
+                    ),
+                    rd.span,
+                );
+            }
+        }
+        redirect_patterns.push(rsegs);
     }
     // @ref LLP 1116.009 D2 — the `notfound` the compiler writes, beside the
     // table the author wrote and checked: the check above is of that table,
@@ -255,7 +411,7 @@ pub(super) fn location(
     }
     if !matches!(
         f,
-        Stdlib::Open | Stdlib::Push | Stdlib::Replace | Stdlib::Go
+        Stdlib::Open | Stdlib::Push | Stdlib::Replace | Stdlib::Go | Stdlib::Reset
     ) {
         return Ok(());
     }
@@ -432,19 +588,56 @@ pub fn expand_path(
         if i > 0 {
             parts.push(TemplatePart::Text("/".into()));
         }
-        if segment.starts_with(':') {
+        if let Some(param_name) = segment.strip_prefix(':') {
             let arg = values.next().expect("arity checked");
-            let value = match infer(arg, scope, shapes)? {
+            let arg_ty = infer(arg, scope, shapes)?;
+            if let Some(declared_kind) = shapes
+                .route_param_kinds
+                .get(&(route.name.clone(), param_name.to_owned()))
+            {
+                use contract_syntax::RouteParamKindAst;
+                let ok = match declared_kind {
+                    RouteParamKindAst::Text => {
+                        arg_ty.is_string() || matches!(arg_ty, Ty::Number | Ty::Id(..))
+                    }
+                    RouteParamKindAst::SafeUint | RouteParamKindAst::SafeInt => {
+                        matches!(
+                            arg_ty,
+                            Ty::Number | Ty::Id(_, contract_syntax::IdCarrier::Number)
+                        )
+                    }
+                    RouteParamKindAst::Bool => arg_ty == Ty::Bool,
+                    RouteParamKindAst::Enum(_) => {
+                        arg_ty.is_string() || matches!(&arg_ty, Ty::Enum(_))
+                    }
+                };
+                if !ok {
+                    return err(
+                        "type-argument",
+                        format!(
+                            "`path(\"{}\", ...)` parameter `:{param_name}` expects `{declared_kind:?}`, given `{arg_ty}`",
+                            route.name
+                        ),
+                        arg.span(),
+                    );
+                }
+            }
+            let value = match arg_ty {
                 ty if ty.is_string() => arg.clone(),
                 Ty::Id(_, contract_syntax::IdCarrier::String) => arg.clone(),
                 Ty::Id(_, contract_syntax::IdCarrier::Number) => {
                     Expr::Call("formatId".into(), vec![arg.clone()], arg.span())
                 }
-                Ty::Number => Expr::Call("toString".into(), vec![arg.clone()], arg.span()),
+                Ty::Number | Ty::Bool => {
+                    Expr::Call("toString".into(), vec![arg.clone()], arg.span())
+                }
+                Ty::Enum(_) => Expr::Call("toString".into(), vec![arg.clone()], arg.span()),
                 ty => {
                     return err(
                         "type-argument",
-                        format!("`path()` expects a string, number, or `Id<T>`, given `{ty}`"),
+                        format!(
+                        "`path()` expects a string, number, bool, enum, or `Id<T>`, given `{ty}`"
+                    ),
                         arg.span(),
                     )
                 }

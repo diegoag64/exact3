@@ -32,9 +32,10 @@ extension SessionView {
     #endif
     guard let snapshot = snapshot else { return }
     #if NAVIGATION
-      guard revision.entries.allSatisfy({ $0.presentation == ScenePresentation.push.rawValue })
+      guard revision.entries.allSatisfy({ ScenePresentation(rawValue: $0.presentation) != nil })
       else {
-        throw NSError(domain: "presentation is not push; add its platform adapter", code: 1)
+        throw NSError(
+          domain: "unknown scene entry presentation; update the platform adapter", code: 1)
       }
     #else
       guard revision.entries.isEmpty else {

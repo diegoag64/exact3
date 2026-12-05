@@ -959,6 +959,19 @@ impl<const SELECT: u16> Sites<SELECT> {
             let row = &mut built.entries.get_mut(&visit).expect("a filled entry").0;
             (row.node, row.outlet) = (node, outlet);
         }
+        if self.back_guards && !built.entries.is_empty() {
+            let fresh_slots: alloc::collections::BTreeMap<u32, SlotId> = built
+                .fresh
+                .iter()
+                .map(|f| (f.item.node.node, f.row.id))
+                .collect();
+            let reader = core.reader();
+            apply_back_guards(
+                &reader,
+                |n| fresh_slots.get(&n).copied().or_else(|| numbers.id(n)),
+                &mut built.entries,
+            );
+        }
         let held = &last.tables.sides.entries;
         let mut compared = 0;
         for (key, row) in &built.entries {

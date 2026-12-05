@@ -111,6 +111,7 @@ fn apply(table: &Table, r: Router, verb: &str, arg: Option<&str>) -> (Router, Op
         "back" => back(table, r),
         "select" => select(table, r, arg.unwrap()),
         "go" => go(table, r, arg.unwrap()),
+        "reset" => reset(table, r, arg.unwrap()),
         _ => panic!("unknown corpus verb {verb}"),
     }
 }
@@ -388,10 +389,15 @@ fn law_open_is_idempotent() {
     });
 }
 #[test]
-fn law_replace_keeps_the_visit_id() {
+fn law_replace_visit_identity() {
+    // @ref LLP 1209 D1: replace mints a fresh VisitId at the same stack depth when
+    // route or any path parameter changes, and preserves VisitId on ordinary
+    // query-only or fragment-only updates.
     law("replace_id", |t, r, urls| {
         for url in urls {
             let (replaced, refusal) = replace(t, r.clone(), url);
+            let before = top(r).unwrap();
+            let after = top(&replaced).unwrap();
             if let Some(refusal) = refusal {
                 assert_eq!(depth(r), 1);
                 assert_ne!(t.matches(url).unwrap().name, r.tab);
@@ -400,10 +406,18 @@ fn law_replace_keeps_the_visit_id() {
                     "replace cannot change the tab's root route"
                 );
                 assert_eq!(replaced, *r);
+                continue;
             }
-            assert_eq!(top(&replaced).unwrap().id, top(r).unwrap().id);
-            assert_eq!(replaced.next, r.next);
+            assert_eq!(depth(&replaced), depth(r));
             assert_eq!(replaced.tab, r.tab);
+            let same_entity = before.name == after.name && before.params == after.params;
+            if same_entity {
+                assert_eq!(after.id, before.id);
+                assert_eq!(replaced.next, r.next);
+            } else {
+                assert_eq!(after.id, r.next);
+                assert_eq!(replaced.next, r.next + 1);
+            }
         }
     });
 }
@@ -733,11 +747,20 @@ fn a_rooted_launch_is_the_screen_alone() {
         "write"
     );
 
-    // At depth one the root takes another location of its own route only.
+    // At depth one the root takes another location of its own route only:
+    // changing path param mints a fresh VisitId; ordinary query keeps id 0.
+    let same_entity = success(replace(t, r.clone(), "/prompt/7/write?draft=1"));
+    assert_eq!(
+        (
+            top(&same_entity).unwrap().id,
+            top(&same_entity).unwrap().url.as_str()
+        ),
+        (0, "/prompt/7/write?draft=1")
+    );
     let other = success(replace(t, r.clone(), "/prompt/8/write"));
     assert_eq!(
         (top(&other).unwrap().id, top(&other).unwrap().url.as_str()),
-        (0, "/prompt/8/write")
+        (1, "/prompt/8/write")
     );
     let (same, refusal) = replace(t, r.clone(), "/prompts");
     assert_eq!(same, r);

@@ -148,7 +148,7 @@ used	handlers.event.press	623
 used	handlers.event.reachend	6
 used	handlers.event.scroll	3
 used	handlers.event.submit	3
-used	header.app_id	93
+used	header.app_id	94
 used	header.router	45
 used	header.snapshot_entry	3
 used	header.snapshot_refresh	1
@@ -228,11 +228,11 @@ used	opcode.Pop	159
 used	opcode.Record	128
 used	opcode.Refresh	18
 used	opcode.Rem	3
-used	opcode.Return	19900
+used	opcode.Return	19898
 used	opcode.Send	39
 used	opcode.Some	11
 used	opcode.StoreSlot	416
-used	opcode.Str	14339
+used	opcode.Str	14337
 used	opcode.Sub	53
 used	opcode.Unit	465
 used	opcode.Unwrap	159
@@ -338,6 +338,7 @@ used	routes.parent	44
 used	routes.pattern.literal	92
 used	routes.pattern.parameter	24
 used	routes.pattern.root	45
+used	routes.presentation.push	162
 used	routes.render.build	23
 used	routes.render.client	136
 used	routes.render.request	3
@@ -397,7 +398,7 @@ used	style-binding.implied	4173
 used	style.accent_color	1
 used	style.align_items	192
 used	style.align_self	6
-used	style.appearance	675
+used	style.appearance	673
 used	style.aspect_ratio	6
 used	style.background_color	194
 used	style.border_color_bottom	96
@@ -493,7 +494,7 @@ used	table.actions	383
 used	table.activity_slots	16
 used	table.args	577
 used	table.arms	1018
-used	table.bindings	17062
+used	table.bindings	17060
 used	table.derives	315
 used	table.fetch_parts	84
 used	table.fetches	81

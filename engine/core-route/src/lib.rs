@@ -17,15 +17,27 @@ pub(crate) mod no_std_prelude {
 }
 use alloc::collections::BTreeSet;
 use core::cell::RefCell;
-use exact_plan::{Plan, Value};
-use exact_route::{Entry, Router, Tab, Table};
+use exact_plan::{Plan, RoutePresentation, Value};
+pub use exact_route::{top, Entry, Router, StackPresentation, WidthClass};
+use exact_route::{Tab, Table};
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use no_std_prelude::*;
 
+#[derive(Clone, Debug)]
+struct StoredRedirect {
+    from_segments: Vec<String>,
+    to_pattern: String,
+    param_map: Vec<(String, String)>,
+}
+
 pub struct Routes {
     pub table: Table,
     names: Vec<String>,
+    presentations: Vec<StackPresentation>,
+    detents: Vec<String>,
+    identity_queries: Vec<String>,
+    redirects: Vec<StoredRedirect>,
     refused: Option<String>,
     /// The router value last read, one allocation, and what it read as. A turn reads its
     /// router once for the step, once for each admission, once for each `top` or `stack`
@@ -76,14 +88,146 @@ impl Routes {
         };
         table.check().map_err(|e| e.message)?;
         let names = table.param_names().into_iter().map(str::to_owned).collect();
+        let presentations = p
+            .routes
+            .iter()
+            .map(|r| match r.presentation {
+                RoutePresentation::Push => StackPresentation::Push,
+                RoutePresentation::Sheet => StackPresentation::Sheet,
+                RoutePresentation::FullScreen => StackPresentation::FullScreen,
+                RoutePresentation::ModalOnCompact => StackPresentation::ModalOnCompact,
+            })
+            .collect();
+        let detents = p
+            .routes
+            .iter()
+            .map(|r| p.str(r.detents).to_owned())
+            .collect();
+        let mut identity_queries = Vec::new();
+        for rp in &p.route_params {
+            if rp.is_query && rp.identity {
+                let name = p.str(rp.name).to_owned();
+                if !identity_queries.contains(&name) {
+                    identity_queries.push(name);
+                }
+            }
+        }
+        let redirects = p
+            .redirects
+            .iter()
+            .filter_map(|rd| {
+                let target = p.routes.get(rd.to_route.0 as usize)?;
+                let from_segments = p
+                    .str(rd.from_pattern)
+                    .split('/')
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                let param_map = p
+                    .str(rd.param_map)
+                    .split(',')
+                    .filter(|s| !s.is_empty())
+                    .filter_map(|pair| {
+                        let (dst, src) = pair.split_once('=')?;
+                        Some((dst.to_owned(), src.to_owned()))
+                    })
+                    .collect();
+                Some(StoredRedirect {
+                    from_segments,
+                    to_pattern: p.str(target.pattern).to_owned(),
+                    param_map,
+                })
+            })
+            .collect();
         let routes = Self {
             table,
             names,
+            presentations,
+            detents,
+            identity_queries,
+            redirects,
             refused: None,
             last: RefCell::new(None),
         };
         routes.check_shape(p)?;
         Ok(routes)
+    }
+
+    /// Declared route stack presentations in `table.routes` order (`LLP 1209` D2/D3).
+    pub fn presentations(&self) -> &[StackPresentation] {
+        &self.presentations
+    }
+
+    /// Declared static sheet detents string for route index `route_idx` (`LLP 1209` D3).
+    pub fn detents(&self, route_idx: usize) -> &str {
+        self.detents.get(route_idx).map_or("", String::as_str)
+    }
+
+    /// Query parameter names declared as entity-identity keys for `replace_entity` (`LLP 1209` D1/D2).
+    pub fn identity_queries(&self) -> &[String] {
+        &self.identity_queries
+    }
+
+    /// Resolve single-hop static redirects cleanly before matching (`LLP 1209` D1/D2).
+    pub fn resolve_redirect(&self, raw: &str) -> String {
+        if self.redirects.is_empty() {
+            return raw.to_owned();
+        }
+        let (base, frag) = match raw.split_once('#') {
+            Some((b, f)) => (b, Some(f)),
+            None => (raw, None),
+        };
+        let (path, query) = match base.split_once('?') {
+            Some((p, q)) => (p, Some(q)),
+            None => (base, None),
+        };
+        let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        for rd in &self.redirects {
+            if rd.from_segments.len() != segs.len() {
+                continue;
+            }
+            let mut captures: Vec<(&str, &str)> = Vec::new();
+            let mut matched = true;
+            for (pat, actual) in rd.from_segments.iter().zip(&segs) {
+                if let Some(name) = pat.strip_prefix(':') {
+                    captures.push((name, actual));
+                } else if pat.as_str() != *actual {
+                    matched = false;
+                    break;
+                }
+            }
+            if !matched {
+                continue;
+            }
+            let mut out = String::new();
+            for tseg in rd.to_pattern.split('/').filter(|s| !s.is_empty()) {
+                out.push('/');
+                if let Some(dst) = tseg.strip_prefix(':') {
+                    if let Some((_, src)) = rd.param_map.iter().find(|(d, _)| d == dst) {
+                        if let Some((_, val)) = captures.iter().find(|(k, _)| k == src) {
+                            out.push_str(val);
+                            continue;
+                        }
+                    }
+                    return raw.to_owned();
+                } else {
+                    out.push_str(tseg);
+                }
+            }
+            if out.is_empty() {
+                out.push('/');
+            }
+            if let Some(q) = query {
+                out.push('?');
+                out.push_str(q);
+            }
+            if let Some(f) = frag {
+                out.push('#');
+                out.push_str(f);
+            }
+            return out;
+        }
+        raw.to_owned()
     }
     fn check_shape(&self, p: &Plan) -> Result<(), String> {
         use exact_plan::{TypeKind, TypesId};
@@ -144,7 +288,8 @@ impl Routes {
         self.refused.as_deref()
     }
     pub fn launch(&self, location: &str) -> Result<Value, String> {
-        let (router, refusal) = Router::launch(&self.table, location);
+        let resolved = self.resolve_redirect(location);
+        let (router, refusal) = Router::launch(&self.table, &resolved);
         match refusal {
             None => Ok(self.value(&router)),
             Some(e) => Err(e.message),

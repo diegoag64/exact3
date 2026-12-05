@@ -254,10 +254,11 @@ def routing (env : Env) (f : String) (args : List Value) : Result Value :=
   match f, args with
   | "open", [r, .str l] => Route.verb env.prog.routes r (Route.open env.prog.routes · l)
   | "push", [r, .str l] => Route.verb env.prog.routes r (Route.push env.prog.routes · l)
-  | "replace", [r, .str l] => Route.verb env.prog.routes r (Route.replace env.prog.routes · l)
+  | "replace", [r, .str l] => Route.verb env.prog.routes r (Route.replaceEntity env.prog.routes · l [])
   | "back", [r] => Route.verb env.prog.routes r (.ok ∘ Route.back)
   | "select", [r, .str n] => Route.verb env.prog.routes r (Route.select · n)
   | "go", [r, .str l] => Route.verb env.prog.routes r (Route.go env.prog.routes · l)
+  | "reset", [r, .str l] => Route.verb env.prog.routes r (Route.reset env.prog.routes · l)
   | "stack", [r] => Route.read env.prog.routes r fun x =>
       Option.some (.list ((Route.stack x).map (Route.entryValue env.prog.routes)))
   | "top", [r] => Route.read env.prog.routes r fun x => (Route.top x).map (Route.entryValue env.prog.routes)

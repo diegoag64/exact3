@@ -168,9 +168,8 @@ fn continuation(
     if !paths.is_empty() {
         js.push_str(&format!("const regionPaths={paths};"));
     }
-    js.push_str("export default function({r,regionState,destination,regionInitial");
+    js.push_str("export default function({r,regionState,destination,regionInitial,regionFallback");
     js.push_str(if redirects { ",regionHints" } else { ",signal" });
-    js.push_str(if literal_build { ",regionFallback" } else { "" });
     js.push_str(concat!(
         "}){",
         "let regionSetup=[];const regionListen=(target,...args)=>regionSetup?regionSetup.push(()=>target.addEventListener(...args)):target.addEventListener(...args),",
@@ -213,8 +212,8 @@ fn continuation(
         js.push_str("signal.throwIfAborted();");
     } else if redirects {
         js.push_str(concat!(
-            "return async (signal,fetchCode)=>{const {apply,url}=await regionPrepare(destination,regionOwner(source),signal,fetchCode);",
-            "return controller=>{signal.throwIfAborted();if(url!==destination)controller.redirect(url);"
+            "return async (signal,fetchCode)=>{const {apply}=await regionPrepare(destination,regionOwner(source),signal,fetchCode);",
+            "signal.throwIfAborted();return ()=>{",
         ));
     } else {
         js.push_str("signal.throwIfAborted();");
@@ -227,7 +226,9 @@ fn continuation(
     }
     js.push_str(concat!(
         "const setup=regionSetup;regionSetup=null;for(const start of setup)start();",
-        "published=nav;routeCapture();patch(r,source);",
+        "published=nav;record=null;",
+        "if(regionState.depart?.key)regionDepart.set(regionState.depart.key,{scope:routeScope,router:nav,focus:regionState.depart.focus,focusVisit:routeTop()[0],focusFrame:null,scroll:{visit:routeTop()[0],window:regionState.depart.window,nodes:[]}});",
+        "patch(r,source);",
     ));
     if document.early_controls {
         js.push_str(crate::control::COLD_MODELS);
@@ -235,14 +236,10 @@ fn continuation(
     if document.rebind_controls {
         js.push_str("source=null;");
     }
-    if literal_build {
-        // The full literal session scopes its record at the first stamp.
-        // Carry the focus and scroll just captured in that same write.
-        js.push_str("writeRecord({...record,scope:routeScope,router:nav});");
-    } else {
-        js.push_str("stamp();");
+    if !redirects {
+        js.push_str("return ()=>{");
     }
-    js.push_str("return ()=>{traversing='link';try{");
+    js.push_str("traversing='link';try{");
     js.push_str(if literal_build {
         "paint();"
     } else if redirects {
@@ -255,7 +252,7 @@ fn continuation(
         js.push_str(&crate::output::covering_script_if(true));
     }
     js.push_str(if redirects {
-        "}finally{traversing=false;}};};};}"
+        "}finally{traversing=false;}};};}"
     } else {
         "}finally{traversing=false;}};}"
     });
@@ -508,6 +505,7 @@ fn router_operation(plan: &Plan, op: &vm::Instruction) -> bool {
                         | Stdlib::Open
                         | Stdlib::Select
                         | Stdlib::Back
+                        | Stdlib::Reset
                 )
             )
 }
@@ -1182,19 +1180,13 @@ fn loader(
     if integrity {
         js.push_str("if(!document.createElement('link').relList.supports('modulepreload'))return;const loadRegion=regionState.loadTemplate;");
     }
-    if literal_build {
-        js.extend(include_str!("literal-door.js").lines().map(str::trim));
-    }
+    js.extend(include_str!("literal-door.js").lines().map(str::trim));
     js.push_str(&loader_from(
         &source, &kernel, manifest, hints, source_row, redirects,
     )?);
     js.truncate(js.trim_end().len());
     if press.is_some() {
         js.push('}');
-    } else if literal_build {
-        js.push_str(literal::DOOR_HANDLER);
-    } else {
-        js.push_str("},handler(){if(!activate)throw Error('Region navigation needs precommit handlers');activate();}});};\nnavigation.addEventListener('navigate',regionDoor);");
     }
     js.push('\n');
     Ok(js)

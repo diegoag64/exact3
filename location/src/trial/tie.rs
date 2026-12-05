@@ -76,7 +76,10 @@ pub fn measurements(out: &mut String) {
                             match p.kind {
                                 Kind::Text => text("sample"),
                                 Kind::Uint => Parameter::Uint(1),
+                                Kind::SafeUint => Parameter::SafeUint(1),
+                                Kind::SafeInt => Parameter::SafeInt(1),
                                 Kind::Bool => Parameter::Bool(true),
+                                Kind::Enum(variants) => Parameter::Enum(variants[0].to_owned()),
                             },
                         )
                     })

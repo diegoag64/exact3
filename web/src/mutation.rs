@@ -451,6 +451,7 @@ pub(crate) fn script(
                 mutations: !plan.mutations.is_empty(),
             }),
             crate::resource::sources::extended(plan),
+            crate::resource::sources::keyed(plan),
             plan.facts
                 .drawings
                 .enabled()
@@ -1327,6 +1328,7 @@ pub(crate) fn transaction_template(source: &str, local: bool) -> Checked<String>
         false,
         None,
         false,
+        false,
         None,
     )
 }
@@ -1337,6 +1339,7 @@ fn transaction_with_requests(
     launch: bool,
     startup: Option<crate::routes::requests::Startup>,
     normalized: bool,
+    keyed: bool,
     drawing_runtime: Option<(&str, bool)>,
 ) -> Checked<String> {
     if DELIVERY_MARKERS
@@ -1346,7 +1349,8 @@ fn transaction_with_requests(
         return Err("Restore the delivery alternatives in the transaction template".into());
     }
     let source = crate::drawing::turn(source, drawing_runtime)?;
-    let source = crate::routes::requests::wire_transport(&source, launch, startup, normalized)?;
+    let source =
+        crate::routes::requests::wire_transport(&source, launch, startup, normalized, keyed)?;
     let source = if local {
         crate::active::events::replace_once(&source, crate::resource::sources::GATES_END, "")?
     } else {

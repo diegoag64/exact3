@@ -214,34 +214,10 @@ impl File {
     }
 }
 /// `routes <slot>` with rows in declaration order. @ref LLP 1038 D2.
-#[derive(Debug, Clone, PartialEq)]
-pub struct RoutesDecl {
-    /// The root slot filled at launch.
-    pub slot: String,
-    /// The table, flattened from indentation.
-    pub rows: Vec<RouteDecl>,
-    /// Where.
-    pub span: Span,
-}
-/// One route line. Parent indices refer to earlier rows of the same table.
-#[derive(Debug, Clone, PartialEq)]
-pub struct RouteDecl {
-    /// Route name, or `notfound` for the fallback.
-    pub name: String,
-    /// Absolute pattern; empty for `notfound`.
-    pub pattern: String,
-    /// Enclosing route, if any.
-    pub parent: Option<usize>,
-    /// A tab root.
-    pub tab: bool,
-    /// The bare fallback line.
-    pub notfound: bool,
-    /// Policy fields after the pattern, `render=build activate=idle`, as
-    /// written (LLP 1048.003 D5); lowering reads them.
-    pub fields: Vec<Attr>,
-    /// Where.
-    pub span: Span,
-}
+pub use crate::ast_routes::{
+    RouteDecl, RouteGuardDecl, RouteParamKindAst, RoutePathParamDecl, RouteQueryParamDecl,
+    RouteRedirectDecl, RoutesDecl,
+};
 /// A declared font family: its faces, each one file at a weight or a weight
 /// range, and a style.
 #[derive(Debug, Clone, PartialEq)]

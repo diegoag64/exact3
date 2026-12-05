@@ -10,6 +10,10 @@ use core::fmt;
 
 pub const MAX_DEPTH: usize = 8;
 pub const MAX_NODES: usize = 64;
+/// Largest unsigned integer represented losslessly by Contract/Plan binary64 numbers (2^53 - 1).
+pub const SAFE_INT_MAX: u64 = (1u64 << 53) - 1;
+/// Smallest signed integer represented losslessly by Contract/Plan binary64 numbers (-(2^53 - 1)).
+pub const SAFE_INT_MIN: i64 = -(SAFE_INT_MAX as i64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Reason {
@@ -48,29 +52,40 @@ impl fmt::Display for Refusal {
 impl core::error::Error for Refusal {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
+pub enum Kind<'a> {
     Text,
     Uint,
+    SafeUint,
+    SafeInt,
     Bool,
+    Enum(&'a [&'a str]),
 }
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Parameter {
     Text(String),
     Uint(u64),
+    SafeUint(u64),
+    SafeInt(i64),
     Bool(bool),
+    Enum(String),
 }
 impl Parameter {
-    pub(crate) fn kind(&self) -> Kind {
-        match self {
-            Self::Text(_) => Kind::Text,
-            Self::Uint(_) => Kind::Uint,
-            Self::Bool(_) => Kind::Bool,
+    pub(crate) fn matches_kind(&self, kind: Kind<'_>) -> bool {
+        match (self, kind) {
+            (Self::Text(_), Kind::Text)
+            | (Self::Uint(_), Kind::Uint)
+            | (Self::SafeUint(_), Kind::SafeUint)
+            | (Self::SafeInt(_), Kind::SafeInt)
+            | (Self::Bool(_), Kind::Bool) => true,
+            (Self::Enum(s), Kind::Enum(variants)) => variants.contains(&s.as_str()),
+            _ => false,
         }
     }
     pub(crate) fn spelling(&self) -> String {
         match self {
-            Self::Text(s) => s.clone(),
-            Self::Uint(n) => n.to_string(),
+            Self::Text(s) | Self::Enum(s) => s.clone(),
+            Self::Uint(n) | Self::SafeUint(n) => n.to_string(),
+            Self::SafeInt(n) => n.to_string(),
             Self::Bool(b) => b.to_string(),
         }
     }
@@ -78,7 +93,7 @@ impl Parameter {
 #[derive(Clone, Copy, Debug)]
 pub struct Param<'a> {
     pub name: &'a str,
-    pub kind: Kind,
+    pub kind: Kind<'a>,
     pub required: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +139,7 @@ pub struct Location {
     pub(crate) destination: Destination,
     pub(crate) context: Option<Destination>,
     pub(crate) outlets: BTreeMap<String, Location>,
+    pub(crate) fragment: Option<String>,
 }
 impl Location {
     pub fn destination(&self) -> &Destination {
@@ -134,6 +150,34 @@ impl Location {
     }
     pub fn outlets(&self) -> &BTreeMap<String, Location> {
         &self.outlets
+    }
+    /// Encoded fragment body without leading `#`, or `None` when absent.
+    pub fn fragment(&self) -> Option<&str> {
+        self.fragment.as_deref()
+    }
+    /// Attach or clear a fragment; empty strings normalize to `None`.
+    pub fn with_fragment(mut self, fragment: Option<&str>) -> Self {
+        self.fragment = fragment
+            .map(crate::url::encode_fragment)
+            .filter(|f| !f.is_empty());
+        self
+    }
+    /// Clone this location with its `#fragment` stripped (LLP 1209 D1).
+    pub fn without_fragment(&self) -> Self {
+        let mut copy = self.clone();
+        copy.fragment = None;
+        copy
+    }
+    /// Destination identity compares destination, context, and outlets without fragment.
+    pub fn same_identity(&self, other: &Location) -> bool {
+        self.destination == other.destination
+            && self.context == other.context
+            && self.outlets.len() == other.outlets.len()
+            && self
+                .outlets
+                .iter()
+                .zip(&other.outlets)
+                .all(|((ka, va), (kb, vb))| ka == kb && va.same_identity(vb))
     }
 }
 
@@ -348,6 +392,53 @@ fn contract_identifier(s: &str) -> bool {
                 || b == b'-' && s.as_bytes().get(i + 1).is_some_and(u8::is_ascii_alphabetic)
         })
 }
+fn literal_matches_kind(lit: &str, kind: Kind<'_>) -> bool {
+    match kind {
+        Kind::Text => true,
+        Kind::SafeInt => {
+            let digits = lit.strip_prefix('-').unwrap_or(lit);
+            !digits.is_empty()
+                && digits.bytes().all(|b| b.is_ascii_digit())
+                && lit
+                    .parse::<i64>()
+                    .is_ok_and(|n| n.unsigned_abs() <= SAFE_INT_MAX)
+        }
+        Kind::Uint => {
+            !lit.is_empty() && lit.bytes().all(|b| b.is_ascii_digit()) && lit.parse::<u64>().is_ok()
+        }
+        Kind::SafeUint => {
+            !lit.is_empty()
+                && lit.bytes().all(|b| b.is_ascii_digit())
+                && lit.parse::<u64>().is_ok_and(|n| n <= SAFE_INT_MAX)
+        }
+        Kind::Bool => matches!(lit, "true" | "false"),
+        Kind::Enum(variants) => variants.contains(&lit),
+    }
+}
+
+fn segment_overlaps(a: &Route<'_>, sx: &str, b: &Route<'_>, sy: &str) -> bool {
+    match (sx.strip_prefix(':'), sy.strip_prefix(':')) {
+        (None, None) => sx == sy,
+        (Some(name), None) => a
+            .params
+            .iter()
+            .find(|p| p.name == name)
+            .is_none_or(|p| literal_matches_kind(sy, p.kind)),
+        (None, Some(name)) => b
+            .params
+            .iter()
+            .find(|p| p.name == name)
+            .is_none_or(|p| literal_matches_kind(sx, p.kind)),
+        (Some(na), Some(nb)) => match (
+            a.params.iter().find(|p| p.name == na).map(|p| p.kind),
+            b.params.iter().find(|p| p.name == nb).map(|p| p.kind),
+        ) {
+            (Some(Kind::Enum(va)), Some(Kind::Enum(vb))) => va.iter().any(|v| vb.contains(v)),
+            _ => true,
+        },
+    }
+}
+
 pub(crate) fn parts(pattern: &str) -> impl Iterator<Item = &str> {
     pattern[1..].split('/').filter(move |_| pattern != "/")
 }
@@ -415,6 +506,18 @@ impl<'a> Routes<'a> {
                     return Err(bad(row.name));
                 }
             }
+            for p in row.params {
+                if let Kind::Enum(variants) = p.kind {
+                    if variants.is_empty()
+                        || variants
+                            .iter()
+                            .enumerate()
+                            .any(|(i, v)| v.is_empty() || variants[..i].contains(v))
+                    {
+                        return Err(bad(row.name));
+                    }
+                }
+            }
             if row
                 .params
                 .iter()
@@ -472,6 +575,9 @@ impl<'a> Routes<'a> {
         }
         let index = Arc::get_mut(&mut table.index).unwrap();
         index.patterns.push(PatternNode::default());
+        let has_typed_params = rows
+            .iter()
+            .any(|r| r.params.iter().any(|p| p.kind != Kind::Text));
         let mut shapes = Shapes::default();
         for (i, row) in rows.iter().enumerate() {
             let pattern = parts(row.pattern).collect::<Vec<_>>();
@@ -484,7 +590,20 @@ impl<'a> Routes<'a> {
                 }
             };
             if overlaps(&mut shapes, &pattern, visit) {
-                return Err(bad(row.name));
+                let truly_overlaps = !has_typed_params
+                    || rows[..i].iter().any(|b| {
+                        let y: Vec<_> = parts(b.pattern).collect();
+                        pattern.len() == y.len()
+                            && pattern
+                                .iter()
+                                .zip(&y)
+                                .all(|(sx, sy)| segment_overlaps(row, sx, b, sy))
+                    });
+                if truly_overlaps {
+                    return Err(bad(row.name));
+                }
+                let shape: Shape = pattern.iter().map(|part| !part.starts_with(':')).collect();
+                let _ = insert(&mut shapes, &pattern, shape, || {});
             }
             #[cfg(debug_assertions)]
             {
@@ -551,12 +670,30 @@ impl<'a> Routes<'a> {
                     "declare the parameter on this destination",
                 )
             })?;
-            if value.kind() != p.kind {
+            if !value.matches_kind(p.kind) {
                 return Err(refuse(
                     Reason::Type,
                     name,
                     "supply the declared parameter type",
                 ));
+            }
+            if let Parameter::SafeUint(n) = value {
+                if *n > SAFE_INT_MAX {
+                    return Err(refuse(
+                        Reason::Type,
+                        name,
+                        "use an exact binary64 unsigned integer (0..=9007199254740991)",
+                    ));
+                }
+            }
+            if let Parameter::SafeInt(n) = value {
+                if !(*n >= SAFE_INT_MIN && *n <= SAFE_INT_MAX as i64) {
+                    return Err(refuse(
+                        Reason::Type,
+                        name,
+                        "use an exact binary64 signed integer (-9007199254740991..=9007199254740991)",
+                    ));
+                }
             }
             if let Parameter::Text(s) = value {
                 if parts(row.pattern).any(|s| s.strip_prefix(':') == Some(name))
@@ -602,6 +739,7 @@ impl<'a> Routes<'a> {
             destination,
             context,
             outlets,
+            fragment: None,
         };
         self.validate(&value)?;
         Ok(value)

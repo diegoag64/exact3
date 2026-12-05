@@ -126,7 +126,8 @@ export async function inBrowser(browser, site, mode, run, {csp, coarse, init, tr
     if (mode === 'without-precommit') await page.addInitScript(() => {
       delete window.NavigationPrecommitController;
       const intercept = NavigateEvent.prototype.intercept;
-      NavigateEvent.prototype.intercept = function({precommitHandler, ...options}) {
+      NavigateEvent.prototype.intercept = function(options) {
+        if (Object.hasOwn(options, 'precommitHandler')) throw new Error('precommitHandler is forbidden');
         return intercept.call(this, options);
       };
     });
@@ -137,7 +138,7 @@ export async function inBrowser(browser, site, mode, run, {csp, coarse, init, tr
       const response = await page.goto(new URL(path, server.url).href);
       const file = document?.(path) ?? documentFor(site.routes, path).document;
       if (waitDoor && /const regionPress="regions\/|import\("regions\//.test(readFileSync(join(site.out, file), 'utf8'))) await page.waitForFunction(() =>
-        self.doors > 0 || self.doorRefused || !self.navigation || typeof NavigationPrecommitController !== 'function');
+        self.doors > 0 || self.doorRefused || !self.navigation);
       return response;
     };
     return await run({page, open, errors, documents, transfers});

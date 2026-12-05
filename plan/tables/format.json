@@ -892,6 +892,16 @@
           "name": "pages_args",
           "codec": "bytes",
           "_comment": "@ref LLP 1048.000 D2: that source's arguments, values (a list in the plan's value encoding); empty bytes without a source."
+        },
+        {
+          "name": "presentation",
+          "codec": "enum:RoutePresentation",
+          "_comment": "@ref LLP 1209 D2/D3: route stack presentation (push, sheet, full-screen, modal-on-compact)."
+        },
+        {
+          "name": "detents",
+          "codec": "str",
+          "_comment": "@ref LLP 1209 D2/D3: comma-separated static sheet detents (e.g. medium,large); empty when none."
         }
       ]
     },
@@ -1133,10 +1143,46 @@
       "name": "component_uses", "format_extension": true, "component_extension": true,
       "_comment": "Use sites referencing a compiled component declaration.",
       "fields": [{"name": "def", "codec": "idx:component_defs"}, {"name": "parent", "codec": "opt:nodes"}, {"name": "arm", "codec": "opt:arms"}, {"name": "order", "codec": "u32"}, {"name": "args", "codec": "range:args"}]
+    },
+    {
+      "name": "route_params", "format_extension": true, "component_extension": true,
+      "_comment": "Route-scoped typed path and query parameter schemas (LLP 1212 D2/D4; omitted when empty).",
+      "fields": [
+        {"name": "route", "codec": "idx:routes"},
+        {"name": "name", "codec": "str"},
+        {"name": "is_query", "codec": "bool"},
+        {"name": "kind", "codec": "enum:RouteParamKind"},
+        {"name": "identity", "codec": "bool"},
+        {"name": "required", "codec": "bool"},
+        {"name": "default_value", "codec": "str"},
+        {"name": "enum_values", "codec": "str"}
+      ]
+    },
+    {
+      "name": "redirects", "format_extension": true, "component_extension": true,
+      "_comment": "Static acyclic single-hop redirect rules validated against typed routes (LLP 1212 D1/D2/D4; omitted when empty).",
+      "fields": [
+        {"name": "from_pattern", "codec": "str"},
+        {"name": "to_route", "codec": "idx:routes"},
+        {"name": "param_map", "codec": "str"},
+        {"name": "status", "codec": "u32"}
+      ]
+    },
+    {
+      "name": "route_guards", "format_extension": true, "component_extension": true,
+      "_comment": "Synchronous two-state route guards (`when <pred> else redirect <target>`, LLP 1212 D1/D2/D4; omitted when empty).",
+      "fields": [
+        {"name": "route", "codec": "idx:routes"},
+        {"name": "predicate", "codec": "code"},
+        {"name": "redirect_to", "codec": "idx:routes"},
+        {"name": "slot_name", "codec": "str"}
+      ]
     }
   ],
   "_enums": "Wire ordinal is the 0-based index. An unknown ordinal is a typed decode rejection.",
   "enums": {
+    "RoutePresentation": ["push", "sheet", "full-screen", "modal-on-compact"],
+    "RouteParamKind": ["text", "safe-uint", "safe-int", "bool", "enum"],
     "SurfaceArgsMode": ["named", "positional"],
     "MutationMode": ["newest", "queue", "parallel"],
     "TypeKind": [
@@ -1653,6 +1699,14 @@
     },
     {
       "name": "go",
+      "params": [
+        "Router",
+        "string"
+      ],
+      "returns": "Router"
+    },
+    {
+      "name": "reset",
       "params": [
         "Router",
         "string"

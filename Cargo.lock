@@ -2178,7 +2178,6 @@ dependencies = [
 name = "exact-location"
 version = "0.1.0"
 dependencies = [
- "exact-route",
  "serde",
 ]
 
@@ -3168,6 +3167,7 @@ name = "exact-route"
 version = "0.1.0"
 dependencies = [
  "exact-kernel",
+ "exact-location",
  "exact-plan",
  "exact-runner",
  "serde",

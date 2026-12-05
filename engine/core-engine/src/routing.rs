@@ -18,6 +18,24 @@ fn spelled(plan: &Plan, router: &exact_route::Router) -> Option<String> {
     exact_engine_host::canonical_url(plan, Some(&top.location())).ok()
 }
 
+pub(super) fn width_class(viewport: Constraints) -> exact_route::WidthClass {
+    if viewport.width < 600 * 64 {
+        exact_route::WidthClass::Compact
+    } else {
+        exact_route::WidthClass::Regular
+    }
+}
+
+fn scene_presentation(p: exact_route::StackPresentation) -> Presentation {
+    match p {
+        exact_route::StackPresentation::Push => Presentation::Push,
+        exact_route::StackPresentation::Sheet | exact_route::StackPresentation::ModalOnCompact => {
+            Presentation::Sheet
+        }
+        exact_route::StackPresentation::FullScreen => Presentation::FullScreen,
+    }
+}
+
 /// A committed router has a top visit and a representable order for each entry. The URL is
 /// the location table's spelling of the top visit and never the raw visit: `None` when the
 /// table refuses it, as it can a launch's. A product that links no router (`ROUTES` false)
@@ -25,6 +43,7 @@ fn spelled(plan: &Plan, router: &exact_route::Router) -> Option<String> {
 pub(super) fn projection<const DATA: bool, const ROUTES: bool, const SELECT: u16>(
     plan: &Plan,
     session: &Session<DATA, SELECT>,
+    viewport: Constraints,
 ) -> Option<(String, Entries)> {
     let route = if ROUTES { session.route() } else { None };
     let Some((routes, value)) = route else {
@@ -33,30 +52,47 @@ pub(super) fn projection<const DATA: bool, const ROUTES: bool, const SELECT: u16
     let router = routes.router(value).expect("validated router");
     let url = routes.spelled(value, |router| spelled(plan, router))??;
     let mut entries = Entries::default();
-    let declared = &routes.table.routes;
     #[cfg(exact_native)]
-    let selected = declared.iter().position(|r| r.tab && r.name == router.tab);
-    let visits = router.tabs.iter().flat_map(|t| t.stack.iter().enumerate());
-    for (order, (_position, visit)) in visits.enumerate() {
-        let route = declared
-            .iter()
-            .position(|r| r.name == visit.name)
-            .map_or(0, |i| i as u32 + 1);
-        let push = Presentation::Push as u32;
+    let selected = routes
+        .table
+        .routes
+        .iter()
+        .position(|r| r.tab && r.name == router.tab);
+    let projected = exact_route::project_stacks_for_width(
+        &routes.table,
+        &router,
+        routes.presentations(),
+        width_class(viewport),
+    );
+    let visits = router.tabs.iter().flat_map(|t| t.stack.iter());
+    for (order, (item, visit)) in projected.into_iter().zip(visits).enumerate() {
+        let presentation = scene_presentation(item.presentation) as u32;
+        let modal_group = item.modal_group.map_or(0, |g| (g as u32).max(1));
         #[allow(unused_mut)]
-        let mut row = Entry::new(visit.id, 0, 0, order as u32, push, route);
+        let mut row = Entry::new(
+            item.visit_id,
+            0,
+            0,
+            order as u32,
+            presentation,
+            item.route,
+            modal_group,
+        );
         #[cfg(exact_native)]
         {
-            if let Some(tab) = selected {
-                let active = visit.tab == router.tab;
-                row.presented_stack = if active { tab as u32 + 1 } else { 0 };
-                row.order = if active { _position as u32 } else { 0 };
+            if selected.is_some() {
+                row.presented_stack = item.presented_stack;
+                row.order = if item.presented_stack != 0 {
+                    item.order
+                } else {
+                    0
+                };
             }
-            if selected.map_or(order > 0, |_| _position > 0) {
-                entries.pushed.insert(visit.id);
+            if modal_group == 0 && selected.map_or(order > 0, |_| item.order > 0) {
+                entries.pushed.insert(item.visit_id);
             }
         }
-        entries.rows.insert(visit.id, (row, visit.url.clone()));
+        entries.rows.insert(item.visit_id, (row, visit.url.clone()));
     }
     Some((url, entries))
 }
@@ -92,6 +128,7 @@ pub(super) fn seat<const DATA: bool, const SELECT: u16>(
 pub(super) fn reproject<const DATA: bool, const ROUTES: bool, const SELECT: u16>(
     plan: &Plan,
     session: &Session<DATA, SELECT>,
+    viewport: Constraints,
     url: &mut String,
     entries: &mut Entries,
     covered: &covered::Covered,
@@ -99,7 +136,7 @@ pub(super) fn reproject<const DATA: bool, const ROUTES: bool, const SELECT: u16>
     if ROUTES {
         covered.clear();
     }
-    if let Some(projected) = projection::<DATA, ROUTES, SELECT>(plan, session) {
+    if let Some(projected) = projection::<DATA, ROUTES, SELECT>(plan, session, viewport) {
         (*url, *entries) = projected;
     }
 }
@@ -126,9 +163,36 @@ where
 {
     pub(super) fn go(&mut self, location: &str, writes: &mut Vec<Write>) -> Verdict {
         self.navigate(
-            |table, router| exact_route::go(table, router, location).0,
+            |table, _, resolve, router| exact_route::go(table, router, &resolve(location)).0,
             writes,
         )
+    }
+
+    /// Replace the active visit with `location`, resolving static redirects and minting a fresh
+    /// visit ID when route, path parameter, or declared identity query changes (LLP 1212 D1/D3).
+    pub fn replace(&mut self, location: &str) -> Verdict {
+        let mut writes = Vec::new();
+        let verdict = self.navigate(
+            |table, identity_queries, resolve, router| {
+                let id_qs: Vec<&str> = identity_queries.iter().map(String::as_str).collect();
+                exact_route::replace_entity(table, router, &resolve(location), &id_qs).0
+            },
+            &mut writes,
+        );
+        self.record(Cause::Open(self.url.clone()), verdict, writes);
+        verdict
+    }
+
+    /// Atomically discard every tab stack and open `location` with fresh visit IDs
+    /// strictly continuing above `router.next` (LLP 1212 D1, LLP 1172.007 step 3).
+    pub fn reset(&mut self, location: &str) -> Verdict {
+        let mut writes = Vec::new();
+        let verdict = self.navigate(
+            |table, _, resolve, router| exact_route::reset(table, router, &resolve(location)).0,
+            &mut writes,
+        );
+        self.record(Cause::Open(self.url.clone()), verdict, writes);
+        verdict
     }
 
     /// Pop the selected stack; a root is unchanged.
@@ -137,7 +201,10 @@ where
         if self.seed == Seed::InertBack {
             return Verdict::Accepted;
         }
-        self.navigate(|table, router| exact_route::back(table, router).0, writes)
+        self.navigate(
+            |table, _, _, router| exact_route::back(table, router).0,
+            writes,
+        )
     }
 
     /// Set the router to `router` as one navigation turn: how a test brings a fresh session
@@ -145,7 +212,7 @@ where
     #[cfg(test)]
     pub(super) fn set_router(&mut self, router: exact_route::Router) -> Verdict {
         let mut writes = Vec::new();
-        let verdict = self.navigate(|_, _| router, &mut writes);
+        let verdict = self.navigate(|_, _, _, _| router, &mut writes);
         self.record(Cause::Open(self.url.clone()), verdict, writes);
         verdict
     }
@@ -153,7 +220,12 @@ where
     /// Apply the router's next value through the transactional route setter.
     fn navigate(
         &mut self,
-        step: impl FnOnce(&exact_route::Table, exact_route::Router) -> exact_route::Router,
+        step: impl FnOnce(
+            &exact_route::Table,
+            &[String],
+            &dyn Fn(&str) -> String,
+            exact_route::Router,
+        ) -> exact_route::Router,
         writes: &mut Vec<Write>,
     ) -> Verdict {
         // Boot refuses a router a product does not link, so without one there is no route.
@@ -166,7 +238,12 @@ where
             return Verdict::CommitRefused;
         };
         let router = routes.router(current).expect("settled router");
-        let next = step(&routes.table, router);
+        let next = step(
+            &routes.table,
+            routes.identity_queries(),
+            &|raw| routes.resolve_redirect(raw),
+            router,
+        );
         let value = routes.value(&next);
         if &value != current {
             if session.set_route(value, sample).is_err() {
@@ -186,6 +263,7 @@ where
             reproject::<DATA, ROUTES, SELECT>(
                 &self.plan,
                 session,
+                self.viewport,
                 &mut self.url,
                 &mut self.entries,
                 &self.covered,

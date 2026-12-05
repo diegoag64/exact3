@@ -94,6 +94,7 @@ leaves!(
     ModuleKind,
     Consequence,
     CollectionOp,
+    RouteParamKindAst,
     crate::members::Splice,
     &'static str
 );
@@ -122,8 +123,12 @@ structs! {
     ThemeDecl { entries, span }
     DesignSource { path, home, text, source_id, bindable, package, root }
     KeyframeDecl { selectors, attrs, span }
-    RoutesDecl { slot, rows, span }
-    RouteDecl { name, pattern, parent, tab, notfound, fields, span }
+    RoutesDecl { slot, fields, rows, redirects, span }
+    RouteDecl { name, pattern, parent, tab, notfound, presentation, component, path_params, query_params, guard, fields, span }
+    RoutePathParamDecl { name, kind, span }
+    RouteQueryParamDecl { name, kind, default_value, identity, span }
+    RouteRedirectDecl { from_pattern, typed_params, to_route, status, span }
+    RouteGuardDecl { condition, redirect_to, span }
     FontDecl { name, faces, span }
     SoundDecl { source, span }
     FontFaceDecl { weight, italic, source, span }

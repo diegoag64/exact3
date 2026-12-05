@@ -69,7 +69,7 @@ pub(crate) fn carries(function: Stdlib) -> bool {
     match function {
         Length | IsEmpty | Depth | Includes | StartsWith | EndsWith | IndexOf => false,
         PerformanceNow | FormatTime | ToString | Floor | Max | Min | Open | Push | Replace
-        | Back | Select | Go | Stack | Top | Params | SearchParam | EncodeURIComponent
+        | Back | Select | Go | Reset | Stack | Top | Params | SearchParam | EncodeURIComponent
         | EncodeRouteSegment | Trim | First | T | Map | Filter | Join | FormatDate
         | FormatNumber | Frame | Measure | At | Slice | ReplaceAll | ToLowerCase | Concat
         | Split | ElementFromPoint | ElementsFromPoint | QuerySelectorAll | ParseNumber | Ceil

@@ -821,7 +821,22 @@
     {
       "name": "sheet",
       "from": [
-        "modal"
+        "modal",
+        "sheet"
+      ]
+    },
+    {
+      "name": "full-screen",
+      "from": [
+        "fullscreen",
+        "full-screen"
+      ]
+    },
+    {
+      "name": "modal-on-compact",
+      "from": [
+        "modal-on-compact",
+        "modalOnCompact"
       ]
     }
   ],
@@ -1487,7 +1502,11 @@
         ],
         [
           "presentation",
-          "u32"
+          "u32",
+          [
+            0,
+            3
+          ]
         ],
         [
           "url",
@@ -1496,8 +1515,19 @@
         [
           "route",
           "u32"
+        ],
+        [
+          "modal_group",
+          "u32",
+          null,
+          "modal presentation group id (0 for non-modal entries); distinct from presented_stack which owns tab-stack selection"
         ]
-      ]
+      ],
+      "rules": {
+        "presented_stack": "Tab-stack selection exclusively (0 for non-tabbed roots or inactive tabs).",
+        "modal_group": "Modal presentation group id exclusively (0 for non-modal entries; nonzero identifies the modal root and its pushed descendants).",
+        "presentation": "Selects Push (0), Sheet (1), FullScreen (2), or ModalOnCompact (3)."
+      }
     },
     {
       "name": "Site",

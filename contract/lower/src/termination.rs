@@ -767,6 +767,9 @@ impl<'a> Pass<'a> {
             self.sites
                 .push((Site::Sequence(SequencesId(i as u32)), steps, ONE));
         }
+        for (i, row) in plan.route_guards.iter().enumerate() {
+            let _ = self.clock_steps(Kind::RouteGuard, i, [row.predicate]);
+        }
     }
 
     fn clock_steps<const N: usize>(

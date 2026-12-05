@@ -228,6 +228,8 @@ type TaggedEnumVariant = (String, Vec<(String, Ty)>);
 pub struct Shapes {
     /// Checked app route table, when declared. @ref LLP 1038 D2/D3.
     pub routes: Option<exact_route::Table>,
+    /// Declared typed path parameters `(route_name, param_name) -> kind` (`LLP 1209` D2).
+    pub route_param_kinds: BTreeMap<(String, String), contract_syntax::RouteParamKindAst>,
     /// Shape name → fields in order.
     pub map: BTreeMap<String, Vec<(String, Ty)>>,
     /// Declared payload-bearing `enum`s: name → variants `(variant, [(field, ty)])`.

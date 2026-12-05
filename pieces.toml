@@ -38,7 +38,14 @@ check = "cargo test -p exact-location"
 seeded = "cargo test -p exact-location seeded_"
 interface = "location/src/lib.rs"
 ceiling = 3100
-grow = [[108, "Index typed path overlap and lookup with development visit counts and regression tests"], [117, "Group overlap checks by pattern shape, count lookups only on a measured table, and check disjoint shapes in both orders"], [120, "Index overlap candidates by each position's literal or capture and count disjoint first segments at three sizes"], [41, "Choose the overlap position from stored candidate counts, one counted visit per literal position, with a walked-count replica and an exact per-segment count"], [11, "Count each candidate shape where the shared candidate walk yields it"]]
+grow = [
+  [108, "Index typed path overlap and lookup with development visit counts and regression tests"],
+  [117, "Group overlap checks by pattern shape, count lookups only on a measured table, and check disjoint shapes in both orders"],
+  [120, "Index overlap candidates by each position's literal or capture and count disjoint first segments at three sizes"],
+  [41, "Choose the overlap position from stored candidate counts, one counted visit per literal position, with a walked-count replica and an exact per-segment count"],
+  [11, "Count each candidate shape where the shared candidate walk yields it"],
+  [900, "Layer route over location, absorb WHATWG URL canonicalization, add SafeUint/SafeInt/Enum params, fragments, and statically acyclic redirects (LLP 1212 D1)."],
+]
 
 [[piece]]
 path = "web"
@@ -46,7 +53,21 @@ check = "cargo test -p exact-static-web --lib"
 seeded = "cargo test -p exact-static-web seeded_"
 interface = "web/src/lib.rs"
 ceiling = 46250
-grow = [[234, "Share URL code and cold route settlements across parameter shells, with counted publication work"], [328, "Authenticate deferred templates through the shared module and count work at publication boundaries"], [55, "Reuse checked router metadata across cold boots and count constructions in the publication walk"], [144, "Execute only authenticated deferred template bytes, reuse routing metadata in guards, and check publication paths and URL-dependent row links"], [113, "Borrow cold timer and handler selections, bind shared URL modules in import maps, and measure launch work"], [145, "Verify shared cold modules before execution and reuse checked URL settlement across publication"], [93, "Index route-name guards and emit the active timer's opening route with regression coverage"], [142, "Tie cold shells to their routes, index sibling route guards and press rows, and fold canonically equivalent publication paths"], [129, "Project only replaced shared documents for their route, count handlers per document, lead the continuation with its template manifest and fold paths by Unicode case"], [8, "Declare the continuation first in the press loader and the shared URL module for the host to bind"], [10, "Declare the press loader's address first in each boot that opens it, for the host to bind"], [15, "Reconcile web ceiling after merging inline emphasis runs from main"]]
+grow = [
+  [234, "Share URL code and cold route settlements across parameter shells, with counted publication work"],
+  [328, "Authenticate deferred templates through the shared module and count work at publication boundaries"],
+  [55, "Reuse checked router metadata across cold boots and count constructions in the publication walk"],
+  [144, "Execute only authenticated deferred template bytes, reuse routing metadata in guards, and check publication paths and URL-dependent row links"],
+  [113, "Borrow cold timer and handler selections, bind shared URL modules in import maps, and measure launch work"],
+  [145, "Verify shared cold modules before execution and reuse checked URL settlement across publication"],
+  [93, "Index route-name guards and emit the active timer's opening route with regression coverage"],
+  [142, "Tie cold shells to their routes, index sibling route guards and press rows, and fold canonically equivalent publication paths"],
+  [129, "Project only replaced shared documents for their route, count handlers per document, lead the continuation with its template manifest and fold paths by Unicode case"],
+  [8, "Declare the continuation first in the press loader and the shared URL module for the host to bind"],
+  [10, "Declare the press loader's address first in each boot that opens it, for the host to bind"],
+  [15, "Reconcile web ceiling after merging inline emphasis runs from main"],
+  [1050, "Compile per-app Web typed route codec, non-precommit protocol, cold/keyed/typed launch sets, reset, and P9 checks (LLP 1212 D4)."],
+]
 
 [[piece]]
 path = "cli"
@@ -75,6 +96,7 @@ ceiling = 11195
 grow = [
   [5, "Emit Wave 3 layoutRtl flag from Direction::Rtl in scene/src/walk.rs (LLP 1209.006 D1)."],
   [146, "Add no_std + alloc support for core Hello product (LLP 1190 C8)."],
+  [70, "Add Entry.modal_group, FullScreen/ModalOnCompact presentations, and O(V) PresentedIndex (LLP 1212 D1/D3)."],
 ]
 
 [[piece]]
@@ -88,6 +110,7 @@ grow = [
   [2, "Mirror UIView semanticContentAttribute from SceneFlag.layoutRtl (LLP 1209.006 D1)."],
   [449, "Enable core-admitted Apple apps and no_std core Hello runtime (LLP 1190 C8)."],
   [371, "Add interactive scroll slicing, view-apply, typography, and image cache fast paths in the Apple host."],
+  [200, "Present modal/sheet stacks with UIAdaptivePresentationControllerDelegate and NSUserActivity.webpageURL (LLP 1212 D3)."],
 ]
 
 [[piece]]
@@ -115,6 +138,7 @@ grow = [
   [258, "Integrate Core 1190 stepped turns with staged text-write cleanup and 2D windowing after merging main."],
   [5, "Verify raw block text scan selection in engine/core-link link-map checks."],
   [170, "Add interactive list window slicing and quiet-interval caching in engine/interim."],
+  [370, "Wire keyed modal Entry projection, responsive resize, reset, static redirects, dynamic backGuarded, and declarative scene tests (LLP 1212 D3)."],
 ]
 
 [[piece]]

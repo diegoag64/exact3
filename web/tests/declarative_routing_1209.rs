@@ -1,0 +1,160 @@
+//! End-to-end Web publication checks for `LLP 1209` D4 (`1209/compiled-web-codec`,
+//! `1209/zero-unrouted-cost`).
+
+use std::path::PathBuf;
+
+fn build_contract_source(name: &str, src: &str) -> (tempfile::TempDir, String) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    std::fs::copy(
+        root.join("apps/hello/app.json"),
+        dir.path().join("app.json"),
+    )
+    .expect("copy app.json");
+    std::fs::write(dir.path().join("app.contract"), src).expect("write contract");
+    let out = dir.path().join("dist");
+    let env = exact_static_web::build(&exact_static_web::Build {
+        app: dir.path().to_path_buf(),
+        out: out.clone(),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(
+        env.exit_code, 0,
+        "build failed for {name}: {:?}",
+        env.findings
+    );
+    let html = std::fs::read_to_string(out.join("index.html")).expect("read index.html");
+    (dir, html)
+}
+
+#[test]
+fn unrouted_hello_and_interactive_apps_emit_zero_router_or_codec_bytes() {
+    // 1. apps/hello emits zero script bytes and zero router symbols.
+    let hello = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../apps/hello");
+    let out_dir = tempfile::tempdir().expect("tempdir");
+    let hello_out = out_dir.path().join("site");
+    let env = exact_static_web::build(&exact_static_web::Build {
+        app: hello,
+        out: hello_out.clone(),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(
+        env.exit_code, 0,
+        "apps/hello web build failed: {:?}",
+        env.findings
+    );
+    let hello_html =
+        std::fs::read_to_string(hello_out.join("index.html")).expect("hello index.html");
+    assert!(
+        !hello_html.contains("<script"),
+        "hello must emit 0 script bytes"
+    );
+    for sym in [
+        "routeURL",
+        "routeMove",
+        "routeRows",
+        "routeRedirects",
+        "routeGuards",
+    ] {
+        assert!(!hello_html.contains(sym), "hello must not contain {sym}");
+    }
+
+    // 2. An interactive stateful unrouted app emits its interactive script but ZERO router/codec bytes.
+    let counter = r#"
+component App
+  state count = 0
+  action inc
+    count = count + 1
+  view
+    column
+      text `Count: ${count}` testId="count"
+      button "Add" press=inc testId="add"
+"#;
+    let (_tmp, html) = build_contract_source("counter", counter);
+    assert!(
+        html.contains("<script"),
+        "interactive counter emits runtime script"
+    );
+    for sym in [
+        "routeURL",
+        "routeMove",
+        "routeRows",
+        "routeRedirects",
+        "routeGuards",
+        "routePathname",
+        "identityQueries",
+    ] {
+        assert!(
+            !html.contains(sym),
+            "unrouted interactive app must link 0 bytes of {sym}"
+        );
+    }
+}
+
+#[test]
+fn declarative_routed_app_publishes_compiled_codec_with_zero_precommit_dependency() {
+    let app = r#"
+routes nav
+  notes "/" NotesList
+    note "/notes/:id: uint" ?edit: bool = false NoteDetail
+      when signedIn else redirect login
+  login "/login" Login
+  redirect "/n/:id: uint" -> note status=301
+  notfound NotFound
+
+component App
+  state signedIn = true
+  action openNote(n: number)
+    nav = push(nav, path("note", n))
+  action signOut
+    signedIn = false
+    nav = reset(nav, "/login")
+  view
+    main
+      button "Open 42" press=openNote(42) testId="open-42"
+      button "Sign out" press=signOut testId="sign-out"
+      outlet
+
+component NotesList
+  view
+    text "Notes"
+
+component NoteDetail
+  props
+    id: number
+    edit: bool
+  view
+    text `${id}`
+
+component Login
+  view
+    text "Login"
+
+component NotFound
+  view
+    text "404"
+"#;
+    let (_tmp, html) = build_contract_source("routed1209", app);
+    assert!(
+        html.contains("routeURL"),
+        "routed build emits compiled routeURL codec"
+    );
+    assert!(
+        html.contains("routeRedirects"),
+        "routed build emits static redirects table"
+    );
+    assert!(
+        html.contains("routeGuards"),
+        "routed build emits synchronous guards table"
+    );
+    assert!(
+        html.contains("routeCheckType"),
+        "routed build emits typed parameter checks"
+    );
+    assert!(
+        !html.contains("precommitHandler") && !html.contains("NavigationPrecommitController"),
+        "routed build must have zero precommitHandler dependency"
+    );
+}

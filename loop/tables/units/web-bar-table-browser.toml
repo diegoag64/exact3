@@ -10,6 +10,6 @@ gate = false
 
 package = "exact-web"
 
-paths = ["host/web/navigation/routes.js", "host/web/src/document_bars.rs", "host/web/src/document_bars_tests.rs", "host/web/src/document_before.rs", "host/web/src/page.rs", "host/web/tests/bar-table.test.mjs", "kernel/src/bars.rs", "tools/browser/launch.mjs"]
+paths = ["host/web/navigation/projection.js", "host/web/src/document_bars.rs", "host/web/src/document_bars_tests.rs", "host/web/src/document_before.rs", "host/web/src/page.rs", "host/web/tests/bar-table.test.mjs", "kernel/src/bars.rs", "tools/browser/launch.mjs"]
 
 reason = "A real browser runs the navigation script over the bar table's documents and compares its marks and route title with the Rust renderer's and the kernel's."

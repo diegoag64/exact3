@@ -543,11 +543,93 @@ impl PlanBuilder {
             paint: PaintPolicy::Settled,
             pages: StrId(0),
             pages_args: Bytes { offset: 0, len: 0 },
+            presentation: RoutePresentation::Push,
+            detents: StrId(0),
         });
         let id = RoutesId(self.plan.routes.len() as u32 - 1);
         self.plan.routes[id.0 as usize].pages = self.str("");
         self.plan.routes[id.0 as usize].pages_args = self.no_data();
+        self.plan.routes[id.0 as usize].detents = self.str("");
         id
+    }
+
+    /// Set a route's presentation and optional comma-separated static sheet detents (`LLP 1209` D2/D3).
+    pub fn set_route_presentation(
+        &mut self,
+        id: RoutesId,
+        presentation: RoutePresentation,
+        detents: &str,
+    ) {
+        let detents = self.str(detents);
+        let row = &mut self.plan.routes[id.0 as usize];
+        row.presentation = presentation;
+        row.detents = detents;
+    }
+
+    /// Declare one route-scoped typed path or query parameter (`LLP 1209` D2/D4).
+    #[allow(clippy::too_many_arguments)]
+    pub fn route_param(
+        &mut self,
+        route: RoutesId,
+        name: &str,
+        is_query: bool,
+        kind: RouteParamKind,
+        identity: bool,
+        required: bool,
+        default_value: &str,
+        enum_values: &str,
+    ) -> RouteParamsId {
+        let name = self.str(name);
+        let default_value = self.str(default_value);
+        let enum_values = self.str(enum_values);
+        self.plan.route_params.push(RouteParamsRow {
+            route,
+            name,
+            is_query,
+            kind,
+            identity,
+            required,
+            default_value,
+            enum_values,
+        });
+        RouteParamsId(self.plan.route_params.len() as u32 - 1)
+    }
+
+    /// Declare one static acyclic single-hop redirect rule (`LLP 1209` D1/D2/D4).
+    pub fn redirect(
+        &mut self,
+        from_pattern: &str,
+        to_route: RoutesId,
+        param_map: &str,
+        status: u32,
+    ) -> RedirectsId {
+        let from_pattern = self.str(from_pattern);
+        let param_map = self.str(param_map);
+        self.plan.redirects.push(RedirectsRow {
+            from_pattern,
+            to_route,
+            param_map,
+            status,
+        });
+        RedirectsId(self.plan.redirects.len() as u32 - 1)
+    }
+
+    /// Declare one synchronous two-state route guard (`when <pred> else redirect <target>`, `LLP 1209` D2/D4).
+    pub fn route_guard(
+        &mut self,
+        route: RoutesId,
+        predicate: Code,
+        redirect_to: RoutesId,
+        slot_name: &str,
+    ) -> RouteGuardsId {
+        let slot_name = self.str(slot_name);
+        self.plan.route_guards.push(RouteGuardsRow {
+            route,
+            predicate,
+            redirect_to,
+            slot_name,
+        });
+        RouteGuardsId(self.plan.route_guards.len() as u32 - 1)
     }
 
     /// The source that lists a parameterized route's pages, with its

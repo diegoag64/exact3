@@ -169,6 +169,7 @@ fn call_value(
         | Stdlib::Back
         | Stdlib::Select
         | Stdlib::Go
+        | Stdlib::Reset
         | Stdlib::Stack
         | Stdlib::Top
         | Stdlib::Depth

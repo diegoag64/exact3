@@ -461,10 +461,24 @@ pub fn push(table: &Table, r: Router, location: &str) -> (Router, Option<Refusal
     commit(r, result)
 }
 
-/// Rewrite the top visit while keeping its id and owning tab. At depth one
-/// only a location matching the stack's own root route can replace it: the
-/// tab's, or a rooted launch's screen.
+/// Rewrite the top visit at the same stack depth, minting a fresh visit id
+/// when the route or any path parameter changes and keeping `old.id` on
+/// ordinary query-only or fragment-only updates (LLP 1209 D1). At depth one
+/// only a location matching the stack's own root route can replace it.
 pub fn replace(table: &Table, r: Router, location: &str) -> (Router, Option<Refusal>) {
+    replace_entity(table, r, location, &[])
+}
+
+/// Rewrite the top visit at the same stack depth, minting a fresh visit id
+/// when the destination entity changes (route name, any path parameter, or any
+/// declared identity query parameter) and keeping `old.id` on ordinary
+/// query-only or fragment-only updates (LLP 1209 D1).
+pub fn replace_entity(
+    table: &Table,
+    r: Router,
+    location: &str,
+    identity_queries: &[&str],
+) -> (Router, Option<Refusal>) {
     if r.tabs.is_empty() {
         return open(table, r, location);
     }
@@ -477,19 +491,52 @@ pub fn replace(table: &Table, r: Router, location: &str) -> (Router, Option<Refu
         let mut out = r.clone();
         let old = out.tabs[index]
             .stack
-            .last_mut()
+            .last()
             .ok_or_else(|| refusal("router has no top"))?;
-        *old = Entry {
-            id: old.id,
-            name: d.name,
-            url: d.url,
-            tab: d.tab,
-            params: d.params,
-            fragment: fragment_of(location),
+        let same_entity = old.name == d.name
+            && old.params == d.params
+            && identity_queries.iter().all(|q| {
+                exact_location::search_param_url(&old.url, q)
+                    == exact_location::search_param_url(&d.url, q)
+            });
+        let fragment = fragment_of(location);
+        let replacement = if same_entity {
+            Entry {
+                id: old.id,
+                name: d.name,
+                url: d.url,
+                tab: d.tab,
+                params: d.params,
+                fragment,
+            }
+        } else {
+            let mut minted = mint(&mut out.next, d)?;
+            minted.fragment = fragment;
+            minted
         };
+        if let Some(slot) = out.tabs[index].stack.last_mut() {
+            *slot = replacement;
+        }
         Ok(out)
     })();
     commit(r, result)
+}
+
+/// Atomically discard every retained tab stack and open `location` with fresh
+/// visit ids continuing strictly above `r.next` (LLP 1172.007 step 3, LLP 1209 D1).
+/// If `location` is refused, `r` is returned unchanged.
+pub fn reset(table: &Table, r: Router, location: &str) -> (Router, Option<Refusal>) {
+    let fresh = Router {
+        tab: String::new(),
+        tabs: Vec::new(),
+        next: r.next,
+    };
+    let (out, refusal) = open(table, fresh, location);
+    if refusal.is_some() {
+        (r, refusal)
+    } else {
+        (out, None)
+    }
 }
 
 /// Pop the selected stack. A root (or uninitialized value) is unchanged.

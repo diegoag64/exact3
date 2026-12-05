@@ -6,4 +6,4 @@ function routeInput(raw,owner){/*action*/turn(()=>{nav=routeMove('go',nav,raw)})
   if(anchor&&(anchor.hasAttribute('target')||anchor.hasAttribute('download')))return;
   /*owner*/
   const url=new URL(event.destination.url);if(url.origin!==location.origin)return;
-  let destination;try{destination=routeURL(url.pathname+url.search).url;}catch(error){event.preventDefault();routeInput(url.pathname+url.search,owner);return;}
+  let destination;try{destination=routeURL(url.pathname+url.search/*hash1*/).url;}catch(error){event.preventDefault();routeInput(url.pathname+url.search/*hash2*/,owner);return;}

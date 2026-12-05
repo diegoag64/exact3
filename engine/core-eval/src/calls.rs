@@ -90,7 +90,7 @@ fn keep_list(items: Vec<Value>, pc: usize) -> Result<Value, Trap> {
 }
 roster! {
     Top => top, Push => push, Go => go, Select => select, Stack => stack, Open => open,
-    Back => back, SearchParam => search_param, Replace => replace,
+    Back => back, SearchParam => search_param, Replace => replace, Reset => reset,
     ToFixed => to_fixed, FormatTime => format_time, PerformanceNow => performance_now,
     ToString => to_string,
     Length => length,
@@ -188,13 +188,13 @@ impl Args<'_> {
         self.verb("back", exact_route::back)
     }
     fn push(&mut self) -> Result<Value, Trap> {
-        let arg = self.text(1)?.to_owned();
+        let arg = self.routing()?.resolve_redirect(self.text(1)?);
         self.verb("push", |table, router| {
             exact_route::push(table, router, &arg)
         })
     }
     fn go(&mut self) -> Result<Value, Trap> {
-        let arg = self.text(1)?.to_owned();
+        let arg = self.routing()?.resolve_redirect(self.text(1)?);
         self.verb("go", |table, router| exact_route::go(table, router, &arg))
     }
     fn select(&mut self) -> Result<Value, Trap> {
@@ -204,15 +204,24 @@ impl Args<'_> {
         })
     }
     fn open(&mut self) -> Result<Value, Trap> {
-        let arg = self.text(1)?.to_owned();
+        let arg = self.routing()?.resolve_redirect(self.text(1)?);
         self.verb("open", |table, router| {
             exact_route::open(table, router, &arg)
         })
     }
     fn replace(&mut self) -> Result<Value, Trap> {
-        let arg = self.text(1)?.to_owned();
+        let routes = self.routing()?;
+        let arg = routes.resolve_redirect(self.text(1)?);
+        let id_queries: Vec<String> = routes.identity_queries().to_vec();
         self.verb("replace", |table, router| {
-            exact_route::replace(table, router, &arg)
+            let refs: Vec<&str> = id_queries.iter().map(String::as_str).collect();
+            exact_route::replace_entity(table, router, &arg, &refs)
+        })
+    }
+    fn reset(&mut self) -> Result<Value, Trap> {
+        let arg = self.routing()?.resolve_redirect(self.text(1)?);
+        self.verb("reset", |table, router| {
+            exact_route::reset(table, router, &arg)
         })
     }
     fn performance_now(&mut self) -> Result<Value, Trap> {

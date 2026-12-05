@@ -2,22 +2,202 @@
 
 use super::*;
 
+/// Metadata from a declarative `routes` block used to synthesize `NavigationKey`,
+/// `NavigationBack`, and `NavigationScroll` when not authored explicitly (LLP 1212 D2/D3).
+#[derive(Clone)]
+pub(crate) struct DeclaredRoutesMeta {
+    pub(crate) slot: String,
+    pub(crate) back: String,
+    pub(crate) scrolls: Vec<(String, Expr)>,
+}
+
+impl DeclaredRoutesMeta {
+    pub(crate) fn from_file(file: &File) -> Option<Self> {
+        let routes = file.routes.as_ref()?;
+        let back_field = routes
+            .fields
+            .iter()
+            .find(|f| f.name == "back")
+            .and_then(|f| {
+                if let Expr::Str(s, _) = &f.value {
+                    Some(s.clone())
+                } else {
+                    None
+                }
+            });
+        let scrolls: Vec<(String, Expr)> = routes
+            .rows
+            .iter()
+            .filter_map(|r| {
+                r.fields
+                    .iter()
+                    .find(|f| f.name == "scroll")
+                    .map(|f| (r.name.clone(), f.value.clone()))
+            })
+            .collect();
+        let declarative = back_field.is_some()
+            || !scrolls.is_empty()
+            || routes.fields.iter().any(|f| f.name == "shell")
+            || routes
+                .rows
+                .iter()
+                .any(|r| r.component.is_some() || r.presentation.is_some());
+        if !declarative {
+            return None;
+        }
+        Some(Self {
+            slot: routes.slot.clone(),
+            back: back_field.unwrap_or_default(),
+            scrolls,
+        })
+    }
+
+    pub(crate) fn scroll_expr(
+        &self,
+        entry_var: &str,
+        arm_route: Option<&str>,
+        span: Span,
+    ) -> Option<Expr> {
+        if let Some(name) = arm_route {
+            return self
+                .scrolls
+                .iter()
+                .find(|(r, _)| r == name)
+                .map(|(_, e)| resolve_scroll_expr(e, entry_var, span));
+        }
+        let pairs: Vec<(String, Expr)> = self
+            .scrolls
+            .iter()
+            .map(|(r, e)| (r.clone(), resolve_scroll_expr(e, entry_var, span)))
+            .collect();
+        route_dispatch_expr(entry_var, &pairs, span)
+    }
+}
+
+fn resolve_scroll_expr(expr: &Expr, entry_var: &str, span: Span) -> Expr {
+    match expr {
+        Expr::Str(s, _) => Expr::Str(s.clone(), span),
+        Expr::Template(parts, _) => Expr::Template(
+            parts
+                .iter()
+                .map(|p| match p {
+                    contract_syntax::TemplatePart::Text(s) => {
+                        contract_syntax::TemplatePart::Text(s.clone())
+                    }
+                    contract_syntax::TemplatePart::Expr(Expr::Ident(name, _)) if name == "id" => {
+                        contract_syntax::TemplatePart::Expr(Expr::Member(
+                            Box::new(Expr::Ident(entry_var.into(), span)),
+                            "id".into(),
+                            span,
+                        ))
+                    }
+                    contract_syntax::TemplatePart::Expr(other) => {
+                        contract_syntax::TemplatePart::Expr(other.clone())
+                    }
+                })
+                .collect(),
+            span,
+        ),
+        other => other.clone(),
+    }
+}
+
+fn route_dispatch_expr(entry_var: &str, pairs: &[(String, Expr)], span: Span) -> Option<Expr> {
+    if pairs.is_empty() {
+        return None;
+    }
+    let mut expr = Expr::Str(String::new(), span);
+    for (route, value) in pairs.iter().rev() {
+        let cond = Expr::Binary(
+            contract_syntax::BinOp::Eq,
+            Box::new(Expr::Member(
+                Box::new(Expr::Ident(entry_var.into(), span)),
+                "name".into(),
+                span,
+            )),
+            Box::new(Expr::Str(route.clone(), span)),
+            span,
+        );
+        expr = Expr::Ternary(
+            Box::new(cond),
+            Box::new(value.clone()),
+            Box::new(expr),
+            span,
+        );
+    }
+    Some(expr)
+}
+
+pub(crate) fn top_id_expr(slot: &str, span: Span) -> Expr {
+    Expr::Template(
+        vec![contract_syntax::TemplatePart::Expr(Expr::Member(
+            Box::new(Expr::Call(
+                "top".into(),
+                vec![Expr::Ident(slot.into(), span)],
+                span,
+            )),
+            "id".into(),
+            span,
+        ))],
+        span,
+    )
+}
+
+pub(crate) fn entry_id_expr(entry_var: &str, span: Span) -> Expr {
+    Expr::Template(
+        vec![contract_syntax::TemplatePart::Expr(Expr::Member(
+            Box::new(Expr::Ident(entry_var.into(), span)),
+            "id".into(),
+            span,
+        ))],
+        span,
+    )
+}
+
+pub(crate) fn is_stack_list(list: &Expr, slot: &str) -> bool {
+    match list {
+        Expr::Call(f, args, _) => {
+            f == "stack" && matches!(args.as_slice(), [Expr::Ident(name, _)] if name == slot)
+        }
+        Expr::Member(_, field, _) => field == "stack",
+        _ => false,
+    }
+}
+
+pub(crate) fn route_arm_match(cond: &Expr) -> Option<String> {
+    let Expr::Binary(contract_syntax::BinOp::Eq, l, r, _) = cond else {
+        return None;
+    };
+    match (&**l, &**r) {
+        (Expr::Member(_, field, _), Expr::Str(name, _)) if field == "name" => Some(name.clone()),
+        (Expr::Str(name, _), Expr::Member(_, field, _)) if field == "name" => Some(name.clone()),
+        _ => None,
+    }
+}
+
 impl Lowerer<'_> {
     pub(super) fn declare_routes(&mut self, file: &File) {
         let Some(routes) = &file.routes else { return };
-        let names: std::collections::BTreeSet<_> = contract_types::routes::query_calls(file)
-            .into_iter()
-            .filter_map(|e| match e {
-                Expr::Call(_, args, _) => match args.get(1) {
-                    Some(Expr::Str(name, _)) => Some(name.as_str()),
+        let mut names: std::collections::BTreeSet<String> =
+            contract_types::routes::query_calls(file)
+                .into_iter()
+                .filter_map(|e| match e {
+                    Expr::Call(_, args, _) => match args.get(1) {
+                        Some(Expr::Str(name, _)) => Some(name.clone()),
+                        _ => None,
+                    },
                     _ => None,
-                },
-                _ => None,
-            })
-            .collect();
-        for name in names {
-            self.b.query_param(name);
+                })
+                .collect();
+        for row in &routes.rows {
+            for qp in &row.query_params {
+                names.insert(qp.name.clone());
+            }
         }
+        for name in names {
+            self.b.query_param(&name);
+        }
+        let mut route_ids: Vec<(String, exact_plan::RoutesId)> = Vec::new();
         for row in &routes.rows {
             let id = self.b.route(
                 &row.name,
@@ -26,6 +206,73 @@ impl Lowerer<'_> {
                 row.tab,
                 row.notfound,
             );
+            route_ids.push((row.name.clone(), id));
+            let presentation = match row.presentation.as_deref() {
+                Some("modal") => exact_plan::RoutePresentation::Sheet,
+                Some("fullscreen") => exact_plan::RoutePresentation::FullScreen,
+                Some("modal-on-compact") => exact_plan::RoutePresentation::ModalOnCompact,
+                _ => exact_plan::RoutePresentation::Push,
+            };
+            let detents = row
+                .fields
+                .iter()
+                .find(|f| f.name == "detents")
+                .and_then(|f| match &f.value {
+                    Expr::Str(s, _) => Some(s.as_str()),
+                    _ => None,
+                })
+                .unwrap_or("");
+            self.b.set_route_presentation(id, presentation, detents);
+            let map_kind =
+                |k: &contract_syntax::RouteParamKindAst| -> (exact_plan::RouteParamKind, String) {
+                    match k {
+                        contract_syntax::RouteParamKindAst::Text => {
+                            (exact_plan::RouteParamKind::Text, String::new())
+                        }
+                        contract_syntax::RouteParamKindAst::SafeUint => {
+                            (exact_plan::RouteParamKind::SafeUint, String::new())
+                        }
+                        contract_syntax::RouteParamKindAst::SafeInt => {
+                            (exact_plan::RouteParamKind::SafeInt, String::new())
+                        }
+                        contract_syntax::RouteParamKindAst::Bool => {
+                            (exact_plan::RouteParamKind::Bool, String::new())
+                        }
+                        contract_syntax::RouteParamKindAst::Enum(ename) => {
+                            let vals = file
+                                .enums
+                                .iter()
+                                .find(|e| e.name == *ename)
+                                .map(|e| {
+                                    e.variants
+                                        .iter()
+                                        .map(|v| v.name.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join(",")
+                                })
+                                .unwrap_or_default();
+                            (exact_plan::RouteParamKind::Enum, vals)
+                        }
+                    }
+                };
+            for pp in &row.path_params {
+                let (kind, enum_vals) = map_kind(&pp.kind);
+                self.b
+                    .route_param(id, &pp.name, false, kind, true, true, "", &enum_vals);
+            }
+            for qp in &row.query_params {
+                let (kind, enum_vals) = map_kind(&qp.kind);
+                self.b.route_param(
+                    id,
+                    &qp.name,
+                    true,
+                    kind,
+                    qp.identity,
+                    qp.default_value.is_none(),
+                    qp.default_value.as_deref().unwrap_or(""),
+                    &enum_vals,
+                );
+            }
             match route_policy(row) {
                 Ok((render, activate, paint)) => {
                     self.b.set_route_policy(id, render, activate, paint)
@@ -48,6 +295,20 @@ impl Lowerer<'_> {
                 self.b.set_route_pages(id, source, &args);
             }
         }
+        for rd in &routes.redirects {
+            if let Some((_, target_id)) = route_ids.iter().find(|(n, _)| n == &rd.to_route) {
+                let target_row = &routes.rows[target_id.0 as usize];
+                let param_map = target_row
+                    .pattern
+                    .split('/')
+                    .filter_map(|s| s.strip_prefix(':'))
+                    .map(|p| format!("{p}={p}"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                self.b
+                    .redirect(&rd.from_pattern, *target_id, &param_map, rd.status);
+            }
+        }
         // @ref LLP 1116.009 D2 — the `notfound` the compiler writes: the
         // table `contract_types::routes` checked, in the plan.
         if contract_syntax::implicit_notfound(file) {
@@ -55,6 +316,44 @@ impl Lowerer<'_> {
         }
         // expand inserted this root slot before all authored/lifted states.
         self.b.set_router(self.slots[0]);
+    }
+
+    pub(super) fn compile_route_guards(
+        &mut self,
+        file: &File,
+        scope: &Scope,
+    ) -> Result<(), LowerError> {
+        let Some(routes) = &file.routes else {
+            return Ok(());
+        };
+        for (idx, row) in routes.rows.iter().enumerate() {
+            let Some(guard) = &row.guard else {
+                continue;
+            };
+            let Some(target_idx) = routes
+                .rows
+                .iter()
+                .position(|r| !r.notfound && r.name == guard.redirect_to)
+            else {
+                continue;
+            };
+            let code = self.expr_code(&guard.condition, scope, 0)?;
+            let slot_name = match &guard.condition {
+                Expr::Ident(name, _) => name.clone(),
+                Expr::Unary(contract_syntax::UnOp::Not, inner, _) => match inner.as_ref() {
+                    Expr::Ident(name, _) => format!("!{name}"),
+                    _ => String::new(),
+                },
+                _ => String::new(),
+            };
+            self.b.route_guard(
+                exact_plan::RoutesId(idx as u32),
+                code,
+                exact_plan::RoutesId(target_idx as u32),
+                &slot_name,
+            );
+        }
+        Ok(())
     }
 
     pub(crate) fn path_expr(
@@ -133,8 +432,8 @@ fn route_policy(
                 paint = PaintPolicy::Boot;
                 continue;
             }
-            // Its source call is types' and `declare_routes`'.
-            ("pages", _) => continue,
+            // Checked by types (`pages=`), `scroll=`, or `declare_routes` (`detents=`).
+            ("pages" | "scroll" | "detents", _) => continue,
             ("render", _) => "`render` is a word: client, build, cached or request".to_owned(),
             ("activate", _) => "`activate` is a word: idle, never or interaction".to_owned(),
             ("paint", _) => "`paint` is a word: settled or boot".to_owned(),

@@ -28,10 +28,10 @@ pub(crate) const fn check(function: Stdlib) -> CallCheck {
         | QuerySelectorAll => Refuses,
         // Route verbs return the previous value and report a declined move
         // through the router, separately from the expression evaluator.
-        Open | Push | Replace | Back | Select | Go | SharedFiles | PerformanceNow | FormatTime
-        | Length | IsEmpty | ToString | Floor | Max | Min | Stack | Top | Depth | Params
-        | SearchParam | Trim | First | At | FormatDate | StartsWith | EndsWith | ParseNumber
-        | Ceil | Round | CalendarDiff | FormatDay | Sin | Cos | Fragment => Total,
+        Open | Push | Replace | Back | Select | Go | Reset | SharedFiles | PerformanceNow
+        | FormatTime | Length | IsEmpty | ToString | Floor | Max | Min | Stack | Top | Depth
+        | Params | SearchParam | Trim | First | At | FormatDate | StartsWith | EndsWith
+        | ParseNumber | Ceil | Round | CalendarDiff | FormatDay | Sin | Cos | Fragment => Total,
     }
 }
 

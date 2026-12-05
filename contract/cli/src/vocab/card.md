@@ -40,6 +40,7 @@ measure: (action)
 parseNumber: (none for "12px")
 performanceNow: (ms since launch)
 rangeFrame: (action)
+reset: reset(r, url) -> Router
 round: (half up)
 slice: s.slice(start, end?) -> text|list
 sortBy: sortBy(xs, x => key, "desc"?) -> T[]  (stable)
@@ -144,7 +145,7 @@ Root `state` only: a number, string or bool (or an option or list of one) up to 
 state units = "C" persist
 ```
 ### colour
-Leave the accent unsaid (a brand is an app.forma) and controls unpainted; elsewhere a role (follows the scheme): text `label`, `secondary-label`; a card `secondary-background`; a fill `secondary-fill`; a hue `system-red`…. No hex.
+Leave the accent unsaid (a brand is an app.forma) and controls unpainted; elsewhere a role (follows scheme): text `label`, `secondary-label`; card `secondary-background`; fill `secondary-fill`; hue `system-red`…. No hex.
 ```contract
 main
   text "Total" color="-exact-secondary-label"
@@ -175,7 +176,7 @@ action log
   days = days.concat([formatDate(at, time.utcOffset, "iso")])
 ```
 ### a test, and verify
-Tests start with empty storage. `clock data` lands replies, `clock settle` ends transitions, `clock held` lands held replies; `reload` keeps storage. `bun exact.mjs verify` tests, checks end screens, relaunches; `verify ios` last; `--shots <dir>` keeps shots.
+Tests start empty. `clock data` lands replies, `clock settle` ends transitions, `clock held` lands held replies; `reload` keeps storage. `bun exact.mjs verify` tests, checks screens, relaunches; `verify ios` last; `--shots <dir>` keeps shots.
 It runs `contract verify`; keep its receipt.
 ```contract-test
 test "a pick survives a relaunch"

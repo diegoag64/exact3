@@ -225,7 +225,10 @@ fn limits_and_restore_corruption() {
         refused(codec.parse(&table, &encoded), Reason::Limit);
     }
     let outlets = BTreeMap::from([("secondary".into(), value)]);
-    refused(table.location(leaf.destination.clone(), None, outlets), Reason::Limit);
+    refused(
+        table.location(leaf.destination.clone(), None, outlets),
+        Reason::Limit,
+    );
 
     let bytes = leaf.serialize(&table).unwrap();
     for end in 0..bytes.len() {
@@ -250,7 +253,12 @@ fn limits_and_restore_corruption() {
 fn route_table_rejects_ambiguity_and_invalid_parents() {
     let baseline = design().rows().to_vec();
     assert!(Routes::new(Box::leak(baseline.clone().into_boxed_slice())).is_ok());
-    let check = |rows: Vec<Route>| refused(Routes::new(Box::leak(rows.into_boxed_slice())), Reason::Table);
+    let check = |rows: Vec<Route>| {
+        refused(
+            Routes::new(Box::leak(rows.into_boxed_slice())),
+            Reason::Table,
+        )
+    };
     let mut ambiguous = baseline.clone();
     let mut duplicate = ambiguous[1].clone();
     duplicate.name = "other";

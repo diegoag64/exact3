@@ -1059,12 +1059,16 @@ fn a_plan_without_compiled_values_keeps_every_other_data_range() {
 /// digit count, and a table's format data gains their
 /// fields: every host rebuilds for them.
 /// The app query table requires matching compiler, runner and host readers.
+/// LLP 1212 D2 adds `routes.presentation` (`RoutePresentation`), `routes.detents`,
+/// `Stdlib::Reset`, and optional trailing `route_params`, `redirects`, and
+/// `route_guards` extension tables (omitted when empty; 0 B on unrouted plans);
+/// every plan-reading host rebuilds for the updated format.
 /// Compatibility excludes `_` prose keys recursively. All plan-reading hosts
 /// use this digest and accept plans compiled by the matching compiler.
 #[test]
 fn the_format_digest_is_pinned() {
     assert_eq!(
-        FORMAT_DIGEST, 0x3daffca56b8b48ed,
+        FORMAT_DIGEST, 0x82a13559339d3a29,
         "the plan format digest moved: if intended, name the break and the hosts that move"
     );
 }

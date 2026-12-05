@@ -10,10 +10,7 @@
 use alloc::collections::{BTreeMap, BTreeSet};
 
 use crate::location::decode;
-use crate::{
-    canonical, encode_uri_component, CheckError, Destination, Match, Params, PathError, Route,
-    Table,
-};
+use crate::{canonical, CheckError, Destination, Match, Params, PathError, Route, Table};
 use alloc::{borrow::ToOwned, format, string::String, vec, vec::Vec};
 
 impl Table {
@@ -672,13 +669,10 @@ impl Patterns {
 /// Empty and dot-only segments have no representable parameter location:
 /// even percent-encoded dots are removed by WHATWG URL parsing.
 pub fn encode_route_segment(value: &str) -> Result<String, PathError> {
-    if matches!(value, "" | "." | "..") {
-        return Err(PathError {
-            code: "route-unknown".into(),
-            message: "a path parameter cannot be empty, `.` or `..`".into(),
-        });
-    }
-    Ok(encode_uri_component(value))
+    exact_location::encode_route_segment(value).map_err(|_| PathError {
+        code: "route-unknown".into(),
+        message: "a path parameter cannot be empty, `.` or `..`".into(),
+    })
 }
 
 #[test]

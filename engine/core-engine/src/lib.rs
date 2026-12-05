@@ -557,6 +557,12 @@ where
         Verdict::Queued
     }
 
+    /// Enable dynamic `Entry.backGuarded` computation on route entries (LLP 1212 D3).
+    pub fn select_back_guards(&mut self) -> Result<(), String> {
+        self.sites.back_guards = true;
+        Ok(())
+    }
+
     /// The refusal of the last resize, by the solver's name and with its fix, if it was
     /// refused so: as `open` refuses the same layout at boot.
     pub fn resize_refusal(&self) -> Option<Refusal> {
@@ -857,10 +863,22 @@ where
             }
             // The host sample issues work outside an input turn. Its carrier queues are
             // drained normally; the next action records only its own effects.
+            let width_changed =
+                ROUTES && routing::width_class(next) != routing::width_class(self.viewport);
+            if width_changed {
+                routing::reproject::<DATA, ROUTES, SELECT>(
+                    &self.plan,
+                    session,
+                    next,
+                    &mut self.url,
+                    &mut self.entries,
+                    &self.covered,
+                );
+            }
             if DATA && self.viewport_points.is_some() {
                 self.work_events();
             }
-            self.publication.changed(false);
+            self.publication.changed(width_changed);
         }
         self.viewport_points = self.viewport_points.map(|_| points);
         self.viewport = next;
@@ -967,7 +985,7 @@ where
         // A launch the table spells is installed; one it refuses is refused before the
         // session is, so a host is never told a URL the table did not give.
         let Some((canonical, entries)) =
-            routing::projection::<DATA, ROUTES, SELECT>(&self.plan, &session)
+            routing::projection::<DATA, ROUTES, SELECT>(&self.plan, &session, self.viewport)
         else {
             // The refused session's layout is the closing host's to release in steps.
             self.closed = after(self.closed.take(), session.take_layout_retirement());
@@ -1110,6 +1128,7 @@ where
             && change.as_ref().is_some_and(|c| {
                 !(c.created.is_empty() && c.removed.is_empty() && c.parents.is_empty())
                     || self.publication.routed()
+                    || self.sites.back_guards
                     || c.updated.iter().any(keyed)
             });
         let projection = match (change, &self.last) {
@@ -1209,6 +1228,7 @@ where
             && change.as_ref().is_some_and(|c| {
                 !(c.created.is_empty() && c.removed.is_empty() && c.parents.is_empty())
                     || self.publication.routed()
+                    || self.sites.back_guards
                     || c.updated.iter().any(keyed)
             });
         let (change, last) = match (change, &self.last) {

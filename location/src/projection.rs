@@ -31,7 +31,7 @@ impl Routes<'_> {
                 .filter(|(k, v)| {
                     r.params
                         .iter()
-                        .any(|p| p.name == k.as_str() && p.kind == v.kind())
+                        .any(|p| p.name == k.as_str() && v.matches_kind(p.kind))
                 })
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();

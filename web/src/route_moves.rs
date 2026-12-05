@@ -52,7 +52,14 @@ pub(super) fn stores_live(
                 let direct = values.get(first) == Some(&Live)
                     && (matches!(f, Stdlib::Push | Stdlib::Replace)
                         || allow_shrinking
-                            && matches!(f, Stdlib::Back | Stdlib::Go | Stdlib::Open | Stdlib::Select));
+                            && matches!(
+                                f,
+                                Stdlib::Back
+                                    | Stdlib::Go
+                                    | Stdlib::Open
+                                    | Stdlib::Select
+                                    | Stdlib::Reset
+                            ));
                 (
                     f.arity() as u64,
                     Some(if direct { LiveMove } else { Other }),

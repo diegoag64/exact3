@@ -136,7 +136,7 @@ pub(crate) const fn function(f: Stdlib) -> Disposition {
         F::SortBy => Lowered("$sort({0},{1},{2})"),
         F::Sin | F::Cos => Refused("Math.sin and Math.cos may differ in the last bits, and Chrome's do from the runner's (sin(2.5)); the page would need the runner's routine"),
         F::Map | F::Filter => Refused("never a call: the compiler writes the Map and Filter operations"),
-        F::Push | F::Replace | F::Go | F::Open | F::Stack | F::Top | F::SearchParam | F::EncodeRouteSegment
+        F::Push | F::Replace | F::Go | F::Open | F::Reset | F::Stack | F::Top | F::SearchParam | F::EncodeRouteSegment
         | F::Fragment | F::Back | F::Select => Elsewhere("a route function, lowered by routes::call where the page carries a router; compared by the routes check"),
         F::Depth | F::Params => Refused(ROUTER),
         F::FormatTime => Lowered("$time({0},{1},{2})"),
@@ -1226,7 +1226,11 @@ fn lower_checked(
                     let mut forwards = false;
                     if let Some(nav) = navigation.as_mut() {
                         if let Some(
-                            f @ (Stdlib::Go | Stdlib::Push | Stdlib::Replace | Stdlib::Open),
+                            f @ (Stdlib::Go
+                            | Stdlib::Push
+                            | Stdlib::Replace
+                            | Stdlib::Open
+                            | Stdlib::Reset),
                         ) = Stdlib::from_wire(id as u8)
                         {
                             if let Some(address) = stack.last() {

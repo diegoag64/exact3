@@ -341,6 +341,12 @@ pub(crate) struct Lowerer<'a> {
     pub(crate) popover_child: bool,
     /// Where the element being lowered sits relative to a navigation root.
     nav_place: routes::NavPlace,
+    /// Declarative `routes` metadata for implicit navigation IR synthesis (LLP 1212 D2/D3).
+    declared_routes: Option<routes::DeclaredRoutesMeta>,
+    /// Active stack loop entry variable when lowering direct children of `for e in stack(nav)`.
+    route_entry_var: Option<String>,
+    /// Active route arm name when lowering `if e.name == "<route>"` inside a route stack loop.
+    route_arm_name: Option<String>,
     host_transforms: std::collections::BTreeSet<(Span, u32)>,
     pub(crate) components: components::Compiled<'a>,
 }
@@ -450,6 +456,9 @@ fn lower_with_sites(
         button_context: None,
         popover_child: false,
         nav_place: Default::default(),
+        declared_routes: routes::DeclaredRoutesMeta::from_file(file),
+        route_entry_var: None,
+        route_arm_name: None,
         host_transforms: Default::default(),
         arm_scopes: BTreeMap::new(),
         font_stacks: BTreeMap::new(),
@@ -731,6 +740,7 @@ fn lower_body<'a>(
         l.b.set_resource_args(row, range);
         l.b.set_resource_placeholder(l.resources[i], row);
     }
+    l.compile_route_guards(file, &scope)?;
     for (i, a) in root.actions.iter().enumerate() {
         let mut inner = scope.clone();
         let mut params = Vec::with_capacity(a.params.len());
@@ -1007,6 +1017,7 @@ impl<'a> Lowerer<'a> {
                 let site_parent = self.site_parent.replace(step.id.0);
                 let group = parent_tag == Some("dl") && tables::is_div(step.tag);
                 let in_dl_group = std::mem::replace(&mut self.in_dl_group, group);
+                let route_entry_var = self.route_entry_var.take();
                 let lowered = self.nodes(
                     step.children.as_ref(),
                     Some(step.id),
@@ -1015,6 +1026,7 @@ impl<'a> Lowerer<'a> {
                     locals,
                     Some(step.tag),
                 );
+                self.route_entry_var = route_entry_var;
                 self.site_parent = site_parent;
                 self.in_dl_group = in_dl_group;
                 self.parent_horizontal_flex = parent_axis;
@@ -1055,7 +1067,16 @@ impl<'a> Lowerer<'a> {
                 inner.push_none();
                 self.arm_scopes.insert((*tag, 0), (arms[0], inner.clone()));
                 self.arm_scopes.insert((*tag, 1), (arms[1], inner.clone()));
-                self.nodes(then, None, Some(arms[0]), &inner, locals, parent_tag)?;
+                let prev_arm = if self.route_entry_var.is_some() {
+                    routes::route_arm_match(cond).map(|name| self.route_arm_name.replace(name))
+                } else {
+                    None
+                };
+                let then_res = self.nodes(then, None, Some(arms[0]), &inner, locals, parent_tag);
+                if let Some(old) = prev_arm {
+                    self.route_arm_name = old;
+                }
+                then_res?;
                 self.nodes(otherwise, None, Some(arms[1]), &inner, locals, parent_tag)
             }
             Node::Each {
@@ -1081,7 +1102,16 @@ impl<'a> Lowerer<'a> {
                     sites.region(*tag, *span, self.components.active_instance);
                 }
                 self.arm_scopes.insert((*tag, 0), (arms[0], inner.clone()));
-                self.nodes(body, None, Some(arms[0]), &inner, locals, parent_tag)
+                let is_stack = self
+                    .declared_routes
+                    .as_ref()
+                    .is_some_and(|m| routes::is_stack_list(list, &m.slot));
+                let prev_entry = is_stack.then(|| self.route_entry_var.replace(var.clone()));
+                let res = self.nodes(body, None, Some(arms[0]), &inner, locals, parent_tag);
+                if let Some(old) = prev_entry {
+                    self.route_entry_var = old;
+                }
+                res
             }
             Node::Match {
                 tag,

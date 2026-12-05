@@ -248,7 +248,7 @@ export const sequences = [
   ['a jump onto a push entry whose address a replaced visit now has: redo loses a screen from app Back', { routes: TABS },
     [['cold', '/a'], ['push', '/other'], ['traverse', -1], ['traverse', 1], ['link', '/a'], ['replace', '/other'], ['push', '/draft'], ['traverse', -3],
       ['traverse', 1], ['traverse', -1], ['back']],
-    (w) => see(w).url, { go: '/draft', rule: '/other', same: '/draft' }],
+    (w) => see(w).url, { go: '/draft', rule: '/other', same: '/other' }],
   // D1 keeps the root edit in the document through app pop.
   ['scalar: an app pop to a live visit should keep its newer edit', { routes: SHOP, form: 'scalar', schema: redoScalar, initial: EDITS },
     [['cold', '/'], ['push', '/a'], ['push', '/b'], ['link', '/a'], ['set', 'count', 17],

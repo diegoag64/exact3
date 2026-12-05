@@ -172,6 +172,7 @@ pub(crate) struct Facts {
     pub(crate) joined: OnceCell<bool>,
     pub(crate) scroll_retention: OnceCell<bool>,
     pub(crate) indexed: OnceCell<bool>,
+    pub(crate) url_prelude: OnceCell<String>,
 }
 
 impl Facts {

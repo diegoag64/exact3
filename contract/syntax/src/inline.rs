@@ -24,6 +24,7 @@ use std::rc::Rc;
 
 pub mod calls;
 mod derives;
+pub mod routes;
 mod subst;
 #[cfg(test)]
 mod tests;
@@ -428,12 +429,15 @@ fn expand_prepared(
         ctx.provides
             .push((b.name.clone(), subst_expr(&b.expr, &mut subst)));
     }
+    // Expand declarative `outlet` before implicit_notfound so `notfound` wraps it.
+    let outlet_view = routes::expand_outlets(file, &source.view);
+    let view_after_outlet = outlet_view.as_deref().unwrap_or(&source.view);
     // @ref LLP 1116.009 D2 — an app with no `notfound` route is given one, and
     // its screen where the app draws a route per stack entry.
     let screen = implicit_notfound(file)
         .then(|| {
             let routes = file.routes.as_ref()?;
-            implicit_notfound_view(routes, &source.view)
+            implicit_notfound_view(routes, view_after_outlet)
         })
         .flatten();
     let written;
@@ -442,7 +446,7 @@ fn expand_prepared(
             written = view;
             &written
         }
-        None => &source.view,
+        None => view_after_outlet,
     };
     let renamed = rename_nodes(source_view, &BTreeMap::new(), 0, &discarded_slots);
     let view = inline_nodes(&renamed, &mut subst, &mut ctx).unwrap_or_default();

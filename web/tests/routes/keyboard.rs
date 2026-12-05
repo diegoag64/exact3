@@ -33,8 +33,14 @@ fn replies() -> Value {
 /// walked from it with the router's visits.
 fn expected(name: &str, app: &str, entry: &str, site: &Path) -> Value {
     let plan = contract::compile_path(&root().join(app).join("app.contract")).unwrap();
-    let mut runner =
-        Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), entry).unwrap();
+    let mut runner = Runner::boot(
+        plan,
+        (),
+        Kernel::with_monospace(),
+        Default::default(),
+        entry,
+    )
+    .unwrap();
     let (answers, mut visits) = (replies(), vec![]);
     loop {
         if let Some(change) = runner.take_router_change() {
@@ -45,32 +51,56 @@ fn expected(name: &str, app: &str, entry: &str, site: &Path) -> Value {
             break;
         }
         for w in requests {
-            let body = answers.get(&w.request.url).unwrap_or_else(|| panic!("{name}: no reply for {}", w.request.url));
-            let response = Response { status: 200, headers: vec![], body: body.to_string().into_bytes() };
-            runner.fulfill(w.ticket, Outcome::Response(response)).unwrap();
+            let body = answers
+                .get(&w.request.url)
+                .unwrap_or_else(|| panic!("{name}: no reply for {}", w.request.url));
+            let response = Response {
+                status: 200,
+                headers: vec![],
+                body: body.to_string().into_bytes(),
+            };
+            runner
+                .fulfill(w.ticket, Outcome::Response(response))
+                .unwrap();
         }
     }
-    let tables = walk(runner.kernel(), &Facts { visits: &visits, ..Facts::default() }).unwrap();
+    let tables = walk(
+        runner.kernel(),
+        &Facts {
+            visits: &visits,
+            ..Facts::default()
+        },
+    )
+    .unwrap();
     let mut scene = Snapshot::default();
-    scene.apply(&Producer::new(1, 1).unwrap().next(tables).unwrap().unwrap()).unwrap();
+    scene
+        .apply(&Producer::new(1, 1).unwrap().next(tables).unwrap().unwrap())
+        .unwrap();
     let kernel = runner.kernel();
     let id = |node: u32| {
         let props = &kernel.node(node).unwrap().props;
         let id = props.str(PropId::TestId);
-        id.unwrap_or_else(|| panic!("{name}: node {node} takes input with no testId; give it one")).to_owned()
+        id.unwrap_or_else(|| panic!("{name}: node {node} takes input with no testId; give it one"))
+            .to_owned()
     };
     let flags = |node: u32| scene.item(node).unwrap().node.flags;
     let takes = |node: u32| flags(node) & (flag::PRESSABLE | flag::FOCUSABLE) != 0;
-    let focus: Vec<_> = scene.reading_order().into_iter()
+    let focus: Vec<_> = scene
+        .reading_order()
+        .into_iter()
         .filter(|&n| flags(n) & flag::FOCUSABLE != 0 && flags(n) & flag::DISABLED == 0)
-        .map(id).collect();
+        .map(id)
+        .collect();
     let nodes: Vec<_> = scene.all_reading_order().into_iter().filter(|&n| takes(n)).map(|n| {
         let role = format!("{:?}", scene.role(n).unwrap()).to_lowercase();
         json!({"id": id(n), "role": role, "name": scene.name(n).unwrap_or_default(),
             "pressable": flags(n) & flag::PRESSABLE != 0, "disabled": flags(n) & flag::DISABLED != 0,
             "inert": scene.inert(n)})
     }).collect();
-    assert!(nodes.iter().any(|n| n["pressable"] == true), "{name}: the state holds no pressable");
+    assert!(
+        nodes.iter().any(|n| n["pressable"] == true),
+        "{name}: the state holds no pressable"
+    );
     json!({"name": name, "subject": app, "site": site, "entry": entry,
         "replies": answers, "focus": focus, "nodes": nodes})
 }
@@ -78,35 +108,77 @@ fn expected(name: &str, app: &str, entry: &str, site: &Path) -> Value {
 /// Development publications of each subject, built once into `dir`.
 fn publications(dir: &Path) -> Vec<Value> {
     let mut built = std::collections::BTreeMap::new();
-    CASES.iter().map(|&(name, app, entry)| {
-        let site = built.entry(app).or_insert_with(|| {
-            let out = dir.join(app.replace('/', "-"));
-            let result = exact_static_web::build(&exact_static_web::Build {
-                app: root().join(app), out: out.clone(), development: true, fragment: None,
+    CASES
+        .iter()
+        .map(|&(name, app, entry)| {
+            let site = built.entry(app).or_insert_with(|| {
+                let out = dir.join(app.replace('/', "-"));
+                let result = exact_static_web::build(&exact_static_web::Build {
+                    app: root().join(app),
+                    out: out.clone(),
+                    development: true,
+                    fragment: None,
+                });
+                assert_eq!(result.exit_code, 0, "{app}: {:?}", result.findings);
+                out
             });
-            assert_eq!(result.exit_code, 0, "{app}: {:?}", result.findings);
-            out
-        });
-        expected(name, app, entry, site)
-    }).collect()
+            expected(name, app, entry, site)
+        })
+        .collect()
 }
 
 /// Seeds: each mutates the emitted pressable, and is judged through the same comparison.
 /// (name, the case that judges it, replacements in every document)
 type Seed<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
 const SEEDS: &[Seed<'static>] = &[
-    ("not-focusable", "notes-list", &[("{tag:'button',key:'n2'+k,attrs:{type:\"button\",", "{tag:'div',key:'n2'+k,attrs:{")]),
-    ("tabindex-reorders", "routes-home", &[("'data-testid':\"open\"", "tabindex:\"1\",'data-testid':\"open\"")]),
-    ("click-without-keys", "notes-list", &[("{tag:'button',key:'n2'+k,attrs:{type:\"button\",", "{tag:'a',key:'n2'+k,attrs:{role:\"button\",")]),
-    ("disabled-activates", "routes-home", &[("disabled:\"\",'data-testid':\"unavailable\"", "'data-testid':\"unavailable\""),
-        (" disabled data-testid=\"unavailable\"", " data-testid=\"unavailable\"")]),
+    (
+        "not-focusable",
+        "notes-list",
+        &[(
+            "{tag:'button',key:'n2'+k,attrs:{type:\"button\",",
+            "{tag:'div',key:'n2'+k,attrs:{",
+        )],
+    ),
+    (
+        "tabindex-reorders",
+        "routes-home",
+        &[(
+            "'data-testid':\"open\"",
+            "tabindex:\"1\",'data-testid':\"open\"",
+        )],
+    ),
+    (
+        "click-without-keys",
+        "notes-list",
+        &[(
+            "{tag:'button',key:'n2'+k,attrs:{type:\"button\",",
+            "{tag:'a',key:'n2'+k,attrs:{role:\"button\",",
+        )],
+    ),
+    (
+        "disabled-activates",
+        "routes-home",
+        &[
+            (
+                "disabled:\"\",'data-testid':\"unavailable\"",
+                "'data-testid':\"unavailable\"",
+            ),
+            (
+                " disabled data-testid=\"unavailable\"",
+                " data-testid=\"unavailable\"",
+            ),
+        ],
+    ),
 ];
 
 fn seeded(dir: &Path, cases: &[Value]) -> Value {
     let mut out = serde_json::Map::new();
     for &(seed, name, edits) in SEEDS {
         let case = cases.iter().find(|c| c["name"] == name).unwrap();
-        let (site, mutant) = (Path::new(case["site"].as_str().unwrap()), dir.join(format!("seed-{seed}")));
+        let (site, mutant) = (
+            Path::new(case["site"].as_str().unwrap()),
+            dir.join(format!("seed-{seed}")),
+        );
         copy(site, &mutant);
         for (from, to) in edits {
             let changed = rewrite(&mutant, seed, from, to);
@@ -162,9 +234,17 @@ fn routes_emitted_comparison_awaits_url_lowering_keyboard() {
 fn compare(browser: bool, seeds: bool) {
     let dir = tempfile::tempdir().unwrap();
     let cases = publications(dir.path());
-    let seeds = if seeds { seeded(dir.path(), &cases) } else { json!({}) };
+    let seeds = if seeds {
+        seeded(dir.path(), &cases)
+    } else {
+        json!({})
+    };
     let file = dir.path().join("keyboard.json");
-    std::fs::write(&file, serde_json::to_vec(&json!({"cases": cases, "seeds": seeds})).unwrap()).unwrap();
+    std::fs::write(
+        &file,
+        serde_json::to_vec(&json!({"cases": cases, "seeds": seeds})).unwrap(),
+    )
+    .unwrap();
     let status = if browser {
         std::process::Command::new("bun")
             .args([
@@ -177,7 +257,14 @@ fn compare(browser: bool, seeds: bool) {
             .current_dir(root())
             .status()
     } else {
-        std::process::Command::new("bun").arg("web/tests/keyboard-hostless.mjs").arg(&file).current_dir(root()).status()
+        std::process::Command::new("bun")
+            .arg("web/tests/keyboard-hostless.mjs")
+            .arg(&file)
+            .current_dir(root())
+            .status()
     };
-    assert!(status.unwrap().success(), "the keyboard comparison disagrees; see its report above");
+    assert!(
+        status.unwrap().success(),
+        "the keyboard comparison disagrees; see its report above"
+    );
 }

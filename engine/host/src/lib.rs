@@ -858,7 +858,45 @@ pub fn canonical_url(plan: &exact_plan::Plan, raw: Option<&str>) -> Result<Strin
             notfound: r.notfound,
         })
         .collect();
-    canonical(&rows, &params, &queries, raw)
+    if plan.route_params.is_empty() {
+        canonical(&rows, &params, &queries, raw)
+    } else {
+        let enum_lists: Vec<Vec<&str>> = plan
+            .route_params
+            .iter()
+            .map(|p| {
+                let raw = plan.str(p.enum_values);
+                if raw.is_empty() {
+                    Vec::new()
+                } else {
+                    raw.split(',').collect()
+                }
+            })
+            .collect();
+        let typed_params: Vec<exact_location::DeclaredParam<'_>> = plan
+            .route_params
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let kind = match p.kind {
+                    exact_plan::RouteParamKind::Text => exact_location::Kind::Text,
+                    exact_plan::RouteParamKind::SafeUint => exact_location::Kind::SafeUint,
+                    exact_plan::RouteParamKind::SafeInt => exact_location::Kind::SafeInt,
+                    exact_plan::RouteParamKind::Bool => exact_location::Kind::Bool,
+                    exact_plan::RouteParamKind::Enum => {
+                        exact_location::Kind::Enum(enum_lists[i].as_slice())
+                    }
+                };
+                exact_location::DeclaredParam {
+                    route_index: p.route.0 as usize,
+                    name: plan.str(p.name),
+                    kind,
+                    required: p.required,
+                }
+            })
+            .collect();
+        exact_location::canonical_typed(&rows, &params, &queries, &typed_params, false, raw)
+    }
 }
 
 /// A styled host receives the complete kernel request without flattening its runs.

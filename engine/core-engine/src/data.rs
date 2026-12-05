@@ -151,6 +151,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u16>
                             routing::reproject::<true, ROUTES, SELECT>(
                                 &self.plan,
                                 session,
+                                self.viewport,
                                 &mut self.url,
                                 &mut self.entries,
                                 &self.covered,
@@ -395,6 +396,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u16>
             routing::reproject::<true, ROUTES, SELECT>(
                 &self.plan,
                 session,
+                self.viewport,
                 &mut self.url,
                 &mut self.entries,
                 &self.covered,

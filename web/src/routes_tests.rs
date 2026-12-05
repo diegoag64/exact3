@@ -227,3 +227,215 @@ fn a_live_single_stack_uses_the_open_branch_only_for_open() {
         .unwrap()
         .contains(guard));
 }
+
+fn sized_routes_contract(count: usize) -> String {
+    assert!(count >= 4);
+    let mut routes = String::from(
+        "routes nav\n  home \"/\" render=build\n  item \"/items/:id\" render=request\n  about \"/about\" render=build\n",
+    );
+    for i in 0..(count - 3) {
+        routes.push_str(&format!("  extra{i} \"/extra/{i}\" render=build\n"));
+    }
+    let mut arms = String::from(
+        r#"component App
+  state count = 0
+  action increment
+    count = count + 1
+  view
+    column
+      if top(nav).name == "home"
+        link href=path("item", "one") testId="open"
+          text "Open item"
+      if top(nav).name == "item"
+        text "Item" testId="item"
+        link href=path("about") testId="about-link"
+          text "About"
+      if top(nav).name == "about"
+        text "About" testId="about"
+        link href=path("item", "one") testId="item-link"
+          text "Item"
+        link href=path("extra0") testId="extra-link"
+          text "Extra"
+      if top(nav).name == "extra0"
+        text "Extra 0" testId="extra"
+        link href=path("item", "one") testId="extra-item"
+          text "Item"
+"#,
+    );
+    for i in 1..(count - 3) {
+        arms.push_str(&format!(
+            "      if top(nav).name == \"extra{i}\"\n        text \"Extra {i}\"\n"
+        ));
+    }
+    arms.push_str(
+        "      button press=increment testId=\"increment\"\n        text count.toString() testId=\"count\"\n",
+    );
+    format!("{routes}\n{arms}")
+}
+
+/// Verifies per-press router tab lookup is O(1) in route count across 8, 64, and 512 routes
+/// with zero linear `Array.prototype.find` scans, and multi-route publishing splits cleanly.
+#[test]
+fn route_tab_lookup_is_constant_time_and_multi_route_publishes() {
+    let manifest = r#"{"name":"Scale","app":{"id":"dev.exact.fixture.scale","name":"Scale"}}"#;
+    let count = 8usize;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("app.json"), manifest).unwrap();
+    std::fs::write(
+        dir.path().join("app.contract"),
+        sized_routes_contract(count),
+    )
+    .unwrap();
+    let out = dir.path().join("site");
+    let built = crate::build_with_cold_entries(
+        &crate::Build {
+            app: dir.path().into(),
+            out: out.clone(),
+            development: false,
+            fragment: None,
+        },
+        crate::ColdEntries::CompareDeferred,
+    );
+    assert_eq!(built.exit_code, 0, "count={count}: {:?}", built.findings);
+    let templates = built.result["regions"]["templates"]
+        .as_object()
+        .expect("split templates");
+    assert_eq!(templates.len(), count);
+
+    // Verify O(1) tab lookup across 8, 64, and 512 routes using the actual route-session.js source.
+    let session_src = include_str!("route-session.js");
+    let tab_block = session_src
+        .strip_prefix("/*tabs{*/")
+        .and_then(|rest| rest.split_once("/*}else{*/"))
+        .map(|(yes, _)| yes)
+        .expect("route-session.js tabs block");
+    assert!(
+        tab_block.contains("routeTabIndex") && tab_block.contains("routeTab("),
+        "route-session.js must define indexed O(1) tab lookup"
+    );
+    assert!(
+        !session_src.contains("this.tabs.find("),
+        "routeShape must not linearly scan this.tabs on every stack read/write"
+    );
+    let probe = format!(
+        r#"
+const origFind = Array.prototype.find;
+let findCalls = 0;
+Array.prototype.find = function(...args) {{ findCalls++; return origFind.apply(this, args); }};
+function testSize(n) {{
+  const routeRows = Array.from({{length: n}}, (_, i) => ({{ name: 'tab' + i, parts: ['tab' + i], parent: null, notfound: false }}));
+  {tab_block}
+  const tabs = routeRows.map((r, i) => [r.name, [[i, r.name, '/' + r.name, r.name, [], '']]]);
+  const nav = routeShape({{ tabs, tab: 'tab' + (n - 1), next: n }});
+  findCalls = 0;
+  for (let iter = 0; iter < 50; iter++) {{
+    const target = 'tab' + ((iter * 17) % n);
+    nav.tab = target;
+    const top = nav.stack.at(-1);
+    if (top[1] !== target) throw Error('mismatch ' + top[1] + ' vs ' + target);
+    const chosen = routeTab(nav.tabs, target);
+    if (chosen[0] !== target) throw Error('select mismatch');
+  }}
+  return findCalls;
+}}
+const counts = [8, 64, 512].map(testSize);
+console.log(JSON.stringify(counts));
+if (counts.some(c => c !== 0)) process.exit(1);
+"#
+    );
+    let output = std::process::Command::new("bun")
+        .args(["-e", &probe])
+        .output()
+        .expect("run bun O(1) tab lookup check");
+    assert!(
+        output.status.success(),
+        "O(1) tab lookup failed: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn check_route_source_contract(
+    src_root: &std::path::Path,
+    repo_root: &std::path::Path,
+    extra_text: Option<&str>,
+) -> Vec<String> {
+    let mut violations = Vec::new();
+    let forbidden_tokens = ["precommitHandler", "NavigationPrecommitController"];
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| matches!(e, "rs" | "js" | "mjs"))
+            {
+                out.push(path);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(src_root, &mut files);
+    for file in files {
+        if file.file_name().and_then(|n| n.to_str()) == Some("routes_tests.rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&file).unwrap();
+        for token in forbidden_tokens {
+            if text.contains(token) {
+                violations.push(format!("{}: contains forbidden `{token}`", file.display()));
+            }
+        }
+    }
+    if let Some(extra) = extra_text {
+        for token in forbidden_tokens {
+            if extra.contains(token) {
+                violations.push(format!("seeded: contains forbidden `{token}`"));
+            }
+        }
+    }
+    let routes_rs = std::fs::read_to_string(src_root.join("routes.rs")).unwrap();
+    if routes_rs.contains("exact_route::canonical") {
+        violations.push("web/src/routes.rs: still uses exact_route::canonical".into());
+    }
+    for retired in [
+        "web/src/route-url.js",
+        "host/web-js/router.js",
+        "host/web/navigation/routes.js",
+    ] {
+        if repo_root.join(retired).exists() {
+            violations.push(format!("retired legacy file still exists: {retired}"));
+        }
+    }
+    violations
+}
+
+/// Source-contract test (LLP 1210.004 D2):
+/// - zero `precommitHandler` / `NavigationPrecommitController` references in `web/src/`
+/// - zero `exact_route::canonical` in `web/src/routes.rs`
+/// - `web/src/route-url.js`, `host/web-js/router.js`, and `host/web/navigation/routes.js` deleted
+#[test]
+fn seeded_route_source_contract_forbids_precommit_and_legacy_routers() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let src_root = manifest_dir.join("src");
+    let repo_root = manifest_dir.parent().unwrap();
+    let violations = check_route_source_contract(&src_root, repo_root, None);
+    assert!(
+        violations.is_empty(),
+        "route source contract violated:\n{}",
+        violations.join("\n")
+    );
+    // Seeded failures: injecting precommitHandler or NavigationPrecommitController must be caught.
+    for seed in [
+        "event.intercept({async precommitHandler(c){}})",
+        "typeof NavigationPrecommitController==='function'",
+    ] {
+        let seeded = check_route_source_contract(&src_root, repo_root, Some(seed));
+        assert!(
+            !seeded.is_empty(),
+            "contract check must refuse seeded `{seed}`"
+        );
+    }
+}

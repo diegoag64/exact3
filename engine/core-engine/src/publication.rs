@@ -21,6 +21,7 @@ pub(super) struct Sites<const SELECT: u16> {
     columns: Option<&'static exact_core_plan::ColumnLink>,
     pub roots: Vec<SlotId>,
     plan: alloc::rc::Rc<Plan>,
+    pub back_guards: bool,
     #[cfg(exact_native)]
     pub navigation: bool,
     #[cfg(exact_native)]
@@ -126,6 +127,7 @@ impl<const SELECT: u16> Sites<SELECT> {
             authored,
             roots,
             plan: shared.clone(),
+            back_guards: false,
             #[cfg(exact_native)]
             navigation: chrome.iter().any(|key| _uses.contains_key(*key)),
             #[cfg(exact_native)]
@@ -288,6 +290,9 @@ impl<const SELECT: u16> Sites<SELECT> {
             }
             tables.items.push(self.row(core, host, &mut tables.sides)?);
             core.table_work().count(|c| c.sites_projected += 1);
+        }
+        if self.back_guards && !tables.sides.entries.is_empty() {
+            apply_back_guards(&reader, |n| numbers.id(n), &mut tables.sides.entries);
         }
         #[cfg(exact_native)]
         if let Some(tree) = &navigation {
@@ -907,6 +912,65 @@ pub(super) fn extent(_: &Tables) -> (u64, u64) {
 
 fn fault(e: exact_core::CoreFault) -> String {
     format!("published scene: {e:?}")
+}
+
+/// Whether `entry`'s mounted subtree contains an element matching its outlet's `navigationBack` id.
+pub(super) fn entry_back_guarded(
+    reader: &exact_core::scene_delta::ReaderProjection,
+    slot_of: &impl Fn(u32) -> Option<SlotId>,
+    node: u32,
+    outlet: u32,
+) -> bool {
+    if node == 0 || outlet == 0 {
+        return false;
+    }
+    let Some(outlet_slot) = slot_of(outlet) else {
+        return false;
+    };
+    let Some(outlet_row) = reader.get(outlet_slot) else {
+        return false;
+    };
+    let Ok(Some(back_id)) = outlet_row.properties.owned(StringProperty::NavigationBack) else {
+        return false;
+    };
+    if back_id.is_empty() {
+        return false;
+    }
+    let Some(entry_slot) = slot_of(node) else {
+        return false;
+    };
+    let mut stack = alloc::vec![entry_slot];
+    while let Some(slot) = stack.pop() {
+        let Some(row) = reader.get(slot) else {
+            continue;
+        };
+        if row
+            .properties
+            .string(StringProperty::Id)
+            .is_some_and(|id| id == back_id.as_str())
+        {
+            return true;
+        }
+        let order = reader.child_order(slot);
+        for i in 0..order.len() {
+            if let Some(child) = order.get(i) {
+                stack.push(child);
+            }
+        }
+    }
+    false
+}
+
+/// Update `Entry::back_guarded` on every entry when `back_guards` is enabled.
+pub(super) fn apply_back_guards(
+    reader: &exact_core::scene_delta::ReaderProjection,
+    slot_of: impl Fn(u32) -> Option<SlotId>,
+    entries: &mut exact_scene::Rows<exact_scene::Entry>,
+) {
+    for (entry, _) in entries.values_mut() {
+        let guarded = entry_back_guarded(reader, &slot_of, entry.node, entry.outlet);
+        *entry = entry.with_back_guarded(guarded);
+    }
 }
 
 /// Remove every side row keyed by `node`, in each table the scene declares for this target.
