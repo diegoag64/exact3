@@ -3,13 +3,12 @@
 
 use exact_engine_api::{CallFailure, CallFailureKind, Reply};
 use exact_engine_carrier::{Answered, Asked, Heard};
-use exact_js_api::{CallSignature, CompiledModule, EngineConfig, RuntimeFault};
-use exact_js_hermes::{BundleInput, HermesEngine};
+use exact_js_api::EngineConfig;
+use exact_js_ibex::IbexAppCarrier;
+use exact_js_ibex_compile::{compile_bundle, BundleInput};
 use exact_js_ts_build::{build_with_output, BuildMode, BuildRequest, Tools};
-use exact_js_value::Shape;
-use exact_plan::{Plan, TypesId, Value};
+use exact_plan::Plan;
 use exact_session::{CarrierChannel, Hosts, Started};
-use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -224,15 +223,7 @@ impl Drop for Carrier {
 }
 
 struct Execution {
-    plan: Plan,
-    bytecode: CompiledModule,
-    sources: BTreeMap<String, Source>,
-    engine: HermesEngine,
-}
-
-struct Source {
-    params: Vec<TypesId>,
-    signature: CallSignature,
+    carrier: IbexAppCarrier,
 }
 
 impl Execution {
@@ -254,32 +245,17 @@ impl Execution {
         deadline: &Deadline,
     ) -> Result<Self, String> {
         let plan = Plan::decode(plan).map_err(|e| e.to_string())?;
-        let mut sources = BTreeMap::new();
-        for row in &plan.sources {
-            let name = plan.str(row.name);
-            if exact_plan::runner_owned_source(name)
-                || plan.module_named(name).is_some()
-                || plan.fetch_named(name).is_some()
-            {
-                continue;
-            }
-            let start = row.params.start as usize;
-            let end = start + row.params.len as usize;
-            let params: Vec<_> = plan
-                .source_params
-                .get(start..end)
-                .ok_or("app.ts source parameters run past the plan table. Rebuild the app.")?
-                .iter()
-                .map(|param| param.ty)
-                .collect();
-            let args = params
-                .iter()
-                .map(|&ty| Shape::from_plan(&plan, ty))
-                .collect::<Result<Vec<_>, _>>()?;
-            let result = Some(Shape::from_plan(&plan, row.ty)?);
-            let signature = CallSignature { args, result };
-            sources.insert(name.to_owned(), Source { params, signature });
-        }
+        let expected_sources: Vec<String> = plan
+            .sources
+            .iter()
+            .map(|row| plan.str(row.name))
+            .filter(|name| {
+                !exact_plan::runner_owned_source(name)
+                    && plan.module_named(name).is_none()
+                    && plan.fetch_named(name).is_none()
+            })
+            .map(str::to_owned)
+            .collect();
         let dts = contract::typescript(&plan)?;
         let tools = Tools::resolve().map_err(|why| why.to_string())?;
         let output = |command: &mut std::process::Command| deadline.output(command);
@@ -289,7 +265,7 @@ impl Execution {
                 app_dir: app,
                 entry_file: "app.ts",
                 contract_dts: &dts,
-                expected_sources: &sources.keys().cloned().collect::<Vec<_>>(),
+                expected_sources: &expected_sources,
                 dep_root: None,
                 grants: Default::default(),
                 mode: options.mode,
@@ -303,83 +279,46 @@ impl Execution {
             .ok_or("app.ts has no verified exports. Export the app's sources.")?;
         let input = BundleInput::admit(&bundle.bundle_mjs, export.range.clone(), &export.bindings)
             .map_err(|why| why.to_string())?;
-        let engine = HermesEngine::new_with_output(options.config.clone(), &output)
+        let bytecode = compile_bundle("app.bundle.mjs", &input, bundle.manifest.export_range)
             .map_err(|why| why.to_string())?;
+        let carrier = IbexAppCarrier::from_plan(plan, bytecode.bytes, options.config.clone())?;
         #[cfg(debug_assertions)]
-        let engine = {
-            let mut engine = engine;
+        let carrier = {
+            let mut carrier = carrier;
             if matches!(options.mode, BuildMode::Development { .. }) {
-                engine.record_diagnostics(|source, warning| {
+                carrier.engine_mut().record_diagnostics(|source, warning| {
                     use std::io::Write;
                     let _ = writeln!(std::io::stderr().lock(), "app.ts {source}: {warning}");
                 });
             }
-            engine
+            carrier
         };
-        let bytecode = engine
-            .compile_bundle_with_output(
-                "app.bundle.mjs",
-                &input,
-                bundle.manifest.export_range,
-                &output,
-            )
-            .map_err(|why| why.to_string())?;
         #[cfg(debug_assertions)]
         options.counts.count(|work| work.runtimes += 1);
-        Ok(Self {
-            plan,
-            bytecode,
-            sources,
-            engine,
-        })
+        Ok(Self { carrier })
     }
 
     fn run(&mut self, asked: &Asked, options: &Options) -> Reply {
-        Reply::Called(
-            self.invoke(asked, options)
-                .map_err(|why| why.to_call_failure(&asked.source)),
-        )
-    }
-
-    fn invoke(&mut self, asked: &Asked, options: &Options) -> Result<Vec<u8>, RuntimeFault> {
-        let source =
-            self.sources
-                .get(&asked.source)
-                .ok_or_else(|| RuntimeFault::UnknownExport {
-                    name: asked.source.clone(),
-                })?;
-        let args = match Value::from_bytes(&asked.args) {
-            Ok(Value::List(args)) if args.len() == source.params.len() => args,
-            _ => {
-                return Err(RuntimeFault::BadArguments {
-                    detail: format!("pass one plan list with {} arguments", source.params.len()),
-                })
-            }
-        };
-        for (index, (arg, ty)) in args.iter().zip(&source.params).enumerate() {
-            if !arg.conforms(&self.plan, *ty) {
-                return Err(RuntimeFault::BadArguments {
-                    detail: format!("argument {} must match its declared plan type", index + 1),
-                });
-            }
-        }
-        let replaced = self.engine.replace_retired_runtime();
+        let before = self.carrier.retire_replacements();
+        let res = self.carrier.invoke_bytes(&asked.source, &asked.args);
+        let replaced = self.carrier.retire_replacements() - before;
         #[cfg(not(debug_assertions))]
         let _ = (options, replaced);
         #[cfg(debug_assertions)]
-        options.counts.count(|work| {
-            work.runtimes += usize::from(replaced);
-            work.invoked += 1;
-        });
-        // A shape failure reaches the door as an invalid plan value so it spends the ticket.
-        self.engine
-            .call_with_shape_refusal(
-                &self.bytecode,
-                &asked.source,
-                &args,
-                Some(&source.signature),
-                |_| Ok(Vec::new()),
-            )
-            .map(|outcome| outcome.value_bytes)
+        {
+            let invoked = !matches!(
+                res,
+                Err(exact_js_api::RuntimeFault::UnknownExport { .. }
+                    | exact_js_api::RuntimeFault::BadArguments { .. })
+            );
+            options.counts.count(|work| {
+                work.runtimes += replaced;
+                work.invoked += usize::from(invoked);
+            });
+        }
+        Reply::Called(
+            res.map(|(bytes, _)| bytes)
+                .map_err(|why| why.to_call_failure(&asked.source)),
+        )
     }
 }

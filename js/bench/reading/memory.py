@@ -22,7 +22,7 @@ def configurations(job):
     if "first" in BASELINES:
         yield "first", "in process", None, [FIRST, job, "10", "source", ".first.mjs"]
         yield "first", "before, separately", None, [FIRST, job, "10", "bytecode", ".qbc"]
-    # The lean VM js/hermes-sys links has no compiler, so Hermes runs bytecode only.
+    # The lean VM baseline has no compiler, so Hermes runs bytecode only.
     yield "hermes", "before, separately", None, [HERMES, job, "10", "bytecode", ".hbc"]
 
 

@@ -61,3 +61,5 @@ pub use session::*;
 
 #[cfg(target_os = "android")]
 mod catalogue;
+#[cfg(feature = "ibex-carrier")]
+pub mod ibex_carrier;

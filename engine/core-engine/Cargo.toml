@@ -5,8 +5,14 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+default = []
+ibex-carrier = ["dep:exact-js-ibex", "dep:exact-js-api"]
+
 [dependencies]
 exact-core = { path = "../core" }
+exact-js-api = { path = "../../js/api", optional = true }
+exact-js-ibex = { path = "../../js/ibex", optional = true }
 exact-textflow = { path = "../../textflow" }
 exact-core-plan = { path = "../core-plan" }
 exact-core-link = { path = "../core-link" }
@@ -33,6 +39,7 @@ exact-engine-interim = { path = "../interim" }
 exact-apple-session = { path = "../../apple" }
 exact-engine-calls = { path = "../calls" }
 exact-runner = { path = "../../runner" }
+exact-js-ibex-compile = { path = "../../js/ibex-compile" }
 serde = "1"
 tempfile = "3"
 

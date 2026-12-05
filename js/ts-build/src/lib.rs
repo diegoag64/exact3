@@ -22,6 +22,7 @@ pub const TARGET_ECMASCRIPT_EDITION: &str = "es2020";
 pub const FETCH_TOOLS_COMMAND: &str = "exact toolchain install ts-tools";
 pub const BUNDLE_FILENAME: &str = "app.bundle.mjs";
 pub const MANIFEST_FILENAME: &str = "app.bundle.json";
+pub const BYTECODE_FILENAME: &str = "app.ibc";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tools {
@@ -242,6 +243,28 @@ pub fn build_with_public_env(
 
 pub fn build_with_default_tools(req: &BuildRequest<'_>) -> Result<BuiltBundle, BuildError> {
     build(&Tools::resolve()?, req)
+}
+
+/// Compile an admitted [`BuiltBundle`] into verified `ibex3` `.ibc` bytecode (`LLP 1208` S1).
+pub fn compile_to_ibc(built: &BuiltBundle) -> Result<Vec<u8>, BuildError> {
+    let compiled = if let Some(export) = built.bundle_mjs.export() {
+        let input = exact_js_ibex_compile::BundleInput::admit(
+            &built.bundle_mjs,
+            export.range.clone(),
+            &export.bindings,
+        )
+        .map_err(|e| BuildError::new("contract-ts-bytecode", e.to_string()))?;
+        exact_js_ibex_compile::compile_bundle(
+            BUNDLE_FILENAME,
+            &input,
+            built.manifest.export_range.clone(),
+        )
+    } else {
+        exact_js_ibex_compile::compile_module(BUNDLE_FILENAME, &built.bundle_mjs)
+    };
+    compiled
+        .map(|module| module.bytes)
+        .map_err(|e| BuildError::new("contract-ts-bytecode", e.to_string()))
 }
 
 #[derive(Deserialize)]

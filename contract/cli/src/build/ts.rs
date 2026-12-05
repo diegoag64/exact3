@@ -8,6 +8,30 @@ use std::process::{Command, Stdio};
 
 const BUNDLE: &str = "app.bundle.mjs";
 const MANIFEST: &str = "app.bundle.json";
+const BYTECODE: &str = "app.ibc";
+
+pub(super) struct BuiltTs {
+    bundle: String,
+    manifest: String,
+    bytecode: Option<Vec<u8>>,
+}
+
+fn decode_hex(hex: &str) -> Result<Vec<u8>, String> {
+    if !hex.len().is_multiple_of(2) {
+        return Err("odd-length hex bytecode payload".into());
+    }
+    let mut out = Vec::with_capacity(hex.len() / 2);
+    for pair in hex.as_bytes().chunks_exact(2) {
+        let hi = (pair[0] as char)
+            .to_digit(16)
+            .ok_or_else(|| "invalid hex digit in bytecode payload".to_string())?;
+        let lo = (pair[1] as char)
+            .to_digit(16)
+            .ok_or_else(|| "invalid hex digit in bytecode payload".to_string())?;
+        out.push(((hi << 4) | lo) as u8);
+    }
+    Ok(out)
+}
 
 fn driver() -> Option<PathBuf> {
     let directory = std::env::var_os("EXACT_TS_TOOLS_DIR")
@@ -36,7 +60,7 @@ pub(super) fn build(
     plan: &exact_plan::Plan,
     module: &Path,
     types: &str,
-) -> Result<[String; 2], CompileError> {
+) -> Result<BuiltTs, CompileError> {
     let driver = driver().ok_or_else(|| {
         error(
             "contract-ts-tools-missing",
@@ -71,9 +95,9 @@ pub(super) fn build(
         return Err(io_error(String::from_utf8_lossy(&response.stderr).into()));
     }
     written.map_err(|e| io_error(e.to_string()))?;
-    let response: Result<[String; 2], Value> = serde_json::from_slice(&response.stdout)
+    let response: Result<Vec<String>, Value> = serde_json::from_slice(&response.stdout)
         .map_err(|e| io_error(format!("invalid TypeScript driver result: {e}")))?;
-    response.map_err(|refusal| {
+    let parts = response.map_err(|refusal| {
         let mut diagnostic = error(
             refusal["code"].as_str().unwrap_or("contract-ts-driver"),
             refusal["message"]
@@ -94,6 +118,26 @@ pub(super) fn build(
             diagnostic.span = contract_syntax::Span::point(line, col);
         }
         diagnostic
+    })?;
+    let mut parts = parts.into_iter();
+    let (Some(bundle), Some(manifest)) = (parts.next(), parts.next()) else {
+        return Err(io_error(
+            "invalid TypeScript driver result: expected bundle and manifest".into(),
+        ));
+    };
+    let bytecode = match (parts.next(), parts.next()) {
+        (None, _) => None,
+        (Some(hex), None) => Some(decode_hex(&hex).map_err(io_error)?),
+        (Some(_), Some(_)) => {
+            return Err(io_error(
+                "invalid TypeScript driver result: unexpected extra payload".into(),
+            ));
+        }
+    };
+    Ok(BuiltTs {
+        bundle,
+        manifest,
+        bytecode,
     })
 }
 
@@ -101,13 +145,17 @@ pub(super) fn publish(
     output: &Path,
     plan: &[u8],
     map: Option<(&Path, &[u8])>,
-    [bundle, manifest]: &[String; 2],
+    built: &BuiltTs,
     declaration: Option<(&Path, &[u8])>,
 ) -> Result<(), CompileError> {
     let dir = parent(output);
     let publication = [
-        Some((dir.join(BUNDLE), bundle.as_bytes())),
-        Some((dir.join(MANIFEST), manifest.as_bytes())),
+        Some((dir.join(BUNDLE), built.bundle.as_bytes())),
+        Some((dir.join(MANIFEST), built.manifest.as_bytes())),
+        built
+            .bytecode
+            .as_deref()
+            .map(|bytes| (dir.join(BYTECODE), bytes)),
         map.map(|(path, bytes)| (path.to_owned(), bytes)),
         declaration.map(|(path, bytes)| (path.to_owned(), bytes)),
         Some((output.to_owned(), plan)),

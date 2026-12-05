@@ -8,6 +8,7 @@ description = "Native TypeScript type-checking, bundling, and origin-aware admis
 
 [dependencies]
 exact-js-admit = { path = "../admit" }
+exact-js-ibex-compile = { path = "../ibex-compile" }
 exact-js-prelude = { path = "../prelude" }
 exact-js-syntax = { path = "../syntax" }
 oxc_allocator = "=0.154.0"

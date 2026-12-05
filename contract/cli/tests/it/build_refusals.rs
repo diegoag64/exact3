@@ -144,3 +144,57 @@ fn a_missing_standard_module_has_a_named_refusal_and_a_fix() {
         assert!(!app.0.join("out.plan").exists());
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn typescript_driver_publishes_and_rolls_back_app_ibc_atomically() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let app = App::new("typescript-ibc-publication");
+    app.write(
+        "app.contract",
+        include_str!("../../../../apps/web-fixture/data/app.contract"),
+    );
+    app.write(
+        "app.ts",
+        "export function countLetters(text: string): number { return text.length; }\n",
+    );
+    let tools = app.0.join("tools");
+    let driver = tools.join("bin/exact-ts-build");
+    fs::create_dir_all(driver.parent().unwrap()).unwrap();
+    // Mock driver emits [bundle_mjs, manifest_json, hex("IBC0test")].
+    fs::write(
+        &driver,
+        "#!/bin/sh\ncat >/dev/null\nprintf '{\"Ok\":[\"export { countLetters };\\\\n\",\"{}\",\"4942433074657374\"]}'\n",
+    )
+    .unwrap();
+    let mut perms = fs::metadata(&driver).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&driver, perms).unwrap();
+
+    let run = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_contract"))
+            .arg("build")
+            .args(BUILD)
+            .env("EXACT_TS_TOOLS_DIR", &tools)
+            .current_dir(&app.0)
+            .output()
+            .unwrap()
+    };
+
+    assert!(diagnostics(&run(), 0).is_empty());
+    assert_eq!(fs::read(app.0.join("app.ibc")).unwrap(), b"IBC0test");
+
+    // Block publication on the map destination and verify app.ibc rolls back cleanly.
+    let map = app.0.join(MAP);
+    fs::remove_file(&map).unwrap();
+    fs::create_dir(&map).unwrap();
+    fs::write(
+        &driver,
+        "#!/bin/sh\ncat >/dev/null\nprintf '{\"Ok\":[\"export { countLetters };\\\\n\",\"{}\",\"494243306e657721\"]}'\n",
+    )
+    .unwrap();
+    let refused = diagnostics(&run(), 1);
+    assert_eq!(refused[0]["id"], "contract-output-write");
+    assert_eq!(fs::read(app.0.join("app.ibc")).unwrap(), b"IBC0test");
+}

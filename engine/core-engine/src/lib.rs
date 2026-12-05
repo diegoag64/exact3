@@ -6,6 +6,8 @@ mod carried;
 mod covered;
 mod data;
 pub use data::{Capability, DataPath};
+#[cfg(feature = "ibex-carrier")]
+pub mod ibex_carrier;
 mod input;
 mod journal;
 #[cfg(exact_native)]

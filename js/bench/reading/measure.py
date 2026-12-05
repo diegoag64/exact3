@@ -51,7 +51,7 @@ def commands(engine, job, mode):
             return [(job, [exe, job, "0", leg], [kind])
                     for leg, kind in (("eval", "eval"), ("snapshot", "snapshot"))]
         if engine == "hermes":
-            # The lean VM js/hermes-sys links runs bytecode and has no compiler.
+            # The lean VM baseline runs bytecode and has no compiler.
             return [(job, [exe, job, "0", "bytecode", ".hbc"], ["bytecode"])]
         return [(job, [exe, job, "0", "source", ".first.mjs"], ["eval"]),
                 (job, [exe, job, "0", "bytecode", ".qbc"], ["bytecode"])]

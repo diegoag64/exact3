@@ -519,6 +519,8 @@ use canvas as exact_engine_selected;
 
 #[doc(hidden)]
 pub mod captured_session;
+#[cfg(feature = "ibex-carrier")]
+pub mod ibex_carrier;
 
 #[cfg(not(exact_core_product))]
 impl Session {

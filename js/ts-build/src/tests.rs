@@ -82,3 +82,42 @@ fn public_env_bounds_and_replacement_are_atomic() {
     assert_eq!(env.keys().count(), 1);
     assert!(PublicEnv::try_from_pairs([("GOOD", "ok"), ("NODE_ENV", "bad")]).is_err());
 }
+
+#[test]
+fn compile_to_ibc_emits_verified_ibex_bytecode_for_admitted_bundle() {
+    let source = "function add(a, b) {\n  return a + b;\n}\nexport { add };\n";
+    let (bundle_mjs, uses_intl, counts) = admit::admit_and_format(
+        source,
+        r#"{"version":3,"sources":["app.ts"],"mappings":"AAAA"}"#,
+        &["app.ts"],
+        GrantedCapabilities::default(),
+    )
+    .unwrap();
+    let export_range = bundle_mjs.export().map(|c| c.range.clone());
+    let manifest = BundleManifest {
+        format_version: 1,
+        ecmascript_edition: TARGET_ECMASCRIPT_EDITION.into(),
+        exports: vec!["add".into()],
+        export_range,
+        modules: vec![],
+        uses_intl,
+        defined_env: vec![],
+        bundle_sha256: sha256_hex(bundle_mjs.as_bytes()),
+        tools: ToolDigests {
+            bundler: ToolDigest {
+                name: "esbuild".into(),
+                version: "0.0.0".into(),
+                sha256: String::new(),
+            },
+            checker: None,
+        },
+    };
+    let built = BuiltBundle {
+        bundle_mjs,
+        manifest,
+        manifest_json: "{}".into(),
+        counts,
+    };
+    let ibc = compile_to_ibc(&built).expect("compile admitted bundle to .ibc");
+    assert!(ibc.starts_with(b"IBC0"), "expected IBC0 magic header");
+}

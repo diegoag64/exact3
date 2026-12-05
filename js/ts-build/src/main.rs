@@ -1,4 +1,4 @@
-use exact_js_ts_build::{build_with_default_tools, BuildMode, BuildRequest};
+use exact_js_ts_build::{build_with_default_tools, compile_to_ibc, BuildMode, BuildRequest};
 use serde::Deserialize;
 use std::io;
 use std::path::PathBuf;
@@ -11,6 +11,16 @@ struct Request {
     dep_root: Option<PathBuf>,
     dev: bool,
     skip_typecheck: bool,
+}
+
+fn encode_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -33,10 +43,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         dep_root: request.dep_root.as_deref(),
         grants: Default::default(),
         mode,
+    })
+    .and_then(|built| {
+        let ibc = compile_to_ibc(&built)?;
+        Ok([
+            built.bundle_mjs.to_string(),
+            built.manifest_json,
+            encode_hex(&ibc),
+        ])
     });
-    let result = result
-        .as_ref()
-        .map(|built| [&*built.bundle_mjs, built.manifest_json.as_str()]);
     serde_json::to_writer(io::stdout().lock(), &result)?;
     Ok(())
 }

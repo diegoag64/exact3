@@ -18,12 +18,11 @@ BUILD = ROOT / "target/g1-first"
 HERMES_SOURCE = Path(os.environ["EXACT_HERMES_SOURCE"]).resolve()
 HERMES_TREE = ROOT / "target/g1-hermes-src"
 HERMES_BUILD = ROOT / "target/g1-hermes-build"
-# The directory js/hermes-sys reads (EXACT_HERMES_THIN_DIR), in its layout.
-HERMES_THIN = ROOT / "target/g1-hermes-thin"
-HERMES_PATCH = ROOT / "js/hermes-sys/patches/external-memory-cap.patch"
+# Directory staging the standalone Hermes baseline headers, hermesc, and archives.
+HERMES_BASELINE = ROOT / "target/g1-hermes-baseline"
 JOBS = os.environ.get("CARGO_BUILD_JOBS", "1")
 # What preparation deletes, and the stamp of the configuration a kept build was made with.
-REMOVED = (SOURCE, BUILD, HERMES_TREE, HERMES_BUILD, HERMES_THIN, WORK / "results")
+REMOVED = (SOURCE, BUILD, HERMES_TREE, HERMES_BUILD, HERMES_BASELINE, WORK / "results")
 HERMES_STAMP = HERMES_BUILD / "exact-configure.json"
 # Variables a compiler or CMake reads from the environment; the builds never inherit them.
 INHERITED = ("CC", "CXX", "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS", "CMAKE_C_FLAGS",
@@ -39,8 +38,8 @@ FIRST = {
     "assertions": "off",
     "allocator": "system malloc",
 }
-# Hermes as js/hermes-sys links it, in the profile built for speed: the patched
-# lean VM without Intl, compiled -O3. A build that differs is refused.
+# Hermes baseline profile built for speed: the lean VM without Intl, compiled -O3.
+# A build that differs is refused.
 HERMES = {
     "source_sha256": "75355d74ca00d7e2ed16d0d1965db271d30ac2055c85ff0596709cd9ad84ffdc",
     "profile": "o3-nointl",
@@ -50,7 +49,7 @@ HERMES = {
     "exception_on_oom": "on",
     "intl": "off",
 }
-# The settings js/hermes-sys documents for its archive, and the targets it links.
+# The CMake settings and targets for the Hermes baseline archive.
 HERMES_CONFIGURE = ["-DCMAKE_BUILD_TYPE=Release", "-DHERMES_ENABLE_INTL=OFF",
                     "-DHERMESVM_EXCEPTION_ON_OOM=ON", "-DHERMES_ENABLE_DEBUGGER=OFF",
                     "-DHERMES_ENABLE_CORE_EXTENSIONS=OFF", "-DHERMES_ENABLE_TEST_SUITE=OFF",
@@ -60,7 +59,7 @@ HERMES_CONFIGURE = ["-DCMAKE_BUILD_TYPE=Release", "-DHERMES_ENABLE_INTL=OFF",
                     "-DCMAKE_CXX_FLAGS_RELEASE=-O3 -DNDEBUG", "-DFETCHCONTENT_FULLY_DISCONNECTED=ON"]
 HERMES_LIBRARIES = {"hermesvmlean_a": "lib", "jsi": "jsi",
                     "boost_context": "external/boost/boost_1_86_0/libs/context"}
-# The product's compiler flags (js/hermes/src/lower.rs).
+# Compiler flags for the Hermes bytecode baseline.
 HERMESC_FLAGS = ["-O", "-emit-binary", "-Xes6-block-scoping", "-emit-async-break-check"]
 # The fixed wrappers around a workload's one body: Exact calls a module's
 # exports; the first baseline and Hermes read its entry points from the global
@@ -149,21 +148,19 @@ def tree_digest(root):
 
 
 def hermes_baseline():
-    """Patch a fresh copy of the pinned source, build what js/hermes-sys links, lay it out as
-    that crate reads it, build the crate against it, and return its compiler and libraries."""
+    """Build the pinned Hermes source into the standalone baseline directory and return its
+    compiler and library path."""
     if tree_digest(HERMES_SOURCE) != HERMES["source_sha256"]:
         raise SystemExit(f"{HERMES_SOURCE}: digest differs from the pinned Hermes source "
                          "(js/bench/README.md says how to obtain it)")
     shutil.rmtree(HERMES_TREE, ignore_errors=True)
     # Only the digested files are copied, and the copy is digested again before it is built.
-    # Copies keep their times, so the kept build recompiles only what the patch touches.
     for path in source_files(HERMES_SOURCE):
         target = HERMES_TREE / path.relative_to(HERMES_SOURCE)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, target, follow_symlinks=False)
     if tree_digest(HERMES_TREE) != HERMES["source_sha256"]:
         raise SystemExit(f"{HERMES_SOURCE}: changed while it was copied")
-    run("patch", "-p1", "--forward", "--batch", "--quiet", "-i", HERMES_PATCH, cwd=HERMES_TREE)
     # A kept build configured with other settings or another compiler is started afresh.
     stamp = json.dumps({"configure": HERMES_CONFIGURE, "compilers": [shutil.which("cc"), shutil.which("c++")],
                         "cmake": run("cmake", "--version", capture_output=True, text=True).stdout.split()[2]})
@@ -179,7 +176,6 @@ def hermes_baseline():
     cache = (HERMES_BUILD / "CMakeCache.txt").read_text()
     built = {
         "source_sha256": HERMES["source_sha256"],
-        "patch_sha256": digest(HERMES_PATCH.read_bytes()),
         "profile": HERMES["profile"],
         "build_type": re.search(r"^CMAKE_BUILD_TYPE:\w+=(.*)$", cache, re.M)[1],
         "library_flags": " ".join(f for f in flags if re.fullmatch(r"-O\w*|-DNDEBUG|-UNDEBUG|-g\w*", f)),
@@ -193,34 +189,21 @@ def hermes_baseline():
     if differs:
         raise SystemExit(f"Hermes differs from the pinned build: {differs}")
     print("hermes", json.dumps(built))
-    shutil.rmtree(HERMES_THIN, ignore_errors=True)
-    include = HERMES_THIN / "include"
+    shutil.rmtree(HERMES_BASELINE, ignore_errors=True)
+    include = HERMES_BASELINE / "include"
     for source, target in (("API/hermes", "hermes"), ("public/hermes/Public", "hermes/Public"),
                            ("API/jsi/jsi", "jsi")):
         (include / target).mkdir(parents=True, exist_ok=True)
         for header in (HERMES_TREE / source).glob("*.h"):
             shutil.copy2(header, include / target)
-    (HERMES_THIN / "bin").mkdir()
-    shutil.copy2(HERMES_BUILD / "bin/hermesc", HERMES_THIN / "bin")
-    libraries = HERMES_THIN / f"linux-x86_64-{HERMES['profile']}"
+    (HERMES_BASELINE / "bin").mkdir()
+    compiler = HERMES_BASELINE / "bin/hermesc"
+    shutil.copy2(HERMES_BUILD / "bin/hermesc", compiler)
+    libraries = HERMES_BASELINE / f"linux-x86_64-{HERMES['profile']}"
     libraries.mkdir()
     for name, directory in HERMES_LIBRARIES.items():
         shutil.copy2(HERMES_BUILD / directory / f"lib{name}.a", libraries)
-    run("cargo", "build", "--locked", "--offline", "--release", "-p", "exact-hermes-sys",
-        env=BUILD_ENV | {"EXACT_HERMES_THIN_DIR": str(HERMES_THIN), "EXACT_HERMES_PROFILE": HERMES["profile"]})
-    # What the crate resolved, from its build script's kept output: the script reruns only when
-    # its inputs change, and its output file outlives the run.
-    found = set()
-    for output in (ROOT / "target/release/build").glob("exact-hermes-sys-*/output"):
-        env = dict(line.removeprefix("cargo:rustc-env=").split("=", 1)
-                   for line in output.read_text().splitlines() if line.startswith("cargo:rustc-env="))
-        if env.get("EXACT_HERMES_PROFILE") == HERMES["profile"] and \
-                Path(env.get("EXACT_HERMES_LIB_DIR", "/")).is_relative_to(HERMES_THIN):
-            found.add((env["EXACT_HERMES_HERMESC_PATH"], env["EXACT_HERMES_LIB_DIR"]))
-    if len(found) != 1:
-        raise SystemExit(f"js/hermes-sys build output names {len(found)} resolutions in {HERMES_THIN}: {found}")
-    ((compiler, libraries),) = found
-    return Path(compiler), Path(libraries)
+    return compiler, libraries
 
 
 refuse_overlap({"EXACT_HERMES_SOURCE": HERMES_SOURCE} | ({"EXACT_JS_FIRST_ARCHIVE": ARCHIVE} if ARCHIVE else {}),
@@ -240,7 +223,7 @@ compiler, libraries = hermes_baseline()
 run(compiler, "-version")
 run("c++", "-std=c++20", "-O3", "-DNDEBUG", "-DHERMES",
     "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
-    "-I", HERMES_THIN / "include", HERE / "native.cc", "-L", libraries,
+    "-I", HERMES_BASELINE / "include", HERE / "native.cc", "-L", libraries,
     "-Wl,-Bstatic,--start-group", *(f"-l{name}" for name in HERMES_LIBRARIES),
     # Without Intl, the VM's Unicode layer on Linux still calls the system ICU.
     "-Wl,--end-group,-Bdynamic", "-licui18n", "-licuuc", "-ldl", "-pthread", "-lm",

@@ -75,32 +75,30 @@ python3 js/bench/reading/micro.py target/js-reading target/release/exact-js-benc
     target/js-counts/release/exact-js-bench target/js-reading/micro
 ```
 
-**Hermes** is the one `js/hermes-sys` links, in its speed profile (`o3-nointl`): the lean VM,
-which runs bytecode and has no compiler, with `Intl` off, out-of-memory exceptions on and the
-crate's external-memory patch, compiled `-O3 -DNDEBUG`. `EXACT_HERMES_SOURCE` names the files
+**Hermes** (historical G1 reading baseline; the product carrier is `ibex3`, LLP 1208) is built in
+its speed profile (`o3-nointl`): the lean VM, which runs bytecode and has no compiler, with `Intl`
+off and out-of-memory exceptions on, compiled `-O3 -DNDEBUG`. `EXACT_HERMES_SOURCE` names the files
 of Hermes commit `6badada76`: a clone of the Hermes repository checked out at that commit, or
 `git archive` of it unpacked. The pin is the SHA-256 over every file's path and the SHA-256 of
 its contents, in path order, leaving out repository metadata (any `.git`), so every clean
 checkout and export of the commit agrees; `prepare.py` refuses a tree whose digest differs. It
-copies exactly the digested files into `target/g1-hermes-src`, digests the copy again, applies
-`js/hermes-sys/patches/external-memory-cap.patch`, builds the archives with CMake into
-`target/g1-hermes-build`, lays them out as `js/hermes-sys` reads them in `target/g1-hermes-thin`,
-builds that crate against them, and links the adapter with the archives and `hermesc` the crate
-resolves. The compiler flags are the harness's: CMake is given empty `CMAKE_C_FLAGS` and
-`CMAKE_CXX_FLAGS` and `-O3 -DNDEBUG` for `Release`, `CC`, `CXX`, `CFLAGS`, `CXXFLAGS`,
-`CPPFLAGS` and `LDFLAGS` are not passed to any build, and a kept build configured with other
-settings, compiler or CMake is deleted and configured afresh. Preparation never downloads:
-CMake runs disconnected, Cargo `--offline`, and the unit installs the workloads' packages with
-`bun install --offline`, so a missing crate or package fails naming it. Preparation removes
-`target/g1-first-src`, `target/g1-first`, `target/g1-hermes-src`, `target/g1-hermes-build`,
-`target/g1-hermes-thin` and the reading's `results`; an input inside one of them, or holding
-one, is refused before anything is removed. On Linux the VM's Unicode layer calls the system ICU, linked dynamically. It records
-the source and patch digests, the build type, the library's flags, CMake's C++ flags and the `Intl` and
-out-of-memory settings in `hermes-build.json`, and refuses a build that differs from the pinned
-one. Bytecode is compiled with the product's flags (`-O -emit-binary -Xes6-block-scoping
--emit-async-break-check`). Because the lean VM has no compiler, Hermes has no source legs: J8
-and memory read it from bytecode only. No workload body reaches `Intl`, `toLocaleString` or
-`localeCompare`, so every body runs unchanged without `Intl`.
+copies exactly the digested files into `target/g1-hermes-src`, digests the copy again, builds the
+archives with CMake into `target/g1-hermes-build`, lays them out in `target/g1-hermes-baseline`,
+and links the benchmark adapter directly against those archives and `hermesc`. The compiler flags
+are the harness's: CMake is given empty `CMAKE_C_FLAGS` and `CMAKE_CXX_FLAGS` and `-O3 -DNDEBUG`
+for `Release`, `CC`, `CXX`, `CFLAGS`, `CXXFLAGS`, `CPPFLAGS` and `LDFLAGS` are not passed to any
+build, and a kept build configured with other settings, compiler or CMake is deleted and configured
+afresh. Preparation never downloads: CMake runs disconnected, Cargo `--offline`, and the unit
+installs the workloads' packages with `bun install --offline`, so a missing crate or package fails
+naming it. Preparation removes `target/g1-first-src`, `target/g1-first`, `target/g1-hermes-src`,
+`target/g1-hermes-build`, `target/g1-hermes-baseline` and the reading's `results`; an input inside
+one of them, or holding one, is refused before anything is removed. On Linux the VM's Unicode layer
+calls the system ICU, linked dynamically. It records the source digest, the build type, the
+library's flags, CMake's C++ flags and the `Intl` and out-of-memory settings in `hermes-build.json`,
+and refuses a build that differs from the pinned one. Bytecode is compiled with `-O -emit-binary
+-Xes6-block-scoping -emit-async-break-check`. Because the lean VM has no compiler, Hermes has no
+source legs: J8 and memory read it from bytecode only. No workload body reaches `Intl`,
+`toLocaleString` or `localeCompare`, so every body runs unchanged without `Intl`.
 
 **The first baseline** runs when `EXACT_JS_FIRST_ARCHIVE` names its pinned archive (version
 0.10.1, SHA-256 `4e917eea3bb6051a0551fdd3aac45199ff705fa08920c15b824a08c5fbb032e4`). It is
