@@ -65,3 +65,7 @@ Write plainly: what the reader needs, once, without history. A comment says what
 ## The design record
 
 The LLPs are in [`llp/`](llp/), one text per design, kept with the code they govern and cited by number (`LLP 1172.005 E4`). A stub's public text is pending; do not rely on content it lacks. Change an LLP in the same change as the code it governs.
+
+## The panel
+
+Hard directional decisions and pre-implementation RFC/LLP reviews go to the panel ([`skills/panel/SKILL.md`](skills/panel/SKILL.md)): five models across four families, run mutually blind in parallel, in order of weighted importance — **Neon, Fable, Astra, Opus, Grok**.
