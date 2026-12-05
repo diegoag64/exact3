@@ -39,6 +39,7 @@ pub(crate) struct Page {
     pub activation_view: Option<std::ops::Range<usize>>,
     pub edit_activation: Option<String>,
     pub region_edits: Vec<crate::regions::Edit>,
+    pub(crate) region_draft: Option<crate::regions::Draft>,
     pub request_head: crate::routes::requests::Launch,
     pub initial_read: bool,
     pub startup_boundary: bool,
@@ -65,6 +66,9 @@ pub(crate) struct Page {
     pub head: exact_runner::head::Head,
     pub elements: BTreeMap<String, Range>,
     pub region_links: Vec<String>,
+    pub(crate) deferred_href: bool,
+    /// The activation resolves an href through the routing table at run time.
+    pub(crate) route_href: bool,
     pub region_sites: BTreeMap<NodesId, bool>,
     active: crate::active::Active,
 }
@@ -140,7 +144,7 @@ impl ColdOutlet<'_> {
     }
 }
 
-fn enclosing_arm(plan: &crate::plan::Plan, mut node: NodesId) -> Option<ArmsId> {
+pub(crate) fn enclosing_arm(plan: &crate::plan::Plan, mut node: NodesId) -> Option<ArmsId> {
     loop {
         let row = plan.node(node);
         if row.arm.is_some() {
@@ -148,6 +152,15 @@ fn enclosing_arm(plan: &crate::plan::Plan, mut node: NodesId) -> Option<ArmsId> 
         }
         node = row.parent?;
     }
+}
+
+pub(crate) fn enclosing_region_arm(
+    plan: &crate::plan::Plan,
+    region: &exact_plan::RegionsRow,
+) -> Option<ArmsId> {
+    region
+        .arm
+        .or_else(|| region.parent.and_then(|node| enclosing_arm(plan, node)))
 }
 
 #[derive(Clone, Copy)]
@@ -163,11 +176,7 @@ fn cold_route_row(
     depth: u64,
 ) -> Option<RouteRow> {
     use exact_plan::{Opcode, RegionKind, Stdlib};
-    let enclosing = |region: &exact_plan::RegionsRow| {
-        region
-            .arm
-            .or_else(|| region.parent.and_then(|node| enclosing_arm(plan, node)))
-    };
+    let enclosing = |region| enclosing_region_arm(plan, region);
     for _ in 0..depth {
         arm = enclosing(plan.region(plan.arm(arm?).region));
     }
@@ -240,6 +249,7 @@ fn pattern_key_is_stable(plan: &crate::plan::Plan, site: NodesId) -> bool {
     })
 }
 
+#[cfg(test)]
 pub(crate) fn project(
     runner: &Runner<()>,
     map: &contract::SourceMap,
@@ -260,7 +270,7 @@ pub(crate) fn project(
     )
 }
 
-fn project_plan<'p>(
+pub(crate) fn project_plan<'p>(
     mut plan: crate::plan::Plan<'p>,
     runner: &'p Runner<()>,
     map: &'p contract::SourceMap,
@@ -270,6 +280,10 @@ fn project_plan<'p>(
     (live, style_candidate): (bool, bool),
 ) -> Result<Page, Box<Diagnostic>> {
     plan.idref_sources = Some(map);
+    // The handler census compares this document's records with what it emits.
+    census.document_handlers.clear();
+    #[cfg(test)]
+    census.observe_routes(&mut plan);
     plan.facts.development = census.development;
     plan.facts.drawings = census.drawings.clone();
     plan.facts
@@ -592,7 +606,7 @@ fn viewport_empty_arms(
 
     // A settled arm can contain only regions, leaving no view whose path names it.
     // Give each such arm a site in a detached copy, using the runner's own scopes.
-    let mut probe = exact_plan::Plan::clone(plan);
+    let mut probe = plan.copy_program();
     let first = probe.nodes.len();
     for &arm in &missing {
         probe.nodes.to_mut().push(NodesRow {
@@ -1045,7 +1059,11 @@ fn emit_checked(
                             .range(range.clone())
                             .into());
                     }
-                    attrs.push_str(&format!(" href=\"{}\"", escape(&href)));
+                    if census.defer_route_links && census.deferred_route_hrefs.contains(&site) {
+                        page.deferred_href = true;
+                    } else {
+                        attrs.push_str(&format!(" href=\"{}\"", escape(&href)));
+                    }
                     if collect_links {
                         region_link = Some(href);
                     }

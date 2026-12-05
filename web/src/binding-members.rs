@@ -233,11 +233,8 @@ pub(super) fn tree(
         for (n, arm) in region.arms.iter().enumerate() {
             if !plan.baked_arm(arm)
                 || plan
-                    .facts
-                    .route_arms
-                    .as_ref()
-                    .and_then(|a| a.get(&(id as u32)))
-                    .is_some_and(|selected| *selected != n)
+                    .route_arm(id as u32)
+                    .is_some_and(|selected| selected != n)
             {
                 arms.push((!membership.omit_empty).then(|| "[]".into()));
                 continue;

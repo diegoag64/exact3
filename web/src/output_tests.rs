@@ -90,3 +90,161 @@ fn a_baked_reply_names_the_bounded_list_in_its_refusal() {
         "{error:?}"
     );
 }
+
+#[test]
+fn a_generated_route_cannot_replace_a_referenced_asset() {
+    for path in ["assets/item/index.html", "assets/Item/index.html"] {
+        refuse_asset_overlapping_a_route(path);
+    }
+}
+
+#[test]
+fn a_route_directory_cannot_overlap_a_referenced_file() {
+    for (asset, route) in [("icon", "ICON"), ("É", "é")] {
+        refuse_asset_overlap(
+            asset,
+            &format!("  item \"/assets/{route}\" render=build\n"),
+            None,
+            &format!("Publication paths overlap: assets/{asset} and assets/{route}/index.html"),
+        );
+    }
+    refuse_asset_overlap(
+        "ς",
+        "  item \"/assets/σ/bar\" render=build\n",
+        None,
+        "Publication paths overlap: assets/ς and assets/σ/bar/index.html",
+    );
+    refuse_asset_overlap(
+        "e\u{301}",
+        "  item \"/assets/\u{e9}/bar\" render=build\n",
+        None,
+        "Publication paths overlap: assets/e\u{301} and assets/\u{e9}/bar/index.html",
+    );
+}
+
+#[test]
+fn folded_names_ignore_case_and_canonical_equivalence_only() {
+    use crate::output::folded;
+    assert_eq!(folded("assets/\u{e9}.png"), folded("ASSETS/e\u{301}.PNG"));
+    assert_eq!(folded("\u{212b}"), folded("\u{c5}"));
+    // Uppercasing keeps these apart (SS and the capital sharp s); case folding does not.
+    assert_eq!(folded("assets/\u{df}.png"), folded("assets/\u{1e9e}.png"));
+    assert_ne!(folded("e.png"), folded("\u{e9}.png"));
+    assert_ne!(folded("\u{e9}"), folded("\u{e8}"));
+}
+
+#[test]
+fn unicode_case_aliases_cannot_replace_referenced_assets() {
+    // Canonically equivalent spellings name one file where the filesystem ignores the
+    // difference: a precomposed letter and its base letter with a combining accent.
+    for (name, alias) in [
+        ("É.png", "é.png"),
+        ("ς.png", "σ.png"),
+        ("µ.png", "μ.png"),
+        ("e\u{301}.png", "\u{e9}.png"),
+        ("E\u{301}.png", "\u{e9}.png"),
+        ("\u{df}.png", "\u{1e9e}.png"),
+    ] {
+        refuse_asset_overlap(
+            name,
+            "",
+            Some(alias),
+            &format!("Publication paths overlap: assets/{name} and assets/{alias}"),
+        );
+    }
+}
+
+fn refuse_asset_overlap(name: &str, route: &str, alias: Option<&str>, reason: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("app");
+    let asset = app.join("assets").join(name);
+    std::fs::create_dir_all(asset.parent().unwrap()).unwrap();
+    std::fs::write(&asset, "referenced bytes").unwrap();
+    let extra_view = alias.map_or_else(String::new, |alias| {
+        std::fs::write(app.join("assets").join(alias), "referenced bytes").unwrap();
+        format!("      image \"assets/{alias}\" alt=\"Alias\"\n")
+    });
+    std::fs::write(
+        app.join("app.json"),
+        r#"{"name":"Collision","app":{"id":"dev.exact.collision","name":"Collision"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("app.contract"),
+        format!(
+            r#"routes nav
+  home "/" render=build
+{route}component App
+  view
+    column
+      image "assets/{name}" alt="Item"
+      text top(nav).url
+{extra_view}"#
+        ),
+    )
+    .unwrap();
+    let out = dir.path().join("uncreated/dist");
+    let result = crate::build(&crate::Build {
+        app,
+        out: out.clone(),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(result.exit_code, 1, "{:?}", result.findings);
+    assert!(
+        result
+            .findings
+            .iter()
+            .any(|finding| finding.message.contains(reason)),
+        "{:?}",
+        result.findings
+    );
+    assert!(!out.parent().unwrap().exists());
+    assert_eq!(std::fs::read_to_string(asset).unwrap(), "referenced bytes");
+}
+
+fn refuse_asset_overlapping_a_route(path: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("app");
+    let asset = app.join(path);
+    std::fs::create_dir_all(asset.parent().unwrap()).unwrap();
+    std::fs::write(&asset, "referenced bytes").unwrap();
+    std::fs::write(
+        app.join("app.json"),
+        r#"{"name":"Collision","app":{"id":"dev.exact.collision","name":"Collision"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("app.contract"),
+        format!(
+            r#"routes nav
+  home "/" render=build
+  item "/assets/item" render=build
+component App
+  view
+    image "{path}" alt="Item"
+"#
+        ),
+    )
+    .unwrap();
+    let out = dir.path().join("uncreated/dist");
+    let result = crate::build(&crate::Build {
+        app,
+        out: out.clone(),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(result.exit_code, 1, "{:?}", result.findings);
+    assert!(
+        result
+            .findings
+            .iter()
+            .any(|finding| finding.message.contains(&format!(
+                "Generated document overlaps referenced asset {path}"
+            ))),
+        "{:?}",
+        result.findings
+    );
+    assert!(!out.parent().unwrap().exists());
+    assert_eq!(std::fs::read_to_string(asset).unwrap(), "referenced bytes");
+}

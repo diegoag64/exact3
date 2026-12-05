@@ -269,6 +269,7 @@ struct ResourceState {
 enum Seed<'a> {
     /// The plan's initial state.
     Fresh,
+    FreshWithRouter(&'a dyn Fn() -> Option<Box<dyn Routing>>),
     #[cfg(exact_canvas_draw)]
     CanvasDraws(&'a std::collections::BTreeSet<String>),
     /// Fresh state evaluated at the supplied render clock.
@@ -676,12 +677,36 @@ impl<D: DataSource> Runner<D> {
         viewport: crate::Viewport,
         launch: &str,
     ) -> Result<Runner<D>, RunnerError> {
+        Self::boot_fresh(plan, data, kernel, viewport, launch, Seed::Fresh)
+    }
+
+    /// Boot an independent session using a publication's checked router context.
+    pub fn boot_with_router(
+        context: &router::RouterContext,
+        data: D,
+        kernel: Kernel,
+        viewport: crate::Viewport,
+        launch: &str,
+    ) -> Result<Runner<D>, RunnerError> {
+        let session = || context.session();
+        let seed = Seed::FreshWithRouter(&session);
+        Self::boot_fresh(&context.program, data, kernel, viewport, launch, seed)
+    }
+
+    fn boot_fresh(
+        program: impl Into<crate::Program>,
+        data: D,
+        kernel: Kernel,
+        viewport: crate::Viewport,
+        launch: &str,
+        seed: Seed<'_>,
+    ) -> Result<Runner<D>, RunnerError> {
         Runner::boot_inner(
             RunnerLinks::ALL.into(),
-            plan,
+            program,
             data,
             kernel,
-            Seed::Fresh,
+            seed,
             Vec::new(),
             Default::default(),
             viewport,
@@ -759,7 +784,7 @@ impl<D: DataSource> Runner<D> {
             _ => None,
         };
         let now_ms = match seed {
-            Seed::Fresh => crate::time::launch_clock(),
+            Seed::Fresh | Seed::FreshWithRouter(_) => crate::time::launch_clock(),
             #[cfg(exact_canvas_draw)]
             Seed::CanvasDraws(_) => crate::time::launch_clock(),
             Seed::At(now_ms) => now_ms,
@@ -864,9 +889,10 @@ impl<D: DataSource> Runner<D> {
                     .map(|(_, _, contents)| *contents)
             })
             .collect();
-        let router = match links.router {
-            Some(routing) => routing(plan)?,
-            None => None,
+        let router = match (seed, links.router) {
+            (Seed::FreshWithRouter(session), _) => session(),
+            (_, Some(routing)) => routing(plan)?,
+            (_, None) => None,
         };
         let launched_place = crate::time::launch_place();
         let sites = program.sites(links);

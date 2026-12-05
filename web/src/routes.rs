@@ -8,7 +8,7 @@ use crate::{
     projection::{nodes, props, Page},
 };
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 #[path = "route_kept.rs"]
 mod kept;
 pub(crate) use kept::build_note as kept_values_note;
@@ -34,13 +34,9 @@ pub(crate) fn input(plan: &Plan) -> bool {
                 b.kind == exact_plan::BindingKind::Prop && b.id == exact_kernel::PropId::Href as u16
             }))
 }
-fn location_table<T>(
-    plan: &Plan,
-    use_table: impl FnOnce(&exact_location::Routes<'_>) -> Result<T, String>,
-) -> Result<T, String> {
-    use exact_location::{Kind, Param, Place, Presentation, Route, Routes};
-    let params: Vec<Vec<_>> = plan
-        .routes
+pub(crate) fn location_params(plan: &exact_plan::Plan) -> Vec<Vec<exact_location::Param<'_>>> {
+    use exact_location::{Kind, Param};
+    plan.routes
         .iter()
         .map(|r| {
             plan.str(r.pattern)
@@ -54,11 +50,17 @@ fn location_table<T>(
                 })
                 .collect()
         })
-        .collect();
-    let rows: Vec<_> = plan
-        .routes
+        .collect()
+}
+
+pub(crate) fn location_rows<'a>(
+    plan: &'a exact_plan::Plan,
+    params: &'a [Vec<exact_location::Param<'a>>],
+) -> Vec<exact_location::Route<'a>> {
+    use exact_location::{Place, Presentation, Route};
+    plan.routes
         .iter()
-        .zip(&params)
+        .zip(params)
         .filter(|(r, _)| !r.notfound)
         .map(|(r, params)| Route {
             name: plan.str(r.name),
@@ -71,9 +73,88 @@ fn location_table<T>(
             parent: r.parent.map(|p| plan.str(plan.routes[p.0 as usize].name)),
             presentation: Presentation::Column,
         })
-        .collect();
-    let table = Routes::new(&rows).map_err(|e| e.to_string())?;
-    use_table(&table)
+        .collect()
+}
+
+fn check_locations<'a>(
+    rows: &'a [exact_location::Route<'a>],
+    _plan: &Plan,
+) -> Result<exact_location::Routes<'a>, String> {
+    #[cfg(test)]
+    {
+        let count = &_plan.facts.publication_work.location_checks;
+        count.set(count.get() + 1);
+    }
+    // Only the measured publication counts its path lookups.
+    #[cfg(all(test, debug_assertions))]
+    let table = if _plan.facts.publication_work.routing.is_some() {
+        exact_location::Routes::observed(rows)
+    } else {
+        exact_location::Routes::new(rows)
+    };
+    #[cfg(not(all(test, debug_assertions)))]
+    let table = exact_location::Routes::new(rows);
+    let table = table.map_err(|e| e.to_string())?;
+    #[cfg(all(test, debug_assertions))]
+    {
+        let count = &_plan.facts.publication_work.location_validation_visits;
+        count.set(count.get() + table.path_visits().0);
+    }
+    Ok(table)
+}
+
+pub(crate) struct CheckedLocations<'a> {
+    rows: &'a [exact_location::Route<'a>],
+    checked: std::cell::OnceCell<Result<exact_location::Routes<'a>, String>>,
+}
+
+impl<'a> CheckedLocations<'a> {
+    pub(crate) fn new(rows: &'a [exact_location::Route<'a>]) -> Self {
+        Self {
+            rows,
+            checked: Default::default(),
+        }
+    }
+}
+
+pub(crate) trait LocationLookup {
+    fn checked(&self, plan: &Plan) -> Result<exact_location::Routes<'_>, String>;
+}
+
+impl LocationLookup for CheckedLocations<'_> {
+    fn checked(&self, plan: &Plan) -> Result<exact_location::Routes<'_>, String> {
+        #[cfg(test)]
+        if plan.facts.publication_work.rebuild_location_table {
+            return check_locations(self.rows, plan);
+        }
+        self.checked
+            .get_or_init(|| check_locations(self.rows, plan))
+            .clone()
+    }
+}
+
+fn location_table<T>(
+    plan: &Plan,
+    use_table: impl FnOnce(&exact_location::Routes<'_>) -> Result<T, String>,
+) -> Result<T, String> {
+    let params;
+    let rows;
+    let table = if let Some(locations) = plan.locations {
+        locations.checked(plan)?
+    } else {
+        params = location_params(plan);
+        rows = location_rows(plan, &params);
+        check_locations(&rows, plan)?
+    };
+    #[cfg(all(test, debug_assertions))]
+    let before = table.path_visits().1;
+    let result = use_table(&table);
+    #[cfg(all(test, debug_assertions))]
+    {
+        let count = &plan.facts.publication_work.location_lookup_visits;
+        count.set(count.get() + table.path_visits().1 - before);
+    }
+    result
 }
 
 pub(crate) fn address(plan: &Plan, raw: &str) -> Result<String, String> {
@@ -290,12 +371,88 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
             || scalar_session(plan))
 }
 type DocumentResult =
-    Result<(Vec<(String, String)>, Vec<u8>, Vec<String>), Box<exact_diag::Diagnostic>>;
+    Result<(Vec<(String, String)>, Vec<u8>, BTreeSet<String>), Box<exact_diag::Diagnostic>>;
+
+pub(crate) fn literal_documents(
+    plan: &crate::plan::Plan,
+) -> Result<Vec<(String, String)>, Box<exact_diag::Diagnostic>> {
+    if plan.routes.is_empty() {
+        return Ok(vec![("/".into(), "index.html".into())]);
+    }
+    let mut routes = Vec::new();
+    for route in &plan.routes {
+        let url = plan.str(route.pattern);
+        if route.notfound {
+            if route.render != exact_plan::RenderPolicy::Build || !plan.str(route.pages).is_empty()
+            {
+                return Err(refusal(
+                    STATIC,
+                    "Authored notfound route needs build-time rendering",
+                    "Declare notfound with render=build and a static view",
+                )
+                .into());
+            }
+            let mut missing = "/__exact_notfound".to_string();
+            while plan
+                .routes
+                .iter()
+                .any(|r| !r.notfound && plan.str(r.pattern) == missing)
+            {
+                missing.push('_');
+            }
+            if routes.iter().any(|(_, file)| file == "404.html") {
+                return Err(refusal(
+                    crate::diagnostic::INPUT,
+                    "The notfound route repeats an output",
+                    "Declare one notfound route",
+                )
+                .into());
+            }
+            routes.push((missing, "404.html".into()));
+            continue;
+        }
+        if route.render != exact_plan::RenderPolicy::Build
+            || !plan.str(route.pages).is_empty()
+            || !url.starts_with('/')
+            || (url != "/"
+                && url.split('/').skip(1).any(|s| {
+                    s.is_empty()
+                        || s == "."
+                        || s == ".."
+                        || !s
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                }))
+        {
+            return Err(refusal(
+                STATIC,
+                format!("Route {url} needs request-time route enumeration"),
+                "Declare a literal path with render=build",
+            )
+            .into());
+        }
+        let file = if url == "/" {
+            "index.html".into()
+        } else {
+            format!("{}/index.html", url.trim_matches('/'))
+        };
+        if routes.iter().any(|(_, f)| *f == file) {
+            return Err(refusal(
+                crate::diagnostic::INPUT,
+                format!("Route {url} repeats an output"),
+                "Give each route a unique path",
+            )
+            .into());
+        }
+        routes.push((url.to_string(), file));
+    }
+    Ok(routes)
+}
 
 pub(crate) fn documents(plan: &Plan, exact_paths: bool) -> DocumentResult {
     let mut documents = vec![];
     let mut rows = vec![];
-    let mut shells = vec![];
+    let mut shells = BTreeSet::new();
     for (i, r) in plan.routes.iter().enumerate() {
         let pattern = plan.str(r.pattern);
         if !plan.str(r.pages).is_empty() {
@@ -344,7 +501,7 @@ pub(crate) fn documents(plan: &Plan, exact_paths: bool) -> DocumentResult {
         }
         let document = if parameter {
             let file = format!("routes/{i}.html");
-            shells.push(file.clone());
+            shells.insert(file.clone());
             file
         } else if pattern == "/" {
             "index.html".into()
@@ -394,7 +551,33 @@ pub(crate) fn prelude(plan: &Plan, covered_in_head: bool, split: bool) -> String
         + &url_prelude(plan)
 }
 
-fn url_prelude(plan: &Plan) -> String {
+#[derive(Clone, Copy)]
+struct ParameterName<'a> {
+    text: &'a str,
+    #[cfg(test)]
+    comparisons: &'a std::cell::Cell<usize>,
+}
+
+impl std::hash::Hash for ParameterName<'_> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.text.hash(state);
+    }
+}
+
+impl PartialEq for ParameterName<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        #[cfg(test)]
+        self.comparisons.set(self.comparisons.get() + 1);
+        self.text == other.text
+    }
+}
+
+impl Eq for ParameterName<'_> {}
+
+pub(crate) fn path_parameter_names<'a>(
+    plan: &'a Plan<'_>,
+    mut first: impl FnMut(&'a str) -> bool,
+) -> Vec<&'a str> {
     let mut names = vec![];
     for r in &plan.routes {
         for name in plan
@@ -402,24 +585,95 @@ fn url_prelude(plan: &Plan) -> String {
             .split('/')
             .filter_map(|p| p.strip_prefix(':'))
         {
-            if !names.contains(&name) {
+            if first(name) {
                 names.push(name);
             }
         }
     }
-    let rows=plan.routes.iter().map(|r|{
-        let parts:Vec<&str>=if r.notfound || plan.str(r.pattern)=="/"{vec![]}else{plan.str(r.pattern).trim_start_matches('/').split('/').collect()};
-        // A literal is printed in the engine's spelling, written only where it differs from the pattern.
-        let spell:Vec<String>=parts.iter().map(|p|if p.starts_with(':'){(*p).into()}else{exact_route::canonical(&format!("/{p}"))[1..].into()}).collect();
-        let mut row=json!({"name":plan.str(r.name),"parts":parts,"parent":r.parent.map(|p|p.0),"notfound":r.notfound});
-        if spell.iter().zip(&parts).any(|(a,b)|a!=b){row["spell"]=json!(spell);}
-        row}).collect::<Vec<_>>();
+    names
+}
+
+#[cfg(test)]
+#[path = "../tests/support/route_walk.rs"]
+mod route_walk;
+
+pub(crate) fn url_prelude(plan: &Plan) -> String {
+    #[cfg(test)]
+    let comparisons = std::cell::Cell::new(0);
+    emit_url_prelude(plan, || {
+        parameter_prelude(
+            plan,
+            #[cfg(test)]
+            &comparisons,
+        )
+    })
+}
+
+fn emit_url_prelude(_plan: &Plan, write: impl FnOnce() -> String) -> String {
+    let source = write();
+    #[cfg(test)]
+    _plan.facts.publication_work.record_url_write(&source);
+    source
+}
+
+fn parameter_prelude(plan: &Plan, #[cfg(test)] comparisons: &std::cell::Cell<usize>) -> String {
+    #[cfg(not(test))]
+    let mut seen = HashSet::new();
+    #[cfg(test)]
+    let mut seen =
+        HashSet::with_hasher(std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default());
+    url_prelude_with(plan, |text| {
+        seen.insert(ParameterName {
+            text,
+            #[cfg(test)]
+            comparisons,
+        })
+    })
+}
+
+fn url_prelude_with<'a>(plan: &'a Plan<'_>, first: impl FnMut(&'a str) -> bool) -> String {
+    let names = path_parameter_names(plan, first);
+    let rows = plan.routes.iter().map(|r| url_row(plan, &r)).collect();
+    emit_url_rows(plan, rows, &names, plan.routes.iter().any(|r| r.notfound))
+}
+
+pub(crate) fn url_row(plan: &Plan, r: &exact_plan::RoutesRow) -> serde_json::Value {
+    let pattern = plan.str(r.pattern);
+    let parts: Vec<_> = if r.notfound || pattern == "/" {
+        vec![]
+    } else {
+        pattern.trim_start_matches('/').split('/').collect()
+    };
+    // Literal parts retain their canonical spelling when it differs from the pattern.
+    let spell: Vec<_> = parts
+        .iter()
+        .map(|p| {
+            if p.starts_with(':') {
+                (*p).into()
+            } else {
+                exact_route::canonical(&format!("/{p}"))[1..].into()
+            }
+        })
+        .collect::<Vec<String>>();
+    let mut row = json!({"name":plan.str(r.name),"parts":parts,"parent":r.parent.map(|p|p.0),"notfound":r.notfound});
+    if spell.iter().zip(&parts).any(|(a, b)| a != b) {
+        row["spell"] = json!(spell);
+    }
+    row
+}
+
+pub(crate) fn emit_url_rows(
+    plan: &Plan,
+    rows: Vec<serde_json::Value>,
+    names: &[&str],
+    fallback: bool,
+) -> String {
     let spelling = rows.iter().any(|row| row.get("spell").is_some());
     let data = json!({"routeRows":rows,"paramNames":names,"queryNames":plan.query_params.iter().map(|q|plan.str(q.name)).collect::<Vec<_>>()});
     let url = select_template(include_str!("route-url.js"), "spelling", spelling);
     let url = select_template(&url, "path-params", !names.is_empty());
     let url = select_template(&url, "query-params", !plan.query_params.is_empty());
-    let url = select_template(&url, "fallback", plan.routes.iter().any(|r| r.notfound));
+    let url = select_template(&url, "fallback", fallback);
     format!(
         "const {{routeRows,paramNames,queryNames}}={};{}{}{}",
         crate::sanitize::escape_inline_script(&data.to_string()),
@@ -535,11 +789,7 @@ pub(crate) fn admit(plan: &Plan) -> Result<(), Box<exact_diag::Diagnostic>> {
 }
 /// The plan a routed release writes its rows from, and the handlers it lowered. Input is
 /// installed by the DOM node; the event wrapper supplies its scalar.
-pub(crate) fn lowered_inputs(
-    plan: &Plan,
-    development: bool,
-) -> (exact_plan::Plan, BTreeSet<usize>) {
-    let mut lowered = exact_plan::Plan::clone(plan);
+pub(crate) fn lowered_inputs(plan: &Plan, development: bool) -> BTreeSet<usize> {
     let mut route_inputs = BTreeSet::new();
     if !development && expanded(plan) && plan.mutations.is_empty() {
         let cold_handlers = plan.facts.cold_region.as_ref().map(|_| {
@@ -550,7 +800,7 @@ pub(crate) fn lowered_inputs(
                 .collect::<BTreeSet<_>>()
         });
         let ordinary = crate::control::admission::outside(plan);
-        for (i, h) in lowered.handlers.iter_mut().enumerate() {
+        for (i, h) in plan.handlers.iter().enumerate() {
             if h.event == exact_plan::EventKind::Input
                 && cold_handlers.as_ref().is_none_or(|ids| ids.contains(&i))
                 && !plan.nodes.iter().any(|n| {
@@ -559,33 +809,34 @@ pub(crate) fn lowered_inputs(
                         && n.handlers.iter().any(|h| h.0 as usize == i)
                 })
             {
-                h.event = exact_plan::EventKind::Press;
                 route_inputs.insert(i);
             }
         }
     }
-    (lowered, route_inputs)
+    route_inputs
 }
 pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Result<(), String> {
     if !census.development {
         admit(plan).map_err(|d| d.message.clone())?;
     }
     if census.development || stateful(plan) {
-        let (lowered, route_inputs) = lowered_inputs(plan, census.development);
-        let mut selected = Plan::new(&lowered);
+        let mut selected = plan.selection();
+        selected.facts.route_inputs = lowered_inputs(plan, census.development);
+        #[cfg(test)]
+        census.observe_routes(&mut selected);
         crate::control::admission::hand(plan, &selected);
         if scalar_session(plan) {
             selected.facts.transactional.get_or_init(|| true);
         }
         selected.facts.development = census.development;
         selected.facts.drawings = plan.facts.drawings.clone();
-        selected.facts.route_inputs = route_inputs;
         selected.facts.live_shadow = plan.facts.live_shadow;
         selected.facts.viewport_bake = plan.facts.viewport_bake.clone();
         selected.facts.route_arms = plan.facts.route_arms.clone();
         selected.facts.authored_tab_keys = plan.facts.authored_tab_keys.clone();
         selected.facts.cold_region = plan.facts.cold_region.clone();
         crate::mutation::script(&selected, page, census, census.development, Some(plan))?;
+        page.route_href |= selected.facts.route_href.get();
         let mut script = std::mem::take(&mut page.activation);
         if !census.refusals.is_empty() {
             page.shape_data.clear();
@@ -1041,8 +1292,7 @@ pub(crate) fn instances(
         }
         if !census.development && plan.mutations.is_empty() {
             for (_i, h) in authored.handlers.iter().enumerate().filter(|(i, h)| {
-                h.event == exact_plan::EventKind::Input
-                    && plan.handlers[*i].event != exact_plan::EventKind::Input
+                h.event == exact_plan::EventKind::Input && plan.facts.route_inputs.contains(i)
             }) {
                 let body = crate::resource::expr(plan, plan.action(h.action).body)?;
                 view = code_replace(

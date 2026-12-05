@@ -343,7 +343,7 @@ fn infallible_status_recovery(plan: &Plan) -> bool {
         .chain(plan.derives.iter().map(|d| d.body))
         .chain(
             plan.view_handlers()
-                .flat_map(|h| crate::active::handler_codes(plan, h)),
+                .flat_map(|h| crate::active::handler_codes(plan, &h)),
         )
         .collect();
     !crate::active::walk(plan, inputs).iter().any(|i| {

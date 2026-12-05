@@ -5,6 +5,53 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct PublicationWork {
+    pub(crate) location_checks: std::cell::Cell<usize>,
+    pub(crate) rebuild_location_table: bool,
+    pub(crate) location_validation_visits: std::cell::Cell<usize>,
+    pub(crate) location_lookup_visits: std::cell::Cell<usize>,
+    pub(crate) scan_name_guards: bool,
+    pub(crate) scan_route_siblings: bool,
+    pub(crate) share_by_shells: bool,
+    pub(crate) restrict_kept_documents: bool,
+    pub(crate) count_publication_handlers: bool,
+    pub(crate) route_candidates: std::cell::Cell<usize>,
+    pub(crate) inline_timer_tables: bool,
+    pub(crate) name_guard_evaluations: std::cell::Cell<usize>,
+    pub(crate) name_guard_selections: std::cell::Cell<usize>,
+    pub(crate) rebuild_router: bool,
+    pub(crate) rebuild_evaluation_router: bool,
+    #[cfg(debug_assertions)]
+    pub(crate) routing: Option<std::sync::Arc<exact_runner::runner::router::RouterWork>>,
+    pub(crate) copied_route_rows: std::cell::Cell<usize>,
+    pub(crate) timer_guard_reads: std::cell::RefCell<std::collections::BTreeMap<String, usize>>,
+    pub(crate) activation_bytes: std::cell::Cell<usize>,
+    pub(crate) url_bytes: std::cell::Cell<usize>,
+    pub(crate) url_writes: std::cell::Cell<usize>,
+    pub(crate) max_single_write_bytes: std::cell::Cell<usize>,
+}
+
+#[cfg(test)]
+impl PublicationWork {
+    pub(crate) fn record_timer_guard(&self, entry: &str) {
+        *self
+            .timer_guard_reads
+            .borrow_mut()
+            .entry(entry.into())
+            .or_default() += 1;
+    }
+
+    pub(crate) fn record_url_write(&self, source: &str) {
+        let bytes = source.len();
+        self.url_bytes.set(self.url_bytes.get() + bytes);
+        self.url_writes.set(self.url_writes.get() + 1);
+        self.max_single_write_bytes
+            .set(self.max_single_write_bytes.get().max(bytes));
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Census {
     pub(crate) address_refusals: Vec<exact_diag::Diagnostic>,
@@ -24,6 +71,14 @@ pub(crate) struct Census {
     pub(crate) list_windows: crate::list_window::Selection,
     pub regions: Option<serde_json::Value>,
     pub split_regions: bool,
+    pub(crate) shared_region_url: bool,
+    pub(crate) region_template: bool,
+    #[cfg(test)]
+    pub(crate) publication_work: std::rc::Rc<PublicationWork>,
+    #[cfg(test)]
+    pub(crate) scan_route_patterns: bool,
+    pub(crate) defer_route_links: bool,
+    pub(crate) deferred_route_hrefs: BTreeSet<exact_plan::NodesId>,
     pub route_launch: bool,
     pub defer_cover: bool,
     pub pattern_cover: bool,
@@ -69,6 +124,8 @@ pub(crate) struct Census {
     expected: BTreeSet<String>,
     pub emitted_handlers: usize,
     pub emitted: BTreeMap<String, BTreeSet<&'static str>>,
+    /// The handler records of the document being projected; `emitted` holds every document's.
+    pub document_handlers: BTreeMap<String, BTreeSet<&'static str>>,
     #[cfg(test)]
     pub omit: Option<String>,
     #[cfg(test)]
@@ -245,10 +302,17 @@ impl Census {
     }
     pub fn handler_count(&self, plan: &Plan, count: usize) -> Result<(), String> {
         let recorded = self
-            .emitted
-            .iter()
-            .filter(|(k, classes)| k.starts_with("handler ") && !classes.contains("build"))
+            .document_handlers
+            .values()
+            .filter(|classes| !classes.contains("build"))
             .count();
+        #[cfg(test)]
+        let recorded = match self.publication_work.count_publication_handlers {
+            true => (self.emitted.iter())
+                .filter(|(k, classes)| k.starts_with("handler ") && !classes.contains("build"))
+                .count(),
+            false => recorded,
+        };
         let planned = if plan.facts.route_arms.is_some() || !plan.baked_arms().is_empty() {
             crate::regions::handler_count(plan)
         } else {
@@ -284,6 +348,10 @@ impl Census {
         self.expected.insert(key);
     }
     pub fn record(&mut self, key: String, class: &'static str) {
+        if key.starts_with("handler ") {
+            let classes = self.document_handlers.entry(key.clone()).or_default();
+            classes.insert(class);
+        }
         self.emitted.entry(key).or_default().insert(class);
     }
     pub fn drops(&self, _key: &str) -> bool {
@@ -343,5 +411,13 @@ impl Census {
             "Emit or settle every named item, or refuse its unsupported feature before publication",
         )
         .into())
+    }
+}
+
+#[cfg(test)]
+impl Census {
+    pub(crate) fn observe_routes(&self, plan: &mut Plan) {
+        plan.facts.scan_route_patterns = self.scan_route_patterns;
+        plan.facts.publication_work = self.publication_work.clone();
     }
 }

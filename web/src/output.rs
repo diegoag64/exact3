@@ -4,7 +4,12 @@ use exact_diag::Diagnostic;
 use exact_op::{Artifact, Outcome};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::OpenOptions,
+    io::Write,
+    path::Path,
+};
 
 pub(crate) const COVERING_CSS: &str = "[data-route-pane][inert]{visibility:hidden}";
 pub(crate) const DOCUMENT_END: &str = "</body></html>";
@@ -69,12 +74,62 @@ pub(crate) fn publish(
     publish_recorded(out, files, None, &mut Default::default())
 }
 
+/// The name a case-insensitive filesystem that ignores canonical Unicode equivalence
+/// compares: the canonical caseless key, NFD(case fold(NFD(name))).
+pub(crate) fn folded(name: &str) -> String {
+    let nfd = icu_normalizer::DecomposingNormalizerBorrowed::new_nfd();
+    let fold = icu_casemap::CaseMapper::new();
+    nfd.normalize(&fold.fold_string(&nfd.normalize(name)))
+        .into_owned()
+}
+
+/// Check before generated documents enter the file map or reach staging.
+pub(crate) fn check_document_assets(
+    documents: &[(String, String)],
+    assets: &crate::assets::Cache,
+) -> Result<(), Box<Diagnostic>> {
+    let keys: BTreeMap<_, _> = assets.keys().map(|file| (folded(file), file)).collect();
+    if let Some(file) = documents
+        .iter()
+        .find_map(|(_, file)| keys.get(&folded(file)))
+    {
+        return Err(refusal(
+            crate::diagnostic::INPUT,
+            format!("Generated document overlaps referenced asset {file}"),
+            "Move the asset or choose a route with a different output path",
+        )
+        .into());
+    }
+    Ok(())
+}
+
 pub(crate) fn publish_recorded(
     out: &Path,
     files: BTreeMap<String, Vec<u8>>,
     receipt: Option<crate::build_record::Receipt>,
     assets: &mut crate::assets::Cache,
 ) -> Result<Outcome, Box<Diagnostic>> {
+    let names: BTreeSet<_> = files.keys().chain(assets.keys()).cloned().collect();
+    let mut keys = BTreeMap::new();
+    let overlap = |previous, name| {
+        Box::new(refusal(
+            crate::diagnostic::INPUT,
+            format!("Publication paths overlap: {previous} and {name}"),
+            "Choose output paths that differ on a case-insensitive filesystem",
+        ))
+    };
+    for name in &names {
+        if let Some(previous) = keys.insert(folded(name), name) {
+            return Err(overlap(previous, name));
+        }
+    }
+    for (path, name) in &keys {
+        for (end, _) in path.match_indices('/') {
+            if let Some(previous) = keys.get(&path[..end]) {
+                return Err(overlap(previous, name));
+            }
+        }
+    }
     if out.exists() {
         return Err(refusal(
             IO,
@@ -106,7 +161,9 @@ pub(crate) fn publish_recorded(
         })?;
     let mut artifacts = Vec::new();
     let mut measured = Vec::new();
-    let names: std::collections::BTreeSet<_> = files.keys().chain(assets.keys()).cloned().collect();
+    let mut compressed = BTreeMap::new();
+    #[cfg(test)]
+    let mut compression_bytes = 0;
     for name in &names {
         let path = stage.path().join(name);
         std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| {
@@ -126,12 +183,26 @@ pub(crate) fn publish_recorded(
         let published = out.join(name);
         let asset = assets.get_mut(name);
         let (raw, brotli, revision) = if let Some(bytes) = files.get(name) {
-            let brotli = brotli_bytes(bytes)?;
-            std::fs::write(&path, bytes).map_err(write_refusal)?;
             let revision = asset.as_ref().map_or_else(
                 || format!("{:x}", Sha256::digest(bytes)),
                 |asset| asset.digest.clone(),
             );
+            let brotli = match compressed.entry(revision.clone()) {
+                std::collections::btree_map::Entry::Occupied(size) => *size.get(),
+                std::collections::btree_map::Entry::Vacant(size) => {
+                    #[cfg(test)]
+                    {
+                        compression_bytes += bytes.len();
+                    }
+                    *size.insert(brotli_bytes(bytes)?)
+                }
+            };
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .and_then(|mut file| file.write_all(bytes))
+                .map_err(write_refusal)?;
             (bytes.len() as u64, brotli, revision)
         } else {
             let asset = asset
@@ -169,6 +240,12 @@ pub(crate) fn publish_recorded(
         format!("Built {} files", names.len()),
     );
     outcome.artifacts = artifacts;
+    #[cfg(test)]
+    {
+        outcome.result["compression_work"] = json!({
+            "artifacts": compressed.len(), "bytes": compression_bytes
+        });
+    }
     Ok(outcome)
 }
 
@@ -200,6 +277,34 @@ fn brotli_bytes(bytes: &[u8]) -> Result<usize, Box<Diagnostic>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn identical_artifacts_share_brotli_measurement() {
+        use super::{brotli_bytes, publish};
+        let output = tempfile::tempdir().unwrap();
+        let out = output.path().join("site");
+        let one = b"home and the other route render the same HTML".to_vec();
+        let two = b"different route bytes".to_vec();
+        let files = [
+            ("a.html".into(), one.clone()),
+            ("b.html".into(), one.clone()),
+            ("c.html".into(), two.clone()),
+        ];
+        let result = publish(&out, files.clone().into()).unwrap();
+        assert_eq!(result.result["compression_work"]["artifacts"], 2);
+        assert_eq!(
+            result.result["compression_work"]["bytes"],
+            one.len() + two.len()
+        );
+        for ((file, bytes), measured) in
+            files.iter().zip(result.result["files"].as_array().unwrap())
+        {
+            assert_eq!(std::fs::read(out.join(file)).unwrap(), *bytes);
+            assert_eq!(measured["brotli"], brotli_bytes(bytes).unwrap());
+        }
+        assert_eq!(result.artifacts[0].revision, result.artifacts[1].revision);
+        assert_ne!(result.artifacts[0].revision, result.artifacts[2].revision);
+    }
+
     #[test]
     fn hello_and_notes_build_without_a_runtime_on_path() {
         const CHILD: &str = "EXACT_BROTLI_NO_RUNTIME_CHILD";

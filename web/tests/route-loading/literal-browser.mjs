@@ -52,9 +52,10 @@ export function writeChunk(out, path, body) {
   }
   assert.ok(sealed > 0, 'a written chunk is named by some import map');
 }
-// The press loader every press document of a publication imports once it is parsed.
+// The press loader every press document of a publication opens, by the address its boot
+// declares first.
 export const pressModules = out => new Set(documents(out).flatMap(name =>
-  [...readFileSync(join(out, name), 'utf8').matchAll(/import\("(regions\/[^"]+\.js)"\)/g)].map(m => '/' + m[1])));
+  [...readFileSync(join(out, name), 'utf8').matchAll(/const regionPress="(regions\/[^"]+\.js)";/g)].map(m => '/' + m[1])));
 export function pressModule(out) {
   const paths = pressModules(out);
   assert.equal(paths.size, 1, 'one press loader serves the publication');
@@ -132,10 +133,10 @@ export async function inBrowser(browser, site, mode, run, {csp, coarse, init, tr
     if (init) await page.addInitScript(init);
     await page.addInitScript(countDoors);
     // A press document's door opens once its press loader runs; a refusing guard imports none.
-    const open = async (path = '/') => {
+    const open = async (path = '/', {waitDoor = true} = {}) => {
       const response = await page.goto(new URL(path, server.url).href);
       const file = document?.(path) ?? documentFor(site.routes, path).document;
-      if (readFileSync(join(site.out, file), 'utf8').includes('import("regions/')) await page.waitForFunction(() =>
+      if (waitDoor && /const regionPress="regions\/|import\("regions\//.test(readFileSync(join(site.out, file), 'utf8'))) await page.waitForFunction(() =>
         self.doors > 0 || self.doorRefused || !self.navigation || typeof NavigationPrecommitController !== 'function');
       return response;
     };

@@ -29,7 +29,7 @@ pub(crate) fn initial_read(plan: &Plan, runner: &Runner<()>, set: &LaunchSet) ->
     if plan.resources.is_empty() || !super::stateful(plan) {
         return false;
     }
-    let Ok(Value::Record(entry)) = regions::top(plan, runner) else {
+    let Ok(Value::Record(entry)) = regions::top(runner) else {
         return false;
     };
     let Some(name) = entry.get(1).and_then(Value::as_str) else {
@@ -63,7 +63,7 @@ pub(crate) fn document(
     {
         return Ok(Launch::default());
     }
-    let Value::Record(entry) = regions::top(plan, runner)? else {
+    let Value::Record(entry) = regions::top(runner)? else {
         return Err("The early request needs a route entry".into());
     };
     let name = entry

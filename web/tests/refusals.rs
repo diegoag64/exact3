@@ -61,6 +61,71 @@ fn refused_turns_hostless_product() {
 }
 
 #[test]
+fn seeded_carrier_without_the_startup_script_refuses_the_routed_case() {
+    let product = refusals::product();
+    let case = product
+        .iter()
+        .find(|case| case.name == "routed-press-trap")
+        .unwrap();
+    let mut payloads = refusals::payloads(std::slice::from_ref(case));
+    assert!(differences(&refusals::hostless(&payloads)).is_empty());
+
+    let launch = "<script data-exact-route-requests>";
+    for build in ["html", "release"] {
+        let page = payloads[0][build].as_str().unwrap();
+        assert_eq!(page.matches(launch).count(), 1);
+        let (before, script) = page.split_once(launch).unwrap();
+        let (_, after) = script.split_once("</script>").unwrap();
+        payloads[0][build] = format!("{before}{after}").into();
+    }
+    let record = refusals::hostless(&payloads);
+    for build in ["development", "release"] {
+        assert!(
+            differences(&record).iter().any(|difference| {
+                difference["build"] == build
+                    && difference["frame"] == 0
+                    && difference["actual"]["server"] == serde_json::json!([])
+                    && difference["actual"]["errors"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|error| error.as_str().unwrap().contains("launchScript.exactLaunch"))
+            }),
+            "{build}: {record}"
+        );
+    }
+}
+
+#[test]
+fn seeded_split_carrier_without_its_parse_event_refuses_the_handoff() {
+    let product = refusals::product();
+    let case = product
+        .iter()
+        .find(|case| case.name == "split-press-trap")
+        .unwrap();
+    let mut payloads = refusals::payloads(std::slice::from_ref(case));
+    assert!(differences(&refusals::hostless(&payloads)).is_empty());
+    let release = payloads[0]["release"].as_str().unwrap();
+    let anchor = "addEventListener('DOMContentLoaded',()=>import(";
+    assert_eq!(release.matches(anchor).count(), 1);
+    payloads[0]["release"] = release
+        .replace(anchor, "addEventListener('load',()=>import(")
+        .into();
+    let record = refusals::hostless(&payloads);
+    assert!(
+        differences(&record).iter().any(|difference| {
+            difference["build"] == "release"
+                && difference["frame"] == 1
+                && difference["actual"]["url"] == "/"
+                && difference["expected"]["url"] == "/items/one"
+                && difference["actual"]["errors"]
+                    == serde_json::json!(["navigation handoff did not intercept"])
+        }),
+        "{record}"
+    );
+}
+
+#[test]
 fn repeated_write_snapshot_is_a_declared_compile_refusal() {
     let source = include_str!("fixtures/repeated-write-snapshot.contract");
     assert_eq!(

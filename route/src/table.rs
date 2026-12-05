@@ -7,9 +7,12 @@
 //! leaf keeps the incoming URL, including its query and escape spelling;
 //! synthesized ancestors are formatted from their own patterns.
 
+use alloc::collections::{BTreeMap, BTreeSet};
+
 use crate::location::decode;
 use crate::{
-    canonical, encode_uri_component, CheckError, Destination, Match, Params, PathError, Table,
+    canonical, encode_uri_component, CheckError, Destination, Match, Params, PathError, Route,
+    Table,
 };
 use alloc::{borrow::ToOwned, format, string::String, vec, vec::Vec};
 
@@ -18,10 +21,11 @@ impl Table {
     /// This is the field order for the plan's positional Params record.
     pub fn param_names(&self) -> Vec<&str> {
         let mut names = Vec::new();
+        let mut seen = BTreeSet::new();
         for route in &self.routes {
             if !route.notfound {
                 for name in names_in(&route.pattern) {
-                    if !names.contains(&name) {
+                    if seen.insert(name) {
                         names.push(name);
                     }
                 }
@@ -46,11 +50,11 @@ impl Table {
                 "a route table needs a root".into(),
             ));
         }
-        let mut names = Vec::new();
-        let mut patterns: Vec<Vec<String>> = Vec::new();
+        let mut names = BTreeSet::new();
+        let mut patterns = Patterns::default();
         let mut notfound = false;
         for (i, route) in self.routes.iter().enumerate() {
-            if !first(&mut names, &route.name) {
+            if !names.insert(&route.name) {
                 return Err(reject(
                     "route-duplicate",
                     i,
@@ -81,18 +85,15 @@ impl Table {
                 notfound = true;
             } else {
                 let normalized = canonical(&route.pattern);
-                let segments: Vec<String> = segments(&normalized)
-                    .into_iter()
-                    .map(str::to_owned)
-                    .collect();
-                if patterns.iter().any(|earlier| shadows(earlier, &segments)) {
+                let parts = segments(&normalized);
+                if patterns.first(&parts, &mut || {}).is_some() {
                     return Err(reject(
                         "route-shadowed",
                         i,
                         format!("an earlier pattern fully shadows {}", route.name),
                     ));
                 }
-                patterns.push(segments);
+                patterns.insert(&parts, i, &mut || {});
             }
             let own = names_in(&route.pattern);
             let mut seen = vec![i];
@@ -141,7 +142,7 @@ impl Table {
 
     /// Match only declared patterns: a fallback never makes a literal valid.
     pub fn matches_pattern(&self, location: &str) -> Option<Match> {
-        self.match_pattern_index(&canonical(location))
+        self.match_pattern_index(&canonical(location), &mut || {})
             .map(|(index, params)| Match {
                 name: self.routes[index].name.clone(),
                 params,
@@ -160,42 +161,100 @@ impl Table {
     }
 
     pub(crate) fn match_index(&self, url: &str) -> Option<(usize, Params)> {
-        self.match_pattern_index(url).or_else(|| {
+        self.match_index_with(url, &mut || {})
+    }
+
+    pub(crate) fn match_index_with(
+        &self,
+        url: &str,
+        visit: &mut impl FnMut(),
+    ) -> Option<(usize, Params)> {
+        self.match_pattern_index(url, visit).or_else(|| {
             self.routes
                 .iter()
-                .position(|r| r.notfound)
+                .position(|r| {
+                    visit();
+                    r.notfound
+                })
                 .map(|i| (i, self.empty_params()))
         })
     }
 
-    fn match_pattern_index(&self, url: &str) -> Option<(usize, Params)> {
+    pub(crate) fn match_pattern_index(
+        &self,
+        url: &str,
+        visit: &mut impl FnMut(),
+    ) -> Option<(usize, Params)> {
         let path = url.split('?').next().unwrap_or(url);
+        if path != "/" && path.ends_with('/') {
+            return None;
+        }
         let parts = segments(path);
-        if path == "/" || !path.ends_with('/') {
-            for (i, route) in self.routes.iter().enumerate().filter(|(_, r)| !r.notfound) {
-                let pattern = canonical(&route.pattern);
-                let pattern = segments(&pattern);
-                if pattern.len() != parts.len() {
+        for (i, route) in self.routes.iter().enumerate() {
+            visit();
+            if route.notfound {
+                continue;
+            }
+            // Different ordinary first segments cannot match. A non-ASCII or
+            // escaped segment still goes through canonicalization below.
+            let first = route
+                .pattern
+                .strip_prefix('/')
+                .and_then(|p| p.split('/').next());
+            if let (Some(first), Some(value)) = (first, parts.first()) {
+                if first != *value
+                    && first
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                {
                     continue;
                 }
-                let mut params = self.empty_params();
-                let matched = pattern.iter().zip(&parts).all(|(segment, value)| {
-                    if let Some(name) = segment.strip_prefix(':') {
-                        if value.is_empty() {
-                            return false;
-                        }
-                        params.insert(name.to_owned(), decode(value, false));
-                        true
+            }
+            let pattern = canonical(&route.pattern);
+            let pattern = segments(&pattern);
+            if pattern.len() != parts.len()
+                || !pattern.iter().zip(&parts).all(|(segment, value)| {
+                    if segment.starts_with(':') {
+                        !value.is_empty()
                     } else {
                         segment == value
                     }
-                });
-                if matched {
-                    return Some((i, params));
-                }
+                })
+            {
+                continue;
             }
+            return Some((i, bind(self.empty_params(), &pattern, &parts)));
         }
         None
+    }
+
+    /// Resolve a batch of locations using one index. Each lookup returns the
+    /// first declared matching pattern.
+    /// The observer runs once per indexed node inserted or visited.
+    pub fn pattern_indices<'a>(
+        &self,
+        urls: impl IntoIterator<Item = &'a str>,
+        mut visit: impl FnMut(),
+    ) -> Vec<Option<usize>> {
+        let index = self.pattern_index(&mut visit);
+        urls.into_iter()
+            .map(|url| index.lookup(url, &mut visit))
+            .collect()
+    }
+
+    /// Index the declared order once for callers that resolve separate batches.
+    pub fn pattern_index(&self, mut visit: impl FnMut()) -> PatternIndex {
+        let mut patterns = Patterns::default();
+        let mut fallback = None;
+        for (i, route) in self.routes.iter().enumerate() {
+            if route.notfound {
+                fallback.get_or_insert(i);
+            } else {
+                let path = canonical(&route.pattern);
+                patterns.insert(&segments(&path), i, &mut visit);
+            }
+        }
+        PatternIndex { patterns, fallback }
     }
 
     /// Format a named route with encodeURIComponent on each supplied segment.
@@ -224,6 +283,10 @@ impl Table {
                     message: format!("unknown path route `{name}`; {hint}"),
                 }
             })?;
+        Self::route_path(route, params)
+    }
+
+    fn route_path(route: &Route, params: &[&str]) -> Result<String, PathError> {
         {
             let expected = names_in(&route.pattern);
             if expected.len() != params.len() {
@@ -247,7 +310,8 @@ impl Table {
                 return Err(PathError {
                     code: "route-unknown".into(),
                     message: format!(
-                        "`{name}` expects {} path {noun}{names}, received {}",
+                        "`{}` expects {} path {noun}{names}, received {}",
+                        route.name,
                         expected.len(),
                         params.len()
                     ),
@@ -273,11 +337,26 @@ impl Table {
     /// Only the leaf carries the incoming query. Notfound belongs to the first
     /// tab and carries the unmatched location verbatim in canonical form.
     pub fn chain(&self, location: &str) -> Vec<Destination> {
+        self.chain_with(location, None, || {})
+    }
+
+    pub(crate) fn chain_with(
+        &self,
+        location: &str,
+        launch: Option<&LaunchIndex>,
+        mut visit: impl FnMut(),
+    ) -> Vec<Destination> {
         let url = canonical(location);
-        let Some((index, params)) = self.match_index(&url) else {
+        let matched = match launch {
+            Some(launch) => launch.match_index(self, &url, true, visit),
+            None => self.match_index_with(&url, &mut visit),
+        };
+        let Some((index, params)) = matched else {
             return Vec::new();
         };
-        let Some(root) = self.root_for(index) else {
+        let roots = launch.map_or_else(|| self.roots(), |_| Vec::new());
+        let roots = launch.map_or(roots.as_slice(), |launch| launch.roots.as_slice());
+        let Some(root) = self.root_for(index, roots) else {
             return Vec::new();
         };
         let tab = self.routes[root].name.clone();
@@ -313,9 +392,15 @@ impl Table {
                         .iter()
                         .map(|name| params.get(name).map(String::as_str).unwrap_or(""))
                         .collect();
-                    canonical(&self.path(&route.name, &values).unwrap_or_default())
+                    let path = if launch.is_some() {
+                        Self::route_path(route, &values)
+                    } else {
+                        self.path(&route.name, &values)
+                    };
+                    canonical(&path.unwrap_or_default())
                 };
-                let mut own = self.empty_params();
+                let mut own =
+                    launch.map_or_else(|| self.empty_params(), |launch| launch.params.clone());
                 for name in names_in(&route.pattern) {
                     if let Some(value) = params.get(name) {
                         own.insert(name.into(), value.clone());
@@ -361,21 +446,80 @@ impl Table {
         }
     }
 
-    fn root_for(&self, index: usize) -> Option<usize> {
-        let roots = self.roots();
+    fn root_for(&self, index: usize, roots: &[usize]) -> Option<usize> {
         if !self.routes.get(index)?.notfound {
             let mut current = Some(index);
             for _ in 0..self.routes.len() {
                 let Some(i) = current else {
                     break;
                 };
-                if roots.contains(&i) {
+                if self.routes.get(i)?.tab || roots.first() == Some(&i) {
                     return Some(i);
                 }
                 current = self.routes.get(i)?.parent;
             }
         }
         roots.first().copied()
+    }
+}
+
+fn bind(mut params: Params, pattern: &[&str], parts: &[&str]) -> Params {
+    for (segment, value) in pattern.iter().zip(parts) {
+        if let Some(name) = segment.strip_prefix(':') {
+            params.insert(name.to_owned(), decode(value, false));
+        }
+    }
+    params
+}
+
+pub(crate) struct LaunchIndex {
+    patterns: PatternIndex,
+    pub(crate) names: BTreeMap<String, usize>,
+    pub(crate) roots: Vec<usize>,
+    pub(crate) params: Params,
+}
+
+impl LaunchIndex {
+    pub(crate) fn new(table: &Table, mut visit: impl FnMut()) -> Self {
+        Self {
+            patterns: table.pattern_index(&mut visit),
+            names: table
+                .routes
+                .iter()
+                .enumerate()
+                .map(|(i, row)| {
+                    visit();
+                    (row.name.clone(), i)
+                })
+                .collect(),
+            roots: table.roots(),
+            params: table.empty_params(),
+        }
+    }
+
+    pub(crate) fn match_index(
+        &self,
+        table: &Table,
+        url: &str,
+        fallback: bool,
+        visit: impl FnMut(),
+    ) -> Option<(usize, Params)> {
+        let path = url.split('?').next().unwrap_or(url);
+        if let Some(i) = self.patterns.lookup_path(path, visit) {
+            let pattern = canonical(&table.routes[i].pattern);
+            return Some((
+                i,
+                bind(self.params.clone(), &segments(&pattern), &segments(path)),
+            ));
+        }
+        fallback
+            .then(|| self.patterns.fallback())
+            .flatten()
+            .map(|i| (i, self.params.clone()))
+    }
+
+    pub(crate) fn named(&self, name: &str) -> Option<usize> {
+        self.names.get(name).copied()
     }
 }
 
@@ -438,12 +582,90 @@ fn valid_pattern(pattern: &str) -> bool {
     })
 }
 
-fn shadows(earlier: &[String], later: &[String]) -> bool {
-    earlier.len() == later.len()
-        && earlier
-            .iter()
-            .zip(later)
-            .all(|(a, b)| a.starts_with(':') || a == b)
+struct Patterns(Vec<PatternNode>);
+
+impl Default for Patterns {
+    fn default() -> Self {
+        Self(vec![PatternNode::default()])
+    }
+}
+
+#[derive(Default)]
+struct PatternNode {
+    literals: BTreeMap<String, usize>,
+    parameter: Option<usize>,
+    row: Option<usize>,
+}
+
+/// A table's route patterns indexed in declaration order, with its fallback row.
+pub struct PatternIndex {
+    patterns: Patterns,
+    fallback: Option<usize>,
+}
+
+impl PatternIndex {
+    /// The first matching pattern. The observer counts each visited node.
+    pub fn lookup(&self, url: &str, visit: impl FnMut()) -> Option<usize> {
+        let url = canonical(url);
+        let path = url.split('?').next().unwrap_or(&url);
+        self.lookup_path(path, visit)
+    }
+
+    fn lookup_path(&self, path: &str, mut visit: impl FnMut()) -> Option<usize> {
+        if path != "/" && path.ends_with('/') {
+            return None;
+        }
+        self.patterns.first(&segments(path), &mut visit)
+    }
+
+    /// The row used when no declared pattern matches.
+    pub fn fallback(&self) -> Option<usize> {
+        self.fallback
+    }
+}
+
+impl Patterns {
+    fn insert(&mut self, parts: &[&str], row: usize, visit: &mut impl FnMut()) {
+        let mut current = 0;
+        for part in parts {
+            visit();
+            let next = self.0.len();
+            let node = &mut self.0[current];
+            current = if part.starts_with(':') {
+                *node.parameter.get_or_insert(next)
+            } else if let Some(&child) = node.literals.get(*part) {
+                child
+            } else {
+                node.literals.insert((*part).to_owned(), next);
+                next
+            };
+            if current == next {
+                self.0.push(PatternNode::default());
+            }
+        }
+        visit();
+        self.0[current].row.get_or_insert(row);
+    }
+
+    fn first(&self, parts: &[&str], visit: &mut impl FnMut()) -> Option<usize> {
+        let mut stack = vec![(0, 0)];
+        let mut first = None;
+        while let Some((current, depth)) = stack.pop() {
+            visit();
+            let node = &self.0[current];
+            let Some(&head) = parts.get(depth) else {
+                first = first.into_iter().chain(node.row).min();
+                continue;
+            };
+            if let Some(child) = node.parameter.filter(|_| !head.is_empty()) {
+                stack.push((child, depth + 1));
+            }
+            if let Some(&child) = node.literals.get(head) {
+                stack.push((child, depth + 1));
+            }
+        }
+        first
+    }
 }
 
 /// Encode a route parameter that survives standard URL canonicalization.
@@ -457,4 +679,35 @@ pub fn encode_route_segment(value: &str) -> Result<String, PathError> {
         });
     }
     Ok(encode_uri_component(value))
+}
+
+#[test]
+fn deep_literal_prefix_is_checked_matched_and_dropped_on_a_small_stack() {
+    std::thread::Builder::new()
+        .stack_size(128 * 1024)
+        .spawn(|| {
+            let prefix = "/segment".repeat(4096);
+            let one = format!("{prefix}/one");
+            let two = format!("{prefix}/two");
+            let table = Table {
+                routes: [("home", "/"), ("one", &one), ("two", &two)]
+                    .map(|(name, pattern)| crate::Route {
+                        name: name.into(),
+                        pattern: pattern.into(),
+                        parent: None,
+                        tab: false,
+                        notfound: false,
+                    })
+                    .into(),
+            };
+            table.check().unwrap();
+            let index = table.pattern_index(|| {});
+            assert_eq!(index.lookup(&one, || {}), Some(1));
+            assert_eq!(index.lookup(&two, || {}), Some(2));
+            assert_eq!(index.lookup(&prefix, || {}), None);
+            drop(index);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }

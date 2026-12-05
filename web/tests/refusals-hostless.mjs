@@ -13,6 +13,7 @@ class Text {
 }
 class Element {
   constructor(tag,document){this.tagName=tag.toUpperCase();this.ownerDocument=document;this.childNodes=[];this.attrs={};this.dataset={};this.parentElement=null;this._value='';}
+  get parentNode(){return this.parentElement;}
   get isConnected(){return this===this.ownerDocument.body||this.parentElement?.isConnected===true;}
   get children(){return this.childNodes.filter(n=>n instanceof Element);}
   get firstChild(){return this.childNodes[0]??null;}
@@ -32,6 +33,7 @@ class Element {
   querySelectorAll(selector){const out=[];const visit=n=>{for(const c of n.children){if(c.matches(selector))out.push(c);visit(c);}};visit(this);return out;}
   querySelector(selector){return this.querySelectorAll(selector)[0]??null;}
   addEventListener(type,run){(this.listeners??=[]).push([type,run]);}
+  removeEventListener(type,run){this.listeners=this.listeners?.filter(([name,fn])=>name!==type||fn!==run);}
   dispatchEvent(e){let stopped=false;const event={...e,target:this,stopPropagation(){stopped=true;}};for(let n=this;n&&!stopped;n=n.parentElement){n['on'+e.type]?.(event);for(const [t,run] of n.listeners??[])if(t===e.type)run(event);if(!e.bubbles)break;}}
   click(){this.dispatchEvent({type:'click',bubbles:true});}
   focus(){this.ownerDocument.activeElement=this;}
@@ -40,42 +42,99 @@ class Element {
 }
 const VOID=new Set(['meta','link','input','br','img','hr']);
 const decode=s=>s.replace(/&(amp|lt|gt|quot|#39);/g,(_,e)=>({amp:'&',lt:'<',gt:'>',quot:'"','#39':"'"})[e]);
-// Reads the emitted body: elements, attributes and text. The script is run separately.
+// Reads the emitted body. Classic scripts run in order with their own currentScript.
 function read(html,document){
-  const body=new Element('body',document);let at=body,i=html.indexOf('<body>')+6;const end=html.lastIndexOf('</body>');let script;
+  const body=new Element('body',document),scripts=[];let map;let at=body,i=html.indexOf('<body>')+6;const end=html.lastIndexOf('</body>');
   while(i<end){
-    if(html.startsWith('<script>',i)){const close=html.indexOf('</script>',i);script={parent:at,source:html.slice(i+8,close)};i=close+9;continue;}
     if(html.startsWith('</',i)){at=at.parentElement;i=html.indexOf('>',i)+1;continue;}
     if(html[i]==='<'){const close=html.indexOf('>',i);const tag=/^<([\w-]+)/.exec(html.slice(i,close))[1];const node=new Element(tag,document);
       for(const m of html.slice(i+1+tag.length,close).matchAll(/([\w-]+)(?:="([^"]*)")?/g))node.setAttribute(m[1],decode(m[2]??''));
+      if(tag==='script'){
+        const end=html.indexOf('</script>',close);
+        if(end<0)throw Error('unterminated script');
+        const type=node.getAttribute('type');
+        if(type==='importmap')map=JSON.parse(html.slice(close+1,end));
+        else if(type!=='application/json'){
+          if((type!==null&&type!=='text/javascript')||node.getAttribute('src')!==null)throw Error('unsupported executable script in refused-turn carrier');
+          node.parentElement=at;
+          node.remove=()=>{node.parentElement=null;};
+          node.replaceWith=text=>{
+            if(text!=='')throw Error('unsupported script replacement');
+            node.remove();
+          };
+          scripts.push({node,source:html.slice(close+1,end)});
+        }
+        i=end+9;continue;
+      }
       at.append(node);if(!VOID.has(tag))at=node;i=close+1;continue;}
     const next=html.indexOf('<',i);at.append(new Text(decode(html.slice(i,next))));i=next;
   }
-  return {body,script};
+  if(!scripts.length)throw Error('missing refused-turn activation script');
+  return {body,scripts,map};
 }
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
 
 // Runs one case on one build. `door` is false for a release document.
 export async function run(p,html,door){
   const document={head:{insertAdjacentHTML(){}},activeElement:null,createElement(tag){return new Element(tag,this)},createTextNode(data){return new Text(data)}};
-  const {body,script}=read(html,document);document.body=body;document.currentScript={parentElement:script.parent,remove(){}};
+  const {body,scripts,map}=read(html,document);document.body=body;
+  document.readyState='loading';
   document.querySelector=s=>body.querySelector(s);document.querySelectorAll=s=>body.querySelectorAll(s);
   const fetches=[],tasks=[],errors=[],listeners=new Map(),location={pathname:'/',search:'',hash:'',origin:'https://page.example',get href(){return this.origin+this.pathname+this.search+this.hash;}};
   const go=url=>{const u=new URL(url,location.href);Object.assign(location,{pathname:u.pathname,search:u.search,hash:u.hash});};
-  let state;const navigation={currentEntry:{index:0,getState:()=>state},entries:()=>[],updateCurrentEntry:s=>state=s.state,addEventListener(){}};
+  const navigators=new Set(), modules=new Map();
+  let state;const navigation={currentEntry:{index:0,key:'initial',getState:()=>state},entries:()=>[],updateCurrentEntry:s=>state=s.state,
+    addEventListener(name,fn){if(name==='navigate')navigators.add(fn);},
+    removeEventListener(name,fn){if(name==='navigate')navigators.delete(fn);}};
+  async function importModule(specifier){
+    if(!modules.has(specifier))modules.set(specifier,(async()=>{
+      const prefix=Object.keys(map?.imports??{}).find(key=>specifier.startsWith(key));
+      const path=prefix&&map.imports[prefix]+specifier.slice(prefix.length);
+      const source=p.chunks?.[path];
+      if(!source||!map.integrity?.[path])throw Error(`unpublished module ${specifier}`);
+      const module=new vm.SourceTextModule(source,{context,identifier:path,importModuleDynamically:importModule});
+      await module.link(()=>{throw Error(`unexpected static import in ${path}`);});
+      await module.evaluate();
+      return module.namespace;
+    })());
+    return modules.get(specifier);
+  }
+  async function navigate(url){
+    let interception;
+    const event={destination:{url:new URL(url,location.href).href},canIntercept:true,downloadRequest:null,
+      navigationType:'push',sourceElement:null,signal:new AbortController().signal,
+      intercept(value){interception=value;}};
+    for(const run of [...navigators])run(event);
+    if(!interception)throw Error('navigation handoff did not intercept');
+    const handlers=[];
+    await interception.precommitHandler?.({addHandler:run=>handlers.push(run),redirect:next=>{url=next;}});
+    go(url);
+    for(const handler of [...handlers,interception.handler].filter(Boolean))await handler();
+  }
   const context=vm.createContext({document,navigation,requestAnimationFrame(){},scrollTo(){},console,crypto,AbortController,DOMException,structuredClone,performance,
     location,URL,URLSearchParams,history:{state:null,length:1,pushState(state,_,url){this.state=state;this.length++;go(url);},replaceState(state,_,url){this.state=state;go(url);},back(){},forward(){},go(){}},
     addEventListener(name,f){listeners.set(name,f);},
+    removeEventListener(name,f){if(listeners.get(name)===f)listeners.delete(name);},
+    queueMicrotask(f){queueMicrotask(()=>{try{f();}catch(e){errors.push(String(e.message));}});},
     setTimeout(f){tasks.push(f);return tasks.length;},clearTimeout(id){tasks[id-1]=null;},
     fetch(url,options){return new Promise((resolve,reject)=>{const held={url,method:options?.method??'GET',body:options?.body??'',resolve,reject};fetches.push(held);
       options?.signal?.addEventListener('abort',()=>reject(new DOMException('aborted','AbortError')));});}});
   context.self=context;
+  context.window=context;
   const rejected=e=>errors.push(String(e?.message??e));process.on('unhandledRejection',rejected);
   const failures=[];let at=0;const given=new Map();
   async function pump(){for(let n=0;n<8;n++){await settle();const due=tasks.splice(0);for(const f of due)if(f)try{f();}catch(e){errors.push(String(e.message));}}}
   try{
-    try{vm.runInContext(script.source,context);}catch(e){errors.push(String(e.message));}
-    const x=script.parent.exact??null;
+    const activationParent=scripts.at(-1).node.parentElement;
+    for(const {node,source} of scripts){
+      document.currentScript=node;
+      try{new vm.Script(source,{importModuleDynamically:importModule}).runInContext(context);}catch(e){errors.push(String(e.message));}
+      finally{document.currentScript=null;}
+    }
+    document.readyState='interactive';
+    listeners.get('DOMContentLoaded')?.();
+    await pump();
+    const x=activationParent.exact??null;
     async function check(verdict,ticket){
       await pump();
       const expected=p.expected[at];
@@ -100,6 +159,8 @@ export async function run(p,html,door){
       if(step.action==='press'){
         try{body.querySelector(`[data-testid="${step.id}"]`).click();}catch(e){errors.push(String(e.message));}
         if(x&&'verdict' in x)verdict=x.verdict;
+      }else if(step.action==='navigate'){
+        try{await navigate(step.url);}catch(e){errors.push(String(e.message));}
       }else if(step.action==='reply'){
         given.set(step.ticket,step.reply);
         const held=fetches[step.ticket];ticket=step.ticket+1;

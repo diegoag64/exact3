@@ -39,7 +39,9 @@ pub(crate) fn collect(
     file: &str,
     out: &mut BTreeMap<String, Hint>,
 ) {
-    let selected = crate::regions::selection(plan, runner);
+    // A sparse selection leaves out the other routes' name guards; the plan reads their arm.
+    let mut selected = plan.selection();
+    selected.facts.route_arms = Some(crate::regions::selection(plan, runner));
     for (idx, region) in plan.regions.iter().enumerate() {
         if region.kind != RegionKind::Each {
             continue;
@@ -94,7 +96,7 @@ fn location(map: &contract::SourceMap, app: &Path, region: RegionsId, row: usize
     }
 }
 
-fn reachable_on_route(plan: &Plan, region_id: RegionsId, selected: &BTreeMap<u32, usize>) -> bool {
+fn reachable_on_route(plan: &Plan, region_id: RegionsId, selected: &Plan) -> bool {
     let mut parent = plan.region(region_id).parent;
     let mut arm = plan.region(region_id).arm;
     loop {
@@ -103,7 +105,7 @@ fn reachable_on_route(plan: &Plan, region_id: RegionsId, selected: &BTreeMap<u32
             let enclosing = plan.region(enclosing_id);
             if enclosing.kind == RegionKind::When {
                 let arm_index = enclosing.arms.iter().position(|id| id == arm_id);
-                if let Some(&chosen) = selected.get(&enclosing_id.0) {
+                if let Some(chosen) = selected.route_arm(enclosing_id.0) {
                     if arm_index != Some(chosen) {
                         return false;
                     }

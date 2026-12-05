@@ -3452,6 +3452,8 @@ dependencies = [
  "exact-scene",
  "exact-session-host",
  "exact-style",
+ "icu_casemap",
+ "icu_normalizer",
  "oxc_allocator 0.154.0",
  "oxc_ast 0.154.0",
  "oxc_parser 0.154.0",

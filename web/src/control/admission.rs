@@ -334,7 +334,7 @@ fn classify(plan: &Plan) -> Admission {
             if !matches!(handler.event, EventKind::Input | EventKind::Change) {
                 continue;
             }
-            if !stores_argument(plan, handler, slot) {
+            if !stores_argument(plan, &handler, slot) {
                 facts.insert("reader");
             }
             if own
@@ -411,7 +411,7 @@ fn classify(plan: &Plan) -> Admission {
                 let action = plan.action(handler.action);
                 replayed.extend(action.writes.iter().map(|w| plan.write(w).slot.0));
             }
-            for code in active::handler_codes(plan, handler) {
+            for code in active::handler_codes(plan, &handler) {
                 for derive in active::access(plan, code, Opcode::LoadDerive) {
                     if reads(plan.derives[derive as usize].body)
                         .iter()

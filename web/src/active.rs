@@ -883,10 +883,10 @@ pub(crate) fn access(
 }
 pub(crate) fn handler_codes<'a>(
     plan: &'a Plan,
-    handler: &'a exact_plan::HandlersRow,
+    handler: &exact_plan::HandlersRow,
 ) -> impl Iterator<Item = exact_plan::Code> + 'a {
     std::iter::once(plan.action(handler.action).body)
-        .chain(handler.args.iter().map(|id| plan.arg(id).expr))
+        .chain(handler.args.iter().map(move |id| plan.arg(id).expr))
 }
 pub(crate) fn reached(plan: &Plan) -> Vec<u32> {
     let mut reached = writable(plan).clone();
@@ -910,7 +910,7 @@ pub(crate) fn reached(plan: &Plan) -> Vec<u32> {
     for r in &plan.resources {
         codes.extend(resource_inputs(plan, r));
     }
-    codes.extend(plan.view_handlers().flat_map(|h| handler_codes(plan, h)));
+    codes.extend(plan.view_handlers().flat_map(|h| handler_codes(plan, &h)));
     reached.extend(
         plan.timers
             .iter()

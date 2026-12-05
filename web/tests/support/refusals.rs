@@ -10,6 +10,9 @@ use std::collections::BTreeMap;
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "action", rename_all = "lowercase")]
 pub enum Step {
+    Navigate {
+        url: String,
+    },
     Press {
         id: String,
     },
@@ -294,6 +297,43 @@ pub fn product() -> Vec<Case> {
             reply(1, body(r#"{"id":2,"title":"Two"}"#)),
         ],
     });
+    out.push(Case {
+        name: "split-press-trap".into(),
+        family: "split",
+        refusal: "an action in the activated route traps",
+        source: r#"routes nav
+  home "/" render=build
+  item "/items/:id" render=request
+component App
+  state count = 0
+  state divisor = 0
+  action follow(url: string)
+    nav = go(nav, url)
+  action blow
+    count = count + 1 / divisor
+  action bump
+    count = count + 1
+  view
+    column navigationKey=top(nav).id.toString() navigate=follow
+      link href=path("item", "one") testId="open"
+        text "Open"
+      button press=blow testId="blow"
+        text "Blow"
+      button press=bump testId="bump"
+        text "Bump"
+      text count.toString() testId="count"
+      text top(nav).name testId="route"
+"#
+        .into(),
+        ids: vec!["open", "blow", "bump", "count", "route"],
+        steps: vec![
+            Step::Navigate {
+                url: "/items/one".into(),
+            },
+            press("blow"),
+            press("bump"),
+        ],
+    });
     // Resource pages: a trapping press, then each reply refusal shape. Every word
     // ends with one accepted press and one accepted reply.
     let tail = |next: usize| vec![press("bump"), press("refresh"), reply(next, ok2())];
@@ -553,6 +593,10 @@ pub fn trace(plan: &[u8], case: &Case) -> Vec<Json> {
     )];
     for step in &case.steps {
         let (verdict, delivery) = match step {
+            Step::Navigate { url } => {
+                engine.open(url).unwrap();
+                (Verdict::Accepted, None)
+            }
             Step::Press { id } => {
                 let Answered::Node(Some(node)) = engine
                     .sync(Question::Find {
@@ -749,9 +793,19 @@ pub fn payloads(cases: &[Case]) -> Vec<Json> {
                     assert!(!page.contains("function finite(") && !page.contains("if(!isFinite("), "{} ships an unused arithmetic check",case.name);
                 }
             }
+            let mut chunks = BTreeMap::new();
+            if case.family == "split" {
+                assert!(release.contains("<script type=\"importmap\">"));
+                let directory = temp.path().join(format!("{}-false/regions", case.name));
+                for file in std::fs::read_dir(directory).unwrap() {
+                    let file = file.unwrap();
+                    chunks.insert(format!("/regions/{}", file.file_name().to_str().unwrap()),
+                        std::fs::read_to_string(file.path()).unwrap());
+                }
+            }
             let frames = trace(&plan, case);
             if case.name.starts_with("numeric-") { numeric::check(case, &frames); }
-            json!({"name":case.name,"family":case.family,"refusal":case.refusal,"html":html,"release":release,
+            json!({"name":case.name,"family":case.family,"refusal":case.refusal,"html":html,"release":release,"chunks":chunks,
                 "ids":case.ids,"steps":case.steps,"expected":frames,"awaited":awaited(&case.name).map(|d| d.class)})
         })
         .collect()

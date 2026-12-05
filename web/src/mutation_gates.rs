@@ -20,7 +20,7 @@ fn arithmetic(plan: &Plan, root: Option<exact_plan::Code>) -> bool {
                     .chain(plan.regions.iter().flat_map(|r| [r.subject, r.key]))
                     .chain(
                         plan.view_handlers()
-                            .flat_map(|h| crate::active::handler_codes(plan, h)),
+                            .flat_map(|h| crate::active::handler_codes(plan, &h)),
                     )
                     .chain(
                         plan.mutations

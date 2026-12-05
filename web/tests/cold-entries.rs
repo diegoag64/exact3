@@ -213,12 +213,12 @@ fn route_fixtures(root: &Path, temporary: &Path, cold_entries: ColdEntries) -> V
 #[test]
 #[ignore = "publishes fixtures for the route-loading browser tests"]
 fn route_loading_publication() {
-    let (app, out, development, deferred) =
+    let (app, out, development, deferred): (_, _, _, Option<bool>) =
         serde_json::from_str(&std::env::var("EXACT_ROUTE_LOADING_BUILD").unwrap()).unwrap();
-    let policy = if deferred {
-        ColdEntries::CompareDeferred
-    } else {
-        ColdEntries::Full
+    let policy = match deferred {
+        None => ColdEntries::Automatic,
+        Some(true) => ColdEntries::CompareDeferred,
+        Some(false) => ColdEntries::Full,
     };
     let result = build_with_cold_entries(
         &Build {
@@ -231,4 +231,10 @@ fn route_loading_publication() {
     );
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
     println!("ROUTE_LOADING_JSON={}", result.result);
+    if std::env::var_os("EXACT_ROUTE_LOADING_ENVELOPE").is_some() {
+        println!(
+            "ROUTE_LOADING_ENVELOPE={}",
+            serde_json::to_string(&result).unwrap()
+        );
+    }
 }

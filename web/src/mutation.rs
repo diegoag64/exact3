@@ -132,12 +132,25 @@ pub(crate) fn script(
     use crate::regions::Edit;
     let mut js = crate::expr::SCRIPT_START.to_owned();
     const ROOT: &str = "const r=document.currentScript.parentElement;";
-    const REMOVE: &str = "document.currentScript.remove();";
+    let module_url = plan
+        .facts
+        .cold_region
+        .as_ref()
+        .is_some_and(|cold| cold.module_url);
+    let remove = if module_url {
+        "regionScript.remove();"
+    } else {
+        "document.currentScript.remove();"
+    };
     if census.split_regions {
         page.region_edits
             .push(Edit::at(js.len(), ROOT, Some(String::new())));
     }
-    js.push_str(ROOT);
+    js.push_str(if module_url {
+        "const r=regionScript.parentElement;"
+    } else {
+        ROOT
+    });
     if let Some(drag) = crate::height_drag::selected(plan) {
         page.drag_style = drag.style()?;
         drag.script(&mut js);
@@ -203,9 +216,9 @@ pub(crate) fn script(
     if remove_script {
         if census.split_regions {
             page.region_edits
-                .push(Edit::at(js.len(), REMOVE, Some(String::new())));
+                .push(Edit::at(js.len(), remove, Some(String::new())));
         }
-        js.push_str(REMOVE);
+        js.push_str(remove);
     }
     if development {
         js.push_str(if crate::resource::sources::platforms(plan) {
@@ -248,8 +261,12 @@ pub(crate) fn script(
             page.region_edits.push(Edit::covering(js.len(), &cover));
         }
         js.push_str(&cover);
-        if !launch {
-            js.push_str(&crate::routes::prelude(plan, true, split_active));
+        if !launch && !census.region_template {
+            if census.shared_region_url {
+                page.region_edits.push(Edit::route_url(js.len()));
+            } else {
+                js.push_str(&crate::routes::prelude(plan, true, split_active));
+            }
         }
         let session = crate::routes::session(
             plan,
@@ -908,7 +925,7 @@ pub(crate) fn script(
             .any(|(id, _)| crate::resource::navigation_shell(plan, exact_plan::NodesId(id as u32)))
     {
         tail_remove = Some(js.len());
-        js.push_str(REMOVE);
+        js.push_str(remove);
     }
     let mut edit_tables = None;
     if development {
@@ -1004,7 +1021,7 @@ pub(crate) fn script(
     }
     let platform = crate::resource::sources::platforms(plan);
     if platform && (controls.ordinary || !remove_script) {
-        js.push_str(REMOVE);
+        js.push_str(remove);
     }
     let adopt = js.len();
     if startup {
@@ -1025,6 +1042,7 @@ pub(crate) fn script(
         }
         // A quiet action-only opening already has its keyed markup.
         if page.cold.actions()
+            && !page.deferred_href
             && !crate::projection::nodes::controlled(plan)
             && !focus
             && !platform
@@ -1049,7 +1067,7 @@ pub(crate) fn script(
     for edit in &mut page.region_edits {
         edit.shift(maximum_start, maximum_code.len());
     }
-    let view_code = shapes.runtime(reached.len(), detached) + &view_functions;
+    let view_code = shapes.runtime(reached.len(), detached || module_url) + &view_functions;
     let view_start = shape_start + definitions.len();
     let shape_code = definitions + &view_code;
     head.insert_str(shape_start, &shape_code);
@@ -1095,10 +1113,10 @@ pub(crate) fn script(
     activation.push(';');
     if census.split_regions {
         let end = activation.len() + js.len();
-        if let Some(remove) = tail_remove {
+        if let Some(offset) = tail_remove {
             page.region_edits.push(Edit::at(
-                end - (tail_length - remove),
-                REMOVE,
+                end - (tail_length - offset),
+                remove,
                 Some(String::new()),
             ));
         }
@@ -1115,6 +1133,11 @@ pub(crate) fn script(
         script
     });
     activation.push_str(&js);
+    #[cfg(test)]
+    {
+        let bytes = &census.publication_work.activation_bytes;
+        bytes.set(bytes.get() + activation.len());
+    }
     page.activation = activation;
     page.control_hooks = Some(controls);
     if !detached {

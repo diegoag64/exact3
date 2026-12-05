@@ -685,9 +685,8 @@ fn facts(source: &str, fragment: bool, development: bool) -> [bool; 5] {
     let mut plan = Plan::new(&compiled);
     plan.facts.development = development;
     let hooks = if plan.router.is_some() {
-        let (lowered, inputs) = crate::routes::lowered_inputs(&plan, development);
-        let mut rows = Plan::new(&lowered);
-        rows.facts.route_inputs = inputs;
+        let mut rows = plan.selection();
+        rows.facts.route_inputs = crate::routes::lowered_inputs(&plan, development);
         Hooks::for_plan(&plan, &rows, false, fragment)
     } else {
         Hooks::for_plan(&plan, &plan, false, fragment)

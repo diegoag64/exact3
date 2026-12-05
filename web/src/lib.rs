@@ -112,6 +112,8 @@ pub struct Build {
 #[derive(Default)]
 pub(crate) struct Prepared {
     regions: Option<serde_json::Value>,
+    /// Authored statuses of a publication without a route table, which would carry them.
+    statuses: BTreeMap<String, u16>,
     files: BTreeMap<String, Vec<u8>>,
     assets: assets::Cache,
     inputs_sha256: String,
@@ -223,6 +225,9 @@ fn build_for(
                     if let Some(regions) = prepared.regions {
                         outcome.result["regions"] = regions;
                     }
+                    if !prepared.statuses.is_empty() {
+                        outcome.result["statuses"] = json!(prepared.statuses);
+                    }
                     if let Some(witness) = prepared.lowering_witness {
                         outcome.result["lowering_witness"] = json!(witness);
                     }
@@ -316,9 +321,11 @@ fn prepare_for(
     drawing_transport: drawing::Transport,
     checked: Option<&Compiled>,
 ) -> Result<Prepared, Vec<Diagnostic>> {
+    let mut router_cache = plan::RouterCache::default();
     let mut result = prepare_inner(
         options,
         census,
+        &mut router_cache,
         recording,
         cold_entries,
         drawing_transport,
@@ -343,10 +350,13 @@ fn prepare_for(
             census.omit = previous.omit;
             census.first_expression_refusal = previous.first_expression_refusal;
             census.seed_release_omissions = previous.seed_release_omissions;
+            census.publication_work = previous.publication_work;
+            census.scan_route_patterns = previous.scan_route_patterns;
         }
         result = prepare_inner(
             options,
             census,
+            &mut router_cache,
             recording,
             ColdEntries::Full,
             drawing_transport,
@@ -360,7 +370,12 @@ fn prepare_for(
         }
     }
     match (result, census.refusals.is_empty()) {
-        (Ok(prepared), true) => Ok(prepared),
+        (Ok(prepared), true) => {
+            if census.edit_only && !prepared.assets.is_empty() {
+                census.asset_cache = Some(std::sync::Arc::new(prepared.assets.clone()));
+            }
+            Ok(prepared)
+        }
         (Err(d), true) => {
             let mut errors = std::mem::take(&mut census.address_refusals);
             errors.push(*d);
@@ -428,6 +443,7 @@ fn read_publication_input(path: &Path, name: &str) -> Result<Vec<u8>, Box<Diagno
 fn prepare_inner(
     options: &Build,
     census: &mut census::Census,
+    router_cache: &mut plan::RouterCache,
     recording: Option<&build_record::Recording<'_>>,
     cold_entries: ColdEntries,
     drawing_transport: drawing::Transport,
@@ -653,7 +669,13 @@ fn prepare_inner(
             Some(app_data::Input::Wasm(digest)) => Some(digest),
             None => None,
         };
+    let location_params = routes::location_params(&compiled);
+    let location_rows = routes::location_rows(&compiled, &location_params);
+    let locations = routes::CheckedLocations::new(&location_rows);
     let mut plan = plan::Plan::new(&compiled);
+    plan.locations = Some(&locations);
+    #[cfg(test)]
+    census.observe_routes(&mut plan);
     readers.check_baked(&plan, map, &app)?;
     census.length_stops = bindings::stops::Stops::collect(&plan, map, &entry);
     plan.facts.development = options.development;
@@ -746,6 +768,7 @@ fn prepare_inner(
         digest.update(wasm.as_bytes());
     }
     digest.update(plan.encode());
+    let router_key = digest.clone().finalize().into();
     digest.update([u8::from(options.development)]);
     if census.session_selection {
         digest.update(b"exact-session-selection\0");
@@ -758,9 +781,6 @@ fn prepare_inner(
             "plan admission and input digest",
             json!({"nodes":plan.nodes.len(),"asset_reads":collected.reads,"asset_bytes_hashed":collected.hashed}),
         );
-    }
-    if census.edit_only && !collected.fingerprints.is_empty() {
-        census.asset_cache = Some(std::sync::Arc::new(collected.fingerprints.clone()));
     }
     if let Some(paint) = &mut census.paint {
         let mut environment = Sha256::new();
@@ -804,10 +824,12 @@ fn prepare_inner(
         if paint.delta.is_some() {
             return Ok(Prepared {
                 inputs_sha256: hash,
+                assets: collected.fingerprints,
                 ..Prepared::default()
             });
         }
     }
+    plan.router_cache = Some(router_cache.for_publication(router_key));
     let comparing = timed();
     census.plan(&plan);
     let receipt = recording
@@ -843,26 +865,30 @@ fn prepare_inner(
         let (routes, table, shells) = routes::documents(&plan, exact_paths)?;
         (routes, Some(table), shells)
     } else {
-        (routes(&plan)?, None, Vec::new())
+        (routes::literal_documents(&plan)?, None, Default::default())
     };
     if let Some(table) = &mut route_table {
-        head::cold_documents(&plan, &mut routes, table)
+        let mut known = head::KnownUrls::new(&routes, &shells);
+        head::cold_documents(&plan, &mut routes, table, &mut known)
             .map_err(|why| refusal(diagnostic::STATIC, why, "Provide a finite cold URL closure"))?;
-        head::entry_documents(&plan, manifest.get("web_entries"), &mut routes, table).map_err(
-            |why| {
-                refusal(
-                    diagnostic::INPUT,
-                    why,
-                    "Declare canonical web_entries within the cold URL ceiling",
-                )
-            },
-        )?;
+        head::entry_documents(
+            &plan,
+            manifest.get("web_entries"),
+            &mut routes,
+            table,
+            &mut known,
+        )
+        .map_err(|why| {
+            refusal(
+                diagnostic::INPUT,
+                why,
+                "Declare canonical web_entries within the cold URL ceiling",
+            )
+        })?;
     }
     if let Some(snapshot) = &snapshot {
         for url in &snapshot.url_states {
-            if exact_route::canonical(url) != *url
-                || !projection::boot(compiled.clone(), url)?.route_matches(url)
-            {
+            if exact_route::canonical(url) != *url || !plan.boot(url)?.route_matches(url) {
                 return Err(refusal(
                     INPUT,
                     format!("Unreachable snapshot URL {url}"),
@@ -897,6 +923,7 @@ fn prepare_inner(
         .enabled()
         .then(|| plan::Plan::new(&compiled));
     census.mixed = routed && routes.iter().any(|(url, _)| !routes::varies(&plan, url));
+    output::check_document_assets(&routes, &collected.fingerprints)?;
     let mut files = assets;
     let mut elements = BTreeMap::new();
     if let Some(table) = route_table {
@@ -915,7 +942,7 @@ fn prepare_inner(
             json!({"nodes":plan.nodes.len(),"routes":routes.len()}),
         );
     }
-    let mut statuses = BTreeMap::new();
+    let (mut statuses, mut document_statuses) = (BTreeMap::new(), BTreeMap::new());
     let all_tabs = tab_keys::select(&plan);
     plan.facts.authored_tab_keys.clone_from(&all_tabs.authored);
     let mut tabs_by_document = BTreeMap::new();
@@ -935,6 +962,19 @@ fn prepare_inner(
             ColdEntries::CompareDeferred => regions::eligible(&plan),
         };
     census.split_regions = !options.development && (request_regions || literal_regions);
+    census.shared_region_url = census.split_regions
+        && request_regions
+        && !census.edit_only
+        && regions::share_url(shells.len(), routes.len(), plan.routes.len());
+    #[cfg(test)]
+    if census.publication_work.share_by_shells {
+        census.shared_region_url &= shells.len() >= 8;
+    }
+    census.deferred_route_hrefs = if census.shared_region_url {
+        url_inputs::shared_hrefs(&plan)
+    } else {
+        Default::default()
+    };
     census.literal_regions = literal_regions;
     let baked_stack = census.split_regions && !regions::stack_views(&plan).is_empty();
     census.route_launch = options.fragment.is_none() && snapshot.is_none();
@@ -947,6 +987,7 @@ fn prepare_inner(
     for (url, file) in &routes {
         census.mode_css.clear();
         let pattern_shell = shells.contains(file) || file == "404.html";
+        census.defer_route_links = pattern_shell && census.shared_region_url;
         census.pattern_cover = pattern_shell || !plan.query_params.is_empty() && !url.contains('?');
         census.defer_cover = !routed || request_regions && (!baked_stack || census.pattern_cover);
         census.ink_order = "";
@@ -956,7 +997,7 @@ fn prepare_inner(
             .cloned()
             .collect::<std::collections::BTreeSet<_>>();
         let starting = timed();
-        let runner = projection::boot(compiled.clone(), url);
+        let runner = plan.boot(url);
         if starting.is_some() {
             edit_timing::finish(
                 starting,
@@ -965,6 +1006,7 @@ fn prepare_inner(
             );
         }
         let projecting = timed();
+        let mut own_selection = false;
         let (mut page, route_proof, route_draws) = runner
             .and_then(|mut runner| {
                 if !readers.is_empty() {
@@ -1035,15 +1077,39 @@ fn prepare_inner(
                 if tabs.enabled {
                     tabs_by_document.insert(file.clone(), !tabs.authored.is_empty());
                 }
-                let mut page = projection::project(
+                let mut projection_plan = plan::Plan::new(runner.plan());
+                projection_plan.locations = plan.locations;
+                // A later document of a shared publication that the split replaces needs
+                // only its own route's guards; the first, which the continuation is built
+                // from, and each document the split keeps whole need every route's.
+                let arms = (census.shared_region_url && !region_scripts.is_empty())
+                    .then(|| regions::own_selection(&plan, &runner))
+                    .flatten();
+                own_selection = arms.is_some();
+                if let Some(arms) = arms {
+                    projection_plan.facts.route_arms = Some(arms);
+                    projection_plan
+                        .facts
+                        .name_guards
+                        .clone_from(&plan.facts.name_guards);
+                }
+                let mut page = projection::project_plan(
+                    projection_plan,
                     &runner,
                     map,
                     &app,
                     &routes,
                     census,
-                    development_view || activates && base_live,
-                    style_candidate && (development_view || activates && snapshot.is_none()),
+                    (
+                        development_view || activates && base_live,
+                        style_candidate && (development_view || activates && snapshot.is_none()),
+                    ),
                 )?;
+                if census.shared_region_url && pattern_shell && page.activation_view.is_some() {
+                    page.region_draft = Some(
+                        regions::Draft::settled(&plan, &runner).map_err(projection::unsupported)?,
+                    );
+                }
                 if grouped {
                     let writes_router = (options.development || activates && base_live)
                         && document_plan
@@ -1252,6 +1318,9 @@ fn prepare_inner(
                         sites: page.region_sites,
                         covered: page.covered,
                         pattern_shell,
+                        deferred_href: page.deferred_href,
+                        draft: page.region_draft,
+                        own_selection,
                         early_controls: page
                             .control_hooks
                             .as_ref()
@@ -1262,6 +1331,9 @@ fn prepare_inner(
         }
         document_files.insert(file.clone());
         files.insert(file.clone(), html.into_bytes());
+    }
+    if !files.contains_key("routes.json") {
+        document_statuses = std::mem::take(&mut statuses);
     }
     if !statuses.is_empty() {
         if let Some(bytes) = files.get_mut("routes.json") {
@@ -1284,6 +1356,7 @@ fn prepare_inner(
         }
     }
     let mut split = native_route::SplitOutcome::default();
+    let mut import_map = chunk_api::ImportMap::default();
     if census.split_regions {
         split = regions::split(
             &plan,
@@ -1293,6 +1366,7 @@ fn prepare_inner(
             &region_scripts,
             &mut files,
             census,
+            &mut import_map,
         )
         .map_err(|why| {
             refusal(
@@ -1322,10 +1396,6 @@ fn prepare_inner(
             bytes.extend_from_slice(output::DOCUMENT_END.as_bytes());
         }
     }
-    if let Some(regions) = census.regions.as_mut() {
-        regions["policies"] = chunk_api::policies(&split.scripted, &files)
-            .map_err(|why| refusal(diagnostic::STATIC, why, "Restore the region boot"))?;
-    }
     let static_route_reasons = native_route::settle_reasons(
         &plan,
         map,
@@ -1335,6 +1405,8 @@ fn prepare_inner(
         &tab_scripted,
         literal_regions,
     );
+    regions::record_policies(&plan, census, &split, &files, &import_map)
+        .map_err(|why| refusal(diagnostic::STATIC, why, "Restore the region boot"))?;
     if !census.edit_only {
         files.entry("404.html".into()).or_insert_with(|| {
             let mut page = projection::Page::default();
@@ -1376,6 +1448,7 @@ fn prepare_inner(
     ));
     Ok(Prepared {
         regions: census.regions.clone(),
+        statuses: document_statuses,
         closure: json!(census.emitted),
         control_needs,
         static_route_reasons,
@@ -1397,80 +1470,6 @@ fn valid_root(root: &str) -> bool {
         && root
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
-
-fn routes(plan: &crate::plan::Plan) -> Result<Vec<(String, String)>, Box<Diagnostic>> {
-    if plan.routes.is_empty() {
-        return Ok(vec![("/".into(), "index.html".into())]);
-    }
-    let mut routes = Vec::new();
-    for route in &plan.routes {
-        let url = plan.str(route.pattern);
-        if route.notfound {
-            if route.render != exact_plan::RenderPolicy::Build || !plan.str(route.pages).is_empty()
-            {
-                return Err(diagnostic::refusal(
-                    diagnostic::STATIC,
-                    "Authored notfound route needs build-time rendering",
-                    "Declare notfound with render=build and a static view",
-                )
-                .into());
-            }
-            let mut missing = "/__exact_notfound".to_string();
-            while plan
-                .routes
-                .iter()
-                .any(|r| !r.notfound && plan.str(r.pattern) == missing)
-            {
-                missing.push('_');
-            }
-            if routes.iter().any(|(_, file)| file == "404.html") {
-                return Err(diagnostic::refusal(
-                    diagnostic::INPUT,
-                    "The notfound route repeats an output",
-                    "Declare one notfound route",
-                )
-                .into());
-            }
-            routes.push((missing, "404.html".into()));
-            continue;
-        }
-        if route.render != exact_plan::RenderPolicy::Build
-            || !plan.str(route.pages).is_empty()
-            || !url.starts_with('/')
-            || (url != "/"
-                && url.split('/').skip(1).any(|s| {
-                    s.is_empty()
-                        || s == "."
-                        || s == ".."
-                        || !s
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-                }))
-        {
-            return Err(diagnostic::refusal(
-                diagnostic::STATIC,
-                format!("Route {url} needs request-time route enumeration"),
-                "Declare a literal path with render=build",
-            )
-            .into());
-        }
-        let file = if url == "/" {
-            "index.html".into()
-        } else {
-            format!("{}/index.html", url.trim_matches('/'))
-        };
-        if routes.iter().any(|(_, f)| *f == file) {
-            return Err(diagnostic::refusal(
-                diagnostic::INPUT,
-                format!("Route {url} repeats an output"),
-                "Give each route a unique path",
-            )
-            .into());
-        }
-        routes.push((url.to_string(), file));
-    }
-    Ok(routes)
 }
 
 #[cfg(test)]

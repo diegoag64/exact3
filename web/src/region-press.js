@@ -1,6 +1,8 @@
 /*region.data*/
-const target=/*aliases{*/path=>{const p=path.split('/');const m=/*}else{*//*fallback{*/path=>{const p=path.split('/');return /*}else{*/(path,p=path.split('/'))=>/*}fallback*//*}aliases*/rows.find(([parts])=>parts/*fallback{*/?./*}else{*/./*}fallback*/length===p.length&&parts.every((s,i)=>s===null||s===decodeURIComponent(p[i])))/*fallback{*/||rows.at(-1)/*}else{*//*}fallback*//*aliases{*/;return rows[m?.[1]]||m}/*}else{*//*fallback{*/}/*}else{*//*}fallback*//*}aliases*/;
-const held=new Set,read=(path,warmed,s)=>warmed?warmed.catch(()=>(s.throwIfAborted(),import(path))):import(path);
+const targetNode=()=>({l:new Map,p:null,r:-1}),targetRoot=targetNode();for(let i=0;i<rows.length;i++){const parts=rows[i][0];if(!parts)continue;let n=targetRoot;for(const s of parts)n=s===null?n.p??=targetNode():n.l.get(s)??n.l.set(s,targetNode()).get(s);if(n.r<0)n.r=i;}
+const targetFind=p=>{let best=-1;const walk=(n,i)=>{if(i===p.length){if(n.r>=0&&(best<0||n.r<best))best=n.r;return;}if(n.p)walk(n.p,i+1);const c=n.l.size&&n.l.get(decodeURIComponent(p[i]));if(c)walk(c,i+1);};try{walk(targetRoot,0);}catch{return rows.find(([parts])=>parts?.length===p.length&&parts.every((s,i)=>s===null||s===decodeURIComponent(p[i])));}return rows[best];};
+const target=/*aliases{*/path=>{const p=path.split('/');const m=/*}else{*//*fallback{*/path=>{const p=path.split('/');return /*}else{*/(path,p=path.split('/'))=>/*}fallback*//*}aliases*/targetFind(p)/*fallback{*/||rows.at(-1)/*}else{*//*}fallback*//*aliases{*/;return rows[m?.[1]]||m}/*}else{*//*fallback{*/}/*}else{*//*}fallback*//*}aliases*/;
+const held=new Set,read=(path,warmed,s)=>warmed?warmed.catch(()=>(s.throwIfAborted(),/*integrity{*/loadRegion(path)/*}else{*/import(path)/*}integrity*/)):/*integrity{*/loadRegion(path)/*}else{*/import(path)/*}integrity*/;
 const door=e=>{
   if(/*literal{*/regionState.native||/*}else{*//*}literal*/!r.isConnected||!e.canIntercept||e.hashChange||e.downloadRequest!==null||!['push','replace'].includes(e.navigationType))return;
   const a=e.sourceElement?.closest('a'),url=new URL(e.destination.url);

@@ -13,8 +13,174 @@
 //! another tab writes a fragment only when the location has one, so a
 //! location without one returns to the visit as it was, as Back does.
 
-use crate::{canonical, fragment_of, Destination, Entry, Refusal, Router, Tab, Table};
+use crate::{
+    canonical, fragment_of, table::LaunchIndex, CheckError, Destination, Entry, Match, Refusal,
+    Router, Tab, Table,
+};
 use alloc::{borrow::ToOwned, format, string::String, vec, vec::Vec};
+use core::ops::Deref;
+
+#[cfg(debug_assertions)]
+use alloc::sync::Arc;
+#[cfg(debug_assertions)]
+use core::sync::atomic::{AtomicUsize, Ordering};
+
+/// Development observations of one publication's checked routing work.
+#[cfg(debug_assertions)]
+#[derive(Default)]
+pub struct TableWork {
+    checks: AtomicUsize,
+    visits: AtomicUsize,
+}
+
+#[cfg(debug_assertions)]
+impl TableWork {
+    /// Table validation attempts and matching/index visits.
+    pub fn counts(&self) -> (usize, usize) {
+        (
+            self.checks.load(Ordering::Relaxed),
+            self.visits.load(Ordering::Relaxed),
+        )
+    }
+
+    fn visit(&self) {
+        self.visits.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// A validated table that can launch independent sessions without rechecking.
+pub struct CheckedTable {
+    table: Table,
+    index: Option<LaunchIndex>,
+    #[cfg(debug_assertions)]
+    work: Option<Arc<TableWork>>,
+}
+
+impl CheckedTable {
+    /// Validate the table before sharing it with sessions.
+    pub fn new(table: Table, indexed: bool) -> Result<Self, CheckError> {
+        Self::with_work(
+            table,
+            indexed,
+            #[cfg(debug_assertions)]
+            None,
+        )
+    }
+
+    /// Validate and count work against the owning publication's observer.
+    #[cfg(debug_assertions)]
+    pub fn observed(table: Table, indexed: bool, work: Arc<TableWork>) -> Result<Self, CheckError> {
+        Self::with_work(table, indexed, Some(work))
+    }
+
+    fn with_work(
+        table: Table,
+        indexed: bool,
+        #[cfg(debug_assertions)] work: Option<Arc<TableWork>>,
+    ) -> Result<Self, CheckError> {
+        #[cfg(debug_assertions)]
+        if let Some(work) = &work {
+            work.checks.fetch_add(1, Ordering::Relaxed);
+        }
+        table.check()?;
+        let index = indexed.then(|| {
+            #[cfg(debug_assertions)]
+            if let Some(work) = &work {
+                return LaunchIndex::new(&table, || work.visit());
+            }
+            LaunchIndex::new(&table, || {})
+        });
+        Ok(Self {
+            table,
+            index,
+            #[cfg(debug_assertions)]
+            work,
+        })
+    }
+
+    /// Launch at the requested location, optionally retaining only its screen.
+    pub fn launch(&self, location: &str, rooted: bool) -> (Router, Option<Refusal>) {
+        #[cfg(debug_assertions)]
+        if let Some(work) = &self.work {
+            return self.launch_with(location, rooted, || work.visit());
+        }
+        self.launch_with(location, rooted, || {})
+    }
+
+    fn launch_with(
+        &self,
+        location: &str,
+        rooted: bool,
+        visit: impl FnMut(),
+    ) -> (Router, Option<Refusal>) {
+        let chain = self.chain_with(location, self.index.as_ref(), visit);
+        if rooted {
+            root_chain(Router::default(), location, chain, None)
+        } else {
+            open_chain(
+                self,
+                Router::default(),
+                location,
+                chain,
+                false,
+                self.index.as_ref(),
+            )
+        }
+    }
+
+    /// Resolve a checked location, including the fallback when declared.
+    pub fn matches(&self, location: &str) -> Option<Match> {
+        self.indexed_match(location, true)
+    }
+
+    /// Resolve an ordinary pattern only.
+    pub fn matches_pattern(&self, location: &str) -> Option<Match> {
+        self.indexed_match(location, false)
+    }
+
+    fn indexed_match(&self, location: &str, fallback: bool) -> Option<Match> {
+        #[cfg(debug_assertions)]
+        if let Some(work) = &self.work {
+            return self.match_with(location, fallback, || work.visit());
+        }
+        self.match_with(location, fallback, || {})
+    }
+
+    fn match_with(&self, location: &str, fallback: bool, mut visit: impl FnMut()) -> Option<Match> {
+        let url = canonical(location);
+        let (row, params) = match &self.index {
+            Some(index) => index.match_index(self, &url, fallback, visit),
+            None if fallback => self.table.match_index_with(&url, &mut visit),
+            None => self.table.match_pattern_index(&url, &mut visit),
+        }?;
+        Some(Match {
+            name: self.routes[row].name.clone(),
+            params,
+        })
+    }
+
+    /// A declaration's row index by name.
+    pub fn index_named(&self, name: &str) -> Option<usize> {
+        match &self.index {
+            Some(index) => {
+                #[cfg(debug_assertions)]
+                if let Some(work) = &self.work {
+                    work.visit();
+                }
+                index.named(name)
+            }
+            None => self.routes.iter().position(|row| row.name == name),
+        }
+    }
+}
+
+impl Deref for CheckedTable {
+    type Target = Table;
+
+    fn deref(&self) -> &Table {
+        &self.table
+    }
+}
 
 impl Router {
     /// Seed every tab at its root, the location's own tab at the root visit
@@ -38,12 +204,22 @@ impl Router {
 /// (LLP 1030.004 D2). Another tab is seeded at its root when it is first
 /// selected or opened.
 pub fn root(table: &Table, r: Router, location: &str) -> (Router, Option<Refusal>) {
-    let chain = table.chain(location);
+    root_chain(r, location, table.chain(location), Some(table))
+}
+
+fn root_chain(
+    r: Router,
+    location: &str,
+    chain: Vec<Destination>,
+    check: Option<&Table>,
+) -> (Router, Option<Refusal>) {
     let Some(leaf) = chain.last().cloned() else {
         return (r, Some(no_match(location)));
     };
     let result = (|| {
-        table.check().map_err(|e| refusal(e.message))?;
+        if let Some(table) = check {
+            table.check().map_err(|e| refusal(e.message))?;
+        }
         let mut out = Router {
             tab: leaf.tab.clone(),
             tabs: Vec::new(),
@@ -178,7 +354,17 @@ fn mint(next: &mut u64, d: Destination) -> Result<Entry, Refusal> {
 /// visit is fresh. The leaf takes the location's fragment. Other tabs are
 /// retained.
 pub fn open(table: &Table, r: Router, location: &str) -> (Router, Option<Refusal>) {
-    let chain = table.chain(location);
+    open_chain(table, r, location, table.chain(location), true, None)
+}
+
+fn open_chain(
+    table: &Table,
+    r: Router,
+    location: &str,
+    chain: Vec<Destination>,
+    check: bool,
+    launch: Option<&LaunchIndex>,
+) -> (Router, Option<Refusal>) {
     let Some(target) = chain.first().map(|d| d.tab.clone()) else {
         return (r, Some(no_match(location)));
     };
@@ -186,8 +372,11 @@ pub fn open(table: &Table, r: Router, location: &str) -> (Router, Option<Refusal
     let result = (|| {
         let mut out = r.clone();
         if out.tabs.is_empty() {
-            table.check().map_err(|e| refusal(e.message))?;
-            for root in table.roots() {
+            if check {
+                table.check().map_err(|e| refusal(e.message))?;
+            }
+            let roots = launch.map_or_else(|| table.roots(), |_| Vec::new());
+            for &root in launch.map_or(roots.as_slice(), |launch| &launch.roots) {
                 let route = &table.routes[root];
                 // The location's own tab is seeded at its chain's root visit,
                 // so a launch at `/?q=a` spends the ids a launch at `/` does
@@ -198,7 +387,8 @@ pub fn open(table: &Table, r: Router, location: &str) -> (Router, Option<Refusal
                         name: route.name.clone(),
                         url: canonical(&route.pattern),
                         tab: route.name.clone(),
-                        params: table.empty_params(),
+                        params: launch
+                            .map_or_else(|| table.empty_params(), |launch| launch.params.clone()),
                     },
                 };
                 let entry = mint(&mut out.next, d)?;

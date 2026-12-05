@@ -233,14 +233,16 @@ pub(crate) fn form(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
 pub(crate) fn multiple(plan: &Plan) -> bool {
     plan.nodes.iter().any(|n| n.handlers.len > 1)
 }
-pub(crate) fn extended_events<'a>(
+pub(crate) fn extended_events(
     mut nodes: impl Iterator<Item = exact_plan::NodesRow>,
-    mut handlers: impl Iterator<Item = &'a exact_plan::HandlersRow>,
+    mut events: impl Iterator<Item = EventKind>,
 ) -> bool {
-    nodes.any(|n| n.handlers.len > 1) || handlers.any(|h| h.event == EventKind::Submit)
+    nodes.any(|n| n.handlers.len > 1) || events.any(|event| event == EventKind::Submit)
 }
 pub(crate) fn kinds(plan: &Plan) -> Vec<EventKind> {
-    plan.handlers.iter().map(|h| h.event).collect()
+    (0..plan.handlers.len())
+        .map(|index| plan.handler(exact_plan::HandlersId(index as u32)).event)
+        .collect()
 }
 pub(crate) fn hover(plan: &Plan) -> bool {
     plan.handlers.iter().any(|h| h.event == EventKind::Hover)

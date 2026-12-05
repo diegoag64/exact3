@@ -493,7 +493,9 @@ const fn operations_classified(source: &[u8]) -> bool {
                 end += 1;
             }
             // Names are bounded by punctuation so a new prefix cannot match a read.
-            let known=b" launch( launch_rooted( root( stack( top( depth( params( open( push( replace( back( select( go( ";
+            // CheckedTable and TableWork helpers (`counts`, `new`, `observed`, `matches`,
+            // `matches_pattern`, `index_named`) prepare and inspect tables without adding transition verbs.
+            let known = b" launch( launch_rooted( root( stack( top( depth( params( open( push( replace( back( select( go( counts( new( observed( matches( matches_pattern( index_named( ";
             let mut k = 0;
             let mut matched = false;
             while k < known.len() {

@@ -183,19 +183,7 @@ pub(crate) fn decode_destination(
 ) -> Result<Destination, Refusal> {
     let segments = path_segments(path)?;
     let row = table
-        .rows()
-        .iter()
-        .find(|row| {
-            let pattern: Vec<_> = parts(row.pattern).collect();
-            pattern.len() == segments.len()
-                && pattern.iter().zip(&segments).all(|(p, s)| {
-                    if p.starts_with(':') {
-                        !s.is_empty()
-                    } else {
-                        *p == s
-                    }
-                })
-        })
+        .path_row(&segments)
         .ok_or_else(|| refuse(Reason::UnknownRoute, path, "open a URL the app declares"))?;
     for (part, segment) in parts(row.pattern).zip(&segments) {
         if let Some(name) = part.strip_prefix(':') {

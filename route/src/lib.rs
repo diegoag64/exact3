@@ -33,8 +33,12 @@ pub use location::{
     canonical, encode_uri_component, fragment_id, fragment_of, location_of, protocol_location_of,
     search_param,
 };
-pub use router::{back, depth, go, open, params, push, replace, root, select, stack, top};
-pub use table::encode_route_segment;
+#[cfg(debug_assertions)]
+pub use router::TableWork;
+pub use router::{
+    back, depth, go, open, params, push, replace, root, select, stack, top, CheckedTable,
+};
+pub use table::{encode_route_segment, PatternIndex};
 
 /// Every table parameter, including unbound names as `""`. JSON keys are sorted;
 /// [`Table::param_names`] supplies the first-declaration order for plan records.

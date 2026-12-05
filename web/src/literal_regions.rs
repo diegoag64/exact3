@@ -414,9 +414,9 @@ pub(super) const DOOR_HANDLER: &str =
 pub(super) const PREPARE_CONTINUATION: &str =
     "const name=routeURL(destination).row.name,paint=regionPrepareView(name,regionViews.get(name),destination);";
 
-pub(super) fn continuation_view(paths: &str, factory: &str) -> String {
+pub(super) fn continuation_view(factory: &str) -> String {
     format!(
-        "const regionPaths={paths},regionViews=new Map();let regionCandidate=null;{factory}const view=()=>{{const name=routeTop()[1];if(regionCandidate?.[0]===name)return regionCandidate[1];const factory=regionViews.get(name);if(!factory)throw Error('Region not loaded: '+name);return factory();}}"
+        "const regionViews=new Map();let regionCandidate=null;{factory}const view=()=>{{const name=routeTop()[1];if(regionCandidate?.[0]===name)return regionCandidate[1];const factory=regionViews.get(name);if(!factory)throw Error('Region not loaded: '+name);return factory();}}"
     )
 }
 

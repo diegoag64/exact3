@@ -19,13 +19,13 @@ function regionPrepareView(name,factory,destination){
     }finally{regionCandidate=null;}
   };
 }
-/*}else{*/function regionLoad(name/*redirect{*/,fetchCode=path=>import(path)/*}else{*//*}redirect*/){
+/*}else{*/function regionLoad(name/*redirect{*/,fetchCode=/*integrity{*/regionState.loadTemplate/*}else{*/path=>import(path)/*}integrity*//*}else{*//*}redirect*/){
   if(regionViews.has(name))return;
   if(!regionLoads.has(name)){
     const path=regionPaths[name];
     /*redirect{*/const hint=regionHints?.get(path),demand=()=>fetchCode(path).then(regionFactory);
     const load=hint?hint.then(regionFactory).catch(()=>{regionHints.delete(path);return demand();}):demand();
-    /*}else{*/const load=import(path).then(regionFactory);/*}redirect*/
+    /*}else{*/const load=/*integrity{*/regionState.loadTemplate(path)/*}else{*/import(path)/*}integrity*/.then(regionFactory);/*}redirect*/
     regionLoads.set(name,load.then(factory=>regionViews.set(name,factory)).finally(()=>regionLoads.delete(name)));
   }
   return regionLoads.get(name);

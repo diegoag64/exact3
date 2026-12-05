@@ -29,7 +29,7 @@ pub(crate) fn live(plan: &Plan, snapshot: bool) -> bool {
 fn extended_events(plan: &Plan) -> bool {
     crate::active::events::extended_events(
         plan.view_nodes().map(|(_, node)| node),
-        plan.view_handlers(),
+        plan.view_handlers().map(|h| h.event),
     )
 }
 fn independent_turns(plan: &Plan) -> bool {
@@ -176,13 +176,17 @@ pub(crate) fn navigation_shell(plan: &Plan, id: NodesId) -> bool {
             }
             found = true;
         }
-        for region in plan
+        for (id, region) in plan
             .regions
             .iter()
-            .filter(|r| r.parent == parent && r.arm == arm)
+            .enumerate()
+            .filter(|(_, r)| r.parent == parent && r.arm == arm)
         {
-            for arm in region.arms.iter().filter(|&arm| plan.baked_arm(arm)) {
-                found |= visits(plan, None, Some(arm))?;
+            let selected = plan.route_arm(id as u32);
+            for (n, arm) in region.arms.iter().enumerate() {
+                if plan.baked_arm(arm) && selected.is_none_or(|selected| selected == n) {
+                    found |= visits(plan, None, Some(arm))?;
+                }
             }
         }
         Some(found)
@@ -677,7 +681,7 @@ fn nested(
             let mut action_scope = scope.clone();
             action_scope.gesture = gesture;
             let (mut body, captures_row) =
-                crate::commands::handler_body(plan, census, &action_scope, h, node_site, &site);
+                crate::commands::handler_body(plan, census, &action_scope, &h, node_site, &site);
             use exact_plan::EventKind::{Intersect, Reachstart};
             let in_window = match h.event {
                 Reachstart => crate::list_window::pitch(plan, node_site).is_some(),
@@ -731,10 +735,10 @@ fn nested(
             }
             let mode_arg = crate::window_mode::argument(plan);
             press = if let Some((shapes, _)) = shape {
-                mounted_action = Some(shapes.action(h, &body, mode_arg));
+                mounted_action = Some(shapes.action(&h, &body, mode_arg));
                 "shapeDoor".into()
             } else {
-                body = crate::expr::event_arguments(plan, census, &action_scope, h, &site, body);
+                body = crate::expr::event_arguments(plan, census, &action_scope, &h, &site, body);
                 if !(census.development || transactional(plan)) {
                     if scope.guarded_resource
                         || guarded(plan, None)
@@ -993,7 +997,36 @@ fn nested(
         let row = crate::bindings::row(plan, id, scope, row, census)?;
         rows.push((node.order, row));
     }
-    for (id, region) in plan.regions_at(parent, arm) {
+    // A sparse selection visits only the route guards its own route can emit here.
+    let candidates = census
+        .shared_region_url
+        .then(|| crate::regions::route_candidates(plan, parent, arm))
+        .flatten();
+    let regions: Box<dyn Iterator<Item = (usize, &exact_plan::RegionsRow)>> = match &candidates {
+        Some(ids) => Box::new(ids.iter().map(|&id| (id, &plan.regions[id]))),
+        None => Box::new(plan.regions_at(parent, arm)),
+    };
+    for (id, region) in regions {
+        #[cfg(test)]
+        {
+            let count = &plan.facts.publication_work.route_candidates;
+            count.set(count.get() + 1);
+        }
+        let selected = plan.route_arm(id as u32);
+        // A selected route's empty arms add no rows. Their guards are pure
+        // route-name reads, so other routes add no code to this view.
+        if census.shared_region_url
+            && selected.is_some_and(|index| {
+                region
+                    .arms
+                    .iter()
+                    .nth(index)
+                    .is_none_or(|arm| plan.children(None, Some(arm)) == (&[][..], &[][..]))
+            })
+        {
+            continue;
+        }
+
         let baked_row = crate::markup::row::subject(census, id as u32);
         let reader = baked_row.is_some();
         let subject = if let Some(subject) = baked_row {
@@ -1038,12 +1071,7 @@ fn nested(
             .map(|(n, a)| {
                 if !plan.baked_arm(a)
                     || crate::bindings::dead_length_arms(plan).contains(&a)
-                    || plan
-                        .facts
-                        .route_arms
-                        .as_ref()
-                        .and_then(|arms| arms.get(&(id as u32)))
-                        .is_some_and(|selected| *selected != n)
+                    || selected.is_some_and(|selected| selected != n)
                 {
                     let empty = (!census.literal_regions).then(|| "[]".to_owned());
                     return Ok((empty, scope.clone()));

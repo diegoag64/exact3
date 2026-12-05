@@ -13,11 +13,19 @@ export const missingValue = (arg) => arg === undefined || /^-[^\d.]/.test(arg);
 export const HELP = {
   "serve": {
     "line": "serve a built site, as a static host would (npm start)",
-    "usage": "bun host/web/serve.mjs [<dir>] [--port <n>] [--lan]",
+    "usage": "bun host/web/serve.mjs [<dir> | --origin <dir> | --publication <dir>] [--port <n>] [--lan]",
     "flags": [
       [
         "--port <n>",
         "listen on <n> (default: PORT from the environment, else 8765)"
+      ],
+      [
+        "--origin <dir>",
+        "serve the published directory origin"
+      ],
+      [
+        "--publication <dir>",
+        "serve a static web build with its adjacent build envelope and recorded policies"
       ],
       [
         "--lan",

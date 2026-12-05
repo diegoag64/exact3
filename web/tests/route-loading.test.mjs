@@ -930,9 +930,9 @@ async function countPress(size, site, seed, continuation) {
     console.log(JSON.stringify({size, literal: html(site, '/').includes(literalDoorGuard), counts}));
     assert.equal(counts.closest, 2, 'one anchor and one hidden-ancestor lookup per admitted press');
     assert.equal(counts.visibility, 1, 'one native visibility check per admitted press');
-    assert.equal(counts.match, 1, 'one resolver pass per admitted press');
-    assert.ok(counts.rows <= size && counts.rows > 0, 'one traversal of the route rows');
-    assert.ok(counts.decoded <= 3 * size, 'at most three decoded components per visited row');
+    assert.equal(counts.match, 0, 'the resolver searches no route rows');
+    assert.equal(counts.rows, 0, 'the resolver visits no route rows');
+    assert.ok(counts.decoded > 0 && counts.decoded <= 3, 'one resolver pass per admitted press decodes each of 3 components once');
     await eventually(complete, 'the template completes');
     assert.equal(transfers.length, 1, 'at most one speculative fetch');
     await page.evaluate(() => {

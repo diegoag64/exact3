@@ -5,7 +5,7 @@ use std::{
 
 use crate::plan::Plan;
 use exact_diag::Diagnostic;
-use exact_plan::{bytes::Reader, Code, Opcode, Operand, Stdlib};
+use exact_plan::{bytes::Reader, ArmsId, Code, NodesId, Opcode, Operand, RegionKind, Stdlib};
 
 use crate::{
     diagnostic::{refusal, STATIC},
@@ -153,4 +153,78 @@ pub(crate) fn needed(plan: &Plan) -> bool {
                 .into_iter()
                 .any(|c| reads(plan, c, false).is_some())
         })
+}
+
+/// A cold shared shell cannot expose a href based on its sample URL.
+pub(crate) fn shared_hrefs(plan: &Plan) -> BTreeSet<exact_plan::NodesId> {
+    use crate::projection::props;
+    plan.view_nodes()
+        .filter_map(|(site, _)| {
+            let href = props::binding(plan, site, exact_kernel::PropId::Href)?;
+            let site = NodesId(site as u32);
+            shared_href(
+                plan,
+                href.expr,
+                crate::projection::enclosing_arm(plan, site),
+            )
+            .then_some(site)
+        })
+        .collect()
+}
+
+fn shared_href(plan: &Plan, expression: Code, arm: Option<ArmsId>) -> bool {
+    use crate::projection::enclosing_region_arm;
+    let mut pending = vec![(expression, arm)];
+    let mut visited = BTreeSet::new();
+    while let Some((code, arm)) = pending.pop() {
+        if !visited.insert((code.offset, code.len, arm)) {
+            continue;
+        }
+        for op in exact_runner::vm::instructions(plan.code(code)).map(Result::unwrap) {
+            let id = op.args[0];
+            match op.op {
+                Opcode::LoadSlot if plan.router.is_some_and(|slot| u64::from(slot.0) == id) => {
+                    return true;
+                }
+                Opcode::LoadItem | Opcode::LoadIndex => {
+                    let mut row = arm;
+                    for _ in 0..id {
+                        row = row.and_then(|arm| {
+                            enclosing_region_arm(plan, plan.region(plan.arm(arm).region))
+                        });
+                    }
+                    let Some(region) = row
+                        .map(|arm| plan.region(plan.arm(arm).region))
+                        .filter(|region| region.kind == RegionKind::Each)
+                    else {
+                        return true;
+                    };
+                    pending.push((region.subject, enclosing_region_arm(plan, region)));
+                }
+                Opcode::LoadDerive => {
+                    let derive = &plan.derives[id as usize];
+                    pending.push((derive.body, derive.owner));
+                }
+                Opcode::LoadParam | Opcode::LoadBound => return true,
+                Opcode::Call
+                    if matches!(
+                        Stdlib::from_wire(id as u8),
+                        Some(Stdlib::SearchParam | Stdlib::Fragment)
+                    ) =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
+            for (operand, id) in op.op.operands().iter().zip(op.args) {
+                if matches!(operand, Operand::Idx("resources")) {
+                    pending.extend(
+                        crate::active::resource_inputs(plan, &plan.resources[id as usize])
+                            .map(|code| (code, None)),
+                    );
+                }
+            }
+        }
+    }
+    false
 }

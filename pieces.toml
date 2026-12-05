@@ -38,6 +38,7 @@ check = "cargo test -p exact-location"
 seeded = "cargo test -p exact-location seeded_"
 interface = "location/src/lib.rs"
 ceiling = 3100
+grow = [[108, "Index typed path overlap and lookup with development visit counts and regression tests"], [117, "Group overlap checks by pattern shape, count lookups only on a measured table, and check disjoint shapes in both orders"], [120, "Index overlap candidates by each position's literal or capture and count disjoint first segments at three sizes"], [41, "Choose the overlap position from stored candidate counts, one counted visit per literal position, with a walked-count replica and an exact per-segment count"], [11, "Count each candidate shape where the shared candidate walk yields it"]]
 
 [[piece]]
 path = "web"
@@ -45,6 +46,7 @@ check = "cargo test -p exact-static-web --lib"
 seeded = "cargo test -p exact-static-web seeded_"
 interface = "web/src/lib.rs"
 ceiling = 46250
+grow = [[234, "Share URL code and cold route settlements across parameter shells, with counted publication work"], [328, "Authenticate deferred templates through the shared module and count work at publication boundaries"], [55, "Reuse checked router metadata across cold boots and count constructions in the publication walk"], [144, "Execute only authenticated deferred template bytes, reuse routing metadata in guards, and check publication paths and URL-dependent row links"], [113, "Borrow cold timer and handler selections, bind shared URL modules in import maps, and measure launch work"], [145, "Verify shared cold modules before execution and reuse checked URL settlement across publication"], [93, "Index route-name guards and emit the active timer's opening route with regression coverage"], [142, "Tie cold shells to their routes, index sibling route guards and press rows, and fold canonically equivalent publication paths"], [129, "Project only replaced shared documents for their route, count handlers per document, lead the continuation with its template manifest and fold paths by Unicode case"], [8, "Declare the continuation first in the press loader and the shared URL module for the host to bind"], [10, "Declare the press loader's address first in each boot that opens it, for the host to bind"], [15, "Reconcile web ceiling after merging inline emphasis runs from main"]]
 
 [[piece]]
 path = "cli"

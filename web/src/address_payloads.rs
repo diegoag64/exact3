@@ -9,7 +9,7 @@ use crate::{
 };
 use exact_kernel::{NodeType, PropId};
 use exact_plan::{Code, EventKind, HandlersRow, NodesId, NodesRow};
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 type Parameter = (usize, usize);
 
@@ -26,7 +26,7 @@ fn path<'p>(plan: &'p Plan, target: NodesId) -> impl Iterator<Item = NodesId> + 
     })
 }
 
-fn handler<'p>(plan: &'p Plan<'_>, site: NodesId, kind: EventKind) -> Option<&'p HandlersRow> {
+fn handler<'p>(plan: &'p Plan<'_>, site: NodesId, kind: EventKind) -> Option<Cow<'p, HandlersRow>> {
     plan.node(site)
         .handlers
         .iter()
@@ -38,7 +38,7 @@ fn bubble<'p>(
     plan: &'p Plan<'_>,
     target: NodesId,
     kind: EventKind,
-) -> Option<(NodesId, &'p HandlersRow)> {
+) -> Option<(NodesId, Cow<'p, HandlersRow>)> {
     path(plan, target).find_map(|site| handler(plan, site, kind).map(|handler| (site, handler)))
 }
 
@@ -58,7 +58,7 @@ fn receivers<'p, 'k>(
     plan: &'p Plan<'_>,
     target: NodesId,
     kinds: &'k [EventKind],
-) -> impl Iterator<Item = (NodesId, &'p HandlersRow)> + use<'p, 'k> {
+) -> impl Iterator<Item = (NodesId, Cow<'p, HandlersRow>)> + use<'p, 'k> {
     path(plan, target).flat_map(move |site| {
         plan.node(site)
             .handlers
@@ -81,7 +81,7 @@ pub(super) fn seeds(plan: &Plan, fields: Vec<usize>) -> Vec<(usize, Vec<Paramete
     for site in fields {
         let target = NodesId(site as u32);
         let parameters: Vec<_> = receivers(plan, target, &[Input, Change, Key, Keyup, Keycapture])
-            .filter_map(|(_, handler)| parameter(plan, handler, 0))
+            .filter_map(|(_, handler)| parameter(plan, &handler, 0))
             .collect();
         if !parameters.is_empty() {
             seeds.push((site, parameters));
@@ -117,7 +117,7 @@ fn shown(
             continue;
         };
         for (site, handler) in receivers(plan, target, &[event]) {
-            let Some(parameter) = parameter(plan, handler, 0) else {
+            let Some(parameter) = parameter(plan, &handler, 0) else {
                 continue;
             };
             let row = if site == target && node.node_type == NodeType::Control as u8 {
@@ -171,14 +171,14 @@ pub(super) fn attach(graph: &mut Graph, plan: &Plan) -> Result<(), String> {
             }
         }
         if let Some(handler) = handler(plan, site, EventKind::Navigate) {
-            navigation.extend(parameter(plan, handler, 0));
+            navigation.extend(parameter(plan, &handler, 0));
         }
         for handler in node.handlers.iter().map(|id| plan.handler(id)) {
             let Disposition::Lowered(row) = events::disposition(handler.event) else {
                 continue;
             };
             match row.carried {
-                Carried::Scroll => scroll_key(graph, plan, site, &node, handler)?,
+                Carried::Scroll => scroll_key(graph, plan, site, &node, &handler)?,
                 Carried::None
                 | Carried::Text
                 | Carried::Control
@@ -206,7 +206,7 @@ pub(super) fn attach(graph: &mut Graph, plan: &Plan) -> Result<(), String> {
         if !navigation.is_empty() {
             if let Some(href) = props::binding(plan, site, PropId::Href) {
                 if let Some((_, owner)) = bubble(plan, target, EventKind::Navigate) {
-                    if let Some(parameter) = parameter(plan, owner, 0) {
+                    if let Some(parameter) = parameter(plan, &owner, 0) {
                         connect(graph, plan, target, href.expr, parameter)?;
                     }
                 } else {

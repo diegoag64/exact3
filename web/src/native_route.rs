@@ -111,6 +111,7 @@ pub(crate) struct SplitOutcome {
     pub stripped: BTreeSet<String>,
     /// The cold documents that carry a region boot, whose policies are read once each is final.
     pub scripted: Vec<String>,
+    pub verified_template_modules: bool,
 }
 
 pub(crate) struct RouteRecord {
@@ -157,15 +158,14 @@ fn is_candidate(plan: &Plan, url: &str) -> bool {
     if plan.router.is_none() {
         return false;
     }
-    let table = plan.route_table();
-    let Some(selected) = table.matches(url) else {
+    let Some(selected) = plan
+        .route_pattern(url)
+        .or_else(|| plan.route_index().fallback())
+    else {
         return false;
     };
-    plan.routes.iter().any(|r| {
-        plan.str(r.name) == selected.name
-            && r.render == RenderPolicy::Build
-            && !plan.str(r.pattern).contains(':')
-    })
+    let row = &plan.routes[selected];
+    row.render == RenderPolicy::Build && !plan.str(row.pattern).contains(':')
 }
 
 fn node_location(site: exact_plan::NodesId, map: &contract::SourceMap, app: &Path) -> NodeLocation {
@@ -256,7 +256,7 @@ pub(crate) fn prove(plan: &Plan, map: &contract::SourceMap, app: &Path, url: &st
     if !is_candidate(plan, url) {
         return Proof::NotCandidate;
     }
-    let Ok(runner) = crate::projection::boot(exact_plan::Plan::clone(plan), url) else {
+    let Ok(runner) = plan.boot(url) else {
         return Proof::Refused(Reason::BootFailed);
     };
     if runner.timer_due_ms().is_some() {
@@ -328,7 +328,7 @@ pub(crate) fn prove(plan: &Plan, map: &contract::SourceMap, app: &Path, url: &st
     drop(runner);
     for owner in owners {
         for target in &targets {
-            let Ok(mut runner) = crate::projection::boot(exact_plan::Plan::clone(plan), url) else {
+            let Ok(mut runner) = plan.boot(url) else {
                 return Proof::Refused(Reason::BootFailed);
             };
             let Some(id) = visible(plan, &runner)

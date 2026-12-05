@@ -116,7 +116,7 @@ test('A3 two writes publish and update together', async () => {
 test('A4 cold routing refuses malformed context and canonicalizes an unused query', async () => {
   const code = base({opening: count + '\n' + item});
   await read(code, 'cold address', 'precommit', async ({page, open, errors}) => {
-    await open('/?_context');
+    await open('/?_context', {waitDoor: false});
     const refusal = JSON.parse(await page.locator('body').innerText());
     const active = await page.getByTestId('increment').count();
     await open('/?tracking=x#part');
@@ -304,7 +304,7 @@ test('cold address validation bounds route row reads before a refusal', async ()
     assert.equal(html.split(parser).length, 2);
     const observe = async mode => inBrowser(browser, site, mode, async ({page, open}) => {
       const start = performance.now();
-      await open(query);
+      await open(query, {waitDoor: false});
       const refusal = JSON.parse(await page.locator('body').innerText());
       assert.equal(refusal.reason, 'Placement');
       assert.equal(refusal.detail, 'extra' + (count - 3));

@@ -6,14 +6,14 @@
 //! Entry { id: number, name: string, url: string, tab: string, params: Params, fragment: string },
 //! Params { one string field per distinct:name, in first-declaration order }.
 //! The header slot's type leads to every shape; global type-row order is immaterial.
-//! The compiler checks the route table; its types are checked once at boot.
+//! The compiler checks the route table. The runner checks its value shapes.
 //! No host interprets slots.
 
 use super::{Carried, CommitReceipt, DataSource, Event, Runner, RunnerError};
 use exact_kernel::{SortedSet, ViewId};
 use exact_plan::{EventKind, Plan, SlotsId, Stdlib, TypeKind, TypesId, Value};
-use exact_route::{Entry, Router, Tab, Table};
-use std::cell::RefCell;
+use exact_route::{CheckedTable, Entry, Router, Tab, Table};
+use std::{cell::RefCell, ops::Deref, sync::Arc};
 
 /// The selected visit and all visit ids removed from any retained tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,9 +60,8 @@ impl RouterChange {
 }
 
 /// The router seam (LLP 1047 D4): what the runner and its VM ask of a plan's
-/// router. [`RouterContext`] is the one implementation, built by
-/// [`routing`]; a host that links no router passes none, and a plan that
-/// declares routes is refused before it boots (LLP 1047 D6).
+/// router. A host that links the router supplies [`routing`]. A plan that
+/// declares routes without that link is refused before it boots (LLP 1047 D6).
 pub trait Routing {
     /// The root slot the router value lives in.
     fn slot(&self) -> SlotsId;
@@ -115,37 +114,57 @@ pub trait Routing {
     fn forget_activation(&self);
 }
 
+mod context;
+pub use context::RouterContext;
+#[cfg(debug_assertions)]
+pub use context::RouterWork;
+
 /// The plan's router, if it declares one (LLP 1038 D2): what a host that
 /// links the router passes as `RunnerLinks.router`.
 pub fn routing(plan: &Plan) -> Result<Option<Box<dyn Routing>>, RunnerError> {
-    Ok(RouterContext::from_plan(plan)?.map(|r| Box::new(r) as Box<dyn Routing>))
+    Ok(RouterMetadata::from_plan(plan, false)?
+        .map(|metadata| RouterSession::boxed(RouterMeta::Owned(metadata))))
 }
 
-/// Whether a launch at `location` lands on a route, asked before boot so a
-/// command line refuses a location before anything starts (LLP 1101.003
-/// D3): a declared pattern matches it, or the table declares `notfound`.
-/// A plan with no router has one location, `/`, with any query.
+/// Check a launch location before boot (LLP 1101.003 D3). A pattern match,
+/// a declared `notfound`, or `/` in an unrouted plan admits the location.
 pub fn launch_matches(plan: &Plan, location: &str) -> Result<bool, RunnerError> {
-    match RouterContext::from_plan(plan)? {
-        Some(router) => {
-            Ok(router.matches_pattern(location) || router.table.routes.iter().any(|r| r.notfound))
-        }
+    match RouterMetadata::from_plan(plan, false)? {
+        Some(router) => Ok(router.table.matches_pattern(location).is_some()
+            || router.table.routes.iter().any(|r| r.notfound)),
         None => Ok(exact_route::canonical(location).split(['?', '#']).next() == Some("/")),
     }
 }
 
-/// The checked table and shape metadata shared by the runner's VM evaluations.
-/// Constructed by boot from the plan; no additional declaration authority.
-pub struct RouterContext {
+struct RouterMetadata {
     slot: SlotsId,
     router_ty: TypesId,
     entry_ty: TypesId,
     param_names: Vec<String>,
-    table: Table,
+    table: CheckedTable,
+}
+
+enum RouterMeta {
+    Owned(RouterMetadata),
+    Shared(Arc<RouterMetadata>),
+}
+
+impl Deref for RouterMeta {
+    type Target = RouterMetadata;
+
+    fn deref(&self) -> &RouterMetadata {
+        match self {
+            Self::Owned(metadata) => metadata,
+            Self::Shared(metadata) => metadata,
+        }
+    }
+}
+
+struct RouterSession {
+    metadata: RouterMeta,
     committed: Option<Value>,
     pending: Option<RouterChange>,
-    /// The visit, fragment and activation a host scrolls to once the
-    /// content settles.
+    /// The visit, fragment and activation to scroll to after settlement.
     fragment: Option<(u64, String, u64)>,
     /// The activations made so far.
     activations: u64,
@@ -187,45 +206,29 @@ fn invalid(message: impl Into<String>) -> RunnerError {
     RunnerError::Router(message.into())
 }
 
-impl RouterContext {
-    /// The top's route pattern (`/post/:id`) and its bound parameters, in
-    /// the table's order: what navigation metrics group a change by.
-    /// `e`'s route: its position in the plan's routes table plus one, or 0 for none.
-    fn route_number(&self, e: &Entry) -> u32 {
-        let at = self
-            .table
-            .routes
-            .iter()
-            .position(|route| route.name == e.name);
-        at.and_then(|i| u32::try_from(i + 1).ok()).unwrap_or(0)
+impl RouterMetadata {
+    fn from_plan(plan: &Plan, indexed: bool) -> Result<Option<Self>, RunnerError> {
+        Self::from_plan_with_work(
+            plan,
+            indexed,
+            #[cfg(debug_assertions)]
+            None,
+        )
     }
 
-    fn route_facts(&self, top: &Entry) -> (String, Vec<(String, String)>) {
-        let pattern = self
-            .table
-            .routes
-            .iter()
-            .find(|route| route.name == top.name)
-            .map(|route| route.pattern.clone())
-            .unwrap_or_default();
-        let params = self
-            .table
-            .param_names()
-            .into_iter()
-            .filter_map(|n| {
-                top.params
-                    .get(n)
-                    .filter(|v| !v.is_empty())
-                    .map(|v| (n.to_string(), v.clone()))
-            })
-            .collect();
-        (pattern, params)
-    }
-
-    pub(super) fn from_plan(plan: &Plan) -> Result<Option<Self>, RunnerError> {
+    fn from_plan_with_work(
+        plan: &Plan,
+        indexed: bool,
+        #[cfg(debug_assertions)] work: Option<&RouterWork>,
+    ) -> Result<Option<Self>, RunnerError> {
         let Some(slot) = plan.router else {
             return Ok(None);
         };
+        #[cfg(debug_assertions)]
+        if let Some(work) = work {
+            work.metadata
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         let table = Table {
             routes: plan
                 .routes
@@ -239,8 +242,6 @@ impl RouterContext {
                 })
                 .collect(),
         };
-        // The compiler checked this table (`exact_route::Table::check`, in
-        // `contract/types`) before it wrote the plan, as it checked the rest.
         let router_ty = plan.slot(slot).ty;
         let fields = shape(plan, router_ty, "Router", &["tab", "tabs", "next"])?;
         primitive(plan, fields[0], TypeKind::String)?;
@@ -265,12 +266,27 @@ impl RouterContext {
             primitive(plan, ty, TypeKind::String)?;
         }
         let param_names = names.into_iter().map(str::to_owned).collect();
+        let checked = |table| {
+            #[cfg(debug_assertions)]
+            if let Some(work) = work {
+                return CheckedTable::observed(table, indexed, Arc::clone(&work.table));
+            }
+            CheckedTable::new(table, indexed)
+        };
         Ok(Some(Self {
             slot,
             router_ty,
             entry_ty,
             param_names,
-            table,
+            table: checked(table).map_err(|error| invalid(error.message))?,
+        }))
+    }
+}
+
+impl RouterSession {
+    fn boxed(metadata: RouterMeta) -> Box<dyn Routing> {
+        Box::new(Self {
+            metadata,
             committed: None,
             pending: None,
             fragment: None,
@@ -289,7 +305,33 @@ impl RouterContext {
             ),
             claims: RefCell::new(crate::time::launch_claims()),
             rooted: crate::time::launch_rooted(),
-        }))
+        })
+    }
+
+    /// The route's position in the plan's table plus one, or zero when absent.
+    fn route_number(&self, e: &Entry) -> u32 {
+        let at = self.metadata.table.index_named(&e.name);
+        at.and_then(|i| u32::try_from(i + 1).ok()).unwrap_or(0)
+    }
+
+    fn route_facts(&self, top: &Entry) -> (String, Vec<(String, String)>) {
+        let table = &self.metadata.table;
+        let pattern = table
+            .index_named(&top.name)
+            .map(|i| table.routes[i].pattern.clone())
+            .unwrap_or_default();
+        let params = self
+            .metadata
+            .param_names
+            .iter()
+            .filter_map(|n| {
+                top.params
+                    .get(n)
+                    .filter(|v| !v.is_empty())
+                    .map(|v| (n.clone(), v.clone()))
+            })
+            .collect();
+        (pattern, params)
     }
 
     fn entry(&self, value: &Value) -> Option<Entry> {
@@ -298,7 +340,7 @@ impl RouterContext {
             return None;
         }
         let params = record(&v[4])?;
-        if params.len() != self.param_names.len() {
+        if params.len() != self.metadata.param_names.len() {
             return None;
         }
         Some(Entry {
@@ -307,6 +349,7 @@ impl RouterContext {
             url: v[2].as_str()?.into(),
             tab: v[3].as_str()?.into(),
             params: self
+                .metadata
                 .param_names
                 .iter()
                 .zip(params)
@@ -360,6 +403,7 @@ impl RouterContext {
                             || !ids.insert(e.id)
                             || exact_route::canonical(&e.url) != e.url
                             || self
+                                .metadata
                                 .table
                                 .matches(&e.url)
                                 .is_none_or(|m| m.name != e.name || m.params != e.params)
@@ -378,7 +422,8 @@ impl RouterContext {
             Value::str(&e.url),
             Value::str(&e.tab),
             Value::record(
-                self.param_names
+                self.metadata
+                    .param_names
                     .iter()
                     .map(|n| Value::str(e.params.get(n).map_or("", String::as_str)))
                     .collect(),
@@ -405,10 +450,9 @@ impl RouterContext {
         ])
     }
 
-    /// Whether a carried router's tabs are the table's: every declared tab
-    /// in order, or, launched rooted, some of them in order.
+    /// A carried router keeps all declared tabs in order, or a rooted subset.
     fn carries_tabs(&self, old: &Router) -> bool {
-        let declared = self.table.tab_names();
+        let declared = self.metadata.table.tab_names();
         let carried = old.tabs.iter().map(|t| t.name.as_str());
         if !self.rooted {
             return carried.eq(declared);
@@ -418,8 +462,7 @@ impl RouterContext {
     }
 
     fn refuse_once(&self, intent: &str, message: &str) {
-        // @ref LLP 1035.001 D6 / LLP 1038 D4 — settlement may retry a read;
-        // each distinct refused intent is journaled once in this commit.
+        // Settlement may retry a read. Journal each refused intent once.
         let line = format!("router {intent} refused: {message}");
         let mut lines = self.refusals.borrow_mut();
         if !lines.contains(&line) {
@@ -428,17 +471,13 @@ impl RouterContext {
     }
 
     fn launch(&self, location: &str) -> Result<Router, RunnerError> {
-        let launch = if self.rooted {
-            Router::launch_rooted
-        } else {
-            Router::launch
-        };
-        let (r, refusal) = launch(&self.table, location);
+        let launch = |url| self.metadata.table.launch(url, self.rooted);
+        let (r, refusal) = launch(location);
         match refusal {
             None => Ok(r),
             Some(reason) => {
                 self.refuse_once("launch", &reason.message);
-                let (r, refusal) = launch(&self.table, "/");
+                let (r, refusal) = launch("/");
                 if let Some(reason) = refusal {
                     return Err(invalid(reason.message));
                 }
@@ -450,13 +489,13 @@ impl RouterContext {
     fn call_verb(&self, plan: &Plan, f: Stdlib, args: &[Value]) -> Option<Value> {
         let first = args.first()?;
         if f == Stdlib::Fragment {
-            if !first.conforms(plan, self.entry_ty) {
+            if !first.conforms(plan, self.metadata.entry_ty) {
                 return None;
             }
             return Some(Value::str(&self.entry(first)?.fragment));
         }
         if f == Stdlib::SearchParam {
-            if !first.conforms(plan, self.entry_ty) {
+            if !first.conforms(plan, self.metadata.entry_ty) {
                 return None;
             }
             return Some(Value::str(&exact_route::search_param(
@@ -465,7 +504,7 @@ impl RouterContext {
             )));
         }
         if f == Stdlib::SharedFiles {
-            if !first.conforms(plan, self.entry_ty) {
+            if !first.conforms(plan, self.metadata.entry_ty) {
                 return None;
             }
             let name = args.get(1)?.as_str()?;
@@ -487,7 +526,7 @@ impl RouterContext {
         let reads = match &mut *reads {
             Some(reads) if crate::compare::same(&reads.value, first) => reads,
             slot => {
-                if !first.conforms(plan, self.router_ty) {
+                if !first.conforms(plan, self.metadata.router_ty) {
                     return None;
                 }
                 slot.insert(Reads {
@@ -534,12 +573,12 @@ impl RouterContext {
         }
         let r = reads.router.clone();
         let (after, refusal) = match f {
-            Stdlib::Open => exact_route::open(&self.table, r, arg()?),
-            Stdlib::Push => exact_route::push(&self.table, r, arg()?),
-            Stdlib::Replace => exact_route::replace(&self.table, r, arg()?),
-            Stdlib::Back => exact_route::back(&self.table, r),
-            Stdlib::Select => exact_route::select(&self.table, r, arg()?),
-            Stdlib::Go => exact_route::go(&self.table, r, arg()?),
+            Stdlib::Open => exact_route::open(&self.metadata.table, r, arg()?),
+            Stdlib::Push => exact_route::push(&self.metadata.table, r, arg()?),
+            Stdlib::Replace => exact_route::replace(&self.metadata.table, r, arg()?),
+            Stdlib::Back => exact_route::back(&self.metadata.table, r),
+            Stdlib::Select => exact_route::select(&self.metadata.table, r, arg()?),
+            Stdlib::Go => exact_route::go(&self.metadata.table, r, arg()?),
             _ => return None,
         };
         if let Some(reason) = refusal {
@@ -623,9 +662,9 @@ fn integer(v: &Value) -> Option<u64> {
     (n.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(&n)).then_some(n as u64)
 }
 
-impl Routing for RouterContext {
+impl Routing for RouterSession {
     fn slot(&self) -> SlotsId {
-        self.slot
+        self.metadata.slot
     }
 
     fn share(&self, token: &str, files: Value) -> bool {
@@ -647,27 +686,29 @@ impl Routing for RouterContext {
     }
 
     fn initial(&self, carried: Option<&Router>, launch: &str) -> Result<Value, RunnerError> {
-        let (r, was_carried) =
-            match carried {
-                Some(old)
-                    if self.carries_tabs(old)
-                        && old.tabs.iter().flat_map(|t| &t.stack).all(|e| {
-                            self.table.matches(&e.url).is_some_and(|m| m.name == e.name)
-                        }) =>
-                {
-                    // Params may have been reordered/renamed by a table edit.
-                    let mut kept = old.clone();
-                    for e in kept.tabs.iter_mut().flat_map(|t| &mut t.stack) {
-                        e.params = self.table.matches(&e.url).expect("checked").params;
-                    }
-                    (kept, true)
+        let (r, was_carried) = match carried {
+            Some(old)
+                if self.carries_tabs(old)
+                    && old.tabs.iter().flat_map(|t| &t.stack).all(|e| {
+                        self.metadata
+                            .table
+                            .matches(&e.url)
+                            .is_some_and(|m| m.name == e.name)
+                    }) =>
+            {
+                // Params may have been reordered/renamed by a table edit.
+                let mut kept = old.clone();
+                for e in kept.tabs.iter_mut().flat_map(|t| &mut t.stack) {
+                    e.params = self.metadata.table.matches(&e.url).expect("checked").params;
                 }
-                Some(old) => (
-                    self.launch(exact_route::top(old).map_or(launch, |e| &e.url))?,
-                    false,
-                ),
-                None => (self.launch(launch)?, false),
-            };
+                (kept, true)
+            }
+            Some(old) => (
+                self.launch(exact_route::top(old).map_or(launch, |e| &e.url))?,
+                false,
+            ),
+            None => (self.launch(launch)?, false),
+        };
         let value = self.value(&r);
         // Launched from the table, it is valid by construction; carried across
         // a reload, it is checked against the table it meets.
@@ -707,7 +748,7 @@ impl Routing for RouterContext {
     }
 
     fn root(&self, value: &Value, location: &str) -> Option<Value> {
-        match exact_route::root(&self.table, self.router(value)?, location) {
+        match exact_route::root(&self.metadata.table, self.router(value)?, location) {
             (r, None) => Some(self.value(&r)),
             (_, Some(refusal)) => {
                 self.refuse_once("root", &refusal.message);
@@ -905,11 +946,17 @@ impl Routing for RouterContext {
     }
 
     fn matches_pattern(&self, location: &str) -> bool {
-        self.table.matches_pattern(location).is_some()
+        self.metadata.table.matches_pattern(location).is_some()
     }
 
     fn one_location(&self) -> bool {
-        self.table.routes.iter().filter(|r| !r.notfound).count() == 1
+        self.metadata
+            .table
+            .routes
+            .iter()
+            .filter(|r| !r.notfound)
+            .count()
+            == 1
     }
 }
 
@@ -1095,6 +1142,16 @@ impl<D: DataSource> Runner<D> {
         self.router
             .as_ref()
             .is_some_and(|r| r.matches_pattern(location))
+    }
+
+    /// The positional Entry value from this launch's settled router.
+    pub fn route_top_value(&self) -> Option<Value> {
+        let router = self.router.as_deref()?;
+        router.call(
+            &self.plan,
+            Stdlib::Top,
+            std::slice::from_ref(self.slots.get(router.slot().0 as usize)?),
+        )
     }
 
     /// Whether the route table declares one location besides `notfound`
@@ -1336,9 +1393,8 @@ mod tests {
         pub(super) static DECODES: Cell<usize> = const { Cell::new(0) };
     }
 
-    #[test]
-    fn unrelated_commits_do_not_decode_the_router_at_any_stack_depth() {
-        let table = Table {
+    fn table() -> Table {
+        Table {
             routes: [
                 ("home", "/", None, true),
                 ("thread", "/t/:thread", Some(0), false),
@@ -1352,7 +1408,37 @@ mod tests {
                 notfound: false,
             })
             .collect(),
+        }
+    }
+
+    #[test]
+    fn prepared_boots_keep_route_state_local() {
+        let plan = test_fixture::plan(&table());
+        let kernel = exact_kernel::Kernel::with_monospace;
+        let ordinary =
+            Runner::boot(plan.clone(), (), kernel(), Default::default(), "/t/second").unwrap();
+        let context = RouterContext::new(plan).unwrap();
+        let boot = |url| {
+            Runner::boot_with_router(&context, (), kernel(), Default::default(), url).unwrap()
         };
+        let mut first = boot("/");
+        let mut second = boot("/t/second");
+        assert_eq!(second.slot("nav"), ordinary.slot("nav"));
+        let before = second.slot("nav").cloned();
+        let initial = second.take_router_change().unwrap();
+        first.take_router_change().unwrap();
+        first.act("push", vec![Value::str("/t/first")]).unwrap();
+        assert_eq!(first.take_router_change().unwrap().url, "/t/first");
+        let mut third = boot("/t/second");
+        assert_eq!(second.slot("nav"), before.as_ref());
+        assert!(second.take_router_change().is_none());
+        assert_eq!(third.slot("nav"), before.as_ref());
+        assert_eq!(third.take_router_change(), Some(initial));
+    }
+
+    #[test]
+    fn unrelated_commits_do_not_decode_the_router_at_any_stack_depth() {
+        let table = table();
         let mut decodes = Vec::new();
         for depth in [1, 4, 16] {
             let mut runner = Runner::boot(

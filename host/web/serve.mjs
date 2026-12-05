@@ -1110,14 +1110,26 @@ export function sendStaticBody(req, res, body, headers = {}, status = 200) {
   res.end(req.method === 'HEAD' ? undefined : bytes);
 }
 
-export async function serveStatic(dist, req, res, listener, compression = null) {
-  const target = webRequestURL(req.url);
-  if (!target) { res.writeHead(404, { 'cache-control': 'no-store' }); res.end(); return; }
+export async function serveStatic(dist, req, res, listener, compression = null, publication = null) {
   if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, { 'cache-control': 'no-store' }); res.end(); return; }
-  const route = target.pathname;
-  const { found, index } = await readWebRequest(dist, route, req.headers.accept);
+  let found, index, status = 200;
+  try {
+    if (publication) {
+      const document = await publication(req.url);
+      if (document.redirect) { res.writeHead(document.status, { location: document.redirect }); res.end(); return; }
+      ({found, status} = document);
+    }
+  } catch (error) {
+    console.error(`serve: ${error.message}; rebuild the publication with --json > ${dist}.json`);
+    res.writeHead(500, { 'cache-control': 'no-store' }).end();
+    return;
+  }
+  if (!publication) {
+    const target = webRequestURL(req.url);
+    if (target) ({found, index} = await readWebRequest(dist, target.pathname, req.headers.accept));
+  }
   if (!found) { res.writeHead(404, { 'cache-control': 'no-store', ...(index ? { vary: 'Accept' } : {}) }); res.end(); return; }
-  let body = !found.immutable && INSTALL_FILES.includes(found.route) ? found.body.toString().replace('<!-- exact-serving -->Static hosting<!-- /exact-serving -->', found.published ? 'Hosted release' : 'Development server') : found.body;
+  let body = !publication && !found.immutable && INSTALL_FILES.includes(found.route) ? found.body.toString().replace('<!-- exact-serving -->Static hosting<!-- /exact-serving -->', found.published ? 'Hosted release' : 'Development server') : found.body;
 
   body = Buffer.isBuffer(body) ? body : Buffer.from(body);
   const type = webContentType(found.route), digest = bodyDigest(body);
@@ -1129,14 +1141,16 @@ export async function serveStatic(dist, req, res, listener, compression = null) 
     void compression.warm(digest, body);
   }
   const vary = [index && 'Accept', compressed && 'Accept-Encoding'].filter(Boolean).join(', ');
-  const headers = { 'content-type': type, 'cache-control': webCacheControl(found, body), etag: `"${digest}${encoding ? `-${encoding}` : ''}"`,
+  const headers = { 'content-type': type, 'cache-control': status === 200 ? webCacheControl(found, body) : 'no-store',
+    ...(status === 200 ? { etag: `"${digest}${encoding ? `-${encoding}` : ''}"` } : {}),
+    ...(found.policy ? { 'content-security-policy': found.policy } : {}),
     ...(vary ? { vary } : {}), ...(encoding ? { 'content-encoding': encoding } : {}),
     ...(found.route.startsWith(AUTH_CALLBACK) ? { 'referrer-policy': 'no-referrer' } : {}) };
-  if (matchesETag(req.headers['if-none-match'], headers.etag)) {
+  if (status === 200 && matchesETag(req.headers['if-none-match'], headers.etag)) {
     const { 'content-type': _, 'content-encoding': __, ...validators } = headers;
     res.writeHead(304, validators); res.end(); return;
   }
-  sendStaticBody(req, res, encoding ? compression.get(digest, encoding) : body, headers);
+  sendStaticBody(req, res, encoding ? compression.get(digest, encoding) : body, headers, status);
 }
 
 /** `serve` with `args`, as its command line takes them; `js` and `sitePages` from a caller that knows them
@@ -1149,16 +1163,27 @@ export async function serve(args = process.argv.slice(2), { js = null, sitePages
     if (!argv[at + 1] || argv[at + 1].startsWith('--')) { console.error(`serve: ${flag} needs a value`); process.exit(2); }
     return argv.splice(at, 2)[1];
   };
-  const origin = value('--origin'), portFlag = value('--port');
+  const origin = value('--origin'), published = value('--publication'), portFlag = value('--port');
   const named = argv.filter((a) => !a.startsWith('--'));
-  if (named.length > 1 || origin && named.length) { console.error(`serve: one directory, a build or a published --origin, not ${[...named, origin].filter(Boolean).join(' and ')}`); return 2; }
-  const dist = resolve(origin ?? named[0] ?? webDist());
-  const settled = settleBuild(dist);
-  if (settled) return settled;
-  // A JS-target build (LLP 1071) is served as its tree. A published root is its pointer's release, whose page is the
-  // JS target's or the wasm's.
-  js ??= jsTargetBuild(dist);
-  if (!js && !await readStaticFileAsync(dist, origin && existsSync(resolve(dist, webRootPath)) ? '/index.html' : '/app.wasm')) {
+  if (named.length + Number(!!origin) + Number(!!published) > 1) { console.error('serve: choose one directory, --origin or --publication'); return 2; }
+  const dist = resolve(published ?? origin ?? named[0] ?? webDist());
+  let publication = null;
+  try {
+    if (published) {
+      const {staticPublication} = await import('./static-publication.mjs');
+      publication = staticPublication(dist);
+    }
+  } catch (error) {
+    console.error(`serve: ${error.message}; rebuild the publication with --json > ${dist}.json`);
+    return 2;
+  }
+  if (!published) {
+    const settled = settleBuild(dist);
+    if (settled) return settled;
+  }
+  // A validated static publication has its own file and route resolution.
+  js = !publication && (js ?? jsTargetBuild(dist));
+  if (!publication && !js && !await readStaticFileAsync(dist, origin && existsSync(resolve(dist, webRootPath)) ? '/index.html' : '/app.wasm')) {
     // A build that is there but unreadable says why: the reader is a Cargo-built
     // helper, and "build first" misled when cargo was not on PATH.
     let why = null;
@@ -1177,15 +1202,16 @@ export async function serve(args = process.argv.slice(2), { js = null, sitePages
   if (!Number.isInteger(port) || port < 0 || port > 65535) { console.error(`serve: ${portFlag === null ? 'PORT' : '--port'} ${portText} is not a port`); return 2; }
   const host = loopback ? '127.0.0.1' : '0.0.0.0';
   const compression = compressionCache();
-  const warming = warmCompression(dist, compression, js);
+  const warming = publication ? null : warmCompression(dist, compression, js);
   const pages = js ? (sitePages ?? (await import('../web-js/render.mjs')).sitePages)(dist) : null;
-  const rebuild = rebuildOnChange(dist);
+  // A recorded publication is served as recorded; a source-backed build is rebuilt on change.
+  const rebuild = publication ? null : rebuildOnChange(dist);
   const server = createServer(async (req, res) => {
     if (rebuild && (asksPage(req, webRequestURL(req.url)?.pathname) || (prefersMarkdown(req.headers.accept) && appDocumentPath(webRequestURL(req.url)?.pathname ?? '')))) {
       const failed = await rebuild();
       if (failed) { res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }); res.end(`The app's build failed, so this is the last build's page no more:\n\n${failed.slice(-6000)}`); return; }
     }
-    return js ? serveBuildTree(dist, req, res, { pages, compression }) : serveStatic(dist, req, res, {host,port}, compression);
+    return js ? serveBuildTree(dist, req, res, { pages, compression }) : serveStatic(dist, req, res, {host,port}, compression, publication);
   });
   server.on('error', (error) => { console.error(error.code === 'EADDRINUSE' ? `serve: port ${port} is in use; --port <n> names another` : `serve: ${error.message}`); process.exit(1); });
   server.listen(port, host, () => {
@@ -1199,7 +1225,7 @@ export async function serve(args = process.argv.slice(2), { js = null, sitePages
     try { const { app } = JSON.parse(readFileSync(resolve(dist, js ? '.exact-build.json' : 'exact.json'), 'utf8')); served = ` ${app.name} (${app.id})${js ? ', the JS target' : ''}`; } catch { /* an older build has no envelope */ }
     console.log(urls.join('\n') + `\n  (serving${served} from ${dist}; ctrl-c to stop)`);
     if (rebuild) console.log('  (an edit to the app builds it again before the next page: leave this running and reload)');
-    warming.then(n => console.log(`  (${n} files compressed: brotli and gzip)`));
+    warming?.then(n => console.log(`  (${n} files compressed: brotli and gzip)`));
     let rendered = [];
     try { rendered = JSON.parse(readFileSync(resolve(dist, 'routes.json'), 'utf8')).routes.filter((r) => r.render === 'request' || r.render === 'cached'); } catch { /* no route table */ }
     if (js && rendered.length && !existsSync(resolve(dist, '.gen/server.js'))) console.log(`  (${rendered.map((r) => r.pattern).join(', ')}: their shell, since this build has no server bundle to render them with; web-build makes one)`);
