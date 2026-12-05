@@ -444,6 +444,13 @@ interface = "game/playtest/src/lib.rs"
 ceiling = 2200
 
 [[piece]]
+path = "game/upscale"
+check = "cargo test --manifest-path game/Cargo.toml -p exact-game-upscale"
+seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-upscale seeded_"
+interface = "game/upscale/src/lib.rs"
+ceiling = 1200
+
+[[piece]]
 path = "game/trials/compare"
 exception = "trial"
 reason = "The experiment compares fixed simulations and cost laws before production depends on its result."
