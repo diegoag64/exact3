@@ -66,6 +66,7 @@ check = "cargo test -p exact-scene"
 seeded = "cargo test -p exact-scene --test changes seeded_"
 interface = "scene/src/lib.rs"
 ceiling = 11195
+grow = [[5, "Emit Wave 3 layoutRtl flag from Direction::Rtl in scene/src/walk.rs (LLP 1209.006 D1)."]]
 
 [[piece]]
 path = "apple"
@@ -73,7 +74,10 @@ check = "cargo test -p exact-apple-session -p exact-apple-tool --lib"
 seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
-grow = [[122, "Add opt-in Apple Swift IbexCarrierHost and Links.swift hooks per LLP 1208 S1."]]
+grow = [
+  [122, "Add opt-in Apple Swift IbexCarrierHost and Links.swift hooks per LLP 1208 S1."],
+  [2, "Mirror UIView semanticContentAttribute from SceneFlag.layoutRtl (LLP 1209.006 D1)."],
+]
 
 [[piece]]
 path = "session"
