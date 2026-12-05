@@ -120,6 +120,10 @@ fn prepare_hello(workspace: &Path, sdk: &Sdk, stage: &Path) -> Result<()> {
                 "--message-format=json",
                 "--locked",
                 "--release",
+                "--config",
+                "profile.release.opt-level=\"z\"",
+                "--config",
+                "profile.release.lto=\"fat\"",
                 "--target",
                 RUST_TARGET,
                 "-p",
@@ -132,7 +136,7 @@ fn prepare_hello(workspace: &Path, sdk: &Sdk, stage: &Path) -> Result<()> {
                 "-C",
             ])
             .arg(format!(
-                "link-arg=-Wl,--gc-sections,-z,max-page-size={PAGE}"
+                "link-arg=-Wl,--gc-sections,--pack-dyn-relocs=android+relr,-z,max-page-size={PAGE}"
             )),
         "link the Hello release cdylib",
     )?;
