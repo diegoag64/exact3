@@ -380,6 +380,7 @@ interim = "store/collection-host/tests"
 ceiling = 30500
 grow = [
   [250, "Wire unified IBSL v1 TypedSlab viewport projection and tests into store/collection-host per LLP 1208 D6."],
+  [57, "Add sole-copy durability class, permanent field-number validation, directional FormatRange, and Web OPFS sole-copy refusal (LLP 1209.000 D1/D3)."],
 ]
 
 [[piece]]
@@ -620,6 +621,7 @@ check = "cargo test -p exact-sync-conformance"
 seeded = "cargo test -p exact-sync-conformance seeded_"
 interface = "sync/reference/src/lib.rs"
 ceiling = 14500
+grow = [[37, "Add per-group FIFO OutboxGroups with account-epoch fencing and logical-ID Unknown reconciliation (LLP 1209.000 D1)."]]
 
 [[piece]]
 path = "android"
@@ -641,3 +643,4 @@ check = "cargo test -p exact-delivery"
 seeded = "cargo test -p exact-delivery --test seeds -- --ignored --nocapture"
 interface = "delivery/src/lib.rs"
 ceiling = 2705
+grow = [[234, "Add directional EvolutionManifest admission, Beta sourced-collection OTA refusal, RollbackEvent, and SafeModeRefusal (LLP 1209.000 D3, LLP 1209.004 D2)."]]
