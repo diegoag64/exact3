@@ -53,6 +53,8 @@ Verbs:
   verify           Check hostless app facts and print a receipt.
   update           Move the app's toolchain pin to the qualified release.
   dev              Serve the app locally with live reload and interactive platform launch keys.
+  fmt              Format a Contract source file without changing literal spelling.
+  check            Check a Contract file or emit table-generated editor syntax grammars.
 
 Hosts: web, ios, macos, android, linux, windows, watchos, tvos. Each verb's help names the hosts it runs on.
 
@@ -3880,6 +3882,111 @@ Its result, when it passes:
     "rebuilds",
     "simulator",
     "interactive"
+  ],
+  "type": "object"
+}
+```
+
+## `fmt`
+
+```text
+exact fmt: Format a Contract source file without changing literal spelling.
+
+Usage: exact fmt [path] [--check] [--stdout]
+
+Formats a Contract source file (default `app.contract`) using the compiler's
+source-preserving formatter (LLP 1209.009 D3). Pass `--check` to exit nonzero
+if formatting would change the file, or `--stdout` to return formatted text.
+
+Hosts: none; it takes no host.
+Target: <path>, optional. Contract file to format (default app.contract).
+Flags:
+  --check   Check formatting without writing files.
+  --stdout  Return formatted source in the result without writing.
+Global flags: --json, --strict, --help.
+Side effects: writes-files.
+Progress: none. Cancellation: per-file.
+Refusals: the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "changed": {
+      "type": "boolean"
+    },
+    "file": {
+      "type": "string"
+    },
+    "formatted": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "file",
+    "changed",
+    "formatted"
+  ],
+  "type": "object"
+}
+```
+
+## `check`
+
+```text
+exact check: Check a Contract file or emit table-generated editor syntax grammars.
+
+Usage: exact check [path] [--grammar-textmate] [--grammar-treesitter]
+
+Parses and lowers a Contract source file (default `app.contract`) and reports
+save-time JSON diagnostics (LLP 1209.009 D3). Pass `--grammar-textmate` or
+`--grammar-treesitter` to emit compiler-table editor syntax grammars (P11/P15).
+
+Hosts: none; it takes no host.
+Target: <path>, optional. Contract file to check (default app.contract).
+Flags:
+  --grammar-textmate    Emit the P15 table-generated TextMate grammar JSON.
+  --grammar-treesitter  Emit the P15 table-generated Tree-sitter grammar.js.
+Global flags: --json, --strict, --help.
+Side effects: none.
+Progress: none. Cancellation: instant.
+Refusals: the parser's.
+`exact explain <id>` explains a refusal.
+```
+
+Its result, when it passes:
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "errors": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "file": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "grammar": {},
+    "ok": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "file",
+    "ok",
+    "errors",
+    "grammar"
   ],
   "type": "object"
 }

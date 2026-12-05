@@ -79,7 +79,7 @@ refusals = [
 # Raised by the hostless verify (LLP 1172.025 A8): one verb, `verify`, its page, its two
 # bounded arguments and its line in the list, inside the help-byte budget's reserve.
 [budget]
-verbs = 43 # Add undo of an accepted source edit (LLP 1172.020 E7) and the `dev` interactive development launcher (LLP 1199 D1).
+verbs = 45 # Add `fmt` and `check` for Beta table-generated editor basics (LLP 1209.009 D3, recorded waiver 2026-12-04).
 # +1428 buys scroll and clock: two input pages, arguments, named refusals and list entries.
 # +1000 reserves the provenance page and inspection fields.
 # +36 buys `requests` saying it lists app calls (LLP 1172.005 E20).
@@ -92,7 +92,8 @@ verbs = 43 # Add undo of an accepted source edit (LLP 1172.020 E7) and the `dev`
 # +314 names the held selection, expectation and their refusals in set-style.
 # +910 adds the undo help page and its list entry.
 # +1398 buys `dev` (LLP 1199 D1): its page, flags, arguments, refusals and list entry.
-help_bytes = 33528
+# +1800 buys `fmt` and `check` (LLP 1209.009 D3): pages, flags and list entries.
+help_bytes = 35328
 
 [[flag]]
 name = "json"
@@ -1942,6 +1943,69 @@ output = '''
       ]
     },
     "interactive": { "type": "boolean", "description": "Whether interactive TTY controls were enabled." }
+  }
+}
+'''
+
+[[operation]]
+verb = "fmt"
+summary = "Format a Contract source file without changing literal spelling."
+description = """
+Formats a Contract source file (default `app.contract`) using the compiler's
+source-preserving formatter (LLP 1209.009 D3). Pass `--check` to exit nonzero
+if formatting would change the file, or `--stdout` to return formatted text."""
+handler = "crate::ops::fmt::run"
+hosts = []
+target = { name = "path", required = false, help = "Contract file to format (default app.contract)." }
+flags = [
+  { name = "check", help = "Check formatting without writing files." },
+  { name = "stdout", help = "Return formatted source in the result without writing." },
+]
+side_effects = ["writes-files"]
+progress = "none"
+cancellation = "per-file"
+refusals = []
+output = '''
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["file", "changed", "formatted"],
+  "properties": {
+    "file": { "type": "string" },
+    "changed": { "type": "boolean" },
+    "formatted": { "type": ["string", "null"] }
+  }
+}
+'''
+
+[[operation]]
+verb = "check"
+summary = "Check a Contract file or emit table-generated editor syntax grammars."
+description = """
+Parses and lowers a Contract source file (default `app.contract`) and reports
+save-time JSON diagnostics (LLP 1209.009 D3). Pass `--grammar-textmate` or
+`--grammar-treesitter` to emit compiler-table editor syntax grammars (P11/P15)."""
+handler = "crate::ops::check::run"
+hosts = []
+target = { name = "path", required = false, help = "Contract file to check (default app.contract)." }
+flags = [
+  { name = "grammar-textmate", help = "Emit the P15 table-generated TextMate grammar JSON." },
+  { name = "grammar-treesitter", help = "Emit the P15 table-generated Tree-sitter grammar.js." },
+]
+side_effects = []
+progress = "none"
+cancellation = "instant"
+refusals = []
+output = '''
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["file", "ok", "errors", "grammar"],
+  "properties": {
+    "file": { "type": ["string", "null"] },
+    "ok": { "type": "boolean" },
+    "errors": { "type": "integer", "minimum": 0 },
+    "grammar": {}
   }
 }
 '''

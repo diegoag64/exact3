@@ -12,6 +12,8 @@ name = "exact"
 path = "src/main.rs"
 
 [dependencies]
+contract-lower = { path = "../contract/lower" }
+contract-syntax = { path = "../contract/syntax" }
 exact-static-web = { path = "../web" }
 exact-toolchain = { path = "../toolchain" }
 exact-diag = { path = "../diag" }

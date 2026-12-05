@@ -1044,6 +1044,8 @@ dependencies = [
 name = "exact-cli"
 version = "0.1.0"
 dependencies = [
+ "contract-lower",
+ "contract-syntax",
  "exact-apple-tool",
  "exact-diag",
  "exact-governs",

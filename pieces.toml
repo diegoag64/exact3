@@ -52,6 +52,7 @@ check = "cargo test -p exact-cli -p exact-governs"
 seeded = "cargo test -p exact-governs --test pieces seeded_"
 interface = "cli/op/src/lib.rs"
 ceiling = 7750
+grow = [[14, "Add exact fmt and exact check CLI verbs for Beta table-generated editor basics (LLP 1209.009 D3)."]]
 
 [[piece]]
 path = "diag"
