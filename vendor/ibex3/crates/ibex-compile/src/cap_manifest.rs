@@ -1,8 +1,6 @@
 //! Compile-time capability manifest collection, package import-edge policy (`PackagePolicy`),
 //! per-package `exact:*` virtual capability module lowering, and `inject_globals` mapping.
 //!
-//! @ref LLP 0006.004#6-ota-safe-only-pay-for-what-you-use-versioned-native-profiles--ibc-requires — static .ibc requires & capability manifest
-//! @ref LLP 0006.005#2-compile-time-lexical-capability-binding--package-import-policy — per-package lexical capability binding & import-edge policy
 
 use std::collections::{HashMap, HashSet};
 
@@ -16,7 +14,7 @@ use crate::{
     pool::Pools,
 };
 
-/// Build-time package-to-package import-edge and capability grant policy (`LLP 0006.005`).
+/// Build-time package-to-package import-edge and capability grant policy.
 #[derive(Clone, Debug, Default)]
 pub struct PackagePolicy {
     /// Map of `importer_package_id -> allowed target package_ids`.

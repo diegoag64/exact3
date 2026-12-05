@@ -1,5 +1,3 @@
-use super::*;
-
 /// Restore a fresh `Vm` from a relocatable `IBS0` snapshot, verifying integrity and the
 /// complete bounded heap representation BEFORE installing heap bytes, rebinding external
 /// `data_ptr`s, or recompiling live `RegExpCell`s.
@@ -32,6 +30,7 @@ pub fn restore_snapshot(bytes: &[u8], config: VmConfig) -> Result<Vm, VmError> {
     }
     let intrinsics = Intrinsics::from_u32_slice(&intr_vec)
         .ok_or_else(|| VmError::Verify("invalid IBS0 intrinsics table".into()))?;
+    let host_slots = r.ptr()?;
 
     // 2. AtomTable
     let atom_len = r.u32()? as usize;
@@ -240,17 +239,6 @@ pub fn restore_snapshot(bytes: &[u8], config: VmConfig) -> Result<Vm, VmError> {
         bound_callbacks.push(cb);
     }
 
-    let mut web_slots = [Value::UNDEFINED; 4];
-    for ws in &mut web_slots {
-        *ws = Value(r.u64()?);
-    }
-    let abort_signal_atom = r.u32()?;
-    let ext_n = r.u32()? as usize;
-    let mut ext_natives = Vec::with_capacity(ext_n.min(64));
-    for _ in 0..ext_n {
-        ext_natives.push((r.u16()?, r.str()?));
-    }
-
     if r.pos != r.data.len() {
         return Err(VmError::Verify("trailing bytes in IBS0 snapshot".into()));
     }
@@ -262,6 +250,7 @@ pub fn restore_snapshot(bytes: &[u8], config: VmConfig) -> Result<Vm, VmError> {
         old_bytes,
         &externals,
         &intrinsics,
+        host_slots,
         &atoms,
         &shapes,
         &regexp_ptrs,
@@ -270,8 +259,6 @@ pub fn restore_snapshot(bytes: &[u8], config: VmConfig) -> Result<Vm, VmError> {
         &promise_settled,
         &combinator_remaining,
         &bound_callbacks,
-        &web_slots,
-        abort_signal_atom,
     )?;
 
     // Construct fresh VM shell and check geometry BEFORE installing heap bytes.
@@ -290,6 +277,7 @@ pub fn restore_snapshot(bytes: &[u8], config: VmConfig) -> Result<Vm, VmError> {
     vm.locked_down = locked_down;
     vm.rng_state = rng_state;
     vm.roots.intrinsics = intrinsics;
+    vm.roots.host_slots = host_slots;
     vm.roots.atoms = atoms;
     vm.roots.atoms.set_limit(vm.heap.max_heap_bytes);
     vm.wk = crate::vm::WellKnownAtoms::intern_all(&mut vm.roots.atoms);
@@ -299,9 +287,6 @@ pub fn restore_snapshot(bytes: &[u8], config: VmConfig) -> Result<Vm, VmError> {
     vm.roots.promise_settled = promise_settled;
     vm.roots.combinator_remaining = combinator_remaining;
     vm.roots.bound_callbacks = bound_callbacks;
-    vm.roots.web_slots = web_slots;
-    vm.roots.abort_signal_atom = abort_signal_atom;
-    crate::host::rebind_snapshot_ext_natives(&mut vm, &ext_natives)?;
 
     // Recompile only the verified live RegExpCells into the fresh VM's RegExpCache.
     for ptr in regexp_ptrs {
@@ -339,7 +324,6 @@ impl Vm {
     /// Boot a fresh `Vm` directly from a compacted `IBS0` launch snapshot using the given
     /// `max_heap_bytes` cap (skipping intrinsic bootstrap and module top-level init).
     ///
-    /// @ref LLP 0003#5-relocatable-offset32-snapshots-cratesibex-vmsrcsnapshotrs — Vm::from_snapshot helper
     pub fn from_snapshot(bytes: &[u8], max_heap_bytes: usize) -> Result<Self, VmError> {
         let cfg = VmConfig {
             max_heap_bytes,
@@ -362,7 +346,7 @@ impl Vm {
             Ok(v) => v,
             Err(exc) => {
                 self.roots.pending_exception = exc;
-                return Err(VmError::Thrown(self.format_value(exc)));
+                return Err(VmError::Thrown(self.format_thrown(exc)));
             }
         };
         let saved = self.push_root(res);

@@ -4,7 +4,6 @@
 //! `Vm` shells in place via plain `memcpy` without unmapping or remapping `Cage`, `reg_stack`,
 //! or `frames` (compatible with any `max_heap_bytes >= tmpl.min_heap_bytes()`).
 //!
-//! @ref LLP 0006.001#3-native-lockdown--fast-pooled-realmtemplate-reset-replacing-preludejs-shims--per-call-mmap — pooled RealmTemplate reset
 
 use crate::abi::{ArrTmplEntry, ByValEntry, DISPATCH_OK, FuncExecMeta, ObjTmplEntry, Pic4};
 use crate::builtins::BuiltinId;
@@ -24,9 +23,38 @@ use ibex_heap::{
 use ibex_value::{HeapPtr32, SmallValue, SymbolId, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-static NEXT_TEMPLATE_ID: AtomicU64 = AtomicU64::new(1);
+fn template_content_id(
+    template_bytes: &[u8],
+    old_start: u32,
+    old_bytes: &[u8],
+    modules: &[ModuleTemplate],
+    root_bits: u64,
+    atoms_len: usize,
+    shape_epoch: u64,
+) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |bytes: &[u8]| {
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    mix(&old_start.to_le_bytes());
+    mix(&root_bits.to_le_bytes());
+    mix(&(atoms_len as u64).to_le_bytes());
+    mix(&shape_epoch.to_le_bytes());
+    mix(&(template_bytes.len() as u64).to_le_bytes());
+    mix(template_bytes);
+    mix(&(old_bytes.len() as u64).to_le_bytes());
+    mix(old_bytes);
+    for m in modules {
+        mix(&(m.bytes.len() as u64).to_le_bytes());
+        mix(&m.entry_func.to_le_bytes());
+        mix(&m.bytes);
+    }
+    if h == 0 { 1 } else { h }
+}
 
 #[derive(Clone)]
 struct ModuleTemplate {
@@ -71,9 +99,10 @@ pub struct RealmTemplate {
     iter_result_shape: u32,
     empty_str: HeapPtr32,
     iter_proto: HeapPtr32,
+    exotic_props: HeapPtr32,
+    host_slots: HeapPtr32,
+    template_cache: HeapPtr32,
     ascii_chars: [HeapPtr32; 128],
-    web_slots: [Value; 4],
-    abort_signal_atom: u32,
     regexps: RegExpCache,
     modules: Vec<ModuleTemplate>,
     active_module: u32,
@@ -265,7 +294,6 @@ impl Vm {
     /// Refuses capture if the VM is poisoned, has active/paused frames, pending microtasks,
     /// live `HostRoot`s, or any live `HostCap`s.
     ///
-    /// @ref LLP 0006.001#3-native-lockdown--fast-pooled-realmtemplate-reset-replacing-preludejs-shims--per-call-mmap — Vm::capture_realm_template
     pub fn capture_realm_template(&mut self) -> Result<RealmTemplate, VmError> {
         self.capture_realm_template_with_root(Value::UNDEFINED)
     }
@@ -321,11 +349,6 @@ impl Vm {
                 "cannot capture RealmTemplate with live HostRoots".into(),
             ));
         }
-        if !self.abort_hooks.is_empty() {
-            return Err(VmError::Internal(
-                "cannot capture RealmTemplate with live AbortSignal host hooks".into(),
-            ));
-        }
         self.sync_heap_from_state();
         let saved_root = self.push_root(root_value);
         self.heap
@@ -343,7 +366,6 @@ impl Vm {
         }
         let relocated_root = self.root_at(saved_root);
         self.pop_roots(saved_root);
-        self.shapes.bump_proto_epoch();
         self.sync_state_from_heap();
         verify_host_caps(self, relocated_root, prelude_caps)?;
 
@@ -423,8 +445,17 @@ impl Vm {
             })
             .collect();
 
+        let id = template_content_id(
+            &template_bytes,
+            old_start,
+            &old_bytes,
+            &modules,
+            root_value.raw(),
+            self.roots.atoms.names.len(),
+            self.shapes.mutation_epoch,
+        );
         Ok(RealmTemplate {
-            id: NEXT_TEMPLATE_ID.fetch_add(1, Ordering::Relaxed),
+            id,
             template_bytes,
             old_start,
             old_bytes,
@@ -445,9 +476,10 @@ impl Vm {
             iter_result_shape: self.iter_result_shape,
             empty_str: self.roots.empty_str,
             iter_proto: self.roots.iter_proto,
+            exotic_props: self.roots.exotic_props,
+            host_slots: self.roots.host_slots,
+            template_cache: self.roots.template_cache,
             ascii_chars: *self.roots.ascii_chars,
-            web_slots: self.roots.web_slots,
-            abort_signal_atom: self.roots.abort_signal_atom,
             regexps: self.regexps.clone(),
             modules,
             active_module: self.active_module,
@@ -467,7 +499,6 @@ impl Vm {
     /// Refuses reset if this VM's heap was terminally poisoned on a prior OOM or if `tmpl`
     /// declares prelude `HostCap` slots (use [`Vm::reset_from_template_with_caps`] instead).
     ///
-    /// @ref LLP 0006.001#3-native-lockdown--fast-pooled-realmtemplate-reset-replacing-preludejs-shims--per-call-mmap — Vm::reset_from_template
     pub fn reset_from_template(&mut self, tmpl: &RealmTemplate) -> Result<(), VmError> {
         self.reset_from_template_with_root(tmpl).map(|_| ())
     }
@@ -590,6 +621,8 @@ impl Vm {
         self.match_props_shape = 0;
         self.fast_array_iter_epoch = 0;
         self.construct_targets.clear();
+        self.native_call_args.clear();
+        self.join.clear();
         self.prelude_cap_invoked = false;
         self.fast_array_iter_ok = false;
         self.regexp_test_epoch = 0;
@@ -597,9 +630,10 @@ impl Vm {
         self.regexp_lit_cache_gc = u64::MAX;
         self.roots.empty_str = tmpl.empty_str;
         self.roots.iter_proto = tmpl.iter_proto;
+        self.roots.exotic_props = tmpl.exotic_props;
+        self.roots.host_slots = tmpl.host_slots;
+        self.roots.template_cache = tmpl.template_cache;
         *self.roots.ascii_chars = tmpl.ascii_chars;
-        self.roots.web_slots = tmpl.web_slots;
-        self.roots.abort_signal_atom = tmpl.abort_signal_atom;
 
         if !(same_tmpl && self.regexps.programs.len() == tmpl.regexps.programs.len()) {
             self.regexps = tmpl.regexps.clone();
@@ -673,11 +707,13 @@ impl Vm {
                         aot_fn: None,
                         num_regs: meta.num_regs,
                         num_params: meta.num_params,
-                        num_upvalues: meta.num_upvalues,
+                        num_upvalues: meta.num_upvalues
+                            | if (meta.flags & ibex_bc::FN_FLAG_CLASS_CTOR) != 0 {
+                                0x8000
+                            } else {
+                                0
+                            },
                         num_ics: meta.num_ics,
-                        flags: meta.flags,
-                        pad0: 0,
-                        pad1: 0,
                     });
                     ics_storage.push(ics);
                     verified.push(is_ver);
@@ -754,6 +790,9 @@ impl Vm {
             }
             reloc.visit_ptr(&mut self.roots.empty_str);
             reloc.visit_ptr(&mut self.roots.iter_proto);
+            reloc.visit_ptr(&mut self.roots.exotic_props);
+            reloc.visit_ptr(&mut self.roots.host_slots);
+            reloc.visit_ptr(&mut self.roots.template_cache);
             for cell in self.roots.ascii_chars.iter_mut() {
                 reloc.visit_ptr(cell);
             }
@@ -762,9 +801,6 @@ impl Vm {
             }
             for cb in &mut self.roots.bound_callbacks {
                 cb.visit_slots(&mut reloc);
-            }
-            for ws in &mut self.roots.web_slots {
-                reloc.visit_value(ws);
             }
             for ms in &mut self.roots.mod_strings {
                 for p in ms {
@@ -796,10 +832,6 @@ impl Vm {
         self.roots.host_root_free.clear();
         self.roots.live_host_roots = 0;
         self.roots.cap_table.clear();
-        self.abort_hooks = std::sync::Arc::new(crate::host::AbortHookTable::default());
-        self.start_instant = std::time::Instant::now();
-        self.system_origin_ms = None;
-        self.last_perf_now_ms = 0.0;
         self.by_val_get.fill(ByValEntry::default());
         self.by_val_put.fill(ByValEntry::default());
         self.locked_down = tmpl.locked_down;

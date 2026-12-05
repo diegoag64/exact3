@@ -2,8 +2,6 @@
 //!   1. `verify_module_header` — O(1) eager file-structure & table bounds check at load.
 //!   2. `verify_function` — lazy per-function instruction stream check on first call.
 //!
-//! @ref LLP 0001#34-bytecode-isa-and-musttail-dispatch — two-stage verifier
-//! @ref LLP 0002#1-core-principle-verify-what-justifies-unsafe-and-security-not-the-entire-js-library — Target 2 verifier soundness
 
 use crate::format::{
     EXC_SIZE, FUNC_DEBUG_ENTRY_SIZE, FUNC_META_SIZE, HEADER_SIZE, IBC_FLAG_DEBUG_FUNC_FILE,
@@ -78,8 +76,21 @@ pub fn verify_module_header(bytes: &[u8]) -> Result<ModuleView<'_>, VerifyError>
         num_exc: rd_u32(bytes, 64),
     };
 
+    let known_flags = IBC_FLAG_HAS_DEBUG | IBC_FLAG_DEBUG_FUNC_FILE | IBC_FLAG_CAP_MANIFEST;
+    if (header.flags & !known_flags) != 0 {
+        return Err(VerifyError::new(
+            "header.flags",
+            format!("unknown header flags 0x{:04x}", header.flags),
+        ));
+    }
     if header.num_functions == 0 || header.entry_func >= header.num_functions {
         return Err(VerifyError::new("header.entry", "entry_func out of bounds"));
+    }
+    if header.num_consts > 65536 || header.num_obj_tmpls > 65536 || header.num_arr_tmpls > 65536 {
+        return Err(VerifyError::new(
+            "header.pool_limit",
+            "constant or template pool count exceeds u16 index space",
+        ));
     }
     check_range(
         bytes.len(),
@@ -194,58 +205,77 @@ pub fn verify_module_header(bytes: &[u8]) -> Result<ModuleView<'_>, VerifyError>
     }
 
     let view = ModuleView { bytes, header };
+    // Validate every string pool entry bounds & UTF-16 alignment.
     for sid in 0..header.num_strings {
-        if view.string_entry(sid).is_none() {
+        let se = view.string_entry(sid).ok_or_else(|| {
+            VerifyError::new("strings.bounds", format!("string #{sid} out of bounds"))
+        })?;
+        if se.is_two_byte && !se.raw.len().is_multiple_of(2) {
             return Err(VerifyError::new(
-                "strings.entry",
-                format!("string table entry {sid} out of bounds or invalid"),
+                "strings.utf16_align",
+                format!("UTF-16 string #{sid} has odd byte length"),
             ));
         }
     }
-    for oid in 0..header.num_obj_tmpls {
-        let oid16 = u16::try_from(oid)
-            .map_err(|_| VerifyError::new("obj_tmpls.count", "num_obj_tmpls exceeds u16::MAX"))?;
-        let Some(entries) = view.obj_template(oid16) else {
-            return Err(VerifyError::new(
-                "obj_tmpls.entry",
-                format!("object template {oid} out of bounds"),
-            ));
-        };
-        for (key_id, val) in entries {
-            if key_id >= header.num_strings {
+    // Validate every object/array literal template bounds & embedded string IDs.
+    for tid in 0..header.num_obj_tmpls {
+        let entries = view.obj_template(tid as u16).ok_or_else(|| {
+            VerifyError::new(
+                "obj_tmpls.bounds",
+                format!("obj template #{tid} malformed or OOB"),
+            )
+        })?;
+        for (key_sid, lit) in &entries {
+            if *key_sid >= header.num_strings {
                 return Err(VerifyError::new(
-                    "obj_tmpls.key",
-                    format!("object template {oid} key string {key_id} out of bounds"),
+                    "obj_tmpls.key_str",
+                    format!("obj template #{tid} key string #{key_sid} out of bounds"),
                 ));
             }
-            if let crate::format::LiteralConst::Str(sid) = val
-                && sid >= header.num_strings
+            if let crate::format::LiteralConst::Str(sid) = lit
+                && *sid >= header.num_strings
             {
                 return Err(VerifyError::new(
-                    "obj_tmpls.str",
-                    format!("object template {oid} value string {sid} out of bounds"),
+                    "obj_tmpls.val_str",
+                    format!("obj template #{tid} value string #{sid} out of bounds"),
                 ));
             }
         }
     }
-    for aid in 0..header.num_arr_tmpls {
-        let aid16 = u16::try_from(aid)
-            .map_err(|_| VerifyError::new("arr_tmpls.count", "num_arr_tmpls exceeds u16::MAX"))?;
-        let Some(elems) = view.arr_template(aid16) else {
-            return Err(VerifyError::new(
-                "arr_tmpls.entry",
-                format!("array template {aid} out of bounds"),
-            ));
-        };
-        for val in elems {
-            if let crate::format::LiteralConst::Str(sid) = val
-                && sid >= header.num_strings
+    for tid in 0..header.num_arr_tmpls {
+        let entries = view.arr_template(tid as u16).ok_or_else(|| {
+            VerifyError::new(
+                "arr_tmpls.bounds",
+                format!("arr template #{tid} malformed or OOB"),
+            )
+        })?;
+        for lit in &entries {
+            if let crate::format::LiteralConst::Str(sid) = lit
+                && *sid >= header.num_strings
             {
                 return Err(VerifyError::new(
-                    "arr_tmpls.str",
-                    format!("array template {aid} value string {sid} out of bounds"),
+                    "arr_tmpls.val_str",
+                    format!("arr template #{tid} value string #{sid} out of bounds"),
                 ));
             }
+        }
+    }
+    // Validate function table metadata caps before load-time allocation (prevents OOM bombs).
+    for fid in 0..header.num_functions {
+        let meta = view.function_meta(fid).ok_or_else(|| {
+            VerifyError::new("funcs.bounds", format!("missing meta for fn #{fid}"))
+        })?;
+        if meta.num_upvalues > 255 {
+            return Err(VerifyError::new(
+                "func.upvalues",
+                format!("fn #{fid} num_upvalues {} exceeds 255", meta.num_upvalues),
+            ));
+        }
+        if meta.num_ics > 256 {
+            return Err(VerifyError::new(
+                "func.ics",
+                format!("fn #{fid} num_ics {} exceeds 256", meta.num_ics),
+            ));
         }
     }
 
@@ -294,8 +324,7 @@ struct DecodedFunction {
     num_regs: usize,
     num_upvalues: u16,
     inst_pcs: Vec<usize>,
-    pc_to_idx: Vec<u32>,
-    is_leader: Vec<bool>,
+    pc_to_idx: HashMap<usize, usize>,
     closure_targets: Vec<u32>,
     handlers: Vec<(usize, usize, usize, u8)>, // (try_start, try_end, handler_idx, exc_reg)
 }
@@ -339,8 +368,9 @@ fn verify_function_structure(
     }
 
     // Pass 1: record valid instruction boundaries and verify operands.
-    let mut pc_to_idx = vec![u32::MAX; code.len()];
-    let mut inst_pcs = Vec::with_capacity(code.len() / 3 + 1);
+    let mut is_boundary = vec![false; code.len()];
+    let mut inst_pcs = Vec::new();
+    let mut pc_to_idx = HashMap::new();
     let mut closure_targets = Vec::new();
     let mut jumps: Vec<(usize, isize)> = Vec::new();
     let mut pc = 0usize;
@@ -359,7 +389,8 @@ fn verify_function_structure(
     };
 
     while pc < code.len() {
-        pc_to_idx[pc] = inst_pcs.len() as u32;
+        is_boundary[pc] = true;
+        pc_to_idx.insert(pc, inst_pcs.len());
         inst_pcs.push(pc);
         let op = Opcode::from_u8(code[pc]).ok_or_else(|| {
             VerifyError::new(
@@ -376,7 +407,6 @@ fn verify_function_structure(
             ));
         }
         let ins = &code[pc..pc + len];
-        // @ref LLP 0005.002#step-1--const-rust-isa-descriptor-table--unified-decodeencode-in-cratesibex-bc — spec-driven Pass 1 bounds checks
         for operand in spec.operands {
             let off = operand.byte_offset as usize;
             match operand.kind {
@@ -501,21 +531,15 @@ fn verify_function_structure(
         ));
     }
 
-    let mut is_leader = vec![false; inst_pcs.len()];
-    if !is_leader.is_empty() {
-        is_leader[0] = true;
-    }
-
     // Pass 2: verify every jump target lands on an instruction boundary.
     for (src, rel) in jumps {
         let tgt = (src as isize) + rel;
-        if tgt < 0 || (tgt as usize) >= code.len() || pc_to_idx[tgt as usize] == u32::MAX {
+        if tgt < 0 || (tgt as usize) >= code.len() || !is_boundary[tgt as usize] {
             return Err(VerifyError::new(
                 "inst.jump_target",
                 format!("fn {func_id} pc {src}: invalid jump target {tgt}"),
             ));
         }
-        is_leader[pc_to_idx[tgt as usize] as usize] = true;
     }
 
     // Pass 3: verify exception handlers.
@@ -537,9 +561,9 @@ fn verify_function_structure(
         if s >= e
             || e > code.len()
             || hp >= code.len()
-            || pc_to_idx[s] == u32::MAX
-            || (e < code.len() && pc_to_idx[e] == u32::MAX)
-            || pc_to_idx[hp] == u32::MAX
+            || !is_boundary[s]
+            || (e < code.len() && !is_boundary[e])
+            || !is_boundary[hp]
         {
             return Err(VerifyError::new(
                 "func.exc",
@@ -552,9 +576,7 @@ fn verify_function_structure(
                 "exception register out of bounds",
             ));
         }
-        let hidx = pc_to_idx[hp] as usize;
-        is_leader[hidx] = true;
-        handlers.push((s, e, hidx, h.exc_reg as u8));
+        handlers.push((s, e, pc_to_idx[&hp], h.exc_reg as u8));
     }
 
     Ok(DecodedFunction {
@@ -562,7 +584,6 @@ fn verify_function_structure(
         num_upvalues: meta.num_upvalues,
         inst_pcs,
         pc_to_idx,
-        is_leader,
         closure_targets,
         handlers,
     })
@@ -717,37 +738,6 @@ fn join_reg_type(a: RegType, b: RegType, child_demands: &HashMap<u32, UpvalDeman
     }
 }
 
-fn op_can_throw_catchable(op: Opcode) -> bool {
-    !matches!(
-        op,
-        Opcode::LoadUndef
-            | Opcode::LoadNull
-            | Opcode::LoadTrue
-            | Opcode::LoadFalse
-            | Opcode::LoadZero
-            | Opcode::LoadThis
-            | Opcode::LoadI8
-            | Opcode::LoadI32
-            | Opcode::LoadConstF64
-            | Opcode::LoadStr
-            | Opcode::LoadGlobal
-            | Opcode::Mov
-            | Opcode::Jmp
-            | Opcode::Jmp32
-            | Opcode::JTrue
-            | Opcode::JFalse
-            | Opcode::Ret
-            | Opcode::RetUndef
-            | Opcode::LoadCell
-            | Opcode::StoreCell
-            | Opcode::GetUpval
-            | Opcode::SetClosureUpval
-            | Opcode::NewCell
-            | Opcode::NewClosure
-            | Opcode::NewClosure1
-    )
-}
-
 /// Pass 4: Prove heap-operand and closure-layout invariants across all reachable paths.
 fn verify_heap_operands(
     module: &ModuleView<'_>,
@@ -759,28 +749,14 @@ fn verify_heap_operands(
         // Discover reachable closure targets that declare upvalues and compute their
         // upvalue-kind demands to a monotone fixpoint.
         let mut target_decoded: HashMap<u32, DecodedFunction> = HashMap::new();
-        let mut queue: VecDeque<u32> = decoded
-            .closure_targets
-            .iter()
-            .copied()
-            .filter(|&tid| {
-                module
-                    .function_meta(tid)
-                    .is_some_and(|m| m.num_upvalues > 0)
-            })
-            .collect();
+        let mut queue: VecDeque<u32> = decoded.closure_targets.iter().copied().collect();
         while let Some(tid) = queue.pop_front() {
             if tid == func_id || target_decoded.contains_key(&tid) {
                 continue;
             }
             let td = verify_function_structure(module, tid)?;
             for &sub in &td.closure_targets {
-                if sub != func_id
-                    && !target_decoded.contains_key(&sub)
-                    && module
-                        .function_meta(sub)
-                        .is_some_and(|m| m.num_upvalues > 0)
-                {
+                if sub != func_id && !target_decoded.contains_key(&sub) {
                     queue.push_back(sub);
                 }
             }
@@ -834,12 +810,56 @@ fn analyze_fn_types(
         .ok_or_else(|| VerifyError::new("func.code", "code range out of bounds"))?;
 
     let n_insts = decoded.inst_pcs.len();
+    // Basic-block leaders: only store `in_states` at entry, jump targets, and exception handlers.
+    // Stepping straight-line instructions in-place avoids O(n_insts * num_regs) memory spikes
+    // on large bundled `<script>` initializers while keeping dataflow verification bit-identical.
+    let mut is_leader = vec![false; n_insts];
+    if n_insts > 0 {
+        is_leader[0] = true;
+    }
+    for &(_, _, hidx, _) in &decoded.handlers {
+        is_leader[hidx] = true;
+    }
+    for (i, &pc) in decoded.inst_pcs.iter().enumerate() {
+        let op = Opcode::from_u8(code[pc]).unwrap();
+        let len = op.byte_len();
+        let ins = &code[pc..pc + len];
+        let tgt = match op {
+            Opcode::Jmp => {
+                let rel = i16::from_le_bytes([ins[1], ins[2]]) as isize;
+                Some(((pc as isize) + rel) as usize)
+            }
+            Opcode::Jmp32 => {
+                let rel = i32::from_le_bytes([ins[1], ins[2], ins[3], ins[4]]) as isize;
+                Some(((pc as isize) + rel) as usize)
+            }
+            Opcode::JTrue | Opcode::JFalse => {
+                let rel = i16::from_le_bytes([ins[2], ins[3]]) as isize;
+                Some(((pc as isize) + rel) as usize)
+            }
+            Opcode::JLess
+            | Opcode::JLessN
+            | Opcode::JLeN
+            | Opcode::JStrictEq
+            | Opcode::JStrictNeq
+            | Opcode::IncAndJLessN => {
+                let rel = i16::from_le_bytes([ins[3], ins[4]]) as isize;
+                Some(((pc as isize) + rel) as usize)
+            }
+            _ => None,
+        };
+        if let Some(tpc) = tgt {
+            is_leader[decoded.pc_to_idx[&tpc]] = true;
+        }
+        let _ = i;
+    }
+
     let mut in_states: Vec<Option<Vec<RegType>>> = vec![None; n_insts];
     in_states[0] = Some(vec![RegType::Any; decoded.num_regs]);
     let mut worklist = VecDeque::new();
     worklist.push_back(0usize);
     let mut my_demands = UpvalDemands::default();
-    let mut state: Vec<RegType> = Vec::with_capacity(decoded.num_regs);
+    let mut exc_scratch: Vec<RegType> = Vec::new();
 
     let join_into = |target_idx: usize,
                      incoming: &[RegType],
@@ -867,25 +887,20 @@ fn analyze_fn_types(
     };
 
     while let Some(mut idx) = worklist.pop_front() {
-        state.clear();
-        state.extend_from_slice(in_states[idx].as_ref().unwrap());
+        let mut state = in_states[idx].as_ref().unwrap().clone();
         loop {
             let pc = decoded.inst_pcs[idx];
             let op = Opcode::from_u8(code[pc]).unwrap();
             let len = op.byte_len();
             let ins = &code[pc..pc + len];
 
-            // Propagate exception edges from pre-instruction state for instructions that can
-            // throw a catchable JS exception. Strictly infallible opcodes (e.g. GetUpval,
-            // SetClosureUpval, Mov, Load*, Jmp*) cannot enter a catch handler mid-initialization.
-            if !decoded.handlers.is_empty() && op_can_throw_catchable(op) {
-                for &(ts, te, hidx, exc_reg) in &decoded.handlers {
-                    if pc >= ts && pc < te {
-                        let prev = state[exc_reg as usize];
-                        state[exc_reg as usize] = RegType::Any;
-                        join_into(hidx, &state, &mut in_states, &mut worklist);
-                        state[exc_reg as usize] = prev;
-                    }
+            // Propagate exception edges from pre-instruction state.
+            for &(ts, te, hidx, exc_reg) in &decoded.handlers {
+                if pc >= ts && pc < te {
+                    exc_scratch.clear();
+                    exc_scratch.extend_from_slice(&state);
+                    exc_scratch[exc_reg as usize] = RegType::Any;
+                    join_into(hidx, &exc_scratch, &mut in_states, &mut worklist);
                 }
             }
 
@@ -1109,20 +1124,20 @@ fn analyze_fn_types(
                 Opcode::Jmp => {
                     let rel = i16::from_le_bytes([ins[1], ins[2]]) as isize;
                     let tgt = ((pc as isize) + rel) as usize;
-                    jump_target = Some(decoded.pc_to_idx[tgt] as usize);
+                    jump_target = Some(decoded.pc_to_idx[&tgt]);
                     falls_through = false;
                 }
                 Opcode::Jmp32 => {
                     let rel = i32::from_le_bytes([ins[1], ins[2], ins[3], ins[4]]) as isize;
                     let tgt = ((pc as isize) + rel) as usize;
-                    jump_target = Some(decoded.pc_to_idx[tgt] as usize);
+                    jump_target = Some(decoded.pc_to_idx[&tgt]);
                     falls_through = false;
                 }
                 Opcode::JTrue | Opcode::JFalse => {
                     check_js_val(state[ins[1] as usize], &mut my_demands)?;
                     let rel = i16::from_le_bytes([ins[2], ins[3]]) as isize;
                     let tgt = ((pc as isize) + rel) as usize;
-                    jump_target = Some(decoded.pc_to_idx[tgt] as usize);
+                    jump_target = Some(decoded.pc_to_idx[&tgt]);
                 }
                 Opcode::JLess
                 | Opcode::JLessN
@@ -1133,7 +1148,7 @@ fn analyze_fn_types(
                     check_js_val(state[ins[2] as usize], &mut my_demands)?;
                     let rel = i16::from_le_bytes([ins[3], ins[4]]) as isize;
                     let tgt = ((pc as isize) + rel) as usize;
-                    jump_target = Some(decoded.pc_to_idx[tgt] as usize);
+                    jump_target = Some(decoded.pc_to_idx[&tgt]);
                 }
                 Opcode::IncAndJLessN => {
                     check_js_val(state[ins[1] as usize], &mut my_demands)?;
@@ -1141,7 +1156,7 @@ fn analyze_fn_types(
                     state[ins[1] as usize] = RegType::Any;
                     let rel = i16::from_le_bytes([ins[3], ins[4]]) as isize;
                     let tgt = ((pc as isize) + rel) as usize;
-                    jump_target = Some(decoded.pc_to_idx[tgt] as usize);
+                    jump_target = Some(decoded.pc_to_idx[&tgt]);
                 }
                 Opcode::NewCell => {
                     check_js_val(state[ins[2] as usize], &mut my_demands)?;
@@ -1283,12 +1298,11 @@ fn analyze_fn_types(
                 join_into(tidx, &state, &mut in_states, &mut worklist);
             }
             if falls_through && idx + 1 < n_insts {
-                let next_idx = idx + 1;
-                if decoded.is_leader[next_idx] {
-                    join_into(next_idx, &state, &mut in_states, &mut worklist);
+                if is_leader[idx + 1] {
+                    join_into(idx + 1, &state, &mut in_states, &mut worklist);
                     break;
                 }
-                idx = next_idx;
+                idx += 1;
             } else {
                 break;
             }

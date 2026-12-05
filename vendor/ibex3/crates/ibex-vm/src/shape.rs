@@ -2,8 +2,6 @@
 //! map stealing, dictionary fallback (>64 properties), and capability-security
 //! `immutable_prototype` / `frozen` flags.
 //!
-//! @ref LLP 0001#33-object-model-hidden-classes-and-inline-caches — shape transition tree
-//! @ref LLP 0001#5-capability-security-invariants-phase-1 — immutable_prototype & frozen shapes
 
 use core::hash::{BuildHasher, Hasher};
 use std::collections::HashMap;

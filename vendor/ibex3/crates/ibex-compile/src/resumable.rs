@@ -7,7 +7,6 @@
 //! - User locals live in closure cells allocated by the outer factory function and
 //!   loaded via `GetUpval` at driver entry, so all paths verify statically.
 //!
-//! @ref LLP 0005.003#step-1--reverse-pipeline-direct-lowering-green-at-every-step — unified AST-direct generator and async state machine
 
 use ibex_bc::{LiteralConst, Opcode};
 use oxc_ast::ast::*;
@@ -389,45 +388,11 @@ impl<'a> Lower<'_, '_, 'a> {
         match info.kind {
             ResumableKind::Generator => {
                 let iter = self.alloc()?;
-                let next_k = self.module.intern_string("next");
-                let ret_k = self.module.intern_string("return");
-                let thr_k = self.module.intern_string("throw");
-                self.pools.object()?;
-                let tmpl = self.module.add_obj_template(vec![
-                    (next_k, LiteralConst::Undefined),
-                    (ret_k, LiteralConst::Undefined),
-                    (thr_k, LiteralConst::Undefined),
-                ]);
-                self.emit_u16(Opcode::NewObjectWithBuffer, iter, tmpl);
-                self.emit(Opcode::PutOwnBySlot, &[iter, 0, driver]);
-
-                let ret_fn = self.alloc()?;
-                let [a, b] =
-                    (self.fn_base + self.analysis.gen_helpers.unwrap().gen_return).to_le_bytes();
-                self.emit(Opcode::NewClosure1, &[ret_fn, a, b, driver]);
-                self.emit(Opcode::PutOwnBySlot, &[iter, 1, ret_fn]);
-
-                let thr_fn = self.alloc()?;
-                let [a, b] =
-                    (self.fn_base + self.analysis.gen_helpers.unwrap().gen_throw).to_le_bytes();
-                self.emit(Opcode::NewClosure1, &[thr_fn, a, b, driver]);
-                self.emit(Opcode::PutOwnBySlot, &[iter, 2, thr_fn]);
-
-                // iter[Symbol.iterator] = iter_self
-                let sym = self.alloc()?;
-                self.get_global(sym, "Symbol")?;
-                let sym_iter = self.alloc()?;
-                self.get_id(sym_iter, sym, "iterator")?;
-                let iter_self = self.alloc()?;
-                let [a, b] =
-                    (self.fn_base + self.analysis.gen_helpers.unwrap().iter_self).to_le_bytes();
-                self.emit(Opcode::NewClosure, &[iter_self, a, b, 0]);
-                self.emit(Opcode::PutByVal, &[iter, sym_iter, iter_self]);
-
-                // Set generator instance prototype from `callee.prototype` (fallback %GeneratorPrototype%)
-                let tmp_gp = self.alloc()?;
-                self.call_builtin(tmp_gp, 503, &[iter])?;
-
+                self.call_builtin(
+                    iter,
+                    crate::class::BUILTIN_INTERNAL_MAKE_GENERATOR,
+                    &[driver],
+                )?;
                 self.emit(Opcode::Ret, &[iter]);
             }
             ResumableKind::Async => {
@@ -1203,6 +1168,10 @@ impl<'a> Lower<'_, '_, 'a> {
             Opcode::NewObject,
             &[obj, object.properties.len().min(255) as u8],
         );
+        let home_synth = SynthId::ObjHome(object.span.start);
+        if self.analysis.synth_owners.contains_key(&home_synth) {
+            self.store_synth(home_synth, obj)?;
+        }
         let obj_slot = self.spill(obj)?;
         self.release(mark);
         for property in &object.properties {

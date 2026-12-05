@@ -2,7 +2,6 @@
  * Dispatch handler slice: objects, shapes, arrays, PICs, properties.
  * Included inside `ibex_dispatch_enter` in `dispatch.c` (single computed-goto TU).
  *
- * @ref LLP 0005.002#step-0--pure-include-split-of-dispatchc-independent-zero-behavioral-change — object/array slice
  */
 
     OP_LABEL(OP_NEW_OBJECT, new_object) {
@@ -224,6 +223,14 @@
                         }
                     }
                 } else if (kind == CELL_TYPED_ARRAY) {
+                    uint32_t buf_off; memcpy(&buf_off, obj + 8, 4);
+                    if (buf_off != 0u) {
+                        uint32_t ab_meta; memcpy(&ab_meta, cage + buf_off, 4);
+                        uint8_t *ab_dp; memcpy(&ab_dp, cage + buf_off + 16, sizeof(ab_dp));
+                        if (__builtin_expect(ab_dp == NULL || (ab_meta & (1u << 15)) != 0u, 0)) {
+                            goto L_get_by_val_slow;
+                        }
+                    }
                     uint16_t tk = (uint16_t)(meta >> 16);
                     uint8_t *dp; memcpy(&dp, obj + 24, sizeof(dp));
                     if (__builtin_expect(tk == 0u, 1)) {
@@ -336,6 +343,14 @@
             if (__builtin_expect(idx < len, 1)) {
                 uint32_t kind = meta & 0xffu;
                 if (kind == CELL_TYPED_ARRAY && (meta & FLAG_FROZEN) == 0u && vv < FIRST_TAG_BITS) {
+                    uint32_t buf_off; memcpy(&buf_off, obj + 8, 4);
+                    if (buf_off != 0u) {
+                        uint32_t ab_meta; memcpy(&ab_meta, cage + buf_off, 4);
+                        uint8_t *ab_dp; memcpy(&ab_dp, cage + buf_off + 16, sizeof(ab_dp));
+                        if (__builtin_expect(ab_dp == NULL || (ab_meta & (1u << 15)) != 0u, 0)) {
+                            goto L_put_by_val_slow;
+                        }
+                    }
                     uint16_t tk = (uint16_t)(meta >> 16);
                     uint8_t *dp; memcpy(&dp, obj + 24, sizeof(dp));
                     double dv = u64_to_f64(vv);
@@ -357,7 +372,7 @@
                     }
                 } else if (kind == CELL_ARRAY && (meta & FLAG_FROZEN) == 0u) {
                     uint32_t props_off; memcpy(&props_off, obj + 16, 4);
-                    if (props_off != 0u) { goto L_put_by_val_slow; }
+                    if (__builtin_expect(props_off != 0u, 0)) goto L_put_by_val_slow;
                     uint32_t st_off; memcpy(&st_off, obj + 12, 4);
                     uint16_t ek = (uint16_t)(meta >> 16);
                     if (ek == 0u && vv < FIRST_TAG_BITS) {
@@ -534,7 +549,7 @@
             uint8_t *obj = cage + (uint32_t)ov;
             uint32_t meta; memcpy(&meta, obj, 4);
             uint32_t kind = meta & 0xffu;
-            if (kind == CELL_ARRAY || kind == CELL_TYPED_ARRAY) {
+            if (kind == CELL_ARRAY) {
                 uint32_t len; memcpy(&len, obj + 4, 4);
                 double d = (double)len; uint64_t u; memcpy(&u, &d, 8);
                 regs[ip[1]] = u;
@@ -558,14 +573,16 @@
         uint64_t ov = regs[obj_r];
         uint64_t vv = regs[val_r];
         uint32_t obj_off = (uint32_t)ov;
-        uint32_t meta; memcpy(&meta, cage + obj_off, 4);
-        if (__builtin_expect((ov & PTAG_MASK) == PTAG_OBJECT && (meta & 0xffu) == CELL_OBJECT && slot < (meta >> 16), 1)) {
-            uint32_t sv = pack_sv(vm, fp, &cage, vv);
-            if (__builtin_expect(vm->status != DISPATCH_OK, 0)) { vm->fp = fp; return vm->status; }
-            obj_off = (uint32_t)regs[obj_r];
-            memcpy(cage + obj_off + 16 + (size_t)slot * 4u, &sv, 4);
-            check_write_barrier(vm, cage, obj_off, sv);
-            NEXT_AT(ip + OP_LEN_PUT_OWN_BY_SLOT);
+        if (__builtin_expect((ov & PTAG_MASK) == PTAG_OBJECT, 1)) {
+            uint32_t meta; memcpy(&meta, cage + obj_off, 4);
+            if (__builtin_expect((meta & 0xffu) == CELL_OBJECT && slot < (meta >> 16), 1)) {
+                uint32_t sv = pack_sv(vm, fp, &cage, vv);
+                if (__builtin_expect(vm->status != DISPATCH_OK, 0)) { vm->fp = fp; return vm->status; }
+                obj_off = (uint32_t)regs[obj_r];
+                memcpy(cage + obj_off + 16 + (size_t)slot * 4u, &sv, 4);
+                check_write_barrier(vm, cage, obj_off, sv);
+                NEXT_AT(ip + OP_LEN_PUT_OWN_BY_SLOT);
+            }
         }
         PREP_SLOW();
         int32_t err = ibex_slow_put_own_slot(vm, ov, slot, vv);

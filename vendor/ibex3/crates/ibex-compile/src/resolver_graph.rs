@@ -1,7 +1,6 @@
 //! Export resolution, static ESM graph validation, `"sideEffects": false` whole-module
 //! pruning, and per-node `ModulePlan` construction for [`crate::resolver`].
 //!
-//! @ref LLP 0006.004#5-scaling-past-the-65k-ibc-index-ceiling--whole-module-pruning — whole-module dead-code elimination
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -77,6 +76,11 @@ fn export_name(name: &ModuleExportName<'_>) -> String {
     }
 }
 
+fn export_local_name(spec: &ExportSpecifier<'_>) -> String {
+    let ExportSpecifier { local: name, .. } = spec;
+    export_name(name)
+}
+
 fn is_value_decl(decl: &Declaration<'_>) -> bool {
     match decl {
         Declaration::VariableDeclaration(d) => !d.declare,
@@ -148,23 +152,21 @@ pub(crate) fn analyze_node_meta(node: &Node<'_>, id: usize) -> Result<ModMeta> {
                         let imported = export_name(&s.imported);
                         meta.imports_to_check.push((dep, imported.clone()));
                         local_imports.insert(
-                            s.local_field().symbol_id.get().unwrap(),
+                            s.local.symbol_id.get().unwrap(),
                             ExpEntry::Indirect(dep, imported),
                         );
                     }
                     ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => {
                         meta.imports_to_check.push((dep, "default".into()));
                         local_imports.insert(
-                            s.local_field().symbol_id.get().unwrap(),
+                            s.local.symbol_id.get().unwrap(),
                             ExpEntry::Indirect(dep, "default".into()),
                         );
                     }
                     ImportDeclarationSpecifier::ImportNamespaceSpecifier(s) => {
                         meta.namespace_imports.push(dep);
-                        local_imports.insert(
-                            s.local_field().symbol_id.get().unwrap(),
-                            ExpEntry::Namespace(dep),
-                        );
+                        local_imports
+                            .insert(s.local.symbol_id.get().unwrap(), ExpEntry::Namespace(dep));
                     }
                 }
             }
@@ -203,7 +205,7 @@ pub(crate) fn analyze_node_meta(node: &Node<'_>, id: usize) -> Result<ModMeta> {
             }
             Statement::ExportNamedDeclaration(d) => {
                 for s in &d.specifiers {
-                    let local = export_name(s.local_field());
+                    let local = export_local_name(s);
                     let exported = export_name(&s.exported);
                     if d.export_kind.is_type() || s.export_kind.is_type() {
                         meta.type_exports
@@ -261,7 +263,7 @@ pub(crate) fn analyze_node_meta(node: &Node<'_>, id: usize) -> Result<ModMeta> {
                 }
                 let dep = node.dependencies[&d.source.value.display().to_string()];
                 for s in &d.specifiers {
-                    let local = export_name(s.local_field());
+                    let local = export_local_name(s);
                     let exported = export_name(&s.exported);
                     if s.export_kind.is_type() {
                         meta.type_exports
@@ -385,7 +387,7 @@ pub(crate) fn validate_esm_graph(nodes: &[Node<'_>], meta: &[ModMeta]) -> Result
     Ok(())
 }
 
-/// Whole-module dead-code elimination (`LLP 0006.004`):
+/// Whole-module dead-code elimination:
 /// Reachable modules + modules with `side_effects: true` are preserved; unused re-exported
 /// modules marked `side_effects: false` are pruned cleanly.
 pub(crate) fn compute_live_modules(
@@ -674,7 +676,7 @@ pub(crate) fn build_node_plan(
                         continue;
                     }
                     let remote_name = export_name(&s.imported);
-                    let local_sym = s.local_field().symbol_id.get().unwrap();
+                    let local_sym = s.local.symbol_id.get().unwrap();
                     if formats[dep] == ModuleFormat::Cjs {
                         imports.insert(
                             local_sym,
@@ -711,7 +713,7 @@ pub(crate) fn build_node_plan(
                     );
                 }
                 ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => {
-                    let local_sym = s.local_field().symbol_id.get().unwrap();
+                    let local_sym = s.local.symbol_id.get().unwrap();
                     match formats[dep] {
                         ModuleFormat::Cjs => {
                             imports.insert(local_sym, ImportTarget::CjsDefault { dep_mod: dep });
@@ -742,7 +744,7 @@ pub(crate) fn build_node_plan(
                 }
                 ImportDeclarationSpecifier::ImportNamespaceSpecifier(s) => {
                     imports.insert(
-                        s.local_field().symbol_id.get().unwrap(),
+                        s.local.symbol_id.get().unwrap(),
                         ImportTarget::Namespace { dep_mod: dep },
                     );
                 }
@@ -768,7 +770,7 @@ pub(crate) fn build_node_plan(
                     if s.export_kind.is_type() {
                         continue;
                     }
-                    let local = export_name(s.local_field());
+                    let local = export_local_name(s);
                     let exported_name = export_name(&s.exported);
                     let sym = root_symbols[&local];
                     if elided_type_imports.contains(&sym)
@@ -858,7 +860,7 @@ pub(crate) fn build_node_plan(
                     if s.export_kind.is_type() {
                         continue;
                     }
-                    let remote_name = export_name(s.local_field());
+                    let remote_name = export_local_name(s);
                     if formats[dep_mod] == ModuleFormat::Cjs {
                         if remote_name == "default" {
                             exports.push(ModuleExport::CjsDefault {
@@ -935,41 +937,4 @@ pub(crate) fn build_node_plan(
         jsx_runtime_mod: node.jsx_runtime_mod,
         injected_globals: node.injected_globals.clone(),
     })
-}
-
-trait SpecLocalField {
-    type Out;
-    fn local_field(&self) -> &Self::Out;
-}
-
-impl<'a> SpecLocalField for ImportSpecifier<'a> {
-    type Out = BindingIdentifier<'a>;
-    fn local_field(&self) -> &Self::Out {
-        let Self { local, .. } = self;
-        local
-    }
-}
-
-impl<'a> SpecLocalField for ImportDefaultSpecifier<'a> {
-    type Out = BindingIdentifier<'a>;
-    fn local_field(&self) -> &Self::Out {
-        let Self { local, .. } = self;
-        local
-    }
-}
-
-impl<'a> SpecLocalField for ImportNamespaceSpecifier<'a> {
-    type Out = BindingIdentifier<'a>;
-    fn local_field(&self) -> &Self::Out {
-        let Self { local, .. } = self;
-        local
-    }
-}
-
-impl<'a> SpecLocalField for ExportSpecifier<'a> {
-    type Out = ModuleExportName<'a>;
-    fn local_field(&self) -> &Self::Out {
-        let Self { local, .. } = self;
-        local
-    }
 }

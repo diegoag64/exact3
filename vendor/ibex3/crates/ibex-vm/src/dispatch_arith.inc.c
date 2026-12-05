@@ -2,7 +2,6 @@
  * Dispatch handler slice: moves, loads, globals, arithmetic, bitwise, comparisons, jumps.
  * Included inside `ibex_dispatch_enter` in `dispatch.c` (single computed-goto TU).
  *
- * @ref LLP 0005.002#step-0--pure-include-split-of-dispatchc-independent-zero-behavioral-change — arithmetic/control slice
  */
 
     OP_LABEL(OP_MOV, mov) { regs[ip[1]] = regs[ip[2]]; NEXT_AT(ip + OP_LEN_MOV); }
@@ -70,7 +69,7 @@
         }
         PREP_SLOW();
         pic->entries[0].shape_id = 0;
-        uint64_t r = ibex_slow_get_global_by_id(vm, PTAG_OBJECT | (uint64_t)g_off, rd_u16(ip + 2), pic);
+        uint64_t r = ibex_slow_get_global_by_id(vm, rd_u16(ip + 2), pic);
         CHECK_SLOW_STATUS();
         regs[dst] = r;
         NEXT_AT(ip + OP_LEN_GET_GLOBAL_BY_ID);

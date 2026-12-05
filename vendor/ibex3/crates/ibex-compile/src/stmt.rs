@@ -11,53 +11,40 @@ use crate::{
 };
 
 impl<'a> Lower<'_, '_, 'a> {
-    pub fn emit_script_var_hoists(&mut self) -> Result<()> {
-        let root_scope = self.analysis.scoping.root_scope_id();
-        // ES2024 GlobalDeclarationInstantiation step 5: reject root lexical declarations colliding
-        // with restricted (non-configurable) global properties (`undefined`, `NaN`, `Infinity`).
-        for (name, &sym) in self.analysis.scoping.get_bindings(root_scope) {
-            let flags = self.analysis.scoping.symbol_flags(sym);
-            let is_lex = !flags.is_function_scoped_declaration() && !flags.is_function();
-            if is_lex && matches!(name.as_str(), "undefined" | "NaN" | "Infinity") {
-                self.throw_error(
-                    "SyntaxError",
-                    &format!("Identifier '{name}' has already been declared"),
-                )?;
-                return Ok(());
+    /// Hoist top-level `var` bindings onto `globalThis` (as `undefined` if absent) so strict
+    /// unresolvable-global `ReferenceError` checks still allow `var x; x;` at script root.
+    pub(crate) fn emit_root_var_hoisting(&mut self) -> Result<()> {
+        let root = self.analysis.scoping.root_scope_id();
+        let mut names: Vec<String> = Vec::new();
+        for symbol in self.analysis.scoping.symbol_ids() {
+            if self.analysis.scoping.symbol_scope_id(symbol) == root
+                && !self.analysis.owners.contains_key(&symbol)
+                && self
+                    .analysis
+                    .scoping
+                    .symbol_flags(symbol)
+                    .is_function_scoped_declaration()
+                && !self.analysis.scoping.symbol_flags(symbol).is_function()
+            {
+                names.push(self.analysis.scoping.symbol_name(symbol).to_string());
             }
         }
-        let mut names: Vec<String> = self
-            .analysis
-            .scoping
-            .get_bindings(root_scope)
-            .iter()
-            .filter_map(|(name, &sym)| {
-                let flags = self.analysis.scoping.symbol_flags(sym);
-                if !self.analysis.owners.contains_key(&sym)
-                    && flags.is_function_scoped_declaration()
-                    && !flags.is_function()
-                {
-                    Some(name.to_string())
-                } else {
-                    None
-                }
-            })
-            .collect();
-        names.sort();
         if names.is_empty() {
             return Ok(());
         }
+        names.sort();
+        names.dedup();
         let mark = self.mark();
         let g = self.alloc()?;
-        let k = self.alloc()?;
+        let key = self.alloc()?;
         let has = self.alloc()?;
         let undef = self.alloc()?;
         self.emit(Opcode::LoadGlobal, &[g]);
         self.emit(Opcode::LoadUndef, &[undef]);
         for name in names {
             let skip = self.ir.label();
-            self.string(k, &name);
-            self.emit(Opcode::In, &[has, k, g]);
+            self.string(key, &name);
+            self.emit(Opcode::In, &[has, key, g]);
             self.ir.branch(Opcode::JTrue, &[has], skip);
             self.put_global(undef, &name)?;
             self.ir.bind(skip);
@@ -632,7 +619,6 @@ impl<'a> Lower<'_, '_, 'a> {
     /// Direct AST/IR lowering of `for..of` with exact `IteratorClose` and
     /// no-close-on-`.value`-throw semantics, composable with `yield`/`await`.
     ///
-    /// @ref LLP 0005.003#step-1--reverse-pipeline-direct-lowering-green-at-every-step — direct for..of IR lowering
     fn for_of(&mut self, statement: &ForOfStatement<'a>) -> Result<()> {
         if statement.r#await {
             return self.for_await(statement);

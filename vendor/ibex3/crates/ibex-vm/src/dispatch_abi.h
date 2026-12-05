@@ -2,7 +2,6 @@
  * Shared C ABI constants, structs, slow-path prototypes, and inline NaN-box/SmallValue
  * helpers for `dispatch.c`.
  *
- * @ref LLP 0001#34-bytecode-isa-and-musttail-dispatch — Rust/C interpreter ABI
  */
 
 #ifndef IBEX_DISPATCH_ABI_H
@@ -93,9 +92,7 @@
 #define DISPATCH_VERIFY_ERR 4
 
 /* AOT ABI constants (exact lockstep with crates/ibex-vm/src/abi.rs) */
-#define IBEX_AOT_ABI_VERSION 2u
-#define FUNC_FLAG_CLASS_CTOR 1u
-#define FUNC_FLAG_NEEDS_ARGC 2u
+#define IBEX_AOT_ABI_VERSION 1u
 #define IBEX_AOT_MAX_DEPTH   256u
 
 typedef struct VmState VmState;
@@ -129,9 +126,6 @@ typedef struct {
     uint16_t num_params;
     uint16_t num_upvalues;
     uint16_t num_ics;
-    uint16_t flags;
-    uint16_t pad0;
-    uint32_t pad1;
 } FuncExecMeta;
 
 typedef struct {
@@ -226,7 +220,7 @@ _Static_assert(sizeof(PicEntry) == 16, "PicEntry size mismatch");
 _Static_assert(sizeof(Pic4) == 64, "Pic4 size mismatch");
 _Static_assert(sizeof(ByValEntry) == 16, "ByValEntry size mismatch");
 #if UINTPTR_MAX == UINT64_MAX
-_Static_assert(sizeof(FuncExecMeta) == 48, "FuncExecMeta size mismatch");
+_Static_assert(sizeof(FuncExecMeta) == 40, "FuncExecMeta size mismatch");
 _Static_assert(offsetof(FuncExecMeta, aot_fn) == 24, "FuncExecMeta aot_fn offset mismatch");
 _Static_assert(sizeof(ObjTmplEntry) == 24, "ObjTmplEntry size mismatch");
 _Static_assert(sizeof(ArrTmplEntry) == 24, "ArrTmplEntry size mismatch");
@@ -268,7 +262,7 @@ extern uint64_t ibex_slow_new_array_buf(VmState *vm, uint32_t tmpl_id) IBEX_COLD
 extern int32_t ibex_slow_array_push(VmState *vm, uint64_t arr, uint64_t val) IBEX_COLD;
 extern uint64_t ibex_slow_get_length(VmState *vm, uint64_t obj) IBEX_COLD;
 extern uint64_t ibex_slow_get_by_id(VmState *vm, uint64_t obj, uint32_t mod_str_id, Pic4 *pic) IBEX_COLD;
-extern uint64_t ibex_slow_get_global_by_id(VmState *vm, uint64_t obj, uint32_t mod_str_id, Pic4 *pic) IBEX_COLD;
+extern uint64_t ibex_slow_get_global_by_id(VmState *vm, uint32_t mod_str_id, Pic4 *pic) IBEX_COLD;
 extern uint64_t ibex_slow_get_prop_for_call(VmState *vm, uint64_t *obj_io, uint32_t mod_str_id, Pic4 *pic) IBEX_COLD;
 extern int32_t ibex_slow_put_by_id(VmState *vm, uint64_t obj, uint64_t val, uint32_t mod_str_id, Pic4 *pic) IBEX_COLD;
 extern int32_t ibex_slow_put_own_slot(VmState *vm, uint64_t obj, uint32_t slot, uint64_t val) IBEX_COLD;

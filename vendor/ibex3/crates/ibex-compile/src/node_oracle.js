@@ -16,17 +16,29 @@ function executeIbc(blob, widths) {
   }
   const functions = Array.from({length:u32(8)}, (_,i) => {
     const p=u32(48)+i*28;
-    return {start:u32(52)+u32(p),end:u32(p+4),regs:u16(p+18),handlers:Array.from({length:u16(p+16)},(_,j)=>{
+    return {start:u32(52)+u32(p),end:u32(p+4),regs:u16(p+18),flags:u16(p+26),handlers:Array.from({length:u16(p+16)},(_,j)=>{
       const e=u32(60)+(u32(p+12)+j)*16;
       return {start:u32(e),end:u32(e+4),target:u32(e+8),reg:u16(e+12)};
     })};
   });
+  const ntStack = [];
   function closure(id, upvalues=[]) {
-    const f=function(...args) {return frame(id,args,this,upvalues);};
+    const f=function(...args) {
+      const nt = new.target;
+      if (nt !== undefined) ntStack.push(nt);
+      try {
+        const res = frame(id,args,this,upvalues,nt);
+        if (nt !== undefined && (functions[id].flags & 64) && res !== undefined && (res === null || (typeof res !== 'object' && typeof res !== 'function'))) {
+          throw new TypeError('Derived constructor returned a primitive');
+        }
+        return res;
+      }
+      finally { if (nt !== undefined) ntStack.pop(); }
+    };
     f.upvalues=upvalues;
     return f;
   }
-  function frame(id,args,receiver,upvalues) {
+  function frame(id,args,receiver,upvalues,newTarget) {
     const f=functions[id],r=Array(f.regs).fill(undefined);
     for(let i=0;i<args.length && i<r.length;i++)r[i]=args[i];
     let pc=0,fuel=1000000;
@@ -100,6 +112,7 @@ function executeIbc(blob, widths) {
               case 15:r[a]=Object.create(ba[0]??null);break;
               case 170:r[a]=new RegExp(ba[0],ba[1]);break;
               case 256:r[a]=Reflect.ownKeys(ba[0]);break;
+              case 257:r[a]=Reflect.construct(ba[0],ba[1],ba[2]);break;
               case 261:r[a]=Object.setPrototypeOf(ba[0],ba[1]);break;
               case 262:r[a]=Object.defineProperty(ba[0],ba[1],ba[2]);break;
               case 400:r[a]=new WeakMap();break;
@@ -112,10 +125,16 @@ function executeIbc(blob, widths) {
               case 408:r[a]=false;break;
               case 410:r[a]=new RegExp(ba[0],ba[1]).test(ba[2]);break;
               case 411:{for(const v of ba[1])ba[0].push(v);r[a]=undefined;break;}
-              case 412:r[a]=Reflect.apply(ba[0],ba[1],ba.slice(2));break;
-              case 413:r[a]=Reflect.apply(ba[0],ba[1],ba[2]);break;
-              case 414:r[a]=args.length;break;
-              case 415:r[a]=Reflect.apply(ba[0],ba[1],args);break;
+              case 412:{let v=ba[0],d=ba[1];if(typeof v==='object'&&v!==null){const tp=v[Symbol.toPrimitive];if(tp)v=tp.call(v,'number');else{const vo=v.valueOf;if(typeof vo==='function'){const pv=vo.call(v);if(typeof pv!=='object'||pv===null)v=pv;else{const ts=v.toString;if(typeof ts==='function')v=ts.call(v);}}}}r[a]=typeof v==='bigint'?(d===0?v:v+BigInt(d)):(d===0?+v:+v+d);break;}
+              case 413:r[a]=Reflect.construct(ba[0],args,ba[1]);break;
+              case 414:r[a]=ba.length?ba[0]:[...args];break;
+              case 415:{if(ba[0]===null||ba[0]===undefined)throw new TypeError('Cannot read properties of null or undefined');let v=ba[1];if(typeof v==='object'&&v!==null){const tp=v[Symbol.toPrimitive];if(tp)v=tp.call(v,'string');else{const ts=v.toString;if(typeof ts==='function'){const pv=ts.call(v);if(typeof pv!=='object'||pv===null)v=pv;else{const vo=v.valueOf;if(typeof vo==='function')v=vo.call(v);}}}}r[a]=typeof v==='symbol'?v:String(v);break;}
+              case 416:{const c=ba[1],rw=ba[2];Object.freeze(rw);Object.defineProperty(c,'raw',{value:rw});Object.freeze(c);r[a]=c;break;}
+              case 417:{const d=ba[0];r[a]={next(v){return d(v,0)},return(v){return d(v,2)},throw(v){return d(v,1)},[Symbol.iterator](){return this}};break;}
+              case 418:{const d=ba[0],q=[];let b=false;const step=(o)=>{while(q.length){const req=q[0];const [m,v]=o?o:[req.m,req.v];o=null;try{const res=d(v,m);if(res.done===2){Promise.resolve(res.value).then(x=>step([0,x]),e=>step([1,e]));return;}q.shift();req.r(res);}catch(e){q.shift();req.j(e);}}b=false;};const enq=(m,v)=>new Promise((r,j)=>{q.push({m,v,r,j});if(!b){b=true;step(null);}});r[a]={next(v){return enq(0,v)},return(v){return enq(2,v)},throw(v){return enq(1,v)},[Symbol.asyncIterator](){return this}};break;}
+              case 419:{const [f,k,p]=ba;const ks=typeof k==='symbol'?(k.description===undefined?'':'['+k.description+']'):String(k);if(typeof f==='function')Object.defineProperty(f,'name',{value:p?p+' '+ks:ks,configurable:true});r[a]=f;break;}
+              case 462:r[a]=ba[0]&&newTarget===undefined?ntStack[ntStack.length-1]:newTarget;break;
+              case 512:{if(ba.length===1){if(typeof ba[0]!=='function')throw new TypeError('not ctor');r[a]=ba[0].prototype;}else if(ba.length===2){Object.defineProperty(ba[0],'prototype',{value:ba[1],writable:false,enumerable:false,configurable:false});Object.defineProperty(ba[1],'constructor',{value:ba[0],writable:true,enumerable:false,configurable:true});r[a]=undefined;}else{const fl=ba.length>=4?ba[3]:5;Object.defineProperty(ba[0],ba[1],{value:ba[2],writable:Boolean(fl&1),enumerable:Boolean(fl&2),configurable:Boolean(fl&4)});r[a]=undefined;}break;}
               default:throw Error('unsupported builtin '+bid);
             }
             break;

@@ -6,9 +6,7 @@
 //! overwrites or aliases existing closures' function or constant tables.
 
 use crate::abi::{ArrTmplEntry, FuncExecMeta, ObjTmplEntry, Pic4};
-use crate::object::{
-    alloc_object_with_proto, alloc_typed_array, put_own_prop_unchecked, typed_array_set,
-};
+use crate::object::{alloc_object_with_proto, alloc_typed_array, typed_array_set};
 use crate::vm::{Vm, VmError};
 use ibex_bc::{
     ExceptionHandler, FunctionMeta, LiteralConst, format_profile_bits, verify_function,
@@ -18,7 +16,7 @@ use ibex_heap::{CellHeader, CellKind, OutOfMemory, TypedArrayKind};
 use ibex_value::{HeapPtr32, SmallValue, Value};
 use std::sync::Arc;
 
-/// Bitmask of native runtime profiles enabled on a `Vm` instance (`LLP 0006.004`).
+/// Bitmask of native runtime profiles enabled on a `Vm` instance.
 ///
 /// Checked eagerly at `.ibc` load time against `CapManifest::required_profiles`.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
@@ -68,7 +66,7 @@ impl Default for RuntimeProfile {
 }
 
 /// Host-supplied capability policy & binding resolver for virtual `exact:*` imports and
-/// per-package lexical capability injections (`LLP 0006.005`).
+/// per-package lexical capability injections.
 pub trait CapabilityResolver {
     /// Load-time fail-closed check run BEFORE any bytecode executes.
     fn allows(&self, package_id: &str, cap_spec: &str) -> bool;
@@ -171,7 +169,6 @@ impl Vm {
 
     /// Configure the native runtime profile enforced when loading `.ibc` modules.
     ///
-    /// @ref LLP 0006.004#6-ota-safe-only-pay-for-what-you-use-versioned-native-profiles--ibc-requires — native runtime profile check
     pub fn set_runtime_profile(&mut self, profile: RuntimeProfile) {
         self.runtime_profile = profile;
     }
@@ -184,7 +181,6 @@ impl Vm {
     /// Install a per-package capability resolver checked at `.ibc` load time and invoked by
     /// `BuiltinId::HostCapResolve` (`405`).
     ///
-    /// @ref LLP 0006.005#3-unforgeable-attenuated-revocable-hostcap--generational-captable — per-package capability resolver
     pub fn set_cap_resolver(&mut self, resolver: Box<dyn CapabilityResolver>) {
         self.capability_resolver = Some(resolver);
     }
@@ -263,11 +259,13 @@ impl Vm {
                 aot_fn: None,
                 num_regs: meta.num_regs,
                 num_params: meta.num_params,
-                num_upvalues: meta.num_upvalues,
+                num_upvalues: meta.num_upvalues
+                    | if (meta.flags & ibex_bc::FN_FLAG_CLASS_CTOR) != 0 {
+                        0x8000
+                    } else {
+                        0
+                    },
                 num_ics: meta.num_ics,
-                flags: meta.flags,
-                pad0: 0,
-                pad1: 0,
             });
             func_metas.push(meta);
             ics_storage.push(ics);
@@ -374,18 +372,24 @@ impl Vm {
 
     /// Lazily materialize a module string ID in the active module into a heap string `HeapPtr32`.
     pub fn get_mod_string(&mut self, mod_str_id: u32) -> Result<HeapPtr32, OutOfMemory> {
-        self.get_mod_string_in(self.active_module as usize, mod_str_id)
+        self.get_mod_string_for(self.active_module as usize, mod_str_id)
     }
 
-    /// Lazily materialize a module string ID in `mod_id` into a heap string `HeapPtr32`.
-    pub fn get_mod_string_in(
+    /// Lazily materialize a module string ID in `mid` into a heap string `HeapPtr32`.
+    pub fn get_mod_string_for(
         &mut self,
         mid: usize,
         mod_str_id: u32,
     ) -> Result<HeapPtr32, OutOfMemory> {
         let idx = mod_str_id as usize;
-        if !self.roots.mod_strings[mid][idx].is_null() {
-            return Ok(self.roots.mod_strings[mid][idx]);
+        let Some(ms) = self.roots.mod_strings.get(mid) else {
+            return Ok(self.roots.empty_str);
+        };
+        if idx >= ms.len() {
+            return Ok(self.roots.empty_str);
+        }
+        if !ms[idx].is_null() {
+            return Ok(ms[idx]);
         }
         let (raw_copy, is_two_byte) = {
             let m = &self.modules[mid];
@@ -543,69 +547,16 @@ impl Vm {
 // Internal OCap `#private`, `HostCapResolve`, and Binary Asset Builtins (400..=406)
 // =============================================================================
 
-fn read_brand_atom(vm: &Vm, brand: Value) -> Option<(HeapPtr32, u32)> {
-    let p = brand.as_ptr().filter(|_| brand.is_object())?;
+fn check_brand_weakmap(vm: &Vm, val: Value) -> Option<HeapPtr32> {
+    let p = val.as_ptr().filter(|_| val.is_object())?;
     let hdr = unsafe { *(vm.heap.ptr_to_raw(p) as *const CellHeader) };
-    if hdr.kind() != Some(CellKind::Object) {
-        return None;
-    }
-    let atom = crate::object::read_own_slot(vm, p, 0).as_f64()? as u32;
-    if !vm.roots.atoms.is_private_atom(atom) {
-        return None;
-    }
-    // Verify slot 0's shape property key IS `atom` itself — impossible for JS or crafted bytecode
-    // to forge because private atoms are never returned by public atom interning.
-    let desc = vm.shapes.lookup(hdr.extra, atom)?;
-    (desc.slot == 0).then_some((p, atom))
+    (hdr.kind() == Some(CellKind::WeakMap)).then_some(p)
 }
 
-fn brand_target_use_inline_slot(vm: &Vm, target: Value) -> Option<HeapPtr32> {
-    let ptr = target.as_ptr().filter(|_| target.is_object())?;
-    let hdr = unsafe { *(vm.heap.ptr_to_raw(ptr) as *const CellHeader) };
-    if hdr.kind() == Some(CellKind::Object)
-        && !hdr.is_frozen_cell()
-        && !vm.shapes.is_frozen(hdr.extra)
-        && !vm.shapes.is_non_extensible(hdr.extra)
-    {
-        Some(ptr)
-    } else {
-        None
-    }
-}
-
-fn read_brand_record(vm: &Vm, brand_ptr: HeapPtr32, atom: u32, target: Value) -> Option<Value> {
-    if let Some(ptr) = target.as_ptr().filter(|_| target.is_object()) {
-        let hdr = unsafe { *(vm.heap.ptr_to_raw(ptr) as *const CellHeader) };
-        if hdr.kind() == Some(CellKind::Object)
-            && let Some(desc) = vm.shapes.lookup(hdr.extra, atom)
-        {
-            return Some(crate::object::read_own_slot(vm, ptr, desc.slot));
-        }
-    }
-    let wm = crate::object::read_own_slot(vm, brand_ptr, 1);
-    let wm_ptr = wm.as_ptr().filter(|_| wm.is_object())?;
-    crate::collections::map_get(vm, wm_ptr, target)
-}
-
-/// Builtin 400 (`PrivateBrandNew`): allocate an O(1) unforgeable private-atom brand object
-/// (slot 0 = private atom ID, slot 1 = lazy `WeakMap` fallback for non-`ObjectCell`/frozen targets).
+/// Builtin 400 (`PrivateBrandNew`): allocate an internal `WeakMap` brand unreachable from `globalThis`.
 ///
-/// @ref LLP 0006.005#phase-0-prerequisites-two-live-lockdown-gaps-in-ibex3-fix-first — internal #private brand allocation
-/// @ref LLP 0010#layer-0-vm--compiler-prerequisites-ibex-heap-ibex-bc-ibex-vm-ibex-compile-ibex-aot — O(1) unforgeable private brand slots
 pub(crate) fn builtin_private_brand_new(vm: &mut Vm) -> Result<Value, Value> {
-    let atom = vm.roots.atoms.alloc_private_atom();
-    let a1 = vm.roots.atoms.alloc_private_atom();
-    let obj = alloc_object_with_proto(vm, HeapPtr32::NULL, 2)
-        .map_err(|_| vm.make_range_error("out of memory"))?;
-    let mut scope = vm.root_scope();
-    let h_obj = scope.root(Value::from_object(obj));
-    let p = scope.get_ptr(h_obj);
-    put_own_prop_unchecked(scope.vm(), p, atom, Value::from_f64(atom as f64))
-        .map_err(|_| scope.vm().make_range_error("out of memory"))?;
-    let p = scope.get_ptr(h_obj);
-    put_own_prop_unchecked(scope.vm(), p, a1, Value::NULL)
-        .map_err(|_| scope.vm().make_range_error("out of memory"))?;
-    Ok(scope.get(h_obj))
+    crate::collections::builtin_weakmap_ctor(vm, &[])
 }
 
 /// Builtin 401 (`PrivateBrandInit(brand, target)`): attach a null-prototype private record to
@@ -613,13 +564,13 @@ pub(crate) fn builtin_private_brand_new(vm: &mut Vm) -> Result<Value, Value> {
 pub(crate) fn builtin_private_brand_init(vm: &mut Vm, args: &[Value]) -> Result<Value, Value> {
     let brand = args.first().copied().unwrap_or(Value::UNDEFINED);
     let target = args.get(1).copied().unwrap_or(Value::UNDEFINED);
-    let Some((brand_ptr, atom)) = read_brand_atom(vm, brand) else {
+    let Some(brand_ptr) = check_brand_weakmap(vm, brand) else {
         return Err(vm.make_type_error("Invalid private brand storage"));
     };
     if !target.is_object() {
         return Err(vm.make_type_error("Cannot initialize private fields on a non-object"));
     }
-    if read_brand_record(vm, brand_ptr, atom, target).is_some() {
+    if crate::collections::map_get(vm, brand_ptr, target).is_some() {
         return Err(vm.make_type_error("Cannot initialize private fields twice on the same object"));
     }
     let mut scope = vm.root_scope();
@@ -628,29 +579,11 @@ pub(crate) fn builtin_private_brand_init(vm: &mut Vm, args: &[Value]) -> Result<
     let rec = alloc_object_with_proto(scope.vm(), HeapPtr32::NULL, 4)
         .map_err(|_| scope.vm().make_range_error("out of memory"))?;
     let h_rec = scope.root(Value::from_object(rec));
+    let b_live = scope.get_ptr(h_brand);
     let t_live = scope.get(h_target);
     let r_live = scope.get(h_rec);
-    if let Some(t_ptr) = brand_target_use_inline_slot(scope.vm(), t_live) {
-        put_own_prop_unchecked(scope.vm(), t_ptr, atom, r_live)
-            .map_err(|_| scope.vm().make_range_error("out of memory"))?;
-    } else {
-        let b_ptr = scope.get_ptr(h_brand);
-        let mut wm = crate::object::read_own_slot(scope.vm(), b_ptr, 1);
-        if !wm.is_object() {
-            wm = crate::collections::builtin_weakmap_ctor(scope.vm(), &[])?;
-            let h_wm = scope.root(wm);
-            let b_ptr2 = scope.get_ptr(h_brand);
-            let wm_live = scope.get(h_wm);
-            crate::object::write_own_slot(scope.vm(), b_ptr2, 1, wm_live)
-                .map_err(|_| scope.vm().make_range_error("out of memory"))?;
-            wm = scope.get(h_wm);
-        }
-        let wm_ptr = wm.as_ptr().unwrap();
-        let t_live = scope.get(h_target);
-        let r_live = scope.get(h_rec);
-        crate::collections::map_set(scope.vm(), wm_ptr, t_live, r_live, true)
-            .map_err(|_| scope.vm().make_range_error("out of memory"))?;
-    }
+    crate::collections::map_set(scope.vm(), b_live, t_live, r_live, true)
+        .map_err(|_| scope.vm().make_range_error("out of memory"))?;
     Ok(scope.get(h_rec))
 }
 
@@ -659,7 +592,7 @@ pub(crate) fn builtin_private_brand_init(vm: &mut Vm, args: &[Value]) -> Result<
 pub(crate) fn builtin_private_brand_get(vm: &mut Vm, args: &[Value]) -> Result<Value, Value> {
     let brand = args.first().copied().unwrap_or(Value::UNDEFINED);
     let target = args.get(1).copied().unwrap_or(Value::UNDEFINED);
-    let Some((brand_ptr, atom)) = read_brand_atom(vm, brand) else {
+    let Some(brand_ptr) = check_brand_weakmap(vm, brand) else {
         return Err(vm.make_type_error("Invalid private brand storage"));
     };
     if !target.is_object() {
@@ -667,7 +600,7 @@ pub(crate) fn builtin_private_brand_get(vm: &mut Vm, args: &[Value]) -> Result<V
             "Cannot read private member from an object whose class did not declare it",
         ));
     }
-    read_brand_record(vm, brand_ptr, atom, target).ok_or_else(|| {
+    crate::collections::map_get(vm, brand_ptr, target).ok_or_else(|| {
         vm.make_type_error(
             "Cannot read private member from an object whose class did not declare it",
         )
@@ -679,82 +612,15 @@ pub(crate) fn builtin_private_brand_get(vm: &mut Vm, args: &[Value]) -> Result<V
 pub(crate) fn builtin_private_brand_has(vm: &mut Vm, args: &[Value]) -> Result<Value, Value> {
     let brand = args.first().copied().unwrap_or(Value::UNDEFINED);
     let target = args.get(1).copied().unwrap_or(Value::UNDEFINED);
-    let Some((brand_ptr, atom)) = read_brand_atom(vm, brand) else {
+    let Some(brand_ptr) = check_brand_weakmap(vm, brand) else {
         return Err(vm.make_type_error("Invalid private brand storage"));
     };
     if !target.is_object() {
         return Err(vm.make_type_error("Right-hand side of 'in' is not an object"));
     }
     Ok(Value::from_bool(
-        read_brand_record(vm, brand_ptr, atom, target).is_some(),
+        crate::collections::map_get(vm, brand_ptr, target).is_some(),
     ))
-}
-
-/// Builtin 412 (`CallSuper(base, this_val, ...args)`): invoke base class constructor preserving `this_val`.
-///
-/// @ref LLP 0010#layer-0-vm--compiler-prerequisites-ibex-heap-ibex-bc-ibex-vm-ibex-compile-ibex-aot — this-preserving super()
-pub(crate) fn builtin_call_super(vm: &mut Vm, args: &[Value]) -> Result<Value, Value> {
-    let base = args.first().copied().unwrap_or(Value::UNDEFINED);
-    let this_val = args.get(1).copied().unwrap_or(Value::UNDEFINED);
-    let call_args = if args.len() > 2 { &args[2..] } else { &[] };
-    vm.construct_closure(base, this_val, call_args)
-}
-
-/// Builtin 413 (`CallSuperSpread(base, this_val, args_arr)`): invoke base class constructor with array args.
-pub(crate) fn builtin_call_super_spread(vm: &mut Vm, args: &[Value]) -> Result<Value, Value> {
-    let base = args.first().copied().unwrap_or(Value::UNDEFINED);
-    let this_val = args.get(1).copied().unwrap_or(Value::UNDEFINED);
-    let arr = args.get(2).copied().unwrap_or(Value::UNDEFINED);
-    let mut scope = vm.root_scope();
-    let h_base = scope.root(base);
-    let h_this = scope.root(this_val);
-    let h_arr = scope.root(arr);
-    let mut elems = Vec::new();
-    if let Some(arr_ptr) = scope.get(h_arr).as_ptr() {
-        let len = crate::array::array_len(scope.vm_ref(), arr_ptr);
-        elems.reserve(len.min(256));
-        for i in 0..len {
-            let a = scope.get_ptr(h_arr);
-            elems.push(crate::array::array_get(scope.vm_ref(), a, i));
-        }
-    }
-    let b = scope.get(h_base);
-    let t = scope.get(h_this);
-    scope.vm().construct_closure(b, t, &elems)
-}
-
-/// Builtin 414 (`CallArgc()`): return the true argument count passed to the current JS call frame.
-pub(crate) fn builtin_call_argc(vm: &Vm) -> Result<Value, Value> {
-    let argc = if !vm.state.fp.is_null() && vm.state.fp >= vm.state.frames_base {
-        unsafe { (*vm.state.fp).argc }
-    } else {
-        0
-    };
-    Ok(Value::from_f64(argc as f64))
-}
-
-/// Builtin 415 (`CallSuperForward(base, this_val)`): forward exact `argc` registers from an
-/// implicit derived class constructor to `base`, preserving `this_val` and exact argument count.
-pub(crate) fn builtin_call_super_forward(vm: &mut Vm, args: &[Value]) -> Result<Value, Value> {
-    let base = args.first().copied().unwrap_or(Value::UNDEFINED);
-    let this_val = args.get(1).copied().unwrap_or(Value::UNDEFINED);
-    let mut fwd = Vec::new();
-    if !vm.state.fp.is_null() && vm.state.fp >= vm.state.frames_base {
-        unsafe {
-            let f = &*vm.state.fp;
-            let num_params = if !vm.state.funcs.is_null() && f.fn_id < vm.state.num_funcs {
-                (*vm.state.funcs.add(f.fn_id as usize)).num_params as usize
-            } else {
-                f.num_regs as usize
-            };
-            let count = (f.argc as usize).min(num_params).min(f.num_regs as usize);
-            if !f.regs.is_null() && count > 0 {
-                let slice = core::slice::from_raw_parts(f.regs as *const Value, count);
-                fwd.extend_from_slice(slice);
-            }
-        }
-    }
-    vm.construct_closure(base, this_val, &fwd)
 }
 
 /// Builtin 404 (`InternalThrowTypeError(msg)`): throw a genuine `TypeError` without `globalThis.TypeError`.
@@ -773,7 +639,6 @@ pub(crate) fn builtin_internal_throw_type_error(
 /// Builtin 405 (`HostCapResolve(pkg_id, cap_spec)`): resolve a per-package virtual capability
 /// binding through the VM's installed [`CapabilityResolver`].
 ///
-/// @ref LLP 0006.005#2-compile-time-lexical-capability-binding--package-import-policy — per-package HostCapResolve
 pub(crate) fn builtin_host_cap_resolve(vm: &mut Vm, args: &[Value]) -> Result<Value, Value> {
     let pkg_id = vm.format_value(args.first().copied().unwrap_or(Value::UNDEFINED));
     let cap_spec = vm.format_value(args.get(1).copied().unwrap_or(Value::UNDEFINED));

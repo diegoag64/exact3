@@ -1,9 +1,6 @@
-use super::*;
-
 impl Heap {
     /// Raw template region bytes `[0..template_ptr]` for `IBS0` snapshot serialization.
     ///
-    /// @ref LLP 0003#5-relocatable-offset32-snapshots-cratesibex-vmsrcsnapshotrs — template region export
     pub fn template_snapshot(&self) -> &[u8] {
         unsafe { core::slice::from_raw_parts(self.cage.base_ptr(), self.template_ptr as usize) }
     }
@@ -19,7 +16,6 @@ impl Heap {
 
     /// Active old semi-space snapshot `(old_start, old_in_b, bytes)` (call after `collect_major`).
     ///
-    /// @ref LLP 0003#5-relocatable-offset32-snapshots-cratesibex-vmsrcsnapshotrs — compacted old-gen export
     pub fn old_space_snapshot(&self) -> (u32, bool, &[u8]) {
         let start = self.active_old_start();
         let len = (self.old_ptr - start) as usize;
@@ -54,7 +50,9 @@ impl Heap {
                 if hdr.kind() == Some(CellKind::TypedArray) {
                     let ta = unsafe { &mut *(p as *mut TypedArrayCell) };
                     if ta.buffer == ab_ptr {
-                        ta.header = CellHeader::new(CellKind::TypedArray, 0, hdr.aux(), 0);
+                        let keep =
+                            hdr.meta & (crate::cell::FLAG_EXOTIC_PROPS | crate::cell::FLAG_FROZEN);
+                        ta.header = CellHeader::new(CellKind::TypedArray, keep, hdr.aux(), 0);
                         ta.byte_offset = 0;
                         ta.byte_len = 0;
                         ta.data_ptr = core::ptr::null_mut();
@@ -85,7 +83,6 @@ impl Heap {
 
     /// Restore compacted `IBS0` regions into this heap and rebind all raw `data_ptr` fields.
     ///
-    /// @ref LLP 0003#5-relocatable-offset32-snapshots-cratesibex-vmsrcsnapshotrs — snapshot restore & pointer rebinding
     pub fn restore_snapshot_regions(
         &mut self,
         template: &[u8],
@@ -103,7 +100,6 @@ impl Heap {
 
     /// In-place zero-`mmap` reset from a `RealmTemplate`, relocating old-gen offsets if geometry differs.
     ///
-    /// @ref LLP 0006.001#3-native-lockdown--fast-pooled-realmtemplate-reset-replacing-preludejs-shims--per-call-mmap — zero-mmap reset
     pub fn restore_template_regions(
         &mut self,
         template: &[u8],
@@ -161,16 +157,6 @@ impl Heap {
         self.host_arena = None;
         self.aux_bytes = 0;
         self.externals = externals;
-        self.external_free.clear();
-        let mut live_ext = 0usize;
-        for (i, e) in self.externals.iter().enumerate() {
-            if e.live {
-                live_ext += 1;
-            } else {
-                self.external_free.push(i as u32);
-            }
-        }
-        self.external_gc_threshold = (live_ext * 2).max(4096);
         self.external_bytes = ext_bytes;
         if let Some(src_start) = relocate_from {
             let src_end = src_start + old_bytes.len() as u32;
@@ -317,9 +303,9 @@ impl SlotVisitor for RelocateVisitor {
     }
 }
 
-pub(super) struct MinorEvac<'a> {
-    pub(super) heap: &'a mut Heap,
-    pub(super) oom: &'a mut bool,
+struct MinorEvac<'a> {
+    heap: &'a mut Heap,
+    oom: &'a mut bool,
 }
 impl SlotVisitor for MinorEvac<'_> {
     fn visit_ptr(&mut self, slot: &mut HeapPtr32) {
@@ -333,9 +319,9 @@ impl SlotVisitor for MinorEvac<'_> {
     }
 }
 
-pub(super) struct MajorEvac<'a> {
-    pub(super) heap: &'a mut Heap,
-    pub(super) oom: &'a mut bool,
+struct MajorEvac<'a> {
+    heap: &'a mut Heap,
+    oom: &'a mut bool,
 }
 impl SlotVisitor for MajorEvac<'_> {
     fn visit_ptr(&mut self, slot: &mut HeapPtr32) {

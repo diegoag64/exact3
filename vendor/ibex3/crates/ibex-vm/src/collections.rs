@@ -1,6 +1,5 @@
 //! ES2024 `Map`, `Set`, `WeakMap`, `WeakSet`, `Symbol`, `Proxy`, `Reflect`, and Iterators.
 //!
-//! @ref LLP 0003#1-gc-cell-extensions-ibex-heap--ibex-vm — Collections, Symbol, Proxy & Reflect
 
 use crate::bigint::bigint_eq;
 use crate::builtins::BuiltinId;
@@ -28,6 +27,10 @@ pub const SYM_MATCH: SymbolId = SymbolId(8);
 pub const SYM_REPLACE: SymbolId = SymbolId(9);
 pub const SYM_SEARCH: SymbolId = SymbolId(10);
 pub const SYM_SPLIT: SymbolId = SymbolId(11);
+pub const SYM_MATCH_ALL: SymbolId = SymbolId(12);
+pub const SYM_UNSCOPABLES: SymbolId = SymbolId(13);
+pub const SYM_DISPOSE: SymbolId = SymbolId(14);
+pub const SYM_ASYNC_DISPOSE: SymbolId = SymbolId(15);
 
 /// Internal atom key prefix for Symbol-keyed properties (filtered out of string property listings).
 pub const SYMBOL_KEY_PREFIX: &str = "\0@sym:";
@@ -37,6 +40,27 @@ pub const PRIVATE_KEY_PREFIX: &str = "\0#priv_";
 #[inline]
 pub fn is_hidden_prop_key(name: &str) -> bool {
     name.starts_with('\0')
+}
+
+/// Returns `true` for internal VM-private slots (`\0#...`), `false` for user string & Symbol keys.
+#[inline]
+pub fn is_internal_hidden_key(name: &str) -> bool {
+    name.starts_with('\0') && parse_symbol_prop_key(name).is_none()
+}
+
+/// ES2024 `ToPropertyKey(argument)` returning the interned property atom (handling Symbols & ToPrimitive).
+pub fn to_property_key_atom(vm: &mut Vm, key: Value) -> Result<u32, Value> {
+    let prim = if key.is_object() {
+        crate::coerce::to_primitive(vm, key, crate::coerce::PrimHint::String)?
+    } else {
+        key
+    };
+    if let Some(sym) = prim.as_symbol() {
+        let k = symbol_to_prop_key(sym);
+        return Ok(vm.roots.atoms.intern(&k));
+    }
+    let s = crate::coerce::to_string_val(vm, prim)?;
+    Ok(vm.roots.atoms.intern(&s))
 }
 
 #[inline]
@@ -78,6 +102,10 @@ impl Default for SymbolTable {
             "Symbol.replace",
             "Symbol.search",
             "Symbol.split",
+            "Symbol.matchAll",
+            "Symbol.unscopables",
+            "Symbol.dispose",
+            "Symbol.asyncDispose",
         ] {
             st.descriptions.push(Some(desc.to_string()));
         }
@@ -177,7 +205,6 @@ pub fn can_be_held_weakly(vm: &Vm, v: Value) -> bool {
 // Map, Set, WeakMap, WeakSet
 // =============================================================================
 
-/// @ref LLP 0005.001#tier-1--rootscope-scope-branded-handlescope-and-from-space-poisoning — RootScope in collection allocations
 pub fn alloc_collection(
     vm: &mut Vm,
     kind: CellKind,
@@ -240,6 +267,20 @@ fn ensure_entries_cap(
     if need <= cap {
         return Ok(entries);
     }
+    if is_weak && !entries.is_null() {
+        // Compact before growing; grow only when live entries still fill half the table, so
+        // each compaction is paid for by at least `cap / 2` insertions.
+        let col_live = scope.get_ptr(h_col);
+        let live = compact_weak_entries(scope.vm(), col_live, entries);
+        if live + (need - len) <= cap && live <= cap / 2 {
+            return Ok(entries);
+        }
+    }
+    let len = if entries.is_null() {
+        0
+    } else {
+        unsafe { (*(scope.vm_ref().heap.ptr_to_raw(entries) as *const SmallValueArrayCell)).len }
+    };
     let new_cap = (cap * 2).max(8).max(need);
     let new_entries = scope.vm().alloc_gc(sv_array_size(new_cap))?;
     let col_live = scope.get_ptr(h_col);
@@ -264,6 +305,40 @@ fn ensure_entries_cap(
     }
     vm.heap.write_barrier_ptr(col_live, new_entries);
     Ok(new_entries)
+}
+
+/// Move the live entries of the weak collection `col` to the front of its `entries` and drop
+/// the ones a collection cleared (or `delete` emptied); returns the new length in slots. A weak
+/// collection has no hash table and no iterator, so nothing holds an index into its entries.
+fn compact_weak_entries(vm: &mut Vm, col: HeapPtr32, entries: HeapPtr32) -> u32 {
+    unsafe {
+        let stride = match (*(vm.heap.ptr_to_raw(col) as *const CellHeader)).kind() {
+            Some(CellKind::WeakMap) => 2,
+            _ => 1,
+        };
+        let raw = vm.heap.ptr_to_raw(entries);
+        let ea = raw as *mut SmallValueArrayCell;
+        let len = (*ea).len as usize;
+        let slots = core::slice::from_raw_parts_mut(
+            raw.add(core::mem::size_of::<SmallValueArrayCell>()) as *mut SmallValue,
+            len,
+        );
+        let mut kept = 0;
+        let mut i = 0;
+        while i + stride <= len {
+            if slots[i] != SmallValue::EMPTY {
+                slots.copy_within(i..i + stride, kept);
+                kept += stride;
+            }
+            i += stride;
+        }
+        slots[kept..].fill(SmallValue::EMPTY);
+        (*ea).len = kept as u32;
+        (*(vm.heap.ptr_to_raw(col) as *mut CollectionCell))
+            .header
+            .extra = (kept / stride) as u32;
+        kept as u32
+    }
 }
 
 fn check_collection_kind(vm: &Vm, val: Value, expected: CellKind) -> Option<HeapPtr32> {
@@ -327,20 +402,12 @@ pub fn map_set(
     let h_key = scope.root(key);
     let h_val = scope.root(val);
 
-    // Pack `val` BEFORE probing so GC / WeakMap compaction cannot shift `found_idx` afterward.
-    let v_pre = scope.get(h_val);
-    let pre_val_sv = scope.vm().pack_small_value(v_pre)?;
-    let _pre_val_box = pre_val_sv
-        .is_boxed_double()
-        .then(|| scope.root(Value::from_cell(pre_val_sv.as_ptr().unwrap())));
-
     let col_live = scope.get_ptr(h_col);
-    let key_live = scope.get(h_key);
     let entries =
         unsafe { (*(scope.vm_ref().heap.ptr_to_raw(col_live) as *const CollectionCell)).entries };
     if !entries.is_null() {
         let found_idx: Option<usize> =
-            match crate::collection_hash::hash_probe(scope.vm_ref(), col_live, key_live) {
+            match crate::collection_hash::hash_probe(scope.vm_ref(), col_live, key) {
                 Some(Ok(idx)) => Some(idx),
                 Some(Err(_)) => None,
                 None => {
@@ -364,7 +431,7 @@ pub fn map_set(
                             && same_value_zero(
                                 scope.vm_ref(),
                                 scope.vm_ref().unpack_small_value(sv_k),
-                                key_live,
+                                key,
                             )
                         {
                             hit = Some(i);
@@ -376,11 +443,8 @@ pub fn map_set(
                 }
             };
         if let Some(hit) = found_idx {
-            let val_sv = if let Some(hb) = _pre_val_box {
-                SmallValue::from_boxed_double(scope.get_ptr(hb))
-            } else {
-                pre_val_sv
-            };
+            let v = scope.get(h_val);
+            let val_sv = scope.vm().pack_small_value(v)?;
             let col_now = scope.get_ptr(h_col);
             let vm = scope.vm();
             let ent_now =
@@ -1056,6 +1120,11 @@ pub fn collect_iterable_with_method(
     let out_base = vm.roots.handles.len();
     let mut count = 0usize;
     for _ in 0..1_000_000 {
+        if vm.charge_runtime_fuel(1).is_err() {
+            vm.pop_roots(saved);
+            vm.mark_budget_exceeded();
+            return Err(vm.make_range_error("execution budget exceeded"));
+        }
         let cur_iter = vm.root_at(iter_root);
         let next_fn = match get_prop_result(vm, cur_iter, a_next, None) {
             Ok(f) => f,
@@ -1108,6 +1177,40 @@ pub fn collect_iterable_with_method(
 // Map / Set / WeakMap / WeakSet / Symbol Builtins
 // =============================================================================
 
-#[path = "collections_ops.rs"]
-mod collections_ops;
-pub use collections_ops::*;
+pub fn builtin_map_ctor(vm: &mut Vm, args: &[Value]) -> Result<Value, Value> {
+    let init_arg = args.first().copied().unwrap_or(Value::UNDEFINED);
+    let saved = vm.push_root(init_arg);
+    let mp = vm.roots.intrinsics.map_proto;
+    let m = alloc_collection(vm, CellKind::Map, mp).map_err(|_| {
+        vm.pop_roots(saved);
+        vm.make_range_error("Out of memory")
+    })?;
+    let m_root = vm.push_root(Value::from_object(m));
+    let init = vm.root_at(saved);
+    let m_val = vm.root_at(m_root);
+    crate::iter_ops::populate_collection_from_iterable(vm, m_val, init, true, "set")
+        .inspect_err(|_| vm.pop_roots(saved))?;
+    let out = vm.root_at(m_root);
+    vm.pop_roots(saved);
+    Ok(out)
+}
+
+pub fn builtin_set_ctor(vm: &mut Vm, args: &[Value]) -> Result<Value, Value> {
+    let init_arg = args.first().copied().unwrap_or(Value::UNDEFINED);
+    let saved = vm.push_root(init_arg);
+    let sp = vm.roots.intrinsics.set_proto;
+    let s = alloc_collection(vm, CellKind::Set, sp).map_err(|_| {
+        vm.pop_roots(saved);
+        vm.make_range_error("Out of memory")
+    })?;
+    let s_root = vm.push_root(Value::from_object(s));
+    let init = vm.root_at(saved);
+    let s_val = vm.root_at(s_root);
+    crate::iter_ops::populate_collection_from_iterable(vm, s_val, init, false, "add")
+        .inspect_err(|_| vm.pop_roots(saved))?;
+    let out = vm.root_at(s_root);
+    vm.pop_roots(saved);
+    Ok(out)
+}
+
+include!("collections_ops.rs");

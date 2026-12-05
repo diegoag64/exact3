@@ -2,10 +2,6 @@
 //! Text, Bytes, per-package `exact:*` VirtualCap), automatic JSX runtime injection,
 //! whole-module `"sideEffects": false` pruning, and `.ibc` capability manifest emission.
 //!
-//! @ref LLP 0006.003#2-pluggable-moduleresolver--request-kind-context — pluggable ModuleResolver
-//! @ref LLP 0006.004#1-npm--packagejson-resolution-oxc_resolver--moduleresolver — host-supplied resolver boundary
-//! @ref LLP 0006.004#5-scaling-past-the-65k-ibc-index-ceiling--whole-module-pruning — sideEffects:false whole-module pruning
-//! @ref LLP 0006.005#2-compile-time-lexical-capability-binding--package-import-policy — per-package VirtualCap & lexical inject_globals
 
 use std::{
     collections::{HashMap, HashSet},
@@ -20,7 +16,7 @@ use oxc_semantic::{Semantic, SemanticBuilder};
 use oxc_span::SourceType;
 
 use crate::{
-    CompileError, CompileOptions, JsxRuntime, Result,
+    CancelPoint, CompileError, CompileOptions, JsxRuntime, Result,
     admit::{ModuleOrigin, check_program},
     cap_manifest::{assemble_manifest, build_virtual_cap_init, map_injected_global},
     cjs::{
@@ -117,6 +113,7 @@ pub fn compile_with_resolver(
     resolver: &mut dyn ModuleResolver,
     opts: &CompileOptions,
 ) -> Result<Vec<u8>> {
+    opts.check_cancelled(CancelPoint::Entry)?;
     let allocator = Allocator::default();
     let mut graph = ResolverGraph::new(&allocator, opts);
     let entry_idx = graph.load_entry(entry_specifier, resolver)?;
@@ -293,6 +290,7 @@ impl<'a, 'o> ResolverGraph<'a, 'o> {
         col: u32,
         resolver: &mut dyn ModuleResolver,
     ) -> Result<usize> {
+        self.opts.check_cancelled(CancelPoint::Load)?;
         let diag_file = importer.map_or(resolved.id.as_str(), |(f, _)| f);
         if resolved.format == ModuleFormat::VirtualCap {
             let owner_pkg = importer.map_or(resolved.package_id.as_str(), |(_, p)| p);
@@ -381,6 +379,7 @@ impl<'a, 'o> ResolverGraph<'a, 'o> {
         let parsed = Parser::new(self.allocator, source, ty)
             .with_options(ParseOptions {
                 allow_return_outside_function: is_cjs,
+                parse_regular_expression: true,
                 ..ParseOptions::default()
             })
             .parse();
@@ -851,9 +850,15 @@ impl<'a, 'o> ResolverGraph<'a, 'o> {
             let fn_base = fn_bases[mod_idx];
             match node.format {
                 ModuleFormat::Esm | ModuleFormat::Cjs => {
-                    let line_index = LineIndex::new(node.source);
+                    let sm = (mod_idx == new_entry)
+                        .then_some(self.opts.source_map.as_deref())
+                        .flatten()
+                        .and_then(crate::sourcemap::SourceMapV3::parse)
+                        .or_else(|| crate::sourcemap::SourceMapV3::from_source_inline(node.source));
+                    let line_index = LineIndex::with_source_map(node.source, sm);
                     let analysis = analyses[mod_idx].as_ref().unwrap();
                     for (local_id, unit) in analysis.functions.iter().enumerate() {
+                        self.opts.check_cancelled(CancelPoint::Lower)?;
                         let (function, lines) = Lower::new_with_base(
                             &mut module,
                             &mut pools,
@@ -864,7 +869,11 @@ impl<'a, 'o> ResolverGraph<'a, 'o> {
                         .compile(*unit, &line_index)?;
                         let actual_id = module.add_function(function);
                         debug_assert_eq!(actual_id, fn_base + local_id as u16);
-                        module.set_func_source_file_id(actual_id, file_str_id);
+                        let fn_file_id = line_index
+                            .mapped_unit_file(*unit, analysis)
+                            .map(|f| module.intern_string(f))
+                            .unwrap_or(file_str_id);
+                        module.set_func_source_file_id(actual_id, fn_file_id);
                         if !lines.is_empty() {
                             module.set_func_line_table(actual_id, lines);
                         }
@@ -936,6 +945,7 @@ impl<'a, 'o> ResolverGraph<'a, 'o> {
         let bytes = module.finish();
         let view = verify_module_header(&bytes).map_err(|e| CompileError::new(e.to_string()))?;
         for id in 0..view.header.num_functions {
+            self.opts.check_cancelled(CancelPoint::Verify)?;
             verify_function(&view, id).map_err(|e| CompileError::new(e.to_string()))?;
         }
         Ok(bytes)

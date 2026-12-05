@@ -1,6 +1,5 @@
 //! Branch fusion and counted loops, including proven invariant array lengths.
 //!
-//! @ref LLP 0001#35-typescript-frontend-and-aot-compiler-ibex-compile — counted loop specialization
 
 use ibex_bc::Opcode;
 use oxc_ast::ast::*;

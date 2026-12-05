@@ -5,7 +5,6 @@
 //! external `data_ptr` pointers and recompiling all `RegExpCell`s deterministically.
 //! Any snapshot containing a reachable `HostCap` is rejected to uphold capability security.
 //!
-//! @ref LLP 0003#5-relocatable-offset32-snapshots-cratesibex-vmsrcsnapshotrs — IBS0 snapshot format
 
 use crate::aot_rt::fnv1a64;
 use crate::builtins::BuiltinId;
@@ -18,8 +17,8 @@ use ibex_heap::{
     ArrayBufferCell, ArrayCell, BigIntCell, BoxedDoubleCell, CellHeader, CellKind, ClosureCell,
     CollectionCell, DoubleArrayCell, ExternalPayload, FLAG_EXTERNAL, FLAG_FORWARDED,
     FLAG_HOST_ARENA, FLAG_TWO_BYTE, NativeFnCell, ObjectCell, PromiseCell, ProxyCell, RegExpCell,
-    SmallValueArrayCell, StringExternalCell, StringInlineCell, StringSliceCell, TEMPLATE_END,
-    TypedArrayCell, UpvalCell, WeakRefCell, align8,
+    SmallValueArrayCell, StringExternalCell, StringInlineCell, TEMPLATE_END, TypedArrayCell,
+    UpvalCell, WeakRefCell, align8,
 };
 use ibex_value::{
     ETAG_BOOL, ETAG_EMPTY, ETAG_HOST_CAP, ETAG_MASK, ETAG_NULL, ETAG_SYMBOL, ETAG_UNDEFINED,
@@ -69,7 +68,7 @@ impl<'a> Reader<'a> {
     }
     fn u8(&mut self) -> Result<u8, VmError> {
         if self.pos >= self.data.len() {
-            return Err(verr("truncated IBS0 snapshot"));
+            return Err(VmError::Verify("truncated IBS0 snapshot".into()));
         }
         let v = self.data[self.pos];
         self.pos += 1;
@@ -83,13 +82,16 @@ impl<'a> Reader<'a> {
         }
     }
     fn u16(&mut self) -> Result<u16, VmError> {
-        Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap()))
+        let s = self.take(2)?;
+        Ok(u16::from_le_bytes(s.try_into().unwrap()))
     }
     fn u32(&mut self) -> Result<u32, VmError> {
-        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+        let s = self.take(4)?;
+        Ok(u32::from_le_bytes(s.try_into().unwrap()))
     }
     fn u64(&mut self) -> Result<u64, VmError> {
-        Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+        let s = self.take(8)?;
+        Ok(u64::from_le_bytes(s.try_into().unwrap()))
     }
     fn take(&mut self, n: usize) -> Result<&'a [u8], VmError> {
         let end = self
@@ -257,7 +259,6 @@ fn scan_live_cells_for_snapshot(vm: &Vm) -> Result<Vec<HeapPtr32>, VmError> {
             | CellKind::Array
             | CellKind::StringInline
             | CellKind::StringExternal
-            | CellKind::StringSlice
             | CellKind::ArrayBuffer
             | CellKind::TypedArray
             | CellKind::BigInt
@@ -310,9 +311,10 @@ pub fn save_snapshot(vm: &mut Vm) -> Result<Vec<u8>, VmError> {
             "cannot save IBS0 snapshot with pending microtasks; drain first".into(),
         ));
     }
-    if vm.roots.live_host_roots > 0 || !vm.abort_hooks.is_empty() {
+    if vm.roots.live_host_roots > 0 {
         return Err(VmError::Verify(
-            "cannot save IBS0 snapshot with live HostRoot or AbortSignal hook handles".into(),
+            "cannot save IBS0 snapshot with live HostRoot handles; unpin or cancel turns first"
+                .into(),
         ));
     }
     if vm.roots.active_frames > 0
@@ -347,6 +349,8 @@ pub fn save_snapshot(vm: &mut Vm) -> Result<Vec<u8>, VmError> {
     for p in intr {
         w.u32(p);
     }
+    // The host records map (`VmRoots::host_slots`), null until a record is stored.
+    w.u32(vm.roots.host_slots.raw());
 
     // 2. AtomTable (strings + cached cell pointers)
     w.u32(vm.roots.atoms.names.len() as u32);
@@ -526,18 +530,6 @@ pub fn save_snapshot(vm: &mut Vm) -> Result<Vec<u8>, VmError> {
         }
     }
 
-    // 9. Web Core internal realm slots + portable named ExternalNative table (v7)
-    let ext_natives = crate::host::collect_snapshot_ext_natives(vm)?;
-    for &ws in &vm.roots.web_slots {
-        w.u64(ws.raw());
-    }
-    w.u32(vm.roots.abort_signal_atom);
-    w.u32(ext_natives.len() as u32);
-    for (old_id, name) in &ext_natives {
-        w.u16(*old_id);
-        w.str(name);
-    }
-
     let checksum = fnv1a64(&w.0[HEADER_LEN..]);
     w.0[8..16].copy_from_slice(&checksum.to_le_bytes());
     Ok(w.0)
@@ -594,10 +586,7 @@ fn is_object_family(kind: CellKind) -> bool {
 
 #[inline]
 fn is_string_kind(kind: CellKind) -> bool {
-    matches!(
-        kind,
-        CellKind::StringInline | CellKind::StringExternal | CellKind::StringSlice
-    )
+    matches!(kind, CellKind::StringInline | CellKind::StringExternal)
 }
 
 fn typed_array_elem_size(kind: u16) -> Result<u32, VmError> {
@@ -605,7 +594,7 @@ fn typed_array_elem_size(kind: u16) -> Result<u32, VmError> {
         0..=2 => Ok(1),
         3 | 4 => Ok(2),
         5..=7 => Ok(4),
-        8..=10 => Ok(8),
+        8 => Ok(8),
         _ => Err(VmError::Verify(format!(
             "invalid IBS0 TypedArrayKind {kind}"
         ))),
@@ -670,6 +659,42 @@ fn validate_small_value(cells: &HashMap<u32, ValidCell>, sv: SmallValue) -> Resu
     }
 }
 
+/// Refuse an image in which following `Proxy.target` from a proxy returns to it: a walk down
+/// such a chain to the object it forwards to would never end. Each proxy is entered once; a
+/// walk stops at a target that is no proxy, a null target, or a proxy an earlier walk cleared.
+fn reject_proxy_cycles(
+    cells: &HashMap<u32, ValidCell>,
+    tpl: &[u8],
+    old_bytes: &[u8],
+) -> Result<(), VmError> {
+    let is_proxy = |addr: u32| cells.get(&addr).is_some_and(|c| c.kind == CellKind::Proxy);
+    let target_proxy = |addr: u32| {
+        let cell = &cells[&addr];
+        let buf = if cell.in_old { old_bytes } else { tpl };
+        Some(rd_u32_le(buf, cell.slice_off + 8)).filter(|&t| is_proxy(t))
+    };
+    // `false`: on the walk in progress; `true`: cleared by an earlier walk.
+    let mut seen: HashMap<u32, bool> = HashMap::new();
+    for &start in cells.keys().filter(|&&a| is_proxy(a)) {
+        let mut walk = Vec::new();
+        let mut cur = Some(start);
+        while let Some(addr) = cur {
+            match seen.get(&addr) {
+                Some(false) => return Err(verr("IBS0 Proxy.target chain is a cycle")),
+                Some(true) => break,
+                None => {}
+            }
+            seen.insert(addr, false);
+            walk.push(addr);
+            cur = target_proxy(addr);
+        }
+        for addr in walk {
+            seen.insert(addr, true);
+        }
+    }
+    Ok(())
+}
+
 fn validate_value(cells: &HashMap<u32, ValidCell>, v: Value) -> Result<(), VmError> {
     let raw = v.raw();
     if raw < FIRST_TAG_BITS {
@@ -730,6 +755,7 @@ fn validate_snapshot_image(
     old_bytes: &[u8],
     externals: &[ExternalPayload],
     intrinsics: &Intrinsics,
+    host_slots: HeapPtr32,
     atoms: &AtomTable,
     shapes: &ShapeTable,
     regexp_ptrs: &[HeapPtr32],
@@ -738,8 +764,6 @@ fn validate_snapshot_image(
     promise_settled: &[bool],
     combinator_remaining: &[u32],
     bound_callbacks: &[BoundCallback],
-    web_slots: &[Value; 4],
-    abort_signal_atom: u32,
 ) -> Result<(), VmError> {
     if tpl.len() < 8 || tpl.len() > TEMPLATE_END as usize || (tpl.len() & 7) != 0 {
         return Err(VmError::Verify("invalid IBS0 template region size".into()));
@@ -906,20 +930,6 @@ fn validate_snapshot_image(
                     }
                     core::mem::size_of::<StringExternalCell>()
                 }
-                CellKind::StringSlice => {
-                    if off + 24 > buf.len() {
-                        return Err(VmError::Verify("truncated IBS0 StringSlice".into()));
-                    }
-                    let bl = rd_u32_le(buf, off + 16);
-                    if if (flags & FLAG_TWO_BYTE) != 0 {
-                        (bl & 1) != 0 || bl / 2 != extra
-                    } else {
-                        bl != extra
-                    } {
-                        return Err(VmError::Verify("inconsistent IBS0 StringSlice len".into()));
-                    }
-                    core::mem::size_of::<StringSliceCell>()
-                }
                 CellKind::Closure => core::mem::size_of::<ClosureCell>() + (aux as usize) * 4,
                 CellKind::UpvalCell => core::mem::size_of::<UpvalCell>(),
                 CellKind::NativeFn => {
@@ -1068,34 +1078,6 @@ fn validate_snapshot_image(
             | CellKind::StringExternal
             | CellKind::ArrayBuffer
             | CellKind::BigInt => {}
-            CellKind::StringSlice => {
-                let (bo, bl, parent) = (
-                    rd_u32_le(buf, off + 12),
-                    rd_u32_le(buf, off + 16),
-                    rd_ptr(buf, off + 20)?,
-                );
-                validate_ptr_kind(
-                    &cells,
-                    parent,
-                    false,
-                    |k| matches!(k, CellKind::StringInline | CellKind::StringExternal),
-                    "StringSlice.parent",
-                )?;
-                let pcell = &cells[&parent.raw()];
-                let pbuf = if pcell.in_old { old_bytes } else { tpl };
-                let (pf, cf) = (
-                    rd_u32_le(pbuf, pcell.slice_off) & FLAG_TWO_BYTE,
-                    rd_u32_le(buf, off) & FLAG_TWO_BYTE,
-                );
-                let pb = if pf != 0 {
-                    pcell.extra.saturating_mul(2)
-                } else {
-                    pcell.extra
-                };
-                if pf != cf || bo.checked_add(bl).is_none_or(|e| e > pb) {
-                    return Err(verr("IBS0 StringSlice out of parent bounds"));
-                }
-            }
             CellKind::Object => {
                 if (cell.extra as usize) >= shapes.shapes.len() {
                     return Err(verr("IBS0 Object shape_id out of bounds"));
@@ -1365,6 +1347,8 @@ fn validate_snapshot_image(
         }
     }
 
+    reject_proxy_cycles(&cells, tpl, old_bytes)?;
+
     // Pass C: validate all root offsets (intrinsics, atoms, regexps, mod_strings, bound_callbacks).
     validate_ptr_kind(
         &cells,
@@ -1392,6 +1376,13 @@ fn validate_snapshot_image(
             "intrinsics.typeof_strs",
         )?;
     }
+    validate_ptr_kind(
+        &cells,
+        host_slots,
+        true,
+        |k| k == CellKind::WeakMap,
+        "host_slots",
+    )?;
     for &c in &atoms.cells {
         validate_ptr_kind(&cells, c, true, is_string_kind, "atoms.cells")?;
     }
@@ -1486,15 +1477,7 @@ fn validate_snapshot_image(
             BoundCallback::IteratorNext { target, .. } => validate_value(&cells, *target)?,
         }
     }
-    for &ws in web_slots {
-        validate_value(&cells, ws)?;
-    }
-    if abort_signal_atom != 0 && !atoms.is_private_atom(abort_signal_atom) {
-        return Err(verr("invalid IBS0 abort_signal_atom"));
-    }
     Ok(())
 }
 
-#[path = "snapshot_restore.rs"]
-mod snapshot_restore;
-pub use snapshot_restore::*;
+include!("snapshot_restore.rs");

@@ -1,18 +1,199 @@
-//! Tail of realm intrinsic bootstrap (`globalThis`, TypedArray ctors, prototype constructors,
-//! `typeof` string table, and small prototype/meta-property dispatch).
+fn init_intrinsics_tail(vm: &mut Vm) -> Result<(), OutOfMemory> {
+    // Proxy & Reflect
+    vm.roots.intrinsics.proxy_ctor = alloc_native_fn(vm, BuiltinId::ProxyCtor as u32, "Proxy", 0)?;
+    def_method(
+        vm,
+        vm.roots.intrinsics.proxy_ctor,
+        "revocable",
+        BuiltinId::ProxyRevocable,
+    )?;
 
-use crate::builtins::BuiltinId;
-use crate::intrinsics::{def_method, def_non_enum_val, def_prop_attrs, def_val};
-use crate::object::{alloc_native_fn, alloc_object_with_proto};
-use crate::vm::Vm;
-use ibex_heap::OutOfMemory;
-use ibex_value::Value;
+    let op = vm.roots.intrinsics.object_proto;
+    vm.roots.intrinsics.reflect_obj = alloc_object_with_proto(vm, op, 16)?;
+    for (n, id) in [
+        ("get", BuiltinId::ReflectGet),
+        ("set", BuiltinId::ReflectSet),
+        ("has", BuiltinId::ReflectHas),
+        ("deleteProperty", BuiltinId::ReflectDelete),
+        ("apply", BuiltinId::ReflectApply),
+        ("getPrototypeOf", BuiltinId::ReflectGetProto),
+        ("ownKeys", BuiltinId::ReflectOwnKeys),
+        ("construct", BuiltinId::ReflectConstruct),
+        ("defineProperty", BuiltinId::ReflectDefineProp),
+        ("getOwnPropertyDescriptor", BuiltinId::ReflectGetOwnPropDesc),
+        ("isExtensible", BuiltinId::ReflectIsExtensible),
+        ("preventExtensions", BuiltinId::ReflectPreventExtensions),
+        ("setPrototypeOf", BuiltinId::ReflectSetProto),
+    ] {
+        def_method(vm, vm.roots.intrinsics.reflect_obj, n, id)?;
+    }
+    def_to_string_tag(vm, vm.roots.intrinsics.reflect_obj, "Reflect")?;
 
-pub(crate) fn init_globals_and_ctors(
-    vm: &mut Vm,
-    r_ta_proto: usize,
-    r_ta_ctor: usize,
-) -> Result<(), OutOfMemory> {
+    // Errors
+    let err_name = vm.alloc_ascii(b"Error")?;
+    let ep = vm.roots.intrinsics.error_proto;
+    def_val(vm, ep, "name", Value::from_string(err_name))?;
+    let empty_str = vm.get_empty_str()?;
+    let ep = vm.roots.intrinsics.error_proto;
+    def_val(vm, ep, "message", Value::from_string(empty_str))?;
+    let ep = vm.roots.intrinsics.error_proto;
+    let empty_str = vm.roots.empty_str;
+    def_val(vm, ep, "stack", Value::from_string(empty_str))?;
+    let ep = vm.roots.intrinsics.error_proto;
+    def_method(vm, ep, "toString", BuiltinId::ErrorToString)?;
+    for (name, id, proto_field) in [
+        ("Error", BuiltinId::ErrorCtor, 0),
+        ("TypeError", BuiltinId::TypeErrorCtor, 1),
+        ("RangeError", BuiltinId::RangeErrorCtor, 2),
+        ("ReferenceError", BuiltinId::ReferenceErrorCtor, 3),
+        ("SyntaxError", BuiltinId::SyntaxErrorCtor, 4),
+    ] {
+        let ctor = alloc_native_fn(vm, id as u32, name, 0)?;
+        match proto_field {
+            0 => {
+                vm.roots.intrinsics.error_ctor = ctor;
+                def_method(
+                    vm,
+                    vm.roots.intrinsics.error_ctor,
+                    "captureStackTrace",
+                    BuiltinId::ErrorCaptureStackTrace,
+                )?;
+                def_method(
+                    vm,
+                    vm.roots.intrinsics.error_ctor,
+                    "isError",
+                    BuiltinId::ErrorIsError,
+                )?;
+            }
+            1 => vm.roots.intrinsics.type_error_ctor = ctor,
+            2 => vm.roots.intrinsics.range_error_ctor = ctor,
+            3 => vm.roots.intrinsics.reference_error_ctor = ctor,
+            _ => vm.roots.intrinsics.syntax_error_ctor = ctor,
+        }
+        if proto_field != 0 {
+            let sub_name = vm.alloc_ascii(name.as_bytes())?;
+            let proto = match proto_field {
+                1 => vm.roots.intrinsics.type_error_proto,
+                2 => vm.roots.intrinsics.range_error_proto,
+                3 => vm.roots.intrinsics.reference_error_proto,
+                _ => vm.roots.intrinsics.syntax_error_proto,
+            };
+            def_val(vm, proto, "name", Value::from_string(sub_name))?;
+            let empty = vm.alloc_ascii(b"")?;
+            let proto = match proto_field {
+                1 => vm.roots.intrinsics.type_error_proto,
+                2 => vm.roots.intrinsics.range_error_proto,
+                3 => vm.roots.intrinsics.reference_error_proto,
+                _ => vm.roots.intrinsics.syntax_error_proto,
+            };
+            def_val(vm, proto, "message", Value::from_string(empty))?;
+            let ctor_p = match proto_field {
+                1 => vm.roots.intrinsics.type_error_ctor,
+                2 => vm.roots.intrinsics.range_error_ctor,
+                3 => vm.roots.intrinsics.reference_error_ctor,
+                _ => vm.roots.intrinsics.syntax_error_ctor,
+            };
+            let ec = vm.roots.intrinsics.error_ctor;
+            let _ = crate::object::set_prototype_of(vm, ctor_p, ec);
+        }
+        let (ctor_live, proto_live) = match proto_field {
+            0 => (
+                vm.roots.intrinsics.error_ctor,
+                vm.roots.intrinsics.error_proto,
+            ),
+            1 => (
+                vm.roots.intrinsics.type_error_ctor,
+                vm.roots.intrinsics.type_error_proto,
+            ),
+            2 => (
+                vm.roots.intrinsics.range_error_ctor,
+                vm.roots.intrinsics.range_error_proto,
+            ),
+            3 => (
+                vm.roots.intrinsics.reference_error_ctor,
+                vm.roots.intrinsics.reference_error_proto,
+            ),
+            _ => (
+                vm.roots.intrinsics.syntax_error_ctor,
+                vm.roots.intrinsics.syntax_error_proto,
+            ),
+        };
+        def_val(vm, ctor_live, "prototype", Value::from_object(proto_live))?;
+    }
+    // EvalError, URIError & AggregateError (subclasses of Error.prototype)
+    for (name, id) in [
+        ("EvalError", BuiltinId::EvalErrorCtor),
+        ("URIError", BuiltinId::URIErrorCtor),
+        ("AggregateError", BuiltinId::AggregateErrorCtor),
+    ] {
+        let ep = vm.roots.intrinsics.error_proto;
+        let sub_proto = alloc_object_with_proto(vm, ep, 4)?;
+        let r_sp = vm.push_root(Value::from_object(sub_proto));
+        let sub_name = vm.alloc_ascii(name.as_bytes())?;
+        def_val(
+            vm,
+            vm.root_at(r_sp).as_ptr().unwrap(),
+            "name",
+            Value::from_string(sub_name),
+        )?;
+        let empty = vm.alloc_ascii(b"")?;
+        def_val(
+            vm,
+            vm.root_at(r_sp).as_ptr().unwrap(),
+            "message",
+            Value::from_string(empty),
+        )?;
+        let ctor = alloc_native_fn(vm, id as u32, name, 0)?;
+        let r_ctor = vm.push_root(Value::from_object(ctor));
+        let ec = vm.roots.intrinsics.error_ctor;
+        let _ = crate::object::set_prototype_of(vm, vm.root_at(r_ctor).as_ptr().unwrap(), ec);
+        let sp_val = vm.root_at(r_sp);
+        def_val(
+            vm,
+            vm.root_at(r_ctor).as_ptr().unwrap(),
+            "prototype",
+            sp_val,
+        )?;
+        let ctor_val = vm.root_at(r_ctor);
+        def_val(
+            vm,
+            vm.root_at(r_sp).as_ptr().unwrap(),
+            "constructor",
+            ctor_val,
+        )?;
+        let ctor_val = vm.root_at(r_ctor);
+        def_val(vm, vm.roots.intrinsics.global_obj, name, ctor_val)?;
+        vm.pop_roots(r_sp);
+    }
+
+    // TypedArrays & ArrayBuffer
+    vm.roots.intrinsics.array_buffer_ctor =
+        alloc_native_fn(vm, BuiltinId::ArrayBufferCtor as u32, "ArrayBuffer", 0)?;
+    let abp = vm.roots.intrinsics.array_buffer_proto;
+    def_val(
+        vm,
+        vm.roots.intrinsics.array_buffer_ctor,
+        "prototype",
+        Value::from_object(abp),
+    )?;
+    def_species_getter(vm, vm.roots.intrinsics.array_buffer_ctor)?;
+    crate::typed_array_proto::init_typed_array_intrinsics(vm)?;
+
+    // console (bound_cap selects ConsoleLevel: 0=Log, 1=Info, 2=Warn, 3=Error, 4=Debug)
+    let op = vm.roots.intrinsics.object_proto;
+    vm.roots.intrinsics.console_obj = alloc_object_with_proto(vm, op, 8)?;
+    for (name, level_cap) in [
+        ("log", 0u32),
+        ("info", 1),
+        ("warn", 2),
+        ("error", 3),
+        ("debug", 4),
+    ] {
+        let f = alloc_native_fn(vm, BuiltinId::Print as u32, name, level_cap)?;
+        let c = vm.roots.intrinsics.console_obj;
+        def_val(vm, c, name, Value::from_object(f))?;
+    }
+
     // Wire globalThis (capability-free: no fs, net, process, require, eval!)
     let gv = Value::from_object(vm.roots.intrinsics.global_obj);
     def_val(vm, vm.roots.intrinsics.global_obj, "globalThis", gv)?;
@@ -93,72 +274,6 @@ pub(crate) fn init_globals_and_ctors(
         "isView",
         BuiltinId::ArrayBufferIsView,
     )?;
-    for (n, id, kind_cap, bpe) in [
-        ("Int8Array", BuiltinId::Int8ArrayCtor, 1u32, 1.0f64),
-        (
-            "Uint8ClampedArray",
-            BuiltinId::Uint8ClampedArrayCtor,
-            2,
-            1.0,
-        ),
-        ("Int16Array", BuiltinId::Int16ArrayCtor, 3, 2.0),
-        ("Uint16Array", BuiltinId::Uint16ArrayCtor, 4, 2.0),
-        ("Uint32Array", BuiltinId::Uint32ArrayCtor, 6, 4.0),
-        ("Float32Array", BuiltinId::Float32ArrayCtor, 7, 4.0),
-        ("BigInt64Array", BuiltinId::BigInt64ArrayCtor, 9, 8.0),
-        ("BigUint64Array", BuiltinId::BigUint64ArrayCtor, 10, 8.0),
-    ] {
-        let ctor = alloc_native_fn(vm, id as u32, n, 0)?;
-        let saved = vm.push_root(Value::from_object(ctor));
-        let _ = crate::object::set_prototype_of(vm, ctor, vm.root_at(r_ta_ctor).as_ptr().unwrap());
-        let tap = vm.root_at(r_ta_proto).as_ptr().unwrap();
-        let proto = alloc_object_with_proto(vm, tap, 4)?;
-        let r_proto = vm.push_root(Value::from_object(proto));
-        let c_live = vm.root_at(saved).as_ptr().unwrap();
-        let p_live = vm.root_at(r_proto).as_ptr().unwrap();
-        def_prop_attrs(
-            vm,
-            c_live,
-            "prototype",
-            Value::from_object(p_live),
-            false,
-            false,
-            false,
-        )?;
-        let c_live = vm.root_at(saved);
-        let p_live = vm.root_at(r_proto).as_ptr().unwrap();
-        def_non_enum_val(vm, p_live, "constructor", c_live)?;
-        let p_live = vm.root_at(r_proto).as_ptr().unwrap();
-        def_prop_attrs(
-            vm,
-            p_live,
-            "BYTES_PER_ELEMENT",
-            Value::from_f64(bpe),
-            false,
-            false,
-            false,
-        )?;
-        let c_live = vm.root_at(saved).as_ptr().unwrap();
-        def_prop_attrs(
-            vm,
-            c_live,
-            "BYTES_PER_ELEMENT",
-            Value::from_f64(bpe),
-            false,
-            false,
-            false,
-        )?;
-        let f_from = alloc_native_fn(vm, BuiltinId::TypedArrayFrom as u32, "from", kind_cap)?;
-        let c_live = vm.root_at(saved).as_ptr().unwrap();
-        def_non_enum_val(vm, c_live, "from", Value::from_object(f_from))?;
-        let f_of = alloc_native_fn(vm, BuiltinId::TypedArrayOf as u32, "of", kind_cap)?;
-        let c_live = vm.root_at(saved).as_ptr().unwrap();
-        def_non_enum_val(vm, c_live, "of", Value::from_object(f_of))?;
-        let c_live = vm.root_at(saved);
-        vm.pop_roots(saved);
-        def_val(vm, vm.roots.intrinsics.global_obj, n, c_live)?;
-    }
-    vm.pop_roots(r_ta_proto);
     for (n, id) in [
         ("queueMicrotask", BuiltinId::QueueMicrotask),
         ("encodeURI", BuiltinId::EncodeURI),
@@ -210,6 +325,11 @@ pub(crate) fn init_globals_and_ctors(
     )?;
 
     crate::dataview::init_dataview_intrinsics(vm)?;
+    crate::web_apis::init_web_api_intrinsics(vm)?;
+    crate::iterator_helpers::init_iterator_intrinsics(vm)?;
+    crate::gen_proto::init_generator_intrinsics(vm)?;
+    crate::regexp_proto::init_regexp_proto_extras(vm)?;
+    crate::es_extras::init_es_extras(vm)?;
 
     // Wire non-enumerable `*.prototype.constructor` links per ES2024.
     for i in 0..25usize {
@@ -337,44 +457,141 @@ pub(crate) fn dispatch_proto_misc(
     vm: &mut Vm,
     id: BuiltinId,
     this_val: Value,
+    args: &[Value],
+    bound_cap: u32,
 ) -> Result<Value, Value> {
     match id {
         BuiltinId::BooleanToString => {
-            let unboxed = crate::es2024_ops::unbox_primitive(vm, this_val).unwrap_or(this_val);
-            let b = unboxed.as_bool().ok_or_else(|| {
-                vm.make_type_error("Boolean.prototype.toString requires a boolean")
-            })?;
+            let b = this_val
+                .as_bool()
+                .or_else(|| crate::func_meta::unbox_primitive(vm, this_val).and_then(|v| v.as_bool()))
+                .ok_or_else(|| vm.make_type_error("Boolean.prototype.toString requires a boolean"))?;
             let s = vm
                 .alloc_ascii(if b { b"true" } else { b"false" })
                 .map_err(|_| vm.make_range_error("Out of memory"))?;
             Ok(Value::from_string(s))
         }
+        BuiltinId::BoxedPrimValueOf => {
+            if bound_cap == 7 {
+                return crate::proxy_ops::builtin_symbol_description(vm, this_val);
+            }
+            let prim = if this_val.is_bool()
+                || this_val.is_number()
+                || this_val.is_string()
+                || this_val.is_bigint()
+                || this_val.is_symbol()
+            {
+                Some(this_val)
+            } else {
+                crate::func_meta::unbox_primitive(vm, this_val)
+            };
+            if let Some(u) = prim {
+                let ok = match bound_cap {
+                    1 => u.is_number(),
+                    2 => u.is_string(),
+                    3 => u.is_bool(),
+                    4 | 6 => u.is_symbol(),
+                    5 => u.is_bigint(),
+                    _ => true,
+                };
+                if ok {
+                    return Ok(u);
+                }
+            }
+            Err(vm.make_type_error("valueOf requires a matching primitive or boxed wrapper"))
+        }
+        BuiltinId::ObjectProtoToLocaleString => {
+            if this_val.is_null() || this_val.is_undefined() {
+                return Err(vm.make_type_error("Cannot convert undefined or null to object"));
+            }
+            let mut scope = vm.root_scope();
+            let h_this = scope.root(this_val);
+            let a_ts = scope.vm().roots.atoms.intern("toString");
+            let tv = scope.get(h_this);
+            let m = crate::object::get_prop_result(scope.vm(), tv, a_ts, None)?;
+            let tv = scope.get(h_this);
+            scope.vm().call_value(m, tv, &[])
+        }
+        BuiltinId::ThrowTypeError => Err(vm.make_type_error(
+            "'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions",
+        )),
         BuiltinId::FunctionToString => {
-            if !this_val.is_object() {
+            if !crate::proxy::is_callable(vm, this_val) {
                 return Err(vm.make_type_error("Function.prototype.toString requires a function"));
             }
             let a_name = vm.wk.name;
             let nv = crate::object::get_prop_by_atom(vm, this_val, a_name);
-            let name = if nv.is_string() {
-                unsafe {
-                    crate::string::heap_string_to_rust(vm.heap.cage_base(), nv.as_ptr().unwrap())
-                }
+            let raw_name = if nv.is_string() {
+                unsafe { crate::string::heap_string_to_rust(vm.heap.cage_base(), nv.as_ptr().unwrap()) }
             } else {
                 String::new()
             };
+            let valid_id = !raw_name.is_empty()
+                && !raw_name.starts_with('#')
+                && raw_name
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+                && !raw_name.chars().next().unwrap().is_ascii_digit();
+            let name = if valid_id { raw_name.as_str() } else { "" };
             let s = vm
                 .alloc_str(&format!("function {name}() {{ [native code] }}"))
                 .map_err(|_| vm.make_range_error("Out of memory"))?;
             Ok(Value::from_string(s))
         }
         BuiltinId::GetNewTarget => {
+            let allow_outer = args.first().copied().is_some_and(|v| v == Value::TRUE);
             let cur_fp = vm.state.fp as usize;
             let val = vm
                 .construct_targets
                 .last()
-                .and_then(|&(fp, root_idx)| (fp == cur_fp).then(|| vm.root_at(root_idx)))
+                .and_then(|&(fp, root_idx)| (allow_outer || fp == cur_fp).then(|| vm.root_at(root_idx)))
                 .unwrap_or(Value::UNDEFINED);
             Ok(val)
+        }
+        BuiltinId::BigIntToString => {
+            let prim = if this_val.is_bigint() {
+                this_val
+            } else if let Some(u) = crate::func_meta::unbox_primitive(vm, this_val)
+                && u.is_bigint()
+            {
+                u
+            } else {
+                return Err(vm.make_type_error("BigInt.prototype.toString requires a BigInt"));
+            };
+            let arg0 = args.first().copied().unwrap_or(Value::UNDEFINED);
+            let mut scope = vm.root_scope();
+            let h_prim = scope.root(prim);
+            let radix = if arg0.is_undefined() {
+                10u32
+            } else {
+                let r = crate::coerce::to_number(scope.vm(), arg0)?;
+                if !r.is_finite() {
+                    return Err(scope.vm().make_range_error("toString() radix must be between 2 and 36"));
+                }
+                let ri = r.trunc();
+                if !(2.0..=36.0).contains(&ri) {
+                    return Err(scope.vm().make_range_error("toString() radix must be between 2 and 36"));
+                }
+                ri as u32
+            };
+            let bp = scope.get_ptr(h_prim);
+            let s = crate::bigint::bigint_to_string(scope.vm_ref(), bp, radix);
+            let p = scope.vm().alloc_str(&s).map_err(|_| scope.vm().make_range_error("oom"))?;
+            Ok(Value::from_string(p))
+        }
+        BuiltinId::SymbolToString => {
+            let prim = if this_val.is_symbol() {
+                this_val
+            } else if let Some(u) = crate::func_meta::unbox_primitive(vm, this_val)
+                && u.is_symbol()
+            {
+                u
+            } else {
+                return Err(vm.make_type_error("Symbol.prototype.toString requires a Symbol"));
+            };
+            let s = vm.format_value(prim);
+            let p = vm.alloc_str(&s).map_err(|_| vm.make_range_error("oom"))?;
+            Ok(Value::from_string(p))
         }
         _ => Ok(Value::UNDEFINED),
     }

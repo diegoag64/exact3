@@ -103,7 +103,7 @@ pub(super) fn assert_workload_shape(id: &str, bytes: &[u8]) {
         assert_eq!(count(&bench, Opcode::NewClosure1), 1);
         assert_eq!(count(&bench, Opcode::SetClosureUpval), 0);
         assert_eq!(count(&bench, Opcode::IncAndJLessN), 1);
-        let arrow = code(bytes, "<arrow>");
+        let arrow = code(bytes, "c");
         assert_eq!(count(&arrow, Opcode::GetUpval), 1);
         assert_eq!(count(&arrow, Opcode::LoadCell), 0);
     }

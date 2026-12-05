@@ -1,7 +1,6 @@
 //! SIMD-accelerated leaf kernels (x86_64 SSE2/AVX2, aarch64 NEON, portable SWAR fallback)
 //! for JSON scanning/escaping, ASCII validation, byte/UTF-16 search, and RegExp prefilters.
 //!
-//! @ref LLP 0001#3-core-vm-architecture — SIMD leaf functions
 
 // ---------------------------------------------------------------------------
 // Portable SWAR helpers (used as fallback on non-SIMD targets and short slices)

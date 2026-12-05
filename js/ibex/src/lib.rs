@@ -27,11 +27,12 @@ pub use carrier::{IbexAppCarrier, IbexCarrierWorker};
 mod host;
 #[cfg(feature = "intl")]
 pub mod intl;
+mod web_events;
 mod wire;
 
 use crate::host::{
-    build_prelude_callbacks, install_prelude_globals, make_init_probe_rng, CallHostState,
-    SessionCrypto, PRELUDE_CAP_COUNT,
+    build_prelude_callbacks, install_prelude_globals, CallHostState, PreludeMode, SessionCrypto,
+    PRELUDE_CAP_COUNT,
 };
 use crate::wire::{
     decode_plan_bytes_args_to_vm, encode_js_reply_to_plan_bytes, encode_plan_args_to_vm,
@@ -49,7 +50,7 @@ use ibex_heap::{CellHeader, CellKind, PromiseCell};
 use ibex_seam::direct::{BufferOwnership, DetachedBufferScope};
 use ibex_value::Value as JsValue;
 use ibex_vm::cap_table::CapSlot;
-use ibex_vm::host::HostClock;
+use ibex_vm::host::{HostClock, HostRng};
 use ibex_vm::modules_rt::RuntimeProfile;
 use ibex_vm::object::get_prop_result;
 use ibex_vm::promise::{PROMISE_FULFILLED, PROMISE_PENDING, PROMISE_REJECTED};
@@ -58,12 +59,17 @@ use ibex_vm::{Vm, VmConfig, VmError};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[cfg(debug_assertions)]
 type DiagnosticSink = Box<dyn Fn(&str, &str) + Send>;
+
+/// Finite per-turn instruction fuel backstop enforced when `runaway_timeout_ms == 0`
+/// so infinite loops still halt cleanly without overriding an explicit wall-clock deadline
+/// (`LLP 1208` D5).
+const DEFAULT_TURN_FUEL_BUDGET: u64 = 50_000_000;
 
 enum CachedModule {
     Template {
@@ -73,12 +79,9 @@ enum CachedModule {
     FreshEval,
 }
 
-fn fnv1a_64(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
-        h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    h
+struct CachedEntry {
+    bytes: Vec<u8>,
+    module: CachedModule,
 }
 
 /// Validate `.ibc` header and bytecode format before instantiating a VM.
@@ -107,7 +110,7 @@ pub struct IbexEngine {
     crypto: Arc<Mutex<SessionCrypto>>,
     retired: Option<String>,
     pooled_vm: Option<Vm>,
-    cached: Option<(u64, usize, CachedModule)>,
+    cached: Option<CachedEntry>,
     template_resets: u64,
     fresh_fallbacks: u64,
     last_used_template: bool,
@@ -119,6 +122,9 @@ pub struct IbexEngine {
     intl_provider: Option<crate::intl::IntlProvider>,
     #[cfg(debug_assertions)]
     record_diagnostics: Option<DiagnosticSink>,
+    /// Unit tests set a template reset's per-call fuel to place a fault at an exact unit.
+    #[cfg(test)]
+    turn_fuel_override: Option<u64>,
 }
 
 impl IbexEngine {
@@ -141,6 +147,8 @@ impl IbexEngine {
             intl_provider: None,
             #[cfg(debug_assertions)]
             record_diagnostics: None,
+            #[cfg(test)]
+            turn_fuel_override: None,
         })
     }
 
@@ -152,7 +160,11 @@ impl IbexEngine {
 
     /// Update or clear the deterministic Unix-epoch host clock (`None` restores system UTC).
     pub fn set_fixed_now_ms(&mut self, epoch_ms: Option<i64>) {
-        self.fixed_now_ms = epoch_ms;
+        if self.fixed_now_ms != epoch_ms {
+            self.fixed_now_ms = epoch_ms;
+            self.cached = None;
+            self.pooled_vm = None;
+        }
     }
 
     /// Configure the native `.ibc` runtime profile enforced at module load time
@@ -175,13 +187,14 @@ impl IbexEngine {
         self.intl_provider.as_ref()
     }
 
-    fn apply_host_env(&self, vm: &mut Vm) {
+    fn apply_host_env(&self, vm: &mut Vm, rng: Option<HostRng>) {
         vm.set_runtime_profile(self.runtime_profile);
         let clock = match self.fixed_now_ms {
             Some(ms) => HostClock::Fixed(ms),
             None => HostClock::System,
         };
-        vm.set_host_clock(clock);
+        vm.host_env_mut().clock = clock;
+        vm.host_env_mut().rng = rng;
     }
 
     /// Receive bridge warnings (e.g. undeclared extra record fields) in debug builds.
@@ -220,10 +233,28 @@ impl IbexEngine {
         self.last_charged_bytes
     }
 
+    #[cfg(test)]
+    fn pooled_vm_has_atom(&self, key: &str) -> bool {
+        self.pooled_vm
+            .as_ref()
+            .is_some_and(|vm| vm.roots.atoms.lookup(key).is_some())
+    }
+
+    fn turn_fuel_budget(&self) -> u64 {
+        if self.config.runaway_timeout_ms == 0 {
+            DEFAULT_TURN_FUEL_BUDGET
+        } else {
+            u64::MAX
+        }
+    }
+
     fn vm_config(&self) -> VmConfig {
+        // 256 bytes per frame: the 1 MiB default keeps the VM's 4,096-frame depth.
+        let max_frames = (self.config.max_stack_bytes / 256).clamp(8, 4_096);
         VmConfig {
             max_heap_bytes: self.config.memory_limit_bytes,
-            fuel_budget: u64::MAX,
+            max_frames,
+            fuel_budget: self.turn_fuel_budget(),
             lockdown: false,
             allow_eval: !self.config.disable_eval,
             ..VmConfig::default()
@@ -253,9 +284,14 @@ impl IbexEngine {
     }
 
     fn map_vm_error(&self, err: VmError, vm: Option<&Vm>) -> RuntimeFault {
-        if vm.is_some_and(Vm::timed_out) {
+        if vm.is_some_and(|v| v.budget_exhausted()) {
             return RuntimeFault::TurnTimeout {
                 timeout_ms: self.config.runaway_timeout_ms,
+            };
+        }
+        if vm.is_some_and(|v| v.memory_exhausted()) {
+            return RuntimeFault::MemoryLimitExceeded {
+                limit_bytes: self.config.memory_limit_bytes,
             };
         }
         match err {
@@ -283,24 +319,49 @@ impl IbexEngine {
     /// Ensure the Pair C template cache is populated for `module`, capturing a reusable
     /// `RealmTemplate` whenever top-level module evaluation does not invoke a prelude cap.
     fn ensure_module_cache(&mut self, module: &CompiledModule) -> Result<(), RuntimeFault> {
-        let hash = fnv1a_64(&module.bytes);
-        let len = module.bytes.len();
-        if let Some((h, l, _)) = &self.cached {
-            if *h == hash && *l == len {
-                return Ok(());
-            }
+        if self
+            .cached
+            .as_ref()
+            .is_some_and(|entry| entry.bytes == module.bytes)
+        {
+            return Ok(());
         }
         let mut init_vm = Vm::new(self.vm_config()).map_err(|e| self.map_vm_error(e, None))?;
-        self.apply_host_env(&mut init_vm);
-        let init_used_rng = Arc::new(AtomicBool::new(false));
-        init_vm.host_env.rng = Some(make_init_probe_rng(init_used_rng.clone()));
+        let init_rng_draws = Arc::new(AtomicU64::new(0));
+        let probe_draws = init_rng_draws.clone();
+        let probe_rng = HostRng::from_next_u64(move || {
+            let n = probe_draws.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+            // Varying non-zero SplitMix output so `while (u === 0) u = Math.random()` finishes
+            // immediately while flagging the module for fresh per-call evaluation.
+            let z = n.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            ((z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9)) | (1u64 << 61)
+        });
+        self.apply_host_env(&mut init_vm, Some(probe_rng));
+        let init_clock_reads = Arc::new(AtomicU64::new(0));
+        let probe_clock = init_clock_reads.clone();
+        let fixed_now = self.fixed_now_ms;
+        init_vm.host_env_mut().clock = HostClock::Callback(Arc::new(move || {
+            probe_clock.fetch_add(1, Ordering::Relaxed);
+            match fixed_now {
+                Some(ms) => ms,
+                None => std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0),
+            }
+        }));
+        let init_cap_calls = Arc::new(AtomicU64::new(0));
         #[allow(unused_mut)]
         let mut prelude_slots =
-            install_prelude_globals(&mut init_vm, None).map_err(|e| self.map_vm_error(e, None))?;
+            install_prelude_globals(&mut init_vm, PreludeMode::Probe(init_cap_calls.clone()))
+                .map_err(|e| self.map_vm_error(e, Some(&init_vm)))?;
         #[cfg(feature = "intl")]
         if self.intl_provider.is_some() {
-            let intl_slots = crate::intl::install_intl_globals(&mut init_vm, None)
-                .map_err(|e| self.map_vm_error(e, None))?;
+            let intl_slots = crate::intl::install_intl_globals(
+                &mut init_vm,
+                crate::intl::IntlMode::Probe(init_cap_calls.clone()),
+            )
+            .map_err(|e| self.map_vm_error(e, Some(&init_vm)))?;
             prelude_slots.extend(intl_slots);
         }
         if self.config.freeze_intrinsics {
@@ -308,39 +369,70 @@ impl IbexEngine {
         }
         init_vm.set_deadline(self.deadline());
         let init_res = init_vm.run_module(module.bytes.clone());
+        let is_containment = |err: &VmError, vm: &Vm| {
+            matches!(err, VmError::OutOfMemory | VmError::BudgetExceeded)
+                || vm.budget_exhausted()
+                || vm.memory_exhausted()
+        };
         match init_res {
             Ok(exports_val) => {
-                if init_vm.drain_microtasks().is_err() || init_used_rng.load(Ordering::Relaxed) {
-                    self.cached = Some((hash, len, CachedModule::FreshEval));
+                let micro_res = init_vm.drain_microtasks();
+                if let Err(ref err) = micro_res {
+                    if is_containment(err, &init_vm) {
+                        let fault = self.map_vm_error(err.clone(), Some(&init_vm));
+                        return Err(self.finalize_fault(fault));
+                    }
+                }
+                let used_nondet = init_rng_draws.load(Ordering::Relaxed) > 0
+                    || init_clock_reads.load(Ordering::Relaxed) > 0
+                    || init_cap_calls.load(Ordering::Relaxed) > 0;
+                if used_nondet || micro_res.is_err() {
+                    // Module drew entropy (`Math.random()`), read the host clock
+                    // (`Date.now()` / `new Date()`), or threw in a microtask during top-level
+                    // init -> fall back cleanly to fresh per-call evaluation.
+                    self.cached = Some(CachedEntry {
+                        bytes: module.bytes.clone(),
+                        module: CachedModule::FreshEval,
+                    });
                     return Ok(());
                 }
-                init_vm.host_env.rng = None;
                 init_vm.set_deadline(None);
-                match init_vm.capture_realm_template_with_prelude_caps(exports_val, &prelude_slots)
+                init_vm.host_env_mut().rng = None;
+                init_vm.host_env_mut().clock = match self.fixed_now_ms {
+                    Some(ms) => HostClock::Fixed(ms),
+                    None => HostClock::System,
+                };
+                let cached_mod = match init_vm
+                    .capture_realm_template_with_prelude_caps(exports_val, &prelude_slots)
                 {
-                    Ok(template) => {
-                        self.cached = Some((
-                            hash,
-                            len,
-                            CachedModule::Template {
-                                template,
-                                prelude_slots,
-                            },
-                        ));
-                    }
-                    Err(_) => {
-                        self.cached = Some((hash, len, CachedModule::FreshEval));
-                    }
-                }
+                    Ok(template) => CachedModule::Template {
+                        template,
+                        prelude_slots,
+                    },
+                    Err(_) => CachedModule::FreshEval,
+                };
+                self.cached = Some(CachedEntry {
+                    bytes: module.bytes.clone(),
+                    module: cached_mod,
+                });
                 Ok(())
             }
-            Err(VmError::Thrown(ref msg))
-                if msg.contains("RealmTemplate initialization")
-                    || msg.contains("prelude HostCap") =>
+            Err(err) if is_containment(&err, &init_vm) => {
+                let fault = self.map_vm_error(err, Some(&init_vm));
+                Err(self.finalize_fault(fault))
+            }
+            Err(VmError::Thrown(_))
+                if init_rng_draws.load(Ordering::Relaxed) > 0
+                    || init_clock_reads.load(Ordering::Relaxed) > 0
+                    || init_cap_calls.load(Ordering::Relaxed) > 0 =>
             {
-                // Module called a prelude host cap during top-level init -> fall back cleanly
+                // Top-level threw an ordinary JS exception after drawing entropy, reading the
+                // host clock, or invoking a placeholder prelude capability -> fall back cleanly
                 // to fresh per-call evaluation so side effects run with live turn callbacks.
-                self.cached = Some((hash, len, CachedModule::FreshEval));
+                self.cached = Some(CachedEntry {
+                    bytes: module.bytes.clone(),
+                    module: CachedModule::FreshEval,
+                });
                 Ok(())
             }
             Err(err) => {
@@ -359,29 +451,34 @@ impl IbexEngine {
     ) -> Result<(JsValue, bool), RuntimeFault> {
         self.ensure_module_cache(module)?;
         let use_template = matches!(
-            self.cached.as_ref().map(|(_, _, c)| c),
+            self.cached.as_ref().map(|e| &e.module),
             Some(CachedModule::Template { .. })
         );
         if use_template {
             if self.pooled_vm.is_none() {
-                let shell = Vm::new(self.vm_config()).map_err(|e| self.map_vm_error(e, None))?;
+                let mut shell =
+                    Vm::new(self.vm_config()).map_err(|e| self.map_vm_error(e, None))?;
+                crate::web_events::register_dispatcher(&mut shell);
                 self.pooled_vm = Some(shell);
             }
             let deadline = self.deadline();
+            let turn_fuel = self.turn_fuel_budget();
+            #[cfg(test)]
+            let turn_fuel = self.turn_fuel_override.unwrap_or(turn_fuel);
             let (template, prelude_slots) = match &self.cached {
-                Some((
-                    _,
-                    _,
-                    CachedModule::Template {
-                        template,
-                        prelude_slots,
-                    },
-                )) => (template, prelude_slots),
+                Some(CachedEntry {
+                    module:
+                        CachedModule::Template {
+                            template,
+                            prelude_slots,
+                        },
+                    ..
+                }) => (template, prelude_slots),
                 _ => unreachable!(),
             };
+            let turn_rng = host_state.borrow().host_rng();
             #[allow(unused_mut)]
-            let mut caps =
-                build_prelude_callbacks(host_state.clone(), &prelude_slots[..PRELUDE_CAP_COUNT]);
+            let mut caps = build_prelude_callbacks(host_state, &prelude_slots[..PRELUDE_CAP_COUNT]);
             #[cfg(feature = "intl")]
             if let Some(ref provider) = self.intl_provider {
                 if prelude_slots.len() > PRELUDE_CAP_COUNT {
@@ -398,16 +495,22 @@ impl IbexEngine {
                 .reset_from_template_with_caps(template, caps);
             let exports = match reset_res {
                 Ok(v) => v,
-                Err(e) => return Err(self.map_vm_error(e, None)),
+                Err(e) => {
+                    let fault = self.map_vm_error(e, self.pooled_vm.as_ref());
+                    self.pooled_vm = None;
+                    return Err(self.finalize_fault(fault));
+                }
             };
             let vm_mut = self.pooled_vm.as_mut().unwrap();
+            vm_mut.set_fuel_budget(turn_fuel);
             vm_mut.set_deadline(deadline);
+            vm_mut.print_sink = Some(Box::new(|_| {}));
             let clock = match self.fixed_now_ms {
                 Some(ms) => HostClock::Fixed(ms),
                 None => HostClock::System,
             };
-            vm_mut.set_host_clock(clock);
-            vm_mut.host_env.rng = Some(host_state.borrow().turn_rng());
+            vm_mut.host_env_mut().clock = clock;
+            vm_mut.host_env_mut().rng = Some(turn_rng);
             vm_mut.set_runtime_profile(self.runtime_profile);
             self.template_resets += 1;
             self.last_used_template = true;
@@ -416,14 +519,14 @@ impl IbexEngine {
 
         // Fresh-evaluation fallback (also handles modules whose top-level invokes host caps).
         let mut vm = Vm::new(self.vm_config()).map_err(|e| self.map_vm_error(e, None))?;
-        self.apply_host_env(&mut vm);
-        vm.host_env.rng = Some(host_state.borrow().turn_rng());
-        let _slots = install_prelude_globals(&mut vm, Some(host_state))
-            .map_err(|e| self.map_vm_error(e, None))?;
+        let turn_rng = host_state.borrow().host_rng();
+        self.apply_host_env(&mut vm, Some(turn_rng));
+        let _slots = install_prelude_globals(&mut vm, PreludeMode::Live(host_state))
+            .map_err(|e| self.map_vm_error(e, Some(&vm)))?;
         #[cfg(feature = "intl")]
         if let Some(ref provider) = self.intl_provider {
-            let _ = crate::intl::install_intl_globals(&mut vm, Some(provider))
-                .map_err(|e| self.map_vm_error(e, None))?;
+            crate::intl::install_intl_globals(&mut vm, crate::intl::IntlMode::Live(provider))
+                .map_err(|e| self.map_vm_error(e, Some(&vm)))?;
         }
         if self.config.freeze_intrinsics {
             vm.lockdown_intrinsics();
@@ -447,22 +550,11 @@ impl IbexEngine {
     }
 
     fn classify_exc(&mut self, msg: String, timed_out: bool, oom: bool) -> RuntimeFault {
-        let fault = if timed_out {
-            RuntimeFault::TurnTimeout {
-                timeout_ms: self.config.runaway_timeout_ms,
-            }
-        } else if oom {
-            RuntimeFault::MemoryLimitExceeded {
-                limit_bytes: self.config.memory_limit_bytes,
-            }
-        } else {
-            RuntimeFault::RuntimeError { detail: msg }
-        };
+        let fault = exc_fault(&self.config, msg, timed_out, oom);
         self.finalize_fault(fault)
     }
 
-    /// Execute one stateless call with separate handling of declared shape refusals
-    /// (matches `HermesEngine::call_with_shape_refusal` for `exact-engine-js-carrier`).
+    /// Execute one stateless call with separate handling of declared shape refusals.
     pub fn call_with_shape_refusal(
         &mut self,
         module: &CompiledModule,
@@ -508,6 +600,9 @@ impl IbexEngine {
         refuse_shape: impl FnOnce(String) -> Result<Vec<u8>, RuntimeFault>,
     ) -> Result<CallOutcome, RuntimeFault> {
         self.ensure_ready(module)?;
+        if let ArgsInput::Bytes(bytes) = args_source {
+            wire::validate_plan_list_bytes(bytes)?;
+        }
         let host_state = Rc::new(RefCell::new(CallHostState::new(self.crypto.clone())));
         let (exports_initial, used_template) = self.prepare_turn_vm(module, host_state.clone())?;
 
@@ -548,10 +643,8 @@ impl IbexEngine {
             let callee = match get_prop_result(vm, exports_live, atom, None) {
                 Ok(v) => v,
                 Err(exc) => {
-                    let msg = vm.format_value(exc);
+                    let (msg, timed, oom) = exc_facts(vm, exc);
                     vm.pop_roots(r_exp);
-                    let timed = vm.timed_out();
-                    let oom = vm.heap.is_poisoned();
                     if !used_template {
                         self.pooled_vm = None;
                     }
@@ -579,10 +672,7 @@ impl IbexEngine {
         let ret_val = match call_outcome {
             Ok(v) => v,
             Err(exc) => {
-                let (msg, timed, oom) = {
-                    let vm = self.pooled_vm.as_mut().unwrap();
-                    (vm.format_value(exc), vm.timed_out(), vm.heap.is_poisoned())
-                };
+                let (msg, timed, oom) = exc_facts(self.pooled_vm.as_mut().unwrap(), exc);
                 if !used_template {
                     self.pooled_vm = None;
                 }
@@ -594,21 +684,15 @@ impl IbexEngine {
             let vm = self.pooled_vm.as_mut().unwrap();
             let r_ret = vm.push_root(ret_val);
             let drain_res = vm.drain_microtasks();
-            let timed = vm.timed_out();
+            let timed = vm.budget_exhausted();
+            let oom = vm.memory_exhausted();
             let ret_live = vm.root_at(r_ret);
             vm.pop_roots(r_ret);
+            // A drain that returns normally may still have spent the turn's budget or memory.
             match drain_res {
-                Ok(()) => unwrap_promise(vm, ret_live, export),
-                Err(err) => {
-                    let fault = if timed {
-                        RuntimeFault::TurnTimeout {
-                            timeout_ms: self.config.runaway_timeout_ms,
-                        }
-                    } else {
-                        self.map_vm_error(err, None)
-                    };
-                    Err(fault)
-                }
+                _ if timed || oom => Err(exc_fault(&self.config, String::new(), timed, oom)),
+                Ok(()) => unwrap_promise(vm, ret_live, export, &self.config),
+                Err(err) => Err(self.map_vm_error(err, None)),
             }
         };
         let settled = match settled {
@@ -630,11 +714,12 @@ impl IbexEngine {
                 vm,
                 settled,
                 ret_shape,
+                self.config.memory_limit_bytes,
                 #[cfg(debug_assertions)]
                 diagnostic.as_mut(),
             );
             vm.set_deadline(None);
-            vm.host_env.rng = None;
+            vm.host_env_mut().rng = None;
             self.last_fuel_spent = vm.fuel_spent();
             self.last_charged_bytes = vm.heap.charged_bytes();
             r
@@ -693,44 +778,55 @@ impl IbexEngine {
         let r_exp = self.pooled_vm.as_mut().unwrap().push_root(exports);
 
         // Allocate borrowed ArrayBuffer inside DetachedBufferScope so it detaches on scope exit.
-        let first_res = {
+        enum FirstErr {
+            Fault(RuntimeFault),
+            Exc((String, bool, bool)),
+        }
+        let limit_bytes = self.config.memory_limit_bytes;
+        let first_res: Result<JsValue, FirstErr> = {
             let vm = self.pooled_vm.as_mut().unwrap();
             let mut scope = DetachedBufferScope::new(vm);
-            let ab_val = scope
-                .alloc_array_buffer(payload, BufferOwnership::DetachedOnReturn)
-                .map_err(|_| RuntimeFault::MemoryLimitExceeded {
-                    limit_bytes: self.config.memory_limit_bytes,
-                })?;
-            let vm = scope.vm();
-            let r_ab = vm.push_root(ab_val);
-            let atom = vm.roots.atoms.intern(export);
-            let exp_live = vm.root_at(r_exp);
-            let callee = get_prop_result(vm, exp_live, atom, None).map_err(|exc| {
-                RuntimeFault::RuntimeError {
-                    detail: vm.format_value(exc),
+            match scope.alloc_array_buffer(payload, BufferOwnership::DetachedOnReturn) {
+                Err(_) => Err(FirstErr::Fault(RuntimeFault::MemoryLimitExceeded {
+                    limit_bytes,
+                })),
+                Ok(ab_val) => {
+                    let vm = scope.vm();
+                    let r_ab = vm.push_root(ab_val);
+                    let atom = vm.roots.atoms.intern(export);
+                    let exp_live = vm.root_at(r_exp);
+                    let res = match get_prop_result(vm, exp_live, atom, None) {
+                        Err(exc) => Err(FirstErr::Exc(exc_facts(vm, exc))),
+                        Ok(callee) if !is_callable(vm, callee) => {
+                            Err(FirstErr::Fault(RuntimeFault::UnknownExport {
+                                name: export.to_string(),
+                            }))
+                        }
+                        Ok(callee) => {
+                            let r_callee = vm.push_root(callee);
+                            let ab_live = vm.root_at(r_ab);
+                            let callee_live = vm.root_at(r_callee);
+                            vm.call_value(callee_live, JsValue::UNDEFINED, &[ab_live])
+                                .map_err(|exc| FirstErr::Exc(exc_facts(vm, exc)))
+                        }
+                    };
+                    vm.pop_roots(r_ab);
+                    res
                 }
-            })?;
-            if !is_callable(vm, callee) {
-                vm.pop_roots(r_ab);
-                return Err(RuntimeFault::UnknownExport {
-                    name: export.to_string(),
-                });
             }
-            let r_callee = vm.push_root(callee);
-            let ab_live = vm.root_at(r_ab);
-            let callee_live = vm.root_at(r_callee);
-            let res = vm.call_value(callee_live, JsValue::UNDEFINED, &[ab_live]);
-            vm.pop_roots(r_ab);
-            res.map_err(|exc| {
-                let msg = vm.format_value(exc);
-                (msg, vm.timed_out(), vm.heap.is_poisoned())
-            })
             // `scope` drops here -> detaches `ab_val` deterministically!
         };
 
         let first_val = match first_res {
             Ok(v) => v,
-            Err((msg, timed, oom)) => {
+            Err(FirstErr::Fault(fault)) => {
+                self.pooled_vm.as_mut().unwrap().pop_roots(r_exp);
+                if !used_template {
+                    self.pooled_vm = None;
+                }
+                return Err(self.finalize_fault(fault));
+            }
+            Err(FirstErr::Exc((msg, timed, oom))) => {
                 self.pooled_vm.as_mut().unwrap().pop_roots(r_exp);
                 if !used_template {
                     self.pooled_vm = None;
@@ -746,9 +842,7 @@ impl IbexEngine {
             let callee = match get_prop_result(vm, exp_live, atom, None) {
                 Ok(v) => v,
                 Err(exc) => {
-                    let msg = vm.format_value(exc);
-                    let timed = vm.timed_out();
-                    let oom = vm.heap.is_poisoned();
+                    let (msg, timed, oom) = exc_facts(vm, exc);
                     vm.pop_roots(r_exp);
                     if !used_template {
                         self.pooled_vm = None;
@@ -768,9 +862,7 @@ impl IbexEngine {
             match vm.call_value(callee, JsValue::UNDEFINED, &[]) {
                 Ok(v) => v,
                 Err(exc) => {
-                    let msg = vm.format_value(exc);
-                    let timed = vm.timed_out();
-                    let oom = vm.heap.is_poisoned();
+                    let (msg, timed, oom) = exc_facts(vm, exc);
                     vm.pop_roots(r_exp);
                     if !used_template {
                         self.pooled_vm = None;
@@ -789,6 +881,7 @@ impl IbexEngine {
                 vm,
                 final_val,
                 None,
+                self.config.memory_limit_bytes,
                 #[cfg(debug_assertions)]
                 None,
             );
@@ -801,7 +894,15 @@ impl IbexEngine {
         let bytes = match bytes_res {
             Ok(b) => b,
             Err(ReplyDecodeErr::Shape(d)) => return Err(reply_fault(d)),
-            Err(ReplyDecodeErr::Fault(f)) => return Err(self.finalize_fault(f)),
+            Err(ReplyDecodeErr::Fault(f)) => {
+                let f = match f {
+                    RuntimeFault::TurnTimeout { .. } => RuntimeFault::TurnTimeout {
+                        timeout_ms: self.config.runaway_timeout_ms,
+                    },
+                    other => other,
+                };
+                return Err(self.finalize_fault(f));
+            }
         };
         PlanValue::from_bytes(&bytes).map_err(|e| RuntimeFault::RuntimeError {
             detail: format!("decode detached buffer reply: {e:?}"),
@@ -856,7 +957,47 @@ fn is_callable(vm: &Vm, val: JsValue) -> bool {
     )
 }
 
-fn unwrap_promise(vm: &mut Vm, val: JsValue, export: &str) -> Result<JsValue, RuntimeFault> {
+/// The facts that classify a guest exception: its text, whether fuel or the deadline stopped
+/// the turn, and whether memory did (`Vm::memory_exhausted`, read before and after the text).
+/// Fuel left over is never one of them.
+///
+/// The budget is read before the text: once it is exhausted the value is formatted without
+/// guest code. Otherwise `format_thrown` runs a custom `toString` only while fuel remains, so a
+/// value thrown with the last fuel unit stays a guest error, and the facts are read again after
+/// it, so a `toString` that exhausts the budget ends the turn as a timeout.
+fn exc_facts(vm: &mut Vm, exc: JsValue) -> (String, bool, bool) {
+    let msg = if vm.budget_exhausted() || vm.memory_exhausted() {
+        vm.format_value_inert(exc)
+    } else {
+        vm.format_thrown(exc)
+    };
+    (msg, vm.budget_exhausted(), vm.memory_exhausted())
+}
+
+/// The fault a guest exception's facts (`exc_facts`) classify as: a timeout when the budget is
+/// exhausted, else a memory fault when the heap overflowed, else the guest's error.
+fn exc_fault(config: &EngineConfig, msg: String, timed_out: bool, oom: bool) -> RuntimeFault {
+    if timed_out {
+        RuntimeFault::TurnTimeout {
+            timeout_ms: config.runaway_timeout_ms,
+        }
+    } else if oom {
+        RuntimeFault::MemoryLimitExceeded {
+            limit_bytes: config.memory_limit_bytes,
+        }
+    } else {
+        RuntimeFault::RuntimeError { detail: msg }
+    }
+}
+
+/// The value an export settled to: a fulfilled promise's result, a rejected promise's reason
+/// classified as a thrown value is (`exc_facts`, `exc_fault`), or `val` itself.
+fn unwrap_promise(
+    vm: &mut Vm,
+    val: JsValue,
+    export: &str,
+    config: &EngineConfig,
+) -> Result<JsValue, RuntimeFault> {
     if let Some(p_ptr) = val.as_ptr() {
         let hdr = unsafe { *(vm.heap.ptr_to_raw(p_ptr) as *const CellHeader) };
         if hdr.kind() == Some(CellKind::Promise) {
@@ -867,9 +1008,10 @@ fn unwrap_promise(vm: &mut Vm, val: JsValue, export: &str) -> Result<JsValue, Ru
             let inner = vm.unpack_small_value(sv);
             return match state {
                 PROMISE_FULFILLED => Ok(inner),
-                PROMISE_REJECTED => Err(RuntimeFault::RuntimeError {
-                    detail: vm.format_value(inner),
-                }),
+                PROMISE_REJECTED => {
+                    let (msg, timed, oom) = exc_facts(vm, inner);
+                    Err(exc_fault(config, msg, timed, oom))
+                }
                 PROMISE_PENDING | _ => Err(RuntimeFault::UnsettledMicrotask {
                     detail: format!("export `{export}` returned an unsettled Promise"),
                 }),
@@ -1031,3 +1173,6 @@ impl IbexRuntime {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

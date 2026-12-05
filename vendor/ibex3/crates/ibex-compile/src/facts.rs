@@ -1,6 +1,5 @@
 //! Whole-module proofs used by the local lowering passes. Unknown aliases stay mutable.
 //!
-//! @ref LLP 0001#35-typescript-frontend-and-aot-compiler-ibex-compile — array and capture proofs
 
 use std::collections::{HashMap, HashSet};
 

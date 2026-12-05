@@ -35,6 +35,9 @@ enum Native {
     String,
     Pow,
     Error,
+    IterSelf,
+    GenReturn,
+    GenThrow,
 }
 
 #[derive(Debug, Default)]
@@ -328,6 +331,15 @@ impl<'a> Oracle<'a> {
                     Native::String => Value::String(argument.text()),
                     Native::Pow => Value::Number(argument.number().powf(args[1].number())),
                     Native::Error => Value::String(argument.text()),
+                    Native::IterSelf => this,
+                    Native::GenReturn => {
+                        let drv = Self::get(&this, "next");
+                        return self.call(drv, Value::Undefined, &[argument, Value::Number(2.0)]);
+                    }
+                    Native::GenThrow => {
+                        let drv = Self::get(&this, "next");
+                        return self.call(drv, Value::Undefined, &[argument, Value::Number(1.0)]);
+                    }
                     Native::ObjectKeys | Native::OwnNames => {
                         let keys = match argument {
                             Value::Object(object) => object
@@ -769,8 +781,12 @@ impl<'a> Oracle<'a> {
                         let callee = regs[base].clone();
                         let args = regs[base + 2..base + 2 + argc as usize].to_vec();
                         let res = if matches!(inst.op, Construct { .. })
-                            && matches!(callee, Value::Closure(_))
+                            && let Value::Closure(ref cl) = callee
                         {
+                            let is_derived = self
+                                .module
+                                .function_meta(cl.borrow().function)
+                                .is_some_and(|m| (m.flags & ibex_bc::FN_FLAG_DERIVED_CTOR) != 0);
                             let prototype = Self::get(&callee, "prototype");
                             let receiver = Value::Object(Rc::new(RefCell::new(Object {
                                 properties: Vec::new(),
@@ -782,6 +798,10 @@ impl<'a> Oracle<'a> {
                                 Value::Object(_) | Value::Array(_) | Value::Closure(_)
                             ) {
                                 value
+                            } else if is_derived && !matches!(value, Value::Undefined) {
+                                return Err(Value::String(
+                                    "TypeError: Derived constructor returned a primitive".into(),
+                                ));
                             } else {
                                 receiver
                             }
@@ -789,6 +809,19 @@ impl<'a> Oracle<'a> {
                             self.call(callee, regs[base + 1].clone(), &args)?
                         };
                         Some((dst, res))
+                    }
+                    CallBuiltin {
+                        dst,
+                        bid: 262,
+                        base,
+                        ..
+                    } => {
+                        let target = regs[base as usize].clone();
+                        let key = regs[base as usize + 1].text();
+                        let desc = regs[base as usize + 2].clone();
+                        let val = Self::get(&desc, "value");
+                        Self::put(&target, &key, val);
+                        Some((dst, target))
                     }
                     CallBuiltin { dst, bid: 408, .. } => Some((dst, Value::Bool(false))),
                     CallBuiltin {
@@ -819,6 +852,101 @@ impl<'a> Oracle<'a> {
                             }
                         }
                         Some((dst, Value::Undefined))
+                    }
+                    CallBuiltin {
+                        dst,
+                        bid: 412,
+                        base,
+                        ..
+                    } => {
+                        let v = regs[base as usize].number();
+                        let d = regs[base as usize + 1].number();
+                        Some((dst, Value::Number(if d == 0.0 { v } else { v + d })))
+                    }
+                    CallBuiltin {
+                        dst,
+                        bid: 414,
+                        base,
+                        argc,
+                    } => {
+                        let v = if argc >= 1 {
+                            regs[base as usize].clone()
+                        } else {
+                            Value::Array(Rc::new(RefCell::new(Vec::new())))
+                        };
+                        Some((dst, v))
+                    }
+                    CallBuiltin {
+                        dst,
+                        bid: 415,
+                        base,
+                        ..
+                    } => Some((dst, regs[base as usize + 1].clone())),
+                    CallBuiltin {
+                        dst,
+                        bid: 416,
+                        base,
+                        ..
+                    } => {
+                        let cooked = regs[base as usize + 1].clone();
+                        let raw = regs[base as usize + 2].clone();
+                        Self::put(&cooked, "raw", raw);
+                        Some((dst, cooked))
+                    }
+                    CallBuiltin {
+                        dst,
+                        bid: 417,
+                        base,
+                        ..
+                    } => {
+                        let drv = regs[base as usize].clone();
+                        let sym = Self::get(&self.globals, "Symbol");
+                        let sym_iter = Self::get(&sym, "iterator").text();
+                        let obj = Value::Object(Rc::new(RefCell::new(Object {
+                            properties: vec![
+                                ("next".into(), drv),
+                                ("return".into(), Value::Native(Native::GenReturn)),
+                                ("throw".into(), Value::Native(Native::GenThrow)),
+                                (sym_iter, Value::Native(Native::IterSelf)),
+                            ],
+                            prototype: None,
+                        })));
+                        Some((dst, obj))
+                    }
+                    CallBuiltin {
+                        dst,
+                        bid: 419,
+                        base,
+                        ..
+                    } => Some((dst, regs[base as usize].clone())),
+                    CallBuiltin {
+                        dst,
+                        bid: 512,
+                        base,
+                        argc,
+                    } => {
+                        let b = base as usize;
+                        if argc == 1 {
+                            let proto = Self::get(&regs[b], "prototype");
+                            Some((dst, proto))
+                        } else if argc == 2 {
+                            let (ctor, proto) = (regs[b].clone(), regs[b + 1].clone());
+                            Self::put(&ctor, "prototype", proto.clone());
+                            Self::put(&proto, "constructor", ctor);
+                            Some((dst, Value::Undefined))
+                        } else if argc >= 3 {
+                            let (t, k, v) =
+                                (regs[b].clone(), regs[b + 1].clone(), regs[b + 2].clone());
+                            let ks = match k {
+                                Value::String(s) => s,
+                                Value::Number(n) => n.to_string(),
+                                _ => String::new(),
+                            };
+                            Self::put(&t, &ks, v);
+                            Some((dst, Value::Undefined))
+                        } else {
+                            Some((dst, Value::Undefined))
+                        }
                     }
                     CallBuiltin { .. } => panic!("oracle has no implicit runtime builtins"),
                 };

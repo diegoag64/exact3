@@ -12,7 +12,6 @@
 //! `ibex_slab_from_bytes` that has not yet been released. Output pointers (`out`) must be valid
 //! and properly aligned for writes.
 //!
-//! @ref LLP 0007#2-four-universal-primitives — zero-copy Swift & Kotlin C-ABI projections
 
 #![allow(clippy::missing_safety_doc)]
 

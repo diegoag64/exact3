@@ -6,7 +6,6 @@
 //! - `SlabPublishCache` JS -> `TypedSlab` publishing with O(changed) `row_rev` identity skip and
 //!   full ordinary ECMAScript `[[Get]]` fallback (getters, `Proxy` traps, safe-integer bounds)
 //!
-//! @ref LLP 0007#2-four-universal-primitives — SharedBytes and TypedSlab layout & semantics
 
 use crate::direct::{BufferOwnership, DetachedBufferScope};
 use crate::views::as_bytes;
@@ -252,6 +251,13 @@ impl TypedSlabSchema {
         if fields.len() > 64 {
             return Err(SlabError::InvalidSlab("schema exceeds 64-field limit"));
         }
+        for i in 0..fields.len() {
+            for j in (i + 1)..fields.len() {
+                if fields[i].0 == fields[j].0 {
+                    return Err(SlabError::InvalidSlab("duplicate field name"));
+                }
+            }
+        }
         let has_null_mask = fields.iter().any(|(_, _, nullable)| *nullable);
         let mut cursor = if has_null_mask { 8usize } else { 0usize };
         let mut specs = Vec::with_capacity(fields.len());
@@ -477,6 +483,13 @@ impl TypedSlab {
                     "ASCII_ONLY slab contains non-ASCII byte",
                 ));
             }
+            if (flags & SLAB_FLAG_STRING_OFFSETS_UTF16_CU) != 0
+                && (string_pool_utf16_len as usize) != string_pool_len
+            {
+                return Err(SlabError::InvalidSlab(
+                    "ASCII_ONLY utf16 pool length mismatch",
+                ));
+            }
         } else if core::str::from_utf8(pool).is_err() {
             return Err(SlabError::InvalidSlab("string pool is not valid UTF-8"));
         }
@@ -598,7 +611,10 @@ impl TypedSlab {
         schema: &'a TypedSlabSchema,
         index: usize,
     ) -> Option<SlabRowView<'a>> {
-        if schema.schema_id != self.schema_id || schema.row_stride != self.row_stride {
+        if schema.schema_id != self.schema_id
+            || schema.row_stride != self.row_stride
+            || schema.has_null_mask != self.has_null_mask()
+        {
             return None;
         }
         let row = self.row_bytes(index)?;
@@ -1066,6 +1082,14 @@ impl<'a> TypedSlabBuilder<'a> {
                 let bytes = s.as_bytes();
                 let byte_off = self.pool.len();
                 self.pool.extend_from_slice(bytes);
+                let projected =
+                    SLAB_HEADER_BYTES + self.dir.len() + self.rows.len() + self.pool.len();
+                if projected > self.max_bytes {
+                    return Err(SlabError::BudgetExceeded {
+                        bytes: projected,
+                        limit: self.max_bytes,
+                    });
+                }
                 match self.mode {
                     StringOffsetMode::Utf8Bytes => (byte_off as u32, bytes.len() as u32),
                     StringOffsetMode::Utf16CodeUnits => {
@@ -1180,14 +1204,27 @@ impl<'a> TypedSlabBuilder<'a> {
 
 fn slice_utf8_by_utf16_span(s: &str, cu_off: usize, cu_len: usize) -> Option<&str> {
     let cu_end = cu_off.checked_add(cu_len)?;
+    if cu_len == 0 {
+        if cu_off == 0 {
+            return Some("");
+        }
+        let mut cur_cu = 0usize;
+        for ch in s.chars() {
+            cur_cu += ch.len_utf16();
+            if cur_cu == cu_off {
+                return Some("");
+            }
+            if cur_cu > cu_off {
+                return None;
+            }
+        }
+        return None;
+    }
     let mut cur_cu = 0usize;
     let mut byte_start = None;
     let mut byte_end = None;
     if cu_off == 0 {
         byte_start = Some(0);
-    }
-    if cu_end == 0 {
-        return Some("");
     }
     for (byte_idx, ch) in s.char_indices() {
         if cur_cu == cu_off && byte_start.is_none() {
@@ -1197,6 +1234,9 @@ fn slice_utf8_by_utf16_span(s: &str, cu_off: usize, cu_len: usize) -> Option<&st
         if cur_cu == cu_end {
             byte_end = Some(byte_idx + ch.len_utf8());
             break;
+        }
+        if cur_cu > cu_end {
+            return None;
         }
     }
     Some(&s[byte_start?..byte_end?])

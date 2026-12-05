@@ -1,14 +1,58 @@
 //! Zero-copy / low-allocation `String.prototype` builtins and string concatenation
 //! operating directly on `ibex-vm`'s native 1-byte Latin-1 and 2-byte UTF-16 string cells.
 
-use crate::object::{to_int32, value_to_number};
+use crate::object::to_int32;
 use crate::string::{fnv1a_bytes, heap_string_to_rust, string_parts};
-use crate::vm::Vm;
+use crate::vm::{Vm, VmError};
 use ibex_heap::{
     CellHeader, CellKind, FLAG_EXTERNAL, FLAG_TWO_BYTE, LARGE_PAYLOAD_THRESHOLD, OutOfMemory,
-    StringExternalCell, StringInlineCell, StringSliceCell, string_inline_size,
+    StringExternalCell, StringInlineCell, string_inline_size,
 };
 use ibex_value::{HeapPtr32, Value};
+
+/// What one format call enters at most when it formats an array or object, or any value for a
+/// report: nested arrays and objects, their depth, array elements (holes included) and output
+/// bytes. Past the node or depth limit a nested value formats as the empty string, as a cyclic
+/// array does in `join`; an array stops before the element that would pass the element or byte
+/// limit; and an object's text stops at the part that would pass the byte limit. A
+/// self-referential, shared, sparse or wide value so bounds the host's stack, time and memory.
+/// The byte limit is the longest string the VM builds, or the heap limit if that is smaller. A
+/// primitive coerced by `format_value` is never bounded: its text is exact, as `ToString`
+/// requires, and no longer than the heap that holds it.
+const FORMAT_MAX_NODES: usize = 4_096;
+const FORMAT_MAX_DEPTH: usize = 32;
+const FORMAT_MAX_ELEMENTS: usize = 65_536;
+const FORMAT_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+struct FormatBound {
+    nodes: usize,
+    depth: usize,
+    elements: usize,
+    bytes: usize,
+}
+
+impl FormatBound {
+    fn new(max_heap_bytes: usize) -> Self {
+        Self {
+            nodes: FORMAT_MAX_NODES,
+            depth: 0,
+            elements: FORMAT_MAX_ELEMENTS,
+            bytes: FORMAT_MAX_BYTES.min(max_heap_bytes),
+        }
+    }
+
+    /// Append `text` to `out` if the byte budget holds it; otherwise spend the budget, so
+    /// nothing more is appended, and refuse. The budget is charged exactly what is appended.
+    fn push(&mut self, out: &mut String, text: &str) -> bool {
+        if text.len() > self.bytes {
+            self.bytes = 0;
+            return false;
+        }
+        self.bytes -= text.len();
+        out.push_str(text);
+        true
+    }
+}
 
 impl Vm {
     #[inline]
@@ -33,8 +77,138 @@ impl Vm {
         Ok(p)
     }
 
-    /// Format any JS `Value` to a human-readable string (for exceptions, `print`, `toString`).
+    /// Format any JS `Value` to a string, as coercion (`toString`) needs it: a primitive's text
+    /// exactly, and an array's or object's within `FormatBound`.
+    ///
+    /// A custom `toString` or a getter runs only while guest code may still run: never once
+    /// memory (`memory_exhausted`) or the turn's budget is exhausted. What such a call spends
+    /// or exhausts stands: formatting never restores the dispatch status or the overdraw flag.
     pub fn format_value(&mut self, v: Value) -> String {
+        if !v.is_object() {
+            return self.format_primitive(v);
+        }
+        self.format_bounded(v, true)
+    }
+
+    /// Format a value for a report (`print`, a diagnostic): every value, a primitive included,
+    /// within `FormatBound`.
+    pub fn format_diagnostic(&mut self, v: Value) -> String {
+        self.format_bounded(v, true)
+    }
+
+    /// The line `print` and `console` emit: each argument formatted as `format_diagnostic`
+    /// does and joined by spaces, all within one `FormatBound`, so the line is no longer than
+    /// one diagnostic however many arguments repeat a long string. An argument that would pass
+    /// the bound ends the line before its separator.
+    pub fn format_diagnostic_line(&mut self, args: &[Value]) -> String {
+        let mut out = String::new();
+        let mut bound = FormatBound::new(self.heap.max_heap_bytes);
+        // A guest `toString` may collect: the arguments are rooted and re-read one by one.
+        let r_args = self.roots.handles.len();
+        self.roots.handles.extend_from_slice(args);
+        for i in 0..args.len() {
+            let mark = out.len();
+            let v = self.root_at(r_args + i);
+            if !((i == 0 || bound.push(&mut out, " "))
+                && self.format_value_in(v, true, &mut bound, &mut out))
+            {
+                out.truncate(mark);
+                break;
+            }
+        }
+        self.pop_roots(r_args);
+        out
+    }
+
+    /// Format a value for a report without running guest code: no `toString` is called, and
+    /// `name` and `message` are read only where they are data properties.
+    pub fn format_value_inert(&mut self, v: Value) -> String {
+        self.format_bounded(v, false)
+    }
+
+    /// Format a thrown value for a report. Outside a running frame a custom `toString` runs only
+    /// while fuel remains and the deadline has not passed, so a value thrown with the turn's last
+    /// fuel unit is reported without running guest code and stays a guest error, while a
+    /// `toString` that runs and exhausts the budget leaves it exhausted.
+    pub fn format_thrown(&mut self, exc: Value) -> String {
+        if self.roots.active_frames > 0 || self.available_fuel() > 0 {
+            self.format_diagnostic(exc)
+        } else {
+            self.format_value_inert(exc)
+        }
+    }
+
+    /// Give a `VmError::Thrown` from `enter_closure_inner` the text of `pending_exception`,
+    /// for a caller that reports the thrown value rather than catching it.
+    pub(crate) fn report_thrown(&mut self, err: VmError) -> VmError {
+        match err {
+            VmError::Thrown(_) => {
+                let exc = self.roots.pending_exception;
+                VmError::Thrown(self.format_thrown(exc))
+            }
+            other => other,
+        }
+    }
+
+    fn format_bounded(&mut self, v: Value, guest: bool) -> String {
+        let mut out = String::new();
+        let mut bound = FormatBound::new(self.heap.max_heap_bytes);
+        self.format_value_in(v, guest, &mut bound, &mut out);
+        out
+    }
+
+    /// Append the text of `v` to `out`; `false` once the byte budget refused part of it.
+    fn format_value_in(
+        &mut self,
+        v: Value,
+        guest: bool,
+        bound: &mut FormatBound,
+        out: &mut String,
+    ) -> bool {
+        if !v.is_object() {
+            // Each UTF-16 unit is at least one UTF-8 byte: a string with more units than the
+            // budget has bytes is refused before it is copied.
+            if let Some(p) = v.as_ptr().filter(|_| v.is_string())
+                && unsafe { crate::string::string_parts(self.heap.cage_base(), p).2 } as usize
+                    > bound.bytes
+            {
+                bound.bytes = 0;
+                return false;
+            }
+            let text = self.format_primitive(v);
+            return bound.push(out, &text);
+        }
+        let ptr = v.as_ptr().unwrap();
+        let hdr = unsafe { *(self.heap.ptr_to_raw(ptr) as *const CellHeader) };
+        let kind = hdr.kind();
+        if kind == Some(CellKind::RegExp) {
+            let (src_ptr, flags) = unsafe {
+                let c = &*(self.heap.ptr_to_raw(ptr) as *const ibex_heap::RegExpCell);
+                (c.source, c.flags)
+            };
+            let s = unsafe { heap_string_to_rust(self.heap.cage_base(), src_ptr) };
+            let text = format!("/{}/{}", s, crate::regexp::flags_to_string(flags));
+            return bound.push(out, &text);
+        }
+        if kind != Some(CellKind::Object) && kind != Some(CellKind::Array) {
+            return bound.push(out, "[object Object]");
+        }
+        if bound.nodes == 0 || bound.depth == FORMAT_MAX_DEPTH {
+            return true;
+        }
+        bound.nodes -= 1;
+        bound.depth += 1;
+        let fits = if kind == Some(CellKind::Array) {
+            self.format_array(v, hdr.extra as usize, guest, bound, out)
+        } else {
+            self.format_object(v, guest, bound, out)
+        };
+        bound.depth -= 1;
+        fits
+    }
+
+    /// The exact text of a primitive.
+    pub(crate) fn format_primitive(&mut self, v: Value) -> String {
         if let Some(n) = v.as_f64() {
             return crate::string::js_f64_to_string(n);
         }
@@ -59,104 +233,159 @@ impl Vm {
         if let Some(cap) = v.as_host_cap() {
             return format!("[HostCap#{}]", cap.0);
         }
-        if v.is_object() {
-            let ptr = v.as_ptr().unwrap();
-            let hdr = unsafe { *(self.heap.ptr_to_raw(ptr) as *const CellHeader) };
-            if hdr.kind() == Some(CellKind::RegExp) {
-                let (src_ptr, flags) = unsafe {
-                    let c = &*(self.heap.ptr_to_raw(ptr) as *const ibex_heap::RegExpCell);
-                    (c.source, c.flags)
-                };
-                let s = unsafe { heap_string_to_rust(self.heap.cage_base(), src_ptr) };
-                return format!("/{}/{}", s, crate::regexp::flags_to_string(flags));
-            }
-            if hdr.kind() == Some(CellKind::Object) {
-                let r_v = self.push_root(v);
-                // Honor custom `toString()` methods (e.g. `Test262Error.prototype.toString`)
-                // without recursing into `Object.prototype.toString`.
-                let ts_atom = self.roots.atoms.intern("toString");
-                let v_live = self.root_at(r_v);
-                let ts_fn = crate::object::get_prop_by_atom(self, v_live, ts_atom);
-                if let Some(ts_ptr) = ts_fn.as_ptr() {
-                    let ts_hdr = unsafe { *(self.heap.ptr_to_raw(ts_ptr) as *const CellHeader) };
-                    let is_custom = match ts_hdr.kind() {
-                        Some(CellKind::Closure) => true,
-                        Some(CellKind::NativeFn) => {
-                            let bid = unsafe {
-                                (*(self.heap.ptr_to_raw(ts_ptr) as *const ibex_heap::NativeFnCell))
-                                    .header
-                                    .extra
-                            };
-                            bid != crate::builtins::BuiltinId::ObjectProtoToString as u32
-                        }
-                        _ => false,
-                    };
-                    if is_custom && !self.heap.is_poisoned() && !self.timed_out() {
-                        let v_live = self.root_at(r_v);
-                        if let Ok(res) = self.call_value(ts_fn, v_live, &[])
-                            && res.is_string()
-                        {
-                            let out = unsafe {
-                                heap_string_to_rust(self.heap.cage_base(), res.as_ptr().unwrap())
-                            };
-                            self.pop_roots(r_v);
-                            return out;
-                        }
-                    }
-                }
-                let v_live = self.root_at(r_v);
-                let name = crate::object::get_prop_by_atom(self, v_live, self.wk.name);
-                let r_n = self.push_root(name);
-                let v_live = self.root_at(r_v);
-                let msg = crate::object::get_prop_by_atom(self, v_live, self.wk.message);
-                let name_live = self.root_at(r_n);
-                self.pop_roots(r_v);
-                if name_live.is_string() {
-                    let ns = unsafe {
-                        heap_string_to_rust(self.heap.cage_base(), name_live.as_ptr().unwrap())
-                    };
-                    if msg.is_undefined() {
-                        if !ns.is_empty() {
-                            return ns;
-                        }
-                    } else if msg.is_string() {
-                        let ms = unsafe {
-                            heap_string_to_rust(self.heap.cage_base(), msg.as_ptr().unwrap())
-                        };
-                        return if ms.is_empty() {
-                            ns
-                        } else if ns.is_empty() {
-                            ms
-                        } else {
-                            format!("{ns}: {ms}")
-                        };
-                    } else {
-                        let ms = self.format_value(msg);
-                        return if ms.is_empty() {
-                            ns
-                        } else if ns.is_empty() {
-                            ms
-                        } else {
-                            format!("{ns}: {ms}")
-                        };
-                    }
-                }
-            } else if hdr.kind() == Some(CellKind::Array) {
-                let len = hdr.extra as usize;
-                let mut parts = Vec::with_capacity(len.min(32));
-                for i in 0..len {
-                    let elem = crate::object::array_get(self, ptr, i);
-                    parts.push(if elem.is_undefined() || elem.is_null() {
-                        String::new()
-                    } else {
-                        self.format_value(elem)
-                    });
-                }
-                return parts.join(",");
-            }
-            return "[object Object]".into();
-        }
         "undefined".into()
+    }
+
+    /// An array's elements joined by commas, `undefined` and `null` as empty. It stops before
+    /// the element that would pass the element or byte limit.
+    fn format_array(
+        &mut self,
+        v: Value,
+        len: usize,
+        guest: bool,
+        bound: &mut FormatBound,
+        out: &mut String,
+    ) -> bool {
+        // A guest `toString` may collect: the array is rooted and re-read per element.
+        let r_a = self.push_root(v);
+        let mut fits = true;
+        for i in 0..len {
+            if bound.elements == 0 {
+                break;
+            }
+            bound.elements -= 1;
+            let mark = out.len();
+            let a_live = self.root_at(r_a).as_ptr().unwrap();
+            let elem = crate::object::array_get(self, a_live, i);
+            let empty = elem.is_undefined() || elem.is_null();
+            fits = (i == 0 || bound.push(out, ","))
+                && (empty || self.format_value_in(elem, guest, bound, out));
+            if !fits {
+                out.truncate(mark);
+                break;
+            }
+        }
+        self.pop_roots(r_a);
+        fits
+    }
+
+    /// An ordinary object: the string its custom `toString` returns, else `name: message`, or
+    /// either alone when the other is empty. The name is appended before the message is
+    /// formatted, so in a chain of messages the outer names are kept.
+    fn format_object(
+        &mut self,
+        v: Value,
+        guest: bool,
+        bound: &mut FormatBound,
+        out: &mut String,
+    ) -> bool {
+        let r_v = self.push_root(v);
+        if guest && let Some(text) = self.format_with_to_string(r_v) {
+            self.pop_roots(r_v);
+            return bound.push(out, &text);
+        }
+        let v_live = self.root_at(r_v);
+        let name = self.format_prop(v_live, self.wk.name, guest);
+        let r_n = self.push_root(name);
+        let v_live = self.root_at(r_v);
+        let msg = self.format_prop(v_live, self.wk.message, guest);
+        let name_live = self.root_at(r_n);
+        self.pop_roots(r_v);
+        if !name_live.is_string() {
+            return bound.push(out, "[object Object]");
+        }
+        let ns = unsafe { heap_string_to_rust(self.heap.cage_base(), name_live.as_ptr().unwrap()) };
+        if msg.is_undefined() {
+            let text = if ns.is_empty() {
+                "[object Object]"
+            } else {
+                &ns
+            };
+            return bound.push(out, text);
+        }
+        let sep = if ns.is_empty() { "" } else { ": " };
+        if !bound.push(out, &ns) {
+            return false;
+        }
+        let sep_mark = out.len();
+        if !bound.push(out, sep) {
+            return false;
+        }
+        let msg_mark = out.len();
+        let fits = self.format_value_in(msg, guest, bound, out);
+        if out.len() == msg_mark {
+            out.truncate(sep_mark);
+            if fits {
+                bound.bytes += sep.len();
+            }
+        }
+        fits
+    }
+
+    /// Whether formatting may call guest code: entering a frame resets the dispatch status, so
+    /// a call made after `DISPATCH_BUDGET` or any memory refusal was recorded could clear it.
+    fn format_may_run_guest(&self) -> bool {
+        !self.memory_exhausted() && !self.budget_exhausted()
+    }
+
+    /// The string a custom `toString` of the object rooted at `r_v` returns, if one runs and
+    /// returns a string.
+    fn format_with_to_string(&mut self, r_v: usize) -> Option<String> {
+        if !self.format_may_run_guest() {
+            return None;
+        }
+        let ts_atom = self.roots.atoms.intern("toString");
+        let v_live = self.root_at(r_v);
+        let ts_fn = crate::object::get_prop_by_atom(self, v_live, ts_atom);
+        let ts_ptr = ts_fn.as_ptr().filter(|_| ts_fn.is_object())?;
+        let ts_hdr = unsafe { *(self.heap.ptr_to_raw(ts_ptr) as *const CellHeader) };
+        let is_custom = match ts_hdr.kind() {
+            Some(CellKind::Closure) => true,
+            Some(CellKind::NativeFn) => {
+                let bid = unsafe {
+                    (*(self.heap.ptr_to_raw(ts_ptr) as *const ibex_heap::NativeFnCell))
+                        .header
+                        .extra
+                };
+                bid != crate::builtins::BuiltinId::ObjectProtoToString as u32
+            }
+            _ => false,
+        };
+        if !is_custom || !self.format_may_run_guest() {
+            return None;
+        }
+        let v_live = self.root_at(r_v);
+        let res = self.call_value(ts_fn, v_live, &[]).ok()?;
+        res.is_string()
+            .then(|| unsafe { heap_string_to_rust(self.heap.cage_base(), res.as_ptr().unwrap()) })
+    }
+
+    /// `name` or `message` of an object being formatted. Without guest code, only a data
+    /// property on the object or its ordinary prototypes is read; a getter, an exotic object
+    /// or a chain longer than 64 links reads as `undefined`.
+    fn format_prop(&mut self, obj: Value, atom: u32, guest: bool) -> Value {
+        if guest && self.format_may_run_guest() {
+            return crate::object::get_prop_by_atom(self, obj, atom);
+        }
+        let mut cur = obj.as_ptr().unwrap_or(HeapPtr32::NULL);
+        for _ in 0..64 {
+            if cur.is_null() {
+                break;
+            }
+            let raw = self.heap.ptr_to_raw(cur);
+            let hdr = unsafe { *(raw as *const CellHeader) };
+            if hdr.kind() != Some(CellKind::Object) {
+                break;
+            }
+            if let Some(desc) = self.shapes.lookup(hdr.extra, atom) {
+                if desc.attrs & crate::shape::PROP_ACCESSOR != 0 {
+                    break;
+                }
+                return crate::object::read_own_slot(self, cur, desc.slot);
+            }
+            cur = unsafe { (*(raw as *const ibex_heap::ObjectCell)).proto };
+        }
+        Value::UNDEFINED
     }
 }
 
@@ -216,25 +445,41 @@ pub fn string_get_index(
 
 /// Fast `String.prototype.charCodeAt(index)` operating directly on heap string cells.
 pub fn string_char_code_at(vm: &mut Vm, this_val: Value, arg0: Value) -> Result<Value, Value> {
-    let idx = if let Some(n) = arg0.as_f64() {
-        to_int32(n)
-    } else if arg0.is_undefined() {
-        0
-    } else {
-        to_int32(value_to_number(vm, arg0))
-    };
-    if idx < 0 {
-        return Ok(Value::NAN);
+    if this_val.is_null() || this_val.is_undefined() {
+        return Err(vm.make_type_error("String.prototype.charCodeAt called on null or undefined"));
     }
-    if this_val.is_string() {
+    if this_val.is_string() && (arg0.is_number() || arg0.is_undefined()) {
+        let idx = if arg0.is_undefined() {
+            0
+        } else {
+            to_int32(arg0.as_f64_unchecked())
+        };
+        if idx < 0 {
+            return Ok(Value::NAN);
+        }
         let ptr = this_val.as_ptr().unwrap();
         return match unsafe { heap_string_unit_at(vm.heap.cage_base(), ptr, idx as usize) } {
             Some(u) => Ok(Value::from_f64(u as f64)),
             None => Ok(Value::NAN),
         };
     }
-    let s = vm.format_value(this_val);
-    match s.encode_utf16().nth(idx as usize) {
+    let mut scope = vm.root_scope();
+    let h_a0 = scope.root(arg0);
+    let s = crate::coerce::to_string_val(scope.vm(), this_val)?;
+    let a0 = scope.get(h_a0);
+    let n = if a0.is_undefined() {
+        0.0
+    } else {
+        crate::coerce::to_number(scope.vm(), a0)?
+    };
+    let idx = if n.is_nan() {
+        0
+    } else if n < 0.0 || !n.is_finite() {
+        return Ok(Value::NAN);
+    } else {
+        n.trunc() as usize
+    };
+    match s.encode_utf16().nth(idx) {
         Some(u) => Ok(Value::from_f64(u as f64)),
         None => Ok(Value::NAN),
     }
@@ -245,50 +490,49 @@ pub fn string_char_at(vm: &mut Vm, this_val: Value, arg0: Value) -> Result<Value
     if this_val.is_null() || this_val.is_undefined() {
         return Err(vm.make_type_error("String.prototype.charAt called on null or undefined"));
     }
-    let saved = vm.push_root(this_val);
-    let r_arg = vm.push_root(arg0);
-    let s_live = if this_val.is_string() {
-        this_val
-    } else {
-        let s = crate::coerce::to_string_val(vm, vm.root_at(saved))
-            .inspect_err(|_| vm.pop_roots(saved))?;
-        let p = vm.alloc_str(&s).map_err(|_| {
-            vm.pop_roots(saved);
-            vm.make_range_error("oom")
-        })?;
-        Value::from_string(p)
-    };
-    let r_s = vm.push_root(s_live);
-    let a = vm.root_at(r_arg);
-    let idx = if let Some(n) = a.as_f64() {
-        to_int32(n)
-    } else if a.is_undefined() {
-        0
-    } else {
-        let n = crate::coerce::to_number(vm, a).inspect_err(|_| vm.pop_roots(saved))?;
-        if n.is_nan() || n == 0.0 {
+    if this_val.is_string() && (arg0.is_number() || arg0.is_undefined()) {
+        let idx = if arg0.is_undefined() {
             0
-        } else if !n.is_finite() {
-            -1
         } else {
-            n.trunc() as i32
-        }
-    };
-    let s_val = vm.root_at(r_s);
-    vm.pop_roots(saved);
-    if idx < 0 {
-        let p = vm.get_empty_str().map_err(|_| vm.make_range_error("oom"))?;
-        return Ok(Value::from_string(p));
-    }
-    let ptr = s_val.as_ptr().unwrap();
-    match string_get_index(vm, ptr, idx as usize) {
-        Ok(Some(v)) => Ok(v),
-        Ok(None) => {
+            to_int32(arg0.as_f64_unchecked())
+        };
+        if idx < 0 {
             let p = vm.get_empty_str().map_err(|_| vm.make_range_error("oom"))?;
-            Ok(Value::from_string(p))
+            return Ok(Value::from_string(p));
         }
-        Err(_) => Err(vm.make_range_error("oom")),
+        let ptr = this_val.as_ptr().unwrap();
+        return match string_get_index(vm, ptr, idx as usize) {
+            Ok(Some(v)) => Ok(v),
+            Ok(None) => {
+                let p = vm.get_empty_str().map_err(|_| vm.make_range_error("oom"))?;
+                Ok(Value::from_string(p))
+            }
+            Err(_) => Err(vm.make_range_error("oom")),
+        };
     }
+    let mut scope = vm.root_scope();
+    let h_a0 = scope.root(arg0);
+    let s = crate::coerce::to_string_val(scope.vm(), this_val)?;
+    let a0 = scope.get(h_a0);
+    let n = if a0.is_undefined() {
+        0.0
+    } else {
+        crate::coerce::to_number(scope.vm(), a0)?
+    };
+    let ch = if !n.is_nan() && (n < 0.0 || !n.is_finite()) {
+        String::new()
+    } else {
+        let idx = if n.is_nan() { 0 } else { n.trunc() as usize };
+        s.encode_utf16()
+            .nth(idx)
+            .map(|u| String::from_utf16_lossy(&[u]))
+            .unwrap_or_default()
+    };
+    let sp = scope
+        .vm()
+        .alloc_str(&ch)
+        .map_err(|_| scope.vm().make_range_error("oom"))?;
+    Ok(Value::from_string(sp))
 }
 
 /// Fast `String.prototype.slice` & `String.prototype.substring` directly on heap string cells.
@@ -299,11 +543,19 @@ pub fn string_slice(
     arg1: Value,
     is_slice: bool,
 ) -> Result<Value, Value> {
+    if this_val.is_null() || this_val.is_undefined() {
+        return Err(vm.make_type_error("String.prototype.slice called on null or undefined"));
+    }
     if this_val.is_string() {
         let ptr = this_val.as_ptr().unwrap();
         let (_, is_two_byte, utf16_len, _) = unsafe { string_parts(vm.heap.cage_base(), ptr) };
         let len = utf16_len as i64;
-        let (mut a, b) = compute_slice_bounds(vm, arg0, arg1, len, is_slice);
+        let saved_t = vm.push_root(this_val);
+        let (mut a, b) = compute_slice_bounds(vm, arg0, arg1, len, is_slice)
+            .inspect_err(|_| vm.pop_roots(saved_t))?;
+        let this_val = vm.root_at(saved_t);
+        vm.pop_roots(saved_t);
+        let ptr = this_val.as_ptr().unwrap();
         if a > b {
             a = b;
         }
@@ -326,46 +578,6 @@ pub fn string_slice(
                 }
                 Err(_) => Err(vm.make_range_error("oom")),
             };
-        }
-        // Zero-copy `StringSlice` fast path for slices >= 64 bytes: O(1) 24-byte cell with
-        // flattened root parent (depth <= 1), zero memcpy, and zero hashing.
-        let src_byte_len = if is_two_byte { sub_len * 2 } else { sub_len };
-        if src_byte_len >= 64 {
-            let saved = vm.push_root(this_val);
-            let dst_ptr = vm
-                .alloc_gc(core::mem::size_of::<StringSliceCell>())
-                .map_err(|_| {
-                    vm.pop_roots(saved);
-                    vm.make_range_error("oom")
-                })?;
-            let src_ptr = vm.root_at(saved).as_ptr().unwrap();
-            let (root_parent, base_off) = unsafe {
-                let sp = vm.heap.ptr_to_raw(src_ptr);
-                let shdr = *(sp as *const CellHeader);
-                if shdr.kind() == Some(CellKind::StringSlice) {
-                    let sc = &*(sp as *const StringSliceCell);
-                    (sc.parent, sc.byte_offset)
-                } else {
-                    (src_ptr, 0)
-                }
-            };
-            let new_off = base_off + (if is_two_byte { start * 2 } else { start }) as u32;
-            unsafe {
-                let cell = vm.heap.ptr_to_raw(dst_ptr) as *mut StringSliceCell;
-                (*cell).header = CellHeader::new(
-                    CellKind::StringSlice,
-                    if is_two_byte { FLAG_TWO_BYTE } else { 0 },
-                    0,
-                    sub_len as u32,
-                );
-                (*cell).hash = 0;
-                (*cell).byte_offset = new_off;
-                (*cell).byte_len = src_byte_len as u32;
-                (*cell).parent = root_parent;
-            }
-            vm.heap.write_barrier_ptr(dst_ptr, root_parent);
-            vm.pop_roots(saved);
-            return Ok(Value::from_string(dst_ptr));
         }
         // If slicing a 2-byte string yields purely Latin-1 code units (<= 0xFF), store as compact
         // 1-byte string (half the bytes + matches 1-byte hashes & fast equality!).
@@ -443,16 +655,37 @@ pub fn string_slice(
         return res;
     }
 
-    let s = vm.format_value(this_val);
+    let mut scope = vm.root_scope();
+    let h_a0 = scope.root(arg0);
+    let h_a1 = scope.root(arg1);
+    let s = crate::coerce::to_string_val(scope.vm(), this_val)?;
     let units: Vec<u16> = s.encode_utf16().collect();
     let len = units.len() as i64;
-    let (mut a, b) = compute_slice_bounds(vm, arg0, arg1, len, is_slice);
+    let (a0, a1) = (scope.get(h_a0), scope.get(h_a1));
+    let (mut a, b) = compute_slice_bounds(scope.vm(), a0, a1, len, is_slice)?;
     if a > b {
         a = b;
     }
     let sub = String::from_utf16_lossy(&units[a as usize..b as usize]);
-    let sp = vm.alloc_str(&sub).map_err(|_| vm.make_range_error("oom"))?;
+    let sp = scope
+        .vm()
+        .alloc_str(&sub)
+        .map_err(|_| scope.vm().make_range_error("oom"))?;
     Ok(Value::from_string(sp))
+}
+
+#[inline]
+fn to_clamped_int(vm: &mut Vm, v: Value) -> Result<i64, Value> {
+    let n = crate::coerce::to_number(vm, v)?;
+    if n.is_nan() || n == 0.0 {
+        Ok(0)
+    } else if n == f64::INFINITY {
+        Ok(i64::MAX / 2)
+    } else if n == f64::NEG_INFINITY {
+        Ok(i64::MIN / 2)
+    } else {
+        Ok(n.trunc() as i64)
+    }
 }
 
 #[inline]
@@ -462,33 +695,40 @@ fn compute_slice_bounds(
     arg1: Value,
     len: i64,
     is_slice: bool,
-) -> (i64, i64) {
+) -> Result<(i64, i64), Value> {
+    let saved = vm.push_root(arg1);
     if is_slice {
         let s0 = if arg0.is_undefined() {
             0
         } else {
-            let v = to_int32(value_to_number(vm, arg0)) as i64;
+            let v = to_clamped_int(vm, arg0).inspect_err(|_| vm.pop_roots(saved))?;
             if v < 0 { (len + v).max(0) } else { v.min(len) }
         };
-        let e0 = if arg1.is_undefined() {
+        let a1 = vm.root_at(saved);
+        vm.pop_roots(saved);
+        let e0 = if a1.is_undefined() {
             len
         } else {
-            let v = to_int32(value_to_number(vm, arg1)) as i64;
+            let v = to_clamped_int(vm, a1)?;
             if v < 0 { (len + v).max(0) } else { v.min(len) }
         };
-        (s0, e0)
+        Ok((s0, e0))
     } else {
         let s0 = if arg0.is_undefined() {
             0
         } else {
-            (to_int32(value_to_number(vm, arg0)) as i64).clamp(0, len)
+            to_clamped_int(vm, arg0)
+                .inspect_err(|_| vm.pop_roots(saved))?
+                .clamp(0, len)
         };
-        let e0 = if arg1.is_undefined() {
+        let a1 = vm.root_at(saved);
+        vm.pop_roots(saved);
+        let e0 = if a1.is_undefined() {
             len
         } else {
-            (to_int32(value_to_number(vm, arg1)) as i64).clamp(0, len)
+            to_clamped_int(vm, a1)?.clamp(0, len)
         };
-        if s0 > e0 { (e0, s0) } else { (s0, e0) }
+        Ok(if s0 > e0 { (e0, s0) } else { (s0, e0) })
     }
 }
 
@@ -517,19 +757,49 @@ pub fn string_starts_with(
     arg0: Value,
     arg1: Value,
 ) -> Result<Value, Value> {
-    let pos = if arg1.is_undefined() {
-        0usize
-    } else {
-        let n = crate::coerce::to_number(vm, arg1)?;
-        if n.is_nan() || n <= 0.0 {
-            0
-        } else if n.is_infinite() {
-            usize::MAX
-        } else {
-            n.trunc() as usize
+    if this_val.is_null() || this_val.is_undefined() {
+        return Err(vm.make_type_error("String.prototype.startsWith called on null or undefined"));
+    }
+    if arg0.is_object() {
+        let mut sc = vm.root_scope();
+        let (ht, ha0, ha1) = (sc.root(this_val), sc.root(arg0), sc.root(arg1));
+        if is_regexp_es(sc.vm(), arg0)? {
+            return Err(sc.vm().make_type_error(
+                "First argument to String.prototype.startsWith must not be a regular expression",
+            ));
         }
-    };
-    if this_val.is_string() && arg0.is_string() {
+        let (tv, a0, a1) = (sc.get(ht), sc.get(ha0), sc.get(ha1));
+        let s = crate::coerce::to_string_val(sc.vm(), tv)?;
+        let needle = crate::coerce::to_string_val(sc.vm(), a0)?;
+        let pos = if a1.is_undefined() {
+            0usize
+        } else {
+            let n = crate::coerce::to_number(sc.vm(), a1)?;
+            if n.is_nan() || n <= 0.0 {
+                0
+            } else if n.is_infinite() {
+                usize::MAX
+            } else {
+                n.trunc() as usize
+            }
+        };
+        let su: Vec<u16> = s.encode_utf16().collect();
+        let nu: Vec<u16> = needle.encode_utf16().collect();
+        return Ok(Value::from_bool(su[pos.min(su.len())..].starts_with(&nu)));
+    }
+    if this_val.is_string() && arg0.is_string() && (arg1.is_undefined() || arg1.is_number()) {
+        let pos = if arg1.is_undefined() {
+            0usize
+        } else {
+            let n = arg1.as_f64_unchecked();
+            if n.is_nan() || n <= 0.0 {
+                0
+            } else if n.is_infinite() {
+                usize::MAX
+            } else {
+                n.trunc() as usize
+            }
+        };
         let base = vm.heap.cage_base();
         let (rh, tb_h, hlen_u32, _) = unsafe { string_parts(base, this_val.as_ptr().unwrap()) };
         let (rn, tb_n, nlen_u32, _) = unsafe { string_parts(base, arg0.as_ptr().unwrap()) };
@@ -543,8 +813,25 @@ pub fn string_starts_with(
             rh, tb_h, start, rn, tb_n, nlen,
         )));
     }
-    let s = vm.format_value(this_val);
-    let needle = vm.format_value(arg0);
+    let mut scope = vm.root_scope();
+    let h_a0 = scope.root(arg0);
+    let h_a1 = scope.root(arg1);
+    let s = crate::coerce::to_string_val(scope.vm(), this_val)?;
+    let a0 = scope.get(h_a0);
+    let needle = crate::coerce::to_string_val(scope.vm(), a0)?;
+    let a1 = scope.get(h_a1);
+    let pos = if a1.is_undefined() {
+        0usize
+    } else {
+        let n = crate::coerce::to_number(scope.vm(), a1)?;
+        if n.is_nan() || n <= 0.0 {
+            0
+        } else if n.is_infinite() {
+            usize::MAX
+        } else {
+            n.trunc() as usize
+        }
+    };
     if s.is_ascii() && needle.is_ascii() {
         let sb = s.as_bytes();
         let nb = needle.as_bytes();
@@ -565,19 +852,49 @@ pub fn string_ends_with(
     arg0: Value,
     arg1: Value,
 ) -> Result<Value, Value> {
-    let end_pos = if arg1.is_undefined() {
-        usize::MAX
-    } else {
-        let n = crate::coerce::to_number(vm, arg1)?;
-        if n.is_nan() || n <= 0.0 {
-            0
-        } else if n.is_infinite() {
+    if this_val.is_null() || this_val.is_undefined() {
+        return Err(vm.make_type_error("String.prototype.endsWith called on null or undefined"));
+    }
+    if arg0.is_object() {
+        let mut sc = vm.root_scope();
+        let (ht, ha0, ha1) = (sc.root(this_val), sc.root(arg0), sc.root(arg1));
+        if is_regexp_es(sc.vm(), arg0)? {
+            return Err(sc.vm().make_type_error(
+                "First argument to String.prototype.endsWith must not be a regular expression",
+            ));
+        }
+        let (tv, a0, a1) = (sc.get(ht), sc.get(ha0), sc.get(ha1));
+        let s = crate::coerce::to_string_val(sc.vm(), tv)?;
+        let needle = crate::coerce::to_string_val(sc.vm(), a0)?;
+        let end_pos = if a1.is_undefined() {
             usize::MAX
         } else {
-            n.trunc() as usize
-        }
-    };
-    if this_val.is_string() && arg0.is_string() {
+            let n = crate::coerce::to_number(sc.vm(), a1)?;
+            if n.is_nan() || n <= 0.0 {
+                0
+            } else if n.is_infinite() {
+                usize::MAX
+            } else {
+                n.trunc() as usize
+            }
+        };
+        let su: Vec<u16> = s.encode_utf16().collect();
+        let nu: Vec<u16> = needle.encode_utf16().collect();
+        return Ok(Value::from_bool(su[..end_pos.min(su.len())].ends_with(&nu)));
+    }
+    if this_val.is_string() && arg0.is_string() && (arg1.is_undefined() || arg1.is_number()) {
+        let end_pos = if arg1.is_undefined() {
+            usize::MAX
+        } else {
+            let n = arg1.as_f64_unchecked();
+            if n.is_nan() || n <= 0.0 {
+                0
+            } else if n.is_infinite() {
+                usize::MAX
+            } else {
+                n.trunc() as usize
+            }
+        };
         let base = vm.heap.cage_base();
         let (rh, tb_h, hlen_u32, _) = unsafe { string_parts(base, this_val.as_ptr().unwrap()) };
         let (rn, tb_n, nlen_u32, _) = unsafe { string_parts(base, arg0.as_ptr().unwrap()) };
@@ -596,8 +913,25 @@ pub fn string_ends_with(
             nlen,
         )));
     }
-    let s = vm.format_value(this_val);
-    let needle = vm.format_value(arg0);
+    let mut scope = vm.root_scope();
+    let h_a0 = scope.root(arg0);
+    let h_a1 = scope.root(arg1);
+    let s = crate::coerce::to_string_val(scope.vm(), this_val)?;
+    let a0 = scope.get(h_a0);
+    let needle = crate::coerce::to_string_val(scope.vm(), a0)?;
+    let a1 = scope.get(h_a1);
+    let end_pos = if a1.is_undefined() {
+        usize::MAX
+    } else {
+        let n = crate::coerce::to_number(scope.vm(), a1)?;
+        if n.is_nan() || n <= 0.0 {
+            0
+        } else if n.is_infinite() {
+            usize::MAX
+        } else {
+            n.trunc() as usize
+        }
+    };
     if s.is_ascii() && needle.is_ascii() {
         let sb = s.as_bytes();
         let nb = needle.as_bytes();
@@ -618,12 +952,14 @@ pub fn string_ends_with(
 fn is_non_cased_u16(u: u16) -> bool {
     (0x2000..=0x20FF).contains(&u)
         || (0x2190..=0x2BFF).contains(&u)
-        || (0xD800..=0xDFFF).contains(&u)
         || (0x3000..=0x9FFF).contains(&u)
 }
 
 /// Fast `String.prototype.toLowerCase()` with zero-alloc unchanged return and direct nursery write.
 pub fn string_to_lower(vm: &mut Vm, this_val: Value) -> Result<Value, Value> {
+    if this_val.is_null() || this_val.is_undefined() {
+        return Err(vm.make_type_error("String.prototype.toLowerCase called on null or undefined"));
+    }
     if this_val.is_string() {
         let ptr = this_val.as_ptr().unwrap();
         let (raw, is_two_byte, utf16_len, _) = unsafe { string_parts(vm.heap.cage_base(), ptr) };
@@ -732,13 +1068,16 @@ pub fn string_to_lower(vm: &mut Vm, this_val: Value) -> Result<Value, Value> {
             }
         }
     }
-    let s = vm.format_value(this_val).to_lowercase();
+    let s = crate::coerce::to_string_val(vm, this_val)?.to_lowercase();
     let sp = vm.alloc_str(&s).map_err(|_| vm.make_range_error("oom"))?;
     Ok(Value::from_string(sp))
 }
 
 /// Fast `String.prototype.toUpperCase()` with zero-alloc unchanged return and direct nursery write.
 pub fn string_to_upper(vm: &mut Vm, this_val: Value) -> Result<Value, Value> {
+    if this_val.is_null() || this_val.is_undefined() {
+        return Err(vm.make_type_error("String.prototype.toUpperCase called on null or undefined"));
+    }
     if this_val.is_string() {
         let ptr = this_val.as_ptr().unwrap();
         let (raw, is_two_byte, _, _) = unsafe { string_parts(vm.heap.cage_base(), ptr) };
@@ -788,7 +1127,7 @@ pub fn string_to_upper(vm: &mut Vm, this_val: Value) -> Result<Value, Value> {
             }
         }
     }
-    let s = vm.format_value(this_val).to_uppercase();
+    let s = crate::coerce::to_string_val(vm, this_val)?.to_uppercase();
     let sp = vm.alloc_str(&s).map_err(|_| vm.make_range_error("oom"))?;
     Ok(Value::from_string(sp))
 }
@@ -800,6 +1139,9 @@ fn is_latin1_ws(b: u8) -> bool {
 
 /// Fast `String.prototype.trim()` with zero-alloc unchanged return for 1-byte strings.
 pub fn string_trim(vm: &mut Vm, this_val: Value) -> Result<Value, Value> {
+    if this_val.is_null() || this_val.is_undefined() {
+        return Err(vm.make_type_error("String.prototype.trim called on null or undefined"));
+    }
     if this_val.is_string() {
         let ptr = this_val.as_ptr().unwrap();
         let (raw, is_two_byte, _, _) = unsafe { string_parts(vm.heap.cage_base(), ptr) };
@@ -852,143 +1194,242 @@ pub fn string_trim(vm: &mut Vm, this_val: Value) -> Result<Value, Value> {
             vm.pop_roots(saved);
         }
     }
-    let s = vm.format_value(this_val);
+    let s = crate::coerce::to_string_val(vm, this_val)?;
     let sp = vm
-        .alloc_str(s.trim())
+        .alloc_str(s.trim_matches(crate::es_extras::is_es_whitespace))
         .map_err(|_| vm.make_range_error("oom"))?;
     Ok(Value::from_string(sp))
 }
 
-/// Direct heap-to-heap string concatenation for any combination of 1-byte and 2-byte strings
-/// (zero intermediate Rust `String` / UTF-8 roundtrip!).
-pub fn string_concat_values(vm: &mut Vm, a: Value, b: Value) -> Result<Value, OutOfMemory> {
-    let base = vm.heap.cage_base();
-    let (_, tb_a, len_a, _) = unsafe { string_parts(base, a.as_ptr().unwrap()) };
-    let (_, tb_b, len_b, _) = unsafe { string_parts(base, b.as_ptr().unwrap()) };
-    if len_a == 0 {
-        return Ok(b);
+pub fn string_raw(vm: &mut Vm, args: &[Value]) -> Result<Value, Value> {
+    let arg0 = args.first().copied().unwrap_or(Value::UNDEFINED);
+    if arg0.is_null() || arg0.is_undefined() {
+        return Err(vm.make_type_error("Cannot convert undefined or null to object"));
     }
-    if len_b == 0 {
-        return Ok(a);
+    let mut scope = vm.root_scope();
+    let h_args = scope.root_slice(args);
+    let a_raw = scope.vm().roots.atoms.intern("raw");
+    let raw = crate::object::get_prop_result(scope.vm(), arg0, a_raw, None)?;
+    if raw.is_null() || raw.is_undefined() {
+        return Err(scope
+            .vm()
+            .make_type_error("Cannot convert undefined or null to object"));
     }
-    let total_units = (len_a as usize).saturating_add(len_b as usize);
-    let out_two_byte = tb_a || tb_b;
-    let total_bytes = if out_two_byte {
-        total_units.saturating_mul(2)
-    } else {
-        total_units
-    };
+    let h_raw = scope.root(raw);
+    let len = crate::array_generic::to_length(scope.vm(), raw)?;
+    if len == 0 {
+        let ep = scope
+            .vm()
+            .get_empty_str()
+            .map_err(|_| scope.vm().make_range_error("oom"))?;
+        return Ok(Value::from_string(ep));
+    }
+    let mut out = String::new();
+    let sub_count = scope.slice_len(h_args).saturating_sub(1);
+    for i in 0..len {
+        let rv = scope.get(h_raw);
+        let seg_v = crate::array_generic::elem_get(scope.vm(), rv, i)?;
+        let seg = crate::coerce::to_string_val(scope.vm(), seg_v)?;
+        out.push_str(&seg);
+        if i + 1 < len && (i as usize) < sub_count {
+            let sub_v = scope.slice_get(h_args, 1 + i as usize);
+            let sub = crate::coerce::to_string_val(scope.vm(), sub_v)?;
+            out.push_str(&sub);
+        }
+    }
+    let sp = scope
+        .vm()
+        .alloc_str(&out)
+        .map_err(|_| scope.vm().make_range_error("oom"))?;
+    Ok(Value::from_string(sp))
+}
 
-    let saved = vm.push_root(a);
-    vm.push_root(b);
-    if total_bytes <= LARGE_PAYLOAD_THRESHOLD.saturating_sub(32) {
-        let dst_ptr = match vm.alloc_gc(string_inline_size(total_bytes)) {
-            Ok(p) => p,
-            Err(e) => {
-                vm.pop_roots(saved);
-                return Err(e);
+pub fn string_is_well_formed(vm: &mut Vm, this_val: Value) -> Result<Value, Value> {
+    if this_val.is_null() || this_val.is_undefined() {
+        return Err(vm.make_type_error("String.prototype.isWellFormed called on null or undefined"));
+    }
+    let s = crate::coerce::to_string_val(vm, this_val)?;
+    let units: Vec<u16> = s.encode_utf16().collect();
+    let mut i = 0;
+    while i < units.len() {
+        let u = units[i];
+        if (0xD800..=0xDBFF).contains(&u) {
+            if i + 1 >= units.len() || !(0xDC00..=0xDFFF).contains(&units[i + 1]) {
+                return Ok(Value::FALSE);
             }
-        };
-        let a_ptr = vm.root_at(saved).as_ptr().unwrap();
-        let b_ptr = vm.root_at(saved + 1).as_ptr().unwrap();
-        vm.pop_roots(saved);
-        let base = vm.heap.cage_base();
-        let (ra, tb_a, _, _) = unsafe { string_parts(base, a_ptr) };
-        let (rb, tb_b, _, _) = unsafe { string_parts(base, b_ptr) };
-        unsafe {
-            let dst_raw = vm.heap.ptr_to_raw(dst_ptr);
-            let cell = dst_raw as *mut StringInlineCell;
-            (*cell).header = CellHeader::new(
-                CellKind::StringInline,
-                if out_two_byte { FLAG_TWO_BYTE } else { 0 },
-                0,
-                total_units as u32,
-            );
-            (*cell).hash = 0;
-            (*cell).byte_len = total_bytes as u32;
-            let out = dst_raw.add(core::mem::size_of::<StringInlineCell>());
-            write_concat_bytes(out, ra, tb_a, rb, tb_b, out_two_byte);
-        }
-        return Ok(Value::from_string(dst_ptr));
-    }
-
-    let mut owned = vec![0u8; total_bytes];
-    {
-        let a_ptr = vm.root_at(saved).as_ptr().unwrap();
-        let b_ptr = vm.root_at(saved + 1).as_ptr().unwrap();
-        let base = vm.heap.cage_base();
-        let (ra, tb_a, _, _) = unsafe { string_parts(base, a_ptr) };
-        let (rb, tb_b, _, _) = unsafe { string_parts(base, b_ptr) };
-        unsafe {
-            write_concat_bytes(owned.as_mut_ptr(), ra, tb_a, rb, tb_b, out_two_byte);
-        }
-    }
-    vm.pop_roots(saved);
-    let (ext_id, data_ptr) = vm.alloc_external_gc(owned.into_boxed_slice())?;
-    let ptr = vm.alloc_gc(core::mem::size_of::<StringExternalCell>())?;
-    unsafe {
-        let cell = vm.heap.ptr_to_raw(ptr) as *mut StringExternalCell;
-        let flags = if out_two_byte {
-            FLAG_TWO_BYTE | FLAG_EXTERNAL
+            i += 2;
+        } else if (0xDC00..=0xDFFF).contains(&u) {
+            return Ok(Value::FALSE);
         } else {
-            FLAG_EXTERNAL
-        };
-        (*cell).header = CellHeader::new(CellKind::StringExternal, flags, 0, total_units as u32);
-        (*cell).hash = 0;
-        (*cell).ext_id = ext_id;
-        (*cell).data_ptr = data_ptr;
-        (*cell).byte_len = total_bytes as u32;
-        (*cell).pad = 0;
+            i += 1;
+        }
     }
-    Ok(Value::from_string(ptr))
+    Ok(Value::TRUE)
 }
 
-#[inline]
-unsafe fn write_concat_bytes(
-    out: *mut u8,
-    ra: &[u8],
-    tb_a: bool,
-    rb: &[u8],
-    tb_b: bool,
-    out_two_byte: bool,
-) {
-    if !out_two_byte {
-        unsafe {
-            core::ptr::copy_nonoverlapping(ra.as_ptr(), out, ra.len());
-            core::ptr::copy_nonoverlapping(rb.as_ptr(), out.add(ra.len()), rb.len());
-        }
-        return;
+pub fn string_to_well_formed(vm: &mut Vm, this_val: Value) -> Result<Value, Value> {
+    if this_val.is_null() || this_val.is_undefined() {
+        return Err(vm.make_type_error("String.prototype.toWellFormed called on null or undefined"));
     }
-    let off_b = if tb_a {
-        unsafe {
-            core::ptr::copy_nonoverlapping(ra.as_ptr(), out, ra.len());
-        }
-        ra.len()
+    let s = crate::coerce::to_string_val(vm, this_val)?;
+    let sp = vm.alloc_str(&s).map_err(|_| vm.make_range_error("oom"))?;
+    Ok(Value::from_string(sp))
+}
+
+pub fn string_substr(
+    vm: &mut Vm,
+    this_val: Value,
+    arg0: Value,
+    arg1: Value,
+) -> Result<Value, Value> {
+    if this_val.is_null() || this_val.is_undefined() {
+        return Err(vm.make_type_error("String.prototype.substr called on null or undefined"));
+    }
+    let mut scope = vm.root_scope();
+    let h_a0 = scope.root(arg0);
+    let h_a1 = scope.root(arg1);
+    let s = crate::coerce::to_string_val(scope.vm(), this_val)?;
+    let units: Vec<u16> = s.encode_utf16().collect();
+    let size = units.len() as i64;
+    let a0 = scope.get(h_a0);
+    let start_f = crate::coerce::to_number(scope.vm(), a0)?;
+    let start_i = if start_f.is_nan() {
+        0
+    } else if start_f == f64::INFINITY {
+        size
+    } else if start_f == f64::NEG_INFINITY {
+        0
     } else {
-        for (i, &b) in ra.iter().enumerate() {
-            unsafe {
-                *out.add(i * 2) = b;
-                *out.add(i * 2 + 1) = 0;
-            }
-        }
-        ra.len() * 2
+        start_f.trunc() as i64
     };
-    let out_b = unsafe { out.add(off_b) };
-    if tb_b {
-        unsafe {
-            core::ptr::copy_nonoverlapping(rb.as_ptr(), out_b, rb.len());
-        }
+    let start = if start_i < 0 {
+        (size + start_i).max(0)
     } else {
-        for (i, &b) in rb.iter().enumerate() {
-            unsafe {
-                *out_b.add(i * 2) = b;
-                *out_b.add(i * 2 + 1) = 0;
-            }
+        start_i.min(size)
+    } as usize;
+    let a1 = scope.get(h_a1);
+    let len_i = if a1.is_undefined() {
+        size - start as i64
+    } else {
+        let lf = crate::coerce::to_number(scope.vm(), a1)?;
+        if lf.is_nan() || lf <= 0.0 {
+            0
+        } else if lf == f64::INFINITY {
+            size
+        } else {
+            lf.trunc() as i64
         }
-    }
+    };
+    let take = len_i.clamp(0, size - start as i64) as usize;
+    let out = String::from_utf16_lossy(&units[start..start + take]);
+    let sp = scope
+        .vm()
+        .alloc_str(&out)
+        .map_err(|_| scope.vm().make_range_error("oom"))?;
+    Ok(Value::from_string(sp))
 }
 
-#[allow(dead_code)]
-fn _keep_import(_: unsafe fn(*const u8, HeapPtr32) -> String) {
-    let _ = heap_string_to_rust;
+pub fn string_repeat(vm: &mut Vm, this_val: Value, arg0: Value) -> Result<Value, Value> {
+    if this_val.is_null() || this_val.is_undefined() {
+        return Err(vm.make_type_error("String.prototype.repeat called on null or undefined"));
+    }
+    let mut scope = vm.root_scope();
+    let h_a0 = scope.root(arg0);
+    let s = crate::coerce::to_string_val(scope.vm(), this_val)?;
+    let a0 = scope.get(h_a0);
+    let n = crate::coerce::to_number(scope.vm(), a0)?;
+    if n < 0.0 || n.is_infinite() {
+        return Err(scope.vm().make_range_error("Invalid count value"));
+    }
+    let count = if n.is_nan() {
+        0usize
+    } else {
+        n.trunc() as usize
+    };
+    if !s.is_empty() && count.saturating_mul(s.len()) > 64 * 1024 * 1024 {
+        return Err(scope.vm().make_range_error("Invalid string length"));
+    }
+    let repeated = s.repeat(count);
+    let sp = scope
+        .vm()
+        .alloc_str(&repeated)
+        .map_err(|_| scope.vm().make_range_error("oom"))?;
+    Ok(Value::from_string(sp))
 }
+
+pub fn string_replace(
+    vm: &mut Vm,
+    this_val: Value,
+    arg0: Value,
+    arg1: Value,
+) -> Result<Value, Value> {
+    if this_val.is_null() || this_val.is_undefined() {
+        return Err(vm.make_type_error("String.prototype.replace called on null or undefined"));
+    }
+    let mut scope = vm.root_scope();
+    let h_this = scope.root(this_val);
+    let h_a0 = scope.root(arg0);
+    let h_a1 = scope.root(arg1);
+    if arg0.is_object()
+        && let Some(rep_fn) = get_symbol_method(scope.vm(), arg0, crate::collections::SYM_REPLACE)?
+    {
+        let (a0, tv, a1) = (scope.get(h_a0), scope.get(h_this), scope.get(h_a1));
+        return scope.vm().call_value(rep_fn, a0, &[tv, a1]);
+    }
+    let tv = scope.get(h_this);
+    let s = crate::coerce::to_string_val(scope.vm(), tv)?;
+    let a0 = scope.get(h_a0);
+    let from = crate::coerce::to_string_val(scope.vm(), a0)?;
+    let a1 = scope.get(h_a1);
+    let res = if crate::proxy::is_callable(scope.vm_ref(), a1) {
+        if let Some(byte_pos) = s.find(&from) {
+            let utf16_pos = s[..byte_pos].encode_utf16().count() as f64;
+            let m_s = scope
+                .vm()
+                .alloc_str(&from)
+                .map_err(|_| scope.vm().make_range_error("oom"))?;
+            let h_m = scope.root(Value::from_string(m_s));
+            let f_s = scope
+                .vm()
+                .alloc_str(&s)
+                .map_err(|_| scope.vm().make_range_error("oom"))?;
+            let h_f = scope.root(Value::from_string(f_s));
+            let (cb, mv, fv) = (scope.get(h_a1), scope.get(h_m), scope.get(h_f));
+            let rep_v = scope.vm().call_value(
+                cb,
+                Value::UNDEFINED,
+                &[mv, Value::from_f64(utf16_pos), fv],
+            )?;
+            let rep = crate::coerce::to_string_val(scope.vm(), rep_v)?;
+            format!("{}{}{}", &s[..byte_pos], rep, &s[byte_pos + from.len()..])
+        } else {
+            s
+        }
+    } else {
+        let to = crate::coerce::to_string_val(scope.vm(), a1)?;
+        if let Some(bp) = s.find(&from) {
+            let u_pos = s[..bp].encode_utf16().count();
+            let sub = get_substitution_simple(
+                &from.encode_utf16().collect::<Vec<_>>(),
+                &s.encode_utf16().collect::<Vec<_>>(),
+                u_pos,
+                &to.encode_utf16().collect::<Vec<_>>(),
+            );
+            format!(
+                "{}{}{}",
+                &s[..bp],
+                String::from_utf16_lossy(&sub),
+                &s[bp + from.len()..]
+            )
+        } else {
+            s
+        }
+    };
+    let sp = scope
+        .vm()
+        .alloc_str(&res)
+        .map_err(|_| scope.vm().make_range_error("oom"))?;
+    Ok(Value::from_string(sp))
+}
+
+include!("string_ops_ext.rs");

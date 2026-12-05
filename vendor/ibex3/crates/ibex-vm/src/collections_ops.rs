@@ -1,102 +1,3 @@
-use super::*;
-
-pub fn builtin_map_ctor(vm: &mut Vm, args: &[Value]) -> Result<Value, Value> {
-    let init_arg = args.first().copied().unwrap_or(Value::UNDEFINED);
-    let saved = vm.push_root(init_arg);
-    let mp = vm.roots.intrinsics.map_proto;
-    let m = alloc_collection(vm, CellKind::Map, mp).map_err(|_| {
-        vm.pop_roots(saved);
-        vm.make_range_error("Out of memory")
-    })?;
-    let m_root = vm.push_root(Value::from_object(m));
-    let init = vm.root_at(saved);
-    if !init.is_undefined() && !init.is_null() {
-        let items = match collect_iterable(vm, init) {
-            Ok(v) => v,
-            Err(e) => {
-                vm.pop_roots(saved);
-                return Err(e);
-            }
-        };
-        let base = vm.roots.handles.len();
-        for &it in &items {
-            vm.push_root(it);
-        }
-        for i in 0..items.len() {
-            let entry = vm.root_at(base + i);
-            if !entry.is_object() {
-                vm.pop_roots(saved);
-                return Err(vm.make_type_error("Iterator value is not an entry object"));
-            }
-            let (k, v) = {
-                let p = entry.as_ptr().unwrap();
-                let hdr = unsafe { *(vm.heap.ptr_to_raw(p) as *const CellHeader) };
-                if hdr.kind() == Some(CellKind::Array) {
-                    (array_get(vm, p, 0), array_get(vm, p, 1))
-                } else {
-                    let a0 = vm.roots.atoms.intern("0");
-                    let a1 = vm.roots.atoms.intern("1");
-                    let k0 = get_prop_result(vm, entry, a0, None).inspect_err(|_| {
-                        vm.pop_roots(saved);
-                    })?;
-                    let kr = vm.push_root(k0);
-                    let v0 =
-                        get_prop_result(vm, vm.root_at(base + i), a1, None).inspect_err(|_| {
-                            vm.pop_roots(saved);
-                        })?;
-                    let k_live = vm.root_at(kr);
-                    vm.pop_roots(kr);
-                    (k_live, v0)
-                }
-            };
-            let m_live = vm.root_at(m_root).as_ptr().unwrap();
-            map_set(vm, m_live, k, v, false).map_err(|_| {
-                vm.pop_roots(saved);
-                vm.make_range_error("Out of memory")
-            })?;
-        }
-    }
-    let out = vm.root_at(m_root);
-    vm.pop_roots(saved);
-    Ok(out)
-}
-
-pub fn builtin_set_ctor(vm: &mut Vm, args: &[Value]) -> Result<Value, Value> {
-    let init_arg = args.first().copied().unwrap_or(Value::UNDEFINED);
-    let saved = vm.push_root(init_arg);
-    let sp = vm.roots.intrinsics.set_proto;
-    let s = alloc_collection(vm, CellKind::Set, sp).map_err(|_| {
-        vm.pop_roots(saved);
-        vm.make_range_error("Out of memory")
-    })?;
-    let s_root = vm.push_root(Value::from_object(s));
-    let init = vm.root_at(saved);
-    if !init.is_undefined() && !init.is_null() {
-        let items = match collect_iterable(vm, init) {
-            Ok(v) => v,
-            Err(e) => {
-                vm.pop_roots(saved);
-                return Err(e);
-            }
-        };
-        let base = vm.roots.handles.len();
-        for &it in &items {
-            vm.push_root(it);
-        }
-        for i in 0..items.len() {
-            let item = vm.root_at(base + i);
-            let s_live = vm.root_at(s_root).as_ptr().unwrap();
-            set_add(vm, s_live, item, false).map_err(|_| {
-                vm.pop_roots(saved);
-                vm.make_range_error("Out of memory")
-            })?;
-        }
-    }
-    let out = vm.root_at(s_root);
-    vm.pop_roots(saved);
-    Ok(out)
-}
-
 pub fn builtin_weakmap_ctor(vm: &mut Vm, args: &[Value]) -> Result<Value, Value> {
     let init_arg = args.first().copied().unwrap_or(Value::UNDEFINED);
     let saved = vm.push_root(init_arg);
@@ -107,56 +8,9 @@ pub fn builtin_weakmap_ctor(vm: &mut Vm, args: &[Value]) -> Result<Value, Value>
     })?;
     let wm_root = vm.push_root(Value::from_object(wm));
     let init = vm.root_at(saved);
-    if !init.is_undefined() && !init.is_null() {
-        let items = match collect_iterable(vm, init) {
-            Ok(v) => v,
-            Err(e) => {
-                vm.pop_roots(saved);
-                return Err(e);
-            }
-        };
-        let base = vm.roots.handles.len();
-        for &it in &items {
-            vm.push_root(it);
-        }
-        for i in 0..items.len() {
-            let entry = vm.root_at(base + i);
-            if !entry.is_object() {
-                vm.pop_roots(saved);
-                return Err(vm.make_type_error("Iterator value is not an entry object"));
-            }
-            let (k, v) = {
-                let p = entry.as_ptr().unwrap();
-                let hdr = unsafe { *(vm.heap.ptr_to_raw(p) as *const CellHeader) };
-                if hdr.kind() == Some(CellKind::Array) {
-                    (array_get(vm, p, 0), array_get(vm, p, 1))
-                } else {
-                    let a0 = vm.roots.atoms.intern("0");
-                    let a1 = vm.roots.atoms.intern("1");
-                    let k0 = get_prop_result(vm, entry, a0, None).inspect_err(|_| {
-                        vm.pop_roots(saved);
-                    })?;
-                    let kr = vm.push_root(k0);
-                    let v0 =
-                        get_prop_result(vm, vm.root_at(base + i), a1, None).inspect_err(|_| {
-                            vm.pop_roots(saved);
-                        })?;
-                    let k_live = vm.root_at(kr);
-                    vm.pop_roots(kr);
-                    (k_live, v0)
-                }
-            };
-            if !can_be_held_weakly(vm, k) {
-                vm.pop_roots(saved);
-                return Err(vm.make_type_error("Invalid value used as weak map key"));
-            }
-            let wm_live = vm.root_at(wm_root).as_ptr().unwrap();
-            map_set(vm, wm_live, k, v, true).map_err(|_| {
-                vm.pop_roots(saved);
-                vm.make_range_error("Out of memory")
-            })?;
-        }
-    }
+    let wm_val = vm.root_at(wm_root);
+    crate::iter_ops::populate_collection_from_iterable(vm, wm_val, init, true, "set")
+        .inspect_err(|_| vm.pop_roots(saved))?;
     let out = vm.root_at(wm_root);
     vm.pop_roots(saved);
     Ok(out)
@@ -172,34 +26,114 @@ pub fn builtin_weakset_ctor(vm: &mut Vm, args: &[Value]) -> Result<Value, Value>
     })?;
     let ws_root = vm.push_root(Value::from_object(ws));
     let init = vm.root_at(saved);
-    if !init.is_undefined() && !init.is_null() {
-        let items = match collect_iterable(vm, init) {
-            Ok(v) => v,
-            Err(e) => {
-                vm.pop_roots(saved);
-                return Err(e);
-            }
-        };
-        let base = vm.roots.handles.len();
-        for &it in &items {
-            vm.push_root(it);
-        }
-        for i in 0..items.len() {
-            let item = vm.root_at(base + i);
-            if !can_be_held_weakly(vm, item) {
-                vm.pop_roots(saved);
-                return Err(vm.make_type_error("Invalid value used in weak set"));
-            }
-            let ws_live = vm.root_at(ws_root).as_ptr().unwrap();
-            set_add(vm, ws_live, item, true).map_err(|_| {
-                vm.pop_roots(saved);
-                vm.make_range_error("Out of memory")
-            })?;
-        }
-    }
+    let ws_val = vm.root_at(ws_root);
+    crate::iter_ops::populate_collection_from_iterable(vm, ws_val, init, false, "add")
+        .inspect_err(|_| vm.pop_roots(saved))?;
     let out = vm.root_at(ws_root);
     vm.pop_roots(saved);
     Ok(out)
+}
+
+/// ES2024 `Map.groupBy(items, callbackfn)` with per-item stepping and `IteratorClose` on throw.
+pub fn builtin_map_group_by(vm: &mut Vm, args: &[Value]) -> Result<Value, Value> {
+    let items_arg = args.first().copied().unwrap_or(Value::UNDEFINED);
+    let cb = args.get(1).copied().unwrap_or(Value::UNDEFINED);
+    if !crate::proxy::is_callable(vm, cb) {
+        return Err(vm.make_type_error("Map.groupBy callback is not a function"));
+    }
+    let mut scope = vm.root_scope();
+    let h_items = scope.root(items_arg);
+    let h_cb = scope.root(cb);
+    let iter_key = symbol_to_prop_key(SYM_ITERATOR);
+    let a_iter = scope.vm().roots.atoms.intern(&iter_key);
+    let iv = scope.get(h_items);
+    if iv.is_null() || iv.is_undefined() {
+        return Err(scope
+            .vm()
+            .make_type_error("Cannot convert undefined or null to object"));
+    }
+    let iter_fn = get_prop_result(scope.vm(), iv, a_iter, None)?;
+    if !crate::proxy::is_callable(scope.vm_ref(), iter_fn) {
+        return Err(scope.vm().make_type_error("Value is not iterable"));
+    }
+    let iv = scope.get(h_items);
+    let iter = scope.vm().call_value(iter_fn, iv, &[])?;
+    if !iter.is_object() {
+        return Err(scope.vm().make_type_error("Iterator must be an object"));
+    }
+    let h_iter = scope.root(iter);
+    let a_next = scope.vm().roots.atoms.intern("next");
+    let a_done = scope.vm().roots.atoms.intern("done");
+    let a_val = scope.vm().roots.atoms.intern("value");
+    let it_v = scope.get(h_iter);
+    let next_fn = get_prop_result(scope.vm(), it_v, a_next, None)?;
+    if !crate::proxy::is_callable(scope.vm_ref(), next_fn) {
+        return Err(scope.vm().make_type_error("Iterator next is not callable"));
+    }
+    let h_next = scope.root(next_fn);
+    let mp = scope.vm_ref().roots.intrinsics.map_proto;
+    let map_ptr = alloc_collection(scope.vm(), CellKind::Map, mp)
+        .map_err(|_| scope.vm().make_range_error("Out of memory"))?;
+    let h_map = scope.root(Value::from_object(map_ptr));
+    let mut k_idx: u64 = 0;
+    loop {
+        let nf = scope.get(h_next);
+        let it_v = scope.get(h_iter);
+        let res = scope.vm().call_value(nf, it_v, &[])?;
+        if !res.is_object() {
+            return Err(scope
+                .vm()
+                .make_type_error("Iterator result is not an object"));
+        }
+        let h_res = scope.root(res);
+        let done = get_prop_result(scope.vm(), res, a_done, None)?;
+        if unsafe { value_to_bool(scope.vm_ref().heap.cage_base(), done) } {
+            break;
+        }
+        let res_v = scope.get(h_res);
+        let item = get_prop_result(scope.vm(), res_v, a_val, None)?;
+        let h_item = scope.root(item);
+        let cb_v = scope.get(h_cb);
+        let key_res = scope.vm().call_value(
+            cb_v,
+            Value::UNDEFINED,
+            &[item, Value::from_f64(k_idx as f64)],
+        );
+        let raw_key = match key_res {
+            Ok(k) => k,
+            Err(e) => {
+                let h_err = scope.root(e);
+                let it_v = scope.get(h_iter);
+                crate::iter_ops::iterator_close_on_error(scope.vm(), it_v);
+                return Err(scope.get(h_err));
+            }
+        };
+        let key = if raw_key.as_f64() == Some(0.0) {
+            Value::from_f64(0.0)
+        } else {
+            raw_key
+        };
+        let h_key = scope.root(key);
+        let m_live = scope.get_ptr(h_map);
+        let group_arr = if let Some(existing) = map_get(scope.vm_ref(), m_live, key) {
+            existing.as_ptr().unwrap()
+        } else {
+            let new_arr = alloc_array(scope.vm(), 4, ElementsKind::PackedValues)
+                .map_err(|_| scope.vm().make_range_error("Out of memory"))?;
+            let h_na = scope.root(Value::from_object(new_arr));
+            let m_live = scope.get_ptr(h_map);
+            let kv = scope.get(h_key);
+            let av = scope.get(h_na);
+            map_set(scope.vm(), m_live, kv, av, false)
+                .map_err(|_| scope.vm().make_range_error("Out of memory"))?;
+            scope.get_ptr(h_na)
+        };
+        let item_live = scope.get(h_item);
+        array_push(scope.vm(), group_arr, item_live)
+            .map_err(|_| scope.vm().make_range_error("Out of memory"))?;
+        k_idx += 1;
+    }
+    Ok(scope.get(h_map))
 }
 
 pub fn builtin_map_method(
@@ -231,6 +165,9 @@ pub fn builtin_map_method(
         5 => {
             // forEach(cb, thisArg)
             let cb = k;
+            if !crate::proxy::is_callable(vm, cb) {
+                return Err(vm.make_type_error("Map.prototype.forEach callback is not a function"));
+            }
             let this_arg = v;
             let saved = vm.push_root(this);
             vm.push_root(cb);
@@ -281,6 +218,7 @@ pub fn builtin_map_method(
             .map_err(|_| vm.make_range_error("Out of memory")),
         8 => make_iterator_obj(vm, IterKind::MapEntries, this)
             .map_err(|_| vm.make_range_error("Out of memory")),
+        9 => Ok(Value::from_f64(collection_size(vm, ptr) as f64)),
         _ => Ok(Value::UNDEFINED),
     }
 }
@@ -312,6 +250,9 @@ pub fn builtin_set_method(
         }
         4 => {
             // forEach(cb, thisArg)
+            if !crate::proxy::is_callable(vm, k) {
+                return Err(vm.make_type_error("Set.prototype.forEach callback is not a function"));
+            }
             let saved = vm.push_root(this);
             vm.push_root(k);
             vm.push_root(this_arg);
@@ -357,6 +298,7 @@ pub fn builtin_set_method(
             .map_err(|_| vm.make_range_error("Out of memory")),
         6 => make_iterator_obj(vm, IterKind::SetEntries, this)
             .map_err(|_| vm.make_range_error("Out of memory")),
+        7 => Ok(Value::from_f64(collection_size(vm, ptr) as f64)),
         _ => Ok(Value::UNDEFINED),
     }
 }

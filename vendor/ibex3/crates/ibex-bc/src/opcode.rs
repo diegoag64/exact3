@@ -3,8 +3,6 @@
 //! All metadata (`from_u8`, `byte_len`, `name`, `is_terminator`, operands, C labels)
 //! derives from [`crate::spec::OPCODE_SPECS`].
 //!
-//! @ref LLP 0001#34-bytecode-isa-and-musttail-dispatch — register bytecode ISA
-//! @ref LLP 0005.002#step-1--const-rust-isa-descriptor-table--unified-decodeencode-in-cratesibex-bc — single-source ISA table
 
 use crate::spec::{OpcodeSpec, spec_for_byte, spec_for_op};
 

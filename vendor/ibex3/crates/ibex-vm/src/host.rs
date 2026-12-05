@@ -2,24 +2,18 @@
 //! resumable idle microtask draining, turn-scoped cancellation, and deterministic `ArrayBuffer`
 //! detachment.
 //!
-//! @ref LLP 0005.001#tier-3--persistent-hostroot-hostpromise-bounded-overdraw-fuel-and-idle-drain-cratesibex-vmsrchostrs — Exact3 host execution contract
 
-use crate::builtins::ExternalNativeFn;
 use crate::fuel::{
     TURN_IDLE, TURN_PAUSED_DRAIN_FRAME, TURN_PAUSED_DRAIN_QUEUE, TURN_PAUSED_MODULE,
 };
-use crate::object::alloc_native_fn;
 use crate::promise::{PROMISE_REJECTED, alloc_promise, resolve_promise, settle_promise};
 use crate::vm::{RunOutcome, Vm, VmError};
-use ibex_heap::OutOfMemory;
 use ibex_heap::{ArrayBufferCell, CellHeader, CellKind, FLAG_EXTERNAL};
-use ibex_value::HeapPtr32;
 use ibex_value::Value;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::Arc;
 
 /// Deterministic or wall-clock time source for `Date.now()`, `new Date()`, and `Intl`.
 ///
-/// @ref LLP 0005.005#2-deterministic-hostenv-complete-date-unicode-p-and-opt-in-icu4x-intl — deterministic HostEnv clock
 #[derive(Clone, Default)]
 pub enum HostClock {
     /// Real wall clock (`SystemTime::now()`).
@@ -57,7 +51,6 @@ impl HostClock {
 
 /// Structured console log level delivered to [`HostConsole`] callbacks.
 ///
-/// @ref LLP 0006.001#2-phase-0-prerequisites-in-ibex3-explicit-exists-vs-to-build — structured console sink
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum ConsoleLevel {
     Log,
@@ -96,17 +89,17 @@ impl ConsoleLevel {
 /// Backed into both JS `Math.random()` and `Vm::host_random_bytes(...)` so Exact3's
 /// `SessionCrypto` and JS randomness share one deterministic, draw-counted entropy source.
 ///
-/// @ref LLP 0006.001#2-phase-0-prerequisites-in-ibex3-explicit-exists-vs-to-build — unified HostEnv RNG
 pub trait HostRngSource: Send + Sync {
-    fn next_u64(&self) -> u64;
-    fn fill_bytes(&self, dest: &mut [u8]) {
+    fn next_u64(&self) -> Result<u64, String>;
+    fn fill_bytes(&self, dest: &mut [u8]) -> Result<(), String> {
         let mut i = 0;
         while i < dest.len() {
-            let word = self.next_u64().to_le_bytes();
+            let word = self.next_u64()?.to_le_bytes();
             let take = (dest.len() - i).min(8);
             dest[i..i + take].copy_from_slice(&word[..take]);
             i += take;
         }
+        Ok(())
     }
 }
 
@@ -117,23 +110,24 @@ struct FnRngSource<F, G> {
 
 impl<F, G> HostRngSource for FnRngSource<F, G>
 where
-    F: Fn() -> u64 + Send + Sync,
-    G: Fn(&mut [u8]) + Send + Sync,
+    F: Fn() -> Result<u64, String> + Send + Sync,
+    G: Fn(&mut [u8]) -> Result<(), String> + Send + Sync,
 {
-    fn next_u64(&self) -> u64 {
+    fn next_u64(&self) -> Result<u64, String> {
         (self.next_u64_fn)()
     }
-    fn fill_bytes(&self, dest: &mut [u8]) {
+    fn fill_bytes(&self, dest: &mut [u8]) -> Result<(), String> {
         if let Some(ref f) = self.fill_bytes_fn {
-            f(dest);
+            f(dest)
         } else {
             let mut i = 0;
             while i < dest.len() {
-                let word = (self.next_u64_fn)().to_le_bytes();
+                let word = (self.next_u64_fn)()?.to_le_bytes();
                 let take = (dest.len() - i).min(8);
                 dest[i..i + take].copy_from_slice(&word[..take]);
                 i += take;
             }
+            Ok(())
         }
     }
 }
@@ -150,16 +144,19 @@ impl core::fmt::Debug for HostRng {
 
 impl HostRng {
     pub fn from_next_u64<F: Fn() -> u64 + Send + Sync + 'static>(f: F) -> Self {
-        Self(Arc::new(FnRngSource::<F, fn(&mut [u8])> {
-            next_u64_fn: f,
+        Self(Arc::new(FnRngSource::<
+            _,
+            fn(&mut [u8]) -> Result<(), String>,
+        > {
+            next_u64_fn: move || Ok(f()),
             fill_bytes_fn: None,
         }))
     }
 
     pub fn from_callbacks<F, G>(next_u64_fn: F, fill_bytes_fn: G) -> Self
     where
-        F: Fn() -> u64 + Send + Sync + 'static,
-        G: Fn(&mut [u8]) + Send + Sync + 'static,
+        F: Fn() -> Result<u64, String> + Send + Sync + 'static,
+        G: Fn(&mut [u8]) -> Result<(), String> + Send + Sync + 'static,
     {
         Self(Arc::new(FnRngSource {
             next_u64_fn,
@@ -168,13 +165,13 @@ impl HostRng {
     }
 
     #[inline]
-    pub fn rng_next_u64(&self) -> u64 {
+    pub fn rng_next_u64(&self) -> Result<u64, String> {
         self.0.next_u64()
     }
 
     #[inline]
-    pub fn rng_fill_bytes(&self, dest: &mut [u8]) {
-        self.0.fill_bytes(dest);
+    pub fn rng_fill_bytes(&self, dest: &mut [u8]) -> Result<(), String> {
+        self.0.fill_bytes(dest)
     }
 }
 
@@ -205,14 +202,9 @@ impl HostConsole {
 /// Deterministic realm host environment inputs (clock, RNG, structured console sink, default
 /// BCP 47 locale, and time zone offset) living strictly outside the GC heap (snapshot-safe).
 ///
-/// @ref LLP 0005.005#2-deterministic-hostenv-complete-date-unicode-p-and-opt-in-icu4x-intl — realm HostEnv contract
-/// @ref LLP 0006.001#2-phase-0-prerequisites-in-ibex3-explicit-exists-vs-to-build — unified HostEnv outside the heap
 #[derive(Clone, Debug)]
 pub struct HostEnv {
     pub clock: HostClock,
-    /// Optional explicit performance time origin in UTC epoch milliseconds (LLP 0010).
-    /// When `Some`, `performance.timeOrigin` returns this value and advancing `clock` does not reset it.
-    pub time_origin_ms: Option<f64>,
     pub default_locale: String,
     /// Local time zone offset in minutes east of UTC (e.g. `0` for UTC, `-480` for UTC-8,
     /// `+540` for UTC+9). JS `Date.prototype.getTimezoneOffset()` returns `-tz_offset_minutes`.
@@ -235,283 +227,12 @@ impl Default for HostEnv {
     fn default() -> Self {
         Self {
             clock: HostClock::System,
-            time_origin_ms: None,
             default_locale: "en-US".to_string(),
             tz_offset_minutes: 0,
             rng: None,
             console: None,
         }
     }
-}
-
-/// Concrete per-`Vm` host abort-cancellation hook registry (zero heap allocation when unused).
-/// Cleared unconditionally on `Vm::drop` and `Vm::reset_from_template_with_root`, and rejected by
-/// `capture_realm_template` / `save_snapshot` if non-empty.
-///
-/// @ref LLP 0010#layer-0-vm--compiler-prerequisites-ibex-heap-ibex-bc-ibex-vm-ibex-compile-ibex-aot — per-VM abort hook registry
-pub type AbortHookCallback = Box<dyn FnOnce() + Send + 'static>;
-
-#[derive(Default)]
-pub struct AbortHookTable {
-    inner: std::sync::Mutex<std::collections::BTreeMap<u64, Vec<(u64, AbortHookCallback)>>>,
-    next_hook_id: std::sync::atomic::AtomicU64,
-    /// Optional per-VM opaque host extension slots (0: WebSocket, 1: HTTP stream, 2: Compression,
-    /// 3: SubtleCrypto), dropped automatically on `Vm::drop` and cleared on template reset.
-    host_ext: std::sync::Mutex<[Option<Arc<dyn std::any::Any + Send + Sync>>; 4]>,
-    /// Count of live external host resources (e.g. open WebSockets / HTTP streams) that prevent snapshotting.
-    live_resources: std::sync::atomic::AtomicUsize,
-}
-
-impl AbortHookTable {
-    pub fn register(&self, signal_id: u64, cb: AbortHookCallback) -> u64 {
-        let hook_id = self
-            .next_hook_id
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            + 1;
-        self.inner
-            .lock()
-            .unwrap()
-            .entry(signal_id)
-            .or_default()
-            .push((hook_id, cb));
-        hook_id
-    }
-
-    pub fn unregister(&self, signal_id: u64, hook_id: u64) -> bool {
-        let mut map = self.inner.lock().unwrap();
-        let Some(list) = map.get_mut(&signal_id) else {
-            return false;
-        };
-        let prev = list.len();
-        list.retain(|(hid, _)| *hid != hook_id);
-        let removed = list.len() != prev;
-        if list.is_empty() {
-            map.remove(&signal_id);
-        }
-        removed
-    }
-
-    pub fn fire(&self, signal_id: u64) {
-        let hooks = self.inner.lock().unwrap().remove(&signal_id);
-        if let Some(list) = hooks {
-            for (_, cb) in list {
-                cb();
-            }
-        }
-    }
-
-    pub fn set_host_ext(&self, ext: Option<Arc<dyn std::any::Any + Send + Sync>>) {
-        self.set_host_ext_slot(0, ext);
-    }
-
-    pub fn host_ext(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
-        self.host_ext_slot(0)
-    }
-
-    pub fn set_host_ext_slot(
-        &self,
-        slot: usize,
-        ext: Option<Arc<dyn std::any::Any + Send + Sync>>,
-    ) {
-        self.host_ext.lock().unwrap()[slot] = ext;
-    }
-
-    pub fn host_ext_slot(&self, slot: usize) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
-        self.host_ext.lock().unwrap()[slot].clone()
-    }
-
-    pub fn inc_live_resources(&self) {
-        self.live_resources
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    pub fn dec_live_resources(&self) {
-        let _ = self.live_resources.try_update(
-            std::sync::atomic::Ordering::Relaxed,
-            std::sync::atomic::Ordering::Relaxed,
-            |n| Some(n.saturating_sub(1)),
-        );
-    }
-
-    pub fn live_resource_count(&self) -> usize {
-        self.live_resources
-            .load(std::sync::atomic::Ordering::Relaxed)
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.inner.lock().unwrap().is_empty() && self.live_resource_count() == 0
-    }
-
-    pub fn clear(&self) {
-        self.inner.lock().unwrap().clear();
-        *self.host_ext.lock().unwrap() = Default::default();
-        self.live_resources
-            .store(0, std::sync::atomic::Ordering::Relaxed);
-    }
-}
-
-struct ExternalNativeEntry {
-    name: Option<&'static str>,
-    func: ExternalNativeFn,
-}
-
-fn external_native_registry() -> &'static RwLock<Vec<ExternalNativeEntry>> {
-    static REG: OnceLock<RwLock<Vec<ExternalNativeEntry>>> = OnceLock::new();
-    REG.get_or_init(|| RwLock::new(Vec::new()))
-}
-
-/// Register a stateless external native dispatcher function and return its `u16` module ID.
-/// Idempotent: registering the same function pointer again returns its existing ID.
-pub fn register_external_native(f: ExternalNativeFn) -> u16 {
-    let mut reg = external_native_registry().write().unwrap();
-    if let Some(pos) = reg.iter().position(|e| e.func as usize == f as usize) {
-        return pos as u16;
-    }
-    let id = reg.len();
-    assert!(
-        id < u16::MAX as usize,
-        "too many external native dispatchers registered"
-    );
-    reg.push(ExternalNativeEntry {
-        name: None,
-        func: f,
-    });
-    id as u16
-}
-
-/// Register a named external native dispatcher for portable `IBS0` snapshot rebinding.
-///
-/// @ref LLP 0010#layer-0-vm--compiler-prerequisites-ibex-heap-ibex-bc-ibex-vm-ibex-compile-ibex-aot — stable named ExternalNative in IBS0
-pub fn register_named_external_native(name: &'static str, f: ExternalNativeFn) -> u16 {
-    let mut reg = external_native_registry().write().unwrap();
-    if let Some(pos) = reg
-        .iter()
-        .position(|e| e.name == Some(name) || e.func as usize == f as usize)
-    {
-        reg[pos].name = Some(name);
-        return pos as u16;
-    }
-    let id = reg.len();
-    assert!(
-        id < u16::MAX as usize,
-        "too many external native dispatchers registered"
-    );
-    reg.push(ExternalNativeEntry {
-        name: Some(name),
-        func: f,
-    });
-    id as u16
-}
-
-pub(crate) fn lookup_external_native(mod_id: usize) -> Option<ExternalNativeFn> {
-    external_native_registry()
-        .read()
-        .unwrap()
-        .get(mod_id)
-        .map(|e| e.func)
-}
-
-pub(crate) fn external_native_name(mod_id: u16) -> Option<&'static str> {
-    external_native_registry()
-        .read()
-        .unwrap()
-        .get(mod_id as usize)
-        .and_then(|e| e.name)
-}
-
-pub(crate) fn lookup_external_native_by_name(name: &str) -> Option<u16> {
-    external_native_registry()
-        .read()
-        .unwrap()
-        .iter()
-        .position(|e| e.name == Some(name))
-        .map(|i| i as u16)
-}
-
-/// Scan the compacted heap for `InvokeExternalNative` cells and build a portable `(mod_id, name)`
-/// table for `IBS0` snapshots; fails closed if any external native dispatcher is unnamed.
-pub(crate) fn collect_snapshot_ext_natives(vm: &Vm) -> Result<Vec<(u16, &'static str)>, VmError> {
-    let mut seen = std::collections::BTreeMap::<u16, &'static str>::new();
-    let mut err: Option<VmError> = None;
-    vm.heap.for_each_live_cell(|_ptr, hdr, p| {
-        if err.is_some() || hdr.kind() != Some(ibex_heap::CellKind::NativeFn) {
-            return;
-        }
-        let nf = unsafe { &*(p as *const ibex_heap::NativeFnCell) };
-        if nf.header.extra == crate::builtin_ids::BuiltinId::InvokeExternalNative as u32 {
-            let mod_id = (nf.bound_cap >> 16) as u16;
-            if let std::collections::btree_map::Entry::Vacant(e) = seen.entry(mod_id) {
-                match external_native_name(mod_id) {
-                    Some(name) => {
-                        e.insert(name);
-                    }
-                    None => {
-                        err = Some(VmError::Verify(format!(
-                            "cannot save IBS0 snapshot with unnamed ExternalNative dispatcher {mod_id}"
-                        )));
-                    }
-                }
-            }
-        }
-    });
-    if let Some(e) = err {
-        return Err(e);
-    }
-    Ok(seen.into_iter().collect())
-}
-
-/// Rebind all `InvokeExternalNative` `NativeFnCell` module IDs in a restored `IBS0` VM using the
-/// serialized `(old_mod_id, name)` table; fails closed if any dispatcher is unregistered.
-pub(crate) fn rebind_snapshot_ext_natives(
-    vm: &mut Vm,
-    table: &[(u16, String)],
-) -> Result<(), VmError> {
-    let mut remap = std::collections::HashMap::<u16, u16>::with_capacity(table.len());
-    for (old_id, name) in table {
-        let new_id = lookup_external_native_by_name(name).ok_or_else(|| {
-            VmError::Verify(format!(
-                "IBS0 snapshot requires unregistered ExternalNative dispatcher '{name}'"
-            ))
-        })?;
-        remap.insert(*old_id, new_id);
-    }
-    let mut err: Option<VmError> = None;
-    vm.heap.for_each_live_cell(|_ptr, hdr, p| {
-        if err.is_some() || hdr.kind() != Some(ibex_heap::CellKind::NativeFn) {
-            return;
-        }
-        let nf = unsafe { &mut *(p as *mut ibex_heap::NativeFnCell) };
-        if nf.header.extra == crate::builtin_ids::BuiltinId::InvokeExternalNative as u32 {
-            let old_id = (nf.bound_cap >> 16) as u16;
-            if let Some(&new_id) = remap.get(&old_id) {
-                nf.bound_cap = ((new_id as u32) << 16) | (nf.bound_cap & 0xFFFF);
-            } else {
-                err = Some(VmError::Verify(format!(
-                    "IBS0 snapshot InvokeExternalNative mod_id {old_id} missing from dispatcher table"
-                )));
-            }
-        }
-    });
-    if let Some(e) = err {
-        return Err(e);
-    }
-    Ok(())
-}
-
-/// Allocate a `NativeFnCell` backed by a registered [`ExternalNativeFn`] dispatcher and `op_id`.
-pub fn alloc_external_native_fn(
-    vm: &mut Vm,
-    name: &str,
-    mod_id: u16,
-    op_id: u16,
-) -> Result<HeapPtr32, OutOfMemory> {
-    let packed = ((mod_id as u32) << 16) | (op_id as u32);
-    alloc_native_fn(
-        vm,
-        crate::builtin_ids::BuiltinId::InvokeExternalNative as u32,
-        name,
-        packed,
-    )
 }
 
 /// Backing slot inside `VmRoots::host_roots`, traced on every minor and major GC.
@@ -530,7 +251,6 @@ pub struct HostRootSlot {
 /// [`Vm::cancel_turn`]. Stale handles (e.g. after turn cancellation or unpinning) are detected
 /// deterministically by generation counter checks.
 ///
-/// @ref LLP 0005.001#tier-3--persistent-hostroot-hostpromise-bounded-overdraw-fuel-and-idle-drain-cratesibex-vmsrchostrs — persistent HostRoot
 #[derive(Debug, Eq, PartialEq)]
 pub struct HostRoot {
     pub index: u32,
@@ -551,7 +271,6 @@ impl HostRoot {
 /// delegating directly to `promise::resolve_promise` / `promise::settle_promise` so thenable
 /// adoption, cycle checks, and microtask enqueuing match JS promises identically.
 ///
-/// @ref LLP 0005.001#tier-3--persistent-hostroot-hostpromise-bounded-overdraw-fuel-and-idle-drain-cratesibex-vmsrchostrs — HostPromise
 #[derive(Debug, Eq, PartialEq)]
 pub struct HostPromise {
     root: HostRoot,
@@ -571,68 +290,6 @@ impl HostPromise {
 }
 
 impl Vm {
-    /// Replace the realm's clock source (preserving explicit `host_env.time_origin_ms`).
-    #[inline]
-    pub fn set_host_clock(&mut self, clock: HostClock) {
-        self.host_env.clock = clock;
-    }
-
-    /// Read the realm's `performance.timeOrigin` in UTC epoch milliseconds (lazily latched on
-    /// first read for `HostClock::System`, or explicit `HostEnv::time_origin_ms` when provided).
-    ///
-    /// @ref LLP 0010#layer-0-vm--compiler-prerequisites-ibex-heap-ibex-bc-ibex-vm-ibex-compile-ibex-aot — explicit HostEnv.time_origin_ms & monotonic perf_now_ms
-    pub fn time_origin_ms(&mut self) -> f64 {
-        if let Some(origin) = self.host_env.time_origin_ms {
-            return origin;
-        }
-        if let Some(origin) = self.system_origin_ms {
-            return origin;
-        }
-        let origin = self.host_env.clock.now_ms() as f64;
-        self.system_origin_ms = Some(origin);
-        origin
-    }
-
-    /// Read monotonically non-decreasing `performance.now()` milliseconds since `timeOrigin`.
-    pub fn perf_now_ms(&mut self) -> f64 {
-        let raw = match self.host_env.clock {
-            HostClock::System => {
-                let _ = self.time_origin_ms();
-                self.start_instant.elapsed().as_secs_f64() * 1000.0
-            }
-            _ => {
-                let origin = self.time_origin_ms();
-                (self.host_env.clock.now_ms() as f64 - origin).max(0.0)
-            }
-        };
-        if raw > self.last_perf_now_ms {
-            self.last_perf_now_ms = raw;
-        }
-        self.last_perf_now_ms
-    }
-
-    #[inline]
-    pub fn web_slot(&self, idx: usize) -> Value {
-        self.roots.web_slots[idx]
-    }
-
-    #[inline]
-    pub fn set_web_slot(&mut self, idx: usize, val: Value) {
-        self.roots.web_slots[idx] = val;
-    }
-
-    /// If `val` is a rejected `Promise`, return its rejection reason `Value`.
-    pub fn promise_rejection(&self, val: Value) -> Option<Value> {
-        let ptr = val.as_ptr().filter(|_| val.is_object())?;
-        let pr = unsafe { &*(self.heap.ptr_to_raw(ptr) as *const ibex_heap::PromiseCell) };
-        if pr.header.kind() == Some(ibex_heap::CellKind::Promise)
-            && pr.header.aux() == crate::promise::PROMISE_REJECTED
-        {
-            Some(self.unpack_small_value(pr.result))
-        } else {
-            None
-        }
-    }
     fn pin_host_root_inner(&mut self, val: Value, turn_id: u32, is_promise: bool) -> HostRoot {
         if let Some(idx) = self.roots.host_root_free.pop() {
             let slot = &mut self.roots.host_roots[idx as usize];
@@ -875,7 +532,6 @@ impl Vm {
     /// Deterministically detach an `ArrayBuffer` and return ownership of its external backing
     /// `Box<[u8]>` with zero copies (`Box::new([])` if already detached or empty).
     ///
-    /// @ref LLP 0007#23-framebuffer--ringslab--single-writer-ping-pong-numeric--command-arena — zero-copy detach on publish
     pub fn take_detached_array_buffer(&mut self, ab_val: Value) -> Result<Box<[u8]>, VmError> {
         self.take_detached_array_buffer_with_hint(ab_val, None)
     }
@@ -913,7 +569,8 @@ impl Vm {
         }
         unsafe {
             let ab = self.heap.ptr_to_raw(ptr) as *mut ArrayBufferCell;
-            (*ab).header = CellHeader::new(CellKind::ArrayBuffer, 0, 0, 0);
+            let keep = (*ab).header.meta & (ibex_heap::FLAG_EXOTIC_PROPS | ibex_heap::FLAG_FROZEN);
+            (*ab).header = CellHeader::new(CellKind::ArrayBuffer, keep, 0, 0);
             (*ab).ext_id = 0;
             (*ab).pad = 0;
             (*ab).data_ptr = core::ptr::null_mut();
@@ -932,7 +589,9 @@ impl Vm {
                 if hdr.kind() == Some(CellKind::TypedArray) {
                     let ta = &mut *(raw as *mut ibex_heap::TypedArrayCell);
                     if ta.buffer == ptr {
-                        ta.header = CellHeader::new(CellKind::TypedArray, 0, hdr.aux(), 0);
+                        let keep =
+                            hdr.meta & (ibex_heap::FLAG_EXOTIC_PROPS | ibex_heap::FLAG_FROZEN);
+                        ta.header = CellHeader::new(CellKind::TypedArray, keep, hdr.aux(), 0);
                         ta.byte_offset = 0;
                         ta.byte_len = 0;
                         ta.data_ptr = core::ptr::null_mut();
@@ -962,7 +621,6 @@ impl Vm {
 
     /// Total entropy draws performed across both JS `Math.random()` and `Vm::host_random_bytes`.
     ///
-    /// @ref LLP 0006.001#2-phase-0-prerequisites-in-ibex3-explicit-exists-vs-to-build — entropy_draws accounting
     #[inline]
     pub fn entropy_draws(&self) -> u64 {
         self.entropy_draws
@@ -985,28 +643,27 @@ impl Vm {
     }
 
     /// Draw one `u64` from `HostEnv::rng` (or default deterministic xorshift64) and increment `entropy_draws`.
-    pub fn host_random_u64(&mut self) -> u64 {
+    pub fn host_random_u64(&mut self) -> Result<u64, String> {
         self.entropy_draws = self.entropy_draws.saturating_add(1);
         if let Some(ref rng) = self.host_env.rng {
             rng.rng_next_u64()
         } else {
-            self.xorshift_next_u64()
+            Ok(self.xorshift_next_u64())
         }
     }
 
     /// Draw one uniform `[0, 1)` `f64` for `Math.random()`, incrementing `entropy_draws`.
-    pub fn host_random_f64(&mut self) -> f64 {
-        let x = self.host_random_u64();
-        ((x >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
+    pub fn host_random_f64(&mut self) -> Result<f64, String> {
+        let x = self.host_random_u64()?;
+        Ok(((x >> 11) as f64) * (1.0 / ((1u64 << 53) as f64)))
     }
 
     /// Fill `dest` with random bytes from `HostEnv::rng` (or default deterministic xorshift64),
     /// incrementing `entropy_draws` by 1.
-    pub fn host_random_bytes(&mut self, dest: &mut [u8]) {
+    pub fn host_random_bytes(&mut self, dest: &mut [u8]) -> Result<(), String> {
         self.entropy_draws = self.entropy_draws.saturating_add(1);
         if let Some(ref rng) = self.host_env.rng {
-            rng.rng_fill_bytes(dest);
-            return;
+            return rng.rng_fill_bytes(dest);
         }
         let mut i = 0;
         while i < dest.len() {
@@ -1015,6 +672,7 @@ impl Vm {
             dest[i..i + take].copy_from_slice(&word[..take]);
             i += take;
         }
+        Ok(())
     }
 
     /// Unified native builtin dispatch routing `Math.random`, `console.*` / `print`, and
@@ -1033,13 +691,17 @@ impl Vm {
             return Err(Value::UNDEFINED);
         }
         let res = match bid {
-            crate::builtins::BuiltinId::MathRandom => Ok(Value::from_f64(self.host_random_f64())),
+            crate::builtins::BuiltinId::MathRandom => {
+                self.host_random_f64().map(Value::from_f64).map_err(|e| {
+                    self.make_error_with_proto(
+                        self.roots.intrinsics.error_proto,
+                        "Error",
+                        &format!("session entropy unavailable: {e}"),
+                    )
+                })
+            }
             crate::builtins::BuiltinId::Print => {
-                let mut parts = Vec::with_capacity(args.len());
-                for &a in args {
-                    parts.push(self.format_value(a));
-                }
-                let line = parts.join(" ");
+                let line = self.format_diagnostic_line(args);
                 let level = ConsoleLevel::from_bound_cap(bound_cap);
                 if let Some(console) = self.host_env.console.clone() {
                     console.emit(level, &line);
@@ -1092,5 +754,12 @@ impl Vm {
             return Err(Value::UNDEFINED);
         }
         res
+    }
+
+    /// Delete an own property from `globalThis` (returns `true` if deleted or absent).
+    pub fn delete_global(&mut self, name: &str) -> bool {
+        let atom = self.roots.atoms.intern(name);
+        let g = Value::from_object(self.roots.intrinsics.global_obj);
+        crate::object::delete_prop_by_atom(self, g, atom)
     }
 }

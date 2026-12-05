@@ -1,6 +1,5 @@
 //! Scope and capture analysis for unified AST-direct generator and `async` functions.
 //!
-//! @ref LLP 0005.003#step-1--reverse-pipeline-direct-lowering-green-at-every-step — resumable capture and per-iteration let analysis
 
 use std::collections::HashSet;
 
@@ -323,6 +322,9 @@ impl<'a> Analysis<'a> {
             if let Some(&ctx) = self.fn_class_ctx.get(&outer_id) {
                 self.fn_class_ctx.insert(driver_id, ctx);
             }
+            if let Some(&home_span) = self.fn_obj_home.get(&outer_id) {
+                self.fn_obj_home.insert(driver_id, home_span);
+            }
             if let Some(&ctor_target) = self.derived_this_target.get(&outer_id) {
                 self.derived_this_target.insert(driver_id, ctor_target);
             }
@@ -340,6 +342,7 @@ impl<'a> Analysis<'a> {
                                 | SynthId::ClassBrand(_)
                                 | SynthId::ClassPrivate(_, _)
                                 | SynthId::ClassComputedKey(_, _)
+                                | SynthId::ObjHome(_)
                                 | SynthId::ModulesArray
                                 | SynthId::ModuleDefault
                                 | SynthId::ImportMeta

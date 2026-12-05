@@ -6,14 +6,21 @@ use crate::{Result, lower::Lower};
 
 impl Lower<'_, '_, '_> {
     pub(super) fn power(&mut self, dst: u8, a: u8, b: u8) -> Result<()> {
+        // ES2024 13.6: ToNumeric(left) then ToNumeric(right) (Neg twice invokes ToNumeric for both Number & BigInt).
+        let na = self.alloc()?;
+        let nb = self.alloc()?;
+        self.emit(Opcode::Neg, &[na, a]);
+        self.emit(Opcode::Neg, &[na, na]);
+        self.emit(Opcode::Neg, &[nb, b]);
+        self.emit(Opcode::Neg, &[nb, nb]);
         let tag = self.alloc()?;
         let bigint = self.alloc()?;
-        self.emit(Opcode::TypeOf, &[tag, a]);
+        self.emit(Opcode::TypeOf, &[tag, na]);
         self.string(bigint, "bigint");
         let number = self.ir.label();
         let end = self.ir.label();
         self.ir.branch(Opcode::JStrictNeq, &[tag, bigint], number);
-        self.emit(Opcode::TypeOf, &[tag, b]);
+        self.emit(Opcode::TypeOf, &[tag, nb]);
         let valid = self.ir.label();
         self.ir.branch(Opcode::JStrictEq, &[tag, bigint], valid);
         self.throw_error("TypeError", "Cannot mix BigInt and other types")?;
@@ -29,12 +36,12 @@ impl Lower<'_, '_, '_> {
             self.call_registers(reg, constructor, None, &[input])?;
         }
         let valid = self.ir.label();
-        self.ir.branch(Opcode::JLess, &[b, zero], valid);
+        self.ir.branch(Opcode::JLess, &[nb, zero], valid);
         let exponent = self.alloc()?;
         let factor = self.alloc()?;
         let result = self.alloc()?;
-        self.mov(exponent, b);
-        self.mov(factor, a);
+        self.mov(exponent, nb);
+        self.mov(factor, na);
         self.mov(result, one);
         let top = self.ir.label();
         let done = self.ir.label();
@@ -60,7 +67,7 @@ impl Lower<'_, '_, '_> {
         self.get_global(math, "Math")?;
         let pow = self.alloc()?;
         self.get_id(pow, math, "pow")?;
-        self.call_registers(dst, pow, Some(math), &[a, b])?;
+        self.call_registers(dst, pow, Some(math), &[na, nb])?;
         self.ir.bind(end);
         Ok(())
     }

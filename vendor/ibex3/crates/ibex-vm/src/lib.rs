@@ -1,9 +1,8 @@
 //! Ibex 3 JavaScript / TypeScript virtual machine runtime (`ibex-vm`).
 //!
 //! Zero parser/compiler (`oxc`) dependencies in the default runtime build so the stripped
-//! `ibex3` binary stays tiny (< 1 MiB) and boots quickly.
+//! `ibex3` binary stays compact and fast to initialize.
 //!
-//! @ref LLP 0001#3-core-vm-architecture — ibex3 VM runtime
 
 pub mod abi;
 pub mod aot_rt;
@@ -21,28 +20,34 @@ pub mod collections;
 pub mod dataview;
 pub mod date;
 pub mod descriptor;
-pub mod es2024_ops;
+pub mod es_extras;
 pub mod fuel;
+pub mod func_meta;
+pub mod gen_proto;
 pub mod host;
 pub mod inspect_hooks;
 #[cfg(feature = "intl")]
 pub mod intl_bridge;
 pub mod intrinsics;
-mod intrinsics_tail;
 pub mod iter_ops;
+pub mod iterator_helpers;
 pub mod json;
 pub mod json_stringify;
 pub mod modules_rt;
 pub mod object;
 pub mod promise;
+pub mod promise_comb;
 pub mod proxy;
+pub mod proxy_ops;
 pub mod realm_template;
 pub mod regexp;
 pub mod regexp_exec;
 pub mod regexp_js;
 pub mod regexp_parse;
+pub mod regexp_proto;
 pub mod regexp_unicode;
 pub mod root;
+pub mod set_ops;
 pub mod shape;
 pub mod simd;
 pub mod slow;
@@ -51,21 +56,21 @@ pub mod stack_trace;
 pub mod string;
 pub mod string_ops;
 pub mod typed_array;
-pub mod typed_array_methods;
+pub mod typed_array_proto;
 pub mod vm;
 pub mod weakref;
+pub mod web_apis;
 
 #[cfg(test)]
 mod object_tests;
 
 pub use builtins::{
     ExternalNativeFn, alloc_external_native_fn, make_host_cap_fn, register_external_native,
-    register_named_external_native,
 };
 pub use cap_table::{CapCallback, CapSlot, CapTable, RevocationEpoch};
 pub use host::{
-    AbortHookCallback, AbortHookTable, ConsoleLevel, HostClock, HostConsole, HostEnv, HostPromise,
-    HostRng, HostRngSource, HostRoot, HostRootSlot,
+    ConsoleLevel, HostClock, HostConsole, HostEnv, HostPromise, HostRng, HostRngSource, HostRoot,
+    HostRootSlot,
 };
 pub use ibex_heap::HeapStats;
 pub use realm_template::RealmTemplate;
@@ -361,7 +366,8 @@ mod tests {
         );
 
         // 4. Promise.resolve + .then + microtask drain
-        let p = promise::builtin_promise_resolve(&mut vm, &[Value::from_f64(21.0)]).unwrap();
+        let pc = Value::from_object(vm.roots.intrinsics.promise_ctor);
+        let p = promise::builtin_promise_resolve(&mut vm, pc, &[Value::from_f64(21.0)]).unwrap();
         let p2 = promise::builtin_promise_then(&mut vm, p, &[]).unwrap();
         let r_p2 = vm.push_root(p2);
         vm.drain_microtasks().unwrap();

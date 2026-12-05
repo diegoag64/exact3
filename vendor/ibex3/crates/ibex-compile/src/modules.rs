@@ -4,8 +4,6 @@
 //! Zero source concatenation and zero `Codegen` round-trips: each file is parsed once
 //! into a shared arena with its true `SourceType` and its own original `LineIndex`.
 //!
-//! @ref LLP 0003#3-compiler-lowering-for-full-es2024--typescript-ibex-compile — static modules and standalone exports
-//! @ref LLP 0005.003#step-0--delete-syntaxnormalize-codegen-round-trip--add-per-function-file-attribution — per-file AST module compilation
 
 use std::{
     collections::{HashMap, HashSet},
@@ -15,12 +13,12 @@ use std::{
 use ibex_bc::{FuncBuild, ModuleBuilder, verify_function, verify_module_header};
 use oxc_allocator::Allocator;
 use oxc_ast::{AstKind, ast::*};
-use oxc_parser::Parser;
+use oxc_parser::{ParseOptions, Parser};
 use oxc_semantic::{Semantic, SemanticBuilder, SymbolId};
 use oxc_span::{GetSpan, SourceType};
 
 use crate::{
-    CompileError, CompileOptions, Result,
+    CancelPoint, CompileError, CompileOptions, Result,
     debug_info::LineIndex,
     lower::Lower,
     modules_bundle::{
@@ -34,8 +32,8 @@ use crate::{
 /// Compile an entry file and its relative static & lazy-literal `import("./...")` dependencies
 /// directly from per-file Oxc ASTs into a single zero-duplication `.ibc` bundle.
 ///
-/// @ref LLP 0005.005#1-static-bundle-lazy-import-acyclic-top-level-await-and-importmeta — static-bundle lazy import & acyclic TLA
 pub fn compile_file(path: &Path, options: &CompileOptions) -> Result<Vec<u8>> {
+    options.check_cancelled(CancelPoint::Entry)?;
     let allocator = Allocator::default();
     let mut graph = Graph::new(&allocator);
     let entry = graph.load_graph(path, options)?;
@@ -53,16 +51,39 @@ pub fn compile_file(path: &Path, options: &CompileOptions) -> Result<Vec<u8>> {
         let file = graph.files.pop().unwrap();
         let entry_name = path.to_string_lossy().into_owned();
         let url = path_to_file_url(&file.path);
+        let sm = resolve_file_source_map(&file.path, file.source, options.source_map.as_deref());
         return crate::compile_parsed_with_url(
             file.source,
             file.program,
             file.semantic,
             &entry_name,
             url,
+            sm,
+            options,
         )
         .map_err(|e| CompileError::new(format!("{entry_name}: {e}")));
     }
     graph.compile_bundle(path, entry, options)
+}
+
+fn resolve_file_source_map(
+    file_path: &Path,
+    source: &str,
+    explicit: Option<&str>,
+) -> Option<crate::sourcemap::SourceMapV3> {
+    if let Some(json) = explicit {
+        return crate::sourcemap::SourceMapV3::parse(json);
+    }
+    if let Some(sm) = crate::sourcemap::SourceMapV3::from_source_inline(source) {
+        return Some(sm);
+    }
+    let rel = crate::sourcemap::SourceMapV3::external_url(source)?;
+    if rel.starts_with("data:") || rel.contains("://") {
+        return None;
+    }
+    let map_path = file_path.parent()?.join(rel);
+    let json = std::fs::read_to_string(map_path).ok()?;
+    crate::sourcemap::SourceMapV3::parse(&json)
 }
 
 struct Graph<'a> {
@@ -127,13 +148,9 @@ impl<'a> Graph<'a> {
     }
 
     fn load_graph(&mut self, entry_path: &Path, options: &CompileOptions) -> Result<usize> {
-        let entry = self.load(
-            entry_path,
-            options.is_typescript,
-            options.admit_policy.as_ref(),
-        )?;
+        let entry = self.load(entry_path, options.is_typescript, options)?;
         while let Some((from_id, span_start, resolved)) = self.pending_dynamic.pop() {
-            let target_id = self.load(&resolved, false, options.admit_policy.as_ref())?;
+            let target_id = self.load(&resolved, false, options)?;
             self.files[from_id]
                 .dynamic_imports
                 .insert(span_start, target_id);
@@ -141,12 +158,9 @@ impl<'a> Graph<'a> {
         Ok(entry)
     }
 
-    fn load(
-        &mut self,
-        path: &Path,
-        typescript: bool,
-        admit_policy: Option<&crate::admit::AdmitPolicy>,
-    ) -> Result<usize> {
+    fn load(&mut self, path: &Path, typescript: bool, options: &CompileOptions) -> Result<usize> {
+        options.check_cancelled(CancelPoint::Load)?;
+        let admit_policy = options.admit_policy.as_ref();
         let path = path.canonicalize().map_err(|e| io_error(path, e))?;
         if self.visiting.contains(&path) {
             let cycle_start = self
@@ -175,7 +189,12 @@ impl<'a> Graph<'a> {
         } else {
             ty
         };
-        let parsed = Parser::new(self.allocator, source, ty).parse();
+        let parsed = Parser::new(self.allocator, source, ty)
+            .with_options(ParseOptions {
+                parse_regular_expression: true,
+                ..ParseOptions::default()
+            })
+            .parse();
         if !parsed.diagnostics.is_empty() {
             return Err(io_error(
                 &path,
@@ -246,7 +265,7 @@ impl<'a> Graph<'a> {
                         return Err(io_error(&path, format!("cannot resolve {specifier:?}")));
                     }
                 };
-                let dep_id = self.load(&resolved, false, admit_policy)?;
+                let dep_id = self.load(&resolved, false, options)?;
                 dependencies.insert(specifier, dep_id);
                 if !static_dep_order.contains(&dep_id) {
                     static_dep_order.push(dep_id);
@@ -287,7 +306,7 @@ impl<'a> Graph<'a> {
         options: &CompileOptions,
     ) -> Result<Vec<u8>> {
         let num_files = self.files.len();
-        // 1. Validate static export/import graph (Lane C ResolveExport).
+        // 1. Validate the static export/import graph (ResolveExport).
         let meta: Vec<ModuleMeta> = self
             .files
             .iter()
@@ -482,7 +501,11 @@ impl<'a> Graph<'a> {
         // 9. Compile each module directly from its own AST, LineIndex, and source_file_str.
         let entry_canon = &paths[entry_idx];
         for mod_idx in 0..num_files {
-            let line_index = LineIndex::new(sources[mod_idx]);
+            let explicit_sm = (mod_idx == entry_idx)
+                .then_some(options.source_map.as_deref())
+                .flatten();
+            let sm = resolve_file_source_map(&paths[mod_idx], sources[mod_idx], explicit_sm);
+            let line_index = LineIndex::with_source_map(sources[mod_idx], sm);
             let file_label = if mod_idx == entry_idx {
                 entry_name.clone()
             } else {
@@ -492,6 +515,7 @@ impl<'a> Graph<'a> {
             let fn_base = fn_bases[mod_idx];
             let analysis = &analyses[mod_idx];
             for (local_id, unit) in analysis.functions.iter().enumerate() {
+                options.check_cancelled(CancelPoint::Lower)?;
                 let (function, lines) = Lower::new_with_base(
                     &mut module,
                     &mut pools,
@@ -502,7 +526,11 @@ impl<'a> Graph<'a> {
                 .compile(*unit, &line_index)?;
                 let actual_id = module.add_function(function);
                 debug_assert_eq!(actual_id, fn_base + local_id as u16);
-                module.set_func_source_file_id(actual_id, file_str_id);
+                let fn_file_id = line_index
+                    .mapped_unit_file(*unit, analysis)
+                    .map(|f| module.intern_string(f))
+                    .unwrap_or(file_str_id);
+                module.set_func_source_file_id(actual_id, fn_file_id);
                 if !lines.is_empty() {
                     module.set_func_line_table(actual_id, lines);
                 }
@@ -516,6 +544,7 @@ impl<'a> Graph<'a> {
         let bytes = module.finish();
         let view = verify_module_header(&bytes).map_err(|e| CompileError::new(e.to_string()))?;
         for id in 0..view.header.num_functions {
+            options.check_cancelled(CancelPoint::Verify)?;
             verify_function(&view, id).map_err(|e| CompileError::new(e.to_string()))?;
         }
         Ok(bytes)
@@ -665,20 +694,20 @@ fn analyze_module(file: &File<'_>, id: usize) -> Result<ModuleMeta> {
                         let imported = export_name(&s.imported);
                         meta.imports_to_check.push((dep, imported.clone()));
                         local_imports.insert(
-                            s.local_field().symbol_id.get().unwrap(),
+                            s.local.symbol_id.get().unwrap(),
                             ExportEntry::Indirect(dep, imported),
                         );
                     }
                     ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => {
                         meta.imports_to_check.push((dep, "default".into()));
                         local_imports.insert(
-                            s.local_field().symbol_id.get().unwrap(),
+                            s.local.symbol_id.get().unwrap(),
                             ExportEntry::Indirect(dep, "default".into()),
                         );
                     }
                     ImportDeclarationSpecifier::ImportNamespaceSpecifier(s) => {
                         local_imports.insert(
-                            s.local_field().symbol_id.get().unwrap(),
+                            s.local.symbol_id.get().unwrap(),
                             ExportEntry::Namespace(dep),
                         );
                     }
@@ -703,7 +732,7 @@ fn analyze_module(file: &File<'_>, id: usize) -> Result<ModuleMeta> {
             }
             Statement::ExportNamedDeclaration(d) => {
                 for s in &d.specifiers {
-                    let local = export_name(s.local_field());
+                    let local = export_local_name(s);
                     let exported = export_name(&s.exported);
                     if d.export_kind.is_type() || s.export_kind.is_type() {
                         let entry = root_symbols
@@ -757,7 +786,7 @@ fn analyze_module(file: &File<'_>, id: usize) -> Result<ModuleMeta> {
                         let entry = file
                             .dependencies
                             .get(&source)
-                            .map(|&dep| ExportEntry::Indirect(dep, export_name(s.local_field())))
+                            .map(|&dep| ExportEntry::Indirect(dep, export_local_name(s)))
                             .unwrap_or_else(|| ExportEntry::Local(id, exported.clone()));
                         meta.type_exports.insert(exported, entry);
                     }
@@ -765,7 +794,7 @@ fn analyze_module(file: &File<'_>, id: usize) -> Result<ModuleMeta> {
                 }
                 let dep = file.dependencies[&source];
                 for s in &d.specifiers {
-                    let local = export_name(s.local_field());
+                    let local = export_local_name(s);
                     let exported = export_name(&s.exported);
                     if s.export_kind.is_type() {
                         meta.type_exports
@@ -829,7 +858,7 @@ fn build_module_plan(
                         continue;
                     }
                     let remote_name = export_name(&s.imported);
-                    let local_sym = s.local_field().symbol_id.get().unwrap();
+                    let local_sym = s.local.symbol_id.get().unwrap();
                     if !matches!(
                         resolve_export(meta, dep, &remote_name),
                         Resolution::Resolved(_)
@@ -846,7 +875,7 @@ fn build_module_plan(
                     );
                 }
                 ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => {
-                    let local_sym = s.local_field().symbol_id.get().unwrap();
+                    let local_sym = s.local.symbol_id.get().unwrap();
                     if !matches!(
                         resolve_export(meta, dep, "default"),
                         Resolution::Resolved(_)
@@ -864,7 +893,7 @@ fn build_module_plan(
                 }
                 ImportDeclarationSpecifier::ImportNamespaceSpecifier(s) => {
                     imports.insert(
-                        s.local_field().symbol_id.get().unwrap(),
+                        s.local.symbol_id.get().unwrap(),
                         ImportTarget::Namespace { dep_mod: dep },
                     );
                 }
@@ -890,7 +919,7 @@ fn build_module_plan(
                     if s.export_kind.is_type() {
                         continue;
                     }
-                    let local = export_name(s.local_field());
+                    let local = export_local_name(s);
                     let exported_name = export_name(&s.exported);
                     let symbol = root_symbols[&local];
                     if elided_type_imports.contains(&symbol)
@@ -972,7 +1001,7 @@ fn build_module_plan(
                     if s.export_kind.is_type() {
                         continue;
                     }
-                    let remote_name = export_name(s.local_field());
+                    let remote_name = export_local_name(s);
                     if !matches!(
                         resolve_export(meta, dep_mod, &remote_name),
                         Resolution::Resolved(_)
@@ -1240,6 +1269,11 @@ fn export_name(name: &ModuleExportName<'_>) -> String {
     }
 }
 
+fn export_local_name(spec: &ExportSpecifier<'_>) -> String {
+    let ExportSpecifier { local: name, .. } = spec;
+    export_name(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1352,42 +1386,5 @@ mod tests {
                 .message
                 .contains("does not provide an export named \"DoesNotExist\"")
         );
-    }
-}
-
-trait SpecLocalField {
-    type Out;
-    fn local_field(&self) -> &Self::Out;
-}
-
-impl<'a> SpecLocalField for ImportSpecifier<'a> {
-    type Out = BindingIdentifier<'a>;
-    fn local_field(&self) -> &Self::Out {
-        let Self { local, .. } = self;
-        local
-    }
-}
-
-impl<'a> SpecLocalField for ImportDefaultSpecifier<'a> {
-    type Out = BindingIdentifier<'a>;
-    fn local_field(&self) -> &Self::Out {
-        let Self { local, .. } = self;
-        local
-    }
-}
-
-impl<'a> SpecLocalField for ImportNamespaceSpecifier<'a> {
-    type Out = BindingIdentifier<'a>;
-    fn local_field(&self) -> &Self::Out {
-        let Self { local, .. } = self;
-        local
-    }
-}
-
-impl<'a> SpecLocalField for ExportSpecifier<'a> {
-    type Out = ModuleExportName<'a>;
-    fn local_field(&self) -> &Self::Out {
-        let Self { local, .. } = self;
-        local
     }
 }

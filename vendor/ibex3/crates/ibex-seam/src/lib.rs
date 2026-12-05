@@ -6,7 +6,6 @@
 //! - Compile-time borrow-checked zero-copy JS -> Rust views (`views` module)
 //! - Eager pre-shaped flat record rows & lazy `RowCursor`
 //!
-//! @ref LLP 0001#4-contract-and-rust-data-sharing-seam — Contract data-sharing seam
 
 pub mod direct;
 pub mod ffi;
@@ -130,6 +129,12 @@ fn try_register_record_shape(
     let mut compiled = Vec::with_capacity(fields.len());
     for (name, fshape) in fields {
         let atom = vm.try_intern_atom(name)?;
+        if compiled.iter().any(|(a, _, _, _)| *a == atom) {
+            return Err(SeamError::TypeMismatch {
+                path: path.to_owned(),
+                expected: "unique record field names",
+            });
+        }
         let Some((next_shape, slot)) = vm.shapes.transition_add(shape_id, atom, PROP_DEFAULT)
         else {
             return Err(SeamError::TypeMismatch {

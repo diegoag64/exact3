@@ -1,6 +1,5 @@
 //! AOT module registration, content-hash verification, and standalone `ibex_aot_main` runtime entry.
 //!
-//! @ref LLP 0004#settled-decisions-post-blind-panel — AOT module hash verification & standalone entry
 
 use crate::abi::{IBEX_AOT_ABI_VERSION, IbexAotFn};
 use crate::vm::{RunOutcome, Vm, VmConfig, VmError};
@@ -85,15 +84,10 @@ impl Vm {
         }
         let closure_val = Value::from_object(cl_ptr);
         let this_val = Value::from_object(self.roots.intrinsics.global_obj);
-        match self.enter_closure_inner(
-            mod_id,
-            entry_fn,
-            code_ptr,
-            closure_val,
-            this_val,
-            &[],
-            true,
-        )? {
+        match self
+            .enter_closure_inner(mod_id, entry_fn, code_ptr, closure_val, this_val, &[], true)
+            .map_err(|e| self.report_thrown(e))?
+        {
             RunOutcome::OutOfFuel => {
                 self.state.pad0 = crate::fuel::TURN_PAUSED_MODULE;
                 Ok(RunOutcome::OutOfFuel)

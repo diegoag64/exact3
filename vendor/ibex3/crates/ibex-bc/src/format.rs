@@ -1,6 +1,5 @@
 //! Binary `.ibc` AOT bytecode container: builder and zero-copy mmap-able `ModuleView`.
 //!
-//! @ref LLP 0001#34-bytecode-isa-and-musttail-dispatch — zero-copy mmap-able .ibc format
 
 use crate::manifest::{
     CapManifest, IBC_FLAG_CAP_MANIFEST, cap_manifest_offset, decode_cap_manifest,
@@ -15,7 +14,6 @@ pub const IBC_FLAG_HAS_DEBUG: u16 = 1 << 0;
 /// Header flag indicating 12-byte per-function debug entries `(start, count, func_source_file_plus_1)`.
 /// When unset with `IBC_FLAG_HAS_DEBUG`, legacy v1 8-byte `(start, count)` entries are used.
 ///
-/// @ref LLP 0005.003#step-0--delete-syntaxnormalize-codegen-round-trip--add-per-function-file-attribution — backward-compatible debug entry stride flag
 pub const IBC_FLAG_DEBUG_FUNC_FILE: u16 = 1 << 1;
 
 /// Fixed 64-byte header at offset 0 of every `.ibc` artifact.
@@ -44,16 +42,6 @@ pub struct IbcHeader {
 
 pub const HEADER_SIZE: usize = 68;
 
-/// Function metadata flags stored in `FunctionMeta::flags`.
-///
-/// @ref LLP 0010#layer-0-vm--compiler-prerequisites-ibex-heap-ibex-bc-ibex-vm-ibex-compile-ibex-aot — class constructor & argc flags
-pub const FUNC_FLAG_CLASS_CTOR: u16 = 1 << 0;
-pub const FUNC_FLAG_NEEDS_ARGC: u16 = 1 << 1;
-pub const FUNC_FLAG_ASYNC: u16 = 1 << 2;
-pub const FUNC_FLAG_GENERATOR: u16 = 1 << 3;
-pub const FUNC_FLAG_HAS_SPEC_LENGTH: u16 = 1 << 4;
-pub const FUNC_SPEC_LENGTH_SHIFT: u16 = 8;
-
 /// Metadata for one compiled function inside `.ibc` (28 bytes).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -71,6 +59,32 @@ pub struct FunctionMeta {
 }
 
 pub const FUNC_META_SIZE: usize = 28;
+
+/// `FunctionMeta::flags`: function is not constructible via `new` (arrow, method, accessor, async, generator).
+pub const FN_FLAG_NON_CONSTRUCTIBLE: u16 = 1 << 0;
+/// `FunctionMeta::flags`: function is a class constructor.
+pub const FN_FLAG_CLASS_CTOR: u16 = 1 << 1;
+/// `FunctionMeta::flags`: high byte stores the exact ES2024 `Function.length` (0..=255).
+pub const FN_FLAG_HAS_LENGTH: u16 = 1 << 2;
+/// `FunctionMeta::flags`: function is a synchronous generator (`function*`).
+pub const FN_FLAG_GENERATOR: u16 = 1 << 3;
+/// `FunctionMeta::flags`: function is an async generator (`async function*`).
+pub const FN_FLAG_ASYNC_GENERATOR: u16 = 1 << 4;
+/// `FunctionMeta::flags`: function is an `async function` (non-generator).
+pub const FN_FLAG_ASYNC: u16 = 1 << 5;
+/// `FunctionMeta::flags`: function is a derived class constructor (`class extends ...`).
+pub const FN_FLAG_DERIVED_CTOR: u16 = 1 << 6;
+pub const FN_FLAG_LENGTH_SHIFT: u16 = 8;
+
+/// Decode ES2024 `Function.length` from `FunctionMeta`.
+#[inline]
+pub const fn fn_meta_length(meta: &FunctionMeta) -> u16 {
+    if (meta.flags & FN_FLAG_HAS_LENGTH) != 0 {
+        meta.flags >> FN_FLAG_LENGTH_SHIFT
+    } else {
+        meta.num_params
+    }
+}
 
 /// Exception handler entry (12 bytes): if throw happens in `[try_start, try_end)`, jump to
 /// `handler_pc` and store exception into `exc_reg`.
@@ -249,7 +263,6 @@ impl ModuleBuilder {
 
     /// Record the source filename for a specific function in the optional `.ibc` debug section.
     ///
-    /// @ref LLP 0005.003#step-0--delete-syntaxnormalize-codegen-round-trip--add-per-function-file-attribution — per-function source file attribution
     pub fn set_func_source_file(&mut self, fn_id: u16, filename: &str) -> u32 {
         let id = self.intern_string(filename);
         self.set_func_source_file_id(fn_id, id);
@@ -394,7 +407,6 @@ impl ModuleBuilder {
         // 8. Optional trailing debug section: [u32 source_file_str, u32 num_entries,
         //    (u32 start, u32 count, u32 func_source_file_plus_1)[num_functions],
         //    LineEntry[num_entries]]
-        // @ref LLP 0005.003#step-0--delete-syntaxnormalize-codegen-round-trip--add-per-function-file-attribution — per-function source_file_str in debug section
         let has_debug = self.source_file.is_some()
             || self.func_lines.iter().any(|lines| !lines.is_empty())
             || self.func_source_files.iter().any(Option::is_some);
@@ -696,15 +708,15 @@ impl<'a> ModuleView<'a> {
         if (id as u32) >= self.header.num_obj_tmpls {
             return None;
         }
-        let dir = (self.header.obj_tmpls_off as usize).checked_add((id as usize) * 4)?;
+        let dir =
+            (self.header.obj_tmpls_off as usize).checked_add((id as usize).checked_mul(4)?)?;
         let off = rd_u32(self.bytes.get(dir..dir.checked_add(4)?)?, 0) as usize;
         let count = rd_u16(self.bytes.get(off..off.checked_add(2)?)?, 0) as usize;
-        let span = count.checked_mul(13)?;
-        let end = off.checked_add(2)?.checked_add(span)?;
-        if end > self.bytes.len() {
+        let mut pos = off.checked_add(2)?;
+        let need = count.checked_mul(13)?;
+        if pos.checked_add(need)? > self.bytes.len() {
             return None;
         }
-        let mut pos = off + 2;
         let mut out = Vec::with_capacity(count);
         for _ in 0..count {
             let key = rd_u32(self.bytes.get(pos..pos + 4)?, 0);
@@ -720,15 +732,15 @@ impl<'a> ModuleView<'a> {
         if (id as u32) >= self.header.num_arr_tmpls {
             return None;
         }
-        let dir = (self.header.arr_tmpls_off as usize).checked_add((id as usize) * 4)?;
+        let dir =
+            (self.header.arr_tmpls_off as usize).checked_add((id as usize).checked_mul(4)?)?;
         let off = rd_u32(self.bytes.get(dir..dir.checked_add(4)?)?, 0) as usize;
         let count = rd_u32(self.bytes.get(off..off.checked_add(4)?)?, 0) as usize;
-        let span = count.checked_mul(9)?;
-        let end = off.checked_add(4)?.checked_add(span)?;
-        if end > self.bytes.len() {
+        let mut pos = off.checked_add(4)?;
+        let need = count.checked_mul(9)?;
+        if pos.checked_add(need)? > self.bytes.len() {
             return None;
         }
-        let mut pos = off + 4;
         let mut out = Vec::with_capacity(count);
         for _ in 0..count {
             let val = LiteralConst::decode(self.bytes.get(pos..pos + 9)?)?;
@@ -804,7 +816,6 @@ impl<'a> ModuleView<'a> {
     /// falling back to the module-level [`Self::debug_source_file`] if unset (0) or
     /// when reading a legacy v1 image without `IBC_FLAG_DEBUG_FUNC_FILE`.
     ///
-    /// @ref LLP 0005.003#step-0--delete-syntaxnormalize-codegen-round-trip--add-per-function-file-attribution — per-function file lookup
     pub fn debug_func_source_file(&self, func_id: u32) -> Option<String> {
         if func_id >= self.header.num_functions {
             return None;

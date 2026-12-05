@@ -1,6 +1,5 @@
 //! Ahead-of-time JS/TS compilation with Oxc symbol resolution, flat closures and labeled IR.
 //!
-//! @ref LLP 0001#35-typescript-frontend-and-aot-compiler-ibex-compile — Oxc frontend and AOT compiler
 
 pub mod admit;
 mod aggregate;
@@ -30,6 +29,7 @@ mod resolver_graph;
 mod resumable;
 mod resumable_scope;
 mod scope;
+mod sourcemap;
 mod spill;
 mod spread;
 mod stmt;
@@ -40,7 +40,7 @@ use std::{fmt, path::Path};
 use ibex_bc::{ModuleBuilder, verify_function, verify_module_header};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::Program;
-use oxc_parser::Parser;
+use oxc_parser::{ParseOptions, Parser};
 use oxc_semantic::{Semantic, SemanticBuilder};
 use oxc_span::SourceType;
 
@@ -55,7 +55,7 @@ pub use resolver::{
     compile_with_resolver,
 };
 
-/// JSX lowering mode (`LLP 0006.003`).
+/// JSX lowering mode.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub enum JsxRuntime {
     #[default]
@@ -70,16 +70,64 @@ pub struct CompileOptions {
     pub is_typescript: bool,
     pub filename: String,
     /// When `true`, the module entry function returns its exports namespace object directly
-    /// (with live-binding getters and zero `globalThis` pollution) (`LLP 0006.001`).
+    /// (with live-binding getters and zero `globalThis` pollution).
     pub return_module_namespace: bool,
-    /// JSX transform mode (`Classic` default, or `Automatic { import_source }`) (`LLP 0006.003`).
+    /// JSX transform mode (`Classic` default, or `Automatic { import_source }`).
     pub jsx_runtime: JsxRuntime,
-    /// Optional single-parse static admission policy run directly on Oxc's AST (`LLP 0006.003`).
+    /// Optional single-parse static admission policy run directly on Oxc's AST.
     pub admit_policy: Option<AdmitPolicy>,
-    /// Optional package import-edge & capability policy (`LLP 0006.005`).
+    /// Optional package import-edge & capability policy.
     pub package_policy: Option<PackagePolicy>,
-    /// Optional explicit `.ibc` required native runtime profile bitmask (`LLP 0006.004`).
+    /// Optional explicit `.ibc` required native runtime profile bitmask.
     pub required_profiles: u32,
+    /// Optional ECMA-426 / Source Map v3 JSON string for remapping pre-bundled JS/TS stack traces.
+    pub source_map: Option<String>,
+    /// Optional cooperative cancellation flag polled between compilation stages.
+    pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Called at every poll of `cancel`, before the flag is read, so a test can set the flag
+    /// at a chosen point once compilation is under way.
+    #[cfg(test)]
+    pub(crate) poll_hook: Option<PollHook>,
+}
+
+/// Where compilation polls `CompileOptions::cancel`: on entry, before loading each module,
+/// and before lowering and before verifying each function.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CancelPoint {
+    Entry,
+    Load,
+    Lower,
+    Verify,
+}
+
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct PollHook(pub(crate) std::sync::Arc<dyn Fn(CancelPoint) + Send + Sync>);
+
+#[cfg(test)]
+impl std::fmt::Debug for PollHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PollHook")
+    }
+}
+
+impl CompileOptions {
+    pub(crate) fn check_cancelled(&self, at: CancelPoint) -> Result<()> {
+        #[cfg(test)]
+        if let Some(hook) = &self.poll_hook {
+            (hook.0)(at);
+        }
+        #[cfg(not(test))]
+        let _ = at;
+        if self
+            .cancel
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
+        {
+            return Err(CompileError::new("compilation cancelled"));
+        }
+        Ok(())
+    }
 }
 
 impl Default for CompileOptions {
@@ -92,6 +140,10 @@ impl Default for CompileOptions {
             admit_policy: None,
             package_policy: None,
             required_profiles: 0,
+            source_map: None,
+            cancel: None,
+            #[cfg(test)]
+            poll_hook: None,
         }
     }
 }
@@ -135,7 +187,7 @@ pub fn compile_source(
 }
 
 /// Compile a single-file ES/TS module whose entry function directly returns its exports
-/// namespace object (with live-binding getters and zero `globalThis` pollution) (`LLP 0006.001`).
+/// namespace object (with live-binding getters and zero `globalThis` pollution).
 pub fn compile_module_with_exports(
     source: &str,
     opts: &CompileOptions,
@@ -144,7 +196,7 @@ pub fn compile_module_with_exports(
 }
 
 /// Compile a file (and its relative module graph) whose entry function directly returns its
-/// exports namespace object (`LLP 0006.001`).
+/// exports namespace object.
 pub fn compile_file_with_exports(
     path: &Path,
     opts: &CompileOptions,
@@ -155,6 +207,7 @@ pub fn compile_file_with_exports(
 }
 
 fn compile(source: &str, opts: &CompileOptions) -> Result<Vec<u8>> {
+    opts.check_cancelled(CancelPoint::Entry)?;
     if matches!(opts.jsx_runtime, JsxRuntime::Automatic { .. }) {
         return Err(CompileError::new(
             "automatic JSX runtime requires compile_with_resolver to resolve '<import_source>/jsx-runtime'",
@@ -162,17 +215,53 @@ fn compile(source: &str, opts: &CompileOptions) -> Result<Vec<u8>> {
     }
     let mut source_type = SourceType::from_path(&opts.filename)
         .unwrap_or_else(|_| SourceType::default().with_module(false));
+    let can_retry_module = !opts.filename.ends_with(".mjs")
+        && !opts.filename.ends_with(".mts")
+        && !opts.filename.ends_with(".cjs")
+        && !opts.filename.ends_with(".cts");
+    if can_retry_module {
+        source_type = source_type.with_module(false);
+    }
     if opts.is_typescript {
         source_type = source_type.with_typescript(true);
     }
     let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, source, source_type).parse();
+    let mut parsed = Parser::new(&allocator, source, source_type)
+        .with_options(ParseOptions {
+            parse_regular_expression: true,
+            ..ParseOptions::default()
+        })
+        .parse();
+    if can_retry_module
+        && !parsed.diagnostics.is_empty()
+        && parsed.diagnostics.iter().any(|d| {
+            let m = d.message.as_ref();
+            m.contains("import") || m.contains("export") || m.contains("module")
+        })
+    {
+        let mod_parsed = Parser::new(&allocator, source, source_type.with_module(true))
+            .with_options(ParseOptions {
+                parse_regular_expression: true,
+                ..ParseOptions::default()
+            })
+            .parse();
+        if mod_parsed.diagnostics.is_empty() {
+            parsed = mod_parsed;
+        }
+    }
     if !parsed.diagnostics.is_empty() {
         return Err(CompileError::new(
             parsed
                 .diagnostics
                 .iter()
-                .map(|d| d.clone().render_with_source_code(source).to_string())
+                .map(|d| {
+                    let s = d.clone().render_with_source_code(source).to_string();
+                    if s.trim().is_empty() {
+                        format!("SyntaxError: {}", d.message)
+                    } else {
+                        s
+                    }
+                })
                 .collect::<Vec<_>>()
                 .join("\n"),
         ));
@@ -187,7 +276,14 @@ fn compile(source: &str, opts: &CompileOptions) -> Result<Vec<u8>> {
             semantic
                 .diagnostics
                 .iter()
-                .map(|d| d.clone().render_with_source_code(source).to_string())
+                .map(|d| {
+                    let s = d.clone().render_with_source_code(source).to_string();
+                    if s.trim().is_empty() {
+                        format!("SyntaxError: {}", d.message)
+                    } else {
+                        s
+                    }
+                })
                 .collect::<Vec<_>>()
                 .join("\n"),
         ));
@@ -205,13 +301,19 @@ fn compile(source: &str, opts: &CompileOptions) -> Result<Vec<u8>> {
             return Err(report.into_compile_error());
         }
     }
+    let source_map = opts
+        .source_map
+        .as_deref()
+        .and_then(sourcemap::SourceMapV3::parse)
+        .or_else(|| sourcemap::SourceMapV3::from_source_inline(source));
     compile_parsed_with_options(
         source,
         &program,
         semantic.semantic,
         &opts.filename,
         modules_bundle::filename_to_url(&opts.filename),
-        opts.required_profiles,
+        source_map,
+        opts,
     )
 }
 
@@ -221,8 +323,16 @@ pub(crate) fn compile_parsed_with_url<'a>(
     semantic: Semantic<'a>,
     filename: &str,
     module_url: String,
+    source_map: Option<sourcemap::SourceMapV3>,
+    opts: &CompileOptions,
 ) -> Result<Vec<u8>> {
-    compile_parsed_with_options(source, program, semantic, filename, module_url, 0)
+    let opts = CompileOptions {
+        required_profiles: 0,
+        ..opts.clone()
+    };
+    compile_parsed_with_options(
+        source, program, semantic, filename, module_url, source_map, &opts,
+    )
 }
 
 pub(crate) fn compile_parsed_with_options<'a>(
@@ -231,9 +341,11 @@ pub(crate) fn compile_parsed_with_options<'a>(
     semantic: Semantic<'a>,
     filename: &str,
     module_url: String,
-    required_profiles: u32,
+    source_map: Option<sourcemap::SourceMapV3>,
+    opts: &CompileOptions,
 ) -> Result<Vec<u8>> {
-    let line_index = debug_info::LineIndex::new(source);
+    opts.check_cancelled(CancelPoint::Entry)?;
+    let line_index = debug_info::LineIndex::with_source_map(source, source_map);
     let analysis = scope::Analysis::new_single(program, semantic, module_url)?;
     let mut module = ModuleBuilder::new();
     let mut pools = pool::Pools::default();
@@ -247,21 +359,27 @@ pub(crate) fn compile_parsed_with_options<'a>(
     }
     module.set_source_file(filename);
     for (id, unit) in analysis.functions.iter().enumerate() {
+        opts.check_cancelled(CancelPoint::Lower)?;
         let (function, lines) = lower::Lower::new(&mut module, &mut pools, &analysis, id as u16)?
             .compile(*unit, &line_index)?;
         let actual_id = module.add_function(function);
         debug_assert_eq!(actual_id as usize, id);
+        if let Some(orig_file) = line_index.mapped_unit_file(*unit, &analysis) {
+            let sid = module.intern_string(orig_file);
+            module.set_func_source_file_id(actual_id, sid);
+        }
         if !lines.is_empty() {
             module.set_func_line_table(actual_id, lines);
         }
     }
-    if required_profiles != 0 {
-        module.require_profile(required_profiles);
+    if opts.required_profiles != 0 {
+        module.require_profile(opts.required_profiles);
     }
     module.set_entry(0);
     let bytes = module.finish();
     let view = verify_module_header(&bytes).map_err(|e| CompileError::new(e.to_string()))?;
     for id in 0..view.header.num_functions {
+        opts.check_cancelled(CancelPoint::Verify)?;
         verify_function(&view, id).map_err(|e| CompileError::new(e.to_string()))?;
     }
     Ok(bytes)

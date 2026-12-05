@@ -1,14 +1,12 @@
 //! Single-parse static admission hook (`AdmitPolicy`) operating directly on Oxc's parsed AST
 //! with zero extra lexing or parsing and exact original `.ts`/`.tsx` `file:line:col` spans.
 //!
-//! @ref LLP 0006.003#1-single-parse-jsadmit-via-admitpolicy-hook-zero-double-parsing — single-parse AdmitPolicy AST visitor
-//! @ref LLP 0006.004#4-node-built-in-policy-zero-ambient-authority-owned-by-exact3 — fail-closed node:* admission check
 
 use std::{collections::HashSet, fmt};
 
 use oxc_allocator::Allocator;
 use oxc_ast::{AstKind, ast::*};
-use oxc_parser::Parser;
+use oxc_parser::{ParseOptions, Parser};
 use oxc_semantic::{NodeId, Semantic, SemanticBuilder};
 use oxc_span::{GetSpan, SourceType, Span};
 
@@ -211,7 +209,12 @@ pub fn admit_source(
         ty = ty.with_typescript(true);
     }
     let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, source, ty).parse();
+    let parsed = Parser::new(&allocator, source, ty)
+        .with_options(ParseOptions {
+            parse_regular_expression: true,
+            ..ParseOptions::default()
+        })
+        .parse();
     if !parsed.diagnostics.is_empty() {
         return Err(CompileError::new(
             parsed

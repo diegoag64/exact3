@@ -1,7 +1,71 @@
-use super::*;
-
 impl<'a> Analysis<'a> {
-    pub(super) fn compute_tdz(&mut self, nodes: &oxc_semantic::AstNodes<'a>, root: ScopeId) {
+    pub fn symbol(&self, id: &IdentifierReference<'_>) -> Option<SymbolId> {
+        id.reference_id
+            .get()
+            .and_then(|r| self.scoping.get_reference(r).symbol_id())
+    }
+
+    pub fn is_cell(&self, symbol: SymbolId) -> bool {
+        if self
+            .module_exports
+            .iter()
+            .any(|(e, _)| matches!(e, ModuleExport::Local { symbol: s, .. } if *s == symbol))
+        {
+            return true;
+        }
+        if let Some(&owner) = self.owners.get(&symbol)
+            && let Some(info) = self.resumable.get(&owner)
+        {
+            // Immutable simple formal parameters of non-deferred resumables are bound in
+            // the outer factory before the driver closure is allocated, so they can be
+            // captured by value without a cell allocation or per-read LoadCell.
+            let is_by_value_param = !info.defer_params
+                && !self.resumable_boxed_lets.contains(&symbol)
+                && !self.fn_arguments_target.contains_key(&owner)
+                && self.facts.by_value.contains(&symbol)
+                && self.functions[owner as usize].params().is_some_and(|params| {
+                    params.rest.is_none()
+                        && params.items.iter().all(|p| p.initializer.is_none())
+                        && params.items.iter().any(|p| {
+                            matches!(
+                                &p.pattern,
+                                BindingPattern::BindingIdentifier(id) if id.symbol_id.get() == Some(symbol)
+                            )
+                        })
+                });
+            return !is_by_value_param;
+        }
+        self.captured.contains(&symbol) && !self.facts.by_value.contains(&symbol)
+    }
+
+    pub fn unit_name(&self, id: u16) -> &str {
+        if let Unit::ResumableDriver(outer) = self.functions[id as usize] {
+            return self.unit_name(outer);
+        }
+        if let Some(name) = self.fn_names.get(&id) {
+            return name.as_str();
+        }
+        match self.functions[id as usize] {
+            Unit::DerivedEmptyConstructor(cid) => self.classes[cid as usize]
+                .class
+                .id
+                .as_ref()
+                .map_or("<class>", |id| id.name.as_str()),
+            other => other.name(),
+        }
+    }
+
+    pub fn is_derived_ctor(&self, id: u16) -> bool {
+        self.ctor_class
+            .get(&id)
+            .is_some_and(|&cid| self.classes[cid as usize].has_heritage)
+    }
+
+    pub fn needs_tdz(&self, symbol: SymbolId) -> bool {
+        self.tdz.contains(&symbol)
+    }
+
+    fn compute_tdz(&mut self, nodes: &oxc_semantic::AstNodes<'a>, root: ScopeId) {
         fn collect_pat_syms(pat: &BindingPattern<'_>, out: &mut Vec<SymbolId>) {
             match pat {
                 BindingPattern::BindingIdentifier(id) => {
@@ -169,5 +233,9 @@ impl<'a> Analysis<'a> {
                 }
             }
         }
+    }
+
+    pub fn atom_names(&self) -> impl Iterator<Item = String> + '_ {
+        self.atoms.iter().cloned()
     }
 }

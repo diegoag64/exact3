@@ -6,8 +6,6 @@
 //! - `num_caps: u32` (LE count)
 //! - `num_caps` entries of `(pkg_len: u32, pkg_utf8: [u8; pkg_len], cap_len: u32, cap_utf8: [u8; cap_len])`
 //!
-//! @ref LLP 0006.004#6-ota-safe-only-pay-for-what-you-use-versioned-native-profiles--ibc-requires — static .ibc requires & capability manifest
-//! @ref LLP 0006.005#3-unforgeable-attenuated-revocable-hostcap--generational-captable — load-time capability verification
 
 use crate::format::{FUNC_META_SIZE, IBC_FLAG_HAS_DEBUG, LINE_ENTRY_SIZE, ModuleView, rd_u32};
 use crate::verify::VerifyError;
@@ -16,24 +14,15 @@ use crate::verify::VerifyError;
 pub const IBC_FLAG_CAP_MANIFEST: u16 = 1 << 2;
 
 /// Native runtime profile bitflags declared in `.ibc` `requires`.
-///
-/// @ref LLP 0010#layer-0-vm--compiler-prerequisites-ibex-heap-ibex-bc-ibex-vm-ibex-compile-ibex-aot — spec-closed profile bits
 pub const PROFILE_WEB_CORE: u32 = 1 << 0;
 pub const PROFILE_INTL: u32 = 1 << 1;
 pub const PROFILE_FETCH: u32 = 1 << 2;
 pub const PROFILE_FS: u32 = 1 << 3;
 pub const PROFILE_CRYPTO: u32 = 1 << 4;
-pub const PROFILE_WEB_FETCH: u32 = 1 << 5;
-pub const PROFILE_WS: u32 = 1 << 6;
 
 /// Bitmask of all recognized native runtime profile flags.
-pub const PROFILE_ALL_KNOWN: u32 = PROFILE_WEB_CORE
-    | PROFILE_INTL
-    | PROFILE_FETCH
-    | PROFILE_FS
-    | PROFILE_CRYPTO
-    | PROFILE_WEB_FETCH
-    | PROFILE_WS;
+pub const PROFILE_ALL_KNOWN: u32 =
+    PROFILE_WEB_CORE | PROFILE_INTL | PROFILE_FETCH | PROFILE_FS | PROFILE_CRYPTO;
 
 /// Compact `.ibc` `requires` & capability manifest payload.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -76,12 +65,6 @@ pub fn format_profile_bits(mask: u32) -> String {
     }
     if (mask & PROFILE_CRYPTO) != 0 {
         names.push("crypto");
-    }
-    if (mask & PROFILE_WEB_FETCH) != 0 {
-        names.push("web-fetch");
-    }
-    if (mask & PROFILE_WS) != 0 {
-        names.push("websocket");
     }
     let unknown = mask & !PROFILE_ALL_KNOWN;
     if unknown != 0 {
@@ -179,6 +162,12 @@ pub(crate) fn verify_cap_manifest(bytes: &[u8], off: usize) -> Result<usize, Ver
         ));
     }
     let num_caps = rd_u32(hdr, 4) as usize;
+    if num_caps > (bytes.len() - hdr_end) / 8 {
+        return Err(VerifyError::new(
+            "manifest.bounds",
+            "cap manifest entry count exceeds remaining file length",
+        ));
+    }
     let mut pos = hdr_end;
     for _ in 0..num_caps {
         let len_end = pos

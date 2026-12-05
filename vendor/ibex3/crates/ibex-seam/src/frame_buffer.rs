@@ -11,7 +11,6 @@
 //! 4. When all clones of [`PublishedFrame`] drop, its backing `Box<[u8]>` returns automatically to
 //!    [`FrameBufferPool`] for reuse on the next frame (zero `malloc`/`mmap` churn at 120 Hz).
 //!
-//! @ref LLP 0007#23-framebuffer--ringslab--single-writer-ping-pong-numeric--command-arena — ping-pong FrameBuffer & RingSlab
 
 use crate::slab::SlabError;
 use ibex_heap::TypedArrayKind;

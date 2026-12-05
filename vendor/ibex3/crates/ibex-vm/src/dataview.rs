@@ -1,7 +1,6 @@
 //! ES2024 `DataView` constructor, prototype accessors (`buffer`, `byteLength`, `byteOffset`),
 //! and big-endian / little-endian typed numeric & BigInt readers/writers.
 //!
-//! @ref LLP 0006.001#2-phase-0-prerequisites-in-ibex3-explicit-exists-vs-to-build — DataView intrinsic
 
 use crate::bigint::{BigIntVal, alloc_bigint, read_bigint};
 use crate::builtins::BuiltinId;
@@ -40,9 +39,8 @@ pub fn is_dataview(vm: &Vm, v: Value) -> bool {
     try_dataview_parts(vm, v).is_some()
 }
 
-/// Extract `(array_buffer_ptr, byte_offset, byte_length)` if `v` is a `DataView` instance.
-/// Does NOT check whether the underlying `ArrayBuffer` is detached.
-pub fn try_dataview_parts(vm: &Vm, v: Value) -> Option<(HeapPtr32, usize, usize)> {
+/// Extract `(array_buffer_ptr, byte_offset, optional_explicit_byte_length)` (`None` = auto-length).
+pub fn try_dataview_parts_raw(vm: &Vm, v: Value) -> Option<(HeapPtr32, usize, Option<usize>)> {
     let ptr = v.as_ptr().filter(|_| v.is_object())?;
     let hdr = unsafe { *(vm.heap.ptr_to_raw(ptr) as *const CellHeader) };
     if hdr.kind() != Some(CellKind::Object) {
@@ -64,12 +62,39 @@ pub fn try_dataview_parts(vm: &Vm, v: Value) -> Option<(HeapPtr32, usize, usize)
         .lookup(shape_id, a_off)
         .and_then(|d| crate::object::read_own_slot(vm, ptr, d.slot).as_f64())
         .unwrap_or(0.0) as usize;
-    let len = vm
+    let raw_len = vm
         .shapes
         .lookup(shape_id, a_len)
         .and_then(|d| crate::object::read_own_slot(vm, ptr, d.slot).as_f64())
-        .unwrap_or(0.0) as usize;
+        .unwrap_or(0.0);
+    let len_opt = if raw_len < 0.0 {
+        None
+    } else {
+        Some(raw_len as usize)
+    };
+    Some((ab_ptr, off, len_opt))
+}
+
+/// Extract `(array_buffer_ptr, byte_offset, byte_length)` if `v` is a `DataView` instance.
+/// Does NOT check whether the underlying `ArrayBuffer` is detached.
+pub fn try_dataview_parts(vm: &Vm, v: Value) -> Option<(HeapPtr32, usize, usize)> {
+    let (ab_ptr, off, len_opt) = try_dataview_parts_raw(vm, v)?;
+    let len = match len_opt {
+        Some(l) => l,
+        None => ab_byte_len(vm, ab_ptr).saturating_sub(off),
+    };
     Some((ab_ptr, off, len))
+}
+
+fn dv_is_oob(vm: &Vm, ab_ptr: HeapPtr32, off: usize, len_opt: Option<usize>) -> bool {
+    if is_ab_detached(vm, ab_ptr) {
+        return true;
+    }
+    let bl = ab_byte_len(vm, ab_ptr);
+    match len_opt {
+        None => off > bl,
+        Some(l) => off.saturating_add(l) > bl,
+    }
 }
 
 fn require_dataview(vm: &mut Vm, v: Value) -> Result<(HeapPtr32, usize, usize), Value> {
@@ -100,25 +125,15 @@ fn to_index(vm: &mut Vm, v: Value) -> Result<usize, Value> {
 }
 
 fn to_bigint_64(vm: &mut Vm, v: Value) -> Result<u64, Value> {
-    let bi = if v.is_bigint() {
-        read_bigint(vm, v.as_ptr().unwrap())
-    } else if let Some(b) = v.as_bool() {
-        BigIntVal::from_u64(if b { 1 } else { 0 })
-    } else if v.is_string() {
-        let s =
-            unsafe { crate::string::heap_string_to_rust(vm.heap.cage_base(), v.as_ptr().unwrap()) };
-        BigIntVal::parse_str(&s)
-            .map_err(|_| vm.make_syntax_error("Cannot convert string to BigInt"))?
-    } else {
-        return Err(vm.make_type_error("Cannot convert value to a BigInt"));
-    };
+    let bi_val = crate::coerce::to_bigint(vm, v)?;
+    let bi = read_bigint(vm, bi_val.as_ptr().unwrap());
     let lo = bi.limbs.first().copied().unwrap_or(0) as u64;
     let hi = bi.limbs.get(1).copied().unwrap_or(0) as u64;
     let mag = lo | (hi << 32);
     Ok(if bi.neg { mag.wrapping_neg() } else { mag })
 }
 
-pub(crate) fn define_getter(
+fn define_getter(
     vm: &mut Vm,
     proto: HeapPtr32,
     name: &str,
@@ -159,7 +174,13 @@ fn def_method(
     let atom = vm.roots.atoms.intern(name);
     let t_live = vm.root_at(saved).as_ptr().unwrap();
     vm.pop_roots(saved);
-    put_own_prop_unchecked(vm, t_live, atom, Value::from_object(fn_ptr))
+    crate::func_meta::put_own_prop_with_attrs(
+        vm,
+        t_live,
+        atom,
+        Value::from_object(fn_ptr),
+        crate::shape::PROP_WRITABLE | crate::shape::PROP_CONFIGURABLE,
+    )
 }
 
 /// Register `globalThis.DataView` and `DataView.prototype` during `init_intrinsics`.
@@ -218,21 +239,45 @@ pub fn init_dataview_intrinsics(vm: &mut Vm) -> Result<(), OutOfMemory> {
         .atoms
         .intern(&symbol_to_prop_key(SYM_TO_STRING_TAG));
     let p_live = vm.root_at(r_proto).as_ptr().unwrap();
-    put_own_prop_unchecked(vm, p_live, a_tag, Value::from_string(tag_s))?;
+    crate::func_meta::put_own_prop_with_attrs(
+        vm,
+        p_live,
+        a_tag,
+        Value::from_string(tag_s),
+        crate::shape::PROP_CONFIGURABLE,
+    )?;
 
     let ctor = alloc_native_fn(vm, BuiltinId::DataViewCtor as u32, "DataView", 0)?;
     let r_ctor = vm.push_root(Value::from_object(ctor));
     let a_proto = vm.wk.prototype;
     let a_ctor = vm.roots.atoms.intern("constructor");
     let p_val = vm.root_at(r_proto);
-    put_own_prop_unchecked(vm, vm.root_at(r_ctor).as_ptr().unwrap(), a_proto, p_val)?;
+    crate::func_meta::put_own_prop_with_attrs(
+        vm,
+        vm.root_at(r_ctor).as_ptr().unwrap(),
+        a_proto,
+        p_val,
+        0,
+    )?;
     let c_val = vm.root_at(r_ctor);
-    put_own_prop_unchecked(vm, vm.root_at(r_proto).as_ptr().unwrap(), a_ctor, c_val)?;
+    crate::func_meta::put_own_prop_with_attrs(
+        vm,
+        vm.root_at(r_proto).as_ptr().unwrap(),
+        a_ctor,
+        c_val,
+        crate::shape::PROP_WRITABLE | crate::shape::PROP_CONFIGURABLE,
+    )?;
 
     let a_dv = vm.roots.atoms.intern("DataView");
     let g = vm.roots.intrinsics.global_obj;
     let c_val = vm.root_at(r_ctor);
-    put_own_prop_unchecked(vm, g, a_dv, c_val)?;
+    crate::func_meta::put_own_prop_with_attrs(
+        vm,
+        g,
+        a_dv,
+        c_val,
+        crate::shape::PROP_WRITABLE | crate::shape::PROP_CONFIGURABLE,
+    )?;
     vm.pop_roots(r_proto);
     Ok(())
 }
@@ -282,6 +327,9 @@ pub fn alloc_dataview(
 
 /// `new DataView(buffer, byteOffset?, byteLength?)`
 pub fn builtin_dataview_ctor(vm: &mut Vm, args: &[Value]) -> Result<Value, Value> {
+    if crate::func_meta::current_new_target(vm).is_undefined() {
+        return Err(vm.make_type_error("Constructor DataView requires 'new'"));
+    }
     let buf_val = args.first().copied().unwrap_or(Value::UNDEFINED);
     let Some(ab_ptr) = buf_val.as_ptr().filter(|_| buf_val.is_object()) else {
         return Err(
@@ -316,6 +364,8 @@ pub fn builtin_dataview_ctor(vm: &mut Vm, args: &[Value]) -> Result<Value, Value
         return Err(vm.make_range_error("Start offset is outside the bounds of the buffer"));
     }
     let len_arg = vm.root_at(r_len);
+    let ab_ref = unsafe { &*(vm.heap.ptr_to_raw(ab_live) as *const ArrayBufferCell) };
+    let is_auto = len_arg.is_undefined() && crate::typed_array::is_array_buffer_resizable(ab_ref);
     let view_len = if len_arg.is_undefined() {
         buf_len - offset
     } else {
@@ -341,6 +391,10 @@ pub fn builtin_dataview_ctor(vm: &mut Vm, args: &[Value]) -> Result<Value, Value
         vm.pop_roots(saved);
         vm.make_range_error("Out of memory")
     })?;
+    if is_auto {
+        let a_len = vm.roots.atoms.intern(DV_LEN_KEY);
+        let _ = put_own_prop_unchecked(vm, dv, a_len, Value::from_f64(-1.0));
+    }
     vm.pop_roots(saved);
     Ok(Value::from_object(dv))
 }
@@ -388,16 +442,27 @@ pub fn dispatch_dataview(
             Ok(Value::from_object(ab_ptr))
         }
         BuiltinId::DataViewGetByteLength => {
-            let (ab_ptr, _, view_len) = require_dataview(vm, this_val)?;
-            if is_ab_detached(vm, ab_ptr) {
-                return Err(vm.make_type_error("Cannot get byteLength of a detached DataView"));
+            let (ab_ptr, view_off, len_opt) =
+                try_dataview_parts_raw(vm, this_val).ok_or_else(|| {
+                    vm.make_type_error("Method called on incompatible receiver (not a DataView)")
+                })?;
+            if dv_is_oob(vm, ab_ptr, view_off, len_opt) {
+                return Err(vm.make_type_error(
+                    "Cannot get byteLength of a detached or out-of-bounds DataView",
+                ));
             }
+            let view_len = len_opt.unwrap_or_else(|| ab_byte_len(vm, ab_ptr) - view_off);
             Ok(Value::from_f64(view_len as f64))
         }
         BuiltinId::DataViewGetByteOffset => {
-            let (ab_ptr, view_off, _) = require_dataview(vm, this_val)?;
-            if is_ab_detached(vm, ab_ptr) {
-                return Err(vm.make_type_error("Cannot get byteOffset of a detached DataView"));
+            let (ab_ptr, view_off, len_opt) =
+                try_dataview_parts_raw(vm, this_val).ok_or_else(|| {
+                    vm.make_type_error("Method called on incompatible receiver (not a DataView)")
+                })?;
+            if dv_is_oob(vm, ab_ptr, view_off, len_opt) {
+                return Err(vm.make_type_error(
+                    "Cannot get byteOffset of a detached or out-of-bounds DataView",
+                ));
             }
             Ok(Value::from_f64(view_off as f64))
         }
@@ -417,8 +482,16 @@ pub fn dispatch_dataview(
             let _ = require_dataview(vm, vm.root_at(saved)).inspect_err(|_| vm.pop_roots(saved))?;
             let get_off = to_index(vm, vm.root_at(r_off)).inspect_err(|_| vm.pop_roots(saved))?;
             let le = unsafe { value_to_bool(vm.heap.cage_base(), vm.root_at(r_le)) };
-            let (ab_ptr, view_off, view_len) =
-                require_dataview(vm, vm.root_at(saved)).inspect_err(|_| vm.pop_roots(saved))?;
+            let (ab_ptr, view_off, len_opt) = try_dataview_parts_raw(vm, vm.root_at(saved))
+                .ok_or_else(|| {
+                    vm.pop_roots(saved);
+                    vm.make_type_error("Method called on incompatible receiver (not a DataView)")
+                })?;
+            if dv_is_oob(vm, ab_ptr, view_off, len_opt) {
+                vm.pop_roots(saved);
+                return Err(vm.make_type_error("DataView is detached or out of bounds"));
+            }
+            let view_len = len_opt.unwrap_or_else(|| ab_byte_len(vm, ab_ptr) - view_off);
             let elem_size = match id {
                 BuiltinId::DataViewGetInt8 | BuiltinId::DataViewGetUint8 => 1,
                 BuiltinId::DataViewGetInt16 | BuiltinId::DataViewGetUint16 => 2,
@@ -541,8 +614,16 @@ pub fn dispatch_dataview(
                 (n, 0u64)
             };
             let le = unsafe { value_to_bool(vm.heap.cage_base(), vm.root_at(r_le)) };
-            let (ab_ptr, view_off, view_len) =
-                require_dataview(vm, vm.root_at(saved)).inspect_err(|_| vm.pop_roots(saved))?;
+            let (ab_ptr, view_off, len_opt) = try_dataview_parts_raw(vm, vm.root_at(saved))
+                .ok_or_else(|| {
+                    vm.pop_roots(saved);
+                    vm.make_type_error("Method called on incompatible receiver (not a DataView)")
+                })?;
+            if dv_is_oob(vm, ab_ptr, view_off, len_opt) {
+                vm.pop_roots(saved);
+                return Err(vm.make_type_error("DataView is detached or out of bounds"));
+            }
+            let view_len = len_opt.unwrap_or_else(|| ab_byte_len(vm, ab_ptr) - view_off);
             let elem_size = match id {
                 BuiltinId::DataViewSetInt8 | BuiltinId::DataViewSetUint8 => 1,
                 BuiltinId::DataViewSetInt16 | BuiltinId::DataViewSetUint16 => 2,

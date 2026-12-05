@@ -181,6 +181,68 @@ impl<'a> Analysis<'a> {
         self.owned_synths_by_fn = owned_synths_by;
         self.root_const_globals = root_const_globals;
     }
+
+    /// Encode `FunctionMeta::flags` (constructibility, class ctor, and ES2024 `.length`).
+    pub(crate) fn func_meta_flags(&self, id: u16) -> u16 {
+        let mut flags = 0u16;
+        let unit = self.functions[id as usize];
+        if self.non_constructible_fns.contains(&id)
+            || matches!(
+                unit,
+                Unit::Arrow(_)
+                    | Unit::ResumableDriver(_)
+                    | Unit::ClassFieldInit(_)
+                    | Unit::ClassStaticField(_, _)
+                    | Unit::ClassStaticBlock(_, _)
+                    | Unit::ArgsPrepare
+                    | Unit::IterSelf
+                    | Unit::GenReturn
+                    | Unit::GenThrow
+                    | Unit::AsyncRun
+                    | Unit::AsyncExecutor
+                    | Unit::AsyncStep
+                    | Unit::AsyncFulfilled
+                    | Unit::AsyncRejected
+                    | Unit::AsyncGenNext
+                    | Unit::AsyncGenReturn
+                    | Unit::AsyncGenThrow
+                    | Unit::AsyncGenRun
+                    | Unit::AsyncGenExecutor
+                    | Unit::AsyncGenStep
+                    | Unit::ModuleExportGetter(_)
+            )
+        {
+            flags |= ibex_bc::FN_FLAG_NON_CONSTRUCTIBLE;
+        }
+        if self.ctor_class.contains_key(&id) {
+            flags |= ibex_bc::FN_FLAG_CLASS_CTOR;
+            if self.is_derived_ctor(id) {
+                flags |= ibex_bc::FN_FLAG_DERIVED_CTOR;
+            }
+        }
+        if let Some(info) = self.resumable.get(&id) {
+            match info.kind {
+                crate::scope::ResumableKind::Generator => flags |= ibex_bc::FN_FLAG_GENERATOR,
+                crate::scope::ResumableKind::AsyncGenerator => {
+                    flags |= ibex_bc::FN_FLAG_ASYNC_GENERATOR;
+                }
+                crate::scope::ResumableKind::Async => flags |= ibex_bc::FN_FLAG_ASYNC,
+            }
+        }
+        let es_len = match unit.params() {
+            Some(p) => p
+                .items
+                .iter()
+                .take_while(|it| it.initializer.is_none())
+                .count(),
+            None => 0,
+        };
+        if es_len <= 255 {
+            flags |=
+                ibex_bc::FN_FLAG_HAS_LENGTH | ((es_len as u16) << ibex_bc::FN_FLAG_LENGTH_SHIFT);
+        }
+        flags
+    }
 }
 
 impl<'m, 's, 'a> Lower<'m, 's, 'a> {

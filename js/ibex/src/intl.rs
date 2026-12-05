@@ -17,6 +17,8 @@ use ibex_vm::string::heap_string_to_rust;
 use ibex_vm::{Vm, VmError};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::AtomicU64;
+use std::sync::Arc;
 
 /// Five static prelude `HostCap` slots reserved for `globalThis.Intl` when an [`IntlProvider`]
 /// is attached: `[NumberFormat, DateTimeFormat, PluralRules, ListFormat, RelativeTimeFormat]`.
@@ -489,12 +491,18 @@ pub(crate) fn build_intl_callbacks(
     ]
 }
 
-/// Install `globalThis.Intl` backed by either placeholder prelude `HostCap` slots
-/// (`provider == None`, for `RealmTemplate` capture) or live `IntlProvider` callbacks
-/// (`provider == Some(p)`, for fresh `.ibc` evaluation).
+/// How [`install_intl_globals`] backs its five `HostCap` slots.
+pub(crate) enum IntlMode<'a> {
+    /// Placeholders for `RealmTemplate` init probing, counted like the prelude's.
+    Probe(Arc<AtomicU64>),
+    /// Live `IntlProvider` callbacks for fresh `.ibc` evaluation.
+    Live(&'a IntlProvider),
+}
+
+/// Install `globalThis.Intl` backed by the slots `mode` names.
 pub(crate) fn install_intl_globals(
     vm: &mut Vm,
-    provider: Option<&IntlProvider>,
+    mode: IntlMode<'_>,
 ) -> Result<Vec<CapSlot>, VmError> {
     let names = [
         "NumberFormat",
@@ -505,25 +513,20 @@ pub(crate) fn install_intl_globals(
     ];
     let saved = vm.roots.handles.len();
     let mut slots = Vec::with_capacity(INTL_CAP_COUNT);
-    if let Some(p) = provider {
-        let cbs: [CapCallback; INTL_CAP_COUNT] = [
+    let cbs: [CapCallback; INTL_CAP_COUNT] = match mode {
+        IntlMode::Live(p) => [
             make_number_format_ctor(p.clone()),
             make_datetime_format_ctor(p.clone()),
             make_plural_rules_ctor(p.clone()),
             make_list_format_ctor(p.clone()),
             make_relative_time_format_ctor(p.clone()),
-        ];
-        for (name, cb) in names.iter().zip(cbs) {
-            let (val, slot) = vm.mint_host_cap(name, cb)?;
-            vm.push_root(val);
-            slots.push(slot);
-        }
-    } else {
-        for name in names {
-            let (val, slot) = vm.mint_prelude_cap(name)?;
-            vm.push_root(val);
-            slots.push(slot);
-        }
+        ],
+        IntlMode::Probe(calls) => std::array::from_fn(|_| crate::host::probe_cap(calls.clone())),
+    };
+    for (name, cb) in names.iter().zip(cbs) {
+        let (val, slot) = vm.mint_host_cap(name, cb)?;
+        vm.push_root(val);
+        slots.push(slot);
     }
     let op = vm.roots.intrinsics.object_proto;
     let intl_ptr = alloc_object_with_proto(vm, op, 6).map_err(|_| VmError::OutOfMemory)?;

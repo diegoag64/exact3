@@ -13,6 +13,80 @@ use crate::{
 };
 
 impl<'a> Analysis<'a> {
+    /// ES2024 `SetFunctionName` / `IsAnonymousFunctionDefinition` parent name inference.
+    pub(crate) fn inferred_anon_name(
+        nodes: &oxc_semantic::AstNodes<'a>,
+        mut node_id: oxc_semantic::NodeId,
+    ) -> Option<String> {
+        while matches!(
+            nodes.parent_kind(node_id),
+            AstKind::ParenthesizedExpression(_)
+        ) {
+            node_id = nodes.parent_id(node_id);
+        }
+        match nodes.parent_kind(node_id) {
+            AstKind::VariableDeclarator(d) => {
+                if let BindingPattern::BindingIdentifier(b) = &d.id {
+                    return Some(b.name.to_string());
+                }
+            }
+            AstKind::AssignmentExpression(a) => {
+                if let AssignmentTarget::AssignmentTargetIdentifier(b) = &a.left {
+                    return Some(b.name.to_string());
+                }
+            }
+            AstKind::AssignmentPattern(p) => {
+                if let BindingPattern::BindingIdentifier(b) = &p.left {
+                    return Some(b.name.to_string());
+                }
+            }
+            AstKind::AssignmentTargetWithDefault(p) => {
+                if let AssignmentTarget::AssignmentTargetIdentifier(b) = &p.binding {
+                    return Some(b.name.to_string());
+                }
+            }
+            AstKind::AssignmentTargetPropertyIdentifier(p) => {
+                return Some(p.binding.name.to_string());
+            }
+            AstKind::FormalParameter(p) => {
+                if let BindingPattern::BindingIdentifier(b) = &p.pattern {
+                    return Some(b.name.to_string());
+                }
+            }
+            AstKind::ObjectProperty(m) => {
+                if let Some(k) = static_key(&m.key) {
+                    if m.kind == PropertyKind::Init
+                        && !m.computed
+                        && !m.shorthand
+                        && !m.method
+                        && k == "__proto__"
+                    {
+                        return None;
+                    }
+                    let prefix = match m.kind {
+                        PropertyKind::Get => "get ",
+                        PropertyKind::Set => "set ",
+                        PropertyKind::Init => "",
+                    };
+                    return Some(format!("{prefix}{k}"));
+                }
+            }
+            AstKind::PropertyDefinition(p) => {
+                if let PropertyKey::PrivateIdentifier(id) = &p.key {
+                    return Some(format!("#{}", id.name));
+                }
+                if let Some(k) = static_key(&p.key) {
+                    return Some(k);
+                }
+            }
+            AstKind::ExportDefaultDeclaration(_) => {
+                return Some("default".to_string());
+            }
+            _ => {}
+        }
+        None
+    }
+
     /// Register class IDs and `StaticBlock` scopes before `owners` computation so variables
     /// inside `static { ... }` are owned by their `Unit::ClassStaticBlock` function.
     pub(crate) fn register_static_blocks(
@@ -26,8 +100,6 @@ impl<'a> Analysis<'a> {
             };
             let class_id = class_count;
             class_count += 1;
-            let owner_fn = self.owner(node.scope_id());
-            self.class_owner_fns.push(owner_fn);
             self.class_ids.insert(c.span.start, class_id);
             let mut block_idx = 0u16;
             for element in &c.body.body {
@@ -57,7 +129,7 @@ impl<'a> Analysis<'a> {
             has_any_class = true;
             let class_id = self.class_ids[&c.span.start];
             debug_assert_eq!(self.classes.len() as u16, class_id);
-            let owner_fn = self.owner(node.scope_id());
+            let owner_fn = self.effective_owner_for_span(node.scope_id(), c.span);
             let has_heritage = c.heritage.is_some();
             if has_heritage {
                 has_any_heritage = true;
@@ -167,7 +239,12 @@ impl<'a> Analysis<'a> {
                         matches!(
                             m.kind,
                             MethodDefinitionKind::Method | MethodDefinitionKind::Constructor
-                        ) && static_key(&m.key).is_some()
+                        ) && !m.value.generator
+                            && !m.value.r#async
+                            && static_key(&m.key).is_some_and(|k| {
+                                k != "prototype"
+                                    && (!m.r#static || !matches!(k.as_str(), "name" | "length"))
+                            })
                     }
                     ClassElement::TSIndexSignature(_) => true,
                     _ => false,
@@ -195,28 +272,27 @@ impl<'a> Analysis<'a> {
                 }
                 _ => None,
             });
-            let inferred_cls_name = if c.id.is_none() {
-                inferred_binding_name(nodes, node.id())
-            } else {
-                None
-            };
             let (ctor_fn, has_explicit_ctor) = if let Some(id) = explicit_ctor {
                 if let Some(name) = &c.id {
                     self.fn_names.insert(id, name.name.to_string());
-                } else if let Some(name) = inferred_cls_name {
-                    self.fn_names.insert(id, name);
+                } else if let Some(inferred) = Self::inferred_anon_name(nodes, node.id()) {
+                    self.fn_names.insert(id, inferred);
                 }
                 (id, true)
             } else if has_heritage {
                 let id = self.push_helper_unit(Unit::DerivedEmptyConstructor(class_id));
-                if let Some(name) = inferred_cls_name {
-                    self.fn_names.insert(id, name);
+                if c.id.is_none()
+                    && let Some(inferred) = Self::inferred_anon_name(nodes, node.id())
+                {
+                    self.fn_names.insert(id, inferred);
                 }
                 (id, false)
             } else {
                 let id = self.push_helper_unit(Unit::EmptyConstructor(c));
-                if let Some(name) = inferred_cls_name {
-                    self.fn_names.insert(id, name);
+                if c.id.is_none()
+                    && let Some(inferred) = Self::inferred_anon_name(nodes, node.id())
+                {
+                    self.fn_names.insert(id, inferred);
                 }
                 (id, false)
             };
@@ -421,6 +497,11 @@ impl<'a> Analysis<'a> {
                     if self.classes[ctx.class_id as usize].has_heritage {
                         self.capture_synth(id, SynthId::ClassBase(ctx.class_id));
                     }
+                    if self.derived_this_target.contains_key(&id)
+                        && self.classes[ctx.class_id as usize].init_fn.is_some()
+                    {
+                        self.capture_synth(id, SynthId::ClassInit(ctx.class_id));
+                    }
                 }
                 if !self.functions[parent as usize].is_arrow() {
                     break;
@@ -481,7 +562,14 @@ impl<'a> Analysis<'a> {
 
         // 11. Reserve atoms for class runtime helpers.
         if has_any_class {
-            self.add_atoms(["prototype", "constructor"]);
+            self.add_atoms([
+                "prototype",
+                "constructor",
+                "value",
+                "enumerable",
+                "configurable",
+                "writable",
+            ]);
         }
         if has_non_simple {
             self.add_atoms([
@@ -698,98 +786,69 @@ impl<'a> Analysis<'a> {
         }
         Ok(())
     }
-}
 
-/// Infer ES2024 `SetFunctionName` binding name from enclosing `AssignmentPattern`,
-/// `VariableDeclarator`, `AssignmentExpression`, or `ObjectProperty` (unwrapping parens).
-pub(crate) fn inferred_binding_name<'a>(
-    nodes: &oxc_semantic::AstNodes<'a>,
-    mut id: oxc_semantic::NodeId,
-) -> Option<String> {
-    loop {
-        let parent_id = nodes.parent_id(id);
-        if parent_id == id {
-            return None;
+    /// Analyze object literals whose methods/getters/setters may use `super.prop` / `super[key]`.
+    pub(crate) fn analyze_object_super(&mut self, nodes: &oxc_semantic::AstNodes<'a>) {
+        if !nodes.iter().any(|n| matches!(n.kind(), AstKind::Super(_))) {
+            return;
         }
-        match nodes.kind(parent_id) {
-            AstKind::ParenthesizedExpression(_) => id = parent_id,
-            AstKind::AssignmentPattern(p) => {
-                return match &p.left {
-                    BindingPattern::BindingIdentifier(b) => Some(b.name.to_string()),
-                    _ => None,
+        let mut any = false;
+        for node in nodes.iter() {
+            let AstKind::ObjectExpression(obj) = node.kind() else {
+                continue;
+            };
+            let mut method_fns = Vec::new();
+            for prop in &obj.properties {
+                let ObjectPropertyKind::ObjectProperty(p) = prop else {
+                    continue;
                 };
+                if !(p.method || p.kind != PropertyKind::Init) {
+                    continue;
+                }
+                if let Expression::FunctionExpression(f) = &p.value
+                    && f.body.is_some()
+                    && let Some(scope) = f.scope_id.get()
+                    && let Some(&fn_id) = self.function_ids.get(&scope)
+                {
+                    method_fns.push(fn_id);
+                }
             }
-            AstKind::VariableDeclarator(d) => {
-                return match &d.id {
-                    BindingPattern::BindingIdentifier(b) => Some(b.name.to_string()),
-                    _ => None,
-                };
+            if method_fns.is_empty() {
+                continue;
             }
-            AstKind::AssignmentExpression(a) if a.operator == AssignmentOperator::Assign => {
-                return match &a.left {
-                    AssignmentTarget::AssignmentTargetIdentifier(b) => Some(b.name.to_string()),
-                    _ => None,
-                };
+            any = true;
+            let owner_fn = self.effective_owner_for_span(node.scope_id(), obj.span);
+            let home_synth = SynthId::ObjHome(obj.span.start);
+            self.add_synth(home_synth, owner_fn, true);
+            for fn_id in method_fns {
+                self.fn_obj_home.insert(fn_id, obj.span.start);
+                self.capture_synth(fn_id, home_synth);
             }
-            AstKind::ObjectProperty(m) => return crate::aggregate::static_key(&m.key),
-            _ => return None,
+        }
+        if !any {
+            return;
+        }
+        self.add_atoms(["Object", "getPrototypeOf", "Reflect", "get", "set"]);
+        // Propagate `fn_obj_home` into nested arrows (respecting closer class context).
+        for id in 0..self.functions.len() as u16 {
+            if !self.functions[id as usize].is_arrow() || self.fn_class_ctx.contains_key(&id) {
+                continue;
+            }
+            let mut cur = id;
+            while let Some(parent) = self.effective_parent_function(cur) {
+                if self.fn_class_ctx.contains_key(&parent) {
+                    break;
+                }
+                if let Some(&home_span) = self.fn_obj_home.get(&parent) {
+                    self.fn_obj_home.insert(id, home_span);
+                    self.capture_synth(id, SynthId::ObjHome(home_span));
+                    break;
+                }
+                if !self.functions[parent as usize].is_arrow() {
+                    break;
+                }
+                cur = parent;
+            }
         }
     }
-}
-
-/// Compute `FunctionMeta::flags` (class ctor, argc, async, generator, and ES2024 `.length`).
-pub(crate) fn compute_fn_flags(unit: Unit<'_>, is_ctor: bool, needs_argc: bool) -> u16 {
-    let mut fn_flags: u16 = 0;
-    if is_ctor
-        || matches!(
-            unit,
-            Unit::EmptyConstructor(_) | Unit::DerivedEmptyConstructor(_)
-        )
-    {
-        fn_flags |= ibex_bc::FUNC_FLAG_CLASS_CTOR;
-    }
-    if needs_argc {
-        fn_flags |= ibex_bc::FUNC_FLAG_NEEDS_ARGC;
-    }
-    match unit {
-        Unit::Function(f) => {
-            if f.r#async {
-                fn_flags |= ibex_bc::FUNC_FLAG_ASYNC;
-            }
-            if f.generator {
-                fn_flags |= ibex_bc::FUNC_FLAG_GENERATOR;
-            }
-            let spec_len = f
-                .params
-                .items
-                .iter()
-                .take_while(|p| {
-                    p.initializer.is_none()
-                        && !matches!(p.pattern, BindingPattern::AssignmentPattern(_))
-                })
-                .count()
-                .min(255) as u16;
-            fn_flags |=
-                ibex_bc::FUNC_FLAG_HAS_SPEC_LENGTH | (spec_len << ibex_bc::FUNC_SPEC_LENGTH_SHIFT);
-        }
-        Unit::Arrow(f) => {
-            if f.r#async {
-                fn_flags |= ibex_bc::FUNC_FLAG_ASYNC;
-            }
-            let spec_len = f
-                .params
-                .items
-                .iter()
-                .take_while(|p| {
-                    p.initializer.is_none()
-                        && !matches!(p.pattern, BindingPattern::AssignmentPattern(_))
-                })
-                .count()
-                .min(255) as u16;
-            fn_flags |=
-                ibex_bc::FUNC_FLAG_HAS_SPEC_LENGTH | (spec_len << ibex_bc::FUNC_SPEC_LENGTH_SHIFT);
-        }
-        _ => {}
-    }
-    fn_flags
 }

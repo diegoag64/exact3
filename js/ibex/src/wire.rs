@@ -9,19 +9,23 @@
 
 use exact_js_api::RuntimeFault;
 use exact_js_value::Shape;
+use exact_plan::bytes::MAX_COUNT;
 use exact_plan::Value as PlanValue;
-use ibex_heap::{CellHeader, CellKind, ElementsKind};
+use ibex_heap::{ArrayCell, CellHeader, CellKind, ElementsKind, ObjectCell};
 use ibex_value::Value as JsValue;
 use ibex_vm::object::{
-    alloc_array, alloc_object_with_proto, array_get, array_len, array_push, get_prop_result,
-    put_own_prop_unchecked,
+    alloc_array, alloc_object_with_proto, array_get, array_has, array_len, array_push,
+    get_prop_result, prototype_of, put_own_prop_unchecked,
 };
 use ibex_vm::string::heap_string_to_rust;
 use ibex_vm::Vm;
 
 const MAX_DEPTH: usize = 64;
+const DEADLINE_POLL_MASK: usize = 1023;
+const MAX_PROTO_CHAIN_HOPS: usize = 1024;
 
 /// Failure returned while decoding a JS reply against its declared `Shape`.
+#[derive(Debug)]
 pub(crate) enum ReplyDecodeErr {
     /// Declared shape / non-finite number mismatch (can be routed to `refuse_shape`).
     Shape(String),
@@ -206,6 +210,16 @@ fn plan_value_to_js(
     }
 }
 
+/// Check the argument frame before evaluating or restoring the module.
+pub(crate) fn validate_plan_list_bytes(bytes: &[u8]) -> Result<(), RuntimeFault> {
+    let mut reader = PlanBytesReader(bytes);
+    let count = reader.read_list_len()?;
+    for _ in 0..count {
+        reader.skip_value(0)?;
+    }
+    reader.finish()
+}
+
 /// Decode canonical `exact_plan::Value` bytes (expecting a top-level `Value::List`, tag `6`)
 /// directly onto `ibex3`'s VM heap — zero intermediate `exact_plan::Value` allocations!
 pub(crate) fn decode_plan_bytes_args_to_vm(
@@ -214,13 +228,7 @@ pub(crate) fn decode_plan_bytes_args_to_vm(
     shapes: Option<&[Shape]>,
 ) -> Result<Vec<JsValue>, RuntimeFault> {
     let mut r = PlanBytesReader(bytes);
-    let tag = r.read_u8()?;
-    if tag != 6 {
-        return Err(RuntimeFault::BadArguments {
-            detail: "arguments are not one plan list value".into(),
-        });
-    }
-    let count = r.read_u32()? as usize;
+    let count = r.read_list_len()?;
     if let Some(s) = shapes {
         if s.len() != count {
             return Err(RuntimeFault::BadArguments {
@@ -241,11 +249,9 @@ pub(crate) fn decode_plan_bytes_args_to_vm(
             }
         }
     }
-    if !r.0.is_empty() {
+    if let Err(fault) = r.finish() {
         vm.pop_roots(saved);
-        return Err(RuntimeFault::BadArguments {
-            detail: format!("trailing {} bytes in argument list", r.0.len()),
-        });
+        return Err(fault);
     }
     let out: Vec<JsValue> = (0..count).map(|i| vm.root_at(saved + i)).collect();
     vm.pop_roots(saved);
@@ -275,9 +281,81 @@ impl<'a> PlanBytesReader<'a> {
         Ok(u32::from_le_bytes(b.try_into().unwrap()))
     }
 
-    fn read_f64(&mut self) -> Result<f64, RuntimeFault> {
+    /// Match `exact_plan::bytes::Reader::count`: bound any announced collection length against
+    /// `MAX_COUNT` (64 Mi) and the remaining byte length BEFORE allocating on the VM heap.
+    fn read_count(&mut self) -> Result<usize, RuntimeFault> {
+        let n = self.read_u32()? as usize;
+        if n > MAX_COUNT || n > self.0.len() {
+            return Err(RuntimeFault::BadArguments {
+                detail: format!("argument collection count {n} exceeds remaining bytes"),
+            });
+        }
+        Ok(n)
+    }
+
+    fn read_number(&mut self) -> Result<f64, RuntimeFault> {
         let b = self.take(8)?;
-        Ok(f64::from_le_bytes(b.try_into().unwrap()))
+        let number = f64::from_le_bytes(b.try_into().unwrap());
+        if !number.is_finite() {
+            return Err(RuntimeFault::BadArguments {
+                detail: "non-finite number argument".into(),
+            });
+        }
+        Ok(number)
+    }
+
+    fn read_str(&mut self) -> Result<&'a str, RuntimeFault> {
+        let len = self.read_u32()? as usize;
+        std::str::from_utf8(self.take(len)?).map_err(|_| RuntimeFault::BadArguments {
+            detail: "invalid UTF-8 string argument".into(),
+        })
+    }
+
+    fn read_list_len(&mut self) -> Result<usize, RuntimeFault> {
+        if self.read_u8()? != 6 {
+            return Err(RuntimeFault::BadArguments {
+                detail: "arguments are not one plan list value".into(),
+            });
+        }
+        self.read_count()
+    }
+
+    fn read_value_tag(&mut self, depth: usize) -> Result<u8, RuntimeFault> {
+        if depth > MAX_DEPTH {
+            return Err(RuntimeFault::BadArguments {
+                detail: "argument nests deeper than 64".into(),
+            });
+        }
+        self.read_u8()
+    }
+
+    fn skip_value(&mut self, depth: usize) -> Result<(), RuntimeFault> {
+        match self.read_value_tag(depth)? {
+            0 => self.read_number().map(|_| ()),
+            1 => self.read_u8().map(|_| ()),
+            2 => self.read_str().map(|_| ()),
+            3 | 4 => Ok(()),
+            5 => self.skip_value(depth + 1),
+            6 | 7 => {
+                let len = self.read_count()?;
+                for _ in 0..len {
+                    self.skip_value(depth + 1)?;
+                }
+                Ok(())
+            }
+            tag => Err(RuntimeFault::BadArguments {
+                detail: format!("unknown argument value tag {tag}"),
+            }),
+        }
+    }
+
+    fn finish(&self) -> Result<(), RuntimeFault> {
+        if !self.0.is_empty() {
+            return Err(RuntimeFault::BadArguments {
+                detail: format!("trailing {} bytes in argument list", self.0.len()),
+            });
+        }
+        Ok(())
     }
 
     fn decode_to_js(
@@ -286,35 +364,14 @@ impl<'a> PlanBytesReader<'a> {
         shape: Option<&Shape>,
         depth: usize,
     ) -> Result<JsValue, RuntimeFault> {
-        if depth > MAX_DEPTH {
-            return Err(RuntimeFault::BadArguments {
-                detail: "argument nests deeper than 64".into(),
-            });
-        }
-        let tag = self.read_u8()?;
+        let tag = self.read_value_tag(depth)?;
         match (tag, shape) {
-            (0, None | Some(Shape::Number)) => {
-                let n = self.read_f64()?;
-                if !n.is_finite() {
-                    return Err(RuntimeFault::BadArguments {
-                        detail: "non-finite number argument".into(),
-                    });
-                }
-                Ok(JsValue::from_f64(n))
-            }
+            (0, None | Some(Shape::Number)) => Ok(JsValue::from_f64(self.read_number()?)),
             (1, None | Some(Shape::Bool)) => Ok(JsValue::from_bool(self.read_u8()? != 0)),
-            (2, None | Some(Shape::String)) => {
-                let len = self.read_u32()? as usize;
-                let bytes = self.take(len)?;
-                let s = std::str::from_utf8(bytes).map_err(|_| RuntimeFault::BadArguments {
-                    detail: "invalid UTF-8 string argument".into(),
-                })?;
-                ibex_seam::intern_host_string(vm, s).map_err(|_| {
-                    RuntimeFault::MemoryLimitExceeded {
-                        limit_bytes: vm.heap.max_heap_bytes,
-                    }
-                })
-            }
+            (2, None | Some(Shape::String)) => ibex_seam::intern_host_string(vm, self.read_str()?)
+                .map_err(|_| RuntimeFault::MemoryLimitExceeded {
+                    limit_bytes: vm.heap.max_heap_bytes,
+                }),
             (3, None | Some(Shape::Unit)) | (4, None | Some(Shape::Option(_))) => Ok(JsValue::NULL),
             (5, Some(Shape::Option(inner))) => self.decode_to_js(vm, Some(inner), depth + 1),
             (5, None) => self.decode_to_js(vm, None, depth + 1),
@@ -323,12 +380,12 @@ impl<'a> PlanBytesReader<'a> {
                     Some(Shape::List(inner)) => Some(inner.as_ref()),
                     _ => None,
                 };
-                let count = self.read_u32()? as usize;
-                let arr_ptr = alloc_array(vm, count, ElementsKind::PackedValues).map_err(|_| {
-                    RuntimeFault::MemoryLimitExceeded {
+                let count = self.read_count()?;
+                const RESERVE: usize = 1024;
+                let arr_ptr = alloc_array(vm, count.min(RESERVE), ElementsKind::PackedValues)
+                    .map_err(|_| RuntimeFault::MemoryLimitExceeded {
                         limit_bytes: vm.heap.max_heap_bytes,
-                    }
-                })?;
+                    })?;
                 let r_arr = vm.push_root(JsValue::from_object(arr_ptr));
                 for _ in 0..count {
                     let v = match self.decode_to_js(vm, elem_shape, depth + 1) {
@@ -351,7 +408,7 @@ impl<'a> PlanBytesReader<'a> {
                 Ok(out)
             }
             (7, Some(Shape::Record(named))) => {
-                let count = self.read_u32()? as usize;
+                let count = self.read_count()?;
                 if count != named.len() {
                     return Err(RuntimeFault::BadArguments {
                         detail: format!("expected {} record slots, got {count}", named.len()),
@@ -391,12 +448,12 @@ impl<'a> PlanBytesReader<'a> {
                 Ok(out)
             }
             (7, None) => {
-                let count = self.read_u32()? as usize;
-                let arr_ptr = alloc_array(vm, count, ElementsKind::PackedValues).map_err(|_| {
-                    RuntimeFault::MemoryLimitExceeded {
+                let count = self.read_count()?;
+                const RESERVE: usize = 1024;
+                let arr_ptr = alloc_array(vm, count.min(RESERVE), ElementsKind::PackedValues)
+                    .map_err(|_| RuntimeFault::MemoryLimitExceeded {
                         limit_bytes: vm.heap.max_heap_bytes,
-                    }
-                })?;
+                    })?;
                 let r_arr = vm.push_root(JsValue::from_object(arr_ptr));
                 for _ in 0..count {
                     let v = match self.decode_to_js(vm, None, depth + 1) {
@@ -430,24 +487,179 @@ impl<'a> PlanBytesReader<'a> {
 // ============================================================================
 
 /// Encode a JS return value directly into canonical `exact_plan::Value` bytes using
-/// ordinary ECMAScript `[[Get]]` semantics (`LLP 1198.001` D2).
+/// ordinary ECMAScript `[[Get]]` semantics (`LLP 1198.001` D2), bounded by `max_reply_bytes`,
+/// `exact_plan::bytes::MAX_COUNT`, and the VM's deadline and fuel budget.
 pub(crate) fn encode_js_reply_to_plan_bytes(
     vm: &mut Vm,
     val: JsValue,
     shape: Option<&Shape>,
-    #[cfg(debug_assertions)] mut diagnostic: Option<&mut String>,
+    max_reply_bytes: usize,
+    #[cfg(debug_assertions)] diagnostic: Option<&mut String>,
 ) -> Result<Vec<u8>, ReplyDecodeErr> {
-    let mut out = Vec::with_capacity(64);
+    let mut out = ReplyWriter::new(max_reply_bytes);
+    encode_reply(
+        vm,
+        val,
+        shape,
+        &mut out,
+        #[cfg(debug_assertions)]
+        diagnostic,
+    )?;
+    Ok(out.out)
+}
+
+fn encode_reply(
+    vm: &mut Vm,
+    val: JsValue,
+    shape: Option<&Shape>,
+    out: &mut ReplyWriter,
+    #[cfg(debug_assertions)] mut diagnostic: Option<&mut String>,
+) -> Result<(), ReplyDecodeErr> {
+    out.charge(vm, 1)?;
     write_js_value(
         vm,
         val,
         shape,
         0,
-        &mut out,
+        out,
         #[cfg(debug_assertions)]
         &mut diagnostic,
     )?;
-    Ok(out)
+    out.finish(vm, 1)
+}
+
+fn min_elem_bytes(shape: Option<&Shape>) -> usize {
+    match shape {
+        Some(Shape::Number) => 9,
+        Some(Shape::Bool) => 2,
+        Some(Shape::String | Shape::List(_) | Shape::Record(_)) => 5,
+        Some(Shape::Unit | Shape::Option(_)) | None => 1,
+    }
+}
+
+struct ReplyWriter {
+    out: Vec<u8>,
+    limit_bytes: usize,
+    /// Fuel charges metered so far.
+    steps: usize,
+    /// Units metered under a wall deadline and not yet charged to the VM.
+    pending_fuel: u64,
+    /// Charges that reached the VM; each reads the clock when a deadline is set.
+    #[cfg(test)]
+    vm_charges: usize,
+}
+
+impl ReplyWriter {
+    fn new(limit_bytes: usize) -> Self {
+        Self {
+            out: Vec::with_capacity(64.min(limit_bytes)),
+            limit_bytes,
+            steps: 0,
+            pending_fuel: 0,
+            #[cfg(test)]
+            vm_charges: 0,
+        }
+    }
+
+    /// Meter `units` of reply fuel. Without a wall deadline each charge reaches the VM at
+    /// once, so fuel-only containment stops at the exact value. With a deadline the VM's fuel
+    /// is unlimited and a charge only reads the clock, so units accumulate and reach the VM
+    /// every `DEADLINE_POLL_MASK + 1` steps.
+    fn charge(&mut self, vm: &mut Vm, units: u64) -> Result<(), ReplyDecodeErr> {
+        self.steps += 1;
+        if vm.deadline().is_none() {
+            return self.charge_vm(vm, units);
+        }
+        self.pending_fuel = self.pending_fuel.saturating_add(units);
+        if (self.steps & DEADLINE_POLL_MASK) == 0 {
+            let pending = std::mem::take(&mut self.pending_fuel);
+            return self.charge_vm(vm, pending);
+        }
+        Ok(())
+    }
+
+    /// Charge whatever is still pending, plus `units`, in either mode.
+    fn finish(&mut self, vm: &mut Vm, units: u64) -> Result<(), ReplyDecodeErr> {
+        let pending = std::mem::take(&mut self.pending_fuel);
+        self.charge_vm(vm, pending.saturating_add(units))
+    }
+
+    fn charge_vm(&mut self, vm: &mut Vm, units: u64) -> Result<(), ReplyDecodeErr> {
+        #[cfg(test)]
+        {
+            self.vm_charges += 1;
+        }
+        vm.charge_runtime_fuel(units)
+            .map_err(|_| ReplyDecodeErr::Fault(RuntimeFault::TurnTimeout { timeout_ms: 0 }))
+    }
+
+    #[inline]
+    fn check_additional(&self, additional: usize) -> Result<(), ReplyDecodeErr> {
+        if self
+            .out
+            .len()
+            .checked_add(additional)
+            .is_none_or(|total| total > self.limit_bytes)
+        {
+            return Err(ReplyDecodeErr::Fault(RuntimeFault::MemoryLimitExceeded {
+                limit_bytes: self.limit_bytes,
+            }));
+        }
+        Ok(())
+    }
+
+    fn make_room(&mut self, additional: usize) -> Result<(), ReplyDecodeErr> {
+        self.check_additional(additional)?;
+        let len = self.out.len();
+        let cap = self.out.capacity();
+        if len + additional > cap {
+            let next_cap = (len + additional)
+                .max(cap.saturating_mul(2))
+                .min(self.limit_bytes);
+            self.out.try_reserve_exact(next_cap - len).map_err(|_| {
+                ReplyDecodeErr::Fault(RuntimeFault::MemoryLimitExceeded {
+                    limit_bytes: self.limit_bytes,
+                })
+            })?;
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn push(&mut self, b: u8) -> Result<(), ReplyDecodeErr> {
+        self.make_room(1)?;
+        self.out.push(b);
+        Ok(())
+    }
+
+    #[inline]
+    fn extend(&mut self, slice: &[u8]) -> Result<(), ReplyDecodeErr> {
+        self.make_room(slice.len())?;
+        self.out.extend_from_slice(slice);
+        Ok(())
+    }
+
+    #[inline]
+    fn check_collection_budget(
+        &self,
+        len: usize,
+        elem_min_bytes: usize,
+    ) -> Result<(), ReplyDecodeErr> {
+        if len > MAX_COUNT {
+            return Err(ReplyDecodeErr::Fault(RuntimeFault::MemoryLimitExceeded {
+                limit_bytes: self.limit_bytes,
+            }));
+        }
+        let min_bytes = len
+            .checked_mul(elem_min_bytes)
+            .and_then(|payload| payload.checked_add(5));
+        match min_bytes {
+            Some(bytes) => self.check_additional(bytes),
+            None => Err(ReplyDecodeErr::Fault(RuntimeFault::MemoryLimitExceeded {
+                limit_bytes: self.limit_bytes,
+            })),
+        }
+    }
 }
 
 fn is_js_array(vm: &Vm, val: JsValue) -> bool {
@@ -478,28 +690,44 @@ fn is_js_object_like(vm: &Vm, val: JsValue) -> bool {
     )
 }
 
+fn write_reply_string(
+    vm: &mut Vm,
+    val: JsValue,
+    out: &mut ReplyWriter,
+) -> Result<(), ReplyDecodeErr> {
+    let ptr = val.as_ptr().unwrap();
+    let (_, _, units, _) = unsafe { ibex_vm::string::string_parts(vm.heap.cage_base(), ptr) };
+    out.charge(vm, u64::from(units))?;
+    out.check_additional(5usize.saturating_add(units as usize))?;
+    let s = unsafe { heap_string_to_rust(vm.heap.cage_base(), ptr) };
+    if s.len() > MAX_COUNT {
+        return Err(ReplyDecodeErr::Fault(RuntimeFault::MemoryLimitExceeded {
+            limit_bytes: out.limit_bytes,
+        }));
+    }
+    out.check_additional(5usize.saturating_add(s.len()))?;
+    out.push(2)?;
+    out.extend(&(s.len() as u32).to_le_bytes())?;
+    out.extend(s.as_bytes())
+}
+
 fn write_js_value(
     vm: &mut Vm,
     val: JsValue,
     shape: Option<&Shape>,
     depth: usize,
-    out: &mut Vec<u8>,
+    out: &mut ReplyWriter,
     #[cfg(debug_assertions)] diagnostic: &mut Option<&mut String>,
 ) -> Result<(), ReplyDecodeErr> {
     if depth > MAX_DEPTH {
         return Err(ReplyDecodeErr::Shape("reply nests deeper than 64".into()));
     }
-    if vm.timed_out() {
-        return Err(ReplyDecodeErr::Fault(RuntimeFault::TurnTimeout {
-            timeout_ms: 0,
-        }));
-    }
+    out.charge(vm, 1)?;
 
     match shape {
         Some(Shape::Unit) => {
             if val.is_undefined() || val.is_null() {
-                out.push(3);
-                Ok(())
+                out.push(3)
             } else {
                 Err(ReplyDecodeErr::Shape(
                     "expected unit (null/undefined)".into(),
@@ -508,9 +736,9 @@ fn write_js_value(
         }
         Some(Shape::Bool) => {
             if val.is_bool() {
-                out.push(1);
-                out.push(u8::from(val.as_bool().unwrap()));
-                Ok(())
+                out.check_additional(2)?;
+                out.push(1)?;
+                out.push(u8::from(val.as_bool().unwrap()))
             } else {
                 Err(ReplyDecodeErr::Shape("expected boolean".into()))
             }
@@ -522,30 +750,25 @@ fn write_js_value(
                         "non-finite number returned from JS".into(),
                     ));
                 }
-                out.push(0);
-                out.extend_from_slice(&n.to_le_bytes());
-                Ok(())
+                out.check_additional(9)?;
+                out.push(0)?;
+                out.extend(&n.to_le_bytes())
             } else {
                 Err(ReplyDecodeErr::Shape("expected number".into()))
             }
         }
         Some(Shape::String) => {
             if val.is_string() {
-                let s = unsafe { heap_string_to_rust(vm.heap.cage_base(), val.as_ptr().unwrap()) };
-                out.push(2);
-                out.extend_from_slice(&(s.len() as u32).to_le_bytes());
-                out.extend_from_slice(s.as_bytes());
-                Ok(())
+                write_reply_string(vm, val, out)
             } else {
                 Err(ReplyDecodeErr::Shape("expected string".into()))
             }
         }
         Some(Shape::Option(inner)) => {
             if val.is_null() || val.is_undefined() {
-                out.push(4);
-                Ok(())
+                out.push(4)
             } else {
-                out.push(5);
+                out.push(5)?;
                 write_js_value(
                     vm,
                     val,
@@ -561,13 +784,30 @@ fn write_js_value(
             if !is_js_array(vm, val) {
                 return Err(ReplyDecodeErr::Shape("expected array".into()));
             }
+            let len = array_len(vm, val.as_ptr().unwrap());
+            out.check_collection_budget(len, min_elem_bytes(Some(inner)))?;
             let r_arr = vm.push_root(val);
-            let len = array_len(vm, val.as_ptr().unwrap()) as usize;
-            out.push(6);
-            out.extend_from_slice(&(len as u32).to_le_bytes());
+            if let Err(e) = out
+                .push(6)
+                .and_then(|()| out.extend(&(len as u32).to_le_bytes()))
+            {
+                vm.pop_roots(r_arr);
+                return Err(e);
+            }
             for i in 0..len {
-                let ptr = vm.root_at(r_arr).as_ptr().unwrap();
-                let elem = array_get(vm, ptr, i);
+                if (i & DEADLINE_POLL_MASK) == 0 {
+                    if let Err(e) = out.charge(vm, 1) {
+                        vm.pop_roots(r_arr);
+                        return Err(e);
+                    }
+                }
+                let elem = match read_array_elem(vm, r_arr, i, out) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        vm.pop_roots(r_arr);
+                        return Err(e);
+                    }
+                };
                 if let Err(e) = write_js_value(
                     vm,
                     elem,
@@ -588,30 +828,29 @@ fn write_js_value(
             if !val.is_object() || is_js_array(vm, val) || !is_js_object_like(vm, val) {
                 return Err(ReplyDecodeErr::Shape("expected record object".into()));
             }
+            out.check_collection_budget(fields.len(), 1)?;
             let r_obj = vm.push_root(val);
-            out.push(7);
-            out.extend_from_slice(&(fields.len() as u32).to_le_bytes());
-            for (name, field_shape) in fields {
+            if let Err(e) = out
+                .push(7)
+                .and_then(|()| out.extend(&(fields.len() as u32).to_le_bytes()))
+            {
+                vm.pop_roots(r_obj);
+                return Err(e);
+            }
+            for (idx, (name, field_shape)) in fields.iter().enumerate() {
+                if (idx & DEADLINE_POLL_MASK) == 0 {
+                    if let Err(e) = out.charge(vm, 1) {
+                        vm.pop_roots(r_obj);
+                        return Err(e);
+                    }
+                }
                 let atom = vm.roots.atoms.intern(name);
                 let live_obj = vm.root_at(r_obj);
-                let prop = match get_prop_result(vm, live_obj, atom, None) {
+                let prop = match get_prop_checked(vm, live_obj, atom) {
                     Ok(v) => v,
-                    Err(exc) => {
-                        let msg = vm.format_value(exc);
+                    Err(e) => {
                         vm.pop_roots(r_obj);
-                        if vm.timed_out() {
-                            return Err(ReplyDecodeErr::Fault(RuntimeFault::TurnTimeout {
-                                timeout_ms: 0,
-                            }));
-                        }
-                        if vm.heap.is_poisoned() {
-                            return Err(ReplyDecodeErr::Fault(RuntimeFault::MemoryLimitExceeded {
-                                limit_bytes: vm.heap.max_heap_bytes,
-                            }));
-                        }
-                        return Err(ReplyDecodeErr::Fault(RuntimeFault::RuntimeError {
-                            detail: msg,
-                        }));
+                        return Err(e);
                     }
                 };
                 if let Err(e) = write_js_value(
@@ -662,35 +901,47 @@ fn write_js_value(
         None => {
             // Untyped fallback (no declared signature).
             if val.is_undefined() || val.is_null() {
-                out.push(3);
-                Ok(())
+                out.push(3)
             } else if val.is_bool() {
-                out.push(1);
-                out.push(u8::from(val.as_bool().unwrap()));
-                Ok(())
+                out.check_additional(2)?;
+                out.push(1)?;
+                out.push(u8::from(val.as_bool().unwrap()))
             } else if let Some(n) = val.as_f64() {
                 if !n.is_finite() {
                     return Err(ReplyDecodeErr::Shape(
                         "non-finite number returned from JS".into(),
                     ));
                 }
-                out.push(0);
-                out.extend_from_slice(&n.to_le_bytes());
-                Ok(())
+                out.check_additional(9)?;
+                out.push(0)?;
+                out.extend(&n.to_le_bytes())
             } else if val.is_string() {
-                let s = unsafe { heap_string_to_rust(vm.heap.cage_base(), val.as_ptr().unwrap()) };
-                out.push(2);
-                out.extend_from_slice(&(s.len() as u32).to_le_bytes());
-                out.extend_from_slice(s.as_bytes());
-                Ok(())
+                write_reply_string(vm, val, out)
             } else if is_js_array(vm, val) {
+                let len = array_len(vm, val.as_ptr().unwrap());
+                out.check_collection_budget(len, min_elem_bytes(None))?;
                 let r_arr = vm.push_root(val);
-                let len = array_len(vm, val.as_ptr().unwrap()) as usize;
-                out.push(6);
-                out.extend_from_slice(&(len as u32).to_le_bytes());
+                if let Err(e) = out
+                    .push(6)
+                    .and_then(|()| out.extend(&(len as u32).to_le_bytes()))
+                {
+                    vm.pop_roots(r_arr);
+                    return Err(e);
+                }
                 for i in 0..len {
-                    let ptr = vm.root_at(r_arr).as_ptr().unwrap();
-                    let elem = array_get(vm, ptr, i);
+                    if (i & DEADLINE_POLL_MASK) == 0 {
+                        if let Err(e) = out.charge(vm, 1) {
+                            vm.pop_roots(r_arr);
+                            return Err(e);
+                        }
+                    }
+                    let elem = match read_array_elem(vm, r_arr, i, out) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            vm.pop_roots(r_arr);
+                            return Err(e);
+                        }
+                    };
                     if let Err(e) = write_js_value(
                         vm,
                         elem,
@@ -712,5 +963,349 @@ fn write_js_value(
                 ))
             }
         }
+    }
+}
+
+fn map_vm_exc(vm: &mut Vm, exc: JsValue) -> ReplyDecodeErr {
+    let (msg, timed, oom) = crate::exc_facts(vm, exc);
+    if timed {
+        return ReplyDecodeErr::Fault(RuntimeFault::TurnTimeout { timeout_ms: 0 });
+    }
+    if oom {
+        return ReplyDecodeErr::Fault(RuntimeFault::MemoryLimitExceeded {
+            limit_bytes: vm.heap.max_heap_bytes,
+        });
+    }
+    ReplyDecodeErr::Fault(RuntimeFault::RuntimeError { detail: msg })
+}
+
+fn get_prop_checked(vm: &mut Vm, obj: JsValue, atom: u32) -> Result<JsValue, ReplyDecodeErr> {
+    get_prop_result(vm, obj, atom, None).map_err(|exc| map_vm_exc(vm, exc))
+}
+
+/// Format a non-negative array index into a stack buffer without heap allocation.
+fn format_index(mut idx: usize, buf: &mut [u8; 20]) -> &str {
+    if idx == 0 {
+        buf[19] = b'0';
+        return std::str::from_utf8(&buf[19..]).unwrap();
+    }
+    let mut pos = 20;
+    while idx > 0 {
+        pos -= 1;
+        buf[pos] = b'0' + (idx % 10) as u8;
+        idx /= 10;
+    }
+    std::str::from_utf8(&buf[pos..]).unwrap()
+}
+
+/// Read array index `idx` via dense fast path when no aux properties shadow it, falling back
+/// to ordinary `[[Get]]` (`get_prop_result`) for interned sparse indices (`>= 1_000_000`),
+/// own/inherited accessors, and prototype-chain dense arrays/exotics without interning absent
+/// hole indices.
+fn read_array_elem(
+    vm: &mut Vm,
+    r_arr: usize,
+    idx: usize,
+    out: &mut ReplyWriter,
+) -> Result<JsValue, ReplyDecodeErr> {
+    let arr_val = vm.root_at(r_arr);
+    let ptr = arr_val.as_ptr().unwrap();
+    let has_aux = unsafe {
+        !(*(vm.heap.ptr_to_raw(ptr) as *const ArrayCell))
+            .props
+            .is_null()
+    };
+    if !has_aux && array_has(vm, ptr, idx) {
+        return Ok(array_get(vm, ptr, idx));
+    }
+    let mut buf = [0u8; 20];
+    let key = format_index(idx, &mut buf);
+    if let Some(atom) = vm.roots.atoms.lookup(key) {
+        return get_prop_checked(vm, arr_val, atom);
+    }
+    if array_has(vm, ptr, idx) {
+        return Ok(array_get(vm, ptr, idx));
+    }
+    // `key` has never been interned, so no shape property or own/inherited accessor exists
+    // under `key`. Walk the prototype chain for dense Array elements, TypedArrays, boxed
+    // Strings, or Proxies without interning absent holes.
+    let mut cur = unsafe { (*(vm.heap.ptr_to_raw(ptr) as *const ArrayCell)).proto };
+    for _ in 0..MAX_PROTO_CHAIN_HOPS {
+        if cur.is_null() {
+            return Ok(JsValue::UNDEFINED);
+        }
+        out.charge(vm, 1)?;
+        let raw = vm.heap.ptr_to_raw(cur);
+        let hdr = unsafe { *(raw as *const CellHeader) };
+        match hdr.kind() {
+            Some(CellKind::Array) => {
+                if array_has(vm, cur, idx) {
+                    return Ok(array_get(vm, cur, idx));
+                }
+                cur = unsafe { (*(raw as *const ArrayCell)).proto };
+            }
+            Some(CellKind::Object) => {
+                let next_proto = unsafe { (*(raw as *const ObjectCell)).proto };
+                if let Some(prim) =
+                    ibex_vm::func_meta::unbox_primitive(vm, JsValue::from_object(cur))
+                {
+                    if prim.is_string() {
+                        match ibex_vm::string_ops::string_get_index(vm, prim.as_ptr().unwrap(), idx)
+                        {
+                            Ok(Some(ch)) => return Ok(ch),
+                            Ok(None) => {}
+                            Err(_) => {
+                                return Err(ReplyDecodeErr::Fault(
+                                    RuntimeFault::MemoryLimitExceeded {
+                                        limit_bytes: vm.heap.max_heap_bytes,
+                                    },
+                                ));
+                            }
+                        }
+                    }
+                }
+                cur = next_proto;
+            }
+            Some(CellKind::TypedArray) => {
+                // Out-of-range canonical numeric index on a TypedArray stops prototype walk per ES spec.
+                if let Some(ta_idx) =
+                    ibex_vm::typed_array::valid_ta_integer_index(vm, cur, idx as f64)
+                {
+                    return ibex_vm::typed_array::typed_array_get_val(vm, cur, ta_idx)
+                        .map_err(|exc| map_vm_exc(vm, exc));
+                }
+                return Ok(JsValue::UNDEFINED);
+            }
+            Some(CellKind::Proxy) => {
+                let atom = vm.roots.atoms.intern(key);
+                return get_prop_checked(vm, arr_val, atom);
+            }
+            _ => {
+                cur = prototype_of(vm, JsValue::from_object(cur));
+            }
+        }
+    }
+    if cur.is_null() {
+        return Ok(JsValue::UNDEFINED);
+    }
+    let atom = vm.roots.atoms.intern(key);
+    get_prop_checked(vm, arr_val, atom)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ibex_vm::VmConfig;
+
+    /// Directly exercise `decode_plan_bytes_args_to_vm`'s `RESERVE` cap on an 8 MiB VM:
+    /// a nested list claiming 4,000,000 elements followed by an invalid tag (`0xff`) and 4 MiB
+    /// of padding passes `read_count()` and must fail with `BadArguments`, NOT `MemoryLimitExceeded`.
+    /// Reverting `count.min(RESERVE)` to `count` tries to allocate 16 MiB on an 8 MiB VM and fails.
+    #[test]
+    fn decode_plan_bytes_nested_huge_list_respects_reserve_cap() {
+        let mut vm = Vm::new(VmConfig {
+            max_heap_bytes: 8 * 1024 * 1024,
+            ..VmConfig::default()
+        })
+        .expect("8 MiB vm");
+        let announced: u32 = 4_000_000;
+        let mut payload = Vec::with_capacity(10 + announced as usize);
+        // Outer argument list: tag 6, count 1
+        payload.push(6);
+        payload.extend_from_slice(&1u32.to_le_bytes());
+        // Arg 0: nested list tag 6, count 4_000_000
+        payload.push(6);
+        payload.extend_from_slice(&announced.to_le_bytes());
+        // First element has invalid tag 0xff, padded to 4_000_000 bytes so `read_count()` accepts.
+        payload.push(0xff);
+        payload.resize(10 + announced as usize, 0u8);
+
+        let err = decode_plan_bytes_args_to_vm(&mut vm, &payload, None)
+            .expect_err("malformed huge nested list must be refused");
+        assert!(
+            matches!(err, RuntimeFault::BadArguments { .. }),
+            "expected BadArguments (not MemoryLimitExceeded), got {err:?}"
+        );
+        assert!(
+            !vm.heap.is_poisoned(),
+            "reserve cap must prevent OOM poisoning on malformed huge list"
+        );
+    }
+}
+
+#[cfg(test)]
+mod reply_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn reply_writer_enforces_count_and_cumulative_bytes() {
+        let count_only = ReplyWriter::new(usize::MAX);
+        assert!(count_only.check_collection_budget(MAX_COUNT, 1).is_ok());
+        assert!(count_only
+            .check_collection_budget(MAX_COUNT + 1, 1)
+            .is_err());
+
+        let mut writer = ReplyWriter::new(65);
+        assert!(writer.extend(&[0; 64]).is_ok());
+        assert!(writer.push(0).is_ok());
+        assert!(matches!(
+            writer.push(0),
+            Err(ReplyDecodeErr::Fault(RuntimeFault::MemoryLimitExceeded {
+                limit_bytes: 65
+            }))
+        ));
+        assert_eq!(writer.out.len(), 65);
+        assert_eq!(writer.out.capacity(), 65);
+    }
+
+    #[test]
+    fn aliased_strings_count_each_serialized_copy_against_the_budget() {
+        let mut vm = Vm::new(ibex_vm::VmConfig::default()).unwrap();
+        let array = alloc_array(&mut vm, 8, ElementsKind::PackedValues).unwrap();
+        let root = vm.push_root(JsValue::from_object(array));
+        let string = JsValue::from_string(vm.alloc_str("item").unwrap());
+        let array = vm.root_at(root).as_ptr().unwrap();
+        for _ in 0..8 {
+            array_push(&mut vm, array, string).unwrap();
+        }
+        let reply = vm.root_at(root);
+        let result = encode_js_reply_to_plan_bytes(
+            &mut vm,
+            reply,
+            None,
+            32,
+            #[cfg(debug_assertions)]
+            None,
+        );
+        assert!(matches!(
+            result,
+            Err(ReplyDecodeErr::Fault(RuntimeFault::MemoryLimitExceeded {
+                limit_bytes: 32
+            }))
+        ));
+    }
+
+    #[test]
+    fn serialization_consumes_fuel_without_a_deadline() {
+        for len in [8usize, 64] {
+            let start = std::time::Instant::now();
+            let mut vm = Vm::new(ibex_vm::VmConfig::default()).unwrap();
+            let array = alloc_array(&mut vm, len, ElementsKind::PackedValues).unwrap();
+            for i in 0..len {
+                array_push(&mut vm, array, JsValue::from_i32(i as i32)).unwrap();
+            }
+            let reply = JsValue::from_object(array);
+            vm.set_fuel_budget(4);
+            let result = encode_js_reply_to_plan_bytes(
+                &mut vm,
+                reply,
+                None,
+                4096,
+                #[cfg(debug_assertions)]
+                None,
+            );
+            assert!(matches!(
+                result,
+                Err(ReplyDecodeErr::Fault(RuntimeFault::TurnTimeout {
+                    timeout_ms: 0
+                }))
+            ));
+            assert_eq!(vm.fuel_remaining(), 0);
+
+            let expected = 4 + len as u64;
+            vm.set_fuel_budget(expected + 1);
+            let spent = vm.fuel_spent();
+            let result = encode_js_reply_to_plan_bytes(
+                &mut vm,
+                reply,
+                None,
+                4096,
+                #[cfg(debug_assertions)]
+                None,
+            )
+            .unwrap();
+            assert_eq!(vm.fuel_spent() - spent, expected);
+            assert_eq!(result.len(), 5 + len * 9);
+            eprintln!(
+                "{len} values: {expected} reply fuel in {:?}",
+                start.elapsed()
+            );
+        }
+    }
+
+    /// Cost law: a reply meters `steps = 2 + values + ceil(elements / 1024)` charges for an
+    /// untyped list. Without a deadline each step reaches the VM (`steps + 1` charges, so
+    /// fuel stops at the exact value); with one, the clock is read `floor(steps / 1024) + 1`
+    /// times. Both modes charge the same fuel.
+    #[test]
+    fn deadline_replies_poll_the_clock_once_per_1024_steps() {
+        for len in [4_096usize, 32_768] {
+            let mut fuel = Vec::new();
+            for deadline in [None, Some(Instant::now() + Duration::from_secs(600))] {
+                let start = Instant::now();
+                let mut vm = Vm::new(ibex_vm::VmConfig::default()).unwrap();
+                vm.set_fuel_budget(1 << 40);
+                vm.set_deadline(deadline);
+                let array = alloc_array(&mut vm, len, ElementsKind::PackedValues).unwrap();
+                for i in 0..len {
+                    array_push(&mut vm, array, JsValue::from_i32(i as i32)).unwrap();
+                }
+                let before = vm.fuel_spent();
+                let mut out = ReplyWriter::new(16 << 20);
+                encode_reply(
+                    &mut vm,
+                    JsValue::from_object(array),
+                    None,
+                    &mut out,
+                    #[cfg(debug_assertions)]
+                    None,
+                )
+                .unwrap();
+                let steps = 2 + len + len.div_ceil(1024);
+                assert_eq!(out.steps, steps);
+                let expected = match deadline {
+                    None => steps + 1,
+                    Some(_) => steps / 1024 + 1,
+                };
+                assert_eq!(
+                    out.vm_charges, expected,
+                    "{len} values, deadline {deadline:?}"
+                );
+                fuel.push(vm.fuel_spent() - before);
+                eprintln!(
+                    "{len} values, deadline {}: {} VM charges in {:?}",
+                    deadline.is_some(),
+                    out.vm_charges,
+                    start.elapsed()
+                );
+            }
+            assert_eq!(fuel[0], fuel[1], "both modes charge the same fuel");
+            assert_eq!(fuel[0], (2 + len + len.div_ceil(1024) + 1) as u64);
+        }
+    }
+
+    /// The VM keeps an element at index 1,000,000 or above in the array's properties and
+    /// extends its length. The reply reader finds that element, reads the dense element below
+    /// it, and reads an index between them as a hole.
+    #[test]
+    fn an_element_above_one_million_is_read_from_the_array_properties() {
+        let source = "const a = []; a[0] = 7; a[1000000] = 42; export { a };";
+        let opts = ibex_compile::CompileOptions {
+            return_module_namespace: true,
+            ..Default::default()
+        };
+        let ibc = ibex_compile::compile_module_with_exports(source, &opts).unwrap();
+        let mut vm = Vm::new(ibex_vm::VmConfig::default()).unwrap();
+        let exports = vm.run_module(ibc).unwrap();
+        let atom = vm.roots.atoms.intern("a");
+        let array = get_prop_result(&mut vm, exports, atom, None).unwrap();
+        let r_arr = vm.push_root(array);
+        assert_eq!(array_len(&vm, array.as_ptr().unwrap()), 1_000_001);
+        let mut out = ReplyWriter::new(usize::MAX);
+        let mut read = |idx| read_array_elem(&mut vm, r_arr, idx, &mut out).unwrap();
+        assert_eq!(read(0).as_f64(), Some(7.0));
+        assert!(read(500_000).is_undefined());
+        assert_eq!(read(1_000_000).as_f64(), Some(42.0));
     }
 }

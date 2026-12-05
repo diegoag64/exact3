@@ -2,7 +2,7 @@
 //! `RealmTemplate` prelude `CapSlot`s (`console` and session-owned `crypto`; LLP 1208 D3).
 
 use exact_data::crypto::{self, AgentStream, Sha};
-use ibex_heap::{ArrayBufferCell, CellHeader, CellKind, TypedArrayCell};
+use ibex_heap::{ArrayBufferCell, CellHeader, CellKind, TypedArrayCell, FLAG_TA_AUTO_LEN};
 use ibex_value::Value as JsValue;
 use ibex_vm::cap_table::{CapCallback, CapSlot};
 use ibex_vm::host::HostRng;
@@ -10,25 +10,31 @@ use ibex_vm::json_stringify::json_stringify;
 use ibex_vm::object::{alloc_object_with_proto, get_prop_by_atom, put_own_prop_unchecked};
 use ibex_vm::promise::{alloc_promise, settle_promise, PROMISE_FULFILLED};
 use ibex_vm::string::heap_string_to_rust;
-use ibex_vm::typed_array::alloc_array_buffer_from_box;
+use ibex_vm::typed_array::{
+    alloc_array_buffer_from_box, is_typed_array_detached, typed_array_effective_byte_len,
+};
 use ibex_vm::{Vm, VmError};
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 const CONSOLE_BYTES_PER_CALL: usize = 64 * 1024;
 const CONSOLE_TRUNCATED: &str = "[console truncated]";
 
-/// Session-owned randomness stream (`AgentStream` when seeded, OS entropy otherwise; P12).
+const ENTROPY_BUFFER_BYTES: usize = 4096;
+
+/// Session-owned randomness stream (P12).
 pub(crate) struct SessionCrypto {
     agent: Option<AgentStream>,
+    os: Option<BufferedEntropy>,
 }
 
 impl SessionCrypto {
     pub(crate) fn new(agent_seed: Option<u64>) -> Self {
         Self {
             agent: agent_seed.map(|seed| AgentStream::new(seed, "typescript")),
+            os: None,
         }
     }
 
@@ -43,35 +49,99 @@ impl SessionCrypto {
             stream.fill(out);
             return Ok(());
         }
-        fill_os_random(out)
-    }
-
-    pub(crate) fn next_u64(&mut self) -> u64 {
-        let mut buf = [0u8; 8];
-        if self.fill(&mut buf).is_err() {
-            return 0;
+        if out.is_empty() {
+            return Ok(());
         }
-        u64::from_le_bytes(buf)
+        if self.os.is_none() {
+            self.os = Some(BufferedEntropy::open().map_err(|e| e.to_string())?);
+        }
+        self.os
+            .as_mut()
+            .unwrap()
+            .fill(out)
+            .map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn next_u64(&mut self) -> Result<u64, String> {
+        let mut buf = [0u8; 8];
+        self.fill(&mut buf)?;
+        Ok(u64::from_le_bytes(buf))
     }
 }
 
-#[cfg(unix)]
-fn fill_os_random(out: &mut [u8]) -> Result<(), String> {
-    use std::io::Read;
-    let mut f = std::fs::File::open("/dev/urandom").map_err(|e| e.to_string())?;
-    f.read_exact(out).map_err(|e| e.to_string())
+struct BufferedEntropy {
+    #[cfg(unix)]
+    source: std::fs::File,
+    bytes: Box<[u8; ENTROPY_BUFFER_BYTES]>,
+    offset: usize,
+    #[cfg(test)]
+    refills: usize,
 }
 
-#[cfg(not(unix))]
-fn fill_os_random(out: &mut [u8]) -> Result<(), String> {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(1, |d| d.as_nanos() as u64);
-    AgentStream::new(now, "os").fill(out);
-    Ok(())
+impl BufferedEntropy {
+    fn open() -> std::io::Result<Self> {
+        Ok(Self {
+            #[cfg(unix)]
+            source: std::fs::File::open("/dev/urandom")?,
+            bytes: Box::new([0; ENTROPY_BUFFER_BYTES]),
+            offset: ENTROPY_BUFFER_BYTES,
+            #[cfg(test)]
+            refills: 0,
+        })
+    }
+
+    fn fill(&mut self, mut out: &mut [u8]) -> std::io::Result<()> {
+        while !out.is_empty() {
+            if self.offset == ENTROPY_BUFFER_BYTES {
+                #[cfg(unix)]
+                std::io::Read::read_exact(&mut self.source, self.bytes.as_mut_slice())?;
+                #[cfg(not(unix))]
+                getrandom::fill(self.bytes.as_mut_slice())
+                    .map_err(|error| std::io::Error::other(error.to_string()))?;
+                self.offset = 0;
+                #[cfg(test)]
+                {
+                    self.refills += 1;
+                }
+            }
+            let count = out.len().min(ENTROPY_BUFFER_BYTES - self.offset);
+            let (head, tail) = out.split_at_mut(count);
+            head.copy_from_slice(&self.bytes[self.offset..self.offset + count]);
+            self.offset += count;
+            out = tail;
+        }
+        Ok(())
+    }
 }
 
-/// Per-turn mutable host state attached to the static prelude `HostCap` slots and `HostEnv.rng`.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Cost law: `count` eight-byte draws refill the 4 KiB buffer `ceil(count / 512)` times.
+    fn assert_refill_law(count: usize) {
+        let start = std::time::Instant::now();
+        let mut rng = SessionCrypto::new(None);
+        let mut buckets = [0; 8];
+        for _ in 0..count {
+            buckets[(rng.next_u64().unwrap() >> 61) as usize] += 1;
+        }
+        let refills = rng.os.unwrap().refills;
+        assert_eq!(refills, (count * 8).div_ceil(ENTROPY_BUFFER_BYTES));
+        assert!(buckets.iter().all(|&n| n > count / 16 && n < count / 4));
+        eprintln!("{count} draws: {refills} refills in {:?}", start.elapsed());
+    }
+
+    #[test]
+    fn platform_entropy_refills_once_per_block_and_distributes_draws() {
+        for count in [1_024usize, 8_192] {
+            assert_refill_law(count);
+        }
+    }
+}
+
+/// Per-turn mutable host state attached to the 7 static prelude `HostCap` slots
+/// and `HostEnv.rng` (`Math.random()`).
 pub(crate) struct CallHostState {
     crypto: Arc<Mutex<SessionCrypto>>,
     entropy_draws: Arc<AtomicU64>,
@@ -93,21 +163,28 @@ impl CallHostState {
         self.entropy_draws.load(Ordering::Relaxed)
     }
 
-    pub(crate) fn turn_rng(&self) -> HostRng {
+    /// Build a `HostRng` wired directly into this turn's `SessionCrypto` and `entropy_draws`
+    /// counter so `Math.random()` draws from session entropy and records every draw.
+    pub(crate) fn host_rng(&self) -> HostRng {
         let crypto = self.crypto.clone();
         let draws = self.entropy_draws.clone();
-        let crypto_fill = self.crypto.clone();
-        let draws_fill = self.entropy_draws.clone();
+        let crypto_bytes = self.crypto.clone();
+        let draws_bytes = self.entropy_draws.clone();
         HostRng::from_callbacks(
             move || {
+                let mut guard = crypto.lock().unwrap_or_else(|e| e.into_inner());
+                let v = guard.next_u64();
                 draws.fetch_add(1, Ordering::Relaxed);
-                crypto.lock().unwrap().next_u64()
+                v
             },
-            move |dest| {
-                if !dest.is_empty() {
-                    draws_fill.fetch_add(1, Ordering::Relaxed);
-                    let _ = crypto_fill.lock().unwrap().fill(dest);
+            move |dest: &mut [u8]| {
+                if dest.is_empty() {
+                    return Ok(());
                 }
+                let mut guard = crypto_bytes.lock().unwrap_or_else(|e| e.into_inner());
+                let result = guard.fill(dest);
+                draws_bytes.fetch_add(1, Ordering::Relaxed);
+                result
             },
         )
     }
@@ -128,23 +205,14 @@ impl CallHostState {
         }
         self.console_lines.push(format!("[{level}] {msg}"));
     }
-}
 
-/// Probe `HostRng` used during `RealmTemplate` init capture: records any top-level
-/// `Math.random()` / host RNG read without consuming session entropy so the module
-/// falls back cleanly to fresh per-call evaluation.
-pub(crate) fn make_init_probe_rng(used: Arc<AtomicBool>) -> HostRng {
-    let used_fill = used.clone();
-    HostRng::from_callbacks(
-        move || {
-            used.store(true, Ordering::Relaxed);
-            0
-        },
-        move |dest| {
-            used_fill.store(true, Ordering::Relaxed);
-            dest.fill(0);
-        },
-    )
+    /// Record that a line passed what is left of the call's console bytes, as
+    /// `record_console` does for a line too long to keep.
+    fn console_overflow(&mut self) {
+        if self.console_left.take().is_some() {
+            self.console_lines.push(CONSOLE_TRUNCATED.into());
+        }
+    }
 }
 
 /// Seven fixed static prelude `HostCap` slots captured in every `RealmTemplate` and rebound
@@ -183,20 +251,41 @@ fn format_console_arg(vm: &mut Vm, val: JsValue) -> String {
 
 fn make_console_cb(state: Rc<RefCell<CallHostState>>, level: &'static str) -> CapCallback {
     Box::new(move |vm: &mut Vm, _slot: CapSlot, args: &[JsValue]| {
+        // A line longer than what is left of the call's console bytes is not kept, so
+        // formatting stops at the argument that passes it, and a string with more UTF-16
+        // units than bytes are left is not copied at all.
+        let Some(left) = state.borrow().console_left else {
+            return Ok(JsValue::UNDEFINED);
+        };
         let saved = vm.roots.handles.len();
         for &a in args {
             vm.push_root(a);
         }
         let mut msg = String::new();
+        let mut overflow = false;
         for i in 0..args.len() {
             if i > 0 {
                 msg.push(' ');
             }
             let v = vm.root_at(saved + i);
-            msg.push_str(&format_console_arg(vm, v));
+            let units = v.as_ptr().filter(|_| v.is_string()).map_or(0, |p| unsafe {
+                ibex_vm::string::string_parts(vm.heap.cage_base(), p).2 as usize
+            });
+            overflow = msg.len().saturating_add(units) > left;
+            if !overflow {
+                msg.push_str(&format_console_arg(vm, v));
+                overflow = msg.len() > left;
+            }
+            if overflow {
+                break;
+            }
         }
         vm.pop_roots(saved);
-        state.borrow_mut().record_console(level, &msg);
+        if overflow {
+            state.borrow_mut().console_overflow();
+        } else {
+            state.borrow_mut().record_console(level, &msg);
+        }
         Ok(JsValue::UNDEFINED)
     })
 }
@@ -212,8 +301,16 @@ fn make_get_random_values_cb(state: Rc<RefCell<CallHostState>>) -> CapCallback {
         if hdr.kind() != Some(CellKind::TypedArray) {
             return Err(vm.make_type_error("crypto.getRandomValues requires a TypedArray"));
         }
-        let (byte_offset, byte_len, ab_ptr) = unsafe {
-            let ta = &*(raw as *const TypedArrayCell);
+        // A length-tracking view spans its buffer's current length from its offset.
+        let ta = unsafe { &*(raw as *const TypedArrayCell) };
+        let auto_len = (ta.header.flags() & FLAG_TA_AUTO_LEN) != 0;
+        let (byte_offset, byte_len, ab_ptr) = if auto_len {
+            if is_typed_array_detached(vm, ta) {
+                return Err(vm.make_type_error("crypto.getRandomValues buffer is detached"));
+            }
+            let len = typed_array_effective_byte_len(vm, ta);
+            (ta.byte_offset as usize, len, ta.buffer)
+        } else {
             (ta.byte_offset as usize, ta.byte_len as usize, ta.buffer)
         };
         if ab_ptr.is_null() {
@@ -232,7 +329,12 @@ fn make_get_random_values_cb(state: Rc<RefCell<CallHostState>>) -> CapCallback {
             unsafe { std::slice::from_raw_parts_mut(data_ptr.add(byte_offset), byte_len) }
         };
         let st = state.borrow();
-        if let Err(err) = st.crypto.lock().unwrap().fill(slice) {
+        if let Err(err) = st
+            .crypto
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .fill(slice)
+        {
             return Err(vm.make_range_error(&err));
         }
         if byte_len > 0 {
@@ -247,7 +349,12 @@ fn make_random_uuid_cb(state: Rc<RefCell<CallHostState>>) -> CapCallback {
         let mut bytes = [0u8; 16];
         {
             let st = state.borrow();
-            if let Err(err) = st.crypto.lock().unwrap().fill(&mut bytes) {
+            if let Err(err) = st
+                .crypto
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .fill(&mut bytes)
+            {
                 return Err(vm.make_range_error(&err));
             }
             st.entropy_draws.fetch_add(1, Ordering::Relaxed);
@@ -327,13 +434,30 @@ pub(crate) fn build_prelude_callbacks(
     ]
 }
 
-/// Install `globalThis.console` and `globalThis.crypto` on `vm` backed by either:
-/// - `state == None`: placeholder prelude `HostCap` slots (for `RealmTemplate` capture — any
-///   invocation during top-level module init trips `prelude_cap_invoked` and disqualifies caching), or
-/// - `state == Some(s)`: live per-turn `HostCap` callbacks (for fresh `.ibc` evaluation fallback).
+/// Mode for installing the 7 static prelude `HostCap` globals (`console.*`, `crypto.*`).
+pub(crate) enum PreludeMode {
+    /// Placeholder callbacks for `RealmTemplate` init probing: every invocation increments the
+    /// counter and throws `TypeError`, forcing fallback to fresh per-call evaluation regardless
+    /// of whether guest code catches and rethrows a different error.
+    Probe(Arc<AtomicU64>),
+    /// Live per-turn callbacks bound to `CallHostState` for fresh `.ibc` evaluation.
+    Live(Rc<RefCell<CallHostState>>),
+}
+
+/// A placeholder capability for `RealmTemplate` init probing: each call counts and throws
+/// `TypeError`, so the module falls back to fresh per-call evaluation even when guest code
+/// catches the error.
+pub(crate) fn probe_cap(calls: Arc<AtomicU64>) -> CapCallback {
+    Box::new(move |vm, _slot, _args| {
+        calls.fetch_add(1, Ordering::Relaxed);
+        Err(vm.make_type_error("HostCap cannot be invoked during RealmTemplate initialization"))
+    })
+}
+
+/// Install `globalThis.console` and `globalThis.crypto` on `vm`.
 pub(crate) fn install_prelude_globals(
     vm: &mut Vm,
-    state: Option<Rc<RefCell<CallHostState>>>,
+    mode: PreludeMode,
 ) -> Result<Vec<CapSlot>, VmError> {
     let names = [
         "log",
@@ -347,26 +471,29 @@ pub(crate) fn install_prelude_globals(
     let saved = vm.roots.handles.len();
     let mut slots = Vec::with_capacity(PRELUDE_CAP_COUNT);
 
-    if let Some(st) = state {
-        let cbs: [CapCallback; PRELUDE_CAP_COUNT] = [
-            make_console_cb(st.clone(), "log"),
-            make_console_cb(st.clone(), "info"),
-            make_console_cb(st.clone(), "warn"),
-            make_console_cb(st.clone(), "error"),
-            make_get_random_values_cb(st.clone()),
-            make_random_uuid_cb(st),
-            make_subtle_digest_cb(),
-        ];
-        for (name, cb) in names.iter().zip(cbs) {
-            let (val, slot) = vm.mint_host_cap(name, cb)?;
-            vm.push_root(val);
-            slots.push(slot);
+    match mode {
+        PreludeMode::Live(st) => {
+            let cbs: [CapCallback; PRELUDE_CAP_COUNT] = [
+                make_console_cb(st.clone(), "log"),
+                make_console_cb(st.clone(), "info"),
+                make_console_cb(st.clone(), "warn"),
+                make_console_cb(st.clone(), "error"),
+                make_get_random_values_cb(st.clone()),
+                make_random_uuid_cb(st),
+                make_subtle_digest_cb(),
+            ];
+            for (name, cb) in names.iter().zip(cbs) {
+                let (val, slot) = vm.mint_host_cap(name, cb)?;
+                vm.push_root(val);
+                slots.push(slot);
+            }
         }
-    } else {
-        for name in names {
-            let (val, slot) = vm.mint_prelude_cap(name)?;
-            vm.push_root(val);
-            slots.push(slot);
+        PreludeMode::Probe(counter) => {
+            for name in names {
+                let (val, slot) = vm.mint_host_cap(name, probe_cap(counter.clone()))?;
+                vm.push_root(val);
+                slots.push(slot);
+            }
         }
     }
 
@@ -409,6 +536,12 @@ pub(crate) fn install_prelude_globals(
     let crypto_val = vm.root_at(r_crypto);
     vm.set_global("console", console_val)?;
     vm.set_global("crypto", crypto_val)?;
+    // Install capability-free DOMException/Event/EventTarget/AbortSignal/AbortController once.
+    crate::web_events::install_web_events(vm)?;
+    // Remove ibex-vm's diagnostic `print` global and mute `print_sink` so guest JS
+    // cannot bypass the 64 KiB capped `console` sink or write directly to host stdout.
+    vm.delete_global("print");
+    vm.print_sink = Some(Box::new(|_| {}));
     vm.pop_roots(saved);
     Ok(slots)
 }

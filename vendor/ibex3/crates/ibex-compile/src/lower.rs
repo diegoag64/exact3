@@ -80,7 +80,6 @@ pub(crate) struct Lower<'m, 's, 'a> {
     pub pending_labels: Vec<String>,
     pub resumable: Option<ResumableCtx>,
     pub active_enum: Option<(u8, HashSet<String>)>,
-    pub needs_argc: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -171,7 +170,6 @@ impl<'m, 's, 'a> Lower<'m, 's, 'a> {
             pending_labels: Vec::new(),
             resumable: None,
             active_enum: None,
-            needs_argc: false,
         };
         result.ir.effectful_properties = analysis.effectful_properties;
         if unit.fixed_signature().is_some() {
@@ -254,7 +252,7 @@ impl<'m, 's, 'a> Lower<'m, 's, 'a> {
                     num_params: self.num_params,
                     num_ics: self.num_ics,
                     num_upvalues: fixed_upvals,
-                    flags: 0,
+                    flags: self.analysis.func_meta_flags(self.id),
                     code,
                     handlers,
                 },
@@ -398,7 +396,7 @@ impl<'m, 's, 'a> Lower<'m, 's, 'a> {
                         self.emit_module_export_defs()?;
                         self.emit_module_dep_prologue()?;
                     } else {
-                        self.emit_script_var_hoists()?;
+                        self.emit_root_var_hoisting()?;
                     }
                     self.statements(&program.body)?;
                     if self.analysis.is_cjs {
@@ -430,11 +428,6 @@ impl<'m, 's, 'a> Lower<'m, 's, 'a> {
             &mut self.max_regs,
             line_index,
         )?;
-        let fn_flags = crate::class_scope::compute_fn_flags(
-            unit,
-            self.analysis.ctor_class.contains_key(&self.id),
-            self.needs_argc,
-        );
         Ok((
             FuncBuild {
                 name_str: self.module.intern_string(self.analysis.unit_name(self.id)),
@@ -442,7 +435,7 @@ impl<'m, 's, 'a> Lower<'m, 's, 'a> {
                 num_params: self.num_params,
                 num_ics: self.num_ics,
                 num_upvalues: capture_slots(self.analysis, self.id).len() as u16,
-                flags: fn_flags,
+                flags: self.analysis.func_meta_flags(self.id),
                 code,
                 handlers,
             },
@@ -869,6 +862,7 @@ impl<'m, 's, 'a> Lower<'m, 's, 'a> {
                 .scoping
                 .symbol_flags(symbol)
                 .is_const_variable()
+                || self.analysis.fn_expr_names.contains(&symbol)
             {
                 self.throw_error("TypeError", "Assignment to constant variable.")?;
                 return Ok(());
@@ -902,6 +896,9 @@ impl<'m, 's, 'a> Lower<'m, 's, 'a> {
         {
             self.store_synth(SynthId::FnArguments(target_fn), value)?;
             return Ok(());
+        }
+        if symbol.is_none() {
+            return self.put_global_strict(value, name);
         }
         self.put_global(value, name)?;
         Ok(())
@@ -1271,208 +1268,36 @@ impl<'m, 's, 'a> Lower<'m, 's, 'a> {
         Ok(())
     }
 
-    pub(crate) fn init_import_meta(&mut self) -> Result<()> {
-        let meta_reg = self.synth_locals[&SynthId::ImportMeta];
-        let mark = self.mark();
-        let obj_ctor = self.alloc()?;
-        self.get_global(obj_ctor, "Object")?;
-        let create_fn = self.alloc()?;
-        self.get_id(create_fn, obj_ctor, "create")?;
-        let null_reg = self.alloc()?;
-        self.emit(Opcode::LoadNull, &[null_reg]);
-        self.call_registers(meta_reg, create_fn, Some(obj_ctor), &[null_reg])?;
-        let url_reg = self.alloc()?;
-        let url = self.analysis.module_url.clone();
-        self.string(url_reg, &url);
-        self.put_id(meta_reg, "url", url_reg)?;
-        self.release(mark);
-        Ok(())
-    }
-
-    pub(crate) fn emit_module_dep_prologue(&mut self) -> Result<()> {
-        if self.analysis.module_static_deps.is_empty() {
-            return Ok(());
-        }
-        let deps = self.analysis.module_static_deps.clone();
-        let num_modules = self.analysis.num_modules;
-        let mark = self.mark();
-        let mods = self.synth_reg(SynthId::ModulesArray)?;
-        let run_idx = self.alloc()?;
-        self.number(run_idx, num_modules as f64)?;
-        let run_dep = self.alloc()?;
-        self.emit(Opcode::GetByVal, &[run_dep, mods, run_idx]);
-
-        let mut async_slots = Vec::new();
-        let step_mark = self.mark();
-        for (dep_id, dep_is_async) in deps {
-            let id_reg = self.alloc()?;
-            self.number(id_reg, dep_id as f64)?;
-            let res = self.alloc()?;
-            self.emit(Opcode::Call1, &[res, run_dep, id_reg]);
-            if dep_is_async {
-                let slot = self.spill(res)?;
-                async_slots.push(slot);
-            }
-            self.release(step_mark);
-        }
-        self.release(mark);
-
-        for slot in async_slots {
-            let m = self.mark();
-            let p_reg = self.alloc()?;
-            self.load_spill(p_reg, slot)?;
-            let ign = self.alloc()?;
-            self.emit_suspend_reg(p_reg, ign, 0)?;
-            self.release(m);
-        }
-        Ok(())
-    }
-
-    pub(crate) fn emit_import_expr(&mut self, ie: &ImportExpression<'a>, dst: u8) -> Result<()> {
-        if let Some(&target_mod_id) = self.analysis.module_dynamic_imports.get(&ie.span.start) {
+    /// Like `call_registers`, but populates `ArgsState` when the module uses `arguments`
+    /// so user-defined iterator hooks (`next`/`throw`/`return`) observe exact `arguments.length`.
+    pub fn call_registers_tracked(
+        &mut self,
+        dst: u8,
+        callee: u8,
+        receiver: Option<u8>,
+        args: &[u8],
+    ) -> Result<()> {
+        if self.analysis.uses_arguments
+            && (self.synth_locals.contains_key(&SynthId::ArgsState)
+                || self.synth_upvalues.contains_key(&SynthId::ArgsState))
+        {
             let mark = self.mark();
-            let mods = self.synth_reg(SynthId::ModulesArray)?;
-            let fn_idx = self.alloc()?;
-            self.number(fn_idx, (self.analysis.num_modules + 1) as f64)?;
-            let loader = self.alloc()?;
-            self.emit(Opcode::GetByVal, &[loader, mods, fn_idx]);
-            let id_reg = self.alloc()?;
-            self.number(id_reg, target_mod_id as f64)?;
-            self.emit(Opcode::Call1, &[dst, loader, id_reg]);
+            let base = self.alloc_n(args.len() + 2)?;
+            self.mov(base, callee);
+            if let Some(this) = receiver {
+                self.mov(base + 1, this);
+            } else {
+                self.emit(Opcode::LoadUndef, &[base + 1]);
+            }
+            for (index, value) in args.iter().enumerate() {
+                self.mov(base + 2 + index as u8, *value);
+            }
+            self.emit_tracked_call_window(dst, base, args.len(), false)?;
             self.release(mark);
             return Ok(());
         }
-        // Non-literal or unbundled dynamic import(expr): evaluate specifier inside try/catch,
-        // then reject with TypeError per capability-safe mode.
-        let mark = self.mark();
-        let try_start = self.ir.label();
-        let try_end = self.ir.label();
-        let catch_lbl = self.ir.label();
-        let err_reg = self.alloc()?;
-
-        self.ir.bind(try_start);
-        let spec_reg = self.alloc()?;
-        self.expr_into(&ie.source, spec_reg)?;
-        self.throw_error(
-            "TypeError",
-            "dynamic runtime module loading is disabled in capability-safe mode",
-        )?;
-        self.ir.bind(try_end);
-
-        self.ir.bind(catch_lbl);
-        let p_ctor = self.alloc()?;
-        self.get_global(p_ctor, "Promise")?;
-        let rej_fn = self.alloc()?;
-        self.get_id(rej_fn, p_ctor, "reject")?;
-        self.call_registers(dst, rej_fn, Some(p_ctor), &[err_reg])?;
-        self.ir.handler(try_start, try_end, catch_lbl, err_reg);
-        self.release(mark);
-        Ok(())
-    }
-
-    pub(crate) fn emit_module_export_defs(&mut self) -> Result<()> {
-        if self.analysis.module_exports.is_empty() {
-            return Ok(());
-        }
-        let mark = self.mark();
-        let mods = self.synth_reg(SynthId::ModulesArray)?;
-        let idx = self.alloc()?;
-        self.number(idx, self.analysis.module_id as f64)?;
-        let ns = self.alloc()?;
-        self.emit(Opcode::GetByVal, &[ns, mods, idx]);
-        let obj = self.alloc()?;
-        self.get_global(obj, "Object")?;
-        let def = self.alloc()?;
-        self.get_id(def, obj, "defineProperty")?;
-
-        let exports = self.analysis.module_exports.clone();
-        let item_mark = self.mark();
-        for (exp, getter_fn) in exports {
-            let exported_name = match &exp {
-                ModuleExport::Local { exported_name, .. } => exported_name.as_str(),
-                ModuleExport::DefaultExpr => "default",
-                ModuleExport::Indirect { exported_name, .. } => exported_name.as_str(),
-                ModuleExport::Namespace { exported_name, .. } => exported_name.as_str(),
-                ModuleExport::CjsDefault { exported_name, .. } => exported_name.as_str(),
-                ModuleExport::CjsNamed { exported_name, .. } => exported_name.as_str(),
-            };
-            let key = self.alloc()?;
-            self.string(key, exported_name);
-            let getter = self.alloc()?;
-            self.closure(getter, getter_fn)?;
-            let desc = self.alloc()?;
-            self.emit(Opcode::NewObject, &[desc, 2]);
-            let t = self.alloc()?;
-            self.emit(Opcode::LoadTrue, &[t]);
-            self.put_id(desc, "enumerable", t)?;
-            self.put_id(desc, "get", getter)?;
-            let ign = self.alloc()?;
-            self.call_registers(ign, def, Some(obj), &[ns, key, desc])?;
-            self.release(item_mark);
-        }
-        self.release(mark);
-        Ok(())
-    }
-
-    fn compile_module_export_getter(&mut self, idx: u16) -> Result<()> {
-        let exp = self.analysis.module_exports[idx as usize].0.clone();
-        let dst = self.alloc()?;
-        match exp {
-            ModuleExport::Local { symbol, .. } => {
-                let name = self.analysis.scoping.symbol_name(symbol).to_string();
-                self.load_binding(dst, Some(symbol), &name)?;
-            }
-            ModuleExport::DefaultExpr => {
-                self.load_synth(dst, SynthId::ModuleDefault)?;
-            }
-            ModuleExport::Indirect {
-                dep_mod,
-                remote_name,
-                ..
-            } => {
-                let mods = self.synth_reg(SynthId::ModulesArray)?;
-                let i = self.alloc()?;
-                self.number(i, dep_mod as f64)?;
-                let ns = self.alloc()?;
-                self.emit(Opcode::GetByVal, &[ns, mods, i]);
-                self.get_id(dst, ns, &remote_name)?;
-            }
-            ModuleExport::Namespace { dep_mod, .. } => {
-                let mods = self.synth_reg(SynthId::ModulesArray)?;
-                let i = self.alloc()?;
-                self.number(i, dep_mod as f64)?;
-                self.emit(Opcode::GetByVal, &[dst, mods, i]);
-            }
-            ModuleExport::CjsDefault { dep_mod, .. } => {
-                let mods = self.synth_reg(SynthId::ModulesArray)?;
-                let ci = self.alloc()?;
-                self.number(ci, (self.analysis.num_modules + 2) as f64)?;
-                let cjs_arr = self.alloc()?;
-                self.emit(Opcode::GetByVal, &[cjs_arr, mods, ci]);
-                let i = self.alloc()?;
-                self.number(i, dep_mod as f64)?;
-                let mod_obj = self.alloc()?;
-                self.emit(Opcode::GetByVal, &[mod_obj, cjs_arr, i]);
-                self.get_id(dst, mod_obj, "exports")?;
-            }
-            ModuleExport::CjsNamed {
-                dep_mod, prop_name, ..
-            } => {
-                let mods = self.synth_reg(SynthId::ModulesArray)?;
-                let ci = self.alloc()?;
-                self.number(ci, (self.analysis.num_modules + 2) as f64)?;
-                let cjs_arr = self.alloc()?;
-                self.emit(Opcode::GetByVal, &[cjs_arr, mods, ci]);
-                let i = self.alloc()?;
-                self.number(i, dep_mod as f64)?;
-                let mod_obj = self.alloc()?;
-                self.emit(Opcode::GetByVal, &[mod_obj, cjs_arr, i]);
-                let exp = self.alloc()?;
-                self.get_id(exp, mod_obj, "exports")?;
-                self.get_id(dst, exp, &prop_name)?;
-            }
-        }
-        self.emit(Opcode::Ret, &[dst]);
-        Ok(())
+        self.call_registers(dst, callee, receiver, args)
     }
 }
+
+include!("lower_modules.rs");

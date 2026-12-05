@@ -1,5 +1,3 @@
-use super::*;
-
 /// `String.prototype.replace(regexp, replacer)` (also used by `replaceAll`).
 pub fn string_replace_regexp(
     vm: &mut Vm,
@@ -27,7 +25,8 @@ pub fn string_replace_regexp(
     let sticky = (compiled.flags & FLAG_Y) != 0;
     let flat = if !global && sticky {
         let start_sv = unsafe { (*(vm.heap.ptr_to_raw(re_ptr) as *const RegExpCell)).last_index };
-        let start_pos = to_length(vm, vm.unpack_small_value(start_sv));
+        let start_pos =
+            to_length(vm, vm.unpack_small_value(start_sv)).inspect_err(|_| vm.pop_roots(saved))?;
         let s_live = vm.root_at(saved).as_ptr().unwrap();
         let m_opt = match exec_compiled_on_str(vm, &compiled, s_live, start_pos) {
             Ok(v) => v,
@@ -38,8 +37,8 @@ pub fn string_replace_regexp(
         };
         let re_live = vm.root_at(saved + 1).as_ptr().unwrap();
         let new_li = m_opt.as_ref().map_or(0, |m| m.end);
-        set_regexp_last_index(vm, re_live, Value::from_f64(new_li as f64))
-            .map_err(|_| vm.make_range_error("Out of memory"))?;
+        set_regexp_last_index_checked(vm, re_live, Value::from_f64(new_li as f64))
+            .inspect_err(|_| vm.pop_roots(saved))?;
         let mut caps = Vec::new();
         if let Some(m) = m_opt {
             for cap in m.captures {
@@ -71,8 +70,8 @@ pub fn string_replace_regexp(
     };
     if global {
         let re_live = vm.root_at(saved + 1).as_ptr().unwrap();
-        set_regexp_last_index(vm, re_live, Value::from_f64(0.0))
-            .map_err(|_| vm.make_range_error("Out of memory"))?;
+        set_regexp_last_index_checked(vm, re_live, Value::from_f64(0.0))
+            .inspect_err(|_| vm.pop_roots(saved))?;
     }
     if flat.is_empty() {
         let orig = vm.root_at(saved);
@@ -111,7 +110,9 @@ pub fn string_replace_regexp(
                 for mi in 0..n_matches {
                     let (ms, me) = flat.match_span(mi);
                     out.extend_from_slice(&raw[last_end * 2..ms * 2]);
-                    expand_replacement_utf16_flat(rbytes, raw, &compiled, &flat, mi, &mut out);
+                    crate::regexp_proto::expand_replacement_utf16_flat(
+                        rbytes, raw, &compiled, &flat, mi, &mut out,
+                    );
                     last_end = me;
                 }
                 out.extend_from_slice(&raw[last_end * 2..]);
@@ -156,12 +157,38 @@ pub fn string_replace_regexp(
                 };
                 vm.push_root(v);
             }
-            let mut call_args = Vec::with_capacity(m.captures.len() + 2);
+            let has_groups = !compiled.named_groups.is_empty();
+            if has_groups {
+                let grp = alloc_object_with_proto(
+                    vm,
+                    HeapPtr32::NULL,
+                    compiled.named_groups.len().min(32) as u16,
+                )
+                .map_err(|_| {
+                    vm.pop_roots(saved);
+                    vm.make_range_error("Out of memory")
+                })?;
+                let r_grp = vm.push_root(Value::from_object(grp));
+                for (gname, gidx) in &compiled.named_groups {
+                    let s_live = vm.root_at(saved).as_ptr().unwrap();
+                    let gv = match m.captures.get(*gidx).copied().flatten() {
+                        Some((s, e)) => slice_heap_string(vm, s_live, s, e)?,
+                        None => Value::UNDEFINED,
+                    };
+                    let atom = vm.roots.atoms.intern(gname);
+                    let gp = vm.root_at(r_grp).as_ptr().unwrap();
+                    let _ = put_own_prop_unchecked(vm, gp, atom, gv);
+                }
+            }
+            let mut call_args = Vec::with_capacity(m.captures.len() + 3);
             for ci in 0..m.captures.len() {
                 call_args.push(vm.root_at(arg_base + ci));
             }
             call_args.push(Value::from_f64(m.start as f64));
             call_args.push(vm.root_at(saved));
+            if has_groups {
+                call_args.push(vm.root_at(arg_base + m.captures.len()));
+            }
             let cb = vm.root_at(saved + 2);
             let res = vm.call_value(cb, Value::UNDEFINED, &call_args);
             vm.pop_roots(arg_base);
@@ -172,7 +199,14 @@ pub fn string_replace_regexp(
                     return finish_regexp_builtin(vm, Err(e));
                 }
             };
-            out.push_str(&vm.format_value(res));
+            let rep_s = match crate::coerce::to_string_val(vm, res) {
+                Ok(s) => s,
+                Err(e) => {
+                    vm.pop_roots(saved);
+                    return finish_regexp_builtin(vm, Err(e));
+                }
+            };
+            out.push_str(&rep_s);
         } else {
             out.push_str(&expand_replacement(
                 &repl_str, &full_str, &compiled, &m, &u2b,
@@ -188,7 +222,7 @@ pub fn string_replace_regexp(
     Ok(Value::from_string(p))
 }
 
-pub(super) fn expand_replacement_latin1_flat(
+fn expand_replacement_latin1_flat(
     template: &[u8],
     full: &[u8],
     compiled: &CompiledRegExp,
@@ -276,108 +310,6 @@ pub(super) fn expand_replacement_latin1_flat(
     }
 }
 
-#[inline]
-pub(super) fn push_ascii_as_utf16_le(out: &mut Vec<u8>, bytes: &[u8]) {
-    let base = out.len();
-    out.reserve(bytes.len() * 2);
-    unsafe {
-        let dst = out.as_mut_ptr().add(base);
-        for (k, &b) in bytes.iter().enumerate() {
-            *dst.add(k * 2) = b;
-            *dst.add(k * 2 + 1) = 0;
-        }
-        out.set_len(base + bytes.len() * 2);
-    }
-}
-
-pub(super) fn expand_replacement_utf16_flat(
-    template: &[u8],
-    full_le: &[u8],
-    compiled: &CompiledRegExp,
-    flat: &FlatMatches,
-    mi: usize,
-    out: &mut Vec<u8>,
-) {
-    let (ms, me) = flat.match_span(mi);
-    let ncaps = flat.num_captures;
-    let mut i = 0;
-    while i < template.len() {
-        if template[i] != b'$' || i + 1 >= template.len() {
-            let start = i;
-            i += 1;
-            while i < template.len() && template[i] != b'$' {
-                i += 1;
-            }
-            push_ascii_as_utf16_le(out, &template[start..i]);
-            continue;
-        }
-        match template[i + 1] {
-            b'$' => {
-                out.extend_from_slice(&[b'$', 0]);
-                i += 2;
-            }
-            b'&' => {
-                out.extend_from_slice(&full_le[ms * 2..me * 2]);
-                i += 2;
-            }
-            b'`' => {
-                out.extend_from_slice(&full_le[..ms * 2]);
-                i += 2;
-            }
-            b'\'' => {
-                out.extend_from_slice(&full_le[me * 2..]);
-                i += 2;
-            }
-            b'<' => {
-                if !compiled.named_groups.is_empty()
-                    && let Some(rel) = template[i + 2..].iter().position(|&b| b == b'>')
-                {
-                    if let Ok(gname) = core::str::from_utf8(&template[i + 2..i + 2 + rel])
-                        && let Some(&(_, gidx)) =
-                            compiled.named_groups.iter().find(|(n, _)| n == gname)
-                        && let Some((s, e)) = flat.capture(mi, gidx)
-                    {
-                        out.extend_from_slice(&full_le[s * 2..e * 2]);
-                    }
-                    i += 2 + rel + 1;
-                } else {
-                    out.extend_from_slice(&[b'$', 0]);
-                    i += 1;
-                }
-            }
-            b'0'..=b'9' => {
-                let d1 = (template[i + 1] - b'0') as usize;
-                let (idx, adv) = if i + 2 < template.len() && template[i + 2].is_ascii_digit() {
-                    let d2 = d1 * 10 + (template[i + 2] - b'0') as usize;
-                    if d2 >= 1 && d2 < ncaps {
-                        (d2, 3)
-                    } else if d1 >= 1 && d1 < ncaps {
-                        (d1, 2)
-                    } else {
-                        (0, 2)
-                    }
-                } else if d1 >= 1 && d1 < ncaps {
-                    (d1, 2)
-                } else {
-                    (0, 2)
-                };
-                if idx > 0 {
-                    if let Some((s, e)) = flat.capture(mi, idx) {
-                        out.extend_from_slice(&full_le[s * 2..e * 2]);
-                    }
-                } else {
-                    push_ascii_as_utf16_le(out, &template[i..i + adv]);
-                }
-                i += adv;
-            }
-            _ => {
-                out.extend_from_slice(&[b'$', 0]);
-                i += 1;
-            }
-        }
-    }
-}
-
 /// `String.prototype.split(regexp, limit)`
 pub fn string_split_regexp(
     vm: &mut Vm,
@@ -396,7 +328,14 @@ pub fn string_split_regexp(
     let limit = if limit_live.is_undefined() {
         u32::MAX as usize
     } else {
-        (value_to_number(vm, limit_live) as i64).max(0) as usize
+        let n = match crate::coerce::to_number(vm, limit_live) {
+            Ok(v) => v,
+            Err(e) => {
+                vm.pop_roots(saved);
+                return Err(e);
+            }
+        };
+        (crate::object::to_int32(n) as u32) as usize
     };
     let arr = alloc_array(vm, 4, ElementsKind::PackedValues)
         .map_err(|_| vm.make_range_error("Out of memory"))?;
@@ -409,7 +348,7 @@ pub fn string_split_regexp(
 
     let re_ptr = vm.root_at(saved + 1).as_ptr().unwrap();
     let compiled = get_compiled(vm, re_ptr);
-    let unicode = (compiled.flags & FLAG_U) != 0;
+    let unicode = (compiled.flags & (FLAG_U | FLAG_V)) != 0;
     let str_len = unsafe {
         string_parts(vm.heap.cage_base(), vm.root_at(saved).as_ptr().unwrap()).2 as usize
     };

@@ -1,8 +1,6 @@
 //! Strict CommonJS (CJS) lowering (`ModuleFormat::Cjs`) and compile-time JSON, Text, and
 //! Bytes asset lowering (`ModuleFormat::Json`, `ModuleFormat::Text`, `ModuleFormat::Bytes`).
 //!
-//! @ref LLP 0006.004#2-static-commonjs-cjs-interop--dual-package-hygiene — strict CJS lowering & use-site ESM interop
-//! @ref LLP 0006.004#3-json-text--binary-asset-imports — compile-time JSON, text & bytes assets
 
 use ibex_bc::{FuncBuild, LiteralConst, ModuleBuilder, Opcode};
 use oxc_ast::{AstKind, ast::*};

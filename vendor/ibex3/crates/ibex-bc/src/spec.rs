@@ -6,7 +6,6 @@
 //! `ibex-vm/build.rs` (`OUT_DIR/ibex_isa_gen.h`), and boundary differential tests
 //! against the independent Lean 4 verifier.
 //!
-//! @ref LLP 0005.002#step-1--const-rust-isa-descriptor-table--unified-decodeencode-in-cratesibex-bc — single-source ISA table
 
 use crate::opcode::Opcode;
 

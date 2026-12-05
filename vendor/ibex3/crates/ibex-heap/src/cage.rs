@@ -4,7 +4,6 @@
 //! commits physical pages lazily on first write, avoiding iOS's 4 GiB VA entitlement limits
 //! while preserving 1-instruction `cage_base + offset32` decompression.
 //!
-//! @ref LLP 0001#32-ios-safe-heap-cage-and-stop-the-world-generational-gc — iOS-safe sized cage
 
 use std::ptr::NonNull;
 

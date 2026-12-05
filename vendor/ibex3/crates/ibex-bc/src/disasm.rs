@@ -1,6 +1,5 @@
 //! Human- and agent-readable `.ibc` disassembler driven by [`crate::spec::OPCODE_SPECS`].
 //!
-//! @ref LLP 0005.002#step-1--const-rust-isa-descriptor-table--unified-decodeencode-in-cratesibex-bc — spec-driven disassembler
 
 use crate::decode::{DecodeError, decode_inst};
 use crate::format::{ModuleView, rd_u16, rd_u32};

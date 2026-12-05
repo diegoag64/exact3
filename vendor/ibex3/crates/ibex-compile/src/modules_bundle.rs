@@ -11,7 +11,6 @@
 //! - `2`: Fulfilled
 //! - `3`: Rejected (cached exception in `errors[id]`, rethrown/rejected on all subsequent imports)
 //!
-//! @ref LLP 0005.005#1-static-bundle-lazy-import-acyclic-top-level-await-and-importmeta — static-bundle lazy import & acyclic TLA bootstrap
 
 use std::path::Path;
 
@@ -20,7 +19,7 @@ use ibex_bc::{FuncBuild, ModuleBuilder, Opcode};
 use crate::{CompileError, Result, debug_info::LineIndex, ir::Ir, pool::Pools};
 
 /// Convert a filesystem path (canonicalized when available) into a canonical `file://` URL
-/// matching Node.js's `import.meta.url` format with RFC 3986 UTF-8 percent-encoding.
+/// for `import.meta.url` using RFC 3986 UTF-8 percent-encoding.
 pub(crate) fn path_to_file_url(path: &Path) -> String {
     let raw = path.to_string_lossy();
     if raw.starts_with("file://") {
@@ -271,7 +270,7 @@ pub(crate) fn build_bundle_entry(
         ir.emit(Opcode::ArrayPush, &[mods_arr, cjs_arr]);
     }
 
-    // Evaluate entry module and return either its exports namespace (LLP 0006.001) or undefined/Promise.
+    // Evaluate entry module and return either its exports namespace or undefined/Promise.
     emit_int(&mut ir, module, pools, tmp, entry_idx)?;
     if return_module_namespace {
         if is_async[entry_idx] {

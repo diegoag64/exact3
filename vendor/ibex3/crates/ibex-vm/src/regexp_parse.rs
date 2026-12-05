@@ -1,6 +1,8 @@
 //! Recursive-descent ES2024 RegExp parser and AST.
 
-use crate::regexp::{CharClass, FLAG_I, FLAG_U, MAX_CAPTURES};
+use crate::regexp::{
+    CharClass, ClassSetExpr, FLAG_I, FLAG_M, FLAG_S, FLAG_U, FLAG_V, MAX_CAPTURES,
+};
 use crate::regexp_unicode::UnicodeProperty;
 
 #[derive(Clone, Debug)]
@@ -34,12 +36,17 @@ pub(crate) enum Ast {
         positive: bool,
         behind: bool,
     },
+    ModGroup {
+        flags: u32,
+        inner: Box<Ast>,
+    },
 }
 
 pub(crate) struct Parser {
     pub(crate) units: Vec<u16>,
     pub(crate) pos: usize,
     flags: u32,
+    pub(crate) has_modifiers: bool,
     pub(crate) num_captures: usize, // starts at 1 (group 0 is whole match)
     pub(crate) named_groups: Vec<(String, usize)>,
 }
@@ -50,6 +57,7 @@ impl Parser {
             units: source.encode_utf16().collect(),
             pos: 0,
             flags,
+            has_modifiers: false,
             num_captures: 1,
             named_groups: Vec::new(),
         }
@@ -70,7 +78,11 @@ impl Parser {
     }
 
     fn unicode(&self) -> bool {
-        (self.flags & FLAG_U) != 0
+        (self.flags & (FLAG_U | FLAG_V)) != 0
+    }
+
+    fn unicode_sets(&self) -> bool {
+        (self.flags & FLAG_V) != 0
     }
 
     fn parse_unicode_property(&mut self, negated: bool) -> Result<(UnicodeProperty, bool), String> {
@@ -148,18 +160,7 @@ impl Parser {
             }
             _ => {
                 let u = self.bump().unwrap();
-                if self.unicode()
-                    && (0xD800..=0xDBFF).contains(&u)
-                    && let Some(lo) = self.peek().filter(|&x| (0xDC00..=0xDFFF).contains(&x))
-                {
-                    self.pos += 1;
-                    let cp = 0x10000 + (((u as u32 - 0xD800) << 10) | (lo as u32 - 0xDC00));
-                    let mut cc = CharClass::new(false);
-                    cc.add_cp(cp, self.icase());
-                    Ast::Class(cc)
-                } else {
-                    Ast::Lit(u)
-                }
+                Ast::Lit(u)
             }
         };
         if matches!(atom, Ast::WordBoundary(_)) {
@@ -233,6 +234,62 @@ impl Parser {
                         }
                     }
                 }
+                Some(c)
+                    if c == b'i' as u16
+                        || c == b'm' as u16
+                        || c == b's' as u16
+                        || c == b'-' as u16 =>
+                {
+                    let mut add_mask = 0u32;
+                    let mut rem_mask = 0u32;
+                    let mut in_rem = false;
+                    loop {
+                        let Some(ch) = self.bump() else {
+                            return Err("Unterminated RegExp modifier group".into());
+                        };
+                        if ch == b':' as u16 {
+                            break;
+                        }
+                        if ch == b'-' as u16 {
+                            if in_rem {
+                                return Err("Duplicate '-' in RegExp modifier group".into());
+                            }
+                            in_rem = true;
+                            continue;
+                        }
+                        let bit = match ch {
+                            x if x == b'i' as u16 => FLAG_I,
+                            x if x == b'm' as u16 => FLAG_M,
+                            x if x == b's' as u16 => FLAG_S,
+                            _ => return Err("Invalid RegExp modifier flag".into()),
+                        };
+                        if in_rem {
+                            if (rem_mask & bit) != 0 || (add_mask & bit) != 0 {
+                                return Err("Duplicate RegExp modifier flag".into());
+                            }
+                            rem_mask |= bit;
+                        } else {
+                            if (add_mask & bit) != 0 {
+                                return Err("Duplicate RegExp modifier flag".into());
+                            }
+                            add_mask |= bit;
+                        }
+                    }
+                    if add_mask == 0 && rem_mask == 0 {
+                        return Err("Empty RegExp modifier group".into());
+                    }
+                    let prev = self.flags;
+                    let new_flags = (prev | add_mask) & !rem_mask;
+                    self.flags = new_flags;
+                    self.has_modifiers = true;
+                    let inner = self.parse_disjunction()?;
+                    self.flags = prev;
+                    self.expect(b')')?;
+                    return Ok(Ast::ModGroup {
+                        flags: new_flags,
+                        inner: Box::new(inner),
+                    });
+                }
                 _ => return Err("Invalid RegExp group specifier".into()),
             }
         }
@@ -272,6 +329,30 @@ impl Parser {
     }
 
     fn parse_class(&mut self) -> Result<Ast, String> {
+        if self.unicode_sets() {
+            let (cc, strings) = self.parse_v_class()?;
+            if strings.is_empty() {
+                return Ok(Ast::Class(cc));
+            }
+            let mut alts = Vec::with_capacity(strings.len() + 1);
+            let mut sorted = strings;
+            sorted.sort_by_key(|s| std::cmp::Reverse(s.len()));
+            for seq in sorted {
+                let mut items = Vec::with_capacity(seq.len());
+                for cp in seq {
+                    push_cp_lits(&mut items, cp);
+                }
+                alts.push(if items.is_empty() {
+                    Ast::Empty
+                } else if items.len() == 1 {
+                    items.pop().unwrap()
+                } else {
+                    Ast::Seq(items)
+                });
+            }
+            alts.push(Ast::Class(cc));
+            return Ok(Ast::Alt(alts));
+        }
         self.pos += 1; // '['
         let negated = if self.peek() == Some(b'^' as u16) {
             self.pos += 1;
@@ -280,7 +361,7 @@ impl Parser {
             false
         };
         let icase = self.icase();
-        let mut cc = CharClass::new(negated);
+        let mut cc = CharClass::new(negated, icase);
         let mut pending: Option<u32> = None;
 
         while let Some(u) = self.peek() {
@@ -315,25 +396,366 @@ impl Parser {
         Err("Unterminated RegExp character class".into())
     }
 
+    /// ES2024 `/v` (`unicodeSets`) character class supporting nested `[...]`, `--`, `&&`, `\q{...}`, and properties of strings.
+    fn parse_v_class(&mut self) -> Result<(CharClass, Vec<Vec<u32>>), String> {
+        self.pos += 1; // '['
+        let negated = if self.peek() == Some(b'^' as u16) {
+            self.pos += 1;
+            true
+        } else {
+            false
+        };
+        let icase = self.icase();
+        let mut mode: u8 = 0; // 0=union, 1=intersect(&&), 2=diff(--)
+        let mut items: Vec<CharClass> = Vec::new();
+        let mut item_strs: Vec<Vec<Vec<u32>>> = Vec::new();
+        let mut cur = CharClass::new(false, icase);
+        let mut cur_strs: Vec<Vec<u32>> = Vec::new();
+        let mut has_cur = false;
+        let mut pending: Option<u32> = None;
+
+        let flush_cur = |items: &mut Vec<CharClass>,
+                         item_strs: &mut Vec<Vec<Vec<u32>>>,
+                         cur: &mut CharClass,
+                         cur_strs: &mut Vec<Vec<u32>>,
+                         has_cur: &mut bool,
+                         pending: &mut Option<u32>| {
+            if let Some(p) = pending.take() {
+                cur.add_cp(p, icase);
+                *has_cur = true;
+            }
+            if *has_cur || !cur_strs.is_empty() {
+                items.push(std::mem::replace(cur, CharClass::new(false, icase)));
+                item_strs.push(std::mem::take(cur_strs));
+                *has_cur = false;
+            }
+        };
+
+        while let Some(u) = self.peek() {
+            if u == b']' as u16 {
+                self.pos += 1;
+                flush_cur(
+                    &mut items,
+                    &mut item_strs,
+                    &mut cur,
+                    &mut cur_strs,
+                    &mut has_cur,
+                    &mut pending,
+                );
+                let strings: Vec<Vec<u32>> = match mode {
+                    0 => {
+                        let mut all = Vec::new();
+                        for v in item_strs {
+                            for s in v {
+                                if !all.contains(&s) {
+                                    all.push(s);
+                                }
+                            }
+                        }
+                        all
+                    }
+                    1 => {
+                        if item_strs.is_empty() {
+                            Vec::new()
+                        } else {
+                            let mut kept = Vec::new();
+                            for s in &item_strs[0] {
+                                if item_strs[1..].iter().all(|v| v.contains(s)) && !kept.contains(s)
+                                {
+                                    kept.push(s.clone());
+                                }
+                            }
+                            kept
+                        }
+                    }
+                    _ => {
+                        if item_strs.is_empty() {
+                            Vec::new()
+                        } else {
+                            let mut kept = Vec::new();
+                            for s in &item_strs[0] {
+                                if !item_strs[1..].iter().any(|v| v.contains(s))
+                                    && !kept.contains(s)
+                                {
+                                    kept.push(s.clone());
+                                }
+                            }
+                            kept
+                        }
+                    }
+                };
+                if negated && !strings.is_empty() {
+                    return Err(
+                        "Negated character class cannot contain strings in /v RegExp".into(),
+                    );
+                }
+                let out = if mode == 0
+                    && items.len() == 1
+                    && !items[0].negated
+                    && items[0].set_expr.is_none()
+                {
+                    let mut single = items.pop().unwrap();
+                    single.negated = negated;
+                    single
+                } else {
+                    let mut cc = CharClass::new(negated, icase);
+                    cc.set_expr = Some(Box::new(match mode {
+                        1 => ClassSetExpr::Intersect(items),
+                        2 => ClassSetExpr::Diff(items),
+                        _ => ClassSetExpr::Union(items),
+                    }));
+                    cc
+                };
+                return Ok((out, strings));
+            }
+            // Set operators: `&&` and `--`
+            let next_u = self.units.get(self.pos + 1).copied();
+            if u == b'&' as u16 && next_u == Some(b'&' as u16) {
+                if mode == 2 {
+                    return Err("Cannot mix '&&' and '--' in /v RegExp class".into());
+                }
+                flush_cur(
+                    &mut items,
+                    &mut item_strs,
+                    &mut cur,
+                    &mut cur_strs,
+                    &mut has_cur,
+                    &mut pending,
+                );
+                if items.is_empty() {
+                    return Err("Missing left operand for '&&' in /v RegExp class".into());
+                }
+                mode = 1;
+                self.pos += 2;
+                continue;
+            }
+            if u == b'-' as u16 && next_u == Some(b'-' as u16) {
+                if mode == 1 {
+                    return Err("Cannot mix '--' and '&&' in /v RegExp class".into());
+                }
+                flush_cur(
+                    &mut items,
+                    &mut item_strs,
+                    &mut cur,
+                    &mut cur_strs,
+                    &mut has_cur,
+                    &mut pending,
+                );
+                if items.is_empty() {
+                    return Err("Missing left operand for '--' in /v RegExp class".into());
+                }
+                mode = 2;
+                self.pos += 2;
+                continue;
+            }
+            // Reject reserved double punctuators in /v classes
+            if next_u == Some(u)
+                && matches!(
+                    u as u8,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'*'
+                        | b'+'
+                        | b','
+                        | b'.'
+                        | b':'
+                        | b';'
+                        | b'<'
+                        | b'='
+                        | b'>'
+                        | b'?'
+                        | b'@'
+                        | b'^'
+                        | b'`'
+                        | b'~'
+                )
+                && u < 128
+            {
+                return Err("Invalid reserved double punctuator in /v RegExp class".into());
+            }
+            // Nested `[...]`
+            if u == b'[' as u16 {
+                flush_cur(
+                    &mut items,
+                    &mut item_strs,
+                    &mut cur,
+                    &mut cur_strs,
+                    &mut has_cur,
+                    &mut pending,
+                );
+                let (sub_cc, sub_strs) = self.parse_v_class()?;
+                items.push(sub_cc);
+                item_strs.push(sub_strs);
+                continue;
+            }
+            // Range `a-z`
+            if u == b'-' as u16 {
+                if let Some(lo) = pending.take() {
+                    self.pos += 1;
+                    let Some(hi) =
+                        self.parse_v_class_atom(&mut cur, &mut has_cur, &mut cur_strs, icase)?
+                    else {
+                        return Err("Invalid character range in /v RegExp class".into());
+                    };
+                    if lo > hi {
+                        return Err("Range out of order in RegExp character class".into());
+                    }
+                    cur.add_cp_range(lo, hi, icase);
+                    has_cur = true;
+                    continue;
+                }
+                return Err("Unescaped '-' in /v RegExp class".into());
+            }
+            // Unescaped single ClassSetSyntaxCharacter
+            if u < 128 && matches!(u as u8, b'(' | b')' | b'{' | b'}' | b'/' | b'|') {
+                return Err("Unescaped syntax character in /v RegExp class".into());
+            }
+            if let Some(p) = pending.take() {
+                cur.add_cp(p, icase);
+                has_cur = true;
+            }
+            if mode != 0 && u == b'\\' as u16 {
+                flush_cur(
+                    &mut items,
+                    &mut item_strs,
+                    &mut cur,
+                    &mut cur_strs,
+                    &mut has_cur,
+                    &mut pending,
+                );
+                let mut atom_cc = CharClass::new(false, icase);
+                let mut atom_strs = Vec::new();
+                let mut atom_has = false;
+                if let Some(cp) =
+                    self.parse_v_class_atom(&mut atom_cc, &mut atom_has, &mut atom_strs, icase)?
+                {
+                    atom_cc.add_cp(cp, icase);
+                    atom_has = true;
+                }
+                if atom_has || !atom_strs.is_empty() {
+                    items.push(atom_cc);
+                    item_strs.push(atom_strs);
+                }
+            } else {
+                pending = self.parse_v_class_atom(&mut cur, &mut has_cur, &mut cur_strs, icase)?;
+            }
+        }
+        Err("Unterminated RegExp character class".into())
+    }
+
+    fn parse_v_class_atom(
+        &mut self,
+        cc: &mut CharClass,
+        has_cur: &mut bool,
+        strings: &mut Vec<Vec<u32>>,
+        icase: bool,
+    ) -> Result<Option<u32>, String> {
+        if self.peek() == Some(b'\\' as u16)
+            && matches!(self.units.get(self.pos + 1).copied(), Some(c) if c == b'p' as u16 || c == b'P' as u16)
+            && self.units.get(self.pos + 2).copied() == Some(b'{' as u16)
+        {
+            let neg = self.units[self.pos + 1] == b'P' as u16;
+            let save = self.pos;
+            self.pos += 3;
+            let mut spec = String::new();
+            while let Some(u) = self.peek() {
+                self.pos += 1;
+                if u == b'}' as u16 {
+                    break;
+                }
+                spec.push(char::from_u32(u as u32).unwrap_or('\u{FFFD}'));
+            }
+            if let Some((single_cps, seqs)) = prop_of_strings(&spec) {
+                if neg {
+                    return Err(format!(
+                        "Cannot negate property of strings \\P{{{spec}}} in RegExp"
+                    ));
+                }
+                for cp in single_cps {
+                    cc.add_cp(cp, icase);
+                    *has_cur = true;
+                }
+                for seq in seqs {
+                    strings.push(seq);
+                }
+                return Ok(None);
+            }
+            self.pos = save;
+        }
+        if self.peek() == Some(b'\\' as u16)
+            && self.units.get(self.pos + 1).copied() == Some(b'q' as u16)
+        {
+            self.pos += 2;
+            self.expect(b'{')?;
+            let mut cur_str: Vec<u32> = Vec::new();
+            while let Some(u) = self.peek() {
+                if u == b'}' as u16 {
+                    self.pos += 1;
+                    if cur_str.len() == 1 {
+                        cc.add_cp(cur_str[0], icase);
+                        *has_cur = true;
+                        cur_str.clear();
+                    } else {
+                        strings.push(cur_str);
+                    }
+                    return Ok(None);
+                }
+                if u == b'|' as u16 {
+                    self.pos += 1;
+                    if cur_str.len() == 1 {
+                        cc.add_cp(cur_str[0], icase);
+                        *has_cur = true;
+                        cur_str.clear();
+                    } else {
+                        strings.push(std::mem::take(&mut cur_str));
+                    }
+                    continue;
+                }
+                if u == b'\\' as u16 {
+                    self.pos += 1;
+                    let esc = self
+                        .bump()
+                        .ok_or_else(|| "Trailing backslash in \\q{}".to_string())?;
+                    cur_str.push(self.decode_char_escape_cp(esc)?);
+                } else {
+                    cur_str.push(self.bump_cp());
+                }
+            }
+            return Err("Unterminated \\q{...} in /v RegExp".into());
+        }
+        let atom = self.parse_class_atom(cc, icase)?;
+        if atom.is_none() {
+            *has_cur = true;
+        }
+        Ok(atom)
+    }
+
+    fn bump_cp(&mut self) -> u32 {
+        let u0 = self.bump().unwrap();
+        if self.unicode()
+            && (0xD800..=0xDBFF).contains(&u0)
+            && let Some(u1) = self.peek()
+            && (0xDC00..=0xDFFF).contains(&u1)
+        {
+            self.pos += 1;
+            return 0x10000 + (((u0 as u32 - 0xD800) << 10) | (u1 as u32 - 0xDC00));
+        }
+        u0 as u32
+    }
+
     fn parse_class_atom(
         &mut self,
         cc: &mut CharClass,
         _icase: bool,
     ) -> Result<Option<u32>, String> {
         let u = self
-            .bump()
+            .peek()
             .ok_or_else(|| "Unexpected end of character class".to_string())?;
         if u != b'\\' as u16 {
-            if self.unicode()
-                && (0xD800..=0xDBFF).contains(&u)
-                && let Some(lo) = self.peek().filter(|&x| (0xDC00..=0xDFFF).contains(&x))
-            {
-                self.pos += 1;
-                let cp = 0x10000 + (((u as u32 - 0xD800) << 10) | (lo as u32 - 0xDC00));
-                return Ok(Some(cp));
-            }
-            return Ok(Some(u as u32));
+            return Ok(Some(self.bump_cp()));
         }
+        self.pos += 1;
         let esc = self
             .bump()
             .ok_or_else(|| "Trailing backslash in RegExp".to_string())?;
@@ -372,7 +794,7 @@ impl Parser {
                 }
             }
             c if c == b'b' as u16 => Ok(Some(0x0008)),
-            _ => Ok(Some(self.decode_char_escape(esc)?)),
+            _ => Ok(Some(self.decode_char_escape_cp(esc)?)),
         }
     }
 
@@ -392,8 +814,44 @@ impl Parser {
             c if c == b'B' as u16 => Ok(Ast::WordBoundary(true)),
             c if c == b'p' as u16 || c == b'P' as u16 => {
                 if self.unicode() || self.peek() == Some(b'{' as u16) {
+                    if self.unicode_sets() && self.peek() == Some(b'{' as u16) {
+                        let save = self.pos;
+                        self.pos += 1;
+                        let mut spec = String::new();
+                        while let Some(u) = self.peek() {
+                            self.pos += 1;
+                            if u == b'}' as u16 {
+                                break;
+                            }
+                            spec.push(char::from_u32(u as u32).unwrap_or('\u{FFFD}'));
+                        }
+                        if let Some((single_cps, seqs)) = prop_of_strings(&spec) {
+                            if c == b'P' as u16 {
+                                return Err(format!(
+                                    "Cannot negate property of strings \\P{{{spec}}} in RegExp"
+                                ));
+                            }
+                            let mut alts = Vec::with_capacity(seqs.len() + 1);
+                            for seq in seqs {
+                                let mut items = Vec::with_capacity(seq.len());
+                                for cp in seq {
+                                    push_cp_lits(&mut items, cp);
+                                }
+                                alts.push(Ast::Seq(items));
+                            }
+                            if !single_cps.is_empty() {
+                                let mut cc = CharClass::new(false, self.icase());
+                                for cp in single_cps {
+                                    cc.add_cp(cp, self.icase());
+                                }
+                                alts.push(Ast::Class(cc));
+                            }
+                            return Ok(Ast::Alt(alts));
+                        }
+                        self.pos = save;
+                    }
                     let (prop, neg) = self.parse_unicode_property(c == b'P' as u16)?;
-                    let mut cc = CharClass::new(false);
+                    let mut cc = CharClass::new(false, self.icase());
                     cc.unicode_props.push((prop, neg));
                     Ok(Ast::Class(cc))
                 } else {
@@ -420,19 +878,19 @@ impl Parser {
                 Ok(Ast::Backref(n))
             }
             _ => {
-                let cp = self.decode_char_escape(esc)?;
+                let cp = self.decode_char_escape_cp(esc)?;
                 if cp <= 0xFFFF {
                     Ok(Ast::Lit(cp as u16))
                 } else {
-                    let mut cc = CharClass::new(false);
-                    cc.add_cp(cp, self.icase());
-                    Ok(Ast::Class(cc))
+                    let mut seq = Vec::with_capacity(2);
+                    push_cp_lits(&mut seq, cp);
+                    Ok(Ast::Seq(seq))
                 }
             }
         }
     }
 
-    fn decode_char_escape(&mut self, esc: u16) -> Result<u32, String> {
+    fn decode_char_escape_cp(&mut self, esc: u16) -> Result<u32, String> {
         match esc {
             c if c == b'n' as u16 => Ok(0x000A),
             c if c == b'r' as u16 => Ok(0x000D),
@@ -573,6 +1031,33 @@ impl Parser {
             }
         }
         if self.pos == start { None } else { Some(v) }
+    }
+}
+
+#[inline]
+fn push_cp_lits(out: &mut Vec<Ast>, cp: u32) {
+    if cp <= 0xFFFF {
+        out.push(Ast::Lit(cp as u16));
+    } else {
+        let v = cp - 0x10000;
+        out.push(Ast::Lit((0xD800 + (v >> 10)) as u16));
+        out.push(Ast::Lit((0xDC00 + (v & 0x3FF)) as u16));
+    }
+}
+
+/// ES2024 `/v` Unicode properties of strings.
+fn prop_of_strings(spec: &str) -> Option<(Vec<u32>, Vec<Vec<u32>>)> {
+    match spec {
+        "Emoji_Keycap_Sequence" => {
+            let mut seqs = Vec::with_capacity(12);
+            seqs.push(vec![b'#' as u32, 0xFE0F, 0x20E3]);
+            seqs.push(vec![b'*' as u32, 0xFE0F, 0x20E3]);
+            for d in b'0'..=b'9' {
+                seqs.push(vec![d as u32, 0xFE0F, 0x20E3]);
+            }
+            Some((Vec::new(), seqs))
+        }
+        _ => None,
     }
 }
 

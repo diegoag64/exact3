@@ -152,6 +152,26 @@ pub fn to_number(vm: &mut Vm, val: Value) -> Result<f64, Value> {
     Ok(f64::NAN)
 }
 
+/// ECMA-262 §7.1.13 `ToBigInt(argument)`.
+pub fn to_bigint(vm: &mut Vm, val: Value) -> Result<Value, Value> {
+    let prim = to_primitive(vm, val, PrimHint::Number)?;
+    if prim.is_bigint() {
+        return Ok(prim);
+    }
+    if prim.is_bool() {
+        let bi = BigIntVal::from_i64(if prim.as_bool() == Some(true) { 1 } else { 0 });
+        return alloc_bigint(vm, &bi).map_err(|_| vm.make_range_error("Out of memory"));
+    }
+    if prim.is_string() {
+        let s = unsafe { heap_string_to_rust(vm.heap.cage_base(), prim.as_ptr().unwrap()) };
+        let Some(bi) = parse_js_string_to_bigint(&s) else {
+            return Err(vm.make_syntax_error("Cannot convert string to a BigInt"));
+        };
+        return alloc_bigint(vm, &bi).map_err(|_| vm.make_range_error("Out of memory"));
+    }
+    Err(vm.make_type_error("Cannot convert value to a BigInt"))
+}
+
 /// ECMA-262 `ToNumeric(value)`.
 pub fn to_numeric(vm: &mut Vm, val: Value) -> Result<NumericVal, Value> {
     let prim = to_primitive(vm, val, PrimHint::Number)?;
@@ -171,7 +191,7 @@ pub fn to_string_val(vm: &mut Vm, val: Value) -> Result<String, Value> {
         let prim = to_primitive(vm, val, PrimHint::String)?;
         return to_string_val(vm, prim);
     }
-    Ok(vm.format_value(val))
+    Ok(vm.format_primitive(val))
 }
 
 /// ECMA-262 `StringToBigInt(str)` (rejects numeric separators `_` and signed radix prefixes).

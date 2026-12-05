@@ -4,7 +4,6 @@
 //! borrow checker that no allocation, GC movement, or JS mutation can occur while any borrowed
 //! string slice, `f64` slice, byte slice, `RecordView<'a>`, or `ArrayView<'a>` is live.
 //!
-//! @ref LLP 0001#4-contract-and-rust-data-sharing-seam — zero-copy JS -> Rust read views
 
 use crate::RegisteredRecordShape;
 use ibex_heap::{
@@ -15,6 +14,7 @@ use ibex_value::{HeapPtr32, SmallValue, Value};
 use ibex_vm::Vm;
 use ibex_vm::object::read_own_slot;
 use ibex_vm::string::{heap_string_to_rust, is_all_ascii, string_parts};
+use ibex_vm::typed_array;
 use std::borrow::Cow;
 use std::iter::FusedIterator;
 
@@ -31,7 +31,7 @@ fn string_cell_parts(vm: &Vm, val: Value) -> Option<(&[u8], bool)> {
     let hdr = unsafe { *(raw as *const CellHeader) };
     if !matches!(
         hdr.kind(),
-        Some(CellKind::StringInline | CellKind::StringExternal | CellKind::StringSlice)
+        Some(CellKind::StringInline | CellKind::StringExternal)
     ) {
         return None;
     }
@@ -161,7 +161,16 @@ pub fn as_bytes(vm: &Vm, val: Value) -> Option<&[u8]> {
         }
         Some(CellKind::TypedArray) => {
             let ta = unsafe { &*(raw as *const TypedArrayCell) };
-            let byte_len = ta.byte_len as usize;
+            // A length-tracking view spans its buffer's current length from its offset.
+            let auto_len = (ta.header.flags() & ibex_heap::FLAG_TA_AUTO_LEN) != 0;
+            if auto_len && typed_array::is_typed_array_detached(vm, ta) {
+                return None;
+            }
+            let byte_len = if auto_len {
+                typed_array::typed_array_effective_byte_len(vm, ta)
+            } else {
+                ta.byte_len as usize
+            };
             if !ta.buffer.is_null() {
                 let ab_raw = vm.heap.ptr_to_raw(ta.buffer);
                 let ab = unsafe { &*(ab_raw as *const ArrayBufferCell) };

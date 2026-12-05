@@ -1,10 +1,9 @@
-//! Direct JSON-free marshaling helpers for `exact-js-ibex` (`LLP 0006.001` Phase 1):
+//! Direct JSON-free marshaling helpers for `exact-js-ibex`:
 //! - Cap-checked owned `Uint8Array` / `ArrayBuffer` creation
 //! - [`BufferOwnership::DetachedOnReturn`] RAII [`DetachedBufferScope`] detaching buffers on
 //!   normal return, JS throw, OOM, or unwind
 //! - Direct plain JS object & array reading/writing without JSON serialization
 //!
-//! @ref LLP 0006.001#4-direct-marshaling-phase-1---contract-row-zero-copy-seam-phase-2 — direct JSON-free value helpers
 
 use crate::{SeamError, intern_host_string};
 use ibex_heap::{
@@ -23,7 +22,6 @@ use ibex_vm::{HostRoot, Vm};
 
 /// Ownership discipline for byte buffers passed into a guest JS turn.
 ///
-/// @ref LLP 0006.001#2-phase-0-prerequisites-in-ibex3-explicit-exists-vs-to-build — BufferOwnership::DetachedOnReturn
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum BufferOwnership {
     /// Guest owns the copied `ArrayBuffer` beyond turn exit.

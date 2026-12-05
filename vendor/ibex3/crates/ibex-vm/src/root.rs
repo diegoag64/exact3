@@ -1,7 +1,6 @@
 //! Scope-branded transient GC handles (`Handle<'scope>`, `HandleSlice<'scope>`) and RAII
 //! `RootScope` for allocating and re-entrant Rust VM helpers.
 //!
-//! @ref LLP 0005.001#tier-1--rootscope-scope-branded-handlescope-and-from-space-poisoning — RootScope and scope-branded handles
 
 use crate::vm::Vm;
 use core::marker::PhantomData;
@@ -13,13 +12,11 @@ use ibex_value::{HeapPtr32, Value};
 /// the handle from outliving its enclosing [`RootScope`] or being dereferenced after the scope
 /// drops and truncates the handle stack.
 ///
-/// @ref LLP 0005.001#tier-1--rootscope-scope-branded-handlescope-and-from-space-poisoning — scope-branded Handle
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct Handle<'scope>(u32, PhantomData<&'scope ()>);
 
 /// Scope-branded `Copy` slice of contiguous GC-traced slots in `VmRoots::handles`.
 ///
-/// @ref LLP 0005.001#tier-1--rootscope-scope-branded-handlescope-and-from-space-poisoning — scope-branded HandleSlice
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct HandleSlice<'scope> {
     start: u32,
@@ -30,7 +27,6 @@ pub struct HandleSlice<'scope> {
 /// RAII root-stack guard that unconditionally truncates `VmRoots::handles` back to `mark`
 /// on `Drop`, eliminating root-slot leaks on early `?` error returns and unwinds.
 ///
-/// @ref LLP 0005.001#tier-1--rootscope-scope-branded-handlescope-and-from-space-poisoning — RAII RootScope
 pub struct RootScope<'vm> {
     vm: &'vm mut Vm,
     mark: usize,
@@ -94,6 +90,12 @@ impl<'vm> RootScope<'vm> {
     pub fn slice_get(&self, s: HandleSlice<'vm>, idx: usize) -> Value {
         debug_assert!(idx < s.len as usize);
         self.vm.roots.handles[s.start as usize + idx]
+    }
+
+    /// Read element `idx` from a rooted `HandleSlice` if in bounds.
+    #[inline(always)]
+    pub fn slice_get_opt(&self, s: HandleSlice<'vm>, idx: usize) -> Option<Value> {
+        (idx < s.len as usize).then(|| self.vm.roots.handles[s.start as usize + idx])
     }
 
     /// Copy the current (post-GC) values of `s` into a fresh `Vec<Value>` for call boundaries.

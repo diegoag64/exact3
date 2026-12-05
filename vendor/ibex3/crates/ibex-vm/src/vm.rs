@@ -1,18 +1,16 @@
 //! Core `Vm`, `VmRoots`, `Intrinsics`, module loading, lazy function verification,
 //! and GC-synchronized allocation & execution entrypoints.
 //!
-//! @ref LLP 0001#32-ios-safe-heap-cage-and-stop-the-world-generational-gc — exact root tracing
-//! @ref LLP 0001#34-bytecode-isa-and-musttail-dispatch — lazy per-function verify_function
 
 use crate::abi::{
     ByValEntry, CallFrame, DISPATCH_BUDGET, DISPATCH_OK, DISPATCH_OOM, DISPATCH_THROW,
     DISPATCH_VERIFY_ERR, Pic4, VmState,
 };
 use crate::builtins::BuiltinId;
-pub use crate::callbacks::{BoundCallback, IterKind, MajorCallbackGc};
+pub use crate::callbacks::{BoundCallback, IterKind, MajorCallbackGc, WellKnownAtoms};
 use crate::cap_table::CapTable;
 use crate::collections::SymbolTable;
-use crate::host::{AbortHookTable, HostEnv, HostRootSlot};
+use crate::host::{HostEnv, HostRootSlot};
 use crate::intrinsics::init_intrinsics;
 pub use crate::modules_rt::LoadedModule;
 use crate::object;
@@ -194,42 +192,6 @@ impl Intrinsics {
     }
 }
 
-/// Pre-interned common property atoms for O(1) builtin and VM access.
-#[derive(Copy, Clone, Debug, Default)]
-pub struct WellKnownAtoms {
-    pub length: u32,
-    pub prototype: u32,
-    pub constructor: u32,
-    pub name: u32,
-    pub message: u32,
-    pub stack: u32,
-    pub to_string: u32,
-    pub value_of: u32,
-    pub byte_length: u32,
-    pub byte_offset: u32,
-    pub buffer: u32,
-    pub proto_key: u32,
-}
-
-impl WellKnownAtoms {
-    pub fn intern_all(atoms: &mut AtomTable) -> Self {
-        Self {
-            length: atoms.intern("length"),
-            prototype: atoms.intern("prototype"),
-            constructor: atoms.intern("constructor"),
-            name: atoms.intern("name"),
-            message: atoms.intern("message"),
-            stack: atoms.intern("stack"),
-            to_string: atoms.intern("toString"),
-            value_of: atoms.intern("valueOf"),
-            byte_length: atoms.intern("byteLength"),
-            byte_offset: atoms.intern("byteOffset"),
-            buffer: atoms.intern("buffer"),
-            proto_key: atoms.intern("__proto__"),
-        }
-    }
-}
-
 /// Queued FIFO microtask job (traced by GC via `VmRoots`).
 #[derive(Copy, Clone, Debug)]
 pub struct MicrotaskJob {
@@ -265,12 +227,9 @@ pub struct VmRoots {
     pub empty_str: HeapPtr32,
     pub ascii_chars: Box<[HeapPtr32; 128]>,
     pub iter_proto: HeapPtr32,
-    /// GC-traced, template-relocated, snapshot-persisted internal Web Core realm bridge slots.
-    ///
-    /// @ref LLP 0010#layer-0-vm--compiler-prerequisites-ibex-heap-ibex-bc-ibex-vm-ibex-compile-ibex-aot — web_slots realm bridges
-    pub web_slots: [Value; 4],
-    /// Private atom storing `(signal_id, aborted)` metadata on `AbortSignal` instances (`0` = uninstalled).
-    pub abort_signal_atom: u32,
+    pub exotic_props: HeapPtr32,
+    pub host_slots: HeapPtr32,
+    pub template_cache: HeapPtr32,
 }
 
 impl RootVisitor for VmRoots {
@@ -305,6 +264,9 @@ impl RootVisitor for VmRoots {
         }
         v.visit_ptr(&mut self.empty_str);
         v.visit_ptr(&mut self.iter_proto);
+        v.visit_ptr(&mut self.exotic_props);
+        v.visit_ptr(&mut self.host_slots);
+        v.visit_ptr(&mut self.template_cache);
         for c in self.ascii_chars.iter_mut() {
             v.visit_ptr(c);
         }
@@ -345,10 +307,6 @@ impl RootVisitor for VmRoots {
             if slot.live {
                 v.visit_value(&mut slot.value);
             }
-        }
-        // 11. Internal Web Core realm bridge slots.
-        for slot in &mut self.web_slots {
-            v.visit_value(slot);
         }
     }
 
@@ -426,6 +384,7 @@ pub enum RunOutcome {
 
 pub struct VmConfig {
     pub max_heap_bytes: usize,
+    pub max_frames: usize,
     pub fuel_budget: u64,
     pub nested_overdraw_cap: u64,
     pub lockdown: bool,
@@ -437,6 +396,7 @@ impl Default for VmConfig {
     fn default() -> Self {
         Self {
             max_heap_bytes: DEFAULT_MAX_HEAP_BYTES,
+            max_frames: DEFAULT_MAX_FRAMES,
             fuel_budget: u64::MAX,
             nested_overdraw_cap: DEFAULT_NESTED_OVERDRAW_CAP,
             lockdown: true,
@@ -473,7 +433,7 @@ pub struct Vm {
     pub(crate) runtime_profile: crate::modules_rt::RuntimeProfile,
     pub(crate) capability_resolver: Option<Box<dyn crate::modules_rt::CapabilityResolver>>,
     pub eval_compiler: Option<EvalCompilerFn>,
-    /// Optional opt-in profiler sink (LLP 0005.004); `None` by default with zero hot-path overhead.
+    /// Optional opt-in profiler sink; `None` by default with zero hot-path overhead.
     pub profiler: Option<Box<dyn crate::inspect_hooks::ProfilerSink>>,
     pub locked_down: bool,
     pub allow_eval: bool,
@@ -481,9 +441,6 @@ pub struct Vm {
     #[cfg(feature = "intl")]
     pub(crate) intl_state: crate::intl_bridge::IntlState,
     pub start_instant: std::time::Instant,
-    pub(crate) system_origin_ms: Option<f64>,
-    pub(crate) last_perf_now_ms: f64,
-    pub abort_hooks: std::sync::Arc<AbortHookTable>,
     pub rng_state: u64,
     pub(crate) entropy_draws: u64,
     pub(crate) deadline: Option<std::time::Instant>,
@@ -507,6 +464,8 @@ pub struct Vm {
     pub(crate) match_props_shape: u32,
     pub(crate) fast_array_iter_epoch: u32,
     pub(crate) construct_targets: Vec<(usize, usize)>,
+    pub(crate) native_call_args: Vec<(usize, usize, usize)>,
+    pub(crate) join: crate::array_generic::JoinState,
     pub(crate) prelude_cap_invoked: bool,
     pub(crate) fast_array_iter_ok: bool,
     pub(crate) regexp_test_epoch: u32,
@@ -515,6 +474,7 @@ pub struct Vm {
     pub(crate) regexp_lit_cache_gc: u64,
     pub(crate) last_template_id: u64,
     pub(crate) regexp_scratch: Option<crate::regexp_exec::ExecScratch>,
+    pub(crate) external_natives: Vec<crate::builtins::ExternalNativeFn>,
 }
 
 impl Vm {
@@ -522,7 +482,8 @@ impl Vm {
     pub fn new_empty(cfg: VmConfig) -> Result<Self, VmError> {
         let heap = Heap::new(cfg.max_heap_bytes).map_err(|e| VmError::Internal(e.to_owned()))?;
         let mut reg_stack = vec![Value(0); DEFAULT_REG_STACK_LEN].into_boxed_slice();
-        let mut frames = vec![CallFrame::zeroed(); DEFAULT_MAX_FRAMES].into_boxed_slice();
+        let max_frames = cfg.max_frames.clamp(8, DEFAULT_MAX_FRAMES);
+        let mut frames = vec![CallFrame::zeroed(); max_frames].into_boxed_slice();
         let cage_base = heap.cage_base();
         let nursery_start = heap.nursery_start;
         let nursery_end = heap.nursery_end;
@@ -618,8 +579,9 @@ impl Vm {
                 empty_str: HeapPtr32::NULL,
                 ascii_chars,
                 iter_proto: HeapPtr32::NULL,
-                web_slots: [Value::UNDEFINED; 4],
-                abort_signal_atom: 0,
+                exotic_props: HeapPtr32::NULL,
+                host_slots: HeapPtr32::NULL,
+                template_cache: HeapPtr32::NULL,
             },
             shapes: ShapeTable {
                 shapes: Vec::new(),
@@ -648,9 +610,6 @@ impl Vm {
             #[cfg(feature = "intl")]
             intl_state: crate::intl_bridge::IntlState::default(),
             start_instant: std::time::Instant::now(),
-            system_origin_ms: None,
-            last_perf_now_ms: 0.0,
-            abort_hooks: std::sync::Arc::new(AbortHookTable::default()),
             rng_state: 0x9e37_79b9_7f4a_7c15,
             entropy_draws: 0,
             deadline: None,
@@ -674,6 +633,8 @@ impl Vm {
             match_props_shape: 0,
             fast_array_iter_epoch: 0,
             construct_targets: Vec::new(),
+            native_call_args: Vec::new(),
+            join: Default::default(),
             prelude_cap_invoked: false,
             fast_array_iter_ok: false,
             regexp_test_epoch: 0,
@@ -682,6 +643,7 @@ impl Vm {
             regexp_lit_cache_gc: u64::MAX,
             last_template_id: 0,
             regexp_scratch: Some(crate::regexp_exec::ExecScratch::default()),
+            external_natives: Vec::new(),
         })
     }
 
@@ -718,42 +680,6 @@ impl Vm {
             (*nf).bound_cap = id;
         }
         id
-    }
-
-    pub(crate) fn pin_promise_settled(&mut self, initial: bool) -> usize {
-        let id = self.roots.promise_settled.len() as u32;
-        self.roots.promise_settled.push(initial);
-        let pin = self.roots.settled_pins.len();
-        self.roots.settled_pins.push(id);
-        pin
-    }
-
-    #[inline]
-    pub(crate) fn pinned_settled(&self, pin: usize) -> u32 {
-        self.roots.settled_pins[pin]
-    }
-
-    #[inline]
-    pub(crate) fn unpin_settled(&mut self, pin: usize) {
-        self.roots.settled_pins.truncate(pin);
-    }
-
-    pub(crate) fn pin_combinator_remaining(&mut self, count: u32) -> usize {
-        let id = self.roots.combinator_remaining.len() as u32;
-        self.roots.combinator_remaining.push(count);
-        let pin = self.roots.counter_pins.len();
-        self.roots.counter_pins.push(id);
-        pin
-    }
-
-    #[inline]
-    pub(crate) fn pinned_counter(&self, pin: usize) -> u32 {
-        self.roots.counter_pins[pin]
-    }
-
-    #[inline]
-    pub(crate) fn unpin_counter(&mut self, pin: usize) {
-        self.roots.counter_pins.truncate(pin);
     }
 
     pub fn drain_microtasks(&mut self) -> Result<(), VmError> {
@@ -1010,8 +936,6 @@ impl Vm {
     /// leaving `globalThis` extensible while making all intrinsic global bindings non-writable /
     /// non-configurable).
     ///
-    /// @ref LLP 0001#5-capability-security-invariants-phase-1 — complete shared intrinsic-graph hardening
-    /// @ref LLP 0006.005#1-zero-ambient-authority--hardened-primordials-native-lockdown — native lockdown
     pub fn lockdown_intrinsics(&mut self) {
         self.lockdown_intrinsics_with_options(false);
     }
@@ -1144,9 +1068,21 @@ impl Vm {
         self.host_env.clock.now_ms()
     }
 
+    /// If `val` is a rejected `Promise`, return its rejection reason `Value`.
+    pub fn promise_rejection(&self, val: Value) -> Option<Value> {
+        let ptr = val.as_ptr().filter(|_| val.is_object())?;
+        let pr = unsafe { &*(self.heap.ptr_to_raw(ptr) as *const ibex_heap::PromiseCell) };
+        if pr.header.kind() == Some(CellKind::Promise)
+            && pr.header.aux() == crate::promise::PROMISE_REJECTED
+        {
+            Some(self.unpack_small_value(pr.result))
+        } else {
+            None
+        }
+    }
+
     /// Read always-on separate minor/major GC pause telemetry from this realm's heap.
     ///
-    /// @ref LLP 0005.005#3-deterministic-weakref--always-on-minormajor-gc-pause-telemetry — Vm::heap_stats()
     #[inline]
     pub fn heap_stats(&self) -> ibex_heap::HeapStats {
         self.heap.stats()
@@ -1164,7 +1100,6 @@ impl Vm {
     ///
     /// Refuses execution if a JS frame is currently active or fuel-paused.
     ///
-    /// @ref LLP 0005.005#3-deterministic-weakref--always-on-minormajor-gc-pause-telemetry — Vm::clear_weak_refs()
     pub fn clear_weak_refs(&mut self) -> Result<usize, VmError> {
         if self.is_module_paused_or_active()
             || self.state.pad0 != crate::fuel::TURN_IDLE
@@ -1179,7 +1114,6 @@ impl Vm {
             .heap
             .collect_major_clearing_weak_refs(&mut self.roots)
             .map_err(|_| VmError::OutOfMemory)?;
-        self.shapes.bump_proto_epoch();
         self.sync_state_from_heap();
         Ok(cleared)
     }
@@ -1198,6 +1132,369 @@ impl Vm {
         let g = self.roots.intrinsics.global_obj;
         object::get_prop_by_atom(self, Value::from_object(g), atom)
     }
+
+    /// Load and execute an `.ibc` module's entry function, returning its result `Value`.
+    pub fn run_module(&mut self, ibc_bytes: Vec<u8>) -> Result<Value, VmError> {
+        match self.run_module_stepped(ibc_bytes)? {
+            RunOutcome::Completed(v) => Ok(v),
+            RunOutcome::OutOfFuel => Err(VmError::BudgetExceeded),
+        }
+    }
+
+    /// Invoke any callable JS `Value` (JS closure, native builtin, or callable Proxy) — GC-safe!
+    pub fn call_value(
+        &mut self,
+        callee: Value,
+        this_val: Value,
+        args: &[Value],
+    ) -> Result<Value, Value> {
+        self.call_value_inner(callee, this_val, args, false)
+    }
+
+    pub(crate) fn call_value_inner(
+        &mut self,
+        callee: Value,
+        this_val: Value,
+        args: &[Value],
+        is_construct: bool,
+    ) -> Result<Value, Value> {
+        if !callee.is_object() {
+            return Err(self.make_type_error("value is not a function"));
+        }
+        let saved = self.push_root(callee);
+        self.push_root(this_val);
+        let arg_base = self.roots.handles.len();
+        for &a in args {
+            self.push_root(a);
+        }
+        let ptr = self.root_at(saved).as_ptr().unwrap();
+        let hdr = unsafe { *(self.heap.ptr_to_raw(ptr) as *const CellHeader) };
+        let n = args.len();
+        let mut stack_args = [Value::UNDEFINED; 8];
+        let heap_args: Vec<Value>;
+        let live_args: &[Value] = if n <= 8 {
+            for (i, slot) in stack_args.iter_mut().enumerate().take(n) {
+                *slot = self.root_at(arg_base + i);
+            }
+            &stack_args[..n]
+        } else {
+            heap_args = (0..n).map(|i| self.root_at(arg_base + i)).collect();
+            &heap_args
+        };
+        let res = match hdr.kind() {
+            Some(CellKind::Closure) => {
+                let (fn_id, mod_id) = unsafe {
+                    let cl = &*(self.heap.ptr_to_raw(ptr) as *const ClosureCell);
+                    (cl.header.extra, cl.module_id)
+                };
+                if !is_construct
+                    && self
+                        .modules
+                        .get(mod_id as usize)
+                        .and_then(|m| m.func_metas.get(fn_id as usize))
+                        .is_some_and(|m| (m.flags & ibex_bc::FN_FLAG_CLASS_CTOR) != 0)
+                {
+                    self.pop_roots(saved);
+                    return Err(
+                        self.make_type_error("Class constructor cannot be invoked without 'new'")
+                    );
+                }
+                let code_ptr = match self.ensure_verified_in(mod_id, fn_id) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        self.pop_roots(saved);
+                        return Err(self.make_type_error(&e.to_string()));
+                    }
+                };
+                let live_callee = self.root_at(saved);
+                let live_this = self.root_at(saved + 1);
+                self.sync_heap_from_state();
+                let next_fp = unsafe {
+                    self.roots.frames.as_mut_ptr().add(self.roots.active_frames) as usize
+                };
+                self.native_call_args.push((next_fp, arg_base, n));
+                let call_out = self.enter_closure_in(
+                    mod_id,
+                    fn_id,
+                    code_ptr,
+                    live_callee,
+                    live_this,
+                    live_args,
+                );
+                self.native_call_args.pop();
+                match call_out {
+                    Ok(v) => Ok(v),
+                    Err(VmError::Thrown(_)) => Err(self.roots.pending_exception),
+                    Err(VmError::BudgetExceeded) => {
+                        self.state.status = DISPATCH_BUDGET;
+                        Err(Value::UNDEFINED)
+                    }
+                    Err(VmError::OutOfMemory) => {
+                        self.state.status = DISPATCH_OOM;
+                        Err(Value::UNDEFINED)
+                    }
+                    Err(e) => Err(self.make_type_error(&e.to_string())),
+                }
+            }
+            Some(CellKind::NativeFn) => {
+                let (extra, aux, bound_cap, name_str) = unsafe {
+                    let nf = &*(self.heap.ptr_to_raw(ptr) as *const ibex_heap::NativeFnCell);
+                    (nf.header.extra, nf.header.aux(), nf.bound_cap, nf.name_str)
+                };
+                let bid = BuiltinId::from_u32(extra);
+                let live_this = self.root_at(saved + 1);
+                self.dispatch_native(bid, aux, name_str, live_this, live_args, bound_cap)
+            }
+            Some(CellKind::Proxy) => {
+                let live_this = self.root_at(saved + 1);
+                crate::collections::proxy_apply(self, ptr, live_this, live_args)
+            }
+            _ => Err(self.make_type_error("value is not a function")),
+        };
+        self.pop_roots(saved);
+        res
+    }
+
+    fn enter_closure_in(
+        &mut self,
+        mod_id: u32,
+        fn_id: u32,
+        code_ptr: *const u8,
+        closure_val: Value,
+        this_val: Value,
+        args: &[Value],
+    ) -> Result<Value, VmError> {
+        match self.enter_closure_inner(
+            mod_id,
+            fn_id,
+            code_ptr,
+            closure_val,
+            this_val,
+            args,
+            false,
+        )? {
+            RunOutcome::Completed(v) => Ok(v),
+            RunOutcome::OutOfFuel => Err(VmError::BudgetExceeded),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn enter_closure_inner(
+        &mut self,
+        mod_id: u32,
+        fn_id: u32,
+        code_ptr: *const u8,
+        closure_val: Value,
+        this_val: Value,
+        args: &[Value],
+        allow_pause: bool,
+    ) -> Result<RunOutcome, VmError> {
+        // Entering a frame resets the status, so none is entered once memory has stopped a turn.
+        if self.memory_exhausted() {
+            return Err(VmError::OutOfMemory);
+        }
+        let (num_regs, ics_ptr, aot_fn) = {
+            let m = self
+                .modules
+                .get(mod_id as usize)
+                .ok_or_else(|| VmError::Internal(format!("module #{mod_id} not loaded")))?;
+            let fm = &m.funcs[fn_id as usize];
+            (fm.num_regs as usize, fm.ics, fm.aot_fn)
+        };
+
+        self.sync_heap_from_state();
+
+        let prev_active = self.roots.active_frames;
+        let prev_entry_fp = self.state.entry_fp;
+        let prev_fp = self.state.fp;
+        let prev_cur_ip = self.state.cur_ip;
+        let prev_mod = self.active_module;
+        let reg_offset = if prev_active == 0 {
+            0
+        } else {
+            let top = &self.roots.frames[prev_active - 1];
+            let base_addr = self.roots.reg_stack.as_ptr() as usize;
+            ((top.regs as usize - base_addr) / core::mem::size_of::<Value>())
+                + (top.num_regs as usize)
+        };
+        let frame_regs = num_regs.max(args.len());
+        if frame_regs > u16::MAX as usize
+            || reg_offset + frame_regs > self.roots.reg_stack.len()
+            || prev_active >= self.roots.frames.len()
+        {
+            let err = self.make_range_error("Maximum call stack size exceeded");
+            self.roots.pending_exception = err;
+            return Err(VmError::Thrown(
+                "RangeError: Maximum call stack size exceeded".into(),
+            ));
+        }
+
+        // Preserve all incoming arguments (including rest args beyond num_regs) and clear tail slots.
+        self.roots.reg_stack[reg_offset..reg_offset + args.len()].copy_from_slice(args);
+        for r in &mut self.roots.reg_stack[reg_offset + args.len()..reg_offset + frame_regs] {
+            *r = Value::UNDEFINED;
+        }
+
+        let regs_ptr = unsafe { self.roots.reg_stack.as_mut_ptr().add(reg_offset) as *mut u64 };
+        let frame_ptr = unsafe { self.roots.frames.as_mut_ptr().add(prev_active) };
+        let saved_caller_ip = if prev_active > 0 && !prev_cur_ip.is_null() {
+            unsafe { prev_cur_ip.add(1) }
+        } else {
+            core::ptr::null()
+        };
+        unsafe {
+            *frame_ptr = CallFrame {
+                saved_ip: saved_caller_ip,
+                saved_regs: core::ptr::null_mut(),
+                saved_ics: core::ptr::null_mut(),
+                regs: regs_ptr,
+                closure: closure_val,
+                this_val,
+                fn_id,
+                num_regs: frame_regs as u16,
+                dst_reg: 0,
+                call_len: 0,
+                argc: args.len() as u32,
+                pad: 0,
+            };
+        }
+        if self.profiler.is_some() {
+            let kind = if prev_active > 0 {
+                crate::inspect_hooks::JsBoundaryKind::ReentrantEnter
+            } else {
+                crate::inspect_hooks::JsBoundaryKind::TopLevelEnter
+            };
+            self.notify_profiler_js_boundary(kind);
+        }
+        self.roots.active_frames = prev_active + 1;
+        self.state.fp = frame_ptr;
+        self.state.entry_fp = frame_ptr;
+        self.state.cur_ip = code_ptr;
+        self.state.status = DISPATCH_OK;
+        self.state.vm_ptr = (self as *mut Vm) as *mut core::ffi::c_void;
+        self.activate_module(mod_id);
+        self.sync_state_from_heap();
+
+        if prev_active > 0 {
+            self.settle_fuel_slice();
+            self.nested_rust_depth += 1;
+        }
+        let mut budget = self.take_fuel_slice();
+        if budget == 0 && self.nested_rust_depth > 0 {
+            budget = self.take_overdraw_slice();
+        }
+        if budget == 0 {
+            if allow_pause && prev_active == 0 && !self.overdraw_exceeded && !self.timed_out {
+                self.state.cur_ip = code_ptr;
+                self.state.paused_regs = regs_ptr;
+                self.state.paused_ics = ics_ptr;
+                return Ok(RunOutcome::OutOfFuel);
+            }
+            if prev_active > 0 {
+                self.nested_rust_depth -= 1;
+            }
+            self.roots.active_frames = prev_active;
+            self.state.entry_fp = prev_entry_fp;
+            self.state.fp = prev_fp;
+            self.state.cur_ip = prev_cur_ip;
+            self.activate_module(prev_mod);
+            if self.overdraw_exceeded {
+                self.state.status = DISPATCH_BUDGET;
+            } else if prev_active > 0 && self.take_fuel_slice() == 0 {
+                if self.nested_rust_depth > 0 {
+                    let _ = self.take_overdraw_slice();
+                } else {
+                    self.install_unwind_sentinel_slice();
+                }
+            }
+            return Err(VmError::BudgetExceeded);
+        }
+
+        let state_ptr: *mut VmState = &mut *self.state;
+        let cage_ptr = self.state.cage_base;
+        let status = if let Some(aot) = aot_fn {
+            if self.state.aot_depth >= crate::abi::AOT_MAX_DEPTH {
+                let err = self.make_range_error("Maximum call stack size exceeded");
+                self.state.exception = err;
+                self.state.status = DISPATCH_THROW;
+                DISPATCH_THROW
+            } else {
+                self.state.aot_depth += 1;
+                let mut ret_raw = Value::UNDEFINED.raw();
+                let st = unsafe { aot(state_ptr, frame_ptr, &mut ret_raw) };
+                self.state.aot_depth -= 1;
+                if st == DISPATCH_OK {
+                    self.state.return_val = Value(ret_raw);
+                }
+                st
+            }
+        } else {
+            unsafe { ibex_dispatch_enter(state_ptr, code_ptr, regs_ptr, cage_ptr, ics_ptr, budget) }
+        };
+        self.settle_fuel_slice();
+        self.sync_heap_from_state();
+        if self.profiler.is_some() {
+            self.notify_profiler_js_boundary(crate::inspect_hooks::JsBoundaryKind::FrameExit);
+        }
+        if prev_active > 0 {
+            self.nested_rust_depth -= 1;
+        }
+
+        if status == DISPATCH_BUDGET
+            && allow_pause
+            && prev_active == 0
+            && !self.overdraw_exceeded
+            && !self.timed_out
+        {
+            self.pause_pending = false;
+            return Ok(RunOutcome::OutOfFuel);
+        }
+
+        self.roots.active_frames = prev_active;
+        self.state.entry_fp = prev_entry_fp;
+        self.state.fp = prev_fp;
+        self.state.cur_ip = prev_cur_ip;
+        self.activate_module(prev_mod);
+        if prev_active > 0 {
+            if status == DISPATCH_BUDGET || self.overdraw_exceeded {
+                self.state.status = DISPATCH_BUDGET;
+            } else if self.take_fuel_slice() == 0 {
+                if self.nested_rust_depth > 0 {
+                    let _ = self.take_overdraw_slice();
+                } else {
+                    self.install_unwind_sentinel_slice();
+                }
+            }
+        }
+
+        match status {
+            DISPATCH_OK => Ok(RunOutcome::Completed(self.state.return_val)),
+            DISPATCH_THROW => {
+                let exc = self.state.exception;
+                self.roots.pending_exception = exc;
+                if prev_active > 0 {
+                    // Clear dispatch throw state so a Rust caller that catches `Err(exc)`
+                    // (e.g. Promise executor, Promise.try, AsyncGenerator.prototype.next)
+                    // does not leak a stale `DISPATCH_THROW` back into the enclosing C frame.
+                    self.state.status = DISPATCH_OK;
+                    self.state.exception = Value::UNDEFINED;
+                }
+                // The value stays in `pending_exception`: a caller that catches it runs no
+                // guest `toString`, and one that reports it calls `report_thrown`.
+                Err(VmError::Thrown(String::new()))
+            }
+            DISPATCH_OOM => Err(VmError::OutOfMemory),
+            DISPATCH_BUDGET => {
+                if prev_active == 0 {
+                    self.overdraw_exceeded = false;
+                    self.pause_pending = false;
+                }
+                Err(VmError::BudgetExceeded)
+            }
+            DISPATCH_VERIFY_ERR => Err(VmError::Verify("bytecode verification failed".into())),
+            other => Err(VmError::Internal(format!(
+                "unexpected dispatch status {other}"
+            ))),
+        }
+    }
 }
-#[path = "vm_exec.rs"]
-mod vm_exec;

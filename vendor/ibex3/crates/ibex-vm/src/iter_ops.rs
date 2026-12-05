@@ -3,8 +3,11 @@
 
 use crate::builtin_ids::BuiltinId;
 use crate::callbacks::IterKind;
-use crate::collections::{SYM_ITERATOR, is_hidden_prop_key, prop_key_to_atom, symbol_to_prop_key};
-use crate::descriptor::{builtin_get_own_property_descriptor, order_own_prop_keys};
+use crate::collections::{
+    SYM_ITERATOR, is_internal_hidden_key, parse_symbol_prop_key, prop_key_to_atom,
+    symbol_to_prop_key,
+};
+use crate::descriptor::order_own_prop_keys;
 use crate::object::{
     alloc_array, alloc_native_fn, alloc_object_with_proto, array_get, array_len, array_push,
     freeze_object, get_prop_by_atom, get_prop_result, mark_as_prototype_chain,
@@ -42,8 +45,8 @@ fn iter_kind_from_u8(v: u8) -> Option<IterKind> {
 /// Lazily initialize the shared built-in iterator prototype and its reserved-slot root shape.
 fn ensure_iter_proto_and_shape(vm: &mut Vm) -> Result<(HeapPtr32, u32), OutOfMemory> {
     if vm.roots.iter_proto.is_null() {
-        let op = vm.roots.intrinsics.object_proto;
-        let proto = alloc_object_with_proto(vm, op, 4)?;
+        let ip = crate::iterator_helpers::get_iterator_proto(vm);
+        let proto = alloc_object_with_proto(vm, ip, 4)?;
         vm.roots.iter_proto = proto;
 
         let next_fn = alloc_native_fn(vm, BuiltinId::IteratorNext as u32, "next", 0)?;
@@ -56,7 +59,38 @@ fn ensure_iter_proto_and_shape(vm: &mut Vm) -> Result<(HeapPtr32, u32), OutOfMem
 
         let proto_live = vm.roots.iter_proto;
         mark_as_prototype_chain(vm, proto_live);
+        let tag_key = symbol_to_prop_key(crate::collections::SYM_TO_STRING_TAG);
+        let a_tag = vm.roots.atoms.intern(&tag_key);
+        for (hkey, tag) in [
+            ("\0#it_arr", "Array Iterator"),
+            ("\0#it_str", "String Iterator"),
+            ("\0#it_map", "Map Iterator"),
+            ("\0#it_set", "Set Iterator"),
+        ] {
+            let base_p = vm.roots.iter_proto;
+            let sub = alloc_object_with_proto(vm, base_p, 2)?;
+            let r_sub = vm.push_root(Value::from_object(sub));
+            let s = vm.alloc_ascii(tag.as_bytes())?;
+            let sub_live = vm.root_at(r_sub).as_ptr().unwrap();
+            crate::func_meta::put_own_prop_with_attrs(
+                vm,
+                sub_live,
+                a_tag,
+                Value::from_string(s),
+                crate::shape::PROP_CONFIGURABLE,
+            )?;
+            let sub_live = vm.root_at(r_sub).as_ptr().unwrap();
+            mark_as_prototype_chain(vm, sub_live);
+            if vm.locked_down {
+                freeze_object(vm, sub_live);
+            }
+            let a_h = vm.roots.atoms.intern(hkey);
+            let sub_v = vm.root_at(r_sub);
+            vm.pop_roots(r_sub);
+            crate::func_meta::put_own_prop_with_attrs(vm, vm.roots.iter_proto, a_h, sub_v, 0)?;
+        }
         if vm.locked_down {
+            let proto_live = vm.roots.iter_proto;
             freeze_object(vm, proto_live);
         }
     }
@@ -130,8 +164,22 @@ pub fn make_iter_result_obj(vm: &mut Vm, val: Value, done: bool) -> Result<Value
 pub fn make_iterator_obj(vm: &mut Vm, kind: IterKind, target: Value) -> Result<Value, OutOfMemory> {
     let saved = vm.push_root(target);
     let (_, shape_id) = ensure_iter_proto_and_shape(vm)?;
+    let sub_key = match kind {
+        IterKind::ArrayValues | IterKind::ArrayKeys | IterKind::ArrayEntries => "\0#it_arr",
+        IterKind::StringChars => "\0#it_str",
+        IterKind::MapKeys | IterKind::MapValues | IterKind::MapEntries => "\0#it_map",
+        IterKind::SetValues | IterKind::SetEntries => "\0#it_set",
+    };
+    let a_sub = vm.roots.atoms.intern(sub_key);
+    let sub_v = get_prop_by_atom(vm, Value::from_object(vm.roots.iter_proto), a_sub);
+    let r_sub = vm.push_root(sub_v);
     let ptr = vm.alloc_gc(object_size(4))?;
-    let proto_live = vm.roots.iter_proto;
+    let proto_live = vm
+        .root_at(r_sub)
+        .as_ptr()
+        .filter(|_| vm.root_at(r_sub).is_object())
+        .unwrap_or(vm.roots.iter_proto);
+    vm.pop_roots(r_sub);
     let t_live = vm.root_at(saved);
     let clear_epoch = if matches!(
         kind,
@@ -202,11 +250,33 @@ pub fn step_iterator_obj(vm: &mut Vm, this: Value) -> Result<Value, Value> {
         IterKind::ArrayValues | IterKind::ArrayKeys | IterKind::ArrayEntries => {
             let saved = vm.push_root(Value::from_object(iter_ptr));
             let r_tgt = vm.push_root(target);
-            let len = match crate::array_generic::to_length(vm, target) {
-                Ok(n) => n,
-                Err(e) => {
-                    vm.pop_roots(saved);
-                    return Err(e);
+            let len = if target.is_object() {
+                let tp = target.as_ptr().unwrap();
+                let thdr = unsafe { *(vm.heap.ptr_to_raw(tp) as *const CellHeader) };
+                if thdr.kind() == Some(CellKind::TypedArray) {
+                    let ta =
+                        unsafe { &*(vm.heap.ptr_to_raw(tp) as *const ibex_heap::TypedArrayCell) };
+                    if crate::typed_array::is_typed_array_detached(vm, ta) {
+                        vm.pop_roots(saved);
+                        return Err(vm.make_type_error("Cannot iterate over a detached TypedArray"));
+                    }
+                    crate::typed_array::typed_array_effective_len(vm, ta) as u64
+                } else {
+                    match crate::array_generic::to_length(vm, target) {
+                        Ok(n) => n,
+                        Err(e) => {
+                            vm.pop_roots(saved);
+                            return Err(e);
+                        }
+                    }
+                }
+            } else {
+                match crate::array_generic::to_length(vm, target) {
+                    Ok(n) => n,
+                    Err(e) => {
+                        vm.pop_roots(saved);
+                        return Err(e);
+                    }
                 }
             };
             let iter_live = vm.root_at(saved).as_ptr().unwrap();
@@ -587,13 +657,9 @@ pub fn builtin_object_rest(vm: &mut Vm, args: &[Value]) -> Result<Value, Value> 
                     while cur > 1 {
                         let s = vm.shapes.get(cur);
                         if s.key != u32::MAX {
-                            if vm
-                                .roots
-                                .atoms
-                                .get_str(s.key)
-                                .as_bytes()
-                                .first()
-                                .is_some_and(|b| b.is_ascii_digit())
+                            let ks = vm.roots.atoms.get_str(s.key);
+                            if ks.as_bytes().first().is_some_and(|b| b.is_ascii_digit())
+                                || parse_symbol_prop_key(ks).is_some()
                             {
                                 has_digit_key = true;
                             }
@@ -632,7 +698,7 @@ pub fn builtin_object_rest(vm: &mut Vm, args: &[Value]) -> Result<Value, Value> 
                             let (atom, desc) = stack_keys[i];
                             if (desc.attrs & PROP_ENUMERABLE) == 0
                                 || excl_atoms.contains(&atom)
-                                || is_hidden_prop_key(vm.roots.atoms.get_str(atom))
+                                || is_internal_hidden_key(vm.roots.atoms.get_str(atom))
                             {
                                 continue;
                             }
@@ -681,15 +747,12 @@ pub fn builtin_object_rest(vm: &mut Vm, args: &[Value]) -> Result<Value, Value> 
                 }
 
                 let raw_keys = vm.shapes.own_keys_in_order(sh);
-                let has_digit_key = raw_keys.iter().any(|&(a, _)| {
-                    vm.roots
-                        .atoms
-                        .get_str(a)
-                        .as_bytes()
-                        .first()
-                        .is_some_and(|b| b.is_ascii_digit())
+                let has_reorder_key = raw_keys.iter().any(|&(a, _)| {
+                    let ks = vm.roots.atoms.get_str(a);
+                    ks.as_bytes().first().is_some_and(|b| b.is_ascii_digit())
+                        || parse_symbol_prop_key(ks).is_some()
                 });
-                let keys = if has_digit_key {
+                let keys = if has_reorder_key {
                     order_own_prop_keys(&vm.roots.atoms, raw_keys)
                 } else {
                     raw_keys
@@ -697,7 +760,7 @@ pub fn builtin_object_rest(vm: &mut Vm, args: &[Value]) -> Result<Value, Value> 
                 for (atom, desc) in keys {
                     if (desc.attrs & PROP_ENUMERABLE) == 0
                         || excl_atoms.contains(&atom)
-                        || is_hidden_prop_key(vm.roots.atoms.get_str(atom))
+                        || is_internal_hidden_key(vm.roots.atoms.get_str(atom))
                     {
                         continue;
                     }
@@ -781,7 +844,7 @@ pub fn builtin_object_rest(vm: &mut Vm, args: &[Value]) -> Result<Value, Value> 
                 continue;
             }
             let src_now = vm.root_at(saved);
-            let desc = match builtin_get_own_property_descriptor(vm, src_now, key) {
+            let desc = match crate::proxy::builtin_reflect(vm, 9, &[src_now, key]) {
                 Ok(d) => d,
                 Err(e) => {
                     vm.pop_roots(saved);
@@ -969,7 +1032,7 @@ pub fn builtin_regexp_lit_test(vm: &mut Vm, args: &[Value]) -> Result<Value, Val
     let str_ptr = if inp.is_string() {
         inp.as_ptr().unwrap()
     } else {
-        let rs = vm.format_value(inp);
+        let rs = crate::coerce::to_string_val(vm, inp)?;
         vm.alloc_str(&rs)
             .map_err(|_| vm.make_range_error("Out of memory"))?
     };
@@ -1210,4 +1273,214 @@ pub fn builtin_array_append_iterable(vm: &mut Vm, args: &[Value]) -> Result<Valu
     }
     vm.pop_roots(saved);
     Ok(Value::UNDEFINED)
+}
+
+/// ES2024 `IteratorClose` for a throw completion (ignores errors from `return()`).
+pub fn iterator_close_on_error(vm: &mut Vm, iter: Value) {
+    if !iter.is_object() {
+        return;
+    }
+    let mut scope = vm.root_scope();
+    let h_it = scope.root(iter);
+    let a_ret = scope.vm().roots.atoms.intern("return");
+    let it_v = scope.get(h_it);
+    if let Ok(ret_fn) = crate::object::get_prop_result(scope.vm(), it_v, a_ret, None)
+        && !ret_fn.is_undefined()
+        && !ret_fn.is_null()
+        && crate::proxy::is_callable(scope.vm_ref(), ret_fn)
+    {
+        let it_v = scope.get(h_it);
+        let _ = scope.vm().call_value(ret_fn, it_v, &[]);
+    }
+}
+
+/// ES2024 `AddEntriesFromIterable` / `Set` / `WeakMap` / `WeakSet` constructor population:
+/// looks up `target[adder_name]`, steps `init` one item at a time, and calls `IteratorClose` on error.
+pub fn populate_collection_from_iterable(
+    vm: &mut Vm,
+    target: Value,
+    init: Value,
+    is_map: bool,
+    adder_name: &str,
+) -> Result<(), Value> {
+    if init.is_undefined() || init.is_null() {
+        return Ok(());
+    }
+    let mut scope = vm.root_scope();
+    let h_tgt = scope.root(target);
+    let h_init = scope.root(init);
+    let a_adder = scope.vm().roots.atoms.intern(adder_name);
+    let tgt_v = scope.get(h_tgt);
+    let adder = crate::object::get_prop_result(scope.vm(), tgt_v, a_adder, None)?;
+    if !crate::proxy::is_callable(scope.vm_ref(), adder) {
+        return Err(scope
+            .vm()
+            .make_type_error("Collection adder is not callable"));
+    }
+    let h_adder = scope.root(adder);
+    let iter_key = symbol_to_prop_key(SYM_ITERATOR);
+    let a_iter = scope.vm().roots.atoms.intern(&iter_key);
+    let init_v = scope.get(h_init);
+    let iter_fn = crate::object::get_prop_result(scope.vm(), init_v, a_iter, None)?;
+    if !crate::proxy::is_callable(scope.vm_ref(), iter_fn) {
+        return Err(scope.vm().make_type_error("Value is not iterable"));
+    }
+    let init_v = scope.get(h_init);
+    let iter = scope.vm().call_value(iter_fn, init_v, &[])?;
+    if !iter.is_object() {
+        return Err(scope.vm().make_type_error("Iterator must be an object"));
+    }
+    let h_iter = scope.root(iter);
+    let a_next = scope.vm().roots.atoms.intern("next");
+    let a_done = scope.vm().roots.atoms.intern("done");
+    let a_val = scope.vm().roots.atoms.intern("value");
+    let a_0 = scope.vm().roots.atoms.intern("0");
+    let a_1 = scope.vm().roots.atoms.intern("1");
+    let it_v = scope.get(h_iter);
+    let next_fn = crate::object::get_prop_result(scope.vm(), it_v, a_next, None)?;
+    if !crate::proxy::is_callable(scope.vm_ref(), next_fn) {
+        return Err(scope.vm().make_type_error("Iterator next is not callable"));
+    }
+    let h_next = scope.root(next_fn);
+    loop {
+        let nf = scope.get(h_next);
+        let it_v = scope.get(h_iter);
+        let res = scope.vm().call_value(nf, it_v, &[])?;
+        if !res.is_object() {
+            return Err(scope
+                .vm()
+                .make_type_error("Iterator result is not an object"));
+        }
+        let h_res = scope.root(res);
+        let done = crate::object::get_prop_result(scope.vm(), res, a_done, None)?;
+        if unsafe { crate::string::value_to_bool(scope.vm_ref().heap.cage_base(), done) } {
+            break;
+        }
+        let res_v = scope.get(h_res);
+        let item = crate::object::get_prop_result(scope.vm(), res_v, a_val, None)?;
+        let h_item = scope.root(item);
+        let step_res = if is_map {
+            if !item.is_object() {
+                Err(scope
+                    .vm()
+                    .make_type_error("Iterator value is not an entry object"))
+            } else {
+                crate::object::get_prop_result(scope.vm(), item, a_0, None).and_then(|k| {
+                    let h_k = scope.root(k);
+                    let iv = scope.get(h_item);
+                    let v = crate::object::get_prop_result(scope.vm(), iv, a_1, None)?;
+                    let k_live = scope.get(h_k);
+                    let add_v = scope.get(h_adder);
+                    let tv = scope.get(h_tgt);
+                    scope.vm().call_value(add_v, tv, &[k_live, v]).map(|_| ())
+                })
+            }
+        } else {
+            let add_v = scope.get(h_adder);
+            let tv = scope.get(h_tgt);
+            scope.vm().call_value(add_v, tv, &[item]).map(|_| ())
+        };
+        if let Err(e) = step_res {
+            let h_err = scope.root(e);
+            let it_v = scope.get(h_iter);
+            iterator_close_on_error(scope.vm(), it_v);
+            return Err(scope.get(h_err));
+        }
+    }
+    Ok(())
+}
+
+/// `BuiltinId::InternalFrameArgs` — materialize exact arguments array for native->JS callbacks.
+pub fn builtin_internal_frame_args(vm: &mut Vm) -> Result<Value, Value> {
+    let fp_addr = vm.state.fp as usize;
+    if let Some(&(expected_fp, base, count)) = vm.native_call_args.last()
+        && expected_fp == fp_addr
+    {
+        let arr = crate::array::alloc_array(vm, count, ibex_heap::ElementsKind::PackedValues)
+            .map_err(|_| vm.make_range_error("Out of memory"))?;
+        let saved = vm.push_root(Value::from_object(arr));
+        for i in 0..count {
+            let v = vm.root_at(base + i);
+            let ap = vm.root_at(saved).as_ptr().unwrap();
+            crate::array::array_push(vm, ap, v)
+                .map_err(|_| vm.make_range_error("Out of memory"))?;
+        }
+        let out = vm.root_at(saved);
+        vm.pop_roots(saved);
+        return Ok(out);
+    }
+    let vals: Vec<Value> = if !vm.state.fp.is_null() {
+        unsafe {
+            let argc = ((*vm.state.fp).argc as usize).min((*vm.state.fp).num_regs as usize);
+            let regs = (*vm.state.fp).regs;
+            if !regs.is_null() {
+                (0..argc).map(|i| Value(*regs.add(i))).collect()
+            } else {
+                Vec::new()
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    let mut scope = vm.root_scope();
+    let h_vals = scope.root_slice(&vals);
+    let arr = crate::array::alloc_array(
+        scope.vm(),
+        vals.len(),
+        ibex_heap::ElementsKind::PackedValues,
+    )
+    .map_err(|_| scope.vm().make_range_error("Out of memory"))?;
+    let h_arr = scope.root(Value::from_object(arr));
+    for i in 0..scope.slice_len(h_vals) {
+        let v = scope.slice_get(h_vals, i);
+        let ap = scope.get_ptr(h_arr);
+        crate::array::array_push(scope.vm(), ap, v)
+            .map_err(|_| scope.vm().make_range_error("Out of memory"))?;
+    }
+    Ok(scope.get(h_arr))
+}
+
+/// `BuiltinId::InternalToPropertyKey` — enforce `RequireObjectCoercible(obj)` then coerce `key` once.
+pub fn builtin_internal_to_property_key(
+    vm: &mut Vm,
+    obj: Value,
+    key: Value,
+) -> Result<Value, Value> {
+    if obj.is_null() || obj.is_undefined() {
+        return Err(vm.make_type_error("Cannot read properties of null or undefined"));
+    }
+    if !key.is_object() {
+        return Ok(key);
+    }
+    let prim = crate::coerce::to_primitive(vm, key, crate::coerce::PrimHint::String)?;
+    if prim.is_symbol() || prim.is_string() {
+        return Ok(prim);
+    }
+    let s = vm.format_value(prim);
+    let sp = vm
+        .alloc_str(&s)
+        .map_err(|_| vm.make_range_error("Out of memory"))?;
+    Ok(Value::from_string(sp))
+}
+
+/// Forward exact incoming arguments from a `DerivedEmptyConstructor` frame to `construct_value(base, nt, args)`.
+pub fn builtin_internal_super_forward(vm: &mut Vm, args: &[Value]) -> Result<Value, Value> {
+    let base = args.first().copied().unwrap_or(Value::UNDEFINED);
+    let nt = args.get(1).copied().unwrap_or(Value::UNDEFINED);
+    let max_params = args.get(2).and_then(|v| v.as_f64()).unwrap_or(0.0) as usize;
+    let fp = vm.state.fp;
+    let fwd_args: Vec<Value> = if !fp.is_null() {
+        unsafe {
+            let argc = ((*fp).argc as usize).min(max_params);
+            let regs = (*fp).regs;
+            if !regs.is_null() {
+                (0..argc).map(|i| Value(*regs.add(i))).collect()
+            } else {
+                Vec::new()
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    crate::func_meta::construct_value(vm, base, nt, &fwd_args)
 }

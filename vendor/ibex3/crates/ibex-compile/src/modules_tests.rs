@@ -1,4 +1,4 @@
-//! Node-differential tests for LLP 0005.005 Pillar 1:
+//! Node-differential tests for ES modules:
 //! static-bundle lazy `import("./chunk")`, acyclic top-level `await`, cyclic TLA rejection,
 //! non-literal `import(expr)` capability-safe rejection, and `import.meta.url`.
 
@@ -410,4 +410,111 @@ globalThis.benchMain = () => globalThis.__u;
     let ibc_out = run_ibc_in_oracle(&bytes);
     assert_eq!(ibc_out, node_out);
     assert!(ibc_out.ends_with("caf%C3%A9%20mod.mjs"));
+}
+
+/// A set cancellation flag stops compiling a file: a single file, a bundle of an entry and its
+/// static import, and the form that returns the namespace each fail with "compilation
+/// cancelled". With the flag clear, each compiles.
+#[test]
+fn a_set_cancel_flag_stops_file_compilation() {
+    use std::sync::{Arc, atomic::AtomicBool};
+    let dir = TempDir::new("cancel");
+    let single = dir.write("single.js", "export const a = 1;");
+    dir.write("dep.js", "export const b = 2;");
+    let entry = dir.write(
+        "entry.mjs",
+        "import { b } from './dep.js'; export const c = b + 1;",
+    );
+    let flag = Arc::new(AtomicBool::new(true));
+    let opts = CompileOptions {
+        cancel: Some(flag.clone()),
+        ..Default::default()
+    };
+    let compiles = |path: &Path| {
+        [
+            compile_file(path, &opts),
+            crate::compile_file_with_exports(path, &opts),
+        ]
+    };
+    for path in [&single, &entry] {
+        for res in compiles(path) {
+            let err = res.expect_err("a set flag refuses");
+            assert!(
+                err.message.contains("compilation cancelled"),
+                "{path:?}: {err:?}"
+            );
+        }
+    }
+    flag.store(false, Ordering::Release);
+    for path in [&single, &entry] {
+        for res in compiles(path) {
+            res.unwrap_or_else(|e| panic!("{path:?}: {e:?}"));
+        }
+    }
+}
+
+/// A flag set once compilation is under way stops it at the next poll. Each run starts with
+/// the flag clear, and the poll hook sets it at the second module load of a bundle, the second
+/// function lowered or the second function verified, for a bundle (`compile_file`) and for one
+/// source (`compile_source`). Each run fails with "compilation cancelled" at that poll, after
+/// an entry poll that saw the flag clear, and polls nothing after it.
+#[test]
+fn a_flag_set_after_entry_stops_loading_lowering_and_verifying() {
+    use crate::{CancelPoint, PollHook};
+    use std::sync::{Arc, Mutex, atomic::AtomicBool};
+    let dir = TempDir::new("cancel-after-entry");
+    dir.write(
+        "dep.js",
+        "export function b() { return 2; } export function d() { return 4; }",
+    );
+    let entry = dir.write(
+        "entry.mjs",
+        "import { b } from './dep.js'; export function c() { return b() + 1; }",
+    );
+    let source = "export function f() { return 1; } export function g() { return 2; }";
+    let run = |at: CancelPoint, bundle: bool| {
+        let flag = Arc::new(AtomicBool::new(false));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (hook_flag, hook_seen) = (flag.clone(), seen.clone());
+        let hook = PollHook(Arc::new(move |point| {
+            let mut seen = hook_seen.lock().unwrap();
+            seen.push(point);
+            if point == at && seen.iter().filter(|&&p| p == at).count() == 2 {
+                hook_flag.store(true, Ordering::Release);
+            }
+        }));
+        let opts = CompileOptions {
+            cancel: Some(flag),
+            poll_hook: Some(hook),
+            ..Default::default()
+        };
+        let res = if bundle {
+            compile_file(&entry, &opts)
+        } else {
+            compile_source(source, &opts)
+        };
+        let seen = seen.lock().unwrap().clone();
+        (res, seen)
+    };
+    let cases = [
+        (CancelPoint::Load, true),
+        (CancelPoint::Lower, true),
+        (CancelPoint::Verify, true),
+        (CancelPoint::Lower, false),
+        (CancelPoint::Verify, false),
+    ];
+    for (at, bundle) in cases {
+        let (res, seen) = run(at, bundle);
+        let err = match res {
+            Err(err) => err,
+            Ok(bytes) => panic!(
+                "{at:?} (bundle {bundle}): {} bytes, polls {seen:?}",
+                bytes.len()
+            ),
+        };
+        assert!(err.message.contains("compilation cancelled"), "{err:?}");
+        assert_eq!(seen.first(), Some(&CancelPoint::Entry), "{seen:?}");
+        assert_eq!(seen.last(), Some(&at), "{seen:?}");
+        assert_eq!(seen.iter().filter(|&&p| p == at).count(), 2, "{seen:?}");
+    }
 }

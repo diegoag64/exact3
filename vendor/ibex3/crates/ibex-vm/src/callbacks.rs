@@ -248,3 +248,39 @@ impl MajorCallbackGc {
         self.counter_remap.clear();
     }
 }
+
+/// Pre-interned common property atoms for O(1) builtin and VM access.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct WellKnownAtoms {
+    pub length: u32,
+    pub prototype: u32,
+    pub constructor: u32,
+    pub name: u32,
+    pub message: u32,
+    pub stack: u32,
+    pub to_string: u32,
+    pub value_of: u32,
+    pub byte_length: u32,
+    pub byte_offset: u32,
+    pub buffer: u32,
+    pub proto_key: u32,
+}
+
+impl WellKnownAtoms {
+    pub fn intern_all(atoms: &mut crate::string::AtomTable) -> Self {
+        Self {
+            length: atoms.intern("length"),
+            prototype: atoms.intern("prototype"),
+            constructor: atoms.intern("constructor"),
+            name: atoms.intern("name"),
+            message: atoms.intern("message"),
+            stack: atoms.intern("stack"),
+            to_string: atoms.intern("toString"),
+            value_of: atoms.intern("valueOf"),
+            byte_length: atoms.intern("byteLength"),
+            byte_offset: atoms.intern("byteOffset"),
+            buffer: atoms.intern("buffer"),
+            proto_key: atoms.intern("__proto__"),
+        }
+    }
+}

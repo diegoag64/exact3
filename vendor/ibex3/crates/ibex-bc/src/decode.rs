@@ -1,6 +1,5 @@
 //! Single typed `.ibc` instruction decoder shared by `disasm`, `ibex-aot`, and `ibex-compile`.
 //!
-//! @ref LLP 0005.002#step-1--const-rust-isa-descriptor-table--unified-decodeencode-in-cratesibex-bc — unified typed decoder
 
 use crate::format::{rd_u16, rd_u32};
 use crate::opcode::Opcode;

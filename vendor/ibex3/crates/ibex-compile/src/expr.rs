@@ -12,7 +12,6 @@ use crate::{
 };
 
 impl<'a> Lower<'_, '_, 'a> {
-    // @ref LLP 0001#35-typescript-frontend-and-aot-compiler-ibex-compile — stable leaf inlining
     fn inline_call(
         &mut self,
         callee: &Expression<'a>,
@@ -96,6 +95,7 @@ impl<'a> Lower<'_, '_, 'a> {
                         .scoping
                         .symbol_flags(symbol)
                         .is_const_variable()
+                    && !self.analysis.fn_expr_names.contains(&symbol)
                     && let Some(&local) = self.locals.get(&symbol) =>
             {
                 let old = self.alloc()?;
@@ -122,6 +122,7 @@ impl<'a> Lower<'_, '_, 'a> {
                         .scoping
                         .symbol_flags(symbol)
                         .is_const_variable()
+                    && !self.analysis.fn_expr_names.contains(&symbol)
                     && let Some(&local) = self.locals.get(&symbol) =>
             {
                 let delta: i8 = if e.operator.as_str() == "++" { 1 } else { -1 };
@@ -173,14 +174,11 @@ impl<'a> Lower<'_, '_, 'a> {
                 self.emit(Opcode::Call, &[dst, base, 1]);
             }
             Expression::RegExpLiteral(r) => {
-                let pat_str = r.regex.pattern.text.as_str();
-                let flg_str = r.regex.flags.to_string();
-                validate_regexp_literal(pat_str, &flg_str)?;
                 let mark = self.mark();
                 let pat = self.alloc()?;
-                self.string(pat, pat_str);
+                self.string(pat, r.regex.pattern.text.as_str());
                 let flg = self.alloc()?;
-                self.string(flg, &flg_str);
+                self.string(flg, &r.regex.flags.to_string());
                 self.call_builtin(dst, crate::class::BUILTIN_REGEXP_CTOR, &[pat, flg])?;
                 self.release(mark);
             }
@@ -239,8 +237,9 @@ impl<'a> Lower<'_, '_, 'a> {
             }
             Expression::ComputedMemberExpression(e) => {
                 if matches!(e.object, Expression::Super(_)) {
+                    let (target, recv) = self.super_target_and_receiver_current()?;
                     let key = self.expr(&e.expression)?;
-                    self.emit_super_get(dst, &Key::Register(key))?;
+                    self.emit_super_get_with(dst, target, recv, &Key::Register(key))?;
                 } else if self.is_resumable() && expr_suspends(&e.expression) {
                     let spill_mark = self.spill_mark();
                     let obj = self.expr(&e.object)?;
@@ -269,14 +268,6 @@ impl<'a> Lower<'_, '_, 'a> {
             Expression::CallExpression(e) => {
                 if let Some(&(dep_mod, dep_kind)) = self.analysis.cjs_requires.get(&e.span.start) {
                     self.emit_cjs_require(dst, dep_mod, dep_kind)?;
-                } else if e.arguments.is_empty()
-                    && !e.optional
-                    && let Expression::Identifier(id) = &e.callee
-                    && id.name == "__ibex_argc"
-                    && self.analysis.symbol(id).is_none()
-                {
-                    self.needs_argc = true;
-                    self.call_builtin(dst, crate::class::BUILTIN_CALL_ARGC, &[])?;
                 } else {
                     self.call(&e.callee, &e.arguments, dst, false, e.optional)?;
                 }
@@ -321,7 +312,7 @@ impl<'a> Lower<'_, '_, 'a> {
                     }
                 }
             }
-            Expression::TaggedTemplateExpression(t) => self.tagged_template(t, dst)?,
+            Expression::TaggedTemplateExpression(tt) => self.tagged_template(tt, dst)?,
             Expression::YieldExpression(y) => {
                 if y.delegate {
                     let arg = y
@@ -445,6 +436,22 @@ impl<'a> Lower<'_, '_, 'a> {
     fn unary(&mut self, expression: &UnaryExpression<'a>, dst: u8) -> Result<()> {
         if expression.operator.as_str() == "delete" {
             match crate::ts::unwrap_parens_and_ts(&expression.argument) {
+                Expression::StaticMemberExpression(e)
+                    if matches!(e.object, Expression::Super(_)) =>
+                {
+                    let th = self.alloc()?;
+                    self.load_this(th)?;
+                    self.throw_error("ReferenceError", "Unsupported reference to 'super'")?;
+                }
+                Expression::ComputedMemberExpression(e)
+                    if matches!(e.object, Expression::Super(_)) =>
+                {
+                    let k = self.expr(&e.expression)?;
+                    self.call_builtin(k, crate::class::BUILTIN_INTERNAL_TO_PROPERTY_KEY, &[k])?;
+                    let th = self.alloc()?;
+                    self.load_this(th)?;
+                    self.throw_error("ReferenceError", "Unsupported reference to 'super'")?;
+                }
                 Expression::StaticMemberExpression(e) => {
                     let obj = self.expr(&e.object)?;
                     let [a, b] = self.atom(e.property.name.as_str())?.to_le_bytes();
@@ -477,30 +484,27 @@ impl<'a> Lower<'_, '_, 'a> {
             return Ok(());
         }
         if expression.operator.as_str() == "typeof"
-            && let Expression::Identifier(id) = expression.argument.without_parentheses()
+            && let Expression::Identifier(id) =
+                crate::ts::unwrap_parens_and_ts(&expression.argument)
         {
-            let symbol = self.analysis.symbol(id);
-            let is_unbound_global = symbol
-                .map(|s| {
-                    !self.analysis.owners.contains_key(&s)
-                        && !self.analysis.module_imports.contains_key(&s)
-                })
-                .unwrap_or(true)
-                && !(self.analysis.is_cjs && (id.name == "module" || id.name == "exports"))
-                && !self
-                    .analysis
-                    .injected_globals
-                    .contains_key(id.name.as_str())
-                && !(id.name == "arguments"
-                    && self.analysis.fn_arguments_target.contains_key(&self.id))
-                && id.name != "globalThis"
-                && id.name != "undefined";
-            if is_unbound_global {
+            let sym = self.analysis.symbol(id);
+            let name = id.name.as_str();
+            let is_plain_global = sym.is_none_or(|s| {
+                !self.analysis.owners.contains_key(&s)
+                    && !self.analysis.module_imports.contains_key(&s)
+            }) && !(sym.is_none()
+                && ((self.analysis.is_cjs && (name == "module" || name == "exports"))
+                    || self.analysis.injected_globals.contains_key(name)
+                    || (name == "arguments"
+                        && self.analysis.fn_arguments_target.contains_key(&self.id))
+                    || name == "globalThis"
+                    || name == "undefined"));
+            if is_plain_global {
                 let mark = self.mark();
                 let g = self.alloc()?;
                 let val = self.alloc()?;
                 self.emit(Opcode::LoadGlobal, &[g]);
-                self.get_id(val, g, &id.name)?;
+                self.get_id(val, g, name)?;
                 self.emit(Opcode::TypeOf, &[dst, val]);
                 self.release(mark);
                 return Ok(());
@@ -565,6 +569,9 @@ impl<'a> Lower<'_, '_, 'a> {
             }
             SimpleAssignmentTarget::ComputedMemberExpression(e) => {
                 if matches!(e.object, Expression::Super(_)) {
+                    let sm = self.mark();
+                    let _ = self.super_target_and_receiver_current()?;
+                    self.release(sm);
                     let key = self.expr(&e.expression)?;
                     Ok(Place::SuperProperty(Key::Register(key)))
                 } else if self.is_resumable() && expr_suspends(&e.expression) {
@@ -615,6 +622,9 @@ impl<'a> Lower<'_, '_, 'a> {
             }
             Expression::ComputedMemberExpression(e) => {
                 if matches!(e.object, Expression::Super(_)) {
+                    let sm = self.mark();
+                    let _ = self.super_target_and_receiver_current()?;
+                    self.release(sm);
                     let key = self.expr(&e.expression)?;
                     Ok(Place::SuperProperty(Key::Register(key)))
                 } else if self.is_resumable() && expr_suspends(&e.expression) {
@@ -641,69 +651,6 @@ impl<'a> Lower<'_, '_, 'a> {
         }
     }
 
-    fn tagged_template(&mut self, t: &TaggedTemplateExpression<'a>, dst: u8) -> Result<()> {
-        let mark = self.mark();
-        let (callee, receiver) = match &t.tag {
-            Expression::StaticMemberExpression(m) => {
-                let obj = self.expr(&m.object)?;
-                let f = self.alloc()?;
-                self.get_id(f, obj, m.property.name.as_str())?;
-                (f, Some(obj))
-            }
-            Expression::ComputedMemberExpression(m) => {
-                let obj = self.expr(&m.object)?;
-                let key = self.expr(&m.expression)?;
-                let f = self.alloc()?;
-                self.emit(Opcode::GetByVal, &[f, obj, key]);
-                (f, Some(obj))
-            }
-            tag => (self.expr(tag)?, None),
-        };
-        let n = t.quasi.quasis.len();
-        let cooked = self.alloc()?;
-        let raw = self.alloc()?;
-        self.emit_u16(Opcode::NewArray, cooked, n as u16);
-        self.emit_u16(Opcode::NewArray, raw, n as u16);
-        let tmp = self.alloc()?;
-        for q in &t.quasi.quasis {
-            if let Some(c) = q.value.cooked {
-                self.string(tmp, &c.display().to_string());
-            } else {
-                self.emit(Opcode::LoadUndef, &[tmp]);
-            }
-            self.emit(Opcode::ArrayPush, &[cooked, tmp]);
-            self.string(tmp, q.value.raw.as_str());
-            self.emit(Opcode::ArrayPush, &[raw, tmp]);
-        }
-        // Freeze `raw`, attach non-enumerable/non-writable/non-configurable `raw` onto `cooked`, freeze `cooked`.
-        let ign = self.alloc()?;
-        self.call_builtin(ign, 16, &[raw])?; // ObjectFreeze = 16
-        let desc = self.alloc()?;
-        self.emit(Opcode::NewObject, &[desc, 4]);
-        self.put_id(desc, "value", raw)?;
-        let f_false = self.alloc()?;
-        self.emit(Opcode::LoadFalse, &[f_false]);
-        self.put_id(desc, "writable", f_false)?;
-        self.put_id(desc, "enumerable", f_false)?;
-        self.put_id(desc, "configurable", f_false)?;
-        let k_raw = self.alloc()?;
-        self.string(k_raw, "raw");
-        self.call_builtin(
-            ign,
-            crate::class::BUILTIN_OBJECT_DEFINE_PROP,
-            &[cooked, k_raw, desc],
-        )?;
-        self.call_builtin(ign, 16, &[cooked])?; // ObjectFreeze = 16
-        let mut arg_regs = Vec::with_capacity(1 + t.quasi.expressions.len());
-        arg_regs.push(cooked);
-        for expr in &t.quasi.expressions {
-            arg_regs.push(self.expr(expr)?);
-        }
-        self.call_registers(dst, callee, receiver, &arg_regs)?;
-        self.release(mark);
-        Ok(())
-    }
-
     fn assignment(&mut self, expression: &AssignmentExpression<'a>, dst: u8) -> Result<()> {
         if self.is_resumable()
             && (expr_suspends(&expression.right) || target_suspends(&expression.left))
@@ -713,36 +660,7 @@ impl<'a> Lower<'_, '_, 'a> {
         if expression.operator.as_str() == "=" {
             if expression.left.as_simple_assignment_target().is_some() {
                 let place = self.place(&expression.left)?;
-                // ES2024 PutValue in strict mode: check whether an unresolved global exists
-                // BEFORE evaluating the RHS; if absent, throw ReferenceError after RHS!
-                let strict_global_check = if let Place::Binding(None, ref name) = place {
-                    let is_strict = self.analysis.is_module
-                        || matches!(
-                            self.analysis.functions.first(),
-                            Some(crate::scope::Unit::Script(p))
-                                if p.directives.iter().any(|d| d.directive == "use strict")
-                        );
-                    if is_strict && name != "arguments" && name != "module" {
-                        let g = self.alloc()?;
-                        let k = self.alloc()?;
-                        let has = self.alloc()?;
-                        self.emit(Opcode::LoadGlobal, &[g]);
-                        self.string(k, name);
-                        self.emit(Opcode::In, &[has, k, g]);
-                        Some((has, name.clone()))
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
                 self.expr_into(&expression.right, dst)?;
-                if let Some((has, name)) = strict_global_check {
-                    let ok = self.ir.label();
-                    self.ir.branch(Opcode::JTrue, &[has], ok);
-                    self.throw_error("ReferenceError", &format!("{name} is not defined"))?;
-                    self.ir.bind(ok);
-                }
                 self.store_place(&place, dst)?;
             } else {
                 self.expr_into(&expression.right, dst)?;
@@ -751,6 +669,26 @@ impl<'a> Lower<'_, '_, 'a> {
             return Ok(());
         }
         let place = self.place(&expression.left)?;
+        let num_key = matches!(
+            &expression.left,
+            AssignmentTarget::ComputedMemberExpression(m)
+                if opt::is_number(&m.expression, self.analysis, &self.numbers)
+        );
+        if !num_key && let Place::Property(obj, Key::Register(k)) = &place {
+            self.call_builtin(
+                *k,
+                crate::class::BUILTIN_INTERNAL_TO_PROPERTY_KEY,
+                &[*obj, *k],
+            )?;
+        } else if !num_key && let Place::SuperProperty(Key::Register(k)) = &place {
+            let ok_obj = self.alloc()?;
+            self.emit(Opcode::LoadTrue, &[ok_obj]);
+            self.call_builtin(
+                *k,
+                crate::class::BUILTIN_INTERNAL_TO_PROPERTY_KEY,
+                &[ok_obj, *k],
+            )?;
+        }
         let old = self.alloc()?;
         self.load_place(old, &place)?;
         if let Some(operator) = expression.operator.to_logical_operator() {
@@ -783,6 +721,26 @@ impl<'a> Lower<'_, '_, 'a> {
 
     pub fn update(&mut self, expression: &UpdateExpression<'a>, dst: u8) -> Result<()> {
         let place = self.simple_place(&expression.argument)?;
+        let num_key = matches!(
+            &expression.argument,
+            SimpleAssignmentTarget::ComputedMemberExpression(m)
+                if opt::is_number(&m.expression, self.analysis, &self.numbers)
+        );
+        if !num_key && let Place::Property(obj, Key::Register(k)) = &place {
+            self.call_builtin(
+                *k,
+                crate::class::BUILTIN_INTERNAL_TO_PROPERTY_KEY,
+                &[*obj, *k],
+            )?;
+        } else if !num_key && let Place::SuperProperty(Key::Register(k)) = &place {
+            let ok_obj = self.alloc()?;
+            self.emit(Opcode::LoadTrue, &[ok_obj]);
+            self.call_builtin(
+                *k,
+                crate::class::BUILTIN_INTERNAL_TO_PROPERTY_KEY,
+                &[ok_obj, *k],
+            )?;
+        }
         let old = self.alloc()?;
         self.load_place(old, &place)?;
         let value = self.alloc()?;
@@ -796,14 +754,149 @@ impl<'a> Lower<'_, '_, 'a> {
         if numeric {
             self.emit(Opcode::AddI8N, &[value, old, delta as u8]);
         } else {
-            let zero = self.alloc()?;
-            self.number(zero, 0.0)?;
-            self.emit(Opcode::Sub, &[old, old, zero]);
-            self.number(zero, -(delta as f64))?;
-            self.emit(Opcode::Sub, &[value, old, zero]);
+            let d_reg = self.alloc()?;
+            if !expression.prefix {
+                self.emit(Opcode::LoadZero, &[d_reg]);
+                self.call_builtin(
+                    old,
+                    crate::class::BUILTIN_INTERNAL_STEP_NUMERIC,
+                    &[old, d_reg],
+                )?;
+            }
+            self.emit(Opcode::LoadI8, &[d_reg, delta as u8]);
+            self.call_builtin(
+                value,
+                crate::class::BUILTIN_INTERNAL_STEP_NUMERIC,
+                &[old, d_reg],
+            )?;
         }
         self.store_place(&place, value)?;
         self.mov(dst, if expression.prefix { value } else { old });
+        Ok(())
+    }
+
+    fn tagged_template(&mut self, tt: &TaggedTemplateExpression<'a>, dst: u8) -> Result<()> {
+        let tag = crate::ts::unwrap_parens_and_ts(&tt.tag);
+        let suspends = self.is_resumable()
+            && (expr_suspends(tag) || tt.quasi.expressions.iter().any(expr_suspends));
+        let spill_mark = if suspends {
+            Some(self.spill_mark())
+        } else {
+            None
+        };
+        let mark = self.mark();
+
+        // 1. Evaluate tag (preserving `this` for MemberExpression / super / optional chains).
+        let (fn_r, this_r) = match tag {
+            Expression::StaticMemberExpression(e) if matches!(e.object, Expression::Super(_)) => {
+                let f = self.alloc()?;
+                let key = Key::Id(self.atom(e.property.name.as_str())?);
+                self.emit_super_get(f, &key)?;
+                let th = self.alloc()?;
+                self.load_this(th)?;
+                (f, th)
+            }
+            Expression::ComputedMemberExpression(e) if matches!(e.object, Expression::Super(_)) => {
+                let k = self.expr(&e.expression)?;
+                let f = self.alloc()?;
+                self.emit_super_get(f, &Key::Register(k))?;
+                let th = self.alloc()?;
+                self.load_this(th)?;
+                (f, th)
+            }
+            Expression::StaticMemberExpression(e) => {
+                let obj = self.expr(&e.object)?;
+                let f = self.alloc()?;
+                self.get_id(f, obj, e.property.name.as_str())?;
+                (f, obj)
+            }
+            Expression::ComputedMemberExpression(e) => {
+                let obj = self.expr(&e.object)?;
+                let k = self.expr(&e.expression)?;
+                let f = self.alloc()?;
+                self.emit(Opcode::GetByVal, &[f, obj, k]);
+                (f, obj)
+            }
+            Expression::PrivateFieldExpression(e) => {
+                let obj = self.expr(&e.object)?;
+                let f = self.alloc()?;
+                let (class_id, priv_idx) = self.analysis.private_refs[&e.span.start];
+                self.emit_private_get(f, obj, class_id, priv_idx)?;
+                (f, obj)
+            }
+            Expression::ChainExpression(ch) => self.chain_with_receiver(&ch.expression)?,
+            _ => {
+                let f = self.expr(tag)?;
+                let th = self.alloc()?;
+                self.emit(Opcode::LoadUndef, &[th]);
+                (f, th)
+            }
+        };
+
+        // 2. Build frozen cached template object via InternalGetTemplateObject(site_id, cooked, raw).
+        let cooked = self.alloc()?;
+        let raw = self.alloc()?;
+        let n_quasis = tt.quasi.quasis.len().min(65535) as u16;
+        self.emit_u16(Opcode::NewArray, cooked, n_quasis);
+        self.emit_u16(Opcode::NewArray, raw, n_quasis);
+        let tmp = self.alloc()?;
+        for q in &tt.quasi.quasis {
+            if let Some(c) = q.value.cooked {
+                self.string(tmp, &c.display().to_string());
+            } else {
+                self.emit(Opcode::LoadUndef, &[tmp]);
+            }
+            self.emit(Opcode::ArrayPush, &[cooked, tmp]);
+            self.string(tmp, q.value.raw.as_str());
+            self.emit(Opcode::ArrayPush, &[raw, tmp]);
+        }
+        let site = self.alloc()?;
+        self.number(site, tt.span.start as f64)?;
+        let tmpl_obj = self.alloc()?;
+        self.call_builtin(
+            tmpl_obj,
+            crate::class::BUILTIN_INTERNAL_GET_TEMPLATE_OBJECT,
+            &[site, cooked, raw],
+        )?;
+
+        // 3. Evaluate substitution expressions left-to-right and call tag(tmpl_obj, ...exprs).
+        if let Some(sm) = spill_mark {
+            let fn_s = self.spill(fn_r)?;
+            let th_s = self.spill(this_r)?;
+            let tmpl_s = self.spill(tmpl_obj)?;
+            let mut arg_slots = Vec::with_capacity(tt.quasi.expressions.len());
+            for e in &tt.quasi.expressions {
+                let r = self.expr(e)?;
+                arg_slots.push(self.spill(r)?);
+            }
+            self.release(mark);
+            let argc = 1 + arg_slots.len();
+            let base = self.alloc_n(argc + 2)?;
+            self.load_spill(base, fn_s)?;
+            self.load_spill(base + 1, th_s)?;
+            self.load_spill(base + 2, tmpl_s)?;
+            for (i, slot) in arg_slots.into_iter().enumerate() {
+                self.load_spill(base + 3 + i as u8, slot)?;
+            }
+            self.emit(Opcode::Call, &[dst, base, argc as u8]);
+            self.release(mark);
+            self.release_spill(sm);
+        } else {
+            let mut eval_regs = Vec::with_capacity(tt.quasi.expressions.len());
+            for e in &tt.quasi.expressions {
+                eval_regs.push(self.expr(e)?);
+            }
+            let argc = 1 + eval_regs.len();
+            let base = self.alloc_n(argc + 2)?;
+            self.mov(base, fn_r);
+            self.mov(base + 1, this_r);
+            self.mov(base + 2, tmpl_obj);
+            for (i, r) in eval_regs.into_iter().enumerate() {
+                self.mov(base + 3 + i as u8, r);
+            }
+            self.emit(Opcode::Call, &[dst, base, argc as u8]);
+            self.release(mark);
+        }
         Ok(())
     }
 
@@ -856,8 +949,15 @@ impl<'a> Lower<'_, '_, 'a> {
             if let Expression::ComputedMemberExpression(e) = callee
                 && matches!(e.object, Expression::Super(_))
             {
+                let (target, recv) = self.super_target_and_receiver_current()?;
                 let key = self.expr(&e.expression)?;
-                return self.emit_super_method_call(&Key::Register(key), arguments, dst);
+                return self.emit_super_method_call_with(
+                    target,
+                    recv,
+                    &Key::Register(key),
+                    arguments,
+                    dst,
+                );
             }
         }
         if arguments.iter().any(|a| a.as_expression().is_none()) {
@@ -972,277 +1072,21 @@ impl<'a> Lower<'_, '_, 'a> {
         }
         Ok(())
     }
-}
 
-fn validate_regexp_literal(pattern: &str, flags: &str) -> Result<()> {
-    let unicode = flags.contains('u') || flags.contains('v');
-    let bytes = pattern.as_bytes();
-    let mut i = 0usize;
-    let mut in_class = false;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'\\' {
-            i += 1;
-            if i >= bytes.len() {
-                break;
-            }
-            if unicode && (bytes[i] == b'p' || bytes[i] == b'P') {
-                if i + 1 >= bytes.len() || bytes[i + 1] != b'{' {
-                    return Err(CompileError::new(
-                        "Invalid Unicode property escape in RegExp literal",
-                    ));
-                }
-                let start = i + 2;
-                let Some(rel_end) = bytes[start..].iter().position(|&c| c == b'}') else {
-                    return Err(CompileError::new(
-                        "Unterminated Unicode property escape in RegExp literal",
-                    ));
-                };
-                let expr = &pattern[start..start + rel_end];
-                if !is_valid_unicode_property_expr(expr) {
-                    return Err(CompileError::new(format!(
-                        "Invalid Unicode property escape `\\p{{{expr}}}`"
-                    )));
-                }
-                i = start + rel_end + 1;
-                continue;
-            }
-            i += 1;
-            continue;
-        }
-        if b == b'[' && !in_class {
-            in_class = true;
-            i += 1;
-            continue;
-        }
-        if b == b']' && in_class {
-            in_class = false;
-            i += 1;
-            continue;
-        }
-        if !in_class
-            && b == b'('
-            && i + 2 < bytes.len()
-            && bytes[i + 1] == b'?'
-            && bytes[i + 2] == b'<'
-        {
-            let next = bytes.get(i + 3).copied();
-            if next == Some(b'>') {
-                return Err(CompileError::new(
-                    "Invalid empty capture group name in RegExp literal",
-                ));
-            }
-        }
-        i += 1;
+    /// Strict-mode global assignment: throw `ReferenceError` if `name` is not in `globalThis`.
+    pub(crate) fn put_global_strict(&mut self, value: u8, name: &str) -> Result<()> {
+        let mark = self.mark();
+        let g = self.alloc()?;
+        self.emit(Opcode::LoadGlobal, &[g]);
+        let k = self.alloc()?;
+        self.string(k, name);
+        let exists = self.alloc()?;
+        self.emit(Opcode::In, &[exists, k, g]);
+        let ok = self.ir.label();
+        self.ir.branch(Opcode::JTrue, &[exists], ok);
+        self.throw_error("ReferenceError", &format!("{name} is not defined"))?;
+        self.ir.bind(ok);
+        self.release(mark);
+        self.put_global(value, name)
     }
-    Ok(())
-}
-
-fn is_valid_unicode_property_expr(expr: &str) -> bool {
-    if expr.is_empty() {
-        return false;
-    }
-    if let Some((name, value)) = expr.split_once('=') {
-        if value.is_empty() {
-            return false;
-        }
-        return matches!(
-            name,
-            "General_Category" | "gc" | "Script" | "sc" | "Script_Extensions" | "scx"
-        );
-    }
-    if expr.starts_with("In") {
-        return false;
-    }
-    if matches!(
-        expr,
-        "General_Category" | "gc" | "Script" | "sc" | "Script_Extensions" | "scx"
-    ) {
-        return false;
-    }
-    matches!(
-        expr,
-        "ASCII"
-            | "ASCII_Hex_Digit"
-            | "AHex"
-            | "Alphabetic"
-            | "Alpha"
-            | "Any"
-            | "Assigned"
-            | "Bidi_Control"
-            | "Bidi_C"
-            | "Bidi_Mirrored"
-            | "Bidi_M"
-            | "Case_Ignorable"
-            | "CI"
-            | "Cased"
-            | "Changes_When_Casefolded"
-            | "CWCF"
-            | "Changes_When_Casemapped"
-            | "CWCM"
-            | "Changes_When_Lowercased"
-            | "CWL"
-            | "Changes_When_NFKC_Casefolded"
-            | "CWKCF"
-            | "Changes_When_Titlecased"
-            | "CWT"
-            | "Changes_When_Uppercased"
-            | "CWU"
-            | "Dash"
-            | "Default_Ignorable_Code_Point"
-            | "DI"
-            | "Deprecated"
-            | "Dep"
-            | "Diacritic"
-            | "Dia"
-            | "Emoji"
-            | "Emoji_Component"
-            | "EComp"
-            | "Emoji_Modifier"
-            | "EMod"
-            | "Emoji_Modifier_Base"
-            | "EBase"
-            | "Emoji_Presentation"
-            | "EPres"
-            | "Extended_Pictographic"
-            | "ExtPict"
-            | "Extender"
-            | "Ext"
-            | "Grapheme_Base"
-            | "Gr_Base"
-            | "Grapheme_Extend"
-            | "Gr_Ext"
-            | "Hex_Digit"
-            | "Hex"
-            | "IDS_Binary_Operator"
-            | "IDSB"
-            | "IDS_Trinary_Operator"
-            | "IDST"
-            | "ID_Continue"
-            | "IDC"
-            | "ID_Start"
-            | "IDS"
-            | "Ideographic"
-            | "Ideo"
-            | "Join_Control"
-            | "Join_C"
-            | "Logical_Order_Exception"
-            | "LOE"
-            | "Lowercase"
-            | "Lower"
-            | "Math"
-            | "Noncharacter_Code_Point"
-            | "NChar"
-            | "Pattern_Syntax"
-            | "Pat_Syn"
-            | "Pattern_White_Space"
-            | "Pat_WS"
-            | "Quotation_Mark"
-            | "QMark"
-            | "Radical"
-            | "Regional_Indicator"
-            | "RI"
-            | "Sentence_Terminal"
-            | "STerm"
-            | "Soft_Dotted"
-            | "SD"
-            | "Terminal_Punctuation"
-            | "Term"
-            | "Unified_Ideograph"
-            | "UIdeo"
-            | "Uppercase"
-            | "Upper"
-            | "Variation_Selector"
-            | "VS"
-            | "White_Space"
-            | "WSpace"
-            | "space"
-            | "XID_Continue"
-            | "XIDC"
-            | "XID_Start"
-            | "XIDS"
-            | "L"
-            | "LC"
-            | "Lu"
-            | "Ll"
-            | "Lt"
-            | "Lm"
-            | "Lo"
-            | "M"
-            | "Mn"
-            | "Mc"
-            | "Me"
-            | "N"
-            | "Nd"
-            | "Nl"
-            | "No"
-            | "P"
-            | "Pc"
-            | "Pd"
-            | "Ps"
-            | "Pe"
-            | "Pi"
-            | "Pf"
-            | "Po"
-            | "S"
-            | "Sm"
-            | "Sc"
-            | "Sk"
-            | "So"
-            | "Z"
-            | "Zs"
-            | "Zl"
-            | "Zp"
-            | "C"
-            | "Cc"
-            | "Cf"
-            | "Cs"
-            | "Co"
-            | "Cn"
-            | "Letter"
-            | "Cased_Letter"
-            | "Uppercase_Letter"
-            | "Lowercase_Letter"
-            | "Titlecase_Letter"
-            | "Modifier_Letter"
-            | "Other_Letter"
-            | "Mark"
-            | "Nonspacing_Mark"
-            | "Spacing_Mark"
-            | "Enclosing_Mark"
-            | "Number"
-            | "Decimal_Number"
-            | "Letter_Number"
-            | "Other_Number"
-            | "Punctuation"
-            | "Connector_Punctuation"
-            | "Dash_Punctuation"
-            | "Open_Punctuation"
-            | "Close_Punctuation"
-            | "Initial_Punctuation"
-            | "Final_Punctuation"
-            | "Other_Punctuation"
-            | "Symbol"
-            | "Math_Symbol"
-            | "Currency_Symbol"
-            | "Modifier_Symbol"
-            | "Other_Symbol"
-            | "Separator"
-            | "Space_Separator"
-            | "Line_Separator"
-            | "Paragraph_Separator"
-            | "Other"
-            | "Control"
-            | "Format"
-            | "Surrogate"
-            | "Private_Use"
-            | "Unassigned"
-            | "Basic_Emoji"
-            | "Emoji_Keycap_Sequence"
-            | "RGI_Emoji_Modifier_Sequence"
-            | "RGI_Emoji_Flag_Sequence"
-            | "RGI_Emoji_Tag_Sequence"
-            | "RGI_Emoji_ZWJ_Sequence"
-            | "RGI_Emoji"
-    )
 }

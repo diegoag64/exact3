@@ -10,7 +10,6 @@ use oxc_span::GetSpan;
 use crate::ir::{Instruction, Ir, operands};
 use crate::scope::Analysis;
 
-// @ref LLP 0001#35-typescript-frontend-and-aot-compiler-ibex-compile — local data-property CSE
 pub(crate) fn property_cse(ir: &mut Ir, max_regs: &mut u16) {
     let original = std::mem::take(&mut ir.instructions);
     let orig_spans = std::mem::take(&mut ir.spans);

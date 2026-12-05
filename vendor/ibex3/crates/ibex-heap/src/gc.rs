@@ -5,7 +5,6 @@
 //! - External >16 KiB payload list swept on major GC
 //! - `HostArena` copy-on-promotion on minor GC / turn end
 //!
-//! @ref LLP 0001#32-ios-safe-heap-cage-and-stop-the-world-generational-gc — generational GC and unified cap
 
 use crate::cage::Cage;
 use crate::cell::{
@@ -43,7 +42,82 @@ pub struct ExternalPayload {
     pub live: bool,
 }
 
-pub use crate::gc_telemetry::HostArena;
+/// Turn-scoped host arena backing zero-copy ASCII nursery strings and COW buffers.
+pub struct HostArena {
+    pub bytes: Vec<Box<[u8]>>,
+    slabs: Vec<Vec<u8>>,
+    pub total_bytes: usize,
+    allocated_bytes: usize,
+}
+
+impl HostArena {
+    pub fn new() -> Self {
+        Self {
+            bytes: Vec::new(),
+            slabs: Vec::new(),
+            total_bytes: 0,
+            allocated_bytes: 0,
+        }
+    }
+
+    #[inline]
+    pub fn allocated_bytes(&self) -> usize {
+        self.allocated_bytes
+    }
+
+    #[inline]
+    fn additional_bytes_for_slice(&self, len: usize) -> usize {
+        if len > 32 * 1024 {
+            len
+        } else if self
+            .slabs
+            .last()
+            .is_none_or(|s| s.capacity() - s.len() < len)
+        {
+            64 * 1024
+        } else {
+            0
+        }
+    }
+
+    pub fn push_bytes(&mut self, data: Box<[u8]>) -> (*const u8, usize) {
+        let ptr = data.as_ptr();
+        let len = data.len();
+        self.total_bytes += len;
+        self.allocated_bytes += len;
+        self.bytes.push(data);
+        (ptr, len)
+    }
+
+    /// Copy `data` into a contiguous 64 KiB arena slab without per-string `malloc` overhead.
+    /// Returned pointer stays pinned for the lifetime of this `HostArena` (slabs never reallocate).
+    #[inline]
+    pub fn push_slice(&mut self, data: &[u8]) -> (*const u8, usize) {
+        let len = data.len();
+        if len > 32 * 1024 {
+            return self.push_bytes(data.to_vec().into_boxed_slice());
+        }
+        if self
+            .slabs
+            .last()
+            .is_none_or(|s| s.capacity() - s.len() < len)
+        {
+            self.slabs.push(Vec::with_capacity(64 * 1024));
+            self.allocated_bytes += 64 * 1024;
+        }
+        let slab = self.slabs.last_mut().unwrap();
+        let off = slab.len();
+        slab.extend_from_slice(data);
+        self.total_bytes += len;
+        (unsafe { slab.as_ptr().add(off) }, len)
+    }
+}
+
+impl Default for HostArena {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// Generational heap state. Hot fields (`cage_base`, `nursery_ptr`, `nursery_limit`) are kept
 /// accessible for `dispatch.c` inline bump allocation.
@@ -63,10 +137,8 @@ pub struct Heap {
     old_limit: u32,
     /// Remembered old-gen cell offsets that may point into the nursery.
     remembered: Vec<u32>,
-    /// External payloads tracked against the realm byte cap + O(1) slot freelist.
+    /// External >16 KiB payloads tracked against the realm byte cap.
     externals: Vec<ExternalPayload>,
-    external_free: Vec<u32>,
-    external_gc_threshold: usize,
     external_bytes: usize,
     /// Auxiliary realm memory charged to the unified cap (register stack, shape/IC tables, etc.).
     aux_bytes: usize,
@@ -123,8 +195,6 @@ impl Heap {
             old_limit: old_a_start + old_space_size,
             remembered: Vec::with_capacity(256),
             externals: Vec::new(),
-            external_free: Vec::new(),
-            external_gc_threshold: 4096,
             external_bytes: 0,
             aux_bytes: 0,
             host_arena: None,
@@ -141,7 +211,6 @@ impl Heap {
 
     /// Always-on separate minor/major GC pause telemetry snapshot.
     ///
-    /// @ref LLP 0005.005#3-deterministic-weakref--always-on-minormajor-gc-pause-telemetry — Heap::stats()
     #[inline]
     pub fn stats(&self) -> HeapStats {
         HeapStats {
@@ -244,7 +313,6 @@ impl Heap {
         }
     }
 
-    /// @ref LLP 0005.001#tier-1--rootscope-scope-branded-handlescope-and-from-space-poisoning — active-region & poison assertions
     #[inline(always)]
     pub fn ptr_to_raw(&self, ptr: HeapPtr32) -> *mut u8 {
         if cfg!(debug_assertions) || self.gc_stress {
@@ -285,7 +353,7 @@ impl Heap {
         let arena_bytes = self
             .host_arena
             .as_ref()
-            .map_or(0, |a| a.allocated_bytes().max(a.total_bytes));
+            .map_or(0, |a| a.allocated_bytes.max(a.total_bytes));
         (self.template_ptr as usize)
             + nursery_used
             + old_used
@@ -401,7 +469,6 @@ impl Heap {
         if self.charged_bytes().saturating_add(data.len()) > self.max_heap_bytes
             || (self.external_bytes > 0
                 && self.external_bytes.saturating_add(data.len()) > high_water)
-            || (self.external_free.is_empty() && self.externals.len() >= self.external_gc_threshold)
         {
             self.collect_major(roots)?;
         }
@@ -422,13 +489,13 @@ impl Heap {
         let len = data.len();
         let ptr = data.as_mut_ptr();
         self.external_bytes += len;
-        if let Some(id) = self.external_free.pop() {
-            self.externals[id as usize] = ExternalPayload {
+        if let Some((i, slot)) = self.externals.iter_mut().enumerate().find(|(_, e)| !e.live) {
+            *slot = ExternalPayload {
                 data,
                 marked: false,
                 live: true,
             };
-            return Ok((id, ptr));
+            return Ok((i as u32, ptr));
         }
         let id = self.externals.len() as u32;
         self.externals.push(ExternalPayload {
@@ -457,7 +524,6 @@ impl Heap {
         self.external_bytes = self.external_bytes.saturating_sub(ext.data.len());
         ext.live = false;
         ext.marked = false;
-        self.external_free.push(id);
         Some(core::mem::replace(&mut ext.data, Box::new([])))
     }
 
@@ -485,7 +551,6 @@ impl Heap {
 
     /// Cap-checked `HostArena` slice push enforcing `max_heap_bytes` before OS allocation.
     ///
-    /// @ref LLP 0006.001#2-phase-0-prerequisites-in-ibex3-explicit-exists-vs-to-build — cap-checked HostArena
     pub fn host_arena_push_slice(
         &mut self,
         data: &[u8],
@@ -743,7 +808,6 @@ impl Heap {
         }
 
         // Reset nursery bump pointer! Dead nursery cells cost zero work.
-        // @ref LLP 0005.001#tier-1--rootscope-scope-branded-handlescope-and-from-space-poisoning — poison evacuated nursery
         let old_nursery_ptr = self.nursery_ptr;
         self.nursery_ptr = self.nursery_start;
         if cfg!(debug_assertions) || self.gc_stress {
@@ -796,7 +860,6 @@ impl Heap {
     /// strong + ephemeron fixpoint and clears unmarked targets to `SmallValue::UNDEFINED`.
     /// Returns the number of `WeakRef` cells cleared.
     ///
-    /// @ref LLP 0005.005#3-deterministic-weakref--always-on-minormajor-gc-pause-telemetry — deterministic WeakRef clearing checkpoint
     pub fn collect_major_clearing_weak_refs(
         &mut self,
         roots: &mut dyn RootVisitor,
@@ -1026,31 +1089,21 @@ impl Heap {
         }
         roots.finish_major_gc(true);
 
-        // Sweep unmarked external payloads, trim trailing dead slots, and rebuild O(1) freelist.
-        let (mut new_ext_bytes, mut live_count) = (0usize, 0usize);
+        // Sweep unmarked external >16 KiB payloads.
+        let mut new_ext_bytes = 0usize;
         for ext in &mut self.externals {
-            if ext.live && ext.marked {
-                new_ext_bytes += ext.data.len();
-                live_count += 1;
-            } else if ext.live {
-                ext.live = false;
-                ext.data = Box::new([]);
-            }
-        }
-        while self.externals.last().is_some_and(|e| !e.live) {
-            self.externals.pop();
-        }
-        self.external_free.clear();
-        for (i, ext) in self.externals.iter().enumerate() {
-            if !ext.live {
-                self.external_free.push(i as u32);
+            if ext.live {
+                if ext.marked {
+                    new_ext_bytes += ext.data.len();
+                } else {
+                    ext.live = false;
+                    ext.data = Box::new([]);
+                }
             }
         }
         self.external_bytes = new_ext_bytes;
-        self.external_gc_threshold = (live_count * 2).max(4096);
 
         // Poison retired from-space & nursery in debug/stress mode; release OS pages in release!
-        // @ref LLP 0005.001#tier-1--rootscope-scope-branded-handlescope-and-from-space-poisoning — poison retired semi-space
         let old_nursery_ptr = self.nursery_ptr;
         self.nursery_ptr = self.nursery_start;
         if cfg!(debug_assertions) || self.gc_stress {
@@ -1068,9 +1121,6 @@ impl Heap {
         Ok(cleared_weak_refs)
     }
 
-    /// Clear and compact dead weak collection entries after minor/major ephemeron fixpoints.
-    ///
-    /// @ref LLP 0010#layer-0-vm--compiler-prerequisites-ibex-heap-ibex-bc-ibex-vm-ibex-compile-ibex-aot — post-fixpoint WeakMap/WeakSet in-place compaction
     fn clear_dead_weak_entries<F: Fn(HeapPtr32) -> bool>(&self, weak_cells: &[u32], is_dead: F) {
         let base = self.cage.base_ptr();
         for &w_off in weak_cells {
@@ -1089,27 +1139,18 @@ impl Heap {
                     elen,
                 )
             };
-            let (mut write, mut i) = (0usize, 0usize);
+            let mut i = 0;
             while i + step <= elen {
-                let keep = slots[i] != SmallValue::EMPTY
-                    && slots[i]
-                        .as_ptr()
-                        .is_none_or(|kp| !kp.is_null() && !is_dead(kp));
-                if keep {
-                    if write != i {
-                        slots[write] = slots[i];
-                        if is_map {
-                            slots[write + 1] = slots[i + 1];
-                        }
+                if let Some(kp) = slots[i].as_ptr()
+                    && !kp.is_null()
+                    && is_dead(kp)
+                {
+                    slots[i] = SmallValue::EMPTY;
+                    if is_map {
+                        slots[i + 1] = SmallValue::EMPTY;
                     }
-                    write += step;
                 }
                 i += step;
-            }
-            slots[write..elen].fill(SmallValue::EMPTY);
-            unsafe {
-                (*(ep as *mut SmallValueArrayCell)).len = write as u32;
-                (*(wp as *mut CollectionCell)).header.extra = (write / step) as u32;
             }
         }
     }
@@ -1292,7 +1333,5 @@ impl Heap {
         Ok(dst)
     }
 }
-#[path = "gc_snapshot.rs"]
-mod gc_snapshot;
-use gc_snapshot::{MajorEvac, MinorEvac};
-pub use gc_snapshot::{RootVisitor, SlotVisitor};
+
+include!("gc_snapshot.rs");

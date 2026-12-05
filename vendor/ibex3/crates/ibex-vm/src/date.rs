@@ -1,13 +1,9 @@
 //! Complete ES2024 `Date` constructor, UTC/local getters & setters, ISO/UTC/local formatters,
 //! `HostEnv`-deterministic clock & time zone offset, and zero-cost ES-262 locale fallbacks.
 //!
-//! @ref LLP 0005.005#2-deterministic-hostenv-complete-date-unicode-p-and-opt-in-icu4x-intl — complete Date.prototype & HostEnv determinism
 
-use crate::array::array_get;
 use crate::builtins::BuiltinId;
-use crate::object::{
-    alloc_object_with_proto, get_prop_by_atom, put_own_prop_unchecked, value_to_number,
-};
+use crate::object::{alloc_object_with_proto, get_prop_by_atom, put_own_prop_unchecked};
 use crate::vm::Vm;
 use ibex_heap::{CellHeader, CellKind};
 use ibex_value::Value;
@@ -134,6 +130,19 @@ pub(crate) fn split_ms(ms_i64: i64) -> DateParts {
 #[inline]
 fn tz_offset_ms(vm: &Vm) -> f64 {
     (vm.host_env.tz_offset_minutes as i64 * MS_PER_MINUTE) as f64
+}
+
+pub(crate) fn is_date_object(vm: &mut Vm, this: Value) -> bool {
+    if !this.is_object() {
+        return false;
+    }
+    let ptr = this.as_ptr().unwrap();
+    let hdr = unsafe { *(vm.heap.ptr_to_raw(ptr) as *const CellHeader) };
+    if hdr.kind() != Some(CellKind::Object) {
+        return false;
+    }
+    let a_ms = vm.roots.atoms.intern("\0@date_ms");
+    vm.shapes.lookup(hdr.extra, a_ms).is_some()
 }
 
 fn read_date_ms(vm: &mut Vm, this: Value) -> Result<f64, Value> {
@@ -532,42 +541,33 @@ fn adjust_2digit_year(y: f64) -> f64 {
     y
 }
 
-fn eval_date_args(vm: &mut Vm, args: &[Value], utc: bool) -> f64 {
-    let yr = value_to_number(vm, args[0]);
-    let mon = if args.len() >= 2 {
-        value_to_number(vm, args[1])
-    } else {
-        0.0
+fn eval_date_args(vm: &mut Vm, args: &[Value], utc: bool) -> Result<f64, Value> {
+    let mut scope = vm.root_scope();
+    let h_args = scope.root_slice(args);
+    let n = scope.slice_len(h_args);
+    let mut get_n = |idx: usize, def: f64| -> Result<f64, Value> {
+        if idx < n {
+            let v = scope.slice_get(h_args, idx);
+            crate::coerce::to_number(scope.vm(), v)
+        } else {
+            Ok(def)
+        }
     };
-    let dt = if args.len() >= 3 {
-        value_to_number(vm, args[2])
-    } else {
-        1.0
-    };
-    let hr = if args.len() >= 4 {
-        value_to_number(vm, args[3])
-    } else {
-        0.0
-    };
-    let min = if args.len() >= 5 {
-        value_to_number(vm, args[4])
-    } else {
-        0.0
-    };
-    let sec = if args.len() >= 6 {
-        value_to_number(vm, args[5])
-    } else {
-        0.0
-    };
-    let ms = if args.len() >= 7 {
-        value_to_number(vm, args[6])
-    } else {
-        0.0
-    };
+    let yr = get_n(0, f64::NAN)?;
+    let mon = get_n(1, 0.0)?;
+    let dt = get_n(2, 1.0)?;
+    let hr = get_n(3, 0.0)?;
+    let min = get_n(4, 0.0)?;
+    let sec = get_n(5, 0.0)?;
+    let ms = get_n(6, 0.0)?;
     let y = adjust_2digit_year(yr);
     let raw = make_date(make_day(y, mon, dt), make_time(hr, min, sec, ms));
-    let adjusted = if utc { raw } else { raw - tz_offset_ms(vm) };
-    time_clip(adjusted)
+    let adjusted = if utc {
+        raw
+    } else {
+        raw - tz_offset_ms(scope.vm_ref())
+    };
+    Ok(time_clip(adjusted))
 }
 
 fn alloc_string_val(vm: &mut Vm, s: &str) -> Result<Value, Value> {
@@ -575,6 +575,21 @@ fn alloc_string_val(vm: &mut Vm, s: &str) -> Result<Value, Value> {
         .alloc_str(s)
         .map_err(|_| vm.make_range_error("Out of memory"))?;
     Ok(Value::from_string(p))
+}
+
+/// Allocate a `Date` object initialized to `ms` (for internal/structuredClone callers).
+pub fn alloc_date_obj(vm: &mut Vm, ms: f64) -> Result<Value, Value> {
+    let dp = vm.roots.intrinsics.date_proto;
+    let obj =
+        alloc_object_with_proto(vm, dp, 2).map_err(|_| vm.make_range_error("Out of memory"))?;
+    let r = vm.push_root(Value::from_object(obj));
+    let a_ms = vm.roots.atoms.intern("\0@date_ms");
+    let obj_live = vm.root_at(r).as_ptr().unwrap();
+    put_own_prop_unchecked(vm, obj_live, a_ms, Value::from_f64(time_clip(ms)))
+        .map_err(|_| vm.make_range_error("Out of memory"))?;
+    let out = vm.root_at(r);
+    vm.pop_roots(r);
+    Ok(out)
 }
 
 /// Dispatch all `Date.*`, `Date.prototype.*`, and ES-262 locale fallback builtins.
@@ -586,6 +601,10 @@ pub(crate) fn dispatch_date_and_locale(
 ) -> Result<Value, Value> {
     match id {
         BuiltinId::DateCtor => {
+            if crate::func_meta::current_new_target(vm).is_undefined() {
+                let now = time_clip(vm.host_env.clock.now_ms() as f64);
+                return alloc_string_val(vm, &format_to_string(now, vm.host_env.tz_offset_minutes));
+            }
             let ms = if args.is_empty() {
                 vm.host_env.clock.now_ms() as f64
             } else if args.len() == 1 {
@@ -596,16 +615,23 @@ pub(crate) fn dispatch_date_and_locale(
                     if existing.is_number() {
                         time_clip(existing.as_f64().unwrap_or(f64::NAN))
                     } else {
-                        time_clip(value_to_number(vm, a0))
+                        let prim =
+                            crate::coerce::to_primitive(vm, a0, crate::coerce::PrimHint::Default)?;
+                        if prim.is_string() {
+                            let s = vm.format_value(prim);
+                            parse_date_string(&s, vm.host_env.tz_offset_minutes)
+                        } else {
+                            time_clip(crate::coerce::to_number(vm, prim)?)
+                        }
                     }
                 } else if a0.is_string() {
                     let s = vm.format_value(a0);
                     parse_date_string(&s, vm.host_env.tz_offset_minutes)
                 } else {
-                    time_clip(value_to_number(vm, a0))
+                    time_clip(crate::coerce::to_number(vm, a0)?)
                 }
             } else {
-                eval_date_args(vm, args, false)
+                eval_date_args(vm, args, false)?
             };
             let dp = vm.roots.intrinsics.date_proto;
             let obj = alloc_object_with_proto(vm, dp, 2)
@@ -627,10 +653,13 @@ pub(crate) fn dispatch_date_and_locale(
             if args.is_empty() {
                 return Ok(Value::NAN);
             }
-            Ok(Value::from_f64(eval_date_args(vm, args, true)))
+            Ok(Value::from_f64(eval_date_args(vm, args, true)?))
         }
         BuiltinId::DateParse => {
-            let s = vm.format_value(args.first().copied().unwrap_or(Value::UNDEFINED));
+            let s = crate::coerce::to_string_val(
+                vm,
+                args.first().copied().unwrap_or(Value::UNDEFINED),
+            )?;
             Ok(Value::from_f64(parse_date_string(
                 &s,
                 vm.host_env.tz_offset_minutes,
@@ -700,8 +729,12 @@ pub(crate) fn dispatch_date_and_locale(
         }
         BuiltinId::DateSetTime => {
             let _ = read_date_ms(vm, this)?;
-            let v = value_to_number(vm, args.first().copied().unwrap_or(Value::UNDEFINED));
-            write_date_ms(vm, this, v)
+            let mut scope = vm.root_scope();
+            let h_this = scope.root(this);
+            let a0 = args.first().copied().unwrap_or(Value::UNDEFINED);
+            let v = crate::coerce::to_number(scope.vm(), a0)?;
+            let tv = scope.get(h_this);
+            write_date_ms(scope.vm(), tv, v)
         }
         BuiltinId::DateSetUtcMilliseconds
         | BuiltinId::DateSetUtcSeconds
@@ -732,99 +765,89 @@ pub(crate) fn dispatch_date_and_locale(
                 BuiltinId::DateSetUtcFullYear | BuiltinId::DateSetFullYear
             );
             let cur = read_date_ms(vm, this)?;
-            if args.is_empty() {
-                return write_date_ms(vm, this, f64::NAN);
-            }
-            // Per ES2024 21.4.4.20–33, coerce arguments via ToNumber BEFORE testing whether `this` is NaN.
             let max_args = match id {
-                BuiltinId::DateSetUtcMilliseconds
-                | BuiltinId::DateSetMilliseconds
-                | BuiltinId::DateSetUtcDate
-                | BuiltinId::DateSetDate => 1,
-                BuiltinId::DateSetUtcSeconds
-                | BuiltinId::DateSetSeconds
-                | BuiltinId::DateSetUtcMonth
-                | BuiltinId::DateSetMonth => 2,
+                BuiltinId::DateSetUtcHours | BuiltinId::DateSetHours => 4,
                 BuiltinId::DateSetUtcMinutes
                 | BuiltinId::DateSetMinutes
                 | BuiltinId::DateSetUtcFullYear
                 | BuiltinId::DateSetFullYear => 3,
-                BuiltinId::DateSetUtcHours | BuiltinId::DateSetHours => 4,
+                BuiltinId::DateSetUtcSeconds
+                | BuiltinId::DateSetSeconds
+                | BuiltinId::DateSetUtcMonth
+                | BuiltinId::DateSetMonth => 2,
                 _ => 1,
             };
-            let take_n = args.len().min(max_args);
-            let saved = vm.push_root(this);
-            let arg_base = vm.roots.handles.len();
-            for &a in &args[..take_n] {
-                vm.push_root(a);
+            let mut scope = vm.root_scope();
+            let h_this = scope.root(this);
+            let h_args = scope.root_slice(args);
+            let argc = scope.slice_len(h_args).min(max_args);
+            let mut nums = [f64::NAN; 4];
+            for (i, slot) in nums.iter_mut().enumerate().take(argc) {
+                let av = scope.slice_get(h_args, i);
+                *slot = crate::coerce::to_number(scope.vm(), av)?;
             }
-            let mut coerced = [f64::NAN; 4];
-            for i in 0..take_n {
-                let n = crate::coerce::to_number(vm, vm.root_at(arg_base + i))
-                    .inspect_err(|_| vm.pop_roots(saved))?;
-                coerced[i] = n;
+            if argc == 0 {
+                let tv = scope.get(h_this);
+                return write_date_ms(scope.vm(), tv, f64::NAN);
             }
-            let this_live = vm.root_at(saved);
-            vm.pop_roots(saved);
             let base = if cur.is_finite() {
-                if is_utc { cur } else { cur + tz_offset_ms(vm) }
+                if is_utc {
+                    cur
+                } else {
+                    cur + tz_offset_ms(scope.vm_ref())
+                }
             } else if is_set_year {
                 0.0
             } else {
-                return write_date_ms(vm, this_live, f64::NAN);
+                return Ok(Value::NAN);
             };
             let p = split_ms(base as i64);
             let (mut yr, mut mo, mut dt) = (p.year as f64, p.month0 as f64, p.day as f64);
             let (mut hr, mut mi, mut se, mut ms) =
                 (p.hour as f64, p.minute as f64, p.second as f64, p.ms as f64);
-
             match id {
-                BuiltinId::DateSetUtcMilliseconds | BuiltinId::DateSetMilliseconds => {
-                    ms = coerced[0];
-                }
+                BuiltinId::DateSetUtcMilliseconds | BuiltinId::DateSetMilliseconds => ms = nums[0],
                 BuiltinId::DateSetUtcSeconds | BuiltinId::DateSetSeconds => {
-                    se = coerced[0];
-                    if take_n >= 2 {
-                        ms = coerced[1];
+                    se = nums[0];
+                    if argc >= 2 {
+                        ms = nums[1];
                     }
                 }
                 BuiltinId::DateSetUtcMinutes | BuiltinId::DateSetMinutes => {
-                    mi = coerced[0];
-                    if take_n >= 2 {
-                        se = coerced[1];
+                    mi = nums[0];
+                    if argc >= 2 {
+                        se = nums[1];
                     }
-                    if take_n >= 3 {
-                        ms = coerced[2];
+                    if argc >= 3 {
+                        ms = nums[2];
                     }
                 }
                 BuiltinId::DateSetUtcHours | BuiltinId::DateSetHours => {
-                    hr = coerced[0];
-                    if take_n >= 2 {
-                        mi = coerced[1];
+                    hr = nums[0];
+                    if argc >= 2 {
+                        mi = nums[1];
                     }
-                    if take_n >= 3 {
-                        se = coerced[2];
+                    if argc >= 3 {
+                        se = nums[2];
                     }
-                    if take_n >= 4 {
-                        ms = coerced[3];
+                    if argc >= 4 {
+                        ms = nums[3];
                     }
                 }
-                BuiltinId::DateSetUtcDate | BuiltinId::DateSetDate => {
-                    dt = coerced[0];
-                }
+                BuiltinId::DateSetUtcDate | BuiltinId::DateSetDate => dt = nums[0],
                 BuiltinId::DateSetUtcMonth | BuiltinId::DateSetMonth => {
-                    mo = coerced[0];
-                    if take_n >= 2 {
-                        dt = coerced[1];
+                    mo = nums[0];
+                    if argc >= 2 {
+                        dt = nums[1];
                     }
                 }
                 BuiltinId::DateSetUtcFullYear | BuiltinId::DateSetFullYear => {
-                    yr = coerced[0];
-                    if take_n >= 2 {
-                        mo = coerced[1];
+                    yr = nums[0];
+                    if argc >= 2 {
+                        mo = nums[1];
                     }
-                    if take_n >= 3 {
-                        dt = coerced[2];
+                    if argc >= 3 {
+                        dt = nums[2];
                     }
                 }
                 _ => unreachable!(),
@@ -833,9 +856,10 @@ pub(crate) fn dispatch_date_and_locale(
             let utc_ms = if is_utc {
                 updated
             } else {
-                updated - tz_offset_ms(vm)
+                updated - tz_offset_ms(scope.vm_ref())
             };
-            write_date_ms(vm, this_live, utc_ms)
+            let tv = scope.get(h_this);
+            write_date_ms(scope.vm(), tv, utc_ms)
         }
         BuiltinId::DateToISOString => {
             let ms = read_date_ms(vm, this)?;
@@ -861,14 +885,18 @@ pub(crate) fn dispatch_date_and_locale(
             alloc_string_val(vm, &format_to_string(ms, vm.host_env.tz_offset_minutes))
         }
         BuiltinId::DateToJson => {
-            let ms = read_date_ms(vm, this)?;
-            if !ms.is_finite() {
+            let obj = crate::array_generic::require_coercible(vm, this, "toJSON")?;
+            let mut scope = vm.root_scope();
+            let h_obj = scope.root(obj);
+            let tv = crate::coerce::to_primitive(scope.vm(), obj, crate::coerce::PrimHint::Number)?;
+            if tv.is_number() && !tv.as_f64().unwrap().is_finite() {
                 return Ok(Value::NULL);
             }
-            let Some(iso) = format_iso_string(ms) else {
-                return Ok(Value::NULL);
-            };
-            alloc_string_val(vm, &iso)
+            let a_iso = scope.vm().roots.atoms.intern("toISOString");
+            let ov = scope.get(h_obj);
+            let to_iso = crate::object::get_prop_result(scope.vm(), ov, a_iso, None)?;
+            let ov = scope.get(h_obj);
+            scope.vm().call_value(to_iso, ov, &[])
         }
         BuiltinId::DateToLocaleString
         | BuiltinId::DateToLocaleDateString
@@ -922,6 +950,10 @@ pub(crate) fn dispatch_date_and_locale(
         BuiltinId::NumberToLocaleString => {
             let n = if this.is_number() {
                 this.as_f64().unwrap()
+            } else if let Some(u) = crate::func_meta::unbox_primitive(vm, this)
+                && u.is_number()
+            {
+                u.as_f64().unwrap()
             } else {
                 return Err(vm.make_type_error("Number.prototype.toLocaleString requires a Number"));
             };
@@ -937,55 +969,8 @@ pub(crate) fn dispatch_date_and_locale(
             }
         }
         BuiltinId::ArrayToLocaleString => {
-            if this.is_null() || this.is_undefined() {
-                return Err(vm.make_type_error(
-                    "Array.prototype.toLocaleString called on null or undefined",
-                ));
-            }
-            let mut scope = vm.root_scope();
-            let h_this = scope.root(this);
-            let len_v = {
-                let a_len = scope.vm().wk.length;
-                let tv = scope.get(h_this);
-                get_prop_by_atom(scope.vm(), tv, a_len)
-            };
-            let len = (value_to_number(scope.vm(), len_v).max(0.0) as usize).min(1_000_000);
-            let a_to_loc = scope.vm().roots.atoms.intern("toLocaleString");
-            let mut parts = Vec::with_capacity(len.min(64));
-            for i in 0..len {
-                let tv = scope.get(h_this);
-                let elem = read_index(scope.vm(), tv, i);
-                if elem.is_null() || elem.is_undefined() {
-                    parts.push(String::new());
-                    continue;
-                }
-                let h_el = scope.root(elem);
-                let method = get_prop_by_atom(scope.vm(), elem, a_to_loc);
-                let s = if method.is_object() {
-                    let el_now = scope.get(h_el);
-                    let res = scope.vm().call_value(method, el_now, &[])?;
-                    scope.vm().format_value(res)
-                } else {
-                    let el_now = scope.get(h_el);
-                    scope.vm().format_value(el_now)
-                };
-                parts.push(s);
-            }
-            let joined = parts.join(",");
-            alloc_string_val(scope.vm(), &joined)
+            crate::array_generic::builtin_array_to_locale_string(vm, this)
         }
         _ => Err(vm.make_type_error("unsupported date/locale builtin")),
     }
-}
-
-pub(crate) fn read_index(vm: &mut Vm, receiver: Value, idx: usize) -> Value {
-    if let Some(ptr) = receiver.as_ptr().filter(|_| receiver.is_object()) {
-        let kind = unsafe { (*(vm.heap.ptr_to_raw(ptr) as *const CellHeader)).kind() };
-        if kind == Some(CellKind::Array) {
-            return array_get(vm, ptr, idx);
-        }
-    }
-    let key = idx.to_string();
-    let atom = vm.roots.atoms.intern(&key);
-    get_prop_by_atom(vm, receiver, atom)
 }

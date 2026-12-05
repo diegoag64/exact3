@@ -1,6 +1,5 @@
 //! Flat control flow with symbolic labels. Byte offsets exist only after relaxation.
 //!
-//! @ref LLP 0001#34-bytecode-isa-and-musttail-dispatch — instruction-relative branches
 
 use ibex_bc::{ExceptionHandler, LineEntry, Opcode};
 
@@ -514,7 +513,6 @@ impl Registers {
 /// Byte positions of register reads and the optional register write, derived
 /// directly from [`ibex_bc::spec::OPCODE_SPECS`] with zero catch-all fallback.
 ///
-/// @ref LLP 0005.002#step-1--const-rust-isa-descriptor-table--unified-decodeencode-in-cratesibex-bc — spec-derived liveness operands
 pub(crate) fn operands(b: &[u8]) -> (&'static [usize], Option<usize>) {
     let op = Opcode::from_u8(b[0]).expect("valid opcode byte in IR");
     ibex_bc::spec::reg_offsets(op)

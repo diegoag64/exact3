@@ -1,7 +1,6 @@
 //! Host-owned generational `CapTable` outside the GC heap and frozen unforgeable `HostCap`
 //! callable cells with synchronous revocation and GC-driven slot reclamation.
 //!
-//! @ref LLP 0006.005#3-unforgeable-attenuated-revocable-hostcap--generational-captable — generational CapTable & HostCap
 
 use crate::builtins::BuiltinId;
 use crate::object::alloc_native_fn;
@@ -276,7 +275,6 @@ impl Vm {
     /// Mint an unforgeable, frozen (`FLAG_FROZEN | FLAG_IMMUTABLE_PROTO`) JS `HostCap` callable
     /// backed by the host-owned generational [`CapTable`].
     ///
-    /// @ref LLP 0006.005#3-unforgeable-attenuated-revocable-hostcap--generational-captable — Vm::mint_host_cap
     pub fn mint_host_cap(
         &mut self,
         name: &str,

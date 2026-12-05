@@ -2,7 +2,6 @@
 //! (`JsxRuntime::Automatic { import_source }` -> `jsx` / `jsxs` / `Fragment` from
 //! `<import_source>/jsx-runtime` with exact original `.tsx` source spans).
 //!
-//! @ref LLP 0006.003#3-automatic-jsx-runtime-jsx-automatic — automatic JSX AST lowering
 
 use ibex_bc::Opcode;
 use oxc_ast::ast::*;

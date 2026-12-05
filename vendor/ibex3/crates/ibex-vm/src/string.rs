@@ -1,11 +1,10 @@
 //! 1-byte ASCII/Latin-1 and 2-byte UTF-16 heap strings, interned property atoms,
 //! and SIMD-accelerated ASCII validation/comparison helpers.
 //!
-//! @ref LLP 0001#3-core-vm-architecture — 1-byte/2-byte strings and SIMD ASCII
 
 use ibex_heap::{
     CellHeader, CellKind, FLAG_EXTERNAL, FLAG_TWO_BYTE, Heap, LARGE_PAYLOAD_THRESHOLD, OutOfMemory,
-    RootVisitor, StringExternalCell, StringInlineCell, StringSliceCell, string_inline_size,
+    RootVisitor, StringExternalCell, StringInlineCell, string_inline_size,
 };
 use ibex_value::{HeapPtr32, Value};
 use std::collections::HashMap;
@@ -168,47 +167,26 @@ pub unsafe fn heap_string_index_of(
 /// Read the raw payload slice, `is_two_byte`, `utf16_len`, and `hash` of any heap string cell.
 ///
 /// # Safety
-/// `ptr` must point to a valid `StringInline`, `StringExternal`, or `StringSlice` cell inside `cage_base`.
+/// `ptr` must point to a valid `StringInline` or `StringExternal` cell inside `cage_base`.
 #[inline]
 pub unsafe fn string_parts<'a>(cage_base: *const u8, ptr: HeapPtr32) -> (&'a [u8], bool, u32, u32) {
     let p = unsafe { cage_base.add(ptr.raw() as usize) };
     let hdr = unsafe { *(p as *const CellHeader) };
     let is_two_byte = (hdr.flags() & FLAG_TWO_BYTE) != 0;
     let utf16_len = hdr.extra;
-    match hdr.kind() {
-        Some(CellKind::StringInline) => {
-            let s = unsafe { &*(p as *const StringInlineCell) };
-            let raw = unsafe {
-                core::slice::from_raw_parts(
-                    p.add(core::mem::size_of::<StringInlineCell>()),
-                    s.byte_len as usize,
-                )
-            };
-            (raw, is_two_byte, utf16_len, s.hash)
-        }
-        Some(CellKind::StringSlice) => {
-            let s = unsafe { &*(p as *const StringSliceCell) };
-            let pp = unsafe { cage_base.add(s.parent.raw() as usize) };
-            let phdr = unsafe { *(pp as *const CellHeader) };
-            let parent_base = if phdr.kind() == Some(CellKind::StringInline) {
-                unsafe { pp.add(core::mem::size_of::<StringInlineCell>()) }
-            } else {
-                let pe = unsafe { &*(pp as *const StringExternalCell) };
-                pe.data_ptr
-            };
-            let raw = unsafe {
-                core::slice::from_raw_parts(
-                    parent_base.add(s.byte_offset as usize),
-                    s.byte_len as usize,
-                )
-            };
-            (raw, is_two_byte, utf16_len, s.hash)
-        }
-        _ => {
-            let s = unsafe { &*(p as *const StringExternalCell) };
-            let raw = unsafe { core::slice::from_raw_parts(s.data_ptr, s.byte_len as usize) };
-            (raw, is_two_byte, utf16_len, s.hash)
-        }
+    if hdr.kind() == Some(CellKind::StringInline) {
+        let s = unsafe { &*(p as *const StringInlineCell) };
+        let raw = unsafe {
+            core::slice::from_raw_parts(
+                p.add(core::mem::size_of::<StringInlineCell>()),
+                s.byte_len as usize,
+            )
+        };
+        (raw, is_two_byte, utf16_len, s.hash)
+    } else {
+        let s = unsafe { &*(p as *const StringExternalCell) };
+        let raw = unsafe { core::slice::from_raw_parts(s.data_ptr, s.byte_len as usize) };
+        (raw, is_two_byte, utf16_len, s.hash)
     }
 }
 
@@ -217,22 +195,34 @@ pub unsafe fn string_parts<'a>(cage_base: *const u8, ptr: HeapPtr32) -> (&'a [u8
 /// # Safety
 /// `ptr` must point to a valid string cell inside `cage_base`.
 pub unsafe fn heap_string_to_rust(cage_base: *const u8, ptr: HeapPtr32) -> String {
+    let mut out = String::new();
+    unsafe { push_heap_string(&mut out, cage_base, ptr) };
+    out
+}
+
+/// Append the text of a heap string cell to `out`, decoding it in place, with no intermediate
+/// copy. An unpaired surrogate appends U+FFFD.
+///
+/// # Safety
+/// `ptr` must point to a valid string cell inside `cage_base`.
+pub unsafe fn push_heap_string(out: &mut String, cage_base: *const u8, ptr: HeapPtr32) {
     let (raw, is_two_byte, _, _) = unsafe { string_parts(cage_base, ptr) };
     if !is_two_byte {
         if is_all_ascii(raw) {
             // SAFETY: all bytes < 0x80 are valid UTF-8.
-            return unsafe { String::from_utf8_unchecked(raw.to_vec()) };
+            out.push_str(unsafe { core::str::from_utf8_unchecked(raw) });
+        } else {
+            // Latin-1 bytes 0..=255 -> UTF-8
+            out.extend(raw.iter().map(|&b| b as char));
         }
-        // Latin-1 bytes 0..=255 -> UTF-8
-        return raw.iter().map(|&b| b as char).collect();
+        return;
     }
-    let units: Vec<u16> = raw
+    let units = raw
         .as_chunks::<2>()
         .0
         .iter()
-        .map(|&c| u16::from_le_bytes(c))
-        .collect();
-    String::from_utf16_lossy(&units)
+        .map(|&c| u16::from_le_bytes(c));
+    out.extend(char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)));
 }
 
 /// Compare two heap strings for exact JS equality (`===`).
@@ -294,6 +284,30 @@ pub unsafe fn heap_strings_cmp(
         }
     }
     len_a.cmp(&len_b)
+}
+
+/// Lexicographical UTF-16 code-unit ordering of a heap string against `units`.
+///
+/// # Safety
+/// `a` must point to a valid string cell inside `cage_base`.
+pub unsafe fn heap_string_cmp_units(
+    cage_base: *const u8,
+    a: HeapPtr32,
+    units: &[u16],
+) -> core::cmp::Ordering {
+    let (raw, two_byte, len, _) = unsafe { string_parts(cage_base, a) };
+    let len = len as usize;
+    for (i, &ub) in units.iter().enumerate().take(len) {
+        let ua = if two_byte {
+            u16::from_le_bytes([raw[i * 2], raw[i * 2 + 1]])
+        } else {
+            raw[i] as u16
+        };
+        if ua != ub {
+            return ua.cmp(&ub);
+        }
+    }
+    len.cmp(&units.len())
 }
 
 /// Allocate a 1-byte ASCII/Latin-1 string taking ownership of `bytes` (zero-copy for external strings >16 KiB!).
@@ -573,7 +587,6 @@ pub unsafe fn value_to_bool(cage_base: *const u8, v: Value) -> bool {
 /// Tracks its heap byte footprint so unbounded property-key creation (e.g. `JSON.parse` unique
 /// keys) is charged against `Heap::max_heap_bytes` via `Heap::charge_aux`.
 ///
-/// @ref LLP 0006.001#2-phase-0-prerequisites-in-ibex3-explicit-exists-vs-to-build — cap-checked AtomTable
 #[derive(Clone)]
 pub struct AtomTable {
     pub(crate) names: Vec<String>,
@@ -616,41 +629,14 @@ impl AtomTable {
     }
 
     /// Push an atom restored from a snapshot, preserving exact index and byte accounting.
-    /// Private brand atoms (`\0#priv:...`) are intentionally omitted from `by_name` so JS
-    /// string lookups can never forge or resolve them.
     pub(crate) fn push_restored(&mut self, s: String, cell: HeapPtr32) {
         let id = self.names.len() as u32;
         self.allocated_bytes = self
             .allocated_bytes
             .saturating_add(Self::entry_cost(s.len()));
-        if !s.starts_with("\0#priv:") {
-            self.by_name.insert(s.clone(), id);
-        }
+        self.by_name.insert(s.clone(), id);
         self.names.push(s);
         self.cells.push(cell);
-    }
-
-    /// Allocate a unique, unforgeable private atom never inserted into `by_name`.
-    ///
-    /// @ref LLP 0010#layer-0-vm--compiler-prerequisites-ibex-heap-ibex-bc-ibex-vm-ibex-compile-ibex-aot — O(1) unforgeable private atoms
-    pub fn alloc_private_atom(&mut self) -> u32 {
-        let id = self.names.len() as u32;
-        let s = format!("\0#priv:{id}");
-        self.allocated_bytes = self
-            .allocated_bytes
-            .saturating_add(Self::entry_cost(s.len()));
-        self.names.push(s);
-        self.cells.push(HeapPtr32::NULL);
-        id
-    }
-
-    /// Returns `true` iff `id` is an unforgeable private atom allocated via [`Self::alloc_private_atom`].
-    #[inline]
-    pub fn is_private_atom(&self, id: u32) -> bool {
-        let Some(name) = self.names.get(id as usize) else {
-            return false;
-        };
-        name.starts_with("\0#priv:") && self.by_name.get(name).copied() != Some(id)
     }
 
     #[inline]

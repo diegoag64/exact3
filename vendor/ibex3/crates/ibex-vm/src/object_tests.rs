@@ -1,5 +1,5 @@
-//! Dedicated regression unit tests for Lane E (Issues #1-#10), exercised under both
-//! default execution and `IBEX_GC_STRESS=1`.
+//! Regression unit tests for property access, descriptors, prototypes, arrays, typed arrays and
+//! slow-call status, exercised under both default execution and `IBEX_GC_STRESS=1`.
 
 use crate::array::{
     array_delete, array_get, array_has, array_len, array_push, array_set, array_set_length,
@@ -649,4 +649,94 @@ fn issue_09_and_10_typedarray_buffer_views_subarray_and_set() {
     let (dst_v, src_v) = (vm.root_at(ri32), vm.root_at(rjs));
     assert!(builtin_typed_array_set(&mut vm, dst_v, &[src_v, Value::from_f64(3.0)]).is_err());
     vm.pop_roots(rab);
+}
+
+/// Look up `key` as an own accessor on `holder` and return its `[getter, setter]` pair.
+fn own_accessor_pair(vm: &Vm, holder: HeapPtr32, key: &str) -> (Value, Value) {
+    let atom = vm
+        .roots
+        .atoms
+        .lookup(key)
+        .expect("accessor key is interned");
+    let shape = unsafe { (*(vm.heap.ptr_to_raw(holder) as *const ibex_heap::CellHeader)).extra };
+    let desc = vm.shapes.lookup(shape, atom).expect("own accessor exists");
+    assert_ne!(
+        desc.attrs & crate::shape::PROP_ACCESSOR,
+        0,
+        "{key} is an accessor"
+    );
+    let slot = crate::object::read_own_slot(vm, holder, desc.slot);
+    crate::descriptor::read_accessor_pair(vm, slot)
+}
+
+fn is_frozen_function(vm: &Vm, f: Value) -> bool {
+    let hdr = unsafe { *(vm.heap.ptr_to_raw(f.as_ptr().unwrap()) as *const ibex_heap::CellHeader) };
+    hdr.is_frozen_cell() && hdr.has_immutable_proto()
+}
+
+#[test]
+fn lockdown_freezes_intrinsic_getter_and_setter_functions() {
+    let mut vm = Vm::new(VmConfig {
+        lockdown: false,
+        ..VmConfig::default()
+    })
+    .unwrap();
+    // `length` lives on `%TypedArray%.prototype`, the prototype of `Uint8Array.prototype`.
+    let ta_proto = prototype_of(
+        &vm,
+        Value::from_object(vm.roots.intrinsics.uint8_array_proto),
+    );
+    let holders = [
+        (ta_proto, "length"),
+        (vm.roots.intrinsics.array_buffer_proto, "byteLength"),
+        (vm.roots.intrinsics.map_proto, "size"),
+        (vm.roots.intrinsics.regexp_proto, "flags"),
+    ];
+    for (holder, key) in holders {
+        let (getter, _) = own_accessor_pair(&vm, holder, key);
+        assert!(
+            !is_frozen_function(&vm, getter),
+            "{key} getter starts unfrozen"
+        );
+    }
+    vm.lockdown_intrinsics();
+    for (holder, key) in holders {
+        let (getter, setter) = own_accessor_pair(&vm, holder, key);
+        assert!(getter.is_object(), "{key} has a getter function");
+        assert!(is_frozen_function(&vm, getter), "{key} getter is frozen");
+        if setter.is_object() {
+            assert!(is_frozen_function(&vm, setter), "{key} setter is frozen");
+        }
+    }
+}
+
+/// A slow call that returns normally once nested overdraw is exceeded records `DISPATCH_BUDGET`
+/// instead of handing its value to the next instruction. The native-call post-check reads the
+/// deadline and the heap but not the overdraw, and a helper may swallow the refused call.
+#[test]
+fn slow_call_returning_after_overdraw_is_exceeded_ends_the_turn() {
+    use crate::abi::{DISPATCH_BUDGET, DISPATCH_OK};
+    let mut vm = Vm::new(VmConfig::default()).unwrap();
+    vm.state.vm_ptr = (&mut vm as *mut Vm).cast();
+    let global = Value::from_object(vm.roots.intrinsics.global_obj);
+    let math = vm.roots.atoms.intern("Math");
+    let math = get_prop_by_atom(&mut vm, global, math);
+    let abs = vm.roots.atoms.intern("abs");
+    let abs = get_prop_by_atom(&mut vm, math, abs);
+    let r_abs = vm.push_root(abs);
+    let call = |vm: &mut Vm| {
+        vm.state.status = DISPATCH_OK;
+        let state: *mut crate::abi::VmState = &mut *vm.state;
+        let arg = Value::from_i32(-1).raw();
+        let callee = vm.root_at(r_abs).raw();
+        let out = unsafe {
+            crate::slow::ibex_slow_call_native(state, callee, Value::UNDEFINED.raw(), &arg, 1)
+        };
+        (Value(out).as_f64(), vm.state.status)
+    };
+    assert_eq!(call(&mut vm), (Some(1.0), DISPATCH_OK));
+    vm.overdraw_exceeded = true;
+    assert_eq!(call(&mut vm), (None, DISPATCH_BUDGET));
+    vm.overdraw_exceeded = false;
+    assert_eq!(call(&mut vm), (Some(1.0), DISPATCH_OK));
 }

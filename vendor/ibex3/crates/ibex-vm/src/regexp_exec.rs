@@ -5,10 +5,9 @@
 //! - Zero-backtrack `PossessiveClass` / `PossessiveDot` opcodes.
 //! - Zero-per-match-allocation `exec_all_flat` global matcher reusing a single `ExecScratch`.
 //!
-//! @ref LLP 0003#2-pure-rust-regexp-engine-cratesibex-vmsrcregexprs — RegExp execution engine
 
 use crate::regexp::{
-    CompiledRegExp, FLAG_I, FLAG_M, FLAG_S, FLAG_U, FLAG_Y, MAX_BACKTRACK_STEPS, MAX_BT_STACK, Op,
+    CompiledRegExp, FLAG_I, FLAG_S, FLAG_U, FLAG_V, FLAG_Y, MAX_BACKTRACK_STEPS, MAX_BT_STACK, Op,
     RegExpError, RegExpInput, RegExpMatch, is_digit, is_digit_cp, is_line_term, is_line_term_cp,
     is_space, is_space_cp, is_word, is_word_cp, units_eq,
 };
@@ -182,7 +181,7 @@ impl CompiledRegExp {
         if self.ops.len() != 4 || self.num_captures != 1 {
             return None;
         }
-        if (self.flags & FLAG_U) != 0
+        if (self.flags & (FLAG_U | FLAG_V)) != 0
             && (!matches!(input, RegExpInput::Latin1(_)) || (self.flags & FLAG_I) != 0)
         {
             return None;
@@ -285,8 +284,9 @@ impl CompiledRegExp {
                 }
                 Some(None)
             }
-            Op::Lit(lit) => {
+            Op::Lit(lit, lit_icase) => {
                 let lit = *lit;
+                let icase = *lit_icase;
                 match input {
                     RegExpInput::Latin1(b) => {
                         for (i, &ch) in b[start_index..end_scan].iter().enumerate() {
@@ -437,7 +437,7 @@ impl CompiledRegExp {
         scratch: &mut ExecScratch,
     ) -> (Result<FlatMatches, RegExpError>, usize) {
         let len = input.len();
-        let unicode = (self.flags & FLAG_U) != 0;
+        let unicode = (self.flags & (FLAG_U | FLAG_V)) != 0;
         let stride = self.num_captures * 2;
         scratch.prepare(stride, self.num_progress_slots);
         let mut out_caps = Vec::with_capacity(if global { stride * 8 } else { stride });
@@ -487,7 +487,7 @@ impl CompiledRegExp {
         if start_index > len {
             return Ok(false);
         }
-        let unicode = (self.flags & FLAG_U) != 0;
+        let unicode = (self.flags & (FLAG_U | FLAG_V)) != 0;
         let sticky = (self.flags & FLAG_Y) != 0;
         let max_start = if sticky || self.anchored_start {
             if self.anchored_start && start_index > 0 {
@@ -672,7 +672,13 @@ impl CompiledRegExp {
         let len = input.len();
         let mut sp = start;
         match input {
-            RegExpInput::Latin1(b) if !icase && cc.specials == 0 && cc.unicode_props.is_empty() => {
+            RegExpInput::Latin1(b)
+                if !cc.icase
+                    && cc.specials == 0
+                    && cc.unicode_props.is_empty()
+                    && cc.set_expr.is_none()
+                    && cc.cp_ranges.is_empty() =>
+            {
                 let bits = cc.ascii_bits;
                 let neg = cc.negated;
                 let has_ranges = !cc.ranges.is_empty();
@@ -718,7 +724,7 @@ impl CompiledRegExp {
                 }
             }
             _ => {
-                while sp < len && cc.matches(input.unit(sp), icase) {
+                while sp < len && cc.matches(input.unit(sp), cc.icase) {
                     sp += 1;
                 }
             }
@@ -774,10 +780,9 @@ impl CompiledRegExp {
         steps_left: &mut usize,
     ) -> Result<bool, RegExpError> {
         let len = input.len();
-        let icase = (self.flags & FLAG_I) != 0;
-        let multiline = (self.flags & FLAG_M) != 0;
         let dot_all = (self.flags & FLAG_S) != 0;
-        let unicode_utf16 = (self.flags & FLAG_U) != 0 && matches!(input, RegExpInput::Utf16(_));
+        let unicode_utf16 =
+            (self.flags & (FLAG_U | FLAG_V)) != 0 && matches!(input, RegExpInput::Utf16(_));
 
         let mut pc = 0usize;
         let mut sp = start_sp;
@@ -792,16 +797,16 @@ impl CompiledRegExp {
 
             let matched = match &ops[pc] {
                 Op::Match => return Ok(true),
-                Op::Lit(u) => {
+                Op::Lit(u, op_icase) => {
                     if !reverse {
-                        if sp < len && units_eq(input.unit(sp), *u, icase) {
+                        if sp < len && units_eq(input.unit(sp), *u, *op_icase) {
                             sp += 1;
                             pc += 1;
                             true
                         } else {
                             false
                         }
-                    } else if sp > 0 && units_eq(input.unit(sp - 1), *u, icase) {
+                    } else if sp > 0 && units_eq(input.unit(sp - 1), *u, *op_icase) {
                         sp -= 1;
                         pc += 1;
                         true
@@ -827,17 +832,18 @@ impl CompiledRegExp {
                         false
                     }
                 }
-                Op::Dot => {
+                Op::Dot(op_dot_all) => {
+                    let da = *op_dot_all;
                     if !unicode_utf16 {
                         if !reverse {
-                            if sp < len && (dot_all || !is_line_term(input.unit(sp))) {
+                            if sp < len && (da || !is_line_term(input.unit(sp))) {
                                 sp += 1;
                                 pc += 1;
                                 true
                             } else {
                                 false
                             }
-                        } else if sp > 0 && (dot_all || !is_line_term(input.unit(sp - 1))) {
+                        } else if sp > 0 && (da || !is_line_term(input.unit(sp - 1))) {
                             sp -= 1;
                             pc += 1;
                             true
@@ -847,7 +853,7 @@ impl CompiledRegExp {
                     } else if !reverse {
                         if sp < len {
                             let (cp, w) = input.decode_forward(sp, true);
-                            if dot_all || !is_line_term_cp(cp) {
+                            if da || !is_line_term_cp(cp) {
                                 sp += w;
                                 pc += 1;
                                 true
@@ -859,7 +865,7 @@ impl CompiledRegExp {
                         }
                     } else if sp > 0 {
                         let (cp, w) = input.decode_backward(sp, true);
-                        if dot_all || !is_line_term_cp(cp) {
+                        if da || !is_line_term_cp(cp) {
                             sp -= w;
                             pc += 1;
                             true
@@ -872,16 +878,17 @@ impl CompiledRegExp {
                 }
                 Op::Class(cid) => {
                     let cc = &self.classes[*cid as usize];
+                    let ci = cc.icase;
                     if !unicode_utf16 {
                         if !reverse {
-                            if sp < len && cc.matches(input.unit(sp), icase) {
+                            if sp < len && cc.matches(input.unit(sp), ci) {
                                 sp += 1;
                                 pc += 1;
                                 true
                             } else {
                                 false
                             }
-                        } else if sp > 0 && cc.matches(input.unit(sp - 1), icase) {
+                        } else if sp > 0 && cc.matches(input.unit(sp - 1), ci) {
                             sp -= 1;
                             pc += 1;
                             true
@@ -891,7 +898,7 @@ impl CompiledRegExp {
                     } else if !reverse {
                         if sp < len {
                             let (cp, w) = input.decode_forward(sp, true);
-                            if cc.matches_cp(cp, icase) {
+                            if cc.matches_cp(cp, ci) {
                                 sp += w;
                                 pc += 1;
                                 true
@@ -903,7 +910,7 @@ impl CompiledRegExp {
                         }
                     } else if sp > 0 {
                         let (cp, w) = input.decode_backward(sp, true);
-                        if cc.matches_cp(cp, icase) {
+                        if cc.matches_cp(cp, ci) {
                             sp -= w;
                             pc += 1;
                             true
@@ -916,14 +923,14 @@ impl CompiledRegExp {
                 }
                 Op::PossessiveClass(cid, min) => {
                     let start = sp;
+                    let cc = &self.classes[*cid as usize];
+                    let ci = cc.icase;
                     let count = if !unicode_utf16 {
-                        sp = self.scan_class_run(*cid, input, start, icase);
+                        sp = self.scan_class_run(*cid, input, start, ci);
                         sp - start
                     } else {
-                        let cc = &self.classes[*cid as usize];
-                        let (end_sp, cnt, _) = Self::scan_unicode_run(input, start, *min, |cp| {
-                            cc.matches_cp(cp, icase)
-                        });
+                        let (end_sp, cnt, _) =
+                            Self::scan_unicode_run(input, start, *min, |cp| cc.matches_cp(cp, ci));
                         sp = end_sp;
                         cnt
                     };
@@ -957,14 +964,14 @@ impl CompiledRegExp {
                 }
                 Op::GreedyClass(cid, min) => {
                     let start = sp;
+                    let cc = &self.classes[*cid as usize];
+                    let ci = cc.icase;
                     let (count, min_sp) = if !unicode_utf16 {
-                        sp = self.scan_class_run(*cid, input, start, icase);
+                        sp = self.scan_class_run(*cid, input, start, ci);
                         (sp - start, start + *min)
                     } else {
-                        let cc = &self.classes[*cid as usize];
-                        let (end_sp, cnt, msp) = Self::scan_unicode_run(input, start, *min, |cp| {
-                            cc.matches_cp(cp, icase)
-                        });
+                        let (end_sp, cnt, msp) =
+                            Self::scan_unicode_run(input, start, *min, |cp| cc.matches_cp(cp, ci));
                         sp = end_sp;
                         (cnt, msp)
                     };
@@ -1230,15 +1237,15 @@ impl CompiledRegExp {
                         false
                     }
                 }
-                Op::AnchorStart => {
-                    let ok = sp == 0 || (multiline && is_line_term(input.unit(sp - 1)));
+                Op::AnchorStart(op_ml) => {
+                    let ok = sp == 0 || (*op_ml && is_line_term(input.unit(sp - 1)));
                     if ok {
                         pc += 1;
                     }
                     ok
                 }
-                Op::AnchorEnd => {
-                    let ok = sp == len || (multiline && is_line_term(input.unit(sp)));
+                Op::AnchorEnd(op_ml) => {
+                    let ok = sp == len || (*op_ml && is_line_term(input.unit(sp)));
                     if ok {
                         pc += 1;
                     }
@@ -1253,8 +1260,9 @@ impl CompiledRegExp {
                     }
                     ok
                 }
-                Op::Backref(idx) => {
+                Op::Backref(idx, op_icase) => {
                     let gi = *idx as usize;
+                    let bi = *op_icase;
                     if gi >= self.num_captures {
                         pc += 1;
                         true
@@ -1270,7 +1278,7 @@ impl CompiledRegExp {
                             if !reverse {
                                 if sp + clen <= len
                                     && (0..clen).all(|k| {
-                                        units_eq(input.unit(sp + k), input.unit(s + k), icase)
+                                        units_eq(input.unit(sp + k), input.unit(s + k), bi)
                                     })
                                 {
                                     sp += clen;
@@ -1281,7 +1289,7 @@ impl CompiledRegExp {
                                 }
                             } else if sp >= clen
                                 && (0..clen).all(|k| {
-                                    units_eq(input.unit(sp - clen + k), input.unit(s + k), icase)
+                                    units_eq(input.unit(sp - clen + k), input.unit(s + k), bi)
                                 })
                             {
                                 sp -= clen;

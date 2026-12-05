@@ -11,12 +11,44 @@ use crate::{
     resumable::{array_suspends, object_suspends},
 };
 
+/// Format an IEEE-754 `f64` using ES2024 `Number::toString` canonical property-key form.
+pub(crate) fn js_number_key(n: f64) -> String {
+    if n == 0.0 {
+        return "0".into();
+    }
+    let abs = n.abs();
+    if (1e-6..1e21).contains(&abs) {
+        return n.to_string();
+    }
+    let raw = format!("{n:e}");
+    if let Some((mant, exp_str)) = raw.split_once('e') {
+        let exp: i32 = exp_str.parse().unwrap_or(0);
+        if exp >= 0 {
+            format!("{mant}e+{exp}")
+        } else {
+            format!("{mant}e{exp}")
+        }
+    } else {
+        raw
+    }
+}
+
 pub(crate) fn static_key(key: &PropertyKey<'_>) -> Option<String> {
     match key {
         PropertyKey::StaticIdentifier(id) => Some(id.name.to_string()),
         PropertyKey::StringLiteral(s) => Some(s.value.display().to_string()),
-        PropertyKey::NumericLiteral(n) => Some(n.value.to_string()),
+        PropertyKey::NumericLiteral(n) => Some(js_number_key(n.value)),
+        PropertyKey::BigIntLiteral(b) => Some(b.value.as_str().to_string()),
         _ => None,
+    }
+}
+
+pub(crate) fn is_anonymous_fn_def(expr: &Expression<'_>) -> bool {
+    match crate::ts::unwrap_parens_and_ts(expr) {
+        Expression::ArrowFunctionExpression(_) => true,
+        Expression::FunctionExpression(f) => f.id.is_none(),
+        Expression::ClassExpression(c) => c.id.is_none(),
+        _ => false,
     }
 }
 
@@ -61,6 +93,10 @@ impl<'a> Lower<'_, '_, 'a> {
             self.pools.object()?;
             let template = self.module.add_obj_template(entries);
             self.emit_u16(Opcode::NewObjectWithBuffer, dst, template);
+            let home_synth = crate::scope::SynthId::ObjHome(object.span.start);
+            if self.analysis.synth_owners.contains_key(&home_synth) {
+                self.store_synth(home_synth, dst)?;
+            }
             for (slot, expression) in dynamic {
                 let mark = self.mark();
                 let value = self.expr(expression)?;
@@ -72,16 +108,68 @@ impl<'a> Lower<'_, '_, 'a> {
                 Opcode::NewObject,
                 &[dst, object.properties.len().min(255) as u8],
             );
+            let home_synth = crate::scope::SynthId::ObjHome(object.span.start);
+            if self.analysis.synth_owners.contains_key(&home_synth) {
+                self.store_synth(home_synth, dst)?;
+            }
+            let has_accessor = object.properties.iter().any(|prop| {
+                matches!(
+                    prop,
+                    ObjectPropertyKind::ObjectProperty(p) if p.kind != PropertyKind::Init
+                )
+            });
             for property in &object.properties {
                 let mark = self.mark();
                 match property {
                     ObjectPropertyKind::ObjectProperty(p) => {
                         let key = self.property_key(&p.key)?;
+                        if let Key::Register(kr) = key {
+                            self.call_builtin(
+                                kr,
+                                crate::class::BUILTIN_INTERNAL_TO_PROPERTY_KEY,
+                                &[dst, kr],
+                            )?;
+                        }
                         let value = self.expr(&p.value)?;
+                        if let Key::Register(kr) = key
+                            && (p.kind != PropertyKind::Init || is_anonymous_fn_def(&p.value))
+                        {
+                            let pref = self.alloc()?;
+                            match p.kind {
+                                PropertyKind::Get => self.string(pref, "get"),
+                                PropertyKind::Set => self.string(pref, "set"),
+                                PropertyKind::Init => self.string(pref, ""),
+                            }
+                            let ign = self.alloc()?;
+                            self.call_builtin(
+                                ign,
+                                crate::class::BUILTIN_INTERNAL_SET_FN_NAME,
+                                &[value, kr, pref],
+                            )?;
+                        }
                         if p.kind != PropertyKind::Init {
                             self.define_accessor(dst, key, value, p.kind == PropertyKind::Get)?;
-                        } else if static_key(&p.key).as_deref() == Some("__proto__") && !p.shorthand
+                        } else if !p.computed
+                            && !p.shorthand
+                            && !p.method
+                            && static_key(&p.key).as_deref() == Some("__proto__")
                         {
+                            // ES2024 13.2.5.5: only set [[Prototype]] when value is Object or Null.
+                            let skip_proto = self.ir.label();
+                            let do_proto = self.ir.label();
+                            let null_r = self.alloc()?;
+                            self.emit(Opcode::LoadNull, &[null_r]);
+                            self.ir
+                                .branch(Opcode::JStrictEq, &[value, null_r], do_proto);
+                            let ty = self.alloc()?;
+                            self.emit(Opcode::TypeOf, &[ty, value]);
+                            let s_obj = self.alloc()?;
+                            self.string(s_obj, "object");
+                            self.ir.branch(Opcode::JStrictEq, &[ty, s_obj], do_proto);
+                            let s_fn = self.alloc()?;
+                            self.string(s_fn, "function");
+                            self.ir.branch(Opcode::JStrictNeq, &[ty, s_fn], skip_proto);
+                            self.ir.bind(do_proto);
                             let object_builtin = self.alloc()?;
                             self.get_global(object_builtin, "Object")?;
                             let setter = self.alloc()?;
@@ -93,6 +181,14 @@ impl<'a> Lower<'_, '_, 'a> {
                                 Some(object_builtin),
                                 &[dst, value],
                             )?;
+                            self.ir.bind(skip_proto);
+                        } else if has_accessor
+                            || p.computed
+                            || static_key(&p.key).as_deref() == Some("__proto__")
+                        {
+                            // ES2024 CreateDataPropertyOrThrow (does not trigger __proto__ / accessor).
+                            let key_reg = self.key_to_reg(&key)?;
+                            self.define_class_prop(dst, key_reg, "value", value, true, Some(true))?;
                         } else {
                             self.put_key(dst, &key, value)?;
                         }

@@ -1,6 +1,5 @@
 //! `#[repr(C)]` GC cell headers and heap object layouts shared between Rust and `dispatch.c`.
 //!
-//! @ref LLP 0001#32-ios-safe-heap-cage-and-stop-the-world-generational-gc — cell headers and layouts
 
 use ibex_value::{HeapPtr32, SmallValue};
 
@@ -9,25 +8,32 @@ pub const FLAG_MARKED: u32 = 1 << 9;
 /// Object/callable/array cell is frozen: blocks property writes, definitions, deletions,
 /// and lazy `props` allocation (shares unused live bit 9 with GC-only `FLAG_MARKED`).
 ///
-/// @ref LLP 0006.005#phase-0-prerequisites-two-live-lockdown-gaps-in-ibex3-fix-first — header FLAG_FROZEN
 pub const FLAG_FROZEN: u32 = 1 << 9;
 pub const FLAG_TWO_BYTE: u32 = 1 << 10;
 /// Object/callable/array cell has an immutable `[[Prototype]]` slot (`setPrototypeOf` forbidden).
 /// (Bit 10 is `FLAG_TWO_BYTE` on string cells only; unused on object-family cells.)
 ///
-/// @ref LLP 0006.005#phase-0-prerequisites-two-live-lockdown-gaps-in-ibex3-fix-first — header FLAG_IMMUTABLE_PROTO
 pub const FLAG_IMMUTABLE_PROTO: u32 = 1 << 10;
 pub const FLAG_EXTERNAL: u32 = 1 << 11;
+/// Marks a `ClosureCell` or `NativeFnCell` whose implicit own `name`/`length`/`prototype`
+/// properties have been materialized onto its `props` object (shares bit 11, unused on functions).
+pub const FLAG_FN_META_MAT: u32 = 1 << 11;
+/// Marks a `TypedArrayCell`, `PromiseCell`, or `ArrayBufferCell` that has own properties
+/// stored in the VM's `exotic_props` WeakMap (shares bit 13, unused on these cell kinds;
+/// distinct from bit 11 `FLAG_EXTERNAL` used by `ArrayBufferCell`).
+pub const FLAG_EXOTIC_PROPS: u32 = 1 << 13;
 pub const FLAG_HOST_ARENA: u32 = 1 << 12;
 pub const FLAG_COW: u32 = 1 << 13;
-/// Callable (`NativeFn` / `Closure`) `name` property was deleted (`delete fn.name`).
-pub const FLAG_FN_NAME_DELETED: u32 = 1 << 13;
 pub const FLAG_REMEMBERED: u32 = 1 << 14;
 /// Marks a `SmallValueArrayCell` owned by a `WeakMap` / `WeakSet` so Cheney scanning skips
 /// strongly tracing its entries (handled exclusively by the ephemeron fixpoint pass).
 pub const FLAG_WEAK_ENTRIES: u32 = 1 << 15;
-/// Callable (`NativeFn` / `Closure`) `length` property was deleted (`delete fn.length`).
-pub const FLAG_FN_LENGTH_DELETED: u32 = 1 << 15;
+/// Marks an `ArrayBufferCell` as resizable (with `pad` holding `max_byte_length`).
+pub const FLAG_AB_RESIZABLE: u32 = 1 << 15;
+/// Marks a `TypedArrayCell` as length-tracking (`AUTO`) over a resizable `ArrayBuffer`.
+pub const FLAG_TA_AUTO_LEN: u32 = 1 << 15;
+/// Marks a `RegExpCell` whose `lastIndex` property has been redefined as non-writable.
+pub const FLAG_RE_LASTINDEX_NW: u32 = 1 << 15;
 
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -54,7 +60,6 @@ pub enum CellKind {
     RegExp = 20,
     Proxy = 21,
     WeakRef = 22,
-    StringSlice = 23,
 }
 
 impl CellKind {
@@ -83,7 +88,6 @@ impl CellKind {
             20 => Some(Self::RegExp),
             21 => Some(Self::Proxy),
             22 => Some(Self::WeakRef),
-            23 => Some(Self::StringSlice),
             _ => None,
         }
     }
@@ -158,6 +162,21 @@ impl CellHeader {
     }
 
     #[inline(always)]
+    pub const fn has_fn_meta_mat(self) -> bool {
+        (self.meta & FLAG_FN_META_MAT) != 0
+    }
+
+    #[inline(always)]
+    pub const fn has_exotic_props(self) -> bool {
+        (self.meta & FLAG_EXOTIC_PROPS) != 0
+    }
+
+    #[inline(always)]
+    pub const fn has_re_lastindex_nw(self) -> bool {
+        (self.meta & FLAG_RE_LASTINDEX_NW) != 0
+    }
+
+    #[inline(always)]
     pub const fn is_frozen_cell(self) -> bool {
         (self.meta & FLAG_FROZEN) != 0
     }
@@ -226,15 +245,6 @@ pub struct StringExternalCell {
 }
 
 #[repr(C)]
-pub struct StringSliceCell {
-    pub header: CellHeader, // flags & FLAG_TWO_BYTE, extra = utf16 code units
-    pub hash: u32,
-    pub byte_offset: u32,
-    pub byte_len: u32,
-    pub parent: HeapPtr32, // always points to a root StringInline or StringExternal cell
-}
-
-#[repr(C)]
 pub struct ClosureCell {
     pub header: CellHeader, // aux = num_upvals, extra = fn_id
     pub proto: HeapPtr32,
@@ -280,7 +290,6 @@ pub struct TypedArrayCell {
 
 /// Arbitrary-precision BigInt cell (inline i64 when `aux == 0`, external limbs via `Heap::externals` when `aux == 1`).
 ///
-/// @ref LLP 0003#1-gc-cell-extensions-ibex-heap--ibex-vm — BigInt cell layout
 #[repr(C)]
 pub struct BigIntCell {
     pub header: CellHeader, // aux = 0 (inline i64) or 1 (external limbs), extra = sign_neg (bit31) | limb_count
@@ -290,7 +299,6 @@ pub struct BigIntCell {
 
 /// ES Promise cell (`aux`: 0=Pending, 1=Fulfilled, 2=Rejected).
 ///
-/// @ref LLP 0003#1-gc-cell-extensions-ibex-heap--ibex-vm — Promise cell layout
 #[repr(C)]
 pub struct PromiseCell {
     pub header: CellHeader, // aux = state (0/1/2)
@@ -302,7 +310,6 @@ pub struct PromiseCell {
 
 /// Insertion-ordered Map / Set / WeakMap / WeakSet cell.
 ///
-/// @ref LLP 0003#1-gc-cell-extensions-ibex-heap--ibex-vm — Collection & ephemeron cells
 #[repr(C)]
 pub struct CollectionCell {
     pub header: CellHeader, // aux = 1 if any object key seen; extra = live_count
@@ -316,7 +323,6 @@ pub struct CollectionCell {
 
 /// ES RegExp cell with writable `SmallValue` `last_index`.
 ///
-/// @ref LLP 0003#1-gc-cell-extensions-ibex-heap--ibex-vm — RegExp cell layout
 #[repr(C)]
 pub struct RegExpCell {
     pub header: CellHeader, // extra = compiled_id
@@ -330,7 +336,6 @@ pub struct RegExpCell {
 
 /// ES Proxy cell (checked strictly on slow paths — 0% overhead on ordinary objects).
 ///
-/// @ref LLP 0003#1-gc-cell-extensions-ibex-heap--ibex-vm — Proxy cell layout
 #[repr(C)]
 pub struct ProxyCell {
     pub header: CellHeader, // aux = is_callable (0/1), extra = revoked (0/1)
@@ -341,7 +346,6 @@ pub struct ProxyCell {
 /// ES2024 deterministic `WeakRef` cell (traced strongly on allocation-triggered GC;
 /// cleared weakly ONLY during explicit between-turn `clear_weak_refs()` checkpoints).
 ///
-/// @ref LLP 0005.005#3-deterministic-weakref--always-on-minormajor-gc-pause-telemetry — WeakRef cell layout
 #[repr(C)]
 pub struct WeakRefCell {
     pub header: CellHeader,
@@ -399,7 +403,6 @@ pub unsafe fn cell_byte_size(cell_ptr: *const u8) -> usize {
             string_inline_size(s.byte_len as usize)
         }
         CellKind::StringExternal => core::mem::size_of::<StringExternalCell>(),
-        CellKind::StringSlice => core::mem::size_of::<StringSliceCell>(),
         CellKind::Closure => closure_size(hdr.aux()),
         CellKind::UpvalCell => core::mem::size_of::<UpvalCell>(),
         CellKind::NativeFn => core::mem::size_of::<NativeFnCell>(),
@@ -425,7 +428,6 @@ const _: () = {
     assert!(core::mem::size_of::<ArrayCell>() == 24);
     assert!(core::mem::size_of::<StringInlineCell>() == 16);
     assert!(core::mem::size_of::<StringExternalCell>() == 32);
-    assert!(core::mem::size_of::<StringSliceCell>() == 24);
     assert!(core::mem::size_of::<ClosureCell>() == 24);
     assert!(core::mem::size_of::<UpvalCell>() == 16);
     assert!(core::mem::size_of::<NativeFnCell>() == 24);

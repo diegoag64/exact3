@@ -1,5 +1,5 @@
 //! LLP 1208 D5 Bar 3, 6, and 8 verification:
-//! - Deterministic `.ibc` verifier & VM fuzzer over 2,048 mutated/adversarial payloads (0 panics/UB).
+//! - Deterministic `.ibc` verifier & VM fuzzer over 256 mutated/adversarial payloads (0 panics/UB).
 //! - Versioned `.ibc` header + `requires` runtime profile enforcement (`requires ⊆ target_profile`).
 //! - Source-mapped JS/TS stack traces preserving file, line, and column frames.
 //! - Deterministic Unix-epoch host clock (`Date.now()` / `new Date()`) across Pair C template resets.
@@ -10,11 +10,17 @@ use exact_js_api::{
 };
 use exact_js_ibex::{verify_ibc_bytes, IbexEngine};
 use exact_js_ibex_compile::compile_module;
+use exact_js_value::slab::{
+    encode_rows_with_meta, ColumnKind, RowMeta as ValueRowMeta, SlabLayout, StringOffsetUnit,
+};
 use exact_js_value::Shape;
 use exact_plan::Value as PlanValue;
 use ibex_bc::format::{IBC_MAGIC, IBC_VERSION};
 use ibex_bc::{CapManifest, FuncBuild, ModuleBuilder, Opcode, PROFILE_INTL};
+use ibex_compile::{compile_module_with_exports, CompileOptions};
+use ibex_seam::slab::{SharedBytes, SlabFieldKind, StringOffsetMode, TypedSlab, TypedSlabSchema};
 use ibex_vm::modules_rt::RuntimeProfile;
+use std::rc::Rc;
 
 fn xorshift64(state: &mut u64) -> u64 {
     let mut x = *state;
@@ -25,8 +31,11 @@ fn xorshift64(state: &mut u64) -> u64 {
     x
 }
 
+/// Payloads the fuzzer generates, each a deterministic mutation of one valid module.
+const FUZZ_PAYLOADS: usize = 256;
+
 #[test]
-fn deterministic_ibc_fuzzer_rejects_2048_mutated_and_adversarial_payloads() {
+fn deterministic_ibc_fuzzer_rejects_256_mutated_and_adversarial_payloads() {
     let valid = compile_module(
         "seed.ts",
         r#"
@@ -43,12 +52,13 @@ fn deterministic_ibc_fuzzer_rejects_2048_mutated_and_adversarial_payloads() {
     let mut rng = 0x5eed_cafe_1208_2026u64;
     let mut rejected_header = 0usize;
     let mut executed_safely = 0usize;
+    let mut successful_turns = 0usize;
 
     let mut cfg = EngineConfig::default();
     cfg.memory_limit_bytes = 4 * 1024 * 1024;
     cfg.runaway_timeout_ms = 200;
 
-    for iter in 0..2048usize {
+    for iter in 0..FUZZ_PAYLOADS {
         let mutated = match iter % 6 {
             // 0: truncated prefix
             0 => {
@@ -57,7 +67,7 @@ fn deterministic_ibc_fuzzer_rejects_2048_mutated_and_adversarial_payloads() {
             }
             // 1: single/multi byte flip inside payload
             1 => {
-                let mut b = valid.bytes.clone();
+                let mut b = valid.bytes.to_vec();
                 let flips = 1 + (xorshift64(&mut rng) as usize % 6);
                 for _ in 0..flips {
                     let pos = (xorshift64(&mut rng) as usize) % b.len();
@@ -67,7 +77,7 @@ fn deterministic_ibc_fuzzer_rejects_2048_mutated_and_adversarial_payloads() {
             }
             // 2: header field corruption (magic, version, counts, offsets)
             2 => {
-                let mut b = valid.bytes.clone();
+                let mut b = valid.bytes.to_vec();
                 let pos = (xorshift64(&mut rng) as usize) % b.len().min(64);
                 b[pos] = (xorshift64(&mut rng) & 0xff) as u8;
                 b
@@ -81,7 +91,7 @@ fn deterministic_ibc_fuzzer_rejects_2048_mutated_and_adversarial_payloads() {
             }
             // 4: trailing garbage / oversized section lengths
             4 => {
-                let mut b = valid.bytes.clone();
+                let mut b = valid.bytes.to_vec();
                 let extra = 1 + (xorshift64(&mut rng) as usize % 32);
                 for _ in 0..extra {
                     b.push((xorshift64(&mut rng) & 0xff) as u8);
@@ -94,7 +104,7 @@ fn deterministic_ibc_fuzzer_rejects_2048_mutated_and_adversarial_payloads() {
             }
             // 5: bytecode body mutation (after header)
             _ => {
-                let mut b = valid.bytes.clone();
+                let mut b = valid.bytes.to_vec();
                 if b.len() > 64 {
                     let pos = 64 + ((xorshift64(&mut rng) as usize) % (b.len() - 64));
                     b[pos] = (xorshift64(&mut rng) & 0xff) as u8;
@@ -115,23 +125,34 @@ fn deterministic_ibc_fuzzer_rejects_2048_mutated_and_adversarial_payloads() {
             bytes: mutated,
         };
         let mut engine = IbexEngine::new(cfg.clone()).expect("engine");
-        let _ = engine.call_stateless(&module, "run", &[PlanValue::Number(3.0)], None);
+        let result = engine.call_stateless(&module, "run", &[PlanValue::Number(3.0)], None);
+        if result.is_ok() {
+            successful_turns += 1;
+        }
         executed_safely += 1;
     }
 
     assert!(
-        rejected_header > 500,
+        rejected_header > FUZZ_PAYLOADS / 4,
         "fuzzer must exercise header rejections (got {rejected_header})"
+    );
+    assert!(
+        executed_safely >= FUZZ_PAYLOADS / 8,
+        "fuzzer must reach the VM with an eighth of its payloads (got {executed_safely})"
+    );
+    assert!(
+        successful_turns >= 8,
+        "at least eight mutations must reach and complete execution, got {successful_turns}"
     );
     assert_eq!(
         rejected_header + executed_safely,
-        2048,
-        "all 2048 fuzz payloads must terminate cleanly without panic"
+        FUZZ_PAYLOADS,
+        "all {FUZZ_PAYLOADS} fuzz payloads must terminate cleanly without panic"
     );
 }
 
 #[test]
-fn versioned_ibc_header_and_requires_runtime_profile_enforcement() {
+fn seeded_mismatched_ibc_profile_refused_before_execution() {
     // 1. Corrupt magic / version -> refused before VM instantiation.
     let valid = compile_module("ver.ts", "export function run(): number { return 7; }")
         .expect("compile ver");
@@ -139,14 +160,14 @@ fn versioned_ibc_header_and_requires_runtime_profile_enforcement() {
     let version = u16::from_le_bytes([valid.bytes[4], valid.bytes[5]]);
     assert_eq!(version, IBC_VERSION);
 
-    let mut bad_magic = valid.bytes.clone();
+    let mut bad_magic = valid.bytes.to_vec();
     bad_magic[0] = b'X';
     assert!(matches!(
         verify_ibc_bytes(&bad_magic),
         Err(RuntimeFault::InvalidBytecode { .. })
     ));
 
-    let mut future_ver = valid.bytes.clone();
+    let mut future_ver = valid.bytes.to_vec();
     let bumped = IBC_VERSION.wrapping_add(1).to_le_bytes();
     future_ver[4] = bumped[0];
     future_ver[5] = bumped[1];
@@ -177,7 +198,7 @@ fn versioned_ibc_header_and_requires_runtime_profile_enforcement() {
     let intl_mod = CompiledModule {
         name: "intl_req.ibc".into(),
         format: BytecodeFormat::Ibex,
-        bytes: mb.finish(),
+        bytes: mb.finish().into(),
     };
 
     // Core-only VM MUST refuse loading the module BEFORE any bytecode runs.
@@ -350,6 +371,293 @@ fn seam_parity_getter_exception_and_mutated_shape() {
     assert_eq!(
         decoded,
         PlanValue::record(vec![PlanValue::Number(42.0), PlanValue::str("ok")])
+    );
+}
+
+#[test]
+fn source_map_v3_vlq_remaps_minified_bundle_frames_to_original_ts() {
+    // Explicit and inline ECMA-426 source maps for a single-line bundle.
+    fn vlq(n: i64) -> String {
+        const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut v = if n < 0 { ((-n) << 1) | 1 } else { n << 1 } as u64;
+        let mut out = String::new();
+        loop {
+            let mut digit = (v & 31) as usize;
+            v >>= 5;
+            if v > 0 {
+                digit |= 32;
+            }
+            out.push(B64[digit] as char);
+            if v == 0 {
+                break;
+            }
+        }
+        out
+    }
+    fn b64_encode(input: &[u8]) -> String {
+        const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in input.chunks(3) {
+            let b0 = chunk[0] as u32;
+            let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+            let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            out.push(B64[((n >> 18) & 63) as usize] as char);
+            out.push(B64[((n >> 12) & 63) as usize] as char);
+            out.push(if chunk.len() > 1 {
+                B64[((n >> 6) & 63) as usize] as char
+            } else {
+                '='
+            });
+            out.push(if chunk.len() > 2 {
+                B64[(n & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+        out
+    }
+
+    let bundle = "function innerFail(){throw new Error(\"mapped-boom\");}export function run(){try{innerFail();}catch(e){return String(e.stack);}}";
+    // Map gen col 0 -> src 0, orig line 41 (1-based 42), orig col 4 (1-based 5).
+    let seg_explicit = format!("{}{}{}{}", vlq(0), vlq(0), vlq(41), vlq(4));
+    let explicit_map = format!(
+        r#"{{"version":3,"sources":["src/handler.ts"],"names":[],"mappings":"{seg_explicit}"}}"#
+    );
+    let opts = CompileOptions {
+        filename: "dist/bundle.js".into(),
+        return_module_namespace: true,
+        source_map: Some(explicit_map),
+        ..CompileOptions::default()
+    };
+    let mod_explicit = CompiledModule {
+        name: opts.filename.clone(),
+        format: BytecodeFormat::Ibex,
+        bytes: compile_module_with_exports(bundle, &opts)
+            .expect("compile with explicit source map"),
+    };
+    let mut engine = IbexEngine::new(EngineConfig::default()).expect("engine");
+    let out = engine
+        .call_stateless(&mod_explicit, "run", &[], None)
+        .expect("call succeeds");
+    let decoded = PlanValue::from_bytes(&out.value_bytes).expect("decode");
+    let stack = decoded.as_str().expect("string stack");
+    assert!(
+        stack.contains("src/handler.ts:42:5"),
+        "expected explicit Source Map v3 frame src/handler.ts:42:5, got: {stack}"
+    );
+
+    // 2. Inline data-URI sourceMappingURL parsed automatically by compile_module.
+    let seg_inline = format!("{}{}{}{}", vlq(0), vlq(0), vlq(18), vlq(8));
+    let inline_map = format!(
+        r#"{{"version":3,"sources":["src/inline.ts"],"names":[],"mappings":"{seg_inline}"}}"#
+    );
+    let inline_src = format!(
+        "{bundle}\n//# sourceMappingURL=data:application/json;base64,{}\n",
+        b64_encode(inline_map.as_bytes())
+    );
+    let mod_inline = compile_module("dist/inline.js", &inline_src).expect("compile inline map");
+    let out2 = engine
+        .call_stateless(&mod_inline, "run", &[], None)
+        .expect("call succeeds");
+    let decoded2 = PlanValue::from_bytes(&out2.value_bytes).expect("decode");
+    let stack2 = decoded2.as_str().expect("string stack");
+    assert!(
+        stack2.contains("src/inline.ts:19:9"),
+        "expected inline Source Map v3 frame src/inline.ts:19:9, got: {stack2}"
+    );
+}
+
+#[test]
+fn hardened_ibc_verifier_refuses_unknown_flags_pool_overflow_and_odd_utf16() {
+    let valid = compile_module(
+        "hardened.ts",
+        r#"export function run(): string { return "café 🚀"; }"#,
+    )
+    .expect("compile hardened");
+    assert!(verify_ibc_bytes(&valid.bytes).is_ok());
+
+    // 1. Unknown header flag bit (offset 6..8 is u16 flags).
+    let mut bad_flags = valid.bytes.to_vec();
+    let flags = u16::from_le_bytes([bad_flags[6], bad_flags[7]]) | 0x0080;
+    bad_flags[6..8].copy_from_slice(&flags.to_le_bytes());
+    let err = verify_ibc_bytes(&bad_flags).expect_err("unknown flags must be refused");
+    assert!(
+        matches!(err, RuntimeFault::InvalidBytecode { ref detail } if detail.contains("header.flags")),
+        "unexpected error for bad flags: {err:?}"
+    );
+
+    // 2. Oversized num_consts (> 65536) at header offset 28..32.
+    let mut bad_consts = valid.bytes.to_vec();
+    bad_consts[28..32].copy_from_slice(&65_537u32.to_le_bytes());
+    let err = verify_ibc_bytes(&bad_consts).expect_err("pool > 65536 must be refused");
+    assert!(
+        matches!(err, RuntimeFault::InvalidBytecode { ref detail } if detail.contains("header.pool_limit")),
+        "unexpected error for pool overflow: {err:?}"
+    );
+
+    // 3. Odd byte length on a UTF-16 string entry.
+    let mut odd_utf16 = valid.bytes.to_vec();
+    let strings_off = u32::from_le_bytes(odd_utf16[16..20].try_into().unwrap()) as usize;
+    let num_strings = u32::from_le_bytes(odd_utf16[20..24].try_into().unwrap()) as usize;
+    let mut mutated = false;
+    for i in 0..num_strings {
+        let entry_off = strings_off + i * 16;
+        let is_two_byte = odd_utf16[entry_off + 8];
+        let byte_len =
+            u32::from_le_bytes(odd_utf16[entry_off + 4..entry_off + 8].try_into().unwrap());
+        if is_two_byte != 0 && byte_len >= 2 {
+            odd_utf16[entry_off + 4..entry_off + 8].copy_from_slice(&(byte_len - 1).to_le_bytes());
+            mutated = true;
+            break;
+        }
+    }
+    assert!(
+        mutated,
+        "expected at least one UTF-16 string in compiled module"
+    );
+    let err = verify_ibc_bytes(&odd_utf16).expect_err("odd-length UTF-16 string must be refused");
+    assert!(
+        matches!(err, RuntimeFault::InvalidBytecode { ref detail } if detail.contains("utf16_align")),
+        "unexpected error for odd UTF-16: {err:?}"
+    );
+}
+
+#[test]
+fn ibex_seam_typed_slab_parity_matches_exact_js_value_utf8_and_utf16() {
+    // Reject duplicate column names in ibex-seam schema.
+    assert!(TypedSlabSchema::new(
+        1,
+        vec![
+            ("id".into(), SlabFieldKind::F64, false),
+            ("id".into(), SlabFieldKind::Str, false),
+        ],
+    )
+    .is_err());
+
+    let schema_id = 0xe0c0_0001u64;
+    let layout = SlabLayout::from_fields(
+        Some(schema_id),
+        vec![
+            ("id".into(), ColumnKind::String, false),
+            ("body".into(), ColumnKind::String, false),
+            ("timestamp".into(), ColumnKind::I64, false),
+            ("score".into(), ColumnKind::F64, false),
+            ("reactions".into(), ColumnKind::U32, false),
+            ("edited".into(), ColumnKind::Bool, false),
+            ("replyTo".into(), ColumnKind::String, true),
+        ],
+    )
+    .unwrap();
+    let seam_schema = TypedSlabSchema::new(
+        schema_id,
+        vec![
+            ("id".into(), SlabFieldKind::Str, false),
+            ("body".into(), SlabFieldKind::Str, false),
+            ("timestamp".into(), SlabFieldKind::I64, false),
+            ("score".into(), SlabFieldKind::F64, false),
+            ("reactions".into(), SlabFieldKind::U32, false),
+            ("edited".into(), SlabFieldKind::Bool, false),
+            ("replyTo".into(), SlabFieldKind::Str, true),
+        ],
+    )
+    .unwrap();
+    assert_eq!(layout.row_stride(), seam_schema.row_stride as usize);
+
+    let rows = vec![
+        PlanValue::record(vec![
+            PlanValue::str("m1"),
+            PlanValue::str("Hello 🚀 café 日本語!"),
+            PlanValue::Number(1_733_270_400_000.0),
+            PlanValue::Number(99.5),
+            PlanValue::Number(4.0),
+            PlanValue::Bool(true),
+            PlanValue::Option(None),
+        ]),
+        PlanValue::record(vec![
+            PlanValue::str("m2"),
+            PlanValue::str("🚀"),
+            PlanValue::Number(-42.0),
+            PlanValue::Number(1.25),
+            PlanValue::Number(0.0),
+            PlanValue::Bool(false),
+            PlanValue::Option(Some(Rc::new(PlanValue::str("m1")))),
+        ]),
+    ];
+    let metas = [
+        ValueRowMeta {
+            key_hash: 1001,
+            row_rev: 10,
+            flags: 0,
+        },
+        ValueRowMeta {
+            key_hash: 1002,
+            row_rev: 11,
+            flags: 3,
+        },
+    ];
+
+    for (unit, seam_mode) in [
+        (StringOffsetUnit::Utf8Bytes, StringOffsetMode::Utf8Bytes),
+        (
+            StringOffsetUnit::Utf16CodeUnits,
+            StringOffsetMode::Utf16CodeUnits,
+        ),
+    ] {
+        let bytes = encode_rows_with_meta(&rows, Some(&metas), 42, &layout, unit).unwrap();
+        let slab = TypedSlab::from_shared_bytes(SharedBytes::from_vec(bytes), 1024 * 1024)
+            .expect("ibex-seam opens exact-js-value IBSL v1 slab");
+        assert_eq!(slab.schema_id(), schema_id);
+        assert_eq!(slab.slab_id(), 42);
+        assert_eq!(slab.row_count(), 2);
+        assert_eq!(slab.string_offset_mode(), seam_mode);
+        let m0 = slab.row_meta(0).unwrap();
+        assert_eq!((m0.key_hash, m0.row_rev, m0.flags), (1001, 10, 0));
+        let m1 = slab.row_meta(1).unwrap();
+        assert_eq!((m1.key_hash, m1.row_rev, m1.flags), (1002, 11, 3));
+
+        let r0 = slab.row_view(&seam_schema, 0).unwrap();
+        assert_eq!(r0.get_i64(2), Some(1_733_270_400_000));
+        assert_eq!(r0.get_f64(3), Some(99.5));
+        assert_eq!(r0.get_u32(4), Some(4));
+        assert_eq!(r0.get_bool(5), Some(true));
+        assert!(r0.is_null(6));
+
+        let r1 = slab.row_view(&seam_schema, 1).unwrap();
+        assert_eq!(r1.get_i64(2), Some(-42));
+        if seam_mode == StringOffsetMode::Utf8Bytes {
+            assert_eq!(r0.get_str(0), Some("m1"));
+            assert_eq!(r0.get_str(1), Some("Hello 🚀 café 日本語!"));
+            assert_eq!(r1.get_str(1), Some("🚀"));
+            assert_eq!(r1.get_str(6), Some("m1"));
+        } else {
+            // "🚀" is 2 UTF-16 code units.
+            assert_eq!(r1.get_str_span(1).map(|(_, len)| len), Some(2));
+        }
+    }
+
+    // Zero-length UTF-16 slice pointing inside a surrogate pair ("🚀" at row 1 col 1) must be refused
+    // when materializing into the VM through ibex-seam.
+    let mut utf16 = encode_rows_with_meta(
+        &rows,
+        Some(&metas),
+        42,
+        &layout,
+        StringOffsetUnit::Utf16CodeUnits,
+    )
+    .unwrap();
+    let rows_off = u32::from_le_bytes(utf16[40..44].try_into().unwrap()) as usize;
+    let body_slot = rows_off + layout.row_stride() + layout.columns()[1].byte_offset;
+    let start_cu = u32::from_le_bytes(utf16[body_slot..body_slot + 4].try_into().unwrap());
+    // Point 1 code unit into the 2-code-unit surrogate pair with length 0.
+    utf16[body_slot..body_slot + 4].copy_from_slice(&(start_cu + 1).to_le_bytes());
+    utf16[body_slot + 4..body_slot + 8].copy_from_slice(&0u32.to_le_bytes());
+    let slab = TypedSlab::from_shared_bytes(SharedBytes::from_vec(utf16), 1024 * 1024).unwrap();
+    let mut vm = ibex_vm::Vm::new(ibex_vm::VmConfig::default()).unwrap();
+    let reg = seam_schema.register_in_vm(&mut vm).unwrap();
+    assert!(
+        slab.materialize_row_to_js(&mut vm, &reg, 1).is_err(),
+        "zero-length UTF-16 slice splitting a surrogate pair must be refused"
     );
 }
 

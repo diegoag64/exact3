@@ -24,6 +24,7 @@ pub(crate) struct ResumableInfo {
     pub defer_params: bool,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct GenHelpers {
     pub iter_self: u16,
@@ -40,6 +41,7 @@ pub(crate) struct AsyncHelpers {
     pub rejected: u16,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct AsyncGenHelpers {
     pub next: u16,
@@ -150,9 +152,9 @@ pub(crate) struct ModulePlan {
     pub is_cjs: bool,
     /// Statically resolved CJS `require("spec")` call sites (`CallExpression` span.start -> `(dep_mod, kind)`).
     pub cjs_requires: HashMap<u32, (usize, CjsDepKind)>,
-    /// Optional `<import_source>/jsx-runtime` dependency module ID for automatic JSX (`LLP 0006.003`).
+    /// Optional `<import_source>/jsx-runtime` dependency module ID for automatic JSX.
     pub jsx_runtime_mod: Option<usize>,
-    /// Per-package lexical global injections (`ident_name -> (cap_mod_id, prop_name)`) (`LLP 0006.005`).
+    /// Per-package lexical global injections (`ident_name -> (cap_mod_id, prop_name)`).
     pub injected_globals: HashMap<String, (usize, String)>,
 }
 
@@ -227,6 +229,8 @@ pub(crate) enum SynthId {
     CjsModule,
     /// Strict CJS `exports` local binding cell owned by function 0.
     CjsExports,
+    /// Home object cell for an object literal whose methods/accessors use `super`.
+    ObjHome(u32),
 }
 
 impl<'a> Unit<'a> {
@@ -295,11 +299,12 @@ pub(crate) struct Analysis<'a> {
     pub functions: Vec<Unit<'a>>,
     pub function_ids: HashMap<ScopeId, u16>,
     pub fn_names: HashMap<u16, String>,
+    pub non_constructible_fns: HashSet<u16>,
     pub classes: Vec<ClassInfo<'a>>,
-    pub class_owner_fns: Vec<u16>,
     pub class_ids: HashMap<u32, u16>,
     pub ctor_class: HashMap<u16, u16>,
     pub fn_class_ctx: HashMap<u16, MethodClassCtx>,
+    pub fn_obj_home: HashMap<u16, u32>,
     pub derived_this_target: HashMap<u16, u16>,
     pub private_refs: HashMap<u32, (u16, u16)>,
     pub jsx_react_symbols: HashMap<u32, SymbolId>,
@@ -320,6 +325,7 @@ pub(crate) struct Analysis<'a> {
     pub cjs_requires: HashMap<u32, (usize, CjsDepKind)>,
     pub jsx_runtime_mod: Option<usize>,
     pub injected_globals: HashMap<String, (usize, String)>,
+    pub fn_expr_names: HashSet<SymbolId>,
     pub owners: HashMap<SymbolId, u16>,
     pub owned_by_fn: Vec<Vec<SymbolId>>,
     pub owned_synths_by_fn: Vec<Vec<SynthId>>,
@@ -420,6 +426,7 @@ impl<'a> Analysis<'a> {
         let mut functions = vec![Unit::Script(program)];
         let mut function_ids = HashMap::from([(root, 0)]);
         let mut fn_names = HashMap::new();
+        let mut non_constructible_fns = HashSet::new();
         for node in nodes.iter() {
             match node.kind() {
                 AstKind::Function(f) if f.body.is_some() => {
@@ -430,37 +437,43 @@ impl<'a> Analysis<'a> {
                         let id = functions.len() as u16;
                         function_ids.insert(scope, id);
                         functions.push(Unit::Function(f));
+                        if f.r#async || f.generator {
+                            non_constructible_fns.insert(id);
+                        }
                         match nodes.parent_kind(node.id()) {
                             AstKind::MethodDefinition(m) => {
                                 if m.kind == MethodDefinitionKind::Constructor {
-                                    // Will be named after class in analyze_classes if available.
-                                    fn_names.insert(id, "constructor".to_string());
-                                } else if let Some(k) = crate::aggregate::static_key(&m.key) {
-                                    let prefix = match m.kind {
-                                        MethodDefinitionKind::Get => "get ",
-                                        MethodDefinitionKind::Set => "set ",
-                                        _ => "",
-                                    };
-                                    fn_names.insert(id, format!("{prefix}{k}"));
-                                } else if let PropertyKey::PrivateIdentifier(p) = &m.key {
-                                    fn_names.insert(id, format!("#{}", p.name));
+                                    fn_names.insert(id, String::new());
+                                } else {
+                                    non_constructible_fns.insert(id);
+                                    if let Some(k) = crate::aggregate::static_key(&m.key) {
+                                        let prefix = match m.kind {
+                                            MethodDefinitionKind::Get => "get ",
+                                            MethodDefinitionKind::Set => "set ",
+                                            _ => "",
+                                        };
+                                        fn_names.insert(id, format!("{prefix}{k}"));
+                                    } else if let PropertyKey::PrivateIdentifier(p) = &m.key {
+                                        fn_names.insert(id, format!("#{}", p.name));
+                                    }
                                 }
                             }
                             AstKind::ObjectProperty(m) => {
-                                if f.id.is_none()
-                                    && let Some(k) = crate::aggregate::static_key(&m.key)
-                                {
-                                    fn_names.insert(id, k);
+                                if m.method || m.kind != PropertyKind::Init {
+                                    non_constructible_fns.insert(id);
                                 }
-                            }
-                            _ => {
                                 if f.id.is_none()
-                                    && let Some(name) =
-                                        crate::class_scope::inferred_binding_name(&nodes, node.id())
+                                    && let Some(name) = Self::inferred_anon_name(&nodes, node.id())
                                 {
                                     fn_names.insert(id, name);
                                 }
                             }
+                            _ if f.id.is_none() => {
+                                if let Some(name) = Self::inferred_anon_name(&nodes, node.id()) {
+                                    fn_names.insert(id, name);
+                                }
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -472,9 +485,8 @@ impl<'a> Analysis<'a> {
                         let id = functions.len() as u16;
                         function_ids.insert(scope, id);
                         functions.push(Unit::Arrow(f));
-                        if let Some(name) =
-                            crate::class_scope::inferred_binding_name(&nodes, node.id())
-                        {
+                        non_constructible_fns.insert(id);
+                        if let Some(name) = Self::inferred_anon_name(&nodes, node.id()) {
                             fn_names.insert(id, name);
                         }
                     }
@@ -501,11 +513,12 @@ impl<'a> Analysis<'a> {
             functions,
             function_ids,
             fn_names,
+            non_constructible_fns,
             classes: Vec::new(),
-            class_owner_fns: Vec::new(),
             class_ids: HashMap::new(),
             ctor_class: HashMap::new(),
             fn_class_ctx: HashMap::new(),
+            fn_obj_home: HashMap::new(),
             derived_this_target: HashMap::new(),
             private_refs: HashMap::new(),
             jsx_react_symbols: HashMap::new(),
@@ -535,6 +548,7 @@ impl<'a> Analysis<'a> {
             cjs_requires,
             jsx_runtime_mod,
             injected_globals,
+            fn_expr_names: HashSet::new(),
             owners: HashMap::new(),
             owned_by_fn: Vec::new(),
             owned_synths_by_fn: Vec::new(),
@@ -575,10 +589,7 @@ impl<'a> Analysis<'a> {
                 continue;
             }
             let scope = result.scoping.symbol_scope_id(symbol);
-            let flags = result.scoping.symbol_flags(symbol);
-            let is_root_lexical =
-                scope == root && !flags.is_function_scoped_declaration() && !flags.is_function();
-            if is_module || result.is_async_module || scope != root || is_root_lexical {
+            if is_module || result.is_async_module || scope != root {
                 result.owners.insert(symbol, result.owner(scope));
             }
         }
@@ -837,11 +848,17 @@ impl<'a> Analysis<'a> {
         }
         result.analyze_module_bindings(&nodes, raw_exports);
         result.analyze_classes(&nodes)?;
+        result.analyze_object_super(&nodes);
         result.analyze_arguments(&nodes)?;
         if result.functions.len() > u16::MAX as usize + 1 {
             return Err(CompileError::new("more than 65536 functions"));
         }
         for symbol in result.scoping.symbol_ids() {
+            if let AstKind::Function(f) = nodes.kind(result.scoping.symbol_declaration(symbol))
+                && f.is_expression()
+            {
+                result.fn_expr_names.insert(symbol);
+            }
             let mut writes = Vec::new();
             let mut all_refs = Vec::new();
             for r in result.scoping.get_resolved_references(symbol) {
@@ -851,7 +868,10 @@ impl<'a> Analysis<'a> {
                     writes.push(span);
                 }
             }
-            if !writes.is_empty() && result.scoping.symbol_flags(symbol).is_const_variable() {
+            if !writes.is_empty()
+                && (result.scoping.symbol_flags(symbol).is_const_variable()
+                    || result.fn_expr_names.contains(&symbol))
+            {
                 result.atoms.push("TypeError".into());
             }
             result.writes.insert(symbol, writes);
@@ -888,7 +908,7 @@ impl<'a> Analysis<'a> {
             if !captures.contains(&symbol) {
                 captures.push(symbol);
             }
-            let Some(parent) = self.parent_function(function) else {
+            let Some(parent) = self.effective_parent_function(function) else {
                 break;
             };
             function = parent;
@@ -908,11 +928,11 @@ impl<'a> Analysis<'a> {
             Unit::ClassFieldInit(cid)
             | Unit::DerivedEmptyConstructor(cid)
             | Unit::ClassStaticField(cid, _)
-            | Unit::ClassStaticBlock(cid, _) => self.class_owner_fns.get(cid as usize).copied(),
+            | Unit::ClassStaticBlock(cid, _) => Some(self.classes[cid as usize].owner_fn),
             Unit::EmptyConstructor(c) => self
                 .class_ids
                 .get(&c.span.start)
-                .and_then(|&cid| self.class_owner_fns.get(cid as usize).copied()),
+                .map(|&cid| self.classes[cid as usize].owner_fn),
             Unit::ModuleExportGetter(_) => Some(0),
             _ => None,
         }
@@ -952,7 +972,7 @@ impl<'a> Analysis<'a> {
             if !captures.contains(&synth) {
                 captures.push(synth);
             }
-            let Some(parent) = self.parent_function(function) else {
+            let Some(parent) = self.effective_parent_function(function) else {
                 break;
             };
             function = parent;
@@ -1022,7 +1042,7 @@ impl<'a> Analysis<'a> {
             }
             self.capture_synth(fn_id, SynthId::ArgsState);
         }
-        // Any function containing a CallExpression or NewExpression needs ArgsState.
+        // Any function containing a CallExpression, NewExpression, YieldExpression, or ForOfStatement needs ArgsState.
         let mut callers = HashSet::new();
         for node in nodes.iter() {
             if matches!(
@@ -1031,6 +1051,8 @@ impl<'a> Analysis<'a> {
                     | AstKind::NewExpression(_)
                     | AstKind::JSXElement(_)
                     | AstKind::JSXFragment(_)
+                    | AstKind::YieldExpression(_)
+                    | AstKind::ForOfStatement(_)
             ) {
                 callers.insert(self.owner(node.scope_id()));
             }
@@ -1040,6 +1062,9 @@ impl<'a> Analysis<'a> {
         for caller in callers {
             if caller != 0 {
                 self.capture_synth(caller, SynthId::ArgsState);
+            }
+            if let Some(info) = self.resumable.get(&caller).copied() {
+                self.capture_synth(info.driver_id, SynthId::ArgsState);
             }
         }
         // Implicit derived constructors forward arguments when uses_arguments is active.
@@ -1074,6 +1099,10 @@ impl<'a> Analysis<'a> {
             Unit::Arrow(arrow) => {
                 let parent_scope = self.scoping.scope_parent_id(arrow.scope_id.get()?)?;
                 Some(self.effective_owner_for_span(parent_scope, arrow.span))
+            }
+            Unit::Function(func) => {
+                let parent_scope = self.scoping.scope_parent_id(func.scope_id.get()?)?;
+                Some(self.effective_owner_for_span(parent_scope, func.span))
             }
             _ => self.parent_function(id),
         }
@@ -1263,77 +1292,6 @@ impl<'a> Analysis<'a> {
             self.module_exports.push((exp, getter_fn));
         }
     }
-
-    pub fn symbol(&self, id: &IdentifierReference<'_>) -> Option<SymbolId> {
-        id.reference_id
-            .get()
-            .and_then(|r| self.scoping.get_reference(r).symbol_id())
-    }
-
-    pub fn is_cell(&self, symbol: SymbolId) -> bool {
-        if self
-            .module_exports
-            .iter()
-            .any(|(e, _)| matches!(e, ModuleExport::Local { symbol: s, .. } if *s == symbol))
-        {
-            return true;
-        }
-        if let Some(&owner) = self.owners.get(&symbol)
-            && let Some(info) = self.resumable.get(&owner)
-        {
-            // Immutable simple formal parameters of non-deferred resumables are bound in
-            // the outer factory before the driver closure is allocated, so they can be
-            // captured by value without a cell allocation or per-read LoadCell.
-            let is_by_value_param = !info.defer_params
-                && !self.resumable_boxed_lets.contains(&symbol)
-                && !self.fn_arguments_target.contains_key(&owner)
-                && self.facts.by_value.contains(&symbol)
-                && self.functions[owner as usize].params().is_some_and(|params| {
-                    params.rest.is_none()
-                        && params.items.iter().all(|p| p.initializer.is_none())
-                        && params.items.iter().any(|p| {
-                            matches!(
-                                &p.pattern,
-                                BindingPattern::BindingIdentifier(id) if id.symbol_id.get() == Some(symbol)
-                            )
-                        })
-                });
-            return !is_by_value_param;
-        }
-        self.captured.contains(&symbol) && !self.facts.by_value.contains(&symbol)
-    }
-
-    pub fn unit_name(&self, id: u16) -> &str {
-        if let Unit::ResumableDriver(outer) = self.functions[id as usize] {
-            return self.unit_name(outer);
-        }
-        if let Some(name) = self.fn_names.get(&id) {
-            return name.as_str();
-        }
-        match self.functions[id as usize] {
-            Unit::DerivedEmptyConstructor(cid) => self.classes[cid as usize]
-                .class
-                .id
-                .as_ref()
-                .map_or("<class>", |id| id.name.as_str()),
-            other => other.name(),
-        }
-    }
-
-    pub fn is_derived_ctor(&self, id: u16) -> bool {
-        self.ctor_class
-            .get(&id)
-            .is_some_and(|&cid| self.classes[cid as usize].has_heritage)
-    }
-
-    pub fn needs_tdz(&self, symbol: SymbolId) -> bool {
-        self.tdz.contains(&symbol)
-    }
-
-    pub fn atom_names(&self) -> impl Iterator<Item = String> + '_ {
-        self.atoms.iter().cloned()
-    }
 }
 
-#[path = "scope_tdz.rs"]
-mod scope_tdz;
+include!("scope_ext.rs");

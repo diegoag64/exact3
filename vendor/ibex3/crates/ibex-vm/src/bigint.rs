@@ -4,7 +4,6 @@
 //! seamlessly to little-endian base-2^32 limbs stored in `Heap::externals` (`FLAG_EXTERNAL`,
 //! `aux == 1`) for arbitrary-precision values so GC sweeping and `IBS0` snapshots stay exact.
 //!
-//! @ref LLP 0003#1-gc-cell-extensions-ibex-heap--ibex-vm — BigInt cell & external limbs
 
 use crate::vm::Vm;
 use ibex_heap::{BigIntCell, CellHeader, CellKind, FLAG_EXTERNAL, OutOfMemory};
@@ -792,6 +791,123 @@ pub fn builtin_bigint_ctor(vm: &mut Vm, args: &[Value]) -> Result<Value, Value> 
         return Err(vm.make_type_error("Cannot convert value to a BigInt"));
     };
     alloc_bigint(vm, &bi).map_err(|_| vm.make_range_error("Out of memory"))
+}
+
+/// ES2024 `BigInt.asIntN(bits, bigint)` (`signed = true`) and `BigInt.asUintN(bits, bigint)` (`signed = false`).
+pub fn builtin_bigint_as_n(vm: &mut Vm, args: &[Value], signed: bool) -> Result<Value, Value> {
+    let mut scope = vm.root_scope();
+    let h_bits = scope.root(args.first().copied().unwrap_or(Value::UNDEFINED));
+    let h_bi = scope.root(args.get(1).copied().unwrap_or(Value::UNDEFINED));
+    let bits_v = scope.get(h_bits);
+    let bits: u64 = if bits_v.is_undefined() {
+        0
+    } else {
+        let n = crate::coerce::to_number(scope.vm(), bits_v)?;
+        let t = if n.is_nan() || n == 0.0 {
+            0.0
+        } else {
+            n.trunc()
+        };
+        if !t.is_finite() || t < 0.0 || t > 9_007_199_254_740_991.0 {
+            return Err(scope
+                .vm()
+                .make_range_error("Invalid bits argument to BigInt.asIntN/asUintN"));
+        }
+        t as u64
+    };
+    let bi_v = scope.get(h_bi);
+    let bi_cell = crate::coerce::to_bigint(scope.vm(), bi_v)?;
+    let val = read_bigint(scope.vm_ref(), bi_cell.as_ptr().unwrap());
+    if bits == 0 {
+        return alloc_bigint(scope.vm(), &BigIntVal::zero())
+            .map_err(|_| scope.vm().make_range_error("Out of memory"));
+    }
+    // Check if `val` already fits within `bits` without wrapping (avoids huge 2^bits allocations!).
+    let val_bit_len: u64 = if val.limbs.is_empty() {
+        0
+    } else {
+        let top = *val.limbs.last().unwrap();
+        ((val.limbs.len() as u64 - 1) * 32) + (32 - top.leading_zeros() as u64)
+    };
+    if !val.neg && (!signed && val_bit_len <= bits || signed && val_bit_len < bits) {
+        return alloc_bigint(scope.vm(), &val)
+            .map_err(|_| scope.vm().make_range_error("Out of memory"));
+    }
+    if signed && val.neg && val_bit_len < bits {
+        return alloc_bigint(scope.vm(), &val)
+            .map_err(|_| scope.vm().make_range_error("Out of memory"));
+    }
+    // Reject absurdly large `bits` only if we actually need to materialize 2^bits (for negative inputs).
+    if bits > 1_048_576 {
+        return Err(scope.vm().make_range_error("Maximum BigInt size exceeded"));
+    }
+    let b = bits as usize;
+    // Compute `rem = val mod 2^b` in `[0, 2^b)`:
+    // For positive `val`, simply mask low `b` bits; for negative `val`, compute two's complement of low `b` bits!
+    let full_limbs = b / 32;
+    let rem_bits = b % 32;
+    let total_limbs = full_limbs + usize::from(rem_bits > 0);
+    let top_mask: u32 = if rem_bits == 0 {
+        u32::MAX
+    } else {
+        (1u32 << rem_bits) - 1
+    };
+    let mut mod_limbs = vec![0u32; total_limbs];
+    if !val.neg {
+        for (i, dst) in mod_limbs.iter_mut().enumerate() {
+            *dst = val.limbs.get(i).copied().unwrap_or(0);
+        }
+        if let Some(last) = mod_limbs.last_mut() {
+            *last &= top_mask;
+        }
+    } else {
+        // Two's complement modulo 2^b: (~|val| + 1) & (2^b - 1)
+        let mut carry = 1u64;
+        for (i, dst) in mod_limbs.iter_mut().enumerate() {
+            let src = val.limbs.get(i).copied().unwrap_or(0);
+            let s = (!src as u64) + carry;
+            *dst = s as u32;
+            carry = s >> 32;
+        }
+        if let Some(last) = mod_limbs.last_mut() {
+            *last &= top_mask;
+        }
+    }
+    let sign_bit_set = if signed {
+        let bit_idx = b - 1;
+        ((mod_limbs[bit_idx / 32] >> (bit_idx % 32)) & 1) != 0
+    } else {
+        false
+    };
+    let res = if sign_bit_set {
+        // Result is -(2^b - mod_limbs) = -((~mod_limbs + 1) & (2^b - 1))
+        let mut mag = vec![0u32; total_limbs];
+        let mut carry = 1u64;
+        for i in 0..total_limbs {
+            let s = (!mod_limbs[i] as u64) + carry;
+            mag[i] = s as u32;
+            carry = s >> 32;
+        }
+        if let Some(last) = mag.last_mut() {
+            *last &= top_mask;
+        }
+        while mag.last() == Some(&0) {
+            mag.pop();
+        }
+        BigIntVal {
+            neg: !mag.is_empty(),
+            limbs: mag,
+        }
+    } else {
+        while mod_limbs.last() == Some(&0) {
+            mod_limbs.pop();
+        }
+        BigIntVal {
+            neg: false,
+            limbs: mod_limbs,
+        }
+    };
+    alloc_bigint(scope.vm(), &res).map_err(|_| scope.vm().make_range_error("Out of memory"))
 }
 
 #[cfg(test)]

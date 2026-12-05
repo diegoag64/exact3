@@ -4,7 +4,6 @@
 //! so execution is 100% deterministic across snapshots, `IBEX_GC_STRESS=1`, AOT, and heap caps.
 //! Targets are cleared ONLY when the host invokes `Vm::clear_weak_refs()` between turns.
 //!
-//! @ref LLP 0005.005#3-deterministic-weakref--always-on-minormajor-gc-pause-telemetry — deterministic WeakRef builtins
 
 use crate::vm::Vm;
 use ibex_heap::{CellHeader, CellKind, WeakRefCell};

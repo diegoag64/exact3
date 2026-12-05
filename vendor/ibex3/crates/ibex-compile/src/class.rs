@@ -1,8 +1,6 @@
 //! Direct AST/IR lowering for ES2024 classes, `super`, static blocks, accessors,
 //! TypeScript parameter properties, and unforgeable internal-builtin `#private` members.
 //!
-//! @ref LLP 0005.003#step-1--reverse-pipeline-direct-lowering-green-at-every-step — AST-direct classes and private fields
-//! @ref LLP 0006.005#phase-0-prerequisites-two-live-lockdown-gaps-in-ibex3-fix-first — OCap internal BuiltinId #private lowering
 
 use ibex_bc::Opcode;
 use oxc_ast::ast::*;
@@ -16,9 +14,11 @@ use crate::{
 
 pub(crate) const BUILTIN_OBJECT_ASSIGN: u16 = 14;
 pub(crate) const BUILTIN_REFLECT_OWN_KEYS: u16 = 256;
+pub(crate) const BUILTIN_REFLECT_CONSTRUCT: u16 = 257;
 pub(crate) const BUILTIN_OBJECT_SET_PROTO: u16 = 261;
 pub(crate) const BUILTIN_REGEXP_CTOR: u16 = 170;
 pub(crate) const BUILTIN_OBJECT_DEFINE_PROP: u16 = 262;
+pub(crate) const BUILTIN_GET_NEW_TARGET: u16 = 462;
 pub(crate) const BUILTIN_PRIVATE_BRAND_NEW: u16 = 400;
 pub(crate) const BUILTIN_PRIVATE_BRAND_INIT: u16 = 401;
 pub(crate) const BUILTIN_PRIVATE_BRAND_GET: u16 = 402;
@@ -30,10 +30,15 @@ pub(crate) const BUILTIN_OBJECT_REST: u16 = 407;
 pub(crate) const BUILTIN_IS_FAST_ARRAY: u16 = 408;
 pub(crate) const BUILTIN_REGEXP_LIT_TEST: u16 = 410;
 pub(crate) const BUILTIN_ARRAY_APPEND_ITERABLE: u16 = 411;
-pub(crate) const BUILTIN_CALL_SUPER: u16 = 412;
-pub(crate) const BUILTIN_CALL_SUPER_SPREAD: u16 = 413;
-pub(crate) const BUILTIN_CALL_ARGC: u16 = 414;
-pub(crate) const BUILTIN_CALL_SUPER_FORWARD: u16 = 415;
+pub(crate) const BUILTIN_INTERNAL_STEP_NUMERIC: u16 = 412;
+pub(crate) const BUILTIN_INTERNAL_SUPER_FORWARD: u16 = 413;
+pub(crate) const BUILTIN_INTERNAL_FRAME_ARGS: u16 = 414;
+pub(crate) const BUILTIN_INTERNAL_TO_PROPERTY_KEY: u16 = 415;
+pub(crate) const BUILTIN_INTERNAL_GET_TEMPLATE_OBJECT: u16 = 416;
+pub(crate) const BUILTIN_INTERNAL_MAKE_GENERATOR: u16 = 417;
+pub(crate) const BUILTIN_INTERNAL_MAKE_ASYNC_GENERATOR: u16 = 418;
+pub(crate) const BUILTIN_INTERNAL_SET_FN_NAME: u16 = 419;
+pub(crate) const BUILTIN_INTERNAL_DEFINE_DATA_PROP: u16 = 512;
 
 impl<'a> Lower<'_, '_, 'a> {
     /// Emit `Opcode::CallBuiltin` directly to an internal VM builtin ID (bypassing `globalThis`).
@@ -87,7 +92,7 @@ impl<'a> Lower<'_, '_, 'a> {
     }
 
     /// Convert a `Key` (`Id` or `Register`) into a runtime string/symbol register.
-    fn key_to_reg(&mut self, key: &Key) -> Result<u8> {
+    pub(crate) fn key_to_reg(&mut self, key: &Key) -> Result<u8> {
         match *key {
             Key::Register(reg) => Ok(reg),
             Key::Id(atom) => {
@@ -116,7 +121,7 @@ impl<'a> Lower<'_, '_, 'a> {
     }
 
     /// Define a property descriptor via internal `ObjectDefineProp` (immune to `globalThis.Object` tampering).
-    fn define_class_prop(
+    pub(crate) fn define_class_prop(
         &mut self,
         target: u8,
         key: u8,
@@ -158,6 +163,25 @@ impl<'a> Lower<'_, '_, 'a> {
         Ok(())
     }
 
+    /// Define `ctor.prototype = proto` as `{ writable: false, enumerable: false, configurable: false }`.
+    fn define_class_prototype(&mut self, ctor: u8, proto: u8) -> Result<()> {
+        let mark = self.mark();
+        let key = self.alloc()?;
+        self.string(key, "prototype");
+        let desc = self.alloc()?;
+        self.emit(Opcode::NewObject, &[desc, 4]);
+        self.put_id(desc, "value", proto)?;
+        let f = self.alloc()?;
+        self.emit(Opcode::LoadFalse, &[f]);
+        self.put_id(desc, "writable", f)?;
+        self.put_id(desc, "enumerable", f)?;
+        self.put_id(desc, "configurable", f)?;
+        let ign = self.alloc()?;
+        self.call_builtin(ign, BUILTIN_OBJECT_DEFINE_PROP, &[ctor, key, desc])?;
+        self.release(mark);
+        Ok(())
+    }
+
     /// Lower a `ClassDeclaration` or `ClassExpression` directly to IR.
     pub fn class(&mut self, class: &Class<'a>, dst: u8) -> Result<()> {
         if !class.decorators.is_empty() {
@@ -174,12 +198,13 @@ impl<'a> Lower<'_, '_, 'a> {
             }
             let prototype = self.alloc()?;
             self.emit(Opcode::NewObject, &[prototype, 4]);
-            let pk = self.alloc()?;
-            self.string(pk, "prototype");
-            self.define_class_prop(dst, pk, "value", prototype, false, Some(false))?;
-            let ck = self.alloc()?;
-            self.string(ck, "constructor");
-            self.define_class_prop(prototype, ck, "value", dst, false, Some(true))?;
+            let [lo, hi] = BUILTIN_INTERNAL_DEFINE_DATA_PROP.to_le_bytes();
+            let setup_mark = self.mark();
+            let sb = self.alloc_n(2)?;
+            self.mov(sb, dst);
+            self.mov(sb + 1, prototype);
+            self.emit(Opcode::CallBuiltin, &[sb, lo, hi, sb, 2]);
+            self.release(setup_mark);
             let mark = self.mark();
             for element in &class.body.body {
                 match element {
@@ -187,22 +212,20 @@ impl<'a> Lower<'_, '_, 'a> {
                         if method.kind == MethodDefinitionKind::Constructor
                             || method.value.body.is_none() => {}
                     ClassElement::MethodDefinition(method) => {
-                        let key = self.property_key(&method.key)?;
-                        let key_reg = self.key_to_reg(&key)?;
-                        let closure = self.alloc()?;
+                        let base = self.alloc_n(3)?;
+                        self.mov(base, if method.r#static { dst } else { prototype });
+                        match self.property_key(&method.key)? {
+                            Key::Id(atom) => {
+                                let [a, b] = atom.to_le_bytes();
+                                self.emit(Opcode::LoadStr, &[base + 1, a, b, 0, 0]);
+                            }
+                            Key::Register(r) => self.mov(base + 1, r),
+                        }
                         self.closure(
-                            closure,
+                            base + 2,
                             self.analysis.function_ids[&method.value.scope_id.get().unwrap()],
                         )?;
-                        let target = if method.r#static { dst } else { prototype };
-                        let (field_name, writable) = match method.kind {
-                            MethodDefinitionKind::Get => ("get", None),
-                            MethodDefinitionKind::Set => ("set", None),
-                            _ => ("value", Some(true)),
-                        };
-                        self.define_class_prop(
-                            target, key_reg, field_name, closure, false, writable,
-                        )?;
+                        self.emit(Opcode::CallBuiltin, &[base, lo, hi, base, 3]);
                     }
                     ClassElement::TSIndexSignature(_) => {}
                     _ => {}
@@ -344,16 +367,12 @@ impl<'a> Lower<'_, '_, 'a> {
 
         let prototype = self.alloc()?;
         self.emit(Opcode::NewObject, &[prototype, 4]);
-        {
-            let pm = self.mark();
-            let pk = self.alloc()?;
-            self.string(pk, "prototype");
-            self.define_class_prop(dst, pk, "value", prototype, false, Some(false))?;
-            let ck = self.alloc()?;
-            self.string(ck, "constructor");
-            self.define_class_prop(prototype, ck, "value", dst, false, Some(true))?;
-            self.release(pm);
-        }
+        self.define_class_prototype(dst, prototype)?;
+        let pk_mark = self.mark();
+        let pk = self.alloc()?;
+        self.string(pk, "constructor");
+        self.define_class_prop(prototype, pk, "value", dst, false, Some(true))?;
+        self.release(pk_mark);
 
         if let Some(base) = base_reg {
             let hm = self.mark();
@@ -362,16 +381,17 @@ impl<'a> Lower<'_, '_, 'a> {
             self.emit(Opcode::LoadNull, &[null_reg]);
             let is_null = self.ir.label();
             let after_bp = self.ir.label();
+            let ign = self.alloc()?;
             self.ir
                 .branch(Opcode::JStrictEq, &[base, null_reg], is_null);
-            self.get_id(base_proto, base, "prototype")?;
+            // ES2024 15.7.14 step 6: check IsConstructor(base) & base.prototype is Object/Null.
+            self.call_builtin(base_proto, BUILTIN_INTERNAL_DEFINE_DATA_PROP, &[base])?;
+            self.call_builtin(ign, BUILTIN_OBJECT_SET_PROTO, &[dst, base])?;
             self.ir.jump(after_bp);
             self.ir.bind(is_null);
             self.emit(Opcode::LoadNull, &[base_proto]);
             self.ir.bind(after_bp);
-            let ign = self.alloc()?;
             self.call_builtin(ign, BUILTIN_OBJECT_SET_PROTO, &[prototype, base_proto])?;
-            self.call_builtin(ign, BUILTIN_OBJECT_SET_PROTO, &[dst, base])?;
             self.release(hm);
         }
 
@@ -400,16 +420,31 @@ impl<'a> Lower<'_, '_, 'a> {
                 };
                 self.store_synth(SynthId::ClassPrivate(class_id, slot), closure)?;
             } else {
-                let key_reg = if let Some(&key_slot) = computed_slots.get(&elem_idx) {
+                let (key_reg, was_computed) = if let Some(&key_slot) = computed_slots.get(&elem_idx)
+                {
                     let k = self.alloc()?;
                     self.load_synth(k, SynthId::ClassComputedKey(class_id, key_slot))?;
-                    k
+                    (k, true)
                 } else {
                     let name = static_key(&method.key).unwrap();
                     let k = self.alloc()?;
                     self.string(k, &name);
-                    k
+                    (k, false)
                 };
+                if was_computed {
+                    let pref = self.alloc()?;
+                    match method.kind {
+                        MethodDefinitionKind::Get => self.string(pref, "get"),
+                        MethodDefinitionKind::Set => self.string(pref, "set"),
+                        _ => self.string(pref, ""),
+                    }
+                    let ign = self.alloc()?;
+                    self.call_builtin(
+                        ign,
+                        BUILTIN_INTERNAL_SET_FN_NAME,
+                        &[closure, key_reg, pref],
+                    )?;
+                }
                 let target = if method.r#static { dst } else { prototype };
                 let (field_name, writable) = match method.kind {
                     MethodDefinitionKind::Get => ("get", None),
@@ -592,36 +627,35 @@ impl<'a> Lower<'_, '_, 'a> {
     /// Compile `Unit::DerivedEmptyConstructor(class_id)` — implicit forwarding constructor.
     pub(crate) fn compile_derived_empty_ctor(&mut self, class_id: u16) -> Result<()> {
         let has_init = self.analysis.classes[class_id as usize].init_fn.is_some();
-        let raw_this = self.alloc()?;
-        self.emit(Opcode::LoadThis, &[raw_this]);
         let base = self.alloc()?;
         self.load_synth(base, SynthId::ClassBase(class_id))?;
+        let nt = self.alloc()?;
+        self.call_builtin(nt, BUILTIN_GET_NEW_TARGET, &[])?;
         let ret = self.alloc()?;
         if self.analysis.uses_arguments {
             self.init_fn_arguments(crate::scope::Unit::DerivedEmptyConstructor(class_id))?;
             let args_reg = self.alloc()?;
             self.load_synth(args_reg, SynthId::FnArguments(self.id))?;
-            self.call_builtin(ret, BUILTIN_CALL_SUPER_SPREAD, &[base, raw_this, args_reg])?;
+            let state = self.synth_reg(SynthId::ArgsState)?;
+            let zero = self.alloc()?;
+            self.number(zero, 0.0)?;
+            let one = self.alloc()?;
+            self.number(one, 1.0)?;
+            self.emit(Opcode::PutByVal, &[state, zero, base]);
+            self.emit(Opcode::PutByVal, &[state, one, args_reg]);
+            self.call_builtin(ret, BUILTIN_REFLECT_CONSTRUCT, &[base, args_reg, nt])?;
         } else {
-            self.needs_argc = true;
-            self.call_builtin(ret, BUILTIN_CALL_SUPER_FORWARD, &[base, raw_this])?;
+            let max_p = self.alloc()?;
+            self.number(max_p, self.num_params as f64)?;
+            self.call_builtin(ret, BUILTIN_INTERNAL_SUPER_FORWARD, &[base, nt, max_p])?;
         }
-        let self_reg = self.alloc()?;
-        let is_obj = self.ir.label();
-        let after = self.ir.label();
-        self.branch_is_object_or_fn(ret, is_obj)?;
-        self.mov(self_reg, raw_this);
-        self.ir.jump(after);
-        self.ir.bind(is_obj);
-        self.mov(self_reg, ret);
-        self.ir.bind(after);
         if has_init {
             let init_fn = self.alloc()?;
             self.load_synth(init_fn, SynthId::ClassInit(class_id))?;
             let ign = self.alloc()?;
-            self.call_registers(ign, init_fn, Some(self_reg), &[])?;
+            self.call_registers(ign, init_fn, Some(ret), &[])?;
         }
-        self.emit(Opcode::Ret, &[self_reg]);
+        self.emit(Opcode::Ret, &[ret]);
         Ok(())
     }
 
@@ -695,37 +729,40 @@ impl<'a> Lower<'_, '_, 'a> {
 
         let base = self.alloc()?;
         self.load_synth(base, SynthId::ClassBase(class_id))?;
-        let raw_this = self.alloc()?;
-        self.emit(Opcode::LoadThis, &[raw_this]);
+        let nt = self.alloc()?;
+        if self.id == ctor_fn_id {
+            self.call_builtin(nt, BUILTIN_GET_NEW_TARGET, &[])?;
+        } else {
+            let t = self.alloc()?;
+            self.emit(Opcode::LoadTrue, &[t]);
+            self.call_builtin(nt, BUILTIN_GET_NEW_TARGET, &[t])?;
+        }
 
-        let ret = self.alloc()?;
-        let has_spread = arguments.iter().any(|a| a.as_expression().is_none());
-        if has_spread {
-            let arr = self.alloc()?;
-            self.emit_u16(Opcode::NewArray, arr, 0);
-            for arg in arguments {
-                match arg {
-                    Argument::SpreadElement(s) => {
-                        let v = self.expr(&s.argument)?;
-                        self.append_iterable(arr, v)?;
-                    }
-                    other => {
-                        let v = self.expr(other.to_expression())?;
-                        self.emit(Opcode::ArrayPush, &[arr, v]);
-                    }
+        let arr = self.alloc()?;
+        self.emit_u16(Opcode::NewArray, arr, arguments.len().min(32) as u16);
+        for arg in arguments {
+            match arg {
+                Argument::SpreadElement(s) => {
+                    let v = self.expr(&s.argument)?;
+                    self.append_iterable(arr, v)?;
+                }
+                other => {
+                    let v = self.expr(other.to_expression())?;
+                    self.emit(Opcode::ArrayPush, &[arr, v]);
                 }
             }
-            self.call_builtin(ret, BUILTIN_CALL_SUPER_SPREAD, &[base, raw_this, arr])?;
-        } else {
-            let mut call_args = Vec::with_capacity(arguments.len() + 2);
-            call_args.push(base);
-            call_args.push(raw_this);
-            for arg in arguments {
-                let r = self.expr(arg.to_expression())?;
-                call_args.push(r);
-            }
-            self.call_builtin(ret, BUILTIN_CALL_SUPER, &call_args)?;
         }
+        let ret = self.alloc()?;
+        if self.analysis.uses_arguments {
+            let state = self.synth_reg(SynthId::ArgsState)?;
+            let zero = self.alloc()?;
+            self.number(zero, 0.0)?;
+            let one = self.alloc()?;
+            self.number(one, 1.0)?;
+            self.emit(Opcode::PutByVal, &[state, zero, base]);
+            self.emit(Opcode::PutByVal, &[state, one, arr]);
+        }
+        self.call_builtin(ret, BUILTIN_REFLECT_CONSTRUCT, &[base, arr, nt])?;
 
         // Check super() wasn't already called.
         let prev_self = self.alloc()?;
@@ -738,15 +775,7 @@ impl<'a> Lower<'_, '_, 'a> {
         self.throw_error("ReferenceError", "super() initialized this twice")?;
         self.ir.bind(not_twice);
 
-        // Bind self = is_object_or_fn(ret) ? ret : raw_this
-        let is_obj = self.ir.label();
-        let after_pick = self.ir.label();
-        self.branch_is_object_or_fn(ret, is_obj)?;
-        self.mov(dst, raw_this);
-        self.ir.jump(after_pick);
-        self.ir.bind(is_obj);
         self.mov(dst, ret);
-        self.ir.bind(after_pick);
         self.store_synth(SynthId::DerivedThis(ctor_fn_id), dst)?;
 
         // Run TS parameter properties & instance field initializers on `dst`.
@@ -769,7 +798,6 @@ impl<'a> Lower<'_, '_, 'a> {
         let undef = self.alloc()?;
         self.emit(Opcode::LoadUndef, &[undef]);
         let not_undef = self.ir.label();
-        let is_obj = self.ir.label();
         self.ir
             .branch(Opcode::JStrictNeq, &[value, undef], not_undef);
         let self_val = self.alloc()?;
@@ -777,9 +805,8 @@ impl<'a> Lower<'_, '_, 'a> {
         self.emit(Opcode::Ret, &[self_val]);
 
         self.ir.bind(not_undef);
-        self.branch_is_object_or_fn(value, is_obj)?;
-        self.throw_internal_type_error("Derived constructor returned a primitive")?;
-        self.ir.bind(is_obj);
+        // Non-undefined primitive return is rejected by [[Construct]] AFTER exiting the constructor
+        // (outside any try/catch inside the constructor body, per ES2024 10.2.2).
         self.emit(Opcode::Ret, &[value]);
         self.release(mark);
         Ok(())
@@ -810,16 +837,43 @@ impl<'a> Lower<'_, '_, 'a> {
         Ok((target, recv))
     }
 
+    pub(crate) fn super_target_and_receiver_current(&mut self) -> Result<(u8, u8)> {
+        if let Some(&ctx) = self.analysis.fn_class_ctx.get(&self.id) {
+            return self.super_target_and_receiver(ctx);
+        }
+        if let Some(&home_span) = self.analysis.fn_obj_home.get(&self.id) {
+            let home = self.alloc()?;
+            self.load_synth(home, SynthId::ObjHome(home_span))?;
+            let obj_ctor = self.alloc()?;
+            self.get_global(obj_ctor, "Object")?;
+            let get_proto = self.alloc()?;
+            self.get_id(get_proto, obj_ctor, "getPrototypeOf")?;
+            let target = self.alloc()?;
+            self.call_registers(target, get_proto, Some(obj_ctor), &[home])?;
+            let recv = self.alloc()?;
+            self.load_this(recv)?;
+            return Ok((target, recv));
+        }
+        Err(CompileError::new("super property outside class method"))
+    }
+
     /// Lower `super.prop` or `super[key]` read via `Reflect.get(target, key, receiver)`.
     pub(crate) fn emit_super_get(&mut self, dst: u8, key: &Key) -> Result<()> {
-        let ctx = self
-            .analysis
-            .fn_class_ctx
-            .get(&self.id)
-            .copied()
-            .ok_or_else(|| CompileError::new("super property outside class method"))?;
         let mark = self.mark();
-        let (target, recv) = self.super_target_and_receiver(ctx)?;
+        let (target, recv) = self.super_target_and_receiver_current()?;
+        self.emit_super_get_with(dst, target, recv, key)?;
+        self.release(mark);
+        Ok(())
+    }
+
+    pub(crate) fn emit_super_get_with(
+        &mut self,
+        dst: u8,
+        target: u8,
+        recv: u8,
+        key: &Key,
+    ) -> Result<()> {
+        let mark = self.mark();
         let key_reg = self.key_to_reg(key)?;
         let reflect = self.alloc()?;
         self.get_global(reflect, "Reflect")?;
@@ -832,21 +886,19 @@ impl<'a> Lower<'_, '_, 'a> {
 
     /// Lower `super.prop = val` or `super[key] = val` via `Reflect.set(target, key, val, receiver)`.
     pub(crate) fn emit_super_set(&mut self, key: &Key, value: u8) -> Result<()> {
-        let ctx = self
-            .analysis
-            .fn_class_ctx
-            .get(&self.id)
-            .copied()
-            .ok_or_else(|| CompileError::new("super property outside class method"))?;
         let mark = self.mark();
-        let (target, recv) = self.super_target_and_receiver(ctx)?;
+        let (target, recv) = self.super_target_and_receiver_current()?;
         let key_reg = self.key_to_reg(key)?;
         let reflect = self.alloc()?;
         self.get_global(reflect, "Reflect")?;
         let set_fn = self.alloc()?;
         self.get_id(set_fn, reflect, "set")?;
-        let ign = self.alloc()?;
-        self.call_registers(ign, set_fn, Some(reflect), &[target, key_reg, value, recv])?;
+        let ok = self.alloc()?;
+        self.call_registers(ok, set_fn, Some(reflect), &[target, key_reg, value, recv])?;
+        let done = self.ir.label();
+        self.ir.branch(Opcode::JTrue, &[ok], done);
+        self.throw_error("TypeError", "Cannot assign to super property")?;
+        self.ir.bind(done);
         self.release(mark);
         Ok(())
     }
@@ -858,14 +910,22 @@ impl<'a> Lower<'_, '_, 'a> {
         arguments: &[Argument<'a>],
         dst: u8,
     ) -> Result<()> {
-        let ctx = self
-            .analysis
-            .fn_class_ctx
-            .get(&self.id)
-            .copied()
-            .ok_or_else(|| CompileError::new("super method call outside class method"))?;
         let mark = self.mark();
-        let (target, recv) = self.super_target_and_receiver(ctx)?;
+        let (target, recv) = self.super_target_and_receiver_current()?;
+        self.emit_super_method_call_with(target, recv, key, arguments, dst)?;
+        self.release(mark);
+        Ok(())
+    }
+
+    pub(crate) fn emit_super_method_call_with(
+        &mut self,
+        target: u8,
+        recv: u8,
+        key: &Key,
+        arguments: &[Argument<'a>],
+        dst: u8,
+    ) -> Result<()> {
+        let mark = self.mark();
         let key_reg = self.key_to_reg(key)?;
         let reflect = self.alloc()?;
         self.get_global(reflect, "Reflect")?;
@@ -976,6 +1036,16 @@ impl<'a> Lower<'_, '_, 'a> {
             self.get_instance_private_record(rec, obj, class_id)?;
             match kind {
                 PrivateKind::Field => {
+                    let k = self.alloc()?;
+                    self.string(k, &name);
+                    let has = self.alloc()?;
+                    self.emit(Opcode::In, &[has, k, rec]);
+                    let ok_lbl = self.ir.label();
+                    self.ir.branch(Opcode::JTrue, &[has], ok_lbl);
+                    self.throw_internal_type_error(
+                        "Cannot read private member from an object whose class did not declare it",
+                    )?;
+                    self.ir.bind(ok_lbl);
                     self.get_id(dst, rec, &name)?;
                 }
                 PrivateKind::Method => {
@@ -1034,6 +1104,16 @@ impl<'a> Lower<'_, '_, 'a> {
             self.get_instance_private_record(rec, obj, class_id)?;
             match kind {
                 PrivateKind::Field => {
+                    let k = self.alloc()?;
+                    self.string(k, &name);
+                    let has = self.alloc()?;
+                    self.emit(Opcode::In, &[has, k, rec]);
+                    let ok_lbl = self.ir.label();
+                    self.ir.branch(Opcode::JTrue, &[has], ok_lbl);
+                    self.throw_internal_type_error(
+                        "Cannot write private member to an object whose class did not declare it",
+                    )?;
+                    self.ir.bind(ok_lbl);
                     self.put_id(rec, &name, value)?;
                 }
                 PrivateKind::Setter | PrivateKind::Accessor => {

@@ -6,7 +6,6 @@
 //! - Lazy array-index key formatting (zero `i.to_string()` allocations on fast paths).
 //! - Incremental ASCII tracking to skip full-buffer rescans on ASCII output.
 //!
-//! @ref LLP 0008#12-targeted-rust-native-optimizations — zero-clone flat-arena JSON.stringify
 
 use crate::json::{write_escaped_ascii, write_i64};
 use crate::object::{alloc_object_with_proto, put_own_prop_unchecked};
@@ -186,19 +185,38 @@ pub fn json_stringify_full(
     let r_space = vm.push_root(space);
 
     let space_live = vm.root_at(r_space);
-    let gap = if let Some(n) = space_live.as_f64() {
+    let space_unboxed = if space_live.is_object() {
+        match crate::func_meta::unbox_primitive(vm, space_live) {
+            Some(u) if u.is_number() => {
+                let n = crate::coerce::to_number(vm, space_live)
+                    .inspect_err(|_| vm.pop_roots(saved))?;
+                Value::from_f64(n)
+            }
+            Some(u) if u.is_string() => {
+                let s = crate::coerce::to_string_val(vm, space_live)
+                    .inspect_err(|_| vm.pop_roots(saved))?;
+                let sp = vm.alloc_str(&s).map_err(|_| {
+                    vm.pop_roots(saved);
+                    vm.make_range_error("out of memory")
+                })?;
+                Value::from_string(sp)
+            }
+            _ => space_live,
+        }
+    } else {
+        space_live
+    };
+    let gap = if let Some(n) = space_unboxed.as_f64() {
         let count = if n.is_nan() || n <= 0.0 {
             0usize
         } else {
             (n.trunc() as usize).min(10)
         };
         " ".repeat(count)
-    } else if space_live.is_string() {
-        let s = unsafe { heap_string_to_rust(vm.heap.cage_base(), space_live.as_ptr().unwrap()) };
-        let mut units: Vec<u16> = s.encode_utf16().take(10).collect();
-        if units.len() > 10 {
-            units.truncate(10);
-        }
+    } else if space_unboxed.is_string() {
+        let s =
+            unsafe { heap_string_to_rust(vm.heap.cage_base(), space_unboxed.as_ptr().unwrap()) };
+        let units: Vec<u16> = s.encode_utf16().take(10).collect();
         String::from_utf16_lossy(&units)
     } else {
         String::new()
@@ -207,19 +225,28 @@ pub fn json_stringify_full(
     let rep_live = vm.root_at(r_rep);
     let rep_mode = if crate::proxy::is_callable(vm, rep_live) {
         JsonReplacer::Fn(r_rep)
-    } else if rep_live.is_object()
-        && unsafe { *(vm.heap.ptr_to_raw(rep_live.as_ptr().unwrap()) as *const CellHeader) }.kind()
-            == Some(CellKind::Array)
+    } else if crate::array_generic::is_array_value(vm, rep_live)
+        .inspect_err(|_| vm.pop_roots(saved))?
     {
-        let arr_ptr = rep_live.as_ptr().unwrap();
-        let len = crate::array::array_len(vm, arr_ptr);
-        let mut list: Vec<u32> = Vec::with_capacity(len);
+        let rep_now = vm.root_at(r_rep);
+        let len =
+            crate::array_generic::to_length(vm, rep_now).inspect_err(|_| vm.pop_roots(saved))?;
+        let mut list: Vec<u32> = Vec::with_capacity((len as usize).min(64));
         for i in 0..len {
-            let item = crate::array::array_get(vm, vm.root_at(r_rep).as_ptr().unwrap(), i);
+            let rv = vm.root_at(r_rep);
+            let item =
+                crate::array_generic::elem_get(vm, rv, i).inspect_err(|_| vm.pop_roots(saved))?;
             let k_str = if item.is_string() {
                 Some(unsafe { heap_string_to_rust(vm.heap.cage_base(), item.as_ptr().unwrap()) })
+            } else if let Some(n) = item.as_f64() {
+                Some(js_f64_to_string(n))
+            } else if item.is_object()
+                && crate::func_meta::unbox_primitive(vm, item)
+                    .is_some_and(|u| u.is_string() || u.is_number())
+            {
+                Some(crate::coerce::to_string_val(vm, item).inspect_err(|_| vm.pop_roots(saved))?)
             } else {
-                item.as_f64().map(js_f64_to_string)
+                None
             };
             if let Some(s) = k_str {
                 let atom = vm.roots.atoms.intern(&s);
@@ -305,7 +332,7 @@ struct PrettyCtx {
 }
 
 fn apply_to_json(vm: &mut Vm, val: Value, key: KeyArg<'_>, a_to_json: u32) -> Result<Value, Value> {
-    if !val.is_object() {
+    if !val.is_object() && !val.is_bigint() {
         return Ok(val);
     }
     let r_val = vm.push_root(val);
@@ -390,6 +417,30 @@ fn read_data_slot_direct(vm: &Vm, obj_ptr: HeapPtr32, slot: u16) -> Value {
     }
 }
 
+/// ES2024 `SerializeJSONProperty` step 4: unbox `Number`, `String`, `Boolean`, `BigInt` wrapper objects.
+fn unbox_json_wrapper(vm: &mut Vm, val: Value) -> Result<Value, Value> {
+    if !val.is_object() {
+        return Ok(val);
+    }
+    let Some(u) = crate::func_meta::unbox_primitive(vm, val) else {
+        return Ok(val);
+    };
+    if u.is_number() {
+        return Ok(Value::from_f64(crate::coerce::to_number(vm, val)?));
+    }
+    if u.is_string() {
+        let s = crate::coerce::to_string_val(vm, val)?;
+        let sp = vm
+            .alloc_str(&s)
+            .map_err(|_| vm.make_range_error("out of memory"))?;
+        return Ok(Value::from_string(sp));
+    }
+    if u.is_bool() || u.is_bigint() {
+        return Ok(u);
+    }
+    Ok(val)
+}
+
 fn stringify_val_fast(
     vm: &mut Vm,
     val: Value,
@@ -417,52 +468,52 @@ fn stringify_val_fast(
     if val.is_undefined() || val.is_symbol() || val.is_host_cap() {
         return Ok(false);
     }
-    if val.is_bigint() {
-        return Err(vm.make_type_error("Do not know how to serialize a BigInt"));
-    }
-
-    if !val.is_object() {
+    if !val.is_object() && !val.is_bigint() {
         return Ok(false);
     }
 
     // Prototype-validated fast-skip of `apply_to_json` for plain objects and plain arrays.
     ctx.ensure_proto_fresh(vm);
-    let ptr0 = val.as_ptr().unwrap();
-    let raw0 = vm.heap.ptr_to_raw(ptr0);
-    let hdr0 = unsafe { *(raw0 as *const CellHeader) };
-    let skip_to_json = match hdr0.kind() {
-        Some(CellKind::Object) => {
-            let proto = unsafe { (*(raw0 as *const ObjectCell)).proto };
-            if proto == vm.roots.intrinsics.object_proto && !ctx.obj_proto_has_to_json {
-                matches!(
-                    ctx.get_or_build_shape(vm, hdr0.extra),
-                    CachedShape::Ready {
-                        has_own_to_json: false,
-                        ..
-                    }
-                )
-            } else {
-                false
+    let skip_to_json = if val.is_bigint() {
+        false
+    } else {
+        let ptr0 = val.as_ptr().unwrap();
+        let raw0 = vm.heap.ptr_to_raw(ptr0);
+        let hdr0 = unsafe { *(raw0 as *const CellHeader) };
+        match hdr0.kind() {
+            Some(CellKind::Object) => {
+                let proto = unsafe { (*(raw0 as *const ObjectCell)).proto };
+                if proto == vm.roots.intrinsics.object_proto
+                    && !ctx.obj_proto_has_to_json
+                    && crate::func_meta::unbox_primitive(vm, val).is_none()
+                {
+                    matches!(
+                        ctx.get_or_build_shape(vm, hdr0.extra),
+                        CachedShape::Ready {
+                            has_own_to_json: false,
+                            ..
+                        }
+                    )
+                } else {
+                    false
+                }
             }
+            Some(CellKind::Array) => {
+                let arr = unsafe { &*(raw0 as *const ArrayCell) };
+                arr.proto == vm.roots.intrinsics.array_proto
+                    && !ctx.arr_proto_has_to_json
+                    && arr.props.is_null()
+            }
+            _ => false,
         }
-        Some(CellKind::Array) => {
-            let arr = unsafe { &*(raw0 as *const ArrayCell) };
-            arr.proto == vm.roots.intrinsics.array_proto
-                && !ctx.arr_proto_has_to_json
-                && arr.shape_id == vm.shapes.root_shape_id()
-        }
-        Some(CellKind::Closure | CellKind::NativeFn) => {
-            // Functions still might have a custom toJSON, so do not skip.
-            false
-        }
-        _ => false,
     };
 
     let val = if skip_to_json {
         val
     } else {
         let converted = apply_to_json(vm, val, key, ctx.a_to_json)?;
-        // Re-handle primitives if `toJSON` returned a non-object value
+        let converted = unbox_json_wrapper(vm, converted)?;
+        // Re-handle primitives if `toJSON` or unboxing returned a non-object value
         if !converted.is_object() {
             if let Some(n) = converted.as_f64() {
                 write_number_fast(out, n);
@@ -763,7 +814,72 @@ fn stringify_val_fast(
             Ok(true)
         }
         Some(CellKind::Closure | CellKind::NativeFn) => Ok(false),
-        Some(CellKind::Proxy) if crate::proxy::is_callable(vm, val) => Ok(false),
+        Some(CellKind::Proxy) => {
+            if crate::proxy::is_callable(vm, val) {
+                return Ok(false);
+            }
+            if ctx
+                .visiting
+                .iter()
+                .any(|&r| vm.root_at(r).as_ptr() == Some(ptr))
+            {
+                return Err(vm.make_type_error("Converting circular structure to JSON"));
+            }
+            let pr_root = vm.push_root(val);
+            ctx.visiting.push(pr_root);
+            let is_arr = crate::array_generic::is_array_value(vm, val).inspect_err(|_| {
+                ctx.visiting.pop();
+                vm.pop_roots(pr_root);
+            })?;
+            let res = if is_arr {
+                out.push(b'[');
+                let len = crate::array_generic::to_length(vm, vm.root_at(pr_root))?;
+                for i in 0..len {
+                    if i > 0 {
+                        out.push(b',');
+                    }
+                    let elem = crate::array_generic::elem_get(vm, vm.root_at(pr_root), i)?;
+                    if !stringify_val_fast(vm, elem, KeyArg::Index(i as usize), out, ctx)? {
+                        out.extend_from_slice(b"null");
+                    }
+                }
+                out.push(b']');
+                Ok(true)
+            } else {
+                out.push(b'{');
+                let keys_arr = crate::proxy::proxy_keys_values_entries(vm, vm.root_at(pr_root), 0)?;
+                let kr = vm.push_root(keys_arr);
+                let klen = crate::object::array_len(vm, keys_arr.as_ptr().unwrap());
+                let mut first = true;
+                for i in 0..klen {
+                    let k = crate::object::array_get(vm, vm.root_at(kr).as_ptr().unwrap(), i);
+                    let kstr =
+                        unsafe { heap_string_to_rust(vm.heap.cage_base(), k.as_ptr().unwrap()) };
+                    let atom = vm.roots.atoms.intern(&kstr);
+                    let v = crate::object::get_prop_result(vm, vm.root_at(pr_root), atom, None)?;
+                    let prefix_len = out.len();
+                    if !first {
+                        out.push(b',');
+                    }
+                    if !crate::simd::is_ascii_simd(kstr.as_bytes()) {
+                        ctx.all_ascii = false;
+                    }
+                    write_escaped_ascii(out, kstr.as_bytes());
+                    out.push(b':');
+                    if stringify_val_fast(vm, v, KeyArg::Str(&kstr), out, ctx)? {
+                        first = false;
+                    } else {
+                        out.truncate(prefix_len);
+                    }
+                }
+                vm.pop_roots(kr);
+                out.push(b'}');
+                Ok(true)
+            };
+            ctx.visiting.pop();
+            vm.pop_roots(pr_root);
+            res
+        }
         _ => {
             out.extend_from_slice(b"{}");
             Ok(true)
@@ -815,6 +931,7 @@ fn stringify_prop_general(
             .inspect_err(|_| vm.pop_roots(r_val))?;
         vm.pop_roots(r_val);
     }
+    val = unbox_json_wrapper(vm, val)?;
     if let Some(n) = val.as_f64() {
         write_number_fast(out, n);
         return Ok(true);
@@ -950,6 +1067,99 @@ fn stringify_prop_general(
                 out.push(b'}');
             }
             Ok(true)
+        }
+        Some(CellKind::Proxy) => {
+            let is_arr = crate::array_generic::is_array_value(vm, vm.root_at(r_cur))?;
+            if is_arr {
+                let len = crate::array_generic::to_length(vm, vm.root_at(r_cur))?;
+                if len == 0 {
+                    out.extend_from_slice(b"[]");
+                    Ok(true)
+                } else {
+                    out.push(b'[');
+                    for i in 0..len {
+                        if i > 0 {
+                            out.push(b',');
+                        }
+                        if !ctx.gap.is_empty() {
+                            out.push(b'\n');
+                            out.extend_from_slice(ctx.indent.as_bytes());
+                        }
+                        let elem = crate::array_generic::elem_get(vm, vm.root_at(r_cur), i)?;
+                        let k_str = i.to_string();
+                        if !stringify_prop_general(vm, r_cur, &k_str, elem, ctx, out)? {
+                            out.extend_from_slice(b"null");
+                        }
+                    }
+                    if !ctx.gap.is_empty() {
+                        out.push(b'\n');
+                        out.extend_from_slice(stepback.as_bytes());
+                    }
+                    out.push(b']');
+                    Ok(true)
+                }
+            } else {
+                let keys: Vec<(u32, String)> = match &ctx.rep {
+                    JsonReplacer::AllowList(list) => list
+                        .iter()
+                        .map(|&a| (a, vm.roots.atoms.get_str(a).to_owned()))
+                        .collect(),
+                    _ => {
+                        let ka = crate::proxy::proxy_keys_values_entries(vm, vm.root_at(r_cur), 0)?;
+                        let kr = vm.push_root(ka);
+                        let klen = crate::object::array_len(vm, ka.as_ptr().unwrap());
+                        let mut ks = Vec::with_capacity(klen);
+                        for i in 0..klen {
+                            let k =
+                                crate::object::array_get(vm, vm.root_at(kr).as_ptr().unwrap(), i);
+                            let s = unsafe {
+                                heap_string_to_rust(vm.heap.cage_base(), k.as_ptr().unwrap())
+                            };
+                            let a = vm.roots.atoms.intern(&s);
+                            ks.push((a, s));
+                        }
+                        vm.pop_roots(kr);
+                        ks
+                    }
+                };
+                let mut partial: Vec<Vec<u8>> = Vec::with_capacity(keys.len());
+                for (atom, k_str) in keys {
+                    let obj_live = vm.root_at(r_cur);
+                    let v = crate::object::get_prop_result(vm, obj_live, atom, None)?;
+                    let mut val_buf = Vec::new();
+                    if stringify_prop_general(vm, r_cur, &k_str, v, ctx, &mut val_buf)? {
+                        let mut entry = Vec::with_capacity(k_str.len() + val_buf.len() + 4);
+                        write_escaped_ascii(&mut entry, k_str.as_bytes());
+                        entry.push(b':');
+                        if !ctx.gap.is_empty() {
+                            entry.push(b' ');
+                        }
+                        entry.extend_from_slice(&val_buf);
+                        partial.push(entry);
+                    }
+                }
+                if partial.is_empty() {
+                    out.extend_from_slice(b"{}");
+                } else {
+                    out.push(b'{');
+                    for (i, entry) in partial.iter().enumerate() {
+                        if i > 0 {
+                            out.push(b',');
+                        }
+                        if !ctx.gap.is_empty() {
+                            out.push(b'\n');
+                            out.extend_from_slice(ctx.indent.as_bytes());
+                        }
+                        out.extend_from_slice(entry);
+                    }
+                    if !ctx.gap.is_empty() {
+                        out.push(b'\n');
+                        out.extend_from_slice(stepback.as_bytes());
+                    }
+                    out.push(b'}');
+                }
+                Ok(true)
+            }
         }
         _ => {
             out.extend_from_slice(b"{}");

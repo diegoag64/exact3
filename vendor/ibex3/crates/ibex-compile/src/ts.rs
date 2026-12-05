@@ -4,7 +4,6 @@
 //! Replaces `syntax::normalize`'s Oxc `Transformer` + `Codegen` round-trip so every file
 //! is parsed once and keeps 100% original byte offsets in `LineIndex`.
 //!
-//! @ref LLP 0005.003#step-0--delete-syntaxnormalize-codegen-round-trip--add-per-function-file-attribution — direct TS/JSX/optional-chain lowering without Codegen
 
 use std::collections::{HashMap, HashSet};
 

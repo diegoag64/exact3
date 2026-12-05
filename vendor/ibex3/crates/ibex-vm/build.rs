@@ -66,12 +66,12 @@ fn main() {
     println!("cargo:rerun-if-changed=src/dispatch_obj.inc.c");
     println!("cargo:rerun-if-changed=src/dispatch_call.inc.c");
     println!("cargo:rerun-if-changed=src/dispatch_abi.h");
+    println!("cargo:rerun-if-changed=src/regexp_unicode_data.txt");
     println!("cargo:rerun-if-changed=../ibex-bc/src/spec.rs");
     println!("cargo:rerun-if-changed=../ibex-bc/src/opcode.rs");
     println!("cargo:rerun-if-env-changed=IBEX_PGO_GEN");
     println!("cargo:rerun-if-env-changed=IBEX_PGO_USE");
 
-    // @ref LLP 0005.002#step-2--build-time-c-header-generation-cratesibex-vmbuildrs---out_diribex_isa_genh — OUT_DIR ISA header
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR must be set by Cargo"));
     let gen_header_path = out_dir.join("ibex_isa_gen.h");
     let gen_header = generate_isa_header();
@@ -80,6 +80,36 @@ fn main() {
         .unwrap_or(true);
     if needs_write {
         fs::write(&gen_header_path, gen_header).expect("write OUT_DIR/ibex_isa_gen.h");
+    }
+
+    let unicode_hex = fs::read_to_string("src/regexp_unicode_data.txt")
+        .expect("read src/regexp_unicode_data.txt");
+    let mut unicode_bytes = Vec::with_capacity(unicode_hex.len() / 2);
+    let mut hi: Option<u8> = None;
+    for b in unicode_hex.bytes() {
+        let nibble = match b {
+            b'0'..=b'9' => b - b'0',
+            b'a'..=b'f' => b - b'a' + 10,
+            b'A'..=b'F' => b - b'A' + 10,
+            b'\n' | b'\r' | b' ' | b'\t' => continue,
+            _ => panic!("invalid hex byte in src/regexp_unicode_data.txt: {b}"),
+        };
+        if let Some(h) = hi.take() {
+            unicode_bytes.push((h << 4) | nibble);
+        } else {
+            hi = Some(nibble);
+        }
+    }
+    assert!(
+        hi.is_none(),
+        "odd hex digit count in src/regexp_unicode_data.txt"
+    );
+    let unicode_out = out_dir.join("regexp_unicode_data.bin");
+    let needs_unicode = fs::read(&unicode_out)
+        .map(|existing| existing != unicode_bytes)
+        .unwrap_or(true);
+    if needs_unicode {
+        fs::write(&unicode_out, &unicode_bytes).expect("write OUT_DIR/regexp_unicode_data.bin");
     }
 
     let mut build = cc::Build::new();
@@ -94,7 +124,6 @@ fn main() {
     build.flag_if_supported("-fomit-frame-pointer");
 
     // Prefer clang so we get fast computed-goto register allocation on dispatch.c.
-    // @ref LLP 0001#34-bytecode-isa-and-musttail-dispatch — single C dispatch kernel with portable switch fallback
     let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     let target_triple = env::var("TARGET").unwrap_or_default();
     let target_cc_var = format!("CC_{}", target_triple.replace('-', "_"));

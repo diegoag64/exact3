@@ -1,7 +1,6 @@
 //! Stateful JS -> `TypedSlab` publisher (`SlabPublishCache`) with GC-safe `row_rev` identity skip
 //! and full ordinary ECMAScript `[[Get]]` fallback (getters, `Proxy` traps, safe-integer bounds).
 //!
-//! @ref LLP 0007#22-typedslab--immutable-8-byte-aligned-record-table--utf-8-string-pool--row-revisions — O(changed) row_rev skip & ordinary [[Get]] fallback
 
 use crate::slab::{
     JS_MAX_SAFE_INT, JS_MIN_SAFE_INT, PublishOutcome, RegisteredSlabShape, RowIdentityMode,

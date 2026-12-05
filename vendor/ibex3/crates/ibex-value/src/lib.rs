@@ -1,7 +1,5 @@
 //! 64-bit NaN-boxed register `Value` and 32-bit heap-slot `SmallValue`.
 //!
-//! @ref LLP 0001#31-value-representation-64-bit-register-value-32-bit-heap-smallvalue — register & heap value layouts
-//! @ref LLP 0002#1-core-principle-verify-what-justifies-unsafe-and-security-not-the-entire-js-library — Target 1 bit-level disjointness
 
 /// Canonical quiet NaN returned for all NaN arithmetic results.
 pub const CANONICAL_NAN_BITS: u64 = 0x7ff8_0000_0000_0000;
@@ -38,7 +36,6 @@ pub const FIRST_PTR_BITS: u64 = PTAG_STRING;
 ///
 /// The inner `u32` is private so unaligned heap offsets cannot be constructed in safe Rust.
 ///
-/// @ref LLP 0005.006#3-sealed-heapptr32-invariant--async-code-level-assurance — sealed 8-byte aligned HeapPtr32
 #[repr(transparent)]
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Hash, Ord, PartialOrd)]
 pub struct HeapPtr32(u32);
@@ -316,7 +313,7 @@ impl core::fmt::Debug for Value {
     }
 }
 
-/// 32-bit compressed heap-slot value (Hermes `HermesValue32`-style).
+/// 32-bit compressed heap-slot value.
 ///
 /// Low 3 bits encode the primary tag (free because all heap offsets are 8-byte aligned):
 /// - `0b000` (0): `Object(HeapPtr32)`

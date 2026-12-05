@@ -1,6 +1,5 @@
 //! Deterministic fuel accounting and resumable pause/resume execution helpers for `Vm`.
 //!
-//! @ref LLP 0001#34-bytecode-isa-and-musttail-dispatch — deterministic resumable fuel
 
 use crate::abi::{
     DISPATCH_BUDGET, DISPATCH_OK, DISPATCH_OOM, DISPATCH_THROW, DISPATCH_VERIFY_ERR, VmState,
@@ -43,7 +42,6 @@ impl Vm {
     /// (preempting tight loops, `JSON`, and `RegExp`). When `None`, execution is 100%
     /// deterministic fuel-only stepping with zero clock syscalls.
     ///
-    /// @ref LLP 0006.001#2-phase-0-prerequisites-in-ibex3-explicit-exists-vs-to-build — wall-clock deadline preemption
     pub fn set_deadline(&mut self, deadline: Option<std::time::Instant>) {
         self.deadline = deadline;
         self.timed_out = false;
@@ -58,6 +56,47 @@ impl Vm {
     #[inline]
     pub fn timed_out(&self) -> bool {
         self.timed_out
+    }
+
+    /// Whether fuel or the wall-clock deadline stopped the most recent execution: the deadline
+    /// fired, nested overdraw ran out, or dispatch recorded `DISPATCH_BUDGET`. An ordinary
+    /// throw never sets it, even one raised after the turn's last fuel unit was spent.
+    #[inline]
+    pub fn budget_exhausted(&self) -> bool {
+        self.timed_out || self.overdraw_exceeded || self.state.status == DISPATCH_BUDGET
+    }
+
+    /// Whether memory stopped the most recent execution: the heap is poisoned, the atom table is
+    /// full, or dispatch recorded `DISPATCH_OOM`. An embedder reads this one predicate wherever
+    /// it classifies a turn, since an allocation refused outside the heap (an atom interned by a
+    /// guest `toString`) poisons nothing.
+    #[inline]
+    pub fn memory_exhausted(&self) -> bool {
+        self.heap.is_poisoned() || self.roots.atoms.is_oom() || self.state.status == DISPATCH_OOM
+    }
+
+    /// Record `exc` as the pending throw of the dispatch loop, unless the turn has ended (see
+    /// `end_turn_if_spent`): guest `catch` never observes an exhausted budget or memory.
+    pub(crate) fn record_throw(&mut self, exc: Value) {
+        if !self.end_turn_if_spent() {
+            self.state.exception = exc;
+            self.state.status = DISPATCH_THROW;
+        }
+    }
+
+    /// Record `DISPATCH_BUDGET` if fuel or the deadline is spent, else `DISPATCH_OOM` if the
+    /// heap is poisoned, the atom table is full or OOM was recorded, and say whether either
+    /// holds. A slow path calls it before it throws and after it returns normally, since a
+    /// helper may swallow a refused call and a frame entered after the refusal resets the status.
+    pub(crate) fn end_turn_if_spent(&mut self) -> bool {
+        if self.budget_exhausted() {
+            self.state.status = DISPATCH_BUDGET;
+        } else if self.memory_exhausted() {
+            self.state.status = DISPATCH_OOM;
+        } else {
+            return false;
+        }
+        true
     }
 
     #[inline]
@@ -106,8 +145,11 @@ impl Vm {
 
     /// Charge `units` of fuel from a Rust runtime helper that may be invoked either
     /// directly or from inside an active `dispatch.c` fuel slice (e.g. RegExp builtins).
+    ///
+    /// Every refusal records `DISPATCH_BUDGET` before it returns, so a helper that maps the
+    /// error to a thrown value still ends the turn: guest `catch` never observes exhaustion.
     #[inline]
-    pub(crate) fn charge_runtime_fuel(&mut self, units: u64) -> Result<(), VmError> {
+    pub fn charge_runtime_fuel(&mut self, units: u64) -> Result<(), VmError> {
         if self.check_deadline() {
             self.mark_budget_exceeded();
             return Err(VmError::BudgetExceeded);
@@ -124,6 +166,7 @@ impl Vm {
         if in_slice && res.is_ok() && self.take_fuel_slice() == 0 {
             if self.nested_rust_depth > 0 {
                 if self.take_overdraw_slice() == 0 {
+                    self.mark_budget_exceeded();
                     return Err(VmError::BudgetExceeded);
                 }
             } else {
@@ -180,12 +223,12 @@ impl Vm {
             .fuel_spent
             .saturating_add(self.state.fuel_remaining_u64);
         self.state.fuel_remaining_u64 = 0;
+        self.mark_budget_exceeded();
         Err(VmError::BudgetExceeded)
     }
 
     /// Grant a bounded overdraw slice while unwinding a synchronous Rust reentrant frame.
     ///
-    /// @ref LLP 0005.001#tier-3--persistent-hostroot-hostpromise-bounded-overdraw-fuel-and-idle-drain-cratesibex-vmsrchostrs — bounded nested-frame fuel overdraw
     #[inline]
     pub(crate) fn take_overdraw_slice(&mut self) -> u32 {
         let avail = self
@@ -337,15 +380,17 @@ impl Vm {
         }
         let closure_val = Value::from_object(cl_ptr);
         let this_val = Value::from_object(self.roots.intrinsics.global_obj);
-        let outcome = self.enter_closure_inner(
-            mod_id,
-            entry_fn,
-            code_ptr,
-            closure_val,
-            this_val,
-            &[],
-            !reentrant,
-        );
+        let outcome = self
+            .enter_closure_inner(
+                mod_id,
+                entry_fn,
+                code_ptr,
+                closure_val,
+                this_val,
+                &[],
+                !reentrant,
+            )
+            .map_err(|e| self.report_thrown(e));
         if reentrant {
             self.activate_module(prev_mod);
             return outcome;
@@ -369,7 +414,6 @@ impl Vm {
     /// deadline preemption, sharing `run_module_stepped`'s pause/resume and microtask drain state
     /// machine (`allow_pause = true` at top-level `active_frames == 0`).
     ///
-    /// @ref LLP 0006.001#2-phase-0-prerequisites-in-ibex3-explicit-exists-vs-to-build — Vm::call_value_stepped
     pub fn call_value_stepped(
         &mut self,
         callee: Value,
@@ -425,6 +469,7 @@ impl Vm {
                             &live_args,
                             !reentrant,
                         )
+                        .map_err(|e| self.report_thrown(e))
                     }
                     Err(e) => {
                         self.pop_roots(saved);
@@ -455,7 +500,7 @@ impl Vm {
                             Err(VmError::OutOfMemory)
                         } else {
                             self.roots.pending_exception = exc;
-                            Err(VmError::Thrown(self.format_value(exc)))
+                            Err(VmError::Thrown(self.format_thrown(exc)))
                         }
                     }
                 }
@@ -479,7 +524,7 @@ impl Vm {
                             Err(VmError::OutOfMemory)
                         } else {
                             self.roots.pending_exception = exc;
-                            Err(VmError::Thrown(self.format_value(exc)))
+                            Err(VmError::Thrown(self.format_thrown(exc)))
                         }
                     }
                 }
@@ -601,7 +646,7 @@ impl Vm {
                             self.state.pad0 = TURN_IDLE;
                             let exc = self.state.exception;
                             self.roots.pending_exception = exc;
-                            let msg = self.format_value(exc);
+                            let msg = self.format_thrown(exc);
                             Err(VmError::Thrown(msg))
                         }
                         DISPATCH_OOM => {
@@ -667,7 +712,7 @@ impl Vm {
                                 self.continue_drain_phase()
                             } else {
                                 self.roots.pending_exception = exc;
-                                let msg = self.format_value(exc);
+                                let msg = self.format_thrown(exc);
                                 self.clear_paused_turn();
                                 Err(VmError::Thrown(msg))
                             }

@@ -2,7 +2,6 @@
  * Dispatch handler slice: returns, closures, upvalue cells, calls, exceptions, misc ops.
  * Included inside `ibex_dispatch_enter` in `dispatch.c` (single computed-goto TU).
  *
- * @ref LLP 0005.002#step-0--pure-include-split-of-dispatchc-independent-zero-behavioral-change — call/closure/exception slice
  */
 
     OP_LABEL(OP_RET, ret) {

@@ -1343,6 +1343,7 @@ dependencies = [
  "exact-js-api",
  "exact-js-value",
  "exact-plan",
+ "getrandom 0.3.4",
  "ibex-bc",
  "ibex-heap",
  "ibex-seam",

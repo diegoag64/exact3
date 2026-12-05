@@ -8,7 +8,6 @@
  * All 6 hot interpreter values (`vm`, `ip`, `regs`, `cage`, `ics`, `budget`) stay
  * pinned in hardware registers across opcodes with ZERO per-instruction stack pushes/pops.
  *
- * @ref LLP 0001#34-bytecode-isa-and-musttail-dispatch — threaded dispatch & 4-entry PICs
  */
 
 #include "dispatch_abi.h"
@@ -61,7 +60,7 @@
                 if (__builtin_expect(_cl_mod == vm->cur_module_id, 1)) { \
                     uint32_t _fn_id = (uint32_t)(_cl_hdr >> 32); \
                     FuncExecMeta *_fm = &vm->funcs[_fn_id]; \
-                    if (__builtin_expect((_fm->flags & FUNC_FLAG_CLASS_CTOR) == 0u, 1)) { \
+                    if (__builtin_expect((_fm->num_upvalues & 0x8000u) == 0u, 1)) { \
                     const uint8_t *_code = _fm->code; \
                     if (__builtin_expect(_code == NULL, 0)) { \
                         if (allow_retry_) { slow_fn_id = _fn_id; goto L_verify_and_retry; } \
@@ -161,7 +160,6 @@ int32_t ibex_dispatch_enter(
     CallFrame *slow_aot_nxt = NULL;
     const uint8_t *slow_aot_code = NULL;
 #ifndef IBEX_PORTABLE_SWITCH
-    /* @ref LLP 0005.002#step-2--build-time-c-header-generation-cratesibex-vmbuildrs---out_diribex_isa_genh — generated dispatch table */
     static void *const jt[256] = IBEX_DISPATCH_TABLE_INIT;
     goto *jt[*ip];
 #else
@@ -195,7 +193,6 @@ L_handle_throw: {
     NEXT_AT(_hip);
 }
 L_refill_budget: {
-    /* @ref LLP 0005.004#1-zero-abi-change-vm-hooks-cratesibex-vm — cold cur_ip publication at slice refill */
     vm->fp = fp; vm->cur_ip = ip; budget = ibex_slow_budget(vm);
     if (__builtin_expect(budget == 0u, 0)) {
         vm->paused_regs = regs; vm->paused_ics = ics; vm->fuel_budget_left = 0u;
@@ -602,7 +599,7 @@ L_call_native_slow: {
                 memcpy(&st_off, arr + 12, 4);
                 memcpy(&props, arr + 16, 4);
                 if (__builtin_expect((ameta & 0xffu) == CELL_ARRAY && (ameta & FLAG_FROZEN) == 0u
-                    && props == 0u && st_off != 0u, 1)) {
+                    && props == 0u && st_off != 0u && vm->proto_epoch <= 4u, 1)) {
                     uint16_t ek = (uint16_t)(ameta >> 16);
                     uint8_t *st = cage + st_off;
                     uint32_t cap; memcpy(&cap, st + 4, 4);

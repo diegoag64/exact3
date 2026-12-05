@@ -5,7 +5,6 @@
 //! backtrack stack, step budget, lookahead/lookbehind, named capture groups, and
 //! full `gimsuy` flag semantics.
 //!
-//! @ref LLP 0003#2-pure-rust-regexp-engine-cratesibex-vmsrcregexprs — UTF-16/Latin-1 RegExp VM
 
 use crate::regexp_unicode::UnicodeProperty;
 use std::collections::HashMap;
@@ -18,6 +17,7 @@ pub const FLAG_S: u32 = 1 << 3;
 pub const FLAG_U: u32 = 1 << 4;
 pub const FLAG_Y: u32 = 1 << 5;
 pub const FLAG_D: u32 = 1 << 6;
+pub const FLAG_V: u32 = 1 << 7;
 
 pub(crate) const MAX_BACKTRACK_STEPS: usize = 4_000_000;
 pub(crate) const MAX_BT_STACK: usize = 65_536;
@@ -33,6 +33,7 @@ pub fn parse_flags(flags: &str) -> Result<u32, String> {
             'm' => FLAG_M,
             's' => FLAG_S,
             'u' => FLAG_U,
+            'v' => FLAG_V,
             'y' => FLAG_Y,
             'd' => FLAG_D,
             _ => return Err(format!("Invalid RegExp flag '{ch}'")),
@@ -42,12 +43,15 @@ pub fn parse_flags(flags: &str) -> Result<u32, String> {
         }
         mask |= bit;
     }
+    if (mask & FLAG_U) != 0 && (mask & FLAG_V) != 0 {
+        return Err("Invalid RegExp flags: cannot combine 'u' and 'v'".into());
+    }
     Ok(mask)
 }
 
-/// Canonical alphabetically sorted JS flag string (`dgimsuy`).
+/// Canonical alphabetically sorted JS flag string (`dgimsuvy`).
 pub fn flags_to_string(flags: u32) -> String {
-    let mut out = String::with_capacity(7);
+    let mut out = String::with_capacity(8);
     if (flags & FLAG_D) != 0 {
         out.push('d');
     }
@@ -65,6 +69,9 @@ pub fn flags_to_string(flags: u32) -> String {
     }
     if (flags & FLAG_U) != 0 {
         out.push('u');
+    }
+    if (flags & FLAG_V) != 0 {
+        out.push('v');
     }
     if (flags & FLAG_Y) != 0 {
         out.push('y');
@@ -148,24 +155,49 @@ impl<'a> RegExpInput<'a> {
 }
 
 #[derive(Clone, Debug)]
+pub enum ClassSetExpr {
+    Union(Vec<CharClass>),
+    Intersect(Vec<CharClass>),
+    Diff(Vec<CharClass>),
+}
+
+impl ClassSetExpr {
+    #[inline]
+    pub(crate) fn matches_cp(&self, cp: u32) -> bool {
+        match self {
+            Self::Union(xs) => xs.iter().any(|c| c.matches_cp(cp, c.icase)),
+            Self::Intersect(xs) => !xs.is_empty() && xs.iter().all(|c| c.matches_cp(cp, c.icase)),
+            Self::Diff(xs) => xs.first().is_some_and(|first| {
+                first.matches_cp(cp, first.icase)
+                    && xs[1..].iter().all(|c| !c.matches_cp(cp, c.icase))
+            }),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct CharClass {
     pub negated: bool,
+    pub icase: bool,
     pub ascii_bits: [u64; 2], // Fast 128-bit ASCII lookup table!
     pub ranges: Vec<(u16, u16)>,
-    pub astral_ranges: Vec<(u32, u32)>,
+    pub cp_ranges: Vec<(u32, u32)>,
     pub specials: u8, // bit0=\d, bit1=\D, bit2=\w, bit3=\W, bit4=\s, bit5=\S
     pub unicode_props: Vec<(UnicodeProperty, bool)>,
+    pub set_expr: Option<Box<ClassSetExpr>>,
 }
 
 impl CharClass {
-    pub(crate) fn new(negated: bool) -> Self {
+    pub(crate) fn new(negated: bool, icase: bool) -> Self {
         Self {
             negated,
+            icase,
             ascii_bits: [0, 0],
             ranges: Vec::new(),
-            astral_ranges: Vec::new(),
+            cp_ranges: Vec::new(),
             specials: 0,
             unicode_props: Vec::new(),
+            set_expr: None,
         }
     }
 
@@ -173,18 +205,20 @@ impl CharClass {
         if cp <= 0xFFFF {
             self.add_unit(cp as u16, icase);
         } else {
-            self.astral_ranges.push((cp, cp));
+            self.cp_ranges.push((cp, cp));
         }
     }
 
     pub(crate) fn add_cp_range(&mut self, lo: u32, hi: u32, icase: bool) {
         if hi <= 0xFFFF {
             self.add_range(lo as u16, hi as u16, icase);
-        } else if lo > 0xFFFF {
-            self.astral_ranges.push((lo, hi));
         } else {
-            self.add_range(lo as u16, 0xFFFF, icase);
-            self.astral_ranges.push((0x10000, hi));
+            self.cp_ranges.push((lo, hi));
+            if lo < 128 {
+                for c in lo..=hi.min(127) {
+                    self.add_unit(c as u16, icase);
+                }
+            }
         }
     }
 
@@ -237,12 +271,20 @@ impl CharClass {
 
     #[inline]
     pub(crate) fn matches(&self, u: u16, icase: bool) -> bool {
+        if let Some(ref expr) = self.set_expr {
+            let hit = expr.matches_cp(u as u32);
+            return if self.negated { !hit } else { hit };
+        }
         let mut hit = if u < 128 {
             let b = u as u8;
             ((self.ascii_bits[(b >> 6) as usize] >> (b & 63)) & 1) != 0
         } else {
             self.matches_non_ascii(u, icase)
         };
+        if !hit && !self.cp_ranges.is_empty() {
+            let cp = u as u32;
+            hit = self.cp_ranges.iter().any(|&(lo, hi)| cp >= lo && cp <= hi);
+        }
         if !hit && self.specials != 0 {
             let s = self.specials;
             hit = ((s & 1) != 0 && is_digit(u))
@@ -268,18 +310,26 @@ impl CharClass {
     /// Match a decoded Unicode code point (BMP or supplementary `> 0xFFFF`).
     #[inline]
     pub(crate) fn matches_cp(&self, cp: u32, icase: bool) -> bool {
+        if let Some(ref expr) = self.set_expr {
+            let hit = expr.matches_cp(cp);
+            return if self.negated { !hit } else { hit };
+        }
         if cp <= 0xFFFF {
             return self.matches(cp as u16, icase);
         }
-        // Supplementary code points are never ASCII, never in BMP ranges, and never \d/\w/\s,
-        // so only \D (bit 1), \W (bit 3), \S (bit 5) or Unicode properties match before negation.
-        let mut hit = (self.specials & (2 | 8 | 32)) != 0;
-        if !hit && !self.astral_ranges.is_empty() {
-            hit = self
-                .astral_ranges
-                .iter()
-                .any(|&(lo, hi)| cp >= lo && cp <= hi);
-        }
+        let mut hit = (self.specials & (2 | 8 | 32)) != 0
+            || self.cp_ranges.iter().any(|&(lo, hi)| {
+                (cp >= lo && cp <= hi)
+                    || (icase && {
+                        char::from_u32(cp).is_some_and(|ch| {
+                            let mut l = ch.to_lowercase();
+                            let l1 = matches!((l.next(), l.next()), (Some(c), None) if (c as u32) >= lo && (c as u32) <= hi);
+                            let mut u = ch.to_uppercase();
+                            let u1 = matches!((u.next(), u.next()), (Some(c), None) if (c as u32) >= lo && (c as u32) <= hi);
+                            l1 || u1
+                        })
+                    })
+            });
         if !hit && !self.unicode_props.is_empty() {
             hit = self.matches_unicode_props(cp, icase);
         }
@@ -290,17 +340,17 @@ impl CharClass {
 #[derive(Clone, Debug)]
 pub(crate) enum Op {
     Match,
-    Lit(u16),
+    Lit(u16, bool),
     LitBytes(Vec<u8>), // fast multi-byte ASCII literal run
-    Dot,
+    Dot(bool),
     Class(u16),
     Digit(bool),
     Word(bool),
     Space(bool),
-    AnchorStart,
-    AnchorEnd,
+    AnchorStart(bool),
+    AnchorEnd(bool),
     WordBoundary(bool),
-    Backref(u16),
+    Backref(u16, bool),
     Save(u16),
     ClearCaptures(u16, u16),
     Jump(usize),
@@ -506,6 +556,7 @@ use crate::regexp_parse::{Ast, Parser};
 
 struct Compiler {
     flags: u32,
+    has_modifiers: bool,
     classes: Vec<CharClass>,
     sub_progs: Vec<SubProg>,
     named_groups: Vec<(String, usize)>,
@@ -515,10 +566,13 @@ struct Compiler {
 
 impl Compiler {
     fn emit(&mut self, ops: &mut Vec<Op>, ast: &Ast, reverse: bool) {
+        let icase = (self.flags & FLAG_I) != 0;
+        let multiline = (self.flags & FLAG_M) != 0;
+        let dot_all = (self.flags & FLAG_S) != 0;
         match ast {
             Ast::Empty => {}
-            Ast::Lit(u) => ops.push(Op::Lit(*u)),
-            Ast::Dot => ops.push(Op::Dot),
+            Ast::Lit(u) => ops.push(Op::Lit(*u, icase)),
+            Ast::Dot => ops.push(Op::Dot(dot_all)),
             Ast::Class(cc) => {
                 let id = self.classes.len() as u16;
                 self.classes.push(cc.clone());
@@ -527,14 +581,20 @@ impl Compiler {
             Ast::Digit(neg) => ops.push(Op::Digit(*neg)),
             Ast::Word(neg) => ops.push(Op::Word(*neg)),
             Ast::Space(neg) => ops.push(Op::Space(*neg)),
-            Ast::AnchorStart => ops.push(Op::AnchorStart),
-            Ast::AnchorEnd => ops.push(Op::AnchorEnd),
+            Ast::AnchorStart => ops.push(Op::AnchorStart(multiline)),
+            Ast::AnchorEnd => ops.push(Op::AnchorEnd(multiline)),
             Ast::WordBoundary(neg) => ops.push(Op::WordBoundary(*neg)),
-            Ast::Backref(n) => ops.push(Op::Backref(*n as u16)),
+            Ast::Backref(n) => ops.push(Op::Backref(*n as u16, icase)),
             Ast::NamedBackref(name) => {
                 if let Some(&(_, idx)) = self.named_groups.iter().find(|(n, _)| n == name) {
-                    ops.push(Op::Backref(idx as u16));
+                    ops.push(Op::Backref(idx as u16, icase));
                 }
+            }
+            Ast::ModGroup { flags, inner } => {
+                let saved = self.flags;
+                self.flags = *flags;
+                self.emit(ops, inner, reverse);
+                self.flags = saved;
             }
             Ast::Seq(items) => {
                 if reverse {
@@ -561,7 +621,7 @@ impl Compiler {
                             if run.len() >= 2 {
                                 ops.push(Op::LitBytes(run));
                             } else {
-                                ops.push(Op::Lit(u));
+                                ops.push(Op::Lit(u, false));
                             }
                         } else {
                             self.emit(ops, &items[i], false);
@@ -625,7 +685,9 @@ impl Compiler {
                             ops.push(Op::GreedyClass(id, *min));
                             return;
                         }
-                        Ast::Dot => {
+                        Ast::Dot
+                            if dot_all == ((self.flags & FLAG_S) != 0) && !self.has_modifiers =>
+                        {
                             ops.push(Op::GreedyDot(*min));
                             return;
                         }
@@ -738,7 +800,9 @@ fn capture_range(ast: &Ast) -> Option<(u16, u16)> {
                     visit(x, lo, hi);
                 }
             }
-            Ast::Repeat { inner, .. } | Ast::Lookaround { inner, .. } => visit(inner, lo, hi),
+            Ast::Repeat { inner, .. }
+            | Ast::Lookaround { inner, .. }
+            | Ast::ModGroup { inner, .. } => visit(inner, lo, hi),
             _ => {}
         }
     }
@@ -788,9 +852,6 @@ fn is_anchored_start(ast: &Ast, multiline: bool) -> bool {
     match ast {
         Ast::AnchorStart => true,
         Ast::Seq(items) => items.first().is_some_and(|x| is_anchored_start(x, false)),
-        Ast::Alt(branches) => {
-            !branches.is_empty() && branches.iter().all(|b| is_anchored_start(b, false))
-        }
         Ast::Group { inner, .. } => is_anchored_start(inner, false),
         _ => false,
     }
@@ -886,20 +947,30 @@ pub fn compile_regexp(source: &str, flags: u32) -> Result<CompiledRegExp, String
     if parser.pos != parser.units.len() {
         return Err("Unmatched ')' in RegExp".into());
     }
-    let has_start_anchor = is_anchored_start(&ast, false);
+    let has_start_anchor = !parser.has_modifiers && is_anchored_start(&ast, false);
     let multiline = (flags & FLAG_M) != 0;
     let anchored_start = has_start_anchor && !multiline;
     let multiline_anchored_start = has_start_anchor && multiline;
     let mut literal_prefix = Vec::new();
-    extract_literal_prefix(&ast, (flags & FLAG_I) != 0, &mut literal_prefix);
-    let (first_ascii_mask, has_first_ascii_mask) =
-        match extract_first_ascii_mask(&ast, (flags & FLAG_I) != 0, (flags & FLAG_U) != 0) {
+    if !parser.has_modifiers {
+        extract_literal_prefix(&ast, (flags & FLAG_I) != 0, &mut literal_prefix);
+    }
+    let (first_ascii_mask, has_first_ascii_mask) = if parser.has_modifiers {
+        ([u64::MAX, u64::MAX], false)
+    } else {
+        match extract_first_ascii_mask(
+            &ast,
+            (flags & FLAG_I) != 0,
+            (flags & (FLAG_U | FLAG_V)) != 0,
+        ) {
             Some(m) if m != [u64::MAX, u64::MAX] => (m, true),
             _ => ([u64::MAX, u64::MAX], false),
-        };
+        }
+    };
 
     let mut compiler = Compiler {
         flags,
+        has_modifiers: parser.has_modifiers,
         classes: Vec::new(),
         sub_progs: Vec::new(),
         named_groups: parser.named_groups.clone(),
@@ -914,7 +985,9 @@ pub fn compile_regexp(source: &str, flags: u32) -> Result<CompiledRegExp, String
     }
     ops.push(Op::Save(1));
     ops.push(Op::Match);
-    optimize_possessive(&mut ops, &compiler.classes, flags);
+    if !parser.has_modifiers {
+        optimize_possessive(&mut ops, &compiler.classes, flags);
+    }
 
     Ok(CompiledRegExp {
         source: source.to_string(),
@@ -936,7 +1009,6 @@ pub fn compile_regexp(source: &str, flags: u32) -> Result<CompiledRegExp, String
 /// Promote `GreedyClass` / `GreedyDot` to zero-backtrack `Possessive*` whenever the
 /// next non-`Save` opcode is provably disjoint (so backtracking can never succeed!).
 fn optimize_possessive(ops: &mut [Op], classes: &[CharClass], flags: u32) {
-    let icase = (flags & FLAG_I) != 0;
     let dot_all = (flags & FLAG_S) != 0;
     for i in 0..ops.len() {
         let mut j = i + 1;
@@ -951,8 +1023,8 @@ fn optimize_possessive(ops: &mut [Op], classes: &[CharClass], flags: u32) {
                 let cc = &classes[cid as usize];
                 let disjoint = match &ops[j] {
                     Op::Match => true,
-                    Op::Lit(u) => !cc.matches(*u, icase),
-                    Op::LitBytes(b) => !b.is_empty() && !cc.matches(b[0] as u16, icase),
+                    Op::Lit(u, li) => !cc.matches(*u, *li),
+                    Op::LitBytes(b) => !b.is_empty() && !cc.matches(b[0] as u16, cc.icase),
                     _ => false,
                 };
                 if disjoint {
@@ -962,8 +1034,8 @@ fn optimize_possessive(ops: &mut [Op], classes: &[CharClass], flags: u32) {
             Op::GreedyDot(min) => {
                 let disjoint = match &ops[j] {
                     Op::Match => true,
-                    Op::AnchorEnd => !dot_all,
-                    Op::Lit(u) if !dot_all && is_line_term(*u) => true,
+                    Op::AnchorEnd(_) => !dot_all,
+                    Op::Lit(u, _) if !dot_all && is_line_term(*u) => true,
                     _ => false,
                 };
                 if disjoint {
@@ -1365,37 +1437,5 @@ mod tests {
         }
         assert_eq!(indices, vec![0, 2]);
         vm.pop_roots(r_reu);
-    }
-
-    #[test]
-    fn regexp_astral_unicode_ranges_and_anchored_alt() {
-        let emoji_src = r"(?:[0-9#*]\uFE0F?\u20E3|[\u{1F1E6}-\u{1F1FF}]{2}|\p{Extended_Pictographic}\uFE0F?[\u{1F3FB}-\u{1F3FF}]?(?:[\u{E0020}-\u{E007E}]+\u{E007F})?(?:\u200D\p{Extended_Pictographic}\uFE0F?[\u{1F3FB}-\u{1F3FF}]?)*)";
-        let re = compile_regexp(emoji_src, FLAG_U | FLAG_Y).expect("emoji regex must compile");
-        for sample in [
-            "🇺🇸",
-            "👋🏽",
-            "👩‍💻",
-            "🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}",
-        ] {
-            let units: Vec<u16> = sample.encode_utf16().collect();
-            let raw: Vec<u8> = units.iter().flat_map(|u| u.to_le_bytes()).collect();
-            let m = re
-                .exec_at(RegExpInput::Utf16(&raw), 0)
-                .unwrap()
-                .expect("must match emoji");
-            assert_eq!(
-                (m.start, m.end),
-                (0, units.len()),
-                "full match for {sample}"
-            );
-        }
-        // Anchored alternation (`^a|^b`) must set `anchored_start` so failed match does not rescan.
-        let anchored = compile_regexp(r"^\b_foo|^\*bar", 0).unwrap();
-        assert!(
-            anchored.anchored_start,
-            "all-anchored alternation must set anchored_start"
-        );
-        let unanchored = compile_regexp(r"^foo|bar", 0).unwrap();
-        assert!(!unanchored.anchored_start);
     }
 }

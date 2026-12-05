@@ -25,6 +25,7 @@ pub enum BuiltinId {
     ObjectHasOwn = 19,
     ObjectProtoHasOwn = 20,
     ObjectProtoToString = 21,
+    ObjectProtoPropIsEnumerable = 22,
     // Array
     ArrayCtor = 30,
     ArrayIsArray = 31,
@@ -184,6 +185,8 @@ pub enum BuiltinId {
     ReflectApply = 254,
     ReflectGetProto = 255,
     ReflectOwnKeys = 256,
+    ReflectConstruct = 257,
+    ReflectDefineProp = 258,
     // Extended ES2024 builtins (dispatched in builtins_extra.rs)
     ObjectIsExtensible = 259,
     ObjectIs = 260,
@@ -250,7 +253,7 @@ pub enum BuiltinId {
     ArrayBufferIsView = 331,
     StructuredClone = 332,
     Eval = 333,
-    // Complete Date.prototype & static Date methods (LLP 0005.005)
+    // Complete Date.prototype & static Date methods
     DateUtc = 340,
     DateParse = 341,
     DateGetUtcFullYear = 342,
@@ -312,7 +315,7 @@ pub enum BuiltinId {
     IntlDateTimeFormatFormat = 395,
     #[cfg(feature = "intl")]
     IntlDateTimeFormatResolvedOptions = 396,
-    // Internal OCap #private, HostCapResolve & asset builtins (LLP 0006.004 / 0006.005, reserved 400..=415)
+    // Internal OCap #private, HostCapResolve & asset builtins (reserved 400..=415)
     PrivateBrandNew = 400,
     PrivateBrandInit = 401,
     PrivateBrandGet = 402,
@@ -325,10 +328,14 @@ pub enum BuiltinId {
     IteratorNext = 409,
     RegExpLitTest = 410,
     ArrayAppendIterable = 411,
-    CallSuper = 412,
-    CallSuperSpread = 413,
-    CallArgc = 414,
-    CallSuperForward = 415,
+    InternalStepNumeric = 412,
+    InternalSuperForward = 413,
+    InternalFrameArgs = 414,
+    InternalToPropertyKey = 415,
+    InternalGetTemplateObject = 416,
+    InternalMakeGenerator = 417,
+    InternalMakeAsyncGenerator = 418,
+    InternalSetFnName = 419,
     // ES2024 DataView, Error subclasses, Object.groupBy, Array/TypedArray non-mutating, & external native dispatch (420..=459)
     DataViewCtor = 420,
     DataViewGetBuffer = 421,
@@ -368,52 +375,61 @@ pub enum BuiltinId {
     TypedArrayOf = 455,
     ObjectDefineProps = 456,
     ObjectGetOwnPropDescs = 457,
-    ArrayBufferSlice = 458,
+    WebApi = 458,
     InvokeExternalNative = 459,
     BooleanToString = 460,
     FunctionToString = 461,
     GetNewTarget = 462,
-    TypedArrayAt = 463,
-    TypedArrayIndexOf = 464,
-    TypedArrayLastIndexOf = 465,
-    TypedArrayIncludes = 466,
-    TypedArrayJoin = 467,
-    TypedArrayCopyWithin = 468,
-    TypedArrayReverse = 469,
-    TypedArraySort = 470,
-    TypedArrayForEach = 471,
-    TypedArrayMap = 472,
-    TypedArrayFilter = 473,
-    TypedArrayEvery = 474,
-    TypedArraySome = 475,
-    TypedArrayFind = 476,
-    TypedArrayFindIndex = 477,
-    TypedArrayFindLast = 478,
-    TypedArrayFindLastIndex = 479,
-    TypedArrayReduce = 480,
-    TypedArrayReduceRight = 481,
-    BigInt64ArrayCtor = 482,
-    BigUint64ArrayCtor = 483,
-    ArrayLastIndexOf = 484,
-    SymbolToPrimitiveFn = 485,
-    TypedArrayToStringTag = 486,
-    RegExpSymbolMatch = 487,
-    RegExpSymbolSplit = 488,
-    RegExpFlagsGetter = 489,
-    ReturnThisSpecies = 490,
-    ObjectProtoPropertyIsEnumerable = 491,
-    TypedArrayCtor = 492,
-    TypedArrayBufferGetter = 493,
-    TypedArrayByteLengthGetter = 494,
-    TypedArrayByteOffsetGetter = 495,
-    TypedArrayLengthGetter = 496,
-    NumberValueOf = 497,
-    BooleanValueOf = 498,
-    StringValueOf = 499,
-    ReflectConstruct = 500,
-    ThrowTypeErrorAccessor = 501,
-    TagArgumentsObj = 502,
-    SetGeneratorProto = 503,
+    BoxedPrimValueOf = 463,
+    ArrayToString = 464,
+    ArrayLastIndexOf = 465,
+    ObjectProtoIsPrototypeOf = 466,
+    AggregateErrorCtor = 467,
+    SetUnion = 468,
+    SetIntersection = 469,
+    SetDifference = 470,
+    SetSymmetricDifference = 471,
+    SetIsSubsetOf = 472,
+    SetIsSupersetOf = 473,
+    SetIsDisjointFrom = 474,
+    TypedArrayBaseCtor = 475,
+    BigInt64ArrayCtor = 476,
+    BigUint64ArrayCtor = 477,
+    TypedArrayProtoOp = 478,
+    ArrayBufferProtoOp = 479,
+    IteratorHelperOp = 480,
+    ReflectGetOwnPropDesc = 481,
+    ReflectIsExtensible = 482,
+    ReflectPreventExtensions = 483,
+    ReflectSetProto = 484,
+    DateToPrimitive = 485,
+    MathExtra = 486,
+    StringRaw = 487,
+    StringIsWellFormed = 488,
+    StringToWellFormed = 489,
+    StringSubstr = 490,
+    RegExpProtoOp = 491,
+    DisposableOp = 492,
+    NumberToExponential = 493,
+    NumberToPrecision = 494,
+    ArrayFromAsync = 495,
+    PromiseTry = 496,
+    MapGetOrInsert = 497,
+    MapGetOrInsertComputed = 498,
+    WeakMapGetOrInsert = 499,
+    WeakMapGetOrInsertComputed = 500,
+    ObjectDefineGetter = 501,
+    ObjectDefineSetter = 502,
+    ObjectLookupGetter = 503,
+    ObjectLookupSetter = 504,
+    ObjectProtoToLocaleString = 505,
+    ThrowTypeError = 506,
+    MapGroupBy = 507,
+    BigIntAsIntN = 508,
+    BigIntAsUintN = 509,
+    ErrorIsError = 510,
+    GenProtoOp = 511,
+    InternalDefineDataProp = 512,
 }
 
 impl BuiltinId {
@@ -438,6 +454,7 @@ impl BuiltinId {
             19 => Self::ObjectHasOwn,
             20 => Self::ObjectProtoHasOwn,
             21 => Self::ObjectProtoToString,
+            22 => Self::ObjectProtoPropIsEnumerable,
             30 => Self::ArrayCtor,
             31 => Self::ArrayIsArray,
             32 => Self::ArrayFrom,
@@ -583,6 +600,8 @@ impl BuiltinId {
             254 => Self::ReflectApply,
             255 => Self::ReflectGetProto,
             256 => Self::ReflectOwnKeys,
+            257 => Self::ReflectConstruct,
+            258 => Self::ReflectDefineProp,
             259 => Self::ObjectIsExtensible,
             260 => Self::ObjectIs,
             261 => Self::ObjectSetProto,
@@ -719,10 +738,14 @@ impl BuiltinId {
             409 => Self::IteratorNext,
             410 => Self::RegExpLitTest,
             411 => Self::ArrayAppendIterable,
-            412 => Self::CallSuper,
-            413 => Self::CallSuperSpread,
-            414 => Self::CallArgc,
-            415 => Self::CallSuperForward,
+            412 => Self::InternalStepNumeric,
+            413 => Self::InternalSuperForward,
+            414 => Self::InternalFrameArgs,
+            415 => Self::InternalToPropertyKey,
+            416 => Self::InternalGetTemplateObject,
+            417 => Self::InternalMakeGenerator,
+            418 => Self::InternalMakeAsyncGenerator,
+            419 => Self::InternalSetFnName,
             420 => Self::DataViewCtor,
             421 => Self::DataViewGetBuffer,
             422 => Self::DataViewGetByteLength,
@@ -761,156 +784,62 @@ impl BuiltinId {
             455 => Self::TypedArrayOf,
             456 => Self::ObjectDefineProps,
             457 => Self::ObjectGetOwnPropDescs,
-            458 => Self::ArrayBufferSlice,
+            458 => Self::WebApi,
             459 => Self::InvokeExternalNative,
             460 => Self::BooleanToString,
             461 => Self::FunctionToString,
             462 => Self::GetNewTarget,
-            463 => Self::TypedArrayAt,
-            464 => Self::TypedArrayIndexOf,
-            465 => Self::TypedArrayLastIndexOf,
-            466 => Self::TypedArrayIncludes,
-            467 => Self::TypedArrayJoin,
-            468 => Self::TypedArrayCopyWithin,
-            469 => Self::TypedArrayReverse,
-            470 => Self::TypedArraySort,
-            471 => Self::TypedArrayForEach,
-            472 => Self::TypedArrayMap,
-            473 => Self::TypedArrayFilter,
-            474 => Self::TypedArrayEvery,
-            475 => Self::TypedArraySome,
-            476 => Self::TypedArrayFind,
-            477 => Self::TypedArrayFindIndex,
-            478 => Self::TypedArrayFindLast,
-            479 => Self::TypedArrayFindLastIndex,
-            480 => Self::TypedArrayReduce,
-            481 => Self::TypedArrayReduceRight,
-            482 => Self::BigInt64ArrayCtor,
-            483 => Self::BigUint64ArrayCtor,
-            484 => Self::ArrayLastIndexOf,
-            485 => Self::SymbolToPrimitiveFn,
-            486 => Self::TypedArrayToStringTag,
-            487 => Self::RegExpSymbolMatch,
-            488 => Self::RegExpSymbolSplit,
-            489 => Self::RegExpFlagsGetter,
-            490 => Self::ReturnThisSpecies,
-            491 => Self::ObjectProtoPropertyIsEnumerable,
-            492 => Self::TypedArrayCtor,
-            493 => Self::TypedArrayBufferGetter,
-            494 => Self::TypedArrayByteLengthGetter,
-            495 => Self::TypedArrayByteOffsetGetter,
-            496 => Self::TypedArrayLengthGetter,
-            497 => Self::NumberValueOf,
-            498 => Self::BooleanValueOf,
-            499 => Self::StringValueOf,
-            500 => Self::ReflectConstruct,
-            501 => Self::ThrowTypeErrorAccessor,
-            502 => Self::TagArgumentsObj,
-            503 => Self::SetGeneratorProto,
+            463 => Self::BoxedPrimValueOf,
+            464 => Self::ArrayToString,
+            465 => Self::ArrayLastIndexOf,
+            466 => Self::ObjectProtoIsPrototypeOf,
+            467 => Self::AggregateErrorCtor,
+            468 => Self::SetUnion,
+            469 => Self::SetIntersection,
+            470 => Self::SetDifference,
+            471 => Self::SetSymmetricDifference,
+            472 => Self::SetIsSubsetOf,
+            473 => Self::SetIsSupersetOf,
+            474 => Self::SetIsDisjointFrom,
+            475 => Self::TypedArrayBaseCtor,
+            476 => Self::BigInt64ArrayCtor,
+            477 => Self::BigUint64ArrayCtor,
+            478 => Self::TypedArrayProtoOp,
+            479 => Self::ArrayBufferProtoOp,
+            480 => Self::IteratorHelperOp,
+            481 => Self::ReflectGetOwnPropDesc,
+            482 => Self::ReflectIsExtensible,
+            483 => Self::ReflectPreventExtensions,
+            484 => Self::ReflectSetProto,
+            485 => Self::DateToPrimitive,
+            486 => Self::MathExtra,
+            487 => Self::StringRaw,
+            488 => Self::StringIsWellFormed,
+            489 => Self::StringToWellFormed,
+            490 => Self::StringSubstr,
+            491 => Self::RegExpProtoOp,
+            492 => Self::DisposableOp,
+            493 => Self::NumberToExponential,
+            494 => Self::NumberToPrecision,
+            495 => Self::ArrayFromAsync,
+            496 => Self::PromiseTry,
+            497 => Self::MapGetOrInsert,
+            498 => Self::MapGetOrInsertComputed,
+            499 => Self::WeakMapGetOrInsert,
+            500 => Self::WeakMapGetOrInsertComputed,
+            501 => Self::ObjectDefineGetter,
+            502 => Self::ObjectDefineSetter,
+            503 => Self::ObjectLookupGetter,
+            504 => Self::ObjectLookupSetter,
+            505 => Self::ObjectProtoToLocaleString,
+            506 => Self::ThrowTypeError,
+            507 => Self::MapGroupBy,
+            508 => Self::BigIntAsIntN,
+            509 => Self::BigIntAsUintN,
+            510 => Self::ErrorIsError,
+            511 => Self::GenProtoOp,
+            512 => Self::InternalDefineDataProp,
             _ => Self::Noop,
-        }
-    }
-
-    /// ECMAScript spec `.length` for built-in functions.
-    #[inline]
-    pub fn spec_length(self) -> u8 {
-        match self {
-            Self::ObjectCtor
-            | Self::ArrayCtor
-            | Self::StringCtor
-            | Self::NumberCtor
-            | Self::BooleanCtor
-            | Self::ErrorCtor
-            | Self::TypeErrorCtor
-            | Self::RangeErrorCtor
-            | Self::ReferenceErrorCtor
-            | Self::SyntaxErrorCtor
-            | Self::EvalErrorCtor
-            | Self::URIErrorCtor
-            | Self::FunctionCtor
-            | Self::ArrayBufferCtor
-            | Self::DataViewCtor
-            | Self::RegExpSymbolMatch
-            | Self::ReflectGetProto
-            | Self::ReflectOwnKeys
-            | Self::ArrayLastIndexOf
-            | Self::SetDelete
-            | Self::SetAdd
-            | Self::SetHas
-            | Self::MapGet
-            | Self::MapHas
-            | Self::MapDelete
-            | Self::SymbolToPrimitiveFn => 1,
-            Self::ProxyCtor
-            | Self::ProxyRevocable
-            | Self::RegExpCtor
-            | Self::RegExpSymbolSplit
-            | Self::ReflectGet
-            | Self::ReflectHas
-            | Self::ReflectDelete
-            | Self::MapSet => 2,
-            Self::Uint8ArrayCtor
-            | Self::Int32ArrayCtor
-            | Self::Float64ArrayCtor
-            | Self::Int8ArrayCtor
-            | Self::Uint8ClampedArrayCtor
-            | Self::Int16ArrayCtor
-            | Self::Uint16ArrayCtor
-            | Self::Uint32ArrayCtor
-            | Self::Float32ArrayCtor
-            | Self::BigInt64ArrayCtor
-            | Self::BigUint64ArrayCtor
-            | Self::ReflectSet
-            | Self::ReflectApply => 3,
-            _ => 0,
-        }
-    }
-
-    /// Returns `true` iff this builtin is an ECMAScript constructor callable via `new`.
-    #[inline]
-    pub fn is_constructor(self, _bound_cap: u32) -> bool {
-        match self {
-            Self::ObjectCtor
-            | Self::ArrayCtor
-            | Self::StringCtor
-            | Self::NumberCtor
-            | Self::BooleanCtor
-            | Self::ErrorCtor
-            | Self::TypeErrorCtor
-            | Self::RangeErrorCtor
-            | Self::ReferenceErrorCtor
-            | Self::SyntaxErrorCtor
-            | Self::EvalErrorCtor
-            | Self::URIErrorCtor
-            | Self::FunctionCtor
-            | Self::ArrayBufferCtor
-            | Self::DataViewCtor
-            | Self::Uint8ArrayCtor
-            | Self::Int32ArrayCtor
-            | Self::Float64ArrayCtor
-            | Self::Int8ArrayCtor
-            | Self::Uint8ClampedArrayCtor
-            | Self::Int16ArrayCtor
-            | Self::Uint16ArrayCtor
-            | Self::Uint32ArrayCtor
-            | Self::Float32ArrayCtor
-            | Self::BigInt64ArrayCtor
-            | Self::BigUint64ArrayCtor
-            | Self::RegExpCtor
-            | Self::PromiseCtor
-            | Self::MapCtor
-            | Self::SetCtor
-            | Self::WeakMapCtor
-            | Self::WeakSetCtor
-            | Self::WeakRefCtor
-            | Self::ProxyCtor
-            | Self::DateCtor
-            | Self::BoundCallback
-            | Self::InvokeHostCap
-            | Self::InvokeExternalNative => true,
-            #[cfg(feature = "intl")]
-            Self::IntlNumberFormatCtor | Self::IntlDateTimeFormatCtor => true,
-            _ => false,
         }
     }
 }

@@ -2,7 +2,6 @@
 //! for zero-byte-in-JS native pipeline composition (HTTP/WS -> zlib -> decode -> store.apply,
 //! GPU textures, crypto keys, CRDT documents).
 //!
-//! @ref LLP 0007#24-opaquehandle--generational-capability-gated-native-resource-handle — OpaqueHandle & partition fencing
 
 use crate::slab::SlabError;
 use ibex_heap::{CellHeader, CellKind, FLAG_FROZEN, FLAG_IMMUTABLE_PROTO, ObjectCell, object_size};
