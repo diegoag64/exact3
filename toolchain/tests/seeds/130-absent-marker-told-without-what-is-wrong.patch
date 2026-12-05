@@ -3,12 +3,12 @@
 # expect: the refusal lacks '.complete.json is not a regular file that can be read'
 --- a/toolchain/src/cache.rs
 +++ b/toolchain/src/cache.rs
-@@ -145,7 +145,7 @@
+@@ -199,7 +199,7 @@
      let bytes = whole.then(|| fs::read(at).ok()).flatten().ok_or_else(|| {
          let marker = ".complete.json is not a regular file that can be read";
          let what = [ENTRY, marker][entry as usize];
 -        refuse("toolchain.incomplete-cache", what)
 +        refuse("toolchain.incomplete-cache", &what[..0])
      })?;
-     let Ok(marker) = serde_json::from_slice::<Complete>(&bytes) else {
-         return Ok(false);
+     Ok(serde_json::from_slice(&bytes).ok())
+ }

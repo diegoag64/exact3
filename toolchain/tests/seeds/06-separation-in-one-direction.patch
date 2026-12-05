@@ -3,7 +3,7 @@
 # expect: layout="origin is the pack's commits"
 --- a/toolchain/src/local.rs
 +++ b/toolchain/src/local.rs
-@@ -244,7 +244,7 @@
+@@ -541,7 +541,7 @@
      for (outer, (own, _, _, _)) in places.iter().enumerate() {
          for (inner, (_, line, way, _)) in places.iter().enumerate() {
              let through = if outer == 0 { way } else { line };

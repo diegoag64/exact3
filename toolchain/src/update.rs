@@ -1,11 +1,11 @@
+use crate::app_exchange::{self, Stage, APP_NAME};
 use crate::cache_update::CacheUpdate;
 use crate::fetch::{Deadline, Origin};
-use crate::local::{keep, located, read_app, separate};
+use crate::local::{keep, located, read_app_at, require_origin, separate};
 use crate::release::{
-    commit_path, signed_message, staged_file, sync_after_replace, trusted_key, unix_time,
-    verify_head, CommitRecord, ReleaseReceipt,
+    commit_path, signed_message, trusted_key, unix_time, verify_head, CommitRecord, ReleaseReceipt,
 };
-use crate::{digest, io, pin_from, refuse, Result, TARGET};
+use crate::{digest, io, pin_from, refuse, Result, Use, TARGET};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::{
@@ -148,6 +148,41 @@ pub fn update(app: &Path, origin: &Path, check: bool) -> Result<Update> {
 }
 
 pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) -> Result<Update> {
+    update_in_cache_with_airgap(app, origin, cache, check, false)
+}
+
+pub fn update_in_cache_with_airgap(
+    app: &Path,
+    origin: &Path,
+    cache: &Path,
+    check: bool,
+    airgapped: bool,
+) -> Result<Update> {
+    update_selected(app, origin, cache, check, None, airgapped)
+}
+
+pub fn update_core_in_cache(app: &Path, origin: &Path, cache: &Path) -> Result<Update> {
+    update_core_in_cache_with_airgap(app, origin, cache, false)
+}
+
+pub fn update_core_in_cache_with_airgap(
+    app: &Path,
+    origin: &Path,
+    cache: &Path,
+    airgapped: bool,
+) -> Result<Update> {
+    update_selected(app, origin, cache, false, Some(Use::WebBuild), airgapped)
+}
+
+fn update_selected(
+    app: &Path,
+    origin: &Path,
+    cache: &Path,
+    check: bool,
+    usage: Option<Use>,
+    airgapped: bool,
+) -> Result<Update> {
+    require_origin(origin, airgapped)?;
     let deadline = Deadline::new()?;
     let url = origin.to_str().is_some_and(located);
     let (places, cache_index, spelt) = if url {
@@ -188,7 +223,7 @@ pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) -> 
     } else {
         places.path(0)
     };
-    let source = Origin::open(source, "toolchain.offline", deadline)?;
+    let source = Origin::open(source, "toolchain.offline", deadline, airgapped)?;
     let bytes = source.head()?;
     let head = verify_head(&bytes, &trusted_key()?)?;
     if head.target != TARGET {
@@ -197,21 +232,23 @@ pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) -> 
             format!("use an origin for {TARGET}"),
         ));
     }
-    let lock = File::open(app).map_err(io)?;
+    let lock = crate::trust_bridge::open_app_dir(app)?;
+    // The head read can take long; the workspace opened now must be the one checked.
+    places.holds(cache_index + 1, &lock)?;
     if cfg!(debug_assertions) && std::env::var_os("EXACT_TOOLCHAIN_WORK_COUNTS").is_some() {
         eprintln!("toolchain-app-lock");
     }
     lock.lock().map_err(io)?;
+    app_exchange::reconcile(&lock)?;
     let now = unix_time()?;
-    let path = app.join("app.json");
-    let (original, _) = read_app(&path)?;
+    let (original, metadata) = read_app_at(&lock, Path::new(APP_NAME))?;
+    let confirm_app = || app_exchange::confirm_unchanged(&lock, &original, &metadata);
     let mut config: Value = serde_json::from_slice(&original)
         .map_err(|_| refuse("toolchain.app-invalid", "repair app.json: it is not JSON"))?;
     let previous = pin_from(&config)?;
     let saved: SavedRelease = serde_json::from_slice(&original).map_err(|_| invalid_receipt())?;
     let prepared_trust = crate::trust_bridge::verify_origin_prepare(
         &lock,
-        app,
         &source,
         &head,
         now,
@@ -246,7 +283,7 @@ pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) -> 
     let stamp_migrated = prepared_trust.is_some() && !saved.trust_migrated;
     if check {
         if let Some(prepared) = &prepared_trust {
-            crate::trust_bridge::save_state(app, &prepared.outcome.next_state)?;
+            crate::trust_bridge::save_state(&lock, &prepared.outcome.next_state)?;
         }
         if (!current && !verified) || stamp_migrated {
             if !current && !verified {
@@ -255,32 +292,32 @@ pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) -> 
             if prepared_trust.is_some() {
                 config["toolchainTrustMigrated"] = Value::Bool(true);
             }
-            let metadata = confirm_app(&path, &original)?;
-            let stage = stage_app(app, &config, metadata)?;
-            confirm_app(&path, &original)?;
+            let stage = stage_app(&lock, &config, &metadata)?;
             confirm_places()?;
-            stage.persist(&path).map_err(io)?;
-            sync_after_replace(&lock, "app.json")?;
+            app_exchange::replace(stage, &original, &metadata, None, || {})?;
         }
         return Ok(result);
     }
-    if current {
+    let warm = if current && usage.is_some() {
+        CacheUpdate::current_core(cache.as_path(), &head.core_sha256)?
+    } else {
+        None
+    };
+    if current && (usage.is_none() || warm.is_some()) {
+        confirm_app()?;
+        confirm_places()?;
         if let Some(prepared) = &prepared_trust {
-            crate::trust_bridge::save_state(app, &prepared.outcome.next_state)?;
+            crate::trust_bridge::save_state(&lock, &prepared.outcome.next_state)?;
             if stamp_migrated {
                 config["toolchainTrustMigrated"] = Value::Bool(true);
-                let metadata = confirm_app(&path, &original)?;
-                let stage = stage_app(app, &config, metadata)?;
-                confirm_app(&path, &original)?;
-                confirm_places()?;
-                stage.persist(&path).map_err(io)?;
-                sync_after_replace(&lock, "app.json")?;
+                let stage = stage_app(&lock, &config, &metadata)?;
+                app_exchange::replace(stage, &original, &metadata, None, || {})?;
             }
         }
         keep();
         return Ok(result);
     }
-    drop(lock);
+    lock.unlock().map_err(io)?;
     let record = source.record(&commit_path(&result.commit)?)?;
     if digest(&record) != head.record_sha256 {
         return Err(refuse(
@@ -296,15 +333,17 @@ pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) -> 
         ));
     }
     let mut cache = CacheUpdate::new(cache)?;
-    record.verify_archives(
+    record.verify_selected_archives(
+        usage,
         |hash, size| source.archive(hash, Some(size)),
         |archive| cache.stage(archive),
     )?;
-    let lock = File::open(app).map_err(io)?;
     lock.lock().map_err(io)?;
-    let metadata = confirm_app(&path, &original)?;
+    app_exchange::reconcile(&lock)?;
+    confirm_app()?;
+    confirm_places()?;
     if let Some(prepared) = &prepared_trust {
-        crate::trust_bridge::confirm_and_persist_activation(&lock, app, prepared, unix_time()?)?;
+        crate::trust_bridge::confirm_and_persist_activation(&lock, prepared, unix_time()?)?;
         config["toolchainTrustMigrated"] = Value::Bool(true);
     } else if crate::trust_bridge::load_state(&lock)?.is_some() {
         return Err(refuse(
@@ -312,40 +351,34 @@ pub fn update_in_cache(app: &Path, origin: &Path, cache: &Path, check: bool) -> 
             "trust state was installed while this legacy update ran; retry under trust verification",
         ));
     }
-    config["toolchain"] = Value::from(result.toolchain.clone());
-    config["toolchainRelease"] = serde_json::to_value(receipt).map_err(io)?;
-    config
-        .as_object_mut()
-        .expect("a pin is an object")
-        .remove("toolchainVerifiedRelease");
-    let stage = stage_app(app, &config, metadata)?;
+    if !current {
+        config["toolchain"] = Value::from(result.toolchain.clone());
+        config["toolchainRelease"] = serde_json::to_value(receipt).map_err(io)?;
+        config
+            .as_object_mut()
+            .expect("a pin is an object")
+            .remove("toolchainVerifiedRelease");
+        result.status = Status::Updated;
+    }
+    let stage = (!current || stamp_migrated)
+        .then(|| stage_app(&lock, &config, &metadata))
+        .transpose()?;
     cache.publish()?;
     hold("pin");
-    confirm_app(&path, &original)?;
+    confirm_app()?;
     confirm_places()?;
     cache.confirm()?;
-    stage.persist(&path).map_err(io)?;
-    cache.commit();
+    if let Some(stage) = stage {
+        app_exchange::replace(stage, &original, &metadata, None, || cache.commit())?;
+    } else {
+        cache.commit();
+    }
     keep();
-    sync_after_replace(&lock, "app.json")?;
-    result.status = Status::Updated;
     Ok(result)
 }
 
-fn stage_app(app: &Path, config: &Value, metadata: Metadata) -> Result<tempfile::NamedTempFile> {
+fn stage_app<'a>(app: &'a File, config: &Value, metadata: &Metadata) -> Result<Stage<'a>> {
     let mut next = serde_json::to_vec_pretty(config).map_err(io)?;
     next.push(b'\n');
-    staged_file(app, &next, metadata.permissions())
-}
-
-fn confirm_app(path: &Path, original: &[u8]) -> Result<Metadata> {
-    let (current, metadata) =
-        read_app(path).map_err(|e| refuse("toolchain.app-changed", e.reason))?;
-    if current != original {
-        return Err(refuse(
-            "toolchain.app-changed",
-            "retry from an unchanged regular app.json",
-        ));
-    }
-    Ok(metadata)
+    Stage::new(app, &next, metadata.permissions())
 }

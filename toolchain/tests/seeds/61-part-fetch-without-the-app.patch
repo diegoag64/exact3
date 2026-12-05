@@ -3,12 +3,10 @@
 # expect: were fetched from an origin inside the app
 --- a/toolchain/src/parts.rs
 +++ b/toolchain/src/parts.rs
-@@ -41,7 +41,7 @@
-     // bootstrap named none, so a fetch here keeps the origin, the cache and that app apart
+@@ -46,5 +46,5 @@
      // as a fetching launch does, and a complete part is taken on that app's record.
      let named = std::env::var_os("EXACT_TOOLCHAIN_APP").map(PathBuf::from);
 -    let app = named.as_deref().unwrap_or(app);
 +    let app = named.as_deref().map_or(app, |_| Path::new("/usr/absent"));
-     let mut installed = BTreeMap::new();
-     for name in requested {
-         let part = &core.parts[*name];
+     let airgapped =
+         std::env::var_os(AIRGAPPED_ORIGIN).is_some_and(|origin| origin == f.origin.as_str());

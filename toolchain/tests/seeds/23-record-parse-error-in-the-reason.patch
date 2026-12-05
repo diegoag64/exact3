@@ -3,7 +3,7 @@
 # expect: unsigned bytes reached the terminal
 --- a/toolchain/src/release.rs
 +++ b/toolchain/src/release.rs
-@@ -237,7 +237,8 @@
+@@ -259,7 +259,8 @@
                  "repair the pack's commit, target or archive pins",
              )
          };
@@ -12,4 +12,4 @@
 +            .map_err(|error| refuse("toolchain.record-invalid", error))?;
          if row.commit != commit
              || Target::parse(&row.target).is_err()
-             || row
+             || target.is_some_and(|target| row.target != target)

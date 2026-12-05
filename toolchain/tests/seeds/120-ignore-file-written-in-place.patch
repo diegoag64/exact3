@@ -3,7 +3,7 @@
 # expect: a killed launch left an ignore file of b''
 --- a/toolchain/src/local.rs
 +++ b/toolchain/src/local.rs
-@@ -210,7 +210,7 @@
+@@ -467,7 +467,7 @@
          let own = fs::symlink_metadata(app.join(".exact")).is_ok_and(|m| m.is_dir());
          // Whole or not at all: written beside its name and linked there only if no name is.
          let (ignore, id) = (app.join(".exact/.gitignore"), std::process::id());
@@ -12,7 +12,7 @@
          let found = fs::symlink_metadata(&ignore);
          let absent = own && found.is_err();
          let links = !cfg!(debug_assertions) || std::env::var_os(NO_LINKS).is_none();
-@@ -218,7 +218,6 @@
+@@ -475,7 +475,6 @@
          if let Some(mut file) = absent.then(|| File::create_new(&rule).ok()).flatten() {
              let whole = file.write_all(b"*\n");
              let linked = links.then(|| whole.and_then(|()| fs::hard_link(&rule, &ignore)));

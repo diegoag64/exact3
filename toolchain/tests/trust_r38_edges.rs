@@ -654,12 +654,12 @@ fn prepare_writes_zero_origin_files_and_compromised_timestamp_key_cannot_poison_
     // Pre-patch state with non-zero floor fails closed to `None` (cannot prove pre-upgrade epoch).
     assert_eq!(loaded.timestamp_floor_keys, None);
     // Saving while `timestamp_sha256` is `None` must NOT write a zeroed hex digest.
-    exact_toolchain::trust_bridge::save_state(&app, &loaded).unwrap();
+    exact_toolchain::trust_bridge::save_state(&app_fd, &loaded).unwrap();
     let resaved_text = fs::read_to_string(app.join(".exact/trust-state.json")).unwrap();
     assert!(!resaved_text.contains("timestamp_sha256"));
     // Steady-state re-verification adopts and persists the digest while keeping epoch fail-closed.
     let outcome = exact_toolchain::trust_bridge::verify_and_persist_update(
-        &app,
+        &app_fd,
         &loaded,
         Some(t0 + 20),
         &[],
@@ -692,7 +692,7 @@ fn prepare_writes_zero_origin_files_and_compromised_timestamp_key_cannot_poison_
     .unwrap();
     assert_eq!(
         exact_toolchain::trust_bridge::verify_and_persist_update(
-            &app,
+            &app_fd,
             &reloaded,
             Some(t0 + 20),
             &[],
@@ -1049,7 +1049,7 @@ fn prepare_writes_zero_origin_files_and_compromised_timestamp_key_cannot_poison_
         targets_sha256: [0x22; 32],
         time_floor: t0 + 20,
     };
-    exact_toolchain::trust_bridge::save_state(&app_dir, &overflow_state).unwrap();
+    exact_toolchain::trust_bridge::save_state(&app_dir_fd, &overflow_state).unwrap();
     let reloaded = exact_toolchain::trust_bridge::load_state(&app_dir_fd)
         .unwrap()
         .expect("saved state must reload");

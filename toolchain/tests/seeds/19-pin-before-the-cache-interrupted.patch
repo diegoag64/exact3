@@ -4,16 +4,24 @@
 # platform: linux
 --- a/toolchain/src/update.rs
 +++ b/toolchain/src/update.rs
-@@ -274,10 +274,10 @@
-         .remove("toolchainVerifiedRelease");
-     let stage = stage_app(app, &config, metadata)?;
+@@ -363,16 +363,15 @@
+     let stage = (!current || stamp_migrated)
+         .then(|| stage_app(&lock, &config, &metadata))
+         .transpose()?;
 -    cache.publish()?;
      hold("pin");
-     confirm_app(&path, &original)?;
+     confirm_app()?;
      confirm_places()?;
-+    stage.persist(&path).map_err(io)?;
+-    cache.confirm()?;
+     if let Some(stage) = stage {
+-        app_exchange::replace(stage, &original, &metadata, None, || cache.commit())?;
+-    } else {
+-        cache.commit();
++        app_exchange::replace(stage, &original, &metadata, None, || {})?;
+     }
 +    cache.publish()?;
-     cache.confirm()?;
--    stage.persist(&path).map_err(io)?;
-     cache.commit();
++    cache.confirm()?;
++    cache.commit();
      keep();
+     Ok(result)
+ }

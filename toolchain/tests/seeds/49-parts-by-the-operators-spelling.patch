@@ -3,7 +3,7 @@
 # expect: the core was installed under
 --- a/toolchain/src/main.rs
 +++ b/toolchain/src/main.rs
-@@ -101,7 +101,7 @@
+@@ -133,7 +133,7 @@
      // here on by the resolved path the entry was found or installed under.
      let directory = installed.directory;
      let f = Fetch {
@@ -11,4 +11,4 @@
 +        cache: f.cache.clone(),
          ..f
      };
-     if verify_requested {
+     eprintln!("toolchain: fetched_bytes={}", installed.fetched_bytes);

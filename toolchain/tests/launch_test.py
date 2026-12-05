@@ -43,6 +43,8 @@ def hashed(result):
 def read_as_earlier(entry):
     """The marker as the reader before this one takes it: these fields of every file, each compared in full."""
     complete = json.loads((entry / ".complete.json").read_bytes())
+    if "manifest_sha256" in complete:
+        assert complete.pop("manifest_sha256") == sha((entry / "manifest.json").read_bytes())
     assert set(complete) == {"hash", "archive_bytes", "files"} and complete["files"], complete
     for name, stamp in complete["files"].items():
         at = (entry / name).lstat()
@@ -79,6 +81,18 @@ class Launch(unittest.TestCase):
         assert kept.is_file(), "the app kept no record of the cache it had checked"
         assert json.loads(kept.read_bytes()) == [str(origin), str(Path(cache).resolve())], kept.read_bytes()
         return first
+
+    def test_large_pinned_manifest_launches_and_updates(self):
+        with tempfile.TemporaryDirectory() as folder:
+            s, _ = self.warm(folder)
+            settings = dict(json.loads(s.app_file.read_bytes()), padding="x" * (1024 * 1024))
+            write(s.app_file, settings)
+            warm_launch(s, s.app, s.origin, s.cache)
+            passed(s.publish(SECOND, sha(s.head.read_bytes())))
+            assert "Updated toolchain" in passed(s.bootstrap("update"))
+            updated = json.loads(s.app_file.read_bytes())
+            assert updated["padding"] == settings["padding"]
+            assert updated["toolchainRelease"]["sequence"] == 2
 
     def test_warm_launch_with_a_record_needs_no_origin(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -235,7 +249,11 @@ class Launch(unittest.TestCase):
             (s.app / RECORD).unlink()
             relative = os.path.relpath(s.origin, s.app)
             env = dict(s.env, EXACT_TOOLCHAIN_ORIGIN=relative, EXACT_TOOLCHAIN_CACHE=str(s.cache))
-            passed(command(BINS / "exact", "update", cwd=s.app, env=env))
+            # The CLI hands the updater the spelling as given; a release CLI reads no directory
+            # origin, and there the bootstrap, which absolutizes it, is the updater.
+            passed(command(BINS / "exact", "update", cwd=s.app, env=env) if COUNTS else
+                   command(BINS / "exact-bootstrap", ".", relative, s.cache, "--airgapped-origin",
+                           "--", "update", cwd=s.app, env=env))
             spelt = json.loads((s.app / RECORD).read_bytes())[0]
             assert spelt == f"{s.app}/{relative}", f"an update recorded its origin as {spelt}"
 
@@ -361,7 +379,7 @@ class Launch(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             s, root = self.warm(folder)
             (s.app / RECORD).unlink()
-            argv = [str(arg) for arg in (BINS / "exact-bootstrap", s.app, s.origin, s.cache, "--", "version")]
+            argv = [str(arg) for arg in (BINS / "exact-bootstrap", s.app, s.origin, s.cache, "--airgapped-origin", "--", "version")]
             temporary = lambda: list((s.app / ".exact").glob(f"{RECORD.name}.*"))
             # A file a killed launch left, at the id this launch runs under: the record is kept all
             # the same, and the file is left as it was.
@@ -407,23 +425,30 @@ class Launch(unittest.TestCase):
             again()
             exact, marker = restored / pin / "bin" / "exact", restored / pin / ".complete.json"
             was, text = exact.stat(), exact.read_bytes()
+            settled = marker.read_bytes()
+            stale = json.loads(settled)
+            stale["files"]["bin/exact"]["inode"] += 1
+            write(marker, stale)
+            passed(launch(s, s.app, s.origin, restored))
+            assert marker.read_bytes() == settled, "cache entry kept a marker for another inode"
 
             def put(data=text, mode=was.st_mode & 0o7777, modified=was.st_mtime_ns):
                 exact.write_bytes(data)
                 exact.chmod(mode)
                 os.utime(exact, ns=(was.st_atime_ns, modified))
 
-            # A restore that keeps whole seconds only, and a marker written with the fields an
-            # earlier toolchain compared (here of other files), are both the entry as installed.
+            # A restore that keeps whole seconds and a marker of other files both settle once.
             put(modified=was.st_mtime_ns // 10**9 * 10**9)
+            passed(launch(s, s.app, s.origin, restored))
             again()
             complete = json.loads(marker.read_bytes())
             for stamp in complete["files"].values():
                 stamp.update(changed=[1, 1], device=1, inode=1, modified=[stamp["modified"][0], 7])
             marker.write_text(json.dumps(complete))
+            passed(launch(s, s.app, s.origin, restored))
             again()
-            # Mode bits a restore's umask takes away are not compared; the executable bit is.
             put(mode=0o700)
+            passed(launch(s, s.app, s.origin, restored))
             again()
             changes = (("its size", dict(data=text + b"\n")), ("its mode", dict(mode=0o644)),
                        ("its bytes a second later", dict(data=text.replace(b"ran", b"RAN"), modified=was.st_mtime_ns + 10**9)))
@@ -433,7 +458,24 @@ class Launch(unittest.TestCase):
                 assert result.returncode != 0, f"a cache entry launched with {name} changed"
                 refused(result, "toolchain.manifest-mismatch")
                 put()
+                passed(launch(s, s.app, s.origin, restored))
                 again()
+
+    def test_same_second_cache_mutation_is_refused(self):
+        with tempfile.TemporaryDirectory() as folder:
+            s, _ = self.warm(folder)
+            entry = s.cache / pin_of(s)
+            exact = entry / "bin/exact"
+            old = exact.stat()
+            bytes_ = exact.read_bytes()
+            assert bytes_.count(b"ran") == 1
+            exact.write_bytes(bytes_.replace(b"ran", b"Ran"))
+            second, nanos = divmod(old.st_mtime_ns, 10**9)
+            changed = second * 10**9 + (nanos + 500_000_000) % 10**9
+            os.utime(exact, ns=(old.st_atime_ns, changed))
+            assert exact.stat().st_mtime_ns == changed and exact.stat().st_size == old.st_size
+            self.refused_in(launch(s, s.app, s.origin, s.cache), entry,
+                            "toolchain.manifest-mismatch", "bin/exact differs in bytes")
 
     def test_marker_is_the_one_an_earlier_toolchain_reads(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -451,7 +493,7 @@ class Launch(unittest.TestCase):
             root = s.app.parent
             passed(s.publish(FIRST))
             under = lambda mask, *argv: command("sh", "-c", f'umask {mask}; exec "$@"', "sh", *argv, env=s.env)
-            passed(under("002", BINS / "exact-bootstrap", s.app, s.origin, s.cache, "--", "version"))
+            passed(under("002", *s.bootstrap_args("version")))
             listed = (s.cache / pin_of(s) / "manifest.json").stat().st_mode & 0o7777
             assert listed == 0o644, f"the installed manifest's mode came from the umask: {listed:o}"
             for mask in ("022", "077"):
@@ -459,12 +501,40 @@ class Launch(unittest.TestCase):
                 restored.mkdir()
                 pipe = 'tar -cf - -C "$1" . | tar -xf - --no-same-permissions -C "$2"'
                 passed(under(mask, "sh", "-c", pipe, "sh", s.cache, restored))
-                # Without its archive an entry launches by the marker or not at all.
-                (restored / f"{pin_of(s)}.tar.gz").unlink()
+                pin = pin_of(s)
+                (restored / f"{pin}.tar.gz").unlink()
                 first = launch(s, s.app, s.origin, restored)
                 assert first.returncode == 0, f"a cache restored under umask {mask} did not launch: {first.stderr.strip()}"
-                assert first.stdout == "pinned fixture ran\n" and hashed(first) == 0, first
+                assert first.stdout == "pinned fixture ran\n", first
+                marker = restored / pin / ".complete.json"
+                mode = json.loads(marker.read_bytes())
+                mode["files"]["bin/exact"]["mode"] ^= 0o040
+                write(marker, mode)
                 warm_launch(s, s.app, s.origin, restored)
+
+    def test_restored_tree_without_archive_refuses_changed_bytes(self):
+        for name, old, new in (("bin/exact", b"ran", b"RAN"),
+                               ("manifest.json", b'"version":2', b'"version":3')):
+            with self.subTest(file=name), tempfile.TemporaryDirectory() as folder:
+                s, _ = self.warm(folder)
+                copy, entry, _ = self.copy_with_times_reset(s, "copy")
+                (copy / f"{pin_of(s)}.tar.gz").unlink()
+                payload = entry / name
+                before = payload.stat()
+                text = payload.read_bytes()
+                assert text.count(old) == 1
+                payload.write_bytes(text.replace(old, new))
+                os.utime(payload, ns=(before.st_atime_ns, before.st_mtime_ns))
+                marker = entry / ".complete.json"
+                recorded = marker.read_bytes()
+                self.refused_in(launch(s, s.app, s.origin, copy), entry,
+                                "toolchain.manifest-mismatch", f"{name} differs in bytes")
+                assert recorded == marker.read_bytes()
+                payload.write_bytes(text)
+                assert passed(launch(s, s.app, s.origin, copy)) == "pinned fixture ran\n"
+                warm_launch(s, s.app, s.origin, copy)
+                missing = launch(s, s.app, s.origin, copy, "--verify")
+                self.refused_in(missing, entry, "toolchain.manifest-mismatch", ".tar.gz cannot be read")
 
     def copy_with_times_reset(self, s, name):
         """`cp -r` gives every file the time of the copy; here one instant, as a store that clamps times."""
@@ -498,7 +568,15 @@ class Launch(unittest.TestCase):
 
             # Times reset and the archive dropped: the two a restore does together.
             archive.unlink()
+            # A marker of the earlier format has no content digest for a detached tree.
+            old_marker = marker
+            legacy = json.loads(marker)
+            del legacy["manifest_sha256"]
+            write(entry / ".complete.json", legacy)
+            marker = (entry / ".complete.json").read_bytes()
             refusal("toolchain.manifest-mismatch", f"{archive} cannot be read (")
+            marker = old_marker
+            (entry / ".complete.json").write_bytes(marker)
             archive.write_bytes(kept[:-1] + bytes([kept[-1] ^ 1]))
             refusal("toolchain.hash-mismatch", f"{archive} is not the pinned archive (")
             archive.write_bytes(kept)
@@ -590,7 +668,8 @@ class Launch(unittest.TestCase):
             exact, first = copy / second / "bin" / "exact", pin_of(s)
             exact.write_bytes(exact.read_bytes().replace(b"ran", b"RAN"))
             os.utime(exact, (10**9, 10**9))
-            update = lambda: command(BINS / "exact", "update", "--json", cwd=s.app, env=dict(s.env, EXACT_TOOLCHAIN_CACHE=str(copy)))
+            update = lambda: command(BINS / "exact-bootstrap", s.app, s.origin, copy,
+                                     "--airgapped-origin", "--", "update", env=s.env)
             refusal = update()
             told = refusal.stdout + refusal.stderr
             assert refusal.returncode != 0 and pin_of(s) == first, f"an update reused a changed entry: {told}"
@@ -630,7 +709,7 @@ class Launch(unittest.TestCase):
             s, root = self.warm(folder)
             shutil.rmtree(s.app / ".exact")
             # A development build refuses the link when told to, as a volume without hard links does.
-            result = command(BINS / "exact-bootstrap", s.app, s.origin, s.cache, "--", "version", env=dict(s.env, EXACT_TOOLCHAIN_NO_LINKS="1"))
+            result = command(BINS / "exact-bootstrap", s.app, s.origin, s.cache, "--airgapped-origin", "--", "version", env=dict(s.env, EXACT_TOOLCHAIN_NO_LINKS="1"))
             assert passed(result) == "pinned fixture ran\n"
             left = {path.name: path.read_bytes() for path in (s.app / ".exact").iterdir()}
             assert left.get(".gitignore") == b"*\n" and sorted(left) == [".gitignore", RECORD.name], (
@@ -648,7 +727,7 @@ class Launch(unittest.TestCase):
                 else:
                     (s.app / ".exact" / ".gitignore").symlink_to(root / "elsewhere")
                 # A file size limit of zero ends the process at its first write: the record's, if no temporary is made.
-                argv = ("sh", "-c", 'ulimit -f 0; exec "$@"', "sh", BINS / "exact-bootstrap", s.app, s.origin, s.cache, "--", "version")
+                argv = ("sh", "-c", 'ulimit -f 0; exec "$@"', "sh", BINS / "exact-bootstrap", s.app, s.origin, s.cache, "--airgapped-origin", "--", "version")
                 killed = command(*argv, env=s.env)
                 left = sorted(path.name for path in (s.app / ".exact").iterdir())
                 assert killed.returncode != 0 and len(left) == 2, f"the launch was not ended at its first write: {killed}, {left}"
@@ -661,7 +740,7 @@ class Launch(unittest.TestCase):
             shutil.rmtree(s.app / ".exact")
             # A file size limit of zero, its signal ignored, fails every write to a file: here the
             # platform's own refusal of the write to the ignore file made in place.
-            argv = ("sh", "-c", 'trap "" XFSZ; ulimit -f 0; exec "$@"', "sh", BINS / "exact-bootstrap", s.app, s.origin, s.cache, "--", "version")
+            argv = ("sh", "-c", 'trap "" XFSZ; ulimit -f 0; exec "$@"', "sh", BINS / "exact-bootstrap", s.app, s.origin, s.cache, "--airgapped-origin", "--", "version")
             result = command(*argv, env=dict(s.env, EXACT_TOOLCHAIN_NO_LINKS="1"))
             left = sorted(path.name for path in (s.app / ".exact").iterdir())
             assert passed(result) == "pinned fixture ran\n" and left == [], f"an ignore file whose write failed was left: {left}"
@@ -728,7 +807,7 @@ class Launch(unittest.TestCase):
             passed(s.publish(FIRST))
             part = s.cache / row["parts"]["javascript"]["hash"]
             env = dict(s.env, EXACT_BUILT=str(BINS / "exact"), CHROME="/bin/sh")
-            opened = lambda: command(BINS / "exact-bootstrap", s.app, s.origin, s.cache, "--", "open", env=env)
+            opened = lambda: command(BINS / "exact-bootstrap", s.app, s.origin, s.cache, "--airgapped-origin", "--", "open", env=env)
             first = opened()
             assert (part / ".complete.json").is_file(), f"the part was not fetched: {first}"
             marker = (part / ".complete.json").read_bytes()
@@ -790,7 +869,8 @@ class Launch(unittest.TestCase):
             before = (copy / second / ".complete.json").read_bytes()
             # The update holds the cache lock while it settles and rewrites the marker: one that
             # took the lock again would wait on itself, and the command's time limit ends it.
-            updated = command(BINS / "exact", "update", "--json", cwd=s.app, env=dict(s.env, EXACT_TOOLCHAIN_CACHE=str(copy)))
+            updated = command(BINS / "exact-bootstrap", s.app, s.origin, copy,
+                              "--airgapped-origin", "--", "update", env=s.env)
             assert updated.returncode == 0, f"an update that reuses a copied entry was refused: {updated.stdout.strip()} {updated.stderr.strip()}"
             assert pin_of(s) == second and (copy / second / ".complete.json").read_bytes() != before
             self.launches_by_its_marker(s, copy, second, "the entry an update reused was not given its own marker")
@@ -808,7 +888,7 @@ class Launch(unittest.TestCase):
                 for path in entry.rglob("*"):
                     os.utime(path, (10**9, 10**9))
 
-            argv = [BINS / "exact-bootstrap", s.app, s.origin, s.cache, "--", "version"]
+            argv = [BINS / "exact-bootstrap", s.app, s.origin, s.cache, "--airgapped-origin", "--", "version"]
             loser = held_at("cache", argv, s.env, winner_then_restore)
             assert loser.returncode == 0, f"the loser of an install race refused a published entry: {loser.stderr.strip()}"
             assert loser.stdout == "pinned fixture ran\n" and "fetched_bytes=0" not in loser.stderr, loser
@@ -821,12 +901,10 @@ class Launch(unittest.TestCase):
             copy = root / "copy"
             passed(command("cp", "-a", s.cache, copy))
             entry = copy / pin_of(s)
-            assert hashed(launch(s, s.app, s.origin, copy)) == 0
-            # The fast path admits the copy and leaves the marker of the files it was copied from,
-            # which a toolchain that compares the inode refuses; `--verify` rewrites it.
             self.assertRaises(AssertionError, read_as_earlier, entry)
-            warm_launch(s, s.app, s.origin, copy, "--verify")
+            assert passed(launch(s, s.app, s.origin, copy, "--verify")) == "pinned fixture ran\n"
             read_as_earlier(entry)
+            warm_launch(s, s.app, s.origin, copy)
 
     @unittest.skipUnless(os.geteuid(), "a superuser writes whatever its file size limit")
     def test_launch_killed_writing_the_ignore_file_leaves_none(self):
@@ -835,7 +913,7 @@ class Launch(unittest.TestCase):
             shutil.rmtree(s.app / ".exact")
             rule = s.app / ".exact" / ".gitignore"
             # A file size limit of zero ends the process at its first write: after the name is made.
-            argv = ("sh", "-c", 'ulimit -f 0; exec "$@"', "sh", BINS / "exact-bootstrap", s.app, s.origin, s.cache, "--", "version")
+            argv = ("sh", "-c", 'ulimit -f 0; exec "$@"', "sh", BINS / "exact-bootstrap", s.app, s.origin, s.cache, "--airgapped-origin", "--", "version")
             killed = command(*argv, env=s.env)
             assert killed.returncode != 0 and (s.app / ".exact").is_dir(), f"the launch was not ended at its write: {killed}"
             assert not rule.exists(), f"a killed launch left an ignore file of {rule.read_bytes()!r}"
@@ -866,7 +944,8 @@ class Launch(unittest.TestCase):
             for _ in range(2):
                 again = launch(s, s.app, s.origin, copy)
                 assert again.returncode == 0, f"a settled copy was hashed again: {again.stderr.strip()}"
-                assert again.stdout == "pinned fixture ran\n" and hashed(again) == 0, again
+                assert again.stdout == "pinned fixture ran\n" and hashed(again) == 0, (
+                    f"a settled copy was hashed again: {again.stderr}")
             warm_launch(s, s.app, s.origin, copy)
             # The rewritten marker is the one an installation of these files would have written.
             read_as_earlier(entry)
@@ -992,7 +1071,7 @@ class Launch(unittest.TestCase):
             absent_origin(s, root)
             # The first way out: an update that separated in full keeps the record, applied or current.
             fresh_app = root / "fresh-app"
-            update = lambda: command(BINS / "exact-bootstrap", fresh_app, s.origin, s.cache, "--", "update", env=s.env)
+            update = lambda: command(BINS / "exact-bootstrap", fresh_app, s.origin, s.cache, "--airgapped-origin", "--", "update", env=s.env)
             for status in ("Updated toolchain", "is current"):
                 (fresh_app / RECORD).unlink(missing_ok=True)
                 assert status in passed(update())
@@ -1007,7 +1086,7 @@ class Launch(unittest.TestCase):
             (root / "mirror:" / "current").symlink_to(s.origin, target_is_directory=True)
             spelt = f"{root}/mirror://current"
             publisher = lambda origin: command(BINS / "exact-toolchain-publish", "--repair-head", origin, s.key, env=s.env)
-            updater = lambda origin: command(BINS / "exact-bootstrap", s.app, origin, s.cache, "--", "update", "--check", env=s.env)
+            updater = lambda origin: command(BINS / "exact-bootstrap", s.app, origin, s.cache, "--airgapped-origin", "--", "update", "--check", env=s.env)
             passed(publisher(spelt))
             assert passed(updater(spelt)).startswith("Toolchain sha256:")
             first = launch(s, s.app, spelt, s.cache)
@@ -1041,7 +1120,8 @@ class Launch(unittest.TestCase):
                 self.recorded(s, s.app, origin, s.cache)
                 gone.rmdir()
                 trace = root / "calls"
-                argv = [BINS / "exact-bootstrap", s.app, origin, s.cache, *flags, "--", "version"]
+                argv = [BINS / "exact-bootstrap", s.app, origin, s.cache, *(("--airgapped-origin",) if isinstance(origin, Path) else ()),
+                        *flags, "--", "version"]
                 assert passed(command("strace", "-f", "-qq", "-o", trace, *argv, env=s.env)) == "pinned fixture ran\n"
                 calls = [line for line in trace.read_text().splitlines() if "execve(" not in line]
                 # The record's own bytes hold the spelling: reading them from the app names no origin.
@@ -1068,7 +1148,7 @@ class Launch(unittest.TestCase):
                 link.unlink()
                 link.symlink_to(root / "other", target_is_directory=True)
 
-            argv = [BINS / "exact-bootstrap", s.app, s.origin, link, "--", "version"]
+            argv = [BINS / "exact-bootstrap", s.app, s.origin, link, "--airgapped-origin", "--", "version"]
             result = held_at("cache", argv, s.env, retarget)
             installed = [place for place in ("probed", "other") if (root / place / packs[FIRST]["hash"]).exists()]
             assert installed == ["probed"], (
@@ -1088,10 +1168,10 @@ class Launch(unittest.TestCase):
             passed(s.publish(FIRST))
             env = dict(s.env, EXACT_BUILT=str(BINS / "exact"), CHROME="/bin/sh")
             opened = lambda origin: command(BINS / "exact-bootstrap", s.app, origin, s.cache,
-                                            "--", "open", "web", "/", "--json", env=env)
+                                            "--airgapped-origin", "--", "open", "web", "/", "--json", env=env)
             fetched = lambda: sorted(name for name, part in row["parts"].items()
                                      if (s.cache / part["hash"] / ".complete.json").is_file())
-            command(BINS / "exact-bootstrap", s.app, s.origin, s.cache, "--", "ops", "--json", env=env)
+            command(BINS / "exact-bootstrap", s.app, s.origin, s.cache, "--airgapped-origin", "--", "ops", "--json", env=env)
             assert (s.cache / row["hash"] / ".complete.json").is_file() and not fetched()
             shutil.copytree(s.origin, s.app / "origin")
             result = opened(s.app / "origin")
@@ -1120,6 +1200,10 @@ class Launch(unittest.TestCase):
                 command(BINS / "exact", "open", "web", "/", "--json", cwd=s.app, env=env))
             complete = lambda: sorted(name for name, part in row["parts"].items()
                                       if (s.cache / part["hash"] / ".complete.json").is_file())
+            if not COUNTS:
+                cold = said()
+                assert "toolchain.origin-invalid" in cold and not complete(), cold
+            env["EXACT_TOOLCHAIN_AIRGAPPED_ORIGIN"] = str(s.origin)
             cold = said()
             assert complete() == ["browser", "javascript"], cold
             assert (s.app / RECORD).is_file(), f"a part fetch kept no record in the command's own app: {cold.strip()[:300]}"
@@ -1132,7 +1216,7 @@ class Launch(unittest.TestCase):
             assert "toolchain.origin-unchecked" in said(), (
                 "a CLI given no app took parts for an app with no record while its origin does not resolve")
             (root / "origin-away").rename(s.origin)
-            passed(command(BINS / "exact", "update", cwd=s.app, env=env))
+            passed(s.bootstrap("update"))
             s.origin.rename(root / "origin-away")
             assert "toolchain.origin-unchecked" not in said(), "the record an update kept did not admit the parts"
 
@@ -1150,13 +1234,13 @@ class Launch(unittest.TestCase):
             passed(s.publish(FIRST))
             link = root / "link"
             # The checked cache holds the part complete and no core; the other holds a bare file.
-            passed(command(BINS / "exact-bootstrap", s.app, s.origin, root / "checked", "--", "update", env=s.env))
+            passed(command(BINS / "exact-bootstrap", s.app, s.origin, root / "checked", "--airgapped-origin", "--", "update", env=s.env))
             shutil.rmtree(root / "checked" / row["hash"])
             bare = root / "other" / row["parts"]["javascript"]["hash"] / "bin" / "bun"
             bare.parent.mkdir(parents=True)
             shutil.copy(s.pack / (FIRST + "javascript") / "bin" / "bun", bare)
             link.symlink_to(root / "checked", target_is_directory=True)
-            result = command(BINS / "exact-bootstrap", s.app, s.origin, link, "--", link, root / "other", env=s.env)
+            result = command(BINS / "exact-bootstrap", s.app, s.origin, link, "--airgapped-origin", "--", link, root / "other", env=s.env)
             assert "fetched_bytes=0" not in result.stderr and link.resolve() == root / "other", result
             cache, part = (result.stdout.splitlines() + ["nowhere", "nowhere"])[:2]
             assert (cache, Path(part).parents[2]) == (str(root / "checked"), root / "checked"), (
@@ -1182,7 +1266,7 @@ class Launch(unittest.TestCase):
             (own / "bun").write_text("#!/bin/sh\necho the one found later\n")
             (own / "bun").chmod(0o755)
             env = dict(s.env, PATH=f"{own}{os.pathsep}{s.env['PATH']}", EXACT_BUILT=str(BINS / "exact"), CHROME="/bin/sh")
-            launch = lambda *args: command(BINS / "exact-bootstrap", s.app, s.origin, s.cache, "--", *args, env=env)
+            launch = lambda *args: command(BINS / "exact-bootstrap", s.app, s.origin, s.cache, "--airgapped-origin", "--", *args, env=env)
             later = passed(launch("fetch")).strip()
             assert (part / ".complete.json").is_file() and later == "the part", (
                 f"a part fetched after the launch was not on PATH: the child ran {later}")

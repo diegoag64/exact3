@@ -4,7 +4,7 @@
 # platform: linux
 --- a/toolchain/src/cache_update.rs
 +++ b/toolchain/src/cache_update.rs
-@@ -39,5 +39,4 @@
+@@ -40,5 +40,4 @@
              .prefix(".update-")
              .suffix(".stage")
 -            .permissions(Permissions::from_mode(0o700))

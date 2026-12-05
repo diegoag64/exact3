@@ -3,22 +3,22 @@
 # expect: before its last row's
 --- a/toolchain/src/publish.rs
 +++ b/toolchain/src/publish.rs
-@@ -376,7 +376,8 @@
-     let objects = prepare(&lock, pack.as_ref(), commit, &record)?;
-     // A clock that once ran ahead does not lock the signer out: time repeats, never goes back.
+@@ -466,7 +466,8 @@
+     // Incorporate any authenticated origin/root trust time floor before signing `head` so
+     // backward-clock recovery after exposing a successor root issues non-expired targets.
      let now = unix_time()?;
--    let signed_at = last.map_or(now, |last| now.max(last.signed_at));
-+    let signed_at = signer.ledger.first().map_or(now, |first| now.max(first.signed_at));
+-    let mut signed_at = last.map_or(now, |last| now.max(last.signed_at));
++    let mut signed_at = signer.ledger.first().map_or(now, |first| now.max(first.signed_at));
 +    let _ = last;
-     if signed_at > now {
-         eprintln!("Warning: the signer's clock reads {now}, earlier than the last signed head's time {signed_at}; signing {signed_at}");
+     if let Some(sf) = signer.trust_ledger.floor() {
+         signed_at = signed_at.max(sf.time_floor);
      }
 --- a/toolchain/src/ledger.rs
 +++ b/toolchain/src/ledger.rs
-@@ -47,6 +47,10 @@
+@@ -59,6 +59,10 @@
          self.heads.last()
      }
- 
+
 +    pub(super) fn first(&self) -> Option<&ReleaseHead> {
 +        self.heads.first()
 +    }

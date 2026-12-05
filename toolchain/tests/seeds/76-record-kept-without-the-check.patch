@@ -3,7 +3,7 @@
 # expect: a refused launch wrote
 --- a/toolchain/src/lib.rs
 +++ b/toolchain/src/lib.rs
-@@ -356,12 +356,10 @@
+@@ -366,12 +366,10 @@
      if directory.try_exists().map_err(io)? {
          let needs_record = !local::checked(&f.origin, &found, app);
          if needs_record {

@@ -3,7 +3,7 @@
 # expect: the size refusal does not name the archive
 --- a/toolchain/src/release.rs
 +++ b/toolchain/src/release.rs
-@@ -274,4 +274,5 @@
+@@ -319,4 +319,5 @@
                  |e: Refusal| refuse(e.code, format!("{}.tar.gz: {}", archive.hash, e.reason));
 -            let bytes = fetch(&archive.hash, archive.archive_bytes).map_err(named)?;
 -            let (manifest, files) = unpack(&bytes, &archive.hash, &self.target).map_err(named)?;

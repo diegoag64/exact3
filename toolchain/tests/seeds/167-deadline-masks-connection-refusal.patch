@@ -1,13 +1,23 @@
 # closes: A completed connection refusal keeps the transport's diagnosis.
 # test: HttpsOrigin.test_transport_refusals_leave_cache_unchanged
 # expect: 'actual': 'toolchain.origin-timeout'
---- a/toolchain/src/fetch.rs
-+++ b/toolchain/src/fetch.rs
-@@ -335,6 +335,6 @@
-             Err(error) => {
-                 // A descheduled caller can miss curl's exit before its own deadline.
--                let error = if error.code == "toolchain.origin-timeout"
-+                let error = if false && error.code == "toolchain.origin-timeout"
-                     && matches!(child.try_wait(), Ok(Some(status)) if connection_failed(status.code()))
-                 {
-                     connection()
+--- a/toolchain/src/http.rs
++++ b/toolchain/src/http.rs
+@@ -257,7 +257,7 @@
+         ureq::Error::HostNotFound
+         | ureq::Error::ConnectionFailed
+         | ureq::Error::ConnectProxyFailed(_) => named(
+-            "toolchain.origin-connection",
++            "toolchain.origin-timeout",
+             "make the configured origin reachable and retry",
+         ),
+         ureq::Error::Io(io_err)
+@@ -283,7 +283,7 @@
+             ) =>
+         {
+             named(
+-                "toolchain.origin-connection",
++                "toolchain.origin-timeout",
+                 "make the configured origin reachable and retry",
+             )
+         }

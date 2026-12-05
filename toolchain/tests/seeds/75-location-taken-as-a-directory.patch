@@ -3,7 +3,7 @@
 # expect: as a path
 --- a/toolchain/src/local.rs
 +++ b/toolchain/src/local.rs
-@@ -201,7 +201,7 @@ pub fn apart(origin: &str, cache: &Path, app: Option<&Path>, warm: bool) -> Resu
+@@ -530,7 +530,7 @@
  pub fn separate(directories: &[&Path], nested: Option<(usize, usize)>) -> Result<Places> {
      let mut places = Vec::new();
      for path in directories {

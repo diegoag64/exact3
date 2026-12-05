@@ -64,7 +64,8 @@ def hosted(s, tls=True):
     if tls:
         cert = configure_tls(server, s.signer.parent)
         server.url = f"https://{address}"
-        s.env["CURL_CA_BUNDLE"] = str(cert)
+        # A development build reads the fixture CA by name; a release build trusts it as the platform's.
+        s.env["CURL_CA_BUNDLE"] = s.env["SSL_CERT_FILE"] = str(cert)
     s.env["EXACT_TOOLCHAIN_ORIGIN"] = server.url
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
     thread.start()
@@ -97,6 +98,12 @@ class HttpsOrigin(unittest.TestCase):
                 s.env["PATH"] = ""
                 passed(s.update("--check"))
                 assert server.requests == ["/stream/head.json", "/stream/head.json"]
+                # A proxy the environment names is never used: this one refuses every connection.
+                for name in ("NO_PROXY", "no_proxy"):
+                    s.env.pop(name, None)
+                s.env["ALL_PROXY"] = "http://127.0.0.1:9"
+                assert s.update("--check").returncode == 0, "the client used a proxy from the environment"
+                assert server.requests[-1] == "/stream/head.json"
 
     def test_silent_and_dripping_tls_leave_the_app_unlocked(self):
         for drip in (False, True):
@@ -131,7 +138,11 @@ class HttpsOrigin(unittest.TestCase):
                                 self.fail("the updater held the app lock during an origin read")
                             finally:
                                 os.close(app)
-                            refused(pending.result(timeout=2.5), "toolchain.origin-timeout")
+                            try:
+                                result = pending.result(timeout=2.5)
+                            except TimeoutError:
+                                self.fail("the updater waited for a stuck downloader")
+                            refused(result, "toolchain.origin-timeout")
                         finally:
                             release.set()
                     assert len(server.requests) == 1 and before == (snapshot(s.app), snapshot(s.cache))
@@ -246,6 +257,7 @@ class HttpsOrigin(unittest.TestCase):
                 server.overrides = {}
                 bad_tls = dict(s.env)
                 bad_tls.pop("CURL_CA_BUNDLE")
+                bad_tls.pop("SSL_CERT_FILE")
                 refused(command(BINS / "exact", "update", "--json", cwd=s.app, env=bad_tls),
                         "toolchain.origin-tls")
                 assert keep() == before

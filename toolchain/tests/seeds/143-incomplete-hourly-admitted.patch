@@ -3,8 +3,11 @@
 # expect: admitted unqualified
 --- a/toolchain/src/qualification.rs
 +++ b/toolchain/src/qualification.rs
-@@ -121,3 +121,3 @@
-     }
--    if !row.complete() {
-+    if !row.complete() && row.commands.is_empty() {
-         return Err(unqualified());
+@@ -164,7 +164,6 @@
+     fn passed_legs(&self) -> Option<BTreeSet<RequiredLeg>> {
+         let mut legs = BTreeSet::new();
+         let ok = self.passed
+-            && self.status == "complete"
+             && self.not_started.is_empty()
+             && [
+                 self.failed_count,

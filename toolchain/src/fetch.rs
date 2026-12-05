@@ -46,10 +46,12 @@ impl<'a> Origin<'a> {
         path: &'a Path,
         directory_code: &'static str,
         deadline: Deadline,
+        airgapped: bool,
     ) -> Result<Self> {
         if let Some(url) = path.to_str().filter(|url| local::located(url)) {
             return Download::new(url, deadline, TransportPolicy::current()).map(Self::Url);
         }
+        local::require_origin(path, airgapped)?;
         let path = path.to_owned();
         let root = deadline.run("origin directory", move || {
             local::directory(CWD, &path).map_err(|error| refuse(directory_code, error.reason))

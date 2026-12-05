@@ -1,7 +1,12 @@
 //! Confined destination and symlink-ancestor refusal tests for origin trust
 //! metadata installation (LLP 1193 S2).
-use exact_toolchain::{local::directory, release::ReleaseHead, trust_publish};
-use exact_trust::FreshnessPolicy;
+use exact_toolchain::{
+    local::directory,
+    release::ReleaseHead,
+    trust_bridge::{load_state, save_state},
+    trust_publish,
+};
+use exact_trust::{FreshnessPolicy, TrustState};
 use ring::{
     rand::SystemRandom,
     signature::{Ed25519KeyPair, KeyPair},
@@ -142,4 +147,37 @@ fn confined_origin_destinations_and_symlink_ancestors_refuse() {
         "toolchain.origin-invalid"
     );
     assert!(!outside.join("nested").exists());
+}
+
+#[test]
+fn trust_state_writes_follow_the_locked_workspace() {
+    let root = tempfile::tempdir().unwrap();
+    let app = root.path().join("app");
+    let moved = root.path().join("moved");
+    fs::create_dir(&app).unwrap();
+    let held = directory(CWD, &app).unwrap();
+    held.lock().unwrap();
+    fs::rename(&app, &moved).unwrap();
+    fs::create_dir_all(app.join(".exact")).unwrap();
+    let replacement = app.join(".exact/trust-state.json");
+    fs::write(&replacement, b"replacement checkpoint").unwrap();
+    let state = TrustState {
+        domain: "exact.toolchain".into(),
+        channel: "stable".into(),
+        root_version: 1,
+        root_bytes: b"root bytes".to_vec(),
+        timestamp_seq_floor: 0,
+        timestamp_sha256: None,
+        timestamp_floor_keys: None,
+        targets_seq_floor: 0,
+        targets_sha256: [0; 32],
+        time_floor: 1,
+    };
+    save_state(&held, &state).unwrap();
+    assert_eq!(fs::read(replacement).unwrap(), b"replacement checkpoint");
+    assert!(moved.join(".exact/trust-state.json").is_file());
+    assert_eq!(
+        load_state(&held).unwrap().unwrap().root_bytes,
+        state.root_bytes
+    );
 }

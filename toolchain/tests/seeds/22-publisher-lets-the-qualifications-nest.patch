@@ -3,12 +3,10 @@
 # expect: layout='qualifications inside the origin'
 --- a/toolchain/src/publish.rs
 +++ b/toolchain/src/publish.rs
-@@ -288,7 +288,7 @@
-         .ok_or_else(|| io("signing key needs a directory"))?;
+@@ -259,5 +259,5 @@
      let mut directories = vec![origin, key_dir];
      directories.extend(others.iter().flatten());
 -    let places = separate(&directories, None)?;
 +    let places = separate(&directories, Some((0, 2)))?;
      Ok((key, places))
  }
- 

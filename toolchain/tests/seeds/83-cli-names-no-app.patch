@@ -3,12 +3,10 @@
 # expect: the command's own app
 --- a/cli/src/main.rs
 +++ b/cli/src/main.rs
-@@ -99,7 +99,7 @@
-         target: TARGET.into(),
+@@ -97,5 +97,5 @@
      };
      let parts = exact_toolchain::parts_for(usage);
 -    exact_toolchain::install_parts(&f, &core, usage, parts, &own.unwrap_or_default())?;
 +    exact_toolchain::install_parts(&f, &core, usage, parts, own.as_deref().map_or("".as_ref(), |_| "/usr/absent".as_ref()))?;
      Ok(())
  }
- 

@@ -3,8 +3,8 @@
 # expect: Permission denied (os error 13); remove this cache entry
 --- a/toolchain/src/cache.rs
 +++ b/toolchain/src/cache.rs
-@@ -51,7 +51,7 @@
-     files: BTreeMap<String, Stamp>,
+@@ -106,7 +106,7 @@
+     }
  }
  fn stamps(root: &Path, dir: &Path, files: &mut BTreeMap<String, Stamp>) -> Result<()> {
 -    for entry in fs::read_dir(dir).map_err(|e| unread(dir, e))? {

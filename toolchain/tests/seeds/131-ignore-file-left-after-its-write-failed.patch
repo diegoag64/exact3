@@ -3,7 +3,7 @@
 # expect: an ignore file whose write failed was left
 --- a/toolchain/src/local.rs
 +++ b/toolchain/src/local.rs
-@@ -221,7 +221,7 @@
+@@ -478,7 +478,7 @@
              let _ = fs::remove_file(rule);
              // No link was made: made in place, and removed if its write fails, being this call's own.
              if !matches!(linked, Some(Ok(())))

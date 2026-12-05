@@ -3,7 +3,7 @@
 # expect: the walk past its lookup bound
 --- a/toolchain/src/local.rs
 +++ b/toolchain/src/local.rs
-@@ -149,7 +149,7 @@
+@@ -397,7 +397,7 @@
      while let Some(part) = rest.pop() {
          seen.extend(identity(&at)?.filter(|_| part != Path::new("..")));
          match fs::read_link(at.join(&part)) {

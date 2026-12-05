@@ -3,7 +3,7 @@
 # expect: ('toolchain.immutable-conflict', 'Replaced commits/
 --- a/toolchain/src/publish.rs
 +++ b/toolchain/src/publish.rs
-@@ -361,7 +361,7 @@
+@@ -427,7 +427,7 @@
          }
      };
      let record_hash = digest(&record);

@@ -3,9 +3,9 @@
 # expect: a stray head got no action
 --- a/toolchain/src/publish.rs
 +++ b/toolchain/src/publish.rs
-@@ -144,7 +144,7 @@
-     let held = |bytes| agrees(bytes, key, last);
+@@ -82,7 +82,7 @@
      let matches = current.as_deref().map_or(Ok(last.is_none()), held)?;
+     backup.confirm(signer)?;
      if !matches {
 -        let fix = if last.is_some() { REPAIR } else { STRAY_HEAD };
 +        let fix = if last.is_none() { REPAIR } else { STRAY_HEAD };

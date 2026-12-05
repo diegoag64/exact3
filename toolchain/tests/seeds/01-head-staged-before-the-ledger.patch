@@ -4,13 +4,17 @@
 # platform: linux
 --- a/toolchain/src/publish.rs
 +++ b/toolchain/src/publish.rs
-@@ -374,2 +374,3 @@
-     }
+@@ -524,4 +524,5 @@
+         })
+         .transpose()?;
 +    let stage = Staged::new(&lock, &bytes)?;
      signer.keep(&head.record_sha256, &record)?;
-@@ -382,3 +383,4 @@
-     backup.run(&signer, &head)?;
+     objects.install()?;
+@@ -546,5 +547,6 @@
+         backup.run(&signer)?;
+     }
 -    expose(&lock, &bytes, durable)?;
 +    let _ = (durable, expose);
 +    stage.replace(Path::new(HEAD_FILE))?;
      Ok(head)
+ }

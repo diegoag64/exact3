@@ -3,7 +3,7 @@
 # expect: a cache spelt with a step out of its origin was refused
 --- a/toolchain/src/local.rs
 +++ b/toolchain/src/local.rs
-@@ -147,7 +147,7 @@
+@@ -395,7 +395,7 @@
      let parts = |path: &Path| path.iter().rev().map(PathBuf::from).collect::<Vec<_>>();
      let (mut at, mut rest, mut seen) = (PathBuf::new(), parts(spelt), Vec::new());
      while let Some(part) = rest.pop() {

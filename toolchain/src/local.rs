@@ -121,7 +121,10 @@ pub(crate) fn open_confined(
                 } else {
                     unavailable
                 },
-                e,
+                format!(
+                    "use a real directory for {}: {e}",
+                    Path::new(dir_name).display()
+                ),
             )
         })?;
         current = Some(opened);
@@ -143,6 +146,16 @@ pub fn read_confined_optional(
     limit: u64,
     invalid: &'static str,
 ) -> Result<Option<Vec<u8>>> {
+    read_confined_held(root, relative, limit, invalid).map(|read| read.map(|(bytes, _)| bytes))
+}
+
+/// `read_confined_optional`, with the metadata of the handle the bytes were read through.
+pub(crate) fn read_confined_held(
+    root: &File,
+    relative: &Path,
+    limit: u64,
+    invalid: &'static str,
+) -> Result<Option<(Vec<u8>, Metadata)>> {
     use std::path::Component;
     let mut parts: Vec<&std::ffi::OsStr> = Vec::new();
     for component in relative.components() {
@@ -228,7 +241,7 @@ pub fn read_confined_optional(
     if bytes.len() as u64 > limit {
         return Err(refuse(invalid, format!("file grew past {limit} byte cap")));
     }
-    Ok(Some(bytes))
+    Ok(Some((bytes, metadata)))
 }
 
 /// Reads a regular file confined beneath `root` by traversing component by component,
@@ -256,11 +269,47 @@ pub fn read_confined(
     Ok(bytes)
 }
 
+pub(crate) const ENROLLMENT_APP_LIMIT: u64 = 1024 * 1024;
+
 pub(crate) fn read_app(path: &Path) -> Result<(Vec<u8>, Metadata)> {
-    let (mut file, metadata) =
-        regular(CWD, path, "toolchain.app-invalid", "toolchain.app-invalid")?;
+    read_app_at(CWD, path)
+}
+
+pub(crate) fn read_app_at(parent: impl AsFd, path: &Path) -> Result<(Vec<u8>, Metadata)> {
+    let (mut file, metadata) = regular(
+        parent,
+        path,
+        "toolchain.app-invalid",
+        "toolchain.app-invalid",
+    )?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(io)?;
+    Ok((bytes, metadata))
+}
+
+pub(crate) fn read_enrollment_app(parent: &File, path: &Path) -> Result<(Vec<u8>, Metadata)> {
+    let invalid = || {
+        refuse(
+            "toolchain.app-invalid",
+            format!("app.json must be within {ENROLLMENT_APP_LIMIT} bytes"),
+        )
+    };
+    let (file, metadata) = regular(
+        parent,
+        path,
+        "toolchain.app-invalid",
+        "toolchain.app-invalid",
+    )?;
+    if metadata.len() > ENROLLMENT_APP_LIMIT {
+        return Err(invalid());
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(ENROLLMENT_APP_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io)?;
+    if bytes.len() as u64 > ENROLLMENT_APP_LIMIT {
+        return Err(invalid());
+    }
     Ok((bytes, metadata))
 }
 
@@ -317,6 +366,16 @@ impl Places {
         let changed = || refuse("toolchain.directory-changed", CHANGED);
         self.0.iter().all(same).then_some(()).ok_or_else(changed)
     }
+
+    /// Refuses unless `held`, opened through the path at `index`, is the directory that was
+    /// checked there. Run before the first read or write through it.
+    pub fn holds(&self, index: usize, held: &File) -> Result<()> {
+        let seen = held.metadata().ok().map(|meta| (meta.dev(), meta.ino()));
+        if seen.is_none() || seen != self.0[index].1 {
+            return Err(refuse("toolchain.directory-changed", CHANGED));
+        }
+        Ok(())
+    }
 }
 
 pub(crate) const CHANGED: &str = "retry with directories no other writer can move: one this command checked was replaced while it ran";
@@ -361,6 +420,16 @@ pub fn located(origin: &str) -> bool {
     let scheme = origin.split_once("://").map_or("", |(scheme, _)| scheme);
     let rest = |c: char| c.is_ascii_alphanumeric() || "+-.".contains(c);
     scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.chars().all(rest)
+}
+
+pub fn require_origin(origin: &Path, airgapped: bool) -> Result<()> {
+    if !cfg!(debug_assertions) && !airgapped && !origin.to_str().is_some_and(located) {
+        return Err(refuse(
+            "toolchain.origin-invalid",
+            "use an HTTPS origin, or trust a directory explicitly: exact-bootstrap APP DIRECTORY CACHE --airgapped-origin -- ARGS",
+        ));
+    }
+    Ok(())
 }
 
 /// What an app keeps beside its pin once the full separation held: the origin's absolute

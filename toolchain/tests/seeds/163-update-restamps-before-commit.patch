@@ -3,10 +3,10 @@
 # expect: a refused apply changed the cache digest
 --- a/toolchain/src/cache_update.rs
 +++ b/toolchain/src/cache_update.rs
-@@ -103,5 +103,5 @@
-                 let again = "run the update again with the origin reachable, which fetches both";
-                 if let Some(bytes) = crate::check_entry(&tree, hash, crate::TARGET, false, again)? {
--                    self.restamp.push((tree.clone(), hash.clone(), bytes));
-+                    cache::restamp(&tree, hash, bytes, true, false)?;
+@@ -147,5 +147,5 @@
+                     crate::check_entry(&tree, hash, crate::TARGET, false, again)?
+                 {
+-                    self.restamp.push((tree.clone(), complete));
++                    cache::restamp(&tree, complete, true, false)?;
                  }
                  sync_tree(&tree)?;

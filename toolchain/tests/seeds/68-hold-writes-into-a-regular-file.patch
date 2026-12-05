@@ -3,7 +3,7 @@
 # expect: the development hold, given a regular file, left 'pin
 --- a/toolchain/src/update.rs
 +++ b/toolchain/src/update.rs
-@@ -103,7 +103,7 @@
+@@ -135,7 +135,7 @@
          eprintln!("toolchain-hold {point}");
          use std::{io::Write, os::unix::fs::FileTypeExt};
          let pipe = std::fs::OpenOptions::new().write(true).open(fifo).ok();

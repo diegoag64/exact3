@@ -1,0 +1,17 @@
+# closes: Enrollment opens the app as a directory, so a pipe there is refused at once.
+# test: Hardening.test_enrollment_reconciles_save_and_checkpoint
+# expect: timed out after 10 seconds
+# platform: linux
+--- a/toolchain/src/trust_bridge.rs
++++ b/toolchain/src/trust_bridge.rs
+@@ -201,8 +201,8 @@
+ }
+
+ pub(crate) fn open_app_dir(path: &Path) -> Result<File> {
+-    crate::local::directory(CWD, path)
+-        .map_err(|error| refuse("toolchain.app-invalid", error.reason))
++    let _ = CWD;
++    File::open(path).map_err(|error| refuse("toolchain.app-invalid", error.to_string()))
+ }
+
+ fn open_exact(app: &File) -> Result<Option<File>> {

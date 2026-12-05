@@ -3,7 +3,7 @@
 # expect: and made the missing one
 --- a/toolchain/src/update.rs
 +++ b/toolchain/src/update.rs
-@@ -102,7 +102,7 @@
+@@ -134,7 +134,7 @@
      if let Some(fifo) = named.flatten() {
          eprintln!("toolchain-hold {point}");
          use std::{io::Write, os::unix::fs::FileTypeExt};

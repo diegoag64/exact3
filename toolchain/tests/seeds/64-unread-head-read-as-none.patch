@@ -3,7 +3,7 @@
 # expect: could not read the origin's head and advised
 --- a/toolchain/src/publish.rs
 +++ b/toolchain/src/publish.rs
-@@ -113,8 +113,7 @@ fn served(origin: &File) -> Result<Option<Vec<u8>>> {
+@@ -51,8 +51,7 @@
          return Ok(None);
      }
      let read = read_at(origin, path, HEAD_LIMIT, "head", "toolchain.io");
@@ -11,5 +11,5 @@
 -        .map_err(|_| refusal("toolchain.io", HEAD_UNREAD))
 +    read.map_or_else(|_| Ok(Some(Vec::new())), |bytes| Ok(Some(bytes)))
  }
- 
- /// Whether the origin's bytes are the ledger's last row. A head this key signed past that
+
+ /// Whether the origin's bytes are the ledger's last row. A head this key signed at a

@@ -3,7 +3,7 @@
 # expect: ('toolchain.qualification-record', 'Published
 --- a/toolchain/src/publish.rs
 +++ b/toolchain/src/publish.rs
-@@ -339,5 +339,5 @@
+@@ -434,5 +434,5 @@
          ));
      }
 -    if qualified.record_sha256 != record_hash {

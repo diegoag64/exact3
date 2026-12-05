@@ -3,8 +3,8 @@
 # expect: Permission denied (os error 13); remove this cache entry
 --- a/toolchain/src/lib.rs
 +++ b/toolchain/src/lib.rs
-@@ -438,7 +438,7 @@
-     cache::check_manifest(directory, &pinned)?;
+@@ -501,7 +501,7 @@
+     let stamps = cache::check_manifest(directory, &pinned)?;
      for (name, (expected, _)) in files {
          release::observe("hash", "installed", expected.len());
 -        if fs::read(directory.join(&name)).map_err(|e| cache::unread(name.as_ref(), e))? != expected

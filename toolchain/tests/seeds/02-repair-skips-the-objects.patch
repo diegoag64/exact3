@@ -3,9 +3,9 @@
 # expect: ('toolchain.hash-mismatch', 'Published
 --- a/toolchain/src/publish.rs
 +++ b/toolchain/src/publish.rs
-@@ -409,5 +409,5 @@
-     let pack = pack.map(|_| directory(CWD, places.path(2))).transpose()?;
-     let parsed = CommitRecord::parse(&record, &head.commit, Some(&head.target))?;
+@@ -679,5 +679,5 @@
+         None => None,
+     };
 -    prepare(&lock, pack.as_ref(), &record, &parsed)?.install()?;
 +    let _ = (pack, parsed);
      hold("head");

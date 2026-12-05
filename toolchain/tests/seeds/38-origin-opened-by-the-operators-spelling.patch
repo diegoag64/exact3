@@ -4,7 +4,8 @@
 # platform: linux
 --- a/toolchain/src/update.rs
 +++ b/toolchain/src/update.rs
-@@ -182,9 +182,5 @@
+@@ -218,11 +218,7 @@
+         places.path(cache_index).to_owned(),
          places.path(cache_index + 1),
      );
 -    let source = if cache_index == 0 {
@@ -13,5 +14,6 @@
 -        places.path(0)
 -    };
 +    let source = origin;
-     let source = Origin::open(source, "toolchain.offline", deadline)?;
+     let source = Origin::open(source, "toolchain.offline", deadline, airgapped)?;
      let bytes = source.head()?;
+     let head = verify_head(&bytes, &trusted_key()?)?;

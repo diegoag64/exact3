@@ -3,8 +3,12 @@
 # expect: an update recorded its origin as
 --- a/toolchain/src/update.rs
 +++ b/toolchain/src/update.rs
-@@ -126,3 +126,3 @@
+@@ -209,7 +209,7 @@
+     };
+     let keep = || {
          keep(
 -            &spelt,
 +            origin,
              places.path(cache_index),
+             places.path(cache_index + 1),
+         )

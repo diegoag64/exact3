@@ -3,10 +3,12 @@
 # expect: ('toolchain.head-stale', 
 --- a/toolchain/src/update.rs
 +++ b/toolchain/src/update.rs
-@@ -208,5 +208,5 @@
+@@ -261,7 +261,7 @@
+     };
      let same = |saved: Option<SavedReceipt>| saved.map_or(Ok(false), |row| row.matches(&receipt));
      let verified = same(saved.verified)?;
 -    let current = same(saved.applied)?;
 +    let current = same(saved.applied.filter(|known| known.signed_at.is_some()))?;
      if current && previous != head.core_sha256 {
          return Err(stale(head.sequence));
+     }

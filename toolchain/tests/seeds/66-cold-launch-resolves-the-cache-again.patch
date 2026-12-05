@@ -3,7 +3,7 @@
 # expect: the launch installed under ['other']
 --- a/toolchain/src/lib.rs
 +++ b/toolchain/src/lib.rs
-@@ -356,5 +356,5 @@
+@@ -379,5 +379,5 @@
      }
      hold("cache");
 -    let [origin, cache] = install_places(f, &found, app, false, deadline)?;

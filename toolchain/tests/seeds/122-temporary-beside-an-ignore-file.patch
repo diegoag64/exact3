@@ -3,7 +3,7 @@
 # expect: a temporary was made beside an ignore file already there
 --- a/toolchain/src/local.rs
 +++ b/toolchain/src/local.rs
-@@ -212,7 +212,7 @@
+@@ -469,7 +469,7 @@
          let (ignore, id) = (app.join(".exact/.gitignore"), std::process::id());
          let rule = app.join(format!(".exact/.gitignore.{id}.{now}"));
          let found = fs::symlink_metadata(&ignore);

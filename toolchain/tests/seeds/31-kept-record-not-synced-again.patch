@@ -3,7 +3,7 @@
 # expect: times before the ledger append of a retry
 --- a/toolchain/src/publish.rs
 +++ b/toolchain/src/publish.rs
-@@ -262,6 +262,9 @@
+@@ -232,6 +232,9 @@
      /// A copy found equal is synced like a new one: a stopped attempt may have left it.
      fn keep(&self, hash: &str, record: &[u8]) -> Result<()> {
          let path = self.record_path(hash);

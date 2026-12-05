@@ -534,13 +534,15 @@ class HourlyPublication(unittest.TestCase):
             ), "toolchain.head-signature")
             no_key_env = {k: v for k, v in s.env.items() if k != "EXACT_TOOLCHAIN_DEV_PUBLIC_KEY_HEX"}
             s.head.write_bytes(head2_saved)
-            refused(command(
-                BINS / "exact-toolchain-publish",
-                "--trust-rotate-root", trust_dir, trust_dir / "root.1.txt",
-                trust_keys / "r1.der", trust_keys / "r2.der",
-                trust_keys / "t2.der", trust_keys / "ts2.der",
-                env=no_key_env,
-            ), "toolchain.key-unavailable")
+            if COUNTS:
+                # Only a development build can lack a pinned key; a release build compiles one in.
+                refused(command(
+                    BINS / "exact-toolchain-publish",
+                    "--trust-rotate-root", trust_dir, trust_dir / "root.1.txt",
+                    trust_keys / "r1.der", trust_keys / "r2.der",
+                    trust_keys / "t2.der", trust_keys / "ts2.der",
+                    env=no_key_env,
+                ), "toolchain.key-unavailable")
 
             # Missing `targets.txt` (or wiped metadata) on a live origin MUST refuse rotation.
             saved_targets = (trust_dir / "targets.txt").read_bytes()

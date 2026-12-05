@@ -3,8 +3,8 @@
 # expect: an entry that should be refused ran
 --- a/toolchain/src/lib.rs
 +++ b/toolchain/src/lib.rs
-@@ -438,8 +438,11 @@
-     cache::check_manifest(directory, &pinned)?;
+@@ -501,8 +501,11 @@
+     let stamps = cache::check_manifest(directory, &pinned)?;
      for (name, (expected, _)) in files {
          release::observe("hash", "installed", expected.len());
 -        if fs::read(directory.join(&name)).map_err(|e| cache::unread(name.as_ref(), e))? != expected

@@ -3,7 +3,7 @@
 # expect: the walk after an identity it could not read
 --- a/toolchain/src/local.rs
 +++ b/toolchain/src/local.rs
-@@ -136,7 +136,7 @@
+@@ -383,7 +383,7 @@
  /// The device and inode at a path, none where nothing is there; a failed read is an error.
  fn identity(path: &Path) -> Result<Option<(u64, u64)>> {
      let read = fs::metadata(path).map(|meta| Some((meta.dev(), meta.ino())));

@@ -3723,8 +3723,9 @@ exact update: Move the app's toolchain pin to the qualified release.
 
 Usage: exact update [--check]
 
-Reads the signed head from the directory or HTTPS URL in EXACT_TOOLCHAIN_ORIGIN.
-Verifies the selected pack before changing app.json. A check reads only the head.
+Uses the HTTPS origin in EXACT_TOOLCHAIN_ORIGIN; for a directory, run exact-bootstrap
+APP DIRECTORY CACHE --airgapped-origin -- update. Verifies the pack before changing
+app.json. A check reads no pack.
 
 Hosts: none; it takes no host.
 Target: none.

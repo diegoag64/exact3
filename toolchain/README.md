@@ -33,16 +33,18 @@ browser is refused with that fix before either part is fetched.
 
 `app.json` selects `"toolchain": "sha256:<64 lowercase hex digits>"`.
 Run `exact-bootstrap APP ORIGIN CACHE -- ARGS...` for every command.
-Set `ORIGIN` to a directory or HTTPS URL.
+Set `ORIGIN` to an HTTPS URL. A release bootstrap accepts a directory origin
+with `--airgapped-origin` before `--`.
 The bootstrap is a static musl executable on Linux and a native executable on
 macOS. `exact-bootstrap target` reports the pack target it accepts.
 It verifies the archive and each manifest file before atomically installing it.
 It refuses a missing, unknown or foreign target before the core runs.
 It supplies PATH entries for the core and all pinned
 parts, including parts not installed yet, so an existing session can use a part
-fetched later; a part directory that is present and incomplete is left off. The compiler and Exact runtime sources are absent. The source
-contributor command, `cargo run -p exact-cli --bin exact -- ARGS...`, uses its
-checkout and ignores the pin.
+fetched later. A part directory that is present and incomplete is left off.
+The Rust compiler and Exact runtime sources are absent. The source contributor
+command, `cargo run -p exact-cli --bin exact -- ARGS...`, uses its checkout and
+ignores the pin.
 
 Cache entries are published by a rename after their payload, manifest and
 completion marker have been written. A partial or changed entry is refused.
@@ -51,21 +53,37 @@ race, both succeed, and the one whose rename loses checks and uses the winner's
 entry. A stage left by a crash is removed by the next fetching install once it
 is an hour old.
 Warm reuse reads the completion marker and manifest and compares the file set,
-sizes, executable bits and modification times in whole seconds. A copied,
-moved or restored cache with its attributes kept launches without reading or
-hashing cached payloads or the archive. When
-the comparison disagrees (a copy that reset its times), every file is compared
-once with the archive kept beside the entry: an entry as pinned gets a marker of
-its own files and launches, and anything else is refused by the first file's
-name and what differed. A missing or extra file and a partial install are
-refused without hashing. The fast path does not
-authenticate the local cache against someone able to rewrite its marker or
-preserve metadata, or detect storage corruption invisible to metadata.
+sizes, executable status, modification and change timestamps at filesystem
+resolution, devices and inodes. A matching entry launches without reading
+payloads or the archive. A copied or restored entry whose metadata differs is
+compared with the retained archive. Without that archive, a marker that records
+the installed manifest's `manifest_sha256` settles the entry: the digest
+authenticates the manifest, and every file is compared with it. An older marker
+without the digest, and `--verify`, still need the retained archive. An entry
+that matches gets a new marker.
+A refusal names the first file that differs. A missing or extra file and a
+partial install are refused without hashing. The fast path trusts the cache
+writer and detects changes visible in metadata.
 `--verify` before `--` explicitly rehashes the core and any already-installed
-parts, fetching no unused parts. Authentication of the bootstrap and initial pin
-belongs to the eventual distributor. URL reads use a TLS-enabled `curl` on
-PATH. Debug builds can use literal loopback HTTP. Release measurements
-use a loopback TLS fixture.
+parts, fetching no unused parts. Obtain the bootstrap, initial pin and initial
+trust root from the distributor over an authenticated channel. URL reads use
+embedded HTTP/TLS. Development bootstraps can use literal loopback HTTP.
+Release bootstraps use HTTPS for URLs.
+
+For a signed static build, enroll that local root before applying the signed
+head with an empty cache. Enrollment requires a pinned `app.json` within 1 MiB
+and a root path without symlinks. A repeat with the same root keeps the
+verification floors. Later roots enter through the signed rotation chain.
+
+```sh
+exact-bootstrap trust-root APP ROOT_FILE
+exact-bootstrap APP DIRECTORY CACHE --airgapped-origin -- update --core-only
+exact-bootstrap APP DIRECTORY CACHE --airgapped-origin -- --static-web build . --out SITE
+```
+
+`--core-only` downloads the verified core and records the signed release in
+`app.json`. Browser commands fetch their optional parts when used. To install
+all archives while applying a new head, run `update` without `--core-only`.
 
 `python3 toolchain/reading.py DIRECTORY HASH` measures fifteen cold and fifteen
 warm starts for each of the hostless and browser legs over loopback HTTPS. The
@@ -139,10 +157,10 @@ separate, none inside another; so must the origin, the cache and the app,
 except a cache under its app. Build the bootstrap, CLI and publisher with
 `EXACT_TOOLCHAIN_PUBLIC_KEY_HEX` set to the 32-byte Ed25519 public key in hex.
 A debug build without a compiled pin can use `EXACT_TOOLCHAIN_DEV_PUBLIC_KEY_HEX`
-for a development origin. Set `EXACT_TOOLCHAIN_ORIGIN` to a directory or
-HTTPS URL for `exact update`. Pass the same setting as the bootstrap's
-`ORIGIN` argument. Its `-- update [--check]` works even for a pack
-predating the verb. A check fetches only the head. Both update modes warn
+for a development origin. Set `EXACT_TOOLCHAIN_ORIGIN` to an HTTPS URL for
+`exact update`. For a directory update, pass the path as the bootstrap's
+`ORIGIN` argument with `--airgapped-origin -- update [--check]`. The bootstrap
+can update packs that predate the verb. A check fetches only the head. Both update modes warn
 with the head's age when it exceeds three days. The total deadline for URL
 reads is 60 seconds. Set `EXACT_TOOLCHAIN_FETCH_TIMEOUT_MS` to shorten it.
 The CLI uses `EXACT_TOOLCHAIN_CACHE` if set, or `.exact/toolchain` under the app.
@@ -205,4 +223,23 @@ backup commands and installs and launches the published pin.
 
 ```sh
 python3 toolchain/tests/publish_test.py target/debug HourlyPublication
+```
+
+## Linux prebuilt acceptance
+
+Use Bun, the GNU and musl Rust targets, a musl C compiler, OpenSSL, `xxd`,
+`readelf` and `strace`. Keep the test signing key until the acceptance run finishes.
+The native debug binaries provide the publisher and the literal loopback HTTP
+control. The pack provides the static musl bootstrap for directory and HTTPS
+installs.
+
+```sh
+test_signer=$(mktemp -d)
+(umask 077; openssl genpkey -algorithm ED25519 -outform DER -out "$test_signer/signing.der")
+test_public=$(openssl pkey -inform DER -in "$test_signer/signing.der" -pubout -outform DER | tail -c 32 | xxd -p -c 32)
+test_pack=$(mktemp -d "$HOME/exact-prebuilt.XXXXXXXX")
+CARGO_INCREMENTAL=0 EXACT_TOOLCHAIN_PUBLIC_KEY_HEX="$test_public" python3 toolchain/pack.py "$test_pack"
+CARGO_INCREMENTAL=0 cargo build --locked -p exact-toolchain --bins
+EXACT_TOOLCHAIN_TEST_PACK="$test_pack" EXACT_TOOLCHAIN_TEST_SIGNING_KEY="$test_signer/signing.der" \
+  python3 toolchain/tests/publish_test.py target/debug Prebuilt
 ```

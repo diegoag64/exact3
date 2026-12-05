@@ -3,7 +3,7 @@
 # expect: signed time is 0 s old
 --- a/toolchain/src/update.rs
 +++ b/toolchain/src/update.rs
-@@ -78,7 +78,7 @@
+@@ -97,7 +97,7 @@
          // A signed time ahead of this clock has no age: it is said to be ahead, and past the
          // allowance the clocks are named as what to check.
          let ahead = self.head_future_seconds;

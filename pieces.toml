@@ -361,6 +361,7 @@ check = "cargo test -p exact-toolchain"
 seeded = "cargo test -p exact-toolchain seeded_"
 interface = "toolchain/api/src/lib.rs"
 ceiling = 10750
+grow = [[64, "Enroll a distributor root through the bootstrap, preserve trust floors on retry, and name refused archives."], [83, "Compare full cache metadata, confine root enrollment, and select the signed core for static builds."], [240, "Keep enrollment writes on the locked directory, preserve concurrent manifest saves, and admit the current signed core into a new cache."], [354, "Reconcile an interrupted app.json exchange from a durable record, recheck the trust checkpoint at commit, and settle a restored entry without its archive."], [64, "Compare both exchanged files by their bytes before recovery takes either back or removes it, keep the cache a visible stamp selects, and name the pin when only cleanup fails."], [-5, "Compare the trust checkpoint through the exchange record's byte comparison and drop the identity-only stage accessor."]]
 
 [[piece]]
 path = "vector"

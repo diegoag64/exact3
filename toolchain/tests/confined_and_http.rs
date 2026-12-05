@@ -13,13 +13,21 @@ use exact_trust::{
 };
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use rustix::fs::CWD;
-use std::fs;
+use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::thread;
 use std::time::Duration;
+
+fn write_app_pin(app: &Path) {
+    fs::write(
+        app.join("app.json"),
+        format!(r#"{{"toolchain":"sha256:{}"}}"#, "0".repeat(64)),
+    )
+    .unwrap();
+}
 
 #[test]
 fn seeded_confined_read_refuses_intermediate_and_leaf_symlinks_and_parent_traversal() {
@@ -286,7 +294,7 @@ fn seeded_trust_bridge_persists_root_rotation_before_targets_refusal() {
         targets_sha256: [0u8; 32],
         time_floor: now,
     };
-    save_state(app_dir.path(), &initial).unwrap();
+    save_state(&File::open(app_dir.path()).unwrap(), &initial).unwrap();
 
     // Targets signed by REVOKED t_old paired with valid root2 rotation.
     let bad_targets = sign(
@@ -319,7 +327,7 @@ fn seeded_trust_bridge_persists_root_rotation_before_targets_refusal() {
     );
 
     let err = verify_and_persist_update(
-        app_dir.path(),
+        &File::open(app_dir.path()).unwrap(),
         &initial,
         Some(now + 20),
         &[&root2],
@@ -365,7 +373,7 @@ fn seeded_trust_bridge_persists_root_rotation_before_targets_refusal() {
         &[&ts1],
     );
     let outcome = verify_and_persist_update(
-        app_dir.path(),
+        &app_fd,
         &reloaded,
         Some(now + 25),
         &[],
@@ -396,6 +404,7 @@ fn seeded_trust_bridge_persists_root_rotation_before_targets_refusal() {
 
     // Bootstrap trust validates root and persists `.exact/trust-state.json`.
     let boot_dir = tempfile::tempdir().unwrap();
+    write_app_pin(boot_dir.path());
     let booted = bootstrap_trust(boot_dir.path(), &initial.root_bytes, now + 1).unwrap();
     assert_eq!(booted.root_version, 1);
 
@@ -716,6 +725,7 @@ fn seeded_live_http_updater_refuses_500_on_root_and_persists_root_when_timestamp
     // Case (d): Forged/zero-signature initial root passed to bootstrap_trust MUST refuse!
     let bad_app = tmp.path().join("bad-bootstrap");
     fs::create_dir_all(&bad_app).unwrap();
+    write_app_pin(&bad_app);
     let forged_payload = serialize_root(&RootMetadata {
         domain: "exact.toolchain".into(),
         channel: "stable".into(),
@@ -826,7 +836,7 @@ fn trust_publish_init_rotate_and_dual_publish_bridge_verify_end_to_end() {
     let origin = tmp.path().join("origin");
     fs::create_dir_all(&app).unwrap();
     fs::create_dir_all(&origin).unwrap();
-    fs::write(app.join("app.json"), "{\"name\":\"demo\"}\n").unwrap();
+    write_app_pin(&app);
 
     let state1 = bootstrap_trust(&app, &root1, now).unwrap();
     assert_eq!(state1.root_version, 1);
@@ -862,7 +872,7 @@ fn trust_publish_init_rotate_and_dual_publish_bridge_verify_end_to_end() {
     assert!(origin.join(TRUST_SUBDIR).join(TIMESTAMP_FILE).is_file());
 
     let out1 = verify_and_persist_update(
-        &app,
+        &File::open(&app).unwrap(),
         &state1,
         Some(now),
         &[],
@@ -907,7 +917,7 @@ fn trust_publish_init_rotate_and_dual_publish_bridge_verify_end_to_end() {
     let app_dir = fs::File::open(&app).unwrap();
     let persisted = load_state(&app_dir).unwrap().unwrap();
     let out2 = verify_and_persist_update(
-        &app,
+        &File::open(&app).unwrap(),
         &persisted,
         Some(now + 20),
         &[root2.as_slice()],

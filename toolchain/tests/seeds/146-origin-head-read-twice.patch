@@ -3,9 +3,15 @@
 # expect: '/stream/head.json', '/stream/head.json'
 --- a/toolchain/src/update.rs
 +++ b/toolchain/src/update.rs
-@@ -245,4 +245,5 @@
-     }
-     drop(lock);
-+    let _ = source.head()?;
-     let record = source.record(&commit_path(&result.commit)?)?;
-     if digest(&record) != head.record_sha256 {
+@@ -242,7 +242,10 @@
+     app_exchange::reconcile(&lock)?;
+     let now = unix_time()?;
+     let (original, metadata) = read_app_at(&lock, Path::new(APP_NAME))?;
+-    let confirm_app = || app_exchange::confirm_unchanged(&lock, &original, &metadata);
++    let confirm_app = || {
++        let _ = source.head()?;
++        app_exchange::confirm_unchanged(&lock, &original, &metadata)
++    };
+     let mut config: Value = serde_json::from_slice(&original)
+         .map_err(|_| refuse("toolchain.app-invalid", "repair app.json: it is not JSON"))?;
+     let previous = pin_from(&config)?;

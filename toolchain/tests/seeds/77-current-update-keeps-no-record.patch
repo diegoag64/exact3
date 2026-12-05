@@ -3,9 +3,11 @@
 # expect: an update (is current) that separated in full kept no record
 --- a/toolchain/src/update.rs
 +++ b/toolchain/src/update.rs
-@@ -241,5 +241,4 @@
-     }
-     if current {
+@@ -314,7 +314,6 @@
+                 app_exchange::replace(stage, &original, &metadata, None, || {})?;
+             }
+         }
 -        keep();
          return Ok(result);
      }
+     lock.unlock().map_err(io)?;

@@ -4,7 +4,7 @@
 # platform: linux
 --- a/toolchain/src/publish.rs
 +++ b/toolchain/src/publish.rs
-@@ -253,7 +253,7 @@
+@@ -189,7 +189,7 @@
      let path = Path::new(HEAD_FILE);
      let odd = matches!(look(origin, path)?, Held::Other);
      Staged::new(origin, head)?.replace(path)?;

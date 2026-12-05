@@ -3,9 +3,11 @@
 # expect: the pin moved to
 --- a/toolchain/src/update.rs
 +++ b/toolchain/src/update.rs
-@@ -278,5 +278,4 @@
-     confirm_app(&path, &original)?;
+@@ -367,7 +367,6 @@
+     hold("pin");
+     confirm_app()?;
      confirm_places()?;
 -    cache.confirm()?;
-     stage.persist(&path).map_err(io)?;
-     cache.commit();
+     if let Some(stage) = stage {
+         app_exchange::replace(stage, &original, &metadata, None, || cache.commit())?;
+     } else {

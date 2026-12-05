@@ -3,7 +3,7 @@
 # expect: the refusal lacks 'in 
 --- a/toolchain/src/parts.rs
 +++ b/toolchain/src/parts.rs
-@@ -60,7 +60,7 @@
+@@ -85,7 +85,7 @@
          if m.component != component
              || m.commit != core.commit
              || cache::archive_bytes(&result.directory)

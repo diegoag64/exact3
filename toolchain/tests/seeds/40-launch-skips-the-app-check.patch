@@ -3,7 +3,7 @@
 # expect: the bootstrap launched an app held inside its origin
 --- a/toolchain/src/local.rs
 +++ b/toolchain/src/local.rs
-@@ -219,7 +219,7 @@
+@@ -512,7 +512,7 @@
          let last = directories.len() - 1;
          separate(&directories, app.map(|_| (last, last - 1)))
      };

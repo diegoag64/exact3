@@ -3,7 +3,7 @@
 # expect: an earlier toolchain refuses this marker
 --- a/toolchain/src/cache.rs
 +++ b/toolchain/src/cache.rs
-@@ -85,7 +85,7 @@ fn stamps(root: &Path, dir: &Path, files: &mut BTreeMap<String, Stamp>) -> Resul
+@@ -133,7 +133,7 @@
                  modified: (m.mtime(), m.mtime_nsec()),
                  changed: (m.ctime(), m.ctime_nsec()),
                  device: m.dev(),

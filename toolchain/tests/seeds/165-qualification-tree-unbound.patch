@@ -3,7 +3,7 @@
 # expect: the signer qualified a different tree
 --- a/toolchain/src/publish.rs
 +++ b/toolchain/src/publish.rs
-@@ -346,5 +346,5 @@
+@@ -441,5 +441,5 @@
      }
      let parsed = CommitRecord::parse(&record, commit, last.map(|head| head.target.as_str()))?;
 -    if parsed.tree() != Some(qualified.tree.as_str()) {

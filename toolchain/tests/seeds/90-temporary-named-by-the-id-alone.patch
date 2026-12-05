@@ -3,7 +3,7 @@
 # expect: kept its record from being written
 --- a/toolchain/src/local.rs
 +++ b/toolchain/src/local.rs
-@@ -201,7 +201,7 @@ pub(crate) fn checked(origin: &str, cache: &Path, app: &Path) -> bool {
+@@ -461,7 +461,7 @@
  /// is a link is given none, since its target is not this app's to mark.
  pub(crate) fn keep(origin: impl AsRef<Path>, cache: &Path, app: &Path) {
      let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_nanos());

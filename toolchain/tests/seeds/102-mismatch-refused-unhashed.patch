@@ -3,13 +3,13 @@
 # expect: a copy that reset its times did not launch
 --- a/toolchain/src/lib.rs
 +++ b/toolchain/src/lib.rs
-@@ -323,5 +323,8 @@
- ) -> Result<Option<u64>> {
+@@ -341,5 +341,8 @@
+ ) -> Result<Option<cache::Complete>> {
      let named = |e| of_entry(entry, again, e);
 -    if verify | !cache::fast(entry, hash).map_err(named)? {
 +    if !cache::fast(entry, hash).map_err(named)? {
 +        return Err(cache::differs("metadata", "changed"));
 +    }
 +    if verify {
-         return settle(entry, hash, target).map(Some).map_err(named);
+         return settle(entry, hash, target, verify).map(Some).map_err(named);
      }

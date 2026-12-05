@@ -3,7 +3,7 @@
 # expect: ('toolchain.head-invalid'
 --- a/toolchain/src/fetch.rs
 +++ b/toolchain/src/fetch.rs
-@@ -34,3 +34,3 @@
+@@ -73,3 +73,3 @@
                  path,
 -                HEAD_LIMIT,
 +                HEAD_LIMIT + 1,

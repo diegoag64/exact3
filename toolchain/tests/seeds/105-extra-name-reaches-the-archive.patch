@@ -1,13 +1,11 @@
 # closes: A name the marker lacks is refused before anything is hashed or read.
 # test: Launch.test_copy_that_resets_times_is_settled_by_its_bytes
-# expect: tar.gz cannot be read
+# expect: an entry with an extra file ran or was hashed
 --- a/toolchain/src/cache.rs
 +++ b/toolchain/src/cache.rs
-@@ -151,7 +151,6 @@
-     };
+@@ -211,5 +211,4 @@
      let mut files = BTreeMap::new();
      stamps(root, root, &mut files)?;
 -    names(&files, &marker.files)?;
-     let kept = |s: &Stamp| (s.bytes, s.mode & 0o111 != 0, s.modified.0);
-     let (was, is) = (marker.files.values().map(kept), files.values().map(kept));
-     Ok(marker.hash == hash && was.eq(is))
+     let kept = |s: &Stamp| {
+         (

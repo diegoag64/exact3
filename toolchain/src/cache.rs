@@ -1,6 +1,6 @@
 //! Completion is published last; warm admission reads metadata, never payload bytes, unless
 //! the metadata disagrees: then the bytes settle it (`crate::install`).
-use crate::{io, refuse, Files, Result};
+use crate::{digest, io, refuse, release, Files, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -11,9 +11,23 @@ use std::{
 };
 
 pub fn lock(cache: &Path) -> Result<File> {
-    let lock = File::open(cache).map_err(io)?;
+    lock_existing(cache)?.ok_or_else(|| io("the cache directory disappeared"))
+}
+
+pub(crate) fn lock_existing(cache: &Path) -> Result<Option<File>> {
+    use rustix::fs::{openat, Mode, OFlags, CWD};
+    let lock = match openat(
+        CWD,
+        cache,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => File::from(fd),
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(error) => return Err(io(error)),
+    };
     lock.lock().map_err(io)?;
-    Ok(lock)
+    Ok(Some(lock))
 }
 
 pub(crate) fn private_dir() -> DirBuilder {
@@ -33,6 +47,7 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 pub fn write_tree(root: &Path, hash: &str, archive_bytes: u64, files: Files) -> Result<()> {
+    let manifest_sha256 = digest(&files["manifest.json"].0);
     // Every mode is set, the manifest's too, so none is left to the umask.
     for (name, (content, exec)) in files {
         let path = root.join(name);
@@ -47,16 +62,18 @@ pub fn write_tree(root: &Path, hash: &str, archive_bytes: u64, files: Files) -> 
         )
         .map_err(io)?;
     }
-    let marker = marker(root, hash, archive_bytes)?;
-    write_private(&root.join(".complete.json"), &marker)
+    let mut stamps_by_name = BTreeMap::new();
+    stamps(root, root, &mut stamps_by_name)?;
+    let marker = Complete::verified(hash, archive_bytes, manifest_sha256, stamps_by_name);
+    write_private(
+        &root.join(".complete.json"),
+        &serde_json::to_vec(&marker).map_err(io)?,
+    )
 }
 
-/// A file as its installer saw it. Every field is written with its true value, because a
-/// toolchain before this one requires each and compares each. This one compares what a
-/// faithful copy keeps beside the name and kind: the size, whether any executable bit is
-/// set, and the modification time in whole seconds.
+/// A file as its installer saw it, with timestamps at filesystem resolution.
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
-struct Stamp {
+pub(crate) struct Stamp {
     bytes: u64,
     mode: u32,
     modified: (i64, i64),
@@ -65,10 +82,28 @@ struct Stamp {
     inode: u64,
 }
 #[derive(Serialize, Deserialize)]
-struct Complete {
+pub(crate) struct Complete {
     hash: String,
     archive_bytes: u64,
     files: BTreeMap<String, Stamp>,
+    #[serde(default)]
+    manifest_sha256: Option<String>,
+}
+
+impl Complete {
+    pub(crate) fn verified(
+        hash: &str,
+        archive_bytes: u64,
+        manifest_sha256: String,
+        files: BTreeMap<String, Stamp>,
+    ) -> Self {
+        Self {
+            hash: hash.into(),
+            archive_bytes,
+            files,
+            manifest_sha256: Some(manifest_sha256),
+        }
+    }
 }
 fn stamps(root: &Path, dir: &Path, files: &mut BTreeMap<String, Stamp>) -> Result<()> {
     for entry in fs::read_dir(dir).map_err(|e| unread(dir, e))? {
@@ -104,17 +139,6 @@ fn stamps(root: &Path, dir: &Path, files: &mut BTreeMap<String, Stamp>) -> Resul
     }
     Ok(())
 }
-/// The marker of the files under `root`.
-fn marker(root: &Path, hash: &str, archive_bytes: u64) -> Result<Vec<u8>> {
-    let (hash, mut files) = (hash.into(), BTreeMap::new());
-    stamps(root, root, &mut files)?;
-    let marker = Complete {
-        hash,
-        archive_bytes,
-        files,
-    };
-    serde_json::to_vec(&marker).map_err(io)
-}
 /// A refusal that names the file and what differed; `crate::admit` names the entry and the
 /// remedy.
 pub fn differs(name: &str, what: &str) -> crate::Refusal {
@@ -137,23 +161,17 @@ fn names<A, B>(held: &BTreeMap<String, A>, pinned: &BTreeMap<String, B>) -> Resu
 /// since a second opening of the lock would wait on the first. A caller whose cache cannot
 /// be written ignores the failure, and the entry is hashed again at its next launch. A
 /// marker that is already the one to write is left, and then no lock is taken.
-pub fn restamp(
-    root: &Path,
-    hash: &str,
-    archive_bytes: u64,
-    held: bool,
-    durable: bool,
-) -> Result<()> {
+pub fn restamp(root: &Path, complete: Complete, held: bool, durable: bool) -> Result<()> {
     let (cache, at) = (
         root.parent().expect("in a cache"),
         root.join(".complete.json"),
     );
-    let marker = marker(root, hash, archive_bytes)?;
+    let marker = serde_json::to_vec(&complete).map_err(io)?;
     if fs::read(&at).is_ok_and(|written| written == marker) {
         return Ok(());
     }
     let _lock = (!held).then(|| lock(cache)).transpose()?;
-    let stage = stage(cache, hash)?;
+    let stage = stage(cache, &complete.hash)?;
     let from = stage.join(".complete.json");
     let moved = (|| {
         write_private(&from, &marker)?;
@@ -173,7 +191,7 @@ pub fn restamp(
 /// A marker that is no regular file, a link or special file, and a name the marker lacks or
 /// the entry lacks are refused here, before anything is hashed. A marker that does not parse
 /// (one cut short by a power loss) disagrees, and the bytes settle it.
-pub fn fast(root: &Path, hash: &str) -> Result<bool> {
+fn read_marker(root: &Path) -> Result<Option<Complete>> {
     let at = root.join(".complete.json");
     let regular = |m: fs::Metadata| m.is_file() && m.len() < 8 * 1024 * 1024;
     let entry = fs::symlink_metadata(root).is_ok_and(|m| m.is_dir());
@@ -183,13 +201,26 @@ pub fn fast(root: &Path, hash: &str) -> Result<bool> {
         let what = [ENTRY, marker][entry as usize];
         refuse("toolchain.incomplete-cache", what)
     })?;
-    let Ok(marker) = serde_json::from_slice::<Complete>(&bytes) else {
+    Ok(serde_json::from_slice(&bytes).ok())
+}
+
+pub fn fast(root: &Path, hash: &str) -> Result<bool> {
+    let Some(marker) = read_marker(root)? else {
         return Ok(false);
     };
     let mut files = BTreeMap::new();
     stamps(root, root, &mut files)?;
     names(&files, &marker.files)?;
-    let kept = |s: &Stamp| (s.bytes, s.mode & 0o111 != 0, s.modified.0);
+    let kept = |s: &Stamp| {
+        (
+            s.bytes,
+            s.mode & 0o111 != 0,
+            s.modified,
+            s.changed,
+            s.device,
+            s.inode,
+        )
+    };
     let (was, is) = (marker.files.values().map(kept), files.values().map(kept));
     Ok(marker.hash == hash && was.eq(is))
 }
@@ -205,10 +236,27 @@ pub fn archive_bytes(root: &Path) -> Result<u64> {
     Ok(m.archive_bytes)
 }
 
-pub fn check_manifest(root: &Path, manifest: &crate::Manifest) -> Result<()> {
+pub(crate) fn check_manifest(
+    root: &Path,
+    manifest: &crate::Manifest,
+) -> Result<BTreeMap<String, Stamp>> {
     let mut files = BTreeMap::new();
     stamps(root, root, &mut files)?;
-    files.remove("manifest.json");
+    listed(files, manifest)
+}
+
+/// Stamps taken before any byte is compared, checked against the manifest's names, sizes and
+/// executable bits.
+fn listed(
+    mut files: BTreeMap<String, Stamp>,
+    manifest: &crate::Manifest,
+) -> Result<BTreeMap<String, Stamp>> {
+    let listed = files
+        .remove("manifest.json")
+        .ok_or_else(|| differs("manifest.json", "is absent"))?;
+    if listed.mode & 0o111 != 0 {
+        return Err(differs("manifest.json", "differs in mode"));
+    }
     names(&files, &manifest.files)?;
     for (name, expected) in &manifest.files {
         if files[name].bytes != expected.bytes {
@@ -218,7 +266,51 @@ pub fn check_manifest(root: &Path, manifest: &crate::Manifest) -> Result<()> {
             return Err(differs(name, "differs in mode"));
         }
     }
-    Ok(())
+    files.insert("manifest.json".into(), listed);
+    Ok(files)
+}
+
+pub(crate) fn without_archive(root: &Path, hash: &str, target: &str) -> Result<Option<Complete>> {
+    let Some(complete) = read_marker(root)?.filter(|m| m.hash == hash) else {
+        return Ok(None);
+    };
+    let Some(expected) = complete.manifest_sha256 else {
+        return Ok(None);
+    };
+    let mut stamped = BTreeMap::new();
+    stamps(root, root, &mut stamped)?;
+    let name = "manifest.json";
+    let bytes = release::read(
+        &root.join(name),
+        crate::LIMIT,
+        name,
+        "toolchain.manifest-mismatch",
+    )?;
+    release::observe("hash", "installed", bytes.len());
+    if digest(&bytes) != expected {
+        return Err(differs(name, "differs in bytes"));
+    }
+    let manifest = serde_json::from_slice(&bytes).map_err(|e| unread(Path::new(name), e))?;
+    crate::validate_manifest(&manifest, target)?;
+    let files = listed(stamped, &manifest)?;
+    for (name, file) in &manifest.files {
+        let bytes = release::read(
+            &root.join(name),
+            file.bytes,
+            name,
+            "toolchain.manifest-mismatch",
+        )?;
+        release::observe("hash", "installed", bytes.len());
+        if digest(&bytes) != file.sha256 {
+            return Err(differs(name, "differs in bytes"));
+        }
+    }
+    Ok(Some(Complete::verified(
+        hash,
+        complete.archive_bytes,
+        expected,
+        files,
+    )))
 }
 
 const STAGE: &str = ".stage";

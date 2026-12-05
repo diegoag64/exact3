@@ -3,7 +3,7 @@
 # expect: the refusal lacks 'in 
 --- a/toolchain/src/lib.rs
 +++ b/toolchain/src/lib.rs
-@@ -297,7 +297,7 @@
+@@ -309,7 +309,7 @@
  pub(crate) fn of_entry(entry: &Path, again: &str, e: Refusal) -> Refusal {
      let refetch = || format!("remove this cache entry and its archive and {again}");
      Refusal {

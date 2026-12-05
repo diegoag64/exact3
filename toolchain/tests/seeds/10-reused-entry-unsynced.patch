@@ -3,14 +3,14 @@
 # expect: synced [0] times before the pin moved
 --- a/toolchain/src/cache_update.rs
 +++ b/toolchain/src/cache_update.rs
-@@ -94,5 +94,4 @@
+@@ -136,5 +136,4 @@
                      ));
                  }
 -                sync_dir(&blob)?;
              } else {
                  fs::hard_link(self.stage.path().join(name), &blob).map_err(io)?;
-@@ -105,5 +104,4 @@
-                     self.restamp.push((tree.clone(), hash.clone(), bytes));
+@@ -149,5 +148,4 @@
+                     self.restamp.push((tree.clone(), complete));
                  }
 -                sync_tree(&tree)?;
              } else {

@@ -3,10 +3,10 @@
 # expect: an earlier toolchain refuses this marker
 --- a/toolchain/src/lib.rs
 +++ b/toolchain/src/lib.rs
-@@ -310,5 +310,5 @@
+@@ -328,5 +328,5 @@
  ) -> Result<()> {
-     if let Some(archive_bytes) = check_entry(entry, hash, target, verify, again)? {
--        let _ = cache::restamp(entry, hash, archive_bytes, held, false);
-+        if !verify { let _ = cache::restamp(entry, hash, archive_bytes, held, false); }
+     if let Some(complete) = check_entry(entry, hash, target, verify, again)? {
+-        let _ = cache::restamp(entry, complete, held, false);
++        if !verify { let _ = cache::restamp(entry, complete, held, false); }
      }
      Ok(())

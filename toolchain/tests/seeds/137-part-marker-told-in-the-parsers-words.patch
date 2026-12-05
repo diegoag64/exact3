@@ -3,12 +3,10 @@
 # expect: the refusal lacks 'toolchain.incomplete-cache'
 --- a/toolchain/src/cache.rs
 +++ b/toolchain/src/cache.rs
-@@ -165,7 +165,7 @@
-     let what = ".complete.json does not parse and this cache could not be written to replace it";
+@@ -233,5 +233,5 @@
      let read = fs::read(root.join(".complete.json")).map_err(io)?;
      let m: Complete =
 -        serde_json::from_slice(&read).map_err(|_| refuse("toolchain.incomplete-cache", what))?;
 +        serde_json::from_slice(&read).map_err(|e| io(format!("{e}{}", &what[..0])))?;
      Ok(m.archive_bytes)
  }
- 

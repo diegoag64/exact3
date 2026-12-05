@@ -1,7 +1,7 @@
 use crate::{
     cache, digest, io, local, refuse,
     release::{blob_path, read, VerifiedArchive},
-    Result,
+    Component, Result,
 };
 use std::{
     fs::{self, File, Permissions},
@@ -18,7 +18,7 @@ pub(crate) struct CacheUpdate {
     created: Vec<PathBuf>,
     linked: Vec<PathBuf>,
     installed: Vec<PathBuf>,
-    restamp: Vec<(PathBuf, String, u64)>,
+    restamp: Vec<(PathBuf, cache::Complete)>,
     _lock: Option<File>,
     committed: bool,
 }
@@ -54,6 +54,48 @@ impl CacheUpdate {
             _lock: None,
             committed: false,
         })
+    }
+
+    pub(crate) fn current_core(cache: &Path, hash: &str) -> Result<Option<File>> {
+        let Some(lock) = cache::lock_existing(cache)? else {
+            return Ok(None);
+        };
+        let tree = cache.join(hash);
+        let archive = match fs::symlink_metadata(cache.join(blob_path(hash))) {
+            Ok(archive) => archive,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(io(error)),
+        };
+        if !exists(&tree)? {
+            return Ok(None);
+        }
+        let repair = || {
+            refuse(
+                "toolchain.hash-mismatch",
+                "repair the retained cache archive",
+            )
+        };
+        if !archive.is_file() {
+            return Err(repair());
+        }
+        crate::admit(
+            &tree,
+            hash,
+            crate::TARGET,
+            true,
+            false,
+            "run the update again with the origin reachable",
+        )?;
+        if archive.len() != cache::archive_bytes(&tree)? {
+            return Err(repair());
+        }
+        if crate::manifest(&tree)?.component != Component::Core {
+            return Err(refuse(
+                "toolchain.manifest-mismatch",
+                "the signed head must pin a core archive",
+            ));
+        }
+        Ok(Some(lock))
     }
 
     pub(crate) fn stage(&mut self, archive: VerifiedArchive) -> Result<()> {
@@ -101,8 +143,10 @@ impl CacheUpdate {
             let tree = self.cache.join(hash);
             if exists(&tree)? {
                 let again = "run the update again with the origin reachable, which fetches both";
-                if let Some(bytes) = crate::check_entry(&tree, hash, crate::TARGET, false, again)? {
-                    self.restamp.push((tree.clone(), hash.clone(), bytes));
+                if let Some(complete) =
+                    crate::check_entry(&tree, hash, crate::TARGET, false, again)?
+                {
+                    self.restamp.push((tree.clone(), complete));
                 }
                 sync_tree(&tree)?;
             } else {
@@ -133,8 +177,8 @@ impl CacheUpdate {
 
     pub(crate) fn commit(&mut self) {
         self.committed = true;
-        for (tree, hash, bytes) in self.restamp.drain(..) {
-            let _ = cache::restamp(&tree, &hash, bytes, true, true);
+        for (tree, complete) in self.restamp.drain(..) {
+            let _ = cache::restamp(&tree, complete, true, true);
         }
     }
 }

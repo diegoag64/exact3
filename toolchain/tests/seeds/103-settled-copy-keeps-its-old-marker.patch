@@ -3,10 +3,10 @@
 # expect: a settled copy was hashed again
 --- a/toolchain/src/lib.rs
 +++ b/toolchain/src/lib.rs
-@@ -310,5 +310,5 @@
+@@ -328,5 +328,5 @@
  ) -> Result<()> {
-     if let Some(archive_bytes) = check_entry(entry, hash, target, verify, again)? {
--        let _ = cache::restamp(entry, hash, archive_bytes, held, false);
-+        let _ = (entry, hash, archive_bytes, held);
+     if let Some(complete) = check_entry(entry, hash, target, verify, again)? {
+-        let _ = cache::restamp(entry, complete, held, false);
++        let _ = (entry, complete, held);
      }
      Ok(())

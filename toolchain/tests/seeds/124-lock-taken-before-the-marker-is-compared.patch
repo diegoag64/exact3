@@ -3,12 +3,10 @@
 # expect: --verify waited for the cache lock over a marker that agrees
 --- a/toolchain/src/cache.rs
 +++ b/toolchain/src/cache.rs
-@@ -122,6 +122,8 @@
-         root.parent().expect("in a cache"),
+@@ -167,4 +167,6 @@
          root.join(".complete.json"),
      );
 +    let _first = (!held).then(|| lock(cache)).transpose()?;
 +    let held = true;
-     let marker = marker(root, hash, archive_bytes)?;
+     let marker = serde_json::to_vec(&complete).map_err(io)?;
      if fs::read(&at).is_ok_and(|written| written == marker) {
-         return Ok(());

@@ -3,7 +3,7 @@
 # expect: the operator was told
 --- a/toolchain/src/publish.rs
 +++ b/toolchain/src/publish.rs
-@@ -195,7 +195,7 @@
+@@ -132,7 +132,7 @@
          let Self(path, staged, size, seen) = self;
          observe("write", "immutable", size);
          staged.install(directory, &path)?;

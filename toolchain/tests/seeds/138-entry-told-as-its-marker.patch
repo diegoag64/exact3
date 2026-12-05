@@ -3,7 +3,7 @@
 # expect: the refusal lacks 'the entry is not a directory'
 --- a/toolchain/src/cache.rs
 +++ b/toolchain/src/cache.rs
-@@ -144,7 +144,7 @@
+@@ -198,7 +198,7 @@
      let whole = entry && fs::symlink_metadata(&at).is_ok_and(regular);
      let bytes = whole.then(|| fs::read(at).ok()).flatten().ok_or_else(|| {
          let marker = ".complete.json is not a regular file that can be read";
@@ -11,4 +11,4 @@
 +        let what = [ENTRY, marker][(entry || true) as usize];
          refuse("toolchain.incomplete-cache", what)
      })?;
-     let Ok(marker) = serde_json::from_slice::<Complete>(&bytes) else {
+     Ok(serde_json::from_slice(&bytes).ok())

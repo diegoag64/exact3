@@ -3,7 +3,7 @@
 # expect: a created cache's entry was synced 2 times
 --- a/toolchain/src/cache_update.rs
 +++ b/toolchain/src/cache_update.rs
-@@ -106,7 +106,7 @@
+@@ -156,7 +156,7 @@
          }
          sync_dir(&self.cache)?;
          // The cache's own name is synced once, whether this update made it or found it.

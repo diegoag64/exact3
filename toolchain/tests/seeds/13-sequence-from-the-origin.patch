@@ -3,13 +3,13 @@
 # expect: a rewound origin made the signer sign sequences [1, 2, 2]
 --- a/toolchain/src/publish.rs
 +++ b/toolchain/src/publish.rs
-@@ -82,3 +82,3 @@
-     backup.confirm(last)?;
+@@ -83,3 +83,3 @@
+     backup.confirm(signer)?;
 -    if !matches {
 +    if !matches && expected.is_empty() {
          let fix = if last.is_some() { REPAIR } else { STRAY_HEAD };
-@@ -323,3 +323,6 @@
-     precondition(&lock, expected, &signer.trusted, &signer.ledger, &backup)?;
+@@ -415,3 +415,6 @@
+     let last = signer.ledger.last();
 -    let sequence = signer.ledger.next_sequence()?;
 +    let sequence = read_at(&lock, Path::new(HEAD_FILE), HEAD_LIMIT, "head", "toolchain.io")
 +        .ok()

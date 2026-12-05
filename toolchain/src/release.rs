@@ -47,6 +47,24 @@ pub fn read(path: &Path, limit: u64, kind: &str, code: &'static str) -> Result<V
     read_at(CWD, path, limit, kind, code)
 }
 
+pub fn read_initial_root(path: &Path) -> Result<Vec<u8>> {
+    let code = "toolchain.trust-refused";
+    let kind = "initial trust root";
+    let limit = exact_trust::ROOT_LIMIT as u64;
+    if let Ok(relative) = path.strip_prefix("/") {
+        let root = directory(CWD, Path::new("/"))?;
+        read_at(&root, relative, limit, kind, code)
+    } else {
+        read_at(
+            CWD,
+            path.strip_prefix(".").unwrap_or(path),
+            limit,
+            kind,
+            code,
+        )
+    }
+}
+
 pub fn read_at(
     parent: impl rustix::fd::AsFd,
     path: &Path,
@@ -280,10 +298,23 @@ impl CommitRecord {
 
     pub fn verify_archives(
         &self,
+        fetch: impl FnMut(&str, u64) -> Result<Vec<u8>>,
+        accept: impl FnMut(VerifiedArchive) -> Result<()>,
+    ) -> Result<()> {
+        self.verify_selected_archives(None, fetch, accept)
+    }
+
+    pub(crate) fn verify_selected_archives(
+        &self,
+        usage: Option<crate::Use>,
         mut fetch: impl FnMut(&str, u64) -> Result<Vec<u8>>,
         mut accept: impl FnMut(VerifiedArchive) -> Result<()>,
     ) -> Result<()> {
         for (name, archive) in self.archives() {
+            if name != "core" && usage.is_some_and(|usage| !crate::parts_for(usage).contains(&name))
+            {
+                continue;
+            }
             let named =
                 |e: Refusal| refuse(e.code, format!("{}.tar.gz: {}", archive.hash, e.reason));
             let bytes = fetch(&archive.hash, archive.archive_bytes).map_err(named)?;

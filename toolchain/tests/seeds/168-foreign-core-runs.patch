@@ -3,7 +3,7 @@
 # expect: foreign core ran
 --- a/toolchain/src/lib.rs
 +++ b/toolchain/src/lib.rs
-@@ -244,7 +244,7 @@
+@@ -252,7 +252,7 @@
  }
  fn validate_manifest(m: &Manifest, target: &str) -> Result<()> {
      Target::parse(&m.target)?;

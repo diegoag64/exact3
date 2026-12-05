@@ -3,8 +3,8 @@
 # expect: differs in size
 --- a/toolchain/src/cache.rs
 +++ b/toolchain/src/cache.rs
-@@ -177,7 +177,7 @@ pub fn check_manifest(root: &Path, manifest: &crate::Manifest) -> Result<()> {
-     files.remove("manifest.json");
+@@ -259,7 +259,7 @@
+     }
      names(&files, &manifest.files)?;
      for (name, expected) in &manifest.files {
 -        if files[name].bytes != expected.bytes {

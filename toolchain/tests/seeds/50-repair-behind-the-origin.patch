@@ -3,14 +3,13 @@
 # expect: repair left the origin at sequence
 --- a/toolchain/src/publish.rs
 +++ b/toolchain/src/publish.rs
-@@ -442,9 +442,7 @@
+@@ -560,9 +560,6 @@
      let (key, places) = places(origin, key, &[pack])?;
-     let (signer, lock) = open_signer(&places, &key)?;
+     let (mut signer, lock) = open_signer(&places, &key)?;
      let last = signer.ledger.last();
 -    if let Some(bytes) = served(&lock)? {
 -        agrees(&bytes, &signer.trusted, &signer.ledger)?;
 -    }
-+
-     let head = last.ok_or_else(|| {
-         refusal(
-             "toolchain.ledger-empty",
+     let mut head = last
+         .ok_or_else(|| {
+             refusal(

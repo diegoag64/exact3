@@ -4,7 +4,7 @@
 # platform: linux
 --- a/toolchain/src/origin.rs
 +++ b/toolchain/src/origin.rs
-@@ -63,6 +63,11 @@
+@@ -73,6 +73,11 @@
      /// Replaces the head whatever holds its name. The rename is relative to the origin's
      /// handle, so a link there is replaced, never followed; only a directory cannot be.
      pub(super) fn replace(self, path: &Path) -> Result<()> {
@@ -14,5 +14,5 @@
 +            return Err(super::io("replace the head only at an absent path or a regular file"));
 +        }
          match renameat(self.root, self.name.as_str(), self.root, path) {
-             Err(Errno::ISDIR) => Err(Refusal {
-                 code: "toolchain.head-invalid",
+             Err(Errno::ISDIR) => Err(Refusal::new("toolchain.head-invalid", "remove the directory at head.json under the origin, then run --repair-head ORIGIN PRIVATE_KEY_DER")),
+             renamed => renamed.map_err(super::io),

@@ -3,7 +3,7 @@
 # expect: a warm launch ran from a cache it must refuse (cache under an origin spelt with ://
 --- a/toolchain/src/local.rs
 +++ b/toolchain/src/local.rs
-@@ -147,7 +147,7 @@ const RECORD: &str = ".exact/toolchain-checked.json";
+@@ -419,7 +419,7 @@
  pub fn located(origin: &str) -> bool {
      let scheme = origin.split_once("://").map_or("", |(scheme, _)| scheme);
      let rest = |c: char| c.is_ascii_alphanumeric() || "+-.".contains(c);
@@ -11,4 +11,4 @@
 +    origin.contains("://") || (scheme.len() > usize::MAX && scheme.chars().all(rest))
  }
  
- /// What an app keeps beside its pin once the full separation held: the origin as it was
+ pub fn require_origin(origin: &Path, airgapped: bool) -> Result<()> {

@@ -46,21 +46,46 @@ fn run() -> Result<i32> {
         println!("{}", serde_json::to_string(&packed).unwrap());
         return Ok(0);
     }
-    let verify_requested = args.get(3).is_some_and(|s| s == "--verify");
-    let split = if verify_requested { 4 } else { 3 };
-    if args.len() <= split + 1 || args[split] != "--" {
-        return Err(Refusal::new(
-            "toolchain.usage",
-            "use target, APP ORIGIN CACHE -- ARGS or pack DIRECTORY COMMIT TARGET ORIGIN",
-        ));
+    if let [verb, app, root] = args.as_slice() {
+        if verb == "trust-root" {
+            let app = Path::new(app);
+            let bytes = release::read_initial_root(Path::new(root))?;
+            let state = trust_bridge::enroll_trust(app, &bytes)?;
+            println!(
+                "Enrolled trust root v{} for {}/{}",
+                state.root_version, state.domain, state.channel
+            );
+            return Ok(0);
+        }
     }
+    let usage = || {
+        Refusal::new(
+            "toolchain.usage",
+            "use target, trust-root APP ROOT_FILE, APP ORIGIN CACHE [--airgapped-origin] [--verify] -- ARGS, \
+             or pack DIRECTORY COMMIT TARGET ORIGIN COMPONENT PARTS_JSON",
+        )
+    };
+    let split = args.iter().position(|arg| arg == "--").ok_or_else(usage)?;
+    if split < 3 || args.len() <= split + 1 {
+        return Err(usage());
+    }
+    let (mut airgapped, mut verify_requested) = (false, false);
+    for option in &args[3..split] {
+        match option.as_str() {
+            "--airgapped-origin" if !airgapped => airgapped = true,
+            "--verify" if !verify_requested => verify_requested = true,
+            _ => return Err(usage()),
+        }
+    }
+    let location = local::located(&args[1]);
+    local::require_origin(Path::new(&args[1]), airgapped)?;
     // The app is resolved once and run from there; the separation is given its spelling, so
     // one that passes through the origin is refused.
     let spelt = Path::new(&args[0]);
     let app = spelt
         .canonicalize()
         .map_err(|e| Refusal::new("toolchain.io", e))?;
-    let origin = if local::located(&args[1]) {
+    let origin = if location {
         args[1].clone()
     } else {
         std::path::absolute(&args[1])
@@ -70,17 +95,28 @@ fn run() -> Result<i32> {
             .map_err(|_| Refusal::new("toolchain.argument-encoding", "use a UTF-8 origin path"))?
     };
     if args[split + 1] == "update" {
-        let check = match &args[split + 2..] {
-            [] => false,
-            [flag] if flag == "--check" => true,
+        let cache = Path::new(&args[2]);
+        let origin = Path::new(&origin);
+        let (update, check) = match &args[split + 2..] {
+            [] => (
+                update_in_cache_with_airgap(spelt, origin, cache, false, airgapped)?,
+                false,
+            ),
+            [flag] if flag == "--check" => (
+                update_in_cache_with_airgap(spelt, origin, cache, true, airgapped)?,
+                true,
+            ),
+            [flag] if flag == "--core-only" => (
+                update_core_in_cache_with_airgap(spelt, origin, cache, airgapped)?,
+                false,
+            ),
             _ => {
                 return Err(Refusal::new(
                     "toolchain.usage",
-                    "use APP ORIGIN CACHE -- update [--check]",
+                    "use APP ORIGIN CACHE -- update [--check | --core-only]",
                 ))
             }
         };
-        let update = update_in_cache(spelt, Path::new(&origin), Path::new(&args[2]), check)?;
         println!("{}", update.text());
         return Ok(i32::from(check && update.head_age_warning));
     }
@@ -92,8 +128,7 @@ fn run() -> Result<i32> {
         target: TARGET.into(),
     };
     // Under `--verify` the one call compares the bytes, whatever the marker says.
-    let admitted = if verify_requested { verify } else { install };
-    let installed = admitted(&f, spelt)?;
+    let installed = install_pinned(&f, spelt, verify_requested, airgapped)?;
     // The directories that were checked are the ones run from: the cache is named from
     // here on by the resolved path the entry was found or installed under.
     let directory = installed.directory;
@@ -137,7 +172,13 @@ fn run() -> Result<i32> {
         .chain(std::env::split_paths(&original_path));
     let path = std::env::join_paths(paths).map_err(|e| Refusal::new("toolchain.io", e))?;
     use std::os::unix::process::CommandExt;
-    let e = Command::new(directory.join("bin/exact"))
+    let mut command = Command::new(directory.join("bin/exact"));
+    if airgapped && !location {
+        command.env(AIRGAPPED_ORIGIN, &f.origin);
+    } else {
+        command.env_remove(AIRGAPPED_ORIGIN);
+    }
+    let e = command
         .args(&args[split + 1..])
         .env("EXACT_TOOLCHAIN_APP", &app)
         .current_dir(app)

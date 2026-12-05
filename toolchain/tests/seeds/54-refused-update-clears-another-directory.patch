@@ -3,7 +3,7 @@
 # expect: a refused update removed an entry from a directory it never filled
 --- a/toolchain/src/cache_update.rs
 +++ b/toolchain/src/cache_update.rs
-@@ -134,7 +134,7 @@
+@@ -187,7 +187,7 @@
      fn drop(&mut self) {
          // Entries are removed by path, so only from the directory they were put in. Before
          // the lock there are none, only directories this update made and left empty.

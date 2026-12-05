@@ -3,7 +3,7 @@
 # expect: a warm launch ran from a cache it must refuse (app inside the cache)
 --- a/toolchain/src/local.rs
 +++ b/toolchain/src/local.rs
-@@ -219,7 +219,7 @@
+@@ -512,7 +512,7 @@
          let last = directories.len() - 1;
          separate(&directories, app.map(|_| (last, last - 1)))
      };

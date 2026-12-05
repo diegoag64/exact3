@@ -3,11 +3,11 @@
 # expect: repair wrote a head under a directory its path no longer names
 --- a/toolchain/src/publish.rs
 +++ b/toolchain/src/publish.rs
-@@ -460,7 +460,6 @@
-     let pack = pack.map(|_| directory(CWD, places.path(2))).transpose()?;
-     prepare(&lock, pack.as_ref(), &head.commit, &record)?.install()?;
+@@ -680,7 +680,6 @@
+     };
+     prepare(&lock, pack.as_ref(), &record, &parsed)?.install()?;
      hold("head");
 -    places.confirm()?;
-     let bytes = serde_json::to_vec(head).map_err(io)?;
-     expose(&lock, &bytes, durable)?;
-     Ok(head.clone())
+     let bytes = serde_json::to_vec(&head).map_err(io)?;
+     let durable = if append_head {
+         signer

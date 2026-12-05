@@ -253,7 +253,33 @@ class Slice:
         assert self.head.is_file() and not self.head.is_symlink() and self.outside.read_bytes() == b"kept"
 
     def update(self, *args, cwd=None, json=True):
-        return command(BINS / "exact", "update", *(["--json"] if json else []), *args, cwd=cwd or self.app, env=self.env)
+        run = lambda: command(BINS / "exact", "update", *(["--json"] if json else []), *args,
+                              cwd=cwd or self.app, env=self.env)
+        if COUNTS or self.env.get("EXACT_TOOLCHAIN_ORIGIN") != str(self.origin):
+            return run()
+        # A release CLI reads no directory origin: the HTTPS fixture serves this one's files.
+        from https_test import hosted
+
+        before = self.env.copy()
+        try:
+            with hosted(self):
+                return run()
+        finally:
+            self.env = before
+
+    def updater(self, app=None, cache=None):
+        """An update from this directory origin: the CLI in development, and in a release build
+        the bootstrap, which reads a directory origin only when told to trust it."""
+        if COUNTS:
+            return [BINS / "exact", "update", "--json"]
+        return [BINS / "exact-bootstrap", app or self.app, self.origin, cache or self.cache,
+                "--airgapped-origin", "--", "update"]
+
+    def updated(self, output):
+        """Whether an updater's output says it moved the pin."""
+        if "--json" in output.args:
+            return update_result(output, self.schema)["status"] == "updated"
+        return "Updated toolchain" in passed(output)
 
     def rows(self):
         return [json.loads(line) for line in self.ledger.read_bytes().splitlines()]
@@ -272,10 +298,15 @@ class Slice:
     def pin(self):
         return json.loads(self.app_file.read_text())["toolchain"]
 
+    def bootstrap_args(self, *args):
+        return [BINS / "exact-bootstrap", self.app, self.origin, self.cache,
+                "--airgapped-origin", "--", *args]
+
     def bootstrap(self, *args):
-        return command(
-            BINS / "exact-bootstrap", self.app, self.origin, self.cache, "--", *args, env=self.env
-        )
+        return command(*self.bootstrap_args(*args), env=self.env)
+
+    def directory_update(self, *args):
+        return self.update(*args) if COUNTS else self.bootstrap("update", *args)
 
     def reads(self, result, expected):
         if COUNTS:
@@ -284,11 +315,20 @@ class Slice:
     def check(self, pin):
         before = snapshot(self.app)
         start = time.monotonic()
-        output = self.update("--check")
+        output = self.directory_update("--check")
         elapsed = (time.monotonic() - start) * 1000
-        result = update_result(output, self.schema)
-        assert 0 <= result["head_age_seconds"] <= 30 and not result["head_age_warning"]
-        assert result["head_future_seconds"] <= 30, result
+        if COUNTS:
+            result = update_result(output, self.schema)
+            assert 0 <= result["head_age_seconds"] <= 30 and not result["head_age_warning"]
+            assert result["head_future_seconds"] <= 30, result
+        else:
+            states = {f"Toolchain sha256:{pin} is current": "current",
+                      f"Toolchain sha256:{pin} is available; retaining {self.pin()}": "available"}
+            status, signed_time = passed(output).splitlines()
+            assert status in states, status
+            age = re.fullmatch(r"The head's signed time is (\d+) s (old|ahead of this clock)\.", signed_time)
+            assert age and int(age[1]) <= 30, signed_time
+            result = {"toolchain": f"sha256:{pin}", "status": states[status]}
         head_bytes = self.head.stat().st_size
         assert result["toolchain"] == f"sha256:{pin}" and head_bytes <= 512, (result, head_bytes)
         assert result["status"] in ("available", "current"), result
@@ -305,7 +345,8 @@ class Slice:
 
     def client_refuses(self, code):
         before = snapshot(self.app), cache_digest(self.cache), snapshot(self.origin)
-        refused(self.update(), code)
+        if COUNTS:
+            refused(self.update(), code)
         refused(self.bootstrap("update"), code)
         assert before == (snapshot(self.app), cache_digest(self.cache), snapshot(self.origin))
 
@@ -334,19 +375,26 @@ def check_seeded_extra_read(head, update):
         print(f"refused seeded extra {kind} read")
 
 
-def traced(root, argv, env, cwd=None, inject=None, calls="", during=None):
+def traced(root, argv, env, cwd=None, inject=None, calls="", during=None, tracee_schedule=None, strings=32):
     trace = root / "syscalls"
-    options = ["-e", f"inject={inject}"] if inject else []
-    argv = ["strace", "-qq", "-yy", "-o", trace, "-e",
+    # One injection, or several on distinct syscalls.
+    injections = [inject] if isinstance(inject, str) else inject or []
+    options = [option for spec in injections for option in ("-e", f"inject={spec}")]
+    argv = ["strace", "-qq", "-yy", "-s", str(strings), "-o", trace, "-e",
             "trace=fsync,rename,renameat,renameat2" + calls, *options, *argv]
-    if during is None:
+    if during is None and tracee_schedule is None:
         output = command(*argv, cwd=cwd, env=env)
     else:
-        pending = subprocess.Popen([str(arg) for arg in argv], cwd=cwd, env=env,
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        during()
-        out, err = pending.communicate(timeout=10)
-        output = subprocess.CompletedProcess(argv, pending.returncode, out, err)
+        with subprocess.Popen([str(arg) for arg in argv], cwd=cwd, env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as pending:
+            try:
+                if tracee_schedule:
+                    tracee_schedule(pending)
+                else:
+                    during()
+            finally:
+                out, err = pending.communicate(timeout=10)
+            output = subprocess.CompletedProcess(argv, pending.returncode, out, err)
     return output, trace.read_text().splitlines()
 
 
@@ -379,9 +427,27 @@ def held(argv, directory, env, act, cwd=None):
     return subprocess.CompletedProcess(argv, pending.returncode, out, first + err)
 
 
+def names_rename(line, destination):
+    destination = Path(destination)
+    return line.startswith("rename") and (
+        f'"{destination}"' in line or f'<{destination.parent}>, "{destination.name}"' in line)
+
+
+def at_trace(root, matches, act):
+    trace = root / "syscalls"
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        lines = trace.read_text().splitlines() if trace.exists() else []
+        if lines and matches(lines[-1]):
+            act()
+            return
+        time.sleep(0.005)
+    raise AssertionError(f"did not reach the scheduled syscall: {lines}")
+
+
 def durable_rename(trace, destination, directory):
     index, = [i for i, line in enumerate(trace)
-              if line.startswith("rename") and f'"{destination}"' in line]
+              if names_rename(line, destination)]
     assert any(line.startswith("fsync(") and f"<{directory}>" in line
                for line in trace[index + 1:]), (destination, trace)
     call = trace[index].split("(", 1)[0]
@@ -410,169 +476,7 @@ def crash_at(root, argv, env, boundary, destination, cwd=None):
     output, trace = traced(root, argv, env, cwd,
                            inject=f"{call}:error=EINTR:signal=SIGKILL:when={count}")
     assert output.returncode == -signal.SIGKILL, (output, trace)
-    assert trace[-2].startswith(f"{call}(") and f'"{destination}"' in trace[-2], trace
-
-
-def slice_check(root, size, names, schema):
-    s = Slice(root, schema)
-    first = s.build(FIRST, size, names)
-    second = s.build(SECOND, size, names)
-    app = {"name": "kept", "app": {"id": "com.exact.fixture", "name": "kept"}}
-    write(s.app_file, dict(app, toolchain=f"sha256:{first['hash']}"))
-    s.client_refuses("toolchain.offline")
-    s.qualify(FIRST, True)
-    s.qualify(SECOND, False)
-    draft = s.pack / f"{first['hash']}.tar.gz"
-    packed_bytes = draft.read_bytes()
-    draft.write_bytes(packed_bytes + b" ")
-    invalid_size = s.publish(FIRST, "absent")
-    refused(invalid_size, "toolchain.archive-size")
-    s.reads(invalid_size, {
-        "qualification": [(s.qual / f"{FIRST}.json").stat().st_size],
-        "record": [(s.pack / "commits" / f"{FIRST}.json").stat().st_size],
-    })
-    assert not s.head.exists()
-    draft.write_bytes(packed_bytes)
-    initial = s.publish(FIRST, "absent")
-    passed(initial)
-    s.reads(initial, {
-        "qualification": [(s.qual / f"{FIRST}.json").stat().st_size],
-        "record": [(s.pack / "commits" / f"{FIRST}.json").stat().st_size],
-        "archive": [row["archive_bytes"] for row in (first, *first["parts"].values())],
-    })
-    old_head = s.head.read_bytes()
-    ledger = s.ledger
-    assert s.rows() == [json.loads(old_head)]
-    before = snapshot(s.origin)
-    refused(s.publish(SECOND, sha(old_head)), "toolchain.unqualified")
-    assert before == snapshot(s.origin)
-
-    s.qualify(SECOND, True)
-    abort_waiting(s.publisher(SECOND, sha(old_head)), s.origin, s.env)
-    assert before == snapshot(s.origin)
-    print("aborted publisher left the origin unchanged")
-    publishers = [subprocess.Popen(
-        s.publisher(commit, sha(old_head)), env=s.env, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, text=True,
-    ) for commit in (SECOND, SECOND)]
-    results = []
-    for p in publishers:
-        out, err = p.communicate(timeout=10)
-        results.append(subprocess.CompletedProcess(p.args, p.returncode, out, err))
-    winner, = [result for result in results if result.returncode == 0]
-    loser, = [result for result in results if result.returncode != 0]
-    passed(winner)
-    refused(loser, "toolchain.head-conflict")
-    if COUNTS:
-        assert "toolchain-write " not in loser.stderr, loser.stderr
-    published = s.head.read_bytes()
-    assert json.loads(published)["sequence"] == 2
-    record = s.origin / "commits" / f"{SECOND}.json"
-    assert record.read_bytes() == (s.pack / "commits" / f"{SECOND}.json").read_bytes()
-    blob = s.origin / f"{second['hash']}.tar.gz"
-    clean_blob = blob.read_bytes()
-    blob.unlink()
-    record_bytes = record.read_bytes()
-    record.unlink()
-    assert s.check(second["hash"])["status"] == "available"
-    assert "sha256:" + second["hash"] in passed(s.bootstrap("update", "--check"))
-    valid_config = s.app_file.read_bytes()
-    for receipt in ("null", "{}", '{"sequence":1,"head_sha256":"' + "0" * 64 + '","signed_at":1,"sequence":1}'):
-        s.app_file.write_bytes(valid_config.rstrip()[:-1] + b',"toolchainRelease":' + receipt.encode() + b"}")
-        refused(s.update("--check"), "toolchain.receipt-invalid")
-    s.app_file.write_bytes(valid_config)
-    record.write_bytes(record_bytes)
-    blob.write_bytes(clean_blob)
-    assert not s.cache.exists()
-    for overlap in (s.origin, s.origin / "cache", s.origin.parent):
-        refused(command(
-            BINS / "exact-bootstrap", s.app, s.origin, overlap, "--", "update", "--check", env=s.env
-        ), "toolchain.directory-overlap")
-
-    original = snapshot(s.app)
-    abort_waiting([BINS / "exact", "update"], s.app, s.env)
-    assert snapshot(s.app) == original and not s.cache.exists()
-    print("aborted update left the pin and cache unchanged")
-
-    head = json.loads(published)
-    s.head.write_bytes(published.ljust(512, b" ") + b"x")
-    s.client_refuses("toolchain.head-invalid")
-    s.head.write_bytes(published[:-1] + b',"sequence":2}')
-    s.client_refuses("toolchain.head-invalid")
-    write(s.head, dict(head, core_sha256=head["core_sha256"].upper()))
-    s.client_refuses("toolchain.head-invalid")
-    write(s.head, dict(head, signature="0" * 128))
-    s.client_refuses("toolchain.head-signature")
-    s.sign_head(dict(head, target="another-target"))
-    s.client_refuses("toolchain.head-target")
-    s.head.write_bytes(published)
-    for archive in (second, *second["parts"].values()):
-        path = s.origin / f"{archive['hash']}.tar.gz"
-        content = path.read_bytes()
-        path.write_bytes(bytes([content[0] ^ 1]) + content[1:])
-        s.client_refuses("toolchain.hash-mismatch")
-        path.write_bytes(content)
-    record.write_bytes(record_bytes + b" ")
-    s.client_refuses("toolchain.hash-mismatch")
-    record.write_bytes(record_bytes)
-
-    applied = s.update()
-    assert update_result(applied, s.schema)["status"] == "updated"
-    blob.unlink()
-    cached_version = s.bootstrap("version")
-    assert passed(cached_version) == "pinned fixture ran\n" and "using cached pin" in cached_version.stderr
-    blob.write_bytes(clean_blob)
-    absent_origin(s, root)
-    exposed = command(BINS / "exact-bootstrap", s.app, root, s.cache, "--", "version", env=s.env)
-    assert not exposed.stdout, "a warm launch ran from a cache under its origin"
-    refused(exposed, "toolchain.directory-overlap")
-    assert "use separate directories" in exposed.stderr, exposed.stderr
-    for part in second["parts"].values():
-        assert (s.cache / part["hash"] / ".complete.json").is_file()
-    s.reads(applied, {
-        "head": [len(published)], "record": [len(record_bytes)],
-        "archive": [row["archive_bytes"] for row in (second, *second["parts"].values())],
-    })
-    installed = json.loads(s.app_file.read_text())
-    assert installed == dict(app, toolchain=f"sha256:{second['hash']}",
-                             toolchainRelease={"sequence": 2, "signed_at": head["signed_at"],
-                                               "head_sha256": sha(signed_message(head).encode())})
-    write(s.head, dict(sorted(json.loads(published).items())))
-    assert s.check(second["hash"])["status"] == "current"
-    s.head.write_bytes(published)
-    assert s.check(second["hash"])["status"] == "current"
-    s.head.write_bytes(old_head)
-    s.client_refuses("toolchain.head-stale")
-    s.sign_head(dict(json.loads(old_head), sequence=2))
-    s.client_refuses("toolchain.head-stale")
-    s.sign_head(dict(head, signed_at=head["signed_at"] - 1))
-    s.client_refuses("toolchain.head-stale")
-    s.head.write_bytes(published)
-
-    assert passed(s.bootstrap("version")) == "pinned fixture ran\n"
-    first_record = s.pack / "commits" / f"{FIRST}.json"
-    clean_record = first_record.read_bytes()
-    first_record.write_bytes(clean_record + b" ")
-    before = snapshot(s.origin)
-    refused(s.publish(FIRST, sha(published)), "toolchain.immutable-conflict")
-    assert before == snapshot(s.origin)
-    first_record.write_bytes(clean_record)
-    passed(command(*s.publisher(FIRST, sha(published), pack="--withdraw"), env=s.env))
-    assert json.loads(s.head.read_text())["sequence"] == 3
-    assert s.check(first["hash"])["status"] == "available"
-    blob.unlink()
-    cached = s.bootstrap("version")
-    assert passed(cached) == "pinned fixture ran\n" and "using cached pin" in cached.stderr
-    assert "sha256:" + first["hash"] in passed(s.bootstrap("update"))
-    assert json.loads(s.app_file.read_text())["toolchain"] == f"sha256:{first['hash']}"
-    confirmed_head = s.head.read_bytes()
-    confirmed_ledger = ledger.read_bytes()
-    s.head.unlink()
-    refused(s.publish(FIRST, sha(confirmed_head)), "toolchain.head-ledger-mismatch")
-    passed(s.repair())
-    assert s.head.read_bytes() == confirmed_head and ledger.read_bytes() == confirmed_ledger
-    if COUNTS:
-        check_seeded_extra_read(s.head, applied)
+    assert trace[-2].startswith(f"{call}(") and names_rename(trace[-2], destination), trace
 
 
 UNREAD = "head.json was not read whole and stable"
@@ -580,7 +484,8 @@ UNCHECKED = "run `exact update` with the origin reachable, or name a cache outsi
 
 
 def launch(s, app, origin, cache, *flags):
-    return command(BINS / "exact-bootstrap", app, origin, cache, *flags, "--", "version", env=s.env)
+    airgapped = ["--airgapped-origin"]
+    return command(BINS / "exact-bootstrap", app, origin, cache, *airgapped, *flags, "--", "version", env=s.env)
 
 
 def warm_launch(s, app, origin, cache, *flags):
@@ -765,20 +670,20 @@ class Attacks(unittest.TestCase):
             inner = s.origin / "app"
             inner.mkdir()
             shutil.copy(s.app_file, inner / "app.json")
-            first_update = s.update(cwd=inner)
+            first_update = command(*s.updater(inner), cwd=inner, env=s.env)
             if first_update.returncode == 0:
                 config = json.loads((inner / "app.json").read_text())
                 del config["toolchainRelease"]
                 write(inner / "app.json", config)
                 s.head.write_bytes(old_head)
-                rewound = update_result(s.update(cwd=inner), s.schema)
-                assert rewound["status"] != "updated", (
-                    f"an origin writer deleted the receipt and sequence {rewound['sequence']} "
-                    "was applied over the accepted sequence 2")
+                rewound = command(*s.updater(inner), cwd=inner, env=s.env)
+                assert not s.updated(rewound), (
+                    "an origin writer deleted the receipt and sequence 1 was applied over the accepted sequence 2")
             refused(first_update, "toolchain.directory-overlap")
-            refused(command(BINS / "exact-bootstrap", inner, s.origin, s.cache, "--", "update", env=s.env),
-                    "toolchain.directory-overlap")
-            launch = command(BINS / "exact-bootstrap", inner, s.origin, s.cache, "--", "version", env=s.env)
+            refused(command(BINS / "exact-bootstrap", inner, s.origin, s.cache, "--airgapped-origin", "--", "update",
+                            env=s.env), "toolchain.directory-overlap")
+            launch = command(BINS / "exact-bootstrap", inner, s.origin, s.cache, "--airgapped-origin", "--", "version",
+                             env=s.env)
             assert launch.returncode != 0, "the bootstrap launched an app held inside its origin"
             refused(launch, "toolchain.directory-overlap")
             held = root / "held"
@@ -786,12 +691,12 @@ class Attacks(unittest.TestCase):
             shutil.copy(s.app_file, held / "app" / "app.json")
             for cache in (held / "app", held, s.origin / "cache", root):
                 env = dict(s.env, EXACT_TOOLCHAIN_CACHE=str(cache))
-                refused(command(BINS / "exact", "update", "--json", cwd=held / "app", env=env),
+                refused(command(*s.updater(held / "app", cache), cwd=held / "app", env=env),
                         "toolchain.directory-overlap")
             env = dict(s.env)
             del env["EXACT_TOOLCHAIN_CACHE"]
-            under = command(BINS / "exact", "update", "--json", cwd=held / "app", env=env)
-            assert update_result(under, s.schema)["status"] == "updated"
+            under = command(*s.updater(held / "app", held / "app" / ".exact" / "toolchain"), cwd=held / "app", env=env)
+            assert s.updated(under)
             assert (held / "app" / ".exact" / "toolchain" / packs[SECOND]["hash"]).is_dir()
 
     def test_nothing_unsigned_reaches_a_terminal(self):
@@ -1024,11 +929,11 @@ class Attacks(unittest.TestCase):
             passed(s.publish(FIRST))
             passed(s.publish(SECOND))
             original = s.app_file.read_bytes()
-            argv = [BINS / "exact", "update", "--json"]
+            argv = s.updater()
             output, trace = traced(root, argv, s.env, cwd=s.app)
-            assert update_result(output, s.schema)["status"] == "updated"
+            assert s.updated(output)
             renamed, = [i for i, line in enumerate(trace)
-                        if line.startswith("rename") and f'"{s.app_file}"' in line]
+                        if names_rename(line, s.app_file)]
             synced = sum(line.startswith("fsync(") for line in trace[:renamed])
             s.app_file.write_bytes(original)
             shutil.rmtree(s.cache)
@@ -1175,11 +1080,12 @@ class Attacks(unittest.TestCase):
             other = root / "other"
             other.mkdir()
             write(other / "app.json", {"toolchain": f"sha256:{packs[SECOND]['hash']}"})
-            passed(command(BINS / "exact-bootstrap", other, s.origin, s.cache, "--", "version", env=s.env))
+            passed(command(BINS / "exact-bootstrap", other, s.origin, s.cache, "--airgapped-origin", "--", "version",
+                           env=s.env))
             tree = s.cache / packs[SECOND]["hash"]
-            output, trace = traced(root, [BINS / "exact", "update", "--json"], s.env, cwd=s.app)
-            assert update_result(output, s.schema)["status"] == "updated"
-            renamed, = [i for i, line in enumerate(trace) if line.startswith("rename") and f'"{s.app_file}"' in line]
+            output, trace = traced(root, s.updater(), s.env, cwd=s.app)
+            assert s.updated(output)
+            renamed, = [i for i, line in enumerate(trace) if names_rename(line, s.app_file)]
             for path in (tree, Path(f"{tree}.tar.gz"), *tree.rglob("*"), s.cache, s.cache.parent):
                 assert synced_before(trace, renamed, path), (
                     f"the pin was renamed before {path.relative_to(root)} had an fsync")
@@ -1268,9 +1174,11 @@ class Attacks(unittest.TestCase):
                     named = s.origin
                     act = lambda: swap(root / "held", root / "older")
                 env = dict(s.env, EXACT_TOOLCHAIN_ORIGIN=str(named))
-                result = held([BINS / "exact", "update", "--json"], s.app, env, act, cwd=s.app)
+                argv = [BINS / "exact", "update", "--json"] if COUNTS else [
+                    BINS / "exact-bootstrap", s.app, named, s.cache, "--airgapped-origin", "--", "update"]
+                result = held(argv, s.app, env, act, cwd=s.app)
                 if result.returncode == 0:
-                    applied = update_result(result, s.schema)["sequence"]
+                    applied = json.loads(s.app_file.read_bytes())["toolchainRelease"]["sequence"]
                     assert applied == 2, (
                         f"update applied sequence {applied} from a directory it never checked ({change})")
                     assert change == "link retargeted", "the update used a directory it never checked (directory replaced)"
@@ -1345,8 +1253,8 @@ class Publication(unittest.TestCase):
             for key, wrong, code in (
                 ("schema", 2, "qualification-schema"),
                 ("revision", SECOND, "qualification-revision"),
-                ("host_os", "different-host", "qualification-host"),
-                ("host_arch", "different-arch", "qualification-host"),
+                ("host_os", "different-host", "qualification-missing-legs"),
+                ("host_arch", "different-arch", "qualification-missing-legs"),
             ):
                 with self.subTest(field=key):
                     s.qualify(FIRST, True)
@@ -1378,7 +1286,9 @@ class Publication(unittest.TestCase):
             refused(s.publish(FIRST, "absent"), "toolchain.origin-invalid")
             (s.origin / "commits").unlink()
             os.mkfifo(s.head)
-            refused(s.update("--check"), "toolchain.head-invalid")
+            if COUNTS:
+                # A pipe at the head is a directory origin's: a release CLI reads only HTTPS.
+                refused(s.update("--check"), "toolchain.head-invalid")
             refused(s.bootstrap("update", "--check"), "toolchain.head-invalid")
             s.head.unlink()
             passed(s.publish(FIRST, "absent"))
@@ -1454,9 +1364,9 @@ class Publication(unittest.TestCase):
             assert [row["commit"] for row in s.rows()] == [FIRST, FIRST, SECOND]
             passed(s.repair())
 
-            argv = [BINS / "exact", "update", "--json"]
+            argv = s.updater()
             output, trace = traced(root, argv, s.env, cwd=s.app)
-            assert update_result(output, s.schema)["status"] == "updated"
+            assert s.updated(output)
             app_crash = durable_rename(trace, s.app_file, s.app)
             s.app_file.write_bytes(original)
             shutil.rmtree(s.cache)
@@ -1464,13 +1374,15 @@ class Publication(unittest.TestCase):
             before = snapshot(s.app), snapshot(s.cache)
             output, trace = traced(root, argv, s.env, cwd=s.app, inject=f"{call}:error=EIO:when={count}")
             refused(output, "toolchain.io")
-            assert any(f'"{s.app_file}"' in line and "(INJECTED)" in line for line in trace), trace
+            assert any(names_rename(line, s.app_file) and "(INJECTED)" in line for line in trace), trace
             assert before == (snapshot(s.app), snapshot(s.cache))
             crash_at(root, argv, s.env, app_crash, s.app_file, cwd=s.app)
             assert s.app_file.read_bytes() == original
-            assert update_result(s.update(), s.schema)["status"] == "updated"
+            assert s.updated(command(*argv, cwd=s.app, env=s.env))
 
     def test_directory_stream(self):
+        from directory_stream_test import slice_check
+
         schema = update_schema()
         javascript = ("javascript", "bin/bun")
         browser = ("browser", "session/web/helper.mjs")
@@ -1482,14 +1394,22 @@ class Publication(unittest.TestCase):
                     slice_check(Path(folder), size, names, schema)
 
 
+def load_tests(loader, tests, _pattern):
+    # Keep unfiltered development discovery runnable before a pack exists.
+    # An explicit name or a discovery filter can still select Prebuilt.
+    if COUNTS and not PACK and not loader.testNamePatterns:
+        return unittest.TestSuite(test for suite in tests for test in suite if not isinstance(test, Prebuilt))
+    return tests
+
+
 if __name__ == "__main__":
-    # The launch and recovery tests are in their own file and use this one's fixture.
     sys.modules["publish_test"] = sys.modules[__name__]
     from launch_test import Launch
     from recovery_test import Recovery
     from hourly_test import HourlyPublication, HourlyQualification, HourlySigner, fixture_backup, fixture_qualification
     from hardening_test import Hardening, Selection, cache_digest, check_kept_pin_and_files, lock_marker, stream_failures
     from https_test import HttpsOrigin
+    from prebuilt_test import PACK, Prebuilt
     names = [arg for arg in sys.argv[2:] if arg != "--stream"]
     if not STREAM:
         unittest.main(argv=[sys.argv[0], *names])

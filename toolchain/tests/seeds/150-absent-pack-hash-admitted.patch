@@ -3,27 +3,28 @@
 # expect: admitted qualification-record
 --- a/toolchain/src/publish.rs
 +++ b/toolchain/src/publish.rs
-@@ -339,5 +339,5 @@
+@@ -433,7 +433,7 @@
+             "this commit already has a signed record with other bytes",
          ));
      }
 -    if qualified.record_sha256 != record_hash {
 +    if !qualified.record_sha256.is_empty() && qualified.record_sha256 != record_hash {
          return Err(refusal(
              "toolchain.qualification-record",
+             format!("{commit}: supply the pack whose commit record the hourly qualification names"),
 --- a/toolchain/src/qualification.rs
 +++ b/toolchain/src/qualification.rs
-@@ -128,13 +128,5 @@
-         return Err(unqualified());
-     }
--    let record_sha256 = row
--        .record_sha256
--        .filter(|digest| hex(digest, 64))
--        .ok_or_else(|| {
+@@ -368,12 +368,7 @@
+         let Some(legs) = row.passed_legs() else {
+             return Err(unqualified());
+         };
+-        let digest = row.record_sha256.filter(|d| hex(d, 64)).ok_or_else(|| {
 -            fail(
 -                "toolchain.qualification-record",
 -                "use hourly evidence that records the pack's record_sha256",
 -            )
 -        })?;
-+    let record_sha256 = row.record_sha256.filter(|digest| hex(digest, 64)).unwrap_or_default();
-     Ok(Qualification {
-         tree: row.tree,
++        let digest = row.record_sha256.filter(|d| hex(d, 64)).unwrap_or_default();
+         if let Some(prev) = &shared_tree {
+             if prev != &row.tree {
+                 return Err(fail(

@@ -3,7 +3,7 @@
 # expect: the origin held other bytes']
 --- a/toolchain/src/publish.rs
 +++ b/toolchain/src/publish.rs
-@@ -183,7 +183,7 @@
+@@ -120,7 +120,7 @@
                  Ok(_) => Some("other bytes"),
                  Err(_) => Some("something else"),
              },

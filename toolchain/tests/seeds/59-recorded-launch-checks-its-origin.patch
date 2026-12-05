@@ -4,7 +4,7 @@
 # platform: linux
 --- a/toolchain/src/local.rs
 +++ b/toolchain/src/local.rs
-@@ -186,7 +186,7 @@
+@@ -446,7 +446,7 @@
  pub(crate) fn checked(origin: &str, cache: &Path, app: &Path) -> bool {
      let read = |(file, _): (File, _)| std::io::read_to_string(file.take(1 << 16)).ok();
      let kept = regular(CWD, &app.join(RECORD), "", "").ok().and_then(read);

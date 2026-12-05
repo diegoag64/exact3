@@ -1,6 +1,10 @@
 use crate::*;
 use std::path::{Path, PathBuf};
 use std::{collections::BTreeMap, io::ErrorKind::NotFound};
+// The bootstrap sets this only for its explicitly authorized origin. The local
+// account that launches the client controls its environment and is trusted.
+pub const AIRGAPPED_ORIGIN: &str = "EXACT_TOOLCHAIN_AIRGAPPED_ORIGIN";
+
 pub fn parts_for(usage: Use) -> &'static [&'static str] {
     match usage {
         Use::Hostless => &[],
@@ -42,6 +46,8 @@ pub fn install_parts(
     // as a fetching launch does, and a complete part is taken on that app's record.
     let named = std::env::var_os("EXACT_TOOLCHAIN_APP").map(PathBuf::from);
     let app = named.as_deref().unwrap_or(app);
+    let airgapped =
+        std::env::var_os(AIRGAPPED_ORIGIN).is_some_and(|origin| origin == f.origin.as_str());
     let mut installed = BTreeMap::new();
     let mut deadline = None;
     for name in requested {
@@ -58,6 +64,7 @@ pub fn install_parts(
             OPEN,
             Some(part.archive_bytes),
             &mut deadline,
+            airgapped,
         )
         .map_err(|error| {
             if error.code == "toolchain.archive-size" {

@@ -3,7 +3,7 @@
 # expect: a part fetched after the launch was not on PATH
 --- a/toolchain/src/parts.rs
 +++ b/toolchain/src/parts.rs
-@@ -85,7 +85,7 @@
+@@ -112,7 +112,7 @@
          .filter(|(_, p)| {
              let directory = f.cache.join(&p.sha256);
              let absent = std::fs::symlink_metadata(&directory).is_err_and(|e| e.kind() == NotFound);

@@ -11,7 +11,8 @@ const OLD_HEAD: Id = Id {
 };
 
 pub fn run(request: &Request) -> Outcome {
-    let unset = "set EXACT_TOOLCHAIN_ORIGIN to a directory or HTTPS origin URL";
+    let unset = "set EXACT_TOOLCHAIN_ORIGIN to an HTTPS URL, or run \
+                 exact-bootstrap APP DIRECTORY CACHE --airgapped-origin -- update [--check]";
     let check = request.flag("check");
     let result = std::env::var_os("EXACT_TOOLCHAIN_ORIGIN")
         .filter(|origin| !origin.is_empty())
@@ -50,10 +51,17 @@ fn finding(error: Refusal) -> Diagnostic {
         Diagnostic::new(ids::CLI_INTERNAL, error.to_string()).actual(error.code)
     };
     diagnostic
-        .lost(if error.code == "toolchain.durability-uncertain" {
-            "The new pin is visible. Its survival across a restart is uncertain."
-        } else {
-            "The toolchain pin is unchanged."
+        .lost(match error.code {
+            "toolchain.durability-uncertain" => {
+                "The new pin is visible. Its survival across a restart is uncertain."
+            }
+            "toolchain.app-cleanup-pending" => {
+                "Nothing: app.json holds the pin named above, durably; the next update removes the displaced copy and the exchange record."
+            }
+            "toolchain.app-saved" => {
+                "Nothing was discarded: app.json and the saved file named above are both kept, and app.json may hold the new pin."
+            }
+            _ => "The toolchain pin is unchanged.",
         })
         .fix(Fix::command(
             "Check the origin after repairing the reported input",

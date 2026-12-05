@@ -1,5 +1,6 @@
 //! Local toolchain archive and verified cache (LLP 1172.025 A1).
 pub use exact_toolchain_api::*;
+mod app_exchange;
 mod cache;
 mod cache_update;
 mod fetch;
@@ -20,7 +21,10 @@ use std::{
     io::{Read, Write},
     path::Path,
 };
-pub use update::{hold, update, update_in_cache, Status, Update};
+pub use update::{
+    hold, update, update_core_in_cache, update_core_in_cache_with_airgap, update_in_cache,
+    update_in_cache_with_airgap, Status, Update,
+};
 
 const LIMIT: u64 = 512 * 1024 * 1024;
 type Files = BTreeMap<String, (Vec<u8>, bool)>;
@@ -293,7 +297,11 @@ fn manifest_for(root: &Path, target: &str) -> Result<Manifest> {
 /// separation resolved are the ones an archive is read from, installed in and returned
 /// under. Every caller names its app.
 pub fn install(f: &Fetch, app: &Path) -> Result<Installed> {
-    install_as(f, app, false, LAUNCH, None, &mut None)
+    install_pinned(f, app, false, false)
+}
+
+pub fn install_pinned(f: &Fetch, app: &Path, verify: bool, airgapped: bool) -> Result<Installed> {
+    install_as(f, app, verify, LAUNCH, None, &mut None, airgapped)
 }
 const LAUNCH: &str = "launch again with the origin reachable, which fetches both";
 const OPEN: &str = "open the app on the web host with the origin reachable, which fetches both";
@@ -318,8 +326,8 @@ pub(crate) fn admit(
     verify: bool,
     again: &str,
 ) -> Result<()> {
-    if let Some(archive_bytes) = check_entry(entry, hash, target, verify, again)? {
-        let _ = cache::restamp(entry, hash, archive_bytes, held, false);
+    if let Some(complete) = check_entry(entry, hash, target, verify, again)? {
+        let _ = cache::restamp(entry, complete, held, false);
     }
     Ok(())
 }
@@ -330,10 +338,10 @@ pub(crate) fn check_entry(
     target: &str,
     verify: bool,
     again: &str,
-) -> Result<Option<u64>> {
+) -> Result<Option<cache::Complete>> {
     let named = |e| of_entry(entry, again, e);
     if verify | !cache::fast(entry, hash).map_err(named)? {
-        return settle(entry, hash, target).map(Some).map_err(named);
+        return settle(entry, hash, target, verify).map(Some).map_err(named);
     }
     manifest_for(entry, target).map_err(named)?;
     Ok(None)
@@ -345,6 +353,7 @@ fn install_as(
     again: &str,
     size: Option<u64>,
     deadline: &mut Option<fetch::Deadline>,
+    airgapped: bool,
 ) -> Result<Installed> {
     if !hex(&f.hash, 64) {
         return Err(refuse(
@@ -374,12 +383,17 @@ fn install_as(
         &origin,
         "toolchain.origin-invalid",
         deadline.expect("a fetch has a deadline"),
+        airgapped,
     )?;
     let bytes = source.archive(&f.hash, size)?;
-    let (_, files) = unpack(&bytes, &f.hash, &f.target)?;
+    let name = release::blob_path(&f.hash);
+    let (_, files) = unpack(&bytes, &f.hash, &f.target).map_err(|e| Refusal {
+        reason: format!("{}: {}", name.display(), e.reason),
+        ..e
+    })?;
     fs::create_dir_all(&cache).map_err(io)?;
     let directory = cache.join(&f.hash);
-    let archive = cache.join(format!("{}.tar.gz", f.hash));
+    let archive = cache.join(name);
     let _lock = cache::lock(&cache)?;
     cache::sweep(&cache)?;
     let stage = cache::stage(&cache, &f.hash)?;
@@ -454,18 +468,28 @@ fn pin_from(manifest: &serde_json::Value) -> Result<String> {
 /// Full archive and payload hashing is an explicit operation, and what settles an entry
 /// whose metadata is not as its marker has it.
 pub fn verify(f: &Fetch, app: &Path) -> Result<Installed> {
-    install_as(f, app, true, LAUNCH, None, &mut None)
+    install_pinned(f, app, true, false)
 }
 /// As `verify`, for an optional part: a launch fetches none, the command that uses it does.
 pub fn verify_part(f: &Fetch, app: &Path) -> Result<Installed> {
-    install_as(f, app, true, OPEN, None, &mut None)
+    install_as(f, app, true, OPEN, None, &mut None, false)
 }
 /// The entry against the archive kept beside it, whose own hash is the pin: the file set,
 /// then every byte, the manifest's as any other file's. Returns the archive's size. Nothing
 /// here names an origin; each refusal names the file and what clears it.
-fn settle(directory: &Path, hash: &str, target: &str) -> Result<u64> {
+fn settle(directory: &Path, hash: &str, target: &str, verify: bool) -> Result<cache::Complete> {
     let kept = directory.with_extension("tar.gz");
-    let bytes = fs::read(&kept).map_err(|e| cache::unread(&kept, e))?;
+    let bytes = match fs::read(&kept) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            if !verify && error.kind() == std::io::ErrorKind::NotFound {
+                if let Some(complete) = cache::without_archive(directory, hash, target)? {
+                    return Ok(complete);
+                }
+            }
+            return Err(cache::unread(&kept, error));
+        }
+    };
     let (pinned, files) = unpack(&bytes, hash, target).map_err(|e| {
         let what = format!("is not the pinned archive ({})", e.reason);
         Refusal {
@@ -473,7 +497,8 @@ fn settle(directory: &Path, hash: &str, target: &str) -> Result<u64> {
             ..e
         }
     })?;
-    cache::check_manifest(directory, &pinned)?;
+    let manifest_sha256 = digest(&files["manifest.json"].0);
+    let stamps = cache::check_manifest(directory, &pinned)?;
     for (name, (expected, _)) in files {
         release::observe("hash", "installed", expected.len());
         if fs::read(directory.join(&name)).map_err(|e| cache::unread(name.as_ref(), e))? != expected
@@ -481,5 +506,10 @@ fn settle(directory: &Path, hash: &str, target: &str) -> Result<u64> {
             return Err(cache::differs(&name, "differs in bytes"));
         }
     }
-    Ok(bytes.len() as u64)
+    Ok(cache::Complete::verified(
+        hash,
+        bytes.len() as u64,
+        manifest_sha256,
+        stamps,
+    ))
 }

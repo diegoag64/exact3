@@ -3,9 +3,9 @@
 # expect: the record was written through
 --- a/toolchain/src/local.rs
 +++ b/toolchain/src/local.rs
-@@ -212,7 +212,7 @@
-             let _ = whole.and_then(|_| fs::hard_link(&rule, app.join(".exact/.gitignore")));
-             let _ = fs::remove_file(rule);
+@@ -486,7 +486,7 @@
+             // A file of no length is nobody's content (a kill between creation and write leaves it).
+             let _ = File::options().append(true).open(&ignore).and_then(fill);
          }
 -        if let Ok(mut file) = File::create_new(&new) {
 +        if let Ok(mut file) = File::create(app.join(RECORD)) {

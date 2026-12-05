@@ -4,12 +4,12 @@
 # platform: linux
 --- a/toolchain/src/publish.rs
 +++ b/toolchain/src/publish.rs
-@@ -421,7 +421,7 @@
-     })?;
-     let record = signer.record(head)?;
+@@ -575,7 +575,7 @@
+     backup.confirm(&signer)?;
+     let record = signer.record(&head)?;
      // The row may be one whose rename a stopped publisher never made durable.
 -    let durable = signer.settle(&signer.path)?;
 +    let durable = Durable;
      let pack = pack.map(|_| directory(CWD, places.path(2))).transpose()?;
-     prepare(&lock, pack.as_ref(), &head.commit, &record)?.install()?;
-     places.confirm()?;
+     let parsed = CommitRecord::parse(&record, &head.commit, Some(&head.target))?;
+     let now = unix_time()?;

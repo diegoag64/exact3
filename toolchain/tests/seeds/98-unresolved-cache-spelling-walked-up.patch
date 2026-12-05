@@ -4,7 +4,7 @@
 # platform: darwin
 --- a/toolchain/src/local.rs
 +++ b/toolchain/src/local.rs
-@@ -83,7 +83,7 @@
+@@ -320,7 +320,7 @@
      let canonical = loop {
          match fs::canonicalize(existing) {
              Ok(path) => break path,
@@ -13,7 +13,7 @@
                  if fs::symlink_metadata(existing).is_ok() {
                      return Err(refuse(
                          "toolchain.cache-invalid",
-@@ -98,7 +98,6 @@
+@@ -335,7 +335,6 @@
                      .parent()
                      .ok_or_else(|| io("use a directory path"))?;
              }

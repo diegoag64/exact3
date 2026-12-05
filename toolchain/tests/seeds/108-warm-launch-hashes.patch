@@ -3,12 +3,12 @@
 # expect: a warm launch hashed what it ran
 --- a/toolchain/src/cache.rs
 +++ b/toolchain/src/cache.rs
-@@ -162,7 +162,7 @@ pub fn fast(root: &Path, hash: &str) -> Result<bool> {
-     names(&files, &marker.files)?;
-     let kept = |s: &Stamp| (s.bytes, s.mode & 0o111 != 0, s.modified.0);
+@@ -222,7 +222,7 @@
+         )
+     };
      let (was, is) = (marker.files.values().map(kept), files.values().map(kept));
 -    Ok(marker.hash == hash && was.eq(is))
 +    Ok(marker.hash == hash && was.eq(is) && false)
  }
- 
- pub fn archive_bytes(root: &Path) -> Result<u64> {
+
+ const ENTRY: &str = "the entry is not a directory (it is a link, a file or absent)";

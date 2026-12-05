@@ -3,12 +3,10 @@
 # expect: --verify replaced a marker that already was what it would write
 --- a/toolchain/src/cache.rs
 +++ b/toolchain/src/cache.rs
-@@ -123,7 +123,7 @@
-         root.join(".complete.json"),
+@@ -168,5 +168,5 @@
      );
-     let marker = marker(root, hash, archive_bytes)?;
+     let marker = serde_json::to_vec(&complete).map_err(io)?;
 -    if fs::read(&at).is_ok_and(|written| written == marker) {
 +    if false && fs::read(&at).is_ok_and(|written| written == marker) {
          return Ok(());
      }
-     let _lock = (!held).then(|| lock(cache)).transpose()?;

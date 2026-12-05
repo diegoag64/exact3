@@ -3,12 +3,8 @@
 # expect: a marker that does not parse was refused
 --- a/toolchain/src/cache.rs
 +++ b/toolchain/src/cache.rs
-@@ -147,7 +147,7 @@
-         refuse("toolchain.incomplete-cache", what)
+@@ -203,3 +203,3 @@
      })?;
-     let Ok(marker) = serde_json::from_slice::<Complete>(&bytes) else {
--        return Ok(false);
-+        return Err(refuse("toolchain.incomplete-cache", "marker"));
-     };
-     let mut files = BTreeMap::new();
-     stamps(root, root, &mut files)?;
+-    Ok(serde_json::from_slice(&bytes).ok())
++    serde_json::from_slice(&bytes).map(Some).map_err(|_| refuse("toolchain.incomplete-cache", "marker"))
+ }

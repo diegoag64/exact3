@@ -3,9 +3,11 @@
 # expect: backup accepted a ledger shorter than its receipt
 --- a/toolchain/src/publish.rs
 +++ b/toolchain/src/publish.rs
-@@ -423,5 +423,4 @@
+@@ -1086,7 +1086,6 @@
+                 )
              })?;
              let backup = Backup::configured(&signer)?;
--            backup.covered(&signer.ledger)?;
+-            backup.covered(&signer)?;
              signer.record(head)?;
              signer.settle(&signer.path)?;
+             backup.run(&signer)?;

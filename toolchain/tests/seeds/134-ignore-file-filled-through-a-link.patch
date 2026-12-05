@@ -3,7 +3,7 @@
 # expect: an ignore file of None was left as
 --- a/toolchain/src/local.rs
 +++ b/toolchain/src/local.rs
-@@ -211,7 +211,7 @@
+@@ -468,7 +468,7 @@
          // Whole or not at all: written beside its name and linked there only if no name is.
          let (ignore, id) = (app.join(".exact/.gitignore"), std::process::id());
          let rule = app.join(format!(".exact/.gitignore.{id}.{now}"));

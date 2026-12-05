@@ -3,8 +3,8 @@
 # expect: never checked (directory replaced)
 --- a/toolchain/src/publish.rs
 +++ b/toolchain/src/publish.rs
-@@ -400,7 +400,6 @@
-     }
+@@ -525,7 +525,6 @@
+         .transpose()?;
      signer.keep(&head.record_sha256, &record)?;
      objects.install()?;
 -    places.confirm()?;

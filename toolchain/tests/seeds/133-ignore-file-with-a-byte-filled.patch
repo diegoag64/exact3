@@ -3,7 +3,7 @@
 # expect: an ignore file of b'\n' was left as
 --- a/toolchain/src/local.rs
 +++ b/toolchain/src/local.rs
-@@ -225,7 +225,7 @@
+@@ -482,7 +482,7 @@
              {
                  let _ = fs::remove_file(&ignore);
              }
