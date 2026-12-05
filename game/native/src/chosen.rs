@@ -25,6 +25,9 @@ pub(crate) trait Both: Mac {
     /// wgpu's offscreen display, made on the thread that calls.
     fn wgpu(&self, pixels: [u32; 2]) -> Made;
     fn log(&self, line: &str);
+    /// Admits the game's Vulkan manifest before the device is made.
+    #[cfg(target_os = "linux")]
+    fn admits(&self, manifest: &[u8]) -> Result<(), String>;
 }
 
 impl Both for Here {
@@ -38,20 +41,25 @@ impl Both for Here {
     fn log(&self, line: &str) {
         eprintln!("{line}");
     }
+    /// The host admits by this build's pin, or the census where it has none.
+    #[cfg(target_os = "linux")]
+    fn admits(&self, manifest: &[u8]) -> Result<(), String> {
+        exact_gpu_vulkan::VulkanDevice::check_manifest(manifest)
+    }
 }
 
 /// Check the build-time facts on the thread that would own the device.
-fn check_bundle(_bytes: &[u8]) -> Result<(), String> {
+fn check_bundle<M: Both>(_system: &M, _bytes: &[u8]) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
         let (_, manifest) = exact_game_render_core::ShaderKeys::decode(_bytes)?;
-        exact_gpu_vulkan::VulkanDevice::check_manifest(manifest)?;
+        _system.admits(manifest)?;
     }
     Ok(())
 }
 
 fn offscreen_for<M: Both>(system: &M, bundle: Option<&[u8]>, pixels: [u32; 2]) -> Made {
-    if let Err(cause) = bundle.map(check_bundle).transpose() {
+    if let Err(cause) = bundle.map(|bytes| check_bundle(system, bytes)).transpose() {
         system.log(&stay(cause));
         return system.wgpu(pixels);
     }
@@ -94,7 +102,7 @@ pub(crate) fn window<M: Both>(
     let (early, line) = choose(bundle.is_some(), || {
         let admit = mac.clone();
         let (name, early) = Early::start(move || {
-            check_bundle(bundle.as_deref().expect("chosen with a bundle"))?;
+            check_bundle(&admit, bundle.as_deref().expect("chosen with a bundle"))?;
             platform::admitted(&admit)
         })?;
         let layer = match layer() {

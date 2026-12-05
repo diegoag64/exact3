@@ -3,6 +3,12 @@ use crate::corpus::Variant;
 use exact_gpu_device::*;
 use std::time::{Duration, Instant};
 
+pub const DEPTH_PROBE: &str = include_str!("depth_probe.wgsl");
+
+pub fn observes_multisampled_depth(v: &Variant) -> bool {
+    v.desc.samples != SampleCount::One && v.desc.targets.is_empty()
+}
+
 pub struct DrawFrame {
     pub frame: Frame,
     pub colour: Format,
@@ -53,6 +59,7 @@ impl Build {
         &mut self,
         format: Format,
         usage: TextureUsage,
+        samples: SampleCount,
         layers: u32,
     ) -> (Handle<Texture>, Handle<TextureView>) {
         let t = self.handle(Kind::Texture);
@@ -66,12 +73,81 @@ impl Build {
                 },
                 format,
                 usage,
-                samples: SampleCount::One,
+                samples,
                 layers,
             },
         ));
         self.cmd(Command::CreateTextureView(v, t));
         (t, v)
+    }
+    fn colour(
+        &mut self,
+        format: Format,
+        samples: SampleCount,
+    ) -> (Handle<Texture>, ColorAttachment) {
+        let attachment = TextureUsage::RENDER_ATTACHMENT;
+        let readable = attachment | TextureUsage::COPY_SRC;
+        let multisampled = samples != SampleCount::One;
+        let usage = if multisampled { attachment } else { readable };
+        let (texture, view) = self.texture(format, usage, samples, 0);
+        let resolve = multisampled.then(|| self.texture(format, readable, SampleCount::One, 0));
+        (
+            resolve.map_or(texture, |(t, _)| t),
+            ColorAttachment {
+                view,
+                resolve: resolve.map(|(_, v)| v),
+                load: ColorLoad::Clear([1., 0., 1., 1.].map(Scalar::new)),
+                store: Store::Store,
+            },
+        )
+    }
+
+    fn depth_probe(
+        &mut self,
+        desc: &PipelineDesc,
+    ) -> (Handle<RenderPipeline>, Handle<Texture>, ColorAttachment) {
+        let shader = self.handle(Kind::ShaderModule);
+        self.cmd(Command::CreateBakedShaderModule(
+            shader,
+            exact_gpu_manifest::shader_text_key(DEPTH_PROBE),
+            Default::default(),
+        ));
+        let layout = self.handle(Kind::PipelineLayout);
+        self.cmd(Command::CreatePipelineLayout(layout, vec![]));
+        let vertex_entry = self.bytes(b"depth_probe_vertex");
+        let fragment_entry = self.bytes(b"depth_probe_fragment");
+        let pipeline = self.handle(Kind::RenderPipeline);
+        self.cmd(Command::CreateRenderPipeline(
+            pipeline,
+            PipelineDesc {
+                layout,
+                shader,
+                vertex_entry,
+                fragment_entry: Some(fragment_entry),
+                vertices: vec![],
+                targets: vec![ColorTarget {
+                    format: Format::Rgba8Unorm,
+                    blend: None,
+                    write_mask: 15,
+                }],
+                depth: Some(DepthState {
+                    format: desc.depth.as_ref().unwrap().format,
+                    write: false,
+                    compare: Compare::NotEqual,
+                    stencil: Default::default(),
+                    bias_constant: 0,
+                    bias_slope: Scalar::new(0.),
+                }),
+                topology: Topology::TriangleList,
+                strip_index: None,
+                samples: desc.samples,
+                cull: Cull::None,
+                front: FrontFace::Ccw,
+            },
+        ));
+        let (read, mut colour) = self.colour(Format::Rgba8Unorm, desc.samples);
+        colour.store = Store::Discard;
+        (pipeline, read, colour)
     }
     fn resource(
         &mut self,
@@ -109,6 +185,7 @@ impl Build {
                 let (t, v) = self.texture(
                     Format::Rgba8Unorm,
                     TextureUsage::TEXTURE_BINDING | TextureUsage::COPY_DST,
+                    SampleCount::One,
                     u32::from(entry.kind == BindingKind::TextureArray),
                 );
                 let bytes = self.bytes(&[51, 102, 153, 255].repeat(16));
@@ -131,6 +208,7 @@ impl Build {
                 let (t, v) = self.texture(
                     Format::Depth32Float,
                     TextureUsage::TEXTURE_BINDING | TextureUsage::RENDER_ATTACHMENT,
+                    SampleCount::One,
                     0,
                 );
                 self.cmd(Command::BeginRenderPass(PassDesc {
@@ -147,6 +225,7 @@ impl Build {
                 let (t, v) = self.texture(
                     Format::R32Float,
                     TextureUsage::TEXTURE_BINDING | TextureUsage::COPY_DST,
+                    SampleCount::One,
                     0,
                 );
                 self.reads.push(t);
@@ -156,6 +235,7 @@ impl Build {
                 let (t, v) = self.texture(
                     Format::R32Uint,
                     TextureUsage::TEXTURE_BINDING | TextureUsage::COPY_DST,
+                    SampleCount::One,
                     0,
                 );
                 self.reads.push(t);
@@ -169,7 +249,8 @@ impl Build {
                     BindingKind::StorageTextureWriteR32Float => Format::R32Float,
                     _ => Format::Rgba8Unorm,
                 };
-                let (_t, v) = self.texture(format, TextureUsage::STORAGE_BINDING, 0);
+                let (_t, v) =
+                    self.texture(format, TextureUsage::STORAGE_BINDING, SampleCount::One, 0);
                 BindingResource::Texture(v)
             }
         }
@@ -299,34 +380,28 @@ pub fn make(v: &Variant, reflection: &ShaderReflection, base: u32) -> DrawFrame 
     }
     let mut colors = vec![];
     let mut read = None;
+    let samples = d.samples;
+    let attachment = TextureUsage::RENDER_ATTACHMENT;
+    let readable = attachment | TextureUsage::COPY_SRC;
     for target in &d.targets {
-        let (t, view) = b.texture(
-            target.format,
-            TextureUsage::RENDER_ATTACHMENT | TextureUsage::COPY_SRC,
-            0,
-        );
-        read = Some((t, target.format));
-        colors.push(ColorAttachment {
-            view,
-            resolve: None,
-            load: ColorLoad::Clear([1., 0., 1., 1.].map(Scalar::new)),
-            store: Store::Store,
-        });
+        let (texture, color) = b.colour(target.format, samples);
+        read = Some((texture, target.format));
+        colors.push(color);
     }
     let depth = d.depth.as_ref().map(|d| {
-        let usage = if read.is_none() {
-            TextureUsage::RENDER_ATTACHMENT | TextureUsage::COPY_SRC
-        } else {
-            TextureUsage::RENDER_ATTACHMENT
-        };
-        let (t, v) = b.texture(d.format, usage, 0);
-        read.get_or_insert((t, d.format));
+        let single_depth = read.is_none() && samples == SampleCount::One;
+        let usage = if single_depth { readable } else { attachment };
+        let (t, v) = b.texture(d.format, usage, samples, 0);
+        if single_depth {
+            read = Some((t, d.format));
+        }
         depth(v)
     });
+    let probe = observes_multisampled_depth(v).then(|| b.depth_probe(&d));
     let reads = std::mem::take(&mut b.reads);
     b.cmd(Command::BeginRenderPass(PassDesc {
         colors,
-        depth,
+        depth: depth.clone(),
         reads,
         pass: 1,
     }));
@@ -342,6 +417,27 @@ pub fn make(v: &Variant, reflection: &ShaderReflection, base: u32) -> DrawFrame 
         Span { start: 0, end: 1 },
     ));
     b.cmd(Command::EndRenderPass);
+    if let Some((pipeline, texture, colour)) = probe {
+        // A sample contributes green only where the depth draw changed its clear value.
+        let depth = DepthAttachment {
+            view: depth.unwrap().view,
+            load: DepthLoad::Load,
+            store: Store::Discard,
+        };
+        b.cmd(Command::BeginRenderPass(PassDesc {
+            colors: vec![colour],
+            depth: Some(depth),
+            reads: vec![],
+            pass: 2,
+        }));
+        b.cmd(Command::SetPipeline(pipeline));
+        b.cmd(Command::Draw(
+            Span { start: 0, end: 3 },
+            Span { start: 0, end: 1 },
+        ));
+        b.cmd(Command::EndRenderPass);
+        read = Some((texture, Format::Rgba8Unorm));
+    }
     let (texture, colour) = read.unwrap();
     b.cmd(Command::ReadTexture { texture, into: 1 });
     b.frame.commands.extend(b.retire.into_iter().rev());
@@ -349,6 +445,20 @@ pub fn make(v: &Variant, reflection: &ShaderReflection, base: u32) -> DrawFrame 
         frame: b.frame,
         colour,
     }
+}
+
+pub fn reference_frame(mut frame: Frame, text: &str) -> Frame {
+    let probe = exact_gpu_manifest::shader_text_key(DEPTH_PROBE);
+    for command in &mut frame.commands {
+        if let Command::CreateBakedShaderModule(handle, key, caps) = *command {
+            let source = if key == probe { DEPTH_PROBE } else { text };
+            let offset = frame.bytes.len() as u32;
+            frame.bytes.extend_from_slice(source.as_bytes());
+            let length = source.len() as u32;
+            *command = Command::CreateShaderModule(handle, ByteRange { offset, length }, caps);
+        }
+    }
+    frame
 }
 
 /// The variant's pipeline and what it is made from, then destroyed: no resource, no draw.
@@ -418,22 +528,48 @@ pub enum Outcome {
 }
 
 /// Waits for the frame's readback, or for its commit when it reads nothing back.
-pub fn submit(device: &mut impl Device, frame: &Frame, id: u64) -> Result<Outcome, String> {
+pub fn submit(
+    device: &mut (impl Device + ?Sized),
+    frame: &Frame,
+    id: u64,
+) -> Result<Outcome, String> {
+    submit_with_timeout(device, frame, id, Duration::from_secs(20))
+}
+
+pub fn submit_with_timeout(
+    device: &mut (impl Device + ?Sized),
+    frame: &Frame,
+    id: u64,
+    timeout: Duration,
+) -> Result<Outcome, String> {
     let id = SubmissionId(id);
     let reads = frame
         .commands
         .iter()
         .any(|c| matches!(c, Command::ReadTexture { .. }));
+    let mut pipelines = frame
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            Command::CreateRenderPipeline(handle, _) => Some(*handle),
+            _ => None,
+        })
+        .collect::<std::collections::BTreeSet<_>>();
     device.submit(id, frame);
     let start = Instant::now();
-    let (mut ready, mut committed) = (0, 0);
+    let mut committed = 0;
+    let mut pixels = None;
     loop {
         for reply in device.poll() {
             if reply.submission != id {
                 return Err(format!("unexpected submission {:?}", reply.submission));
             }
             match reply.body {
-                ReplyBody::PipelineReady(_) => ready += 1,
+                ReplyBody::PipelineReady(handle) => {
+                    if !pipelines.remove(&handle) {
+                        return Err(format!("unexpected pipeline readiness {handle:?}"));
+                    }
+                }
                 ReplyBody::Committed => committed += 1,
                 ReplyBody::Refused(r) => {
                     return Ok(Outcome::Refused(format!(
@@ -447,18 +583,24 @@ pub fn submit(device: &mut impl Device, frame: &Frame, id: u64) -> Result<Outcom
                     height: 4,
                     bytes,
                     ..
-                } if (ready, committed) == (1, 1) => return Ok(Outcome::Pixels(bytes)),
+                } if reads && pipelines.is_empty() && committed == 1 && pixels.is_none() => {
+                    pixels = Some(bytes);
+                }
                 ReplyBody::PassTime { .. } => (),
                 other => return Err(format!("unexpected reply {other:?}")),
             }
         }
-        if !reads && (ready, committed) == (1, 1) {
+        if let Some(bytes) = pixels {
+            return Ok(Outcome::Pixels(bytes));
+        }
+        if !reads && pipelines.is_empty() && committed == 1 {
             return Ok(Outcome::Committed);
         }
-        if start.elapsed() > Duration::from_secs(20) {
+        if start.elapsed() >= timeout {
             return Err("submission timed out".into());
         }
-        std::thread::yield_now();
+        // A software queue can use this CPU while the readback is pending.
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 

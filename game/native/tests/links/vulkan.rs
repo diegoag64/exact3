@@ -1,4 +1,9 @@
 use super::*;
+use exact_game_render_core::ShaderKeys;
+use exact_gpu_manifest::{decode_vulkan_manifest, encode_vulkan_manifest};
+
+#[path = "../../../../gpu/census/fixtures/drift-vulkan.rs"]
+mod drift_vulkan;
 
 /// LLD's ELF map lists only retained sections. Read the archive and member of
 /// each input section, including data with local or C names, and every symbol's
@@ -63,6 +68,7 @@ fn seeded_an_archive_or_mangled_name_of_wgpu_is_refused() {
 #[test]
 #[ignore = "builds release products and reads their link maps"]
 fn native_only_and_both_screen_products_link_their_executors() {
+    let _: exact_game_native::vulkan::Vulkan = exact_game_native::vulkan::Vulkan;
     let mut products = std::collections::BTreeMap::new();
     for (name, both) in [
         ("drift-vulkan", false),
@@ -84,11 +90,22 @@ fn native_only_and_both_screen_products_link_their_executors() {
         );
         products.insert(name, binary);
     }
+    let wharf = std::fs::read(&products["wharf-vulkan"]).unwrap();
+    let seals = include_str!("../../../../gpu/census/vulkan-seals.txt");
+    let embedded = |seal: &str| {
+        wharf
+            .windows(seal.len())
+            .any(|bytes| bytes == seal.as_bytes())
+    };
+    assert!(
+        !seals.lines().any(embedded),
+        "Wharf links the shader census"
+    );
     starts(&products["wharf-vulkan"], &products["default-entry"]);
 }
 
 fn starts(alone: &std::path::Path, both: &std::path::Path) {
-    // All four runs read the bundle beside their executable. Keep it private
+    // The runs read the bundle beside their executable. Keep it private
     // to this check even when another checkout shares the Cargo target.
     let native = common::scratch("wharf-vulkan");
     let default = native.with_file_name("default-entry");
@@ -122,7 +139,8 @@ fn starts(alone: &std::path::Path, both: &std::path::Path) {
     let reference = reference.expect("the wgpu picture");
     assert!(reference.starts_with(b"\x89PNG"));
     let bundle = super::wharf::bake(native.parent().unwrap());
-    std::fs::write(native.with_file_name("wharf.shaders"), bundle).unwrap();
+    let path = native.with_file_name("wharf.shaders");
+    std::fs::write(&path, &bundle).unwrap();
     let (ok, first, picture) = shot(&default, false);
     assert!(
         ok && first.starts_with("the Vulkan adapter (")
@@ -149,4 +167,43 @@ fn starts(alone: &std::path::Path, both: &std::path::Path) {
             && first.ends_with("the host stays on wgpu"),
         "{first}"
     );
+
+    // Keep every shader the game needs and its exact selection table. The extra
+    // entry comes from another validated bake and is valid on its own.
+    let (_, manifest) = ShaderKeys::decode(&bundle).unwrap();
+    let mut entries = decode_vulkan_manifest(manifest).unwrap();
+    let extra = decode_vulkan_manifest(&drift_vulkan::manifest())
+        .unwrap()
+        .into_iter()
+        .find(|extra| {
+            entries
+                .iter()
+                .all(|entry| entry.reflection.key != extra.reflection.key)
+        })
+        .expect("a validated shader distinct from Wharf's");
+    entries.push(extra);
+    entries.sort_by_key(|entry| entry.reflection.key);
+    let other = encode_vulkan_manifest(&entries).unwrap();
+    assert_eq!(decode_vulkan_manifest(&other).unwrap(), entries);
+    let table = &bundle[..bundle.len() - manifest.len()];
+    std::fs::write(path, [table, &other].concat()).unwrap();
+    let (ok, first, picture) = shot(&native, false);
+    assert!(
+        !ok && !png.exists()
+            && picture.is_none()
+            && first.starts_with("Vulkan manifest differs from this build's pin"),
+        "{first}"
+    );
+    println!("Wharf refused the extended manifest and left no screenshot");
+    if option_env!("EXACT_VULKAN_MANIFEST_SHA256")
+        == Some(include_str!("../../examples/support/wharf-vulkan.sha256").trim_end())
+    {
+        exact_gpu_vulkan::VulkanDevice::check_manifest(manifest).unwrap();
+        let refusal = exact_gpu_vulkan::VulkanDevice::check_manifest(&other).unwrap_err();
+        assert!(
+            refusal.starts_with("Vulkan manifest differs from this build's pin"),
+            "{refusal}"
+        );
+        println!("the compiled Wharf pin accepted its bake and refused the extended manifest");
+    }
 }

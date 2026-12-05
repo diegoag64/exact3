@@ -5,6 +5,7 @@
 #[path = "../../tests/bundle/mod.rs"]
 mod bundle;
 
+use exact_game_native::vulkan::{BuildManifest, Manifest};
 use exact_game_native::{Presented, Screen, VIEW};
 use exact_gpu_device::{Size, SurfaceId};
 use exact_gpu_vulkan::VulkanDevice;

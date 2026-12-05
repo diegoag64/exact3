@@ -5,6 +5,7 @@ use exact_gpu_device::{Capabilities, Size, SurfaceId};
 #[cfg(feature = "wgpu")]
 use exact_gpu_vulkan::DriverId;
 use exact_gpu_vulkan::{SurfacePlatform, VulkanAdapter, VulkanDevice};
+use std::marker::PhantomData;
 use std::process::ExitCode;
 use std::sync::Arc;
 use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
@@ -51,6 +52,23 @@ pub fn run_with_overlay<G: Game<Args: Send>>(
 /// The Vulkan executor selected by a game or a picture check.
 pub struct Vulkan;
 
+/// The Vulkan executor with an explicit manifest registration policy.
+pub struct VulkanWith<M>(PhantomData<fn() -> M>);
+
+/// Registers the shader manifest for a game's Vulkan build.
+pub trait Manifest: 'static {
+    fn register(device: &mut VulkanDevice, bytes: &[u8]) -> Result<(), String>;
+}
+
+/// Uses the executor's build pin, or the census when the build supplies none.
+pub struct BuildManifest;
+
+impl Manifest for BuildManifest {
+    fn register(device: &mut VulkanDevice, bytes: &[u8]) -> Result<(), String> {
+        device.register_manifest(bytes)
+    }
+}
+
 /// The vendor, PCI device and physical device type of a measured adapter.
 #[cfg(feature = "wgpu")]
 pub(crate) type PopulationRow = (u32, u32, exact_gpu_vulkan::PhysicalDeviceType);
@@ -83,14 +101,28 @@ pub(crate) trait System: Clone + Send + Sync + 'static {
     ) -> Result<Self::Screen, (String, Option<Self::Layer>)>;
 }
 
-#[derive(Clone, Default)]
-pub(crate) enum Here {
-    #[default]
+#[derive(Clone)]
+enum Target {
     Offscreen,
     Window(Result<SurfacePlatform, String>),
 }
 
-impl Here {
+pub(crate) struct Here<M = BuildManifest>(Target, PhantomData<fn() -> M>);
+
+impl<M> Clone for Here<M> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone(), PhantomData)
+    }
+}
+
+#[cfg(feature = "wgpu")]
+impl Default for Here {
+    fn default() -> Self {
+        Self(Target::Offscreen, PhantomData)
+    }
+}
+
+impl<M> Here<M> {
     pub(crate) fn window(window: &Window) -> Self {
         let platform = window
             .display_handle()
@@ -100,19 +132,19 @@ impl Here {
                 RawDisplayHandle::Wayland(_) => Ok(SurfacePlatform::Wayland),
                 _ => Err("the Vulkan screen needs an Xlib or Wayland display".into()),
             });
-        Self::Window(platform)
+        Self(Target::Window(platform), PhantomData)
     }
 }
 
-impl System for Here {
+impl<M: Manifest> System for Here<M> {
     type Adapter = VulkanAdapter;
     type Device = VulkanDevice;
     type Layer = Layer;
-    type Screen = VulkanScreen;
+    type Screen = VulkanScreen<M>;
     fn select(&self) -> Result<(VulkanAdapter, String), String> {
-        let platform = match self {
-            Self::Offscreen => None,
-            Self::Window(platform) => Some(platform.clone()?),
+        let platform = match &self.0 {
+            Target::Offscreen => None,
+            Target::Window(platform) => Some(platform.clone()?),
         };
         let adapter = VulkanAdapter::select(Capabilities::BASE_INSTANCE, platform)?;
         let name = adapter.name();
@@ -136,7 +168,7 @@ impl System for Here {
         device: VulkanDevice,
         window: Option<Layer>,
         pixels: [u32; 2],
-    ) -> Result<VulkanScreen, (String, Option<Layer>)> {
+    ) -> Result<Self::Screen, (String, Option<Layer>)> {
         VulkanScreen::on(device, window, pixels)
     }
 }
@@ -208,15 +240,32 @@ impl Executor for Vulkan {
     fn for_window(
         window: Layer,
         pixels: [u32; 2],
+        seed: Option<Seed>,
+    ) -> Result<Result<Self::Screen, (String, Layer)>, String> {
+        VulkanWith::<BuildManifest>::for_window(window, pixels, seed)
+    }
+    fn offscreen(pixels: [u32; 2]) -> Result<Gpu<Self::Screen>, String> {
+        VulkanWith::<BuildManifest>::offscreen(pixels)
+    }
+}
+
+impl<M: Manifest> Executor for VulkanWith<M> {
+    type Screen = VulkanScreen<M>;
+    type Windows = ();
+    fn windows() {}
+    fn surface(_: &(), window: Layer) -> Result<Layer, String> {
+        Ok(window)
+    }
+    fn for_window(
+        window: Layer,
+        pixels: [u32; 2],
         _: Option<Seed>,
-    ) -> Result<Result<VulkanScreen, (String, Layer)>, String> {
-        Ok(alone(&Here::window(&window), Some(window), pixels)
+    ) -> Result<Result<Self::Screen, (String, Layer)>, String> {
+        Ok(alone(&Here::<M>::window(&window), Some(window), pixels)
             .map_err(|(why, window)| (why, window.expect("the window given"))))
     }
-    fn offscreen(pixels: [u32; 2]) -> Result<Gpu<VulkanScreen>, String> {
-        Ok(Gpu::on(
-            alone(&Here::Offscreen, None, pixels).map_err(|e| e.0)?,
-            None,
-        ))
+    fn offscreen(pixels: [u32; 2]) -> Result<Gpu<Self::Screen>, String> {
+        let here = Here::<M>(Target::Offscreen, PhantomData);
+        Ok(Gpu::on(alone(&here, None, pixels).map_err(|e| e.0)?, None))
     }
 }

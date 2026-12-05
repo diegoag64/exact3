@@ -22,11 +22,29 @@ fn target() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/links")
 }
 
+/// The variable whose value at build time is `wharf-metal`'s manifest pin.
+const METAL_PIN: &str = "EXACT_WHARF_METAL_MANIFEST_SHA256";
+
 /// `example`'s map, the symbols the linker kept in it, and the binary Cargo
 /// reported, copied aside: built with the host's wgpu screen (its default
 /// features) or without it.
 fn linked(example: &str, wgpu: bool) -> Result<(String, String, PathBuf), String> {
-    let built = format!("{example}{}", ["-alone", ""][usize::from(wgpu)]);
+    linked_with(example, wgpu, None)
+}
+
+/// As `linked`, built with `pin` as its `METAL_PIN` and its copies named for
+/// it. Without one the variable is removed: a build never takes the pin of
+/// the environment the test runs in.
+fn linked_with(
+    example: &str,
+    wgpu: bool,
+    pin: Option<&str>,
+) -> Result<(String, String, PathBuf), String> {
+    let screens = ["-alone", ""][usize::from(wgpu)];
+    let built = format!(
+        "{example}{screens}{}",
+        ["", "-pinned"][usize::from(pin.is_some())]
+    );
     let map = target().join(format!("{built}.map"));
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../Cargo.toml");
     let helper = manifest.with_file_name("scripts").join("artifact.mjs");
@@ -37,7 +55,13 @@ fn linked(example: &str, wgpu: bool) -> Result<(String, String, PathBuf), String
         "-Clink-arg=-fuse-ld=lld".into(),
         format!("-Clink-arg=-Wl,-Map={},--no-demangle", map.display()),
     ];
-    let out = Command::new("bun")
+    let mut build = Command::new("bun");
+    match pin {
+        Some(pin) => build.env(METAL_PIN, pin),
+        None => build.env_remove(METAL_PIN),
+    };
+    let out = build
+        .env_remove("EXACT_VULKAN_MANIFEST_SHA256")
         .arg(helper)
         .args(["--name", example, "--kind", "example", "--executable", "--"])
         .args([

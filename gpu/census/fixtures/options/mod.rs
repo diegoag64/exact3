@@ -46,17 +46,23 @@ pub fn enumerate(census: &mut Census) {
         );
     }
     // Solids alone, panes, or an attached model catalogue.
-    // Glows join every other choice; a glowing case's name adds `-1`.
+    // Glows and effects each join every other choice. The effects sweep includes
+    // animated palettes and sockets.
     for cascades in 0..=cascades {
         for clustered in [false, true] {
-            for mode in 0..3 {
-                for glowing in [false, true] {
+            for mode in 0..5 {
+                for (glowing, effects) in
+                    [(false, false), (true, false), (false, true), (true, true)]
+                {
+                    if mode >= 3 && !effects {
+                        continue;
+                    }
                     let mut solids = Solids::new();
                     solids.shape(Shape::plane(1., 1.));
                     if cascades > 0 {
                         solids.shadows(Shadows::new().cascades(cascades).size(16));
                     }
-                    if clustered {
+                    if clustered && mode != 4 {
                         solids.lamps();
                     }
                     if glowing {
@@ -68,11 +74,39 @@ pub fn enumerate(census: &mut Census) {
                     if mode == 2 {
                         solids.models(model_assets_of(&[]).unwrap());
                     }
+                    if effects {
+                        solids.effects();
+                    }
                     let glow = if glowing { "-1" } else { "" };
-                    census.producer(
-                        &format!("solids-{cascades}-{}-{mode}{glow}", u8::from(clustered)),
-                        solids,
+                    let motion = match mode {
+                        3 => "-animated",
+                        4 => "-socketed",
+                        _ => "",
+                    };
+                    let effects = if effects { "-effects" } else { "" };
+                    let case = format!(
+                        "solids-{cascades}-{}-{}{glow}{motion}{effects}",
+                        u8::from(clustered),
+                        mode.min(2)
                     );
+                    match mode {
+                        3 => {
+                            let (animated, _) = solids
+                                .animated_models(model_assets_of(&[]).unwrap(), 1, 4)
+                                .unwrap();
+                            census.producer(&case, animated);
+                        }
+                        4 => {
+                            let (mut socketed, _) = solids
+                                .socket_models(model_assets_of(&[]).unwrap(), 1, 4)
+                                .unwrap();
+                            if clustered {
+                                socketed.socket_lamps();
+                            }
+                            census.producer(&case, socketed);
+                        }
+                        _ => census.producer(&case, solids),
+                    }
                 }
             }
         }

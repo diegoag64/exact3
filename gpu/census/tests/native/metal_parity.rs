@@ -2,7 +2,10 @@
 //! pair's baked libraries, and each distinct pair of entry points a module's pipelines use
 //! draws one triangle there and on the reference from the WGSL, on this Mac's GPU. A
 //! module's pairs are registered on one device of its own.
-use super::draw::{Outcome, make, parity, pipeline_only, priority, submit};
+use super::draw::{
+    DEPTH_PROBE, Outcome, make, observes_multisampled_depth, parity, pipeline_only, priority,
+    reference_frame, submit,
+};
 use super::metal::{bake_all, pairs, workers};
 use crate::corpus::{Census, Digest, Variant, join, short};
 use exact_gpu_device::*;
@@ -280,9 +283,14 @@ pub fn run(c: &Census) -> Result<(), String> {
             }
         }
         let mut row = Vec::new();
+        let mut has_depth_probe = false;
         for ((vertex, fragment), (id, v)) in entry_pairs {
             sequence += 1;
             let probe = make(v, &reflection, sequence * 256);
+            if observes_multisampled_depth(v) && !has_depth_probe {
+                d.register_shaders(vec![super::metal::bake(DEPTH_PROBE, &[])?])?;
+                has_depth_probe = true;
+            }
             let native = match submit(&mut d, &probe.frame, sequence.into())? {
                 Outcome::Pixels(bytes) => bytes,
                 Outcome::Refused(e) => {
@@ -293,14 +301,7 @@ pub fn run(c: &Census) -> Result<(), String> {
                 }
                 Outcome::Committed => unreachable!("a draw frame reads back"),
             };
-            let mut source = probe.frame;
-            let offset = source.bytes.len() as u32;
-            source.bytes.extend(m.text.as_bytes());
-            let Command::CreateBakedShaderModule(h, _, caps) = source.commands[0] else {
-                unreachable!()
-            };
-            let length = m.text.len() as u32;
-            source.commands[0] = Command::CreateShaderModule(h, ByteRange { offset, length }, caps);
+            let source = reference_frame(probe.frame, &m.text);
             let compared = match submit(&mut reference, &source, sequence.into()) {
                 Ok(Outcome::Pixels(bytes)) => parity(&bytes, &native, probe.colour),
                 Ok(Outcome::Refused(e)) => Err(format!("reference refused {e}")),

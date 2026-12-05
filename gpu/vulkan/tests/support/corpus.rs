@@ -5,25 +5,55 @@ use exact_gpu_wgpu::{WgpuDevice, WgpuShaderSource};
 use std::time::{Duration, Instant};
 #[path = "../../../measurements/canvas.rs"]
 mod canvas;
+#[path = "../../../census/fixtures/drift-vulkan.rs"]
+mod drift_vulkan;
 #[path = "../../../painter/tests/support/scenes.rs"]
 mod scenes;
 
 include!(concat!(env!("OUT_DIR"), "/baked.rs"));
 
+pub(super) fn reseal(mut entries: Vec<BakedVulkanShader>) -> Vec<u8> {
+    entries[0].modules[0][2] ^= 1; // SPIR-V generator word, outside the instruction stream.
+    entries[0].manifest_sha256 = entries[0].digest();
+    exact_gpu_manifest::encode_vulkan_manifest(&entries).unwrap()
+}
+
+pub(super) fn installed(device: &VulkanDevice) -> Vec<BakedVulkanShader> {
+    device
+        .shaders
+        .values()
+        .map(|shader| shader.artifact.clone())
+        .collect()
+}
+
+pub(super) fn pinned_fixture() -> Vec<BakedVulkanShader> {
+    vec![baked().remove(0).1]
+}
+
 #[test]
 #[ignore = "requires a Vulkan device"]
 fn resealing_a_modified_module_does_not_authorize_its_words() {
+    use exact_gpu_manifest::decode_vulkan_manifest;
+
+    let census = drift_vulkan::manifest();
+    let register_census = |device: &mut VulkanDevice, bytes: &[u8]| {
+        if option_env!("EXACT_VULKAN_MANIFEST_SHA256").is_none() {
+            device.register_manifest(bytes)
+        } else {
+            device.register(crate::host::census_manifest(bytes)?)
+        }
+    };
     let mut d = native(Capabilities::default());
-    let mut entry = baked().remove(0).1;
-    entry.modules[0][2] ^= 1; // SPIR-V generator word, outside the instruction stream.
-    entry.manifest_sha256 = entry.digest();
-    let bytes = exact_gpu_manifest::encode_vulkan_manifest(&[entry]).unwrap();
-    let error = d.register_manifest(&bytes).unwrap_err();
+    let entries = decode_vulkan_manifest(&census).unwrap();
+    assert!(!entries.is_empty());
+    register_census(&mut d, &census).unwrap();
+    let bytes = reseal(entries.clone());
+    let error = register_census(&mut d, &bytes).unwrap_err();
     assert!(
         error.contains("outside this build's validated set"),
         "{error}"
     );
-    assert!(d.shaders.is_empty());
+    assert_eq!(installed(&d), entries);
 }
 
 pub(super) fn oracle(caps: Capabilities) -> WgpuDevice {
@@ -37,6 +67,30 @@ pub(super) fn native(caps: Capabilities) -> VulkanDevice {
         VulkanDevice::new(caps)
     }
     .unwrap()
+}
+
+#[test]
+#[ignore = "requires a Vulkan device and the validation layer"]
+fn seeded_validated_compile_worker_abandonment_refuses_a_clean_log() {
+    let open = || VulkanDevice::with_validation(Capabilities::default()).unwrap();
+    assert!(open().close_with_validation_messages().unwrap().is_empty());
+
+    let mut device = open();
+    let (release, held) = std::sync::mpsc::channel();
+    let (entered, working) = std::sync::mpsc::channel();
+    let mut task: Option<crate::kept::Task> = Some(Box::new(move || {
+        entered.send(()).unwrap();
+        held.recv().unwrap();
+    }));
+    device.launch.kept.grow(1, || task.take(), || Ok(()));
+    working.recv_timeout(Duration::from_secs(5)).unwrap();
+    let logged = device.close_with_validation_messages();
+    release.send(()).unwrap();
+    let failure = logged.unwrap_err();
+    assert!(
+        failure.starts_with("Vulkan teardown abandoned the device"),
+        "{failure}"
+    );
 }
 
 /// Both executors name the same physical device, driver and driver version; the reference
@@ -366,11 +420,25 @@ pub(super) fn withheld(device: &VulkanDevice) -> u64 {
 }
 
 fn assert_clean(device: VulkanDevice, fixture: &str) {
-    withheld(&device);
-    let log = device.cx.diagnostic_log();
-    drop(device);
-    let messages = log.lock().unwrap();
+    let profile = device.profile();
+    let mut messages = validation_messages(device);
+    if fixture == "four-sample resolve" {
+        messages.retain(|message| !legacy_multisample_advisory(profile, message));
+    }
     assert!(messages.is_empty(), "{fixture}: {}", messages.join("\n"));
+}
+
+// These fixtures exercise loading or storing a multisampled attachment on the
+// first-generation render pass path. The layer advises against that workload.
+fn legacy_multisample_advisory(profile: Profile, message: &str) -> bool {
+    profile.render_pass2 == Path::Legacy
+        && message.starts_with("WARNING: ")
+        && message.contains("[ UNASSIGNED-BestPractices-vkCreateRenderPass-image-requires-memory ]")
+}
+
+fn validation_messages(device: VulkanDevice) -> Vec<String> {
+    withheld(&device);
+    device.close_with_validation_messages().unwrap()
 }
 
 fn source(wgsl: &str, s: &BakedVulkanShader) -> WgpuShaderSource {

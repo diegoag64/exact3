@@ -1,9 +1,10 @@
-use super::{attach, extent, window_time, Layer, SURFACE};
+use super::{attach, extent, window_time, BuildManifest, Layer, Manifest, SURFACE};
 use crate::{Presented, Screen};
 use exact_gpu_device::{
     Capabilities, Command, Device, Frame, PresentTarget, ReadbackId, Reply, ReplyBody, SubmissionId,
 };
 use exact_gpu_vulkan::VulkanDevice;
+use std::marker::PhantomData;
 
 const RETRY_SPACING: std::time::Duration = std::time::Duration::from_millis(250);
 const RESTART_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
@@ -35,8 +36,9 @@ enum Attachment {
 }
 
 /// A world-thread device with its view's offscreen target or native swapchain.
-pub struct VulkanScreen {
+pub struct VulkanScreen<M = BuildManifest> {
     device: VulkanDevice,
+    manifest: PhantomData<fn() -> M>,
     window: Option<Layer>,
     pixels: [u32; 2],
     presented: Option<(SubmissionId, Presented)>,
@@ -46,12 +48,12 @@ pub struct VulkanScreen {
     loss: Option<SurfaceLoss>,
 }
 
-impl VulkanScreen {
+impl<M: Manifest> VulkanScreen<M> {
     pub(super) fn on(
         mut device: VulkanDevice,
         window: Option<Layer>,
         pixels: [u32; 2],
-    ) -> Result<VulkanScreen, (String, Option<Layer>)> {
+    ) -> Result<Self, (String, Option<Layer>)> {
         let size = extent(pixels);
         let attached = match &window {
             Some(window) => attach(&mut device, window, size, false).map(drop),
@@ -60,6 +62,7 @@ impl VulkanScreen {
         match attached {
             Ok(()) => Ok(VulkanScreen {
                 device,
+                manifest: PhantomData,
                 window,
                 pixels,
                 presented: None,
@@ -156,7 +159,7 @@ impl VulkanScreen {
     }
 }
 
-impl Device for VulkanScreen {
+impl<M: Manifest> Device for VulkanScreen<M> {
     fn capabilities(&self) -> Capabilities {
         self.device.capabilities()
     }
@@ -187,7 +190,7 @@ impl Device for VulkanScreen {
     }
 }
 
-impl Screen for VulkanScreen {
+impl<M: Manifest> Screen for VulkanScreen<M> {
     type Surface = Layer;
     fn presented(&self) -> Option<(SubmissionId, Presented)> {
         self.presented
@@ -292,6 +295,6 @@ impl Screen for VulkanScreen {
         format!("Vulkan {}, {target}", self.device.name())
     }
     fn register_shaders(&mut self, manifest: &[u8]) -> Result<(), String> {
-        self.device.register_manifest(manifest)
+        M::register(&mut self.device, manifest)
     }
 }

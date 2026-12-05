@@ -423,6 +423,7 @@ grow = [
     [55, "Share plain Vulkan command pools and preserve pacing target and retirement bounds"],
     [31, "Main's GPU growth meets this lane's qualified Vulkan pacing work at the merge"],
     [26, "Share one Vulkan window-end closure deadline with the drop and retry transient closure failures"],
+    [114, "Cover animated and socketed effects in shader qualification ledgers, multisampled depth readback, and pinned Vulkan manifest admission"],
 ]
 
 [[piece]]
@@ -436,6 +437,7 @@ grow = [
     [6, "Main's game growth meets this lane's qualified mount presentation work at the merge"],
     [1, "Map typed skips to the surface of their submission run for the whole generation"],
     [32, "Generate git-ignored plant-life barrel.glb into a temp dir when absent in asset-bake facts test"],
+    [117, "Pin native Vulkan and Metal manifests through Wharf and system admission, and test unpinned and extended manifest refusals."],
 ]
 
 [[piece]]

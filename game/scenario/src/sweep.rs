@@ -3,7 +3,9 @@
 //! Runs candidate edits sequentially on the owning thread via [`Sim::fork`],
 //! sharing unchanged CoW pages without violating `Sim`'s `!Send` storage model.
 
-use exact_game_core::{Checkpoint, ForkBudget, FrozenSnapshot, Game, Read, Sim, Tick, World};
+use exact_game_core::{Checkpoint, ForkBudget, Read, Sim, Tick, World};
+#[cfg(not(target_arch = "wasm32"))]
+use exact_game_core::{FrozenSnapshot, Game};
 
 /// Summary metrics extracted from a scalar probe sampled each tick.
 #[derive(Clone, Debug, PartialEq)]

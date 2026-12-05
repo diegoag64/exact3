@@ -8,18 +8,24 @@
 //! other has taken. A process's validated devices keep to one thread (gpu/vulkan/README.md),
 //! and the software driver compiles a pipeline's entries on the thread that asks, again for
 //! every pipeline that names them: one process would draw the corpus on one processor.
-use super::draw::{Outcome, make, parity, pipeline_only, priority, submit};
-use super::{layouts, validator};
-use crate::corpus::{Census, Variant, short};
+use super::draw::{
+    DEPTH_PROBE, Outcome, make, observes_multisampled_depth, parity, pipeline_only, priority,
+    reference_frame, submit, submit_with_timeout,
+};
+use super::{is_unused_output_warning, layouts, validator};
+use crate::corpus::{Variant, short};
 use exact_gpu_bake::bake_vulkan;
 use exact_gpu_device::*;
 use exact_gpu_manifest::vulkan::BakedVulkanShader;
 use exact_gpu_vulkan::VulkanDevice;
 use exact_gpu_wgpu::WgpuDevice;
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 /// The most processes the modules are spread over.
 const MOST: usize = 8;
+/// A cold software driver can compile the fragment shader after queue submission.
+const DRAW_TIMEOUT: Duration = Duration::from_secs(120);
 /// Names its share to a process the test starts: `<index>/<the directory they share>`.
 const SHARE: &str = "EXACT_PARITY_SHARE";
 
@@ -58,10 +64,10 @@ pub fn share() -> Option<Share> {
     Some(Share::new(index.parse().unwrap(), dir.as_ref()))
 }
 
-fn device(shader: &BakedVulkanShader) -> Result<VulkanDevice, String> {
+fn device(shaders: Vec<BakedVulkanShader>) -> Result<VulkanDevice, String> {
     let mut vk = VulkanDevice::with_validation(Default::default())?;
     // SAFETY: each entry came directly from bake_vulkan with the pinned validator.
-    unsafe { vk.register_shaders(vec![shader.clone()])? };
+    unsafe { vk.register_shaders(shaders)? };
     Ok(vk)
 }
 
@@ -84,8 +90,15 @@ struct Diagnostics {
 }
 impl Diagnostics {
     fn read(&mut self, key: &str, vk: VulkanDevice) {
-        for message in vk.take_validation_messages() {
-            if message.contains("[ WARNING-Shader-OutputNotConsumed ]") {
+        let messages = match vk.close_with_validation_messages() {
+            Ok(messages) => messages,
+            Err(error) => {
+                self.failures.push(format!("{key}: {error}"));
+                return;
+            }
+        };
+        for message in messages {
+            if is_unused_output_warning(&message) {
                 let category = message.split(']').next().unwrap_or(&message).to_string();
                 *self.warnings.entry(category).or_insert(0) += 1;
             } else {
@@ -103,9 +116,10 @@ fn seeds(
     shader: &BakedVulkanShader,
     native: &[u8],
     sequence: &mut u32,
+    diagnostics: &mut Diagnostics,
 ) -> Result<(), String> {
     let reflection = &shader.reflection;
-    let mut vk = device(shader)?;
+    let mut vk = device(vec![shader.clone()])?;
     *sequence += 1;
     let mut missing = make(v, reflection, *sequence * 256).frame;
     let Command::CreateBakedShaderModule(_, key, _) = &mut missing.commands[0] else {
@@ -163,18 +177,16 @@ fn seeds(
     let refusal = parity(native, &blank, omitted.colour).unwrap_err();
     assert!(refusal.starts_with("byte "), "{refusal}");
     println!("omitted draw: {refusal}");
-    let messages = vk.take_validation_messages();
-    assert!(
-        messages.iter().all(|m| !m.starts_with("ERROR")),
-        "{messages:?}"
-    );
+    diagnostics.read("omitted draw seed", vk);
     Ok(())
 }
 
 /// Preflights and draws the modules this process takes, and leaves what it observed as a
 /// piece: each line a kind, a number and a text. A row's number is its module's place in the
 /// census, and any other line's is a count.
-pub fn run(c: &Census, share: &Share) -> Result<(), String> {
+pub fn run(share: &Share) -> Result<(), String> {
+    let c = crate::corpus::captured(&share.dir);
+    assert!(c.0.values().all(|m| !m.variants.is_empty()));
     let validator = validator();
     let vk = VulkanDevice::with_validation(Default::default())?;
     let mut reference = pollster::block_on(WgpuDevice::new_native_comparison(Default::default()))?;
@@ -190,7 +202,6 @@ pub fn run(c: &Census, share: &Share) -> Result<(), String> {
             adapter.name, adapter.driver, adapter.driver_info
         );
     }
-    drop(vk);
     let mut piece = String::new();
     let mut classes = BTreeMap::<&str, usize>::new();
     let mut accepted = 0usize;
@@ -199,6 +210,7 @@ pub fn run(c: &Census, share: &Share) -> Result<(), String> {
         warnings: BTreeMap::new(),
         failures: vec![],
     };
+    diagnostics.read("adapter check", vk);
     let mut sequence = 0u32;
     let mut seeded = false;
     for (at, (digest, m)) in c.0.iter().enumerate() {
@@ -226,7 +238,7 @@ pub fn run(c: &Census, share: &Share) -> Result<(), String> {
             .expect("one encoded shader");
         let reflection = &shader.reflection;
 
-        let mut vk = device(&shader)?;
+        let mut vk = device(vec![shader.clone()])?;
         let mut admitted = BTreeMap::new();
         for (id, v) in &m.variants {
             sequence += 1;
@@ -269,27 +281,28 @@ pub fn run(c: &Census, share: &Share) -> Result<(), String> {
         for ((vertex, fragment), (id, v)) in pairs {
             sequence += 1;
             let probe = make(v, reflection, sequence * 256);
-            let mut vk = device(&shader)?;
-            let native = match submit(&mut vk, &probe.frame, sequence.into())? {
-                Outcome::Pixels(bytes) => bytes,
-                Outcome::Refused(e) => {
-                    diagnostics.failures.push(format!(
-                        "{key} {vertex}/{fragment}: preflighted, then refused: {e}"
-                    ));
-                    continue;
-                }
-                Outcome::Committed => unreachable!("a draw frame reads back"),
-            };
+            let mut shaders = vec![shader.clone()];
+            if observes_multisampled_depth(v) {
+                shaders.push(bake_vulkan(DEPTH_PROBE, &[&[]], &validator)?);
+            }
+            let mut vk = device(shaders)?;
+            let outcome = submit_with_timeout(&mut vk, &probe.frame, sequence.into(), DRAW_TIMEOUT);
             diagnostics.read(&key, vk);
-            let mut source = probe.frame;
-            let offset = source.bytes.len() as u32;
-            source.bytes.extend(m.text.as_bytes());
-            let Command::CreateBakedShaderModule(h, _, caps) = source.commands[0] else {
-                unreachable!()
-            };
-            let length = m.text.len() as u32;
-            source.commands[0] = Command::CreateShaderModule(h, ByteRange { offset, length }, caps);
-            let compared = match submit(&mut reference, &source, sequence.into()) {
+            let native =
+                match outcome.map_err(|why| format!("{key} {vertex}/{fragment} Vulkan: {why}"))? {
+                    Outcome::Pixels(bytes) => bytes,
+                    Outcome::Refused(e) => {
+                        diagnostics.failures.push(format!(
+                            "{key} {vertex}/{fragment}: preflighted, then refused: {e}"
+                        ));
+                        continue;
+                    }
+                    Outcome::Committed => unreachable!("a draw frame reads back"),
+                };
+            let source = reference_frame(probe.frame, &m.text);
+            let outcome =
+                submit_with_timeout(&mut reference, &source, sequence.into(), DRAW_TIMEOUT);
+            let compared = match outcome {
                 Ok(Outcome::Pixels(bytes)) => parity(&bytes, &native, probe.colour),
                 Ok(Outcome::Refused(e)) => Err(format!("reference refused {e}")),
                 Ok(Outcome::Committed) => Err("reference read nothing back".into()),
@@ -311,7 +324,7 @@ pub fn run(c: &Census, share: &Share) -> Result<(), String> {
             *classes.entry(class).or_default() += 1;
             row.push(format!("{}={detail}", short(id)));
             if !seeded && m.renderers.contains("pixel-clear") {
-                seeds(v, &shader, &native, &mut sequence)?;
+                seeds(v, &shader, &native, &mut sequence, &mut diagnostics)?;
                 seeded = true;
             }
         }
@@ -392,9 +405,21 @@ pub fn join(pieces: &[String]) -> Result<[String; 3], String> {
 /// Starts the processes, waits for every one, and holds what they observed together to
 /// the ledgers.
 pub fn spread(test: &str) -> Result<(), String> {
+    struct SharesDir(std::path::PathBuf);
+    impl Drop for SharesDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     let of = std::thread::available_parallelism().map_or(1, |n| n.get().min(MOST));
-    let dir = crate::temporary("parity-shares");
-    let piece = |index| Share::new(index, &dir).piece();
+    let scratch = SharesDir(crate::temporary("parity-shares"));
+    let dir = &scratch.0;
+    // Every worker reads one capture. Concurrent captures can replace each other's
+    // libraries and description examples in the game workspace's target directory.
+    crate::corpus::axes::check(crate::corpus::axes::read).unwrap();
+    crate::corpus::keys::record(dir, false);
+    let piece = |index| Share::new(index, dir).piece();
     let start = |index: usize| {
         std::process::Command::new(std::env::current_exe().unwrap())
             .args([test, "--ignored", "--exact", "--nocapture"])
@@ -409,7 +434,6 @@ pub fn spread(test: &str) -> Result<(), String> {
     let ended = ended.collect::<Vec<_>>();
     let pieces = (0..of).map(|index| std::fs::read_to_string(piece(index)));
     let pieces = pieces.collect::<Vec<_>>();
-    let _ = std::fs::remove_dir_all(&dir);
     let failed = |index: &usize| !ended[*index].as_ref().is_ok_and(|status| status.success());
     let failed = (0..of).filter(failed).collect::<Vec<_>>();
     if !failed.is_empty() {

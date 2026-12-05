@@ -639,7 +639,8 @@ pub(super) fn bind_buffer(
     offset: usize,
 ) {
     let s = slot as usize;
-    // SAFETY: D2's verified stage map bounds each typed slot; the live buffer outlives the pass.
+    // SAFETY: D2's frame validation checks the vertex range and offset alignment. The
+    // verified stage map bounds the Metal slot, and the executor retains the buffer through completion.
     unsafe {
         if vertex {
             enc.setVertexBuffer_offset_atIndex(Some(b), offset, s);

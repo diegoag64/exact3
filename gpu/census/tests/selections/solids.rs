@@ -7,6 +7,9 @@ use exact_game_3d::ClusterFault;
 use exact_game_3d::{ModelAssets, Shadows, Shape, Solids, SolidsFault};
 use exact_game_asset::model_picture::CLASSES;
 use exact_game_asset::{Cells, Entry, Kind, Place, Sampling, Shelf, catalogue};
+use exact_game_render_core::{
+    Changes, Pass, Producer, Records, Registrar, Renderer, Reported, Role, Selection, ViewMath,
+};
 
 pub const FAULTS: [SolidsFault; 47] = {
     use SolidsFault::*;
@@ -219,27 +222,100 @@ fn assets_with(mask: usize) -> ModelAssets {
 #[test]
 fn a_catalogue_of_any_pools_records_one_selection_and_text() {
     let observed = |mask: usize| {
-        let mut r = exact_game_render_core::Renderer::new(Default::default(), 1, 1);
-        r.record_selections().unwrap();
         let mut s = Solids::new();
         s.shape(Shape::plane(1., 1.));
         s.models(assets_with(mask));
-        r.add(s);
-        let texts: Vec<String> = r.shaders().into_iter().map(|s| s.text).collect();
-        (r.selections(), texts)
+        register(s)
     };
     let none = observed(0);
-    assert!(none.0.iter().all(Option::is_some) && !none.1.is_empty());
     for mask in [0b1, 0b111, 0b111_000, 0b111_111] {
         assert!(observed(mask) == none, "pools {mask:#08b}");
     }
 }
 
+fn register(solids: impl Producer) -> (Selection, String) {
+    let mut r = Renderer::new(Default::default(), 1, 1);
+    r.record_selections().unwrap();
+    r.add(solids);
+    let [selection] = r.selections().try_into().expect("one solids selection");
+    let [shader] = r.shaders().try_into().expect("one solids shader");
+    assert!(!shader.text.is_empty());
+    (
+        selection.expect("solids records its selection"),
+        shader.text,
+    )
+}
+
+fn check_effects_pair(effects: impl FnOnce() -> (Selection, String)) {
+    let mut plain = Solids::new();
+    plain.shape(Shape::plane(1., 1.));
+    let (plain_selection, plain_text) = register(plain);
+    let (effects_selection, effects_text) = effects();
+    assert_ne!(
+        plain_selection, effects_selection,
+        "effects must select their shader"
+    );
+    assert!(
+        plain_text != effects_text,
+        "effects must change shader text"
+    );
+}
+
+#[test]
+fn effects_change_both_the_selection_and_shader_text() {
+    let mut with_effects = Solids::new();
+    with_effects.shape(Shape::plane(1., 1.));
+    check_effects_pair(|| {
+        with_effects.effects();
+        register(with_effects)
+    });
+}
+
+#[test]
+#[should_panic(
+    expected = "effects 0 is given to a producer a renderer has: give every effects first"
+)]
+fn seeded_refused_effects_registration_fails_the_pair() {
+    struct LateEffects(Solids);
+    impl Producer for LateEffects {
+        fn register(&mut self, r: &mut Registrar<'_>) {
+            self.0.register(r);
+            self.0.effects();
+        }
+        fn sync(&mut self, changes: &Changes<'_>, out: &mut Records<'_>) {
+            self.0.sync(changes, out);
+        }
+        fn draw(&self, role: Role, pass: &mut Pass<'_>) {
+            self.0.draw(role, pass);
+        }
+        fn report(&self, view: &ViewMath, out: &mut Reported<'_>) {
+            self.0.report(view, out);
+        }
+    }
+
+    check_effects_pair(|| {
+        let mut solids = Solids::new();
+        solids.shape(Shape::plane(1., 1.));
+        register(LateEffects(solids))
+    });
+}
+
 /// The axes: cascades, lamps, panes, models (with or without a catalogue),
 /// animation (none, palettes, or palettes with sockets), the shadows' side, the
-/// fault, the lamp seed, and glows.
-fn axes() -> [usize; 9] {
-    [5, 2, 2, 2, 3, 2, 1 + FAULTS.len(), 1 + LAMP_SEED_COUNT, 2]
+/// fault, the lamp seed, glows, and effects.
+fn axes() -> [usize; 10] {
+    [
+        5,
+        2,
+        2,
+        2,
+        3,
+        2,
+        1 + FAULTS.len(),
+        1 + LAMP_SEED_COUNT,
+        2,
+        2,
+    ]
 }
 
 pub fn family(groups: &mut Groups) {
@@ -263,6 +339,9 @@ pub fn family(groups: &mut Groups) {
             }
             if p[8] == 1 {
                 s.glows();
+            }
+            if p[9] == 1 {
+                s.effects();
             }
             #[cfg(debug_assertions)]
             if p[6] > 0 {

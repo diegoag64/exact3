@@ -93,19 +93,12 @@ unsafe extern "system" fn diagnostic(
         )
     };
     let message = message.to_string_lossy();
-    // The boundary tests assert exact flags for both kinds of pool. Plain queues
-    // reset completed buffers individually while their peers are in flight.
-    #[cfg(test)]
+    // Plain queues reset completed buffers individually while their peers are in flight;
+    // the boundary tests assert exact flags for both kinds of pool directly.
     if severity == vk::DebugUtilsMessageSeverityFlagsEXT::WARNING
         && _kind == vk::DebugUtilsMessageTypeFlagsEXT::PERFORMANCE
         && message.contains("[ UNASSIGNED-BestPractices-vkCreateCommandPool-command-buffer-reset ]")
     {
-        return vk::FALSE;
-    }
-    // Tests judge the executor: this performance warning is about content that loads or
-    // stores a multisampled attachment, and only the first-generation constructor reports it.
-    #[cfg(all(test, not(feature = "surface-tests")))]
-    if message.contains("BestPractices-vkCreateRenderPass-image-requires-memory") {
         return vk::FALSE;
     }
     if let Ok(mut log) = log.lock() {
@@ -119,12 +112,16 @@ impl Instance {
         validation: bool,
         platform: Option<SurfacePlatform>,
     ) -> std::result::Result<Self, String> {
-        // SAFETY: Load the platform Vulkan loader. Instance retains it for its whole lifetime.
-        let entry = unsafe { Entry::load() }.map_err(|e| format!("Vulkan loader: {e}"))?;
-        // SAFETY: This is a loader-level query before any instance is created.
-        let api = unsafe { entry.try_enumerate_instance_version() }
-            .map_err(|e| format!("query Vulkan loader version: {e:?}"))?
-            .unwrap_or(vk::API_VERSION_1_0);
+        // SAFETY: The platform Vulkan loader stays live through the version query
+        // and Instance retains it for its whole lifetime.
+        let (entry, api) = unsafe {
+            let entry = Entry::load().map_err(|e| format!("Vulkan loader: {e}"))?;
+            let api = entry
+                .try_enumerate_instance_version()
+                .map_err(|e| format!("query Vulkan loader version: {e:?}"))?
+                .unwrap_or(vk::API_VERSION_1_0);
+            (entry, api)
+        };
         if api < vk::API_VERSION_1_1 {
             return Err("Vulkan 1.1 loader required; fix: update the Vulkan loader".into());
         }
@@ -528,7 +525,6 @@ impl Context {
         Ok(refused)
     }
 
-    #[cfg(all(test, any(feature = "corpus", feature = "surface-tests")))]
     pub fn diagnostic_log(&self) -> Arc<Diagnostics> {
         self.instance.diagnostics.clone()
     }
@@ -982,6 +978,20 @@ impl<M: crate::Mode> crate::GraphicsQueue<M> {
         self.register(artifacts)
     }
 
+    /// Registers the validated artifact identified by an independent build-time pin.
+    ///
+    /// # Safety
+    ///
+    /// The pin must be the lowercase SHA-256 of a manifest from a trusted Vulkan
+    /// bake whose SPIR-V was validated. It must be independent of the input bytes.
+    pub unsafe fn register_pinned_manifest(
+        &mut self,
+        bytes: &[u8],
+        pin: &str,
+    ) -> std::result::Result<(), String> {
+        self.register(crate::host::pinned_manifest(bytes, pin)?)
+    }
+
     /// Opens the device with the pipeline cache [`Self::save_pipeline_cache`] saved (LLP 1187
     /// D3). Bytes that are too long, corrupted, of another version, or saved on another
     /// device or driver are refused by name in [`Self::pipeline_cache`] and ignored, as are
@@ -1002,6 +1012,33 @@ impl<M: crate::Mode> crate::GraphicsQueue<M> {
     ) -> std::result::Result<Self, String> {
         Self::open_cached(requested, false, Some(saved))
     }
+}
+
+#[cfg(all(test, feature = "corpus"))]
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn pinned_manifest_registration_refuses_a_resealed_module() {
+    use crate::corpus::{installed, native, pinned_fixture, reseal};
+    use exact_gpu_manifest::{encode_vulkan_manifest, sha256};
+
+    let entries = pinned_fixture();
+    let manifest = encode_vulkan_manifest(&entries).unwrap();
+    assert!(crate::host::census_manifest(&manifest).is_err());
+    let pin = crate::host::hex(sha256(&manifest));
+    let different = reseal(entries.clone());
+    let mut device = native(Capabilities::default());
+    // SAFETY: The pin comes from the trusted bake and is independent of the resealed input.
+    let refused = unsafe {
+        device.register_pinned_manifest(&manifest, &pin).unwrap();
+        device
+            .register_pinned_manifest(&different, &pin)
+            .unwrap_err()
+    };
+    assert!(
+        refused.starts_with("Vulkan manifest differs from this build's pin"),
+        "{refused}"
+    );
+    assert_eq!(installed(&device), entries);
 }
 
 /// The fence of a serial, from the full 64-bit serial on every target.

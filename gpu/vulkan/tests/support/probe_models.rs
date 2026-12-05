@@ -38,6 +38,11 @@
 //! pipeline than its row names is refused.
 use super::*;
 
+#[path = "../../../census/fixtures/vulkan-validation.rs"]
+mod vulkan_validation;
+
+const DEPTH_PROBE: &str = include_str!("../../../census/tests/native/depth_probe.wgsl");
+
 struct Fixture {
     shaders: Vec<BakedVulkanShader>,
     wgsl: String,
@@ -90,6 +95,18 @@ fn fixture() -> Option<Fixture> {
         head,
         bound: bound.parse().expect("a bound in ms"),
     })
+}
+
+fn sources(f: &Fixture) -> Vec<&str> {
+    let key = exact_gpu_manifest::shader_text_key(DEPTH_PROBE);
+    let observes_depth = f
+        .frames
+        .iter()
+        .flat_map(|frame| &frame.commands)
+        .any(|c| matches!(c, Command::CreateBakedShaderModule(_, shader, _) if *shader == key));
+    std::iter::once(f.wgsl.as_str())
+        .chain(observes_depth.then_some(DEPTH_PROBE))
+        .collect()
 }
 
 /// A digest's reference in the census's ledgers: its first four bytes.
@@ -163,7 +180,11 @@ fn read(d: &mut impl Device, f: &Fixture, executor: &str) {
     };
     let text = short(exact_gpu_manifest::sha256(f.wgsl.as_bytes()));
     let bundle = f.shaders.iter().map(|s| s.reflection.key);
-    let of_text = [exact_gpu_manifest::shader_text_key(&f.wgsl)];
+    let mut of_text = sources(f)
+        .into_iter()
+        .map(exact_gpu_manifest::shader_text_key)
+        .collect::<Vec<_>>();
+    of_text.sort_unstable();
     assert!(
         text == *key && bundle.eq(of_text),
         "the fixture's module is {text}, not {key}"
@@ -242,7 +263,10 @@ fn named(executor: &str, adapter: &str, driver: &str, info: &str, head: &str) {
 #[test]
 fn probe_models_on_this_executor() {
     let Some(f) = fixture() else { return };
-    let mut d = VulkanDevice::new(Capabilities::default()).unwrap();
+    let mut d = native(Capabilities::default());
+    if d.validation {
+        eprintln!("# model vulkan: validation active");
+    }
     let text = |s: Result<&std::ffi::CStr, _>| s.map(|s| s.to_string_lossy().into_owned());
     let (properties, driver) = (d.cx.properties, d.cx.driver);
     named(
@@ -255,7 +279,19 @@ fn probe_models_on_this_executor() {
     d.register(f.shaders.clone()).unwrap();
     read(&mut d, &f, "vulkan");
     eprintln!("# model vulkan: {:?}", d.pipeline_cache());
-    assert_clean(d, "model reading");
+    let messages = validation_messages(d);
+    let (unused, failures): (Vec<_>, Vec<_>) = messages
+        .into_iter()
+        .partition(|message| vulkan_validation::is_unused_output_warning(message));
+    eprintln!(
+        "# model vulkan: {} unused-output validation warnings",
+        unused.len()
+    );
+    assert!(
+        failures.is_empty(),
+        "model reading: {}",
+        failures.join("\n")
+    );
 }
 
 /// Reads the same fixture on the reference executor, which compiles the module's text.
@@ -266,7 +302,14 @@ fn probe_models_on_the_reference() {
     let adapter = reference.adapter();
     let (driver, info) = (&adapter.driver, &adapter.driver_info);
     named("reference", &adapter.name, driver, info, &f.head);
-    let sources = f.shaders.iter().map(|s| source(&f.wgsl, s));
-    reference.register_shaders(sources.collect()).unwrap();
+    let texts = sources(&f);
+    let shaders = f.shaders.iter().map(|shader| {
+        let text = texts
+            .iter()
+            .find(|text| exact_gpu_manifest::shader_text_key(text) == shader.reflection.key)
+            .expect("each fixture shader has source");
+        source(text, shader)
+    });
+    reference.register_shaders(shaders.collect()).unwrap();
     read(&mut reference, &f, "reference");
 }

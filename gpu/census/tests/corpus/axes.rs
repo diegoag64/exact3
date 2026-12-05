@@ -8,6 +8,7 @@ use std::path::Path;
 /// `probed`, the sweep runs to the first count the engine refuses;
 /// `data`, its arguments reach buffers or textures only (asserted in the sweep where named);
 /// `asset`, its text follows a game's catalogue, captured from each game;
+/// a game case names the capture that registers the method's shader;
 /// `query`, it reads state and registers nothing;
 /// `development`, a seed, counter or fault no game build selects.
 type Methods = &'static [(&'static str, &'static str)];
@@ -92,6 +93,8 @@ pub const TYPES: &[(&str, &str, Methods)] = &[
             ("shadows", "probed"),
             ("panes", "swept"),
             ("glows", "swept"),
+            // The selections family registers both choices across the other solids axes.
+            ("effects", "swept"),
             ("models", "swept"),
             // The selections family sweeps animation with and without sockets.
             ("animated_models", "swept"),
@@ -111,6 +114,7 @@ pub const TYPES: &[(&str, &str, Methods)] = &[
             ("inject", "development"),
         ],
     ),
+    ("Particles3D", "3d", &[("new", "native-plant-life")]),
     (
         "Shadows",
         "3d",

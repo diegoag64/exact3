@@ -4,6 +4,9 @@ use exact_gpu_device::VertexLayout;
 use exact_gpu_manifest::vertex_layouts_digest;
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod depth_probe;
+
 pub fn validator() -> SpirvValidator {
     SpirvValidator::open(std::env::var_os("EXACT_SPIRV_VAL").unwrap_or_else(|| "spirv-val".into()))
         .unwrap()
@@ -93,6 +96,22 @@ fn failure(e: &str) -> String {
         "{class}:{}",
         e.split_whitespace().collect::<Vec<_>>().join(" ")
     )
+}
+
+#[path = "../../fixtures/vulkan-validation.rs"]
+mod vulkan_validation;
+use vulkan_validation::is_unused_output_warning;
+
+#[test]
+fn seeded_command_pool_warning_is_refused() {
+    let reset = "[ UNASSIGNED-BestPractices-vkCreateCommandPool-command-buffer-reset ]";
+    let unused = "[ WARNING-Shader-OutputNotConsumed ]";
+    let warning = |id| format!("WARNING: Validation Performance Warning: {id}");
+    assert!(!is_unused_output_warning(&warning(reset)));
+    assert!(is_unused_output_warning(&warning(unused)));
+    assert!(!is_unused_output_warning(&format!(
+        "ERROR: Validation Error: {unused}"
+    )));
 }
 
 pub mod bundles;

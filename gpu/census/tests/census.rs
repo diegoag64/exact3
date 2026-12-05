@@ -150,11 +150,18 @@ fn seeded_engine_method_fails_the_method_census() {
         if dir == "2d" {
             sources.push("impl crate::Sprites {\n    pub fn glow(mut self) -> Self {\n".into());
         }
+        if dir == "3d" {
+            sources.push("impl Particles3D {\n    pub fn glow(mut self) -> Self {\n".into());
+        }
         sources
     };
     let refusal = corpus::axes::check(widened).unwrap_err();
     assert!(
         refusal.contains("Sprites::glow is unclassified"),
+        "{refusal}"
+    );
+    assert!(
+        refusal.contains("Particles3D::glow is unclassified"),
         "{refusal}"
     );
     let narrowed = |dir: &str| match dir {
@@ -228,8 +235,11 @@ fn seeded_missing_or_extra_module_changes_the_ledger() {
 #[ignore = "requires offscreen Vulkan, validation layers and the pinned SPIR-V validator"]
 fn game_shader_parity() {
     match native::parity::share() {
-        Some(share) => native::parity::run(&corpus::collect(), &share).unwrap(),
-        None => native::parity::spread("game_shader_parity").unwrap(),
+        Some(share) => native::parity::run(&share).unwrap(),
+        None => {
+            native::depth_probe::multisampled_depth_only_draw_resolves_written_samples_on_both_executors();
+            native::parity::spread("game_shader_parity").unwrap();
+        }
     }
 }
 
@@ -294,7 +304,12 @@ fn game_model_reading_set() {
     };
     let c = corpus::collect();
     let record = std::fs::read_to_string(native::reading::SET).unwrap();
-    let mut games = native::reading::games(&record);
+    let mut games = native::reading::REQUIRED_GAMES.to_vec();
+    for game in native::reading::games(&record) {
+        if !games.contains(&game) {
+            games.push(game);
+        }
+    }
     for game in asked.split(',').filter(|game| !["", "1"].contains(game)) {
         if !games.contains(&game) {
             games.push(game);
@@ -310,18 +325,66 @@ fn game_model_reading_set() {
     print!("the record in this sitting, each with its place among its kind:\n{standing}");
 }
 
-/// Bakes the model reading's fixtures, one for each module of `reading.tsv`, into the
-/// directory `EXACT_MODEL_READING` names. Unset, nothing is baked. A record the ledgers
-/// refuse is not baked.
+/// Checks the model reading's membership and bakes its fixtures when
+/// `EXACT_MODEL_READING` names an output directory.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn game_model_reading_fixtures() {
-    let Some(dir) = std::env::var_os("EXACT_MODEL_READING") else {
-        println!("EXACT_MODEL_READING names no directory; nothing baked");
-        return;
-    };
-    let written = native::reading::write(&corpus::collect(), dir.as_ref()).unwrap();
-    println!("{}", written.join("\n"));
+    let set = std::fs::read_to_string(native::reading::SET).unwrap();
+    let dir = std::env::var_os("EXACT_MODEL_READING");
+    let written =
+        native::reading::fixtures(&set, dir.as_deref().map(std::path::Path::new)).unwrap();
+    let without_ordinary = set
+        .lines()
+        .filter(|row| !row.starts_with("ordinary0\t"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let refusal = native::reading::fixtures(&without_ordinary, None).unwrap_err();
+    assert!(
+        refusal.contains("ordinary0: expected one fixture, found 0"),
+        "{refusal}"
+    );
+    let ordinary = set
+        .lines()
+        .find(|row| row.starts_with("ordinary0\t"))
+        .unwrap();
+    let duplicate = format!("{}\n{ordinary}", set.trim_end());
+    let refusal = native::reading::fixtures(&duplicate, None).unwrap_err();
+    assert!(
+        refusal.contains("ordinary0: expected one fixture, found 2"),
+        "{refusal}"
+    );
+    let without_plant_life = set
+        .lines()
+        .filter(|row| row.split('\t').nth(4) != Some("native-plant-life"))
+        .collect::<Vec<_>>();
+    assert_eq!(set.lines().count() - without_plant_life.len(), 4);
+    let refusal = native::reading::fixtures(&without_plant_life.join("\n"), None).unwrap_err();
+    assert!(
+        refusal.contains(
+            "native-plant-life: its launch creates 4 modules by the census and the set records 0"
+        ),
+        "{refusal}"
+    );
+    let unmeasured = set
+        .lines()
+        .map(|row| {
+            let mut fields = row.split('\t').collect::<Vec<_>>();
+            if fields[0] == "native-plant-life-particles3d" {
+                fields[3] = "unmeasured";
+            }
+            fields.join("\t")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let refusal = native::reading::fixtures(&unmeasured, None).unwrap_err();
+    assert_eq!(
+        refusal,
+        "reading.tsv: native-plant-life-particles3d: unmeasured is no shader creation time"
+    );
+    for row in written {
+        println!("{row}");
+    }
 }
 
 /// The rule chooses the two dearest lit modules and the two others at the middle of their
@@ -377,18 +440,23 @@ fn the_model_reading_s_rule_chooses_the_dearest_lit_modules_and_the_middle_of_th
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn a_model_reading_s_rows_are_held_to_the_census() {
-    use native::reading::{Recorded, SET};
+    use native::reading::{REQUIRED_GAMES, Recorded, SET};
     // The game `g` launches the sprites, which the first rule also chose, and the post.
     let recorded = Recorded {
-        set: "lit0\tsolids\tcase-a\t9.0\nordinary0\tsprites\tcase-b\t1.0\n\
+        set: "lit0\tsolids\tcase-a\t9.0\nlit1\tsolids\tcase-d\t8.0\n\
+            ordinary0\tsprites\tcase-b\t1.0\nordinary1\tpost\tcase-e\t2.0\n\
             g-sprites\tsprites\tcase-b\t1.0\tg\ng-post\tpost\tcase-c\t2.0\tg\n",
         shaders: "aaaaaaaa00\t1\tsolids\tgame+case-a\t-\tsources x\tpipelines s1+s2\t-\n\
             bbbbbbbb00\t1\tsprites\tcase-b\tg\tsources x\tpipelines s3\td4~l@g\n\
-            cccccccc00\t1\tpost\tcase-c\tg+h\tsources x\tpipelines s4\td5~l@h,d5~m@g+h\n",
+            cccccccc00\t1\tpost\tcase-c\tg+h\tsources x\tpipelines s4\td5~l@h,d5~m@g+h\n\
+            dddddddd00\t1\tsolids\tcase-d\t-\tsources x\tpipelines s5\t-\n\
+            eeeeeeee00\t1\tpost\tcase-e\t-\tsources x\tpipelines s6\t-\n",
         sets: "layouts\tl\tx\npipelines\tRgba8Unorm\ts1\tl=d2 d1\n\
             pipelines\tRgba8Unorm\ts2\tl=d3,m=d1\npipelines\tRgba8Unorm\ts3\tl=d4\n\
-            pipelines\tRgba8Unorm\ts4\tl=d5\n",
-        preflight: "accepted\t5\nrefused\t0\n",
+            pipelines\tRgba8Unorm\ts4\tl=d5\npipelines\tRgba8Unorm\ts5\tl=d6\n\
+            pipelines\tRgba8Unorm\ts6\tl=d7\n",
+        preflight: "accepted\t7\nrefused\t0\n",
+        required_games: &["g"],
     };
     let process = |executor: &str, module: &str, class: &str, ids: &[&str], game: &str| {
         let of = format!("1\t{executor}\t{module}");
@@ -409,10 +477,14 @@ fn a_model_reading_s_rows_are_held_to_the_census() {
         let lit = process(executor, "0\taaaaaaaa", "lit", &["d1", "d2", "d3"], "");
         let ordinary = process(executor, "1\tbbbbbbbb", "ordinary", &["d4"], "");
         let sprites = process(executor, "1\tbbbbbbbb", "ordinary", &["d4"], "\tg");
-        lit + &ordinary + &sprites + &process(executor, "2\tcccccccc", "ordinary", &["d5"], "\tg")
+        lit + &ordinary
+            + &sprites
+            + &process(executor, "2\tcccccccc", "ordinary", &["d5"], "\tg")
+            + &process(executor, "3\tdddddddd", "lit", &["d6"], "")
+            + &process(executor, "4\teeeeeeee", "ordinary", &["d7"], "")
     };
     let good = on("vulkan") + &on("reference");
-    assert_eq!(recorded.held(&good), Ok((8, 12)));
+    assert_eq!(recorded.held(&good), Ok((12, 16)));
     let less = |gone: &dyn Fn(&str) -> bool| {
         let kept = good.lines().filter(|l| !gone(l));
         kept.map(|l| format!("{l}\n")).collect::<String>()
@@ -461,7 +533,7 @@ fn a_model_reading_s_rows_are_held_to_the_census() {
         (without("bbbbbbbb"), "the set is"),
         (
             good.replacen("# model\tvulkan\tadapter\tdriver\thead\n", "", 1),
-            "7 comment rows",
+            "11 comment rows",
         ),
         // A game's module: a row that names no game, one that names another, a module of
         // the launch unread, and one read for the game on one executor alone.
@@ -484,7 +556,7 @@ fn a_model_reading_s_rows_are_held_to_the_census() {
         assert!(refused.contains(refusal), "{refusal}: {refused}");
     }
     // A pipeline preflight refused is no pipeline a reading creates.
-    let preflight = "accepted\t4\nrefused\t1\naaaaaaaa\td2\tno\n";
+    let preflight = "accepted\t6\nrefused\t1\naaaaaaaa\td2\tno\n";
     let refused = Recorded {
         preflight,
         ..recorded
@@ -536,6 +608,7 @@ fn a_model_reading_s_rows_are_held_to_the_census() {
         shaders,
         sets,
         preflight,
+        required_games: REQUIRED_GAMES,
     };
     let (processes, pipelines) = recorded.held(&read(&rows)).unwrap();
     println!(
@@ -635,15 +708,9 @@ fn game_shader_keyed_bundles() {
         );
     }
     let keep = std::env::var_os("EXACT_GAME_BUNDLES").map(std::path::PathBuf::from);
-    let kept = match &keep {
-        Some(d) => corpus::keys::keep(d, &bundles),
-        None => {
-            let failures = bundles.iter().filter_map(|b| corpus::keys::verify(b).err());
-            let failures = failures.collect::<Vec<_>>();
-            failures.is_empty().then_some(()).ok_or(failures)
-        }
-    };
-    assert!(kept.is_ok(), "{}", kept.unwrap_err().join("\n"));
+    if let Err(failures) = corpus::keys::keep(&dir, &bundles) {
+        panic!("{}", failures.join("\n"));
+    }
     // What binding keys to text costs a keyed install at boot: one SHA-256 over
     // each module's text, for the game whose texts are largest.
     let texts = |b: &corpus::keys::Bundle| {
@@ -684,8 +751,24 @@ fn game_shader_keyed_bundles() {
         );
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
-    let _ = std::fs::remove_dir_all(&dir);
     assert!(bundles.len() >= 12, "{} game bundles", bundles.len());
+    if let Some(output) = keep {
+        #[cfg(target_os = "macos")]
+        let pin = {
+            let wharf = bundles
+                .iter()
+                .find(|b| b.game == "native-wharf-metal")
+                .unwrap();
+            let (_, manifest) = exact_game_render_core::ShaderKeys::decode(&wharf.bytes).unwrap();
+            corpus::hex(&exact_gpu_manifest::sha256(manifest))
+        };
+        if let Err(failures) = corpus::keys::keep(&output, &bundles) {
+            panic!("{}", failures.join("\n"));
+        }
+        #[cfg(target_os = "macos")]
+        println!("EXACT_WHARF_METAL_MANIFEST_SHA256={pin}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
     // The seed: a bundle missing a row its game registers is refused.
     let mut short = bundles.into_iter().find(|b| b.game == "drift").unwrap();
     let first = short.rows.0.keys().next().unwrap().clone();

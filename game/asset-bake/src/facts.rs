@@ -6,10 +6,10 @@
 //! models (`EXAR` version 2) keep vertices in local joint space with inverse-bind
 //! matrices, so vertex-only normalization refuses them cleanly (`A-fit`).
 
+use crate::Fault;
 use crate::gltf::{self, BakedModel};
 use crate::wav;
-use crate::Fault;
-use exact_game_asset::model::{self, ModelRecord, HEADER, PART, VERTEX};
+use exact_game_asset::model::{self, HEADER, ModelRecord, PART, VERTEX};
 
 /// Geometric and structural summary extracted from a baked model record.
 #[derive(Clone, Debug, PartialEq)]
@@ -433,20 +433,18 @@ mod tests {
             .expect("read generated plant-life barrel.glb")
     }
 
-    #[test]
-    fn real_plant_life_barrel_facts_fit_contract_and_normalization() {
-        let bytes = read_plant_life_barrel_glb();
-        let baked = gltf::bake(&bytes, "art/barrel.glb").expect("bake barrel");
+    fn assert_static_model_fit_and_normalization(bytes: &[u8], model: &str) -> ModelFacts {
+        let baked = gltf::bake(bytes, model).expect("bake model");
         let facts = baked_model_facts(&baked).expect("facts");
         assert!(!facts.animated);
         assert!(facts.triangles > 0);
         let ext = facts.extents.expect("static extents");
         assert!(
             ext[1] > 0.05 && ext[1] < 5.0,
-            "unexpected barrel height: {ext:?}"
+            "unexpected {model} height: {ext:?}"
         );
 
-        // Tight contract that the real barrel satisfies.
+        // The model fits this contract before normalization.
         let ok_contract = FitContract {
             min_height_m: Some(0.05),
             max_height_m: Some(5.0),
@@ -454,7 +452,7 @@ mod tests {
             max_triangles: Some(50_000),
             max_foot_pivot_offset_m: None,
         };
-        ok_contract.check("art/barrel.glb", &facts).unwrap();
+        ok_contract.check(model, &facts).unwrap();
 
         // Seeded failing contract: unrealistically tiny max_height_m must refuse with A-fit.
         let strict = FitContract {
@@ -464,7 +462,7 @@ mod tests {
             max_triangles: None,
             max_foot_pivot_offset_m: None,
         };
-        let faults = strict.check("art/barrel.glb", &facts).unwrap_err();
+        let faults = strict.check(model, &facts).unwrap_err();
         assert_eq!(faults[0].id, "A-fit");
 
         // Static foot-pivot normalization recenters base to (0, 0, 0) and scales cleanly.
@@ -479,6 +477,20 @@ mod tests {
         assert!(norm_off.iter().all(|v| v.abs() < 1e-4), "off={norm_off:?}");
         let norm_ext = norm_facts.extents.expect("ext");
         assert!((norm_ext[1] - ext[1] * 2.0).abs() < 1e-3);
+        facts
+    }
+
+    #[test]
+    fn real_plant_life_barrel_facts_fit_contract_and_normalization() {
+        let bytes = read_plant_life_barrel_glb();
+        assert_static_model_fit_and_normalization(&bytes, "art/barrel.glb");
+    }
+
+    #[test]
+    fn lantern_isle_crate_facts_fit_contract_and_normalization() {
+        let bytes = include_bytes!("../../fixtures/lantern-isle/art/crate.gltf");
+        let facts = assert_static_model_fit_and_normalization(bytes, "art/crate.gltf");
+        assert!(facts.foot_pivot_offset.expect("original pivot")[1].abs() > 0.05);
     }
 
     #[test]

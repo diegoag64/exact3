@@ -18,6 +18,10 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
+#[path = "../../../../gpu/census/fixtures/drift-vulkan.rs"]
+mod drift_vulkan;
+
 type Gpu = Result<(bool, String), String>;
 /// What happened, in order: each step taken, each thing dropped unused, each
 /// line logged, each screen's first frame.
@@ -75,7 +79,7 @@ impl Display for Double {
     }
     fn register_shaders(&mut self, _manifest: &[u8]) -> Result<(), String> {
         #[cfg(target_os = "linux")]
-        return exact_gpu_vulkan::VulkanDevice::check_manifest(_manifest);
+        return fixture(_manifest);
         #[cfg(target_os = "macos")]
         Ok(())
     }
@@ -165,6 +169,24 @@ impl Both for Mac {
     }
     fn log(&self, line: &str) {
         say(&self.seen, format!("log: {line}"));
+    }
+    #[cfg(target_os = "linux")]
+    fn admits(&self, manifest: &[u8]) -> Result<(), String> {
+        fixture(manifest)
+    }
+}
+
+/// The fixture's manifest policy, whatever pin this build was given: the
+/// build's pinned rule, with Drift's validated manifest as its pin.
+#[cfg(target_os = "linux")]
+fn fixture(manifest: &[u8]) -> Result<(), String> {
+    exact_gpu_manifest::decode_vulkan_manifest(manifest)
+        .map_err(|why| format!("{why}; fix: give the game its Vulkan shader bundle"))?;
+    match manifest == drift_vulkan::manifest() {
+        true => Ok(()),
+        false => {
+            Err("the Vulkan manifest is not Drift's; fix: give Drift its validated bake".into())
+        }
     }
 }
 
@@ -309,43 +331,20 @@ fn bundle(case: Case, key: fn(&str) -> exact_gpu_device::ShaderKey) -> Vec<u8> {
 
 #[cfg(target_os = "linux")]
 fn manifest(case: Case) -> Vec<u8> {
-    use exact_gpu_device::{ShaderEntryReflection, ShaderKey, ShaderReflection, Stages};
     use exact_gpu_manifest::{
-        encode_metal_manifest, encode_vulkan_manifest, vulkan::BakedVulkanShader,
+        decode_vulkan_manifest, encode_metal_manifest, encode_vulkan_manifest,
     };
+    let admitted = drift_vulkan::manifest();
     match case {
         Case::MetalBundle => encode_metal_manifest(&[]).unwrap(),
         Case::UnlistedSeal => {
-            // A self-consistent vertex entry "v" whose digest the validated bake never supplied.
-            let mut entry = BakedVulkanShader {
-                reflection: ShaderReflection {
-                    key: ShaderKey([0; 32]),
-                    entries: vec![ShaderEntryReflection {
-                        name: "v".into(),
-                        stage: Stages::Vertex,
-                        vertex_inputs: vec![],
-                        bindings: vec![],
-                    }],
-                },
-                modules: vec![vec![
-                    0x07230203,
-                    0x00010300,
-                    0,
-                    2,
-                    0,
-                    (4 << 16) | 15,
-                    0,
-                    1,
-                    0x76,
-                ]],
-                vertex_layouts: vec![[0; 32]],
-                interfaces: vec![Default::default()],
-                manifest_sha256: [0; 32],
-            };
+            let mut entries = decode_vulkan_manifest(&admitted).unwrap();
+            let entry = &mut entries[0];
+            entry.modules[0][2] ^= 1;
             entry.manifest_sha256 = entry.digest();
-            encode_vulkan_manifest(&[entry]).unwrap()
+            encode_vulkan_manifest(&entries).unwrap()
         }
-        _ => encode_vulkan_manifest(&[]).unwrap(),
+        _ => admitted,
     }
 }
 
@@ -574,8 +573,12 @@ fn wanted(build: Build, in_window: bool, case: Case) -> (Vec<String>, Result<(),
         ) => {
             let device_line = match case {
                 Case::Cpu => "software device, vendor 0x1002, device 0x0001, CPU, driver MESA_RADV",
-                Case::OtherDriver => "test adapter, vendor 0x1002, device 0x0001, INTEGRATED_GPU, driver AMD_PROPRIETARY",
-                Case::UnreportedDriver => "test adapter, vendor 0x1002, device 0x0001, INTEGRATED_GPU, driver unreported",
+                Case::OtherDriver => {
+                    "test adapter, vendor 0x1002, device 0x0001, INTEGRATED_GPU, driver AMD_PROPRIETARY"
+                }
+                Case::UnreportedDriver => {
+                    "test adapter, vendor 0x1002, device 0x0001, INTEGRATED_GPU, driver unreported"
+                }
                 _ => "other GPU, vendor 0x10de, device 0x0001, INTEGRATED_GPU, driver MESA_RADV",
             };
             let cause = format!(
@@ -598,10 +601,9 @@ fn wanted(build: Build, in_window: bool, case: Case) -> (Vec<String>, Result<(),
         ),
         #[cfg(target_os = "linux")]
         (build, Case::UnlistedSeal | Case::MetalBundle) => {
-            let cause =
-                exact_gpu_vulkan::VulkanDevice::check_manifest(&manifest(case)).unwrap_err();
+            let cause = fixture(&manifest(case)).unwrap_err();
             let wanted = match case {
-                Case::UnlistedSeal => "outside this build's validated set",
+                Case::UnlistedSeal => "is not Drift's",
                 _ => "invalid Vulkan manifest magic",
             };
             assert!(cause.contains(wanted) && cause.contains("fix: "), "{cause}");
@@ -725,6 +727,45 @@ fn starts_for(rules: &Rules, cases: &[Case]) -> Result<(), String> {
 #[test]
 fn every_start_takes_its_screens_steps_in_order_and_says_which_screen_after_them() {
     starts(&PRODUCT).unwrap();
+    #[cfg(target_os = "linux")]
+    the_host_admits_by_the_build_pin();
+}
+
+/// The host's own admission, which the double replaces, through the same
+/// check: a Vulkan manifest matching the build pin, or Drift's census-sealed
+/// manifest when the build has no pin.
+#[cfg(target_os = "linux")]
+fn the_host_admits_by_the_build_pin() {
+    let here: platform::Here = Default::default();
+    let admits = |case| super::check_bundle(&here, &bundle(case, exact_game_render_core::text_key));
+    for (case, census_refusal) in [
+        (Case::Admitted, None),
+        (
+            Case::UnlistedSeal,
+            Some("outside this build's validated set"),
+        ),
+    ] {
+        let wanted = match option_env!("EXACT_VULKAN_MANIFEST_SHA256") {
+            Some(pin) => {
+                let digest = exact_gpu_manifest::sha256(&manifest(case));
+                let hex = digest.map(|byte| format!("{byte:02x}")).concat();
+                (pin != hex).then_some("Vulkan manifest differs from this build's pin")
+            }
+            None => census_refusal,
+        };
+        match wanted {
+            Some(wanted) => {
+                let refusal = admits(case).unwrap_err();
+                assert!(refusal.contains(wanted), "{case:?}: {refusal}");
+            }
+            None => admits(case).unwrap(),
+        }
+    }
+    let refusal = admits(Case::MetalBundle).unwrap_err();
+    assert!(
+        refusal.contains("invalid Vulkan manifest magic"),
+        "{refusal}"
+    );
 }
 
 /// The choice as it was: the line said once the device is admitted, before the

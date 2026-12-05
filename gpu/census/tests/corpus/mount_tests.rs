@@ -2,6 +2,7 @@
 use super::Census;
 use super::mounts::{Held, MOUNTS, check, counted, prepares, stated};
 use exact_gpu_device::*;
+use std::collections::BTreeSet;
 
 const TEXT: &str = "@vertex fn v() -> @builtin(position) vec4f { return vec4f(0.0); }\n\
                     @fragment fn f() -> @location(0) vec4f { return vec4f(0.0); }\n";
@@ -226,7 +227,8 @@ fn the_recorded_sets_are_one_mount_s_launches() {
     let read = |file: &str| std::fs::read_to_string(file).unwrap();
     let pipelines = read("pipelines.tsv");
     let held = check(&read("sets.tsv"), &pipelines).unwrap();
-    let counts = counted(&read("shaders.tsv"), &held).unwrap();
+    let shaders = read("shaders.tsv");
+    let counts = counted(&shaders, &held).unwrap();
     for (mount, of_mount) in &held {
         println!(
             "{mount}: {} sets hold {} descriptors, {} of the mount's format and {} every \
@@ -247,6 +249,59 @@ fn the_recorded_sets_are_one_mount_s_launches() {
     // module's pipelines: what each preflight creates, module by module.
     assert_eq!(held.keys().collect::<Vec<_>>(), ["Rgba8Unorm"]);
     assert_eq!(counts["Rgba8Unorm"], counts[""]);
+    let metal = read("metal-parity.tsv");
+    let recorded_metal = |parity: &str| -> Result<(), String> {
+        let mut keys = BTreeSet::new();
+        for row in parity.lines() {
+            let (key, _) = row.split_once('\t').unwrap();
+            if !keys.insert(key) {
+                return Err(format!("Metal parity repeats shader {key}"));
+            }
+        }
+        for row in shaders.lines() {
+            let key = &row.split('\t').next().unwrap()[..8];
+            if !keys.remove(key) {
+                return Err(format!("Metal parity omits shader {key}"));
+            }
+        }
+        if !keys.is_empty() {
+            return Err(format!("Metal parity names unknown shaders {keys:?}"));
+        }
+        Ok(())
+    };
+    recorded_metal(&metal).unwrap();
+    let clear = shaders
+        .lines()
+        .find(|row| row.split('\t').nth(2) == Some("pixel-clear"))
+        .unwrap();
+    let animated = shaders
+        .lines()
+        .find(|row| {
+            row.split('\t')
+                .nth(3)
+                .is_some_and(|cases| cases.split('+').any(|c| c.ends_with("-animated-effects")))
+        })
+        .unwrap();
+    let socketed = shaders
+        .lines()
+        .find(|row| {
+            row.split('\t')
+                .nth(3)
+                .is_some_and(|cases| cases.split('+').any(|c| c.ends_with("-socketed-effects")))
+        })
+        .unwrap();
+    for omitted in [clear, animated, socketed] {
+        let key = &omitted[..8];
+        let missing = metal
+            .lines()
+            .filter(|row| !row.starts_with(key))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(
+            recorded_metal(&missing),
+            Err(format!("Metal parity omits shader {key}"))
+        );
+    }
     for ledger in ["preflight.tsv", "metal-preflight.tsv"] {
         let text = read(ledger);
         let count = |label: &str| {

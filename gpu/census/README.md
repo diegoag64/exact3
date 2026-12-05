@@ -71,7 +71,8 @@ A reference is the first four bytes of a SHA-256, unique within the census.
   digest, marked `clear:` where both executors left the clear colour.
 - `bundles.tsv`: per game, distinct modules, module and layout pairs and the encoded Vulkan
   manifest's bytes. The same bake writes each distinct validated shader record's seal to
-  `../vulkan/baked-shaders.txt` for the executor’s safe byte-loading entry.
+  `vulkan-seals.txt`, mirrored in `gpu/vulkan/baked-shaders.txt` for Vulkan builds
+  that do not pin one game's manifest.
 - `metal-bundles.tsv`, from the Metal compiler named on its first line: per game, module
   and layout pairs, libraries (one an entry each pair holds), library bytes, the encoded
   Metal manifest's bytes, translated Metal source bytes and reflected interface bytes.
@@ -80,14 +81,14 @@ A reference is the first four bytes of a SHA-256, unique within the census.
 
 - `reading.tsv`: the modules the model reading reads
   (`gpu/vulkan/android-reading models`), a line for each: its fixture's name, its
-  renderers, one of its cases and the milliseconds its pipelines took on the software
-  driver in the sitting that chose it. It names no digest, so a change to a module's text
+  renderers, one of its cases and the finite, nonnegative milliseconds its pipelines took
+  in a sitting on the software driver. It names no digest, so a change to a module's text
   leaves the set as it is. Its first four lines are one sitting's choice by the first rule
   below, kept so that every reading reads the same four: several lit modules cost that
   driver the same to within what a sitting tells, and another sitting names another two
   of them. A line with a fifth field is a module the launch of the game that field names
-  creates, by the second rule: the record names the game, and has a line for every module
-  the census names that game for.
+  creates, by the second rule. The set includes every module the census names for
+  `native-plant-life` and for each additional game the record names.
 
 `EXACT_REFRESH_SHADER_CENSUS=1` replaces a ledger with what was observed; review the diff.
 
@@ -140,6 +141,8 @@ a device reused across frames is clean (`second_frame` in `gpu/vulkan`).
 The parity row's seeds: an unregistered key is refused at command 0 and a vertex layout
 the artifact does not admit at the pipeline's command, both before any driver call, and
 the pixel clear with its draw omitted fails the comparison.
+The row counts the layer's unused shader output warnings. Other validation diagnostics
+fail the row.
 
 ## Rows
 
@@ -150,10 +153,10 @@ development files:
 - `... game_shader_bakes ...`, with SPIRV-Tools 2025.1 as `spirv-val`
 - `... game_shader_bundles ...`
 - `... game_shader_parity ...`, on Linux with Vulkan and the Khronos validation layer. It
-  starts at most eight processes, each this test again taking the next module no other has
-  taken, and holds what they observed together to the ledgers: a process's validated devices keep to one
-  thread, and the software driver compiles a pipeline's entries on the thread that asks,
-  again for every pipeline that names them.
+  checks multisampled depth readback and starts up to eight processes to check the
+  modules. Each process takes unclaimed modules in order and keeps its validated devices
+  on one thread. The test compares their combined results to the ledgers. The software
+  driver compiles the entries on the requesting thread for every pipeline.
 - `game_model_reading_set`, with `EXACT_MODEL_READING_SET=1`, on Linux with Vulkan: times
   every module's recorded pipelines on the software driver, each made alone as preflight
   makes it, eight modules at a time, and prints the two rules' choice. The first: of the
@@ -176,7 +179,9 @@ development files:
   `reading.tsv` and writes its fixture, which the Vulkan executor's probe replays on a
   phone: the module's bundle, its text, and a frame for each recorded pipeline, in the
   census's order, then for one draw of the entry pair parity's priority ranks first.
-  Unset, it bakes nothing. It bakes no record the ledgers refuse.
+  It checks the recorded membership on every run, including the complete Plant Life
+  launch in `shaders.tsv`. It bakes only an admitted record and only when an output
+  directory is set.
 - `a_model_reading_s_rows_are_held_to_the_census`: with `EXACT_MODEL_READING_ROWS=<file>`,
   holds what a model reading printed to `reading.tsv`, `shaders.tsv`, `sets.tsv` and
   `preflight.tsv`: each process created the census's pipelines for its module by count and
@@ -244,8 +249,12 @@ makes every classified game's bundle for macOS from the census's recorded select
 empty one for a game that registers no producer; a missing capture is refused), with the
 pixel clear's modules wherever a registration attaches pixel views; each table is built
 by one checked insertion (`TableBuilder`), so one selection with two keys is refused
-naming both cases. With `EXACT_GAME_BUNDLES=<dir>` it keeps each as `<dir>/<game>.shaders`,
-once every bundle verifies, each through a temporary sibling renamed over it.
+naming both cases. With `EXACT_GAME_BUNDLES=<dir>` it keeps each as `<dir>/<game>.shaders`
+after the scratch bundles verify, their launches pass, and on macOS their native installs
+pass. Each published file replaces its predecessor through a temporary sibling.
+On macOS this also prints `EXACT_WHARF_METAL_MANIFEST_SHA256` for the validated
+`native-wharf-metal.shaders`. Set it when building the `wharf-metal` example
+and place that bundle beside the executable as `wharf.shaders`.
 A game needs no declaration beyond the two lines a census case already takes
 (below). A native host gives the file to `Start::shaders`; `World::shaders` asks the
 display whether its device compiles source, and where it does not, checks the table
@@ -317,7 +326,7 @@ command replaces its ledgers with what it observed; review the diff:
 | Ledger | Command (`EXACT_REFRESH_SHADER_CENSUS=1 cargo test --manifest-path gpu/Cargo.toml -p exact-gpu-census --test census <row> -- --ignored --exact`) | Where |
 |---|---|---|
 | `shaders.tsv`, `pipelines.tsv`, `layouts.tsv`, `sets.tsv` | `game_shader_bakes` (`game_shader_ledger` leaves `shaders.tsv`'s two result columns as recorded) | Linux |
-| `bundles.tsv`, `../vulkan/baked-shaders.txt` | `game_shader_bundles` | Linux |
+| `bundles.tsv`, `vulkan-seals.txt`, `gpu/vulkan/baked-shaders.txt` | `game_shader_bundles` | Linux |
 | `preflight.tsv`, `parity.tsv` | `game_shader_parity` | Linux, Vulkan with the validation layer |
 | `metal-bundles.tsv` | `game_shader_metal` | a Mac with Xcode |
 | `metal-preflight.tsv`, `metal-parity.tsv` | `game_shader_metal_parity` | a Mac with Xcode |

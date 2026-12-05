@@ -60,6 +60,8 @@ for (const line of result.trim().split('\n')) {
   if (lib) libs.set(row.target.name.replaceAll('-', '_'), lib);
   for (const path of row.linked_paths || []) search.add(path);
 }
+// Link while the libraries still have the features of this build.
+linkGuests();
 
 // A game's assets are baked as its window's are: its own description, then the scene check.
 // The two games' description examples share a file name, so each is built alone.
@@ -87,19 +89,24 @@ for (const [game, assets] of [['easel', join(root, 'game/fixtures/easel/assets')
 }
 }
 
-const externs = ['exact_gpu_device', 'exact_game_core', 'exact_game_render_core', 'exact_game_web',
-  'exact_game_asset', 'exact_game_asset_bake', 'exact_game_2d', 'exact_game_3d', 'exact_game_drift',
-  'exact_game_fx', 'exact_game_mesh', 'exact_game_post', 'exact_game_tiles', 'exact_game_compare'];
+function linkGuests() {
+  const externs = ['exact_gpu_device', 'exact_game_core', 'exact_game_render_core', 'exact_game_web',
+    'exact_game_asset', 'exact_game_asset_bake', 'exact_game_2d', 'exact_game_3d', 'exact_game_drift',
+    'exact_game_fx', 'exact_game_mesh', 'exact_game_post', 'exact_game_tiles', 'exact_game_compare'];
+  for (const [cfg, game] of Object.entries(fixtures)) {
+    run(['rustc', '--crate-name', 'fixture', '--edition=2024', '--cfg', cfg,
+      '-C', 'opt-level=1', '-C', 'debug-assertions=' + (release ? 'no' : 'yes'),
+      '-C', 'strip=debuginfo', '-L', 'dependency=' + dirname(libs.get('exact_game_core')),
+      ...[...search].flatMap(p => ['-L', p]),
+      '--extern', 'game=' + libs.get('exact_game_' + game.replaceAll('-', '_')),
+      ...externs.flatMap(n => ['--extern', n + '=' + libs.get(n)]),
+      join(import.meta.dir, cfg === 'options' ? 'enumerate.rs' : 'guest.rs'), '-o', join(out, cfg)]);
+  }
+}
+
 const env = { env: { ...process.env, EXACT_SHADER_KEYS: join(out, 'keys.table') } };
 for (const [cfg, game] of Object.entries(fixtures)) {
   const binary = join(out, cfg);
-  if (!keyed) run(['rustc', '--crate-name', 'fixture', '--edition=2024', '--cfg', cfg,
-    '-C', 'opt-level=1', '-C', 'debug-assertions=' + (release ? 'no' : 'yes'),
-    '-C', 'strip=debuginfo', '-L', 'dependency=' + dirname(libs.get('exact_game_core')),
-    ...[...search].flatMap(p => ['-L', p]),
-    '--extern', 'game=' + libs.get('exact_game_' + game.replaceAll('-', '_')),
-    ...externs.flatMap(n => ['--extern', n + '=' + libs.get(n)]),
-    join(import.meta.dir, cfg === 'options' ? 'enumerate.rs' : 'guest.rs'), '-o', binary]);
   const names = [game, ...(cfg === 'garden' || cfg === 'lantern' ? ['native-' + game] : [])];
   if (perGame) {
     // The option sweep writes every census case in one run; two of them are games'.

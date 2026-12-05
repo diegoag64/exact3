@@ -332,9 +332,14 @@ fn forced(product: Product, mac: Mac) -> Ran {
         (Product::MetalAlone, Mac::Apple) => (true, String::new()),
         (Product::MetalAlone, _) => (
             false,
-            format!("{cause}; {BUILD} and start it with exact_game_native::run, which stays on wgpu on this Mac\n"),
+            format!(
+                "{cause}; {BUILD} and start it with exact_game_native::run, which stays on wgpu on this Mac\n"
+            ),
         ),
-        (Product::Both, Mac::Apple) => (true, "the host runs on the Metal screen (Apple M1)\n".into()),
+        (Product::Both, Mac::Apple) => (
+            true,
+            "the host runs on the Metal screen (Apple M1)\n".into(),
+        ),
         (Product::Both, _) => (true, format!("{cause}: {STAYS}\n")),
     };
     Ran {
@@ -440,10 +445,77 @@ fn seeded_any_outcome_passed_is_refused() {
     );
 }
 
+const UNPINNED: &str = "Wharf has no Metal manifest pin; fix: ";
+const DIFFERS: &str = "Metal manifest differs from this build's pin; fix: ";
+
+/// A product's refusal of its bundle before it draws: it fails, writes no
+/// picture and logs one line, `cause` with its one fix.
+fn refused(ran: &Ran, cause: &str) -> Check {
+    let mut lines = ran.logged.lines();
+    let first = lines.next().unwrap_or("");
+    let one = lines.next().is_none() && first.matches("fix: ").count() == 1;
+    let repair = first
+        .strip_prefix(cause)
+        .is_some_and(|text| !text.trim().is_empty());
+    match !ran.ended && ran.picture.is_none() && one && repair {
+        true => Ok(()),
+        false => Err(format!(
+            "a refusal starting `{cause}` ended {}, with {} picture, and logged: {}",
+            ran.ended,
+            ["no", "a"][usize::from(ran.picture.is_some())],
+            ran.logged
+        )),
+    }
+}
+
+/// Wharf's bundle with one more validated shader in its manifest: an entry
+/// of Drift's bake whose key Wharf's lacks, in the manifest's order, after
+/// Wharf's own selection table.
+fn extended(bundle: &[u8]) -> Vec<u8> {
+    use exact_gpu_manifest::{decode_metal_manifest, encode_metal_manifest};
+    let (_, manifest) = exact_game_render_core::ShaderKeys::decode(bundle).unwrap();
+    let mut entries = decode_metal_manifest(manifest).unwrap();
+    let drift = common::drift(Default::default());
+    let drift = bundle::bundle(&drift, common::drift_producers, 60, "drift");
+    let (_, other) = exact_game_render_core::ShaderKeys::decode(&drift).unwrap();
+    let extra = decode_metal_manifest(other)
+        .unwrap()
+        .into_iter()
+        .find(|extra| entries.iter().all(|entry| entry.key != extra.key))
+        .expect("a validated shader distinct from Wharf's");
+    entries.push(extra);
+    entries.sort_by_key(|entry| (entry.key, entry.vertex_layouts_hash));
+    let longer = encode_metal_manifest(&entries).unwrap();
+    assert_eq!(decode_metal_manifest(&longer).unwrap(), entries);
+    let table = &bundle[..bundle.len() - manifest.len()];
+    [table, &longer].concat()
+}
+
+/// The pin of a manifest: its SHA-256 in lowercase hexadecimal.
+fn pin_of(bundle: &[u8]) -> String {
+    let (_, manifest) = exact_game_render_core::ShaderKeys::decode(bundle).unwrap();
+    let digest = exact_gpu_manifest::sha256(manifest);
+    digest.map(|byte| format!("{byte:02x}")).concat()
+}
+
 #[test]
 #[ignore = "builds two binaries in release"]
 fn each_build_links_its_executors_and_each_product_does_what_this_macs_gpu_asks() {
-    let (metal_map, metal, metal_binary) = linked("wharf-metal", false).unwrap();
+    // Wharf's bundle, as its validated bake makes it. The product is built
+    // with its manifest's digest as the pin, and once with none.
+    let start = exact_game_native::Start::new(exact_game_wharf::IDENTITY, Default::default());
+    let start = start.seed(1).producers(exact_game_wharf::producers);
+    let options = exact_game_native::Options::<exact_game_wharf::WharfGame> {
+        title: "Wharf",
+        start,
+        bindings: None,
+        size: [960.0, 540.0],
+    };
+    let bundle = bundle::bundle(&options, exact_game_wharf::producers, 60, "wharf");
+    let pin = pin_of(&bundle);
+    println!("wharf-metal is built with the pin {pin}");
+    let (_, _, unpinned_binary) = linked_with("wharf-metal", false, None).unwrap();
+    let (metal_map, metal, metal_binary) = linked_with("wharf-metal", false, Some(&pin)).unwrap();
     let (both_map, both, both_binary) = linked("default-entry", true).unwrap();
     // The maps, read the same on every Mac.
     on_metal(&metal_map, &metal).unwrap();
@@ -510,16 +582,7 @@ fn each_build_links_its_executors_and_each_product_does_what_this_macs_gpu_asks(
     let reference = bare.picture.expect("the picture wgpu draws");
     assert!(reference.starts_with(b"\x89PNG"), "no picture was written");
     // Wharf's bundle beside the binaries copied aside, where each reads it.
-    let start = exact_game_native::Start::new(exact_game_wharf::IDENTITY, Default::default());
-    let start = start.seed(1).producers(exact_game_wharf::producers);
-    let options = exact_game_native::Options::<exact_game_wharf::WharfGame> {
-        title: "Wharf",
-        start,
-        bindings: None,
-        size: [960.0, 540.0],
-    };
-    let bundle = bundle::bundle(&options, exact_game_wharf::producers, 60, "wharf");
-    std::fs::write(&path, bundle).unwrap();
+    std::fs::write(&path, &bundle).unwrap();
     // Each product's outcome on what the Metal executor makes of this Mac.
     let mac = match exact_game_native::metal::MetalDevice::new(Capabilities::BASE_INSTANCE) {
         Ok(device) if device.apple_gpu() => Mac::Apple,
@@ -527,6 +590,40 @@ fn each_build_links_its_executors_and_each_product_does_what_this_macs_gpu_asks(
         Err(_) => Mac::NoDevice,
     };
     println!("to the Metal executor this Mac is {mac:?}");
-    outcome(Product::MetalAlone, mac, &shot(&metal_binary), &reference).unwrap();
+    let pinned = shot(&metal_binary);
+    outcome(Product::MetalAlone, mac, &pinned, &reference).unwrap();
     outcome(Product::Both, mac, &shot(&both_binary), &reference).unwrap();
+    // On every Mac, before it draws, the product built with no pin refuses
+    // the validated bundle, and the pinned one refuses a manifest with one
+    // more validated shader.
+    let unpinned = shot(&unpinned_binary);
+    refused(&unpinned, UNPINNED).unwrap();
+    let longer = extended(&bundle);
+    assert_ne!(pin_of(&longer), pin, "the extended manifest is Wharf's");
+    std::fs::write(&path, longer).unwrap();
+    let differs = shot(&metal_binary);
+    refused(&differs, DIFFERS).unwrap();
+    println!("unpinned, and with an extended manifest, wharf-metal refused and drew nothing");
+    // The seeds, each refused as a refusal: the run that drew on an Apple
+    // GPU, and each refusal read as the other's.
+    if mac == Mac::Apple {
+        let refusal = refused(&pinned, DIFFERS).unwrap_err();
+        assert!(refusal.contains("ended true, with a picture"), "{refusal}");
+    }
+    let cause_only = Ran {
+        ended: false,
+        picture: None,
+        logged: DIFFERS.into(),
+    };
+    for (ran, other) in [
+        (&unpinned, DIFFERS),
+        (&differs, UNPINNED),
+        (&cause_only, DIFFERS),
+    ] {
+        let refusal = refused(ran, other).unwrap_err();
+        assert!(
+            refusal.contains("ended false, with no picture"),
+            "{refusal}"
+        );
+    }
 }

@@ -9,6 +9,7 @@ mod common;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 type Check = Result<(), String>;
 #[cfg(target_os = "linux")]
@@ -94,14 +95,26 @@ fn seeded_an_absent_bundle_read_as_an_error_is_refused() {
     assert!(refusal.contains("no file was Err"), "{refusal}");
 }
 
+fn copy_example(example: &str) -> PathBuf {
+    let copy = common::scratch(example);
+    // Keep the writable executable descriptor in the copy process, outside
+    // the descriptors a parallel test's child can inherit until it execs.
+    let status = Command::new("cp")
+        .arg(common::example(example))
+        .arg(&copy)
+        .status()
+        .expect("copy the example");
+    assert!(status.success(), "copying {example} ended {status}");
+    copy
+}
+
 /// `example` copied to a directory of its own with `beside` made in it, run
 /// held for one tick, which makes no device.
 fn started(example: &str, bundle: &str, make: impl FnOnce(&Path)) -> (bool, String, PathBuf) {
-    let copy = common::scratch(example);
-    std::fs::copy(common::example(example), &copy).unwrap();
+    let copy = copy_example(example);
     let path = copy.with_file_name(bundle);
     make(&path);
-    let out = std::process::Command::new(&copy)
+    let out = Command::new(&copy)
         .args(["--held", "--ticks", "1", "--hash"])
         .output()
         .unwrap();
@@ -133,10 +146,9 @@ fn an_example_refuses_a_bundle_it_cannot_read_and_starts_with_none() {
 #[test]
 fn a_native_example_with_no_bundle_refuses_to_draw_and_never_stays_on_wgpu() {
     for (example, _) in EXAMPLES {
-        let copy = common::scratch(example);
-        std::fs::copy(common::example(example), &copy).unwrap();
+        let copy = copy_example(example);
         let png = copy.with_extension("png");
-        let out = std::process::Command::new(&copy)
+        let out = Command::new(&copy)
             .args(["--held", "--ticks", "1", "--screenshot"])
             .arg(&png)
             .output()

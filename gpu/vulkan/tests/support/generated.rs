@@ -169,6 +169,9 @@ pub(super) fn compare(
             fail("readback without a transfer-to-host barrier".into(), seed);
         }
         for message in vk.take_validation_messages() {
+            if legacy_multisample_advisory(vk.profile(), &message) {
+                continue;
+            }
             let key = cluster(&message);
             example.entry(key.clone()).or_insert(message);
             fail(key, seed);

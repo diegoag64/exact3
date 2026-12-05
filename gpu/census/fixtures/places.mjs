@@ -23,6 +23,7 @@ export const places = {
   'fixtures/plant-life bin:exact-game-plant-life': { 'native-plant-life': 'native-plant-life' },
   'fixtures/plant-life example:frame': { 'plant-life-frame': 'plant-life' },
   'fixtures/plant-life example:gallery': { 'plant-life-gallery': 'native-plant-life' },
+  'fixtures/plant-life example:metal_showcase': { 'plant-life-metal-showcase': 'native-plant-life' },
   // Wharf and Cairn register the one producer the bridge's case registers: shapes from a
   // one-texel atlas.
   'fixtures/wharf cdylib': { wharf: 'bridge' },
@@ -63,7 +64,8 @@ export const notGames = ['fixtures/arena-shooter example:arena_pins', 'fixtures/
   'fixtures/lantern-field example:lantern_from_scene', 'fixtures/lantern-field example:schema',
   'fixtures/look-rows example:description', 'fixtures/look-rows example:schema',
   'fixtures/look-rows example:undeclared', 'fixtures/look-rows/literal example:schema',
-  'fixtures/plant-life example:architecture_hash', 'fixtures/plant-life example:delivery_probe',
+  'fixtures/plant-life example:architecture_hash', 'fixtures/plant-life example:bake_shaders',
+  'fixtures/plant-life example:delivery_probe',
   'fixtures/plant-life example:description', 'fixtures/plant-life example:development_save',
   'fixtures/plant-life example:schema', 'fixtures/plant-life example:session',
   'fixtures/plant-life example:sounds', 'fixtures/plant-life example:wasm_drive',
@@ -79,9 +81,9 @@ export const notGames = ['fixtures/arena-shooter example:arena_pins', 'fixtures/
   'trials/cells example:cells_digest_wasm', 'trials/cells example:measure',
   'trials/compare/browser example:arguments'];
 // Engine and tool packages: their examples and binaries are pages of their own checks.
-export const engine = ['2d', '3d', 'asset', 'asset-bake', 'audio', 'audio/web', 'bench', 'camera',
-  'clips', 'clips/indexed', 'collide', 'collide/rigid', 'core', 'data', 'derive', 'durable', 'fx', 'host', 'hosted', 'input', 'kinematic', 'math',
-  'mesh', 'mount', 'native/pictures', 'physics/2d', 'physics/3d', 'physics/core', 'physics/heightfields', 'physics/hulls', 'physics/sources', 'player', 'post', 'render-core', 'replay',
+export const engine = ['2d', '3d', 'android', 'asset', 'asset-bake', 'audio', 'audio/web', 'bench', 'camera',
+  'clips', 'clips/indexed', 'collide', 'collide/rigid', 'core', 'data', 'derive', 'durable', 'foresight', 'fx', 'host', 'hosted', 'id-pass', 'input', 'kinematic', 'math',
+  'mesh', 'mount', 'music', 'native/pictures', 'nav', 'net', 'physics/2d', 'physics/3d', 'physics/core', 'physics/heightfields', 'physics/hulls', 'physics/sources', 'player', 'playtest', 'post', 'render-core', 'replay',
   'replay/page', 'save-check', 'scenario', 'scene', 'scene-text', 'session', 'sound', 'spatial',
   'steer', 'store', 'tiles', 'web/pictures', 'web/sound', 'web/store'];
 

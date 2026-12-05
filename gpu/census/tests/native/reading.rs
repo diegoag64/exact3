@@ -10,8 +10,8 @@
 //! census names that game for: the census reads a game's launch as the one frame that
 //! creates its resources, so those are the modules its first frame creates, and their sum
 //! is what its launch pays for pipelines. `SET` records each module by renderer and census
-//! case, which a change to a module's text leaves as they are, with the milliseconds of the
-//! sitting that chose it, and a game's module with the game's name after them.
+//! case, which a change to a module's text leaves as they are, with its pipeline creation
+//! time in milliseconds on the software driver and, for a launch module, the game's name.
 use super::draw::{make, pipeline_only, priority};
 use super::{layouts, validator};
 use crate::corpus::{Census, Module, Variant, join, short};
@@ -24,6 +24,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// census cases and the milliseconds its pipelines took when the set was chosen, and for a
 /// module read as one a game's launch creates, the game.
 pub const SET: &str = "reading.tsv";
+pub const REQUIRED_GAMES: &[&str] = &["native-plant-life"];
+const REQUIRED_FIXTURES: [&str; 4] = ["lit0", "lit1", "ordinary0", "ordinary1"];
 /// The function a lit model's fragment samples its pictures through.
 const TEXEL: &str = "model_texel";
 
@@ -75,11 +77,18 @@ type Line<'a> = (&'a str, &'a str, &'a str, Option<&'a str>);
 
 fn line(line: &str) -> Result<Line<'_>, String> {
     let fields = line.split('\t').collect::<Vec<_>>();
-    match fields[..] {
-        [name, renderers, case, _] => Ok((name, renderers, case, None)),
-        [name, renderers, case, _, game] => Ok((name, renderers, case, Some(game))),
-        _ => Err(format!("{SET}: a line of {} fields: {line}", fields.len())),
+    let (name, renderers, case, time, game) = match fields[..] {
+        [name, renderers, case, time] => (name, renderers, case, time, None),
+        [name, renderers, case, time, game] => (name, renderers, case, time, Some(game)),
+        _ => return Err(format!("{SET}: a line of {} fields: {line}", fields.len())),
+    };
+    if !time
+        .parse::<f64>()
+        .is_ok_and(|ms| ms.is_finite() && ms >= 0.)
+    {
+        return Err(format!("{SET}: {name}: {time} is no shader creation time"));
     }
+    Ok((name, renderers, case, game))
 }
 
 /// The games a recorded set names, each once, in the set's order.
@@ -263,7 +272,9 @@ fn alone(mut frame: Frame, module: Handle<ShaderModule>) -> Frame {
         |c: &Command| matches!(c, Command::Destroy(Kind::ShaderModule, h) if h.index == own.index);
     frame.commands.retain(|c| !owned(c));
     for command in &mut frame.commands {
-        if let Command::CreateRenderPipeline(_, desc) = command {
+        if let Command::CreateRenderPipeline(_, desc) = command
+            && desc.shader == own
+        {
             desc.shader = module;
         }
     }
@@ -283,7 +294,7 @@ fn fixture(
     m: &Module,
     shader: &BakedVulkanShader,
     game: Option<&str>,
-) -> (Vec<Frame>, String) {
+) -> (Vec<Frame>, String, bool) {
     let reflection = &shader.reflection;
     let module = Handle::new(1, 1);
     let make_module = Command::CreateBakedShaderModule(module, reflection.key, Default::default());
@@ -304,13 +315,16 @@ fn fixture(
         }
     }
     let draw = make(drawn.1, reflection, (m.variants.len() as u32 + 1) * 256).frame;
-    let is = |c: &Command, pass: bool| match c {
-        Command::BeginRenderPass(_) => pass,
-        Command::ReadTexture { .. } => !pass,
-        _ => false,
-    };
-    let pass = draw.commands.iter().rposition(|c| is(c, true)).unwrap();
-    let read = draw.commands.iter().rposition(|c| is(c, false)).unwrap();
+    let pass = draw
+        .commands
+        .iter()
+        .position(|c| matches!(c, Command::BeginRenderPass(p) if p.pass == 1))
+        .unwrap();
+    let read = draw
+        .commands
+        .iter()
+        .rposition(|c| matches!(c, Command::ReadTexture { .. }))
+        .unwrap();
     let mut retire = draw.commands[read + 1..].to_vec();
     retire.push(Command::Destroy(
         Kind::ShaderModule,
@@ -320,26 +334,32 @@ fn fixture(
     frames.push(only(draw.commands[pass..=read].to_vec(), vec![]));
     frames.push(only(retire, vec![]));
     rows += &format!("draw\t{}\t{}\n", short(drawn.0), class(m, drawn.1));
-    (frames, rows)
+    (
+        frames,
+        rows,
+        super::draw::observes_multisampled_depth(drawn.1),
+    )
 }
 
-/// Writes each module of `SET` as a fixture in `dir`, under its name: the baked bundle
-/// (`.exm`), the text the reference compiles (`.wgsl`), the frames, each after its length
-/// (`.frames`), and their rows (`.rows`). It returns a line for each fixture. A set the
-/// recorded ledgers refuse, as one that leaves out a module of a game's launch, is not
-/// baked.
-pub fn write(c: &Census, dir: &std::path::Path) -> Result<Vec<String>, String> {
-    let validator = validator();
+/// Checks the recorded module membership against the ledgers. With an output directory,
+/// writes each member's manifest, text, length-prefixed frames and pipeline rows, and
+/// returns one summary line per fixture.
+pub fn fixtures(set: &str, dir: Option<&std::path::Path>) -> Result<Vec<String>, String> {
     let read = |file: &str| std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"));
-    let set = read(SET)?;
     let [shaders, sets, preflight] = ["shaders.tsv", "sets.tsv", "preflight.tsv"].map(read);
     let recorded = Recorded {
-        set: &set,
+        set,
         shaders: &shaders?,
         sets: &sets?,
         preflight: &preflight?,
+        required_games: REQUIRED_GAMES,
     };
     recorded.modules()?;
+    let Some(dir) = dir else {
+        return Ok(Vec::new());
+    };
+    let validator = validator();
+    let c = crate::corpus::collect();
     let put = |file: String, bytes: &[u8]| {
         std::fs::write(dir.join(&file), bytes).map_err(|e| format!("{file}: {e}"))
     };
@@ -347,16 +367,21 @@ pub fn write(c: &Census, dir: &std::path::Path) -> Result<Vec<String>, String> {
     let mut written = Vec::new();
     for recorded in set.lines() {
         let (name, _, _, game) = line(recorded)?;
-        let (at, digest, m) = named(c, recorded)?;
+        let (at, digest, m) = named(&c, recorded)?;
         let shader = baked(m, &validator)?;
-        let (frames, rows) = fixture(at, digest, m, &shader, game);
+        let (frames, rows, observes_depth) = fixture(at, digest, m, &shader, game);
         let mut encoded = Vec::new();
         for frame in &frames {
             let bytes = encode(frame);
             encoded.extend((bytes.len() as u32).to_le_bytes());
             encoded.extend(bytes);
         }
-        let manifest = exact_gpu_manifest::encode_vulkan_manifest(std::slice::from_ref(&shader))?;
+        let mut shaders = vec![shader];
+        if observes_depth {
+            shaders.push(bake_vulkan(super::draw::DEPTH_PROBE, &[&[]], &validator)?);
+            shaders.sort_by_key(|s| s.reflection.key);
+        }
+        let manifest = exact_gpu_manifest::encode_vulkan_manifest(&shaders)?;
         put(format!("{name}.exm"), &manifest)?;
         put(format!("{name}.wgsl"), m.text.as_bytes())?;
         put(format!("{name}.frames"), &encoded)?;
@@ -378,6 +403,7 @@ pub struct Recorded<'a> {
     pub shaders: &'a str,
     pub sets: &'a str,
     pub preflight: &'a str,
+    pub required_games: &'a [&'a str],
 }
 
 /// A module of the set: its place in the census, and the game whose launch it is read for
@@ -399,8 +425,12 @@ impl Recorded<'_> {
         }
         let among = |games: &str, game: &str| games.split('+').any(|g| g == game);
         let mut modules = BTreeMap::new();
+        let mut names = BTreeSet::new();
         for recorded in self.set.lines() {
             let (name, renderers, case, game) = line(recorded)?;
+            if !names.insert(name) {
+                return Err(format!("{SET}: {name}: expected one fixture, found 2"));
+            }
             let of = |shader: &&str| {
                 let s = shader.split('\t').collect::<Vec<_>>();
                 s[2] == renderers && s[3].split('+').any(|of| of == case)
@@ -443,11 +473,20 @@ impl Recorded<'_> {
             let member = [at.to_string(), game.unwrap_or_default().to_string()];
             modules.insert(member, (key.to_string(), accepted));
         }
-        for game in games(self.set) {
+        for name in REQUIRED_FIXTURES {
+            if !names.contains(name) {
+                return Err(format!("{SET}: {name}: expected one fixture, found 0"));
+            }
+        }
+        let mut launches = games(self.set);
+        launches.extend_from_slice(self.required_games);
+        launches.sort_unstable();
+        launches.dedup();
+        for game in launches {
             let games = self.shaders.lines().filter_map(|l| l.split('\t').nth(4));
             let creates = games.filter(|games| among(games, game)).count();
             let recorded = modules.keys().filter(|member| member[1] == game).count();
-            if creates != recorded {
+            if creates == 0 || creates != recorded {
                 return Err(format!(
                     "{game}: its launch creates {creates} modules by the census and the set records {recorded}; fix: choose the set again"
                 ));
@@ -584,4 +623,21 @@ impl Recorded<'_> {
         }
         Ok((processes.len(), pipelines))
     }
+}
+
+#[test]
+fn a_duplicate_plant_life_fixture_is_refused_before_any_file_is_written() {
+    let set = std::fs::read_to_string(SET).unwrap();
+    let duplicate = set.replacen("native-plant-life-post\t", "native-plant-life-solids\t", 1);
+    assert_ne!(duplicate, set);
+    let dir = crate::temporary("duplicate-model-fixture");
+    let refusal = fixtures(&duplicate, Some(&dir));
+    let files = std::fs::read_dir(&dir).unwrap().count();
+    assert_eq!(files, 0, "a refused set wrote fixture files");
+    std::fs::remove_dir(&dir).unwrap();
+    let refusal = refusal.unwrap_err();
+    assert!(
+        refusal.contains("native-plant-life-solids: expected one fixture, found 2"),
+        "{refusal}"
+    );
 }
