@@ -431,6 +431,7 @@ grow = [
     [51, "Settle original-generation presentation replies before carrying unresolved input stamps"],
     [6, "Main's game growth meets this lane's qualified mount presentation work at the merge"],
     [1, "Map typed skips to the surface of their submission run for the whole generation"],
+    [32, "Generate git-ignored plant-life barrel.glb into a temp dir when absent in asset-bake facts test"],
 ]
 
 [[piece]]

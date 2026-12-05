@@ -396,13 +396,46 @@ mod tests {
         out
     }
 
+    fn read_plant_life_barrel_glb() -> Vec<u8> {
+        let fixture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/plant-life");
+        if let Ok(bytes) = std::fs::read(fixture.join("assets/art/barrel.glb")) {
+            return bytes;
+        }
+        let thread: String = format!("{:?}", std::thread::current().id())
+            .chars()
+            .filter(char::is_ascii_digit)
+            .collect();
+        let dir = std::env::temp_dir().join(format!(
+            "exact-asset-bake-barrel-{}-{thread}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let art = dir.join("art");
+        let run = std::process::Command::new("bun")
+            .arg(fixture.join("art/art.mjs"))
+            .arg(&art)
+            .output();
+        let bytes = run
+            .as_ref()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|_| std::fs::read(art.join("barrel.glb")));
+        let _ = std::fs::remove_dir_all(&dir);
+        let out = run.expect("bun runs plant-life art/art.mjs");
+        assert!(
+            out.status.success(),
+            "art.mjs failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        bytes
+            .expect("art.mjs succeeded")
+            .expect("read generated plant-life barrel.glb")
+    }
+
     #[test]
     fn real_plant_life_barrel_facts_fit_contract_and_normalization() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../fixtures/plant-life/assets/art/barrel.glb"
-        );
-        let bytes = std::fs::read(path).expect("read plant-life barrel.glb");
+        let bytes = read_plant_life_barrel_glb();
         let baked = gltf::bake(&bytes, "art/barrel.glb").expect("bake barrel");
         let facts = baked_model_facts(&baked).expect("facts");
         assert!(!facts.animated);
