@@ -2,6 +2,7 @@
 
 **Type:** RFC
 **Status:** Stub; public text pending
+**Governs:** `auth/`
 
 A send that is let go still runs to its end within the process, so a token refresh that reached the server keeps the rotated token (D2). OAuth sign-in is built on that.
 

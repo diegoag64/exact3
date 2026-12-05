@@ -13,20 +13,21 @@
 pub mod broker;
 #[cfg(target_vendor = "apple")]
 pub mod darwin;
+mod file;
 #[cfg(windows)]
 pub mod windows;
 
 pub use broker::{SessionSecretBroker, MAX_LEASES_PER_SESSION};
 #[cfg(target_vendor = "apple")]
 pub use darwin::KeychainBackend;
+pub use file::{LoggedFileBackend, OAuthFileStore};
 
 use exact_data::secrets::Backend;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs::OpenOptions;
-use std::io::Write;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::io;
+use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::time::{Duration, Instant};
 
 /// Typed secret backend errors preserving the distinction between absent keys (`Ok(None)`),
 /// locked / pre-first-unlock keystores, invalid names, and I/O failures (LLP 1172.009 E5, E11).
@@ -40,6 +41,12 @@ pub enum SecretError {
     Unavailable(String),
     /// Storage I/O or OS API failure.
     Io(String),
+    /// A stored record is not valid UTF-8.
+    InvalidData(String),
+    /// Another handle still owns the lease. The caller can retry.
+    Busy,
+    /// The file entry changed, but flushing its directory failed.
+    DurabilityUnknown(String),
 }
 
 impl SecretError {
@@ -48,7 +55,9 @@ impl SecretError {
             Self::UnavailableBeforeFirstUnlock(_) => "secret EUNAVAILABLE_LOCKED: ",
             Self::InvalidName(_) => "secret EINVAL: ",
             Self::Unavailable(_) => "secret EUNAVAILABLE: ",
-            Self::Io(_) => "secret EIO: ",
+            Self::Io(_) | Self::InvalidData(_) => "secret EIO: ",
+            Self::Busy => "secret EBUSY: ",
+            Self::DurabilityUnknown(_) => "secret EDURABILITY: ",
         }
     }
 }
@@ -59,17 +68,56 @@ impl fmt::Display for SecretError {
             Self::UnavailableBeforeFirstUnlock(m)
             | Self::InvalidName(m)
             | Self::Unavailable(m)
+            | Self::DurabilityUnknown(m)
+            | Self::InvalidData(m)
             | Self::Io(m) => write!(f, "{}{m}", self.prefix()),
+            Self::Busy => write!(
+                f,
+                "{}retry after the credential store lease is released",
+                self.prefix()
+            ),
         }
     }
 }
 
 impl std::error::Error for SecretError {}
 
+impl From<io::Error> for SecretError {
+    fn from(error: io::Error) -> Self {
+        if error.kind() == io::ErrorKind::InvalidData {
+            Self::InvalidData(error.to_string())
+        } else {
+            Self::Io(error.to_string())
+        }
+    }
+}
+
 /// Typed secret backend trait implemented by every platform credential store in this crate.
 pub trait TypedBackend: Send + Sync {
     fn read_typed(&self, name: &str) -> Result<Option<String>, SecretError>;
     fn write_typed(&self, name: &str, value: Option<&str>) -> Result<(), SecretError>;
+}
+
+/// OAuth records have their own storage namespace.
+pub trait LeasedBackend: TypedBackend {
+    /// Dropping the returned guard releases the lease.
+    fn lease(&self) -> Result<impl CredentialLease + '_, SecretError>;
+}
+
+/// Use one guard for the entire credential operation, including cleanup.
+pub trait CredentialLease {
+    fn read_credential(&self, name: &str) -> Result<Option<String>, SecretError>;
+    fn write_credential(&self, name: &str, value: Option<&str>) -> Result<(), SecretError>;
+    /// Ask once after staging, immediately before installing or removing the entry.
+    /// A refusal returns `Ok(false)` without changing the entry. A failed stage cleanup
+    /// is retried under the lease before the stage can be reused.
+    fn write_credential_if(
+        &self,
+        name: &str,
+        value: Option<&str>,
+        permit: &mut dyn FnMut() -> bool,
+    ) -> Result<bool, SecretError>;
+    fn confirm_durability(&self) -> Result<(), SecretError>;
 }
 
 macro_rules! impl_exact_backend {
@@ -86,6 +134,7 @@ macro_rules! impl_exact_backend {
         }
     };
 }
+#[cfg(any(target_vendor = "apple", windows))]
 pub(crate) use impl_exact_backend;
 
 impl_exact_backend!(MemoryBackend);
@@ -102,11 +151,77 @@ pub fn check_name(name: &str) -> Result<(), SecretError> {
     }
 }
 
+/// OAuth bindings exclude leading periods. Ordinary secrets use [`check_name`].
+pub fn check_app_name(name: &str) -> Result<(), SecretError> {
+    check_name(name)?;
+    if name.starts_with('.') {
+        return Err(SecretError::InvalidName(
+            "choose a name without a leading period".into(),
+        ));
+    }
+    Ok(())
+}
+
+const LEASE_WAIT: Duration = Duration::from_secs(2);
+
+fn wait_for_lease<T>(
+    deadline: Instant,
+    mut attempt: impl FnMut() -> Result<Option<T>, SecretError>,
+) -> Result<T, SecretError> {
+    loop {
+        if Instant::now() >= deadline {
+            return Err(SecretError::Busy);
+        }
+        if let Some(guard) = attempt()? {
+            return Ok(guard);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        std::thread::sleep(remaining.min(Duration::from_millis(10)));
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn lock_store<T>(lock: &Mutex<T>, deadline: Instant) -> Result<MutexGuard<'_, T>, SecretError> {
+    wait_for_lease(deadline, || match lock.try_lock() {
+        Ok(guard) => Ok(Some(guard)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Poisoned(_)) => Err(SecretError::Io(
+            "credential store lease was poisoned".into(),
+        )),
+    })
+}
+
+#[cfg(test)]
+mod memory_tests;
+#[cfg(test)]
+use memory_tests::RecordName;
+#[cfg(not(test))]
+type RecordName = String;
+type Records = Mutex<BTreeMap<RecordName, String>>;
+
 /// Ephemeral in-memory backend for tests and scripted agent drives.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct MemoryBackend {
     locked: Mutex<bool>,
-    values: Mutex<BTreeMap<String, String>>,
+    values: Records,
+}
+
+impl fmt::Debug for MemoryBackend {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MemoryBackend").finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn ordinary_memory_backend_has_only_its_lock_state_and_records() {
+    let MemoryBackend { locked, values } = MemoryBackend::new();
+    assert!(!*locked.lock().unwrap());
+    assert!(values.lock().unwrap().is_empty());
+    assert_eq!(
+        std::mem::size_of::<MemoryBackend>(),
+        std::mem::size_of::<(Mutex<bool>, Records)>()
+    );
 }
 
 impl MemoryBackend {
@@ -118,35 +233,37 @@ impl MemoryBackend {
     pub fn set_locked(&self, locked: bool) {
         *self.locked.lock().unwrap_or_else(|e| e.into_inner()) = locked;
     }
-}
 
-impl TypedBackend for MemoryBackend {
-    fn read_typed(&self, name: &str) -> Result<Option<String>, SecretError> {
-        check_name(name)?;
-        if *self.locked.lock().unwrap_or_else(|e| e.into_inner()) {
+    fn check_unlocked(&self) -> Result<MutexGuard<'_, bool>, SecretError> {
+        let locked = self.locked.lock().unwrap_or_else(|e| e.into_inner());
+        if *locked {
             return Err(SecretError::UnavailableBeforeFirstUnlock(
                 "credential store unavailable before first unlock".into(),
             ));
         }
-        Ok(self
-            .values
+        Ok(locked)
+    }
+
+    fn read_record(&self, records: &Records, name: &str) -> Result<Option<String>, SecretError> {
+        let _unlocked = self.check_unlocked()?;
+        Ok(records
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(name)
             .cloned())
     }
 
-    fn write_typed(&self, name: &str, value: Option<&str>) -> Result<(), SecretError> {
-        check_name(name)?;
-        if *self.locked.lock().unwrap_or_else(|e| e.into_inner()) {
-            return Err(SecretError::UnavailableBeforeFirstUnlock(
-                "credential store unavailable before first unlock".into(),
-            ));
-        }
-        let mut map = self.values.lock().unwrap_or_else(|e| e.into_inner());
+    fn write_record(
+        &self,
+        records: &Records,
+        name: &str,
+        value: Option<&str>,
+    ) -> Result<(), SecretError> {
+        let _unlocked = self.check_unlocked()?;
+        let mut map = records.lock().unwrap_or_else(|e| e.into_inner());
         match value {
-            Some(v) => {
-                map.insert(name.into(), v.into());
+            Some(value) => {
+                map.insert(name.into(), value.into());
             }
             None => {
                 map.remove(name);
@@ -156,99 +273,111 @@ impl TypedBackend for MemoryBackend {
     }
 }
 
-/// Linux fallback `0600` file backend used only when no Secret Service daemon is available;
-/// logs an explicit journal notice on initialization (LLP 1172.009 E5; LLP 1198 D2).
-pub struct LoggedFileBackend {
-    dir: PathBuf,
-    journal: Arc<Mutex<Vec<String>>>,
-}
-
-impl LoggedFileBackend {
-    pub fn new(dir: impl Into<PathBuf>, journal: Arc<Mutex<Vec<String>>>) -> Self {
-        let dir = dir.into();
-        journal
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(format!(
-                "secrets: Secret Service unavailable; falling back to 0600 files under {}",
-                dir.display()
-            ));
-        Self { dir, journal }
-    }
-
-    pub fn journal(&self) -> Arc<Mutex<Vec<String>>> {
-        Arc::clone(&self.journal)
-    }
-
-    fn check_root(&self) -> Result<(), SecretError> {
-        match std::fs::symlink_metadata(&self.dir) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(SecretError::Io(e.to_string())),
-            Ok(meta) if meta.file_type().is_symlink() => Err(SecretError::Io(
-                "secret store root must not be a symbolic link".into(),
-            )),
-            Ok(meta) if !meta.is_dir() => Err(SecretError::Io(
-                "secret store root is not a directory".into(),
-            )),
-            Ok(_) => Ok(()),
-        }
-    }
-}
-
-impl TypedBackend for LoggedFileBackend {
+impl TypedBackend for MemoryBackend {
     fn read_typed(&self, name: &str) -> Result<Option<String>, SecretError> {
         check_name(name)?;
-        self.check_root()?;
-        let path = self.dir.join(name);
-        match std::fs::symlink_metadata(&path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(SecretError::Io(e.to_string())),
-            Ok(meta) if meta.file_type().is_symlink() => {
-                return Err(SecretError::Io(
-                    "secret file must not be a symbolic link".into(),
-                ));
-            }
-            Ok(_) => {}
-        }
-        std::fs::read_to_string(&path)
-            .map(Some)
-            .map_err(|e| SecretError::Io(e.to_string()))
+        self.read_record(&self.values, name)
     }
 
     fn write_typed(&self, name: &str, value: Option<&str>) -> Result<(), SecretError> {
         check_name(name)?;
-        self.check_root()?;
-        let path = self.dir.join(name);
-        let Some(value) = value else {
-            return match std::fs::remove_file(&path) {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(SecretError::Io(e.to_string())),
-            };
+        self.write_record(&self.values, name, value)
+    }
+}
+
+/// Opt-in in-memory OAuth store with credentials isolated from ordinary secrets.
+#[derive(Default)]
+pub struct OAuthMemoryStore {
+    backend: MemoryBackend,
+    lease: Mutex<()>,
+    credentials: Records,
+}
+
+impl fmt::Debug for OAuthMemoryStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OAuthMemoryStore").finish_non_exhaustive()
+    }
+}
+
+impl OAuthMemoryStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set_locked(&self, locked: bool) {
+        self.backend.set_locked(locked);
+    }
+}
+
+impl TypedBackend for OAuthMemoryStore {
+    fn read_typed(&self, name: &str) -> Result<Option<String>, SecretError> {
+        self.backend.read_typed(name)
+    }
+
+    fn write_typed(&self, name: &str, value: Option<&str>) -> Result<(), SecretError> {
+        self.backend.write_typed(name, value)
+    }
+}
+
+impl LeasedBackend for OAuthMemoryStore {
+    fn lease(&self) -> Result<impl CredentialLease + '_, SecretError> {
+        #[cfg(target_arch = "wasm32")]
+        let guard = match self.lease.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::WouldBlock) => return Err(SecretError::Busy),
+            Err(TryLockError::Poisoned(_)) => {
+                return Err(SecretError::Io(
+                    "credential store lease was poisoned".into(),
+                ));
+            }
         };
-        std::fs::create_dir_all(&self.dir).map_err(|e| SecretError::Io(e.to_string()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&self.dir, std::fs::Permissions::from_mode(0o700))
-                .map_err(|e| SecretError::Io(e.to_string()))?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let guard = lock_store(&self.lease, Instant::now() + LEASE_WAIT)?;
+        Ok(MemoryLease {
+            store: self,
+            _guard: guard,
+        })
+    }
+}
+
+struct MemoryLease<'a> {
+    store: &'a OAuthMemoryStore,
+    _guard: MutexGuard<'a, ()>,
+}
+
+impl CredentialLease for MemoryLease<'_> {
+    fn read_credential(&self, name: &str) -> Result<Option<String>, SecretError> {
+        check_name(name)?;
+        self.store
+            .backend
+            .read_record(&self.store.credentials, name)
+    }
+
+    fn write_credential(&self, name: &str, value: Option<&str>) -> Result<(), SecretError> {
+        check_name(name)?;
+        self.store
+            .backend
+            .write_record(&self.store.credentials, name, value)
+    }
+
+    fn write_credential_if(
+        &self,
+        name: &str,
+        value: Option<&str>,
+        permit: &mut dyn FnMut() -> bool,
+    ) -> Result<bool, SecretError> {
+        check_name(name)?;
+        drop(self.store.backend.check_unlocked()?);
+        if !permit() {
+            return Ok(false);
         }
-        let tmp = self.dir.join(format!(".tmp.{name}.{}", std::process::id()));
-        let mut opts = OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut file = opts
-            .open(&tmp)
-            .map_err(|e| SecretError::Io(e.to_string()))?;
-        file.write_all(value.as_bytes())
-            .and_then(|()| file.sync_all())
-            .map_err(|e| SecretError::Io(e.to_string()))?;
-        drop(file);
-        std::fs::rename(&tmp, &path).map_err(|e| SecretError::Io(e.to_string()))?;
+        self.store
+            .backend
+            .write_record(&self.store.credentials, name, value)?;
+        Ok(true)
+    }
+
+    fn confirm_durability(&self) -> Result<(), SecretError> {
         Ok(())
     }
 }

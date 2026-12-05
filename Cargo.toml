@@ -19,6 +19,8 @@ members = [
     "apps/duo-lab/rust",
     "apps/forma-workload",
     "apps/hello/data",
+    "auth/oauth",
+    "auth/test-idp",
     "canvas",
     "canvas-painter",
     "canvas-painter/dash",

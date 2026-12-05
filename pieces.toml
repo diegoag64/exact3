@@ -571,6 +571,7 @@ check = "cargo test -p exact-secrets"
 seeded = "cargo test -p exact-secrets seeded_"
 interface = "secrets/src/lib.rs"
 ceiling = 1500
+grow = [[132, "Confirm directory attachments on each lease and guard staged credential installation"], [149, "Pin ordinary reads, confirm ancestor links on deletion, and repair credential directories without trusting exposed entries"], [150, "Validate opened credential directories and confirm missing-store ancestry"], [144, "Persist credential directory refusals, validate leaf descriptors, and confirm write ancestry"], [286, "Fence held credentials by directory birth, permissions, and durable attachment, and preserve search-only reads"], [100, "Verify credential attachment and staged files through installation, and recover private directory permissions"], [222, "Persist credential exposure across moves and confirm readiness and ordinary writes durably"], [63, "Keep exposure markers from other writers and flush new Windows store directories durably"], [13, "Treat a sticky credential directory as exposed and skip refused Windows flushes of directories the store did not create"], [9, "Report a refused flush of a directory given a new entry as unknown durability"], [17, "Refuse trailing parent steps before path collapse and avoid Instant::now() on wasm32 memory leases"]]
 
 [[piece]]
 path = "process"
@@ -665,3 +666,24 @@ grow = [
   [234, "Add directional EvolutionManifest admission, Beta sourced-collection OTA refusal, RollbackEvent, and SafeModeRefusal (LLP 1209.000 D3, LLP 1209.004 D2)."],
   [243, "Add opt-in release fault capture, offline sidecar symbolication, and bounded RUM/game field telemetry (LLP 1209.004 D1, D3)."],
 ]
+
+[[piece]]
+path = "auth/test-idp"
+check = "cargo test -p exact-auth-test-idp"
+seeded = "cargo test -p exact-auth-test-idp --test protocol seeded_"
+interface = "auth/test-idp/src/lib.rs"
+ceiling = 642
+
+[[piece]]
+path = "auth/oauth"
+check = "cargo test -p exact-auth-oauth"
+seeded = "cargo test -p exact-auth-oauth seeded_"
+interface = "auth/oauth/src/lib.rs"
+ceiling = 1338
+
+[[piece]]
+path = "auth"
+check = "cargo test -p exact-auth-test-idp -p exact-auth-oauth"
+seeded = "cargo test -p exact-auth-oauth seeded_"
+interface = "auth/oauth/src/lib.rs"
+ceiling = 0 # Each crate owns its source.

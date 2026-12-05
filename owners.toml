@@ -623,3 +623,11 @@ owner = "loop"
 [[owner]]
 path = "delivery"
 owner = "delivery"
+
+[[owner]]
+path = "auth/test-idp"
+owner = "auths1"
+
+[[owner]]
+path = "auth/oauth"
+owner = "auths1"
