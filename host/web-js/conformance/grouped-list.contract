@@ -1,4 +1,4 @@
-// LLP 1084: a grouped list — `list appearance="auto"` — as a settings
+// LLP 1084: a grouped list — `list listStyle="inset-grouped"` — as a settings
 // screen: section headers and footers, rows with a leading symbol, a value,
 // a subtitle, a disclosure chevron, a switch, a checkmark choice, a detail
 // button, a destructive row, and one custom row (a profile card) as the
@@ -29,14 +29,14 @@ component GroupedList
         button role="tab" aria-selected=(kind == "plain") press=pick("plain") flex=1 testId="style-plain"
           text "Plain"
       if kind == "grouped"
-        list appearance="auto" listStyle="grouped" testId="settings" flex=1
+        list listStyle="grouped" testId="settings" flex=1
           GroupedListRows(taps=taps, receipts=receipts, scheme=scheme, tap=tap, toggle=toggle, choose=choose)
       else
         if kind == "plain"
-          list appearance="auto" listStyle="plain" testId="settings" flex=1
+          list listStyle="plain" testId="settings" flex=1
             GroupedListRows(taps=taps, receipts=receipts, scheme=scheme, tap=tap, toggle=toggle, choose=choose)
         else
-          list appearance="auto" testId="settings" flex=1
+          list listStyle="inset-grouped" testId="settings" flex=1
             GroupedListRows(taps=taps, receipts=receipts, scheme=scheme, tap=tap, toggle=toggle, choose=choose)
 
 component GroupedListRows
@@ -51,9 +51,9 @@ component GroupedListRows
     section
       button press=tap testId="profile"
         row width=56 height=56 border-radius=28 background-color="#5b8def" align-items="center" justify-content="center" margin-top=10 margin-bottom=10
-          text "MC" color="#ffffff" font-size=22 font-weight=600
+          text "TU" color="#ffffff" font-size=22 font-weight=600
         column flex-grow=1 margin-left=8 min-width=0
-          text "Maya Chen" font-size=22
+          text "Test User" font-size=22
           text "+1 415 555 0134" color="-exact-secondary-label" font-size=15
         image "symbol:forward-chevron" width=10 height=14 object-fit="contain" font-weight=600 color="-exact-tertiary-label"
     section

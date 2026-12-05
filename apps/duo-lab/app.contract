@@ -207,7 +207,7 @@ component DuoLab
                     if entry.name == "keyboard-search"
                       input type="search" value=checkQuery input=checkWriteQuery change=checkCommit blur=checkSearchBlur autofocus=true placeholder="Type sample text" aria-label="Search" testId="keyboard-search-field"
                   if entry.name == "keyboard"
-                    list id=`keyboard-scroll-${entry.id}` flex=1 min-height=0 appearance="auto" listStyle="inset-grouped" class=ReadableList testId="keyboard-checks"
+                    list id=`keyboard-scroll-${entry.id}` flex=1 min-height=0 listStyle="inset-grouped" class=ReadableList testId="keyboard-checks"
                       section
                         header
                           text "Start here"
@@ -258,7 +258,7 @@ component DuoLab
                           text "Dismiss keyboard and go Back"
                         text "If a blank band appears, tap Share immediately. The file keeps the recent geometry from before the share sheet."
                   if entry.name == "keyboard-form"
-                    list id=`keyboard-scroll-${entry.id}` flex=1 min-height=0 appearance="auto" listStyle="inset-grouped" class=ReadableList testId="keyboard-long-form"
+                    list id=`keyboard-scroll-${entry.id}` flex=1 min-height=0 listStyle="inset-grouped" class=ReadableList testId="keyboard-long-form"
                       section
                         row
                           input id="keyboard-first" hatch="keyboard-field" value=checkFirst input=checkWriteFirst placeholder="First field" aria-label="First field" testId="keyboard-first" flex=1
@@ -282,7 +282,7 @@ component DuoLab
                   header class=Head
                     text "Images" role="heading" aria-level=1 testId="images-title"
                     text `${rows.length} ${rows.length == 1 ? "row" : "rows"} over four pictures; fold mid-scroll.`
-                  list id="image-list" appearance="none" virtualized=true estimated-item-height=236 flex=1 min-height=0 width="100%" box-sizing="border-box" overflow-x="hidden" testId="image-list"
+                  list id="image-list" listStyle="none" virtualized=true estimated-item-height=236 flex=1 min-height=0 width="100%" box-sizing="border-box" overflow-x="hidden" testId="image-list"
                     for row in rows key=row.id
                       column class=ReadingBody padding-top=12 padding-bottom=0 testId=`image-row-${row.id}`
                         image row.asset aria-label=row.caption width="100%" height=190 border-radius=12 object-fit="cover" background-color="-exact-secondary-background" testId=`image-${row.id}`

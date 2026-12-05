@@ -52,7 +52,7 @@ export function contract(f, origin, state = {}) {
     `${indent}column navigationKey=\`\${${entry}.id}\` testId=\`visit-\${${entry}.name}\``,
     `${indent}  Visit(name=${entry}.name, param=${entry}.params.id)`,
     `${indent}  if ${entry}.name == "home"`,
-    `${indent}    ${f.scroller === false ? 'column' : 'list virtualized=false appearance="none"'} testId="list-stock"`,
+    `${indent}    ${f.scroller === false ? 'column' : 'list virtualized=false listStyle="none"'} testId="list-stock"`,
     `${indent}      for item in range(${rows}) key=item`,
     `${indent}        button press=add testId=\`add-\${item}\``,
     `${indent}          text \`Add \${item}\``,

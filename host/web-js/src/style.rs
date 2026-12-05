@@ -315,8 +315,18 @@ pub fn project(
             continue;
         }
         let child_may_fold = matches!(tree[i].as_slice(), [c] if may_fold[*c as usize]);
-        let mut parts = template::parts_with(&kernel, plan, view(i), may_fold[i], child_may_fold)
-            .ok_or("a view the kernel lost")?;
+        // A computed `:active` `scale` is no static row, but its looks hold it.
+        let press_bound = (node.bindings.iter().map(|b| plan.binding(b)))
+            .any(|b| b.kind == BindingKind::Style && b.id == StyleId::PressScale as u16);
+        let mut parts = template::parts_with(
+            &kernel,
+            plan,
+            view(i),
+            may_fold[i],
+            child_may_fold,
+            press_bound,
+        )
+        .ok_or("a view the kernel lost")?;
         if kernel
             .node(view(i))
             .is_some_and(|n| n.style.rare.animation_trigger == exact_kernel::AnimationTrigger::None)

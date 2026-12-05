@@ -553,18 +553,20 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
     // A design token's scale is its property's `var()`: the computed value
     // is the token's (LLP 1121 D7).
     const press = el.style.getPropertyValue("--exact-press");
-    const to = down ? Number((press.includes("var(") ? getComputedStyle(el).getPropertyValue("--exact-press") : press) || 1) : 1;
+    // The factor eases to the press's, and the progress, which a look's `scale` reads (looks.rs), 0 to 1: a
+    // factor of 1 still eases a look's scale to the held one.
+    const to = down ? Number((press.includes("var(") ? getComputedStyle(el).getPropertyValue("--exact-press") : press) || 1) : 1, q = down && press ? 1 : 0;
     const old = feedback.get(el);
-    if (old?.to === to || !old && to === 1) return;
+    if (old ? old.to === to && old.q === q : !q) return;
     const progress = old?.animation.effect.getComputedTiming().progress ?? 0;
-    const from = old ? old.from + (old.to - old.from) * progress : 1;
+    const from = old ? old.from + (old.to - old.from) * progress : 1, start = old ? old.start + (old.q - old.start) * progress : 0;
     old?.animation.cancel();
     const ms = pressDuration(el, EASE.duration);
-    const animation = el.animate([{ "--exact-press-factor": from }, { "--exact-press-factor": to }], { ...EASE, duration: ms });
-    const state = { animation, from, to };
+    const animation = el.animate([{ "--exact-press-factor": from, "--exact-press-progress": start }, { "--exact-press-factor": to, "--exact-press-progress": q }], { ...EASE, duration: ms });
+    const state = { animation, from, to, start, q };
     feedback.set(el, state);
     animation.onfinish = () => {
-      if (to === 1 && feedback.get(el) === state) { animation.cancel(); feedback.delete(el); }
+      if (!q && feedback.get(el) === state) { animation.cancel(); feedback.delete(el); }
     };
     if (ms === 0 || now) animation.finish();
   };
@@ -597,7 +599,7 @@ export function createInputHandlers({ root, views, retiredViews, ready, inertAnc
   const unpressedBox = el => {
     const effect = feedback.get(el)?.animation.effect;
     const frames = effect?.getKeyframes();
-    effect?.setKeyframes([{ "--exact-press-factor": 1 }]);
+    effect?.setKeyframes([{ "--exact-press-factor": 1, "--exact-press-progress": 0 }]);
     const box = el.getBoundingClientRect();
     if (effect) effect.setKeyframes(frames);
     return box;

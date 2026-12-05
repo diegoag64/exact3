@@ -10,9 +10,9 @@
 //! A `list` is marked when its rows go down the page and its author said
 //! nothing else of it:
 //!
-//! - not `appearance="none"`, the author's opt-out (a transcript, a
+//! - not `listStyle="none"`, the author's opt-out (a transcript, a
 //!   document, a feed of cards: rows that are no cells);
-//! - not `appearance="auto"`, the grouped form, which has its own rows
+//! - not any other `listStyle`, the grouped form, which has its own rows
 //!   (`grouped.rs`);
 //! - not laid out sideways: a block, or a flex column. A flex row is a
 //!   carousel, a grid is the author's arrangement, and a `display` or a
@@ -20,9 +20,8 @@
 //!   page, so the list keeps its author's rows;
 //! - not a list that scrolls sideways only;
 //! - no child is a `section`: a sectioned list's rows are in its
-//!   sections, and that list is the grouped form (`appearance="auto"
-//!   listStyle="plain"` is the plain one; warning `lower-list-section`
-//!   without it).
+//!   sections, and that list is the grouped form (`listStyle="plain"` is
+//!   the plain one; warning `lower-list-section` without it).
 //!
 //! What a row is: a child of the list. A heading, a filter or a count that
 //! should not be a row goes outside the list.
@@ -57,11 +56,9 @@ pub(crate) fn sectioned(children: &[Node]) -> bool {
 /// attributes as its classes expanded them and from its children as the
 /// inliner left them. `grouped` is `grouped::style`'s answer.
 pub(crate) fn rows(tag: &str, attrs: &[Attr], children: &[Node], grouped: bool) -> bool {
-    if tag != "list" || grouped {
-        return false;
-    }
-    // `grouped::style` refuses an `appearance` that is no literal.
-    if literal(attrs, "appearance").is_some() {
+    // `listStyle` is the list's projection choice: a grouped form, or
+    // `none`, rows of the author's own drawing.
+    if tag != "list" || grouped || literal(attrs, "listStyle").is_some() {
         return false;
     }
     let down = match literal(attrs, "display") {

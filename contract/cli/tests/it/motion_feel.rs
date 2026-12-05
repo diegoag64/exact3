@@ -1,4 +1,4 @@
-//! LLP 1061: `-exact-press-scale` is a style row the hosts own; the user's motion
+//! LLP 1061: `:active`'s `scale` lowers to a style row the hosts own; the user's motion
 //! and transparency preferences are `exactViewport()` fields, re-answered in
 //! one commit, so an app collapses its own motion.
 
@@ -48,12 +48,52 @@ fn press_scale_is_a_row_set_only_where_authored() {
     assert_eq!(root.press_scale, 1.0);
 }
 
+/// `:active`'s `scale` is CSS's: the scale the node takes while pressed. The
+/// hosts multiply the node's own `scale` by the press row, so over `scale=2`
+/// the row is 0.25: 0.5 held, and 2 again once released (a factor of 1). A
+/// class's base is the node's as well.
+#[test]
+fn an_active_scale_is_the_pressed_scale_over_the_nodes_own() {
+    let r = boot(concat!(
+        "style Big\n  scale=2\n\n",
+        "component App\n  view\n    column\n",
+        "      button testId=\"own\" scale=2\n        :active\n          scale=0.5\n        text \"own\"\n",
+        "      button testId=\"class\" class=Big\n        :active\n          scale=0.5\n        text \"class\"\n",
+        "      button testId=\"one\" scale=1\n        :active\n          scale=0.5\n        text \"one\"\n",
+        "      button testId=\"bare\"\n        :active\n          scale=0.5\n        text \"bare\"\n",
+    ));
+    for id in ["own", "class", "one", "bare"] {
+        let s = style(&r, id);
+        let base = if matches!(id, "own" | "class") {
+            2.0
+        } else {
+            1.0
+        };
+        assert_eq!(s.scale, base, "{id}: the node's own scale");
+        assert_eq!(s.scale * s.press_scale, 0.5, "{id}: held");
+        assert_eq!(s.scale * 1.0, base, "{id}: released, a factor of 1");
+    }
+    // A base the quotient cannot be computed from names the fix.
+    for view in [
+        "button scale=0\n      :active\n        scale=0.5\n      text \"b\"",
+        "button scale=(on ? 2 : 1)\n      :active\n        scale=0.5\n      text \"b\"",
+        "button scale=2\n      :active\n        scale=(on ? 0.5 : 1)\n      text \"b\"",
+    ] {
+        let src = format!("component App\n  state on = true\n  view\n    {view}\n");
+        let e = contract::compile(&src).unwrap_err();
+        assert!(
+            e.message.contains("computes from two numbers"),
+            "{view}: {e}"
+        );
+    }
+}
+
 #[test]
 fn a_press_scale_from_an_expression_follows_its_state() {
     let mut r = boot(concat!(
         "component App\n  state firm = false\n",
         "  action soften\n    firm = not firm\n",
-        "  view\n    button press=soften -exact-press-scale=(firm ? 1 : 0.97) testId=\"b\"\n      text \"b\"\n",
+        "  view\n    button press=soften testId=\"b\"\n      :active\n        scale=(firm ? 1 : 0.97)\n      text \"b\"\n",
     ));
     assert_eq!(style(&r, "b").press_scale, 0.97);
     let k = r.kernel();
@@ -217,4 +257,114 @@ fn the_pressed_paint_is_three_rows_set_only_where_authored() {
     }
     assert!(refused("-exact-press-padding=4").contains("paint only"));
     assert!(refused("activeOpacity=0.2").contains("-exact-press-opacity"));
+}
+
+/// `contract migrate` keeps the scale a retired `-exact-press-scale` held: it
+/// was a factor over the node's own `scale`, and the migrated node holds
+/// their product, its own `scale` unchanged. A rest the file does not state
+/// refuses the migration, names why and leaves the file as it was.
+#[test]
+fn migrate_keeps_the_scale_a_retired_press_factor_held() {
+    let app = super::diagnostics::App::new("migrate-press-scale");
+    let source = |rows: &str| {
+        format!("component App\n  state on = true\n  action go\n  view\n    button appearance=\"none\" testId=\"b\" press=go{rows} width=100\n      text \"b\"\n")
+    };
+    let migrate = |before: &str| {
+        let path = app.write("app.contract", before);
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_contract"))
+            .arg("migrate")
+            .arg(&path)
+            .output()
+            .unwrap();
+        (out, std::fs::read_to_string(&path).unwrap())
+    };
+    for (rows, rest, factor) in [
+        (" -exact-press-scale=0.8", 1.0, 0.8),
+        (" scale=2 -exact-press-scale=0.5", 2.0, 0.5),
+        (" scale=1.5 -exact-press-scale=0.9", 1.5, 0.9),
+        (
+            " scale=0.000001 -exact-press-scale=0.0000001",
+            0.000001,
+            0.0000001,
+        ),
+    ] {
+        let (out, after) = migrate(&source(rows));
+        assert!(out.status.success(), "{rows}: {out:?}");
+        assert!(!after.contains("-exact-press-"), "{after}");
+        let r = boot(&after);
+        let s = style(&r, "b");
+        assert_eq!(s.scale, rest as f32, "{rows}: the node's own scale");
+        let held = s.scale * s.press_scale;
+        assert!(
+            (held / (rest * factor) as f32 - 1.0).abs() < 1e-5,
+            "{rows}: held {held}"
+        );
+    }
+    // The held scale divides back to the factor's own `f32`: over a rest of
+    // 2, a factor on an `f32` tie (1 + 2^-24) lowers to the `f32` it is
+    // itself; over a rest of 0.6, a factor just under 1 whose `f64` product
+    // rounds down across the `f32` tie still divides back to `1.0_f32`.
+    for (rows, rest, factor) in [
+        (
+            " scale=2 -exact-press-scale=1.000000059604644775390625",
+            2.0_f32,
+            1.000000059604644775390625_f64 as f32,
+        ),
+        (
+            " scale=0.6 -exact-press-scale=0.9999999701976776123046875",
+            0.6_f32,
+            1.0_f32,
+        ),
+    ] {
+        let (out, after) = migrate(&source(rows));
+        assert!(out.status.success(), "{rows}: {out:?}");
+        let r = boot(&after);
+        let s = style(&r, "b");
+        assert_eq!((s.scale, s.press_scale), (rest, factor), "{rows}: {after}");
+    }
+    for (rows, why) in [
+        (
+            " scale=(on ? 2 : 1) -exact-press-scale=0.5",
+            "its own `scale` is computed",
+        ),
+        (
+            " scale=2 -exact-press-scale=(on ? 0.5 : 1)",
+            "the factor is computed",
+        ),
+    ] {
+        let before = source(rows);
+        let (out, after) = migrate(&before);
+        assert_eq!(out.status.code(), Some(1), "{rows}: {out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(why),
+            "{out:?}"
+        );
+        assert_eq!(after, before, "the refused file is kept");
+    }
+    let classed = format!(
+        "style Big\n  scale = 2\n\n{}",
+        source(" class=Big -exact-press-scale=0.5")
+    );
+    let (out, after) = migrate(&classed);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("its class `Big` writes `scale`"));
+    assert_eq!(after, classed);
+    // A style another file names over its own `scale`: this file alone
+    // cannot show the rest, so the style's press is refused, both files kept.
+    let styles = "style Pressy\n  -exact-press-scale=0.5\n";
+    let styles_path = app.write("styles.contract", styles);
+    let consumer = "use Pressy from \"./styles.contract\"\n\ncomponent App\n  action go\n  view\n    button appearance=\"none\" testId=\"b\" press=go class=Pressy scale=2\n      text \"b\"\n";
+    let consumer_path = app.write("app.contract", consumer);
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_contract"))
+        .arg("migrate")
+        .arg(&styles_path)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("may name the style `Pressy`"),
+        "{out:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&styles_path).unwrap(), styles);
+    assert_eq!(std::fs::read_to_string(&consumer_path).unwrap(), consumer);
 }

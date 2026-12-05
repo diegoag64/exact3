@@ -66,7 +66,7 @@ export function coldStackTests({ test, tab, afterAll }) {
         return {...f, id:f.id+'-law', source, entries:[...f.entries.filter(p=>p!=='/detail/a/more'),entry]};
       });
       const noScroll = laws.map(f => ({...f, id:f.id+'-no-scroll', source:once(f.source,
-        'list virtualized=false appearance="none" testId="list-stock"', 'column testId="list-stock"')}));
+        'list virtualized=false listStyle="none" testId="list-stock"', 'column testId="list-stock"')}));
       await runner(root, [...histories, ...laws, ...noScroll]);
     } catch (error) {
       served.close();

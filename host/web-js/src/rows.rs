@@ -165,7 +165,7 @@ impl Em<'_> {
     ) -> Result<(), String> {
         let plan = self.plan;
         let row = &plan.node(NodesId(i));
-        let press = parts.css.contains("--exact-press:");
+        let press = parts.css.contains("--exact-press-factor");
         let binding = |id: StyleId| {
             row.bindings
                 .iter()
@@ -391,7 +391,7 @@ impl Em<'_> {
                     ("--exact-button-title-overflow".into(), String::new(), Some("v=>v==null?null:v>0?\"hidden\":\"clip\"".into())),
                 ]
             }
-            // @ref LLP 1077 D14 — host-owned, as `-exact-press-scale`: the custom
+            // @ref LLP 1077 D14 — host-owned, as `:active` `scale` is: the custom
             // property input-glue.js plays at the press (css.rs).
             StyleId::PressHaptic => {
                 let press = self.uses.rt("pressFeedback");
@@ -425,18 +425,20 @@ impl Em<'_> {
                 one("--exact-fit", Some("v=>v===\"shrink\"?v:null".into()))
             }
             // The feedback's factor, and `scale` as its product (css.rs), on
-            // a node whose own `scale` does not also compose through it.
+            // a node whose own `scale` does not also compose through it. A
+            // factor of 1 keeps `--exact-press`, as css.rs writes it, and
+            // no product.
             StyleId::PressScale => {
                 if [StyleId::Scale, StyleId::Transition, StyleId::Animation]
                     .into_iter()
                     .any(|r| binding(r).is_some())
                 {
-                    return refuse("a dynamic `-exact-press-scale` beside `scale`, `transition` or `animation`");
+                    return refuse("a dynamic `:active` `scale` beside `scale`, `transition` or `animation`");
                 }
                 let press = self.uses.rt("pressFeedback");
                 let _ = write!(self.out, "{press}();");
                 vec![
-                    ("--exact-press".into(), String::new(), Some("v=>v==null||v===1||/^\\s*unset\\s*$/i.test(v)?null:v".into())),
+                    ("--exact-press".into(), String::new(), Some("v=>v==null||/^\\s*unset\\s*$/i.test(v)?null:v".into())),
                     (
                         "scale".into(),
                         String::new(),
@@ -1278,7 +1280,7 @@ mod tests {
   action flip
     gone = !gone
   view
-    list appearance="auto" flex=1
+    list listStyle="inset-grouped" flex=1
       section
         button press=flip destructive=gone testId="row"
           if gone

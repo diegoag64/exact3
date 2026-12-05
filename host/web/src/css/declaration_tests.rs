@@ -397,7 +397,8 @@ fn background_image_is_one_declaration_over_the_colour() {
 }
 
 /// The feedback's separate factor leaves the row's scale and
-/// authored transition list intact; 1 needs no effect.
+/// authored transition list intact; 1 needs no scale rule, only the press
+/// the input glue eases a look's `scale` on.
 #[test]
 fn a_press_scale_keeps_the_authored_scale_and_transitions() {
     let n = StyleValue::Number;
@@ -419,7 +420,10 @@ fn a_press_scale_keeps_the_authored_scale_and_transitions() {
         ),
         "--exact-scale:1.5;transition:all 0.2s ease 0s,scale 0s,--exact-scale 0.2s ease 0s;scale:calc(var(--exact-scale,1) * var(--exact-press-factor,1))!important;--exact-press:0.994;"
     );
-    assert_eq!(css(&[(StyleId::PressScale, n(1.0))], &[]), "");
+    assert_eq!(
+        css(&[(StyleId::PressScale, n(1.0))], &[]),
+        "--exact-press:1;"
+    );
     assert_eq!(
         css(
             &[
@@ -428,7 +432,7 @@ fn a_press_scale_keeps_the_authored_scale_and_transitions() {
             ],
             &[]
         ),
-        "transition:opacity 1s ease 0s;"
+        "transition:opacity 1s ease 0s;--exact-press:1;"
     );
 }
 /// Only a pressable node's scale animation also animates

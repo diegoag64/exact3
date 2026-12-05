@@ -40,20 +40,22 @@ pub fn kernel() -> Kernel {
 
 /// [`Parts`] for `id` in `kernel`, or `None` for a view it does not hold.
 pub fn parts(kernel: &Kernel, plan: &Plan, id: ViewId) -> Option<Parts> {
-    parts_with(kernel, plan, id, false, false)
+    parts_with(kernel, plan, id, false, false, false)
 }
 
 /// [`parts`], for a node a build knows has nothing the template leaves out
 /// that would keep its text its own box (no bound row or prop but its
 /// text, no handler, not a repeated row): such a text may fold into its
 /// box's content as the live host folds it (LLP 1007.001); `child_may_fold`
-/// says the same of the node's only child.
+/// says the same of the node's only child. `press_bound` says a binding
+/// writes the node's press, which its looks' `scale` holds.
 pub fn parts_with(
     kernel: &Kernel,
     plan: &Plan,
     id: ViewId,
     may_fold: bool,
     child_may_fold: bool,
+    press_bound: bool,
 ) -> Option<Parts> {
     let node = kernel.node(id)?;
     let tag = tag_for(&node, in_button(kernel, &node));
@@ -87,8 +89,10 @@ pub fn parts_with(
             .into_iter()
             .map(|s| (s.row.name().to_string(), s.reason))
             .collect(),
-        looks: looks::declarations(node.looks(), |l| {
-            crate::css::css_text_relative(l, &font_names(plan)).0
-        }),
+        looks: looks::declarations(
+            node.looks(),
+            looks::Press::of(&node.style, press_bound),
+            |l| crate::css::css_text_relative(l, &font_names(plan)).0,
+        ),
     })
 }

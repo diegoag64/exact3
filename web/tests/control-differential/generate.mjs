@@ -88,10 +88,10 @@ export function contract(f, state = {}) {
   if (placement === 'conditional') content = ['if shown == 1', ...indent(inside)];
   if (placement === 'for') content = ['for row in [0] key=row', '  column', ...indent(indent(inside))];
   if (placement === 'list-static') {
-    content = ['list virtualized=false appearance="none"', ...indent(inside)];
+    content = ['list virtualized=false listStyle="none"', ...indent(inside)];
   }
   if (placement === 'list') {
-    content = ['list virtualized=false appearance="none"', '  for row in [0] key=row',
+    content = ['list virtualized=false listStyle="none"', '  for row in [0] key=row',
       '    column', ...indent(indent(indent(inside)))];
   }
   if (placement === 'virtual') {

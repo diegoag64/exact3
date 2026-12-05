@@ -72,7 +72,7 @@ pub(super) fn held(dir: &Path) -> (Serve, impl Fn(&mut Serve, Value)) {
 
 const DESIGN: &str =
     "forma t\n\ntheme\n  ink = #111111\n  gap = 8px\n  one = 1\n  scale = one\n  mute = #777777\n";
-const CONTRACT: &str = "use Card from \"@acme/reading\"\ncomponent App\n  view\n    column padding=\"gap\" color=\"mute\"\n      button \"Go\" -exact-press-scale=\"scale\"\n      Card()\n";
+const CONTRACT: &str = "use Card from \"@acme/reading\"\ncomponent App\n  view\n    column padding=\"gap\" color=\"mute\"\n      button \"Go\" -exact-press-opacity=\"scale\"\n      Card()\n";
 
 #[test]
 fn a_kind_change_is_refused_in_the_compilers_words() {
@@ -85,19 +85,23 @@ fn a_kind_change_is_refused_in_the_compilers_words() {
     );
 }
 
+/// A press's scale named by a token, in `:active`: a write that makes the
+/// token a colour, or a scale of 0, is refused in the compiler's words.
+const ACTIVE: &str = "use Card from \"@acme/reading\"\ncomponent App\n  view\n    column padding=\"gap\" color=\"mute\"\n      button \"Go\"\n        :active\n          scale=\"scale\"\n      Card()\n";
+
 #[test]
 fn a_press_scale_through_an_alias_and_by_a_value_is_refused() {
     same_words(
         &reading("rows-alias"),
         DESIGN,
-        CONTRACT,
+        ACTIVE,
         json!({"op": "set-token", "name": "scale", "value": "ink"}),
         &DESIGN.replace("scale = one", "scale = ink"),
     );
     same_words(
         &reading("rows-value"),
         DESIGN,
-        CONTRACT,
+        ACTIVE,
         json!({"op": "set-token", "name": "one", "value": "0"}),
         &DESIGN.replace("one = 1", "one = 0"),
     );
@@ -115,14 +119,14 @@ fn a_removed_token_a_row_names_is_refused() {
 }
 
 /// Through a chain of references: `scale = step`, `step = one`, and a write
-/// to `one` reaches `-exact-press-scale="scale"`. (A package token over a
+/// to `one` reaches `:active` `scale="scale"`. (A package token over a
 /// base name made the wrong kind, `reading.gap: length = space.md` with a
 /// colour `space.md`, is the package fold's refusal, at the design line,
 /// before any row.)
 #[test]
 fn a_write_reaches_a_row_through_references() {
     let design = "forma t\n\ntheme\n  ink = #111111\n  one = 1\n  step = one\n  scale = step\n";
-    let contract = "use Card from \"@acme/reading\"\ncomponent App\n  view\n    column\n      button \"Go\" -exact-press-scale=\"scale\"\n      Card()\n";
+    let contract = "use Card from \"@acme/reading\"\ncomponent App\n  view\n    column\n      button \"Go\"\n        :active\n          scale=\"scale\"\n      Card()\n";
     same_words(
         &reading("rows-reach"),
         design,
@@ -486,13 +490,13 @@ fn a_computed_number_row_is_judged_against_every_number_token() {
         ("rows-computed-template", "`${pick}`"),
         ("rows-computed-choice", "(on ? \"one\" : pick)"),
     ] {
-        let contract = format!("use Card from \"@acme/reading\"\ncomponent App\n  state on = false\n  state pick = \"2\"\n  view\n    column\n      button \"Go\" -exact-press-scale={row}\n      Card()\n");
+        let contract = format!("use Card from \"@acme/reading\"\ncomponent App\n  state on = false\n  state pick = \"0.5\"\n  view\n    column\n      button \"Go\" -exact-press-opacity={row}\n      Card()\n");
         same_words(
             &reading(tag),
             design,
             &contract,
-            json!({"op": "set-token", "name": "one", "value": "0"}),
-            &design.replace("one = 1", "one = 0"),
+            json!({"op": "set-token", "name": "one", "value": "2"}),
+            &design.replace("one = 1", "one = 2"),
         );
     }
 }
@@ -519,12 +523,12 @@ fn a_literal_arm_beside_a_computed_one_is_judged() {
 fn a_computed_row_the_build_accepts_is_accepted() {
     let dir = reading("rows-computed-ok");
     let design = "forma t\n\ntheme\n  ink = #111111\n  one = 1\n  gap = 8px\n";
-    let contract = "use Card from \"@acme/reading\"\ncomponent App\n  state pick = \"2\"\n  state c = \"#000000\"\n  state g = \"gap\"\n  view\n    column color=c padding=g\n      button \"Go\" -exact-press-scale=pick\n      Card()\n";
+    let contract = "use Card from \"@acme/reading\"\ncomponent App\n  state pick = \"0.5\"\n  state c = \"#000000\"\n  state g = \"gap\"\n  view\n    column color=c padding=g\n      button \"Go\" -exact-press-opacity=pick\n      Card()\n";
     std::fs::write(dir.join("app.forma"), design).unwrap();
     std::fs::write(dir.join("app.contract"), contract).unwrap();
     let mut s = Serve::start(&dir, &[]);
     s.ask(json!({"method": "propose", "ops": [{"op": "set-token", "name": "ink", "value": "#444444"}]}));
-    for (name, value) in [("one", "2"), ("gap", "#333333")] {
+    for (name, value) in [("one", "0.5"), ("gap", "#333333")] {
         let w = transaction(
             &mut s,
             &dir,
@@ -599,7 +603,7 @@ fn a_computed_row_the_check_cannot_type_is_the_builds() {
     std::fs::write(dir.join("app.forma"), design).unwrap();
     std::fs::write(
         dir.join("app.contract"),
-        "use Card from \"@acme/reading\"\nfn picksOf(x: string): string[] = [x]\ncomponent App\n  state pick = \"2\"\n  view\n    column\n      for p in picksOf(pick) key=p\n        button \"Go\" -exact-press-scale=p\n      Card()\n",
+        "use Card from \"@acme/reading\"\nfn picksOf(x: string): string[] = [x]\ncomponent App\n  state pick = \"0.5\"\n  view\n    column\n      for p in picksOf(pick) key=p\n        button \"Go\" -exact-press-opacity=p\n      Card()\n",
     )
     .unwrap();
     contract::compile_path(&dir.join("app.contract")).unwrap();
@@ -608,7 +612,7 @@ fn a_computed_row_the_check_cannot_type_is_the_builds() {
     let w = transaction(
         &mut s,
         &dir,
-        json!({"op": "set-token", "name": "one", "value": "0"}),
+        json!({"op": "set-token", "name": "one", "value": "2"}),
     );
     assert!(w.get("ok").is_some(), "{w}");
     drop(s);
@@ -638,7 +642,7 @@ fn an_svg_elements_row_is_judged() {
 #[test]
 fn a_write_taking_the_last_number_token_is_judged() {
     let design = "forma t\n\ntheme\n  ink = #111111\n  one = 1\n";
-    let contract = "use Card from \"@acme/reading\"\ncomponent App\n  state pick = \"2\"\n  view\n    column\n      button \"Go\" -exact-press-scale=pick\n      Card()\n";
+    let contract = "use Card from \"@acme/reading\"\ncomponent App\n  state pick = \"0.5\"\n  view\n    column\n      button \"Go\" -exact-press-opacity=pick\n      Card()\n";
     same_words(
         &reading("rows-computed-removed"),
         design,
@@ -738,7 +742,7 @@ fn a_folded_labels_arms_are_the_builds() {
     std::fs::write(dir.join("app.forma"), design).unwrap();
     std::fs::write(
         dir.join("app.contract"),
-        "use Card from \"@acme/reading\"\ncomponent App\n  state on = false\n  view\n    column\n      list appearance=\"auto\"\n        section\n          header\n            if on\n              text \"A\" color=\"mute\"\n            else\n              text \"B\" color=\"mute\"\n          row\n            text \"row\"\n      Card()\n",
+        "use Card from \"@acme/reading\"\ncomponent App\n  state on = false\n  view\n    column\n      list listStyle=\"inset-grouped\"\n        section\n          header\n            if on\n              text \"A\" color=\"mute\"\n            else\n              text \"B\" color=\"mute\"\n          row\n            text \"row\"\n      Card()\n",
     )
     .unwrap();
     contract::compile_path(&dir.join("app.contract")).unwrap();
@@ -797,7 +801,7 @@ fn a_yielded_row_look_is_not_judged() {
     std::fs::write(dir.join("app.forma"), design).unwrap();
     std::fs::write(
         dir.join("app.contract"),
-        "use Card from \"@acme/reading\"\ncomponent App\n  view\n    column\n      list appearance=\"auto\" height=300\n        section\n          svg width=20 height=20 -exact-row-look=\"platform\" padding-left=\"gap\"\n      Card()\n",
+        "use Card from \"@acme/reading\"\ncomponent App\n  view\n    column\n      list listStyle=\"inset-grouped\" height=300\n        section\n          svg width=20 height=20 -exact-row-look=\"platform\" padding-left=\"gap\"\n      Card()\n",
     )
     .unwrap();
     contract::compile_path(&dir.join("app.contract")).unwrap();
@@ -1022,7 +1026,7 @@ fn a_hand_written_swipes_row_yields_its_look() {
     std::fs::write(dir.join("app.forma"), design).unwrap();
     std::fs::write(
         dir.join("app.contract"),
-        "use Card from \"@acme/reading\"\ncomponent App\n  state z = 0\n  action noop\n    z = 1\n  view\n    column\n      list appearance=\"auto\" height=300\n        section\n          scroll swipeContent=\"row-1\" swipeTrailing=\"del-1\" overflow-x=\"scroll\" overflow-y=\"hidden\" height=50 display=\"flex\" flex-direction=\"row\"\n            row id=\"row-1\" width=\"100%\" flex-shrink=0 -exact-row-look=\"platform\" padding-left=\"gap\"\n              text \"x\"\n            button id=\"del-1\" width=40 press=noop\n              text \"d\"\n      Card()\n",
+        "use Card from \"@acme/reading\"\ncomponent App\n  state z = 0\n  action noop\n    z = 1\n  view\n    column\n      list listStyle=\"inset-grouped\" height=300\n        section\n          scroll swipeContent=\"row-1\" swipeTrailing=\"del-1\" overflow-x=\"scroll\" overflow-y=\"hidden\" height=50 display=\"flex\" flex-direction=\"row\"\n            row id=\"row-1\" width=\"100%\" flex-shrink=0 -exact-row-look=\"platform\" padding-left=\"gap\"\n              text \"x\"\n            button id=\"del-1\" width=40 press=noop\n              text \"d\"\n      Card()\n",
     )
     .unwrap();
     contract::compile_path(&dir.join("app.contract")).unwrap();
@@ -1045,7 +1049,7 @@ fn a_hand_written_swipes_row_yields_its_look() {
 #[test]
 fn a_marked_wrapper_in_a_swipe_keeps_its_look() {
     let design = "forma t\n\ntheme\n  ink = #111111\n  gap = 8px\n";
-    let contract = "use Card from \"@acme/reading\"\ncomponent App\n  state z = 0\n  action noop\n    z = 1\n  view\n    column\n      list appearance=\"auto\" height=300\n        section\n          scroll swipeContent=\"row-1\" swipeTrailing=\"del-1\" overflow-x=\"scroll\" overflow-y=\"hidden\" height=50 display=\"flex\" flex-direction=\"row\"\n            row -exact-row-look=\"platform\" padding-left=\"gap\" margin-left=\"gap\"\n              row id=\"row-1\" width=\"100%\" flex-shrink=0 -exact-row-look=\"platform\" padding-left=\"gap\"\n                text \"x\"\n              button id=\"del-1\" width=40 press=noop\n                text \"d\"\n      Card()\n";
+    let contract = "use Card from \"@acme/reading\"\ncomponent App\n  state z = 0\n  action noop\n    z = 1\n  view\n    column\n      list listStyle=\"inset-grouped\" height=300\n        section\n          scroll swipeContent=\"row-1\" swipeTrailing=\"del-1\" overflow-x=\"scroll\" overflow-y=\"hidden\" height=50 display=\"flex\" flex-direction=\"row\"\n            row -exact-row-look=\"platform\" padding-left=\"gap\" margin-left=\"gap\"\n              row id=\"row-1\" width=\"100%\" flex-shrink=0 -exact-row-look=\"platform\" padding-left=\"gap\"\n                text \"x\"\n              button id=\"del-1\" width=40 press=noop\n                text \"d\"\n      Card()\n";
     same_words(
         &reading("rows-row-look-wrapper"),
         design,
@@ -1061,7 +1065,7 @@ fn a_marked_wrapper_in_a_swipe_keeps_its_look() {
 #[test]
 fn a_nested_instance_of_a_yielding_row_keeps_its_look() {
     let design = "forma t\n\ntheme\n  ink = #111111\n  gap = 8px\n";
-    let contract = "use Card from \"@acme/reading\"\ncomponent App\n  view\n    column\n      list appearance=\"auto\" height=300\n        section\n          Plate()\n            Plate()\n              text \"x\"\n      Card()\ncomponent Plate\n  slot\n  view\n    column -exact-row-look=\"platform\" padding-left=\"gap\"\n      children\n";
+    let contract = "use Card from \"@acme/reading\"\ncomponent App\n  view\n    column\n      list listStyle=\"inset-grouped\" height=300\n        section\n          Plate()\n            Plate()\n              text \"x\"\n      Card()\ncomponent Plate\n  slot\n  view\n    column -exact-row-look=\"platform\" padding-left=\"gap\"\n      children\n";
     same_words(
         &reading("rows-row-look-nested"),
         design,
@@ -1081,7 +1085,7 @@ fn a_deletable_rows_look_yields() {
     std::fs::write(dir.join("app.forma"), design).unwrap();
     std::fs::write(
         dir.join("app.contract"),
-        "use Card from \"@acme/reading\"\ncomponent App\n  state z = 0\n  action remove(id: string)\n    z = 1\n  view\n    column\n      list appearance=\"auto\" height=300\n        section\n          row delete=remove(\"1\") -exact-row-look=\"platform\" padding-left=\"gap\"\n            text \"One\"\n      Card()\n",
+        "use Card from \"@acme/reading\"\ncomponent App\n  state z = 0\n  action remove(id: string)\n    z = 1\n  view\n    column\n      list listStyle=\"inset-grouped\" height=300\n        section\n          row delete=remove(\"1\") -exact-row-look=\"platform\" padding-left=\"gap\"\n            text \"One\"\n      Card()\n",
     )
     .unwrap();
     contract::compile_path(&dir.join("app.contract")).unwrap();
@@ -1108,7 +1112,7 @@ fn a_nested_swipe_components_content_yields_its_look() {
     std::fs::write(dir.join("app.forma"), design).unwrap();
     std::fs::write(
         dir.join("app.contract"),
-        "use Card from \"@acme/reading\"\ncomponent App\n  view\n    column\n      list appearance=\"auto\" height=300\n        section\n          Swipe(name=\"a\", inner=\"b\", pad=\"0px\")\n            Swipe(name=\"b\", inner=\"c\", pad=\"gap\")\n              row id=\"c\"\n                text \"x\"\n      Card()\ncomponent Swipe\n  props\n    name: string\n    inner: string\n    pad: string\n  slot\n  view\n    scroll id=name swipeContent=inner -exact-row-look=\"platform\" padding-right=pad overflow-x=\"scroll\" overflow-y=\"hidden\" height=50 display=\"flex\" flex-direction=\"row\"\n      children\n",
+        "use Card from \"@acme/reading\"\ncomponent App\n  view\n    column\n      list listStyle=\"inset-grouped\" height=300\n        section\n          Swipe(name=\"a\", inner=\"b\", pad=\"0px\")\n            Swipe(name=\"b\", inner=\"c\", pad=\"gap\")\n              row id=\"c\"\n                text \"x\"\n      Card()\ncomponent Swipe\n  props\n    name: string\n    inner: string\n    pad: string\n  slot\n  view\n    scroll id=name swipeContent=inner -exact-row-look=\"platform\" padding-right=pad overflow-x=\"scroll\" overflow-y=\"hidden\" height=50 display=\"flex\" flex-direction=\"row\"\n      children\n",
     )
     .unwrap();
     contract::compile_path(&dir.join("app.contract")).unwrap();

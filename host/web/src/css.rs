@@ -336,11 +336,15 @@ fn css_text_in(
                 num_into(&mut out, *n as f32);
                 out.push(';');
             }
+            // A factor of 1 composes nothing; its press is the progress the
+            // input glue eases, which a look's `scale` holds (host/looks.rs).
             (StyleId::PressScale, RowValue::Number(n)) => {
                 if press {
                     out.push_str("scale:calc(var(--exact-scale,1) * var(--exact-press-factor,1))!important;--exact-press:");
                     num_into(&mut out, *n as f32);
                     out.push(';');
+                } else {
+                    out.push_str("--exact-press:1;");
                 }
             }
             (StyleId::FontFamily, RowValue::Number(index)) => {

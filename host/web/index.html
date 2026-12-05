@@ -388,6 +388,7 @@
   /* LLP 1061: a press multiplies the scale row's current number, including
      during a CSS transition. Keep it local to the node, as `scale` is. */
   @property --exact-press-factor { syntax: "<number>"; inherits: false; initial-value: 1; }
+  @property --exact-press-progress { syntax: "<number>"; inherits: false; initial-value: 0; }
   @property --exact-scale { syntax: "<number>"; inherits: false; initial-value: 1; }
   /* LLP 1061 D7: the pressed paint. The input glue writes each painting node an important rule of its own (a
      background layer, a mask; the text colour) and eases its progress, `--exact-press-paint`, 0 to 1. It reads the

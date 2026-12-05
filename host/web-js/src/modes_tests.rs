@@ -513,7 +513,7 @@ fn the_design_readers_structure_moves_for_what_the_plan_keeps() {
 /// boundary on the page, a look's colour adds no rule for one.
 #[test]
 fn state_looks_are_sheet_rules_for_the_nodes_set() {
-    let part = ":active\n          background-color = \"surface.card\"\n          opacity = 0.6\n          -exact-press-scale = 0.95\n        :hover\n          border-color = \"brand\"\n        :focus-visible\n          background-color = \"surface.card\"\n          color = \"brand\"\n";
+    let part = ":active\n          background-color = \"surface.card\"\n          opacity = 0.6\n          scale = 0.95\n        :hover\n          border-color = \"brand\"\n        :focus-visible\n          background-color = \"surface.card\"\n          color = \"brand\"\n";
     let view = format!("component App\n  state n = 0\n  action go\n    n = n + 1\n  view\n    column\n      button appearance=\"none\" testId=\"card\" press=go background-color=\"#ffffff\"\n        {part}        text \"c\"\n      button appearance=\"none\" testId=\"same\" press=go\n        {part}        text \"d\"\n      button appearance=\"none\" testId=\"plain\" press=go\n        text \"p\"\n      button appearance=\"none\" testId=\"cleared\" press=go opacity=0.5\n        :hover\n          opacity = \"unset\"\n        text \"u\"\n");
     let out = emitted("looks", DESIGN, &view);
     assert_eq!(
@@ -660,4 +660,152 @@ fn a_mode_boundarys_implied_colour_is_not_authored() {
         host.dispatch(button, exact_runner::Event::Press);
         assert_eq!(said(&host, "bound-under"), written(v), "after {v}");
     }
+}
+
+/// LLP 1061 D7: `:active`'s `scale` is the scale held. The page multiplies
+/// the node's own `--exact-scale` by the press's factor, so over `scale=2`
+/// the factor is 0.25: 0.5 held, 2 once released.
+#[test]
+fn an_active_scale_over_the_nodes_own_is_the_held_scale() {
+    let view = "component App\n  state n = 0\n  action go\n    n = n + 1\n  view\n    button appearance=\"none\" testId=\"b\" press=go scale=2\n      :active\n        scale=0.5\n      text \"b\"\n";
+    let out = emitted("press-scale", DESIGN, view);
+    let all = format!("{}{}", out.css, out.js);
+    let number = |name: &str| -> f64 {
+        let at = all.find(name).unwrap_or_else(|| panic!("{name}: {all}")) + name.len();
+        let end = at
+            + all[at..]
+                .find(|c: char| c != '.' && !c.is_ascii_digit())
+                .unwrap();
+        all[at..end].parse().unwrap()
+    };
+    assert!(
+        all.contains("scale:calc(var(--exact-scale,1) * var(--exact-press-factor,1))"),
+        "{all}"
+    );
+    let (own, press) = (number("--exact-scale:"), number("--exact-press:"));
+    assert_eq!(own * press, 0.5, "held");
+    assert_eq!(own * 1.0, 2.0, "released");
+}
+
+/// LLP 1061 D7: over a `:hover` `scale`, `:active`'s is still the scale held.
+/// The JS target's look sets are the template's: each pressable node's hover
+/// writes `--exact-scale` as the line from its own look to its own rest times
+/// its press (`--exact-press`, a computed one included) on the press's
+/// progress, so two nodes with one look and two rests take two sets, a held
+/// scale equal to the rest takes its press too, and a node with no press
+/// keeps the look's `scale` as it was.
+#[test]
+fn a_hover_scale_over_a_press_holds_the_press() {
+    let view = concat!(
+        "component App\n  state n = 0\n  action go\n    n = n + 1\n  view\n    column\n",
+        "      button appearance=\"none\" testId=\"two\" press=go scale=2\n        :hover\n          scale=3\n        :active\n          scale=0.5\n        text \"two\"\n",
+        "      button appearance=\"none\" testId=\"one\" press=go\n        :hover\n          scale=3\n        :active\n          scale=0.5\n        text \"one\"\n",
+        "      button appearance=\"none\" testId=\"same\" press=go scale=2\n        :hover\n          scale=3\n        :active\n          scale=2\n        text \"same\"\n",
+        "      button appearance=\"none\" testId=\"computed\" press=go\n        :hover\n          scale=3\n        :active\n          scale=(n > 0 ? 0.5 : 0.75)\n        text \"computed\"\n",
+        "      button appearance=\"none\" testId=\"none\" press=go\n        :hover\n          scale=3\n        text \"none\"\n",
+    );
+    let out = emitted("hover-press-scale", DESIGN, view);
+    let line = |r: &str| {
+        let (p, q, f) = (
+            "var(--exact-press,1)",
+            "var(--exact-press-progress,0)",
+            "var(--exact-press-factor,1)",
+        );
+        format!("--exact-scale:calc((3 + ({r} * {p} - 3) * {q}) / {f})!important;scale:calc(var(--exact-scale,1) * {f})!important;")
+    };
+    for r in ["1", "2"] {
+        assert!(out.css.contains(&line(r)), "{r}: {}", out.css);
+    }
+    assert!(
+        out.css.contains("--exact-scale:3!important;scale:calc(var(--exact-scale,1) * var(--exact-press-factor,1))!important;"),
+        "{}",
+        out.css
+    );
+    assert!(
+        out.css.contains("--exact-press:1;") || out.js.contains("--exact-press:1;"),
+        "the held scale equal to the rest presses: {}{}",
+        out.css,
+        out.js
+    );
+    // The computed press writes its factor at 1 too, as a build of that
+    // state does (`--exact-press:1`), and its product only under another.
+    let at = out
+        .js
+        .find("\"--exact-press\"")
+        .expect("the computed press's writer");
+    let writer = &out.js[at..];
+    let writer = &writer[..writer.find("\"scale\"").expect("its product's writer")];
+    assert!(
+        writer.contains("?null:v") && !writer.contains("v===1"),
+        "{writer}"
+    );
+    let sets = (1..=6)
+        .filter(|i| out.css.contains(&format!("[data-exact-looks=\"{i}\"]")))
+        .count();
+    assert_eq!(sets, 3, "{}", out.css);
+}
+
+/// The look set the element with `test_id` takes in the emitted JS.
+fn looks_of(js: &str, test_id: &str) -> String {
+    let at = js
+        .find(&format!("\"data-testid\":\"{test_id}\""))
+        .unwrap_or_else(|| panic!("{test_id}: {js}"));
+    let attrs = &js[at..at + js[at..].find('}').unwrap()];
+    let key = "\"data-exact-looks\":\"";
+    let at = attrs
+        .find(key)
+        .unwrap_or_else(|| panic!("{test_id}: {attrs}"))
+        + key.len();
+    attrs[at..at + attrs[at..].find('"').unwrap()].to_string()
+}
+
+/// LLP 1061 D7: a computed `:active` `scale` alone on its node still holds
+/// over a `:hover` `scale`: the node's look set is the press's line, not the
+/// plain look a node with no press takes, and no static `--exact-press:1`
+/// is written for it (its binding's `unset` keeps the progress at 0).
+#[test]
+fn a_computed_press_alone_holds_over_a_hover_scale() {
+    let view = concat!(
+        "component App\n  state n = 0\n  action go\n    n = n + 1\n  view\n    column\n",
+        "      button appearance=\"none\" testId=\"computed\" press=go\n        :hover\n          scale=3\n        :active\n          scale=(n > 0 ? 0.5 : 0.75)\n        text \"computed\"\n",
+        "      button appearance=\"none\" testId=\"none\" press=go\n        :hover\n          scale=3\n        text \"none\"\n",
+    );
+    let out = emitted("computed-press-scale", DESIGN, view);
+    let (computed, none) = (looks_of(&out.js, "computed"), looks_of(&out.js, "none"));
+    assert_ne!(computed, none, "{}", out.js);
+    let rule = |set: &str| {
+        let at = out
+            .css
+            .find(&format!("[data-exact-looks=\"{set}\"]:hover"))
+            .unwrap_or_else(|| panic!("{set}: {}", out.css));
+        out.css[at..at + out.css[at..].find('}').unwrap()].to_string()
+    };
+    let held = "--exact-scale:calc((3 + (1 * var(--exact-press,1) - 3) * var(--exact-press-progress,0)) / var(--exact-press-factor,1))!important;";
+    assert!(rule(&computed).contains(held), "{}", rule(&computed));
+    assert!(
+        rule(&none).contains("--exact-scale:3!important;"),
+        "{}",
+        rule(&none)
+    );
+    assert!(!out.css.contains("--exact-press:1;"), "{}", out.css);
+}
+
+/// LLP 1061: a press whose factor is 1 composes nothing (css.rs writes only
+/// `--exact-press:1`), so a bound `transition` of `scale` stays the author's
+/// and is not moved onto `--exact-scale`.
+#[test]
+fn a_neutral_press_keeps_a_bound_scale_transition() {
+    let view = "component App\n  state n = 0\n  action go\n    n = n + 1\n  view\n    button appearance=\"none\" testId=\"b\" press=go transition=(n > 0 ? \"scale 0.2s\" : \"scale 0.4s\")\n      :active\n        scale=1\n      text \"b\"\n";
+    let out = emitted("neutral-press-transition", DESIGN, view);
+    let all = format!("{}{}", out.css, out.js);
+    assert!(all.contains("--exact-press:1;"), "{all}");
+    assert!(!all.contains("--exact-press-factor"), "{all}");
+    let at = (out.js.find("\"transition\""))
+        .unwrap_or_else(|| panic!("the transition's writer: {}", out.js));
+    let writer = &out.js[at..];
+    let writer = &writer[..writer.find("S(").unwrap_or(writer.len())];
+    assert!(
+        !writer.contains("--exact-scale") && !writer.contains("scale 0s"),
+        "{writer}"
+    );
 }

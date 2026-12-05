@@ -1,5 +1,7 @@
 #[path = "attr_cuts/legacy.rs"]
 mod legacy;
+#[path = "attr_cuts/press.rs"]
+mod press;
 
 use contract_lower::{LowerError, Profile, Sites};
 use exact_kernel::StyleId;
@@ -174,10 +176,313 @@ fn paragraphs_cannot_be_inline_runs() {
         for block in ["text", "p"] {
             refused(
                 &format!("{block}\n      p \"One\"\n      p \"Two\""),
-                "holds `text` or `time` runs",
+                "holds `text`, `strong`, `em` or `time` runs",
                 mapped,
             );
         }
+    }
+}
+
+#[test]
+fn strong_and_em_compile_as_inline_runs_and_name_controls() {
+    for mapped in [false, true] {
+        for view in [
+            "p\n      text \"Read \"\n      strong \"carefully\"\n      text \" and \"\n      em \"now\"",
+            "p\n      strong\n        em \"very\"",
+            "strong \"Standalone emphasis\"",
+            "em \"Standalone stress\"",
+            "button\n      strong \"Confirm\"",
+            "link href=\"/help\"\n      em \"Details\"",
+        ] {
+            lower(view, mapped).unwrap_or_else(|errors| panic!("{view}: {errors:?}"));
+        }
+        refused(
+            "p\n      strong \"Words\" color-scheme=\"dark\"",
+            "color-scheme",
+            mapped,
+        );
+        refused(
+            "strong \"Words\" text-box-trim=\"trim-start\"",
+            "text-box-trim",
+            mapped,
+        );
+        // A run nested in a run is the paragraph's run too.
+        for nested in [
+            "p\n      strong\n        text \"Words\" text-box-trim=\"trim-start\"",
+            "p\n      em\n        text \"Words\" text-box-trim=\"trim-start\"",
+            "p\n      strong \"Words\" text-box-trim=\"trim-start\"",
+        ] {
+            refused(nested, "on an inline `text` run", mapped);
+        }
+        refused(
+            "em\n      image \"/icon.png\"",
+            "holds `text`, `strong`, `em` or `time` runs",
+            mapped,
+        );
+    }
+}
+
+#[test]
+fn authatt2_retired_spellings_are_refused_with_replacements() {
+    for mapped in [false, true] {
+        // DOM `keydown` replaces Exact-only `key=` handler.
+        let key_old = "component App\n  action hear(k: string)\n  view\n    input key=hear aria-label=\"Key\"\n";
+        let key_new = "component App\n  action hear(k: string)\n  view\n    input keydown=hear aria-label=\"Key\"\n";
+        let Err(errors) = compile(key_old, mapped) else {
+            panic!("`key=` handler compiled");
+        };
+        assert!(
+            errors.iter().any(|e| e.message.contains("`keydown`")),
+            "{errors:?}"
+        );
+        let plan = compile(key_new, mapped).unwrap();
+        assert_eq!(plan.handlers.len(), 1);
+        assert_eq!(plan.handlers[0].event, exact_plan::EventKind::Key);
+
+        // `:active { scale=... }` replaces `-exact-press-scale`.
+        refused("button \"OK\" -exact-press-scale=0.97", ":active", mapped);
+        refused("button \"OK\" press-scale=0.97", ":active", mapped);
+        let press_plan = lower("button \"OK\"\n      :active\n        scale=0.97", mapped).unwrap();
+        assert!(press_plan.nodes.iter().any(|n| n.bindings.iter().any(|id| {
+            let b = press_plan.binding(id);
+            b.kind == exact_plan::BindingKind::Style && b.id == StyleId::PressScale as u16
+        })));
+        refused(
+            "button \"OK\"\n      :active\n        scale=0",
+            "positive scale",
+            mapped,
+        );
+
+        // Inverted-boolean AVKit media aliases name HTML's standard attributes with inversion warning.
+        refused(
+            "video \"/clip.mp4\" allowsPictureInPicturePlayback=false",
+            "disablepictureinpicture",
+            mapped,
+        );
+        refused(
+            "video \"/clip.mp4\" allowsPictureInPicturePlayback=false",
+            "inverted boolean",
+            mapped,
+        );
+        refused(
+            "video \"/clip.mp4\" entersFullScreenWhenPlaybackBegins=false",
+            "playsinline",
+            mapped,
+        );
+        refused(
+            "video \"/clip.mp4\" entersFullScreenWhenPlaybackBegins=false",
+            "inverted boolean",
+            mapped,
+        );
+        assert!(contract_lower::tags::renamed("allowsPictureInPicturePlayback").is_none());
+        assert!(contract_lower::tags::renamed("entersFullScreenWhenPlaybackBegins").is_none());
+
+        // Standalone `list listStyle="..."` replaces `list appearance="auto"`.
+        refused(
+            "list appearance=\"auto\"\n      section\n        text \"Row\"",
+            "listStyle",
+            mapped,
+        );
+        refused(
+            "list appearance=\"none\" listStyle=\"inset-grouped\"\n      section\n        text \"Row\"",
+            "appearance=\"none\"",
+            mapped,
+        );
+        refused(
+            "column listStyle=\"plain\"\n      text \"Row\"",
+            "listStyle",
+            mapped,
+        );
+        for style in ["inset-grouped", "grouped", "plain"] {
+            let plan = lower(
+                &format!("list listStyle=\"{style}\"\n      section\n        text \"Row\""),
+                mapped,
+            )
+            .unwrap();
+            let row = plan
+                .nodes
+                .iter()
+                .flat_map(|node| node.bindings.iter())
+                .map(|id| plan.binding(id))
+                .find(|row| {
+                    row.kind == exact_plan::BindingKind::Prop
+                        && row.id == exact_kernel::PropId::ListStyle as u16
+                })
+                .unwrap();
+            assert!(row.written, "{style}");
+        }
+    }
+    // `alertPart` and retired spellings are absent from authorable vocab.
+    let listed: Vec<&str> = contract_lower::vocab::attrs()
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
+    for retired in [
+        "key",
+        "-exact-press-scale",
+        "allowsPictureInPicturePlayback",
+        "entersFullScreenWhenPlaybackBegins",
+        "alertPart",
+    ] {
+        assert!(
+            !listed.contains(&retired),
+            "`{retired}` still in vocab::attrs()"
+        );
+    }
+    assert!(listed.contains(&"keydown"));
+    let tags: Vec<&str> = contract_lower::vocab::tags()
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
+    assert!(tags.contains(&"strong") && tags.contains(&"em"));
+}
+
+/// The plan `list appearance="none"` lowered to before `listStyle` held the
+/// projection choice (the base control's build of the same view).
+const OWN_ROWS_DIGEST: &str = "66dc83d84ba4b12c438aab735e38bb6be5137cad575894540322df0953666531";
+
+#[test]
+fn a_lists_projection_is_its_list_style() {
+    let rows = |plan: &Plan| {
+        plan.nodes
+            .iter()
+            .flat_map(|node| node.bindings.iter())
+            .map(|id| plan.binding(id))
+            .any(|row| {
+                row.kind == exact_plan::BindingKind::Prop
+                    && row.id == exact_kernel::PropId::ListRows as u16
+            })
+    };
+    let own = "list listStyle=\"none\" testId=\"feed\"\n      text \"Row\"\n      text \"Row\"";
+    for mapped in [false, true] {
+        // Rows of the author's own drawing: no cells, and the plan the old
+        // spelling made, byte for byte.
+        let plan = lower(own, mapped).unwrap();
+        assert!(!rows(&plan));
+        assert_eq!(sha(&plan), OWN_ROWS_DIGEST);
+        // A list that says nothing is a list of cells, `appearance` or not
+        // being no part of the choice.
+        assert!(rows(
+            &lower("list testId=\"feed\"\n      text \"Row\"", mapped).unwrap()
+        ));
+        for written in ["appearance=\"none\"", "appearance=\"auto\""] {
+            refused(
+                &format!("list {written}\n      text \"Row\""),
+                "listStyle=\"none\"",
+                mapped,
+            );
+        }
+        refused(
+            "column listStyle=\"none\"\n      text \"Row\"",
+            "listStyle",
+            mapped,
+        );
+        // A shared style chooses it too, and the list-owner check holds
+        // after the class is expanded.
+        for style in ["inset-grouped", "none"] {
+            let source = format!("style Look\n  listStyle=\"{style}\"\n\ncomponent App\n  view\n    list class=Look\n      section\n        text \"Row\"\n");
+            compile(&source, mapped).unwrap_or_else(|e| panic!("{style}: {e:?}"));
+        }
+        let Err(errors) = compile(
+            "style Look\n  listStyle=\"inset-grouped\"\n\ncomponent App\n  view\n    column class=Look\n      text \"Row\"\n",
+            mapped,
+        ) else {
+            panic!("a column took a list style");
+        };
+        assert!(
+            errors.iter().any(|e| e.id == "lower-grouped-list"),
+            "{errors:?}"
+        );
+    }
+}
+
+/// The press fixtures moved from `-exact-press-scale` to `:active` `scale`,
+/// each with the plan the base control's build of its old spelling encoded:
+/// the `:active` part written where the old row stood among the node's rows
+/// lowers at that place.
+const PRESS_FIXTURES: &[(&str, &str, &str)] = &[
+    (
+        "press",
+        include_str!("../../../host/web-js/conformance/press.contract"),
+        "c2c8f8f23a52263a0a6c7da1d97f78608e55ba03f863d2ac5e67919db6e1d5a5",
+    ),
+    (
+        "press-paint",
+        include_str!("../../../host/web-js/conformance/press-paint.contract"),
+        "de239a2358d1fb2bbd487acb8b23fc0f0359e411a256c4e38a70fa1a38c37eb5",
+    ),
+    (
+        "rowsmore",
+        include_str!("../../../host/web-js/conformance/rowsmore.contract"),
+        "4a318a601a35fb2e8a9817112637ec748983aeb20508afd07dff568e137f15e9",
+    ),
+    (
+        "motion-feel",
+        include_str!("../../corpus/motion-feel.contract"),
+        "99f77a33b5bc15d3fef3f69b7899168d742a1a6d95460eaccadd998e427e2d32",
+    ),
+];
+
+/// `source` with each `:active` part holding only a `scale` folded back to
+/// the retired row on the line above, the rows below it joined there: the
+/// spelling the fixture had before it was migrated. Also how many it folded.
+fn retired(source: &str) -> (String, usize) {
+    let lines: Vec<&str> = source.lines().collect();
+    let (mut out, mut folded, mut i) = (Vec::<String>::new(), 0, 0);
+    while i < lines.len() {
+        let depth = |l: &str| l.len() - l.trim_start().len();
+        let part = lines[i].trim() == ":active"
+            && lines
+                .get(i + 1)
+                .is_some_and(|l| l.trim().starts_with("scale="))
+            && lines
+                .get(i + 2)
+                .is_some_and(|l| depth(l) == depth(lines[i]));
+        if part {
+            let value = lines[i + 1].trim().trim_start_matches("scale=");
+            let owner = out.last_mut().expect("the owner's line");
+            *owner = format!(
+                "{owner} -exact-press-scale={value} {}",
+                lines[i + 2].trim_start()
+            );
+            folded += 1;
+            i += 3;
+        } else {
+            out.push(lines[i].to_string());
+            i += 1;
+        }
+    }
+    (out.join("\n") + "\n", folded)
+}
+
+#[test]
+fn migrated_press_fixtures_keep_their_plans() {
+    for mapped in [false, true] {
+        for ((name, source, digest), parts) in PRESS_FIXTURES.iter().zip([1, 1, 2, 2]) {
+            let plan = compile(source, mapped).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert_eq!(sha(&plan), *digest, "{name}");
+            // `contract migrate` writes the fixture from its retired
+            // spelling, byte for byte, and so the same plan.
+            let (before, folded) = retired(source);
+            assert_eq!(folded, parts, "{name}: the retired rows");
+            assert!(before.contains("-exact-press-scale="), "{name}");
+            let after = contract_syntax::migrate::migrate(&before)
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert_eq!(after, *source, "{name}");
+            assert_eq!(sha(&compile(&after, mapped).unwrap()), *digest, "{name}");
+        }
+        // Seed: the part after the node's other rows, where the migrator
+        // once put it, lowers after them: another plan, which the digest
+        // check refuses.
+        let (_, press, digest) = PRESS_FIXTURES[0];
+        let (before, _) = retired(press);
+        let line = "      button press=press -exact-press-scale=0.8 testId=\"shrinks\" width=200 height=80 background-color=\"#2563eb\" border-width=0 border-radius=12\n";
+        assert_eq!(before.matches(line).count(), 1, "the seed's anchor");
+        let trailing = before.replace(
+            line,
+            "      button press=press testId=\"shrinks\" width=200 height=80 background-color=\"#2563eb\" border-width=0 border-radius=12\n        :active\n          scale=0.8\n",
+        );
+        assert_ne!(sha(&compile(&trailing, mapped).unwrap()), digest);
     }
 }
 
