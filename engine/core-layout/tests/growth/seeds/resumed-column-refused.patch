@@ -5,7 +5,7 @@
 # expect: a turn was refused
 --- a/layout/flex/src/layout.rs
 +++ b/layout/flex/src/layout.rs
-@@ -1066,6 +1066,9 @@ impl Layout {
+@@ -1092,6 +1092,9 @@ impl Layout {
              }
              Phase::Finish => {
                  if let Some(resume) = self.resume.as_mut() {

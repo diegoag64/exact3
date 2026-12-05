@@ -58,7 +58,7 @@ fn reads(n: usize, interleaved: bool, excess: Option<Excess>) -> (u32, usize) {
     let registry = SolverRegistry::new(block_factory).with_configured_factory(move |q| {
         (q.solver == Solver::Block).then(|| {
             let mut frame = BlockFrame::new(&q.kind);
-            frame.place_excess = excess;
+            frame.flow.place_excess = excess;
             Ok(Box::new(frame) as Box<dyn SolverFrame>)
         })
     });
@@ -170,7 +170,7 @@ fn wrapped_reads(n: usize, excess: Option<Excess>) -> (Vec<u32>, usize) {
     let registry = SolverRegistry::new(block_factory).with_configured_factory(move |q| {
         (q.solver == Solver::Block).then(|| {
             let mut frame = BlockFrame::new(&q.kind);
-            frame.place_excess = excess;
+            frame.flow.place_excess = excess;
             Ok(Box::new(frame) as Box<dyn SolverFrame>)
         })
     });

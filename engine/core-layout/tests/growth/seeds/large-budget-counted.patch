@@ -5,7 +5,7 @@
 # expect: site\toffered\tlayout/api/src/job.rs:835
 --- a/engine/core-layout/tests/growth/table.rs
 +++ b/engine/core-layout/tests/growth/table.rs
-@@ -269,7 +269,7 @@
+@@ -262,7 +262,7 @@
          };
          let cap = envelopes::limit(c.axis, envelopes::PRODUCT);
          let inside = match cap.is_some_and(|cap| crossing <= cap) {

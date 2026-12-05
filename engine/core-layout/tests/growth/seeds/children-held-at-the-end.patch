@@ -5,7 +5,7 @@
 # expect: children: 
 --- a/layout/api/src/child_list.rs
 +++ b/layout/api/src/child_list.rs
-@@ -205,16 +205,9 @@ impl ChildList {
+@@ -218,16 +218,9 @@ impl ChildList {
      }
      /// Places `child` at the list's end.
      fn push(&mut self, arena: &FragmentArena, child: PlacedChild) {
@@ -22,7 +22,7 @@
              match &mut self.chunks {
                  Chunks::Many(chunks) => {
                      let own = Rc::get_mut(chunks);
-@@ -230,7 +223,6 @@ impl ChildList {
+@@ -243,7 +236,6 @@ impl ChildList {
          }
          let chunk = self.chunk_mut(last).and_then(Rc::get_mut);
          chunk.expect("a list written alone").values.push(child);

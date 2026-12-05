@@ -5,7 +5,7 @@
 # expect: InsertShared at 16384 overlays: 16386 questions
 --- a/layout/flex/src/layout.rs
 +++ b/layout/flex/src/layout.rs
-@@ -1066,7 +1066,7 @@ impl Layout {
+@@ -1092,7 +1092,7 @@ impl Layout {
              }
              Phase::Finish => {
                  if let Some(resume) = self.resume.as_mut() {

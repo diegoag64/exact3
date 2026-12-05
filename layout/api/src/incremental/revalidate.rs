@@ -64,11 +64,12 @@ impl LayoutJob {
         }
         self.ensure_txn_turn();
         let mut heap = core::mem::take(&mut self.state.txn.scratch_heap);
-        let mut queued = core::mem::take(&mut self.state.txn.scratch_queued);
-        let mut solved_roots = core::mem::take(&mut self.state.txn.scratch_solved);
+        let mut marks = HeldMarks {
+            arena: self.state.arena.clone(),
+            queued: core::mem::take(&mut self.state.txn.scratch_queued),
+            solved_roots: core::mem::take(&mut self.state.txn.scratch_solved),
+        };
         heap.clear();
-        queued.clear();
-        solved_roots.clear();
         // The queue takes its room once, a place for each edited box, so a box queued
         // moves none before it.
         heap.reserve(self.state.txn.dirty.len());
@@ -93,12 +94,12 @@ impl LayoutJob {
             {
                 continue;
             }
-            if queued.insert(node) {
+            if marks.queued.insert(node) {
                 let depth = self.depth_of(node, slices).await;
                 heap.push((depth, node));
             }
         }
-        self.state.txn.dirty_set.clear();
+        self.state.txn.dirty_set.reclaim(&self.state.arena);
         let result: Result<(), LayoutRefusal> = async {
             while let Some((_, node)) = heap.pop() {
                 slices.charge().await;
@@ -107,7 +108,7 @@ impl LayoutJob {
                 }
                 // If this node is a root:
                 if let Some((_, space, solver)) = roots.iter().find(|(k, ..)| *k == node) {
-                    if !solved_roots.insert(node) {
+                    if !marks.solved_roots.insert(node) {
                         continue;
                     }
                     self.touch_local_with_undo(node);
@@ -183,7 +184,7 @@ impl LayoutJob {
                         || obs.questions.is_empty()
                         || !self.tree.contains(parent)
                         || self.tree.style(node).display == Display::None
-                        || queued.contains(&parent);
+                        || marks.queued.contains(&parent);
                     (!refused).then_some(parent)
                 });
                 let parent_and_questions = match isolated {
@@ -205,7 +206,7 @@ impl LayoutJob {
                     if let Some(p) = parent.filter(|&p| self.tree.contains(p)) {
                         self.child_changed(node);
                         self.touch_local_with_undo(p);
-                        if queued.insert(p) {
+                        if marks.queued.insert(p) {
                             let depth = self.depth_of(p, slices).await;
                             heap.push((depth, p));
                         }
@@ -382,7 +383,7 @@ impl LayoutJob {
                 } else {
                     self.child_changed(node);
                     self.touch_local_with_undo(parent);
-                    if queued.insert(parent) {
+                    if marks.queued.insert(parent) {
                         let depth = self.depth_of(parent, slices).await;
                         heap.push((depth, parent));
                     }
@@ -392,15 +393,35 @@ impl LayoutJob {
         }
         .await;
         heap.clear();
-        queued.clear();
-        solved_roots.clear();
+        marks.reclaim();
         self.state.txn.scratch_heap = heap;
-        self.state.txn.scratch_queued = queued;
-        self.state.txn.scratch_solved = solved_roots;
+        self.state.txn.scratch_queued = core::mem::take(&mut marks.queued);
+        self.state.txn.scratch_solved = core::mem::take(&mut marks.solved_roots);
         self.state.txn.flushed_since_turn = true;
         self.retire_isolated();
         result?;
         Ok(out)
+    }
+}
+
+/// Revalidation owns these marks while it can suspend. Returning or dropping the
+/// future leaves their large chunks for the arena to release in parts.
+struct HeldMarks {
+    arena: FragmentArena,
+    queued: NodeMarks,
+    solved_roots: NodeMarks,
+}
+
+impl HeldMarks {
+    fn reclaim(&mut self) {
+        self.queued.reclaim(&self.arena);
+        self.solved_roots.reclaim(&self.arena);
+    }
+}
+
+impl Drop for HeldMarks {
+    fn drop(&mut self) {
+        self.reclaim();
     }
 }
 

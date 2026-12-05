@@ -24,8 +24,8 @@ struct Line {
     auto_margins: usize,
 }
 
-#[derive(Clone, Copy)]
 enum Phase {
+    CheckText { inline_size: bool },
     ResumeCheck,
     InlineSize,
     InlineSizeAnswer,
@@ -117,11 +117,12 @@ impl Layout {
         space: ConstraintSpace,
         ctx: &StepContext<'_>,
         enable_fast: bool,
+        resume: Option<Box<dyn crate::resume::Resuming>>,
+        children: BoxChildren,
     ) -> Result<Self, UnitDiagnostic> {
         let s = ctx.tree.style(node);
         let c = Container::new(s, &space, ctx.tree.calc_table())?;
         let admission = Admission::new(node, s, &c, &space, ctx.tree.calc_table());
-        let empty = ctx.tree.children(node).is_empty() && !rendered_text(ctx.tree, node);
         let intrinsic_ratio = s.aspect_ratio.is_some()
             && c.inner[1].is_none()
             && !space.ignore_own_size[0]
@@ -130,19 +131,22 @@ impl Layout {
             && s.min_size[0] == LengthValue::Auto
             && matches!(s.overflow[0], Overflow::Visible | Overflow::Clip)
             && !s.leaf_sizing.is_replaced();
+        let inline_size =
+            ratio_inline_floor || (c.inner[0].is_none() && (c.main == 0 || intrinsic_ratio));
+        let empty = ctx.tree.children(node).is_empty();
+        let independent = enable_fast && ctx.prior.is_some() && crate::resume::column(&c, s);
+        let phase = if (empty || independent || resume.is_some())
+            && children.has_raw_text(ctx.tree, node)
+        {
+            Phase::CheckText { inline_size }
+        } else {
+            Self::first_phase(inline_size, empty, resume.is_some())
+        };
         Ok(Self {
             c,
             space,
-            phase: if empty {
-                Phase::Finish
-            } else if ratio_inline_floor
-                || (c.inner[0].is_none() && (c.main == 0 || intrinsic_ratio))
-            {
-                Phase::InlineSize
-            } else {
-                Phase::Collect
-            },
-            children: BoxChildren::new(node),
+            phase,
+            children,
             in_source_order: VecDeque::new(),
             ordered: BTreeMap::new(),
             positioned: vec![],
@@ -178,20 +182,30 @@ impl Layout {
             first_aligned: false,
             last_aligned: false,
             proved: true,
-            independent: enable_fast
-                && ctx.prior.is_some()
-                && crate::resume::column(&c, s)
-                && !rendered_text(ctx.tree, node),
-            resume: None,
+            independent,
+            resume,
         })
     }
-    pub fn resume(&mut self, resume: Box<dyn crate::resume::Resuming>) {
-        self.resume = Some(resume);
-        self.phase = Phase::ResumeCheck;
-        self.fast = false;
+    fn first_phase(inline_size: bool, empty: bool, resume: bool) -> Phase {
+        if resume {
+            Phase::ResumeCheck
+        } else if empty {
+            Phase::Finish
+        } else if inline_size {
+            Phase::InlineSize
+        } else {
+            Phase::Collect
+        }
     }
     fn restart(&mut self, ctx: &StepContext<'_>) -> FrameStep {
-        *self = match Self::new(ctx.node, self.space.clone(), ctx, true) {
+        *self = match Self::new(
+            ctx.node,
+            self.space.clone(),
+            ctx,
+            true,
+            None,
+            self.children.restarted(ctx.node),
+        ) {
             Ok(layout) => layout,
             Err(e) => return e.into(),
         };
@@ -251,12 +265,10 @@ impl Layout {
                 && style.size[1] == LengthValue::Auto
                 && style.min_size[1] == LengthValue::Auto
                 && style.max_size[1] == LengthValue::Auto
-                && (ctx
-                    .tree
-                    .leaf_source(item.node)
-                    .flatten()
-                    .is_some_and(|s| s.natural_block_is_final())
-                    || natural_block_row(ctx.tree, item.node, style, 4));
+                && match ctx.tree.leaf_source(item.node).flatten() {
+                    Some(s) => s.natural_block_is_final(),
+                    None => natural_block_row(ctx.tree, item.node, style, 4),
+                };
             if natural {
                 let QuestionKind::Measure(mut space) = q.kind else {
                     unreachable!()
@@ -615,7 +627,19 @@ impl Layout {
         let b = 1 - a;
         let parent = ctx.tree.style(ctx.node);
         match self.phase {
+            Phase::CheckText { inline_size } => {
+                let Some(renders) = self.children.scan_text(ctx.tree, ctx.node) else {
+                    return FrameStep::Continue;
+                };
+                if renders {
+                    self.independent = false;
+                    self.resume = None;
+                }
+                let empty = !renders && ctx.tree.children(ctx.node).is_empty();
+                self.phase = Self::first_phase(inline_size, empty, self.resume.is_some());
+            }
             Phase::ResumeCheck => {
+                self.fast = false;
                 match self
                     .resume
                     .as_mut()
@@ -1191,11 +1215,11 @@ fn natural_block_row(tree: &dyn LayoutTree, node: NodeKey, s: &BoxStyle, depth: 
         {
             return false;
         }
-        let leaf_final = tree
-            .leaf_source(c)
-            .flatten()
-            .is_some_and(|src| src.natural_block_is_final());
-        if !leaf_final && !natural_block_row(tree, c, cs, depth - 1) {
+        let child_ok = match tree.leaf_source(c).flatten() {
+            Some(src) => src.natural_block_is_final(),
+            None => natural_block_row(tree, c, cs, depth - 1),
+        };
+        if !child_ok {
             return false;
         }
     }

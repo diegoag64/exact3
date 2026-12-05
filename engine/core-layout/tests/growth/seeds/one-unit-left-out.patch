@@ -5,7 +5,7 @@
 # expect: site\tinside\tlayout/api/src/incremental/children.rs:224
 --- a/engine/core-layout/tests/growth/table.rs
 +++ b/engine/core-layout/tests/growth/table.rs
-@@ -275,7 +275,7 @@
+@@ -268,7 +268,7 @@
          let site = site(c.call, c.axis);
          let key = (site, (site == "-").then_some((c.call, c.axis)));
          let entry = found.entry(key).or_insert((inside, crossing, c));

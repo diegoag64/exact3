@@ -5,6 +5,39 @@ use exact_layout::*;
 use exact_layout_flex::{diagnose_fast_path_exit, flex_factory, general_flex_factory};
 use support::*;
 
+#[test]
+fn childless_flex_charges_each_whitespace_scan_part() {
+    for (direction, factory) in [
+        (FlexDirection::Row, general_flex_factory as SolverFactory),
+        (FlexDirection::Column, flex_factory as SolverFactory),
+    ] {
+        let solve = |bytes, slice| {
+            let mut style = container();
+            style.flex_direction = direction;
+            let (mut tree, root) = flat(style, &[]);
+            tree.set_text(root, " ".repeat(bytes));
+            run(tree, root, ConstraintSpace::default(), factory, slice)
+        };
+        let (empty, baseline) = solve(0, 1);
+        for bytes in [131_072, 1_048_576] {
+            let start = std::time::Instant::now();
+            let (sliced, yields) = solve(bytes, 1);
+            assert_eq!(sliced, empty);
+            assert_eq!(solve(bytes, u32::MAX).0, empty);
+            assert_eq!(
+                yields - baseline,
+                bytes / 16_384,
+                "{direction:?} at {bytes} bytes"
+            );
+            println!(
+                "{direction:?} at {bytes} bytes, {} extra polls, {:?}",
+                yields - baseline,
+                start.elapsed()
+            );
+        }
+    }
+}
+
 struct Random(u64);
 impl Random {
     fn pick(&mut self, n: u32) -> u32 {
@@ -224,6 +257,9 @@ impl LayoutTree for AdmissionView<'_> {
     }
     fn text(&self, n: NodeKey) -> &str {
         self.tree.text(n)
+    }
+    fn text_source(&self, n: NodeKey) -> (&str, Option<TextVersion>, &TextSourceId) {
+        self.tree.text_source(n)
     }
     fn epoch(&self, n: NodeKey) -> Epoch {
         self.tree.epoch(n)

@@ -321,6 +321,7 @@ impl<T> Chunked<T> {
 #[derive(Default)]
 pub(crate) struct TxnState {
     ending: Option<TxnEnd>,
+    ancestor_undo: Option<Box<crate::style::AncestorUndo>>,
     pub(crate) validating: bool,
     pub(crate) active: bool,
     pub(crate) turn_begun: bool,
@@ -404,6 +405,20 @@ impl TxnState {
             self.dirty.push(node);
         }
     }
+
+    pub(crate) fn reclaim_marks(&mut self, arena: &FragmentArena) {
+        for marks in [
+            &mut self.scratch_queued,
+            &mut self.scratch_solved,
+            &mut self.dirty_set,
+            &mut self.observed_saved,
+            &mut self.roots_saved,
+            &mut self.patched_saved,
+        ] {
+            marks.reclaim(arena);
+        }
+    }
+
     fn clear(&mut self) {
         debug_assert!(self.undo.is_empty());
         self.ending = None;
@@ -418,12 +433,6 @@ impl TxnState {
         if self.scratch_heap.capacity() > KEPT {
             self.scratch_heap = BinaryHeap::new();
         }
-        self.scratch_queued.clear();
-        self.scratch_solved.clear();
-        self.dirty_set.clear();
-        self.observed_saved.clear();
-        self.roots_saved.clear();
-        self.patched_saved.clear();
         self.legacy_saved = false;
         self.removed_on_commit.clear();
         self.active = false;

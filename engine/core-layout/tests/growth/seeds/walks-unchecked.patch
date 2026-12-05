@@ -5,7 +5,7 @@
 # expect: 1024 levels:
 --- a/layout/api/src/incremental.rs
 +++ b/layout/api/src/incremental.rs
-@@ -259,7 +259,7 @@
+@@ -261,7 +261,7 @@
  /// grows a poll with the depth of the tree; a refusal of the chain is one walk with
  /// no charge, in the poll that asks the root (LLP 1186 §3.4). A tree less deep takes
  /// no charge for a walk.

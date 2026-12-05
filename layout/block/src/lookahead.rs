@@ -33,6 +33,7 @@ pub(crate) struct LookAhead {
     met: usize,
     /// Whether inline content stands where the scan ended.
     found: Option<bool>,
+    text_scan: TextScan,
 }
 
 /// The look-ahead a frame keeps, in the place it keeps what its inline
@@ -42,7 +43,7 @@ fn kept(held: &mut Option<Box<dyn Any>>) -> &mut Option<Box<dyn Any>> {
     &mut held.downcast_mut::<inline::Held>().unwrap().lookahead
 }
 
-impl BlockFrame {
+impl MeasuredBlockFrame {
     /// Whether inline content follows the positioned child at the walk's
     /// position before a block-level box, a float or the end, or nothing
     /// while the scan has siblings to read: it reads one a frame step, each
@@ -99,6 +100,7 @@ impl BlockFrame {
                 passed: Vec::new(),
                 met: 0,
                 found: None,
+                text_scan: TextScan::default(),
             }));
         }
         let scan = keeps
@@ -135,7 +137,14 @@ impl BlockFrame {
             let none = s.display == Display::None;
             let wrapper = s.display == Display::Contents;
             let place = !none && positioned(s) && !(wrapper && boxless);
-            let enters = !none && !place && wrapper && inside && !rendered_text(ctx.tree, c);
+            let enters = if !none && !place && wrapper && inside {
+                let Some(renders) = scan.text_scan.step(ctx.tree, c) else {
+                    break;
+                };
+                !renders
+            } else {
+                false
+            };
             if place && scan.next_only {
                 scan.found = Some(false);
             } else if !(none || place || enters) {

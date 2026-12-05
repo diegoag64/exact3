@@ -208,7 +208,7 @@ pub(super) struct Shifts {
 impl Shifts {
     pub fn advance(
         &mut self,
-        f: &BlockFrame,
+        f: &MeasuredBlockFrame,
         ctx: &StepContext<'_>,
         prepared: &Prepared,
     ) -> Result<bool, UnitDiagnostic> {
@@ -270,7 +270,7 @@ impl LineOutput {
     /// places: like a line of only empty inline boxes, it is a phantom line
     /// (CSS 2 §9.4.2), zero-height and not in the flow.
     pub fn new(
-        f: &mut BlockFrame,
+        f: &mut MeasuredBlockFrame,
         mut line: Line,
         mut offset: LayoutPoint,
         inline_shift: U,
@@ -357,7 +357,7 @@ impl LineOutput {
         }
     }
 
-    fn publish_overflow(&self, f: &mut BlockFrame, ctx: &StepContext<'_>) {
+    fn publish_overflow(&self, f: &mut MeasuredBlockFrame, ctx: &StepContext<'_>) {
         // CSS Overflow 3 §2.2 and CSS Inline 3 §5: the line box and its
         // inline content area contribute separately. End padding follows flow.
         let top = self.offset.y + self.line.block;
@@ -487,7 +487,7 @@ impl LineOutput {
 
     pub fn step(
         &mut self,
-        f: &mut BlockFrame,
+        f: &mut MeasuredBlockFrame,
         ctx: &StepContext<'_>,
         fragments: &BTreeMap<NodeKey, FragmentId>,
         piece_indices: &mut HashMap<NodeKey, u32>,
@@ -633,7 +633,7 @@ impl LineOutput {
     /// in-flow content precedes it there, as the pinned browser places it.
     fn static_position(
         &self,
-        f: &BlockFrame,
+        f: &MeasuredBlockFrame,
         ctx: &StepContext<'_>,
         node: NodeKey,
         at: LayoutPoint,
@@ -686,7 +686,11 @@ impl LineOutput {
 
     /// The places of the line's positioned boxes, in visual order: one read
     /// of the line's atomics, for a line that holds a positioned box.
-    fn read_line_places(&mut self, f: &mut BlockFrame, fragments: &BTreeMap<NodeKey, FragmentId>) {
+    fn read_line_places(
+        &mut self,
+        f: &mut MeasuredBlockFrame,
+        fragments: &BTreeMap<NodeKey, FragmentId>,
+    ) {
         if self.places_read {
             return;
         }
@@ -705,7 +709,7 @@ impl LineOutput {
 
     fn publish_piece(
         &self,
-        f: &mut BlockFrame,
+        f: &mut MeasuredBlockFrame,
         ctx: &StepContext<'_>,
         piece: &PlacedInline,
         extent: [U; 2],

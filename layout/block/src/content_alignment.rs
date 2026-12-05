@@ -39,7 +39,7 @@ impl Alignment {
         self.shift != Z
     }
 
-    pub(super) fn step(&mut self, f: &mut BlockFrame) -> bool {
+    pub(super) fn step(&mut self, f: &mut MeasuredBlockFrame) -> bool {
         let dy = self.shift;
         if self.child < f.children.len() {
             let offset = &mut f.children[self.child];
@@ -90,15 +90,15 @@ mod work_seed {
 
     impl SolverFrame for Twice {
         fn step(&mut self, ctx: &mut StepContext<'_>, budget: &mut Budget) -> FrameStep {
-            let aligning = matches!(self.frame.phase, Phase::AlignContent);
+            let aligning = matches!(self.frame.flow.phase, Phase::AlignContent);
             if aligning && self.saved.is_none() {
-                self.saved = Some(self.frame.alignment.clone());
+                self.saved = Some(self.frame.flow.alignment.clone());
             }
             let step = self.frame.step(ctx, budget);
-            if aligning && !matches!(self.frame.phase, Phase::AlignContent) && !self.repeated {
+            if aligning && !matches!(self.frame.flow.phase, Phase::AlignContent) && !self.repeated {
                 self.repeated = true;
-                self.frame.alignment = self.saved.take().unwrap();
-                self.frame.phase = Phase::AlignContent;
+                self.frame.flow.alignment = self.saved.take().unwrap();
+                self.frame.flow.phase = Phase::AlignContent;
             }
             step
         }

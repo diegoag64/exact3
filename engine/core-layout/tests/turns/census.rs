@@ -128,7 +128,18 @@ const PLACES: &[(&str, Place, &[&str])] = &[
     ("Budget", Operation, &["new"]),
     ("Budget", Within, &["charge"]),
     ("ReceiptDiffJob", Within, &["new", "step"]),
-    ("BoxChildren", Within, &["new", "step"]),
+    (
+        "BoxChildren",
+        Within,
+        &[
+            "new",
+            "measured",
+            "restarted",
+            "has_raw_text",
+            "scan_text",
+            "step",
+        ],
+    ),
     (
         "CoreLayoutDriver",
         Operation,

@@ -132,21 +132,21 @@ impl Placement {
     pub fn new(
         explicit: [usize; 2],
         flow: GridAutoFlow,
-        node: NodeKey,
-        children: usize,
+        children: BoxChildren,
+        capacity: usize,
     ) -> Result<Self, LayoutRefusal> {
         if explicit.into_iter().any(|count| count > MAX_GRID_TRACKS) {
             return Err(track_limit());
         }
         let minor = usize::from(flow.axis == GridFlowAxis::Column);
         Ok(Self {
-            items: Vec::with_capacity(children),
+            items: Vec::with_capacity(capacity),
             out_of_flow: Vec::new(),
             explicit: explicit.map(|n| n as i64),
             first: [0; 2],
             end: explicit.map(|n| n as i64),
             coverage: Default::default(),
-            children: BoxChildren::new(node),
+            children,
             phase: Phase::Gather(0),
             ordered: BTreeMap::new(),
             queue: Default::default(),
@@ -411,8 +411,13 @@ mod tests {
 
     #[test]
     fn an_occupied_probe_batch_stops_after_64_cells() {
-        let mut grid =
-            Placement::new([2_000, 1], GridAutoFlow::default(), NodeKey::default(), 1).unwrap();
+        let mut grid = Placement::new(
+            [2_000, 1],
+            GridAutoFlow::default(),
+            BoxChildren::new(NodeKey::default()),
+            1,
+        )
+        .unwrap();
         for column in 0..2_000 {
             let (key, bit) = occupancy_location([column, 0]);
             *grid.occupied.entry(key).or_default() |= bit;

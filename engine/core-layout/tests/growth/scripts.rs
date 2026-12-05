@@ -455,10 +455,14 @@ fn cancel_at(
     (width, polls): (i32, usize),
     (cancel, release): (Call, Call),
     t: &mut Trace,
-) {
+) -> usize {
     layout(job, at, width, &mut Trace::unread(), polls.max(1));
     t.read(cancel, || job.cancel());
-    while t.read(release, || job.drain_releases(1)) != 0 {}
+    let mut records = 0;
+    while t.read(release, || job.drain_releases(1)) != 0 {
+        records += 1;
+    }
+    records
 }
 
 /// A job that lays out the first root for `polls` polls, is cancelled there, gives
@@ -489,26 +493,65 @@ pub fn cancelled(world: World, polls: usize, size: usize, t: &mut Trace) -> usiz
 /// A job that lays out the first root twice, and then begins a layout that is cancelled
 /// after `polls` polls, where there are any, and gives back what that held a release a
 /// call. The polls a layout takes, where the world's is not refused.
-fn cancelled_warm(world: World, polls: Option<usize>, t: &mut Trace) -> Option<usize> {
+fn warm(world: World) -> Option<(LayoutSession, (NodeKey, Solver, Rc<Seen>), usize)> {
     let (registry, seen) = registry(world.fallback);
     let mut job = LayoutReleases::default().into_job(1, 1, world.tree, registry);
     let at = (world.roots[0], world.solver, &*seen);
     // The first layout leaves the job its shaped runs, so every layout after it takes
     // the polls the one read does.
-    let mut whole = None;
+    let mut whole = 0;
     for width in [390, 391] {
         let ended = layout(&mut job, at, width, &mut Trace::unread(), usize::MAX);
         let Ended::Done(polls) = ended else {
             return None;
         };
-        whole = Some(polls);
+        whole = polls;
         reclaim(&mut job, &mut Trace::unread());
     }
+    Some((job, (at.0, at.1, seen), whole))
+}
+
+fn cancelled_warm(world: World, polls: Option<usize>, t: &mut Trace) -> Option<usize> {
+    let (mut job, (root, solver, seen), whole) = warm(world)?;
     if let Some(polls) = polls {
         let read = (Call::CancelPeak, Call::ReleasePeak);
-        cancel_at(&mut job, at, (389, polls), read, t);
+        cancel_at(&mut job, (root, solver, &seen), (389, polls), read, t);
     }
-    whole
+    Some(whole)
+}
+
+/// Read both public release paths at the same cancellation as the direct drain.
+pub fn public_release_at(build: &dyn Fn() -> World, polls: usize, t: &mut Trace) {
+    let (mut job, (root, solver, seen), _) = warm(build()).expect("warm layout");
+    let read = (Call::CancelPeak, Call::ReleasePeak);
+    let records = cancel_at(&mut job, (root, solver, &seen), (389, polls), read, t);
+    assert!(records > 0, "the cancelled layout had no release work");
+    drop(job);
+
+    for owner in [false, true] {
+        let (mut job, (root, solver, seen), _) = warm(build()).expect("warm layout");
+        let at = (root, solver, &*seen);
+        assert!(matches!(
+            layout(&mut job, at, 389, &mut Trace::unread(), polls.max(1)),
+            Ended::Stopped
+        ));
+        t.read(Call::CancelPeak, || job.cancel());
+        if owner {
+            let releases = t.read(Call::Retire, || job.retire());
+            while !t.read(Call::OwnerStep, || releases.step(&mut Budget::new(1))) {}
+            t.read(Call::OwnerDrop, || drop(releases));
+        } else {
+            for _ in 0..records.div_ceil(RELEASE_PER_CHARGE) {
+                let mut unit = Budget::new(1);
+                assert!(matches!(
+                    t.read(Call::Step, || job.step(&mut unit)),
+                    Poll::Yielded
+                ));
+                assert_eq!(unit.spent, 1);
+            }
+            assert_eq!(job.drain_releases(1), 0, "job release is unfinished");
+        }
+    }
 }
 
 /// A layout cancelled where its cancellation costs most, and what it held given back
@@ -765,7 +808,7 @@ fn edit(job: &mut LayoutJob, kind: Kind, world: &Handles, t: &mut Trace, turn: u
                 // Equal to the text held but for its last character.
                 let mut text = job.tree().text(node).to_string();
                 text.pop();
-                text.push(['y', 'z', 'w'][turn % 3]);
+                text.push(world.endings[turn % 3]);
                 t.read(Call::SetText, || job.txn_set_text(node, text));
             }
         }
@@ -829,7 +872,12 @@ struct Handles {
     edits: Vec<NodeKey>,
     mover: (NodeKey, NodeKey, usize),
     inserts: (NodeKey, usize),
+    /// The last character a turn's text write puts in place of the held one's, by turn.
+    endings: [char; 3],
 }
+
+/// Visible endings, so a text written ends in a character that renders.
+const VISIBLE: [char; 3] = ['y', 'z', 'w'];
 
 /// What a kept job's turns did with the layouts their boxes kept.
 #[derive(Default)]
@@ -860,12 +908,84 @@ impl Kept {
 /// is `First`. Then three turns make the same edits: one flushed and rolled back, one
 /// whose flush is dropped half way and which is rolled back, one flushed and committed.
 pub fn kept(world: World, kind: Kind, t: &mut Trace) {
-    turns(world, kind, false, t);
+    turns(world, kind, false, VISIBLE, t);
+}
+
+/// `kept` of text writes whose turns each write the text held with `ending` last.
+pub fn kept_writing(world: World, ending: char, t: &mut Trace) {
+    turns(world, Kind::SetText, false, [ending; 3], t);
+}
+
+pub fn wide_undo(world: World, t: &mut Trace) {
+    let (registry, _) = registry(world.fallback);
+    let mut job = LayoutReleases::default().into_job(1, 1, world.tree, registry);
+    let (child, parent, target) = world.mover;
+    let before = job.tree().children(parent).to_vec();
+    assert_eq!(before[0], child);
+
+    job.begin_txn();
+    t.read(Call::RemoveBegin, || job.txn_remove_begin(child));
+    while !t.read(Call::RemoveStep, || job.txn_remove_step()) {}
+    assert_eq!(job.tree().children(parent), &before[1..]);
+    end(&mut job, t, false, false);
+    assert_eq!(job.tree().children(parent), before);
+
+    job.begin_txn();
+    t.read(Call::Reparent, || job.txn_reparent(child, parent, target));
+    assert_eq!(job.tree().child_index(child), Some(target));
+    end(&mut job, t, false, false);
+    assert_eq!(job.tree().children(parent), before);
+}
+
+pub fn narrow_undo(depth: usize, t: &mut Trace) {
+    let mut tree = SimpleTree::default();
+    let roots = [(); 2].map(|()| tree.insert(None, sized(3., 4.)));
+    let tips = roots.map(|mut parent| {
+        for _ in 1..depth {
+            parent = tree.insert(Some(parent), sized(3., 4.));
+        }
+        parent
+    });
+    let mut refusing = sized(3., 4.);
+    refusing.writing.mode = WritingMode::VerticalRl;
+    let leaf = tree.insert(Some(tips[0]), refusing);
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, solvers());
+    job.begin_txn();
+    for i in 0..32 {
+        job.txn_reparent(leaf, tips[1 - i % 2], 0);
+    }
+    end(&mut job, t, false, false);
+    assert_eq!(job.tree().parent(leaf), Some(tips[0]));
+    assert_eq!(
+        job.tree().check_subtree(roots[0]),
+        Err(LayoutRefusal::UnsupportedWritingMode)
+    );
+    assert_eq!(job.tree().check_subtree(roots[1]), Ok(()));
+}
+
+pub fn refusal(world: World, t: &mut Trace) -> LayoutRefusal {
+    let (registry, _) = registry(world.fallback);
+    let mut job = LayoutReleases::default().into_job(1, 1, world.tree, registry);
+    let roots = [(world.roots[0], space(390), world.solver)];
+    let slices = LayoutCheckpoints::default();
+    job.begin_txn();
+    let mut work = job.txn_revalidate_roots(&roots, &slices);
+    let refusal = loop {
+        let polled = t.read(Call::RevalidatePoll, || {
+            slices.poll(work.as_mut(), &mut Budget::new(1))
+        });
+        if let std::task::Poll::Ready(result) = polled {
+            break result.err().expect("the fixture must refuse");
+        }
+    };
+    drop(work);
+    end(&mut job, t, false, false);
+    refusal
 }
 
 /// `kept`, and what its first turn did with the layouts its boxes kept.
 pub fn resumed(world: World, kind: Kind, t: &mut Trace) -> Kept {
-    turns(world, kind, false, t)
+    turns(world, kind, false, VISIBLE, t)
 }
 
 /// `kept`, every poll of a revalidation and every call that ends a turn offered a
@@ -873,15 +993,16 @@ pub fn resumed(world: World, kind: Kind, t: &mut Trace) -> Kept {
 /// otherwise the edits in a turn flushed and rolled back and in one flushed and
 /// committed.
 pub fn kept_whole(world: World, kind: Kind, t: &mut Trace) {
-    turns(world, kind, true, t);
+    turns(world, kind, true, VISIBLE, t);
 }
 
-fn turns(world: World, kind: Kind, whole: bool, t: &mut Trace) -> Kept {
+fn turns(world: World, kind: Kind, whole: bool, endings: [char; 3], t: &mut Trace) -> Kept {
     let handles = Handles {
         tall: world.tall,
         edits: world.edits,
         mover: world.mover,
         inserts: world.inserts,
+        endings,
     };
     let roots = world.roots.iter();
     let roots: Vec<_> = roots.map(|&r| (r, space(390), world.solver)).collect();
@@ -970,6 +1091,7 @@ pub fn abandoned(world: World, kind: Kind, kept: Option<usize>, t: &mut Trace) -
         edits: world.edits,
         mover: world.mover,
         inserts: world.inserts,
+        endings: VISIBLE,
     };
     let roots = world.roots.iter();
     let roots: Vec<_> = roots.map(|&r| (r, space(390), world.solver)).collect();

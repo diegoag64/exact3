@@ -156,6 +156,7 @@ impl<T: LayoutTree> LayoutJob<T> {
         }
         // What a revalidation abandoned with its job kept.
         mem::take(&mut state.txn.isolated).retire(&state.arena);
+        state.txn.reclaim_marks(&state.arena);
         // A removal abandoned with its job: its box's record is released with the turn's.
         state.txn.abandon_removal();
     }

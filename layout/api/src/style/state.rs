@@ -22,10 +22,11 @@ impl SimpleTree {
             };
             let leaf = self.leaves.as_ref().and_then(|table| table.get(key));
             let leaf = leaf.map(|source| source.map(|s| alloc::rc::Rc::as_ptr(s).cast::<()>()));
+            let refusing: Vec<_> = n.refusing_children.indices().collect();
             let _ = writeln!(
                 out,
-                " parent {:?} ordinal {:?} children {:?} epoch {:?} deps {:?} unsupported {} leaf {leaf:?} text {:?} limit {:?}\n  {:?}\n  {:?}",
-                n.parent, self.child_index(key), n.children, n.epoch, n.deps, n.unsupported_boxes, n.text,
+                " parent {:?} ordinal {:?} children {:?} epoch {:?} deps {:?} keywords {:?} unsupported {} refusal {:?} refusing children {} {refusing:?} leaf {leaf:?} text {:?} limit {:?}\n  {:?}\n  {:?}",
+                n.parent, self.child_index(key), n.children, n.epoch, n.deps, n.keyword_children, n.unsupported_boxes, n.refusal, n.refusing_children.count(), n.text(),
                 n.paragraph_limit, n.style, n.text_style,
             );
         }

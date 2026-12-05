@@ -2,9 +2,9 @@
 # expect: fragments of no job are left
 --- a/layout/api/src/retirement.rs
 +++ b/layout/api/src/retirement.rs
-@@ -154,7 +154,6 @@
-         // What a revalidation abandoned with its job kept.
+@@ -155,7 +155,6 @@
          mem::take(&mut state.txn.isolated).retire(&state.arena);
+         state.txn.reclaim_marks(&state.arena);
          // A removal abandoned with its job: its box's record is released with the turn's.
 -        state.txn.abandon_removal();
      }

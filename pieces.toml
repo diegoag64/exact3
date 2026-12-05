@@ -110,6 +110,7 @@ grow = [
   [4, "Limit line-length summaries to text leaves."],
   [47, "Defer native caption summaries until the text becomes a measured leaf."],
   [258, "Integrate Core 1190 stepped turns with staged text-write cleanup and 2D windowing after merging main."],
+  [5, "Verify raw block text scan selection in engine/core-link link-map checks."],
 ]
 
 [[piece]]
@@ -576,6 +577,18 @@ grow = [
   [11, "Certify fallback reuse after edits and forward the host certification."],
   [23, "Reuse identical non-inline paragraph styles and retire large style tables on drop."],
   [29, "Keep no_std alloc compatibility alongside bounded inline style reuse and atomic fragment trees."],
+  [303, "Bound sparse marks, subtree admission, and wide sibling edits at the layout envelope."],
+  [408, "Resume refusal and text admission work, and check sparse release and sibling moves at the layout envelope."],
+  [69, "Bind text scan checkpoints and budget the release and rollback of layout state."],
+  [110, "Charge flex text scans and rollback keyword repair, and verify suspended state."],
+  [-4, "Prepare ancestor repairs in the existing rollback cursors."],
+  [190, "Charge each refusal flag at its parent, preserve unaffected sibling ordinals, and select raw text scans with store-independent checkpoints."],
+  [272, "Bind text checkpoints to borrowed sources, separate measured frames from raw scans, and count structural rollback and ordinal writes."],
+  [473, "Keep text scan identities live, cache text classification, separate measured cursors, and charge rollback bitmap writes."],
+  [417, "Index sparse page directories without shifting and classify whitespace text in 64-byte chunks."],
+  [111, "Classify every collapsible byte in one vectorized pass, and drop emptied leading dense page chunks, each with its check."],
+  [144, "Undo a reparent across parents in two steps, hold at most 64 dense page chunks and free the slots of each emptied one in its removal, and hand a finished receipt's directory to the arena, each with its check."],
+  [210, "Compact SparseIndex nodes in O(1) on removal so drained demoted chunks release storage, and preserve exact_core_no_std support."],
 ]
 
 [[piece]]
@@ -587,6 +600,7 @@ ceiling = 13250
 grow = [
   [35, "Separate synchronous shaping from host polling, bound fallback and range storage, and defer incoming item retirement."],
   [94, "Keep no_std alloc compatibility with bounded shaping, fallback, and deferred item retirement after merging main."],
+  [4, "Retire inline piece buffers in PaintJob::drop alongside abandoned paint slots (LLP 1186)."],
 ]
 
 [[piece]]

@@ -422,6 +422,8 @@ impl ReceiptDiffJob {
             }
             if self.lists.is_empty() && self.unmatched.is_empty() {
                 if let Some(ops) = self.ops.collect_one() {
+                    // Its directory, empty of entries, goes a chunk a step too.
+                    core::mem::take(&mut self.unmatched).retire(&self.arena);
                     self.finished = true;
                     return Some(LayoutReceipt {
                         base_root: self.base,
@@ -521,5 +523,76 @@ pub fn fresh_walk(arena: &FragmentArena, root: FragmentId) -> SceneModel {
     SceneModel {
         root: Some(root),
         records,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A leaf on a page of its own, which a table keyed by scene key indexes sparsely.
+    fn fragment(arena: &FragmentArena, index: u32, children: &[FragmentId]) -> FragmentId {
+        arena.insert(Fragment {
+            node: NodeKey {
+                index: index * 256,
+                generation: 1,
+            },
+            children: children
+                .iter()
+                .map(|&fragment| PlacedChild {
+                    fragment,
+                    offset: LayoutPoint::default(),
+                })
+                .collect(),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn a_finished_diff_hands_its_unmatched_directory_to_the_arena() {
+        for leaves in [2_048, 16_384] {
+            let arena = FragmentArena::default();
+            let ids: Vec<_> = (2..2 + leaves).map(|i| fragment(&arena, i, &[])).collect();
+            let old = fragment(&arena, 0, &[fragment(&arena, leaves + 2, &ids)]);
+            let new = fragment(&arena, 0, &[fragment(&arena, leaves + 3, &ids)]);
+
+            // A completed diff releases its sparse chunks incrementally as entries match,
+            // leaving zero retained directory chunks when finished or dropped.
+            let mut job = ReceiptDiffJob::new(&arena, Some(old), new);
+            let mut most = 0;
+            let receipt = loop {
+                let receipt = job.step(&mut Budget::new(1));
+                most = most.max(job.unmatched.len());
+                if let Some(receipt) = receipt {
+                    break receipt;
+                }
+            };
+            assert_eq!(receipt.ops.len(), 2 + leaves as usize);
+            assert!(most > 1_024, "{most} unmatched entries at once");
+            assert_eq!(job.unmatched.directory_chunks(), 0);
+            let mut queue = arena.release_queue();
+            while !queue.is_empty() {
+                assert_eq!(queue.drain(1), 1);
+            }
+            drop(job);
+            assert!(queue.is_empty());
+
+            // A diff dropped while its unmatched directory is populated hands every
+            // live directory chunk to the arena's release queue, one chunk a step.
+            let mut aborted = ReceiptDiffJob::new(&arena, Some(old), new);
+            while aborted.unmatched.len() < most {
+                assert!(aborted.step(&mut Budget::new(1)).is_none());
+            }
+            let live = aborted.unmatched.len();
+            let chunks = (2 * live - 1).div_ceil(256);
+            drop(aborted);
+            let mut steps = 0;
+            while !queue.is_empty() {
+                assert_eq!(queue.drain(1), 1);
+                steps += 1;
+            }
+            assert!(steps >= chunks, "{steps} release steps for {chunks} chunks");
+            println!("{leaves} leaves: {live} live at drop, {steps} release steps");
+        }
     }
 }

@@ -3,7 +3,7 @@ use super::{finished, TxnEnd, TxnUndo};
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
-use crate::*;
+use crate::{style::AncestorUndo, *};
 
 impl LayoutJob {
     /// Each unit discards up to 32 records. Poll until the committed turn is closed.
@@ -43,7 +43,7 @@ impl LayoutJob {
                     .as_mut()
                     .is_some_and(|table| table.retire_saved())
                 {
-                    if self.drain_releases(RELEASE_PER_CHARGE) == 0 {
+                    if self.drain_turn_releases() {
                         self.finish_end();
                         return true;
                     }
@@ -59,6 +59,11 @@ impl LayoutJob {
             removed.clear();
         }
         self.clear_txn();
+    }
+
+    fn drain_turn_releases(&mut self) -> bool {
+        self.state.txn.reclaim_marks(&self.state.arena);
+        self.drain_releases(RELEASE_PER_CHARGE) == 0
     }
 
     /// A suspended rollback resumes at its next undo record. Epochs remain monotone.
@@ -80,8 +85,15 @@ impl LayoutJob {
                 count
             }
         };
+        let mut suspended = self.state.txn.ancestor_undo.take();
+        let mut local = AncestorUndo::default();
+        let walk = suspended.as_deref_mut().unwrap_or(&mut local);
         while budget.charge(1) {
-            for _ in 0..32 {
+            let mut ancestors = super::LEVELS;
+            for record in 0..32 {
+                if !walk.advance(&mut self.tree, &mut ancestors) {
+                    break;
+                }
                 // A removed box's children are restored 64 a record, before it is.
                 if let Some(TxnUndo::Remove { removed, .. }) = self.state.txn.undo.last_mut() {
                     if self.tree.restore_children(removed) {
@@ -92,8 +104,16 @@ impl LayoutJob {
                 if !self.restore_patched() {
                     continue;
                 }
-                if let Some(item) = self.state.txn.undo.pop() {
-                    self.undo_record(item);
+                if let Some(item) = self.state.txn.undo.last_mut() {
+                    let wide = Self::wide_order_undo(&self.tree, item);
+                    if wide && (record != 0 || ancestors < super::LEVELS) {
+                        break;
+                    }
+                    let item = self.state.txn.undo.pop().unwrap();
+                    self.undo_record(item, walk);
+                    if wide {
+                        break;
+                    }
                 } else if self.state.txn.dirty.pop().is_some() {
                     // A box the turn edited and no layout read.
                 } else if self.retire_one(false) {
@@ -101,7 +121,7 @@ impl LayoutJob {
                 } else if self.tree.calc.expressions.len() > self.state.txn.calculations {
                     self.tree.calc.expressions.pop();
                 } else {
-                    if self.drain_releases(RELEASE_PER_CHARGE) == 0 {
+                    if self.drain_turn_releases() {
                         self.finish_end();
                         return Some(replayed);
                     }
@@ -109,6 +129,8 @@ impl LayoutJob {
                 }
             }
         }
+        self.state.txn.ancestor_undo =
+            suspended.or_else(|| local.pending().then(|| Box::new(local)));
         None
     }
 
@@ -149,43 +171,91 @@ impl LayoutJob {
         false
     }
 
-    fn undo_record(&mut self, item: TxnUndo) {
+    /// Reordering a wide sibling list takes a charge of its own.
+    #[inline(never)]
+    fn wide_order_undo(tree: &SimpleTree, item: &TxnUndo) -> bool {
+        let wide = |parent, added| tree.children(parent).len() + added >= 128;
+        match item {
+            TxnUndo::Insert { key, .. } => tree.parent(*key).is_some_and(|p| wide(p, 0)),
+            // Moved in or detached from the parent it was given, or else attached to
+            // the parent it had.
+            TxnUndo::Reparent {
+                key,
+                old_parent,
+                new_parent,
+                ..
+            } => match tree.parent(*key) {
+                Some(_) => wide(*new_parent, 0),
+                None => old_parent.is_some_and(|p| wide(p, 1)),
+            },
+            TxnUndo::Remove { removed, .. } => removed.parent.is_some_and(|p| wide(p, 1)),
+            _ => false,
+        }
+    }
+
+    #[inline(never)]
+    fn restore_observation(&mut self, key: NodeKey, old: Option<Box<super::ObservedNode>>) {
+        let current = match old {
+            Some(obs) => self
+                .state
+                .caches
+                .cache_for(&self.state.arena, key)
+                .observed
+                .replace(obs),
+            None => self.state.caches.take_observation(&key),
+        };
+        if let Some(mut obs) = current {
+            obs.release_all(&self.state.arena);
+        }
+    }
+
+    #[inline(never)]
+    fn restore_root(&mut self, key: NodeKey, old: Option<(SpaceId, Solver, FragmentId)>) {
+        let current = match old {
+            Some(root) => self.state.accepted_roots.insert(key, root),
+            None => self.state.accepted_roots.remove(&key),
+        };
+        if let Some((space, _, fragment)) = current {
+            self.state.arena.release_space(space);
+            self.state.arena.release(fragment);
+        }
+    }
+
+    #[inline(never)]
+    fn restore_epoch_if_live(&mut self, key: NodeKey, epoch: Epoch) {
+        if self.tree.contains(key) {
+            self.tree.set_epoch(key, epoch);
+        }
+    }
+
+    // The cursor has reached the end of its paths and can hold the next repair.
+    #[inline(never)]
+    fn undo_record(&mut self, item: TxnUndo, walk: &mut AncestorUndo) {
         match item {
             TxnUndo::Insert {
                 key,
                 grew_slots,
                 parent_epoch,
             } => {
-                self.tree.undo_insert(key, grew_slots);
+                self.tree.undo_insert(key, grew_slots, walk);
                 self.state.bookmarks.remove(&self.state.arena, &key);
                 if let Some((p, ep)) = parent_epoch {
-                    if self.tree.contains(p) {
-                        self.tree.set_epoch(p, ep);
-                    }
+                    self.restore_epoch_if_live(p, ep);
                 }
                 self.state.caches.remove(&key);
-                if let Some((s, _, f)) = self.state.accepted_roots.remove(&key) {
-                    self.state.arena.release_space(s);
-                    self.state.arena.release(f);
-                }
+                self.restore_root(key, None);
             }
             TxnUndo::Fields {
                 key,
                 snapshot,
                 parent_epoch,
             } => {
-                self.tree.restore_fields(key, *snapshot);
+                self.tree.restore_fields(key, *snapshot, walk);
                 if let Some((p, ep)) = parent_epoch {
-                    if self.tree.contains(p) {
-                        self.tree.set_epoch(p, ep);
-                    }
+                    self.restore_epoch_if_live(p, ep);
                 }
             }
-            TxnUndo::Epoch { key, old_epoch } => {
-                if self.tree.contains(key) {
-                    self.tree.set_epoch(key, old_epoch);
-                }
-            }
+            TxnUndo::Epoch { key, old_epoch } => self.restore_epoch_if_live(key, old_epoch),
             TxnUndo::Reparent {
                 key,
                 old_parent,
@@ -194,20 +264,18 @@ impl LayoutJob {
                 new_parent,
                 new_parent_epoch,
             } => {
-                let mut ignored = Vec::new();
-                if let (Some(op), Some(idx)) = (old_parent, old_index) {
-                    self.tree.reparent_local(key, op, idx, &mut ignored);
-                    if let Some(ep) = old_parent_epoch {
-                        self.tree.set_epoch(op, ep);
-                    }
-                } else {
-                    // A root before the turn: the box the turn put it under may
-                    // be one whose insertion is undone next.
-                    self.tree.undo_adoption(key);
+                if !self
+                    .tree
+                    .undo_reparent(key, old_parent.zip(old_index), walk)
+                {
+                    // Attached to its former parent by the record's next step.
+                    self.state.txn.undo.push(item);
+                    return;
                 }
-                if self.tree.contains(new_parent) {
-                    self.tree.set_epoch(new_parent, new_parent_epoch);
+                if let Some((parent, epoch)) = old_parent.zip(old_parent_epoch) {
+                    self.tree.set_epoch(parent, epoch);
                 }
+                self.restore_epoch_if_live(new_parent, new_parent_epoch);
             }
             TxnUndo::Remove {
                 removed,
@@ -215,57 +283,16 @@ impl LayoutJob {
                 accepted_root,
             } => {
                 let key = removed.key;
-                self.tree.restore_removed(*removed);
-                if let Some(obs) = observed {
-                    if let Some(mut cur) = self
-                        .state
-                        .caches
-                        .cache_for(&self.state.arena, key)
-                        .observed
-                        .replace(obs)
-                    {
-                        cur.release_all(&self.state.arena);
-                    }
+                self.tree.restore_removed(*removed, walk);
+                if observed.is_some() {
+                    self.restore_observation(key, observed);
                 }
-                if let Some(root) = accepted_root {
-                    if let Some((s, _, f)) = self.state.accepted_roots.insert(key, root) {
-                        self.state.arena.release_space(s);
-                        self.state.arena.release(f);
-                    }
+                if accepted_root.is_some() {
+                    self.restore_root(key, accepted_root);
                 }
             }
-            TxnUndo::Observed { key, old } => match old {
-                Some(obs) => {
-                    if let Some(mut cur) = self
-                        .state
-                        .caches
-                        .cache_for(&self.state.arena, key)
-                        .observed
-                        .replace(obs)
-                    {
-                        cur.release_all(&self.state.arena);
-                    }
-                }
-                None => {
-                    if let Some(mut cur) = self.state.caches.take_observation(&key) {
-                        cur.release_all(&self.state.arena);
-                    }
-                }
-            },
-            TxnUndo::AcceptedRoot { key, old } => match old {
-                Some(entry) => {
-                    if let Some((s, _, f)) = self.state.accepted_roots.insert(key, entry) {
-                        self.state.arena.release_space(s);
-                        self.state.arena.release(f);
-                    }
-                }
-                None => {
-                    if let Some((s, _, f)) = self.state.accepted_roots.remove(&key) {
-                        self.state.arena.release_space(s);
-                        self.state.arena.release(f);
-                    }
-                }
-            },
+            TxnUndo::Observed { key, old } => self.restore_observation(key, old),
+            TxnUndo::AcceptedRoot { key, old } => self.restore_root(key, old),
             // Put back a part at a time before it is taken off the log.
             TxnUndo::PatchedLive { .. } | TxnUndo::PatchedChain { .. } => {}
             TxnUndo::AcceptedLegacy(old) => {
@@ -274,6 +301,210 @@ impl LayoutJob {
                 }
                 self.state.accepted = old;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rollback_restoring_wide_parents_renumbers_only_one_per_charge() {
+        for size in [128, 1_024] {
+            let mut tree = SimpleTree::default();
+            let parents = [(); 2].map(|()| tree.insert(None, BoxStyle::default()));
+            let children = parents.map(|parent| {
+                (0..size)
+                    .map(|_| tree.insert(Some(parent), BoxStyle::default()))
+                    .collect::<Vec<_>>()
+            });
+            let mut job = LayoutReleases::default().into_job(
+                1,
+                1,
+                tree,
+                SolverRegistry::new(|_, _| unreachable!("rollback needs no solver")),
+            );
+            job.begin_txn();
+            for group in &children {
+                job.txn_remove_begin(group[0]);
+                assert!(job.txn_remove_step());
+            }
+            let start = std::time::Instant::now();
+            let mut restored = 0;
+            let mut most = 0;
+            loop {
+                let before = job.tree.ordinal_writes;
+                let result = job.rollback_txn(&mut Budget::new(1));
+                let complete = parents
+                    .iter()
+                    .filter(|&&parent| job.tree.children(parent).len() == size)
+                    .count();
+                let writes = job.tree.ordinal_writes - before;
+                most = most.max(writes);
+                assert!(
+                    complete - restored <= 1,
+                    "restored {complete} groups in one charge"
+                );
+                assert!(
+                    writes <= 128 + size / 64,
+                    "{writes} ordinal writes in one charge"
+                );
+                restored = complete;
+                if result.is_some() {
+                    break;
+                }
+            }
+            assert_eq!(restored, parents.len());
+            for (parent, group) in parents.into_iter().zip(children) {
+                assert_eq!(job.tree.children(parent), group);
+                for (i, child) in group.into_iter().enumerate() {
+                    assert_eq!(job.tree.child_index(child), Some(i));
+                }
+            }
+            println!(
+                "{size} children: at most {most} ordinal writes in one charge in {:?}",
+                start.elapsed()
+            );
+        }
+    }
+
+    #[test]
+    fn wide_undo_waits_after_finishing_an_ancestor_walk() {
+        let mut tree = SimpleTree::default();
+        let parent = tree.insert(None, BoxStyle::default());
+        let child = tree.insert(Some(parent), BoxStyle::default());
+        for _ in 1..65_536 {
+            tree.insert(Some(parent), BoxStyle::default());
+        }
+        let mut tip = tree.insert(None, BoxStyle::default());
+        for _ in 1..=64 {
+            tip = tree.insert(Some(tip), BoxStyle::default());
+        }
+        let leaf = tree.insert(Some(tip), BoxStyle::default());
+        let mut job = LayoutReleases::default().into_job(
+            1,
+            1,
+            tree,
+            SolverRegistry::new(|_, _| unreachable!("rollback needs no solver")),
+        );
+        job.begin_txn();
+        job.txn_reparent(child, parent, 65_535);
+        job.txn_set_style(
+            leaf,
+            BoxStyle {
+                writing: Writing {
+                    mode: WritingMode::VerticalRl,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        let mut separated = false;
+        while {
+            let before = job.tree.vertical_visits;
+            let result = job.rollback_txn(&mut Budget::new(1));
+            if job.tree.vertical_visits != before {
+                assert_eq!(job.tree.children(parent)[65_535], child);
+                separated = true;
+            }
+            result.is_none()
+        } {}
+        assert!(separated, "the refusal repair did not visit its ancestor");
+        assert_eq!(job.tree.children(parent)[0], child);
+    }
+
+    #[test]
+    fn narrow_rollback_budgets_refusal_dependency_and_keyword_ancestors() {
+        for depth in [125, 1_000] {
+            let mut tree = SimpleTree::default();
+            let mut roots = [NodeKey::default(); 2];
+            let tips = roots.each_mut().map(|root| {
+                *root = tree.insert(
+                    None,
+                    BoxStyle {
+                        display: Display::Flex,
+                        ..Default::default()
+                    },
+                );
+                let mut tip = *root;
+                for _ in 0..depth {
+                    tip = tree.insert(
+                        Some(tip),
+                        BoxStyle {
+                            display: Display::Contents,
+                            ..Default::default()
+                        },
+                    );
+                }
+                tip
+            });
+            let mut style = BoxStyle::default();
+            style.writing.mode = WritingMode::VerticalRl;
+            style.size[0] = LengthValue::Percent(0.5);
+            style
+                .flex_item_keywords
+                .set_basis(Some(IntrinsicSizeKeyword::MinContent));
+            let leaf = tree.insert(Some(tips[0]), style);
+            let mut job = LayoutReleases::default().into_job(
+                1,
+                1,
+                tree,
+                SolverRegistry::new(|_, _| unreachable!("rollback needs no solver")),
+            );
+            let original = job.state_text();
+            assert!(job.state.txn.ancestor_undo.is_none());
+            job.begin_txn();
+            for i in 0..32 {
+                job.txn_reparent(leaf, tips[1 - i % 2], 0);
+            }
+            let start = std::time::Instant::now();
+            let visits = |job: &LayoutJob| {
+                job.tree.vertical_visits + job.tree.dependency_visits + job.tree.keyword_visits
+            };
+            let refusal_before = job.tree.vertical_visits;
+            let deps_before = job.tree.dependency_visits;
+            let keywords_before = job.tree.keyword_visits;
+            let mut polls = 0;
+            loop {
+                let before = visits(&job);
+                let result = job.rollback_txn(&mut Budget::new(1));
+                let visits = visits(&job) - before;
+                assert!(
+                    visits <= 64,
+                    "one rollback charge updates {visits} ancestor summaries"
+                );
+                polls += 1;
+                if polls == 1 {
+                    assert!(job.state.txn.ancestor_undo.is_some());
+                }
+                if result.is_some() {
+                    break;
+                }
+                assert!(polls <= 32 * (4 * depth + 1), "rollback did not advance");
+            }
+            let per_summary: usize = 32 * 2 * (depth + 1);
+            assert!(job.state.txn.ancestor_undo.is_none());
+            assert!(
+                polls >= (3 * per_summary).div_ceil(64),
+                "the rollback did not charge for all three summaries"
+            );
+            assert_eq!(job.tree.vertical_visits - refusal_before, per_summary);
+            assert_eq!(job.tree.dependency_visits - deps_before, per_summary);
+            assert_eq!(job.tree.keyword_visits - keywords_before, per_summary);
+            assert_eq!(job.state_text(), original);
+            assert_eq!(job.tree.deps(roots[0]).percentage[0], 1);
+            assert_eq!(job.tree.deps(roots[1]).percentage[0], 0);
+            assert_eq!(job.tree.parent(leaf), Some(tips[0]));
+            assert_eq!(
+                job.tree.subtree_refusal(roots[0]),
+                Some(LayoutRefusal::UnsupportedWritingMode)
+            );
+            assert_eq!(job.tree.subtree_refusal(roots[1]), None);
+            println!(
+                "{depth} levels, {per_summary} visits per summary, {polls} rollback polls, {:?}",
+                start.elapsed()
+            );
         }
     }
 }

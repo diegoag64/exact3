@@ -5,7 +5,7 @@
 # expect: 1024 levels:
 --- a/layout/api/src/incremental/rollback.rs
 +++ b/layout/api/src/incremental/rollback.rs
-@@ -90,9 +90,7 @@
+@@ -98,9 +98,7 @@
                      }
                  }
                  // A held boundary is put back on the boxes above it 64 a record.
@@ -13,6 +13,6 @@
 -                    continue;
 -                }
 +                while !self.restore_patched() {}
-                 if let Some(item) = self.state.txn.undo.pop() {
-                     self.undo_record(item);
-                 } else if self.state.txn.dirty.pop().is_some() {
+                 if let Some(item) = self.state.txn.undo.last_mut() {
+                     let wide = Self::wide_order_undo(&self.tree, item);
+                     if wide && (record != 0 || ancestors < super::LEVELS) {

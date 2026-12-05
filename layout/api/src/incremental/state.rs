@@ -161,6 +161,7 @@ fn txn_text(txn: &TxnState, out: &mut String) {
     let TxnState {
         validating: _,
         ending: _, // A suspended commit or rollback.
+        ancestor_undo,
         active,
         turn_begun,
         flushed_since_turn: _,
@@ -184,10 +185,11 @@ fn txn_text(txn: &TxnState, out: &mut String) {
     } = txn;
     let _ = writeln!(
         out,
-        "turn active {active} begun {turn_begun} dirty {} {} undo {} saved {} {} {} {legacy_saved} removed {removed_on_commit:?} retired {retired:?} scratch {} {} {}",
+        "turn active {active} begun {turn_begun} dirty {} {} undo {} suspended repair {} saved {} {} {} {legacy_saved} removed {removed_on_commit:?} retired {retired:?} scratch {} {} {}",
         dirty.len(),
         dirty_set.len(),
         undo.len(),
+        ancestor_undo.is_some(),
         observed_saved.len(),
         roots_saved.len(),
         patched_saved.len(),

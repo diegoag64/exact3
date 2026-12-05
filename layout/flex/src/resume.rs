@@ -84,7 +84,7 @@ impl Resume {
     pub fn new(ctx: ChildResume<'_>, space: &ConstraintSpace) -> Option<Self> {
         let parent = ctx.tree.style(ctx.node);
         let c = Container::new(parent, space, ctx.tree.calc_table()).ok()?;
-        if !column(&c, parent) || rendered_text(ctx.tree, ctx.node) {
+        if !column(&c, parent) {
             return None;
         }
         let list = ctx.children;

@@ -39,14 +39,16 @@ enum State {
 pub struct FlexFrame {
     state: State,
     enable_fast: bool,
+    children: fn(NodeKey) -> BoxChildren,
     resume: Option<Box<dyn resume::Resuming>>,
 }
 
 impl FlexFrame {
-    fn new(kind: &QuestionKind, enable_fast: bool) -> Self {
+    fn new(kind: &QuestionKind, enable_fast: bool, children: fn(NodeKey) -> BoxChildren) -> Self {
         Self {
             state: State::Initial(kind.clone()),
             enable_fast,
+            children,
             resume: None,
         }
     }
@@ -97,17 +99,18 @@ impl SolverFrame for FlexFrame {
                 }
                 let initialized = match kind {
                     QuestionKind::Layout(space) | QuestionKind::Measure(space) => {
-                        layout::Layout::new(ctx.node, space.clone(), ctx, self.enable_fast).map(
-                            |mut frame| {
-                                if let Some(resume) = self.resume.take() {
-                                    frame.resume(resume);
-                                }
-                                State::Layout(Box::new(frame))
-                            },
+                        layout::Layout::new(
+                            ctx.node,
+                            space.clone(),
+                            ctx,
+                            self.enable_fast,
+                            self.resume.take(),
+                            (self.children)(ctx.node),
                         )
+                        .map(|frame| State::Layout(Box::new(frame)))
                     }
                     QuestionKind::Intrinsic(input) => {
-                        intrinsic::Intrinsic::new(ctx.node, *input, ctx)
+                        intrinsic::Intrinsic::new(ctx.node, *input, ctx, (self.children)(ctx.node))
                             .map(|frame| State::Intrinsic(Box::new(frame)))
                     }
                 };
@@ -145,7 +148,15 @@ pub fn flex_factory(
     _: NodeKey,
     kind: &QuestionKind,
 ) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
-    Ok(Box::new(FlexFrame::new(kind, true)))
+    Ok(Box::new(FlexFrame::new(kind, true, BoxChildren::new)))
+}
+
+/// Flex layout for a store that supplies text as measured leaves.
+pub fn measured_flex_factory(
+    _: NodeKey,
+    kind: &QuestionKind,
+) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
+    Ok(Box::new(FlexFrame::new(kind, true, BoxChildren::measured)))
 }
 
 /// A frame that neither keeps a layout nor resumes one, and links nothing that does.
@@ -159,7 +170,23 @@ impl SolverFrame for Whole {
 /// `flex_factory` for trees no flex container of which is a column, so that none is laid
 /// out again from a layout it kept. In any tree it lays out what `flex_factory` does.
 pub fn row_factory(_: NodeKey, kind: &QuestionKind) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
-    Ok(Box::new(Whole(FlexFrame::new(kind, true))))
+    Ok(Box::new(Whole(FlexFrame::new(
+        kind,
+        true,
+        BoxChildren::new,
+    ))))
+}
+
+/// Row layout for a store that supplies text as measured leaves.
+pub fn measured_row_factory(
+    _: NodeKey,
+    kind: &QuestionKind,
+) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
+    Ok(Box::new(Whole(FlexFrame::new(
+        kind,
+        true,
+        BoxChildren::measured,
+    ))))
 }
 
 /// Reference path for development comparisons. Uses the same registry boundary.
@@ -167,7 +194,7 @@ pub fn general_flex_factory(
     _: NodeKey,
     kind: &QuestionKind,
 ) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
-    Ok(Box::new(FlexFrame::new(kind, false)))
+    Ok(Box::new(FlexFrame::new(kind, false, BoxChildren::new)))
 }
 
 pub fn register_flex(registry: &mut SolverRegistry) {

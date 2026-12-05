@@ -32,6 +32,8 @@ pub fn drained(owner: LayoutReleases) -> usize {
 enum Op {
     /// A plain layout that shapes a text and publishes a line of 300 parts.
     Layout,
+    Paint,
+    PaintSpans,
     /// A layout that holds 150 writes behind it to its end.
     Held,
     /// A layout that holds 150 writes until it waits on shaping, which cancels it.
@@ -46,6 +48,7 @@ enum Op {
     Removal,
     Commit,
     Rollback,
+    WideUndo,
     /// The rollback of a turn whose revalidation was dropped half way.
     Given,
     /// A lookup of lines the arena does not hold, and of lines it does.
@@ -132,6 +135,41 @@ fn job(op: Op, n: usize) -> bool {
             started.unwrap();
             unfinished(n, || stepped(&mut page.job))
         }
+        Paint => {
+            let root = page.text;
+            assert_eq!(
+                page.job
+                    .write(move |tree| tree.set_text(root, "x".repeat(2_048))),
+                WriteDisposition::Applied
+            );
+            page.job.start(root, space(390), Solver::Block).unwrap();
+            unfinished(n, || stepped(&mut page.job))
+        }
+        PaintSpans => {
+            let root = page.text;
+            let edit = move |tree: &mut SimpleTree| {
+                tree.set_text(root, String::new());
+                let nowrap = TextStyle {
+                    white_space: WhiteSpace::Nowrap,
+                    ..Default::default()
+                };
+                tree.set_text_style(root, nowrap.clone());
+                for _ in 0..768 {
+                    let child = tree.insert(
+                        Some(root),
+                        BoxStyle {
+                            display: Display::Inline,
+                            ..Default::default()
+                        },
+                    );
+                    tree.set_text(child, "x".into());
+                    tree.set_text_style(child, nowrap.clone());
+                }
+            };
+            assert_eq!(page.job.write(edit), WriteDisposition::Applied);
+            page.job.start(root, space(390), Solver::Block).unwrap();
+            unfinished(n, || stepped(&mut page.job))
+        }
         Held => {
             let root = page.plain;
             held(&mut page, root);
@@ -180,6 +218,24 @@ fn job(op: Op, n: usize) -> bool {
         }
         Rollback => {
             busy(&mut page);
+            unfinished(n, || page.job.rollback_txn(&mut unit()).is_some())
+        }
+        WideUndo => {
+            let root = page.plain;
+            assert_eq!(
+                page.job.write(move |tree| {
+                    for _ in 0..512 {
+                        tree.insert(Some(root), sized(1., 1.));
+                    }
+                }),
+                WriteDisposition::Applied
+            );
+            page.job.begin_txn();
+            for _ in 0..10 {
+                let children = page.job.tree().children(root);
+                let (first, last) = (children[0], children.len() - 1);
+                page.job.txn_reparent(first, root, last);
+            }
             unfinished(n, || page.job.rollback_txn(&mut unit()).is_some())
         }
         Given => {
@@ -424,13 +480,18 @@ fn a_job_dropped_at_any_unfinished_return_of_a_layout_or_a_write_leaks_nothing()
 }
 
 #[test]
+fn a_job_dropped_at_every_unfinished_return_of_a_long_line_releases_its_slots_in_parts() {
+    dropped(&[Paint, PaintSpans], job);
+}
+
+#[test]
 fn a_job_dropped_at_any_unfinished_return_of_a_revalidation_leaks_nothing() {
     dropped(&[Revalidation], job);
 }
 
 #[test]
 fn a_job_dropped_at_any_unfinished_return_of_a_turns_end_leaks_nothing() {
-    dropped(&[Removal, Commit, Rollback, Given, Owner], job);
+    dropped(&[Removal, Commit, Rollback, WideUndo, Given, Owner], job);
 }
 
 #[test]
@@ -485,6 +546,252 @@ fn a_job_dropped_before_its_edits_are_laid_out_frees_their_list_a_part_a_step() 
         job.mark_dirty(node);
     }
     drained(job.retire());
+}
+
+#[test]
+fn sparse_turn_marks_retire_a_bounded_part_per_owner_step() {
+    for size in [8_191u32, 65_535] {
+        let before = heap::held();
+        let mut tree = SimpleTree::default();
+        let parent = tree.insert(None, BoxStyle::default());
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, super::page::solvers());
+        job.begin_txn();
+        for generation in 0..size {
+            let key = job.txn_insert(Some(parent), BoxStyle::default());
+            assert_eq!(
+                key,
+                NodeKey {
+                    index: 1,
+                    generation
+                }
+            );
+            if generation + 1 != size {
+                job.txn_remove_begin(key);
+                assert!(job.txn_remove_step());
+            }
+        }
+        let start = std::time::Instant::now();
+        let steps = drained(job.retire());
+        let elapsed = start.elapsed();
+        assert!(steps > size as usize / 32);
+        assert_eq!(heap::held(), before, "retired sparse marks leak");
+        println!("{size} sparse child marks, {steps} release steps in {elapsed:?}");
+    }
+}
+
+#[test]
+fn a_whitespace_scan_can_be_cancelled_at_each_checkpoint() {
+    for bytes in [131_072, 1_048_576] {
+        let before = heap::held();
+        let checkpoints = bytes / 16_384;
+        let start = || {
+            let mut tree = SimpleTree::default();
+            let root = tree.insert(None, BoxStyle::default());
+            tree.set_text(root, " ".repeat(bytes));
+            let mut job = LayoutReleases::default().into_job(1, 1, tree, super::page::solvers());
+            job.start(root, space(390), Solver::Block).unwrap();
+            job
+        };
+        for stop in 1..checkpoints {
+            let mut job = start();
+            for _ in 0..stop {
+                let mut unit = Budget::new(1);
+                assert!(matches!(job.step(&mut unit), Poll::Yielded));
+                assert_eq!(unit.spent, 1);
+            }
+            assert!(job.accepted_root().is_none());
+            if stop % 2 == 0 {
+                job.cancel();
+                let mut unit = Budget::new(1);
+                assert!(matches!(job.step(&mut unit), Poll::Yielded));
+                assert_eq!(unit.spent, 1);
+                assert_eq!(job.drain_releases(1), 0);
+                assert_eq!(job.arena().fragment_count(), 0);
+            }
+            drained(job.retire());
+        }
+        let mut job = start();
+        let start = std::time::Instant::now();
+        let mut until = 0;
+        while !stepped(&mut job) {
+            until += 1;
+            assert!(until <= checkpoints + 8, "the text scan did not advance");
+        }
+        assert!(
+            until >= checkpoints,
+            "the text scan finished in {until} polls"
+        );
+        let elapsed = start.elapsed();
+        drained(job.retire());
+        assert_eq!(heap::held(), before, "the text scan leaks after drop");
+        println!("{bytes} whitespace bytes, {until} unfinished polls in {elapsed:?}");
+    }
+}
+
+#[test]
+fn rollback_after_an_interrupted_whitespace_scan_restores_the_text() {
+    let before = heap::held();
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, BoxStyle::default());
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, super::page::solvers());
+    job.begin_txn();
+    job.txn_set_text(root, " ".repeat(1_048_576));
+    let roots = [(root, space(390), Solver::Block)];
+    let slices = LayoutCheckpoints::default();
+    let mut flush = job.txn_revalidate_roots(&roots, &slices);
+    for _ in 0..32 {
+        assert!(slices
+            .poll(flush.as_mut(), &mut Budget::new(1))
+            .is_pending());
+    }
+    drop(flush);
+    while job.rollback_txn(&mut Budget::new(1)).is_none() {}
+    assert_eq!(job.tree().text(root), "");
+    assert_eq!(job.arena().fragment_count(), 0);
+    job.start(root, space(390), Solver::Block).unwrap();
+    while !stepped(&mut job) {}
+    drained(job.retire());
+    assert_eq!(heap::held(), before);
+}
+
+#[test]
+fn cancelling_a_hidden_root_releases_its_published_fragment() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(
+        None,
+        BoxStyle {
+            display: Display::None,
+            ..Default::default()
+        },
+    );
+    let mut job = LayoutReleases::default().into_job(1, 1, tree, super::page::solvers());
+    let before = job.arena().fragment_count();
+    job.start(root, space(390), Solver::Block).unwrap();
+    let mut published = false;
+    for _ in 0..8 {
+        assert!(matches!(job.step(&mut Budget::new(1)), Poll::Yielded));
+        if job.arena().fragment_count() > before {
+            published = true;
+            break;
+        }
+    }
+    assert!(published, "the hidden root did not publish");
+    assert!(job.accepted_root().is_none());
+    job.cancel();
+    while job.drain_releases(1) != 0 {}
+    assert_eq!(job.arena().fragment_count(), before);
+}
+
+#[test]
+fn sparse_revalidation_marks_are_released_in_parts() {
+    use std::task::Poll;
+
+    for (generations, live) in [(8_191, 160), (65_535, 1_280)] {
+        let mut completed_in = None;
+        for abandon in [false, true] {
+            let baseline = heap::held();
+            let mut tree = SimpleTree::default();
+            let mut retired = Vec::new();
+            for generation in 0..generations {
+                let key = tree.insert(None, BoxStyle::default());
+                assert_eq!(key.generation, generation);
+                tree.remove(key);
+                retired.push(key);
+            }
+            // One root per mark word even when the roots have adjacent slot indices.
+            let roots: Vec<_> = (0..live)
+                .map(|i| {
+                    for _ in 0..i % 64 {
+                        let key = tree.insert(None, BoxStyle::default());
+                        tree.remove(key);
+                    }
+                    (
+                        tree.insert(None, BoxStyle::default()),
+                        space(390),
+                        Solver::Block,
+                    )
+                })
+                .collect();
+            let mut job = LayoutReleases::default().into_job(1, 1, tree, super::page::solvers());
+            let slices = LayoutCheckpoints::default();
+            // Revalidate standing layouts so the receipts have no scene operations of
+            // their own to free when the second future is dropped.
+            job.begin_txn();
+            let mut warm = job.txn_revalidate_roots(&roots, &slices);
+            loop {
+                if let Poll::Ready(answer) = slices.poll(warm.as_mut(), &mut Budget::new(1)) {
+                    assert_eq!(answer.unwrap().full_roots, live as u32);
+                    break;
+                }
+            }
+            drop(warm);
+            while !job.commit_txn(&mut Budget::new(1)) {}
+            job.begin_txn();
+            for key in retired
+                .into_iter()
+                .chain(roots.iter().map(|&(key, ..)| key))
+            {
+                job.mark_dirty(key);
+            }
+            let mut run = job.txn_revalidate_roots(&roots, &slices);
+            let start = std::time::Instant::now();
+            let mut polls = 0;
+            let mut peak = 0;
+            let dropped = loop {
+                if abandon && Some(polls + 1) == completed_in {
+                    let ((), freed) = heap::freed(|| drop(run));
+                    // The active frame and small mark buffers can drop a few blocks.
+                    assert!(
+                        freed <= 12,
+                        "abandoning {generations} generations freed {freed} blocks"
+                    );
+                    break Some(freed);
+                }
+                let (answer, freed) =
+                    heap::freed(|| slices.poll(run.as_mut(), &mut Budget::new(1)));
+                peak = peak.max(freed);
+                polls += 1;
+                assert!(
+                    freed <= 32,
+                    "revalidating {generations} generations freed {freed} blocks in one poll"
+                );
+                assert!(
+                    polls <= 64 * live + generations as usize,
+                    "revalidation did not finish"
+                );
+                if let Poll::Ready(answer) = answer {
+                    assert!(!abandon, "the replay completed before the drop");
+                    let answer = answer.unwrap();
+                    assert_eq!(answer.full_roots, live as u32);
+                    assert!(answer
+                        .receipts
+                        .iter()
+                        .all(|(_, _, receipt)| receipt.ops.is_empty()));
+                    drop(answer);
+                    assert!(
+                        freed <= 8,
+                        "completing {generations} generations freed {freed} blocks"
+                    );
+                    completed_in = Some(polls);
+                    drop(run);
+                    break None;
+                }
+            };
+            let elapsed = start.elapsed();
+            drained(job.retire());
+            drop(roots);
+            assert_eq!(heap::held(), baseline, "sparse revalidation leaked blocks");
+            if let Some(freed) = dropped {
+                println!(
+                    "{generations} generations: drop freed {freed} blocks after {polls} polls"
+                );
+            } else {
+                println!(
+                    "{generations} generations: {polls} polls, peak {peak} frees in {elapsed:?}"
+                );
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

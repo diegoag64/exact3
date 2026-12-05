@@ -37,12 +37,14 @@ fn layout<T: LayoutTree>(tree: T, root: NodeKey, solver: Solver) -> (Vec<u8>, u3
 #[test]
 fn the_same_block_flex_and_grid_documents_have_identical_fragments_and_charges() {
     let (mut bytes, mut charged) = (0, 0);
+    let shared = format!("unused prefix{}x", " ".repeat(16_384));
+    let long_slice = &shared["unused prefix".len()..];
     for (display, solver) in [
         (Display::Block, Solver::Block),
         (Display::Flex, Solver::Flex),
         (Display::Grid, Solver::Grid),
     ] {
-        for text in ["", "x", "wrap this paragraph across lines"] {
+        for text in ["", "x", "wrap this paragraph across lines", long_slice] {
             let styles = [
                 BoxStyle {
                     display,
@@ -58,16 +60,18 @@ fn the_same_block_flex_and_grid_documents_have_identical_fragments_and_charges()
             let root = tree.insert(None, styles[0].clone());
             let child = tree.insert(Some(root), styles[1].clone());
             tree.set_text(child, text.into());
+            let changed_source = format!("{text}!");
             let other = |source| Pair::new([root, child], styles.clone(), source, tree.turn());
+            assert!(std::ptr::eq(other(text).text(child), text));
             let actual = layout(other(text), root, solver);
             bytes += actual.0.len();
             charged += actual.1;
-            let changed = layout(other(&format!("{text}!")), root, solver);
+            let changed = layout(other(&changed_source), root, solver);
             assert_eq!(actual, layout(tree, root, solver));
             assert_ne!(actual.0, changed.0);
         }
     }
-    println!("nine documents: {bytes} canonical bytes and {charged} charged units per store");
+    println!("twelve documents: {bytes} canonical bytes and {charged} charged units per store");
 }
 
 fn chain_styles(n: u32) -> (Vec<NodeKey>, Vec<BoxStyle>) {

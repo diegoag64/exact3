@@ -22,6 +22,7 @@ impl Intrinsic {
         node: NodeKey,
         input: IntrinsicInput,
         ctx: &StepContext<'_>,
+        children: BoxChildren,
     ) -> Result<Self, UnitDiagnostic> {
         let mut space = ConstraintSpace {
             percent_basis: input.percent_basis,
@@ -35,7 +36,7 @@ impl Intrinsic {
         Ok(Self {
             input,
             c: Container::new(ctx.tree.style(node), &space, ctx.tree.calc_table())?,
-            children: BoxChildren::new(node),
+            children,
             pending: None,
             sums: [LayoutSum::ZERO; 2],
             count: 0,

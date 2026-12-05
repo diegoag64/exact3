@@ -12,12 +12,16 @@ use super::worlds::Axis;
 use super::{
     driver, envelopes, fallback, resident, scripts, thrice, worlds, Call, Judged, Trace, BOUND,
 };
-use exact_layout::{CanonicalTree, LineRecord};
+use exact_layout::{CanonicalTree, LayoutTree, LineRecord};
+
+fn prepare_reading() {
+    assert!(!cfg!(debug_assertions), "the bound is a release build's");
+    resident::WIRED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
 
 /// The world of a size, and the largest that size is in the property's envelope.
 fn edge(name: &str) -> (&'static Axis, usize) {
-    assert!(!cfg!(debug_assertions), "the bound is a release build's");
-    resident::WIRED.store(true, std::sync::atomic::Ordering::Relaxed);
+    prepare_reading();
     let axis = worlds::AXES.iter().find(|a| a.name == name);
     let axis = axis.expect("a world of the matrix");
     let cap = envelopes::limit(name, envelopes::PRODUCT).expect("a size of the envelope");
@@ -274,9 +278,10 @@ fn a_rollback_puts_a_held_boundary_back_a_bounded_part_a_call_at_1_024_levels() 
 /// whose keys share no page. The table goes to the arena, which frees a page a step,
 /// so the call that ends a revalidation, a rollback and a commit, and every call of a
 /// rollback and a commit, is under the bound at 16,384 such boxes and at the
-/// envelope's 65,536. The polls between are not held here: the marks a turn keeps of
-/// such boxes are a table that doubles (`layout/api/src/pages.rs:219`), a site the
-/// record names. Seeded by `seeds/answers-dropped-whole.patch`.
+/// envelope's 65,536. The polls between are held by
+/// `sparse_turn_marks_do_not_rehash_at_the_product_edge`: the marks a turn keeps of
+/// such boxes are a radix tree in chunks (`layout/api/src/pages.rs:254`). Seeded by
+/// `seeds/answers-dropped-whole.patch`.
 #[test]
 #[ignore = "release arm64 macOS instruction readings; run alone"]
 fn the_call_that_ends_a_revalidation_frees_its_answers_a_page_a_step_at_65_536_boxes() {
@@ -525,6 +530,198 @@ fn a_flex_container_writes_its_children_as_it_places_them_at_65_536_children() {
             under(&format!("{kind:?}"), size, rows, &calls);
         }
         under("the driver's flushes", size, rows, &flushes(rows, size));
+    }
+}
+
+/// Seeded by `seeds/marks-rehashed.patch`.
+#[test]
+#[ignore = "release arm64 macOS instruction readings; run alone"]
+fn sparse_turn_marks_do_not_rehash_at_the_product_edge() {
+    let (axis, cap) = edge("sparse-keys");
+    for size in [cap / 8, cap] {
+        let calls = thrice(|t| scripts::kept((axis.build)(size), scripts::Kind::SetLeaf, t));
+        most_of(&calls, Call::RevalidatePoll);
+        most_of(&calls, Call::CommitLast);
+        most_of(&calls, Call::RollbackLast);
+        under("kept sparse marks", size, axis, &calls);
+    }
+}
+
+/// Seeded by `seeds/whitespace-scanned-whole.patch`.
+#[test]
+#[ignore = "release arm64 macOS instruction readings; run alone"]
+fn whitespace_only_text_is_checked_under_the_instruction_bound() {
+    let (axis, cap) = edge("chars:only-whitespace");
+    for size in [cap / 8, cap] {
+        published(axis, size);
+        let calls = thrice(|t| scripts::kept((axis.build)(size), scripts::Kind::SetStyle, t));
+        most_of(&calls, Call::CommitLast);
+        under("kept whitespace-only text", size, axis, &calls);
+    }
+}
+
+/// `layout/api/src/incremental.rs`, `txn_set_text`: a text is classified once as it is
+/// written, in one pass over each 16,384-byte part that does the same work whichever
+/// of the five collapsible bytes it reads, so a paragraph of tabs, newlines, carriage
+/// returns, form feeds, or of the five in a cycle or at random, is written under the
+/// bound at the envelope's 1,048,576 characters as one of spaces is. The box holds the
+/// text with a visible last character, and each turn writes the text itself, so every
+/// part is read and the text is classified as collapsible. Seeded by
+/// `seeds/whitespace-space-only.patch`, the word path that took spaces alone and read
+/// any other collapsible byte a byte a step: 1,485,362 to 1,485,586 instructions at
+/// 1,048,576 characters of each fill but spaces.
+#[test]
+#[ignore = "release arm64 macOS instruction readings; run alone"]
+fn setting_text_of_each_collapsible_byte_is_under_the_bound() {
+    let (axis, cap) = edge("chars:only-whitespace");
+    let at_random = |size: usize| -> String {
+        let mut state = 0x9e37_79b9_u32;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            [' ', '\t', '\n', '\r', '\x0c'][state as usize % 5]
+        };
+        (0..size).map(|_| next()).collect()
+    };
+    let mut over = Vec::new();
+    for unit in [
+        " ",
+        "\t",
+        "\n",
+        "\r",
+        "\x0c",
+        "\r\n",
+        " \t\n\r\x0c",
+        "at random",
+    ] {
+        for size in [cap / 8, cap] {
+            let text: String = match unit {
+                "at random" => at_random(size),
+                unit => unit.chars().cycle().take(size).collect(),
+            };
+            assert_eq!(text.len(), size);
+            if unit == "at random" {
+                assert!(" \t\n\r\x0c".chars().all(|c| text.contains(c)));
+            }
+            let mut held = text.clone();
+            let ending = held.pop().unwrap();
+            held.push('x');
+            let build = || {
+                let mut world = (axis.build)(size);
+                world.tree.set_text(world.edits[0], held.clone());
+                world
+            };
+            let calls = thrice(|t| scripts::kept_writing(build(), ending, t));
+            let most = most_of(&calls, Call::SetText);
+            println!("SITE txn_set_text of {unit:?} at {size} characters: {most}");
+            if most > BOUND {
+                over.push(format!("{unit:?} at {size} characters: {most}"));
+            }
+        }
+    }
+    assert!(over.is_empty(), "over the bound: {over:?}");
+}
+
+/// Seeded by `seeds/shift-reads-siblings.patch`.
+#[test]
+#[ignore = "release arm64 macOS instruction readings; run alone"]
+fn moving_and_restoring_the_first_child_stay_bounded_at_the_product_edge() {
+    let (axis, cap) = edge("children:first");
+    for size in [cap / 8, cap] {
+        let calls = thrice(|t| scripts::wide_undo((axis.build)(size), t));
+        for call in [
+            Call::RemoveBegin,
+            Call::Reparent,
+            Call::Rollback,
+            Call::RollbackLast,
+        ] {
+            let most = most_of(&calls, call);
+            assert!(most <= BOUND, "{} at {size}: {most}", call.name());
+        }
+        let calls = thrice(|t| driver::wide_undo((axis.build)(size), t));
+        for call in [Call::CorePlace, Call::CoreUnmount, Call::CoreRollback] {
+            let most = most_of(&calls, call);
+            assert!(most <= BOUND, "{} at {size}: {most}", call.name());
+        }
+    }
+}
+
+/// Seeded by `seeds/refusal-rollback-whole.patch`.
+#[test]
+#[ignore = "release arm64 macOS instruction readings; run alone"]
+fn narrow_rollback_repairs_refusal_flags_in_parts() {
+    prepare_reading();
+    for depth in [125, 1_000] {
+        let calls = thrice(|t| scripts::narrow_undo(depth, t));
+        for call in [Call::Rollback, Call::RollbackLast] {
+            let most = most_of(&calls, call);
+            assert!(most <= BOUND, "{} at {depth} levels: {most}", call.name());
+        }
+    }
+}
+
+/// Seeded by `seeds/refusal-scans-siblings.patch`.
+#[test]
+#[ignore = "release arm64 macOS instruction readings; run alone"]
+fn refusal_finds_the_last_child_of_a_wide_level_at_the_product_edge() {
+    for name in ["refusal:end-of-a-wide-level", "refusal:under-a-deep-chain"] {
+        let (axis, cap) = edge(name);
+        for size in [cap / 8, cap] {
+            let calls = thrice(|t| {
+                assert_eq!(
+                    scripts::refusal((axis.build)(size), t),
+                    exact_layout::LayoutRefusal::UnsupportedWritingMode
+                );
+            });
+            let most = most_of(&calls, Call::RevalidatePoll);
+            assert!(most <= BOUND, "{name} at {size}: {most}");
+        }
+    }
+}
+
+/// Seeded by `seeds/paint-slots-dropped-whole.patch`.
+#[test]
+#[ignore = "release arm64 macOS instruction readings; run alone"]
+fn cancelled_line_paint_releases_slots_in_parts_at_the_product_edge() {
+    for name in [
+        "chars:closing-brackets",
+        "chars:long-word",
+        "shaping-runs",
+        "fonts",
+    ] {
+        let (axis, cap) = edge(name);
+        for size in [cap / 8, cap] {
+            let build = || {
+                let mut world = (axis.build)(size);
+                if name == "fonts" {
+                    let root = world.roots[0];
+                    let mut nodes = world.tree.children(root).to_vec();
+                    nodes.push(root);
+                    for node in nodes {
+                        let mut style = world.tree.text_style(node).clone();
+                        style.white_space = exact_layout::WhiteSpace::Nowrap;
+                        world.tree.set_text_style(node, style);
+                    }
+                }
+                world
+            };
+            let peak = std::cell::Cell::new(None);
+            let calls = thrice(|t| scripts::peaked(build(), &build, &peak, t));
+            assert!(
+                peak.get().is_some(),
+                "{name} never finished its warm layout"
+            );
+            for call in [Call::CancelPeak, Call::ReleasePeak] {
+                let most = most_of(&calls, call);
+                assert!(most <= BOUND, "{name} at {size}, {}: {most}", call.name());
+            }
+            let calls = thrice(|t| scripts::public_release_at(&build, peak.get().unwrap(), t));
+            for call in [Call::CancelPeak, Call::Step, Call::Retire, Call::OwnerStep] {
+                let most = most_of(&calls, call);
+                assert!(most <= BOUND, "{name} at {size}, {}: {most}", call.name());
+            }
+        }
     }
 }
 

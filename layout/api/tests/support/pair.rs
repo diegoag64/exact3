@@ -3,12 +3,13 @@ use std::{cell::Cell, rc::Rc};
 
 /// A chain stored by column. The solver reads the text from this
 /// store on intrinsic, measure and layout questions.
-pub struct Pair {
+pub struct Pair<'a> {
     keys: Vec<NodeKey>,
     styles: Vec<BoxStyle>,
     anonymous: BoxStyle,
     text_style: TextStyle,
-    text: String,
+    text: &'a str,
+    text_identity: TextSourceId,
     refusals: Vec<Option<LayoutRefusal>>,
     pub leaf: Option<Rc<dyn MeasureLeaf>>,
     pub reads: Rc<Cell<usize>>,
@@ -16,12 +17,12 @@ pub struct Pair {
     deps: SubtreeDeps,
     epoch: Epoch,
 }
-impl Pair {
-    pub fn new(keys: [NodeKey; 2], styles: [BoxStyle; 2], text: &str, epoch: Epoch) -> Self {
+impl<'a> Pair<'a> {
+    pub fn new(keys: [NodeKey; 2], styles: [BoxStyle; 2], text: &'a str, epoch: Epoch) -> Self {
         Self::chain(keys.into(), styles.into(), text, epoch)
     }
 
-    pub fn chain(keys: Vec<NodeKey>, styles: Vec<BoxStyle>, text: &str, epoch: Epoch) -> Self {
+    pub fn chain(keys: Vec<NodeKey>, styles: Vec<BoxStyle>, text: &'a str, epoch: Epoch) -> Self {
         assert_eq!(keys.len(), styles.len());
         let text_style = TextStyle::default();
         let mut refusals = vec![None; keys.len()];
@@ -38,7 +39,8 @@ impl Pair {
         Self {
             keys,
             styles,
-            text: text.into(),
+            text,
+            text_identity: TextSourceId::default(),
             leaf: None,
             reads: Rc::default(),
             text_style,
@@ -53,7 +55,7 @@ impl Pair {
         }
     }
 }
-impl LayoutTree for Pair {
+impl LayoutTree for Pair<'_> {
     fn retire_slot(&mut self) -> bool {
         self.styles.pop().is_some()
     }
@@ -112,10 +114,13 @@ impl LayoutTree for Pair {
     }
     fn text(&self, n: NodeKey) -> &str {
         if self.keys.last() == Some(&n.owner()) {
-            &self.text
+            self.text
         } else {
             ""
         }
+    }
+    fn text_source(&self, n: NodeKey) -> (&str, Option<TextVersion>, &TextSourceId) {
+        (self.text(n), None, &self.text_identity)
     }
     fn paragraph_limit(&self, _: NodeKey) -> Option<std::num::NonZeroU32> {
         None

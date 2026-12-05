@@ -92,14 +92,22 @@ impl Column {
     }
     /// The first text of each `nth` rows replaced, of a column of `rows`.
     fn held(rows: usize, nth: usize, registry: SolverRegistry) -> Column {
-        let world = built("sibling-overlays", rows);
-        let root = world.roots[0];
-        let rows = world.tree.children(root).to_vec();
-        let mut column = Column {
-            rows,
-            job: LayoutReleases::default().into_job(1, 1, world.tree, registry),
-            roots: vec![(root, space(390), world.solver)],
-        };
+        Column::warm(built("sibling-overlays", rows), nth, registry)
+    }
+    fn from_tree(
+        tree: SimpleTree,
+        root: NodeKey,
+        solver: Solver,
+        registry: SolverRegistry,
+    ) -> Self {
+        Self {
+            rows: tree.children(root).to_vec(),
+            job: LayoutReleases::default().into_job(1, 1, tree, registry),
+            roots: vec![(root, space(390), solver)],
+        }
+    }
+    fn warm(world: worlds::World, nth: usize, registry: SolverRegistry) -> Column {
+        let mut column = Self::from_tree(world.tree, world.roots[0], world.solver, registry);
         column.job.begin_txn();
         assert!(column.flush(usize::MAX));
         committed(&mut column.job, 1);
@@ -262,6 +270,86 @@ fn a_column_waits_a_poll_for_each_part_of_the_rows_that_held() {
 fn a_column_waits_for_the_53rd_row_that_held_in_a_chunk_of_its_own() {
     let sparse = |rows: usize| waits(rows * CHUNK_SIZE, CHUNK_SIZE);
     assert_eq!([1, 51, 52, 53, 104, 105].map(sparse), [0, 0, 0, 1, 1, 2]);
+}
+
+#[test]
+fn a_kept_column_charges_each_whitespace_scan_part_when_it_resumes() {
+    let shifted_style = |tree: &SimpleTree, root| {
+        let row = tree.children(root)[0];
+        let mut style = tree.style(row).clone();
+        style.size[1] = LengthValue::Px(33.);
+        (row, style)
+    };
+    let cold = |bytes| {
+        let mut world = built("sibling-overlays", 2);
+        let root = world.roots[0];
+        world.tree.set_text(root, " ".repeat(bytes));
+        for node in world.prelude {
+            let epoch = world.tree.epoch(node);
+            world
+                .tree
+                .set_measured_leaf(node, epoch, Some(leaf(12)))
+                .unwrap();
+        }
+        let (row, style) = shifted_style(&world.tree, root);
+        world.tree.set_style(row, style);
+
+        let (registry, offers) = offering();
+        let mut column = Column::from_tree(world.tree, root, world.solver, registry);
+        assert!(column.job.accepted_fragment(root).is_none());
+        column.job.begin_txn();
+        assert!(column.flush(1000), "the cold column finishes");
+        committed(&mut column.job, 1);
+        let answer = column.tree();
+        assert!(offers.0.borrow().is_empty());
+        freed(column.job);
+        answer
+    };
+    let solve = |bytes| {
+        let (registry, offers) = offering();
+        let mut world = built("sibling-overlays", 2);
+        let root = world.roots[0];
+        world.tree.set_text(root, " ".repeat(bytes));
+        let mut column = Column::warm(world, 1, registry);
+        offers.0.borrow_mut().clear();
+        column.edit(Shifted);
+        let pending = {
+            let slices = LayoutCheckpoints::default();
+            let mut work = column.job.txn_revalidate_roots(&column.roots, &slices);
+            (0..1000)
+                .find(|_| match slices.poll(work.as_mut(), &mut Budget::new(1)) {
+                    std::task::Poll::Ready(result) => {
+                        result.unwrap();
+                        true
+                    }
+                    std::task::Poll::Pending => false,
+                })
+                .expect("the column finishes")
+        };
+        assert_eq!(&*offers.0.borrow(), &[true]);
+        committed(&mut column.job, 1);
+        (column.tree(), pending)
+    };
+    let without_epochs = |mut tree: CanonicalTree| {
+        // The fresh job has its own turn history.
+        for fragment in &mut tree.fragments {
+            fragment.key.1 = Epoch(0);
+        }
+        tree
+    };
+    let (empty, baseline) = solve(0);
+    for bytes in [131_072, 1_048_576] {
+        let start = std::time::Instant::now();
+        let (resumed, pending) = solve(bytes);
+        assert_eq!(resumed, empty);
+        assert_eq!(without_epochs(resumed), without_epochs(cold(bytes)));
+        assert_eq!(pending - baseline, bytes / 16_384);
+        println!(
+            "{bytes} bytes, {} extra resume polls, {:?}",
+            pending - baseline,
+            start.elapsed()
+        );
+    }
 }
 
 /// Each turn ends the same however it is polled, and as a fresh job lays its tree out.

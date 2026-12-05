@@ -730,9 +730,40 @@ fn state_drop(map: &Map) -> u64 {
         .sum()
 }
 
+fn holds_whole_line_hash(map: &Map) -> bool {
+    map.sections.iter().any(|section| {
+        section.of(&["exact_layout", "lines"])
+            && section.names_item("LinesHash")
+            && section.names_item("of")
+    })
+}
+
+fn text_scan_bytes(map: &Map) -> u64 {
+    map.sections
+        .iter()
+        .filter(|section| {
+            section.of(&["exact_layout", "style"])
+                && section.names_item("TextScan")
+                && section.names_item("step")
+        })
+        .map(|section| section.size)
+        .sum()
+}
+
 /// Every family a product holds that its plan does not use, and every used one it lacks.
 fn refusals(name: &str, map: &Map) -> Vec<String> {
     let mut out = Vec::new();
+    if name == "state" && holds_whole_line_hash(map) {
+        out.push("state holds exact_layout::lines::LinesHash::of".into());
+    }
+    if matches!(name, "state" | "flex" | "grid") {
+        let scan = text_scan_bytes(map);
+        if scan != 0 {
+            out.push(format!(
+                "{name} holds exact_layout::style::TextScan::step ({scan} B)"
+            ));
+        }
+    }
     if !SESSIONS.contains(&name) && state_drop(map) != 0 {
         out.push(format!(
             "{name} holds evaluator state destruction ({} B)",
@@ -852,25 +883,80 @@ fn the_conditional_product_with_kept_rows_is_refused() {
     assert!(refused.iter().any(|r| r.contains(shape)), "{refused:#?}");
 }
 
-/// The state product with one function of the solvers' interface its plan does not
-/// use, the hash of a block's lines. No family names it: the product's own bound on
-/// the interface refuses it, and nothing else does. The seed's bytes lie under the
-/// interface's shared bound, so that bound alone would pass it.
+/// Measured-leaf products link no raw scanner, and state links no whole-line hashing.
 #[test]
-#[ignore = "builds a release product; the hourly row runs it"]
+#[ignore = "builds release products; the hourly row runs it"]
 fn the_state_product_with_an_unused_layout_function_is_refused() {
-    let map = product("seed_state_lines", &plan(PRODUCTS[0].contract).encode());
-    report("seeded state", &map);
-    let refused = refusals("state", &map);
-    assert_eq!(refused.len(), 1, "{refused:#?}");
-    let bytes = map.family(&["exact_layout"]);
-    assert_eq!(
-        refused[0],
-        format!("state holds {bytes} B of exact_layout, over its bound 205351 B")
+    let state_plan = plan(PRODUCTS[0].contract).encode();
+    let ordinary = product("product_state", &state_plan);
+    assert!(
+        !holds_whole_line_hash(&ordinary),
+        "the state product retains LinesHash::of"
+    );
+    let mut ordinary_refusals = refusals("state", &ordinary);
+    let layout = ordinary.family(&["exact_layout"]);
+    let scan = text_scan_bytes(&ordinary);
+    println!("state: exact_layout {layout} B, TextScan::step {scan} B");
+    for spec in PRODUCTS
+        .iter()
+        .filter(|p| matches!(p.name, "flex" | "grid"))
+    {
+        let map = product(
+            &format!("product_{}", spec.name),
+            &plan(spec.contract).encode(),
+        );
+        let layout = map.family(&["exact_layout"]);
+        let scan = text_scan_bytes(&map);
+        println!(
+            "{}: exact_layout {layout} B, TextScan::step {scan} B",
+            spec.name
+        );
+        ordinary_refusals.extend(refusals(spec.name, &map));
+    }
+
+    let seeded = product("seed_state_lines", &state_plan);
+    report("seeded state", &seeded);
+    assert!(
+        holds_whole_line_hash(&seeded),
+        "the seed lacks LinesHash::of"
+    );
+    let refused = refusals("state", &seeded);
+    println!("seed refused: {refused:#?}");
+    assert!(
+        refused
+            .iter()
+            .any(|r| r == "state holds exact_layout::lines::LinesHash::of"),
+        "{refused:#?}"
     );
     let interface = FAMILIES.iter().find(|f| f.path == ["exact_layout"]);
     let shared = interface.and_then(|f| f.bound).unwrap();
+    let bytes = seeded.family(&["exact_layout"]);
+    assert!(
+        refused.contains(&format!(
+            "state holds {bytes} B of exact_layout, over its bound 205351 B"
+        )),
+        "{refused:#?}"
+    );
     assert!(bytes <= shared, "{bytes} B over the shared {shared} B");
+    assert!(ordinary_refusals.is_empty(), "{ordinary_refusals:#?}");
+}
+
+#[test]
+fn a_raw_text_scan_in_a_measured_product_is_refused() {
+    let map = Map {
+        total: 1,
+        sections: vec![Section {
+            path: vec!["exact_layout".into(), "style".into()],
+            object: "exact_layout".into(),
+            name: "INt8TextScanNt4step".into(),
+            size: 1,
+        }],
+    };
+    for product in ["state", "flex", "grid"] {
+        assert!(refusals(product, &map).contains(&format!(
+            "{product} holds exact_layout::style::TextScan::step (1 B)"
+        )));
+    }
 }
 
 /// The row-only product with the flex driver that lays a column out again from the layout it

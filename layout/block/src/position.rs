@@ -3,7 +3,7 @@ use super::*;
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 
-impl BlockFrame {
+impl MeasuredBlockFrame {
     pub(super) fn position_step(&mut self, ctx: &StepContext<'_>) -> FrameStep {
         if self.position.is_none() {
             let Some(e) = self.pending_oof.pop_front() else {

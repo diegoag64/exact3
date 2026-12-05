@@ -82,7 +82,7 @@ pub(crate) struct Held {
 }
 
 /// The paragraph of a run that starts at the frame's cursor.
-fn start(f: &mut BlockFrame, ctx: &StepContext<'_>, text: Option<NodeKey>) -> Paragraph {
+fn start(f: &mut MeasuredBlockFrame, ctx: &StepContext<'_>, text: Option<NodeKey>) -> Paragraph {
     let y = if f.adjoins {
         f.cursor()
     } else {
@@ -93,13 +93,17 @@ fn start(f: &mut BlockFrame, ctx: &StepContext<'_>, text: Option<NodeKey>) -> Pa
     Paragraph::new(ctx, point(f.metrics.start.x, y), text, f.intrinsic())
 }
 
-pub(crate) fn paragraph(f: &mut BlockFrame, ctx: &StepContext<'_>, text: Option<NodeKey>) {
+pub(crate) fn paragraph(f: &mut MeasuredBlockFrame, ctx: &StepContext<'_>, text: Option<NodeKey>) {
     f.paragraph = Some(Box::new(start(f, ctx, text)));
 }
 
 struct ClampedParagraph(Paragraph, core::num::NonZeroU32);
 
-pub(crate) fn clamped_paragraph(f: &mut BlockFrame, ctx: &StepContext<'_>, text: Option<NodeKey>) {
+pub(crate) fn clamped_paragraph(
+    f: &mut MeasuredBlockFrame,
+    ctx: &StepContext<'_>,
+    text: Option<NodeKey>,
+) {
     let paragraph = start(f, ctx, text);
     f.paragraph = Some(match ctx.tree.paragraph_limit(ctx.node) {
         Some(limit) => Box::new(ClampedParagraph(paragraph, limit)),
@@ -110,26 +114,28 @@ pub(crate) fn clamped_paragraph(f: &mut BlockFrame, ctx: &StepContext<'_>, text:
 impl InlinePhase for ClampedParagraph {
     fn step(
         &mut self,
-        frame: &mut BlockFrame,
+        frame: &mut MeasuredBlockFrame,
         ctx: &StepContext<'_>,
         budget: &mut Budget,
+        scan: &mut ScanText<'_>,
     ) -> InlineStep {
         let paragraph = &mut self.0;
         if paragraph.emit.is_none() && paragraph.committed == self.1.get() as usize {
             return paragraph.finish_pass(frame);
         }
-        paragraph.step(frame, ctx, budget)
+        paragraph.step(frame, ctx, budget, scan)
     }
 }
 
 impl InlinePhase for Paragraph {
     fn step(
         &mut self,
-        f: &mut BlockFrame,
+        f: &mut MeasuredBlockFrame,
         ctx: &StepContext<'_>,
         budget: &mut Budget,
+        scan: &mut ScanText<'_>,
     ) -> InlineStep {
-        Paragraph::step(self, f, ctx, budget)
+        Paragraph::step(self, f, ctx, budget, scan)
     }
 }
 impl Paragraph {
@@ -229,15 +235,16 @@ impl Paragraph {
     }
     fn next_node(
         &mut self,
-        f: &mut BlockFrame,
+        f: &mut MeasuredBlockFrame,
         ctx: &StepContext<'_>,
+        scan: &mut ScanText<'_>,
     ) -> Result<FlowChild, LayoutRefusal> {
         if let Some(top) = self.stack.last_mut() {
             let n = ctx.tree.children(top.node).get(top.next).copied();
             top.next += 1;
             return Ok(n.map_or(FlowChild::End, FlowChild::Box));
         }
-        Ok(match f.peek(ctx) {
+        Ok(match f.peek(ctx, scan) {
             FlowChild::Box(n) => {
                 // A positioned box of either level is in the run whose
                 // in-flow inline content stands before it or follows it:
@@ -275,8 +282,9 @@ impl Paragraph {
     }
     fn collect(
         &mut self,
-        f: &mut BlockFrame,
+        f: &mut MeasuredBlockFrame,
         ctx: &StepContext<'_>,
+        scan: &mut ScanText<'_>,
     ) -> Result<Option<FrameStep>, UnitDiagnostic> {
         if let Some((n, at, style)) = self.text_cursor.take() {
             let s = ctx.tree.text(n);
@@ -354,7 +362,7 @@ impl Paragraph {
             }
             self.source += 1;
         }
-        let next = match self.next_node(f, ctx) {
+        let next = match self.next_node(f, ctx, scan) {
             Ok(next) => next,
             Err(refusal) => return Ok(Some(FrameStep::Refuse(refusal))),
         };
@@ -531,9 +539,10 @@ impl Paragraph {
     }
     pub fn step(
         &mut self,
-        f: &mut BlockFrame,
+        f: &mut MeasuredBlockFrame,
         ctx: &StepContext<'_>,
         budget: &mut Budget,
+        scan: &mut ScanText<'_>,
     ) -> InlineStep {
         if let Some((mut float, restart)) = self.placing.take() {
             let step = float.step(f, ctx);
@@ -578,7 +587,7 @@ impl Paragraph {
             return InlineStep::Work(FrameStep::Continue);
         }
         if !self.initialized {
-            match self.collect(f, ctx) {
+            match self.collect(f, ctx, scan) {
                 Ok(Some(step)) => return InlineStep::Work(step),
                 Err(error) => return InlineStep::Work(error.into()),
                 Ok(None) => (),
@@ -823,7 +832,7 @@ impl Paragraph {
         }
     }
 
-    fn finish_pass(&mut self, f: &mut BlockFrame) -> InlineStep {
+    fn finish_pass(&mut self, f: &mut MeasuredBlockFrame) -> InlineStep {
         if f.intrinsic() && !self.min_pass {
             f.intrinsics.max_content = f.intrinsics.max_content.max(self.intrinsic_width);
             self.min_pass = true;

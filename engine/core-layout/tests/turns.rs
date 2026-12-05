@@ -390,6 +390,158 @@ fn a_turn_cancels_the_layout_in_flight_and_another_layout_does_not() {
 }
 
 #[test]
+fn sparse_marks_distinguish_generations_and_reuse_a_cleared_turn() {
+    for size in [8_192u32, 65_536] {
+        let mut marks = NodeMarks::default();
+        let keys = (0..size).flat_map(|i| {
+            [1, 2].map(move |generation| NodeKey {
+                index: i.reverse_bits(),
+                generation,
+            })
+        });
+        for _ in 0..2 {
+            for key in keys.clone() {
+                assert!(marks.insert(key));
+                assert!(marks.insert(key.anonymous_text()));
+                assert!(!marks.insert(key));
+            }
+            for key in keys.clone() {
+                assert!(marks.contains(&key));
+                assert!(marks.contains(&key.anonymous_text()));
+                assert!(!marks.contains(&NodeKey {
+                    generation: 0,
+                    ..key
+                }));
+            }
+            assert_eq!(marks.len(), 4 * size as usize);
+            marks.clear();
+            assert!(marks.is_empty());
+            assert!(keys.clone().all(|key| !marks.contains(&key)));
+        }
+    }
+}
+
+#[test]
+fn css_whitespace_is_classified_across_byte_blocks() {
+    for size in [131_072, 1_048_576] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, block());
+        let mut blank: String = " \t\r\x0c\n".chars().cycle().take(size).collect();
+        tree.set_text(root, blank.clone());
+        assert!(!rendered_text(&tree, root));
+        tree.set_text_style(
+            root,
+            TextStyle {
+                white_space: WhiteSpace::PreLine,
+                ..Default::default()
+            },
+        );
+        assert!(rendered_text(&tree, root));
+        blank = blank.replace('\n', " ");
+        tree.set_text(root, blank.clone());
+        assert!(!rendered_text(&tree, root));
+        for offset in [0, 63, 64, size - 1] {
+            let mut text = blank.clone();
+            text.replace_range(offset..offset + 1, "\u{a0}");
+            tree.set_text(root, text);
+            assert!(rendered_text(&tree, root));
+        }
+    }
+}
+
+#[test]
+fn a_wide_refusal_follows_source_order_and_rollback_restores_it() {
+    for size in [8_192, 65_536] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, block());
+        let children: Vec<_> = (0..size)
+            .map(|_| tree.insert(Some(root), block()))
+            .collect();
+        let (first, last) = (children[0], children[size - 1]);
+        let mut vertical = block();
+        vertical.writing.mode = WritingMode::VerticalRl;
+        let mut keyword = block();
+        keyword.size[0] = LengthValue::Keyword(SizeKeyword::MinContent);
+        tree.set_style(first, keyword);
+        tree.set_style(last, vertical);
+        let mut job = LayoutReleases::default().into_job(1, 1, tree, page::solvers());
+        let first_reason = LayoutRefusal::UnlinkedSolver(SizeKeyword::MinContent.name());
+        assert_eq!(
+            job.start(root, space(390), Solver::Block),
+            Err(first_reason)
+        );
+        job.begin_txn();
+        job.txn_reparent(last, root, 0);
+        assert_eq!(job.tree().child_index(last), Some(0));
+        assert_eq!(
+            job.tree().check_subtree(root),
+            Err(LayoutRefusal::UnsupportedWritingMode)
+        );
+        job.txn_remove_begin(last);
+        while !job.txn_remove_step() {}
+        assert_eq!(job.tree().check_subtree(root), Err(first_reason));
+        while job.rollback_txn(&mut Budget::new(1)).is_none() {}
+        assert_eq!(job.tree().children(root), children);
+        for (i, &child) in children.iter().enumerate() {
+            assert_eq!(job.tree().child_index(child), Some(i));
+        }
+        assert_eq!(
+            job.start(root, space(390), Solver::Block),
+            Err(first_reason)
+        );
+    }
+}
+
+#[test]
+fn the_driver_restores_wide_child_order() {
+    use exact_core::layout_seam::{LayoutDriver, LayoutKind};
+    use exact_core::style_ir::ComputedStyle;
+    use exact_core_layout::CoreLayoutDriver;
+
+    for size in [8_192, 65_536] {
+        let mut stage = Stage::new();
+        let parent = stage.wide;
+        stage.driver.begin();
+        while stage.kids.len() < size {
+            let child = stage.mount(
+                Some(parent),
+                LayoutKind::Container,
+                &ComputedStyle::default(),
+                "",
+            );
+            stage.kids.push(child);
+        }
+        let mut driver = stage.driver;
+        while !driver.commit_step(&mut Budget::new(1)) {}
+        let child = stage.kids[0];
+        let expected: Vec<_> = stage
+            .kids
+            .iter()
+            .map(|&slot| driver.solver_box(slot).unwrap().1)
+            .collect();
+        let assert_order = |driver: &CoreLayoutDriver, expected: &[NodeKey]| {
+            let (job, key) = driver.solver_box(parent).unwrap();
+            assert_eq!(job.tree().children(key), expected);
+        };
+        assert_order(&driver, &expected);
+
+        driver.begin();
+        while !driver.unmount(child).unwrap() {}
+        assert_order(&driver, &expected[1..]);
+        while driver.rollback_step(&mut Budget::new(1)).is_none() {}
+        assert_order(&driver, &expected);
+
+        driver.begin();
+        driver.place_before(child, parent, None).unwrap();
+        let mut moved = expected.clone();
+        moved.rotate_left(1);
+        assert_order(&driver, &moved);
+        while driver.rollback_step(&mut Budget::new(1)).is_none() {}
+        assert_order(&driver, &expected);
+    }
+}
+
+#[test]
 fn a_long_ascii_run_keeps_one_grapheme_table() {
     for scalars in [8192, 65_536] {
         let world = worlds::shifted(scalars);

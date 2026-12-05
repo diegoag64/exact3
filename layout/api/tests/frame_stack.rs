@@ -258,7 +258,8 @@ fn two_tree_stores_answer_the_same_documents_and_charge_the_same_work() {
         let root = tree.insert(None, BoxStyle::default());
         let child = tree.insert(Some(root), BoxStyle::default());
         tree.set_text(child, source.into());
-        let pair = |text: &str| Pair::new([root, child], Default::default(), text, tree.turn());
+        let changed_source = format!("{source}!");
+        let pair = |text| Pair::new([root, child], Default::default(), text, tree.turn());
         let releases = LayoutReleases::default();
         let mut immutable = releases.job(42, 0, pair(source), SolverRegistry::new(factory));
         assert_eq!(
@@ -266,7 +267,7 @@ fn two_tree_stores_answer_the_same_documents_and_charge_the_same_work() {
             WriteDisposition::ReadOnly
         );
         let good = answer(pair(source), root);
-        let wrong = answer(pair(&format!("{source}!")), root);
+        let wrong = answer(pair(&changed_source), root);
         assert_eq!(good, answer(tree, root));
         assert_ne!(
             good.0, wrong.0,

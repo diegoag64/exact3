@@ -300,6 +300,40 @@ pub fn driven(world: World, t: &mut Trace) {
     t.read(Call::OwnerDrop, || drop(owner));
 }
 
+pub fn wide_undo(world: World, t: &mut Trace) {
+    let boxes = mounts(&world).expect("the driver admits this world");
+    let mut driver = mounted(&boxes, &mut Trace::unread());
+    let (child, parent, target) = world.mover;
+    let siblings = world.tree.children(parent);
+    assert_eq!(siblings[0], child);
+    assert_eq!(target, siblings.len() - 1);
+    let expected: Vec<_> = siblings
+        .iter()
+        .map(|&node| driver.solver_box(id(node)).unwrap().1)
+        .collect();
+    let (child, parent) = (id(child), id(parent));
+    let assert_order = |driver: &Driver, expected: &[NodeKey]| {
+        let (job, key) = driver.solver_box(parent).unwrap();
+        assert_eq!(job.tree().children(key), expected);
+    };
+    assert_order(&driver, &expected);
+
+    driver.begin();
+    while !t.read(Call::CoreUnmount, || driver.unmount(child)).unwrap() {}
+    assert_order(&driver, &expected[1..]);
+    end(&mut driver, t, false, false);
+    assert_order(&driver, &expected);
+
+    driver.begin();
+    t.read(Call::CorePlace, || driver.place_before(child, parent, None))
+        .unwrap();
+    let mut moved = expected.clone();
+    moved.rotate_left(1);
+    assert_order(&driver, &moved);
+    end(&mut driver, t, false, false);
+    assert_order(&driver, &expected);
+}
+
 /// `driven`, every poll of a flush and every step that ends a turn offered a large
 /// budget, and only those read: the turn that mounts the boxes, and each edited box
 /// given a new text or style in a turn rolled back and in one committed.

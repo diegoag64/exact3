@@ -188,6 +188,18 @@ pub(super) struct PaintJob {
     lookup_every_cell: bool,
 }
 
+impl Drop for PaintJob {
+    fn drop(&mut self) {
+        // Completed painting already drains the slots in its cleanup phase.
+        // An abandoned line's glyph buffers and each piece's buffers are owned
+        // by the release queue as soon as the frame lets them go.
+        if let Some(arena) = &self.releases {
+            arena.retire_list(core::mem::take(&mut self.slots));
+            self.pieces.retire(arena);
+        }
+    }
+}
+
 impl Prepared {
     pub(crate) fn paint(
         &self,
@@ -204,14 +216,6 @@ impl Prepared {
             if let Poll::Ready(line) = job.poll(self, shaper, &mut Budget::new(u32::MAX)) {
                 return line;
             }
-        }
-    }
-}
-
-impl Drop for PaintJob {
-    fn drop(&mut self) {
-        if let Some(arena) = &self.releases {
-            arena.retire_list(core::mem::take(&mut self.slots));
         }
     }
 }

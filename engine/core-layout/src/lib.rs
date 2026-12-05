@@ -57,7 +57,7 @@ type ButtonMap = Rc<RefCell<HashMap<NodeKey, (bool, Solver)>>>;
 /// Block-only driver without inline text shaping (links `exact-layout` + `exact-layout-block`
 /// block flow only; zero `exact-text`, zero `flex`, zero `grid`, zero `ButtonFrame`).
 pub fn driver_block_without_inline() -> Box<dyn LayoutDriver> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory_without_inline);
+    let mut reg = SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
     reg.register_measured_leaves();
     Box::new(CoreLayoutDriver::new(reg, None))
 }
@@ -72,8 +72,8 @@ pub fn driver_block_with_inline() -> Box<dyn LayoutDriver> {
 
 /// Block + flex driver without inline text shaping and without `ButtonFrame`.
 pub fn driver_flex_without_inline() -> Box<dyn LayoutDriver> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory_without_inline);
-    exact_layout_flex::register_flex(&mut reg);
+    let mut reg = SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
+    reg.flex = exact_layout_flex::measured_flex_factory;
     reg.register_measured_leaves();
     Box::new(CoreLayoutDriver::new(reg, None))
 }
@@ -82,7 +82,7 @@ pub fn driver_flex_without_inline() -> Box<dyn LayoutDriver> {
 pub fn driver_block_buttons_without_inline() -> Box<dyn LayoutDriver> {
     let buttons: ButtonMap = Rc::new(RefCell::new(HashMap::new()));
     let reg = with_buttons(
-        exact_layout_block::block_factory_without_inline,
+        exact_layout_block::block_factory_with_measured_leaves,
         None,
         false,
         buttons.clone(),
@@ -94,8 +94,8 @@ pub fn driver_block_buttons_without_inline() -> Box<dyn LayoutDriver> {
 pub fn driver_flex_buttons_without_inline() -> Box<dyn LayoutDriver> {
     let buttons: ButtonMap = Rc::new(RefCell::new(HashMap::new()));
     let reg = with_buttons(
-        exact_layout_block::block_factory_without_inline,
-        Some(exact_layout_flex::flex_factory),
+        exact_layout_block::block_factory_with_measured_leaves,
+        Some(exact_layout_flex::measured_flex_factory),
         false,
         buttons.clone(),
     );
@@ -104,17 +104,17 @@ pub fn driver_flex_buttons_without_inline() -> Box<dyn LayoutDriver> {
 
 /// Block + grid driver without inline text shaping, flex or `ButtonFrame`.
 pub fn driver_grid_without_inline() -> Box<dyn LayoutDriver> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory_without_inline);
-    exact_layout_grid::register_grid(&mut reg);
+    let mut reg = SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
+    exact_layout_grid::register_measured_grid(&mut reg);
     reg.register_measured_leaves();
     Box::new(CoreLayoutDriver::new(reg, None))
 }
 
 /// Block + grid + flex driver without inline text shaping or `ButtonFrame`.
 pub fn driver_grid_flex_without_inline() -> Box<dyn LayoutDriver> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory_without_inline);
-    exact_layout_flex::register_flex(&mut reg);
-    exact_layout_grid::register_grid(&mut reg);
+    let mut reg = SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
+    reg.flex = exact_layout_flex::measured_flex_factory;
+    exact_layout_grid::register_measured_grid(&mut reg);
     reg.register_measured_leaves();
     Box::new(CoreLayoutDriver::new(reg, None))
 }
@@ -123,7 +123,7 @@ pub fn driver_grid_flex_without_inline() -> Box<dyn LayoutDriver> {
 pub fn driver_grid_buttons_without_inline() -> Box<dyn LayoutDriver> {
     let buttons: ButtonMap = Rc::new(RefCell::new(HashMap::new()));
     let reg = with_buttons(
-        exact_layout_block::block_factory_without_inline,
+        exact_layout_block::block_factory_with_measured_leaves,
         None,
         true,
         buttons.clone(),
@@ -140,8 +140,8 @@ pub fn driver_all_without_inline() -> Box<dyn LayoutDriver> {
 pub fn inspectable_driver() -> CoreLayoutDriver {
     let buttons: ButtonMap = Rc::new(RefCell::new(HashMap::new()));
     let reg = with_buttons(
-        exact_layout_block::block_factory_without_inline,
-        Some(exact_layout_flex::flex_factory),
+        exact_layout_block::block_factory_with_measured_leaves,
+        Some(exact_layout_flex::measured_flex_factory),
         true,
         buttons.clone(),
     );
@@ -159,7 +159,7 @@ fn with_buttons(
         reg.flex = flex;
     }
     if grid {
-        exact_layout_grid::register_grid(&mut reg);
+        exact_layout_grid::register_measured_grid(&mut reg);
     }
     let flex_factory = reg.flex;
     let grid_factory = reg.grid;
@@ -357,6 +357,7 @@ impl CoreLayoutDriver {
         core::mem::take(&mut self.key_to_slot).retire(arena);
         core::mem::take(&mut self.undo).retire(arena);
         arena.retire_values(core::mem::take(&mut self.abs_nodes));
+        self.meta_saved.reclaim(arena);
         if let Some(edit) = self.text_edit.take() {
             edit.retire(arena);
         }
@@ -383,7 +384,7 @@ impl CoreLayoutDriver {
         self.txn_active = false;
         self.styled_before = None;
         self.captions_before = None;
-        self.meta_saved.clear();
+        self.meta_saved.reclaim(self.job.arena());
         self.undo.settle();
         self.poll_releases();
         true
@@ -405,7 +406,7 @@ impl CoreLayoutDriver {
             }
         }
         self.txn_active = false;
-        self.meta_saved.clear();
+        self.meta_saved.reclaim(self.job.arena());
         // A leaf the turn replaced is put back: nothing is to be published again.
         self.releafed.clear();
         if let Some(styled) = self.styled_before.take() {
@@ -862,7 +863,7 @@ impl LayoutDriver for CoreLayoutDriver {
         self.txn_active = true;
         self.releafed.clear();
         debug_assert!(self.undo.is_empty());
-        self.meta_saved.clear();
+        debug_assert!(self.meta_saved.is_empty());
     }
 
     fn commit(&mut self) -> bool {
@@ -1286,14 +1287,14 @@ impl CoreLayoutDriver {
         let receipts = Receipts(core::mem::take(&mut res.receipts), self.job.arena().clone());
 
         let mut dirty_emit: Vec<SlotId> = core::mem::take(&mut self.releafed);
-        let mut dirty_seen = NodeMarks::default();
+        let mut dirty_seen = FlushMarks(NodeMarks::default(), self.job.arena().clone());
         for index in 0..dirty_emit.len() {
             // A replaced leaf was measured again: its first line is read anew.
             if index % 32 == 0 {
                 slices.charge().await;
             }
             let slot = dirty_emit[index];
-            dirty_seen.insert(slot_key(slot));
+            dirty_seen.0.insert(slot_key(slot));
             let first = self
                 .nodes
                 .get(&slot_key(slot))
@@ -1339,7 +1340,7 @@ impl CoreLayoutDriver {
                 meta.scroll = None;
             }
             self.set_abs(slot, false);
-            if dirty_seen.insert(slot_key(slot)) {
+            if dirty_seen.0.insert(slot_key(slot)) {
                 dirty_emit.push(slot);
             }
         }
@@ -1354,7 +1355,7 @@ impl CoreLayoutDriver {
                     self.apply_geometry_op(op, receipt_root, is_layout_root)
                 {
                     any_moved |= moved;
-                    if dirty_seen.insert(slot_key(slot)) {
+                    if dirty_seen.0.insert(slot_key(slot)) {
                         dirty_emit.push(slot);
                     }
                 }
@@ -1365,7 +1366,7 @@ impl CoreLayoutDriver {
                 if i % 32 == 0 {
                     slices.charge().await;
                 }
-                if dirty_seen.insert(slot_key(slot)) {
+                if dirty_seen.0.insert(slot_key(slot)) {
                     dirty_emit.push(slot);
                 }
             }
@@ -1422,6 +1423,13 @@ impl CoreLayoutDriver {
     }
 }
 
+struct FlushMarks(NodeMarks, FragmentArena);
+impl Drop for FlushMarks {
+    fn drop(&mut self) {
+        self.0.reclaim(&self.1);
+    }
+}
+
 struct Receipts(Vec<(NodeKey, bool, LayoutReceipt)>, FragmentArena);
 impl Drop for Receipts {
     fn drop(&mut self) {
@@ -1438,8 +1446,8 @@ impl Drop for CoreLayoutDriver {
 /// `driver_flex_without_inline` for a plan no flex container of which is a column: it
 /// links nothing that lays a column out again from the layout it kept.
 pub fn driver_rows_without_inline() -> Box<dyn LayoutDriver> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory_without_inline);
-    reg.flex = exact_layout_flex::row_factory;
+    let mut reg = SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
+    reg.flex = exact_layout_flex::measured_row_factory;
     reg.register_measured_leaves();
     Box::new(CoreLayoutDriver::new(reg, None))
 }
@@ -1451,9 +1459,9 @@ pub fn driver_rows_buttons_without_inline() -> Box<dyn LayoutDriver> {
 
 /// `driver_grid_flex_without_inline` for a plan no flex container of which is a column.
 pub fn driver_grid_rows_without_inline() -> Box<dyn LayoutDriver> {
-    let mut reg = SolverRegistry::new(exact_layout_block::block_factory_without_inline);
-    reg.flex = exact_layout_flex::row_factory;
-    exact_layout_grid::register_grid(&mut reg);
+    let mut reg = SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
+    reg.flex = exact_layout_flex::measured_row_factory;
+    exact_layout_grid::register_measured_grid(&mut reg);
     reg.register_measured_leaves();
     Box::new(CoreLayoutDriver::new(reg, None))
 }
@@ -1467,8 +1475,8 @@ pub fn driver_grid_rows_buttons_without_inline() -> Box<dyn LayoutDriver> {
 fn rows_with_buttons(grid: bool) -> Box<dyn LayoutDriver> {
     let buttons: ButtonMap = Rc::new(RefCell::new(HashMap::new()));
     let reg = with_buttons(
-        exact_layout_block::block_factory_without_inline,
-        Some(exact_layout_flex::row_factory),
+        exact_layout_block::block_factory_with_measured_leaves,
+        Some(exact_layout_flex::measured_row_factory),
         grid,
         buttons.clone(),
     );

@@ -208,7 +208,7 @@ fn aligned(s: &BoxStyle, text: &TextStyle, justify: Option<(Justify, bool)>) -> 
 }
 impl Child {
     pub fn new(
-        f: &BlockFrame,
+        f: &MeasuredBlockFrame,
         ctx: &StepContext<'_>,
         node: NodeKey,
     ) -> Result<Self, UnitDiagnostic> {
@@ -266,7 +266,7 @@ impl Child {
             justify,
         })
     }
-    fn reset_band(&mut self, f: &BlockFrame) {
+    fn reset_band(&mut self, f: &MeasuredBlockFrame) {
         self.scan = 0;
         self.l = f.metrics.start.x;
         self.r = self.l + f.metrics.inner(0).unwrap_or(U::MAX);
@@ -276,7 +276,7 @@ impl Child {
     /// CSS 2 §10.3.3: auto inline margins share the space the band leaves,
     /// never below zero, and the offset runs from the container's
     /// inline-start edge, the right one when its direction is rtl.
-    fn inline_offset(&self, f: &BlockFrame, ctx: &StepContext<'_>, width: U) -> U {
+    fn inline_offset(&self, f: &MeasuredBlockFrame, ctx: &StepContext<'_>, width: U) -> U {
         let s = ctx.tree.style(self.node);
         let rtl = ctx.tree.style(ctx.node).writing.direction == Direction::Rtl
             && f.applies(BlockRule::RightToLeftPlacement);
@@ -314,7 +314,7 @@ impl Child {
             self.l + start
         }
     }
-    fn answer(&mut self, f: &mut BlockFrame, ctx: &StepContext<'_>) -> FrameStep {
+    fn answer(&mut self, f: &mut MeasuredBlockFrame, ctx: &StepContext<'_>) -> FrameStep {
         let FrameAnswer::Layout(id) = ctx.child.unwrap().expect("completed block child answer")
         else {
             unreachable!()
@@ -488,7 +488,7 @@ impl Child {
         f.phase = Phase::Children;
         FrameStep::Continue
     }
-    pub fn step(&mut self, f: &mut BlockFrame, ctx: &StepContext<'_>) -> FrameStep {
+    pub fn step(&mut self, f: &mut MeasuredBlockFrame, ctx: &StepContext<'_>) -> FrameStep {
         let s = ctx.tree.style(self.node);
         let origin = f.origin();
         match self.stage {
@@ -659,16 +659,17 @@ mod work_seed {
 
     impl SolverFrame for Rescan {
         fn step(&mut self, ctx: &mut StepContext<'_>, budget: &mut Budget) -> FrameStep {
-            let probing = matches!(self.frame.phase, Phase::Flow)
+            let probing = matches!(self.frame.flow.phase, Phase::Flow)
                 && self
                     .frame
+                    .flow
                     .child
                     .as_ref()
                     .is_some_and(|c| c.bfc && matches!(c.stage, Stage::Band));
             if self.seeded && probing {
-                for e in &self.frame.rects {
+                for e in &self.frame.flow.rects {
                     core::hint::black_box(e.rect);
-                    self.frame.exclusion_visits += 1;
+                    self.frame.flow.exclusion_visits += 1;
                 }
             }
             self.frame.step(ctx, budget)

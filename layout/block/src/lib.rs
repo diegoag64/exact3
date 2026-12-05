@@ -167,25 +167,35 @@ pub fn block_factory_without_inline(
     Ok(Box::new(BlockFrame::without_inline(kind)))
 }
 
+/// Block flow for a tree that supplies all its text through measured leaves.
+pub fn block_factory_with_measured_leaves(
+    _: NodeKey,
+    kind: &QuestionKind,
+) -> Result<Box<dyn SolverFrame>, LayoutRefusal> {
+    Ok(Box::new(MeasuredBlockFrame::new(kind)))
+}
+
 /// The inline formatting phase of one run of inline content, linked only by
 /// a frame built with it.
 pub(crate) trait InlinePhase {
     fn step(
         &mut self,
-        f: &mut BlockFrame,
+        f: &mut MeasuredBlockFrame,
         ctx: &StepContext<'_>,
         budget: &mut Budget,
+        scan: &mut ScanText<'_>,
     ) -> InlineStep;
 }
 
 /// Starts the inline phase of a run at the frame's cursor and leaves the
 /// frame in it: the box whose own text the run is, if any.
-type InlineEntry = fn(&mut BlockFrame, &StepContext<'_>, Option<NodeKey>);
+type InlineEntry = fn(&mut MeasuredBlockFrame, &StepContext<'_>, Option<NodeKey>);
 
 /// Whether inline content follows the positioned child at the walk's
-/// position, once its scan has ended (`BlockFrame::inline_follows`): the
+/// position, once its scan has ended (`MeasuredBlockFrame::inline_follows`): the
 /// look-ahead, linked only by a frame registered with it.
-type Follows = fn(&mut BlockFrame, &StepContext<'_>) -> Option<bool>;
+type Follows = fn(&mut MeasuredBlockFrame, &StepContext<'_>) -> Option<bool>;
+type ScanText<'a> = dyn FnMut(&dyn LayoutTree, NodeKey) -> Option<bool> + 'a;
 
 enum Phase {
     Init,
@@ -220,6 +230,11 @@ pub type BandResolver = fn(
     LayoutUnit,
 ) -> Vec<(LayoutUnit, LayoutUnit)>;
 pub struct BlockFrame {
+    flow: MeasuredBlockFrame,
+    text_checkpoint: Option<Box<TextScan>>,
+}
+
+pub(crate) struct MeasuredBlockFrame {
     shape_bands: Option<BandResolver>,
     /// What the inline phase keeps for the frame between its runs, held
     /// opaquely: the frame's type names nothing of the text crates.
@@ -302,24 +317,83 @@ pub struct BlockFrame {
 impl BlockFrame {
     pub fn new(kind: &QuestionKind) -> Self {
         let mut frame = Self::without_places(kind);
-        frame.follows = Some(Self::inline_follows);
+        frame.flow.follows = Some(MeasuredBlockFrame::inline_follows);
         frame
     }
     /// A frame with inline formatting whose plan positions no box: it links
     /// none of the look-ahead that places one beside inline content.
     pub fn without_places(kind: &QuestionKind) -> Self {
         let mut frame = Self::without_inline(kind);
-        frame.inline = Some(inline::paragraph);
+        frame.flow.inline = Some(inline::paragraph);
         frame
     }
     /// The recording's integer line limit for a block containing only its own paragraph.
     pub fn with_paragraph_clamping(mut self) -> Self {
-        self.inline = Some(inline::clamped_paragraph);
+        self.flow.inline = Some(inline::clamped_paragraph);
         self
     }
 
     /// A frame that refuses inline content: it links no text crate.
     pub fn without_inline(kind: &QuestionKind) -> Self {
+        Self {
+            flow: MeasuredBlockFrame::new(kind),
+            text_checkpoint: None,
+        }
+    }
+
+    fn scan_raw_text(
+        checkpoint: &mut Option<Box<TextScan>>,
+        tree: &dyn LayoutTree,
+        node: NodeKey,
+    ) -> Option<bool> {
+        if let Some(scan) = checkpoint {
+            return scan.step(tree, node);
+        }
+        let mut scan = TextScan::default();
+        let result = scan.step(tree, node);
+        if result.is_none() {
+            *checkpoint = Some(Box::new(scan));
+        }
+        result
+    }
+
+    /// Metrics, fallback, segmentation and capabilities for this frame's host.
+    /// Glyph requests still cross the job's ticketed batch boundary.
+    pub fn with_font_services(mut self, host: Box<dyn Shaper>) -> Self {
+        self.flow.font_services = Some(host);
+        self
+    }
+    /// Leaves one rule out of this development frame (a seed).
+    #[cfg(debug_assertions)]
+    pub fn omitting(mut self, rule: BlockRule) -> Self {
+        self.flow.omitted = Some(rule);
+        self
+    }
+    /// Aligns block-level and absolutely positioned children inline from
+    /// `justify-self` and `justify-items` (CSS Box Alignment 3 §6.1). A frame
+    /// built without it refuses such a child as `UnlinkedSolver("block alignment")`.
+    pub fn with_block_alignment(mut self) -> Self {
+        self.flow.justify = Some(&flow::ALIGNMENT);
+        self
+    }
+    pub fn with_inline_policies(
+        mut self,
+        bands: Option<BandResolver>,
+        balance: Option<exact_text::lines::BalancePolicy>,
+    ) -> Self {
+        self.flow.shape_bands = bands;
+        self.flow.held = balance.map(|policy| {
+            Box::new(inline::Held {
+                balance: Some(policy),
+                lookahead: None,
+            }) as Box<dyn core::any::Any>
+        });
+        self
+    }
+}
+
+impl MeasuredBlockFrame {
+    fn new(kind: &QuestionKind) -> Self {
         let space = match kind {
             QuestionKind::Intrinsic(i) => ConstraintSpace {
                 writing: i.writing,
@@ -398,18 +472,6 @@ impl BlockFrame {
             #[cfg(all(test, debug_assertions))]
             place_excess: None,
         }
-    }
-    /// Metrics, fallback, segmentation and capabilities for this frame's host.
-    /// Glyph requests still cross the job's ticketed batch boundary.
-    pub fn with_font_services(mut self, host: Box<dyn Shaper>) -> Self {
-        self.font_services = Some(host);
-        self
-    }
-    /// Leaves one rule out of this development frame (a seed).
-    #[cfg(debug_assertions)]
-    pub fn omitting(mut self, rule: BlockRule) -> Self {
-        self.omitted = Some(rule);
-        self
     }
     /// The part of the place rule this development frame's paragraphs leave
     /// out.
@@ -490,27 +552,6 @@ impl BlockFrame {
             let _ = rule;
             true
         }
-    }
-    /// Aligns block-level and absolutely positioned children inline from
-    /// `justify-self` and `justify-items` (CSS Box Alignment 3 §6.1). A frame
-    /// built without it refuses such a child as `UnlinkedSolver("block alignment")`.
-    pub fn with_block_alignment(mut self) -> Self {
-        self.justify = Some(&flow::ALIGNMENT);
-        self
-    }
-    pub fn with_inline_policies(
-        mut self,
-        bands: Option<BandResolver>,
-        balance: Option<exact_text::lines::BalancePolicy>,
-    ) -> Self {
-        self.shape_bands = bands;
-        self.held = balance.map(|policy| {
-            Box::new(inline::Held {
-                balance: Some(policy),
-                lookahead: None,
-            }) as Box<dyn core::any::Any>
-        });
-        self
     }
     fn intrinsic(&self) -> bool {
         matches!(self.kind, QuestionKind::Intrinsic(_))
@@ -661,8 +702,7 @@ impl BlockFrame {
             self.baselines.last = Some(y + n);
         }
     }
-    fn init(&mut self, ctx: &StepContext<'_>) -> FrameStep {
-        self.arena = Some(ctx.arena.clone());
+    fn init(&mut self, ctx: &StepContext<'_>, scan: &mut ScanText<'_>) -> FrameStep {
         // Block flow lays out anonymous column contents unbroken, at the
         // column width; the columns crate cuts the columns from it.
         if let Some(offer) = self.space.fragmentainer {
@@ -678,9 +718,16 @@ impl BlockFrame {
         let s = ctx.tree.style(ctx.node);
         if s.display == Display::None {
             // CSS Display 3 §2.6: no box; reached only as a job's root.
+            self.arena = Some(ctx.arena.clone());
             self.phase = Phase::Publish;
             return FrameStep::Continue;
         }
+        // Collapsible white space alone starts no anonymous block (CSS Text 3 §4.1.1).
+        let Some(own_text) = scan(ctx.tree, ctx.node) else {
+            return FrameStep::Continue;
+        };
+        self.own_text = own_text;
+        self.arena = Some(ctx.arena.clone());
         let column_content = self.column_content();
         let metrics = if column_content {
             let Available::Definite(width) = self.space.available[0] else {
@@ -710,9 +757,6 @@ impl BlockFrame {
         if self.adjoins {
             self.pending = self.leading;
         }
-        // White space alone that collapses starts no anonymous block: at a
-        // paragraph's start it is removed (CSS Text 3 §4.1.1).
-        self.own_text = rendered_text(ctx.tree, ctx.node);
         if !column_content {
             self.scroll_content = s.is_scroll_container().then(ScrollContent::default);
             self.alignment = content_alignment::Alignment::new(s);
@@ -792,13 +836,16 @@ impl BlockFrame {
     }
     /// Visit at most one contents edge per frame step. Its anonymous text
     /// precedes its element children in the parent's flow (CSS Display 3 §2.5).
-    fn peek(&mut self, ctx: &StepContext<'_>) -> FlowChild {
+    fn peek(&mut self, ctx: &StepContext<'_>, scan: &mut ScanText<'_>) -> FlowChild {
         let (parent, i) = *self.walk.last().unwrap_or(&(ctx.node, self.index));
         match ctx.tree.children(parent).get(i).copied() {
             Some(n) if ctx.tree.style(n).display == Display::Contents => {
+                let Some(renders) = scan(ctx.tree, n) else {
+                    return FlowChild::Advanced;
+                };
                 self.bump();
                 self.walk.push((n, 0));
-                if !rendered_text(ctx.tree, n) {
+                if !renders {
                     FlowChild::Advanced
                 } else {
                     FlowChild::Text(n)
@@ -868,11 +915,11 @@ impl BlockFrame {
             None => self.index += 1,
         }
     }
-    fn next(&mut self, ctx: &StepContext<'_>) -> FrameStep {
+    fn next(&mut self, ctx: &StepContext<'_>, scan: &mut ScanText<'_>) -> FrameStep {
         let child = if self.own_text {
             FlowChild::Text(ctx.node)
         } else {
-            self.peek(ctx)
+            self.peek(ctx, scan)
         };
         let text = match child {
             FlowChild::Text(n) => Some(n),
@@ -1054,8 +1101,13 @@ impl BlockFrame {
         FrameStep::Continue
     }
 }
-impl BlockFrame {
-    fn advance(&mut self, ctx: &mut StepContext<'_>, budget: &mut Budget) -> FrameStep {
+impl MeasuredBlockFrame {
+    fn advance(
+        &mut self,
+        ctx: &mut StepContext<'_>,
+        budget: &mut Budget,
+        scan: &mut ScanText<'_>,
+    ) -> FrameStep {
         if let Some(rect) = self.rects.get(self.indexed_edges) {
             let r = rect.rect;
             if r.height > Z {
@@ -1080,7 +1132,7 @@ impl BlockFrame {
             return FrameStep::Continue;
         }
         match self.phase {
-            Phase::Init => return self.init(ctx),
+            Phase::Init => return self.init(ctx, scan),
             Phase::NaturalWidth => {
                 let FrameAnswer::Intrinsic(s) = ctx.child.unwrap().unwrap() else {
                     unreachable!()
@@ -1111,7 +1163,7 @@ impl BlockFrame {
                 }
                 self.phase = Phase::Children;
             }
-            Phase::Children => return self.next(ctx),
+            Phase::Children => return self.next(ctx, scan),
             Phase::Flow => {
                 let mut child = self.child.take().unwrap();
                 let step = child.step(self, ctx);
@@ -1122,7 +1174,7 @@ impl BlockFrame {
             }
             Phase::Inline => {
                 let mut p = self.paragraph.take().unwrap();
-                match p.step(self, ctx, budget) {
+                match p.step(self, ctx, budget, scan) {
                     InlineStep::Done => self.phase = Phase::Children,
                     InlineStep::Work(step) => {
                         self.paragraph = Some(p);
@@ -1190,6 +1242,26 @@ impl BlockFrame {
 }
 impl SolverFrame for BlockFrame {
     fn step(&mut self, ctx: &mut StepContext<'_>, budget: &mut Budget) -> FrameStep {
+        let checkpoint = &mut self.text_checkpoint;
+        self.flow.step_with_text(ctx, budget, &mut |tree, node| {
+            Self::scan_raw_text(checkpoint, tree, node)
+        })
+    }
+}
+
+impl SolverFrame for MeasuredBlockFrame {
+    fn step(&mut self, ctx: &mut StepContext<'_>, budget: &mut Budget) -> FrameStep {
+        self.step_with_text(ctx, budget, &mut |_, _| Some(false))
+    }
+}
+
+impl MeasuredBlockFrame {
+    fn step_with_text(
+        &mut self,
+        ctx: &mut StepContext<'_>,
+        budget: &mut Budget,
+        scan: &mut ScanText<'_>,
+    ) -> FrameStep {
         if budget.remaining == 0 {
             return FrameStep::Continue;
         }
@@ -1198,7 +1270,7 @@ impl SolverFrame for BlockFrame {
         let scroll_before = self.scroll_content.map_or(0, ScrollContent::visits);
         #[cfg(debug_assertions)]
         let aligned_before = self.aligned_records;
-        let result = self.advance(ctx, budget);
+        let result = self.advance(ctx, budget, scan);
         #[cfg(debug_assertions)]
         {
             budget.layout_work.scroll_rectangles +=
@@ -1216,7 +1288,7 @@ impl SolverFrame for BlockFrame {
         result
     }
 }
-impl Drop for BlockFrame {
+impl Drop for MeasuredBlockFrame {
     fn drop(&mut self) {
         if let Some(arena) = &self.arena {
             // A frame that ends before its release phase holds a reference for each
@@ -1235,4 +1307,16 @@ impl Drop for BlockFrame {
             }
         }
     }
+}
+
+#[test]
+fn a_measured_block_frame_has_no_raw_text_cursor() {
+    let node = NodeKey::default();
+    let kind = QuestionKind::Layout(ConstraintSpace::default());
+    let measured = block_factory_with_measured_leaves(node, &kind).unwrap();
+    let raw = block_factory_without_inline(node, &kind).unwrap();
+    let measured_bytes = std::mem::size_of_val(&*measured);
+    let raw_bytes = std::mem::size_of_val(&*raw);
+    println!("block frame: measured {measured_bytes} B, raw {raw_bytes} B");
+    assert!(measured_bytes < raw_bytes);
 }

@@ -3,6 +3,63 @@ use super::*;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
+use admission::BitmapEdit;
+
+#[derive(Default)]
+pub(crate) struct AncestorUndo {
+    pub(super) bitmap: Option<(NodeKey, BitmapEdit)>,
+    refusal: RefusalWalk,
+    deps: DependencyWalk,
+    keywords: KeywordWalk,
+}
+
+impl AncestorUndo {
+    #[inline(never)]
+    pub(crate) fn advance(&mut self, tree: &mut SimpleTree, left: &mut usize) -> bool {
+        if let Some((parent, edit)) = &mut self.bitmap {
+            if !tree.advance_bitmap(*parent, edit, left) {
+                return false;
+            }
+            self.bitmap = None;
+        }
+        tree.advance_refusal(&mut self.refusal, left)
+            && tree.advance_deps(&mut self.deps, left)
+            && tree.advance_keywords(&mut self.keywords, left)
+    }
+
+    pub(crate) fn pending(&self) -> bool {
+        self.bitmap.is_some()
+            || self.refusal.next.is_some()
+            || self.deps.next.is_some()
+            || self.keywords.next.is_some()
+    }
+
+    #[inline(never)]
+    fn record_child(&mut self, node: &TreeNode, parent: NodeKey, attaching: bool) {
+        let refusal = if node.style.display == Display::None {
+            0
+        } else {
+            node.unsupported_boxes
+        };
+        let keywords = node.keyword_uses();
+        let next = Some(parent);
+        self.deps.next = next.filter(|_| node.deps != SubtreeDeps::default());
+        let (empty, counted) = if attaching {
+            (&mut self.deps.old, &mut self.deps.new)
+        } else {
+            (&mut self.deps.new, &mut self.deps.old)
+        };
+        *empty = SubtreeDeps::default();
+        *counted = node.deps;
+        if attaching {
+            self.refusal = RefusalWalk::new(next, 0, refusal);
+            self.keywords = KeywordWalk::new(next, KeywordUses::default(), keywords);
+        } else {
+            self.refusal = RefusalWalk::new(next, refusal, 0);
+            self.keywords = KeywordWalk::new(next, keywords, KeywordUses::default());
+        }
+    }
+}
 
 impl SimpleTree {
     /// O(1) snapshot of one node's own mutable fields for transactional rollback.
@@ -13,14 +70,19 @@ impl SimpleTree {
             style: n.style.clone(),
             text_style: n.text_style.clone(),
             text: n.text.clone(),
+            refusal: n.refusal.as_deref().copied(),
             paragraph_limit: n.paragraph_limit,
             epoch: n.epoch,
             has_leaf,
         }
     }
-    /// Restore a node's own fields captured by `snapshot_fields`, repairing ancestor
-    /// `SubtreeDeps` and `unsupported_boxes` in O(depth).
-    pub(crate) fn restore_fields(&mut self, k: NodeKey, snap: NodeFieldsSnapshot) {
+    /// Restore a node's fields and prepare the repair of its ancestor summaries.
+    pub(crate) fn restore_fields(
+        &mut self,
+        k: NodeKey,
+        snap: NodeFieldsSnapshot,
+        walk: &mut AncestorUndo,
+    ) {
         let old_vert = self.unsupported_boxes(k);
         let parent = self.parent(k);
         // What the node counts for now, read before its leaf is put back: a removed
@@ -31,31 +93,57 @@ impl SimpleTree {
             table.restore(k, snap.has_leaf);
         }
         let node = self.node_mut(k);
-        let child_vert =
-            node.unsupported_boxes - unsupported_box(&node.style, &node.text, &node.text_style);
+        let (before, after) = node.replace_refusal(snap.refusal);
+        node.unsupported_boxes = node.unsupported_boxes - before + after;
         node.style = snap.style;
         node.anonymous = core::cell::OnceCell::new();
         node.text_style = snap.text_style;
         node.text = snap.text;
         node.paragraph_limit = snap.paragraph_limit;
         node.epoch = snap.epoch;
-        node.unsupported_boxes =
-            child_vert + unsupported_box(&node.style, &node.text, &node.text_style);
-        self.adjust_keywords(parent, keywords, self.node(k).keyword_uses());
         let new_own_deps = self.own_deps(k);
-        self.adjust(Some(k), cur_own_deps, new_own_deps);
         let new_vert = self.unsupported_boxes(k);
-        self.adjust_unsupported(parent, old_vert, new_vert);
+        walk.refusal = RefusalWalk::new(parent, old_vert, new_vert).with_child(k);
+        walk.deps = DependencyWalk::new(Some(k), cur_own_deps, new_own_deps);
+        walk.keywords = KeywordWalk::new(parent, keywords, self.node(k).keyword_uses());
     }
-    /// Undo a reparent of a box that had no parent: take it out of the parent the
-    /// turn gave it, with what it counted there, and leave it a root again.
-    pub(crate) fn undo_adoption(&mut self, k: NodeKey) {
-        let Some(p) = self.parent(k) else { return };
-        self.detach_at(p, k);
-        self.adjust_unsupported(Some(p), self.unsupported_boxes(k), 0);
-        self.adjust_keywords(Some(p), self.node(k).keyword_uses(), KeywordUses::default());
-        self.adjust(Some(p), *self.deps(k), SubtreeDeps::default());
-        self.node_mut(k).parent = None;
+    fn undo_detach(&mut self, k: NodeKey, walk: &mut AncestorUndo) {
+        if let Some(p) = self.parent(k) {
+            self.detach_at(p, k, Some(walk));
+            self.node_mut(k).parent = None;
+            walk.record_child(self.node(k), p, false);
+        }
+    }
+
+    /// One step of putting a reparented node back; whether it is back. A node given
+    /// another parent is detached by one step and attached to its former parent by
+    /// the next: the detach's ancestor repairs read child indices in the former
+    /// parent, so its children move only once those repairs have finished.
+    pub(crate) fn undo_reparent(
+        &mut self,
+        key: NodeKey,
+        former: Option<(NodeKey, usize)>,
+        walk: &mut AncestorUndo,
+    ) -> bool {
+        let parent = self.parent(key);
+        match former {
+            Some((old, index)) if parent == Some(old) => self.move_at(old, key, index, Some(walk)),
+            Some(place) if parent.is_none() => {
+                self.node_mut(key).parent = Some(place.0);
+                self.undo_attach(key, place, walk);
+            }
+            _ => {
+                self.undo_detach(key, walk);
+                return former.is_none();
+            }
+        }
+        true
+    }
+
+    fn undo_attach(&mut self, key: NodeKey, place: (NodeKey, usize), walk: &mut AncestorUndo) {
+        let (parent, index) = place;
+        self.insert_at(parent, index, key, Some(walk));
+        walk.record_child(self.node(key), parent, true);
     }
     fn own_deps(&self, k: NodeKey) -> SubtreeDeps {
         let n = self.node(k);
@@ -71,13 +159,8 @@ impl SimpleTree {
     }
     /// Undo `insert_local` in O(depth + siblings), restoring exact slot/free-list state
     /// without advancing generation.
-    pub(crate) fn undo_insert(&mut self, k: NodeKey, grew_slots: bool) {
-        if let Some(p) = self.parent(k) {
-            self.detach_at(p, k);
-            self.adjust_unsupported(Some(p), self.unsupported_boxes(k), 0);
-            self.adjust_keywords(Some(p), self.node(k).keyword_uses(), KeywordUses::default());
-            self.adjust(Some(p), *self.deps(k), SubtreeDeps::default());
-        }
+    pub(crate) fn undo_insert(&mut self, k: NodeKey, grew_slots: bool, walk: &mut AncestorUndo) {
+        self.undo_detach(k, walk);
         if let Some(table) = &mut self.leaves {
             table.set(k, None);
         }
@@ -107,7 +190,7 @@ impl SimpleTree {
         let index = self.child_index(k);
         let parent_epoch = parent.map(|p| self.epoch(p));
         if let Some(p) = parent {
-            self.detach_at(p, k);
+            self.detach_at(p, k, None);
             self.adjust_unsupported(Some(p), self.unsupported_boxes(k), 0);
             self.adjust_keywords(Some(p), self.node(k).keyword_uses(), KeywordUses::default());
             self.adjust_crossed(Some(p), *self.deps(k), SubtreeDeps::default(), crossed);
@@ -149,7 +232,8 @@ impl SimpleTree {
         let children = &removed.node.children[from..];
         let children = &children[..children.len().min(64)];
         for &c in children {
-            removed.child_epochs.push((c, self.epoch(c)));
+            let child = self.node(c);
+            removed.child_epochs.push((c, child.epoch, child.ordinal));
             self.node_mut(c).parent = None;
             self.touch_local(c);
         }
@@ -159,11 +243,11 @@ impl SimpleTree {
     /// before the box itself is restored; whether more remain.
     pub(crate) fn restore_children(&mut self, removed: &mut RemovedNode) -> bool {
         for _ in 0..64 {
-            let Some((c, epoch)) = removed.child_epochs.pop() else {
+            let Some((c, epoch, ordinal)) = removed.child_epochs.pop() else {
                 return false;
             };
             let child = self.node_mut(c);
-            child.ordinal = removed.child_epochs.len() as u32;
+            child.ordinal = ordinal;
             child.parent = Some(removed.key);
             child.epoch = epoch;
         }
@@ -171,29 +255,19 @@ impl SimpleTree {
     }
     /// Exact inverse of `remove_one_capturing`, once `restore_children` has restored
     /// every child.
-    pub(crate) fn restore_removed(&mut self, mut removed: RemovedNode) {
-        while self.restore_children(&mut removed) {}
+    pub(crate) fn restore_removed(&mut self, removed: RemovedNode, walk: &mut AncestorUndo) {
+        debug_assert!(removed.child_epochs.is_empty());
         let popped = self.free.pop();
         debug_assert_eq!(popped, Some(removed.key.index));
         let slot = &mut self.slots[removed.key.index as usize];
         slot.0 -= 1;
         debug_assert_eq!(slot.0, removed.key.generation);
-        let deps = removed.node.deps;
-        let keywords = removed.node.keyword_uses();
-        let vert = if removed.node.style.display == Display::None {
-            0
-        } else {
-            removed.node.unsupported_boxes
-        };
         slot.1 = Some(removed.node);
         if let Some(table) = &mut self.leaves {
             table.restore(removed.key, removed.has_leaf);
         }
         if let (Some(p), Some(idx)) = (removed.parent, removed.index) {
-            self.insert_at(p, idx, removed.key);
-            self.adjust_unsupported(Some(p), 0, vert);
-            self.adjust_keywords(Some(p), KeywordUses::default(), keywords);
-            self.adjust(Some(p), SubtreeDeps::default(), deps);
+            self.undo_attach(removed.key, (p, idx), walk);
             if let Some(ep) = removed.parent_epoch {
                 self.node_mut(p).epoch = ep;
             }
@@ -204,7 +278,8 @@ impl SimpleTree {
 pub(crate) struct NodeFieldsSnapshot {
     style: alloc::rc::Rc<BoxStyle>,
     text_style: alloc::rc::Rc<TextStyle>,
-    text: String,
+    text: Option<alloc::rc::Rc<StoredText>>,
+    refusal: Option<LayoutRefusal>,
     paragraph_limit: Option<core::num::NonZeroU32>,
     epoch: Epoch,
     has_leaf: bool,
@@ -219,10 +294,10 @@ impl RemovedNode {
 
 pub(crate) struct RemovedNode {
     pub(crate) key: NodeKey,
-    parent: Option<NodeKey>,
+    pub(crate) parent: Option<NodeKey>,
     parent_epoch: Option<Epoch>,
     pub(crate) index: Option<usize>,
     node: Box<TreeNode>,
-    pub(crate) child_epochs: Vec<(NodeKey, Epoch)>,
+    child_epochs: Vec<(NodeKey, Epoch, order::Ordinal)>,
     has_leaf: bool,
 }

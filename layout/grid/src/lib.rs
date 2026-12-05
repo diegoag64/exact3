@@ -43,6 +43,15 @@ pub fn register_grid(registry: &mut SolverRegistry) {
     registry.grid = |_, kind| Ok(Box::new(GridFrame::new(kind)));
 }
 
+pub fn register_measured_grid(registry: &mut SolverRegistry) {
+    registry.grid = |_, kind| {
+        Ok(Box::new(GridFrame::with_children(
+            kind,
+            BoxChildren::measured,
+        )))
+    };
+}
+
 enum Phase {
     Initialize,
     PrepareRepeat(usize),
@@ -105,6 +114,7 @@ struct InlineContribution {
 }
 
 pub struct GridFrame {
+    children_of: fn(NodeKey) -> BoxChildren,
     kind: QuestionKind,
     phase: Phase,
     pending: Option<Pending>,
@@ -145,7 +155,12 @@ impl Drop for GridFrame {
 
 impl GridFrame {
     pub fn new(kind: &QuestionKind) -> Self {
+        Self::with_children(kind, BoxChildren::new)
+    }
+
+    fn with_children(kind: &QuestionKind, children_of: fn(NodeKey) -> BoxChildren) -> Self {
         Self {
+            children_of,
             kind: kind.clone(),
             phase: Phase::Initialize,
             pending: None,
@@ -238,7 +253,7 @@ impl GridFrame {
         let mut placement = Placement::new(
             core::array::from_fn(|axis| self.repeats[axis].count(explicit[axis])),
             style.grid_container.auto_flow,
-            ctx.node,
+            (self.children_of)(ctx.node),
             ctx.tree.children(ctx.node).len(),
         )?;
         placement.coverage = core::array::from_fn(|axis| {
