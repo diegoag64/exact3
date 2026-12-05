@@ -49,6 +49,14 @@ pub fn font_size(points: f64) -> Result<Ranged, CoreFault> {
     })
 }
 
+pub(super) fn points(units: i32, precise: u32) -> f32 {
+    if precise == 0 {
+        units as f32 / 64.
+    } else {
+        f32::from_bits(precise)
+    }
+}
+
 /// A length an `em` multiple makes of a font size, or the range's refusal where its
 /// magnitude is past the greatest coordinate or the product overflowed binary32.
 pub(super) fn em_length(size: f32, multiple: f32) -> Result<f32, CoreFault> {

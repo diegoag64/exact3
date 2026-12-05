@@ -249,3 +249,52 @@ fn every_turn_the_core_makes_of_the_driver_is_one_turn_polled_or_whole() {
     });
     println!("TURNS {shapes} of the driver, at two paces");
 }
+
+#[test]
+fn the_block_adapter_keeps_fallback_faces_across_windows() {
+    for text in ["a".repeat(10_000), "Ḋ".repeat(2000)] {
+        let start = std::time::Instant::now();
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, super::worlds::block());
+        tree.set_text(root, text.clone());
+        let registry = SolverRegistry::new(|_, kind| {
+            Ok(Box::new(
+                exact_layout_block::BlockFrame::new(kind)
+                    .with_font_services(Box::new(super::fallback::Fallback)),
+            ))
+        });
+        let owner = LayoutReleases::default();
+        let mut job = owner.job(1, 1, tree, registry);
+        job.start(root, super::page::space(390), Solver::Block)
+            .unwrap();
+        let accepted = loop {
+            match job.step(&mut Budget::new(1)) {
+                Poll::Refused(error) => panic!("unexpected refusal: {error:?}"),
+                Poll::Yielded => (),
+                Poll::Done(accepted) => break accepted,
+                Poll::NeedsShaping(batch) => {
+                    for (ticket, shape) in batch.requests {
+                        job.deliver_shaping(
+                            ticket,
+                            Ok(DeterministicShaper::default().shape(&shape.request())),
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+        };
+        let tree = canonicalize_fragment_tree(job.arena(), accepted.root);
+        let lines = tree.lines.iter().find(|lines| !lines.is_empty()).unwrap();
+        assert!(
+            super::fallback::matches_faces(lines, &text),
+            "{} bytes: fallback faces differ from whole-run fallback",
+            text.len()
+        );
+        println!(
+            "{} bytes, {} fallback glyphs, {} ns",
+            text.len(),
+            lines[0].glyphs.len(),
+            start.elapsed().as_nanos()
+        );
+    }
+}

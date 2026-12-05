@@ -14,8 +14,13 @@ pub struct Preparation<S> {
 }
 
 impl<S: Shaper + 'static> Preparation<S> {
+    /// Start collecting items for a paragraph owned by a layout job.
+    pub fn collect_items(releases: exact_layout::FragmentArena) -> Items {
+        Items::with_releases(releases)
+    }
+
     pub fn new(
-        items: Items,
+        mut items: Items,
         styles: alloc::rc::Rc<Vec<TextStyle>>,
         mut settings: Settings,
         mut shaper: S,
@@ -24,6 +29,7 @@ impl<S: Shaper + 'static> Preparation<S> {
         intrinsic: Option<Available>,
         releases: exact_layout::FragmentArena,
     ) -> Result<Self, LayoutRefusal> {
+        items.attach_releases(releases.clone());
         settings.resolve_indent(&styles, basis, Some(calc))?;
         let task = Box::pin(async move {
             let mut work = crate::work::Work::scheduled(releases);
@@ -32,7 +38,7 @@ impl<S: Shaper + 'static> Preparation<S> {
                 settings.admit_style(style, i == 0)?;
             }
             let mut prepared =
-                Prepared::prepare_steps(items, styles, settings, &mut shaper, None, work).await;
+                Prepared::prepare_steps(items, styles, settings, &mut shaper, None, work).await?;
             if let Some(offer) = intrinsic {
                 prepared.intrinsic_breaks(offer).await;
             }
@@ -110,7 +116,7 @@ impl Prepared {
         settings: Settings,
         shaper: &mut dyn Shaper,
         seed: Option<(&bidi::Checkpoint, BreakState)>,
-    ) -> Self {
+    ) -> Result<Self, LayoutRefusal> {
         crate::work::finish(Self::prepare_steps(
             items.clone(),
             alloc::rc::Rc::new(styles.to_vec()),
@@ -128,7 +134,7 @@ impl Prepared {
         shaper: &mut dyn Shaper,
         seed: Option<(&bidi::Checkpoint, BreakState)>,
         mut work: crate::work::Work,
-    ) -> Self {
+    ) -> Result<Self, LayoutRefusal> {
         let styles = &owned_styles[..];
         let work = &mut work;
         let mut flow = whitespace::collapsed(
@@ -217,8 +223,9 @@ impl Prepared {
             }
         }
         merged.base = bases.first().copied().unwrap_or(merged.base);
-        let mut itemization = itemize::itemize_steps(&flow, styles, &merged, shaper, work).await;
         let cluster_starts = crate::grapheme::boundary_steps(&flow.text, cells, work).await;
+        let mut itemization =
+            itemize::itemize_steps(&flow, styles, &merged, &cluster_starts, shaper, work).await?;
         let (breaks, word_segmentations) = for_flow(
             &flow,
             styles,
@@ -551,7 +558,7 @@ impl Prepared {
                 i
             }
         }
-        Self {
+        Ok(Self {
             cluster_starts,
             word_segmentations,
             items,
@@ -576,6 +583,6 @@ impl Prepared {
             box_fonts,
             bases,
             strut,
-        }
+        })
     }
 }

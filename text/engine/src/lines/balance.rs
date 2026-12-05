@@ -45,6 +45,7 @@ impl BalancedLines {
         policy: BalancePolicy,
         budget: &mut Budget,
     ) -> Poll<Option<Line>> {
+        let synchronous = self.greedy_job.synchronous;
         if self.forced.is_empty() {
             while self.fallback.is_none() {
                 match self.greedy_job.next(p, shaper, None, budget) {
@@ -129,7 +130,10 @@ impl BalancedLines {
                     } else {
                         p.flow.index(candidates[i - 1].byte)
                     };
-                    PaintJob::new(p, start, candidates[j - 1], LayoutUnit::ZERO, indent, 0.)
+                    let mut job =
+                        PaintJob::new(p, start, candidates[j - 1], LayoutUnit::ZERO, indent, 0.);
+                    job.synchronous = synchronous;
+                    job
                 });
                 let Poll::Ready((_, used)) = job.poll(p, shaper, budget) else {
                     return Poll::Pending;
@@ -162,14 +166,16 @@ impl BalancedLines {
             } else {
                 0.
             };
-            PaintJob::new(
+            let mut job = PaintJob::new(
                 p,
                 self.start,
                 b,
                 self.block,
                 indent,
                 p.settings.width.to_f64() - indent,
-            )
+            );
+            job.synchronous = synchronous;
+            job
         });
         let Poll::Ready((line, _)) = job.poll(p, shaper, budget) else {
             return Poll::Pending;
@@ -183,7 +189,10 @@ impl BalancedLines {
 }
 impl Prepared {
     pub fn balanced(&self, shaper: &mut dyn Shaper, policy: BalancePolicy) -> Vec<Line> {
-        let mut job = BalancedLines::default();
+        let mut job = BalancedLines {
+            greedy_job: self.synchronous_job(),
+            ..Default::default()
+        };
         let mut lines = Vec::new();
         loop {
             match job.next(self, shaper, policy, &mut Budget::new(u32::MAX)) {

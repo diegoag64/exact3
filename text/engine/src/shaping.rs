@@ -240,10 +240,19 @@ impl IsolatedShape {
         &mut self,
         shaper: &mut dyn Shaper,
         text: &ShapeParagraph,
-    ) -> Poll<Result<ShapedRun, ShapeFailure>> {
-        self.advance(text, Some(text), |request| {
-            Poll::Ready(shaper.shape(request))
-        })
+        synchronous: bool,
+    ) -> (Poll<Result<ShapedRun, ShapeFailure>>, bool) {
+        let mut waiting = false;
+        let progress = self.advance(text, Some(text), |request| {
+            let reply = if synchronous {
+                Poll::Ready(shaper.shape(request))
+            } else {
+                shaper.poll_shape(request)
+            };
+            waiting = reply.is_pending();
+            reply
+        });
+        (progress, waiting)
     }
 
     fn advance(

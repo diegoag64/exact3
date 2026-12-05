@@ -289,6 +289,7 @@ impl exact_core::layout_seam::LayoutDriver for Fixed {
     fn retire(self: Box<Self>) -> exact_core::layout_seam::LayoutRetirement {
         Box::new(|| true)
     }
+    fn set_text_source(&mut self, _: &exact_core::layout_seam::TextSource) {}
     fn begin(&mut self) {
         self.staged = self.committed;
     }
@@ -308,10 +309,10 @@ impl exact_core::layout_seam::LayoutDriver for Fixed {
         style: &exact_core::style_ir::ComputedStyle,
         _: &str,
         _: Option<exact_core::layout_seam::Constraints>,
-    ) -> Result<(), CoreFault> {
+    ) -> Result<bool, CoreFault> {
         let free = self.staged.held.iter_mut().find(|held| held.is_none());
         *free.ok_or(CoreFault::ResourceExhausted)? = Some((id, Self::height(style)));
-        Ok(())
+        Ok(true)
     }
     fn unmount(&mut self, id: SlotId) -> Result<bool, CoreFault> {
         for held in &mut self.staged.held {
@@ -336,8 +337,8 @@ impl exact_core::layout_seam::LayoutDriver for Fixed {
         }
         Ok(())
     }
-    fn set_text(&mut self, _: SlotId, _: &str) -> Result<(), CoreFault> {
-        Ok(())
+    fn set_text(&mut self, _: SlotId, _: &str) -> Result<bool, CoreFault> {
+        Ok(true)
     }
     fn set_kind(
         &mut self,
@@ -604,4 +605,21 @@ fn a_turns_releases_survive_each_allocation_refusal() {
     }
     assert!(refusals >= 2, "{refusals} allocations refused");
     println!("release: {refusals} allocations refused, each the turn's verdict");
+}
+
+#[test]
+fn an_equal_public_text_write_needs_no_allocation() {
+    let mut session = exact_core::CoreSession::new(1);
+    let id = session.turn(|turn| turn.create_text("first")).unwrap();
+    session
+        .turn(|turn| {
+            let (result, reached) = refuse(0, 0, || turn.set_text(id, "first"));
+            assert!(!reached, "writing the committed text tried to allocate");
+            result?;
+            turn.set_text(id, "second")?;
+            let (result, reached) = refuse(0, 0, || turn.set_text(id, "second"));
+            assert!(!reached, "writing the staged text tried to allocate");
+            result
+        })
+        .unwrap();
 }

@@ -61,6 +61,10 @@ impl Drop for Flush<'_> {
 }
 
 impl LayoutDriver for Observed {
+    fn set_text_source(&mut self, source: &TextSource) {
+        self.driver.set_text_source(source);
+    }
+
     fn begin(&mut self) {
         call(&self.samples, "begin", || self.driver.begin())
     }
@@ -85,7 +89,7 @@ impl LayoutDriver for Observed {
         style: &ComputedStyle,
         text: &str,
         offer: Option<Constraints>,
-    ) -> Result<(), CoreFault> {
+    ) -> Result<bool, CoreFault> {
         call(&self.samples, "mount", || {
             self.driver.mount(id, parent, kind, style, text, offer)
         })
@@ -106,7 +110,7 @@ impl LayoutDriver for Observed {
     fn set_style(&mut self, id: SlotId, style: &ComputedStyle) -> Result<(), CoreFault> {
         call(&self.samples, "style", || self.driver.set_style(id, style))
     }
-    fn set_text(&mut self, id: SlotId, text: &str) -> Result<(), CoreFault> {
+    fn set_text(&mut self, id: SlotId, text: &str) -> Result<bool, CoreFault> {
         call(&self.samples, "text", || self.driver.set_text(id, text))
     }
     fn set_kind(&mut self, id: SlotId, kind: LayoutKind) -> Result<(), CoreFault> {
@@ -440,6 +444,10 @@ struct Watched {
     drained: Rc<Cell<bool>>,
 }
 impl LayoutDriver for Watched {
+    fn set_text_source(&mut self, source: &TextSource) {
+        self.driver.set_text_source(source);
+    }
+
     fn begin(&mut self) {
         self.driver.begin()
     }
@@ -465,7 +473,7 @@ impl LayoutDriver for Watched {
         style: &ComputedStyle,
         text: &str,
         offer: Option<Constraints>,
-    ) -> Result<(), CoreFault> {
+    ) -> Result<bool, CoreFault> {
         self.driver.mount(id, parent, kind, style, text, offer)
     }
     fn unmount(&mut self, id: SlotId) -> Result<bool, CoreFault> {
@@ -482,7 +490,7 @@ impl LayoutDriver for Watched {
     fn set_style(&mut self, id: SlotId, style: &ComputedStyle) -> Result<(), CoreFault> {
         self.driver.set_style(id, style)
     }
-    fn set_text(&mut self, id: SlotId, text: &str) -> Result<(), CoreFault> {
+    fn set_text(&mut self, id: SlotId, text: &str) -> Result<bool, CoreFault> {
         self.driver.set_text(id, text)
     }
     fn set_kind(&mut self, id: SlotId, kind: LayoutKind) -> Result<(), CoreFault> {

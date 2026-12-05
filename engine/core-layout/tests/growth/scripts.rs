@@ -5,7 +5,8 @@
 //! committed. Every call is one bracket of the counter. Beside them: the same job and
 //! the same turns with every call offered a large budget, the call that ends each of
 //! them read apart, and a layout cancelled where its cancellation costs most.
-use super::worlds::{leaf, leaf_of, sized, World};
+use super::fallback::Fallback;
+use super::worlds::{leaf, leaf_of, shifted, sized, World};
 use super::{Call, Trace};
 use exact_layout::*;
 use std::cell::Cell;
@@ -68,35 +69,6 @@ fn frame_name(solver: Solver, kind: &QuestionKind) -> &'static str {
         QuestionKind::Layout(_) => names[0],
         QuestionKind::Measure(_) => names[1],
         QuestionKind::Intrinsic(_) => names[2],
-    }
-}
-
-/// A host's font services, whose fallback answers with a face for each character: a
-/// run each, alternately of two faces. A block frame calls it inside a poll.
-struct Fallback;
-impl Shaper for Fallback {
-    fn shape(&mut self, request: &ShapeRequest<'_>) -> ShapedRun {
-        DeterministicShaper::default().shape(request)
-    }
-    fn metrics(&mut self, font: FontId) -> FontMetrics {
-        DeterministicShaper::default().metrics(font)
-    }
-    fn fallback(
-        &mut self,
-        text: &str,
-        style: &FontStyle,
-        _: Lang,
-    ) -> Vec<(std::ops::Range<usize>, FontId)> {
-        let face = |at: usize| FontId(at as u32 % 2).at_size(style.size);
-        let runs = text.char_indices();
-        runs.map(|(at, ch)| (at..at + ch.len_utf8(), face(at)))
-            .collect()
-    }
-    fn word_boundaries(&mut self, _: &str, _: Lang) -> Option<Segmentation> {
-        None
-    }
-    fn capabilities(&self) -> ShaperCapabilities {
-        DeterministicShaper::default().capabilities()
     }
 }
 
@@ -175,7 +147,23 @@ fn polled(
     limit: usize,
     (step, delivery, units): (Call, Option<Call>, u32),
 ) -> Ended {
-    let fail = step == Call::StepUnshaped;
+    polled_with(job, seen, t, limit, (step, delivery, units), |input| {
+        if step == Call::StepUnshaped {
+            Err(ShapeFailure::Unavailable)
+        } else {
+            Ok(DeterministicShaper::default().shape(&input.request()))
+        }
+    })
+}
+
+fn polled_with(
+    job: &mut LayoutJob,
+    seen: &Seen,
+    t: &mut Trace,
+    limit: usize,
+    (step, delivery, units): (Call, Option<Call>, u32),
+    mut shape: impl FnMut(&ShapeInput) -> Result<ShapedRun, ShapeFailure>,
+) -> Ended {
     for taken in 1..=limit.min(POLLS) {
         let poll = t.read(step, || job.step(&mut Budget::new(units)));
         seen.name(t);
@@ -189,11 +177,7 @@ fn polled(
             Poll::NeedsShaping(batch) => {
                 let mut stale = false;
                 for (ticket, input) in batch.requests {
-                    let reply = if fail {
-                        Err(ShapeFailure::Unavailable)
-                    } else {
-                        Ok(DeterministicShaper::default().shape(&input.request()))
-                    };
+                    let reply = shape(&input);
                     let delivered = match delivery {
                         Some(call) => t.read(call, || job.deliver_shaping(ticket, reply)),
                         None => job.deliver_shaping(ticket, reply),
@@ -565,15 +549,57 @@ pub fn peaked(world: World, again: &dyn Fn() -> World, peak: &Cell<Option<usize>
 /// A job whose every shaping reply is a failure: the paragraph is laid out from runs
 /// the job makes itself.
 pub fn failed(world: World, t: &mut Trace) {
+    failed_layout(world, t);
+}
+
+pub fn failed_layout(world: World, t: &mut Trace) -> bool {
     let (registry, seen) = registry(world.fallback);
     let owner = LayoutReleases::default();
     let mut job = owner.job(1, 1, world.tree, registry);
     let (root, solver) = (world.roots[0], world.solver);
-    if t.read(Call::Start, || job.start(root, space(390), solver))
+    let accepted = t
+        .read(Call::Start, || job.start(root, space(390), solver))
         .is_ok()
-    {
-        polls(&mut job, &seen, t, usize::MAX, true);
-    }
+        && matches!(polls(&mut job, &seen, t, usize::MAX, true), Ended::Done(_));
+    t.read(Call::Drop, || drop(job));
+    while !t.read(Call::OwnerStep, || owner.step(&mut Budget::new(1))) {}
+    t.read(Call::OwnerDrop, || drop(owner));
+    accepted
+}
+
+pub const FAILED_LINE_SUFFIX: &str = " tail";
+
+pub fn failed_line(word: usize, t: &mut Trace) {
+    let mut world = shifted(1);
+    let text = format!("{}{FAILED_LINE_SUFFIX}", "a".repeat(word));
+    world.tree.set_text(world.edits[0], text);
+    let (registry, seen) = registry(false);
+    let owner = LayoutReleases::default();
+    let mut job = owner.job(1, 1, world.tree, registry);
+    t.read(Call::Start, || {
+        job.start(world.roots[0], space(390), world.solver)
+    })
+    .unwrap();
+    let mut failed = 0;
+    let ended = polled_with(
+        &mut job,
+        &seen,
+        t,
+        usize::MAX,
+        (Call::StepUnshaped, Some(Call::ReplyFailed), 1),
+        |input| {
+            if input.target == (0..word) {
+                failed += 1;
+                return Err(ShapeFailure::Unavailable);
+            }
+            let mut run = DeterministicShaper::default().shape(&input.request());
+            run.unsafe_to_break = None;
+            run.unsafe_to_concat = None;
+            Ok(run)
+        },
+    );
+    assert!(matches!(ended, Ended::Done(_)));
+    assert_eq!(failed, 1);
     t.read(Call::Drop, || drop(job));
     while !t.read(Call::OwnerStep, || owner.step(&mut Budget::new(1))) {}
     t.read(Call::OwnerDrop, || drop(owner));

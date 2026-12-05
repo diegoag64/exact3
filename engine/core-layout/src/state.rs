@@ -40,6 +40,7 @@ impl CoreLayoutDriver {
             captions,
             captions_before,
             unmounting: _, // Complete before any other call.
+            text_edit: _,
         } = self;
         let mut out = String::new();
         let slot = |bits: u128| exact_core::SlotId {

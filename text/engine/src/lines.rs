@@ -274,7 +274,7 @@ impl Prepared {
         shaper: &mut dyn Shaper,
     ) -> Result<Self, LayoutRefusal> {
         settings.admit(styles, Some(settings.width), None)?;
-        Ok(Self::prepare(items, styles, settings, shaper, None))
+        Self::prepare(items, styles, settings, shaper, None)
     }
     /// Prepare computed paragraph inputs with the owning tree's percentage basis and calculations.
     pub fn try_new(
@@ -286,7 +286,7 @@ impl Prepared {
         calc: &CalcTable,
     ) -> Result<Self, LayoutRefusal> {
         settings.admit(styles, basis, Some(calc))?;
-        Ok(Self::prepare(items, styles, settings, shaper, None))
+        Self::prepare(items, styles, settings, shaper, None)
     }
     fn spaced_hyphen(&self, start: usize, end: usize) -> Option<&SpacedHyphen> {
         let at = self.spaced_hyphens.partition_point(|h| h.end < end);
@@ -455,12 +455,18 @@ impl Prepared {
     pub fn job(&self) -> LineJob {
         LineJob::default()
     }
+    pub(crate) fn synchronous_job(&self) -> LineJob {
+        LineJob {
+            synchronous: true,
+            ..self.job()
+        }
+    }
     pub fn layout(
         &self,
         shaper: &mut dyn Shaper,
         exclusions: Option<&Exclusions<'_>>,
     ) -> Vec<Line> {
-        let mut job = self.job();
+        let mut job = self.synchronous_job();
         let mut out = vec![];
         loop {
             match job.next(self, shaper, exclusions, &mut Budget::new(u32::MAX)) {
@@ -621,6 +627,7 @@ pub struct LineJob {
     pub block: LayoutUnit,
     pub continuation: bool,
     scan: Option<Scan>,
+    synchronous: bool,
     render: Option<Render>,
     probe_height: LayoutUnit,
     #[cfg(test)]
@@ -758,6 +765,7 @@ impl LineJob {
                         }
                         let mut paint =
                             paint::PaintJob::new(p, self.start, b, self.block, origin, width);
+                        paint.synchronous = self.synchronous;
                         paint.tab_offset = tab_origin(left, right) - origin;
                         self.render = Some(Render {
                             wrap_newline: false,
@@ -891,6 +899,7 @@ impl LineJob {
                 let mut paint =
                     paint::PaintJob::new(p, self.start, b, self.block, render.origin, render.width);
                 paint.tab_offset = render.tab_offset;
+                paint.synchronous = self.synchronous;
                 paint
             });
             #[cfg(test)]
@@ -959,6 +968,9 @@ impl Render {
         }
     }
 }
+
+#[cfg(test)]
+mod scheduling_tests;
 
 #[cfg(test)]
 mod tests {

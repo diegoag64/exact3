@@ -220,6 +220,9 @@ impl CalcExpr {
         i64::from(self.length) + i64::from(basis) * i64::from(self.basis_points) / 10_000
     }
 }
+fn font_share(points: f32, basis_points: i32) -> f64 {
+    f64::from(points) * f64::from(basis_points) / 10_000.
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Display {
     Block,
@@ -574,7 +577,8 @@ impl StyleSite {
         work: &TokenWork,
     ) -> Result<ComputedStyle, CoreFault> {
         let mut style = ComputedStyle::default();
-        style.font_size = body.0;
+        style.font_size = body.0.units;
+        style.text.precise_size = body.0.precise;
         if let Some(p) = parent {
             style.text = p.text;
             style.text.presence &= !8;
@@ -608,6 +612,7 @@ impl StyleSite {
         let mut shorthand = false;
         let mut implied = 0u64;
         let mut relative = Vec::new();
+        let parent_font = parent.map_or(body.points(), |s| s.text.size(s.font_size));
         for (i, operand) in winners.into_iter().enumerate() {
             let Some(op) = operand else { continue };
             let prop = StylePropId(i as u16 + 1);
@@ -629,16 +634,15 @@ impl StyleSite {
                 match (prop, v) {
                     (StylePropId::FONT_SIZE, StyleValue::NamedFont(id)) => named = Some(id),
                     (StylePropId::FONT_SIZE, StyleValue::Factor(bits)) => {
-                        let base = parent.map_or(body.points(), |s| s.text.size(s.font_size));
-                        style.set_font_points(base * f32::from_bits(bits))?;
+                        style.set_font_points(parent_font * f32::from_bits(bits))?;
                     }
                     (StylePropId::SHORTHAND, StyleValue::Keyword(on)) => shorthand = on == 1,
                     (StylePropId::WEIGHT, StyleValue::HeadingWeight) => {
                         if column.heading() != 0 {
-                            style.apply(prop, StyleValue::Keyword(column.heading()), 0)?;
+                            style.apply(prop, StyleValue::Keyword(column.heading()), 0.)?;
                         }
                     }
-                    _ => style.apply(prop, v, parent.map_or(body.0, |p| p.font_size))?,
+                    _ => style.apply(prop, v, parent_font)?,
                 }
             }
         }
@@ -651,7 +655,7 @@ impl StyleSite {
         for (p, multiple) in relative {
             let size = style.text.size(style.font_size);
             let resolved = range::em_length(size, f32::from_bits(multiple))?;
-            style.apply(p, StyleValue::Points(resolved.to_bits()), 0)?;
+            style.apply(p, StyleValue::Points(resolved.to_bits()), 0.)?;
         }
         style
             .text
@@ -659,28 +663,30 @@ impl StyleSite {
         Ok(style)
     }
 }
-/// The session's body font in 1/64 points (LLP 1069.000 D3): a root's size, the base of its
+/// The session's body font in binary32 points (LLP 1069.000 D3): a root's size, the base of its
 /// relative sizes and lengths, and what its descendants inherit. The host reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BodyFont(i32);
+pub struct BodyFont(range::Ranged);
 impl Default for BodyFont {
     fn default() -> Self {
-        Self(16 * 64)
+        Self(range::Ranged {
+            units: 16 * 64,
+            precise: 0,
+        })
     }
 }
 impl BodyFont {
-    /// A positive size on the 1/64-point grid: `None` off the grid or at zero, and the
-    /// range's refusal outside the range of a font size.
+    /// A positive size in points: `None` at zero and the range's refusal outside it.
     pub fn at(points: f32) -> Result<Option<Self>, CoreFault> {
         let size = range::font_size(f64::from(points))?;
-        Ok((size.units > 0 && size.precise == 0).then_some(Self(size.units)))
+        Ok((points > 0.).then_some(Self(size)))
     }
-    /// A positive size on the 1/64-point grid inside the range.
+    /// A positive size inside the range.
     pub fn from_points(points: f32) -> Option<Self> {
         Self::at(points).ok().flatten()
     }
     fn points(self) -> f32 {
-        self.0 as f32 / 64.
+        range::points(self.0.units, self.0.precise)
     }
 }
 #[derive(Default)]
@@ -909,11 +915,7 @@ impl TextPresentation {
         }
     }
     pub fn size(self, fixed: i32) -> f32 {
-        if self.precise_size == 0 {
-            fixed as f32 / 64.
-        } else {
-            f32::from_bits(self.precise_size)
-        }
+        range::points(fixed, self.precise_size)
     }
     pub fn scene_weight(self, heading: bool) -> u16 {
         if heading {
@@ -1232,7 +1234,7 @@ impl ComputedStyle {
         &mut self,
         p: StylePropId,
         v: StyleValue,
-        parent_font: i32,
+        parent_font: f32,
     ) -> Result<(), CoreFault> {
         use StylePropId as P;
         if self.apply_box(p, v) {
@@ -1295,18 +1297,15 @@ impl ComputedStyle {
                 self.text.presence |= 8;
             }
             (P::APPEARANCE, StyleValue::Keyword(k)) => self.appearance = k as u8,
-            // A length, or a share of the size above, in sixty-fourths: the result is
-            // asked of the range, not its operands.
+            // Resolve the share against the parent's binary32 size before rounding
+            // the result to layout units.
             (P::FONT_SIZE, StyleValue::Length(n)) => self.set_font(f64::from(n) / 64.)?,
             (P::FONT_SIZE, StyleValue::Percent(basis_points)) => {
-                let share = CalcExpr {
-                    length: 0,
-                    basis_points,
-                };
-                self.set_font(share.wide(parent_font).max(0) as f64 / 64.)?
+                self.set_font(font_share(parent_font, basis_points).max(0.))?
             }
             (P::FONT_SIZE, StyleValue::Calc(c)) => {
-                self.set_font(c.wide(parent_font).max(0) as f64 / 64.)?
+                let points = f64::from(c.length) / 64. + font_share(parent_font, c.basis_points);
+                self.set_font(points.max(0.))?
             }
             (P::DIRECTION, StyleValue::Direction(d)) => {
                 self.text.presence |= 4;

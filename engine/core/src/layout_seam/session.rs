@@ -11,6 +11,13 @@ enum HostText {
 #[derive(Default, Clone)]
 pub struct TextSource(Option<Rc<HostText>>);
 
+impl TextSource {
+    /// The session uses the built-in hostless grid.
+    pub fn uses_default_grid(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
 impl core::ops::Deref for TextSource {
     type Target = dyn TextMeasurer;
 
@@ -109,7 +116,7 @@ impl SessionInputs {
         result.layout_links.text.0 = self
             .measure
             .map(|f| Rc::new(HostText::Platform(points::PlatformText(f))));
-        result.layout_links.driver = self.driver.map(|make| make());
+        result.set_layout_factory(self.driver);
         result
     }
 }
@@ -129,7 +136,10 @@ impl CoreSession {
     pub fn layout_driver(&self) -> Option<&dyn LayoutDriver> {
         self.layout_links.driver.as_deref()
     }
-    pub fn set_layout_driver(&mut self, driver: Option<Box<dyn LayoutDriver>>) {
+    pub fn set_layout_driver(&mut self, mut driver: Option<Box<dyn LayoutDriver>>) {
+        if let Some(driver) = &mut driver {
+            driver.set_text_source(&self.layout_links.text);
+        }
         if let Some(previous) = core::mem::replace(&mut self.layout_links.driver, driver) {
             self.layout_links
                 .retiring

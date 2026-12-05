@@ -25,6 +25,9 @@ impl Shaper for MeasuredHost {
     ) -> Vec<(std::ops::Range<usize>, FontId)> {
         DeterministicShaper { em: 1. }.fallback(s, f, l)
     }
+    fn fallback_is_edit_local(&self) -> bool {
+        true
+    }
     fn word_boundaries(&mut self, _: &str, _: Lang) -> Option<Segmentation> {
         None
     }

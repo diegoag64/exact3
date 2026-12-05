@@ -6,7 +6,8 @@ use std::collections::BTreeSet;
 pub(crate) fn authored() -> BTreeMap<u16, Vec<String>> {
     let apps = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps");
     let mut found = BTreeMap::<u16, BTreeSet<String>>::new();
-    for row in ledger::plan_census().lines() {
+    // The literal ledger is shared by all admission catalogues.
+    for row in ledger::source_plan_census().lines() {
         let fields: Vec<_> = row.split('\t').collect();
         if fields.first() != Some(&"plan") {
             continue;
@@ -374,12 +375,13 @@ pub(super) fn intrinsic(
             .unwrap_or_else(|| panic!("{INTRINSIC} {word:?}: {frames:?}"));
         pins[group] += 1;
     }
-    assert_eq!(pins, [540, 2, 13, 1, 17, 1], "{INTRINSIC}");
+    assert_eq!(pins, [543, 2, 13, 1, 17, 1], "{INTRINSIC}");
     let awaited = include_str!("../../../../core-plan/tests/awaited.tsv");
     assert!(awaited
         .lines()
         .any(|line| line.split('\t').next() == Some(INTRINSIC)));
-    println!("{INTRINSIC}: 573 text literals and one textarea; measured column heights {:.14} and {:.14} points", 189.21875f32, 189.2f32);
+    let text_literals = pins[..5].iter().sum::<usize>();
+    println!("{INTRINSIC}: {text_literals} text literals and one textarea; measured column heights {:.14} and {:.14} points", 189.21875f32, 189.2f32);
     lines
 }
 

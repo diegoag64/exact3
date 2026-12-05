@@ -20,14 +20,17 @@ fn release_sampler_storage_is_absent() {
     // the preimages of the layout rows that stood before a turn, a 24-byte list; and the
     // keyed collections keep the one style program a declared tree's rows start from, 16
     // bytes.
+    // The paged draft-text index adds 24 bytes to the session. These limits
+    // also include the test-only fields of the nested types. Without test
+    // configuration, the session is 1,424 bytes and the layout seam is 80.
     let sizes = [
         (
             "CoreSession",
             size_of::<CoreSession>() - size_of::<Seeds>(),
-            1448,
+            1488,
         ),
         ("CompletionDoor", size_of::<CompletionDoor>(), 104),
-        ("LayoutSeam", size_of::<layout_seam::LayoutSeam>(), 80),
+        ("LayoutSeam", size_of::<layout_seam::LayoutSeam>(), 88),
         ("DemandGraph", size_of::<demand::DemandGraph>(), 48),
         ("Scene", size_of::<Scene>(), 248),
         ("KeyedCollection", size_of::<keyed::KeyedCollection>(), 160),
@@ -47,5 +50,5 @@ fn release_sampler_storage_is_absent() {
     #[repr(C)]
     struct SessionWithRestoredSampler(CoreSession, CoreCounters);
     let (_, _, session_ceiling) = sizes[0];
-    assert!(size_of::<SessionWithRestoredSampler>() > session_ceiling);
+    assert!(size_of::<SessionWithRestoredSampler>() - size_of::<Seeds>() > session_ceiling);
 }

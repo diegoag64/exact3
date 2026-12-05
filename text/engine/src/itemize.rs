@@ -220,22 +220,21 @@ pub fn itemize(
     styles: &[TextStyle],
     bidi: &Paragraph,
     shaper: &mut dyn Shaper,
-) -> Itemization {
-    crate::work::finish(itemize_steps(
-        flow,
-        styles,
-        bidi,
-        shaper,
-        &mut Default::default(),
-    ))
+) -> Result<Itemization, exact_layout::LayoutRefusal> {
+    crate::work::finish(async {
+        let work = &mut Default::default();
+        let bounds = crate::grapheme::boundary_steps(&flow.text, flow.cells.len(), work).await;
+        itemize_steps(flow, styles, bidi, &bounds, shaper, work).await
+    })
 }
 pub(crate) async fn itemize_steps(
     flow: &Flow,
     styles: &[TextStyle],
     bidi: &Paragraph,
+    bounds: &[usize],
     shaper: &mut dyn Shaper,
     work: &mut crate::work::Work,
-) -> Itemization {
+) -> Result<Itemization, exact_layout::LayoutRefusal> {
     let (scripts, committed_through) = scripts(flow, work).await;
     let edges = edges(flow, work).await;
     let mut splits = Vec::with_capacity(edges.len());
@@ -342,43 +341,144 @@ pub(crate) async fn itemize_steps(
             i += 1;
         }
         let bytes = c.byte..flow.byte(i);
-        let s = &flow.text[bytes.clone()];
-        let fonts = shaper.fallback(s, &style.font, style.lang);
-        let clusters = if fonts.len() > 1 {
-            Some(crate::grapheme::boundary_steps(s, i - start, work).await)
-        } else {
-            None
-        };
-        let mut consumed = 0;
-        for (range, font) in fonts {
-            charge!(work);
-            assert!(
-                range.start == consumed && range.start < range.end && s.is_char_boundary(range.end),
-                "invalid fallback range"
-            );
-            assert!(
-                clusters
-                    .as_ref()
-                    .is_none_or(|bounds| bounds.binary_search(&range.end).is_ok()),
-                "fallback split a grapheme"
-            );
-            consumed = range.end;
-            runs.push(Run {
-                bytes: bytes.start + range.start..bytes.start + range.end,
+        fallback_runs(
+            &flow.text,
+            bounds,
+            i - start,
+            Run {
+                bytes,
                 level,
-                font,
+                font: style.font.font,
                 script: scripts[start],
                 style: c.style,
-            });
-        }
-        assert_eq!(consumed, s.len(), "font fallback left text uncovered");
+            },
+            style,
+            shaper,
+            &mut runs,
+            work,
+        )
+        .await?;
     }
-    Itemization {
+    Ok(Itemization {
         runs: runs.gather(work).await,
         committed_through,
         edges,
         boxes,
         contexts,
+    })
+}
+
+/// Own the fallback cursor in the preparation task. A reply is read before
+/// the next target is posted, so only one window's reply is retained here.
+async fn fallback_runs(
+    paragraph: &str,
+    paragraph_bounds: &[usize],
+    scalars: usize,
+    run: Run,
+    style: &TextStyle,
+    shaper: &mut dyn Shaper,
+    runs: &mut crate::work::Parts<Run>,
+    work: &mut crate::work::Work,
+) -> Result<(), exact_layout::LayoutRefusal> {
+    let text = &paragraph[run.bytes.clone()];
+    let limit = shaper
+        .fallback_window_limit()
+        .min(exact_layout::FALLBACK_BYTES_PER_POLL);
+    let mut bounds = None;
+    if text.len() > limit {
+        bounds = Some(run_boundaries(paragraph_bounds, run.bytes.start, text, scalars, work).await);
+    }
+    let mut at = 0;
+    while at < text.len() {
+        let (target_end, next) = if text.len() - at > limit {
+            let (bounds, origin) = bounds.as_ref().unwrap();
+            let after = bounds.partition_point(|&byte| byte <= origin + at + limit);
+            let end = bounds[after - 1] - origin;
+            if end == at {
+                // A grapheme can outgrow a window. Select its font using its
+                // first scalar and keep the whole grapheme in that font.
+                let scalar_end = at + text[at..].chars().next().unwrap().len_utf8();
+                if scalar_end - at > limit {
+                    return Err(exact_layout::LayoutRefusal::Leaf(
+                        exact_layout::LeafFailure::Unavailable,
+                    ));
+                }
+                (scalar_end, (bounds[after] - origin).min(text.len()))
+            } else {
+                (end, end)
+            }
+        } else {
+            (text.len(), text.len())
+        };
+        crate::work::checkpoint().await;
+        let target = run.bytes.start + at..run.bytes.start + target_end;
+        let fonts = shaper.fallback_window(paragraph, target, &style.font, style.lang);
+        if fonts.len() > 1 && bounds.is_none() {
+            bounds =
+                Some(run_boundaries(paragraph_bounds, run.bytes.start, text, scalars, work).await);
+        }
+        let mut consumed = 0;
+        for (range, font) in fonts {
+            charge!(work);
+            assert!(
+                range.start == consumed
+                    && range.start < range.end
+                    && range.end <= target_end - at
+                    && text.is_char_boundary(at + range.end),
+                "invalid fallback range"
+            );
+            let start = at + range.start;
+            let end = at + range.end;
+            assert!(
+                end == text.len()
+                    || (end == target_end && end != next)
+                    || bounds.as_ref().is_some_and(|(bounds, origin)| {
+                        bounds.binary_search(&(origin + end)).is_ok()
+                    }),
+                "fallback split a grapheme"
+            );
+            consumed = range.end;
+            let end = if end == target_end { next } else { end };
+            let end = run.bytes.start + end;
+            if at != 0 && range.start == 0 {
+                if let Some(previous) = runs.last_mut().filter(|previous| previous.font == font) {
+                    previous.bytes.end = end;
+                    continue;
+                }
+            }
+            runs.push(Run {
+                bytes: run.bytes.start + start..end,
+                font,
+                ..run
+            });
+        }
+        assert_eq!(
+            at + consumed,
+            target_end,
+            "font fallback left text uncovered"
+        );
+        at = next;
+    }
+    Ok(())
+}
+
+/// A style or bidi split inside a grapheme starts a run with its own initial
+/// segmentation state. Other runs can use the paragraph's boundary table.
+async fn run_boundaries<'a>(
+    paragraph: &'a [usize],
+    start: usize,
+    text: &str,
+    scalars: usize,
+    work: &mut crate::work::Work,
+) -> (alloc::borrow::Cow<'a, [usize]>, usize) {
+    use alloc::borrow::Cow;
+    if paragraph.binary_search(&start).is_ok() {
+        (Cow::Borrowed(paragraph), start)
+    } else {
+        (
+            Cow::Owned(crate::grapheme::boundary_steps(text, scalars, work).await),
+            0,
+        )
     }
 }
 
@@ -508,3 +608,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod fallback_tests;

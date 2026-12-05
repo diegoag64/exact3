@@ -9,7 +9,9 @@
 //! takes the checkpoints out of the code is a change to the source, kept beside this
 //! file (`seeds/`), which names the test that refuses it and what that test reads.
 use super::worlds::Axis;
-use super::{driver, envelopes, resident, scripts, thrice, worlds, Call, Judged, Trace, BOUND};
+use super::{
+    driver, envelopes, fallback, resident, scripts, thrice, worlds, Call, Judged, Trace, BOUND,
+};
 use exact_layout::{CanonicalTree, LineRecord};
 
 /// The world of a size, and the largest that size is in the property's envelope.
@@ -336,7 +338,7 @@ fn a_paragraph_cancelled_with_its_brackets_open_is_released_under_the_bound() {
     let size = envelopes::limit("chars:closing-brackets", envelopes::PRODUCT).unwrap() as usize;
     let build = || worlds::open_brackets(size);
     let freed = |polls| scripts::cancelled(build(), polls, PART, &mut Trace::unread());
-    let coarse: Vec<_> = (66_560..71_500)
+    let coarse: Vec<_> = (66_560..80_000)
         .step_by(512)
         .map(|polls| (freed(polls), polls))
         .collect();
@@ -523,5 +525,107 @@ fn a_flex_container_writes_its_children_as_it_places_them_at_65_536_children() {
             under(&format!("{kind:?}"), size, rows, &calls);
         }
         under("the driver's flushes", size, rows, &flushes(rows, size));
+    }
+}
+
+/// The product edges for the item and atomic-fragment tables, including line publication.
+#[test]
+#[ignore = "release arm64 macOS instruction readings; run alone"]
+fn inline_tables_stay_bounded_at_the_product_edge() {
+    let (axis, cap) = edge("chars:directional-marks");
+    for size in [cap / 8, cap] {
+        let expected = |lines: &[LineRecord]| lines[0].text_ranges.len() == size;
+        laid_out(
+            "directional marks",
+            size,
+            axis.unit,
+            &|| worlds::marks(size),
+            &expected,
+        );
+    }
+    let (_, cap) = edge("children:first");
+    for size in [cap / 8, cap] {
+        let expected = |lines: &[LineRecord]| lines[0].atomics.len() == size;
+        laid_out(
+            "atomic boxes",
+            size,
+            "boxes",
+            &|| worlds::atomics(size),
+            &expected,
+        );
+    }
+}
+
+/// The worst failed-reply poll, with its own local shaping rather than host work.
+#[test]
+#[ignore = "release arm64 macOS instruction readings; run alone"]
+fn failed_replies_stay_bounded_at_the_product_edge() {
+    for name in ["lines", "chars:long-word"] {
+        let (axis, cap) = edge(name);
+        for size in [cap / 8, cap] {
+            let calls = thrice(|t| assert!(scripts::failed_layout((axis.build)(size), t)));
+            let most = most_of(&calls, Call::StepUnshaped);
+            dearest(name, size, axis.unit, &calls);
+            assert!(most <= BOUND, "{name} at {size}: {most}");
+        }
+    }
+    let (_, cap) = edge("chars:long-word");
+    let word_cap = cap - scripts::FAILED_LINE_SUFFIX.len();
+    for word in [word_cap / 8, word_cap] {
+        let calls = thrice(|t| scripts::failed_line(word, t));
+        dearest("failed line reshape", word, "scalars", &calls);
+        let most = most_of(&calls, Call::StepUnshaped);
+        assert!(
+            most <= BOUND,
+            "failed line reshape at {word} scalars: {most}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "release arm64 macOS instruction readings; run alone"]
+fn fallback_runs_stay_bounded_at_the_product_edge() {
+    let (_, cap) = edge("fallback-runs");
+    for runs in [cap / 8, cap] {
+        let text = "a".repeat(runs);
+        laid_out(
+            "fallback runs",
+            runs,
+            "runs",
+            &|| worlds::fallback_runs(runs),
+            &|lines| fallback::matches_faces(lines, &text),
+        );
+    }
+}
+
+/// Direct driver calls on a paragraph and on the turn that mounts the sparse boxes.
+#[test]
+#[ignore = "release arm64 macOS instruction readings; run alone"]
+fn core_driver_text_and_mount_calls_stay_bounded_at_the_product_edge() {
+    let (axis, cap) = edge("chars:directional-marks");
+    for (name, size, world) in [
+        ("directional marks", cap / 8, axis.build),
+        ("directional marks", cap, axis.build),
+        ("distinct line lengths", 175, worlds::distinct_lines),
+        ("distinct line lengths", 1400, worlds::distinct_lines),
+    ] {
+        let calls = thrice(|t| driver::driven(world(size), t));
+        for call in [
+            Call::CoreMount,
+            Call::CoreSetText,
+            Call::CoreSetKind,
+            Call::CoreFlushPoll,
+        ] {
+            let most = most_of(&calls, call);
+            println!("SITE {} at {size} {name}: {most}", call.name());
+            assert!(most <= BOUND, "{} at {size} {name}: {most}", call.name());
+        }
+    }
+    let (axis, cap) = edge("sparse-keys");
+    for size in [cap / 8, cap] {
+        let calls = thrice(|t| driver::driven((axis.build)(size), t));
+        let most = most_of(&calls, Call::CoreMount);
+        println!("SITE sparse mounts at {size} boxes: {most}");
+        assert!(most <= BOUND, "sparse mounts at {size}: {most}");
     }
 }

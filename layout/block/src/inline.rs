@@ -3,6 +3,7 @@ use super::{geometry::*, shaper::BatchShaper, *};
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
+use alloc::collections::BTreeMap;
 use core::task::Poll as Ready;
 use exact_layout::no_std_collections::HashMap;
 use exact_text::{
@@ -24,7 +25,8 @@ pub(crate) struct Paragraph {
     shrink: Option<(NodeKey, usize)>,
     float: Option<Child>,
     text_cursor: Option<(NodeKey, usize, usize)>,
-    fragments: HashMap<NodeKey, FragmentId>,
+    fragments: BTreeMap<NodeKey, FragmentId>,
+    arena: FragmentArena,
     piece_indices: HashMap<NodeKey, u32>,
     prepared: Option<Prepared>,
     preparing: Option<(
@@ -138,15 +140,17 @@ impl Paragraph {
         intrinsic: bool,
     ) -> Self {
         let mut p = Self {
-            items: Items::default(),
-            minimum_items: intrinsic.then(Items::default),
+            items: Preparation::<BatchShaper>::collect_items(ctx.arena.clone()),
+            minimum_items: intrinsic
+                .then(|| Preparation::<BatchShaper>::collect_items(ctx.arena.clone())),
             styles: alloc::rc::Rc::new(vec![baseline(ctx.tree.text_style(ctx.node))]),
             stack: vec![],
             atomic: None,
             shrink: None,
             float: None,
             text_cursor: None,
-            fragments: HashMap::new(),
+            fragments: BTreeMap::new(),
+            arena: ctx.arena.clone(),
             piece_indices: HashMap::new(),
             prepared: None,
             preparing: None,
@@ -200,13 +204,26 @@ impl Paragraph {
             m.push_bidi_edge(mode, dir, opening, self.source, style)
         }
     }
+    fn intern_style(&mut self, style: TextStyle, reusable: bool) -> usize {
+        if reusable {
+            if self.styles.first() == Some(&style) && !self.box_edges.contains_key(&0) {
+                return 0;
+            }
+            let last = self.styles.len() - 1;
+            if last > 0 && self.styles[last] == style && !self.box_edges.contains_key(&last) {
+                return last;
+            }
+        }
+        let index = self.styles.len();
+        alloc::rc::Rc::make_mut(&mut self.styles).push(style);
+        index
+    }
+
     fn anonymous_text(&mut self, ctx: &StepContext<'_>, node: NodeKey) {
         let style = if node == ctx.node {
             0
         } else {
-            let style = self.styles.len();
-            alloc::rc::Rc::make_mut(&mut self.styles).push(baseline(ctx.tree.text_style(node)));
-            style
+            self.intern_style(baseline(ctx.tree.text_style(node)), true)
         };
         self.text_cursor = Some((node, 0, style));
     }
@@ -366,7 +383,6 @@ impl Paragraph {
                 });
                 return Ok(Some(FrameStep::Continue));
             }
-            let style = self.styles.len();
             let mut text_style = ctx.tree.text_style(n).clone();
             if let VerticalAlign::Length(LengthValue::Calc(id)) = text_style.vertical_align {
                 // The text engine resolves one linear entry against the line
@@ -380,9 +396,9 @@ impl Paragraph {
                 self.vertical_calc.push(*ctx.tree.calc_table().get(id));
                 text_style.vertical_align = VerticalAlign::Length(LengthValue::Calc(at));
             }
-            alloc::rc::Rc::make_mut(&mut self.styles).push(text_style);
             if positioned(s) {
                 if !f.intrinsic() {
+                    let style = self.intern_style(text_style, true);
                     if let Err(refusal) = f.place_alignment(ctx, n) {
                         return Ok(Some(FrameStep::Refuse(refusal)));
                     }
@@ -410,6 +426,8 @@ impl Paragraph {
                 }
                 return Ok(Some(FrameStep::Continue));
             }
+            let reusable = s.display != Display::Inline || ctx.tree.has_measured_leaf(n);
+            let style = self.intern_style(text_style, reusable);
             if s.display != Display::Inline || ctx.tree.has_measured_leaf(n) {
                 if f.intrinsic() {
                     self.atomic = Some((n, style));
@@ -717,11 +735,6 @@ impl Paragraph {
             result
         };
         if !self.shaper.pending.is_empty() {
-            // The line cursor advances on a provisional fit. Rebuild that cursor using
-            // delivered runs before publishing any geometry from the provisional line.
-            self.job = p.job();
-            self.balanced = None;
-            self.replay = self.committed;
             return self.request(ctx);
         }
         match result {
@@ -875,5 +888,22 @@ fn baseline(style: &TextStyle) -> TextStyle {
     TextStyle {
         vertical_align: VerticalAlign::Baseline,
         ..style.clone()
+    }
+}
+
+impl Drop for Paragraph {
+    fn drop(&mut self) {
+        self.preparing = None;
+        self.prepared = None;
+        if self.styles.len() > 8 {
+            if let Ok(styles) = alloc::rc::Rc::try_unwrap(core::mem::replace(
+                &mut self.styles,
+                alloc::rc::Rc::new(Vec::new()),
+            )) {
+                self.arena.retire_values(styles);
+            }
+        }
+        self.arena
+            .retire_values(core::mem::take(&mut self.fragments));
     }
 }

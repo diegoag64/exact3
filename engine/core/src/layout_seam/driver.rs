@@ -123,6 +123,8 @@ pub type LayoutRetirement = Box<dyn FnMut() -> bool>;
 /// and `commit`/`rollback` are transactional (LLP 1190 C5).
 pub trait LayoutDriver: core::any::Any {
     fn retire(self: Box<Self>) -> LayoutRetirement;
+    /// Install the session's text measurer before its first turn.
+    fn set_text_source(&mut self, source: &TextSource);
     fn begin(&mut self);
     #[must_use]
     fn commit(&mut self) -> bool;
@@ -131,6 +133,7 @@ pub trait LayoutDriver: core::any::Any {
     #[must_use]
     fn rollback(&mut self) -> Option<u64>;
 
+    /// One part of the mount. While it answers `false`, repeat with the same arguments.
     fn mount(
         &mut self,
         id: SlotId,
@@ -139,7 +142,7 @@ pub trait LayoutDriver: core::any::Any {
         style: &ComputedStyle,
         text: &str,
         root_space: Option<Constraints>,
-    ) -> Result<(), CoreFault>;
+    ) -> Result<bool, CoreFault>;
 
     /// One bounded part of the unmount; whether it is complete. Until it is, the
     /// caller makes this call again and no other.
@@ -154,7 +157,8 @@ pub trait LayoutDriver: core::any::Any {
     ) -> Result<(), CoreFault>;
 
     fn set_style(&mut self, id: SlotId, style: &ComputedStyle) -> Result<(), CoreFault>;
-    fn set_text(&mut self, id: SlotId, text: &str) -> Result<(), CoreFault>;
+    /// One part of the text edit. While it answers `false`, repeat with the same arguments.
+    fn set_text(&mut self, id: SlotId, text: &str) -> Result<bool, CoreFault>;
     fn set_kind(&mut self, id: SlotId, kind: LayoutKind) -> Result<(), CoreFault>;
     fn constrain_root(&mut self, id: SlotId, space: Constraints) -> Result<(), CoreFault>;
 

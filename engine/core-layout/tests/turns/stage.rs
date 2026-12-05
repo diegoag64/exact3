@@ -85,8 +85,11 @@ impl Stage {
         let id = SlotId::initial(self.next);
         self.next += 1;
         let offer = parent.is_none().then(|| viewport(390));
-        let mounted = self.driver.mount(id, parent, kind, style, text, offer);
-        mounted.unwrap();
+        while !self
+            .driver
+            .mount(id, parent, kind, style, text, offer)
+            .unwrap()
+        {}
         id
     }
 
@@ -172,7 +175,9 @@ impl Stage {
             .solver_box(self.texts[0])
             .expect("a mounted box");
         let arena = job.arena().clone();
-        let steps = super::drops::drained(self.driver.retire());
+        let (owner, freed) = super::heap::freed(|| self.driver.retire());
+        assert!(freed <= 64, "retire frees {freed} blocks");
+        let steps = super::drops::drained(owner);
         assert_eq!(arena.fragment_count(), 0, "fragments of no job are left");
         steps
     }

@@ -708,6 +708,74 @@ fn asynchronous_line_reshape_matches_host_pipeline() {
 }
 
 #[test]
+fn a_failed_long_line_reshape_yields_without_losing_the_line() {
+    fn read(word: usize, fail: bool) -> (Vec<(usize, LayoutUnit, LayoutUnit, LayoutUnit)>, usize) {
+        let text = format!("{} tail", "a".repeat(word));
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, block());
+        tree.set_text(root, text.clone());
+        let mut job = session(tree);
+        job.start(root, space(390), Solver::Block).unwrap();
+        let mut isolated = 0;
+        let mut polls = 0;
+        let accepted = loop {
+            polls += usize::from(isolated != 0);
+            match job.step(&mut Budget::new(1)) {
+                Poll::Refused(error) => panic!("unexpected layout refusal: {error:?}"),
+                Poll::Yielded => (),
+                Poll::Done(a) => break a.root,
+                Poll::NeedsShaping(batch) => {
+                    for (ticket, input) in batch.requests {
+                        let result = if input.target == (0..word) {
+                            isolated += 1;
+                            if fail {
+                                Err(ShapeFailure::Unavailable)
+                            } else {
+                                Ok(DeterministicShaper::default().shape(&input.request()))
+                            }
+                        } else {
+                            Ok(ContextShaper.shape(&input.request()))
+                        };
+                        job.deliver_shaping(ticket, result).unwrap();
+                    }
+                }
+            }
+        };
+        assert_eq!(
+            isolated, 1,
+            "the first line must request an isolated reshape"
+        );
+        let fragment = job.arena().get(accepted);
+        assert_eq!(fragment.provisional.is_some(), fail);
+        let lines = line_summaries(job.arena(), &fragment);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].3, px(16 * word as i32));
+        assert_eq!(lines[1].0, text.len());
+        (lines, polls)
+    }
+
+    for word in [12_500usize, 100_000] {
+        let start = std::time::Instant::now();
+        let (expected, ready) = read(word, false);
+        let (actual, failed) = read(word, true);
+        assert_eq!(actual, expected);
+        println!(
+            "{word} scalars, {ready} successful and {failed} failed reply polls, {} ns",
+            start.elapsed().as_nanos()
+        );
+        // The job validates 1,024 glyphs a poll on a successful reply before
+        // the cursor copies it. Failure skips that validation and instead counts
+        // and shapes each part. Paint and publication work are the same.
+        let ready = ready - word.div_ceil(1024);
+        let parts = word.div_ceil(4096);
+        assert!(
+            (ready + parts..=ready + parts + 1).contains(&failed),
+            "deterministic shaping of {word} scalars took {failed} polls after the reply, with {ready} for success"
+        );
+    }
+}
+
+#[test]
 fn new_bfc_scans_until_its_specified_minimum_fits() {
     let mut tree = SimpleTree::default();
     let root = tree.insert(None, block());

@@ -1,0 +1,292 @@
+use super::*;
+use alloc::collections::BTreeMap;
+use core::{fmt, ops::Deref};
+
+const BYTES_PER_EDIT: usize = 4096;
+
+#[derive(Clone, Default)]
+pub(super) struct DriverText(Option<Rc<TextData>>);
+
+struct TextData {
+    value: String,
+    /// One entry for each distinct line length. At P scalars there are at most
+    /// sqrt(2P) nonzero distinct lengths, plus the empty line.
+    lengths: Box<[(usize, usize)]>,
+}
+
+impl Deref for DriverText {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.0.as_ref().map_or("", |data| data.value.as_str())
+    }
+}
+
+impl fmt::Debug for DriverText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&**self, f)
+    }
+}
+
+impl DriverText {
+    async fn summarize(&self, slices: &LayoutCheckpoints) -> Result<Option<Self>, CoreFault> {
+        let Some(data) = self.0.as_ref().filter(|data| data.lengths.is_empty()) else {
+            return Ok(None);
+        };
+        let mut copy = TextCopy::new(data.value.len(), true)?;
+        loop {
+            slices.charge().await;
+            if copy.advance(&data.value) {
+                return Ok(Some(copy.finish()));
+            }
+        }
+    }
+
+    pub(super) fn measure(
+        &self,
+        source: &TextSource,
+        size: exact_core::layout_seam::FontSize,
+        width: i32,
+    ) -> Option<Result<exact_core::layout_seam::Measurement, CoreFault>> {
+        use exact_core::layout_seam::Monospace;
+        let lengths = &self.0.as_ref()?.lengths;
+        if !source.uses_default_grid() {
+            return None;
+        }
+        let wrap = Monospace::line_capacity(size.units, width);
+        let widest = lengths.last()?.0.min(wrap);
+        // d distinct nonempty lengths require at least d(d+1)/2 scalars.
+        // In the product's 1 MiB envelope this visits at most 1,448 entries.
+        let lines = lengths
+            .iter()
+            .map(|&(length, count)| length.max(1).div_ceil(wrap) * count)
+            .sum();
+        Some(Monospace::geometry(widest, lines, size.units, width))
+    }
+}
+
+#[cfg(debug_assertions)]
+pub(super) struct MountIdentity {
+    pub parent: Option<SlotId>,
+    pub kind: LayoutKind,
+    pub style: ComputedStyle,
+    pub space: Option<Constraints>,
+}
+
+pub(super) struct TextEdit {
+    #[cfg(debug_assertions)]
+    pub(super) call: &'static str,
+    #[cfg(debug_assertions)]
+    slot: SlotId,
+    #[cfg(debug_assertions)]
+    input: (usize, usize),
+    #[cfg(debug_assertions)]
+    pub(super) mount: Option<Box<MountIdentity>>,
+    compared: usize,
+    copy: Option<Box<TextCopy>>,
+}
+
+struct TextCopy {
+    value: String,
+    histogram: Option<Histogram>,
+}
+
+#[derive(Default)]
+struct Histogram {
+    pending: BTreeMap<usize, usize>,
+    line_length: usize,
+    lengths: Vec<(usize, usize)>,
+}
+
+impl Histogram {
+    fn push(&mut self, part: &str) {
+        let mut rest = part;
+        while let Some((line, tail)) = rest.split_once('\n') {
+            self.line_length += line.chars().count();
+            *self.pending.entry(self.line_length).or_default() += 1;
+            self.line_length = 0;
+            rest = tail;
+        }
+        self.line_length += rest.chars().count();
+    }
+
+    fn finish_input(&mut self) {
+        *self.pending.entry(self.line_length).or_default() += 1;
+        self.lengths = Vec::with_capacity(self.pending.len());
+    }
+
+    fn compact(&mut self) -> bool {
+        for _ in 0..128 {
+            let Some(entry) = self.pending.pop_first() else {
+                break;
+            };
+            self.lengths.push(entry);
+        }
+        self.pending.is_empty()
+    }
+}
+
+impl TextCopy {
+    fn new(len: usize, grid: bool) -> Result<Self, CoreFault> {
+        let mut value = String::new();
+        value.try_reserve_exact(len)?;
+        Ok(Self {
+            value,
+            histogram: grid.then(Histogram::default),
+        })
+    }
+
+    fn advance(&mut self, value: &str) -> bool {
+        let start = self.value.len();
+        if start == value.len() {
+            return self.histogram.as_mut().unwrap().compact();
+        }
+        let end = value.floor_char_boundary((start + BYTES_PER_EDIT).min(value.len()));
+        let part = &value[start..end];
+        self.value.push_str(part);
+        if let Some(histogram) = &mut self.histogram {
+            histogram.push(part);
+            if end == value.len() {
+                histogram.finish_input();
+            }
+            return false;
+        }
+        end == value.len()
+    }
+
+    fn finish(self) -> DriverText {
+        DriverText(Some(Rc::new(TextData {
+            value: self.value,
+            lengths: self
+                .histogram
+                .map_or_else(Vec::new, |h| h.lengths)
+                .into_boxed_slice(),
+        })))
+    }
+}
+
+impl TextEdit {
+    pub(super) fn poll(
+        pending: &mut Option<Self>,
+        _call: &'static str,
+        _slot: SlotId,
+        value: &str,
+        previous: Option<&DriverText>,
+        grid: bool,
+    ) -> Result<core::task::Poll<Option<DriverText>>, CoreFault> {
+        use core::task::Poll;
+        if pending.is_none() && value.len() <= BYTES_PER_EDIT {
+            if previous.is_some_and(|old| &**old == value) {
+                return Ok(Poll::Ready(None));
+            }
+            if value.is_empty() {
+                return Ok(Poll::Ready(Some(DriverText::default())));
+            }
+            let mut copy = TextCopy::new(value.len(), false)?;
+            copy.value.push_str(value);
+            return Ok(Poll::Ready(Some(copy.finish())));
+        }
+        #[cfg(debug_assertions)]
+        let input = (value.as_ptr() as usize, value.len());
+        let edit = pending.get_or_insert_with(|| Self {
+            #[cfg(debug_assertions)]
+            call: _call,
+            #[cfg(debug_assertions)]
+            slot: _slot,
+            #[cfg(debug_assertions)]
+            input,
+            #[cfg(debug_assertions)]
+            mount: None,
+            compared: 0,
+            copy: None,
+        });
+        #[cfg(debug_assertions)]
+        {
+            assert_eq!(
+                edit.call, _call,
+                "text edit must finish before another call"
+            );
+            assert_eq!(
+                (edit.slot, edit.input),
+                (_slot, input),
+                "text edit arguments changed"
+            );
+        }
+        if edit.copy.is_none() {
+            let compare = previous.filter(|old| old.len() == value.len());
+            if let Some(old) = compare {
+                let start = edit.compared;
+                let end = (start + BYTES_PER_EDIT).min(value.len());
+                if value.as_bytes()[start..end] == old.as_bytes()[start..end] {
+                    edit.compared = end;
+                    if end == value.len() {
+                        *pending = None;
+                        return Ok(Poll::Ready(None));
+                    }
+                    return Ok(Poll::Pending);
+                }
+            }
+            let copy = match TextCopy::new(value.len(), grid) {
+                Ok(copy) => copy,
+                Err(fault) => {
+                    *pending = None;
+                    return Err(fault);
+                }
+            };
+            edit.copy = Some(Box::new(copy));
+            if compare.is_some() {
+                return Ok(Poll::Pending);
+            }
+        }
+        if edit.copy.as_mut().unwrap().advance(value) {
+            let copy = pending.take().unwrap().copy.unwrap();
+            return Ok(Poll::Ready(Some(copy.finish())));
+        }
+        Ok(Poll::Pending)
+    }
+
+    pub(super) fn retire(self, arena: &FragmentArena) {
+        if let Some(copy) = self.copy {
+            if let Some(histogram) = copy.histogram {
+                arena.retire_values(histogram.pending);
+            }
+        }
+    }
+}
+
+impl CoreLayoutDriver {
+    /// Captions and other unmeasured text only acquire a grid summary once
+    /// promoted to measured text. The flush can yield while preparing it.
+    pub(super) async fn summarize_measured_text(
+        &mut self,
+        slices: &LayoutCheckpoints,
+    ) -> Result<(), CoreFault> {
+        if !self.measurer.borrow().uses_default_grid() {
+            return Ok(());
+        }
+        for index in 0..self.releafed.len() {
+            slices.charge().await;
+            let id = self.releafed[index];
+            let Some(meta) = self.nodes.find(&slot_key(id)) else {
+                continue;
+            };
+            if meta.is_caption || !self.keeps_line_lengths(meta.kind) {
+                continue;
+            }
+            let Some(text) = meta.text.summarize(slices).await? else {
+                continue;
+            };
+            let key = meta.key.ok_or(CoreFault::StaleSlot)?;
+            let (leaf, first_line) = self.make_leaf(meta.kind, &meta.style, &text);
+            self.save_meta(id);
+            self.job.txn_set_leaf(key, Some(leaf));
+            let meta = self.nodes.find_mut(&slot_key(id)).unwrap();
+            meta.text = text;
+            meta.first_line = Some(first_line);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -156,8 +156,7 @@ reason = "The block's batch shaper keeps each font's em as the shaper states it.
 "answer" = "local 1, call 5, constant 1, field 2"
 "configure" = "call 2, field 3"
 "default" = "call 1"
-"metrics" = "call 3, constant 1, field 1"
-"shape" = "call 3, constant 1, field 1"
+"deterministic" = "call 3, constant 1, field 1"
 
 ["layout/block/src/line_output.rs"]
 class = "advance"

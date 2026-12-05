@@ -8,6 +8,8 @@ use exact_core::{
 
 struct RefusingDriver;
 impl LayoutDriver for RefusingDriver {
+    fn set_text_source(&mut self, _: &TextSource) {}
+
     fn retire(self: Box<Self>) -> exact_core::layout_seam::LayoutRetirement {
         Box::new(|| true)
     }
@@ -27,8 +29,8 @@ impl LayoutDriver for RefusingDriver {
         _: &ComputedStyle,
         _: &str,
         _: Option<Constraints>,
-    ) -> Result<(), CoreFault> {
-        Ok(())
+    ) -> Result<bool, CoreFault> {
+        Ok(true)
     }
     fn unmount(&mut self, _: SlotId) -> Result<bool, CoreFault> {
         Ok(true)
@@ -39,8 +41,8 @@ impl LayoutDriver for RefusingDriver {
     fn set_style(&mut self, _: SlotId, _: &ComputedStyle) -> Result<(), CoreFault> {
         Ok(())
     }
-    fn set_text(&mut self, _: SlotId, _: &str) -> Result<(), CoreFault> {
-        Ok(())
+    fn set_text(&mut self, _: SlotId, _: &str) -> Result<bool, CoreFault> {
+        Ok(true)
     }
     fn set_kind(&mut self, _: SlotId, _: LayoutKind) -> Result<(), CoreFault> {
         Ok(())

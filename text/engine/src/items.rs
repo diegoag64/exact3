@@ -132,17 +132,36 @@ pub struct Item {
     pub source: Range<usize>,
     pub style: usize,
 }
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Items {
     text: String,
-    items: Vec<Item>,
+    items: crate::work::Parts<Item>,
+    contiguous: OnceCell<Vec<Item>>,
+    releases: Option<exact_layout::FragmentArena>,
     utf16: OnceCell<Vec<(usize, usize)>>,
     /// The open inline boxes and whether each, or a box around it, has an
     /// edge: an empty box's paint position is derived here, so every path
     /// that builds items (the collector, an edit's window) makes the same.
     open: Vec<(NodeKey, bool)>,
 }
+impl core::fmt::Debug for Items {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Items")
+            .field("text", &self.text)
+            .field("items", &self.items)
+            .finish_non_exhaustive()
+    }
+}
 impl Items {
+    /// An inline collector whose parts are released by its layout job.
+    pub(crate) fn with_releases(releases: exact_layout::FragmentArena) -> Self {
+        let mut items = Self::default();
+        items.attach_releases(releases);
+        items
+    }
+    pub(crate) fn attach_releases(&mut self, releases: exact_layout::FragmentArena) {
+        self.releases = Some(releases);
+    }
     pub fn plain(text: &str) -> Self {
         let mut items = Self::default();
         items.push_text(text, 0, 0);
@@ -152,7 +171,11 @@ impl Items {
         &self.text
     }
     pub fn items(&self) -> &[Item] {
-        &self.items
+        self.contiguous
+            .get_or_init(|| self.iter().cloned().collect())
+    }
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &Item> {
+        self.items.iter()
     }
     pub fn utf16_offset(&self, byte: usize) -> Option<usize> {
         let map = self.utf16.get_or_init(|| {
@@ -268,12 +291,23 @@ impl Items {
         self.utf16.take();
         let start = self.text.len();
         self.text.push_str(s);
-        self.items.push(Item {
+        let item = Item {
             kind,
             bytes: start..self.text.len(),
             source,
             style,
-        })
+        };
+        if let Some(view) = self.contiguous.get_mut() {
+            view.push(item.clone());
+        }
+        self.items.push(item);
+    }
+}
+impl Drop for Items {
+    fn drop(&mut self) {
+        if let Some(arena) = &self.releases {
+            core::mem::take(&mut self.items).retire(arena);
+        }
     }
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -362,5 +396,42 @@ impl Flow {
     }
     pub fn byte(&self, i: usize) -> usize {
         self.cells.get(i).map_or(self.text.len(), |c| c.byte)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reading_items_between_appends_keeps_the_contiguous_view() {
+        for count in [8192, 65_536] {
+            let start = std::time::Instant::now();
+            let mut items = Items::default();
+            assert!(items.items().is_empty());
+            let mut copies = 0;
+            for i in 0..count {
+                let view = items.contiguous.get().unwrap();
+                // Charge a full relocation whenever the next append can grow the view.
+                copies += 1 + if view.len() == view.capacity() {
+                    view.len()
+                } else {
+                    0
+                };
+                items.push(ItemKind::Tab, i..i + 1, 0);
+                assert!(
+                    items.contiguous.get().is_some(),
+                    "append discarded the view"
+                );
+                assert_eq!(items.items().len(), i + 1);
+            }
+            assert!(copies <= 3 * count);
+            assert!(items.items().iter().eq(items.iter()));
+            assert_eq!(items.text(), "\t".repeat(count));
+            println!(
+                "{count} appends, at most {copies} item copies, {} ns",
+                start.elapsed().as_nanos()
+            );
+        }
     }
 }

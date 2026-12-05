@@ -81,6 +81,8 @@ pub enum CoreVerdict {
     InvalidPlan(CoreFault),
 }
 
+const REMOVED_TEXT: usize = usize::MAX;
+
 pub struct CoreSession {
     keyed: keyed::Collections,
     layout: layout_seam::LayoutSeam,
@@ -94,6 +96,8 @@ pub struct CoreSession {
     texts: Pool<String>,
     scene: Scene,
     scratch: TurnScratch,
+    /// An offset in scratch.writes, or REMOVED_TEXT for an unmounted slot.
+    staged_text: PagedColumn<usize>,
     protocol: PreAdmissionReserve,
     /// Number of outcomes through the last refusal, or zero.
     refusal_end: usize,
@@ -115,6 +119,8 @@ pub struct CoreSession {
 #[derive(Default)]
 #[repr(align(8))]
 pub(crate) struct Seeds {
+    text_write_probes: core::cell::Cell<usize>,
+    scan_text_writes: bool,
     /// A removal keeps the text bindings that write its node.
     pub keep_bindings: bool,
     /// Every committed turn advances the head.
@@ -174,6 +180,7 @@ impl CoreSession {
             texts: Pool::default(),
             scene: Scene::default(),
             scratch: TurnScratch::default(),
+            staged_text: PagedColumn::default(),
             protocol: PreAdmissionReserve::default(),
             refusal_end: 0,
             settled_records: 0,
@@ -434,7 +441,7 @@ impl CoreSession {
                     .extend_from_slice(&self.scratch.effects[mark.effects..]);
                 self.timers.append(&mut self.scratch.timers);
                 self.evaluation = demand::DemandTurn::default();
-                self.scratch.reset(mark);
+                self.reset_writes(mark);
                 self.settled_records = self.outcomes().len();
                 Ok(value)
             }
@@ -455,7 +462,7 @@ impl CoreSession {
                 };
                 drop((reader, pending));
                 self.evaluation = demand::DemandTurn::default();
-                self.scratch.reset(mark);
+                self.reset_writes(mark);
                 let cause = RefusalCause::Fault(fault);
                 self.finish(cap, Some(cause))?;
                 Err(CoreVerdict::Refused(cause))
@@ -685,14 +692,16 @@ impl Turn<'_> {
     pub fn create_text(&mut self, text: &str) -> Result<SlotId, CoreFault> {
         self.stage(|s| {
             let text = s.text(text)?;
-            s.scratch.writes.try_reserve(1)?;
             let id = s.arena.allocate(&mut s.scratch.journal)?;
-            s.scratch.writes.push(Write::Create(id, text));
+            s.stage(Write::Create(id, text))?;
             Ok(id)
         })
     }
     pub fn set_text(&mut self, id: SlotId, text: &str) -> Result<(), CoreFault> {
         self.stage(|s| {
+            if s.current_text(id).is_some_and(|current| current == &text) {
+                return Ok(());
+            }
             let text = s.text(text)?;
             s.stage(Write::Set(id, text))
         })
@@ -921,6 +930,60 @@ impl Turn<'_> {
     }
 }
 impl CoreSession {
+    fn current_text(&self, id: SlotId) -> Option<&Text> {
+        if let Some(text) = self.layout.current_text(id) {
+            return Some(text);
+        }
+        #[cfg(test)]
+        if self.seeds.scan_text_writes {
+            return self
+                .scratch
+                .writes
+                .iter()
+                .rev()
+                .find_map(|write| self.inspect_text_write(write, id))
+                .unwrap_or_else(|| self.nodes.get(id).map(|(text, _)| text));
+        }
+        #[cfg(test)]
+        self.count_text_probe();
+        match self.staged_text.get(id) {
+            Some(&REMOVED_TEXT) => None,
+            Some(&index) => self
+                .inspect_text_write(&self.scratch.writes[index], id)
+                .unwrap(),
+            None => self.nodes.get(id).map(|(text, _)| text),
+        }
+    }
+
+    #[cfg(test)]
+    fn count_text_probe(&self) {
+        self.seeds
+            .text_write_probes
+            .set(self.seeds.text_write_probes.get() + 1);
+    }
+
+    fn inspect_text_write<'a>(&self, write: &'a Write, id: SlotId) -> Option<Option<&'a Text>> {
+        #[cfg(test)]
+        self.count_text_probe();
+        match write {
+            Write::Create(slot, text) | Write::Set(slot, text) if *slot == id => Some(Some(text)),
+            Write::Remove(slot) if *slot == id => Some(None),
+            _ => None,
+        }
+    }
+
+    fn reset_writes(&mut self, mark: Watermark) {
+        for write in &self.scratch.writes[mark.writes..] {
+            match write {
+                Write::Create(id, _) | Write::Set(id, _) | Write::Remove(id) => {
+                    self.staged_text.remove(*id);
+                }
+                Write::Property(..) => {}
+            }
+        }
+        self.scratch.reset(mark);
+    }
+
     fn text(&mut self, s: &str) -> Result<Text, CoreFault> {
         u32::try_from(s.len()).map_err(|_| CoreFault::OutOfBounds)?;
         if let Some(text) = self.scratch.text_memos.last().filter(|text| **text == s) {
@@ -935,9 +998,15 @@ impl CoreSession {
         self.end_bindings(id)?;
         self.detach_order(id)?;
         self.layout
-            .unmount(id, &mut self.scratch.journal, &mut self.layout_links.driver)
+            .unmount(id, &mut self.scratch.journal, &mut self.layout_links.driver)?;
+        if self.arena.contains(id) {
+            // Keyed retirement also goes through this path after staging its removal.
+            self.staged_text.insert(id, REMOVED_TEXT)?;
+        }
+        Ok(())
     }
     fn stage(&mut self, write: Write) -> Result<(), CoreFault> {
+        self.scratch.writes.try_reserve(1)?;
         match &write {
             Write::Set(id, text) => self.layout.set_text(
                 *id,
@@ -948,7 +1017,11 @@ impl CoreSession {
             Write::Remove(id) => self.unmount_node(*id)?,
             Write::Create(..) | Write::Property(..) => {}
         }
-        self.scratch.writes.try_reserve(1)?;
+        if let Write::Create(id, _) | Write::Set(id, _) = &write {
+            if self.arena.contains(*id) {
+                self.staged_text.insert(*id, self.scratch.writes.len())?;
+            }
+        }
         self.scratch.writes.push(write);
         Ok(())
     }
@@ -961,3 +1034,85 @@ mod release_observation;
 #[cfg(test)]
 #[path = "../tests/turn_laws/seeded.rs"]
 mod turn_laws;
+
+#[cfg(test)]
+mod text_write_tests {
+    extern crate std;
+
+    use super::*;
+
+    fn distinct_writes(count: usize, scan: bool) -> (usize, usize) {
+        let mut session = CoreSession::new(1);
+        let slots = session
+            .turn(|turn| {
+                (0..count)
+                    .map(|_| turn.create_text("a"))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .unwrap();
+        session.seeds.scan_text_writes = scan;
+        session.seeds.text_write_probes.set(0);
+        let start = std::time::Instant::now();
+        session
+            .turn(|turn| {
+                for &id in &slots {
+                    turn.set_text(id, "b")?;
+                    let before = turn.session.scratch.writes.len();
+                    turn.set_text(id, "b")?;
+                    assert_eq!(
+                        turn.session.scratch.writes.len(),
+                        before,
+                        "equal draft writes must be quiet"
+                    );
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert!(slots
+            .iter()
+            .all(|id| session.nodes.get(*id).unwrap().0 == "b"));
+        let probes = session.seeds.text_write_probes.get();
+        std::println!(
+            "{count} slots, {probes} text write probes, {} ns",
+            start.elapsed().as_nanos()
+        );
+        (probes, 4 * count)
+    }
+
+    #[test]
+    fn public_text_writes_lookup_only_the_target_slot() {
+        for count in [128, 1024, 8192] {
+            let (probes, bound) = distinct_writes(count, false);
+            assert!(
+                probes <= bound,
+                "{probes} text write probes exceeds {bound}"
+            );
+        }
+        let (probes, bound) = distinct_writes(128, true);
+        assert!(
+            probes > bound,
+            "the bound accepted the scan of earlier writes"
+        );
+    }
+    #[test]
+    fn text_write_index_clears_after_a_refusal() {
+        let mut session = CoreSession::new(1);
+        let id = session.turn(|turn| turn.create_text("first")).unwrap();
+        let refused = session.turn(|turn| {
+            turn.set_text(id, "second")?;
+            assert!(turn.session.current_text(id).unwrap() == &"second");
+            turn.remove(id)?;
+            assert!(turn.session.current_text(id).is_none());
+            Err::<(), _>(CoreFault::InvalidPlan)
+        });
+        assert_eq!(
+            refused,
+            Err(CoreVerdict::Refused(RefusalCause::Fault(
+                CoreFault::InvalidPlan
+            )))
+        );
+        assert!(session.current_text(id).unwrap() == &"first");
+        session.turn(|turn| turn.set_text(id, "second")).unwrap();
+        assert!(session.current_text(id).unwrap() == &"second");
+    }
+}

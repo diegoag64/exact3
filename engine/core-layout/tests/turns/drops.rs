@@ -59,6 +59,8 @@ enum Op {
     DriverRollback,
     /// The rollback of a driver's turn whose flush was dropped half way.
     DriverGiven,
+    MountText,
+    ReplaceText,
     /// The release owner of a driver closed while a turn of it is open.
     DriverOwner,
 }
@@ -228,6 +230,29 @@ fn driver(op: Op, n: usize) -> bool {
             assert!(stage.flush_until(1, HALF).is_none());
             unfinished(n, || stage.driver.rollback_step(&mut unit()).is_some())
         }
+        MountText | ReplaceText => {
+            use exact_core::{layout_seam::LayoutKind, style_ir::ComputedStyle, SlotId};
+            let text: String = (1..=1400)
+                .map(|len| format!("{}\n", "x".repeat(len)))
+                .collect();
+            let id = stage.texts[0];
+            let style = ComputedStyle::default();
+            unfinished(n, || {
+                match op {
+                    MountText => stage.driver.mount(
+                        SlotId::initial(900),
+                        Some(stage.root),
+                        LayoutKind::Text,
+                        &style,
+                        &text,
+                        None,
+                    ),
+                    ReplaceText => stage.driver.set_text(id, &text),
+                    _ => unreachable!(),
+                }
+                .unwrap()
+            })
+        }
         DriverOwner => {
             stage.flush(1);
             stage.unmount(stage.wide);
@@ -238,6 +263,103 @@ fn driver(op: Op, n: usize) -> bool {
     };
     stage.drop_bounded();
     stopped
+}
+
+#[test]
+fn public_equal_text_writes_allocate_nothing_and_preserve_turn_order() {
+    use exact_core::layout_seam::{Constraints, LayoutKind, SessionInputs};
+    let mut inputs = SessionInputs::from(1);
+    inputs.driver = Some(exact_core_layout::driver_all_without_inline);
+    let mut session = inputs.session();
+    for len in [128 << 10, 1 << 20] {
+        let original = "x".repeat(len);
+        let reposted = original.clone();
+        let slot = session
+            .turn(|turn| {
+                turn.layout_node(
+                    &original,
+                    None,
+                    LayoutKind::Text,
+                    Constraints::new(390 * 64, 640 * 64),
+                    Default::default(),
+                )
+            })
+            .unwrap();
+        let revision = session.take_revision().unwrap();
+        session.acknowledge(revision.epoch).unwrap();
+
+        let start = std::time::Instant::now();
+        session
+            .turn(|turn| {
+                let (result, bytes) = heap::allocated(|| turn.set_text(slot, &reposted));
+                assert_eq!(bytes, 0, "an equal public write copied text");
+                result
+            })
+            .unwrap();
+        println!(
+            "{len} bytes reposted into a fresh turn, {} ns",
+            start.elapsed().as_nanos()
+        );
+        assert!(session.take_revision().is_none());
+
+        session
+            .turn(|turn| {
+                turn.set_text(slot, "changed")?;
+                let (result, bytes) = heap::allocated(|| turn.set_text(slot, "changed"));
+                assert_eq!(bytes, 0, "an equal staged write copied text");
+                result?;
+                turn.set_text(slot, &reposted)
+            })
+            .unwrap();
+        assert!(session.take_revision().is_none());
+        assert!(session.reader().get(slot).unwrap().text == original.as_str());
+        let refused = session.turn(|turn| -> Result<(), exact_core::CoreFault> {
+            turn.set_text(slot, "refused")?;
+            Err(exact_core::CoreFault::InvalidPlan)
+        });
+        assert!(refused.is_err());
+        assert!(session.reader().get(slot).unwrap().text == original.as_str());
+        assert!(session.take_revision().is_none());
+        session
+            .turn(|turn| {
+                turn.set_text(slot, &reposted)?;
+                turn.set_text(slot, "final")
+            })
+            .unwrap();
+        assert!(session.reader().get(slot).unwrap().text == "final");
+        let revision = session.take_revision().unwrap();
+        session.acknowledge(revision.epoch).unwrap();
+    }
+}
+
+#[test]
+fn reposting_an_identical_long_text_allocates_nothing_and_publishes_nothing() {
+    use exact_core::{layout_seam::LayoutKind, style_ir::ComputedStyle};
+    let mut stage = Stage::new();
+    for len in [128 << 10, 1 << 20] {
+        let original = "x".repeat(len);
+        let reposted = original.clone();
+        stage.driver.begin();
+        let slot = stage.mount(None, LayoutKind::Text, &ComputedStyle::default(), &original);
+        assert!(stage.flush(1).iter().any(|delta| delta.id == slot));
+        while !stage.driver.commit_step(&mut Budget::new(1)) {}
+        stage.driver.begin();
+        let start = std::time::Instant::now();
+        let (polls, bytes) = heap::allocated(|| {
+            (1..)
+                .find(|_| stage.driver.set_text(slot, &reposted).unwrap())
+                .unwrap()
+        });
+        assert_eq!(bytes, 0);
+        assert_eq!(polls, len / 4096);
+        assert!(stage.flush(1).is_empty());
+        while !stage.driver.commit_step(&mut Budget::new(1)) {}
+        println!(
+            "{len} bytes, {polls} comparisons, {bytes} allocated, {} ns",
+            start.elapsed().as_nanos()
+        );
+    }
+    stage.drop_bounded();
 }
 
 /// The operation of an arena that holds the same lines, or others, dropped after `n`
@@ -323,6 +445,8 @@ fn a_driver_dropped_at_any_unfinished_return_of_its_other_operations_leaks_nothi
         DriverCommit,
         DriverRollback,
         DriverGiven,
+        MountText,
+        ReplaceText,
         DriverOwner,
     ];
     dropped(&ops, driver);
@@ -361,4 +485,63 @@ fn a_job_dropped_before_its_edits_are_laid_out_frees_their_list_a_part_a_step() 
         job.mark_dirty(node);
     }
     drained(job.retire());
+}
+
+#[derive(Clone, Copy, Debug)]
+enum InlineWork {
+    FailedReply,
+    Marks,
+    Atomics,
+}
+
+fn inline_work(op: InlineWork, n: usize) -> bool {
+    use super::worlds;
+    let world = match op {
+        InlineWork::FailedReply => {
+            let mut world = worlds::shifted(1);
+            world.tree.set_text(world.edits[0], "Ḋ".repeat(1450));
+            world
+        }
+        InlineWork::Marks => worlds::marks(1030),
+        InlineWork::Atomics => worlds::atomics(70),
+    };
+    let root = world.roots[0];
+    let owner = LayoutReleases::default();
+    let mut job = owner.job(1, 1, world.tree, super::page::solvers());
+    job.start(root, space(390), Solver::Block).unwrap();
+    let mut failed_run = false;
+    let stopped = unfinished(n, || match job.step(&mut Budget::new(1)) {
+        Poll::Yielded => false,
+        Poll::NeedsShaping(batch) => {
+            for (ticket, input) in batch.requests {
+                let result = if matches!(op, InlineWork::FailedReply) {
+                    failed_run |= input.target.len() > 4096;
+                    Err(ShapeFailure::Unavailable)
+                } else {
+                    Ok(DeterministicShaper::default().shape(&input.request()))
+                };
+                job.deliver_shaping(ticket, result).unwrap();
+            }
+            false
+        }
+        Poll::Done(_) => true,
+        Poll::Refused(refusal) => panic!("layout refused: {refusal:?}"),
+    });
+    let ((), freed) = heap::freed(|| drop(job));
+    assert!(freed <= STEP, "{op:?} after {n} calls frees {freed} blocks");
+    assert!(stopped || !matches!(op, InlineWork::FailedReply) || failed_run);
+    drained(owner);
+    stopped
+}
+
+#[test]
+fn inline_preparation_and_fallback_release_every_unfinished_return() {
+    dropped(
+        &[
+            InlineWork::FailedReply,
+            InlineWork::Marks,
+            InlineWork::Atomics,
+        ],
+        inline_work,
+    );
 }

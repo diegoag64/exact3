@@ -36,9 +36,13 @@ pub(super) fn compile_entry(apps: &Path, app: &str, entry: &str) -> Plan {
     }
 }
 
+pub(super) fn source_plan_census() -> &'static str {
+    include_str!("../../../core-plan/tests/census.tsv")
+}
+
 pub(super) fn plan_census() -> &'static str {
     catalogue(
-        include_str!("../../../core-plan/tests/census.tsv"),
+        source_plan_census(),
         include_str!("../../../core-plan/tests/census-native.tsv"),
         include_str!("../../../core-plan/tests/census-fields.tsv"),
         include_str!("../../../core-plan/tests/census-images.tsv"),

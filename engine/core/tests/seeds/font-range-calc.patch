@@ -2,12 +2,14 @@
 # expect: calc Largest: Err("refused as Refused(Fault(IntegerOverflow))")
 --- a/engine/core/src/style_ir.rs
 +++ b/engine/core/src/style_ir.rs
-@@ -1299,7 +1299,7 @@ impl ComputedStyle {
-                 self.set_font(share.wide(parent_font).max(0) as f64 / 64.)?
+@@ -1297,8 +1297,8 @@ impl ComputedStyle {
+                 self.set_font(font_share(parent_font, basis_points).max(0.))?
              }
              (P::FONT_SIZE, StyleValue::Calc(c)) => {
--                self.set_font(c.wide(parent_font).max(0) as f64 / 64.)?
-+                self.set_font(f64::from(c.evaluate(parent_font)?.max(0)) / 64.)?
+-                let points = f64::from(c.length) / 64. + font_share(parent_font, c.basis_points);
+-                self.set_font(points.max(0.))?
++                let basis = range::font_size(f64::from(parent_font))?.units;
++                self.set_font(f64::from(c.evaluate(basis)?.max(0)) / 64.)?
              }
              (P::DIRECTION, StyleValue::Direction(d)) => {
                  self.text.presence |= 4;

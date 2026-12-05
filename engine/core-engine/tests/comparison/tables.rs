@@ -157,6 +157,26 @@ const TABLES: &[Table] = &[
         "every_app_style_field_has_a_count_of_whole_plans",
     ),
     ledger(
+        "app-styles-native.tsv",
+        "app_styles.rs",
+        "every_app_style_field_has_a_count_of_whole_plans",
+    ),
+    ledger(
+        "app-styles-fields.tsv",
+        "app_styles.rs",
+        "every_app_style_field_has_a_count_of_whole_plans",
+    ),
+    ledger(
+        "app-styles-images.tsv",
+        "app_styles.rs",
+        "every_app_style_field_has_a_count_of_whole_plans",
+    ),
+    ledger(
+        "app-styles-typography.tsv",
+        "app_styles.rs",
+        "every_app_style_field_has_a_count_of_whole_plans",
+    ),
+    ledger(
         "browser.tsv",
         "browser.rs",
         "recorded_browser_cases_class_as_their_ledger_says",
@@ -207,7 +227,7 @@ const READS: &[(&str, &str, &str)] = &[
         "matrix.rs",
         "every_admitted_property_on_every_node_kind_and_parent_matches_the_current_engine",
     ),
-    ("census.tsv", "census.rs", "plan_census"),
+    ("census.tsv", "census.rs", "source_plan_census"),
     ("census-native.tsv", "census.rs", "plan_census"),
     ("census-fields.tsv", "census.rs", "plan_census"),
     ("census-images.tsv", "census.rs", "plan_census"),
@@ -490,6 +510,10 @@ fn recorded(name: &str) -> &'static str {
         "properties.tsv" => include_str!("../properties.tsv"),
         "property-column-sums.tsv" => include_str!("../property-column-sums.tsv"),
         "app-styles.tsv" => include_str!("../app-styles.tsv"),
+        "app-styles-native.tsv" => include_str!("../app-styles-native.tsv"),
+        "app-styles-fields.tsv" => include_str!("../app-styles-fields.tsv"),
+        "app-styles-images.tsv" => include_str!("../app-styles-images.tsv"),
+        "app-styles-typography.tsv" => include_str!("../app-styles-typography.tsv"),
         "browser.tsv" => include_str!("../browser.tsv"),
         "calls.tsv" => include_str!("../calls.tsv"),
         "roots.tsv" => include_str!("roots.tsv"),
@@ -517,6 +541,19 @@ fn every_generated_table_is_checked_once_by_its_comparison() {
         let mut sources = sources.clone();
         sources.push(("seeded.rs".into(), seed.into()));
         assert_eq!(unnamed(&sources).len(), 1, "{seed}");
+    }
+    for table in TABLES.iter().filter(|table| table.file == "app_styles.rs") {
+        let mut missing = sources.clone();
+        let (_, source) = missing
+            .iter_mut()
+            .find(|(file, _)| file == table.file)
+            .unwrap();
+        let include = format!("include_str!(\"../{}\")", table.name);
+        assert_eq!(source.matches(&include).count(), 1);
+        *source = source.replace(&include, "\"\"");
+        let problems = unnamed(&missing);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].starts_with(&format!("{}: checked 0 times", table.name)));
     }
 }
 

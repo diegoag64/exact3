@@ -10,13 +10,14 @@ struct Piece {
     style: usize,
     marker: Option<ItemKind>,
 }
+#[derive(Clone)]
 pub(super) struct StyledSource {
     pieces: Vec<Piece>,
 }
 impl StyledSource {
     pub fn new(source: &str, items: &Items) -> Self {
         let mut pieces = vec![];
-        for item in items.items() {
+        for item in items.iter() {
             if matches!(item.kind, ItemKind::EmptyInline { .. }) {
                 // Derived again from the markers around it.
                 continue;

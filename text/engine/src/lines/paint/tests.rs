@@ -50,7 +50,7 @@ fn justified_text_snaps_at_most_two_ranges_per_candidate() {
                                 job.visual_cursor -= 1;
                             }
                         }
-                        if job.step(&p, &mut shaper) {
+                        if job.step(&p, &mut shaper) == Poll::Ready(true) {
                             break;
                         }
                     }
@@ -149,11 +149,11 @@ fn bidi_fragment_work_follows_the_painted_line() {
                 loop {
                     if seed {
                         if let Phase::ObserveBox { cell, index } = job.phase {
-                            assert!(!job.step(&p, &mut shaper));
+                            assert_eq!(job.step(&p, &mut shaper), Poll::Ready(false));
                             job.phase = Phase::ObserveBox { cell, index };
                         }
                     }
-                    if job.step(&p, &mut shaper) {
+                    if job.step(&p, &mut shaper) == Poll::Ready(true) {
                         break;
                     }
                 }
@@ -226,10 +226,10 @@ fn inline_piece_work_counts_each_cell_ancestry_visit_and_piece() {
                 // Repeat the real observation at every ancestry link.
                 while !matches!(job.phase, Phase::Attach) {
                     if let Phase::ObserveBox { cell, index } = job.phase {
-                        assert!(!job.step(&p, &mut shaper));
+                        assert_eq!(job.step(&p, &mut shaper), Poll::Ready(false));
                         job.phase = Phase::ObserveBox { cell, index };
                     }
-                    assert!(!job.step(&p, &mut shaper));
+                    assert_eq!(job.step(&p, &mut shaper), Poll::Ready(false));
                 }
             }
             loop {
@@ -260,5 +260,43 @@ fn inline_piece_work_counts_each_cell_ancestry_visit_and_piece() {
         };
         assert_eq!(paint(false), (limit, true));
         assert_eq!(paint(true), (limit + cells * depth as usize, false));
+    }
+}
+
+#[test]
+fn sparse_directional_marks_only_reserve_their_own_ranges() {
+    for letters in [125_000, 1_000_000] {
+        let start = std::time::Instant::now();
+        let text = "\u{200e}".repeat(257) + &"a".repeat(letters);
+        let mut shaper = DeterministicShaper { em: 1. };
+        let p = Prepared::new(
+            &Items::plain(&text),
+            &[TextStyle {
+                white_space: WhiteSpace::Nowrap,
+                ..Default::default()
+            }],
+            Settings::default(),
+            &mut shaper,
+        )
+        .unwrap();
+        let lines = p.layout(&mut shaper, None);
+        assert_eq!(lines.len(), 1);
+        let line = &lines[0];
+        assert_eq!(line.glyphs.len(), letters);
+        assert_eq!(line.text_ranges.len(), 257);
+        for (i, range) in line.text_ranges.iter().enumerate() {
+            assert_eq!(range.range.source, 3 * i..3 * (i + 1));
+        }
+        println!(
+            "{letters} letters, {} ranges of capacity {}, {} ns",
+            line.text_ranges.len(),
+            line.text_ranges.capacity(),
+            start.elapsed().as_nanos()
+        );
+        assert_eq!(
+            line.text_ranges.capacity(),
+            257,
+            "reserved for ordinary letters"
+        );
     }
 }

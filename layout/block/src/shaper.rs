@@ -100,6 +100,94 @@ impl Copying {
     }
 }
 
+/// The deterministic answer after a failed reply. Count the glyphs before reserving
+/// their buffer so the final conversion to a boxed slice cannot resize it.
+struct FailedRun {
+    input: ShapeInput,
+    shaper: DeterministicShaper,
+    at: usize,
+    count: usize,
+    result: Option<ShapedRunBuilder>,
+}
+
+struct ShapedRunBuilder {
+    glyphs: Vec<Glyph>,
+    flags: [BitSet; 2],
+}
+
+impl FailedRun {
+    fn new(input: ShapeInput, shaper: DeterministicShaper) -> Self {
+        let at = input.target.start;
+        Self {
+            input,
+            shaper,
+            at,
+            count: 0,
+            result: None,
+        }
+    }
+
+    fn step(&mut self) -> Poll<ShapedRun> {
+        let text = self.input.paragraph.as_str();
+        let target = &self.input.target;
+        let Some(result) = &mut self.result else {
+            let end = text.floor_char_boundary((self.at + FALLBACK_BYTES_PER_POLL).min(target.end));
+            self.count += text[self.at..end].chars().count();
+            self.at = end;
+            if end == target.end {
+                self.at = if self.input.level.0 % 2 == 0 {
+                    target.start
+                } else {
+                    target.end
+                };
+                self.result = Some(ShapedRunBuilder {
+                    glyphs: Vec::with_capacity(self.count),
+                    flags: core::array::from_fn(|_| Vec::with_capacity(self.count)),
+                });
+            }
+            return Poll::Pending;
+        };
+        let forward = self.input.level.0 % 2 == 0;
+        let (start, end) = if forward {
+            (
+                self.at,
+                text.floor_char_boundary((self.at + FALLBACK_BYTES_PER_POLL).min(target.end)),
+            )
+        } else {
+            (
+                text.ceil_char_boundary(
+                    self.at
+                        .saturating_sub(FALLBACK_BYTES_PER_POLL)
+                        .max(target.start),
+                ),
+                self.at,
+            )
+        };
+        let mut request = self.input.request();
+        request.target = start..end;
+        let part = self.shaper.shape(&request);
+        result.glyphs.extend(part.glyphs);
+        let flags = [part.unsafe_to_break, part.unsafe_to_concat];
+        for (out, part) in result.flags.iter_mut().zip(flags) {
+            out.extend(part.expect("deterministic shaping supplies safety flags"));
+        }
+        self.at = if forward { end } else { start };
+        if result.glyphs.len() != self.count {
+            return Poll::Pending;
+        }
+        let ShapedRunBuilder {
+            glyphs,
+            flags: [before, after],
+        } = self.result.take().unwrap();
+        Poll::Ready(ShapedRun {
+            font: self.input.font,
+            glyphs: glyphs.into_boxed_slice(),
+            unsafe_to_break: Some(before),
+            unsafe_to_concat: Some(after),
+        })
+    }
+}
+
 /// The bytes of a paragraph one poll compares with the text the shaper holds runs of.
 const TEXT_A_POLL: usize = 1 << 16;
 
@@ -110,6 +198,7 @@ pub(crate) struct BatchShaper {
     text: Option<ShapeParagraph>,
     compared: usize,
     copying: Option<Box<Copying>>,
+    failed: Option<Box<FailedRun>>,
     pub pending: VecDeque<ShapeInput>,
     pub preparation: Option<Rc<PreparationReply>>,
     ready: BTreeMap<ShapeInput, Option<ShapeResult>>,
@@ -138,6 +227,11 @@ impl BatchShaper {
                 ^ u64::from(s.font.weight);
         }
         end
+    }
+    fn deterministic(&self, font: FontId) -> DeterministicShaper {
+        DeterministicShaper {
+            em: self.em.get(&font).copied().unwrap_or(16.),
+        }
     }
     fn answer(&mut self, input: ShapeInput, result: ShapeResult) {
         if let Ok(run) = &result {
@@ -252,10 +346,30 @@ impl Shaper for BatchShaper {
         Poll::Ready(None)
     }
     fn poll_shape(&mut self, r: &ShapeRequest<'_>) -> Poll<ShapedRun> {
-        if !self.pending.is_empty() && self.poll_batch().is_pending() {
+        if !self.pending.is_empty()
+            && (self.preparation.is_none() || self.poll_batch().is_pending())
+        {
             return Poll::Pending;
         }
         let input = self.input(r);
+        if let Some(failed) = &mut self.failed {
+            debug_assert!(
+                failed.input == input,
+                "poll_shape before the failed run is finished"
+            );
+            let poll = failed.step();
+            if poll.is_ready() {
+                self.failed = None;
+            }
+            return poll;
+        }
+        if input.target.len() > FALLBACK_BYTES_PER_POLL
+            && matches!(self.ready.get(&input), Some(Some(Err(_))))
+        {
+            let shaper = self.deterministic(input.font);
+            self.failed = Some(Box::new(FailedRun::new(input, shaper)));
+            return Poll::Pending;
+        }
         if self.copying.as_ref().is_some_and(|c| c.input != input) {
             self.copying = None;
         }
@@ -278,7 +392,9 @@ impl Shaper for BatchShaper {
         if self.pending.is_empty() {
             Poll::Ready(run)
         } else {
-            self.preparation.as_ref().unwrap().posted.set(true);
+            if let Some(io) = &self.preparation {
+                io.posted.set(true);
+            }
             Poll::Pending
         }
     }
@@ -298,10 +414,7 @@ impl Shaper for BatchShaper {
                 };
             }
         }
-        DeterministicShaper {
-            em: self.em.get(&r.font).copied().unwrap_or(16.),
-        }
-        .shape(r)
+        self.deterministic(r.font).shape(r)
     }
     fn metrics(&mut self, font: FontId) -> FontMetrics {
         if let Some(&metrics) = self.metrics.get(&font) {
@@ -310,10 +423,7 @@ impl Shaper for BatchShaper {
         let metrics = if let Some(host) = &mut self.services {
             host.metrics(font)
         } else {
-            DeterministicShaper {
-                em: self.em.get(&font).copied().unwrap_or(16.),
-            }
-            .metrics(font)
+            self.deterministic(font).metrics(font)
         };
         self.metrics.insert(font, metrics);
         metrics
@@ -328,6 +438,29 @@ impl Shaper for BatchShaper {
             return host.fallback(text, style, lang);
         }
         vec![(0..text.len(), style.font)]
+    }
+    fn fallback_is_edit_local(&self) -> bool {
+        self.services
+            .as_ref()
+            .is_none_or(|host| host.fallback_is_edit_local())
+    }
+    fn fallback_window_limit(&self) -> usize {
+        self.services.as_ref().map_or(usize::MAX, |host| {
+            host.fallback_window_limit().min(FALLBACK_BYTES_PER_POLL)
+        })
+    }
+    fn fallback_window(
+        &mut self,
+        text: &str,
+        target: Range<usize>,
+        style: &FontStyle,
+        lang: Lang,
+    ) -> Vec<(Range<usize>, FontId)> {
+        debug_assert!(target.len() <= self.fallback_window_limit());
+        match &mut self.services {
+            Some(host) => host.fallback_window(text, target, style, lang),
+            None => vec![(0..target.len(), style.font)],
+        }
     }
     fn word_boundaries(&mut self, text: &str, lang: Lang) -> Option<Segmentation> {
         self.services
@@ -345,3 +478,6 @@ impl Shaper for BatchShaper {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

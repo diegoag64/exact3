@@ -84,7 +84,10 @@ fn flush(driver: &mut Driver, t: &mut Trace, limit: usize, whole: bool) -> Optio
     };
     let around = if whole { &mut quiet } else { &mut *t };
     around.read(Call::CoreFlushDrop, || drop(work));
-    answer.and_then(|answer| answer.is_ok().then_some(taken))
+    answer.map(|answer| {
+        answer.expect("driver layout refused");
+        taken
+    })
 }
 
 /// A turn ended, committed or rolled back a unit a step, the step that ends it read as
@@ -158,13 +161,15 @@ fn mounted_with(boxes: &[Mounted], t: &mut Trace, turn: &mut Trace, whole: bool)
             false => LayoutKind::Text,
         };
         let (parent, offer) = (b.parent.map(id), b.parent.is_none().then(|| viewport(390)));
-        t.read(Call::CoreMount, || {
-            driver.mount(id(b.node), parent, kind, &b.style, &b.text, offer)
-        })
-        .unwrap();
+        while !t
+            .read(Call::CoreMount, || {
+                driver.mount(id(b.node), parent, kind, &b.style, &b.text, offer)
+            })
+            .unwrap()
+        {}
     }
     let turn = if whole { turn } else { t };
-    flush(&mut driver, turn, usize::MAX, whole);
+    flush(&mut driver, turn, usize::MAX, whole).expect("mount flush finishes");
     end(&mut driver, turn, true, whole);
     driver
 }
@@ -216,8 +221,10 @@ pub fn driven(world: World, t: &mut Trace) {
             } else {
                 // Longer by a character, and otherwise the text held.
                 text.push(['y', 'z', 'w', 'v'][turn % 4]);
-                t.read(Call::CoreSetText, || driver.set_text(id(node), &text))
-                    .unwrap();
+                while !t
+                    .read(Call::CoreSetText, || driver.set_text(id(node), &text))
+                    .unwrap()
+                {}
                 t.skip(&[Call::CoreSetStyle], "the box edited is a text");
             }
         }
@@ -226,20 +233,23 @@ pub fn driven(world: World, t: &mut Trace) {
         let mut unread = Trace::unread();
         driver.begin();
         edit(&mut driver, &mut unread, &world.prelude, 3);
-        flush(&mut driver, &mut unread, usize::MAX, false);
+        flush(&mut driver, &mut unread, usize::MAX, false).expect("prelude flush finishes");
         end(&mut driver, &mut unread, true, false);
     }
     t.read(Call::CoreBegin, || driver.begin());
     edit(&mut driver, t, &world.edits, 0);
-    let whole = flush(&mut driver, t, usize::MAX, false).unwrap_or(2);
+    let whole = flush(&mut driver, t, usize::MAX, false).expect("first edit flush finishes");
     end(&mut driver, t, false, false);
     t.read(Call::CoreBegin, || driver.begin());
     edit(&mut driver, t, &world.edits, 1);
-    flush(&mut driver, t, whole / 2, false);
+    assert!(
+        flush(&mut driver, t, whole / 2, false).is_none(),
+        "cancelled flush finished"
+    );
     end(&mut driver, t, false, false);
     t.read(Call::CoreBegin, || driver.begin());
     edit(&mut driver, t, &world.edits, 2);
-    flush(&mut driver, t, usize::MAX, false);
+    flush(&mut driver, t, usize::MAX, false).expect("flush finishes");
     end(&mut driver, t, true, false);
     // The box moved among its parent's children, which is the move the driver makes:
     // before the box now at its place, or to the end.
@@ -252,7 +262,7 @@ pub fn driven(world: World, t: &mut Trace) {
             driver.place_before(id(mover), id(parent), before)
         })
         .unwrap();
-        flush(&mut driver, t, usize::MAX, false);
+        flush(&mut driver, t, usize::MAX, false).expect("flush finishes");
         end(&mut driver, t, true, false);
     } else {
         t.skip(
@@ -278,12 +288,12 @@ pub fn driven(world: World, t: &mut Trace) {
         driver.constrain_root(id(world.roots[0]), viewport(430))
     })
     .unwrap();
-    flush(&mut driver, t, usize::MAX, false);
+    flush(&mut driver, t, usize::MAX, false).expect("flush finishes");
     end(&mut driver, t, true, false);
     t.read(Call::CoreBegin, || driver.begin());
     let gone = id(world.edits[0]);
     while !t.read(Call::CoreUnmount, || driver.unmount(gone)).unwrap() {}
-    flush(&mut driver, t, usize::MAX, false);
+    flush(&mut driver, t, usize::MAX, false).expect("flush finishes");
     end(&mut driver, t, true, false);
     let owner = t.read(Call::CoreRetire, || driver.retire());
     while !t.read(Call::OwnerStep, || owner.step(&mut Budget::new(1))) {}
@@ -318,10 +328,10 @@ pub fn driven_whole(world: World, t: &mut Trace) {
                 driver.set_style(id(node), &style).unwrap();
             } else {
                 let text = format!("{}{}", b.text, ['y', 'z', 'w'][turn as usize]);
-                driver.set_text(id(node), &text).unwrap();
+                while !driver.set_text(id(node), &text).unwrap() {}
             }
         }
-        flush(&mut driver, t, usize::MAX, true);
+        flush(&mut driver, t, usize::MAX, true).expect("flush finishes");
         end(&mut driver, t, commit, true);
     }
     let owner = driver.retire();

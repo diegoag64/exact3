@@ -665,8 +665,8 @@ where
 }
 
 /// A host's sample as the session takes it: its viewport and its body font. `None` is a
-/// viewport that is not representable or a body that is no positive size on the
-/// 1/64-point grid; a body outside the range of a font size is the range's refusal.
+/// viewport that is not representable or a body of zero; a body outside the range of
+/// a font size is the range's refusal.
 fn sample(v: Viewport) -> Result<Option<(Constraints, BodyFont)>, LayoutRefusalKey> {
     let Some(space) = Constraints::from_points(v.width, v.height) else {
         return Ok(None);

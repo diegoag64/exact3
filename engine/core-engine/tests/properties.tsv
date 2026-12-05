@@ -1,7 +1,7 @@
 property	kind	used	equal	unit	differs	joint_refusal	key_refusal	subject_refusal	host	reference_host	refused_host	detail	words
 loading	Str	1	0	42	0	0	0	6	0	0	0		2
 fetchpriority	Str	1	0	49	0	0	0	7	0	0	0		3
-text	Str	1	12	1882	587	0	2491	622	1859	1859	2	layout.difference.intrinsic-column-sum	618
+text	Str	1	12	1891	590	0	2503	625	1868	1868	2	layout.difference.intrinsic-column-sum	621
 imageSource	Str	1	0	0	0	0	1820	520	0	0	0	prop.imageSource prop.imageSource.non-image-node	256
 placeholder	Str	1	0	133	0	0	7	20	0	0	0	value.prop.placeholder	16
 accessibilityLabel	Str	1	0	770	0	0	7	111	770	770	118	value.prop.accessibilityLabel	107
@@ -12,7 +12,7 @@ selectable	Bool	0	0	21	0	0	0	3	0	0	0		0
 groupedRowSeparator	Bool	1	0	21	0	0	0	3	0	0	0		0
 lang	Str	0	0	21	0	0	0	3	0	0	0		0
 focusable	Bool	0	0	21	0	0	0	3	14	14	2		0
-testId	Str	1	0	6062	0	0	7	867	6059	6059	873	value.prop.testId	863
+testId	Str	1	0	6118	0	0	7	875	6115	6115	881	value.prop.testId	871
 nativeId	Str	0	0	21	0	0	0	3	0	0	0		0
 tabIndex	Int	0	1	14	0	0	0	2	0	0	0		0
 href	Str	1	0	98	0	0	35	19	0	0	0	layout.button-table-item value.prop.href	15

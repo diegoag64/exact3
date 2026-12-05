@@ -106,6 +106,10 @@ ceiling = 63500
 grow = [
   [2, "Guard the terminal wake and dispose of caught callback payloads."],
   [3367, "Complete Core program: bounded turns, cost laws, calibration, corpus admission, and progress controls (LLP 1190)."],
+  [79, "Poll retained text comparisons and histogram compaction, and select the session measurer before edits."],
+  [4, "Limit line-length summaries to text leaves."],
+  [47, "Defer native caption summaries until the text becomes a measured leaf."],
+  [258, "Integrate Core 1190 stepped turns with staged text-write cleanup and 2D windowing after merging main."],
 ]
 
 [[piece]]
@@ -562,7 +566,14 @@ check = "cargo test -p exact-layout-unit -p exact-layout -p exact-layout-block -
 seeded = "cargo test -p exact-layout-block -p exact-layout-grid --tests -- --exact receipt_edits_moves_removals_and_cached_return non_finite_aspect_ratio_refuses_before_layout non_finite_fractional_tracks_refuse_before_layout"
 interface = "layout/api/src/lib.rs"
 ceiling = 59000
-grow = [[375, "Add no_std + alloc support and single-pass natural block-row layout (LLP 1190 C8/C9)."]]
+grow = [
+  [375, "Add no_std + alloc support and single-pass natural block-row layout (LLP 1190 C8/C9)."],
+  [84, "Resume deterministic shaping after a failed reply and keep atomic fragments in a tree."],
+  [32, "Bound font fallback requests and resume the line cursor across failed shape replies."],
+  [11, "Certify fallback reuse after edits and forward the host certification."],
+  [23, "Reuse identical non-inline paragraph styles and retire large style tables on drop."],
+  [29, "Keep no_std alloc compatibility alongside bounded inline style reuse and atomic fragment trees."],
+]
 
 [[piece]]
 path = "text"
@@ -570,6 +581,10 @@ check = "cargo test -p exact-layout-unit -p exact-layout -p exact-layout-block -
 seeded = "cargo test -p exact-text -- --exact bracket_stack_overflow_discards_preceding_pairs harness_rejects_seeded_rule_failures law_refuses_a_full_preparation_window direct_preparation_refuses_a_cluster_at_paragraph_end direct_paragraph_input_resolves_indent_and_refuses_unmapped_source_text lines::tests::paint_progress_refuses_a_deferred_traversal"
 interface = "text/engine/src/lib.rs"
 ceiling = 13250
+grow = [
+  [35, "Separate synchronous shaping from host polling, bound fallback and range storage, and defer incoming item retirement."],
+  [94, "Keep no_std alloc compatibility with bounded shaping, fallback, and deferred item retirement after merging main."],
+]
 
 [[piece]]
 path = "engine/core"
@@ -577,6 +592,7 @@ check = "cargo test -p exact-core"
 seeded = "cargo test -p exact-core --test slot_identity seeded_refused_turn"
 interface = "engine/api"
 ceiling = 28000
+grow = [[24, "Check current turn text before allocating an equal replacement."]]
 
 [[piece]]
 path = "canvas-painter"

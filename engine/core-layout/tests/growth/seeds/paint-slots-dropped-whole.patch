@@ -1,0 +1,12 @@
+# test: exact-core-layout --test turns drops::inline_preparation_and_fallback_release_every_unfinished_return
+--- a/text/engine/src/lines/paint.rs
++++ b/text/engine/src/lines/paint.rs
+@@ -201,7 +201,7 @@
+ impl Drop for PaintJob {
+     fn drop(&mut self) {
+         if let Some(arena) = &self.releases {
+-            arena.retire_list(std::mem::take(&mut self.slots));
++            drop(std::mem::take(&mut self.slots));
+         }
+     }
+ }

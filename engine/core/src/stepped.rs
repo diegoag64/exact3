@@ -53,7 +53,7 @@ impl Drop for TurnGuard<'_> {
                     .layout
                     .rollback(&mut self.session.layout_links.driver);
                 self.session.evaluation = demand::DemandTurn::default();
-                self.session.scratch.reset(mark);
+                self.session.reset_writes(mark);
             }
             self.session.door.writer = false;
         }
@@ -420,7 +420,12 @@ impl TurnGuard<'_> {
                     .extend_from_slice(&self.session.scratch.effects[mark.effects..]);
                 self.session.timers.append(&mut self.session.scratch.timers);
                 self.session.evaluation = demand::DemandTurn::default();
-                reset_scratch_async(&mut self.session.scratch, mark).await;
+                reset_scratch_async(
+                    &mut self.session.scratch,
+                    &mut self.session.staged_text,
+                    mark,
+                )
+                .await;
                 drop_reader.drop_async().await;
                 drop_pending.drop_async().await;
                 #[cfg(debug_assertions)]
@@ -470,7 +475,12 @@ impl TurnGuard<'_> {
                 reader.drop_async().await;
                 pending.drop_async().await;
                 self.session.evaluation = demand::DemandTurn::default();
-                reset_scratch_async(&mut self.session.scratch, mark).await;
+                reset_scratch_async(
+                    &mut self.session.scratch,
+                    &mut self.session.staged_text,
+                    mark,
+                )
+                .await;
                 let cause = RefusalCause::Fault(fault);
                 self.session.finish(cap, Some(cause))?;
                 Err(CoreVerdict::Refused(cause))
@@ -479,7 +489,24 @@ impl TurnGuard<'_> {
     }
 }
 
-async fn reset_scratch_async(scratch: &mut crate::journal::TurnScratch, mark: Watermark) {
+async fn reset_scratch_async(
+    scratch: &mut crate::journal::TurnScratch,
+    staged_text: &mut crate::slot::PagedColumn<usize>,
+    mark: Watermark,
+) {
+    let mut cleared = 0usize;
+    for write in &scratch.writes[mark.writes..] {
+        match write {
+            Write::Create(id, _) | Write::Set(id, _) | Write::Remove(id) => {
+                staged_text.remove(*id);
+            }
+            Write::Property(..) => {}
+        }
+        cleared += 1;
+        if cleared % 64 == 0 {
+            yield_checkpoint().await;
+        }
+    }
     let mut popped = 0usize;
     while scratch.journal.records_len() > mark.records {
         if let Some(crate::journal::Undo::Keyed(old, _)) = scratch.journal.pop_record() {

@@ -62,6 +62,8 @@ mod defects;
 mod driver;
 #[path = "growth/envelopes.rs"]
 mod envelopes;
+#[path = "growth/fallback.rs"]
+mod fallback;
 #[path = "../../cost/src/resident.rs"]
 mod resident;
 #[path = "growth/scripts.rs"]

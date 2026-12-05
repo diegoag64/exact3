@@ -319,63 +319,141 @@ fn recorded(key: &str) {
     );
 }
 
-/// A web root of 17.6 pixels (110% of 16) is a body the web host reports and the current
-/// engine lays out. The core's session takes a body on the 1/64-point grid alone:
-/// 17.6 is between 17.59375 and 17.609375, so it refuses the construction and the
-/// resize before a style is read, for a plain text as for a named one.
-/// `session.difference.body-grid` records it. The core's verdicts are pinned and the
-/// current engine's asserted beside them: that they differ is the witness. The refused
-/// resize publishes no revision and leaves the scene the host applied.
+/// A web root of 17.6 points (110% of 16) supplies the body before layout rounds boxes.
 #[test]
-fn the_recorded_body_difference_pins_the_cores_refusal_of_a_web_root_of_17_6_pixels() {
-    const KEY: &str = "session.difference.body-grid";
-    let off_grid = 17.6f32;
-    assert_ne!((off_grid * 64.).round() / 64., off_grid);
-    for text in ["text \"x\"", "text \"x\" font-size=\"-exact-title1\""] {
-        let source = format!("component App\n  view\n    {text}\n");
+fn off_grid_body_opens_and_resizes_as_the_current_engine() {
+    compare_off_grid_body(false);
+}
+
+#[test]
+fn off_grid_body_with_grid_aligned_metrics_has_class_zero() {
+    compare_off_grid_body(true);
+}
+
+fn compare_off_grid_body(grid_aligned: bool) {
+    use std::{cell::RefCell, rc::Rc};
+
+    #[derive(Clone, Default)]
+    struct Measured(Rc<RefCell<Vec<f32>>>, bool);
+    impl Platform for Measured {
+        fn measure(&self, text: &str, size: f32, width: f32) -> Metrics {
+            if text == "x" {
+                self.0.borrow_mut().push(size);
+            }
+            let m = Measurer.measure(text, size, width);
+            if self.1 {
+                let grid = |points: f32| (points * 64.).round() / 64.;
+                Metrics::new(grid(m.width), grid(m.height), grid(m.baseline))
+            } else {
+                m
+            }
+        }
+    }
+    let hosts = |plan: &Plan, body| {
+        let sizes = std::array::from_fn(|_| Measured(Default::default(), grid_aligned));
+        let mut inputs = measured_at(at(body));
+        inputs.platform = Box::new(SizeOnly(sizes[0].clone()));
+        let core = Host::new(CoreEngine::new(plan, 7, inputs).unwrap(), plan);
+        let current = reference_measured(plan, at(body), Box::new(sizes[1].clone())).unwrap();
+        (core, current, sizes)
+    };
+    let check_sizes = |measured: [Measured; 2], expected: f32| {
+        for host in measured {
+            let sizes = host.0.borrow();
+            assert!(!sizes.is_empty());
+            assert!(
+                sizes
+                    .iter()
+                    .all(|size| size.to_bits() == expected.to_bits()),
+                "{sizes:?} != {expected}"
+            );
+        }
+    };
+    let body = 17.6f32;
+    assert_ne!((body * 64.).round() / 64., body);
+    for (view, expected) in [
+        ("    text \"x\"", body),
+        (
+            "    text \"x\" font-size=\"-exact-title1\"",
+            sized("-exact-title1", body),
+        ),
+        ("    view\n      text \"x\" font-size=\"1.5em\"", body * 1.5),
+    ] {
+        let source = format!("component App\n  view\n{view}\n");
         let plan = contract::compile(&source).unwrap();
-        let missing = exact_core_link::admit(&plan).unwrap().missing;
-        assert!(missing.is_empty(), "{KEY}: refused {missing:?}");
-        // Opened at the web root: the core refuses the construction.
-        let constructed = CoreEngine::new(&plan, 7, measured_at(at(off_grid))).map(|_| ());
-        let mut current = reference_host_at(&plan, at(off_grid)).unwrap();
-        let opened = current.engine.open("/").map_err(|e| e.reason);
-        println!("{KEY} {text}: core {constructed:?}, current {opened:?}");
-        assert_eq!(
-            constructed,
-            Err("use a representable viewport and body font".into()),
-            "{text}"
+        assert!(exact_core_link::admit(&plan).unwrap().missing.is_empty());
+
+        let (mut cold, mut reference, measured) = hosts(&plan, body);
+        let mut run = Run::default();
+        open(&mut run, &mut cold, &mut reference);
+        check_sizes(measured, expected);
+        let snapped = (expected * LINE * 64.).round() / 64.;
+        let reference_line = if grid_aligned {
+            snapped
+        } else {
+            expected * LINE
+        };
+        assert_eq!(line(&reference.scene), reference_line, "{view}");
+        assert_eq!(line(&cold.scene), snapped, "{view}");
+        assert!(
+            run.class() <= usize::from(!grid_aligned),
+            "{view}: {:?}",
+            run.every
         );
-        assert_eq!(opened.as_deref(), Ok("/"), "{text}");
-        current.receive().unwrap();
-        assert_eq!(line(&current.scene), sized(text, off_grid) * 1.2, "{text}");
-        // Resized to it: the core refuses the sample and keeps its body.
-        let (mut core, mut current) = bodies(&plan, 16.).unwrap();
+
+        let (mut core, mut current, measured) = hosts(&plan, 16.);
         let mut run = Run::default();
         open(&mut run, &mut core, &mut current);
-        let before = held(&mut core);
+        assert_ne!(line(&core.scene), snapped, "{view}");
+        for host in &measured {
+            host.0.borrow_mut().clear();
+        }
         let verdicts = (
-            core.engine.resize(at(off_grid)),
-            current.engine.resize(at(off_grid)),
+            core.engine.resize(at(body)),
+            current.engine.resize(at(body)),
         );
-        println!(
-            "{KEY} {text}: resize core {:?}, current {:?}",
-            verdicts.0, verdicts.1
-        );
-        assert_eq!(verdicts, (Verdict::AppRefused, Verdict::Accepted), "{text}");
-        assert_eq!(core.engine.resize_refusal(), None);
-        // The refused resize publishes no revision and leaves the applied scene.
+        assert_eq!(verdicts, (Verdict::Accepted, Verdict::Accepted), "{view}");
+        run.checkpoint("off-grid resize", &mut core, &mut current);
+        check_sizes(measured, expected);
+        assert_eq!(line(&current.scene), reference_line, "{view}");
+        assert_eq!(line(&core.scene), snapped, "{view}");
         assert_eq!(
-            (held(&mut core), before.1),
-            (before.clone(), false),
-            "{text}"
+            frames_by_path(&core.scene),
+            frames_by_path(&cold.scene),
+            "{view}"
         );
-        current.receive().unwrap();
-        let kept = line(&core.scene) - sized(text, 16.) * 1.2;
-        assert!(kept.abs() <= 1. / 64., "{text}: {kept}");
-        assert_eq!(line(&current.scene), sized(text, off_grid) * 1.2, "{text}");
+        assert!(
+            run.class() <= usize::from(!grid_aligned),
+            "{view}: {:?}",
+            run.every
+        );
     }
-    recorded(KEY);
+}
+
+#[test]
+fn em_lengths_resolve_from_the_off_grid_body_before_layout_rounds() {
+    let source = "component App\n  view\n    view\n      view width=10 height=\"10em\"\n";
+    let plan = contract::compile(source).unwrap();
+    let body = 17.6;
+    let height = body * 10.;
+    let (mut cold, mut reference) = bodies(&plan, body).unwrap();
+    let mut run = Run::default();
+    open(&mut run, &mut cold, &mut reference);
+    assert_eq!(
+        (subject(&cold.scene), subject(&reference.scene)),
+        (Some(height), Some(height))
+    );
+    assert_eq!(run.class(), 0, "{:?}", run.every);
+
+    let (mut core, mut current) = bodies(&plan, 16.).unwrap();
+    let mut run = Run::default();
+    open(&mut run, &mut core, &mut current);
+    assert_eq!(subject(&core.scene), Some(160.));
+    assert_eq!(core.engine.resize(at(body)), Verdict::Accepted);
+    assert_eq!(current.engine.resize(at(body)), Verdict::Accepted);
+    run.checkpoint("off-grid resize", &mut core, &mut current);
+    assert_eq!(frames_by_path(&core.scene), frames_by_path(&cold.scene));
+    assert_eq!(run.class(), 0, "{:?}", run.every);
 }
 
 /// The size the kernel gives a text at a body: the body's, or its named style's row.

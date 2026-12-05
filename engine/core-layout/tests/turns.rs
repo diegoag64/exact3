@@ -15,12 +15,32 @@ mod heap {
     thread_local! {
         static HELD: Cell<isize> = const { Cell::new(0) };
         static FREED: Cell<usize> = const { Cell::new(0) };
+        static ALLOCATED: Cell<usize> = const { Cell::new(0) };
     }
+    thread_local! {
+        static WATCH: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    }
+
+    fn record_size(bytes: usize) {
+        let (size, count) = WATCH.get();
+        if bytes == size {
+            WATCH.set((size, count + 1));
+        }
+    }
+
+    pub fn allocations_of_size<T>(size: usize, f: impl FnOnce() -> T) -> (T, usize) {
+        assert_eq!(WATCH.replace((size, 0)), (0, 0));
+        let result = f();
+        (result, WATCH.replace((0, 0)).1)
+    }
+
     struct Counted;
     // Every call is the system's; the counts are the thread's own.
     unsafe impl GlobalAlloc for Counted {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            record_size(layout.size());
             HELD.set(HELD.get() + 1);
+            ALLOCATED.set(ALLOCATED.get() + layout.size());
             System.alloc(layout)
         }
         unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
@@ -29,6 +49,8 @@ mod heap {
             System.dealloc(block, layout)
         }
         unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+            record_size(size);
+            ALLOCATED.set(ALLOCATED.get() + size);
             System.realloc(block, layout, size)
         }
     }
@@ -45,11 +67,19 @@ mod heap {
         let value = f();
         (value, FREED.get() - before)
     }
+
+    pub fn allocated<T>(f: impl FnOnce() -> T) -> (T, usize) {
+        let before = ALLOCATED.get();
+        let value = f();
+        (value, ALLOCATED.get() - before)
+    }
 }
 #[path = "turns/census.rs"]
 mod census;
 #[path = "turns/drops.rs"]
 mod drops;
+#[path = "growth/fallback.rs"]
+mod fallback;
 #[path = "turns/lists.rs"]
 mod lists;
 #[path = "turns/page.rs"]
@@ -153,6 +183,21 @@ mod out_of_order {
         refused("`begin` before the turn is finished", || {
             stage.driver.begin()
         });
+    }
+
+    #[test]
+    fn a_flush_waits_for_the_drivers_text_edit() {
+        use exact_core::layout_seam::LayoutDriver;
+        let mut stage = Stage::new();
+        stage.driver.begin();
+        let text = "é".repeat(9000);
+        assert!(!stage.driver.set_text(stage.texts[0], &text).unwrap());
+        refused("`flush` before the set_text is finished", || {
+            stage.flush(1);
+        });
+        while !stage.driver.set_text(stage.texts[0], &text).unwrap() {}
+        stage.flush(1);
+        while stage.driver.rollback().is_none() {}
     }
 
     /// The driver asserts the same of its own unmount, whose box is out of the job while
@@ -341,5 +386,33 @@ fn a_turn_cancels_the_layout_in_flight_and_another_layout_does_not() {
                 assert!(matches!(page.job.step(&mut Budget::new(1)), Poll::Yielded));
             }
         }
+    }
+}
+
+#[test]
+fn a_long_ascii_run_keeps_one_grapheme_table() {
+    for scalars in [8192, 65_536] {
+        let world = worlds::shifted(scalars);
+        let mut job = LayoutReleases::default().into_job(1, 1, world.tree, page::solvers());
+        job.start(world.roots[0], space(390), world.solver).unwrap();
+        let bytes = (scalars + 1) * std::mem::size_of::<usize>();
+        let start = std::time::Instant::now();
+        let (tree, tables) = heap::allocations_of_size(bytes, || page::polled(&mut job, u32::MAX));
+        assert_eq!(
+            tree.lines
+                .iter()
+                .flat_map(|lines| lines.iter())
+                .map(|line| line.glyphs.len())
+                .sum::<usize>(),
+            scalars
+        );
+        // Graphemes, shaping clusters, line-break projection, and both trim arrays.
+        // On 64-bit hosts the advance prefix has the same allocation size.
+        let expected = 5 + usize::from(std::mem::size_of::<usize>() == std::mem::size_of::<f64>());
+        assert_eq!(tables, expected, "{bytes}-byte allocations");
+        println!(
+            "{scalars} scalars, {tables} allocations of {bytes} bytes, {} ns",
+            start.elapsed().as_nanos()
+        );
     }
 }

@@ -292,6 +292,8 @@ pub trait CollectShapes {
     fn collect(&mut self, request: &ShapeRequest<'_>);
     fn poll_batch(&mut self) -> core::task::Poll<()>;
 }
+pub const FALLBACK_BYTES_PER_POLL: usize = 4096;
+
 pub trait Shaper {
     fn collector(&mut self) -> Option<&mut dyn CollectShapes> {
         None
@@ -314,6 +316,27 @@ pub trait Shaper {
         style: &FontStyle,
         lang: Lang,
     ) -> Vec<(Range<usize>, FontId)>;
+    /// Host limit on target bytes in one request. The itemizer also caps the request.
+    fn fallback_window_limit(&self) -> usize {
+        usize::MAX
+    }
+    /// Certify that unchanged text keeps its fallback faces when an edit changes
+    /// the paragraph or repartitions the targets.
+    fn fallback_is_edit_local(&self) -> bool {
+        false
+    }
+    /// Resolve an absolute target in its paragraph. Returned ranges are target-relative.
+    /// Hosts that depend on paragraph offsets or surrounding text implement this method.
+    /// The default is for fallback determined by the target slice alone.
+    fn fallback_window(
+        &mut self,
+        text: &str,
+        target: Range<usize>,
+        style: &FontStyle,
+        lang: Lang,
+    ) -> Vec<(Range<usize>, FontId)> {
+        self.fallback(&text[target], style, lang)
+    }
     fn word_boundaries(&mut self, text: &str, lang: Lang) -> Option<Segmentation>;
     fn capabilities(&self) -> ShaperCapabilities;
 }
@@ -327,6 +350,10 @@ impl Default for DeterministicShaper {
     }
 }
 impl Shaper for DeterministicShaper {
+    fn fallback_is_edit_local(&self) -> bool {
+        true
+    }
+
     fn shape(&mut self, req: &ShapeRequest<'_>) -> ShapedRun {
         assert!(
             req.context.start <= req.target.start

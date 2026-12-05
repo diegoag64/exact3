@@ -278,7 +278,7 @@ mod tests {
         let StyleOperand::Implied(v) = initial.operand else {
             return false;
         };
-        solved.apply(initial.property, v, 16 * 64).unwrap();
+        solved.apply(initial.property, v, 16.0).unwrap();
         admitted.border_box == solved.border_box && !solved.border_box
     }
 

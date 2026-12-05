@@ -10,6 +10,8 @@ pub(crate) struct MockDriver {
     committed: Vec<(SlotId, i32, Option<i32>)>,
 }
 impl LayoutDriver for MockDriver {
+    fn set_text_source(&mut self, _: &TextSource) {}
+
     fn retire(self: Box<Self>) -> LayoutRetirement {
         Box::new(|| true)
     }
@@ -32,12 +34,12 @@ impl LayoutDriver for MockDriver {
         style: &ComputedStyle,
         _: &str,
         _: Option<Constraints>,
-    ) -> Result<(), CoreFault> {
+    ) -> Result<bool, CoreFault> {
         let h = style.height.length(0)?.unwrap_or(1024);
         let border = style.border.length(0)?.unwrap_or(0);
         self.staged
             .push((id, h, (kind == LayoutKind::Scroll).then_some(border)));
-        Ok(())
+        Ok(true)
     }
     fn unmount(&mut self, id: SlotId) -> Result<bool, CoreFault> {
         self.staged.retain(|(k, ..)| *k != id);
@@ -55,8 +57,8 @@ impl LayoutDriver for MockDriver {
         }
         Ok(())
     }
-    fn set_text(&mut self, _: SlotId, _: &str) -> Result<(), CoreFault> {
-        Ok(())
+    fn set_text(&mut self, _: SlotId, _: &str) -> Result<bool, CoreFault> {
+        Ok(true)
     }
     fn set_kind(&mut self, _: SlotId, _: LayoutKind) -> Result<(), CoreFault> {
         Ok(())

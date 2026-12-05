@@ -2,6 +2,7 @@ use super::*;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
+use alloc::collections::BTreeMap;
 use exact_layout::no_std_collections::HashMap;
 use exact_text::lines::{Line, PlacedInline, PlacedTextRange, Prepared};
 /// Installed by the first inline line. Block flow without inline content
@@ -409,7 +410,7 @@ impl LineOutput {
         &mut self,
         prepared: &Prepared,
         box_edges: &HashMap<usize, Vec<(usize, [U; 2])>>,
-        fragments: &HashMap<NodeKey, FragmentId>,
+        fragments: &BTreeMap<NodeKey, FragmentId>,
         shaper: &mut impl Shaper,
     ) -> Result<bool, UnitDiagnostic> {
         let flow = &prepared.flow;
@@ -488,7 +489,7 @@ impl LineOutput {
         &mut self,
         f: &mut BlockFrame,
         ctx: &StepContext<'_>,
-        fragments: &HashMap<NodeKey, FragmentId>,
+        fragments: &BTreeMap<NodeKey, FragmentId>,
         piece_indices: &mut HashMap<NodeKey, u32>,
         prepared: &Prepared,
         box_edges: &HashMap<usize, Vec<(usize, [U; 2])>>,
@@ -685,7 +686,7 @@ impl LineOutput {
 
     /// The places of the line's positioned boxes, in visual order: one read
     /// of the line's atomics, for a line that holds a positioned box.
-    fn read_line_places(&mut self, f: &mut BlockFrame, fragments: &HashMap<NodeKey, FragmentId>) {
+    fn read_line_places(&mut self, f: &mut BlockFrame, fragments: &BTreeMap<NodeKey, FragmentId>) {
         if self.places_read {
             return;
         }
@@ -709,7 +710,7 @@ impl LineOutput {
         piece: &PlacedInline,
         extent: [U; 2],
         indices: &mut HashMap<NodeKey, u32>,
-        fragments: &HashMap<NodeKey, FragmentId>,
+        fragments: &BTreeMap<NodeKey, FragmentId>,
         shift: LayoutPoint,
     ) -> Result<Option<U>, UnitDiagnostic> {
         // A positioned box's place on the line is no content of the culled

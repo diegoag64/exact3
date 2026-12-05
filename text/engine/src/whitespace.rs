@@ -38,7 +38,7 @@ pub(crate) async fn collapsed(
     let mut last_text = None;
     let mut open = None;
     let mut decorated_root = None;
-    for item in items.items() {
+    for item in items.iter() {
         charge!(work);
         if item.bytes.is_empty() {
             if let ItemKind::InlineBoxStart {

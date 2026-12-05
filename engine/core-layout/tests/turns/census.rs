@@ -136,6 +136,7 @@ const PLACES: &[(&str, Place, &[&str])] = &[
     ),
     ("CoreLayoutDriver", Read, &["solver_box", "state_text"]),
     ("LayoutDriver", Operation, &["unmount"]),
+    ("LayoutDriver", Outside, &["set_text_source"]),
     (
         "LayoutDriver",
         Part,

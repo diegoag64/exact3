@@ -27,6 +27,57 @@ fn show(counts: &[usize]) -> String {
         .join("/")
 }
 
+fn plan_keys(census: &str) -> Vec<(&str, &str)> {
+    census
+        .lines()
+        .filter_map(|row| row.strip_prefix("plan\t"))
+        .map(|row| {
+            let mut cols = row.split('\t');
+            (cols.next().unwrap(), cols.next().unwrap())
+        })
+        .collect()
+}
+
+fn check_plan_keys(selected: &[(&str, &str)], common: &[(&str, &str)]) -> Result<(), String> {
+    let selected_set: BTreeSet<_> = selected.iter().copied().collect();
+    let common_set: BTreeSet<_> = common.iter().copied().collect();
+    if selected_set == common_set
+        && selected.len() == selected_set.len()
+        && common.len() == common_set.len()
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "catalogue plan keys: {} rows ({} unique), {} expected ({} unique), missing {:?}, extra {:?}",
+        selected.len(),
+        selected_set.len(),
+        common.len(),
+        common_set.len(),
+        common_set.difference(&selected_set).collect::<Vec<_>>(),
+        selected_set.difference(&common_set).collect::<Vec<_>>(),
+    ))
+}
+
+#[test]
+fn catalogue_coverage_refuses_a_missing_or_repeated_plan() {
+    let common = plan_keys(ledger::source_plan_census());
+    let mut selected = common.clone();
+    let missing = selected
+        .iter()
+        .position(|key| *key == ("chronobounce", "app"))
+        .unwrap();
+    selected.remove(missing);
+    let error = check_plan_keys(&selected, &common).unwrap_err();
+    assert!(error.contains(r#"missing [("chronobounce", "app")]"#));
+    selected.push(selected[0]);
+    assert!(check_plan_keys(&selected, &common).is_err());
+
+    let mut repeated = common.clone();
+    repeated.push(repeated[0]);
+    let error = check_plan_keys(&repeated, &common).unwrap_err();
+    assert!(error.contains(&format!("rows ({} unique)", common.len())));
+}
+
 #[test]
 fn every_app_style_field_has_a_count_of_whole_plans() {
     let apps = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps");
@@ -37,13 +88,11 @@ fn every_app_style_field_has_a_count_of_whole_plans() {
     let mut gaps = BTreeMap::new();
     let mut differs = BTreeMap::<_, Vec<_>>::new();
     let mut app_differences = Vec::new();
-    let plans: Vec<_> = ledger::plan_census()
-        .lines()
-        .filter(|s| s.starts_with("plan\t"))
-        .map(|row| {
-            let mut cols = row.split('\t').skip(1);
-            let app = cols.next().unwrap();
-            let entry = cols.next().unwrap();
+    let common = plan_keys(ledger::source_plan_census());
+    check_plan_keys(&plan_keys(ledger::plan_census()), &common).unwrap();
+    let plans: Vec<_> = common
+        .iter()
+        .map(|&(app, entry)| {
             let p = ledger::compile_entry(&apps, app, entry);
             for b in p.bindings.iter().filter(|b| b.kind == BindingKind::Style) {
                 if let Some(v) = style_literals::Literal::read(&p, &b) {
@@ -155,14 +204,35 @@ fn every_app_style_field_has_a_count_of_whole_plans() {
     for detail in app_differences {
         writeln!(table, "# differing plan\t{detail}").unwrap();
     }
+    let catalogue = exact_core_plan::CATALOGUE;
+    let suffix = if catalogue == "-native" && cfg!(exact_typography) {
+        "-typography"
+    } else {
+        catalogue
+    };
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join(format!("app-styles{suffix}.tsv"));
     if let Some(out) = std::env::var_os("EXACT_CORE_STYLE_COUNTS") {
+        let out = Path::new(&out);
+        let fix = "write the candidate to a separate file";
+        assert_ne!(out, fixture, "{fix}");
+        if let Ok(existing) = fixture.canonicalize() {
+            assert_ne!(out.canonicalize().ok(), Some(existing), "{fix}");
+        }
         std::fs::write(out, &table).unwrap();
     }
-    if exact_core_plan::CATALOGUE.is_empty() && !cfg!(exact_typography) {
-        super::ledger::check_ledger(&table, include_str!("../app-styles.tsv")).unwrap();
-    }
+    let recorded = match suffix {
+        "" => include_str!("../app-styles.tsv"),
+        "-native" => include_str!("../app-styles-native.tsv"),
+        "-fields" => include_str!("../app-styles-fields.tsv"),
+        "-images" => include_str!("../app-styles-images.tsv"),
+        "-typography" => include_str!("../app-styles-typography.tsv"),
+        _ => panic!("missing app-style ledger for {suffix}"),
+    };
+    ledger::check_ledger(&table, recorded).unwrap();
     assert_eq!(fields.len(), 93);
-    assert_eq!(totals.iter().sum::<usize>(), 95);
+    assert_eq!(totals.iter().sum::<usize>(), common.len());
 }
 
 /// Make the change observable even when a parent would otherwise stretch the box.

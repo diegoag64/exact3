@@ -1,5 +1,6 @@
 //! A text, field or native button as the solvers' measured leaf: the host is asked
 //! through the session's text source, and each answer is kept until the leaf is replaced.
+use super::DriverText;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
@@ -10,7 +11,7 @@ use exact_layout::*;
 
 pub(crate) struct CoreLeaf {
     kind: LayoutKind,
-    text: String,
+    text: DriverText,
     font: FontSize,
     measurer: Rc<RefCell<TextSource>>,
     asked: Rc<Cell<u64>>,
@@ -24,7 +25,7 @@ pub(crate) struct CoreLeaf {
 impl CoreLeaf {
     pub(crate) fn new(
         kind: LayoutKind,
-        text: String,
+        text: DriverText,
         font: FontSize,
         measurer: Rc<RefCell<TextSource>>,
         asked: Rc<Cell<u64>>,
@@ -178,10 +179,12 @@ impl MeasureLeaf for CoreLeaf {
                 // A line within one layout unit of its offer fits (LLP 1186, the
                 // solvers' `exact_layout_unit::fits`): the host is asked at the offer
                 // and that allowance, and the box keeps the offered width.
-                let m = measurer
-                    .receipt(&self.text, self.font, w.raw().saturating_add(1))
-                    .map_err(|_| LeafFailure::InvalidReply)?
-                    .0;
+                let offer = w.raw().saturating_add(1);
+                let m = self
+                    .text
+                    .measure(&measurer, self.font, offer)
+                    .unwrap_or_else(|| measurer.receipt(&self.text, self.font, offer).map(|r| r.0))
+                    .map_err(|_| LeafFailure::InvalidReply)?;
                 if m.width < 0 || m.height < 0 || m.baseline < 0 || m.baseline > m.height {
                     return Err(LeafFailure::InvalidReply);
                 }
@@ -209,8 +212,11 @@ impl MeasureLeaf for CoreLeaf {
         } else {
             self.asked.set(self.asked.get() + 2);
             let measurer = self.measurer.borrow();
-            let (mut nat, pts) = measurer
-                .unwrapped(&self.text, self.font, i32::MAX)
+            let (mut nat, pts) = self
+                .text
+                .measure(&measurer, self.font, i32::MAX)
+                .map(|r| r.map(|m| (m, None)))
+                .unwrap_or_else(|| measurer.unwrapped(&self.text, self.font, i32::MAX))
                 .map_err(|_| LeafFailure::InvalidReply)?;
             if let Some(p) = pts {
                 // Ceil float unwrapped width onto the 1/64 px grid so a fit-content
@@ -221,8 +227,10 @@ impl MeasureLeaf for CoreLeaf {
                     }
                 }
             }
-            let min = measurer
-                .min_content(&self.text, self.font)
+            let min = self
+                .text
+                .measure(&measurer, self.font, 0)
+                .unwrap_or_else(|| measurer.min_content(&self.text, self.font))
                 .map_err(|_| LeafFailure::InvalidReply)?;
             if nat.width < 0
                 || nat.height < 0

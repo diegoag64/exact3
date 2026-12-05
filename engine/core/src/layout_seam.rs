@@ -199,24 +199,38 @@ pub const MONOSPACE: Grid<Monospace> = Grid(Monospace);
 pub struct Monospace;
 impl GridMeasure for Monospace {
     fn measure(&self, text: &str, font_size: i32, width: i32) -> Result<Measurement, CoreFault> {
-        let advance = (font_size / 2).max(1);
-        let wrap = (width / advance).max(1) as usize;
+        let wrap = Self::line_capacity(font_size, width);
         let mut widest = 0;
-        let mut lines = 0usize;
+        let mut lines = 0;
         for line in text.split('\n') {
-            let n = line.chars().count();
-            widest = widest.max(n.min(wrap));
-            lines = lines
-                .checked_add(n.max(1).div_ceil(wrap))
-                .ok_or(CoreFault::IntegerOverflow)?;
+            let length = line.chars().count();
+            widest = widest.max(length.min(wrap));
+            lines += length.max(1).div_ceil(wrap);
         }
+        Self::geometry(widest, lines, font_size, width)
+    }
+}
+impl Monospace {
+    /// Number of scalars that fit in one line of the default grid.
+    pub fn line_capacity(font_size: i32, width: i32) -> usize {
+        (width / (font_size / 2).max(1)).max(1) as usize
+    }
+
+    /// Convert a widest line and total wrapped line count into grid geometry.
+    pub fn geometry(
+        widest: usize,
+        lines: usize,
+        font_size: i32,
+        width: i32,
+    ) -> Result<Measurement, CoreFault> {
         Ok(Measurement {
-            width: mul(usize_i32(widest)?, advance)?.min(width),
+            width: mul(usize_i32(widest)?, (font_size / 2).max(1))?.min(width),
             height: mul(usize_i32(lines)?, font_size)?,
             baseline: font_size - font_size / 4,
         })
     }
 }
+
 fn usize_i32(n: usize) -> Result<i32, CoreFault> {
     i32::try_from(n).map_err(|_| CoreFault::IntegerOverflow)
 }
@@ -747,7 +761,8 @@ impl LayoutSeam {
         let style = self.shared(style, j)?;
         let root_space = parent.is_none().then_some(space);
         if let Some(d) = driver.as_mut() {
-            d.mount(id, parent, kind, &style.get(), text_str, root_space)?;
+            let style = style.get();
+            while !d.mount(id, parent, kind, &style, text_str, root_space)? {}
         }
         self.log(id, j)?;
         self.depends(id, false, named, j)?;
@@ -899,6 +914,10 @@ impl LayoutSeam {
         self.needs_flush = true;
         Ok(())
     }
+    pub(crate) fn current_text(&self, id: SlotId) -> Option<&Text> {
+        let row = self.rows.get(id)?;
+        row.kind.is_text().then_some(&row.text)
+    }
     pub(crate) async fn unmount_async(
         &mut self,
         id: SlotId,
@@ -974,7 +993,10 @@ impl LayoutSeam {
         {
             self.edit(id, j)?.text = text.clone();
             if let Some(d) = driver.as_mut() {
-                text.0.read(|s| d.set_text(id, s))?;
+                text.with_str(|s| {
+                    while !d.set_text(id, s)? {}
+                    Ok::<_, CoreFault>(())
+                })?;
             }
             self.needs_flush = true;
         }

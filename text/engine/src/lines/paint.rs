@@ -121,6 +121,7 @@ pub(super) struct PaintJob {
     run_start: usize,
     cluster_end: usize,
     slots: Vec<Slot>,
+    releases: Option<exact_layout::FragmentArena>,
     alignment: Option<Alignment>,
     needs_alignment: bool,
     ascent: f64,
@@ -152,6 +153,7 @@ pub(super) struct PaintJob {
     fit_excess: f64,
     glyphs: Vec<PlacedGlyph>,
     text_ranges: Vec<PlacedTextRange>,
+    range_count: usize,
     pen_gap: f64,
     atomics: Vec<PlacedAtomic>,
     shape_failure: Option<ShapeFailure>,
@@ -159,6 +161,7 @@ pub(super) struct PaintJob {
     block: LayoutUnit,
     origin: f64,
     pub(super) tab_offset: f64,
+    pub(super) synchronous: bool,
     #[cfg(test)]
     pub(super) steps: usize,
     #[cfg(test)]
@@ -196,10 +199,19 @@ impl Prepared {
         shaper: &mut dyn Shaper,
     ) -> (Line, f64) {
         let mut job = PaintJob::new(self, start, b, block, origin, available);
+        job.synchronous = true;
         loop {
             if let Poll::Ready(line) = job.poll(self, shaper, &mut Budget::new(u32::MAX)) {
                 return line;
             }
+        }
+    }
+}
+
+impl Drop for PaintJob {
+    fn drop(&mut self) {
+        if let Some(arena) = &self.releases {
+            arena.retire_list(core::mem::take(&mut self.slots));
         }
     }
 }
@@ -245,6 +257,7 @@ impl PaintJob {
             run_start: 0,
             cluster_end: 0,
             slots: Vec::with_capacity(end - start),
+            releases: p.runs.releases.clone(),
             alignment: None,
             needs_alignment: !p.itemization.boxes.is_empty(),
             ascent: root.above,
@@ -278,6 +291,7 @@ impl PaintJob {
             fit_excess: 0.,
             glyphs: Vec::with_capacity(end - start),
             text_ranges: Vec::new(),
+            range_count: 0,
             pen_gap: 0.,
             atomics: Vec::new(),
             shape_failure: p.shape_failure,
@@ -285,6 +299,7 @@ impl PaintJob {
             block,
             origin,
             tab_offset: 0.,
+            synchronous: false,
             #[cfg(test)]
             steps: 0,
             #[cfg(test)]
@@ -319,8 +334,10 @@ impl PaintJob {
                 if self.find_ends(p) {
                     continue;
                 }
-                if self.step(p, shaper) {
-                    return Poll::Ready(self.finish(p));
+                match self.step(p, shaper) {
+                    Poll::Ready(true) => return Poll::Ready(self.finish(p)),
+                    Poll::Ready(false) => (),
+                    Poll::Pending => return Poll::Pending,
                 }
             }
         }
@@ -328,7 +345,7 @@ impl PaintJob {
     }
 
     /// Each step visits one cell, glyph, or visual-order entry, or starts a shaping request.
-    fn step(&mut self, p: &Prepared, shaper: &mut dyn Shaper) -> bool {
+    fn step(&mut self, p: &Prepared, shaper: &mut dyn Shaper) -> Poll<bool> {
         #[cfg(test)]
         if matches!(
             self.phase,
@@ -351,7 +368,7 @@ impl PaintJob {
                             != whitespace::Trailing::Hang
                     {
                         self.ink_end -= 1;
-                        return false;
+                        return Poll::Ready(false);
                     }
                 }
                 self.phase = Phase::Slots;
@@ -359,6 +376,7 @@ impl PaintJob {
             Phase::Slots if self.slots.len() < self.end - self.start => {
                 let i = self.start + self.slots.len();
                 let cell = &p.flow.cells[i];
+                self.range_count += usize::from(has_text_range(cell, &p.settings));
                 if let ItemKind::EmptyInline { decorated } = cell.kind {
                     self.has_empty_inline = true;
                     self.has_line_content |= decorated;
@@ -386,15 +404,19 @@ impl PaintJob {
                     ..Default::default()
                 });
             }
-            Phase::Slots => self.phase = Phase::Run,
+            Phase::Slots => {
+                self.text_ranges.reserve_exact(self.range_count);
+                self.phase = Phase::Run;
+            }
             Phase::Run => self.start_run(p, shaper),
-            Phase::Shape(shape) => match shape.step(shaper, &p.flow.text) {
-                Poll::Ready(Ok(run)) => self.phase = Phase::Glyphs(Glyphs::Shaped(run), 0),
-                Poll::Ready(Err(error)) => {
+            Phase::Shape(shape) => match shape.step(shaper, &p.flow.text, self.synchronous) {
+                (Poll::Ready(Ok(run)), _) => self.phase = Phase::Glyphs(Glyphs::Shaped(run), 0),
+                (Poll::Ready(Err(error)), _) => {
                     self.shape_failure = Some(error);
                     self.phase = Phase::Metrics;
                 }
-                Poll::Pending => (),
+                (Poll::Pending, true) => return Poll::Pending,
+                (Poll::Pending, false) => (),
             },
             Phase::Glyphs(source, offset) => {
                 let (font, glyphs) = source.parts(&p.runs[self.run]);
@@ -600,7 +622,7 @@ impl PaintJob {
                     self.phase = Phase::Cleanup;
                 }
             }
-            Phase::Cleanup => return self.slots.pop().is_none(),
+            Phase::Cleanup => return Poll::Ready(self.slots.pop().is_none()),
             Phase::EmitGlyphs {
                 glyphs,
                 source,
@@ -633,7 +655,7 @@ impl PaintJob {
                 }
             }
         }
-        false
+        Poll::Ready(false)
     }
 
     fn start_run(&mut self, p: &Prepared, shaper: &mut dyn Shaper) {
@@ -1042,16 +1064,7 @@ impl PaintJob {
             *a = a.min(inline);
             *b = b.max(end);
         }
-        if !cell.source.is_empty()
-            && match cell.kind {
-                ItemKind::ForcedBreak => p.settings.applies(PlaceRule::NewlineRange),
-                ItemKind::Tab => p.settings.applies(PlaceRule::TabRange),
-                ItemKind::BidiControl('\u{200e}' | '\u{200f}' | '\u{61c}') => {
-                    p.settings.applies(PlaceRule::DirectionalMark)
-                }
-                _ => false,
-            }
-        {
+        if has_text_range(cell, &p.settings) {
             let left = unit(inline, Rounding::Trunc);
             self.text_ranges.push(PlacedTextRange {
                 byte: cell.byte,
@@ -1245,6 +1258,18 @@ impl PaintJob {
 
 #[cfg(test)]
 mod tests;
+
+fn has_text_range(cell: &crate::items::Cell, settings: &Settings) -> bool {
+    !cell.source.is_empty()
+        && match cell.kind {
+            ItemKind::ForcedBreak => settings.applies(PlaceRule::NewlineRange),
+            ItemKind::Tab => settings.applies(PlaceRule::TabRange),
+            ItemKind::BidiControl('\u{200e}' | '\u{200f}' | '\u{61c}') => {
+                settings.applies(PlaceRule::DirectionalMark)
+            }
+            _ => false,
+        }
+}
 
 /// The shaping run that holds cell `i`.
 fn run_of(p: &Prepared, i: usize) -> usize {

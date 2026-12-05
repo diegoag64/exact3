@@ -2,8 +2,8 @@
 # expect: 10 boxes, the first body: 13 restyle visits
 --- a/engine/core/src/layout_seam.rs
 +++ b/engine/core/src/layout_seam.rs
-@@ -713,7 +713,7 @@ impl LayoutSeam {
-             d.mount(id, parent, kind, &style.get(), text_str, root_space)?;
+@@ -728,7 +728,7 @@ impl LayoutSeam {
+             while !d.mount(id, parent, kind, &style, text_str, root_space)? {}
          }
          self.log(id, j)?;
 -        self.depends(id, false, named, j)?;
@@ -11,7 +11,7 @@
          let row = LayoutRow {
              kind,
              text,
-@@ -823,7 +823,7 @@ impl LayoutSeam {
+@@ -838,7 +838,7 @@ impl LayoutSeam {
              (style.named, style.inherits)
          };
          self.subscribe(id, inherits, 0, j)?;
@@ -20,7 +20,7 @@
          if let Some(p) = parent {
              if let Some(prev) = prev {
                  self.edit(prev, j)?.next = next;
-@@ -1007,7 +1007,7 @@ impl LayoutSeam {
+@@ -1029,7 +1029,7 @@ impl LayoutSeam {
              };
              self.enqueue_readers(&row.subscribers, changes, &mut todo)?;
              self.subscribe(id, was.0, new.inherits, j)?;

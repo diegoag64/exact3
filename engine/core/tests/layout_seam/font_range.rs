@@ -13,6 +13,46 @@ const REFUSAL: &str = "Refused(Fault(LayoutRefused(FontRange)))";
 /// The coordinates' end, which an `em` length is held inside: 2^25 points.
 const WIDEST: f32 = 10.;
 
+#[test]
+fn percentage_and_calc_keep_the_exact_body_and_parent_fonts() {
+    let points = 17.6f32;
+    let mut inputs = SessionInputs::from(1);
+    inputs.body = body(points).unwrap();
+    inputs.driver = Some(exact_core_layout::driver_all_without_inline);
+    let mut session = inputs.session();
+    let space = Constraints::new(320 * 64, 640 * 64);
+    for operand in [
+        StyleValue::Percent(10_000),
+        StyleValue::Calc(CalcExpr {
+            length: 0,
+            basis_points: 10_000,
+        }),
+    ] {
+        let (root, child) = session
+            .turn(|turn| {
+                let style = sized(Some(operand), &[]);
+                let root = turn.layout_node("", None, LayoutKind::Container, space, style)?;
+                let child = turn.layout_node(
+                    "x",
+                    Some(root),
+                    LayoutKind::Text,
+                    Constraints::default(),
+                    sized(Some(operand), &[]),
+                )?;
+                Ok((root, child))
+            })
+            .unwrap();
+        for id in [root, child] {
+            let style = session.computed_style(id).unwrap();
+            assert_eq!(
+                style.text.size(style.font_size).to_bits(),
+                points.to_bits(),
+                "{operand:?}"
+            );
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Point {
     Inside,
@@ -491,8 +531,9 @@ fn the_range_of_a_font_size_is_one_functions_answer() {
         precise: off.to_bits(),
     };
     assert_eq!(binary32(off), Ok(kept));
-    // A body is a positive size on the grid inside the range.
-    assert_eq!(BodyFont::at(off), Ok(None));
+    // A body keeps the binary32 size, even if its layout units round to zero.
+    assert!(BodyFont::at(off).unwrap().is_some());
+    assert!(BodyFont::at(1. / 256.).unwrap().is_some());
     assert_eq!(BodyFont::at(0.), Ok(None));
     assert!(BodyFont::at(END).is_ok_and(|body| body.is_some()));
     for outside in [END + STEP, f32::INFINITY, f32::NAN, -1.] {

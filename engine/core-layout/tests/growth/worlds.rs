@@ -514,6 +514,20 @@ pub fn marks(n: usize) -> World {
     paragraph(format!("a{}", "\u{200e}".repeat(n)), None)
 }
 
+pub fn fallback_runs(n: usize) -> World {
+    World {
+        fallback: true,
+        ..paragraph("a".repeat(n), None)
+    }
+}
+
+pub fn distinct_lines(n: usize) -> World {
+    let text = (1..=n)
+        .map(|len| format!("{}\n", "x".repeat(len)))
+        .collect();
+    paragraph(text, None)
+}
+
 /// One line of `n` atomic inline boxes of no width.
 pub fn atomics(n: usize) -> World {
     let mut t = SimpleTree::default();

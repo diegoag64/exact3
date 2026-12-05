@@ -104,6 +104,7 @@ pub(crate) async fn grow<T: Copy>(work: &mut Work, out: &mut Vec<T>, value: T, l
 
 /// A list of a length not known beforehand, written in parts of `PART`, so an element
 /// written moves none before it. `gather` makes it one list, a part a charge.
+#[derive(Clone, Debug)]
 pub(crate) struct Parts<T> {
     full: Vec<Vec<T>>,
     last: Vec<T>,
@@ -123,6 +124,18 @@ impl<T> Parts<T> {
             self.full.push(full);
         }
         self.last.push(value);
+    }
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
+        self.full.iter().flatten().chain(&self.last)
+    }
+    pub(crate) fn last(&self) -> Option<&T> {
+        self.last.last()
+    }
+    pub(crate) fn retire(self, arena: &exact_layout::FragmentArena)
+    where
+        T: 'static,
+    {
+        arena.retire_values(self.full.into_iter().chain([self.last]));
     }
     /// Takes the last element off. A list used so keeps its parts full but the last.
     pub(crate) fn pop(&mut self) -> Option<T> {

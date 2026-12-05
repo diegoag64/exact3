@@ -176,6 +176,10 @@ struct Recorder {
     frames: Rc<RefCell<Vec<LayoutDelta>>>,
 }
 impl LayoutDriver for Recorder {
+    fn set_text_source(&mut self, source: &TextSource) {
+        self.inner.set_text_source(source);
+    }
+
     fn retire(self: Box<Self>) -> exact_core::layout_seam::LayoutRetirement {
         self.inner.retire()
     }
@@ -197,7 +201,7 @@ impl LayoutDriver for Recorder {
         style: &ComputedStyle,
         text: &str,
         root_space: Option<Constraints>,
-    ) -> Result<(), CoreFault> {
+    ) -> Result<bool, CoreFault> {
         self.inner.mount(id, parent, kind, style, text, root_space)
     }
     fn unmount(&mut self, id: SlotId) -> Result<bool, CoreFault> {
@@ -214,7 +218,7 @@ impl LayoutDriver for Recorder {
     fn set_style(&mut self, id: SlotId, style: &ComputedStyle) -> Result<(), CoreFault> {
         self.inner.set_style(id, style)
     }
-    fn set_text(&mut self, id: SlotId, text: &str) -> Result<(), CoreFault> {
+    fn set_text(&mut self, id: SlotId, text: &str) -> Result<bool, CoreFault> {
         self.inner.set_text(id, text)
     }
     fn set_kind(&mut self, id: SlotId, kind: LayoutKind) -> Result<(), CoreFault> {

@@ -51,12 +51,10 @@ fn known_limit_a_text_area_of_a_million_points_is_refused_as_a_measured_leaf() {
     );
 }
 
-/// A percentage and a `calc` read the size above in sixty-fourths, to the nearest. A box
-/// of 1/2048 `em` under the 16-point body is 1/128 point, which the sixty-fourths hold
-/// as one. A `calc` of two of that size and the range's end less a sixty-fourth is the
-/// end exactly; read from the rounded size it is a sixty-fourth past it, and refused.
+/// A point fraction in the parent still counts when a child's `calc` reaches the end.
+/// The range checks the exact result before its binary32 rounding.
 #[test]
-fn known_limit_a_calc_that_is_the_ranges_end_is_refused_through_its_rounded_parent() {
+fn a_calc_at_the_ranges_end_uses_its_exact_parent() {
     let space = Constraints::new(320 * 64, 640 * 64);
     let none = Constraints::default();
     let (kind, text) = (LayoutKind::Container, LayoutKind::Text);
@@ -85,14 +83,12 @@ fn known_limit_a_calc_that_is_the_ranges_end_is_refused_through_its_rounded_pare
     // Exactly the end: two of 1/128 point and the end less 1/64.
     let exact = f64::from(END_UNITS - 1) / 64. + 2. / 128.;
     assert_eq!(exact, f64::from(END_UNITS) / 64.);
-    let at_end =
-        s.turn(|t| t.layout_node("x", Some(above), text, none, styled(&calc(END_UNITS - 1))));
-    assert_eq!(format!("{at_end:?}"), format!("Err({RANGE})"));
-    // A sixty-fourth less is the end by the rounded size, and commits there.
-    let under = s
-        .turn(|t| t.layout_node("x", Some(above), text, none, styled(&calc(END_UNITS - 2))))
+    let at_end = s
+        .turn(|t| t.layout_node("x", Some(above), text, none, styled(&calc(END_UNITS - 1))))
         .unwrap();
-    assert_eq!(s.computed_style(under).unwrap().font_size, END_UNITS);
+    assert_eq!(s.computed_style(at_end).unwrap().font_size, END_UNITS);
+    let over = s.turn(|t| t.layout_node("x", Some(above), text, none, styled(&calc(END_UNITS))));
+    assert_eq!(format!("{over:?}"), format!("Err({RANGE})"));
 }
 
 /// An `em` length is asked the coordinates by its size, without its sign. The least

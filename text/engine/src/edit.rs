@@ -36,6 +36,7 @@ pub struct ReflowMetrics {
 pub enum EditError {
     StaleEpoch,
     InvalidRange,
+    Layout(LayoutRefusal),
 }
 #[derive(Clone, Debug)]
 struct Restart {
@@ -224,8 +225,11 @@ impl ParagraphState {
         })
     }
     /// Install the linked selection policy when resolving a balanced paragraph.
-    pub fn set_balance(&mut self, policy: BalancePolicy, shaper: &mut dyn Shaper) {
-        self.balance = Some(policy);
+    pub fn set_balance(
+        &mut self,
+        policy: BalancePolicy,
+        shaper: &mut dyn Shaper,
+    ) -> Result<(), LayoutRefusal> {
         if self.styles[0].text_wrap == TextWrap::Balance && !self.had_exclusions {
             let mut items = Items::default();
             if let Some(styled) = &self.styled {
@@ -239,7 +243,7 @@ impl ParagraphState {
                 self.settings.clone(),
                 shaper,
                 None,
-            ));
+            )?);
             self.lines = p.balanced(shaper, policy);
             self.cache = self
                 .lines
@@ -251,6 +255,8 @@ impl ParagraphState {
                 })
                 .collect()
         }
+        self.balance = Some(policy);
+        Ok(())
     }
     pub fn text(&self) -> &str {
         &self.text
@@ -347,6 +353,10 @@ impl ParagraphState {
         if self.text.get(edit.range.clone()).is_none() {
             return Err(EditError::InvalidRange);
         }
+        // A host may select any target's face from the whole flattened paragraph.
+        // Small windows can also refuse the edit, so prepare those before changing the source.
+        let staged = !shaper.fallback_is_edit_local() || shaper.fallback_window_limit() < 4;
+        let rebuild = staged || geometry_changed || balance.is_some();
         let mut metrics = ReflowMetrics::default();
         let n = self.lines.len();
         let touched = self
@@ -360,10 +370,7 @@ impl ParagraphState {
             .partition_point(|l| l.source.end <= touched)
             .min(n.saturating_sub(1));
         let mut begin = changed.saturating_sub(1);
-        if geometry_changed
-            || balance.is_some()
-            || self.styles[0].unicode_bidi == UnicodeBidi::Plaintext
-        {
+        if rebuild || self.styles[0].unicode_bidi == UnicodeBidi::Plaintext {
             begin = 0
         }
         while begin > 0 && self.cache[begin].restart.is_none() {
@@ -386,17 +393,18 @@ impl ParagraphState {
         };
         let seed = self.cache.get(begin).and_then(|c| c.restart.clone());
         let delta = edit.new_text.len() as isize - edit.range.len() as isize;
-        if let Some(rich) = &mut self.styled {
+        let mut next = staged.then(|| (self.text.clone(), self.styled.clone()));
+        let (text, styled) = match &mut next {
+            Some((text, styled)) => (text, styled),
+            None => (&mut self.text, &mut self.styled),
+        };
+        if let Some(rich) = styled {
             rich.apply(&edit)
         }
-        self.text.replace_range(edit.range.clone(), &edit.new_text);
+        text.replace_range(edit.range.clone(), &edit.new_text);
         let new_end = edit.range.start + edit.new_text.len();
         let suffix = self.lines.partition_point(|l| l.source.start <= dirty_end);
-        let mut window = if geometry_changed || balance.is_some() {
-            n
-        } else {
-            (suffix + 3).min(n)
-        };
+        let mut window = if rebuild { n } else { (suffix + 3).min(n) };
         // A partial preparation window ends at a certified boundary with a lookahead line.
         // Geometric extension bounds rescans if a changed state propagates down the paragraph.
         loop {
@@ -407,19 +415,19 @@ impl ParagraphState {
                 window += 1
             }
             let limit = if window == n {
-                self.text.len()
+                text.len()
             } else {
                 shifted(self.lines[window].source.start, delta)
             };
-            let slice = &self.text[source..limit];
-            metrics.existing_cp_in_windows += self.text[source..edit.range.start].chars().count()
-                + self.text[new_end..limit].chars().count();
+            let slice = &text[source..limit];
+            metrics.existing_cp_in_windows += text[source..edit.range.start].chars().count()
+                + text[new_end..limit].chars().count();
             metrics.new_cp_in_windows += edit.new_text.chars().count();
             let mut counted = CountShapes {
                 inner: shaper,
                 calls: 0,
             };
-            let items = if let Some(styled) = &self.styled {
+            let items = if let Some(styled) = &styled {
                 let mut items = Items::default();
                 if let Some(s) = &seed {
                     for &(node, direction, vertical_align, style, culled) in &s.boxes {
@@ -439,19 +447,22 @@ impl ParagraphState {
                         );
                     }
                 }
-                styled.window(&mut items, &self.text, source..limit);
+                styled.window(&mut items, text, source..limit);
                 items
             } else {
                 Items::plain(slice)
             };
-            let p = Rc::new(Prepared::prepare(
-                &items,
-                &self.styles,
-                self.settings.clone(),
-                &mut counted,
-                seed.as_ref().map(|s| (&s.bidi, s.breaker)),
-            ));
-            let mut job = p.job();
+            let p = Rc::new(
+                Prepared::prepare(
+                    &items,
+                    &self.styles,
+                    self.settings.clone(),
+                    &mut counted,
+                    seed.as_ref().map(|s| (&s.bidi, s.breaker)),
+                )
+                .map_err(EditError::Layout)?,
+            );
+            let mut job = p.synchronous_job();
             job.block = block;
             job.continuation = begin > 0;
             let mut chosen = balance.map(|policy| p.balanced(&mut counted, policy).into_iter());
@@ -491,11 +502,7 @@ impl ParagraphState {
                 let source_end = line.source.end;
                 let flat_end = line.bytes.end;
                 next_lines.push(line);
-                if source_end < shifted(dirty_end, delta)
-                    || source_end == limit
-                    || geometry_changed
-                    || balance.is_some()
-                {
+                if source_end < shifted(dirty_end, delta) || source_end == limit || rebuild {
                     continue;
                 }
                 let old_end = shifted(source_end, -delta);
@@ -539,6 +546,10 @@ impl ParagraphState {
             self.cache.splice(begin..stop, next_cache);
             break;
         }
+        if let Some((text, styled)) = next {
+            self.text = text;
+            self.styled = styled;
+        }
         self.environment = revision;
         self.epoch = edit.epoch;
         self.had_exclusions = exclusions.is_some();
@@ -559,6 +570,21 @@ impl Shaper for CountShapes<'_> {
     }
     fn fallback(&mut self, s: &str, f: &FontStyle, l: Lang) -> Vec<(Range<usize>, FontId)> {
         self.inner.fallback(s, f, l)
+    }
+    fn fallback_is_edit_local(&self) -> bool {
+        self.inner.fallback_is_edit_local()
+    }
+    fn fallback_window_limit(&self) -> usize {
+        self.inner.fallback_window_limit()
+    }
+    fn fallback_window(
+        &mut self,
+        paragraph: &str,
+        target: Range<usize>,
+        font: &FontStyle,
+        lang: Lang,
+    ) -> Vec<(Range<usize>, FontId)> {
+        self.inner.fallback_window(paragraph, target, font, lang)
     }
     fn word_boundaries(&mut self, s: &str, l: Lang) -> Option<Segmentation> {
         self.inner.word_boundaries(s, l)

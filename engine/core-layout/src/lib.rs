@@ -38,8 +38,12 @@ use no_std_prelude::*;
 mod convert;
 mod leaf;
 mod state;
+mod text_edit;
+mod undo;
 mod unmount;
 use leaf::CoreLeaf;
+use text_edit::{DriverText, TextEdit};
+use undo::UndoLog;
 
 fn slot_key(slot: SlotId) -> NodeKey {
     NodeKey {
@@ -184,7 +188,7 @@ struct NodeMeta {
     kind: LayoutKind,
     /// Shared with every box styled alike (`CoreLayoutDriver::styled`).
     style: Rc<ComputedStyle>,
-    text: Box<str>,
+    text: DriverText,
     /// Held only by a root or a box told its space: most boxes are neither.
     root: Option<Box<RootMeta>>,
     is_caption: bool,
@@ -298,7 +302,8 @@ pub struct CoreLayoutDriver {
     /// Leaves replaced since the last flush, published again whatever the receipts
     /// name: a first line can move while its box does not.
     releafed: Vec<SlotId>,
-    undo: Vec<DriverUndo>,
+    undo: UndoLog,
+    text_edit: Option<TextEdit>,
     meta_saved: NodeMarks,
     /// The styles of the boxes most recently styled, most recent last.
     styled: Vec<(LayoutKind, Rc<ComputedStyle>, Rc<BoxStyle>)>,
@@ -320,7 +325,22 @@ macro_rules! unmounted {
         debug_assert!(
             $driver.unmounting.is_none(),
             concat!("`", $call, "` before the unmount is finished")
-        )
+        );
+        text_edit_call!($driver, $call)
+    };
+}
+
+macro_rules! text_edit_call {
+    ($driver:expr, $call:literal) => {
+        #[cfg(debug_assertions)]
+        if let Some(edit) = &$driver.text_edit {
+            assert!(
+                edit.call == $call,
+                "`{}` before the {} is finished",
+                $call,
+                edit.call
+            );
+        }
     };
 }
 
@@ -335,8 +355,11 @@ impl CoreLayoutDriver {
         let arena = job.arena();
         core::mem::take(&mut self.nodes).retire(arena);
         core::mem::take(&mut self.key_to_slot).retire(arena);
-        arena.retire_values(core::mem::take(&mut self.undo));
+        core::mem::take(&mut self.undo).retire(arena);
         arena.retire_values(core::mem::take(&mut self.abs_nodes));
+        if let Some(edit) = self.text_edit.take() {
+            edit.retire(arena);
+        }
         Some(job.retire())
     }
 
@@ -352,13 +375,16 @@ impl CoreLayoutDriver {
             if !budget.charge(1) {
                 return false;
             }
-            self.undo.truncate(self.undo.len().saturating_sub(32));
+            for _ in 0..32 {
+                let Some(item) = self.undo.pop() else { break };
+                drop(item);
+            }
         }
         self.txn_active = false;
         self.styled_before = None;
         self.captions_before = None;
         self.meta_saved.clear();
-        self.release_scratch();
+        self.undo.settle();
         self.poll_releases();
         true
     }
@@ -388,7 +414,7 @@ impl CoreLayoutDriver {
         if let Some(captions) = self.captions_before.take() {
             self.captions = captions;
         }
-        self.release_scratch();
+        self.undo.settle();
         self.poll_releases();
         self.rollback_count.take().map(|n| n as u64)
     }
@@ -470,15 +496,6 @@ impl CoreLayoutDriver {
         self.job.drain_releases(32);
     }
 
-    /// A bulk turn's undo log gives back what the turn grew it to; a small turn's is
-    /// kept for the next.
-    fn release_scratch(&mut self) {
-        const KEPT: usize = 64;
-        if self.undo.capacity() > KEPT {
-            self.undo = Vec::new();
-        }
-    }
-
     fn new(registry: SolverRegistry, buttons: Option<ButtonMap>) -> Self {
         Self {
             job: DriverJob(Some(LayoutReleases::default().into_job(
@@ -497,7 +514,8 @@ impl CoreLayoutDriver {
             txn_active: false,
             rollback_count: None,
             releafed: Vec::new(),
-            undo: Vec::new(),
+            undo: UndoLog::default(),
+            text_edit: None,
             meta_saved: NodeMarks::default(),
             styled: Vec::new(),
             styled_before: None,
@@ -531,7 +549,7 @@ impl CoreLayoutDriver {
         &mut self,
         kind: LayoutKind,
         style: &ComputedStyle,
-        text: &str,
+        text: &DriverText,
         parent: Option<NodeKey>,
         space: Constraints,
     ) -> Result<NewBox, CoreFault> {
@@ -577,6 +595,9 @@ impl CoreLayoutDriver {
         let meta = self.nodes.find_mut(&slot_key(slot)).unwrap();
         (meta.key, meta.is_caption, meta.style) = (Some(key), false, shared);
         meta.first_line = first_line;
+        if Self::is_measured_leaf(kind) {
+            self.releafed.push(slot);
+        }
         if parent.is_none() {
             meta.parent = None;
             meta.root_mut().viewport = viewport;
@@ -647,6 +668,11 @@ impl CoreLayoutDriver {
         }
     }
 
+    fn keeps_line_lengths(&self, kind: LayoutKind) -> bool {
+        matches!(kind, LayoutKind::Text | LayoutKind::AbsentText)
+            && self.measurer.borrow().uses_default_grid()
+    }
+
     fn is_measured_leaf(kind: LayoutKind) -> bool {
         kind.is_text()
             || matches!(
@@ -659,11 +685,11 @@ impl CoreLayoutDriver {
         &self,
         kind: LayoutKind,
         style: &ComputedStyle,
-        text: &str,
+        text: &DriverText,
     ) -> (Rc<dyn MeasureLeaf>, Rc<Cell<i32>>) {
         let leaf = CoreLeaf::new(
             kind,
-            text.to_owned(),
+            text.clone(),
             font_size(kind, style),
             self.measurer.clone(),
             self.asked.clone(),
@@ -822,6 +848,12 @@ impl LayoutDriver for CoreLayoutDriver {
         Box::new(move || owner.step(&mut Budget::new(1)))
     }
 
+    fn set_text_source(&mut self, source: &TextSource) {
+        unmounted!(self, "set_text_source");
+        debug_assert!(!self.txn_active, "install the text source before the turn");
+        *self.measurer.borrow_mut() = source.clone();
+    }
+
     fn begin(&mut self) {
         unmounted!(self, "begin");
         // The job's own turn can have ended while the driver still holds its records.
@@ -829,7 +861,7 @@ impl LayoutDriver for CoreLayoutDriver {
         self.job.begin_txn();
         self.txn_active = true;
         self.releafed.clear();
-        self.undo.clear();
+        debug_assert!(self.undo.is_empty());
         self.meta_saved.clear();
     }
 
@@ -849,18 +881,47 @@ impl LayoutDriver for CoreLayoutDriver {
         style: &ComputedStyle,
         text: &str,
         root_space: Option<Constraints>,
-    ) -> Result<(), CoreFault> {
+    ) -> Result<bool, CoreFault> {
         unmounted!(self, "mount");
+        #[cfg(debug_assertions)]
+        if let Some(edit) = &self.text_edit {
+            let held = edit.mount.as_ref().unwrap();
+            assert!(
+                (held.parent, held.kind, &held.style, held.space)
+                    == (parent, kind, style, root_space),
+                "pending mount arguments changed"
+            );
+        }
         let is_caption = parent
             .and_then(|p| self.nodes.find(&slot_key(p)))
             .is_some_and(|p| p.kind == LayoutKind::Button || p.is_caption);
+        let grid = !is_caption && self.keeps_line_lengths(kind);
+        let core::task::Poll::Ready(text) =
+            TextEdit::poll(&mut self.text_edit, "mount", id, text, None, grid)?
+        else {
+            #[cfg(debug_assertions)]
+            self.text_edit
+                .as_mut()
+                .unwrap()
+                .mount
+                .get_or_insert_with(|| {
+                    Box::new(text_edit::MountIdentity {
+                        parent,
+                        kind,
+                        style: style.clone(),
+                        space: root_space,
+                    })
+                });
+            return Ok(false);
+        };
+        let text = text.expect("a mount has no previous text");
         if is_caption {
             let meta = NodeMeta {
                 key: None,
                 parent,
                 kind,
                 style: Rc::new(style.clone()),
-                text: text.into(),
+                text,
                 root: NodeMeta::root(root_space, None),
                 is_caption: true,
                 placed_parent: None,
@@ -886,14 +947,14 @@ impl LayoutDriver for CoreLayoutDriver {
             if let Some(p) = parent {
                 self.captions_mut().push((p, id));
             }
-            return Ok(());
+            return Ok(true);
         }
         let parent_key = parent
             .map(|p| self.key_of(p).ok_or(CoreFault::StaleSlot))
             .transpose()?;
         let space = root_space.unwrap_or_default();
         let (key, viewport, shared, first_line) =
-            self.new_box(kind, style, text, parent_key, space)?;
+            self.new_box(kind, style, &text, parent_key, space)?;
         let was_root = parent.is_none();
         if was_root {
             self.roots.push(id);
@@ -906,7 +967,7 @@ impl LayoutDriver for CoreLayoutDriver {
                 parent,
                 kind,
                 style: shared,
-                text: text.into(),
+                text,
                 root: NodeMeta::root(root_space, viewport),
                 is_caption: false,
                 placed_parent: None,
@@ -929,10 +990,11 @@ impl LayoutDriver for CoreLayoutDriver {
                 was_abs: false,
             });
         }
-        Ok(())
+        Ok(true)
     }
 
     fn unmount(&mut self, id: SlotId) -> Result<bool, CoreFault> {
+        text_edit_call!(self, "unmount");
         self.unmount_step(id)
     }
 
@@ -1031,31 +1093,40 @@ impl LayoutDriver for CoreLayoutDriver {
         Ok(())
     }
 
-    fn set_text(&mut self, id: SlotId, text: &str) -> Result<(), CoreFault> {
+    fn set_text(&mut self, id: SlotId, text: &str) -> Result<bool, CoreFault> {
         unmounted!(self, "set_text");
         let Some(meta) = self.nodes.find(&slot_key(id)) else {
-            return Ok(());
+            return Ok(true);
         };
-        if &*meta.text == text {
-            return Ok(());
-        }
-        if meta.is_caption {
-            self.save_meta(id);
-            self.nodes.find_mut(&slot_key(id)).unwrap().text = text.into();
-            return Ok(());
-        }
-        let key = meta.key.ok_or(CoreFault::StaleSlot)?;
-        let kind = meta.kind;
-        let style = meta.style.clone();
+        let grid = !meta.is_caption && self.keeps_line_lengths(meta.kind);
+        let result = TextEdit::poll(
+            &mut self.text_edit,
+            "set_text",
+            id,
+            text,
+            Some(&meta.text),
+            grid,
+        )?;
+        let changed = match result {
+            core::task::Poll::Pending => return Ok(false),
+            core::task::Poll::Ready(None) => return Ok(true),
+            core::task::Poll::Ready(Some(text)) => text,
+        };
+        let leaf = if !meta.is_caption && Self::is_measured_leaf(meta.kind) {
+            let key = meta.key.ok_or(CoreFault::StaleSlot)?;
+            Some((key, self.make_leaf(meta.kind, &meta.style, &changed)))
+        } else {
+            None
+        };
         self.save_meta(id);
-        self.nodes.find_mut(&slot_key(id)).unwrap().text = text.into();
-        if Self::is_measured_leaf(kind) {
-            let (leaf, cell) = self.make_leaf(kind, &style, text);
+        let meta = self.nodes.find_mut(&slot_key(id)).unwrap();
+        meta.text = changed;
+        if let Some((key, (leaf, cell))) = leaf {
             self.job.txn_set_leaf(key, Some(leaf));
-            self.nodes.find_mut(&slot_key(id)).unwrap().first_line = Some(cell);
+            meta.first_line = Some(cell);
             self.releafed.push(id);
         }
-        Ok(())
+        Ok(true)
     }
 
     fn set_kind(&mut self, id: SlotId, kind: LayoutKind) -> Result<(), CoreFault> {
@@ -1183,6 +1254,7 @@ impl CoreLayoutDriver {
         unmounted!(self, "flush");
         self.poll_releases();
         *self.measurer.borrow_mut() = text.clone();
+        self.summarize_measured_text(slices).await?;
         self.asked.set(0);
         let mut root_specs = Vec::with_capacity(self.roots.len());
         for &slot in &self.roots {

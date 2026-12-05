@@ -172,6 +172,10 @@ impl Probe {
 }
 
 impl LayoutDriver for Probe {
+    fn set_text_source(&mut self, source: &TextSource) {
+        self.inner.set_text_source(source);
+    }
+
     fn retire(self: Box<Self>) -> exact_core::layout_seam::LayoutRetirement {
         Box::new(self.inner).retire()
     }
@@ -216,7 +220,7 @@ impl LayoutDriver for Probe {
         style: &ComputedStyle,
         text: &str,
         root_space: Option<Constraints>,
-    ) -> Result<(), CoreFault> {
+    ) -> Result<bool, CoreFault> {
         self.count(0);
         let at = LayoutKind::ALL.iter().position(|&k| k == kind).unwrap();
         let mut seen = self.seen.borrow_mut();
@@ -245,7 +249,7 @@ impl LayoutDriver for Probe {
         self.count(3);
         self.inner.set_style(id, style)
     }
-    fn set_text(&mut self, id: SlotId, text: &str) -> Result<(), CoreFault> {
+    fn set_text(&mut self, id: SlotId, text: &str) -> Result<bool, CoreFault> {
         self.count(4);
         self.retexted = Some(id);
         self.inner.set_text(id, text)

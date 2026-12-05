@@ -154,19 +154,22 @@ fn read(tree: Tree, concrete: bool) -> Pass {
             Default::default()
         };
         let style = computed(style, base);
-        pass.read(|| {
-            driver.mount(
-                id(node),
-                parent,
-                kind,
-                &style,
-                text,
-                parent.is_none().then(|| viewport(390)),
-            )
-        })
-        .unwrap();
+        while !pass
+            .read(|| {
+                driver.mount(
+                    id(node),
+                    parent,
+                    kind,
+                    &style,
+                    text,
+                    parent.is_none().then(|| viewport(390)),
+                )
+            })
+            .unwrap()
+        {}
         stack.extend(data.children(node).iter().rev().copied());
     }
+    assert!(driver.solver_box(id(root)).is_some());
     for width in [390, 430] {
         if width == 430 {
             pass.site("begin");

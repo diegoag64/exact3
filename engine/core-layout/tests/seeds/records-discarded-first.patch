@@ -2,7 +2,7 @@
 # expect: a record is gone before the turn is kept
 --- a/engine/core-layout/src/lib.rs
 +++ b/engine/core-layout/src/lib.rs
-@@ -330,14 +330,14 @@
+@@ -353,16 +353,16 @@
      pub fn commit_step(&mut self, budget: &mut Budget) -> bool {
          unmounted!(self, "commit");
          debug_assert!(self.txn_active, "`commit` with no turn open");
@@ -13,7 +13,10 @@
              if !budget.charge(1) {
                  return false;
              }
-             self.undo.truncate(self.undo.len().saturating_sub(32));
+             for _ in 0..32 {
+                 let Some(item) = self.undo.pop() else { break };
+                 drop(item);
+             }
 +        }
 +        if !self.job.commit_txn(budget) {
 +            return false;
