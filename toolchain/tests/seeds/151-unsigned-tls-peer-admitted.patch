@@ -3,7 +3,7 @@
 # expect: ('toolchain.origin-tls'
 --- a/toolchain/src/http.rs
 +++ b/toolchain/src/http.rs
-@@ -37,7 +37,10 @@
+@@ -104,7 +104,10 @@
      } else {
          ureq::tls::RootCerts::PlatformVerifier
      };

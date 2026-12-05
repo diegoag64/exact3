@@ -1,4 +1,5 @@
 """Exercise the CLI and bootstrap against an origin that serves real TLS."""
+from concurrent.futures import TimeoutError as FutureTimeout
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import signal
@@ -140,7 +141,7 @@ class HttpsOrigin(unittest.TestCase):
                                 os.close(app)
                             try:
                                 result = pending.result(timeout=2.5)
-                            except TimeoutError:
+                            except (TimeoutError, FutureTimeout):
                                 self.fail("the updater waited for a stuck downloader")
                             refused(result, "toolchain.origin-timeout")
                         finally:
@@ -309,3 +310,75 @@ class HttpsOrigin(unittest.TestCase):
                 refused(s.update("--check"), "toolchain.origin-invalid")
                 s.env["EXACT_TOOLCHAIN_ORIGIN"] = ""
                 refused(s.update("--check"), "toolchain.offline")
+
+    def ca_bundle_refusals(self, s, root, env):
+        """Each bundle refusal names the object and the bundle; a FIFO never outlives the deadline."""
+        variable = "SSL_CERT_FILE" if sys.platform == "darwin" else "CURL_CA_BUNDLE"
+        bundles = {"empty": (b"", "it holds no PEM certificate"),
+                   "invalid": (b"-----BEGIN CERTIFICATE-----\n!\n-----END CERTIFICATE-----\n",
+                               "it holds an invalid PEM certificate"),
+                   "large": (b"#" * (4 * 1024 * 1024 + 1), "it is larger than 4194304 bytes")}
+        cases = []
+        for name, (content, said) in bundles.items():
+            (root / f"{name}-ca.pem").write_bytes(content)
+            cases.append((name, "30000", "toolchain.origin-tls", said))
+        fifo = root / "fifo-ca.pem"
+        os.mkfifo(fifo)
+        cases += [("fifo", "30000", "toolchain.origin-tls", "it holds no PEM certificate"),
+                  ("fifo", "400", "toolchain.origin-timeout", "not read within the fetch deadline")]
+        writer = None
+        try:
+            for name, deadline, code, said in cases:
+                if code == "toolchain.origin-timeout":
+                    writer = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)  # a writer that never writes
+                bundle = root / f"{name}-ca.pem"
+                argv = [BINS / "exact", "update", "--check", "--json"]
+                start = time.monotonic()
+                try:
+                    result = subprocess.run(argv, cwd=s.app, capture_output=True, text=True, timeout=5,
+                                            env=dict(env, EXACT_TOOLCHAIN_FETCH_TIMEOUT_MS=deadline, **{variable: str(bundle)}))
+                except subprocess.TimeoutExpired:
+                    raise AssertionError(f"the {name} CA bundle read outlived its deadline")
+                elapsed = time.monotonic() - start
+                refused(result, code)
+                assert f"head.json: CA bundle {bundle}: {said}" in result.stdout, result.stdout
+                assert "to a readable PEM file of at most 4194304 bytes, or unset it" in result.stdout, result.stdout
+                assert elapsed < 3.0, f"the {name} CA bundle took {elapsed:.2f}s"
+        finally:
+            if writer is not None:
+                os.close(writer)
+
+    def test_ssl_cert_file_and_plaintext_http_behavior(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            s, _ = fresh(folder)
+            passed(s.publish(FIRST))
+            with hosted(s) as server:
+                ca_only = dict(s.env)
+                ca_only.pop("CURL_CA_BUNDLE", None)
+                ca_only.pop("EXACT_TOOLCHAIN_CA_BUNDLE", None)
+                assert ca_only.get("SSL_CERT_FILE")
+                assert update_result(
+                    command(BINS / "exact", "update", "--check", "--json", cwd=s.app, env=ca_only),
+                    s.schema,
+                )["status"] == "available"
+                assert server.requests == ["/stream/head.json"]
+                for bad_value in ("", str(root / "missing-ca.pem")):
+                    bad_env = dict(ca_only, SSL_CERT_FILE=bad_value)
+                    result = command(BINS / "exact", "update", "--check", "--json", cwd=s.app, env=bad_env)
+                    refused(result, "toolchain.origin-tls")
+                    if sys.platform == "darwin":
+                        assert "head.json: " in result.stdout and "set SSL_CERT_FILE to a readable PEM file" in result.stdout
+                # A Linux release build reads no bundle itself: the platform verifier reads SSL_CERT_FILE.
+                if sys.platform == "darwin" or COUNTS:
+                    self.ca_bundle_refusals(s, root, ca_only)
+            if COUNTS:
+                with hosted(s, tls=False) as server:
+                    for stale in ("", str(root / "missing-ca.pem")):
+                        plain_env = dict(s.env, SSL_CERT_FILE=stale)
+                        plain_env.pop("CURL_CA_BUNDLE", None)
+                        plain_env.pop("EXACT_TOOLCHAIN_CA_BUNDLE", None)
+                        assert update_result(
+                            command(BINS / "exact", "update", "--check", "--json", cwd=s.app, env=plain_env),
+                            s.schema,
+                        )["status"] == "available"

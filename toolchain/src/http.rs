@@ -1,38 +1,105 @@
 //! Embedded Rust HTTP/TLS client replacing external `curl` subprocesses (LLP 1193 D2.1).
-use crate::{refuse, Result};
+use crate::{fetch::Deadline, refuse, Result};
+use rustix::fs::{Mode, OFlags};
 use std::{
-    io::{BufReader, Read},
+    fs::File,
+    io::{ErrorKind, Read},
     net::SocketAddr,
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    thread,
+    time::{Duration, Instant},
 };
 
-fn build_tls_config(ca_bundle: Option<&Path>) -> Result<ureq::tls::TlsConfig> {
-    let roots = if let Some(path) = ca_bundle {
-        let file = std::fs::File::open(path).map_err(|e| {
-            refuse(
-                "toolchain.origin-tls",
-                format!("cannot read custom CA bundle {}: {e}", path.display()),
-            )
-        })?;
-        let mut reader = BufReader::new(file);
-        let mut certs = Vec::new();
-        for item in rustls_pemfile::certs(&mut reader) {
-            let der = item.map_err(|e| {
-                refuse(
-                    "toolchain.origin-tls",
-                    format!("invalid PEM certificate in {}: {e}", path.display()),
-                )
+const CA_BUNDLE_LIMIT: u64 = 4 * 1024 * 1024;
+
+/// A CA bundle refusal carries its own fix in place of the general remedy.
+fn ca_refusal(code: &'static str, reason: String, fix: &str) -> crate::Refusal {
+    let remedy = Some(fix.to_owned());
+    crate::Refusal {
+        code,
+        reason,
+        remedy,
+    }
+}
+
+/// Opens, reads and decodes a PEM bundle on the deadline's reader. The open does not
+/// block, so a FIFO without a writer reads as empty and a silent writer is waited on
+/// only until the deadline; a stalled filesystem is left to the reader's read handle.
+fn read_ca_bundle(
+    path: &Path,
+    object: &str,
+    fix: &str,
+    deadline: Deadline,
+) -> Result<Vec<ureq::tls::Certificate<'static>>> {
+    let refused =
+        |what: String| ca_refusal("toolchain.origin-tls", format!("{object}: {what}"), fix);
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = rustix::fs::open(path, flags, Mode::empty())
+        .map(File::from)
+        .map_err(|e| refused(format!("cannot open it ({e})")))?;
+    let mut bytes = Vec::new();
+    while let Err(e) = (&file)
+        .take(CA_BUNDLE_LIMIT + 1 - bytes.len() as u64)
+        .read_to_end(&mut bytes)
+    {
+        if e.kind() != ErrorKind::WouldBlock {
+            return Err(refused(format!("cannot read it ({e})")));
+        }
+        thread::sleep(deadline.remaining(object)?.min(Duration::from_millis(5)));
+    }
+    if bytes.len() as u64 > CA_BUNDLE_LIMIT {
+        return Err(refused(format!(
+            "it is larger than {CA_BUNDLE_LIMIT} bytes"
+        )));
+    }
+    let mut certs = Vec::new();
+    for item in rustls_pemfile::certs(&mut bytes.as_slice()) {
+        let der =
+            item.map_err(|e| refused(format!("it holds an invalid PEM certificate ({e})")))?;
+        certs.push(ureq::tls::Certificate::from_der(der.as_ref()).to_owned());
+    }
+    if certs.is_empty() {
+        return Err(refused("it holds no PEM certificate".into()));
+    }
+    Ok(certs)
+}
+
+fn build_tls_config(
+    ca_bundle: Option<&Path>,
+    path_label: &str,
+    deadline: Deadline,
+) -> Result<ureq::tls::TlsConfig> {
+    #[cfg(target_os = "macos")]
+    let env_ca =
+        std::env::var_os("SSL_CERT_FILE").map(|path| ("SSL_CERT_FILE", PathBuf::from(path)));
+    #[cfg(not(target_os = "macos"))]
+    let env_ca: Option<(&str, PathBuf)> = None;
+    let test_ca = "EXACT_TOOLCHAIN_CA_BUNDLE or CURL_CA_BUNDLE";
+    let bundle = ca_bundle
+        .map(|path| (test_ca, path.to_path_buf()))
+        .or(env_ca);
+    let roots = if let Some((variable, path)) = bundle {
+        let fix = format!(
+            "set {variable} to a readable PEM file of at most {CA_BUNDLE_LIMIT} bytes, or unset it"
+        );
+        if path.as_os_str().is_empty() {
+            let empty = format!("{path_label}: {variable} is empty");
+            return Err(ca_refusal("toolchain.origin-tls", empty, &fix));
+        }
+        let object = format!("{path_label}: CA bundle {}", path.display());
+        let (reader, reader_fix) = (object.clone(), fix.clone());
+        let certs = deadline
+            .run(&object, move || {
+                read_ca_bundle(&path, &reader, &reader_fix, deadline)
+            })
+            .map_err(|refusal| match refusal.code {
+                "toolchain.origin-timeout" => {
+                    let late = format!("{object}: not read within the fetch deadline");
+                    ca_refusal(refusal.code, late, &fix)
+                }
+                _ => refusal,
             })?;
-            certs.push(ureq::tls::Certificate::from_der(der.as_ref()).to_owned());
-        }
-        if certs.is_empty() {
-            return Err(refuse(
-                "toolchain.origin-tls",
-                format!("no certificates found in {}", path.display()),
-            ));
-        }
         ureq::tls::RootCerts::Specific(Arc::new(certs))
     } else {
         ureq::tls::RootCerts::PlatformVerifier
@@ -91,16 +158,24 @@ pub fn get_bounded_optional(
     let named = |code, message: &str| refuse(code, format!("{path_label}: {message}"));
     let too_big = || refuse(bounds, format!("{path_label}: serve at most {limit} bytes"));
 
-    let tls = build_tls_config(dev_ca_bundle)?;
+    let deadline = Deadline::after(timeout, path_label)?;
+    let tls = if url.starts_with("https://") {
+        build_tls_config(dev_ca_bundle, path_label, deadline)?
+    } else {
+        ureq::tls::TlsConfig::builder()
+            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+            .build()
+    };
+    let remaining = deadline.remaining(path_label)?;
     let config = ureq::Agent::config_builder()
         .proxy(None)
         .max_redirects(0)
         .max_redirects_will_error(false)
         .http_status_as_error(false)
-        .timeout_global(Some(timeout))
-        .timeout_connect(Some(timeout))
-        .timeout_recv_response(Some(timeout))
-        .timeout_recv_body(Some(timeout))
+        .timeout_global(Some(remaining))
+        .timeout_connect(Some(remaining))
+        .timeout_recv_response(Some(remaining))
+        .timeout_recv_body(Some(remaining))
         .tls_config(tls)
         .build();
     let agent = config.new_agent();
@@ -303,5 +378,69 @@ fn map_error_ref(err: &ureq::Error, path_label: &str, unavailable: &'static str)
             unavailable,
             "serve this object from the configured origin and retry",
         ),
+    }
+}
+
+impl Deadline {
+    fn after(timeout: Duration, path_label: &str) -> Result<Self> {
+        Instant::now()
+            .checked_add(timeout)
+            .map(Self)
+            .ok_or_else(|| {
+                refuse(
+                    "toolchain.origin-timeout",
+                    format!("{path_label}: configure a fetch timeout that fits in the host clock"),
+                )
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeout_overflow_refuses_without_panicking() {
+        let err = get_bounded_optional(
+            "https://127.0.0.1:1/stream/head.json",
+            "stream/head.json",
+            1024,
+            Duration::MAX,
+            "toolchain.origin-unavailable",
+            "toolchain.origin-bounds",
+            false,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "toolchain.origin-timeout", "{err}");
+        assert!(err.reason.contains("stream/head.json"), "{err}");
+    }
+
+    /// The reader itself returns by the deadline, so a FIFO leaves no thread behind it.
+    #[test]
+    fn ca_bundle_fifo_reader_returns_by_its_deadline() {
+        let folder = tempfile::tempdir().unwrap();
+        let fifo = folder.path().join("ca.pem");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let read = |fifo: PathBuf| {
+            let (send, receive) = std::sync::mpsc::channel();
+            let deadline = Deadline(Instant::now() + Duration::from_millis(200));
+            thread::spawn(move || send.send(read_ca_bundle(&fifo, "ca", "fix", deadline)));
+            let read = receive.recv_timeout(Duration::from_secs(5));
+            read.expect("the CA bundle reader outlived its deadline")
+                .unwrap_err()
+        };
+        let empty = read(fifo.clone());
+        assert_eq!(empty.code, "toolchain.origin-tls", "{empty}");
+        assert_eq!(empty.reason, "ca: it holds no PEM certificate");
+        assert_eq!(empty.remedy.as_deref(), Some("fix"));
+        let flags = OFlags::RDWR | OFlags::NONBLOCK;
+        let _writer = rustix::fs::open(&fifo, flags, Mode::empty()).unwrap();
+        let silent = read(fifo);
+        assert_eq!(silent.code, "toolchain.origin-timeout", "{silent}");
     }
 }

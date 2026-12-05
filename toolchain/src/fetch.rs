@@ -14,9 +14,9 @@ pub(crate) enum Origin<'a> {
     Url(Download<'a>),
 }
 
-/// Development transport policy: production builds allow HTTPS with platform
-/// trust roots only; debug/development builds may additionally enable literal
-/// loopback HTTP and a test CA bundle.
+/// Production builds allow HTTPS with platform roots (macOS `SSL_CERT_FILE`
+/// replaces the Keychain store for that run; `SSL_CERT_DIR` is Linux-only).
+/// Debug builds may also enable literal loopback HTTP and a test CA bundle.
 #[derive(Clone, Copy, Debug)]
 struct TransportPolicy {
     allow_loopback_http: bool,
@@ -181,7 +181,7 @@ pub(crate) struct Download<'a> {
 const MAX_TIME_MS: u64 = 60_000;
 
 #[derive(Clone, Copy)]
-pub(crate) struct Deadline(Instant);
+pub(crate) struct Deadline(pub(crate) Instant);
 
 impl Deadline {
     pub(crate) fn new() -> Result<Self> {
@@ -208,7 +208,7 @@ impl Deadline {
         ))
     }
 
-    fn remaining(self, object: &str) -> Result<Duration> {
+    pub(crate) fn remaining(self, object: &str) -> Result<Duration> {
         self.0
             .checked_duration_since(Instant::now())
             .ok_or_else(|| Self::expired(object))
@@ -227,14 +227,14 @@ impl Deadline {
             .spawn(move || {
                 let _ = send.send(read());
             })
-            .map_err(io)?;
+            .map_err(|e| io(format!("{object}: no reader ({e}); retry")))?;
         let read = receive
             .recv_timeout(self.remaining(object)?)
             .map_err(|error| match error {
                 mpsc::RecvTimeoutError::Timeout => Self::expired(object),
-                mpsc::RecvTimeoutError::Disconnected => {
-                    io("the origin reader stopped before returning a result")
-                }
+                mpsc::RecvTimeoutError::Disconnected => io(format!(
+                    "{object}: the reader stopped without a result; retry"
+                )),
             })?;
         self.remaining(object)?;
         read
@@ -264,7 +264,7 @@ impl<'a> Download<'a> {
         let url = format!("{}/{}", self.base, path.display());
         let dev_ca = self.policy.dev_ca_bundle();
         // Run HTTP directly with `ureq`'s global + connect + recv timeouts so a
-        // deadline closes the socket immediately with zero detached worker thread.
+        // deadline closes the socket; a CA bundle is read under the same deadline.
         let bytes = http::get_bounded(
             &url,
             &object,

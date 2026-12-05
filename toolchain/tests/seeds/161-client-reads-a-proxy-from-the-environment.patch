@@ -3,9 +3,9 @@
 # expect: the client used a proxy from the environment
 --- a/toolchain/src/http.rs
 +++ b/toolchain/src/http.rs
-@@ -93,7 +93,7 @@
-
-     let tls = build_tls_config(dev_ca_bundle)?;
+@@ -168,7 +168,7 @@
+     };
+     let remaining = deadline.remaining(path_label)?;
      let config = ureq::Agent::config_builder()
 -        .proxy(None)
 +        .proxy(ureq::Proxy::try_from_env())

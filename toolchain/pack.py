@@ -6,10 +6,12 @@ import json
 import os
 from pathlib import Path
 import platform
+import posixpath
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD_DIRECTORY = "target"
@@ -53,6 +55,94 @@ def has_arm64_slice(path):
                     return True
     return False
 
+OTOOL_VERSIONS = re.compile(r" \(compatibility version [^()]*\)$")
+
+def darwin_libraries(path, output):
+    """The install names `otool -L` lists, each kept byte for byte between its tab and version suffix."""
+    raw = output[:-1] if output.endswith("\n") else output
+    lines = raw.split("\n") if raw else []
+    if not lines or "\r" in lines[0] or not lines[0].endswith(":"):
+        raise SystemExit(
+            f"toolchain.binary-linkage: unexpected otool output for {path}; "
+            "verify the Mach-O binary with /usr/bin/otool -L and rebuild cleanly"
+        )
+    libraries = []
+    for line in lines[1:]:
+        if not line.startswith("\t") or "\r" in line or not OTOOL_VERSIONS.search(line[1:]):
+            raise SystemExit(
+                f"toolchain.binary-linkage: unexpected otool line {line!r} for {path}; "
+                "verify the Mach-O binary with /usr/bin/otool -L and rebuild cleanly"
+            )
+        name = OTOOL_VERSIONS.sub("", line[1:])
+        if not name:
+            raise SystemExit(
+                f"toolchain.binary-linkage: unexpected otool line {line!r} for {path}; "
+                "verify the Mach-O binary with /usr/bin/otool -L and rebuild cleanly"
+            )
+        libraries.append(name)
+    if not libraries:
+        raise SystemExit(
+            f"toolchain.binary-linkage: {path} reported no Mach-O library dependencies; "
+            "verify the binary with /usr/bin/otool -L and rebuild cleanly"
+        )
+    return libraries
+
+def check_darwin_libraries(path, output):
+    for library in darwin_libraries(path, output):
+        normalized = posixpath.normpath(library)
+        if ".." in Path(library).parts or not normalized.startswith(
+            ("/usr/lib/", "/System/Library/Frameworks/")
+        ):
+            raise SystemExit(
+                f"toolchain.binary-linkage: {path} links non-system library {library!r}; "
+                "rebuild without Homebrew or third-party dynamic libraries"
+            )
+
+
+def verify_darwin_binary(path, *, target_error=None):
+    if not has_arm64_slice(path):
+        raise SystemExit(
+            target_error
+            or f"toolchain.binary-target: {path} has no arm64 Mach-O slice; "
+            "build or install an aarch64-apple-darwin binary"
+        )
+    lipo = subprocess.run(["/usr/bin/lipo", "-archs", str(path)], capture_output=True, text=True)
+    archs = lipo.stdout.split() if lipo.returncode == 0 else []
+    if not archs:
+        raise SystemExit(
+            f"toolchain.binary-target: lipo -archs failed for {path}: {lipo.stderr.strip()}; "
+            "inspect the binary with /usr/bin/lipo -info and rebuild an aarch64-apple-darwin Mach-O"
+        )
+    if "arm64" not in archs:
+        raise SystemExit(
+            target_error
+            or f"toolchain.binary-target: {path} has no arm64 Mach-O slice (lipo lists {' '.join(archs)}); "
+            "build or install an aarch64-apple-darwin binary"
+        )
+    for arch in archs:
+        otool = subprocess.run(
+            ["/usr/bin/otool", "-arch", arch, "-L", str(path)],
+            capture_output=True,
+            text=True,
+        )
+        if otool.returncode != 0:
+            raise SystemExit(
+                f"toolchain.binary-linkage: otool -arch {arch} -L failed for {path}: {otool.stderr.strip()}; "
+                "inspect the Mach-O slices with /usr/bin/otool -L and rebuild cleanly"
+            )
+        check_darwin_libraries(path, otool.stdout)
+    signed = subprocess.run(
+        ["/usr/bin/codesign", "--verify", "--strict", str(path)],
+        capture_output=True,
+        text=True,
+    )
+    if signed.returncode != 0:
+        raise SystemExit(
+            f"toolchain.binary-signature: {path} failed Mach-O code signature verification: "
+            f"{signed.stderr.strip()}; re-sign or rebuild the binary on Apple Silicon"
+        )
+
+
 def copy_browser(root, browser, tracked):
     pending = [root / name for name in (
         "session/web/helper.mjs", "tools/browser/app.schema.json", "plan/tables/format.json")]
@@ -95,6 +185,17 @@ def pack(origin, hourly=False):
     clean()
     if commit != command("git", "rev-parse", "HEAD"):
         raise SystemExit("toolchain.tree-moved: retry packing the committed tree")
+    # Each run verifies, runs and archives its own copies of the three binaries, so another
+    # pack or build in this checkout cannot replace one between its check and its use.
+    with tempfile.TemporaryDirectory(prefix="toolchain-stage-", dir=ROOT / BUILD_DIRECTORY) as stage:
+        return pack_staged(origin, Path(stage), commit, core_target, executable, bootstrap)
+
+def pack_staged(origin, stage, commit, core_target, executable, built_bootstrap):
+    bootstrap = stage / "exact-bootstrap"
+    shutil.copyfile(built_bootstrap, bootstrap)
+    bootstrap.chmod(0o755)
+    if core_target == "aarch64-apple-darwin":
+        verify_darwin_binary(bootstrap)
     target = command(str(bootstrap), "target")
     old = records(origin)
     current = origin / "pack.json"
@@ -107,15 +208,13 @@ def pack(origin, hourly=False):
     for existing in targets:
         if existing != target:
             raise SystemExit(f"toolchain.origin-target: origin holds {existing}, cannot pack {target}; use a separate origin")
-    stage = ROOT / BUILD_DIRECTORY / "toolchain-stage"
-    if stage.exists():
-        shutil.rmtree(stage)
     core, javascript, browser = [stage / name for name in ("core", "javascript", "browser")]
     for root in (core, javascript, browser):
-        root.mkdir(parents=True)
+        root.mkdir()
     (core / "bin").mkdir()
-    shutil.copyfile(executable, core / "bin/exact")
-    (core / "bin/exact").chmod(0o755)
+    packed_exact = core / "bin/exact"
+    shutil.copyfile(executable, packed_exact)
+    packed_exact.chmod(0o755)
     # Only the browser session driver runs JavaScript; static builds measure Brotli in process.
     bun = shutil.which("bun")
     if not bun:
@@ -123,9 +222,13 @@ def pack(origin, hourly=False):
     (javascript / "bin").mkdir()
     packed_bun = javascript / "bin/bun"
     shutil.copyfile(bun, packed_bun)
-    if core_target == "aarch64-apple-darwin" and not has_arm64_slice(packed_bun):
-        raise SystemExit(f"toolchain.bun-target: {bun} has no arm64 Mach-O slice; install arm64 Bun and put it on PATH")
     packed_bun.chmod(0o755)
+    if core_target == "aarch64-apple-darwin":
+        verify_darwin_binary(
+            packed_bun,
+            target_error=f"toolchain.bun-target: {bun} has no arm64 Mach-O slice; install arm64 Bun and put it on PATH",
+        )
+        verify_darwin_binary(packed_exact)
     copy_browser(ROOT, browser, set(command("git", "ls-files").splitlines()))
     for app in ("hello", "notes"):
         destination = core / "examples" / app
@@ -154,7 +257,7 @@ def pack(origin, hourly=False):
     packed.update(commit=commit, tree=command("git", "rev-parse", commit + "^{tree}"),
                   committed_at=int(command("git", "show", "-s", "--format=%ct", commit)),
                   target=target, bootstrap_bytes=bootstrap.stat().st_size, bootstrap_sha256=bootstrap_sha256, parts=parts,
-                  reproducible=True, rust=command("rustc", "--version"), bun=command(bun, "--version"))
+                  reproducible=True, rust=command("rustc", "--version"), bun=command(str(packed_bun), "--version"))
     packed["packed_sequence"] = max((r[1]["packed_sequence"] for r in old), default=0) + 1
     (origin / "commits").mkdir(exist_ok=True)
     record = origin / "commits" / f"{commit}.json"

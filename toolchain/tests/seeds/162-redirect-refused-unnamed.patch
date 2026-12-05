@@ -3,7 +3,7 @@
 # expect: ('toolchain.origin-redirect'
 --- a/toolchain/src/http.rs
 +++ b/toolchain/src/http.rs
-@@ -110,12 +110,6 @@
+@@ -185,12 +185,6 @@
          .call()
          .map_err(|err| map_error(err, path_label, unavailable))?;
      let status = response.status().as_u16();

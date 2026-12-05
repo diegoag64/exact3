@@ -1,8 +1,10 @@
 """The local origin keeps complete records and every part they still reference."""
+import contextlib
 import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -54,14 +56,32 @@ class PackHost(unittest.TestCase):
                 for target in ("", core, bootstrap):
                     for product in pack.build_products(root, target, target):
                         product.parent.mkdir(parents=True, exist_ok=True)
-                        product.write_text(target)
+                        product.write_bytes(bytes.fromhex(thin_arm) if system == "Darwin" else target.encode())
+                events = []
+                def fake_command(*args):
+                    if args[-1:] == ("target",):
+                        events.append(("bootstrap-target", args[0]))
+                    return "a" * 40
+                def fake_run(argv, **kwargs):
+                    if argv[:2] == ["/usr/bin/lipo", "-archs"]:
+                        events.append(("lipo", argv[2]))
+                        archs = "x86_64 arm64\n" if argv[2].endswith("/bin/bun") and header.startswith("cafebabe") else "arm64\n"
+                        return subprocess.CompletedProcess(argv, 0, archs, "")
+                    if argv[:2] == ["/usr/bin/otool", "-arch"]:
+                        events.append(("otool", argv[4], argv[2]))
+                        return subprocess.CompletedProcess(
+                            argv, 0, f"{argv[4]}:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n", ""
+                        )
+                    if argv[:3] == ["/usr/bin/codesign", "--verify", "--strict"]:
+                        events.append(("codesign", argv[3]))
+                    return subprocess.CompletedProcess(argv, 0, "", "")
                 with patch.dict(os.environ, {"CARGO_BUILD_TARGET": "x", "CROSS_COMPILE": "prefix-"}), \
                         patch.object(pack.platform, "system", return_value=system), \
                         patch.object(pack.platform, "machine", return_value=machine), \
                         patch.object(pack, "ROOT", root), patch.object(pack, "clean"), \
-                        patch.object(pack, "command", return_value="a" * 40), patch.object(pack, "copy_browser"), \
+                        patch.object(pack, "command", side_effect=fake_command), patch.object(pack, "copy_browser"), \
                         patch.object(pack.shutil, "which", return_value=bun), \
-                        patch.object(pack.subprocess, "run") as run, \
+                        patch.object(pack.subprocess, "run", side_effect=fake_run) as run, \
                         patch.object(pack.subprocess, "check_output", side_effect=StopAfterCopies), \
                         patch.object(pack.shutil, "copyfile", wraps=pack.shutil.copyfile) as copy:
                     if not arm:
@@ -71,8 +91,9 @@ class PackHost(unittest.TestCase):
                         continue
                     with self.assertRaises(StopAfterCopies):
                         pack.pack(root / "origin")
-                self.assertEqual(run.call_count, 2)
-                for built, target, binary in zip(run.call_args_list, (core, bootstrap), ("exact", "exact-bootstrap")):
+                cargo_calls = [call for call in run.call_args_list if call.args[0][0] == "cargo"]
+                self.assertEqual(len(cargo_calls), 2)
+                for built, target, binary in zip(cargo_calls, (core, bootstrap), ("exact", "exact-bootstrap")):
                     words = built.args[0]
                     for flag, value in (("--target", target), ("--bin", binary), ("--profile", "release"),
                                         ("--target-dir", str(root / "target"))):
@@ -80,8 +101,256 @@ class PackHost(unittest.TestCase):
                     for name in ("CARGO_BUILD_TARGET", "CROSS_COMPILE"):
                         self.assertNotIn(name, built.kwargs["env"])
                 executable, launcher = pack.build_products(root, core, bootstrap)
-                copy.assert_any_call(executable, root / "target/toolchain-stage/core/bin/exact")
-                copy.assert_any_call(launcher, root / "origin/exact-bootstrap")
+                staged, = [call.args[1] for call in copy.call_args_list if call.args[0] == launcher]
+                stage = staged.parent
+                self.assertEqual(stage.parent, root / "target")
+                self.assertTrue(stage.name.startswith("toolchain-stage-"), stage)
+                self.assertFalse(stage.exists(), "the private stage outlived its pack")
+                packed_exact = stage / "core/bin/exact"
+                packed_bun = stage / "javascript/bin/bun"
+                copy.assert_any_call(executable, packed_exact)
+                copy.assert_any_call(staged, root / "origin/exact-bootstrap")
+                self.assertIn(("bootstrap-target", str(staged)), events)
+                otool_paths = {call.args[0][4] for call in run.call_args_list if call.args[0][:2] == ["/usr/bin/otool", "-arch"]}
+                codesign_paths = {call.args[0][3] for call in run.call_args_list if call.args[0][:3] == ["/usr/bin/codesign", "--verify", "--strict"]}
+                lipo_paths = {call.args[0][2] for call in run.call_args_list if call.args[0][:2] == ["/usr/bin/lipo", "-archs"]}
+                if system == "Darwin":
+                    expected = {str(staged), str(packed_bun), str(packed_exact)}
+                    self.assertEqual(lipo_paths, expected)
+                    self.assertEqual(otool_paths, expected)
+                    self.assertEqual(codesign_paths, expected)
+                    self.assertLess(
+                        events.index(("codesign", str(staged))),
+                        events.index(("bootstrap-target", str(staged))),
+                    )
+                    if header.startswith("cafebabe"):
+                        bun_arches = {e[2] for e in events if e[0] == "otool" and e[1] == str(packed_bun)}
+                        self.assertEqual(bun_arches, {"x86_64", "arm64"})
+                else:
+                    self.assertEqual(lipo_paths, set())
+                    self.assertEqual(otool_paths, set())
+                    self.assertEqual(codesign_paths, set())
+
+    def test_seeded_non_system_darwin_linkage_is_refused(self):
+        good = (
+            "/tmp/exact:\n"
+            "\t/System/Library/Frameworks/Security.framework/Versions/A/Security (compatibility version 1.0.0)\n"
+            "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n"
+        )
+        pack.check_darwin_libraries(Path("/tmp/exact"), good)
+        for bad in (
+            "/opt/homebrew/lib/libssl.3.dylib",
+            "/usr/local/lib/libfoo.dylib",
+            "@rpath/libcustom.dylib",
+            "/usr/lib/../local/lib/libfoo.dylib",
+            "/System/Library/Frameworks/../../opt/homebrew/lib/libx.dylib",
+        ):
+            with self.subTest(library=bad):
+                with self.assertRaisesRegex(
+                    SystemExit,
+                    f"toolchain.binary-linkage: .*{re.escape(bad)}.*rebuild without Homebrew or third-party",
+                ):
+                    pack.check_darwin_libraries(Path("/tmp/exact"), f"{good}\t{bad} (compatibility version 1.0.0)\n")
+        for empty in ("", "/tmp/exact:\n", "/tmp/exact:\n   \n", "/tmp/exact:\n/usr/lib/libSystem.B.dylib\n"):
+            with self.subTest(output=empty):
+                with self.assertRaisesRegex(SystemExit, "toolchain.binary-linkage: .*rebuild cleanly"):
+                    pack.check_darwin_libraries(Path("/tmp/exact"), empty)
+
+    def test_seeded_install_name_is_read_exactly(self):
+        # A leading space makes a relative install name; " (" can sit inside a directory name.
+        versions = " (compatibility version 1.0.0, current version 1.0.0)"
+        names = (" /usr/lib/libSystem.B.dylib", "/usr/lib/foo (1)/../../opt/homebrew/lib/libevil.dylib")
+        output = "/tmp/exact:\n" + "".join(f"\t{name}{versions}\n" for name in names)
+        self.assertEqual(pack.darwin_libraries(Path("/tmp/exact"), output), list(names))
+        for name in names:
+            with self.subTest(library=name):
+                with self.assertRaisesRegex(
+                    SystemExit, f"toolchain.binary-linkage: .*{re.escape(repr(name))}.*rebuild without Homebrew"
+                ):
+                    pack.check_darwin_libraries(Path("/tmp/exact"), f"/tmp/exact:\n\t{name}{versions}\n")
+        def stripped(path, output):  # the seed: the parse that trimmed spaces and split at the first " ("
+            return [line.strip().split(" (", 1)[0] for line in output.splitlines()[1:] if line.strip()]
+        with patch.object(pack, "darwin_libraries", stripped):
+            for name in names:
+                pack.check_darwin_libraries(Path("/tmp/exact"), f"/tmp/exact:\n\t{name}{versions}\n")
+        # An embedded line break or carriage return inside an install name must be refused, not split away.
+        leading_newline = f"/tmp/exact:\n\t\n\t/usr/lib/libSystem.B.dylib{versions}\n"
+        for injected in (
+            leading_newline,
+            f"/tmp/exact:\n\t/opt/homebrew/lib/evil.dylib\n\t/usr/lib/libSystem.B.dylib{versions}\n",
+            f"/tmp/exact:\n\t/usr/lib/libSystem.B.dylib\r{versions}\n",
+        ):
+            with self.subTest(injected=injected):
+                with self.assertRaisesRegex(SystemExit, "toolchain.binary-linkage: .*rebuild cleanly"):
+                    pack.check_darwin_libraries(Path("/tmp/exact"), injected)
+        with patch.object(pack, "darwin_libraries", stripped):
+            pack.check_darwin_libraries(Path("/tmp/exact"), leading_newline)
+
+    def test_seeded_invalid_darwin_signature_and_arch_are_refused(self):
+        thin_arm = bytes.fromhex("cffaedfe0c000001" + "00" * 24)
+        thin_x86 = bytes.fromhex("cffaedfe07000001" + "00" * 24)
+        fat_both = bytes.fromhex("cafebabe00000002" + "01000007" + "00" * 16 + "0100000c" + "00" * 16)
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "exact-bootstrap"
+            binary.write_bytes(thin_x86)
+            with self.assertRaisesRegex(SystemExit, "toolchain.binary-target: .*arm64.*aarch64-apple-darwin"):
+                pack.verify_darwin_binary(binary)
+            binary.write_bytes(thin_arm)
+            def bad_codesign(argv, **kwargs):
+                if argv[:2] == ["/usr/bin/lipo", "-archs"]:
+                    return subprocess.CompletedProcess(argv, 0, "arm64\n", "")
+                if argv[:2] == ["/usr/bin/otool", "-arch"]:
+                    return subprocess.CompletedProcess(
+                        argv, 0, f"{binary}:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n", ""
+                    )
+                return subprocess.CompletedProcess(argv, 1, "", "code object is not signed at all")
+            with patch.object(pack.subprocess, "run", side_effect=bad_codesign):
+                with self.assertRaisesRegex(
+                    SystemExit, "toolchain.binary-signature: .*code object is not signed.*re-sign or rebuild"
+                ):
+                    pack.verify_darwin_binary(binary)
+            # Universal binary: clean arm64 slice + non-system x86_64 slice must be refused.
+            binary.write_bytes(fat_both)
+            def bad_x86_slice(argv, **kwargs):
+                if argv[:2] == ["/usr/bin/lipo", "-archs"]:
+                    return subprocess.CompletedProcess(argv, 0, "arm64 x86_64\n", "")
+                if argv[:3] == ["/usr/bin/otool", "-arch", "arm64"]:
+                    return subprocess.CompletedProcess(
+                        argv, 0, f"{binary}:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n", ""
+                    )
+                if argv[:3] == ["/usr/bin/otool", "-arch", "x86_64"]:
+                    return subprocess.CompletedProcess(
+                        argv, 0, f"{binary}:\n\t/opt/homebrew/lib/libssl.3.dylib (compatibility version 3.0.0)\n", ""
+                    )
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            with patch.object(pack.subprocess, "run", side_effect=bad_x86_slice):
+                with self.assertRaisesRegex(
+                    SystemExit, "toolchain.binary-linkage: .*/opt/homebrew/lib/libssl.3.dylib.*rebuild without Homebrew"
+                ):
+                    pack.verify_darwin_binary(binary)
+            # arm64e shares arm64's CPU type in the header; only lipo names the subtype.
+            binary.write_bytes(bytes.fromhex("cffaedfe0c00000102000000" + "00" * 20))
+            self.assertTrue(pack.has_arm64_slice(binary))
+            def arm64e_only(argv, **kwargs):
+                if argv[:2] == ["/usr/bin/lipo", "-archs"]:
+                    return subprocess.CompletedProcess(argv, 0, "arm64e\n", "")
+                raise AssertionError(f"inspected an arm64e-only binary: {argv}")
+            with patch.object(pack.subprocess, "run", side_effect=arm64e_only):
+                with self.assertRaisesRegex(SystemExit, "toolchain.binary-target: .*no arm64 Mach-O slice .*arm64e"):
+                    pack.verify_darwin_binary(binary)
+                with self.assertRaisesRegex(SystemExit, "toolchain.bun-target: install arm64 Bun"):
+                    pack.verify_darwin_binary(binary, target_error="toolchain.bun-target: install arm64 Bun")
+
+    def test_seeded_pack_refuses_bad_darwin_linkage_before_writing_origin(self):
+        mac = "aarch64-apple-darwin"
+        thin_arm = bytes.fromhex("cffaedfe0c000001" + "00" * 24)
+        for bad_suffix in ("exact-bootstrap", "bin/exact"):
+            with self.subTest(bad=bad_suffix), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                for name in ("apps/hello", "apps/notes", "origin", "cli"):
+                    (root / name).mkdir(parents=True)
+                (root / "cli/REFERENCE.md").touch()
+                bun = root / "bun"
+                bun.write_bytes(thin_arm)
+                for product in pack.build_products(root, mac, mac):
+                    product.parent.mkdir(parents=True, exist_ok=True)
+                    product.write_bytes(thin_arm)
+                ran_bootstrap_target = False
+                def fake_command(*args):
+                    nonlocal ran_bootstrap_target
+                    if args[-1:] == ("target",):
+                        ran_bootstrap_target = True
+                        return mac
+                    return "a" * 40
+                def fake_run(argv, **kwargs):
+                    if argv[:2] == ["/usr/bin/lipo", "-archs"]:
+                        return subprocess.CompletedProcess(argv, 0, "arm64\n", "")
+                    if argv[:2] == ["/usr/bin/otool", "-arch"]:
+                        dep = "/opt/homebrew/lib/libssl.3.dylib" if argv[4].endswith(bad_suffix) else "/usr/lib/libSystem.B.dylib"
+                        return subprocess.CompletedProcess(
+                            argv, 0, f"{argv[4]}:\n\t{dep} (compatibility version 1.0.0)\n", ""
+                        )
+                    return subprocess.CompletedProcess(argv, 0, "", "")
+                with patch.object(pack.platform, "system", return_value="Darwin"), \
+                        patch.object(pack.platform, "machine", return_value="arm64"), \
+                        patch.object(pack, "ROOT", root), patch.object(pack, "clean"), \
+                        patch.object(pack, "command", side_effect=fake_command), patch.object(pack, "copy_browser"), \
+                        patch.object(pack.shutil, "which", return_value=bun), \
+                        patch.object(pack.subprocess, "run", side_effect=fake_run):
+                    with self.assertRaisesRegex(SystemExit, "toolchain.binary-linkage: .*/opt/homebrew/lib/libssl.3.dylib"):
+                        pack.pack(root / "origin")
+                self.assertFalse((root / "origin/exact-bootstrap").exists())
+                if bad_suffix == "exact-bootstrap":
+                    self.assertFalse(ran_bootstrap_target)
+
+    def test_seeded_concurrent_packs_keep_private_stages(self):
+        """A second pack that runs while the first archives cannot change what the first verified."""
+        mac = "aarch64-apple-darwin"
+        thin_arm = bytes.fromhex("cffaedfe0c000001" + "00" * 24)
+
+        class Stop(Exception):
+            pass
+
+        def interleave(root):
+            for name in ("apps/hello", "apps/notes", "cli", "first-origin", "second-origin"):
+                (root / name).mkdir(parents=True)
+            (root / "cli/REFERENCE.md").touch()
+            for product in pack.build_products(root, mac, mac):
+                product.parent.mkdir(parents=True, exist_ok=True)
+                product.write_bytes(thin_arm)
+            buns = [root / name for name in ("first-bun", "second-bun")]
+            for bun in buns:
+                bun.write_bytes(thin_arm + bun.name.encode())
+            which = [buns[0]]
+            verified, seen = [], []
+            def fake_run(argv, **kwargs):
+                if argv[:2] == ["/usr/bin/lipo", "-archs"]:
+                    return subprocess.CompletedProcess(argv, 0, "arm64\n", "")
+                if argv[:2] == ["/usr/bin/otool", "-arch"]:
+                    return subprocess.CompletedProcess(
+                        argv, 0, f"{argv[4]}:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n", ""
+                    )
+                if argv[:3] == ["/usr/bin/codesign", "--verify", "--strict"] and argv[3].endswith("/bin/bun"):
+                    verified.append(Path(argv[3]).read_bytes())
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            def fake_check_output(args, **kwargs):
+                if not seen:
+                    seen.append(None)
+                    which[0] = buns[1]
+                    with self.assertRaises(Stop):
+                        pack.pack(root / "second-origin")
+                    seen[0] = (Path(args[0]).is_file(), (Path(args[2]).parent / "javascript/bin/bun").read_bytes())
+                raise Stop
+            with patch.object(pack.platform, "system", return_value="Darwin"), \
+                    patch.object(pack.platform, "machine", return_value="arm64"), \
+                    patch.object(pack, "ROOT", root), patch.object(pack, "clean"), \
+                    patch.object(pack, "command", side_effect=lambda *args: mac if args[-1:] == ("target",) else "a" * 40), \
+                    patch.object(pack, "copy_browser"), \
+                    patch.object(pack.shutil, "which", side_effect=lambda name: which[0]), \
+                    patch.object(pack.subprocess, "run", side_effect=fake_run), \
+                    patch.object(pack.subprocess, "check_output", side_effect=fake_check_output):
+                with self.assertRaises(Stop):
+                    pack.pack(root / "first-origin")
+            ran, archived = seen[0]
+            return ran, archived, verified[0], buns[0].read_bytes()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ran, archived, verified, first = interleave(Path(tmp))
+            self.assertTrue(ran, "the first pack's bootstrap was removed under it")
+            self.assertEqual(archived, verified)
+            self.assertEqual(archived, first)
+            self.assertEqual(list((Path(tmp) / "target").glob("toolchain-stage*")), [])
+
+        @contextlib.contextmanager
+        def shared(prefix, dir):  # the seed: one staging directory per checkout
+            stage = Path(dir) / "toolchain-stage"
+            shutil.rmtree(stage, ignore_errors=True)
+            stage.mkdir()
+            yield str(stage)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(pack.tempfile, "TemporaryDirectory", shared):
+            _, archived, verified, first = interleave(Path(tmp))
+            self.assertEqual(verified, first)
+            self.assertNotEqual(archived, first, "the seed did not share the stage")
 
 class Retention(unittest.TestCase):
     def setUp(self):
@@ -108,10 +377,11 @@ class Retention(unittest.TestCase):
         (self.origin / ".pack.lock").write_bytes(b"lock")
         root = Path(self.tmp.name) / "checkout"
         mac = "aarch64-apple-darwin"
+        thin_arm = bytes.fromhex("cffaedfe0c000001" + "00" * 24)
         for path in (*pack.build_products(root, mac, mac), root / "cli/REFERENCE.md",
                      root / "apps/hello/app.json", root / "apps/notes/app.json", root / "bun"):
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(b"Mac fixture")
+            path.write_bytes(thin_arm)
         def snapshot():
             return {p.relative_to(self.origin): p.read_bytes() for p in self.origin.rglob("*") if p.is_file()}
         before = snapshot()
@@ -119,10 +389,18 @@ class Retention(unittest.TestCase):
             return {("git", "rev-parse", "HEAD"): row["commit"], ("git", "ls-files"): "",
                     ("git", "status", "--porcelain"): "",
                     ("target",): mac}[args[-1:] if args[-1] == "target" else args]
+        def fake_run(argv, **kwargs):
+            if argv[:2] == ["/usr/bin/lipo", "-archs"]:
+                return subprocess.CompletedProcess(argv, 0, "arm64\n", "")
+            if argv[:2] == ["/usr/bin/otool", "-arch"]:
+                return subprocess.CompletedProcess(
+                    argv, 0, f"{argv[4]}:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n", ""
+                )
+            return subprocess.CompletedProcess(argv, 0, "", "")
         try:
             with patch.object(sys, "argv", ["pack.py", str(self.origin)]), patch.object(pack, "command", command), \
                     patch.object(pack, "build_targets", return_value=(mac, mac)), \
-                    patch.object(pack.subprocess, "run"), patch.object(pack, "ROOT", root), \
+                    patch.object(pack.subprocess, "run", side_effect=fake_run), patch.object(pack, "ROOT", root), \
                     patch.object(pack, "copy_browser"), patch.object(pack.shutil, "which", return_value=root / "bun"), \
                     patch.object(pack.subprocess, "check_output", side_effect=AssertionError("archive write attempted")):
                 with self.assertRaisesRegex(SystemExit, "x86_64-unknown-linux-gnu.*aarch64-apple-darwin.*separate origin"):

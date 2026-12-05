@@ -1,12 +1,15 @@
-"""Packaged Linux toolchain acceptance through a signed origin and a clean PATH."""
+"""Packaged toolchain acceptance through a signed origin and a clean PATH."""
 import fcntl
 import gzip
+import importlib.util
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tarfile
@@ -23,6 +26,24 @@ from publish_test import (
 PACK = os.environ.get("EXACT_TOOLCHAIN_TEST_PACK")
 CHECKOUT = Path(__file__).resolve().parents[2]
 CLEAN_PATH = "/usr/bin:/bin"
+HAS_STRACE = sys.platform == "linux" and bool(shutil.which("strace"))
+IS_MACOS = sys.platform == "darwin"
+
+
+def pack_module():
+    spec = importlib.util.spec_from_file_location("pack", CHECKOUT / "toolchain/pack.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def expected_target():
+    system, machine = platform.system(), platform.machine()
+    if (system, machine) == ("Linux", "x86_64"):
+        return "x86_64-unknown-linux-gnu"
+    if (system, machine) == ("Darwin", "arm64"):
+        return "aarch64-apple-darwin"
+    raise AssertionError(f"unsupported prebuilt acceptance host: {system} {machine}")
 
 
 def timed(label, argv, **kwargs):
@@ -42,11 +63,39 @@ def examine_pack(pack):
     assert (record["commit"], record["tree"]) == (revision, tree), record
     assert json.loads((pack / "commits" / f"{revision}.json").read_bytes()) == record
     bootstrap = pack / "exact-bootstrap"
-    assert record["target"] == "x86_64-unknown-linux-gnu"
+    assert record["target"] == expected_target()
     assert record["reproducible"]
     assert sha(bootstrap.read_bytes()) == record["bootstrap_sha256"]
     assert bootstrap.stat().st_size == record["bootstrap_bytes"]
-    assert " INTERP " not in passed(command("readelf", "-lW", bootstrap))
+    if IS_MACOS:
+        pack_mod = pack_module()
+        pack_mod.verify_darwin_binary(bootstrap)
+        with tempfile.TemporaryDirectory(prefix="exact-mac-macho-") as scratch:
+            tampered = Path(scratch) / "tampered-bootstrap"
+            shutil.copy2(bootstrap, tampered)
+            flip_byte(tampered)
+            try:
+                pack_mod.verify_darwin_binary(tampered)
+            except SystemExit as error:
+                assert "toolchain.binary-signature:" in str(error), error
+            else:
+                raise AssertionError("tampered Mach-O bootstrap was not refused by codesign")
+            relinked = Path(scratch) / "relinked-bootstrap"
+            shutil.copy2(bootstrap, relinked)
+            deps = pack_mod.darwin_libraries(
+                relinked, passed(command("/usr/bin/otool", "-arch", "arm64", "-L", relinked)))
+            target_dep = max(deps, key=len)
+            fake_dep = "/opt/homebrew/lib/libfake.dylib"
+            passed(command("/usr/bin/install_name_tool", "-change", target_dep, fake_dep, relinked))
+            passed(command("/usr/bin/codesign", "--force", "--sign", "-", relinked))
+            try:
+                pack_mod.verify_darwin_binary(relinked)
+            except SystemExit as error:
+                assert "toolchain.binary-linkage:" in str(error) and fake_dep in str(error), error
+            else:
+                raise AssertionError("non-system Mach-O dylib dependency was not refused")
+    else:
+        assert " INTERP " not in passed(command("readelf", "-lW", bootstrap))
     assert set(record["parts"]) == {"javascript", "browser"}
     print(f"pack {record['commit']}, bootstrap {record['bootstrap_bytes']} bytes {record['bootstrap_sha256']}")
     required = {
@@ -74,6 +123,13 @@ def examine_pack(pack):
                     name: {"sha256": part["hash"], "archive_bytes": part["archive_bytes"]}
                     for name, part in record["parts"].items()
                 }
+            if IS_MACOS and component in ("core", "javascript"):
+                binary_member = "bin/exact" if component == "core" else "bin/bun"
+                with tempfile.TemporaryDirectory(prefix="exact-mac-member-") as scratch:
+                    extracted = Path(scratch) / Path(binary_member).name
+                    extracted.write_bytes(archive.extractfile(binary_member).read())
+                    extracted.chmod(0o755)
+                    pack_module().verify_darwin_binary(extracted)
         print(f"{component}: {row['archive_bytes']} gzip bytes, {row['raw_bytes']} tar bytes, {row['hash']}")
     return record
 
@@ -95,6 +151,26 @@ def invalidate_signature(path):
     path.write_bytes(data)
 
 
+def read_hello_limits():
+    text = (CHECKOUT / "web/ratchets/hello.toml").read_text()
+    try:
+        from tomllib import loads
+
+        return loads(text)["hello"]
+    except ModuleNotFoundError:
+        limits, in_section = {}, False
+        for raw in text.splitlines():
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            if line.startswith("[") and line.endswith("]"):
+                in_section = line == "[hello]"
+            elif in_section and "=" in line:
+                key, value = (part.strip() for part in line.split("=", 1))
+                limits[key] = int(value)
+        return limits
+
+
 def check_pages(name, output, report):
     files = {row["file"]: row for row in report["result"]["files"]}
     assert report["exit_code"] == 0 and not report["findings"], report["findings"]
@@ -103,9 +179,7 @@ def check_pages(name, output, report):
     actual = document.decode()
     assert actual.startswith("<!doctype html>") and actual.endswith("</body></html>")
     if name == "hello":
-        from tomllib import loads
-
-        limits = loads((CHECKOUT / "web/ratchets/hello.toml").read_text())["hello"]
+        limits = read_hello_limits()
         assert "Hello world" in actual and actual.count("<script") == limits["script"] == 0
         index = files["index.html"]
         assert index["raw"] == len(document) <= limits["raw"]
@@ -127,21 +201,131 @@ def check_pages(name, output, report):
           ", ".join(f"{filename} {row['raw']}/{row['brotli']} bytes" for filename, row in files.items()))
 
 
-def clean_build(root, bootstrap, env, app, origin, cache, out, *, airgapped=False, verify=False, trace=False):
+def mac_sandbox_profile(root, allow_execs, deny_reads=(), deny_network=False):
+    """Like the Linux trace, a checkout read, an unlisted exec or a denied read ends the process."""
+    resolved_root = Path(root).resolve()
+    resolved_checkout = CHECKOUT.resolve()
+    resolved_home = Path.home().resolve()
+    literals = " ".join(json.dumps(str(Path(path).resolve())) for path in allow_execs)
+    lines = [
+        "(version 1)",
+        "(allow default)",
+        f"(deny file-read* (subpath {json.dumps(str(resolved_home))}))",
+        f"(deny file-read* (with send-signal SIGKILL) (subpath {json.dumps(str(resolved_checkout))}))",
+        f"(deny file-write* (subpath {json.dumps(str(resolved_home))}))",
+        f"(allow file-read* file-write* (subpath {json.dumps(str(resolved_root))}))",
+    ]
+    for denied in deny_reads:
+        resolved = Path(denied).resolve()
+        clause = "subpath" if resolved.is_dir() else "literal"
+        lines.append(f"(deny file-read-data (with send-signal SIGKILL) ({clause} {json.dumps(str(resolved))}))")
+    if deny_network:
+        lines.append("(deny network-outbound (with send-signal SIGKILL))")
+    lines.extend([
+        "(deny process-exec (with send-signal SIGKILL))",
+        f"(allow process-exec (literal {literals}))",
+    ])
+    profile = resolved_root / f"sandbox-{time.monotonic_ns()}.sb"
+    profile.write_text("\n".join(lines) + "\n")
+    return ["/usr/bin/sandbox-exec", "-f", str(profile)]
+
+
+def mac_sandbox_canaries(root, env):
+    prefix = mac_sandbox_profile(root, ("/bin/cat",))
+    denied = subprocess.run([*prefix, "/bin/cat", str(CHECKOUT / "Cargo.toml")],
+                            env=env, capture_output=True, timeout=10)
+    assert denied.returncode == -signal.SIGKILL, (denied.returncode, denied.stderr)
+    canary = Path(env["HOME"]) / "sandbox-canary"
+    canary.write_text("allowed")
+    allowed = subprocess.run([*prefix, "/bin/cat", str(canary)],
+                             env=env, capture_output=True, timeout=10)
+    assert allowed.returncode == 0 and allowed.stdout == b"allowed", allowed.stderr
+    denied_dir = Path(env["HOME"]) / "sandbox-denied-dir"
+    denied_dir.mkdir()
+    denied_child = denied_dir / "inside"
+    denied_child.write_text("denied-dir")
+    deny_prefix = mac_sandbox_profile(root, ("/bin/cat",), deny_reads=(canary, denied_dir))
+    for target in (canary, denied_child):
+        blocked = subprocess.run([*deny_prefix, "/bin/cat", str(target)],
+                                 env=env, capture_output=True, timeout=10)
+        assert blocked.returncode == -signal.SIGKILL, (target, blocked.returncode, blocked.stderr)
+    canary.unlink()
+    shutil.rmtree(denied_dir)
+    sdk_clang = subprocess.check_output(["/usr/bin/xcrun", "-f", "clang"], text=True, timeout=10).strip()
+    compilers = dict.fromkeys(("/usr/bin/clang", sdk_clang))
+    for directory in (*os.get_exec_path(), str(Path.home() / ".cargo/bin")):
+        for name in ("cc", "clang", "gcc", "cargo", "rustc", "rustup"):
+            if found := shutil.which(name, path=directory or "."):
+                compilers[os.path.abspath(found)] = None
+    killed = 0
+    for compiler in compilers:
+        result = subprocess.run([*prefix, compiler, "--version"], env=env, capture_output=True, timeout=10)
+        killed += result.returncode == -signal.SIGKILL
+        # A link under the denied home is unreadable, so its exec can fail before the exec rule.
+        unreadable = (Path(compiler).is_relative_to(Path.home().resolve()) and result.returncode == 71
+                      and b"Operation not permitted" in result.stderr)
+        assert (result.returncode == -signal.SIGKILL or unreadable) and not result.stdout, (
+            f"compiler not refused by macOS sandbox: {compiler}: {result.returncode} {result.stderr!r}")
+    assert killed >= 2, killed
+    print(f"macOS sandbox canaries: checkout read and denied reads end in SIGKILL; {len(compilers)} host "
+          f"compilers refused, {killed} by SIGKILL")
+
+
+def mac_read_canaries(root, env, deny_reads, denied, allowed):
+    prefix = mac_sandbox_profile(root, ("/bin/cat",), deny_reads=deny_reads)
+    for path in (*denied, *allowed):
+        result = subprocess.run([*prefix, "/bin/cat", str(path)], env=env, capture_output=True, timeout=10)
+        expected = -signal.SIGKILL if path in denied else 0
+        assert result.returncode == expected, (path, result.returncode, result.stderr)
+
+
+def mac_network_canary(root, env):
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        connect = ["/usr/bin/nc", "-z", "-G", "2", "127.0.0.1", str(listener.getsockname()[1])]
+        for deny_network, expected in ((False, 0), (True, -signal.SIGKILL)):
+            prefix = mac_sandbox_profile(root, ("/usr/bin/nc",), deny_network=deny_network)
+            result = subprocess.run([*prefix, *connect], env=env, capture_output=True, timeout=10)
+            assert result.returncode == expected, (deny_network, result.returncode, result.stderr)
+
+
+def warm_reads_denied(origin, cache, components):
+    """The origin, the cached archives and every installed file but the manifest and bin/exact."""
+    installed = [cache / c["hash"] / name for c in components if (cache / c["hash"]).is_dir()
+                 for name in c["files"] if name not in ("manifest.json", "bin/exact")]
+    return (origin, *(cache / f"{c['hash']}.tar.gz" for c in components), *installed)
+
+
+def clean_build(root, bootstrap, env, app, origin, cache, out, *, airgapped=False, verify=False,
+                trace=False, allow_execs=(), deny_reads=(), deny_network=False):
     args = [bootstrap, app, origin, cache, *(["--airgapped-origin"] if airgapped else []),
             *(["--verify"] if verify else []), "--",
             "--static-web", "build", app, "--out", out, "--json"]
     logfile = root / "strace"
-    if trace:
+    if trace and HAS_STRACE:
         args = ["/usr/bin/strace", "-f", "-qq", "-yy", "-s", "512", "-o", logfile, "-e",
                 "trace=execve,execveat,open,openat,openat2,rename,renameat,renameat2", *args]
+    elif trace and IS_MACOS:
+        # Pre-create `.exact/.gitignore` so first launch needs no `.exact` hard-link exec allowance.
+        exact_dir = Path(app) / ".exact"
+        ignore = exact_dir / ".gitignore"
+        if not ignore.exists():
+            exact_dir.mkdir(exist_ok=True)
+            ignore.write_bytes(b"*\n")
+        prefix = mac_sandbox_profile(root, allow_execs or (bootstrap,), deny_reads=deny_reads,
+                                     deny_network=deny_network)
+        args = [*prefix, *args]
     result = timed(f"{bootstrap.name} --static-web build {out.name}", args, cwd=root, env=env)
     if trace:
-        return result, logfile.read_text().splitlines()
+        return result, (logfile.read_text().splitlines() if HAS_STRACE else None)
     return result
 
 
 def assert_execs(log, *programs):
+    if log is None:
+        assert IS_MACOS
+        return
     assert not [line for line in log if f'"{CHECKOUT}/' in line or f"<{CHECKOUT}/" in line]
     calls = [line for line in log if re.search(r"\bexecve(at)?\(", line)]
     assert len(calls) == len(programs), calls
@@ -193,11 +377,14 @@ def enrollment_checks(test, root, release, root1, root_key, env, app_copy):
     config.write_bytes(original + b" " * (1024 * 1024))
     before = snapshot(app)
     argv = [release, "trust-root", app, root1]
-    result, log = traced(root, argv, env, cwd=root, calls=",openat,flock")
-    refused_naming(result, "toolchain.app-invalid", "1048576")
-    lock, = [i for i, line in enumerate(log) if line.startswith("flock(") and line.endswith("= 0")]
-    opens = [i for i, line in enumerate(log) if line.startswith("openat(") and 'app.json"' in line]
-    assert opens and all(i > lock for i in opens), log
+    if HAS_STRACE:
+        result, log = traced(root, argv, env, cwd=root, calls=",openat,flock")
+        refused_naming(result, "toolchain.app-invalid", "1048576")
+        lock, = [i for i, line in enumerate(log) if line.startswith("flock(") and line.endswith("= 0")]
+        opens = [i for i, line in enumerate(log) if line.startswith("openat(") and 'app.json"' in line]
+        assert opens and all(i > lock for i in opens), log
+    else:
+        refused_naming(enroll(app, root1), "toolchain.app-invalid", "1048576")
     assert snapshot(app) == before
 
     minimal = json.dumps(dict(json.loads(original), padding=""), separators=(",", ":")).encode()
@@ -207,6 +394,10 @@ def enrollment_checks(test, root, release, root1, root_key, env, app_copy):
     before = snapshot(app)
     refused_naming(enroll(app, root1), "toolchain.app-invalid", "after stamping")
     assert snapshot(app) == before
+
+    if not HAS_STRACE:
+        print("note: strace-only enrollment durability fault-injection checks skipped on non-Linux host (covered on Linux)")
+        return
 
     config.write_bytes(original)
     result, log = traced(root, argv, env, cwd=root)
@@ -570,7 +761,8 @@ class Prebuilt(unittest.TestCase):
         pack = Path(PACK).resolve()
         assert os.environ.get("EXACT_TOOLCHAIN_TEST_SIGNING_KEY"), "use the fixture signing key pinned by the pack"
         with tempfile.TemporaryDirectory(prefix="exact-prebuilt-") as folder:
-            root = Path(folder)
+            root = Path(folder).resolve()
+            folder = str(root)
             s = Slice(root, None)
             s.pack = pack
             record = examine_pack(pack)
@@ -611,6 +803,8 @@ class Prebuilt(unittest.TestCase):
             for binary in ("rustc", "cargo"):
                 check = timed(f"which {binary}", ["/usr/bin/which", binary], cwd=root, env=env)
                 assert check.returncode == 1 and not check.stdout and not check.stderr
+            if IS_MACOS:
+                mac_sandbox_canaries(root, env)
 
             def app_copy(name, suffix, initial_pin=pin):
                 app = root / f"{name}-{suffix}"
@@ -638,7 +832,8 @@ class Prebuilt(unittest.TestCase):
             before = snapshot(hello)
             refused_naming(update(release, hello, s.origin, cache, env), "toolchain.origin-invalid", "--airgapped-origin")
             unopened = root / "unopened-site"
-            result, trace = clean_build(root, release, env, hello, s.origin, cache, unopened, trace=True)
+            result, trace = clean_build(root, release, env, hello, s.origin, cache, unopened,
+                                        trace=True, allow_execs=(release,))
             assert result.returncode == 3 and not result.stdout
             assert result.stderr.startswith("toolchain.origin-invalid:") and "--airgapped-origin" in result.stderr
             assert_execs(trace, release)
@@ -662,7 +857,9 @@ class Prebuilt(unittest.TestCase):
             passed(command(release, parts_app, s.origin, parts_cache, "--airgapped-origin",
                            "--", "version", env=env))
             parts_core = parts_cache / digest
-            parts_env = dict(env, EXACT_TOOLCHAIN_ROOT=str(parts_core), CHROME="/bin/false",
+            false_bin = shutil.which("false", path=CLEAN_PATH)
+            assert false_bin, "false executable absent from CLEAN_PATH"
+            parts_env = dict(env, EXACT_TOOLCHAIN_ROOT=str(parts_core), CHROME=false_bin,
                              EXACT_TOOLCHAIN_ORIGIN=str(s.origin), EXACT_TOOLCHAIN_CACHE=str(parts_cache))
             browser = ("open", "web", "/", "--json")
             direct = command(parts_core / "bin/exact", *browser, cwd=parts_app, env=parts_env)
@@ -676,38 +873,41 @@ class Prebuilt(unittest.TestCase):
                 name = f"{part['hash']}.tar.gz"
                 assert (parts_cache / name).read_bytes() == (s.origin / name).read_bytes()
 
-            moved_app = app_copy("hello", "current-move")
-            shutil.rmtree(moved_app)
-            shutil.copytree(hello, moved_app)
-            replacement = root / "replacement-workspace"
-            shutil.copytree(hello, replacement)
-            replacement_state = replacement / ".exact/trust-state.json"
-            replacement_state.write_bytes(b"replacement checkpoint\n")
-            parked = root / "parked-workspace"
-            current = [release, moved_app, s.origin, cache, "--airgapped-origin", "--", "update", "--core-only"]
-            # The static bootstrap's C library opens with `open`, a dynamic one with `openat`.
-            result, log = traced(root, current, env, cwd=root, calls=",open,openat", strings=4096)
-            passed(result)
-            def core_manifest(line):
-                return line.startswith(("open(", "openat(")) and str(cache / digest / "manifest.json") in line
-            index = next(i for i, line in enumerate(log) if core_manifest(line))
-            call = log[index].split("(", 1)[0]
-            opened = sum(line.startswith(f"{call}(") for line in log[:index + 1])
-            before_move = snapshot(moved_app)
-            before_replacement = snapshot(replacement)
+            if HAS_STRACE:
+                moved_app = app_copy("hello", "current-move")
+                shutil.rmtree(moved_app)
+                shutil.copytree(hello, moved_app)
+                replacement = root / "replacement-workspace"
+                shutil.copytree(hello, replacement)
+                replacement_state = replacement / ".exact/trust-state.json"
+                replacement_state.write_bytes(b"replacement checkpoint\n")
+                parked = root / "parked-workspace"
+                current = [release, moved_app, s.origin, cache, "--airgapped-origin", "--", "update", "--core-only"]
+                # The static bootstrap's C library opens with `open`, a dynamic one with `openat`.
+                result, log = traced(root, current, env, cwd=root, calls=",open,openat", strings=4096)
+                passed(result)
+                def core_manifest(line):
+                    return line.startswith(("open(", "openat(")) and str(cache / digest / "manifest.json") in line
+                index = next(i for i, line in enumerate(log) if core_manifest(line))
+                call = log[index].split("(", 1)[0]
+                opened = sum(line.startswith(f"{call}(") for line in log[:index + 1])
+                before_move = snapshot(moved_app)
+                before_replacement = snapshot(replacement)
 
-            def rename_workspace():
-                moved_app.rename(parked)
-                replacement.rename(moved_app)
+                def rename_workspace():
+                    moved_app.rename(parked)
+                    replacement.rename(moved_app)
 
-            result, _ = traced(root, current, env, cwd=root, calls=",open,openat", strings=4096,
-                               inject=f"{call}:delay_enter=1s:when={opened}",
-                               during=lambda: at_trace(
-                                   root, lambda line: core_manifest(line) and " = " not in line,
-                                   rename_workspace))
-            refused_naming(result, "toolchain.directory-changed", "was replaced while it ran")
-            assert snapshot(moved_app) == before_replacement
-            assert snapshot(parked) == before_move
+                result, _ = traced(root, current, env, cwd=root, calls=",open,openat", strings=4096,
+                                   inject=f"{call}:delay_enter=1s:when={opened}",
+                                   during=lambda: at_trace(
+                                       root, lambda line: core_manifest(line) and " = " not in line,
+                                       rename_workspace))
+                refused_naming(result, "toolchain.directory-changed", "was replaced while it ran")
+                assert snapshot(moved_app) == before_replacement
+                assert snapshot(parked) == before_move
+            else:
+                print("note: strace-only workspace-move durability check skipped on non-Linux host (covered on Linux)")
 
             oversized = app_copy("hello", "oversized-manifest")
             config = oversized / "app.json"
@@ -716,10 +916,35 @@ class Prebuilt(unittest.TestCase):
             passed(launch)
             assert "fetched_bytes=0" in launch.stderr
 
+            all_components = (record, *record["parts"].values())
+            warm_denied = warm_reads_denied(s.origin, cache, all_components)
+            if IS_MACOS:
+                javascript = record["parts"]["javascript"]["hash"]
+                mac_read_canaries(root, env, warm_denied,
+                                  denied=(cache / digest / "docs/REFERENCE.md", cache / javascript / "bin/bun"),
+                                  allowed=(cache / digest / "manifest.json",))
+                # Verify the actual build sandbox kills an unlisted helper placed inside `.exact`.
+                helper_dir = hello / ".exact"
+                helper_dir.mkdir(exist_ok=True)
+                helper = helper_dir / "unlisted-helper"
+                shutil.copyfile("/usr/bin/true", helper)
+                helper.chmod(0o755)
+                try:
+                    build_prefix = mac_sandbox_profile(root, (release, cache / digest / "bin/exact"),
+                                                       deny_reads=warm_denied)
+                    blocked = subprocess.run([*build_prefix, str(helper)], env=env,
+                                             capture_output=True, timeout=10)
+                    assert blocked.returncode == -signal.SIGKILL, (blocked.returncode, blocked.stderr)
+                finally:
+                    helper.unlink()
             for name, app in (("hello", hello), ("notes", app_copy("notes", "directory"))):
                 out = root / f"{name}-signed"
-                result, trace = clean_build(root, release, env, app, s.origin, cache, out,
-                                            trace=True, airgapped=True)
+                result, trace = clean_build(
+                    root, release, env, app, s.origin, cache, out,
+                    trace=True, airgapped=True,
+                    allow_execs=(release, cache / digest / "bin/exact"),
+                    deny_reads=warm_denied,
+                )
                 report = json.loads(passed(result))
                 check_pages(name, out, report)
                 if name == "hello":
@@ -732,16 +957,21 @@ class Prebuilt(unittest.TestCase):
                     with self.assertRaisesRegex(AssertionError, "Hello index.html SHA-256 differs"):
                         check_pages(name, different, report)
                 assert_execs(trace, release, cache / digest / "bin/exact")
-                payloads = set()
-                for component in (record, *record["parts"].values()):
-                    installed = component["hash"]
-                    payloads.update(cache / installed / path for path in component["files"] if path != "manifest.json")
-                    payloads.update(path / f"{installed}.tar.gz" for path in (cache, s.origin))
-                opens = [line for line in trace if re.search(r"\bopen(at2?)?\(", line)]
-                assert not [line for line in opens if any(f"<{path}>" in line or f'"{path}"' in line
-                                                         for path in payloads)], opens
+                if trace is not None:
+                    payloads = set()
+                    for component in (record, *record["parts"].values()):
+                        installed = component["hash"]
+                        payloads.update(cache / installed / path for path in component["files"] if path != "manifest.json")
+                        payloads.update(path / f"{installed}.tar.gz" for path in (cache, s.origin))
+                    opens = [line for line in trace if re.search(r"\bopen(at2?)?\(", line)]
+                    assert not [line for line in opens if any(f"<{path}>" in line or f'"{path}"' in line
+                                                             for path in payloads)], opens
                 assert "fetched_bytes=0" in result.stderr
-                print(f"{name} warm: two execs, zero archive or payload opens")
+                if IS_MACOS:
+                    print(f"{name} warm: sandbox-exec allows only the launcher and core execs and no archive, "
+                          "payload or origin read")
+                else:
+                    print(f"{name} warm: two execs, zero archive or payload opens")
 
             cached = cache / digest / "bin/exact"
             pristine = cached.read_bytes()
@@ -756,7 +986,7 @@ class Prebuilt(unittest.TestCase):
                 os.utime(cached, ns=(times.st_atime_ns, modified))
                 assert cached.stat().st_size == times.st_size and cached.stat().st_mtime_ns == modified
                 result, trace = clean_build(root, release, env, hello, s.origin, cache, refused_out,
-                                            trace=True, verify=verify, airgapped=True)
+                                            trace=True, verify=verify, airgapped=True, allow_execs=(release,))
                 assert result.returncode == 3 and not result.stdout
                 assert result.stderr.startswith("toolchain.manifest-mismatch:") and "bin/exact" in result.stderr
                 assert_execs(trace, release)
@@ -764,6 +994,7 @@ class Prebuilt(unittest.TestCase):
             assert marker.read_bytes() == completed
             cached.write_bytes(pristine)
             os.utime(cached, ns=(times.st_atime_ns, times.st_mtime_ns))
+            passed(command(release, hello, s.origin, cache, "--airgapped-origin", "--verify", "--", "version", env=env))
 
             dry = app_copy("hello", "corrupt-archive")
             corrupt_origin = root / "corrupt-origin"
@@ -772,7 +1003,7 @@ class Prebuilt(unittest.TestCase):
             flip_byte(corrupt_origin / blob)
             rejected_cache, rejected_out = root / "rejected-cache", root / "rejected-site"
             result, trace = clean_build(root, release, env, dry, corrupt_origin, rejected_cache,
-                                        rejected_out, trace=True, airgapped=True)
+                                        rejected_out, trace=True, airgapped=True, allow_execs=(release,))
             assert result.returncode == 3 and not result.stdout
             assert result.stderr.startswith("toolchain.hash-mismatch:") and blob in result.stderr
             assert_execs(trace, release)
@@ -802,8 +1033,15 @@ class Prebuilt(unittest.TestCase):
                            "toolchain.trust-refused", "TimestampExpired")
             assert snapshot(hello) == before
             continued = root / "hello-after-expiry"
-            check_pages("hello", continued, json.loads(passed(
-                clean_build(root, release, env, hello, s.origin, cache, continued, airgapped=True))))
+            result, trace = clean_build(
+                root, release, env, hello, s.origin, cache, continued,
+                trace=True, airgapped=True,
+                allow_execs=(release, cache / digest / "bin/exact"),
+                deny_reads=warm_denied,
+            )
+            check_pages("hello", continued, json.loads(passed(result)))
+            assert_execs(trace, release, cache / digest / "bin/exact")
+            assert "fetched_bytes=0" in result.stderr
             roles[2].write_bytes(second[2])
 
             held_state = root / "held-trust-state.json"
@@ -827,6 +1065,17 @@ class Prebuilt(unittest.TestCase):
                     notes = app_copy("notes", transport, f"sha256:{'0' * 64}")
                     remote_cache = root / f"{transport}-cache"
                     if tls:
+                        refused_naming(update(launcher, hello, server.url, cache, env, "--check"),
+                                       "toolchain.origin-tls", "TLS certificate trusted")
+                        unrelated_ca = root / "unrelated-ca.pem"
+                        passed(command(
+                            "openssl", "req", "-x509", "-newkey", "rsa:2048",
+                            "-keyout", root / "unrelated-ca.key", "-out", unrelated_ca,
+                            "-days", "1", "-nodes", "-subj", "/CN=unrelated-ca",
+                        ))
+                        unrelated_env = dict(env, SSL_CERT_FILE=str(unrelated_ca))
+                        refused_naming(update(launcher, hello, server.url, cache, unrelated_env, "--check"),
+                                       "toolchain.origin-tls", "TLS certificate trusted")
                         before_rotation = snapshot(hello)
                         signed_root = root2.read_bytes()
                         invalidate_signature(root2)
@@ -865,16 +1114,33 @@ class Prebuilt(unittest.TestCase):
                         f"/stream/{name}" for name in ("head.json", "trust/root.2.txt", "trust/root.3.txt",
                                                        "trust/timestamp.txt", "trust/targets.txt")]
                     out = root / f"notes-{transport}-signed"
-                    check_pages("notes", out, json.loads(passed(
-                        clean_build(root, launcher, url_env, notes, server.url, remote_cache, out))))
+                    remote_denied = warm_reads_denied(s.origin, remote_cache, all_components)
+                    if IS_MACOS:
+                        mac_network_canary(root, url_env)
+                        if not tls:
+                            mac_read_canaries(
+                                root, url_env, remote_denied,
+                                denied=(remote_cache / digest / "docs/REFERENCE.md",
+                                        remote_cache / record["parts"]["javascript"]["hash"] / "bin/bun"),
+                                allowed=(remote_cache / digest / "manifest.json",),
+                            )
+                    result, trace = clean_build(
+                        root, launcher, url_env, notes, server.url, remote_cache, out,
+                        trace=True,
+                        allow_execs=(launcher, remote_cache / digest / "bin/exact"),
+                        deny_reads=remote_denied, deny_network=True,
+                    )
+                    check_pages("notes", out, json.loads(passed(result)))
+                    assert_execs(trace, launcher, remote_cache / digest / "bin/exact")
+                    assert "fetched_bytes=0" in result.stderr
                     assert (out / "index.html").read_bytes() == (root / "notes-signed/index.html").read_bytes()
                     assert (out / "404.html").read_bytes() == (root / "notes-signed/404.html").read_bytes()
                     assert server.requests[5] == f"/stream/commits/{revision}.json"
-                    components = [record] if tls else [record, *record["parts"].values()]
-                    archives = [f"/stream/{row['hash']}.tar.gz" for row in components]
+                    downloaded = [record] if tls else list(all_components)
+                    archives = [f"/stream/{row['hash']}.tar.gz" for row in downloaded]
                     assert sorted(server.requests[6:]) == sorted(archives), server.requests
                     assert {path.name for path in remote_cache.iterdir() if path.is_dir()} == {
-                        row["hash"] for row in components}
+                        row["hash"] for row in downloaded}
                     if tls:
                         copied = root / "notes-current"
                         shutil.copytree(notes, copied)
@@ -895,12 +1161,15 @@ class Prebuilt(unittest.TestCase):
                     cold = root / f"{transport}-pinned-cache"
                     server.requests.clear()
                     cold_out = root / f"notes-{transport}-cold"
-                    result, trace = clean_build(root, launcher, url_env, notes, server.url, cold,
-                                                cold_out, trace=True)
+                    result, trace = clean_build(
+                        root, launcher, url_env, notes, server.url, cold, cold_out,
+                        trace=True, allow_execs=(launcher, cold / digest / "bin/exact"),
+                    )
                     check_pages("notes", cold_out, json.loads(passed(result)))
                     assert_execs(trace, launcher, cold / digest / "bin/exact")
-                    assert any("rename" in line and f'"{cold / digest}"' in line and line.endswith("= 0")
-                               for line in trace), trace
+                    if trace is not None:
+                        assert any("rename" in line and f'"{cold / digest}"' in line and line.endswith("= 0")
+                                   for line in trace), trace
                     assert (cold / digest / ".complete.json").is_file()
                     assert f"fetched_bytes={record['archive_bytes']}" in result.stderr
                     assert server.requests == [f"/stream/{blob}"]

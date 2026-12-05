@@ -4,7 +4,9 @@
 and prepares three archives in a directory origin under the home directory.
 The supported pack targets are `x86_64-unknown-linux-gnu` and
 `aarch64-apple-darwin`. The command builds for its host and names an unsupported
-host in its refusal. For the Linux bootstrap, set `CC_x86_64_unknown_linux_musl`
+host in its refusal. On macOS, packing verifies that `exact-bootstrap`,
+`bin/exact`, and `bin/bun` each include an `arm64` Mach-O slice, link only
+`/usr/lib/` and `/System/Library/Frameworks/`, and pass `codesign --verify --strict`. For the Linux bootstrap, set `CC_x86_64_unknown_linux_musl`
 to a C compiler that targets x86-64 musl. With Zig, set it to a wrapper that
 drops `--target=x86_64-unknown-linux-musl` and invokes
 `zig cc -target x86_64-linux-musl` with the remaining arguments. Entries, ownership,
@@ -242,4 +244,34 @@ CARGO_INCREMENTAL=0 EXACT_TOOLCHAIN_PUBLIC_KEY_HEX="$test_public" python3 toolch
 CARGO_INCREMENTAL=0 cargo build --locked -p exact-toolchain --bins
 EXACT_TOOLCHAIN_TEST_PACK="$test_pack" EXACT_TOOLCHAIN_TEST_SIGNING_KEY="$test_signer/signing.der" \
   python3 toolchain/tests/publish_test.py target/debug Prebuilt
+```
+
+## macOS prebuilt acceptance
+
+On arm64 macOS, use arm64 Bun, OpenSSL and `xxd`. `/usr/bin/codesign`,
+`/usr/bin/sandbox-exec` and `/usr/bin/nc` ship with macOS;
+`/usr/bin/lipo`, `/usr/bin/otool`, `/usr/bin/install_name_tool` and
+`/usr/bin/xcrun -f clang` need the Xcode Command Line Tools. The pack
+provides the native `aarch64-apple-darwin` bootstrap and core, each Mach-O
+slice verified to link only system libraries, and each binary to pass
+`codesign --verify --strict`. The acceptance run isolates clean builds with
+`sandbox-exec`: a read of the checkout or an exec outside the allowed
+launcher and core ends the process with `SIGKILL`, and the host home is
+unreadable. A warm launch is also killed by any read of the origin, a cached
+archive or an installed file other than `manifest.json` and `bin/exact`, and
+a warm build from a URL origin by any outbound connection; a canary shows
+each denial. It runs live signed Mach-O and TLS acceptance; `strace`
+durability fault injection runs on Linux. On macOS, `SSL_CERT_FILE`
+replaces the Keychain trust store for that run (`SSL_CERT_DIR` is
+Linux-only).
+
+```sh
+test_signer=$(mktemp -d)
+(umask 077; openssl genpkey -algorithm ED25519 -outform DER -out "$test_signer/signing.der")
+test_public=$(openssl pkey -inform DER -in "$test_signer/signing.der" -pubout -outform DER | tail -c 32 | xxd -p -c 32)
+test_pack=$(mktemp -d "$HOME/exact-prebuilt-mac.XXXXXXXX")
+CARGO_INCREMENTAL=0 EXACT_TOOLCHAIN_PUBLIC_KEY_HEX="$test_public" python3 toolchain/pack.py "$test_pack"
+CARGO_INCREMENTAL=0 cargo build --locked -p exact-cli -p exact-toolchain --bins
+EXACT_TOOLCHAIN_TEST_PACK="$test_pack" EXACT_TOOLCHAIN_TEST_SIGNING_KEY="$test_signer/signing.der" \
+  python3 toolchain/tests/publish_test.py target/debug Prebuilt HourlyPublication
 ```
