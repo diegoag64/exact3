@@ -349,6 +349,7 @@ pub(super) fn shader_stages(stages: Stages) -> Stage {
         Stages::Vertex => Stage::VERTEX_SHADER,
         Stages::Fragment => Stage::FRAGMENT_SHADER,
         Stages::VertexFragment => SHADER_STAGES,
+        Stages::Compute => Stage::COMPUTE_SHADER,
     }
 }
 pub(super) const COLOR: Scope = Scope(

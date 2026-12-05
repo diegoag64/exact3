@@ -133,6 +133,47 @@ impl<'a> Preflight<'a> {
     pub fn command(&mut self, c: &Command, view: ValidationView<'_, '_>) -> Result<(), String> {
         use Command::*;
         match c {
+            CreateComputePipeline(..)
+            | BeginComputePass(..)
+            | SetComputePipeline(..)
+            | SetComputeBindGroup(..)
+            | DispatchWorkgroups(..)
+            | DispatchWorkgroupsIndirect(..)
+            | EndComputePass
+            | ReadBuffer { .. }
+            | CreateTextureViewMip { .. } => {
+                return Err(
+                    "Direct3D 12 compute/mip-view/buffer-readback is not yet enabled; fix: use exact-gpu-wgpu"
+                        .into(),
+                );
+            }
+            CreateTexture(_, d) | CreateMipTexture(_, d, _)
+                if d.usage.contains(TextureUsage::STORAGE_BINDING) =>
+            {
+                return Err(
+                    "Direct3D 12 STORAGE_BINDING texture is not yet enabled; fix: use exact-gpu-wgpu"
+                        .into(),
+                );
+            }
+            CreateBindGroupLayout(_, entries)
+                if entries.iter().any(|e| {
+                    e.visibility == Stages::Compute
+                        || matches!(
+                            e.kind,
+                            BindingKind::StorageReadWrite
+                                | BindingKind::StorageTextureWriteRgba16Float
+                                | BindingKind::StorageTextureWriteR32Float
+                                | BindingKind::StorageTextureWriteRgba8Unorm
+                                | BindingKind::TextureUnfilterable
+                                | BindingKind::TextureUint
+                        )
+                }) =>
+            {
+                return Err(
+                    "Direct3D 12 compute binding layout is not yet enabled; fix: use exact-gpu-wgpu"
+                        .into(),
+                );
+            }
             CreateShaderModule(..) => {
                 return Err(
                     "Direct3D 12 compiles no WGSL; fix: run the DXIL bake and create the module by key"

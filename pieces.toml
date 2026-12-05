@@ -383,7 +383,7 @@ path = "gpu"
 check = "cargo test --manifest-path gpu/device/Cargo.toml"
 seeded = "cargo test --manifest-path gpu/device/Cargo.toml seeded_"
 interface = "gpu/Cargo.toml"
-ceiling = 39500
+ceiling = 40000
 
 [[piece]]
 path = "game"

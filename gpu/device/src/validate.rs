@@ -2,10 +2,10 @@ use crate::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Live {
+pub(crate) enum Live {
     Buffer(BufferDesc),
     Texture(TextureDesc, u32),
-    View(Handle<Texture>),
+    View(Handle<Texture>, u32, u32),
     Sampler,
     Shader,
     /// The kinds by binding number, and the entries as declared.
@@ -13,6 +13,7 @@ enum Live {
     Group(Handle<BindGroupLayout>, Vec<Binding>),
     PipelineLayout(Vec<Handle<BindGroupLayout>>),
     Pipeline(Arc<PipelineDesc>),
+    ComputePipeline(Arc<ComputePipelineDesc>),
 }
 /// Retained metadata, owned by a device generation. Ended generations have no live handles.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,7 +105,7 @@ impl PartialEq for ResourceChanges {
         self.generation == other.generation && self.entries == other.entries
     }
 }
-struct TableView<'a> {
+pub(crate) struct TableView<'a> {
     base: &'a ResourceTable,
     changes: ResourceChanges,
     #[cfg(test)]
@@ -146,7 +147,7 @@ impl TableView<'_> {
             self.changes.kept.set(self.changes.kept.get() + _entries);
         }
     }
-    fn get<K>(&self, kind: Kind, h: &Handle<K>) -> Result<&Live, String> {
+    pub(crate) fn get<K>(&self, kind: Kind, h: &Handle<K>) -> Result<&Live, String> {
         if h.generation != self.generation {
             return Err(format!(
                 "stale generation {} for {kind:?}; fix: rebuild in generation {}",
@@ -167,7 +168,7 @@ impl TableView<'_> {
                 )
             })
     }
-    fn add<K>(&mut self, kind: Kind, h: &Handle<K>, value: Live) -> Result<(), String> {
+    pub(crate) fn add<K>(&mut self, kind: Kind, h: &Handle<K>, value: Live) -> Result<(), String> {
         if h.generation != self.generation {
             return Err(format!(
                 "stale generation {}; fix: rebuild in generation {}",
@@ -185,22 +186,37 @@ impl TableView<'_> {
         self.changes.entries.insert(key, Some(value));
         Ok(())
     }
-    fn texture(&self, h: &Handle<Texture>) -> Result<&TextureDesc, String> {
+    pub(crate) fn texture(&self, h: &Handle<Texture>) -> Result<&TextureDesc, String> {
         match self.get(Kind::Texture, h)? {
             Live::Texture(d, _) => Ok(d),
             _ => unreachable!(),
         }
     }
-    fn view(&self, h: &Handle<TextureView>) -> Result<Handle<Texture>, String> {
+    pub(crate) fn texture_levels(
+        &self,
+        h: &Handle<Texture>,
+    ) -> Result<(&TextureDesc, u32), String> {
+        match self.get(Kind::Texture, h)? {
+            Live::Texture(d, levels) => Ok((d, *levels)),
+            _ => unreachable!(),
+        }
+    }
+    pub(crate) fn view(&self, h: &Handle<TextureView>) -> Result<Handle<Texture>, String> {
+        self.view_mip(h).map(|(t, _, _)| t)
+    }
+    pub(crate) fn view_mip(
+        &self,
+        h: &Handle<TextureView>,
+    ) -> Result<(Handle<Texture>, u32, u32), String> {
         match self.get(Kind::TextureView, h)? {
-            Live::View(t) => {
+            Live::View(t, base, count) => {
                 self.texture(t)?;
-                Ok(*t)
+                Ok((*t, *base, *count))
             }
             _ => unreachable!(),
         }
     }
-    fn buffer(
+    pub(crate) fn buffer(
         &self,
         h: &Handle<Buffer>,
         usage: BufferUsage,
@@ -236,11 +252,11 @@ pub fn arena(frame: &Frame, range: ByteRange) -> Result<&[u8], String> {
         .get(start..end)
         .ok_or_else(|| "byte range outside arena; fix: append bytes before naming them".into())
 }
-fn text(frame: &Frame, range: ByteRange) -> Result<&str, String> {
+pub(crate) fn text(frame: &Frame, range: ByteRange) -> Result<&str, String> {
     std::str::from_utf8(arena(frame, range)?)
         .map_err(|_| "invalid UTF-8; fix: supply WGSL text".into())
 }
-fn require(yes: bool, reason: &str) -> Result<(), String> {
+pub(crate) fn require(yes: bool, reason: &str) -> Result<(), String> {
     if yes { Ok(()) } else { Err(reason.into()) }
 }
 /// Identifies resource creations for staging; other commands have no new object.
@@ -249,7 +265,9 @@ pub fn create_key(c: &Command) -> Option<(Kind, u32)> {
     Some(match c {
         CreateBuffer(h, _) => (Kind::Buffer, h.index),
         CreateTexture(h, _) | CreateMipTexture(h, _, _) => (Kind::Texture, h.index),
-        CreateTextureView(h, _) => (Kind::TextureView, h.index),
+        CreateTextureView(h, _) | CreateTextureViewMip { handle: h, .. } => {
+            (Kind::TextureView, h.index)
+        }
         CreateSampler(h, _) => (Kind::Sampler, h.index),
         CreateShaderModule(h, _, _) => (Kind::ShaderModule, h.index),
         #[cfg(not(target_arch = "wasm32"))]
@@ -258,6 +276,7 @@ pub fn create_key(c: &Command) -> Option<(Kind, u32)> {
         CreateBindGroup(h, _, _) => (Kind::BindGroup, h.index),
         CreatePipelineLayout(h, _) => (Kind::PipelineLayout, h.index),
         CreateRenderPipeline(h, _) => (Kind::RenderPipeline, h.index),
+        CreateComputePipeline(h, _) => (Kind::ComputePipeline, h.index),
         _ => return None,
     })
 }
@@ -425,6 +444,11 @@ fn validate_with<V: Validation>(
         indexed: None,
         constant: false,
         run: [None; 2],
+        compute_pass: None,
+        compute_reads: BTreeSet::new(),
+        compute_writes: BTreeSet::new(),
+        compute_pipeline: None,
+        compute_groups: BTreeMap::new(),
         #[cfg(test)]
         stale: seeds.stale,
     };
@@ -459,11 +483,17 @@ fn validate_with<V: Validation>(
             reason: "unclosed pass; fix: append EndRenderPass".into(),
         });
     }
+    if v.compute_pass.is_some() {
+        return Err(Refusal {
+            command_index: frame.commands.len() as u32,
+            reason: "unclosed compute pass; fix: append EndComputePass".into(),
+        });
+    }
     Ok(v.table.changes)
 }
-struct Validator<'a> {
-    table: TableView<'a>,
-    frame: &'a Frame,
+pub(crate) struct Validator<'a> {
+    pub(crate) table: TableView<'a>,
+    pub(crate) frame: &'a Frame,
     pass: Option<&'a PassDesc>,
     pass_reads: BTreeSet<Handle<Texture>>,
     pipeline: Option<(Handle<RenderPipeline>, Arc<PipelineDesc>)>,
@@ -472,14 +502,12 @@ struct Validator<'a> {
     indexed: Option<IndexFormat>,
     /// Whether this pass has set its blend constant; a pass begins with none.
     constant: bool,
-    /// What `draw` answered for the bound state, without and with an index buffer: the
-    /// entries it visited. A pass creates, destroys and writes nothing, so the answer holds
-    /// for each later draw of the pass until a command changes what `draw` read: another
-    /// pipeline, another group in a slot, an index buffer of another format. A vertex buffer
-    /// and a blend constant only supply what a draw lacked, so neither refuses a draw that
-    /// passed. For the same reason a pipeline or a group bound again where it is bound is
-    /// not looked up again.
     run: [Option<u64>; 2],
+    pub(crate) compute_pass: Option<&'a ComputePassDesc>,
+    pub(crate) compute_reads: BTreeSet<(Handle<Texture>, u32)>,
+    pub(crate) compute_writes: BTreeSet<(Handle<Texture>, u32)>,
+    pub(crate) compute_pipeline: Option<Arc<ComputePipelineDesc>>,
+    pub(crate) compute_groups: BTreeMap<u32, Handle<BindGroup>>,
     #[cfg(test)]
     stale: Option<Changed>,
 }
@@ -554,6 +582,7 @@ impl<'a> Validator<'a> {
             in_pass == self.pass.is_some(),
             "pass ordering; fix: place pass commands between BeginRenderPass and EndRenderPass",
         )?;
+        self.check_compute_ordering(c)?;
         match c {
             CreateBuffer(h, d) => {
                 require(
@@ -568,9 +597,10 @@ impl<'a> Validator<'a> {
                     _ => 1,
                 };
                 require(
-                    d.size.width > 0 && d.size.height > 0 && d.usage.0 != 0 && d.usage.0 & !31 == 0,
+                    d.size.width > 0 && d.size.height > 0 && d.usage.0 != 0 && d.usage.0 & !63 == 0,
                     "invalid texture descriptor; fix: supply size and supported usages",
                 )?;
+                crate::validate_compute::validate_storage_texture_desc(d)?;
                 #[cfg(not(target_arch = "wasm32"))]
                 self.samples::<V>(d.samples)?;
                 if d.layers > 0 {
@@ -600,8 +630,9 @@ impl<'a> Validator<'a> {
                     .add(Kind::Texture, h, Live::Texture(d.clone(), levels))?;
             }
             CreateTextureView(h, t) => {
-                self.table.texture(t)?;
-                self.table.add(Kind::TextureView, h, Live::View(*t))?;
+                let (_, levels) = self.table.texture_levels(t)?;
+                self.table
+                    .add(Kind::TextureView, h, Live::View(*t, 0, levels))?;
             }
             CreateSampler(h, _) => self.table.add(Kind::Sampler, h, Live::Sampler)?,
             CreateShaderModule(h, source, requires) => {
@@ -624,6 +655,7 @@ impl<'a> Validator<'a> {
             CreateBindGroupLayout(h, entries) => {
                 let mut layout = BTreeMap::new();
                 for e in entries {
+                    crate::validate_compute::validate_binding_layout_entry(e)?;
                     require(
                         layout.insert(e.binding, e.kind).is_none(),
                         "duplicate binding; fix: use distinct binding numbers",
@@ -693,7 +725,11 @@ impl<'a> Validator<'a> {
                         ) => {
                             self.table.get(Kind::Sampler, s)?;
                         }
-                        _ => return Err("binding type; fix: match the declared kind".into()),
+                        _ => crate::validate_compute::validate_compute_binding(
+                            &self.table,
+                            &e.resource,
+                            *kind,
+                        )?,
                     }
                 }
                 self.table
@@ -1070,8 +1106,13 @@ impl<'a> Validator<'a> {
                 };
                 let d = self.table.texture(h)?;
                 require(
-                    d.format != Format::Depth32Float
-                        && d.samples == SampleCount::One
+                    !matches!(
+                        d.format,
+                        Format::Depth32Float
+                            | Format::R32Uint
+                            | Format::R32Float
+                            | Format::Rg16Float
+                    ) && d.samples == SampleCount::One
                         && d.layers == 0,
                     "present format; fix: present a single sample color texture that is no array",
                 )?;
@@ -1104,6 +1145,15 @@ impl<'a> Validator<'a> {
                     )?,
                 }
             }
+            CreateTextureViewMip { .. }
+            | CreateComputePipeline(..)
+            | BeginComputePass(..)
+            | SetComputePipeline(..)
+            | SetComputeBindGroup(..)
+            | DispatchWorkgroups(..)
+            | DispatchWorkgroupsIndirect(..)
+            | EndComputePass
+            | ReadBuffer { .. } => self.compute_command(c)?,
         }
         Ok(())
     }

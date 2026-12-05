@@ -1019,6 +1019,11 @@ fn indexed_bind_group_layout_and_pass_reads_validate_large_inputs() {
         indexed: None,
         constant: false,
         run: [None; 2],
+        compute_pass: None,
+        compute_reads: BTreeSet::new(),
+        compute_writes: BTreeSet::new(),
+        compute_pipeline: None,
+        compute_groups: BTreeMap::new(),
         stale: None,
     };
     assert!(

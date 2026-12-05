@@ -38,6 +38,7 @@ impl WgpuDevice {
         for (index, c) in frame.commands.iter().enumerate() {
             let fits = match c {
                 Command::CreateBuffer(_, d) => d.size <= limits.max_buffer_size,
+                Command::ReadBuffer { size, .. } => *size <= limits.max_buffer_size,
                 Command::CreateTexture(h, d) | Command::CreateMipTexture(h, d, _) => {
                     textures.insert(h.index, d);
                     let limit = limits.max_texture_array_layers;
@@ -244,6 +245,15 @@ impl WgpuDevice {
                         .position(|c| matches!(c, Command::EndRenderPass))
                         .expect("validated pass end");
                 self.render(pass, &frame.commands[i + 1..end]);
+                i = end;
+            } else if matches!(frame.commands[i], Command::BeginComputePass(_)) {
+                let end = i
+                    + 1
+                    + frame.commands[i + 1..]
+                        .iter()
+                        .position(|c| matches!(c, Command::EndComputePass))
+                        .expect("validated compute pass end");
+                self.compute(&frame.commands[i + 1..end]);
                 i = end;
             } else if matches!(frame.commands[i], Command::WriteBuffer { .. }) {
                 let mut end = i;

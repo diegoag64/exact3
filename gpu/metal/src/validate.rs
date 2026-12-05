@@ -64,6 +64,47 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
     pub fn command(&mut self, c: &Command, view: ValidationView<'_, '_>) -> Result<(), String> {
         use Command::*;
         match c {
+            CreateComputePipeline(..)
+            | BeginComputePass(..)
+            | SetComputePipeline(..)
+            | SetComputeBindGroup(..)
+            | DispatchWorkgroups(..)
+            | DispatchWorkgroupsIndirect(..)
+            | EndComputePass
+            | ReadBuffer { .. }
+            | CreateTextureViewMip { .. } => {
+                return Err(
+                    "Metal compute/mip-view/buffer-readback is not yet enabled; fix: use exact-gpu-wgpu"
+                        .into(),
+                );
+            }
+            CreateTexture(_, d) | CreateMipTexture(_, d, _)
+                if d.usage.contains(TextureUsage::STORAGE_BINDING) =>
+            {
+                return Err(
+                    "Metal STORAGE_BINDING texture is not yet enabled; fix: use exact-gpu-wgpu"
+                        .into(),
+                );
+            }
+            CreateBindGroupLayout(_, entries)
+                if entries.iter().any(|e| {
+                    e.visibility == Stages::Compute
+                        || matches!(
+                            e.kind,
+                            BindingKind::StorageReadWrite
+                                | BindingKind::StorageTextureWriteRgba16Float
+                                | BindingKind::StorageTextureWriteR32Float
+                                | BindingKind::StorageTextureWriteRgba8Unorm
+                                | BindingKind::TextureUnfilterable
+                                | BindingKind::TextureUint
+                        )
+                }) =>
+            {
+                return Err(
+                    "Metal compute binding layout is not yet enabled; fix: use exact-gpu-wgpu"
+                        .into(),
+                );
+            }
             CreateBakedShaderModule(h, key, _) => {
                 require(
                     (self.variants)(*key, None).is_some(),

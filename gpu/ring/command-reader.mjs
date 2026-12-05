@@ -1,10 +1,10 @@
 // Generated from Rust wire declarations; run the frames generator.
-export function textureUsage(bits,api){let out=0;for(const [bit,name] of [[1,"COPY_SRC"],[2,"COPY_DST"],[4,"TEXTURE_BINDING"],[8,"RENDER_ATTACHMENT"],[16,"TRANSIENT_ATTACHMENT"]])if(bits&bit){if(!api?.[name])throw Error('unsupported TransientAttachments; fix: use a device granting the capability or remove TRANSIENT');out|=api[name];}return out;}
+export function textureUsage(bits,api){let out=0;for(const [bit,name] of [[1,"COPY_SRC"],[2,"COPY_DST"],[4,"TEXTURE_BINDING"],[8,"RENDER_ATTACHMENT"],[16,"TRANSIENT_ATTACHMENT"],[32,"STORAGE_BINDING"]])if(bits&bit){if(!api?.[name])throw Error('unsupported TransientAttachments; fix: use a device granting the capability or remove TRANSIENT');out|=api[name];}return out;}
 export const mipCommands=typeof EXACT_GPU_MIPS==='undefined'||EXACT_GPU_MIPS;
 function read0(r){return {index:r.u32(),generation:r.u32()};}
 function read1(r){return {size:r.u64(),usage:r.u32()};}
 function read3(r){return {width:r.u32(),height:r.u32()};}
-function read4(r){switch(r.u32()){case 0:return {tag:0,name:'Rgba8Unorm'};case 1:return {tag:1,name:'Rgba8UnormSrgb'};case 2:return {tag:2,name:'Bgra8Unorm'};case 3:return {tag:3,name:'Bgra8UnormSrgb'};case 4:return {tag:4,name:'Depth32Float'};case 5:return {tag:5,name:'R8Unorm'};case 6:return {tag:6,name:'Rgba16Float'};default:r.fail('unknown wire tag');}}
+function read4(r){switch(r.u32()){case 0:return {tag:0,name:'Rgba8Unorm'};case 1:return {tag:1,name:'Rgba8UnormSrgb'};case 2:return {tag:2,name:'Bgra8Unorm'};case 3:return {tag:3,name:'Bgra8UnormSrgb'};case 4:return {tag:4,name:'Depth32Float'};case 5:return {tag:5,name:'R8Unorm'};case 6:return {tag:6,name:'Rgba16Float'};case 7:return {tag:7,name:'Rg16Float'};case 8:return {tag:8,name:'R32Uint'};case 9:return {tag:9,name:'R32Float'};default:r.fail('unknown wire tag');}}
 function read5(r){switch(r.u32()){case 1:return {tag:1,name:'One'};case 4:return {tag:4,name:'Four'};default:r.fail('unknown wire tag');}}
 function read2(r){return {size:read3(r),format:read4(r),usage:r.u32(),samples:read5(r),layers:r.u32()};}
 function read7(r){switch(r.u32()){case 0:return {tag:0,name:'ClampToEdge'};case 1:return {tag:1,name:'Repeat'};case 2:return {tag:2,name:'MirrorRepeat'};default:r.fail('unknown wire tag');}}
@@ -13,8 +13,8 @@ function read10(r){switch(r.u32()){case 0:return {tag:0,name:'Never'};case 1:ret
 function read9(r){return r.bool()?read10(r):null;}
 function read6(r){return {address:read7(r),mag:read8(r),min:read8(r),mipmap:read8(r),compare:read9(r)};}
 function read11(r){return {offset:r.u32(),length:r.u32()};}
-function read14(r){switch(r.u32()){case 0:return {tag:0,name:'Vertex'};case 1:return {tag:1,name:'Fragment'};case 2:return {tag:2,name:'VertexFragment'};default:r.fail('unknown wire tag');}}
-function read15(r){switch(r.u32()){case 0:return {tag:0,name:'Uniform'};case 1:return {tag:1,name:'StorageRead'};case 2:return {tag:2,name:'Texture'};case 3:return {tag:3,name:'Sampler'};case 4:return {tag:4,name:'DepthTexture'};case 5:return {tag:5,name:'ComparisonSampler'};case 6:return {tag:6,name:'TextureArray'};default:r.fail('unknown wire tag');}}
+function read14(r){switch(r.u32()){case 0:return {tag:0,name:'Vertex'};case 1:return {tag:1,name:'Fragment'};case 2:return {tag:2,name:'VertexFragment'};case 3:return {tag:3,name:'Compute'};default:r.fail('unknown wire tag');}}
+function read15(r){switch(r.u32()){case 0:return {tag:0,name:'Uniform'};case 1:return {tag:1,name:'StorageRead'};case 2:return {tag:2,name:'Texture'};case 3:return {tag:3,name:'Sampler'};case 4:return {tag:4,name:'DepthTexture'};case 5:return {tag:5,name:'ComparisonSampler'};case 6:return {tag:6,name:'TextureArray'};case 7:return {tag:7,name:'StorageReadWrite'};case 8:return {tag:8,name:'StorageTextureWriteRgba16Float'};case 9:return {tag:9,name:'StorageTextureWriteR32Float'};case 10:return {tag:10,name:'StorageTextureWriteRgba8Unorm'};case 11:return {tag:11,name:'TextureUnfilterable'};case 12:return {tag:12,name:'TextureUint'};default:r.fail('unknown wire tag');}}
 function read13(r){return {binding:r.u32(),visibility:read14(r),kind:read15(r)};}
 function read12(r){const n=r.length(),out=[];for(let i=0;i<n;i++)out.push(read13(r));return out;}
 function read18(r){switch(r.u32()){case 0:return {tag:0,name:'Buffer',handle:read0(r),offset:r.u64(),size:r.u64()};case 1:return {tag:1,name:'Texture',view:read0(r)};case 2:return {tag:2,name:'Sampler',handle:read0(r)};default:r.fail('unknown wire tag');}}
@@ -46,7 +46,7 @@ function read41(r){return r.bool()?read42(r):null;}
 function read43(r){switch(r.u32()){case 0:return {tag:0,name:'None'};case 1:return {tag:1,name:'Front'};case 2:return {tag:2,name:'Back'};default:r.fail('unknown wire tag');}}
 function read44(r){switch(r.u32()){case 0:return {tag:0,name:'Ccw'};case 1:return {tag:1,name:'Cw'};default:r.fail('unknown wire tag');}}
 function read20(r){return {layout:read0(r),shader:read0(r),vertex_entry:read11(r),fragment_entry:read21(r),vertices:read22(r),targets:read28(r),depth:read35(r),topology:read40(r),strip_index:read41(r),samples:read5(r),cull:read43(r),front:read44(r)};}
-function read45(r){switch(r.u32()){case 0:return {tag:0,name:'Buffer'};case 1:return {tag:1,name:'Texture'};case 2:return {tag:2,name:'TextureView'};case 3:return {tag:3,name:'Sampler'};case 4:return {tag:4,name:'ShaderModule'};case 5:return {tag:5,name:'BindGroupLayout'};case 6:return {tag:6,name:'BindGroup'};case 7:return {tag:7,name:'PipelineLayout'};case 8:return {tag:8,name:'RenderPipeline'};default:r.fail('unknown wire tag');}}
+function read45(r){switch(r.u32()){case 0:return {tag:0,name:'Buffer'};case 1:return {tag:1,name:'Texture'};case 2:return {tag:2,name:'TextureView'};case 3:return {tag:3,name:'Sampler'};case 4:return {tag:4,name:'ShaderModule'};case 5:return {tag:5,name:'BindGroupLayout'};case 6:return {tag:6,name:'BindGroup'};case 7:return {tag:7,name:'PipelineLayout'};case 8:return {tag:8,name:'RenderPipeline'};case 9:return {tag:9,name:'ComputePipeline'};default:r.fail('unknown wire tag');}}
 function read46(r){return {x:r.u32(),y:r.u32(),width:r.u32(),height:r.u32()};}
 function read50(r){return r.bool()?read0(r):null;}
 function read52(r){return [r.u32(),r.u32(),r.u32(),r.u32()];}
@@ -61,6 +61,8 @@ function read47(r){return {colors:read48(r),depth:read54(r),reads:read19(r),pass
 function read59(r){return {backend:r.u32(),vendor:r.u32(),device:r.u32()};}
 function read58(r){return {texture:read0(r),adapter:read59(r),format:read4(r),size:read3(r),generation:r.u32(),producer_completion:r.u64(),consumer_release:r.u64()};}
 function read57(r){switch(r.u32()){case 0:return {tag:0,name:'Surface',surface:r.u32(),texture:read0(r)};case 1:return {tag:1,name:'SharedTexture',texture:read0(r)};case 2:return {tag:2,name:'CompletedImage',image:read58(r)};default:r.fail('unknown wire tag');}}
+function read60(r){return {layout:read0(r),shader:read0(r),entry:read11(r)};}
+function read61(r){return {reads:read19(r),writes:read19(r),pass:r.u32()};}
 function CreateBuffer(r,s){
   if(s.run&&!s.direct)return s.command(s.frame.commands[s.index]);
   const c={tag:0,name:'CreateBuffer',handle:read0(r),desc:read1(r)};
@@ -250,6 +252,51 @@ function CopyTexture(r,s){
   const c={tag:30,name:'CopyTexture',source:read0(r),region:read46(r),target:read0(r),x:r.u32(),y:r.u32()};
   s.frame.commands[s.index]=c;if(s.direct)s.command(c);else s.check(c);
 }
+function CreateComputePipeline(r,s){
+  if(s.run&&!s.direct)return s.command(s.frame.commands[s.index]);
+  const c={tag:31,name:'CreateComputePipeline',handle:read0(r),desc:read60(r)};
+  s.frame.commands[s.index]=c;if(s.direct)s.command(c);else s.check(c);
+}
+function BeginComputePass(r,s){
+  if(s.run&&!s.direct)return s.command(s.frame.commands[s.index]);
+  const c={tag:32,name:'BeginComputePass',desc:read61(r)};
+  s.frame.commands[s.index]=c;if(s.direct)s.command(c);else s.check(c);
+}
+function SetComputePipeline(r,s){
+  if(s.run&&!s.direct)return s.command(s.frame.commands[s.index]);
+  const c={tag:33,name:'SetComputePipeline',handle:read0(r)};
+  s.frame.commands[s.index]=c;if(s.direct)s.command(c);else s.check(c);
+}
+function SetComputeBindGroup(r,s){
+  if(s.run&&!s.direct)return s.command(s.frame.commands[s.index]);
+  const c={tag:34,name:'SetComputeBindGroup',index:r.u32(),handle:read0(r)};
+  s.frame.commands[s.index]=c;if(s.direct)s.command(c);else s.check(c);
+}
+function DispatchWorkgroups(r,s){
+  if(s.run&&!s.direct)return s.command(s.frame.commands[s.index]);
+  const c={tag:35,name:'DispatchWorkgroups',x:r.u32(),y:r.u32(),z:r.u32()};
+  s.frame.commands[s.index]=c;if(s.direct)s.command(c);else s.check(c);
+}
+function DispatchWorkgroupsIndirect(r,s){
+  if(s.run&&!s.direct)return s.command(s.frame.commands[s.index]);
+  const c={tag:36,name:'DispatchWorkgroupsIndirect',buffer:read0(r),offset:r.u64()};
+  s.frame.commands[s.index]=c;if(s.direct)s.command(c);else s.check(c);
+}
+function EndComputePass(r,s){
+  if(s.run&&!s.direct)return s.command(s.frame.commands[s.index]);
+  const c={tag:37,name:'EndComputePass'};
+  s.frame.commands[s.index]=c;if(s.direct)s.command(c);else s.check(c);
+}
+function ReadBuffer(r,s){
+  if(s.run&&!s.direct)return s.command(s.frame.commands[s.index]);
+  const c={tag:38,name:'ReadBuffer',buffer:read0(r),offset:r.u64(),size:r.u64(),into:r.u64()};
+  s.frame.commands[s.index]=c;if(s.direct)s.command(c);else s.check(c);
+}
+function CreateTextureViewMip(r,s){
+  if(s.run&&!s.direct)return s.command(s.frame.commands[s.index]);
+  const c={tag:39,name:'CreateTextureViewMip',handle:read0(r),texture:read0(r),base_mip:r.u32(),mip_count:r.u32()};
+  s.frame.commands[s.index]=c;if(s.direct)s.command(c);else s.check(c);
+}
 const commandReaders=[];
 commandReaders[0]=CreateBuffer;
 commandReaders[1]=CreateTexture;
@@ -281,6 +328,15 @@ if(mipCommands)commandReaders[26]=CreateMipTexture;
 if(mipCommands)commandReaders[27]=WriteTextureMip;
 commandReaders[29]=SetBlendConstant;
 commandReaders[30]=CopyTexture;
+commandReaders[31]=CreateComputePipeline;
+commandReaders[32]=BeginComputePass;
+commandReaders[33]=SetComputePipeline;
+commandReaders[34]=SetComputeBindGroup;
+commandReaders[35]=DispatchWorkgroups;
+commandReaders[36]=DispatchWorkgroupsIndirect;
+commandReaders[37]=EndComputePass;
+commandReaders[38]=ReadBuffer;
+commandReaders[39]=CreateTextureViewMip;
 Object.freeze(commandReaders);
 export function readCommand(tag,r,s){const read=commandReaders[tag];if(!read)r.fail('unknown wire tag');return read(r,s); }
 export const frameMagic="EGPU",frameVersion=5;

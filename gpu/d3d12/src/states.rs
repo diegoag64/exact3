@@ -63,7 +63,7 @@ pub(crate) fn binding(kind: BindingKind, stages: Stages) -> State {
         return VERTEX_OR_CONSTANT;
     }
     match stages {
-        Stages::Vertex => NON_PIXEL,
+        Stages::Vertex | Stages::Compute => NON_PIXEL,
         Stages::Fragment => PIXEL,
         Stages::VertexFragment => NON_PIXEL | PIXEL,
     }

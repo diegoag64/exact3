@@ -403,6 +403,9 @@ impl Frame {
                         check(range)?;
                     }
                 }
+                Command::CreateComputePipeline(_, desc) => {
+                    check(desc.entry)?;
+                }
                 _ => {}
             }
         }
@@ -431,6 +434,7 @@ mod live_tests {
                 ranges.extend(desc.fragment_entry.as_mut());
                 ranges
             }
+            Command::CreateComputePipeline(_, desc) => vec![&mut desc.entry],
             _ => vec![],
         }
     }

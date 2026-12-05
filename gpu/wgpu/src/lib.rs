@@ -33,6 +33,7 @@ struct Resources {
     groups: BTreeMap<u32, wgpu::BindGroup>,
     pipeline_layouts: BTreeMap<u32, wgpu::PipelineLayout>,
     pipelines: BTreeMap<u32, wgpu::RenderPipeline>,
+    compute_pipelines: BTreeMap<u32, wgpu::ComputePipeline>,
 }
 /// Interim WGSL source and the reflection produced by the shader bake.
 #[cfg(not(target_arch = "wasm32"))]

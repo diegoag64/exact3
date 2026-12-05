@@ -39,6 +39,10 @@ fn forms() -> Vec<ReplyBody> {
         ReplyBody::Presentation(Presentation::Presented { at: 9 }),
         ReplyBody::Presentation(Presentation::PresentSkipped),
         ReplyBody::Presentation(Presentation::NotReported),
+        ReplyBody::BufferReadback {
+            id: 2,
+            bytes: vec![1, 2, 3, 4],
+        },
     ]
 }
 
@@ -52,7 +56,8 @@ fn carried(body: &ReplyBody) -> Option<Presentation> {
         | ReplyBody::PipelineReady(_)
         | ReplyBody::PassTime { .. }
         | ReplyBody::DeviceLost { .. }
-        | ReplyBody::Refused(_) => None,
+        | ReplyBody::Refused(_)
+        | ReplyBody::BufferReadback { .. } => None,
         #[cfg(not(target_arch = "wasm32"))]
         ReplyBody::PresentSkipped { .. } => Some(Presentation::PresentSkipped),
         ReplyBody::Presentation(outcome) => Some(outcome.clone()),

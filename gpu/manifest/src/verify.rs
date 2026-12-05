@@ -161,8 +161,15 @@ impl BakedMetalVariant {
             for (slot, binding) in stage.bindings.iter().zip(&entry.bindings) {
                 use exact_gpu_device::BindingKind::*;
                 let namespaces = match binding.kind {
-                    Uniform | StorageRead => [true, false, false],
-                    Texture | TextureArray | DepthTexture => [false, true, false],
+                    Uniform | StorageRead | StorageReadWrite => [true, false, false],
+                    Texture
+                    | TextureArray
+                    | DepthTexture
+                    | TextureUnfilterable
+                    | TextureUint
+                    | StorageTextureWriteRgba16Float
+                    | StorageTextureWriteR32Float
+                    | StorageTextureWriteRgba8Unorm => [false, true, false],
                     Sampler | ComparisonSampler => [false, false, true],
                 };
                 if (slot.group, slot.binding) != (binding.group, binding.binding)

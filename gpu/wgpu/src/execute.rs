@@ -48,6 +48,20 @@ impl WgpuDevice {
                 });
                 self.resources.views.insert(h.index, view);
             }
+            CreateTextureViewMip {
+                handle,
+                texture,
+                base_mip,
+                mip_count,
+            } => {
+                let (tex, _) = &self.resources.textures[&texture.index];
+                let view = tex.create_view(&wgpu::TextureViewDescriptor {
+                    base_mip_level: *base_mip,
+                    mip_level_count: Some(*mip_count),
+                    ..Default::default()
+                });
+                self.resources.views.insert(handle.index, view);
+            }
             CreateSampler(h, d) => {
                 self.resources.samplers.insert(
                     h.index,
@@ -238,6 +252,27 @@ impl WgpuDevice {
                     _ => Presentation::NotReported,
                 });
             }
+            CreateComputePipeline(h, d) => {
+                let entry = std::str::from_utf8(arena(frame, d.entry).expect("validated"))
+                    .expect("validated");
+                let cp = self
+                    .raw
+                    .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                        label: None,
+                        layout: Some(&self.resources.pipeline_layouts[&d.layout.index]),
+                        module: &self.resources.shaders[&d.shader.index],
+                        entry_point: Some(entry),
+                        compilation_options: Default::default(),
+                        cache: None,
+                    });
+                self.resources.compute_pipelines.insert(h.index, cp);
+            }
+            ReadBuffer {
+                buffer,
+                offset,
+                size,
+                into,
+            } => self.read_buffer(index, *buffer, *offset, *size, *into),
             BeginRenderPass(_)
             | SetPipeline(_)
             | SetBindGroup(..)
@@ -250,7 +285,13 @@ impl WgpuDevice {
             | DrawIndexed(..)
             | DrawIndirect(..)
             | DrawIndexedIndirect(..)
-            | EndRenderPass => unreachable!("pass commands are executed together"),
+            | EndRenderPass
+            | BeginComputePass(_)
+            | SetComputePipeline(_)
+            | SetComputeBindGroup(..)
+            | DispatchWorkgroups(..)
+            | DispatchWorkgroupsIndirect(..)
+            | EndComputePass => unreachable!("pass commands are executed together"),
         }
         None
     }
@@ -533,6 +574,83 @@ impl WgpuDevice {
             });
         });
     }
+    pub(crate) fn compute(&mut self, commands: &[Command]) {
+        let mut encoder = self.raw.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            for c in commands {
+                match c {
+                    Command::SetComputePipeline(h) => {
+                        pass.set_pipeline(&self.resources.compute_pipelines[&h.index]);
+                    }
+                    Command::SetComputeBindGroup(slot, h) => {
+                        pass.set_bind_group(*slot, &self.resources.groups[&h.index], &[]);
+                    }
+                    Command::DispatchWorkgroups(x, y, z) => {
+                        pass.dispatch_workgroups(*x, *y, *z);
+                    }
+                    Command::DispatchWorkgroupsIndirect(b, offset) => {
+                        pass.dispatch_workgroups_indirect(
+                            &self.resources.buffers[&b.index],
+                            *offset,
+                        );
+                    }
+                    _ => unreachable!("non-compute command inside compute pass"),
+                }
+            }
+        }
+        self.queue.submit([encoder.finish()]);
+    }
+    fn read_buffer(
+        &mut self,
+        index: usize,
+        handle: Handle<Buffer>,
+        offset: u64,
+        size: u64,
+        id: ReadbackId,
+    ) {
+        let src = &self.resources.buffers[&handle.index];
+        let staging = self.raw.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.raw.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(src, offset, &staging, 0, size);
+        self.queue.submit([encoder.finish()]);
+        let tx = self.tx.clone();
+        let generation = self.generation();
+        let submission = self.current;
+        let mapped = staging.clone();
+        let pending = self.readbacks.clone();
+        pending.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        staging.map_async(wgpu::MapMode::Read, .., move |result| {
+            pending.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            let reply = match result {
+                Ok(()) => {
+                    let data = mapped
+                        .get_mapped_range(..)
+                        .expect("completed mapping owns the whole buffer");
+                    let bytes = data.to_vec();
+                    drop(data);
+                    mapped.unmap();
+                    ReplyBody::BufferReadback { id, bytes }
+                }
+                Err(e) => ReplyBody::Fault {
+                    command_index: Some(index as u32),
+                    reason: format!(
+                        "buffer readback mapping: {e}; fix: resubmit after device recovery"
+                    ),
+                },
+            };
+            let _ = tx.send(Reply {
+                submission,
+                generation,
+                body: reply,
+            });
+        });
+    }
 }
 
 impl crate::Resources {
@@ -564,6 +682,9 @@ impl crate::Resources {
             }
             Kind::RenderPipeline => {
                 self.pipelines.remove(&index);
+            }
+            Kind::ComputePipeline => {
+                self.compute_pipelines.remove(&index);
             }
         }
     }

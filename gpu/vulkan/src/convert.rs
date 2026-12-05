@@ -11,7 +11,8 @@ macro_rules! convert {
 convert!(format, Format, Format,
     Rgba8Unorm => R8G8B8A8_UNORM, Rgba8UnormSrgb => R8G8B8A8_SRGB,
     Bgra8Unorm => B8G8R8A8_UNORM, Bgra8UnormSrgb => B8G8R8A8_SRGB,
-    Depth32Float => D32_SFLOAT, R8Unorm => R8_UNORM, Rgba16Float => R16G16B16A16_SFLOAT);
+    Depth32Float => D32_SFLOAT, R8Unorm => R8_UNORM, Rgba16Float => R16G16B16A16_SFLOAT,
+    Rg16Float => R16G16_SFLOAT, R32Uint => R32_UINT, R32Float => R32_SFLOAT);
 convert!(samples, SampleCount, SampleCountFlags, One => TYPE_1, Two => TYPE_2, Four => TYPE_4);
 convert!(vertex, VertexFormat, Format,
     Float32 => R32_SFLOAT, Float32x2 => R32G32_SFLOAT, Float32x3 => R32G32B32_SFLOAT,
@@ -43,11 +44,17 @@ pub(super) fn stages(value: Stages) -> vk::ShaderStageFlags {
         Stages::Vertex => vk::ShaderStageFlags::VERTEX,
         Stages::Fragment => vk::ShaderStageFlags::FRAGMENT,
         Stages::VertexFragment => vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+        Stages::Compute => vk::ShaderStageFlags::COMPUTE,
     }
 }
 convert!(binding, BindingKind, DescriptorType,
-    Uniform => UNIFORM_BUFFER, StorageRead => STORAGE_BUFFER, Texture => SAMPLED_IMAGE,
-    DepthTexture => SAMPLED_IMAGE, TextureArray => SAMPLED_IMAGE, Sampler => SAMPLER, ComparisonSampler => SAMPLER);
+    Uniform => UNIFORM_BUFFER, StorageRead => STORAGE_BUFFER, StorageReadWrite => STORAGE_BUFFER,
+    Texture => SAMPLED_IMAGE, DepthTexture => SAMPLED_IMAGE, TextureArray => SAMPLED_IMAGE,
+    TextureUnfilterable => SAMPLED_IMAGE, TextureUint => SAMPLED_IMAGE,
+    StorageTextureWriteRgba16Float => STORAGE_IMAGE,
+    StorageTextureWriteR32Float => STORAGE_IMAGE,
+    StorageTextureWriteRgba8Unorm => STORAGE_IMAGE,
+    Sampler => SAMPLER, ComparisonSampler => SAMPLER);
 convert!(store, Store, AttachmentStoreOp, Store => STORE, Discard => DONT_CARE);
 
 pub(super) fn texture_usage(d: &TextureDesc, presentation: bool) -> vk::ImageUsageFlags {

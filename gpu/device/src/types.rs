@@ -59,7 +59,8 @@ kinds!(
     BindGroupLayout = 5,
     BindGroup = 6,
     PipelineLayout = 7,
-    RenderPipeline = 8
+    RenderPipeline = 8,
+    ComputePipeline = 9
 );
 /// IEEE bits retain NaNs and signed zero exactly in recordings; validation refuses nonfinite coordinates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,7 +106,7 @@ macro_rules! flags {
     };
 }
 flags!(BufferUsage { COPY_SRC=1, COPY_DST=2, INDEX=4, VERTEX=8, UNIFORM=16, STORAGE=32, INDIRECT=64 });
-flags!(TextureUsage { COPY_SRC=1, COPY_DST=2, TEXTURE_BINDING=4, RENDER_ATTACHMENT=8, TRANSIENT=16 });
+flags!(TextureUsage { COPY_SRC=1, COPY_DST=2, TEXTURE_BINDING=4, RENDER_ATTACHMENT=8, TRANSIENT=16, STORAGE_BINDING=32 });
 flags!(Capabilities { INDIRECT_FIRST_INSTANCE=1, MULTI_DRAW_INDIRECT=2, MULTI_DRAW_INDIRECT_COUNT=4, TRANSIENT_ATTACHMENTS=8, SHADER_F16=16, TEXTURE_COMPRESSION_ASTC=32, TEXTURE_COMPRESSION_BC=64, TEXTURE_COMPRESSION_ETC2=128, TIMESTAMP_QUERIES=256, FRAMEBUFFER_FETCH=512, BASE_INSTANCE=1024, SAMPLE_COUNT_TWO=2048 });
 variants!(Capability { IndirectFirstInstance=0, MultiDrawIndirect=1, MultiDrawIndirectCount=2, TransientAttachments=3, ShaderF16=4, TextureCompressionAstc=5, TextureCompressionBc=6, TextureCompressionEtc2=7, TimestampQueries=8, FramebufferFetch=9, BaseInstance=10, SampleCountTwo=11 });
 impl Capabilities {
@@ -113,7 +114,7 @@ impl Capabilities {
         self.0 & (1 << capability as u32) != 0
     }
 }
-variants!(Format { Rgba8Unorm=0, Rgba8UnormSrgb=1, Bgra8Unorm=2, Bgra8UnormSrgb=3, Depth32Float=4, R8Unorm=5, Rgba16Float=6 });
+variants!(Format { Rgba8Unorm=0, Rgba8UnormSrgb=1, Bgra8Unorm=2, Bgra8UnormSrgb=3, Depth32Float=4, R8Unorm=5, Rgba16Float=6, Rg16Float=7, R32Uint=8, R32Float=9 });
 impl Format {
     pub fn bytes_per_pixel(&self) -> u32 {
         match self {
@@ -137,8 +138,8 @@ variants!(BlendFactor { Zero=0, One=1, Src=2, OneMinusSrc=3, SrcAlpha=4, OneMinu
 variants!(BlendOp { Add=0, Subtract=1, ReverseSubtract=2, Min=3, Max=4 });
 variants!(AddressMode { ClampToEdge=0, Repeat=1, MirrorRepeat=2 });
 variants!(Filter { Nearest=0, Linear=1 });
-variants!(Stages { Vertex=0, Fragment=1, VertexFragment=2 });
-variants!(BindingKind { Uniform=0, StorageRead=1, Texture=2, Sampler=3, DepthTexture=4, ComparisonSampler=5, TextureArray=6 });
+variants!(Stages { Vertex=0, Fragment=1, VertexFragment=2, Compute=3 });
+variants!(BindingKind { Uniform=0, StorageRead=1, Texture=2, Sampler=3, DepthTexture=4, ComparisonSampler=5, TextureArray=6, StorageReadWrite=7, StorageTextureWriteRgba16Float=8, StorageTextureWriteR32Float=9, StorageTextureWriteRgba8Unorm=10, TextureUnfilterable=11, TextureUint=12 });
 variants!(ColorLoad { Load=0, Clear(value: [Scalar;4])=1 });
 variants!(DepthLoad { Load=0, Clear(value: Scalar)=1 });
 variants!(Store { Store=0, Discard=1 });
@@ -253,6 +254,8 @@ record!(Binding {
     resource: BindingResource
 });
 record!(PipelineDesc { layout:Handle<PipelineLayout>, shader:Handle<ShaderModule>, vertex_entry:ByteRange, fragment_entry:Option<ByteRange>, vertices:Vec<VertexLayout>, targets:Vec<ColorTarget>, depth:Option<DepthState>, topology:Topology, strip_index:Option<IndexFormat>, samples:SampleCount, cull:Cull, front:FrontFace });
+record!(ComputePipelineDesc { layout:Handle<PipelineLayout>, shader:Handle<ShaderModule>, entry:ByteRange });
+record!(ComputePassDesc { reads:Vec<Handle<TextureView>>, writes:Vec<Handle<TextureView>>, pass:u32 });
 record!(ColorAttachment { view:Handle<TextureView>, resolve:Option<Handle<TextureView>>, load:ColorLoad, store:Store });
 record!(DepthAttachment { view:Handle<TextureView>, load:DepthLoad, store:Store });
 record!(PassDesc { colors:Vec<ColorAttachment>, depth:Option<DepthAttachment>, reads:Vec<Handle<Texture>>, pass:u32 });
@@ -334,7 +337,16 @@ variants!(Command {
     #[native_only = "wasm32"]
     CreateBakedShaderModule(handle:Handle<ShaderModule>, key:ShaderKey, requires:Capabilities)=28,
     SetBlendConstant(constant:BlendConstant)=29,
-    CopyTexture {source:Handle<Texture>, region:Rect, target:Handle<Texture>, x:u32, y:u32}=30
+    CopyTexture {source:Handle<Texture>, region:Rect, target:Handle<Texture>, x:u32, y:u32}=30,
+    CreateComputePipeline(handle:Handle<ComputePipeline>, desc:ComputePipelineDesc)=31,
+    BeginComputePass(desc:ComputePassDesc)=32,
+    SetComputePipeline(handle:Handle<ComputePipeline>)=33,
+    SetComputeBindGroup(index:u32, handle:Handle<BindGroup>)=34,
+    DispatchWorkgroups(x:u32, y:u32, z:u32)=35,
+    DispatchWorkgroupsIndirect(buffer:Handle<Buffer>, offset:u64)=36,
+    EndComputePass=37,
+    ReadBuffer {buffer:Handle<Buffer>, offset:u64, size:u64, into:ReadbackId}=38,
+    CreateTextureViewMip {handle:Handle<TextureView>, texture:Handle<Texture>, base_mip:u32, mip_count:u32}=39
 });
 record!(Frame { commands:Vec<Command>, bytes:Vec<u8> });
 macro_rules! copies { ($($t:ty),*) => { $(impl Copy for $t {})* }; }

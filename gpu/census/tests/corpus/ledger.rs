@@ -44,16 +44,23 @@ fn group(bindings: &[BindingLayout]) -> String {
         let kind = match b.kind {
             Uniform => "u",
             StorageRead => "s",
+            StorageReadWrite => "rw",
             Texture => "t",
             TextureArray => "a",
             DepthTexture => "d",
             Sampler => "p",
             ComparisonSampler => "c",
+            StorageTextureWriteRgba16Float => "st16f",
+            StorageTextureWriteR32Float => "st32f",
+            StorageTextureWriteRgba8Unorm => "st8u",
+            TextureUnfilterable => "tu",
+            TextureUint => "ti",
         };
         let stages = match b.visibility {
             Stages::Vertex => "v",
             Stages::Fragment => "f",
             Stages::VertexFragment => "vf",
+            Stages::Compute => "c",
         };
         format!("{}{kind}{stages}", b.binding)
     };

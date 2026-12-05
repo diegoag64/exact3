@@ -5,6 +5,7 @@ mod pacing;
 mod shader;
 mod types;
 mod validate;
+mod validate_compute;
 mod wire;
 pub use {
     lifecycle::*,
@@ -42,7 +43,8 @@ variants!(ReplyBody {
     Refused(refusal: Refusal) = 6,
     #[native_only = "wasm32"]
     PresentSkipped { surface: SurfaceId } = 7,
-    Presentation(outcome: Presentation) = 8
+    Presentation(outcome: Presentation) = 8,
+    BufferReadback { id: ReadbackId, bytes: Vec<u8> } = 9
 });
 impl ReplyBody {
     /// The presentation outcome a reply carries, in either form a device gives a
@@ -60,7 +62,8 @@ impl ReplyBody {
             | Self::PipelineReady(_)
             | Self::PassTime { .. }
             | Self::DeviceLost { .. }
-            | Self::Refused(_) => None,
+            | Self::Refused(_)
+            | Self::BufferReadback { .. } => None,
         }
     }
 }

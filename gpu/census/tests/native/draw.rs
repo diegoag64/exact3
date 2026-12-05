@@ -81,7 +81,7 @@ impl Build {
         vertex: &str,
     ) -> BindingResource {
         match entry.kind {
-            BindingKind::Uniform | BindingKind::StorageRead => {
+            BindingKind::Uniform | BindingKind::StorageRead | BindingKind::StorageReadWrite => {
                 let bytes = buffer_data(group, entry.binding, min, vertex);
                 let usage = if entry.kind == BindingKind::Uniform {
                     BufferUsage::UNIFORM
@@ -141,6 +141,35 @@ impl Build {
                 }));
                 self.cmd(Command::EndRenderPass);
                 self.reads.push(t);
+                BindingResource::Texture(v)
+            }
+            BindingKind::TextureUnfilterable => {
+                let (t, v) = self.texture(
+                    Format::R32Float,
+                    TextureUsage::TEXTURE_BINDING | TextureUsage::COPY_DST,
+                    0,
+                );
+                self.reads.push(t);
+                BindingResource::Texture(v)
+            }
+            BindingKind::TextureUint => {
+                let (t, v) = self.texture(
+                    Format::R32Uint,
+                    TextureUsage::TEXTURE_BINDING | TextureUsage::COPY_DST,
+                    0,
+                );
+                self.reads.push(t);
+                BindingResource::Texture(v)
+            }
+            BindingKind::StorageTextureWriteRgba16Float
+            | BindingKind::StorageTextureWriteR32Float
+            | BindingKind::StorageTextureWriteRgba8Unorm => {
+                let format = match entry.kind {
+                    BindingKind::StorageTextureWriteRgba16Float => Format::Rgba16Float,
+                    BindingKind::StorageTextureWriteR32Float => Format::R32Float,
+                    _ => Format::Rgba8Unorm,
+                };
+                let (_t, v) = self.texture(format, TextureUsage::STORAGE_BINDING, 0);
                 BindingResource::Texture(v)
             }
         }
@@ -372,7 +401,8 @@ pub fn changed(bytes: &[u8], f: Format) -> Result<bool, String> {
         | Format::Rgba8Unorm
         | Format::Rgba8UnormSrgb => &[255, 0, 255, 255],
         Format::Rgba16Float => &[0, 60, 0, 0, 0, 60, 0, 60],
-        Format::Depth32Float => &[0; 4],
+        Format::Depth32Float | Format::R32Float | Format::R32Uint => &[0; 4],
+        Format::Rg16Float => &[0; 4],
         Format::R8Unorm => &[255],
     };
     if bytes.len() != 16 * clear.len() {

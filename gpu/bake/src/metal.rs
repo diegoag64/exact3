@@ -179,11 +179,18 @@ fn stage_slots(
             binding_array_size: None,
         };
         match b.kind {
-            BindingKind::Uniform | BindingKind::StorageRead => {
+            BindingKind::Uniform | BindingKind::StorageRead | BindingKind::StorageReadWrite => {
                 slot.buffer = Some(take_slot(&mut buffers, buffer_limit, "buffer")?);
                 target.buffer = slot.buffer;
             }
-            BindingKind::Texture | BindingKind::TextureArray | BindingKind::DepthTexture => {
+            BindingKind::Texture
+            | BindingKind::TextureArray
+            | BindingKind::DepthTexture
+            | BindingKind::TextureUnfilterable
+            | BindingKind::TextureUint
+            | BindingKind::StorageTextureWriteRgba16Float
+            | BindingKind::StorageTextureWriteR32Float
+            | BindingKind::StorageTextureWriteRgba8Unorm => {
                 slot.texture = Some(take_slot(&mut textures, TEXTURE_LIMIT, "texture")?);
                 target.texture = slot.texture;
             }

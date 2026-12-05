@@ -57,6 +57,9 @@ pub(super) fn formats(cx: &ffi::Context) -> Formats {
         Format::Depth32Float,
         Format::R8Unorm,
         Format::Rgba16Float,
+        Format::Rg16Float,
+        Format::R32Uint,
+        Format::R32Float,
     ] {
         let format = cv::format(format);
         // Only combinations the format's features allow are queried; others are unsupported.
@@ -180,8 +183,15 @@ pub(super) fn layout_totals(
     for entry in sets.iter().flat_map(|s| s.iter()) {
         let class = match entry.kind {
             BindingKind::Uniform => 0,
-            BindingKind::StorageRead => 1,
-            BindingKind::Texture | BindingKind::DepthTexture | BindingKind::TextureArray => 2,
+            BindingKind::StorageRead | BindingKind::StorageReadWrite => 1,
+            BindingKind::Texture
+            | BindingKind::DepthTexture
+            | BindingKind::TextureArray
+            | BindingKind::TextureUnfilterable
+            | BindingKind::TextureUint
+            | BindingKind::StorageTextureWriteRgba16Float
+            | BindingKind::StorageTextureWriteR32Float
+            | BindingKind::StorageTextureWriteRgba8Unorm => 2,
             BindingKind::Sampler | BindingKind::ComparisonSampler => 3,
         };
         layout[class] += 1;
@@ -342,6 +352,47 @@ impl<'a> Preflight<'a> {
         use Command::*;
         let limits = &self.cx.properties.limits;
         match c {
+            CreateComputePipeline(..)
+            | BeginComputePass(..)
+            | SetComputePipeline(..)
+            | SetComputeBindGroup(..)
+            | DispatchWorkgroups(..)
+            | DispatchWorkgroupsIndirect(..)
+            | EndComputePass
+            | ReadBuffer { .. }
+            | CreateTextureViewMip { .. } => {
+                return Err(
+                    "Vulkan compute/mip-view/buffer-readback is not yet enabled; fix: use exact-gpu-wgpu"
+                        .into(),
+                );
+            }
+            CreateTexture(_, d) | CreateMipTexture(_, d, _)
+                if d.usage.contains(TextureUsage::STORAGE_BINDING) =>
+            {
+                return Err(
+                    "Vulkan STORAGE_BINDING texture is not yet enabled; fix: use exact-gpu-wgpu"
+                        .into(),
+                );
+            }
+            CreateBindGroupLayout(_, entries)
+                if entries.iter().any(|e| {
+                    e.visibility == Stages::Compute
+                        || matches!(
+                            e.kind,
+                            BindingKind::StorageReadWrite
+                                | BindingKind::StorageTextureWriteRgba16Float
+                                | BindingKind::StorageTextureWriteR32Float
+                                | BindingKind::StorageTextureWriteRgba8Unorm
+                                | BindingKind::TextureUnfilterable
+                                | BindingKind::TextureUint
+                        )
+                }) =>
+            {
+                return Err(
+                    "Vulkan compute binding layout is not yet enabled; fix: use exact-gpu-wgpu"
+                        .into(),
+                );
+            }
             CreateShaderModule(..) => {
                 return Err("Vulkan source shader refused; fix: run the Vulkan shader bake".into());
             }

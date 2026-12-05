@@ -197,14 +197,17 @@ tags!(MetalMathMode, 0 => MetalMathMode::DefaultFast, 1 => MetalMathMode::Safe);
 tags!(MetalTarget, 0 => MetalTarget::MacOs, 1 => MetalTarget::Ios, 2 => MetalTarget::IosSimulator,
     3 => MetalTarget::Tvos, 4 => MetalTarget::TvosSimulator, 5 => MetalTarget::VisionOs,
     6 => MetalTarget::VisionOsSimulator);
-tags!(Stages, 0 => Stages::Vertex, 1 => Stages::Fragment, 2 => Stages::VertexFragment);
+tags!(Stages, 0 => Stages::Vertex, 1 => Stages::Fragment, 2 => Stages::VertexFragment, 3 => Stages::Compute);
 tags!(VertexStep, 0 => VertexStep::Vertex, 1 => VertexStep::Instance);
 tags!(VertexFormat, 0 => VertexFormat::Float32, 1 => VertexFormat::Float32x2,
     2 => VertexFormat::Float32x3, 3 => VertexFormat::Float32x4, 4 => VertexFormat::Uint32,
     5 => VertexFormat::Unorm8x4);
 tags!(BindingKind, 0 => BindingKind::Uniform, 1 => BindingKind::StorageRead, 2 => BindingKind::Texture,
     3 => BindingKind::Sampler, 4 => BindingKind::DepthTexture, 5 => BindingKind::ComparisonSampler,
-    6 => BindingKind::TextureArray);
+    6 => BindingKind::TextureArray, 7 => BindingKind::StorageReadWrite,
+    8 => BindingKind::StorageTextureWriteRgba16Float, 9 => BindingKind::StorageTextureWriteR32Float,
+    10 => BindingKind::StorageTextureWriteRgba8Unorm, 11 => BindingKind::TextureUnfilterable,
+    12 => BindingKind::TextureUint);
 
 const fn width<S, T: Field>(_: fn(&S) -> &T) -> usize {
     T::MIN
