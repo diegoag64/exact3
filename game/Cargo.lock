@@ -655,6 +655,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-game-clusters"
+version = "0.1.0"
+dependencies = [
+ "exact-game-core",
+ "exact-game-data",
+ "exact-gpu-device",
+ "exact-gpu-wgpu",
+ "pollster",
+]
+
+[[package]]
 name = "exact-game-collide"
 version = "0.1.0"
 dependencies = [

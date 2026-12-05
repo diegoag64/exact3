@@ -451,6 +451,13 @@ interface = "game/upscale/src/lib.rs"
 ceiling = 1200
 
 [[piece]]
+path = "game/clusters"
+check = "cargo test --manifest-path game/Cargo.toml -p exact-game-clusters"
+seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-clusters seeded_"
+interface = "game/clusters/src/lib.rs"
+ceiling = 2400
+
+[[piece]]
 path = "game/trials/compare"
 exception = "trial"
 reason = "The experiment compares fixed simulations and cost laws before production depends on its result."
