@@ -440,6 +440,7 @@ test.each(['release', 'development'])('a resource reply requires a live %s mount
     expect(seeded).toEqual(outcome(pending, false, 'Response', 'Accepted', arrived));
     expect(() => expect(seeded).toEqual(detached)).toThrow('toEqual');
     console.info('LATE_RESOURCE_SEED=' + JSON.stringify({ mode, ...seeded }));
+    console.info(`seed refused: if(!r.isConnected)return 'OwnerGone'; :: detached reply was Accepted instead of OwnerGone (${mode})`);
     const extraRead = seed(document, predicate, 'void r.isConnected;' + predicate);
     await expect(deliver(extraRead, 'detached', 32)).rejects.toThrow('mount connectivity reads per reply');
   } finally {

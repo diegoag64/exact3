@@ -1,13 +1,16 @@
 use super::{
-    admitted_preparation, artifact_key, failure_log, record_error, replay, shared_preparation,
-    timings, unit_for, Command, Dispatch,
+    admitted_preparation, artifact_key, defects, failure_log, record_error, replay,
+    shared_preparation, timings, unit_for, Command, Dispatch,
 };
 use crate::{
     process::Output,
     units::{Unit, Units},
 };
 use serde::{Deserialize, Serialize};
-use std::time::{Duration, Instant};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 pub(super) const HELPER_LIMIT: Duration = Duration::from_secs(30);
 
@@ -76,6 +79,40 @@ impl Limits {
             prepare = prepare.max(cold_catalogue);
         }
         Self { prepare, run }
+    }
+
+    pub(super) fn for_dispatch(
+        root: &Path,
+        units: &Units,
+        command: &Command,
+        unit: Option<&Unit>,
+        recorded: &timings::Timings,
+    ) -> Self {
+        let mut limits = Self::for_row(command, unit, recorded);
+        if let Some(platform) = unit
+            .and_then(|u| u.id.strip_prefix("defects-"))
+            .filter(|platform| defects::PLATFORMS.contains(platform))
+        {
+            if let Some(allowance) = defects::wrapper_run_allowance(root, units, platform, recorded)
+            {
+                limits.run = limits.run.max(allowance);
+            }
+        }
+        limits
+    }
+
+    pub(super) fn for_all(
+        root: &Path,
+        units: &Units,
+        commands: &[Command],
+        recorded: &timings::Timings,
+    ) -> Vec<Self> {
+        commands
+            .iter()
+            .map(|command| {
+                Self::for_dispatch(root, units, command, unit_for(units, command), recorded)
+            })
+            .collect()
     }
 }
 

@@ -118,6 +118,7 @@ check = "cargo test -p exact-loop --lib units::table_checks::blocking_"
 seeded = "cargo test -p exact-loop --lib seeded_"
 interface = "loop/src/lib.rs"
 ceiling = 11750
+grow = [[917, "Execute declared seeded checks as hourly runs their rows, derive wrapper deadlines from candidate phase allowances, verify supervised group identities and propagate cleanup failures, recheck tree identity and pending stops before spawn and qualification, and record the check's own witnesses."]]
 
 [[piece]]
 path = "piece-table"

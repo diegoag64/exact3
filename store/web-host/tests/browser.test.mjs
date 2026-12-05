@@ -197,6 +197,10 @@ for (const engine of engines) {
         const {gone, returned} = result.checks[build].writers;
         expect([gone.claims, returned.claims]).toEqual([6, 5]);
         expect(result.checks[build].faults).toContain('a superseded writer was acknowledged');
+        if (result.checks[build].faults.includes('reopen lost an acknowledged strict row')) {
+          if (engine === 'chromium') console.info(`seed refused: offset/chromium :: reopen lost an acknowledged strict row (${build})`);
+          if (engine === 'firefox') console.info(`seed refused: offset/firefox :: reopen lost an acknowledged strict row (${build})`);
+        }
         // A module that lacks `debt`, and one that lacks `maintain`, were each refused at open
         // with all four requests answered; a worker that does not look is caught. After a
         // call of the worker's own that trapped, nine requests were answered and the module

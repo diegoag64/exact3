@@ -575,6 +575,53 @@ traversal and the existing work of discovering inputs and looking up receipts.
 
 ## Hourly
 
+### Seeded defects
+
+The Linux `defects-census` inventories the grid in `defects/defects.toml` and the
+owed tests in `defects/ignored-orphans.toml`. A row with an `awaited` reason is
+an obligation: it has no `expect`, and names both a candidate unit and seed or
+neither. A row without `awaited` is active and names a unit, a seed and a
+single-line `expect`. A unit and seed name rows of one platform only, since one
+run prints every seed the unit holds. The census and the runner refuse any other
+shape before a row is selected.
+
+For each active row the census requires the platform's hourly unit
+`defects-<platform>`, with no `awaited` and with the `unavailable_exit` of the
+row's candidate when it declares one; a literal witness print in the candidate
+unit's declared sources (single-line or canonically wrapped after the log call
+and optional stderr target, outside line and block comments); and one record in
+`defects/witnesses.jsonl`, written by the runner, that qualified the row's unit,
+seed and diagnostic with exit 0 at a named revision and tree. Its scan cannot
+resolve calls, conditionals, or dynamic seed names.
+
+`exact-loop defects --platform <platform>` runs the active rows on that platform.
+Without a filter it runs all active rows. Use `--id <id>` to run a specific row,
+including an awaited candidate. The runner refuses a working tree that differs
+from `HEAD`, so a record names the tree that printed it. A candidate runs as its
+hourly row would: requirements, its `build_prepare` or `tool_build` (a simple
+Cargo build exports the tool map to the later steps through `EXACT_TEST_TOOLS`),
+then `prepare`, the derived Cargo build and the check, under hourly's deadlines.
+A unit shared by several rows runs once. Only a check that exits zero and prints
+`seed refused: <seed> :: <diagnostic>` qualifies; for an active row the
+diagnostic must contain `expect`.
+
+The runner writes one JSON line per selected row, even on a refusal. Each record
+carries the status (`qualified`, `refused`, `unavailable`, `interrupted` or
+`not-started`), the matched witness, exit status, Git revision and tree, defect
+platform, and SHA-256 of the captured output. The exit, witness and digest come
+from the check's own process; each is null when the check did not run or was
+stopped. The default platform record is `target/defects/<platform>.jsonl`. Use
+`--record <file>` to write to a fresh file in an existing directory.
+
+A signal stops the running candidate with its process group, records the
+remaining rows as not started and starts no further unit. When every candidate
+that ran exited with its own `unavailable_exit`, the runner exits with that code,
+which the hourly unit declares. Inside an hourly row, each process group an
+`exact-loop` process starts holds a member that kills the group when that
+process ends, so a kill of the row reaches nested candidates.
+
+### Dispatch
+
 Use `scripts/hourly --only <unit>[,<unit>…]` to name hourly units on this
 host. The dispatcher keeps whole commands and their required publishers,
 including each command's preparation. A blocking unit with an isolated Cargo

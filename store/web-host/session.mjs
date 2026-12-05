@@ -76,10 +76,7 @@ export function serve(scope, makeFiles = fileSystem, imports = fileImports, wait
         }
         return wasm.pool();
       })).catch(() => {});
-      files = await directory(name, !destroy && ready, {
-        soleCopy: Boolean(soleCopy),
-        allowVolatileFallback: Boolean(allowVolatileFallback),
-      });
+      files = await directory(name, !destroy && ready, {soleCopy, allowVolatileFallback});
       await (files ? files.load(ready).finally(() => ready) : ready);
       if (files) {
         read = performance.now();

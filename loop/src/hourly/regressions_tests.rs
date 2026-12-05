@@ -1095,6 +1095,18 @@ fn nested_guard(
         true,
     )?;
     if output.timed_out {
+        // A separate group's watcher ends it once the killed process that started it is gone.
+        let entries = || std::fs::read_dir(groups.path()).unwrap().flatten();
+        let recorded = entries().count();
+        let wait = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < wait
+            && entries().any(|entry| {
+                let group: i32 = entry.file_name().to_str().unwrap().parse().unwrap();
+                unsafe { libc::kill(-group, 0) == 0 }
+            })
+        {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         let stopped = groups.reap_abandoned();
         let detail = match observed {
             Some(elapsed) => format!("observed {event} after {elapsed:?}"),
@@ -1103,7 +1115,9 @@ fn nested_guard(
             }
         };
         let log = crate::process::tail(&output.log, 2500);
-        return Err(format!("{detail}; stopped {stopped} separate groups\n{log}"));
+        return Err(format!(
+            "{detail}; {recorded} separate groups recorded, {stopped} left for the parent to stop\n{log}"
+        ));
     }
     Ok(output)
 }
@@ -1138,7 +1152,7 @@ fn hourly_timeout_reaps_the_sleeper_and_runs_the_next_row() {
         ),
     };
     assert!(seed.starts_with("observed the unbounded sleeper PID"), "{seed}");
-    assert!(seed.contains("stopped 1 separate groups"), "{seed}");
+    assert!(seed.contains("1 separate groups recorded, 0 left for the parent to stop"), "{seed}");
     assert!(!root.join("target/deadline-records").exists(), "an aborted tier must not publish");
     assert_sleeper_exited(&pid_file, "aborted tier");
     println!("{}", seed.lines().next().unwrap());
@@ -1230,7 +1244,7 @@ fn dispatch_sleeping_hourly_row() {
         super::subset::Selection::full(commands),
         (1, 1),
         |root, units, commands, start, class| {
-            let mut layout = super::Dispatch::new(units, commands);
+            let mut layout = super::Dispatch::new(root, units, commands);
             match phase {
                 Phase::Run => layout.limits[1].run = allowance,
                 Phase::Preparation => layout.limits[1].prepare = allowance,
@@ -1395,7 +1409,7 @@ fn a_nested_guard_without_completion_names_the_missing_event() {
         .err()
         .unwrap();
     assert!(error.contains("nested guard completion was not published"), "{error}");
-    assert!(error.contains("stopped 1 separate groups"), "{error}");
+    assert!(error.contains("1 separate groups recorded, 0 left for the parent to stop"), "{error}");
     println!("{error}");
 }
 

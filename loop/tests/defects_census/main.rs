@@ -2,12 +2,13 @@
 
 mod census;
 mod git;
+mod runner;
 mod rust;
 mod rust_source;
 mod shell;
 mod web_source;
 
-use census::{census, CLASSES, DEFECTS, LEDGER, PLATFORMS};
+use census::{census, CLASSES, DEFECTS, LEDGER, PLATFORMS, WITNESSES};
 use std::{fs, path::Path, process::Command};
 
 #[test]
@@ -135,6 +136,22 @@ fn defects_census_seeded_missing_seed() {
     fixture.write(DEFECTS, &table().replace("existing mutation", "missing mutation"));
     fixture.write("web/tests/elsewhere.mjs", "// missing mutation\n");
     fixture.refuses(&["defects/defects.toml: defect-0: seed \"missing mutation\" is absent from rust's declared inputs"]);
+}
+
+#[test]
+fn defects_census_seeded_active_row_without_witness_or_hourly_unit() {
+    let fixture = Fixture::new();
+    let active = table().replacen(
+        "expect = ''\nawaited = 'Run the unit where its browser can start.'",
+        "expect = 'caught'",
+        1,
+    );
+    fixture.write(DEFECTS, &active);
+    fixture.refuses(&[
+        "defects/defects.toml: defect-0: active row needs hourly unit defects-web-chrome",
+        "defects/defects.toml: defect-0: seed \"existing mutation\" has no witness print in rust's declared inputs",
+        "defects/witnesses.jsonl: defect-0: active row needs the qualified record `exact-loop defects --id defect-0 --record <file>` writes on a clean tree",
+    ]);
 }
 
 #[test]
@@ -368,8 +385,20 @@ fn defects_census_withholds_web_credit_under_nonexecution_options() {
     }
 }
 
-#[test]
-fn defects_census_requires_an_awaited_reason_even_with_a_named_witness() {
+const RUNNER: &str = "check = 'CHROME_NO_SANDBOX=1 cargo run --offline --quiet -p exact-loop --bin exact-loop -- defects --platform web-chrome'\ngate = false\n";
+
+fn record(exit: i32) -> String {
+    serde_json::json!({
+        "id": "defect-0", "unit": "rust", "seed": "existing mutation", "platform": "web-chrome",
+        "status": "qualified", "witness": "seed refused: existing mutation :: never printed",
+        "exit": exit, "revision": "0123456789abcdef0123456789abcdef01234567",
+        "tree": "89abcdef0123456789abcdef0123456789abcdef", "output_sha256": "ab".repeat(32),
+    })
+    .to_string()
+}
+
+/// defect-0 is active, printed by its unit, run by its platform's runner and witnessed.
+fn active() -> Fixture {
     let fixture = Fixture::new();
     fixture.write(
         DEFECTS,
@@ -377,7 +406,101 @@ fn defects_census_requires_an_awaited_reason_even_with_a_named_witness() {
             .replacen("expect = ''", "expect = 'never printed'", 1)
             .replace("awaited = 'Run the unit where its browser can start.'\n", ""),
     );
-    fixture.refuses(&["defects/defects.toml: defect-0: an active row needs the runner's recorded witness; the runner does not exist yet"]);
+    fixture.write("loop/tables/units/defects-web-chrome.toml", RUNNER);
+    fixture.write(
+        "shipping/tests/check.rs",
+        "#[test]\n#[ignore]\nfn scheduled() {\nprintln!(\"seed refused: existing mutation :: never printed\");\n}\n",
+    );
+    fixture.write(WITNESSES, &format!("{}\n", record(0)));
+    fixture.refuses(&[]);
+    fixture
+}
+
+#[test]
+fn defects_census_accepts_a_witness_print_with_an_hourly_runner() {
+    let fixture = active();
+    fixture.write(
+        "shipping/tests/check.rs",
+        "#[test]\n#[ignore]\nfn scheduled() {\n// println!(\"seed refused: existing mutation :: never printed\");\nprintln!(\"unrelated\"); let _ = \"seed refused: existing mutation :: never printed\";\n}\n",
+    );
+    fixture.refuses(&["defects/defects.toml: defect-0: seed \"existing mutation\" has no witness print in rust's declared inputs"]);
+    fixture.write(
+        "shipping/tests/check.rs",
+        "#[test]\n#[ignore]\nfn scheduled() {\nlet _ = writeln!(\n    stderr,\n    \"seed refused: existing mutation :: never printed\"\n);\n}\n",
+    );
+    fixture.refuses(&[]);
+    fixture.write(
+        "shipping/tests/check.rs",
+        "#[test]\n#[ignore]\nfn scheduled() {\neprintln!(\n    \"seed refused: existing mutation :: {}\",\n    \"never printed\"\n);\n}\n",
+    );
+    fixture.refuses(&[]);
+}
+
+#[test]
+fn defects_census_seeded_print_inside_a_block_comment() {
+    let fixture = active();
+    let print = "println!(\"seed refused: existing mutation :: never printed\");";
+    fixture.write(
+        "shipping/tests/check.rs",
+        &format!("#[test]\n#[ignore]\nfn scheduled() {{\n/* retired:\n{print}\n*/\n}}\n"),
+    );
+    fixture.refuses(&["defects/defects.toml: defect-0: seed \"existing mutation\" has no witness print in rust's declared inputs"]);
+    fixture.write(
+        "shipping/tests/check.rs",
+        &format!("#[test]\n#[ignore]\nfn scheduled() {{\n/* retired:\n*/ {print}\n}}\n"),
+    );
+    fixture.refuses(&[]);
+}
+
+#[test]
+fn defects_census_seeded_awaited_or_unavailable_runner() {
+    let fixture = active();
+    fixture.write(
+        "loop/tables/units/defects-web-chrome.toml",
+        &format!(
+            "{RUNNER}awaited = {{ reason = 'Firefox is absent.', until = 'Firefox lands.' }}\n"
+        ),
+    );
+    fixture.refuses(&["defects/defects.toml: defect-0: hourly unit defects-web-chrome runs active rows; remove its awaited"]);
+    fixture.write("loop/tables/units/defects-web-chrome.toml", RUNNER);
+    fixture.write("loop/tables/units/rust.toml", "check = 'cargo test -p shipping --test check -- --ignored --exact scheduled'\npaths = ['shipping/tests']\ngate = false\nunavailable_exit = 77\n");
+    fixture.refuses(&["defects/defects.toml: defect-0: hourly unit defects-web-chrome needs unavailable_exit = 77, the code of rust"]);
+    fixture.write(
+        "loop/tables/units/defects-web-chrome.toml",
+        &format!("{RUNNER}unavailable_exit = 77\n"),
+    );
+    fixture.refuses(&[]);
+}
+
+#[test]
+fn defects_census_seeded_seed_shared_across_platforms() {
+    let fixture = active();
+    let table = fs::read_to_string(fixture.0.path().join(DEFECTS)).unwrap();
+    let table = table.replacen(
+        "unit = ''\nseed = ''\nexpect = ''\nawaited = 'Name the check.'",
+        "unit = 'rust'\nseed = 'existing mutation'\nexpect = ''\nawaited = 'Name the check.'",
+        1,
+    );
+    fixture.write(DEFECTS, &table);
+    fixture.refuses(&["defects/defects.toml: defect-1: unit \"rust\" and seed \"existing mutation\" also name defect-0 on web-chrome; give each platform its own seed"]);
+}
+
+#[test]
+fn defects_census_seeded_witness_records() {
+    let fixture = active();
+    let refused = "defects/witnesses.jsonl: defect-0: record is not a qualified exit-zero run printing this row's seed and diagnostic";
+    fixture.write(WITNESSES, &format!("{}\n", record(1)));
+    fixture.refuses(&[refused]);
+    let other = record(0).replace("never printed", "another diagnostic");
+    fixture.write(WITNESSES, &format!("{other}\n"));
+    fixture.refuses(&[refused]);
+    let stale = record(0).replace("defect-0", "defect-1");
+    fixture.write(WITNESSES, &format!("{}\n{stale}\n", record(0)));
+    fixture.refuses(&[
+        "defects/witnesses.jsonl: defect-1: no active row has this id; remove the record",
+    ]);
+    fixture.write(WITNESSES, "");
+    fixture.refuses(&["defects/witnesses.jsonl: defect-0: active row needs the qualified record `exact-loop defects --id defect-0 --record <file>` writes on a clean tree"]);
 }
 
 #[test]

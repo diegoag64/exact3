@@ -16,7 +16,7 @@ fn verifier_can_build_the_carrier_for_an_app_outside_the_checkout() {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let units = Units::load(workspace, None).unwrap();
     let commands = commands_for(&units, Platform::Macos);
-    let layout = Dispatch::new(&units, &commands);
+    let layout = Dispatch::new(workspace, &units, &commands);
     let row = commands
         .iter()
         .position(|command| command.units.iter().any(|id| id == "session-verify-ignored"))
@@ -76,7 +76,7 @@ fn cargo_output_selectors_used_by_hourly_rows_are_admitted() {
     let units = Units::load(workspace, None).unwrap();
     let schedules = [Platform::Macos, Platform::Linux].map(|platform| {
         let commands = commands_for(&units, platform);
-        let layout = Dispatch::new(&units, &commands);
+        let layout = Dispatch::new(workspace, &units, &commands);
         (commands, layout)
     });
     let repo = Repo::new();

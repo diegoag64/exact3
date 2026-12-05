@@ -275,6 +275,8 @@ try {
       {field:'focus', cold:'body', full:'link'},
     ]);
     console.log('Continuation seed refused after Back: focus falls to the body instead of the link.');
+    console.error('');
+    console.error('seed refused: losingFocus :: focus falls to the body instead of the link after Back');
     if (!subset) {
       const document = cases.find(({axes}) => axes.scroll).publications[0].full;
       const parts = readFileSync(join(document.site, 'index.html'), 'utf8').split('</body>');

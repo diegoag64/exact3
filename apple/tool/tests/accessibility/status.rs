@@ -851,6 +851,14 @@ fn inert_receipts(log: &str, native: &str) -> Result<()> {
             failures.push(format!(
                 "{name}: refused {refused:?}, expected {expected:?}"
             ));
+        } else if name == "inert-exposure-seed" {
+            use std::io::Write;
+            let mut stderr = std::io::stderr();
+            let _ = writeln!(stderr);
+            let _ = writeln!(
+                stderr,
+                "seed refused: omits-released-status :: order refused"
+            );
         }
     }
     let prefix = "STATUS INERT uncover seed refused:";

@@ -430,6 +430,17 @@ export async function cdpBrowser({ needs = [], args = [] } = {}) {
       '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-background-networking', '--disable-component-update', ...args,
       'about:blank'],
     { detached: process.platform !== 'win32', stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'] });
+    // Register the detached browser process group with hourly's row guard so killing the test
+    // process still reaps Chromium before any reservation is reused.
+    const groupsDir = process.platform !== 'win32' && process.env.EXACT_HOURLY_CHILD_GROUPS;
+    const groupRecord = groupsDir && child.pid ? resolve(groupsDir, String(child.pid)) : null;
+    if (groupRecord) {
+      try {
+        mkdirSync(groupsDir, { recursive: true });
+        const started = spawnSync('ps', ['-o', 'lstart=', '-p', String(child.pid)], { encoding: 'utf8' }).stdout?.trim() ?? '';
+        writeFileSync(groupRecord, `${profile}\t${started}\n`);
+      } catch {}
+    }
     const shared = { cdp: new Cdp(child.stdio[3], child.stdio[4]), lines: [] };
     child.stderr.on('data', (d) => { for (const l of String(d).split('\n')) if (l && !browserDiagnosticNoise(l)) shared.lines.push(l); });
     const exited = new Promise(resolve => {
@@ -447,6 +458,7 @@ export async function cdpBrowser({ needs = [], args = [] } = {}) {
     let closing;
     shared.close = () => closing ??= (async () => {
       await quitBrowser(child, shared.cdp, exited, process.platform === 'win32' ? { kill: () => child.kill('SIGKILL') } : {});
+      if (groupRecord) rmSync(groupRecord, { force: true });
       await removeBrowserProfile(profile);
       if (sharedCdpBrowsers.get(key) === shared) sharedCdpBrowsers.delete(key);
     })();

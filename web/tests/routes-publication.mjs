@@ -227,6 +227,7 @@ export function emittedTests({test,tab}) {
         if(seed==='painted-inactive')return error.actual.some(row=>row.kind==='painted');
         return true;
       });console.info('Chrome seed refused: '+seed);
+      if(seed==='entry-on-load')console.info('seed refused: entry-on-load :: one extra history entry on load');
     }
     if(input.release){
       for(const [seed,witness] of Object.entries(input.visitSeeds??{})){

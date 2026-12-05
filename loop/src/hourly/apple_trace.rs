@@ -350,7 +350,7 @@ pub fn refresh_apple_trace(root: &Path, ids: &[String]) -> Result<Value, String>
         })
         .collect();
     let start = Instant::now();
-    let layout = Dispatch::with_timings(&units, &commands, recorded);
+    let layout = Dispatch::with_timings(&root, &units, &commands, recorded);
     dispatch(&root, &units, &mut commands, start, (1, 1), ProcessorClass::Uncalibrated, layout);
     let mut failures = Vec::new();
     let mut refreshed = Vec::new();

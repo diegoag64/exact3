@@ -20,7 +20,7 @@ pub fn planned_private_targets(
 ) -> Result<BTreeMap<String, Vec<String>>, String> {
     let units = crate::units::Units::load(root, None)?;
     let commands = super::commands_for(&units, platform);
-    let layout = super::Dispatch::with_timings(&units, &commands, Default::default());
+    let layout = super::Dispatch::with_timings(root, &units, &commands, Default::default());
     let mut targets = BTreeMap::<String, Vec<String>>::new();
     for (name, row) in layout.targets.into_iter().zip(commands) {
         if let Some(name) = name {
@@ -879,6 +879,7 @@ pub(super) struct Guard {
     pub shared_products: Vec<String>,
     pub simulator: bool,
     pub simctl_trace: Option<PathBuf>,
+    reaped: bool,
     #[cfg(debug_assertions)]
     audit: PathBuf,
 }
@@ -891,6 +892,7 @@ impl Guard {
     ) -> Result<Self, String> {
         let physical = root.canonicalize().map_err(|e| e.to_string())?;
         let directory = tempfile::tempdir_in(directory).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(directory.path().join("groups")).map_err(|e| e.to_string())?;
         let inherited_path = std::env::var_os("PATH").unwrap_or_default();
         #[cfg(test)]
         let inherited_path = fixture_search_path(&inherited_path)?;
@@ -1006,6 +1008,7 @@ exec xcrun "$@"
             shared_products: vec![],
             simulator: false,
             simctl_trace: None,
+            reaped: false,
             #[cfg(debug_assertions)]
             audit,
         })
@@ -1043,6 +1046,9 @@ exec xcrun "$@"
             command.env("EXACT_HOURLY_TRACE_SIMCTL", path);
         }
         command.env("EXACT_HOURLY_GUARD_ROOT", &self.root);
+        if std::env::var_os(crate::process::HOURLY_CHILD_GROUPS).is_none() {
+            command.env(crate::process::HOURLY_CHILD_GROUPS, self.directory.path().join("groups"));
+        }
         if self.target.is_none() && std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET").is_some() {
             command.env_remove("CARGO_TARGET_DIR").env_remove("EXACT_HOURLY_PRIVATE_TARGET");
         }
@@ -1081,13 +1087,27 @@ exec xcrun "$@"
         )
     }
     pub fn shell(&self, text: &str, deadline: Instant) -> Result<Output, String> {
-        program(self.shell_command(text), deadline)
+        let output = program(self.shell_command(text), deadline);
+        crate::process::reap_child_groups(&self.directory.path().join("groups"))?;
+        output
+    }
+    pub(super) fn finish(mut self) -> Result<(), String> {
+        self.reaped = true;
+        crate::process::reap_child_groups(&self.directory.path().join("groups"))
     }
     pub(super) fn shell_command(&self, text: &str) -> Command {
         let mut command = Command::new("sh");
         command.args(["-c", text]).current_dir(&self.root);
         self.environment(&mut command);
         command
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        if !self.reaped {
+            let _ = crate::process::reap_child_groups(&self.directory.path().join("groups"));
+        }
     }
 }
 

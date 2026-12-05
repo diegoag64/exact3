@@ -400,6 +400,7 @@ for (const engine of ['chromium','firefox']) for (const mode of ['release','deve
     const failures = await run(engine,{kind:'routed',mode,time:'script',action:'type',turn,history:'none'},edit.apply);
     expect(edit.hits()).toBe(1);
     expect(failures.map(f=>f.name)).toContain(field);
+    if (engine === 'firefox' && name === 'deliver refused input') console.info(`seed refused: deliver refused input :: edits were delivered after refusal (${mode})`);
   });
 
   test([engine,mode,'seed','unbind an adopted field'].join('/'), async () => {
@@ -446,6 +447,7 @@ for (const mode of ['release','development']) {
     const failures=await run('firefox',row,edit.apply);
     expect(edit.hits()).toBe(1);
     expect(failures.find(f=>f.name==='Back value')).toEqual({name:'Back value',seen:'a',want:'x'});
+    console.info(`seed refused: release hold during cached departure :: Back restored a instead of x (${mode})`);
   });
 }
 

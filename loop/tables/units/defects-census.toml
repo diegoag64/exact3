@@ -35,6 +35,7 @@ cargo_inputs = true
 paths = [
     "defects/defects.toml",
     "defects/ignored-orphans.toml",
+    "defects/witnesses.jsonl",
     "loop/tables/units",
     "copied",
     "loop",

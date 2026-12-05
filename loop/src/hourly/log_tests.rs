@@ -17,7 +17,7 @@ fn record(repo: &Repo) -> (Record, PathBuf, Value) {
         super::subset::Selection::full(commands),
         (2, 1),
         |root, units, commands, start, class| {
-            let mut layout = Dispatch::new(units, commands);
+            let mut layout = Dispatch::new(root, units, commands);
             for (command, limits) in commands.iter().zip(&mut layout.limits) {
                 if command.command.ends_with("# deadline fixture") {
                     limits.run = Duration::from_secs(1);

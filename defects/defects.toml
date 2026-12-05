@@ -1,8 +1,10 @@
 # Seeded defect obligations for LLP 1207 D7.
-# Every class has one awaited row on each platform. Its reason names the work owed.
-# A row may list a candidate unit and seed. The census checks that the unit table
-# exists and that the seed text occurs in its declared inputs. Every expect is empty.
-# A recorded run must supply the witness before any cell can become active.
+# Every class has one row on each platform. An awaited row names the work owed.
+# An active row omits `awaited`, names its unit and seed, and records the stable
+# diagnostic in `expect` from an observed exit-zero run of the declared unit.
+# The census checks that every active row has a platform hourly runner, a
+# literal witness print in the unit's declared inputs, and the qualified record
+# the runner wrote for it in defects/witnesses.jsonl.
 #
 # Classes
 # inactive-route-paint-through: A covered route is visible through the active one.
@@ -81,7 +83,7 @@ platform = "web-chrome"
 unit = "web-routes-emitted"
 seed = "entry-on-load"
 expect = ""
-awaited = "Run the unit where Chromium can start and verify the entry-on-load refusal."
+awaited = "The declared unit exited 101 (5 passed, 2 failed); the seed check failed at checkpoint 0 requests sent before reaching entry-on-load."
 
 [[defect]]
 id = "spurious-history-entries-web-safari"
@@ -134,8 +136,7 @@ class = "dropped-back-or-dismissal-focus"
 platform = "web-chrome"
 unit = "web-cold-entry-browser"
 seed = "losingFocus"
-expect = ""
-awaited = "Expose the seed refusal in the scheduled Chrome command. The scheduled command prints no seed-specific line."
+expect = "focus falls to the body instead of the link after Back"
 
 [[defect]]
 id = "dropped-back-or-dismissal-focus-web-safari"
@@ -215,8 +216,7 @@ class = "pointer-occlusion-bypass"
 platform = "ios-simulator"
 unit = "session-ios-resident-input"
 seed = "ignores-input-hit"
-expect = ""
-awaited = "Expose the seed refusal in the simulator command. The scheduled command prints no seed-specific line."
+expect = "hit check bypassed"
 
 [[defect]]
 id = "pointer-occlusion-bypass-iphone"
@@ -269,8 +269,7 @@ class = "real-ime-composition"
 platform = "ios-simulator"
 unit = "apple-native-control-sequences"
 seed = "field-repeats-composition-end"
-expect = ""
-awaited = "Verify the seed refusal in the scheduled command on a simulator with an installed input method."
+expect = "t_input_n=3"
 
 [[defect]]
 id = "real-ime-composition-iphone"
@@ -432,7 +431,7 @@ platform = "ios-simulator"
 unit = "apple-tool-accessibility-ignored"
 seed = "omits-released-status"
 expect = ""
-awaited = "Expose the outside automation order refusal from the simulator command. The scheduled command prints no seed-specific line."
+awaited = "The declared unit exited 101 (5 passed, 2 failed): Accessibility.swift failed closure type inference in reused_accessibility_and_nested_inline_modals, and status_announcements_follow_accessibility_exposure exceeded the 90s simctl bootstatus deadline."
 
 [[defect]]
 id = "outside-process-assistive-tree-iphone"
@@ -539,8 +538,7 @@ class = "verifier-fail-open-and-dishonest-receipts"
 platform = "ios-simulator"
 unit = "session-ios-resident-input"
 seed = "ignores-open-frame-refusal"
-expect = ""
-awaited = "Expose the seed refusal in the simulator command. The scheduled command prints no seed-specific line."
+expect = "open without a frame"
 
 [[defect]]
 id = "verifier-fail-open-and-dishonest-receipts-iphone"
@@ -566,8 +564,7 @@ class = "capability-door-and-transactional-refusal"
 platform = "web-chrome"
 unit = "sources-browser"
 seed = "if(!r.isConnected)return 'OwnerGone';"
-expect = ""
-awaited = "Run the unit where Chromium can start and verify the late resource seed refusal."
+expect = "detached reply was Accepted instead of OwnerGone"
 
 [[defect]]
 id = "capability-door-and-transactional-refusal-web-safari"
@@ -585,7 +582,7 @@ platform = "web-firefox"
 unit = "web-commit-windows-browser"
 seed = "deliver refused input"
 expect = ""
-awaited = "Run the adoption seed in both publications where Firefox can start and verify the unit prints the caught case."
+awaited = "The unit printed the Firefox witness and exited 1 (5,073 passed, 49 failed across release seed anchors, dialog/choice/live-paste, and fetch handoff cases)."
 
 [[defect]]
 id = "capability-door-and-transactional-refusal-ios-simulator"
@@ -593,8 +590,7 @@ class = "capability-door-and-transactional-refusal"
 platform = "ios-simulator"
 unit = "session-ios-resident-input"
 seed = "leaves-refused-open"
-expect = ""
-awaited = "Expose the seed refusal in the simulator command. The scheduled command prints no seed-specific line."
+expect = "routes advanced to /invalid"
 
 [[defect]]
 id = "capability-door-and-transactional-refusal-iphone"
@@ -619,9 +615,8 @@ id = "store-crash-cut-and-flush-durability-web-chrome"
 class = "store-crash-cut-and-flush-durability"
 platform = "web-chrome"
 unit = "store-web-host-browser"
-seed = "offset"
-expect = ""
-awaited = "Run the faulty offset write in Chromium and verify a unit witness for the loss of the acknowledged row."
+seed = "offset/chromium"
+expect = "reopen lost an acknowledged strict row"
 
 [[defect]]
 id = "store-crash-cut-and-flush-durability-web-safari"
@@ -637,9 +632,8 @@ id = "store-crash-cut-and-flush-durability-web-firefox"
 class = "store-crash-cut-and-flush-durability"
 platform = "web-firefox"
 unit = "store-web-host-browser"
-seed = "offset"
-expect = ""
-awaited = "Run the faulty offset write in Firefox and verify a unit witness for the loss of the acknowledged row."
+seed = "offset/firefox"
+expect = "reopen lost an acknowledged strict row"
 
 [[defect]]
 id = "store-crash-cut-and-flush-durability-ios-simulator"
@@ -675,7 +669,7 @@ platform = "web-chrome"
 unit = "web-focus-controls-browser"
 seed = "rewrite moves the caret to the end"
 expect = ""
-awaited = "Run the unit where Chromium can start and verify the seed refusal in both publications."
+awaited = "The unit printed the caret witness and exited 1 (110 passed, 3 failed: base publisher digest comparison and both finite dialog ID cases)."
 
 [[defect]]
 id = "web-control-writer-and-publication-parity-web-safari"
@@ -693,7 +687,7 @@ platform = "web-firefox"
 unit = "web-commit-windows-browser"
 seed = "release hold during cached departure"
 expect = ""
-awaited = "Run the adoption seed in both publications where Firefox can start and verify the unit prints the caught case."
+awaited = "The shared web-commit-windows-browser run exited 1 (5,073 passed, 49 failed across release seed anchors, dialog/choice/live-paste, and fetch handoff cases)."
 
 [[defect]]
 id = "web-control-writer-and-publication-parity-ios-simulator"
@@ -729,7 +723,7 @@ platform = "web-chrome"
 unit = "web-routes-check-browser"
 seed = "seedQuietFrame"
 expect = ""
-awaited = "Verify that the unit prints the named quiet-frame seed case when Chromium can start."
+awaited = "The unit printed the quiet-frame witness in development and exited 1 (2,171 passed, 26 failed across cold-entry, history commits, covering, and scroll-ownership release cases)."
 
 [[defect]]
 id = "asymmetric-throttling-and-quiet-scroll-wake-web-safari"

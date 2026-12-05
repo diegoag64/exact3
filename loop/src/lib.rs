@@ -2,6 +2,7 @@
 pub mod checks;
 mod gate;
 pub mod hourly;
+pub use hourly::defects;
 mod lease;
 mod lock;
 pub mod lockfiles;
@@ -9,6 +10,7 @@ pub mod measure;
 pub mod owners;
 pub mod pieces;
 mod process;
+pub use process::reap_child_groups;
 pub mod queue;
 mod receipt;
 mod tree;

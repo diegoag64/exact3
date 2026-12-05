@@ -467,6 +467,7 @@ for (const mode of modes) {
       expect(failures(await page(mode, source, run))).toEqual([]);
       expect(failures(await page(mode, source, run, {seed}))).toEqual(reasons);
       console.info(`${mode} seed ${name} refused for ${reasons.join(', ')}`);
+      if (name === 'rewrite moves the caret to the end') console.info(`seed refused: rewrite moves the caret to the end :: ${reasons.join(', ')} (${mode})`);
     });
   }
 }

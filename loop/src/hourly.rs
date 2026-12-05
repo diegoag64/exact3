@@ -277,7 +277,7 @@ pub(super) fn hourly_on(
         subset::Selection::full(commands_for(&units, platform)).select(&units, platform, only)?;
     let running = pruning != Pruning::Only && !selection.commands.is_empty();
     let recorded = running.then(|| load_timings(&root)).transpose()?.unwrap_or_default();
-    let mut layout = Dispatch::with_timings(&units, &selection.commands, recorded);
+    let mut layout = Dispatch::with_timings(&root, &units, &selection.commands, recorded);
     layout.label = selection.label();
     let capacity = running.then(worker_settings).transpose()?;
     let directory = cache.join(selection.record_directory());
@@ -327,8 +327,8 @@ pub(crate) fn hourly_with(
         for command in commands {
             command.start_offset_seconds = start.elapsed().as_secs_f64();
             let unit = unit_for(units, command);
-            let deadline =
-                Deadline::new(Instant::now(), Limits::for_row(command, unit, &recorded).run);
+            let run = Limits::for_dispatch(root, units, command, unit, &recorded).run;
+            let deadline = Deadline::new(Instant::now(), run);
             if run_one(
                 root,
                 command,
@@ -935,6 +935,8 @@ fn prepare_admitted(
     )
 }
 
+#[path = "defects.rs"]
+pub mod defects;
 mod replay;
 pub(crate) mod timings;
 
@@ -1055,16 +1057,13 @@ struct Dispatch {
 
 impl Dispatch {
     #[cfg(test)]
-    fn new(units: &Units, commands: &[Command]) -> Self {
-        Self::with_timings(units, commands, Timings::checkout())
+    fn new(root: &Path, units: &Units, commands: &[Command]) -> Self {
+        Self::with_timings(root, units, commands, Timings::checkout())
     }
 
-    fn with_timings(units: &Units, commands: &[Command], recorded: timings::Timings) -> Self {
+    fn with_timings(root: &Path, units: &Units, commands: &[Command], recorded: Timings) -> Self {
         let jobs = jobs_with_timings(units, commands, &recorded);
-        let limits = commands
-            .iter()
-            .map(|command| Limits::for_row(command, unit_for(units, command), &recorded))
-            .collect();
+        let limits = Limits::for_all(root, units, commands, &recorded);
         let mut names = std::collections::HashSet::new();
         let (early, targets) = commands
             .iter()
@@ -1111,7 +1110,7 @@ fn parallel(
     test_threads: usize,
     processor_class: ProcessorClass,
 ) -> bool {
-    let layout = Dispatch::new(units, commands);
+    let layout = Dispatch::new(root, units, commands);
     dispatch(root, units, commands, start, (workers, test_threads), processor_class, layout)
 }
 
@@ -1343,7 +1342,8 @@ fn dispatch(
                                 run_begun.duration_since(start).as_secs_f64();
                             #[cfg(debug_assertions)]
                             let mut artifact_runs = 0;
-                            let interrupted = if let Some((deadline, error)) = preparation_error {
+                            let mut interrupted = if let Some((deadline, error)) = preparation_error
+                            {
                                 preparation_failed(&mut command, unit, deadline, error)
                             } else {
                                 run_one(
@@ -1391,6 +1391,10 @@ fn dispatch(
                                 if denied > 0 {
                                     command.execution = "undeclared".into();
                                 }
+                            }
+                            if let Err(reason) = guard.finish() {
+                                record_error(&mut command, reason);
+                                interrupted = true;
                             }
                             interrupted
                         }

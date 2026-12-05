@@ -884,6 +884,12 @@ fn seeded_frame_refusal_is_not_an_open_success() {
             other => panic!("unexpected frame answer: {other:?}"),
         },
     );
+    let mut stderr = std::io::stderr();
+    let _ = writeln!(stderr);
+    let _ = writeln!(
+        stderr,
+        "seed refused: ignores-open-frame-refusal :: open without a frame"
+    );
 }
 
 #[test]
@@ -1037,7 +1043,12 @@ fn a_refused_open_keeps_the_accepted_url() {
     host.send(Record::Relaunch).result.unwrap();
     let (cold, live, _) = check(&mut host);
     assert_eq!((cold.as_str(), live.as_str()), ("/invalid", "/invalid"));
-    eprintln!("seed refused: the cold and live routes both advanced to /invalid");
+    let mut stderr = std::io::stderr();
+    let _ = writeln!(stderr);
+    let _ = writeln!(
+        stderr,
+        "seed refused: leaves-refused-open :: routes advanced to /invalid"
+    );
     drop(host);
     fs::remove_dir_all(root).unwrap();
 }
@@ -1438,6 +1449,14 @@ fn targeted_native_input_rejects_a_lost_hit() {
                 matches!(shown.result, Ok(Answered::Texts(ref text)) if text == &[expected]),
                 "{shown:?}"
             );
+            if variant == "ignores-input-hit" {
+                let mut stderr = std::io::stderr();
+                let _ = writeln!(stderr);
+                let _ = writeln!(
+                    stderr,
+                    "seed refused: ignores-input-hit :: hit check bypassed"
+                );
+            }
             eprintln!("{rows} rows, {variant} type: {typed_time:?}");
         }
         drop(host);

@@ -818,6 +818,10 @@ fn native_control_sequences() {
         "the composition seed must repeat the cancellation: {composition}"
     );
     eprintln!("composition seed refused at cancellation: {}", end["app"]);
+    eprintln!(
+        "seed refused: field-repeats-composition-end :: {}",
+        end["app"]
+    );
 
     let driven = census
         .as_array()

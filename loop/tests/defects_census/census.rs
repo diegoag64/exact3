@@ -11,11 +11,16 @@
 //   even when the library test command selects them.
 // - The scan resolves no macro-generated test names. For example, `browser_case!` in
 //   web/tests/support/standalone-actions.rs expands to ignored tests absent from the ledger.
-// The runner slice replaces text credit with observed execution.
+// - Witness prints are literal arguments to recognized log calls, either on one line or
+//   wrapped immediately after the log call and optional stderr target.
+//   The scan does not resolve calls, conditionals, or dynamic seeds.
+//   The hourly run establishes whether a print was reached and the check succeeded.
 use super::{shell::invocations, web_source::Imports};
+use exact_loop::defects::{shape, Record, Table, QUALIFIED};
+pub use exact_loop::defects::{PLATFORMS, TABLE as DEFECTS};
 
-pub const DEFECTS: &str = "defects/defects.toml";
 pub const LEDGER: &str = "defects/ignored-orphans.toml";
+pub const WITNESSES: &str = "defects/witnesses.jsonl";
 pub const CLASSES: [&str; 14] = [
     "inactive-route-paint-through",
     "spurious-history-entries",
@@ -32,9 +37,6 @@ pub const CLASSES: [&str; 14] = [
     "web-control-writer-and-publication-parity",
     "asymmetric-throttling-and-quiet-scroll-wake",
 ];
-pub const PLATFORMS: [&str; 6] =
-    ["web-chrome", "web-safari", "web-firefox", "ios-simulator", "iphone", "android"];
-
 use regex::Regex;
 use serde::Deserialize;
 use std::{
@@ -46,24 +48,6 @@ use std::{
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Table {
-    defect: Vec<Defect>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Defect {
-    id: String,
-    class: String,
-    platform: String,
-    unit: String,
-    seed: String,
-    expect: String,
-    awaited: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Ledger {
     rust: Vec<String>,
     web: Vec<String>,
@@ -72,11 +56,14 @@ struct Ledger {
 #[derive(Deserialize)]
 struct Unit {
     check: String,
+    gate: Option<bool>,
     prepare: Option<String>,
     build_prepare: Option<String>,
     tool_build: Option<String>,
     platform: Option<exact_loop::units::Platform>,
     package: Option<String>,
+    awaited: Option<toml::Value>,
+    unavailable_exit: Option<i32>,
     #[serde(default)]
     requires: Vec<String>,
     #[serde(default)]
@@ -128,6 +115,7 @@ pub fn census<'a>(
             // Rows without these markers cannot drive either test scan or require a host.
             // Decode escaped declarations as well, since a TOML escape can spell a marker.
             if defect_units.contains(name)
+                || name.starts_with("defects-")
                 || text.contains('\\')
                 || ["cargo", "ignore", "requires", "bun", "node"]
                     .iter()
@@ -185,6 +173,7 @@ pub fn census<'a>(
         &mut findings,
     );
     check_defects(&table, &units, &sources, &manifests, &mut findings);
+    check_witnesses(&table, read_existing(root, WITNESSES)?.as_deref(), &mut findings);
     check_platforms(
         units
             .iter()
@@ -293,16 +282,17 @@ fn read_sources<'a>(
                 line.split_once('\0').ok_or("rg did not return a file for a source match")?;
             let Some(&path) = paths.get(path) else { continue };
             let attribute = text.trim_start().strip_prefix("#[").map(str::trim_start);
-            let needs_context = if path.ends_with(".rs") {
-                text.contains("ignore")
-                    || text.contains("include")
-                    || text.contains(".test.mjs")
-                    || text.contains("mod ")
-                    || text.contains("mod\t")
-                    || attribute.is_some_and(|attr| attr.starts_with("path"))
-            } else {
-                path.ends_with(".mjs") && (text.contains("import") || text.contains("export"))
-            };
+            let needs_context = text.contains("seed refused: ")
+                || if path.ends_with(".rs") {
+                    text.contains("ignore")
+                        || text.contains("include")
+                        || text.contains(".test.mjs")
+                        || text.contains("mod ")
+                        || text.contains("mod\t")
+                        || attribute.is_some_and(|attr| attr.starts_with("path"))
+                } else {
+                    path.ends_with(".mjs") && (text.contains("import") || text.contains("export"))
+                };
             if needs_context {
                 read_full.insert(path);
             } else {
@@ -404,50 +394,69 @@ fn check_defects(
     findings: &mut Vec<String>,
 ) {
     let mut cells = BTreeSet::new();
-    let mut ids = BTreeSet::new();
     let packages: BTreeMap<_, _> = manifests
         .iter()
         .filter_map(|(path, text)| {
             Some((super::rust::package_name(text)?, path.strip_suffix("Cargo.toml")?))
         })
         .collect();
-    let empty = |s: &str| s.trim().is_empty();
+    findings.extend(shape(table));
     for defect in &table.defect {
         let at = format!("{DEFECTS}: {}", defect.id);
-        if empty(&defect.id) || !ids.insert(defect.id.as_str()) {
-            findings.push(format!("{at}: give each row a unique nonempty id"));
-        }
         let cell = (defect.class.as_str(), defect.platform.as_str());
         if !CLASSES.contains(&cell.0) || !PLATFORMS.contains(&cell.1) {
             findings.push(format!("{at}: unknown class or platform: {} / {}", cell.0, cell.1));
         } else if !cells.insert(cell) {
             findings.push(format!("{at}: duplicate class/platform cell: {} / {}", cell.0, cell.1));
         }
-        let single_line = |field: &str| !empty(field) && !field.contains(['\n', '\r']);
-        let no_seed = empty(&defect.unit) && empty(&defect.seed);
-        let named_seed = single_line(&defect.unit) && single_line(&defect.seed);
-        let Some(reason) = &defect.awaited else {
-            findings.push(format!(
-                "{at}: an active row needs the runner's recorded witness; the runner does not exist yet"
-            ));
+        if defect.misshapen().is_some() {
             continue;
-        };
-        if empty(reason) || !empty(&defect.expect) || !(no_seed || named_seed) {
-            findings.push(format!(
-                "{at}: awaited rows need a reason, no witness, and both candidate unit and seed if either is named"
-            ));
-            continue;
+        }
+        let no_seed = defect.unit.trim().is_empty();
+        if defect.active() {
+            let hourly = format!("defects-{}", defect.platform);
+            let runner = units.get(hourly.as_str()).filter(|unit| {
+                let command = unit.check.trim();
+                unit.gate == Some(false)
+                    && command.strip_prefix("CHROME_NO_SANDBOX=1 ").unwrap_or(command)
+                        == format!("cargo run --offline --quiet -p exact-loop --bin exact-loop -- defects --platform {}", defect.platform)
+            });
+            match runner {
+                None => findings.push(format!("{at}: active row needs hourly unit {hourly}")),
+                // Hourly would report the runner's failure as the awaited event it names.
+                Some(runner) if runner.awaited.is_some() => findings.push(format!(
+                    "{at}: hourly unit {hourly} runs active rows; remove its awaited"
+                )),
+                Some(runner) => {
+                    let code = units.get(defect.unit.as_str()).and_then(|u| u.unavailable_exit);
+                    if code.is_some() && runner.unavailable_exit != code {
+                        findings.push(format!(
+                            "{at}: hourly unit {hourly} needs unavailable_exit = {}, the code of {}",
+                            code.unwrap(),
+                            defect.unit
+                        ));
+                    }
+                }
+            }
         }
         if no_seed {
             continue;
         }
         if let Some(unit) = units.get(defect.unit.as_str()) {
             let package_path = unit.package.as_deref().and_then(|name| packages.get(name));
-            if !sources.iter().any(|(path, text)| {
-                (package_path.is_some_and(|prefix| path.starts_with(*prefix))
-                    || unit.paths.iter().any(|prefix| under(path, prefix)))
-                    && text.contains(&defect.seed)
-            }) {
+            let mut inputs = sources.iter().filter(|(path, _)| {
+                package_path.is_some_and(|prefix| path.starts_with(*prefix))
+                    || unit.paths.iter().any(|prefix| under(path, prefix))
+            });
+            if defect.active() {
+                let prefix = defect.witness_prefix();
+                if !inputs.any(|(_, text)| has_witness_print(text, &prefix)) {
+                    findings.push(format!(
+                        "{at}: seed {:?} has no witness print in {}'s declared inputs",
+                        defect.seed, defect.unit
+                    ));
+                }
+            } else if !inputs.any(|(_, text)| text.contains(&defect.seed)) {
                 findings.push(format!(
                     "{at}: seed {:?} is absent from {}'s declared inputs",
                     defect.seed, defect.unit
@@ -468,6 +477,83 @@ fn check_defects(
             }
         }
     }
+}
+
+// The scan reads code with block comments removed, carried across lines. A `/*` inside a
+// string literal therefore hides what follows it, which refuses a print rather than credit one.
+fn code_lines(text: &str) -> Vec<String> {
+    let mut block = false;
+    text.lines()
+        .map(|mut rest| {
+            let mut code = String::new();
+            loop {
+                let marker = if block { "*/" } else { "/*" };
+                let Some(at) = rest.find(marker) else {
+                    if !block {
+                        code.push_str(rest);
+                    }
+                    return code;
+                };
+                if !block {
+                    code.push_str(&rest[..at]);
+                }
+                rest = &rest[at + 2..];
+                block = !block;
+            }
+        })
+        .collect()
+}
+
+fn has_witness_print(text: &str, prefix: &str) -> bool {
+    let lines = code_lines(text);
+    for (index, raw) in lines.iter().enumerate() {
+        let line = raw.trim_start();
+        if ["//", "/*", "#", "*"].iter().any(|comment| line.starts_with(comment)) {
+            continue;
+        }
+        let Some((before, after)) = line.split_once(prefix) else { continue };
+        let Some(quote) = before.chars().last().filter(|ch| ['\'', '"', '`'].contains(ch)) else {
+            continue;
+        };
+        if !after.split_once(quote).is_some_and(|(diagnostic, _)| !diagnostic.trim().is_empty()) {
+            continue;
+        }
+        let same_line = before[..before.len() - quote.len_utf8()].trim_end();
+        let call = if !same_line.is_empty() {
+            same_line.to_owned()
+        } else {
+            let mut prefix_lines = Vec::new();
+            let mut back = index;
+            while back > 0 && prefix_lines.len() < 2 {
+                back -= 1;
+                let prev = lines[back].trim();
+                if prev.is_empty()
+                    || ["//", "/*", "#", "*"].iter().any(|comment| prev.starts_with(comment))
+                {
+                    continue;
+                }
+                prefix_lines.push(prev);
+            }
+            prefix_lines.reverse();
+            prefix_lines.join("").replace(' ', "")
+        };
+        if [
+            "console.log(",
+            "console.info(",
+            "console.error(",
+            "println!(",
+            "eprintln!(",
+            "print(",
+            "writeln!(stderr,",
+            "writeln!(std::io::stderr(),",
+        ]
+        .iter()
+        .any(|print| call.ends_with(print))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn under(path: &str, prefix: &str) -> bool {
@@ -615,4 +701,47 @@ fn web_orphans<'a>(
             (file.to_string(), "web test has no invoking unit or test import; wire it to a unit")
         })
         .collect()
+}
+
+fn check_witnesses(table: &Table, text: Option<&str>, findings: &mut Vec<String>) {
+    let mut records = BTreeMap::new();
+    for (number, line) in text.unwrap_or_default().lines().enumerate() {
+        match serde_json::from_str::<Record>(line) {
+            Err(error) => findings.push(format!("{WITNESSES}:{}: {error}", number + 1)),
+            Ok(record) => {
+                if let Some(record) = records.insert(record.id.clone(), record) {
+                    findings.push(format!("{WITNESSES}: {}: keep one record per row", record.id));
+                }
+            }
+        }
+    }
+    let hex = |text: &str, length| {
+        text.len() == length
+            && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    for row in table.defect.iter().filter(|row| row.active() && row.misshapen().is_none()) {
+        let at = format!("{WITNESSES}: {}", row.id);
+        let Some(record) = records.remove(&row.id) else {
+            findings.push(format!("{at}: active row needs the qualified record `exact-loop defects --id {} --record <file>` writes on a clean tree", row.id));
+            continue;
+        };
+        let diagnostic =
+            record.witness.as_deref().and_then(|w| w.strip_prefix(&row.witness_prefix()));
+        if (record.unit.as_str(), record.seed.as_str(), record.platform.as_str())
+            != (row.unit.as_str(), row.seed.as_str(), row.platform.as_str())
+            || record.status != QUALIFIED
+            || record.exit != Some(0)
+            || !diagnostic.is_some_and(|d| !d.trim().is_empty() && d.contains(&row.expect))
+            || !hex(&record.revision, 40)
+            || !hex(&record.tree, 40)
+            || !record.output_sha256.as_deref().is_some_and(|digest| hex(digest, 64))
+        {
+            findings.push(format!(
+                "{at}: record is not a qualified exit-zero run printing this row's seed and diagnostic"
+            ));
+        }
+    }
+    for id in records.keys() {
+        findings.push(format!("{WITNESSES}: {id}: no active row has this id; remove the record"));
+    }
 }

@@ -133,8 +133,8 @@ paths = ["leaf"]
     let units = Units::load(repo.directory.path(), None).unwrap();
     let commands = commands_for(&units, Platform::Linux);
     assert_eq!(commands.len(), 1);
-    assert!(Dispatch::new(&units, &commands).targets[0].is_some());
-    Dispatch::new(&units, &[commands[0].clone(), commands[0].clone()]);
+    assert!(Dispatch::new(repo.directory.path(), &units, &commands).targets[0].is_some());
+    Dispatch::new(repo.directory.path(), &units, &[commands[0].clone(), commands[0].clone()]);
 }
 
 #[test]

@@ -1210,7 +1210,7 @@ export function scrollOwnershipTests({test, afterAll}) {
     };
     test(label('placement-work-' + rows, 'chromium', mode), () => check(), 30_000);
     test(label('seed-quiet-frame-' + rows, 'chromium', mode), () =>
-      seededFailure(() => check(seedQuietFrame), quietLaw, 1, 0), 30_000);
+      seededFailure(() => check(seedQuietFrame), quietLaw, 1, 0).then(() => console.info(`seed refused: seedQuietFrame :: ${quietLaw} (${mode}, ${rows} rows)`)), 30_000);
     if (count) {
       const extraWalk = html => once(html, taskGuard, taskGuard + ordinaryWalk);
       test(label('seed-placement-work-' + rows, 'chromium', mode), () =>

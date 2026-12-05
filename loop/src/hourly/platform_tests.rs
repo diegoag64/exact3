@@ -34,7 +34,7 @@ fn only_rows_that_declare_linux_leave_the_real_macos_command_list() {
     println!("macOS: {} commands, {rows} declared rows; Linux: {} rows", macos.len(), moved.len());
     for (host, commands) in [("macOS", &macos), ("Linux", &linux)] {
         println!("{host}");
-        super::Dispatch::new(&units, commands).announce(&units, commands);
+        super::Dispatch::new(root, &units, commands).announce(&units, commands);
     }
 }
 

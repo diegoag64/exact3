@@ -7,11 +7,17 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-const USAGE: &str = "usage: gate [--all] [--base REF] [--budget-ms N] [--build-budget-ms N] | gate selections [--margin-ms N] | gate measure ROW... [--check] | gate check [--range A..B] [--summary] | exact-loop locks | queue check BRANCH [--message-file FILE] [--admission] | queue submit BRANCH --message-file FILE | hourly [--only UNIT[,UNIT…]] [--no-prune | --prune-only] (use separate checkouts for concurrent runs)";
+const USAGE: &str = "usage: gate [--all] [--base REF] [--budget-ms N] [--build-budget-ms N] | gate selections [--margin-ms N] | gate measure ROW... [--check] | gate check [--range A..B] [--summary] | exact-loop locks | exact-loop defects [--platform PLATFORM] [--id ID] [--record FILE] | queue check BRANCH [--message-file FILE] [--admission] | queue submit BRANCH --message-file FILE | hourly [--only UNIT[,UNIT…]] [--no-prune | --prune-only] (use separate checkouts for concurrent runs)";
 
 fn execute() -> Result<serde_json::Value, String> {
     let mut args = std::env::args().skip(1).peekable();
     let mut operation = args.next().ok_or(USAGE)?;
+    if operation == "defects" {
+        return exact_loop::defects::run(
+            &std::env::current_dir().map_err(|e| e.to_string())?,
+            &args.collect::<Vec<_>>(),
+        );
+    }
     if operation == "locks" && args.peek().is_none() {
         return exact_loop::lockfiles::check(&std::env::current_dir().map_err(|e| e.to_string())?);
     }
@@ -303,10 +309,10 @@ fn ranking_visits_each_attempt_once_and_combines_confirmations() {
 
 fn main() {
     let value = execute().unwrap_or_else(|reason| {
-        let command = if std::env::args().nth(1).as_deref() == Some("hourly") {
-            "scripts/hourly"
-        } else {
-            "scripts/gate"
+        let command = match std::env::args().nth(1).as_deref() {
+            Some("hourly") => "scripts/hourly",
+            Some("defects") => "exact-loop defects",
+            _ => "scripts/gate",
         };
         serde_json::json!({"schema": 1, "passed": false,
             "failures": [{"unit": "operation", "command": command, "reason": format!("check-failed: {reason}")}]})
@@ -323,6 +329,6 @@ fn main() {
         eprintln!("failed qualification record: {path}");
     }
     if value["passed"] != true {
-        std::process::exit(1);
+        std::process::exit(value["unavailable_exit"].as_i64().map_or(1, |code| code as i32));
     }
 }
