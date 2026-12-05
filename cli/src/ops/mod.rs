@@ -8,6 +8,7 @@ pub mod fix;
 pub mod fmt;
 pub mod help;
 pub mod operations;
+pub mod release;
 pub mod update;
 pub mod verify;
 pub mod version;
