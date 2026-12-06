@@ -63,7 +63,11 @@ impl StylePropId {
     pub const FONT_STYLE: Self = Self(54);
     pub const FONT_VARIANT_NUMERIC: Self = Self(55);
     pub const FONT_FAMILY: Self = Self(56);
-    const LAST: Self = Self::FONT_FAMILY;
+    pub const WHITE_SPACE: Self = Self(57);
+    pub const TEXT_OVERFLOW: Self = Self(58);
+    pub const TEXT_DECORATION_LINE: Self = Self(59);
+    pub const OPACITY: Self = Self(60);
+    const LAST: Self = Self::OPACITY;
     pub fn margin_side(self) -> Option<usize> {
         self.0
             .checked_sub(Self::MARGIN_TOP.0)
@@ -148,6 +152,14 @@ impl StylePropId {
         match self {
             Self::FONT_STYLE | Self::FONT_VARIANT_NUMERIC => matches!(v, Keyword(0..=1)),
             Self::FONT_FAMILY => matches!(v, Keyword(_)),
+            Self::WHITE_SPACE => matches!(v, Keyword(0..=4)),
+            Self::TEXT_OVERFLOW => matches!(v, Keyword(0..=1)),
+            Self::TEXT_DECORATION_LINE => matches!(v, Keyword(0..=3)),
+            Self::OPACITY => matches!(
+                v,
+                Factor(bits) if f32::from_bits(bits).is_finite()
+                    && (0.0..=1.0).contains(&f32::from_bits(bits))
+            ),
             Self::LINE_HEIGHT => match v {
                 Length(n) => n >= 0,
                 Factor(bits) => f32::from_bits(bits).is_finite() && f32::from_bits(bits) >= 0.,
@@ -972,7 +984,7 @@ pub struct ComputedStyle {
     pub align_self: u16,
     pub overflow: [u16; 2],
     pub border: StyleValue,
-    pub border_style: [u16; 4],
+    pub border_style: [u8; 4],
     pub border_width: [u32; 4],
     /// Literal RGBA or a one-based schema ordinal when the text has role ink.
     pub color: u32,
@@ -986,6 +998,10 @@ pub struct ComputedStyle {
     pub border_box: bool,
     pub relative: bool,
     pub position: u8,
+    /// Bits 0..=2: white_space (0..=4), bit 3: text_overflow (0..=1), bits 4..=5: text_decoration_line (0..=3).
+    text_decor: u8,
+    /// Quantized opacity (`255` = `1.0`).
+    opacity_u8: u8,
     pub insets: [StyleValue; 4],
     pub(crate) shrink_bits: u32,
     pub(crate) grow_bits: u32,
@@ -1026,6 +1042,8 @@ impl Default for ComputedStyle {
             border_box: true,
             relative: false,
             position: 0,
+            text_decor: 0,
+            opacity_u8: 255,
             insets: [StyleValue::Auto; 4],
             shrink_bits: 1f32.to_bits(),
             grow_bits: 0f32.to_bits(),
@@ -1040,6 +1058,18 @@ impl Default for ComputedStyle {
     }
 }
 impl ComputedStyle {
+    pub fn white_space(&self) -> u8 {
+        self.text_decor & 0x7
+    }
+    pub fn text_overflow(&self) -> u8 {
+        (self.text_decor >> 3) & 0x1
+    }
+    pub fn text_decoration_line(&self) -> u8 {
+        (self.text_decor >> 4) & 0x3
+    }
+    pub fn opacity(&self) -> f32 {
+        f32::from(self.opacity_u8) / 255.0
+    }
     pub fn painted_border(&self) -> [f32; 4] {
         core::array::from_fn(|i| {
             if self.border_style[i] >= 2 {
@@ -1137,6 +1167,7 @@ impl ComputedStyle {
             && self.insets == other.insets
             && self.wrap == other.wrap
             && self.align == other.align
+            && (self.text_decor & 0x0f) == (other.text_decor & 0x0f)
     }
     pub fn token(&self, k: u16) -> Option<StyleValue> {
         self.tokens
@@ -1193,7 +1224,7 @@ impl ComputedStyle {
             return true;
         }
         if let (Some(side), StyleValue::Keyword(k)) = (p.border_style_side(), v) {
-            self.border_style[side] = k;
+            self.border_style[side] = k as u8;
             return true;
         }
         if let (Some(side), StyleValue::Factor(bits)) = (p.border_width_side(), v) {
@@ -1310,6 +1341,19 @@ impl ComputedStyle {
             (P::DIRECTION, StyleValue::Direction(d)) => {
                 self.text.presence |= 4;
                 self.direction = d;
+            }
+            (P::WHITE_SPACE, StyleValue::Keyword(k)) => {
+                self.text_decor = (self.text_decor & !0x07) | ((k as u8) & 0x07);
+            }
+            (P::TEXT_OVERFLOW, StyleValue::Keyword(k)) => {
+                self.text_decor = (self.text_decor & !0x08) | (((k as u8) & 0x01) << 3);
+            }
+            (P::TEXT_DECORATION_LINE, StyleValue::Keyword(k)) => {
+                self.text_decor = (self.text_decor & !0x30) | (((k as u8) & 0x03) << 4);
+            }
+            (P::OPACITY, StyleValue::Factor(bits)) => {
+                let v = f32::from_bits(bits).clamp(0.0, 1.0);
+                self.opacity_u8 = (v * 255.0 + 0.5) as u8;
             }
             _ => return Err(MalformedStyle),
         }

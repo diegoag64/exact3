@@ -60,9 +60,21 @@ impl CoreLayoutDriver {
             let _ = writeln!(
                 out,
                 "box {slot:?} key {:?} parent {:?} kind {:?} text {:?} space {:?} viewport {:?} caption {} placed in {:?} at {:?} size {:?} baseline {:?} scroll {:?} participates {} first line {first_line:?} published {:?}\n  {:?}",
-                n.key, n.parent, n.kind, n.text, n.root_space(), n.viewport(), n.is_caption,
-                n.placed_parent, n.placed_offset, n.size, n.baseline, n.scroll, n.participates,
-                n.last_delta, n.style,
+                n.key,
+                n.parent,
+                n.kind,
+                n.text,
+                n.root_space(),
+                n.viewport(),
+                n.is_caption,
+                n.placed_parent,
+                n.placed_offset,
+                n.size,
+                n.baseline,
+                n.scroll,
+                n.participates,
+                n.last_delta,
+                n.style,
             );
         }
         let mut slots: Vec<_> = key_to_slot

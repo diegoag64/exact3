@@ -173,11 +173,44 @@ mod domain {
                     lits.push(literal(p, b, y)?);
                     break;
                 };
+                // On terminal plans, short-circuit `and`/`or` inside a guard emits
+                // internal JumpIfFalse/Jump before the branch whose arm is a literal.
+                let j = if p.surface == "terminal" {
+                    let mut chosen = j;
+                    for (idx, &(_, op, _)) in rest.iter().enumerate() {
+                        if op == Opcode::JumpIfFalse {
+                            if let [(_, a, x), (_, Opcode::Jump, end), tail @ ..] = &rest[idx + 1..]
+                            {
+                                if *end == ret
+                                    && literal(p, *a, *x).is_some()
+                                    && tail.first().map(|&(pc, _, _)| pc) == Some(rest[idx].2)
+                                {
+                                    chosen = idx;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    chosen
+                } else {
+                    j
+                };
                 let guard = &rest[..j];
-                let (_, _, other) = rest[j];
+                let (branch_pc, _, other) = rest[j];
                 if guard.is_empty()
                     || !guard.iter().all(|&(_, op, x)| {
-                        if matches!(
+                        if p.surface == "terminal"
+                            && matches!(
+                                op,
+                                Opcode::Jump
+                                    | Opcode::JumpIfFalse
+                                    | Opcode::JumpIfNone
+                                    | Opcode::Filter
+                                    | Opcode::Map
+                            )
+                        {
+                            x <= branch_pc || x == other
+                        } else if matches!(
                             op,
                             Opcode::LoadSlot
                                 | Opcode::LoadDerive
@@ -199,7 +232,22 @@ mod domain {
                                 | Opcode::Gt
                                 | Opcode::Ge
                                 | Opcode::Not
-                        ) {
+                        ) || (p.surface == "terminal"
+                            && matches!(
+                                op,
+                                Opcode::LoadBound
+                                    | Opcode::LoadParam
+                                    | Opcode::BindLocal
+                                    | Opcode::LoadLocal
+                                    | Opcode::DropLocal
+                                    | Opcode::List
+                                    | Opcode::Record
+                                    | Opcode::Some
+                                    | Opcode::None
+                                    | Opcode::Unwrap
+                                    | Opcode::Pop
+                            ))
+                        {
                             true
                         } else if const { SELECT & crate::GUARD_CALLS != 0 }
                             && super::guard_call(row, op, x)

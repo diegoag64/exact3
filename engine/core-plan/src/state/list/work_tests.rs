@@ -71,7 +71,10 @@ fn window_work_at_three_logical_lengths() {
         }
         let mounted = after.difference(&before).count();
         let retired = before.difference(&after).count();
-        eprintln!("{n}: bootstrap={bootstrap} window={} row-scroll compared-keys={scroll_keys} mount={mounted} retire={retired} render={rendered} [revalidated,roots,visits,solver]={work:?}", after.len());
+        eprintln!(
+            "{n}: bootstrap={bootstrap} window={} row-scroll compared-keys={scroll_keys} mount={mounted} retire={retired} render={rendered} [revalidated,roots,visits,solver]={work:?}",
+            after.len()
+        );
         assert!(
             work[0] <= 1 && work[1] == 0 && work[2] <= 15 && work[3] <= 122,
             "{work:?}"

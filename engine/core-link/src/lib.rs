@@ -150,6 +150,23 @@ pub const fn dynamic(column: StyleColumn) -> Links {
     }
 }
 
+const TERMINAL_DATA: exact_core_plan::SourceLinks = exact_core_plan::SOURCES
+    .with_members()
+    .with_viewport()
+    .with_terminal_surface();
+
+/// Dynamic links for a terminal session (LLP 1211 D2, D6): selects `StyleColumn::Terminal`,
+/// the cell-quantized `driver_terminal` layout driver, and synchronous `exactSurface("terminal")`
+/// projection. Kept separate from [`dynamic`] so mobile and web hosts link zero bytes of
+/// terminal code (P9).
+pub const fn terminal() -> Links {
+    Links {
+        layout: Some(exact_core_layout::driver_terminal),
+        data: Some(&TERMINAL_DATA),
+        ..dynamic(StyleColumn::Terminal)
+    }
+}
+
 /// The column a call that builds no session is in: the one the process shows, read once
 /// as the call's input.
 fn hostless() -> Links {
@@ -320,7 +337,9 @@ pub fn emit(p: &Plan) -> Result<String, String> {
                     format!("({region}, &{subject:?}, &{key:?}), ")
                 })
                 .collect::<String>();
-            format!("Some(exact_core_plan::delivering(exact_core_plan::RegionLinks {{ interval: |p| exact_core_plan::delivered_interval(p, &[{own}]), ..exact_core_plan::{with}::<{rows}>() }}, |program, p, region, scope, kept| exact_core_plan::delivered_{occurrences}(program, p, region, scope, kept, |_, region| match region {{ {fed}_ => None }})))")
+            format!(
+                "Some(exact_core_plan::delivering(exact_core_plan::RegionLinks {{ interval: |p| exact_core_plan::delivered_interval(p, &[{own}]), ..exact_core_plan::{with}::<{rows}>() }}, |program, p, region, scope, kept| exact_core_plan::delivered_{occurrences}(program, p, region, scope, kept, |_, region| match region {{ {fed}_ => None }})))"
+            )
         }
         Some(with) => format!("Some(exact_core_plan::{with}::<{rows}>())"),
     };
@@ -365,7 +384,9 @@ pub fn emit(p: &Plan) -> Result<String, String> {
         (_, false) => format!("Some({link})"),
         (_, true) => {
             let asks = Vec::from_iter(resources).join(" | ");
-            format!("Some(exact_core_fetch::listing({link}, |p, row, ty, body, held| exact_core_fetch::listed(p, row, ty, body, held, |_, resource| matches!(resource, {asks}))))")
+            format!(
+                "Some(exact_core_fetch::listing({link}, |p, row, ty, body, held| exact_core_fetch::listed(p, row, ty, body, held, |_, resource| matches!(resource, {asks}))))"
+            )
         }
     };
     let theme = if p.theme.is_empty() {
@@ -565,7 +586,9 @@ fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>, unread: u16) -> Op
         ""
     };
     if arms.is_empty() && metrics.is_empty() {
-        return Some(format!("Some(&exact_core_plan::StyleUnit {{ borders: {borders}, {named}..exact_core_plan::SCALAR_STYLES }})"));
+        return Some(format!(
+            "Some(&exact_core_plan::StyleUnit {{ borders: {borders}, {named}..exact_core_plan::SCALAR_STYLES }})"
+        ));
     }
     let named = if named.is_empty() {
         "named: None, "

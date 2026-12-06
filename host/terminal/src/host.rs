@@ -1,0 +1,1278 @@
+//! Exact 3 terminal host over `CoreEngine` + `(exact_scene::Snapshot, TerminalCompanion)`
+//! (LLP 1211 D2–D7).
+//!
+//! Drives `CoreEngine` directly through its native `Calls::take_calls` -> `Reply::Called`
+//! and `Work::Http` -> `Reply::Http` doors, acknowledges revisions only *after* frame
+//! flush (post-flush arming), and owns zero mirror trees (P12).
+
+use crate::color::ColorDepth;
+use crate::image::{Images, Protocol};
+use crate::keys::{Key, MouseEvent, MouseKind};
+use crate::measure::CellPlatform;
+use crate::paint::{paint, PaintContext, Painted};
+use crate::pointer::{hit_test, primary_scroller, scroller_at, Hit};
+use crate::{COLUMN, ROW};
+use exact_core_engine::{Capability, CoreEngine, TerminalCompanion, TerminalSurfaceSample};
+use exact_engine_api::{
+    Acknowledgement, Call, CallFailure, CallFailureKind, Calls, Engine, Event, FailureKind, Reply,
+    ScrollMotion, ScrollPosition, Viewport, Work,
+};
+use exact_plan::{Plan, Value};
+use exact_scene::{Kind, Snapshot};
+use std::collections::HashMap;
+use unicode_segmentation::UnicodeSegmentation;
+
+/// Rendering mode of a terminal host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Alternate screen buffer, full viewport diffing.
+    Fullscreen,
+    /// Inline scrollback mode: settled `role="log"` entries print once into terminal
+    /// scrollback while the live tail redraws below.
+    Inline,
+}
+
+impl Mode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Fullscreen => "fullscreen",
+            Mode::Inline => "inline",
+        }
+    }
+}
+
+/// Outcome of handling one terminal input event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum After {
+    Continue,
+    Quit,
+}
+
+/// Synchronous or host-backed app call handler wired to `CoreEngine::take_calls()`.
+pub trait CallHandler {
+    fn call(&mut self, source: &str, args: &[Value]) -> Result<Value, String>;
+
+    /// Optional explicit hardware cursor cell `(col, row)` (e.g. modal editors).
+    fn cursor_override(&self) -> Option<(usize, usize)> {
+        None
+    }
+
+    /// Whether the handler requested clean host exit (e.g. `:q` / `:wq`).
+    fn should_quit(&self) -> bool {
+        false
+    }
+
+    /// Notify the handler when the terminal viewport size changes.
+    fn on_resize(&mut self, _cols: usize, _rows: usize) {}
+
+    /// Whether background work produced a new snapshot needing a synchronous `seq` bump.
+    fn poll_changed(&mut self) -> bool {
+        false
+    }
+}
+
+impl CallHandler for () {
+    fn call(&mut self, source: &str, _args: &[Value]) -> Result<Value, String> {
+        Err(format!("unhandled call `{source}`"))
+    }
+}
+
+/// Optional HTTP handler wired to `CoreEngine::take_work()` so both fixture-backed tests
+/// (`apps/notes/data/`) and live HTTP tools share one door.
+pub trait HttpHandler {
+    fn fetch(&mut self, method: &str, url: &str, body: Option<&str>) -> Reply;
+}
+
+impl HttpHandler for () {
+    fn fetch(&mut self, _method: &str, url: &str, _body: Option<&str>) -> Reply {
+        Reply::Failed {
+            kind: FailureKind::Refused,
+            message: format!("no HTTP executor configured for {url}"),
+        }
+    }
+}
+
+/// Map-backed fixture HTTP handler for deterministic headless tests and demos.
+#[derive(Default, Clone)]
+pub struct FixtureHttp {
+    pub routes: Vec<(String, String, u16, String)>,
+    pub requests: Vec<(String, String, Option<String>)>,
+}
+
+impl FixtureHttp {
+    pub fn on(&mut self, method: &str, url: &str, status: u16, body: impl Into<String>) {
+        self.routes.push((
+            method.to_ascii_uppercase(),
+            url.to_string(),
+            status,
+            body.into(),
+        ));
+    }
+}
+
+impl HttpHandler for FixtureHttp {
+    fn fetch(&mut self, method: &str, url: &str, body: Option<&str>) -> Reply {
+        self.requests.push((
+            method.to_string(),
+            url.to_string(),
+            body.map(str::to_string),
+        ));
+        let m = method.to_ascii_uppercase();
+        if let Some((_, _, status, resp)) = self
+            .routes
+            .iter()
+            .rev()
+            .find(|(rm, ru, _, _)| *rm == m && ru == url)
+        {
+            Reply::Response {
+                status: *status,
+                headers: vec![("content-type".into(), "application/json".into())],
+                body: resp.as_bytes().to_vec(),
+            }
+        } else {
+            Reply::Response {
+                status: 404,
+                headers: Vec::new(),
+                body: format!("{{\"error\":\"no fixture for {m} {url}\"}}").into_bytes(),
+            }
+        }
+    }
+}
+
+/// One child of a `role="log"` transcript container for inline scrollback retirement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TranscriptEntry {
+    pub node: u32,
+    pub id: String,
+    pub busy: bool,
+    pub bottom: usize,
+}
+
+/// Exact 3 terminal host wrapping one `CoreEngine` session.
+pub struct Host<C: CallHandler = (), H: HttpHandler = ()> {
+    engine: CoreEngine,
+    calls: C,
+    http: H,
+    pub mode: Mode,
+    cols: usize,
+    rows: usize,
+    snapshot: Snapshot,
+    companion: TerminalCompanion,
+    /// Revision pending post-flush acknowledgement (LLP 1211 D3).
+    pending_ack: Option<u64>,
+    /// Active presented painting (activated only after flush).
+    presented: Option<Painted>,
+    /// Revision at which each node was first shown on screen (typed-ahead arming).
+    shown_at_frame: HashMap<u32, u64>,
+    /// Number of flushed frames.
+    pub frames: u64,
+    /// Monotonic visual generation incremented on scene, focus, caret, scroll, or modal change.
+    pub generation: u64,
+    /// Inline live-region screen row anchor received from `ESC[6n` cursor position response.
+    anchor_row: i32,
+    /// Current `exactSurface("terminal")` fields published to the app.
+    surface_log: u64,
+    surface_printed: String,
+    surface_seq: u64,
+    /// Current keyboard focus responder (host-owned over applied snapshot).
+    focus: Option<u32>,
+    /// Caret offset in grapheme clusters for focused editable field.
+    caret: usize,
+    /// Live editable text values mirrored locally while typing.
+    field_text: HashMap<u32, String>,
+    /// Per-scroller vertical scroll offset in layout pixels.
+    scroll: HashMap<u32, f32>,
+    /// Whether dark appearance is active (`OSC 11` or `prefer`).
+    pub dark: bool,
+    /// Color quantization depth.
+    pub colors: ColorDepth,
+    /// Image protocol.
+    pub image_protocol: Protocol,
+    /// Decoded PNG image cache.
+    pub images: Images,
+    /// URLs opened via `openURL` (for headless inspection).
+    pub opened_urls: Vec<String>,
+    /// Set when the app calls `close()` with no dialog argument.
+    pub closed: bool,
+    /// Optional explicit cursor override `(col, row)` (e.g. modal editors).
+    pub cursor_override: Option<(usize, usize)>,
+}
+
+impl<C: CallHandler, H: HttpHandler> Host<C, H> {
+    /// Boot a terminal plan at `url` (usually `"/"`) with `cols × rows` cells.
+    pub fn boot(
+        plan: Plan,
+        url: &str,
+        calls: C,
+        http: H,
+        mode: Mode,
+        cols: usize,
+        rows: usize,
+    ) -> Result<Self, String> {
+        let viewport = Viewport {
+            width: cols.max(1) as f32 * COLUMN,
+            height: rows.max(1) as f32 * ROW,
+            font: ROW,
+        };
+        let mut engine = CoreEngine::open_terminal(
+            plan,
+            1,
+            Box::new(CellPlatform),
+            viewport,
+            exact_core_link::terminal(),
+        )?;
+        engine.open(url).map_err(|r| format!("{r:?}"))?;
+        let mut host = Self {
+            engine,
+            calls,
+            http,
+            mode,
+            cols: cols.max(1),
+            rows: rows.max(1),
+            snapshot: Snapshot::default(),
+            companion: TerminalCompanion::default(),
+            pending_ack: None,
+            presented: None,
+            shown_at_frame: HashMap::new(),
+            frames: 0,
+            generation: 1,
+            anchor_row: 0,
+            surface_log: 0,
+            surface_printed: String::new(),
+            surface_seq: 0,
+            focus: None,
+            caret: 0,
+            field_text: HashMap::new(),
+            scroll: HashMap::new(),
+            dark: true,
+            colors: ColorDepth::TrueColor,
+            image_protocol: Protocol::Blocks,
+            images: Images::default(),
+            opened_urls: Vec::new(),
+            closed: false,
+            cursor_override: None,
+        };
+        let _ = host.push_surface_sample();
+        host.settle()?;
+        Ok(host)
+    }
+
+    pub fn size(&self) -> (usize, usize) {
+        (self.cols, self.rows)
+    }
+
+    pub fn colors(&self) -> ColorDepth {
+        self.colors
+    }
+
+    pub fn snapshot(&self) -> &Snapshot {
+        &self.snapshot
+    }
+
+    pub fn companion(&self) -> &TerminalCompanion {
+        &self.companion
+    }
+
+    pub fn focused(&self) -> Option<u32> {
+        self.focus
+    }
+
+    pub fn calls_mut(&mut self) -> &mut C {
+        &mut self.calls
+    }
+
+    pub fn http_mut(&mut self) -> &mut H {
+        &mut self.http
+    }
+
+    pub fn engine(&self) -> &CoreEngine {
+        &self.engine
+    }
+
+    pub fn engine_mut(&mut self) -> &mut CoreEngine {
+        &mut self.engine
+    }
+
+    /// Resize the terminal viewport and re-settle layout.
+    pub fn resize(&mut self, cols: usize, rows: usize) -> Result<(), String> {
+        self.cols = cols.max(1);
+        self.rows = rows.max(1);
+        self.calls.on_resize(self.cols, self.rows);
+        let viewport = Viewport {
+            width: self.cols as f32 * COLUMN,
+            height: self.rows as f32 * ROW,
+            font: ROW,
+        };
+        self.engine.resize(viewport);
+        self.settle()?;
+        if let Some(f) = self.focus {
+            self.scroll_node_into_view(f, "nearest");
+        }
+        self.clamp_scroll_offsets();
+        self.generation = self.generation.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Navigate to `url` via `CoreEngine::open`.
+    pub fn open_url_route(&mut self, url: &str) -> Result<(), String> {
+        self.engine.open(url).map_err(|r| format!("{r:?}"))?;
+        self.settle()
+    }
+
+    /// Drain pending turns, app calls, HTTP work, and apply the latest scene revision.
+    /// Does NOT acknowledge the revision until [`Self::commit_presented`] is called
+    /// after frame bytes are written.
+    pub fn settle(&mut self) -> Result<(), String> {
+        for _ in 0..64 {
+            while self.engine.run() != exact_engine_api::Verdict::Idle {}
+            let mut delivered_any = false;
+
+            // Drain app calls (`Calls::take_calls` -> `Reply::Called`).
+            let pending_calls: Vec<Call<Capability>> = self.engine.take_calls();
+            for call in pending_calls {
+                let mut reader = exact_plan::bytes::Reader::new(&call.args);
+                let decoded_args: Vec<Value> = match Value::decode(&mut reader) {
+                    Ok(Value::List(items)) => items.to_vec(),
+                    Ok(other) => vec![other],
+                    Err(e) => {
+                        self.engine.deliver(
+                            &call.capability,
+                            Reply::Called(Err(CallFailure {
+                                kind: CallFailureKind::BadArguments,
+                                message: format!("decode call args: {e:?}"),
+                            })),
+                        );
+                        delivered_any = true;
+                        continue;
+                    }
+                };
+                let reply = match self.calls.call(&call.source, &decoded_args) {
+                    Ok(val) => {
+                        let mut writer = exact_plan::bytes::Writer::default();
+                        val.encode(&mut writer);
+                        Reply::Called(Ok(writer.into_vec()))
+                    }
+                    Err(err) => Reply::Called(Err(CallFailure {
+                        kind: CallFailureKind::Unavailable,
+                        message: err,
+                    })),
+                };
+                self.engine.deliver(&call.capability, reply);
+                delivered_any = true;
+            }
+
+            // Drain HTTP work (`Engine::take_work` -> `Reply::Response` / `Reply::Failed`).
+            let work: Vec<Work<Capability>> = self.engine.take_work();
+            for item in work {
+                let body_str = (!item.body.is_empty())
+                    .then(|| std::str::from_utf8(&item.body).ok())
+                    .flatten();
+                let reply = self.http.fetch(&item.method, &item.url, body_str);
+                self.engine.deliver(&item.capability, reply);
+                delivered_any = true;
+            }
+
+            if !delivered_any {
+                break;
+            }
+        }
+
+        // If an earlier un-flushed revision is still pending acknowledgement while a new
+        // turn dirtied the scene, release the superseded revision so CoreEngine publishes
+        // the latest snapshot; `shown_at_frame` still only arms nodes after `commit_presented`.
+        if let Some(prev_rev) = self.pending_ack {
+            if self.engine.take_revision_with_terminal()?.is_none() {
+                self.engine.acknowledge(Acknowledgement {
+                    session: self.snapshot.header.session,
+                    generation: self.snapshot.header.generation,
+                    revision: prev_rev,
+                });
+                self.pending_ack = None;
+            }
+        }
+        if let Some((rev, companion)) = self.engine.take_revision_with_terminal()? {
+            let rev_num = rev.header.revision;
+            let prev_focus_val = self.focus.map(|f| self.current_field_text(f));
+            self.snapshot.apply(&rev)?;
+            self.companion = companion;
+            // Clear local field overrides once the engine commits an authoritative `value`
+            // (e.g. `draft = ""` after submitting or Tab-completing a command).
+            self.field_text.retain(|nid, _| {
+                self.companion
+                    .nodes
+                    .get(nid)
+                    .is_none_or(|m| m.value.is_none())
+            });
+            if let Some(f) = self.focus {
+                let next_val = self.current_field_text(f);
+                let len = next_val.graphemes(true).count();
+                // If Contract programmatically replaced the field text (e.g. Tab completion
+                // or clearing draft), move the caret to the end of the new text.
+                if prev_focus_val.as_deref() != Some(next_val.as_str()) {
+                    self.caret = len;
+                } else {
+                    self.caret = self.caret.min(len);
+                }
+            }
+            self.images.load_companion(&self.companion);
+            self.pending_ack = Some(rev_num);
+            self.generation = self.generation.wrapping_add(1);
+            self.reconcile_focus();
+            self.clamp_scroll_offsets();
+        }
+        let commands = self.engine.drain_terminal_commands();
+        for (name, args) in commands {
+            self.execute_command(&name, &args);
+        }
+        let latest_modals = self.engine.open_modals();
+        if self.companion.open_modals != latest_modals {
+            self.companion.open_modals = latest_modals;
+            self.generation = self.generation.wrapping_add(1);
+            self.reconcile_focus();
+        }
+        self.clamp_scroll_offsets();
+        if let Some(cur) = self.calls.cursor_override() {
+            self.cursor_override = Some(cur);
+        }
+        if self.calls.should_quit() {
+            self.closed = true;
+        }
+        Ok(())
+    }
+
+    fn clamp_scroll_offsets(&mut self) {
+        self.scroll.retain(|&nid, off| {
+            let Some((_, _, _, ph)) = self.snapshot.window_frame(nid) else {
+                return false;
+            };
+            let content_h = self
+                .companion
+                .nodes
+                .get(&nid)
+                .and_then(|m| m.content_bottom)
+                .unwrap_or(ph);
+            let max_off = (content_h - ph).max(0.0);
+            *off = off.clamp(0.0, max_off);
+            true
+        });
+    }
+
+    fn execute_command(&mut self, name: &str, args: &[Value]) {
+        match name {
+            "close" => {
+                let target = args.first().and_then(Value::as_str).unwrap_or("");
+                if target.is_empty() {
+                    self.closed = true;
+                } else {
+                    self.engine.close_terminal_modal_silently(target);
+                    self.reconcile_focus();
+                }
+            }
+            "openURL" => {
+                if let Some(url) = args.first().and_then(Value::as_str) {
+                    self.opened_urls.push(url.to_string());
+                }
+            }
+            "focus" => {
+                if let Some(id) = args.first().and_then(Value::as_str) {
+                    if let Some(node) = self.find_by_id(id).or_else(|| self.find_by_test_id(id)) {
+                        self.focus = Some(node);
+                        self.sync_caret_to_end(node);
+                    }
+                }
+            }
+            "scrollBy" => {
+                if let Some(id) = args.first().and_then(Value::as_str) {
+                    let dy = args
+                        .get(2)
+                        .and_then(|v| match v {
+                            Value::Number(n) => Some(*n as f32),
+                            _ => None,
+                        })
+                        .unwrap_or(0.0);
+                    if let Some(node) = self.find_by_id(id).or_else(|| self.find_by_test_id(id)) {
+                        let cur = self.scroll.get(&node).copied().unwrap_or(0.0);
+                        let content_h = self
+                            .companion
+                            .nodes
+                            .get(&node)
+                            .and_then(|m| m.content_bottom)
+                            .unwrap_or(f32::INFINITY);
+                        let view_h = self
+                            .snapshot
+                            .window_frame(node)
+                            .map_or(self.rows as f32 * ROW, |f| f.3);
+                        let max_off = (content_h - view_h).max(0.0);
+                        self.scroll.insert(node, (cur + dy).clamp(0.0, max_off));
+                    }
+                }
+            }
+            "scrollIntoView" => {
+                if let Some(id) = args.first().and_then(Value::as_str) {
+                    let block = args.get(1).and_then(Value::as_str).unwrap_or("nearest");
+                    if let Some(target) = self.find_by_id(id).or_else(|| self.find_by_test_id(id)) {
+                        self.scroll_node_into_view(target, block);
+                    }
+                }
+            }
+            "showModal" => {
+                self.reconcile_focus();
+            }
+            _ => {}
+        }
+    }
+
+    fn scroll_node_into_view(&mut self, target: u32, block: &str) {
+        let Some((_, ty, _, th)) = self.snapshot.window_frame(target) else {
+            return;
+        };
+        let mut anc = self.snapshot.parent(target);
+        while let Some(p) = anc {
+            if self
+                .snapshot
+                .item(p)
+                .is_some_and(|i| i.node.flags & exact_scene::flag::SCROLLS != 0)
+            {
+                if let Some((_, py, _, ph)) = self.snapshot.window_frame(p) {
+                    let rel_y = ty - py;
+                    let cur = self.scroll.get(&p).copied().unwrap_or(0.0);
+                    let content_h = self
+                        .companion
+                        .nodes
+                        .get(&p)
+                        .and_then(|m| m.content_bottom)
+                        .unwrap_or((rel_y + th).max(ph));
+                    let max_off = (content_h - ph).max(0.0);
+                    let desired = match block {
+                        "start" => rel_y,
+                        "center" => rel_y - (ph - th) * 0.5,
+                        "end" => rel_y + th - ph,
+                        _ => {
+                            if rel_y < cur {
+                                rel_y
+                            } else if rel_y + th > cur + ph {
+                                rel_y + th - ph
+                            } else {
+                                cur
+                            }
+                        }
+                    };
+                    self.scroll.insert(p, desired.clamp(0.0, max_off));
+                }
+            }
+            anc = self.snapshot.parent(p);
+        }
+    }
+
+    fn snapshot_roots(&self) -> Vec<u32> {
+        self.snapshot
+            .all_reading_order()
+            .into_iter()
+            .filter(|&n| self.snapshot.parent(n).is_none())
+            .collect()
+    }
+
+    /// Stage the current frame without activating its hit map yet.
+    pub fn stage_frame(&self) -> Painted {
+        self.stage_slice(0, self.rows, true)
+    }
+
+    /// Stage document rows `top..top + rows` into a `cols × rows` cell grid.
+    pub fn stage_slice(&self, top: usize, rows: usize, include_modals: bool) -> Painted {
+        let roots = self.snapshot_roots();
+        let ctx = PaintContext {
+            snapshot: &self.snapshot,
+            companion: &self.companion,
+            focus: self.focus,
+            scroll: &self.scroll,
+            caret: self.caret,
+            dark: self.dark,
+            colors: self.colors,
+            images: &self.images,
+            center_modals: self.mode == Mode::Fullscreen,
+            override_text: &self.field_text,
+            cursor_override: self.cursor_override,
+        };
+        paint(&ctx, &roots, self.cols, rows.max(1), top, include_modals)
+    }
+
+    /// Find the mounted `role="log"` transcript container (if any).
+    pub fn log_node(&self) -> Option<u32> {
+        for nid in self.snapshot.all_reading_order() {
+            if self.companion.nodes.get(&nid).is_some_and(|m| m.role_log) {
+                return Some(nid);
+            }
+        }
+        None
+    }
+
+    /// Children of the mounted `role="log"` container with settled (`!aria_busy`) status
+    /// and snapped bottom row.
+    pub fn transcript(&self) -> Vec<TranscriptEntry> {
+        let Some(log) = self.log_node() else {
+            return Vec::new();
+        };
+        let Some(item) = self.snapshot.item(log) else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(item.children.len());
+        for &cid in &item.children {
+            let meta = self.companion.nodes.get(&cid);
+            let id = meta
+                .and_then(|m| m.id.clone())
+                .unwrap_or_else(|| cid.to_string());
+            let busy = meta.is_some_and(|m| m.aria_busy);
+            let bottom = self
+                .snapshot
+                .window_frame(cid)
+                .map_or(0, |(_, y, _, h)| ((y + h) / ROW).round().max(0.0) as usize);
+            out.push(TranscriptEntry {
+                node: cid,
+                id,
+                busy,
+                bottom,
+            });
+        }
+        out
+    }
+
+    /// Total document height in cell rows across non-modal, non-inert subtrees.
+    pub fn document_rows(&self) -> usize {
+        fn walk(host: &Host<impl CallHandler, impl HttpHandler>, nid: u32, max_bottom: &mut usize) {
+            if host.snapshot.inert(nid) {
+                return;
+            }
+            if host
+                .companion
+                .nodes
+                .get(&nid)
+                .is_some_and(|m| m.semantic_tag.as_deref() == Some("dialog"))
+            {
+                return;
+            }
+            if let Some((_, y, _, h)) = host.snapshot.window_frame(nid) {
+                let b = ((y + h) / ROW).round().max(0.0) as usize;
+                *max_bottom = (*max_bottom).max(b);
+            }
+            if let Some(item) = host.snapshot.item(nid) {
+                for &child in &item.children {
+                    walk(host, child, max_bottom);
+                }
+            }
+        }
+        let mut max_bottom = 0usize;
+        for root in self.snapshot_roots() {
+            walk(self, root, &mut max_bottom);
+        }
+        max_bottom.max(1)
+    }
+
+    /// Whether a modal dialog is currently open.
+    pub fn has_layer(&self) -> bool {
+        !self.companion.open_modals.is_empty()
+    }
+
+    /// Snapped height in rows of the topmost open modal dialog (for downward anchoring).
+    pub fn layer_rows(&self) -> Option<usize> {
+        let top_id = self.companion.open_modals.last()?;
+        let nid = self.find_by_id(top_id)?;
+        let (_, _, _, h) = self.snapshot.window_frame(nid)?;
+        Some((h / ROW).round().max(1.0) as usize)
+    }
+
+    /// Anchor inline mouse coordinates to the live region's top screen row (from `ESC[6n`).
+    pub fn set_anchor(&mut self, screen_row: i32) {
+        self.anchor_row = screen_row.max(0);
+    }
+
+    fn current_surface_sample(&self) -> TerminalSurfaceSample {
+        let images = match self.image_protocol {
+            Protocol::Kitty => "kitty",
+            Protocol::Iterm => "iterm",
+            Protocol::Blocks => "blocks",
+        };
+        TerminalSurfaceSample {
+            mode: self.mode.name().to_string(),
+            images: images.to_string(),
+            colors: self.colors as u8,
+            log: self.surface_log,
+            printed: self.surface_printed.clone(),
+            seq: self.surface_seq,
+        }
+    }
+
+    fn push_surface_sample(&mut self) -> Result<bool, String> {
+        self.engine
+            .update_terminal_surface(self.current_surface_sample())
+    }
+
+    /// Publish updated scrollback retirement state `(log, printed)` into
+    /// `exactSurface("terminal")` post-flush and re-settle synchronously.
+    pub fn sync_surface_printed(&mut self, log: u64, printed: String) -> Result<(), String> {
+        if self.surface_log == log && self.surface_printed == printed {
+            return Ok(());
+        }
+        self.surface_log = log;
+        self.surface_printed = printed;
+        if self.push_surface_sample()? {
+            self.settle()?;
+        }
+        Ok(())
+    }
+
+    /// Increment `exactSurface("terminal").seq` (for background agent/SSE/animation wakes)
+    /// and re-settle synchronously without a layout resize.
+    pub fn bump_seq(&mut self) -> Result<(), String> {
+        self.surface_seq = self.surface_seq.wrapping_add(1);
+        if self.push_surface_sample()? {
+            self.settle()?;
+        }
+        Ok(())
+    }
+
+    /// Activate a staged painting and acknowledge its revision *after* frame bytes
+    /// have been written (LLP 1211 D3 — prevents typed-ahead arming against unshown UI).
+    pub fn commit_presented(&mut self, painted: Painted) {
+        self.frames += 1;
+        let frame_no = self.frames;
+        let shown_set: std::collections::HashSet<u32> = painted.shown.iter().copied().collect();
+        self.shown_at_frame.retain(|id, _| shown_set.contains(id));
+        for &id in &painted.shown {
+            self.shown_at_frame.entry(id).or_insert(frame_no);
+        }
+        self.presented = Some(painted);
+        if let Some(rev) = self.pending_ack.take() {
+            self.engine.acknowledge(Acknowledgement {
+                session: self.snapshot.header.session,
+                generation: self.snapshot.header.generation,
+                revision: rev,
+            });
+        }
+    }
+
+    /// Convenience for tests/callers: stage, activate, and return the active painting.
+    pub fn frame(&mut self) -> &Painted {
+        let staged = self.stage_frame();
+        self.commit_presented(staged);
+        self.presented.as_ref().unwrap()
+    }
+
+    /// Whether `node` was already shown in a previously flushed frame.
+    pub fn is_armed(&self, node: u32) -> bool {
+        self.shown_at_frame.contains_key(&node)
+    }
+
+    /// Active focusable nodes in reading order within the current modal scope.
+    pub fn focusable_order(&self) -> Vec<u32> {
+        let modal_root = self.companion.open_modals.last().and_then(|modal_id| {
+            self.companion
+                .nodes
+                .iter()
+                .find(|(_, m)| m.id.as_deref() == Some(modal_id.as_str()))
+                .map(|(&nid, _)| nid)
+        });
+        let roots: Vec<u32> = match modal_root {
+            Some(m) => vec![m],
+            None => self.snapshot_roots(),
+        };
+        let mut out = Vec::new();
+        for r in roots {
+            self.collect_focusable(r, modal_root.is_some(), &mut out);
+        }
+        out
+    }
+
+    fn collect_focusable(&self, node: u32, in_modal: bool, out: &mut Vec<u32>) {
+        let Some(item) = self.snapshot.item(node) else {
+            return;
+        };
+        if !in_modal && self.snapshot.inert(node) {
+            return;
+        }
+        let meta = self.companion.nodes.get(&node);
+        if !in_modal && meta.is_some_and(|m| m.semantic_tag.as_deref() == Some("dialog")) {
+            return;
+        }
+        let flags = item.node.flags;
+        let disabled = flags & exact_scene::flag::DISABLED != 0;
+        let focusable = !disabled
+            && (flags
+                & (exact_scene::flag::FOCUSABLE
+                    | exact_scene::flag::PRESSABLE
+                    | exact_scene::flag::EDITABLE)
+                != 0
+                || meta.is_some_and(|m| m.has_press || m.href.is_some()));
+        if focusable {
+            out.push(node);
+        }
+        for &c in &item.children {
+            self.collect_focusable(c, in_modal, out);
+        }
+    }
+
+    fn reconcile_focus(&mut self) {
+        let order = self.focusable_order();
+        if let Some(cur) = self.focus {
+            if order.contains(&cur) {
+                return;
+            }
+        }
+        self.focus = order
+            .iter()
+            .copied()
+            .find(|&n| self.is_editable(n))
+            .or_else(|| order.first().copied());
+        if let Some(f) = self.focus {
+            self.sync_caret_to_end(f);
+        }
+    }
+
+    fn sync_caret_to_end(&mut self, node: u32) {
+        let text = self.current_field_text(node);
+        self.caret = text.graphemes(true).count();
+    }
+
+    fn current_field_text(&self, node: u32) -> String {
+        if let Some(s) = self.field_text.get(&node) {
+            return s.clone();
+        }
+        if let Some(s) = self
+            .companion
+            .nodes
+            .get(&node)
+            .and_then(|m| m.value.as_ref())
+        {
+            return s.clone();
+        }
+        self.snapshot
+            .row::<exact_scene::Text>(node)
+            .map(|(_, t)| t.clone())
+            .unwrap_or_default()
+    }
+
+    fn is_editable(&self, node: u32) -> bool {
+        self.snapshot
+            .item(node)
+            .is_some_and(|i| i.node.flags & exact_scene::flag::EDITABLE != 0)
+    }
+
+    /// Find node by `testId` in the acknowledged companion snapshot or engine directory.
+    pub fn find_by_test_id(&mut self, test_id: &str) -> Option<u32> {
+        if let Some((&id, _)) = self
+            .companion
+            .nodes
+            .iter()
+            .find(|(_, m)| m.test_id.as_deref() == Some(test_id))
+        {
+            return Some(id);
+        }
+        match self.engine.sync(exact_engine_api::Question::Find {
+            test_id: test_id.to_string(),
+        }) {
+            Ok(exact_engine_api::Answered::Node(Some(n))) => Some(n),
+            _ => None,
+        }
+    }
+
+    /// Find node by `id` in the acknowledged companion snapshot.
+    pub fn find_by_id(&self, id: &str) -> Option<u32> {
+        self.companion
+            .nodes
+            .iter()
+            .find(|(_, m)| m.id.as_deref() == Some(id))
+            .map(|(&nid, _)| nid)
+    }
+
+    /// Press a specific node ID via `CoreEngine::post(Event::Press)`.
+    pub fn press_node(&mut self, node: u32) -> Result<(), String> {
+        self.engine.post(Event::Press { node });
+        self.settle()
+    }
+
+    /// Replace text on an editable field via `CoreEngine::post(Event::Text)`.
+    pub fn set_field_text(&mut self, node: u32, text: String) -> Result<(), String> {
+        self.field_text.insert(node, text.clone());
+        self.caret = text.graphemes(true).count();
+        self.engine.post(Event::Text { node, text });
+        self.settle()
+    }
+
+    /// Handle a decoded keyboard input against the presented frame (LLP 1211 D5).
+    pub fn handle_key(&mut self, key: Key) -> Result<After, String> {
+        // Hard exit on Ctrl-\.
+        if key == Key::Ctrl('\\') {
+            return Ok(After::Quit);
+        }
+
+        // First let any bound Contract `key=` handler observe the chord.
+        // On an editable field, normal text-editing keys (printable chars, Backspace,
+        // Delete, Left/Right/Home/End) still fall through to field editing so a field
+        // can bind `key=` for Tab/Enter/ArrowUp/ArrowDown without losing typing.
+        let chord = key.chord();
+        let editing_focused = self.focus.is_some_and(|f| self.is_editable(f));
+        let is_field_edit_key = matches!(
+            key,
+            Key::Char(_)
+                | Key::Named("Backspace" | "Delete" | "ArrowLeft" | "ArrowRight" | "Home" | "End")
+        );
+        let active_modal = self
+            .companion
+            .open_modals
+            .last()
+            .and_then(|id| self.find_by_id(id));
+        if !(editing_focused && is_field_edit_key)
+            && self
+                .engine
+                .dispatch_terminal_key(self.focus, active_modal, &chord)?
+        {
+            self.settle()?;
+            return Ok(if self.closed {
+                After::Quit
+            } else {
+                After::Continue
+            });
+        }
+
+        // Unhandled Ctrl-C exits cleanly.
+        if key == Key::Ctrl('c') {
+            return Ok(After::Quit);
+        }
+
+        // Tab / Shift+Tab traverse focusable controls in modal scope.
+        if key == Key::Named("Tab") || key == Key::BackTab {
+            let order = self.focusable_order();
+            if !order.is_empty() {
+                let next = match self.focus.and_then(|f| order.iter().position(|&x| x == f)) {
+                    Some(idx) if key == Key::BackTab => {
+                        if idx == 0 {
+                            order.len() - 1
+                        } else {
+                            idx - 1
+                        }
+                    }
+                    Some(idx) => (idx + 1) % order.len(),
+                    None => 0,
+                };
+                self.focus = Some(order[next]);
+                self.sync_caret_to_end(order[next]);
+                self.scroll_node_into_view(order[next], "nearest");
+                self.generation = self.generation.wrapping_add(1);
+            }
+            return Ok(After::Continue);
+        }
+
+        // Check `aria-keyshortcuts` when not typing printable chars into an editable field.
+        // Only armed controls (already flushed to screen in `commit_presented`) can fire,
+        // preventing typed-ahead keys from prematurely activating newly mounted UI (LLP 1211 D3).
+        let editing = self.focus.is_some_and(|f| self.is_editable(f));
+        if !editing || matches!(key, Key::Ctrl(_) | Key::Named("Escape")) {
+            if let Some(target) = self.match_shortcut(&chord) {
+                if self.is_armed(target) {
+                    self.press_node(target)?;
+                    return Ok(if self.closed {
+                        After::Quit
+                    } else {
+                        After::Continue
+                    });
+                }
+            }
+        }
+
+        // Escape closes the topmost open modal (firing `cancel`), or navigates Back.
+        if key == Key::Named("Escape") {
+            if let Some(top_modal) = self.companion.open_modals.last().cloned() {
+                let dlg = self.find_by_id(&top_modal);
+                self.engine.dismiss_terminal_modal(&top_modal, dlg)?;
+                self.settle()?;
+                return Ok(if self.closed {
+                    After::Quit
+                } else {
+                    After::Continue
+                });
+            }
+            self.engine.post(Event::Back);
+            self.settle()?;
+            return Ok(After::Continue);
+        }
+
+        // Editable field typing & caret motion.
+        if let Some(node) = self.focus.filter(|&f| self.is_editable(f)) {
+            let mut text = self.current_field_text(node);
+            let mut clusters: Vec<String> = text.graphemes(true).map(str::to_string).collect();
+            let pos = self.caret.min(clusters.len());
+            match key {
+                Key::Char(c) => {
+                    clusters.insert(pos, c.to_string());
+                    text = clusters.concat();
+                    self.caret = pos + 1;
+                    self.field_text.insert(node, text.clone());
+                    self.engine.post(Event::Text { node, text });
+                    self.settle()?;
+                    return Ok(After::Continue);
+                }
+                Key::Named("Backspace") => {
+                    if pos > 0 {
+                        clusters.remove(pos - 1);
+                        text = clusters.concat();
+                        self.caret = pos - 1;
+                        self.field_text.insert(node, text.clone());
+                        self.engine.post(Event::Text { node, text });
+                        self.settle()?;
+                    }
+                    return Ok(After::Continue);
+                }
+                Key::Named("Delete") => {
+                    if pos < clusters.len() {
+                        clusters.remove(pos);
+                        text = clusters.concat();
+                        self.field_text.insert(node, text.clone());
+                        self.engine.post(Event::Text { node, text });
+                        self.settle()?;
+                    }
+                    return Ok(After::Continue);
+                }
+                Key::Named("ArrowLeft") => {
+                    self.caret = pos.saturating_sub(1);
+                    self.generation = self.generation.wrapping_add(1);
+                    return Ok(After::Continue);
+                }
+                Key::Named("ArrowRight") => {
+                    self.caret = (pos + 1).min(clusters.len());
+                    self.generation = self.generation.wrapping_add(1);
+                    return Ok(After::Continue);
+                }
+                Key::Named("Home") => {
+                    self.caret = 0;
+                    self.generation = self.generation.wrapping_add(1);
+                    return Ok(After::Continue);
+                }
+                Key::Named("End") => {
+                    self.caret = clusters.len();
+                    self.generation = self.generation.wrapping_add(1);
+                    return Ok(After::Continue);
+                }
+                Key::Named("Enter") => {
+                    // Activate the next pressable button (including `appearance="none"` buttons
+                    // whose scene kind is `Box` with `PRESSABLE` / `has_press`).
+                    let order = self.focusable_order();
+                    if let Some(pos_idx) = order.iter().position(|&x| x == node) {
+                        if let Some(&btn) = order[pos_idx + 1..].iter().find(|&&id| {
+                            let item_pressable = self.snapshot.item(id).is_some_and(|i| {
+                                Kind::of(i.node.kind) == Some(Kind::Button)
+                                    || i.node.flags & exact_scene::flag::PRESSABLE != 0
+                            });
+                            let meta_pressable =
+                                self.companion.nodes.get(&id).is_some_and(|m| m.has_press);
+                            item_pressable || meta_pressable
+                        }) {
+                            self.press_node(btn)?;
+                        }
+                    }
+                    return Ok(if self.closed {
+                        After::Quit
+                    } else {
+                        After::Continue
+                    });
+                }
+                _ => {}
+            }
+        }
+
+        // Focused pressable activation on Enter/Space.
+        if matches!(key, Key::Named("Enter") | Key::Char(' ')) {
+            if let Some(node) = self.focus {
+                self.press_node(node)?;
+                return Ok(if self.closed {
+                    After::Quit
+                } else {
+                    After::Continue
+                });
+            }
+        }
+
+        // Arrow navigation among controls or scrolling the primary scroller.
+        // Inside an open modal dialog, ArrowUp/ArrowDown (and j/k when not editing)
+        // step focus across modal controls and keep the focused control scrolled into view.
+        let in_modal = self.has_layer() && self.focusable_order().len() > 1;
+        match key {
+            Key::Named("ArrowDown") | Key::Char('j') => {
+                if in_modal {
+                    self.move_focus(1);
+                } else if !self.scroll_primary(ROW) {
+                    self.move_focus(1);
+                }
+            }
+            Key::Named("ArrowUp") | Key::Char('k') => {
+                if in_modal {
+                    self.move_focus(-1);
+                } else if !self.scroll_primary(-ROW) {
+                    self.move_focus(-1);
+                }
+            }
+            Key::Named("PageDown") => {
+                let step = (self.rows.saturating_sub(2).max(1)) as f32 * ROW;
+                self.scroll_primary(step);
+            }
+            Key::Named("PageUp") => {
+                let step = (self.rows.saturating_sub(2).max(1)) as f32 * ROW;
+                self.scroll_primary(-step);
+            }
+            Key::Named("Home") | Key::Char('g') => {
+                self.scroll_primary_to(0.0);
+            }
+            Key::Named("End") | Key::Char('G') => {
+                self.scroll_primary_to(f32::INFINITY);
+            }
+            _ => {}
+        }
+        Ok(After::Continue)
+    }
+
+    fn move_focus(&mut self, delta: isize) {
+        let order = self.focusable_order();
+        if order.is_empty() {
+            return;
+        }
+        let cur = self
+            .focus
+            .and_then(|f| order.iter().position(|&x| x == f))
+            .unwrap_or(0) as isize;
+        let next = (cur + delta).rem_euclid(order.len() as isize) as usize;
+        self.focus = Some(order[next]);
+        self.sync_caret_to_end(order[next]);
+        self.scroll_node_into_view(order[next], "nearest");
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    fn match_shortcut(&self, chord: &str) -> Option<u32> {
+        for nid in self.focusable_order() {
+            if let Some(sc) = self
+                .companion
+                .nodes
+                .get(&nid)
+                .and_then(|m| m.aria_keyshortcuts.as_deref())
+            {
+                if sc.split_ascii_whitespace().any(|tok| tok == chord) {
+                    return Some(nid);
+                }
+            }
+        }
+        None
+    }
+
+    /// Scroll the primary presented scroller by `delta_px`.
+    pub fn scroll_primary(&mut self, delta_px: f32) -> bool {
+        let Some(painted) = self.presented.as_ref() else {
+            return false;
+        };
+        let Some((node, rect, content_h)) = primary_scroller(painted) else {
+            return false;
+        };
+        let view_h = rect.h.max(0) as f32 * ROW;
+        let max_off = (content_h - view_h).max(0.0);
+        let cur = self.scroll.get(&node).copied().unwrap_or(0.0);
+        let next = (cur + delta_px).clamp(0.0, max_off);
+        if (next - cur).abs() < 0.01 {
+            return false;
+        }
+        self.scroll.insert(node, next);
+        self.generation = self.generation.wrapping_add(1);
+        self.engine.post(Event::Scroll {
+            node,
+            motion: ScrollMotion::Offset(f64::from(next)),
+            position: Some(ScrollPosition {
+                offset: f64::from(next),
+                maximum: f64::from(max_off),
+            }),
+        });
+        let _ = self.settle();
+        true
+    }
+
+    fn scroll_primary_to(&mut self, target_px: f32) -> bool {
+        let Some(painted) = self.presented.as_ref() else {
+            return false;
+        };
+        let Some((node, rect, content_h)) = primary_scroller(painted) else {
+            return false;
+        };
+        let view_h = rect.h.max(0) as f32 * ROW;
+        let max_off = (content_h - view_h).max(0.0);
+        let next = target_px.clamp(0.0, max_off);
+        self.scroll.insert(node, next);
+        self.generation = self.generation.wrapping_add(1);
+        true
+    }
+
+    /// Handle a mouse event against the presented painting.
+    pub fn handle_mouse(&mut self, ev: MouseEvent) -> Result<After, String> {
+        let Some(painted) = self.presented.clone() else {
+            return Ok(After::Continue);
+        };
+        let row = if self.mode == Mode::Inline {
+            ev.row - self.anchor_row
+        } else {
+            ev.row
+        };
+        if row < 0 {
+            return Ok(After::Continue);
+        }
+        match ev.kind {
+            MouseKind::Down => match hit_test(&painted, ev.col, row) {
+                Hit::Run { href, .. } => {
+                    if href.starts_with('/') {
+                        self.open_url_route(&href)?;
+                    } else {
+                        self.opened_urls.push(href);
+                    }
+                }
+                Hit::Node(node) => {
+                    self.focus = Some(node);
+                    self.generation = self.generation.wrapping_add(1);
+                    if self.is_editable(node) {
+                        self.sync_caret_to_end(node);
+                    } else {
+                        self.press_node(node)?;
+                    }
+                }
+                Hit::OutsideLayer | Hit::None => {}
+            },
+            MouseKind::WheelUp | MouseKind::WheelDown => {
+                if let Some((node, rect, content_h)) = scroller_at(&painted, ev.col, row) {
+                    let view_h = rect.h.max(0) as f32 * ROW;
+                    let max_off = (content_h - view_h).max(0.0);
+                    let cur = self.scroll.get(&node).copied().unwrap_or(0.0);
+                    let delta = if ev.kind == MouseKind::WheelDown {
+                        ROW * 3.0
+                    } else {
+                        -ROW * 3.0
+                    };
+                    let next = (cur + delta).clamp(0.0, max_off);
+                    self.scroll.insert(node, next);
+                    self.generation = self.generation.wrapping_add(1);
+                }
+            }
+            MouseKind::Up | MouseKind::Move => {}
+        }
+        Ok(After::Continue)
+    }
+
+    /// Handle bracketed paste into the focused editable field.
+    pub fn handle_paste(&mut self, pasted: &str) -> Result<After, String> {
+        if let Some(node) = self.focus.filter(|&f| self.is_editable(f)) {
+            let mut text = self.current_field_text(node);
+            let mut clusters: Vec<String> = text.graphemes(true).map(str::to_string).collect();
+            let pos = self.caret.min(clusters.len());
+            let clean = pasted.replace(['\r', '\n'], " ");
+            let added: Vec<String> = clean.graphemes(true).map(str::to_string).collect();
+            let added_len = added.len();
+            clusters.splice(pos..pos, added);
+            text = clusters.concat();
+            self.caret = pos + added_len;
+            self.field_text.insert(node, text.clone());
+            self.engine.post(Event::Text { node, text });
+            self.settle()?;
+        }
+        Ok(After::Continue)
+    }
+}

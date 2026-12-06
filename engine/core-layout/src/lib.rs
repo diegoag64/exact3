@@ -38,10 +38,12 @@ use no_std_prelude::*;
 mod convert;
 mod leaf;
 mod state;
+mod terminal;
 mod text_edit;
 mod undo;
 mod unmount;
 use leaf::CoreLeaf;
+pub use terminal::driver_terminal;
 use text_edit::{DriverText, TextEdit};
 use undo::UndoLog;
 

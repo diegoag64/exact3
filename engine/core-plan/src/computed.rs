@@ -121,7 +121,10 @@ pub fn bind_painted_style(
     b: &BindingsRow,
     parse: StyleLink,
 ) -> Option<Box<dyn BoundStyle>> {
-    let property = crate::support::lookup(&crate::binding_name(b))?.style()?;
+    let key = crate::binding_name(b);
+    let property = crate::support::lookup(&key)
+        .or_else(|| crate::terminal_style(&key))?
+        .style()?;
     if property.border_width_side().is_none() && property.border_style_side().is_none() {
         // A session that can load any plan holds the table's `guards` block.
         return bind_guarded_style(p, b, parse);

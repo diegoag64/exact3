@@ -284,6 +284,28 @@ pub fn value_in(
             "baseline" => Align::Baseline,
             _ => return None,
         })),
+        (P::WHITE_SPACE, Literal::Str(s)) => ["normal", "nowrap", "pre", "pre-wrap", "pre-line"]
+            .iter()
+            .position(|&word| word == s)
+            .map(|i| V::Keyword(i as u16)),
+        (P::TEXT_OVERFLOW, Literal::Str(s)) => ["clip", "ellipsis"]
+            .iter()
+            .position(|&word| word == s)
+            .map(|i| V::Keyword(i as u16)),
+        (P::TEXT_DECORATION_LINE, Literal::Str(s)) => match s {
+            "none" => Some(V::Keyword(0)),
+            "underline" => Some(V::Keyword(1)),
+            "line-through" => Some(V::Keyword(2)),
+            "underline line-through" | "line-through underline" => Some(V::Keyword(3)),
+            _ => None,
+        },
+        (P::OPACITY, Literal::Number(n)) if (0.0..=1.0).contains(&n) => {
+            Some(V::Factor((n as f32).to_bits()))
+        }
+        (P::OPACITY, Literal::Str(s)) => {
+            let n = s.parse::<f32>().ok()?;
+            (n.is_finite() && (0.0..=1.0).contains(&n)).then_some(V::Factor(n.to_bits()))
+        }
         _ => None,
     }
 }

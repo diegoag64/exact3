@@ -32,6 +32,7 @@ use std::collections::HashMap;
 mod book;
 mod members;
 mod mutations;
+pub mod terminal_surface;
 pub mod viewport;
 pub use book::{Book, MutationEffects};
 use mutations::MutationChanges;
@@ -78,6 +79,7 @@ pub type DataLink = fn(
     Vec<usize>,
     &[usize],
     Option<(viewport::Project, [f32; 2])>,
+    Option<terminal_surface::Project>,
 ) -> Result<Box<dyn Book>, String>;
 pub const SOURCES: DataLink = lower::<true, true, false>;
 pub const MEMBER_SOURCES: DataLink = lower::<true, true, true>;
@@ -343,6 +345,7 @@ pub struct Events {
 struct Data<const SENDS: bool = true, const CALLS: bool = true, const MEMBERS: bool = true> {
     pub resources: Vec<Resource>,
     viewport: Option<Box<viewport::Samples>>,
+    terminal_surface: Option<Box<terminal_surface::Samples>>,
     local_slots: usize,
     failure_readers: Vec<usize>,
     mutation_by_slot: BTreeMap<exact_plan::SlotsId, usize>,
@@ -714,6 +717,7 @@ fn lower<const SENDS: bool, const CALLS: bool, const MEMBERS: bool>(
     failure_readers: Vec<usize>,
     dependent_joins: &[usize],
     viewport: Option<(viewport::Project, [f32; 2])>,
+    terminal_surface: Option<terminal_surface::Project>,
 ) -> Result<Box<dyn Book>, String> {
     let fetches: BTreeMap<_, _> = plan
         .fetches
@@ -721,6 +725,7 @@ fn lower<const SENDS: bool, const CALLS: bool, const MEMBERS: bool>(
         .map(|row| (plan.sources[row.source.0 as usize].name.0, row))
         .collect();
     let mut samples = None;
+    let mut term_samples = None;
     let mut resources = Vec::with_capacity(plan.resources.len());
     for (index, row) in plan.resources.iter().enumerate() {
         let name = plan.str(row.name);
@@ -744,8 +749,10 @@ fn lower<const SENDS: bool, const CALLS: bool, const MEMBERS: bool>(
         } else {
             row.ty
         };
-        let sampled = source == "exactViewport";
-        if sampled {
+        let sampled_viewport = source == "exactViewport";
+        let sampled_surface = source == "exactSurface" && terminal_surface.is_some();
+        let sampled = sampled_viewport || sampled_surface;
+        if sampled_viewport {
             let (project, points) = viewport.ok_or("link viewport sampling")?;
             if row.args.len != 0 || each.is_some() || project(plan, ty, points).is_none() {
                 return Err(format!("declare the viewport fields observed by {name}"));
@@ -755,6 +762,24 @@ fn lower<const SENDS: bool, const CALLS: bool, const MEMBERS: bool>(
                     Box::new(viewport::Samples {
                         rows: Vec::new(),
                         points,
+                        project,
+                    })
+                })
+                .rows
+                .push(resources.len());
+        } else if sampled_surface {
+            let project = terminal_surface.ok_or("link terminal surface sampling")?;
+            let initial = terminal_surface::Sample::default();
+            if row.args.len != 1 || each.is_some() || project(plan, ty, &initial).is_none() {
+                return Err(format!(
+                    "declare the terminal surface fields observed by {name}"
+                ));
+            }
+            term_samples
+                .get_or_insert_with(|| {
+                    Box::new(terminal_surface::Samples {
+                        rows: Vec::new(),
+                        sample: initial,
                         project,
                     })
                 })
@@ -807,6 +832,7 @@ fn lower<const SENDS: bool, const CALLS: bool, const MEMBERS: bool>(
     }
     Ok(Box::new(Data::<SENDS, CALLS, MEMBERS> {
         viewport: samples,
+        terminal_surface: term_samples,
         resources,
         local_slots: plan.slots.len(),
         failure_readers,

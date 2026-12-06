@@ -1,0 +1,169 @@
+//! Terminal cell-quantized layout driver wrapper (LLP 1211 D2).
+//!
+//! Linked only through `exact_core_link::terminal()` (`Links.layout` function pointer),
+//! costing zero bytes in non-terminal web, iOS, and Android builds (P9).
+
+use crate::CoreLayoutDriver;
+use alloc::boxed::Box;
+use exact_core::{
+    layout_seam::{
+        Constraints, LayoutDriver, LayoutFlush, LayoutKind, LayoutRetirement, TextSource,
+    },
+    style_ir::{ComputedStyle, StyleValue},
+    CoreFault, SlotId,
+};
+
+const COL_PX: f32 = 8.0;
+const ROW_PX: f32 = 16.0;
+const COL_RAW: i32 = 8 * 64;
+const ROW_RAW: i32 = 16 * 64;
+
+/// Round a point-valued `StyleValue` to whole cells (`COL_RAW` or `ROW_RAW`).
+/// Percentages, `auto`, and calculations pass through unchanged.
+fn snap_cell(value: StyleValue, cell_px: f32, cell_raw: i32) -> StyleValue {
+    match value {
+        StyleValue::Length(raw) => {
+            if raw == 0 {
+                StyleValue::Length(0)
+            } else {
+                let cells = (f64::from(raw) / f64::from(cell_raw)).round();
+                let snapped = (cells as i64).saturating_mul(i64::from(cell_raw));
+                let clamped = snapped.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+                StyleValue::Length(clamped)
+            }
+        }
+        StyleValue::Points(bits) => {
+            let px = f32::from_bits(bits);
+            if px == 0.0 || !px.is_finite() {
+                value
+            } else {
+                let snapped = (px / cell_px).round() * cell_px;
+                StyleValue::Points(snapped.to_bits())
+            }
+        }
+        other => other,
+    }
+}
+
+/// Apply terminal cell-box rules to a `ComputedStyle` before `layout/` solves it:
+/// - Terminal boxes use `border-box` sizing so `width="100%"` with borders or padding
+///   fits inside the viewport without clipping the right edge.
+/// - Any drawn border side occupies one full cell (`16` px top/bottom, `8` px left/right).
+/// - Point padding, margin, and gap quantize to whole cells on their axis.
+pub(crate) fn quantize_terminal_style(style: &ComputedStyle) -> ComputedStyle {
+    let mut out = style.clone();
+    out.border_box = true;
+    let painted = style.painted_border();
+    let uniform = style.border.length(0).ok().flatten().unwrap_or(0).max(0);
+    // Clear uniform border so per-side quantized widths govern each edge cleanly.
+    out.border = StyleValue::Length(0);
+    for side in 0..4 {
+        let drawn = uniform > 0 || painted[side] > 0.0;
+        let cell_px = if side == 0 || side == 2 {
+            ROW_PX
+        } else {
+            COL_PX
+        };
+        if drawn {
+            if out.border_style[side] == 0 {
+                out.border_style[side] = 1;
+            }
+            out.border_width[side] = cell_px.to_bits();
+        } else {
+            out.border_width[side] = 0.0f32.to_bits();
+        }
+    }
+    // Padding & margin: [top, right, bottom, left].
+    for side in 0..4 {
+        let (px, raw) = if side == 0 || side == 2 {
+            (ROW_PX, ROW_RAW)
+        } else {
+            (COL_PX, COL_RAW)
+        };
+        out.padding[side] = snap_cell(out.padding[side], px, raw);
+        out.margin[side] = snap_cell(out.margin[side], px, raw);
+    }
+    // Gap: [row_gap, column_gap].
+    out.gap[0] = snap_cell(out.gap[0], ROW_PX, ROW_RAW);
+    out.gap[1] = snap_cell(out.gap[1], COL_PX, COL_RAW);
+    out
+}
+
+/// In terminal mode, buttons size to their text caption in cells rather than a fixed
+/// 44 px mobile touch target.
+fn terminal_kind(kind: LayoutKind) -> LayoutKind {
+    match kind {
+        LayoutKind::Button => LayoutKind::Container,
+        other => other,
+    }
+}
+
+struct TerminalLayoutDriver(CoreLayoutDriver);
+
+/// Full solver set (block + flex + grid) with terminal cell-quantized borders, spaces,
+/// and button sizing (LLP 1211 D2).
+pub fn driver_terminal() -> Box<dyn LayoutDriver> {
+    Box::new(TerminalLayoutDriver(crate::inspectable_driver()))
+}
+
+impl LayoutDriver for TerminalLayoutDriver {
+    fn retire(self: Box<Self>) -> LayoutRetirement {
+        Box::new(self.0).retire()
+    }
+    fn begin(&mut self) {
+        self.0.begin();
+    }
+    fn commit(&mut self) -> bool {
+        self.0.commit()
+    }
+    fn rollback(&mut self) -> Option<u64> {
+        self.0.rollback()
+    }
+    fn set_text_source(&mut self, text: &TextSource) {
+        self.0.set_text_source(text);
+    }
+    fn mount(
+        &mut self,
+        id: SlotId,
+        parent: Option<SlotId>,
+        kind: LayoutKind,
+        style: &ComputedStyle,
+        text: &str,
+        root_space: Option<Constraints>,
+    ) -> Result<bool, CoreFault> {
+        let style = quantize_terminal_style(style);
+        self.0
+            .mount(id, parent, terminal_kind(kind), &style, text, root_space)
+    }
+    fn unmount(&mut self, id: SlotId) -> Result<bool, CoreFault> {
+        self.0.unmount(id)
+    }
+    fn place_before(
+        &mut self,
+        id: SlotId,
+        parent: SlotId,
+        before: Option<SlotId>,
+    ) -> Result<(), CoreFault> {
+        self.0.place_before(id, parent, before)
+    }
+    fn set_style(&mut self, id: SlotId, style: &ComputedStyle) -> Result<(), CoreFault> {
+        let style = quantize_terminal_style(style);
+        self.0.set_style(id, &style)
+    }
+    fn set_text(&mut self, id: SlotId, text: &str) -> Result<bool, CoreFault> {
+        self.0.set_text(id, text)
+    }
+    fn set_kind(&mut self, id: SlotId, kind: LayoutKind) -> Result<(), CoreFault> {
+        self.0.set_kind(id, terminal_kind(kind))
+    }
+    fn constrain_root(&mut self, id: SlotId, space: Constraints) -> Result<(), CoreFault> {
+        self.0.constrain_root(id, space)
+    }
+    fn flush<'a>(
+        &'a mut self,
+        text: &'a TextSource,
+        emit: &'a mut dyn FnMut(exact_core::layout_seam::LayoutDelta) -> Result<(), CoreFault>,
+    ) -> LayoutFlush<'a> {
+        self.0.flush(text, emit)
+    }
+}

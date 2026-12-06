@@ -74,7 +74,9 @@ fn slot_write_updates_the_scene_and_its_reader_only() {
 
 #[test]
 fn abort_before_settlement_keeps_the_staged_scene_and_slot_private() {
-    let p=compile("component App\n  state label = \"old\"\n  derive read = label\n  action change\n    label = \"next\"\n  view\n    text read\n");
+    let p = compile(
+        "component App\n  state label = \"old\"\n  derive read = label\n  action change\n    label = \"next\"\n  view\n    text read\n",
+    );
     let mut s = crate::boot(&p, 7, Default::default()).unwrap();
     let old = s.reader();
     let first = s.take_revision().unwrap();
@@ -98,7 +100,9 @@ fn region_work_skips_retained_rows_on_an_unrelated_write() {
             ("text item.toString()", 1),
             ("view\n          view\n            text item.toString()", 3),
         ] {
-            let source=format!("component App\n  state rows = range({size})\n  state spare = \"old\"\n  action unrelated\n    spare = \"new\"\n  action append\n    rows = rows.concat([{size}])\n  view\n    view\n      for item in rows key=item\n        {shape}\n");
+            let source = format!(
+                "component App\n  state rows = range({size})\n  state spare = \"old\"\n  action unrelated\n    spare = \"new\"\n  action append\n    rows = rows.concat([{size}])\n  view\n    view\n      for item in rows key=item\n        {shape}\n"
+            );
             let p = compile(&source);
             for seed in [false, true] {
                 let mut s = crate::boot(&p, 2, Default::default()).unwrap();
@@ -132,7 +136,13 @@ fn region_work_skips_retained_rows_on_an_unrelated_write() {
                 let (after, done) = counts(&s);
                 // Only the appended row renders; the kept rows are not visited.
                 assert_eq!(s.state.as_ref().unwrap().evaluations - before, per_row);
-                println!("{size} rows of {per_row} nodes seed={seed}: unrelated reads/edits {}/{} in {idle:?}, append {}/{} in {elapsed:?}",read-reads,visit-visits,after-read,done-visit);
+                println!(
+                    "{size} rows of {per_row} nodes seed={seed}: unrelated reads/edits {}/{} in {idle:?}, append {}/{} in {elapsed:?}",
+                    read - reads,
+                    visit - visits,
+                    after - read,
+                    done - visit
+                );
                 if cfg!(debug_assertions) {
                     assert!(after - read <= size + 1);
                     assert_eq!(done - visit, 1);
@@ -249,7 +259,9 @@ fn a_computed_change_visits_one_derive_and_one_mounted_binding() {
 #[test]
 fn nested_text_contributions_charge_rows_only_when_their_inputs_change() {
     for n in [8, 64] {
-        let source = format!("component App\n  state rows = range({n})\n  state visible = true\n  state idle = false\n  action unrelated\n    idle = true\n  action hide\n    visible = false\n  view\n    view\n      for item in rows key=item\n        text item.toString()\n        if visible\n          text \"detail\"\n");
+        let source = format!(
+            "component App\n  state rows = range({n})\n  state visible = true\n  state idle = false\n  action unrelated\n    idle = true\n  action hide\n    visible = false\n  view\n    view\n      for item in rows key=item\n        text item.toString()\n        if visible\n          text \"detail\"\n"
+        );
         let plan = compile(&source);
         for seed in [false, true] {
             let mut s = crate::boot(&plan, 1, Default::default()).unwrap();
@@ -268,7 +280,10 @@ fn nested_text_contributions_charge_rows_only_when_their_inputs_change() {
             let start = std::time::Instant::now();
             s.action(ActionsId(1), &[]).unwrap();
             let changed = reads(&s) - after;
-            println!("{n} nested rows seed={seed}: unrelated {idle} in {elapsed:?}, hide {changed} in {:?}", start.elapsed());
+            println!(
+                "{n} nested rows seed={seed}: unrelated {idle} in {elapsed:?}, hide {changed} in {:?}",
+                start.elapsed()
+            );
             if cfg!(debug_assertions) {
                 // A seeded reader re-renders and updates every row in place.
                 if seed {
@@ -419,7 +434,9 @@ fn one_computed_colour_edit_is_bounded_across_publication_attempts() {
                 0xff0000ff
             );
             assert_eq!(records, 1);
-            println!("{n} leaves seed={seed} (evaluations, restyles, settled, measured, children, records) {work:?} in {elapsed:?}");
+            println!(
+                "{n} leaves seed={seed} (evaluations, restyles, settled, measured, children, records) {work:?} in {elapsed:?}"
+            );
             #[cfg(debug_assertions)]
             assert_eq!(work == (1, 1, 1, 0, 0, 1), !seed);
         }
@@ -464,7 +481,9 @@ pub(super) fn allocation_work(f: impl FnOnce()) -> (usize, usize) {
 /// the seed inserts a subscription after the commit, as the earlier install did.
 #[test]
 fn install_after_commit_allocates_nothing() {
-    let plan = compile("component App\n  state pick = true\n  state a = \"left\"\n  state b = \"right\"\n  action right\n    pick = false\n  view\n    text pick ? a : b\n");
+    let plan = compile(
+        "component App\n  state pick = true\n  state a = \"left\"\n  state b = \"right\"\n  action right\n    pick = false\n  view\n    text pick ? a : b\n",
+    );
     let mut s = crate::boot(&plan, 1, Default::default()).unwrap();
     for seed in [false, true] {
         let state = s.state.as_mut().unwrap();
@@ -496,7 +515,9 @@ fn install_after_commit_allocates_nothing() {
 /// subscription, so the stale read runs the binding again.
 #[test]
 fn a_guard_switch_moves_the_read_set_and_its_subscription() {
-    let p = compile("component App\n  state pick = true\n  state a = \"left\"\n  state b = \"right\"\n  action right\n    pick = false\n  action editLeft\n    a = \"new left\"\n  action editRight\n    b = \"new right\"\n  view\n    text (pick ? a : b)\n");
+    let p = compile(
+        "component App\n  state pick = true\n  state a = \"left\"\n  state b = \"right\"\n  action right\n    pick = false\n  action editLeft\n    a = \"new left\"\n  action editRight\n    b = \"new right\"\n  view\n    text (pick ? a : b)\n",
+    );
     for seed in [false, true] {
         let mut s = crate::boot(&p, 1, Default::default()).unwrap();
         let reads = |s: &Session| {
@@ -738,7 +759,9 @@ fn nested_kept_rows_equal_a_cold_boot_after_every_edit() {
 #[test]
 fn a_grow_and_a_shrink_at_the_regions_limit_fit() {
     let source = |initial: &str| {
-        format!("component App\n  state step = \"{initial}\"\n  action flip\n    step = step == \"0\" ? \"1\" : \"0\"\n  view\n    view\n      for k in [\"a\", \"b\"] key=k\n        text (step == \"0\" ? (k == \"a\" ? \"x\" : \"yyyyyyyy\") : (k == \"a\" ? \"xxxxxxxx\" : \"y\"))\n")
+        format!(
+            "component App\n  state step = \"{initial}\"\n  action flip\n    step = step == \"0\" ? \"1\" : \"0\"\n  view\n    view\n      for k in [\"a\", \"b\"] key=k\n        text (step == \"0\" ? (k == \"a\" ? \"x\" : \"yyyyyyyy\") : (k == \"a\" ? \"xxxxxxxx\" : \"y\"))\n"
+        )
     };
     fn rows<'s>(s: &'s mut Session) -> &'s mut rows::Rows {
         let region = s.state.as_mut().unwrap().region.as_mut().unwrap();

@@ -442,20 +442,62 @@ pub(super) fn repair(missing: &crate::Counts, reason: &mut String) {
             "list.grouped-cells",
             "Use an ungrouped list or select the grouped-cell host",
         ),
-        ("list.scroll-overflow", "Use auto, scroll or hidden vertical overflow on the eager list so the layout supplies its scroll extent"),
-        ("list.eager-cross-size", "Give the eager list or its children a definite positive width when a flex row or a zero width can collapse its scrollable area"),
-        ("list.content-alignment", "Start the list content at its block start instead of aligning overflowing rows to the center or end"),
-        ("list.collapsing-margin", "Put the vertical spacing inside the row or use a flex parent to contain the list margin"),
-        ("list.window-flex-percentage-height", "Give the flex row a fixed height or its descendants fixed height bounds"),
-        ("list.row-percentage-height", "Give eager row content fixed height bounds so the row extents add exactly"),
-        ("list.row-percentage-inset", "Give vertical padding and margins inside the row fixed point lengths"),
-        ("list.row-image", "Use a row with supported content until image layout and publication are available"),
-        ("list.row-margin", "Give the outer row nonnegative fixed vertical margins"),
-        ("list.row-flex-basis", "Give the outer row a fixed height and leave its flex basis automatic"),
-        ("list.row-position", "Keep the outer row in normal flow and position content inside it"),
-        ("list.root-inset", "Place the list inside a positioned container and move that container"),
-        ("list.root-direction", "Put the right-to-left list inside a full-width container"),
-        ("list.percentage-box", "Give the list fixed lengths for percentage flex basis, horizontal flex padding and rounded corners"),
+        (
+            "list.scroll-overflow",
+            "Use auto, scroll or hidden vertical overflow on the eager list so the layout supplies its scroll extent",
+        ),
+        (
+            "list.eager-cross-size",
+            "Give the eager list or its children a definite positive width when a flex row or a zero width can collapse its scrollable area",
+        ),
+        (
+            "list.content-alignment",
+            "Start the list content at its block start instead of aligning overflowing rows to the center or end",
+        ),
+        (
+            "list.collapsing-margin",
+            "Put the vertical spacing inside the row or use a flex parent to contain the list margin",
+        ),
+        (
+            "list.window-flex-percentage-height",
+            "Give the flex row a fixed height or its descendants fixed height bounds",
+        ),
+        (
+            "list.row-percentage-height",
+            "Give eager row content fixed height bounds so the row extents add exactly",
+        ),
+        (
+            "list.row-percentage-inset",
+            "Give vertical padding and margins inside the row fixed point lengths",
+        ),
+        (
+            "list.row-image",
+            "Use a row with supported content until image layout and publication are available",
+        ),
+        (
+            "list.row-margin",
+            "Give the outer row nonnegative fixed vertical margins",
+        ),
+        (
+            "list.row-flex-basis",
+            "Give the outer row a fixed height and leave its flex basis automatic",
+        ),
+        (
+            "list.row-position",
+            "Keep the outer row in normal flow and position content inside it",
+        ),
+        (
+            "list.root-inset",
+            "Place the list inside a positioned container and move that container",
+        ),
+        (
+            "list.root-direction",
+            "Put the right-to-left list inside a full-width container",
+        ),
+        (
+            "list.percentage-box",
+            "Give the list fixed lengths for percentage flex basis, horizontal flex padding and rounded corners",
+        ),
         ("list.window-axis", "Use a vertical block list"),
         (
             "list.window-insets",

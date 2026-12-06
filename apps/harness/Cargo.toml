@@ -1,0 +1,21 @@
+[package]
+name = "harness-terminal"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "harness"
+path = "src/main.rs"
+
+[dependencies]
+exact-markdown = { path = "../../markdown" }
+exact-plan = { path = "../../plan" }
+exact-terminal = { path = "../../host/terminal" }
+png = "0.17"
+
+[build-dependencies]
+contract = { path = "../../contract/cli" }
+
+[dev-dependencies]
+contract = { path = "../../contract/cli" }

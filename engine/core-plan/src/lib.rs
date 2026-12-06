@@ -76,6 +76,7 @@ impl IntoPlan for &Plan {
 #[derive(Clone, Copy)]
 pub struct SourceLinks {
     viewport: Option<exact_core_data::viewport::Project>,
+    terminal_surface: Option<exact_core_data::terminal_surface::Project>,
     members: bool,
     lower: exact_core_data::DataLink,
     sends: bool,
@@ -88,6 +89,15 @@ impl SourceLinks {
     pub const fn with_viewport(&self) -> Self {
         Self {
             viewport: Some(exact_core_data::viewport::project),
+            ..*self
+        }
+    }
+
+    /// Select synchronous `exactSurface("terminal")` host surface projection
+    /// (LLP 1211 D6; linked only by terminal hosts).
+    pub const fn with_terminal_surface(&self) -> Self {
+        Self {
+            terminal_surface: Some(exact_core_data::terminal_surface::project),
             ..*self
         }
     }
@@ -111,6 +121,7 @@ impl SourceLinks {
 
 pub const READS: &SourceLinks = &SourceLinks {
     viewport: None,
+    terminal_surface: None,
     members: false,
     lower: exact_core_data::READS,
     sends: false,
@@ -119,6 +130,7 @@ pub const READS: &SourceLinks = &SourceLinks {
 };
 pub const CALL_SENDS: &SourceLinks = &SourceLinks {
     viewport: None,
+    terminal_surface: None,
     members: false,
     lower: exact_core_data::SOURCES,
     sends: true,
@@ -127,6 +139,7 @@ pub const CALL_SENDS: &SourceLinks = &SourceLinks {
 };
 pub const HTTP_SENDS: &SourceLinks = &SourceLinks {
     viewport: None,
+    terminal_surface: None,
     members: false,
     lower: exact_core_data::HTTP_SENDS,
     sends: true,
@@ -199,6 +212,7 @@ pub type Repeated<'a> = dyn Fn(
     + 'a;
 use columns::rule_of;
 pub use columns::{carried_kind, needs_columns, ColumnLink, COLUMNS};
+pub use exact_core_data::terminal_surface;
 /// A theme's fixed colour entry by name; a product whose plan has no theme names none.
 #[derive(Clone, Copy)]
 pub struct ThemeLink {
@@ -521,6 +535,11 @@ impl Links {
         move |key| {
             support::lookup(key)
                 .or_else(|| {
+                    (self.style_column == Some(StyleColumn::Terminal))
+                        .then(|| terminal::lookup(key))
+                        .flatten()
+                })
+                .or_else(|| {
                     if SELECT & LISTS != 0 && self.property_mask & LISTS != 0 {
                         lists::lookup(key)
                     } else {
@@ -562,12 +581,14 @@ impl Links {
     }
 }
 pub mod lists;
+mod rows;
 mod support;
 mod tags;
+mod terminal;
 mod translate;
+use rows::{Rows, Sources};
 pub use translate::mount_order;
 
-use alloc::collections::BTreeMap;
 use exact_core::layout_seam::Constraints;
 use exact_plan::{BindingKind, BindingsRow, Opcode, Plan, SlotsId};
 use support::Lower;
@@ -591,8 +612,13 @@ pub fn require_supported<const SELECT: u16>(admission: &Admission) -> Result<(),
 /// The core operand for a schema style row, from the same table admission and mount read.
 pub use translate::{linked_literal, names_text_style};
 
+pub(crate) use terminal::style as terminal_style;
+
 pub fn style_operand(id: crate::vocab::StyleId) -> Option<exact_core::style_ir::StylePropId> {
-    support::lookup(&format!("style.{}", id.name()))?.style()
+    let key = format!("style.{}", id.name());
+    support::lookup(&key)
+        .or_else(|| terminal::style(&key))?
+        .style()
 }
 
 /// Whether the whole table admits a schema style row and lowers nothing for it: a
@@ -653,12 +679,15 @@ fn inspect_selected<const DATA: bool, const SELECT: u16>(
     let mut a = Admission::default();
     let sources = DATA.then(|| Sources::new(p));
     let viewport = links.data.and_then(|data| data.viewport);
+    let terminal_surface = links.data.and_then(|data| data.terminal_surface);
     let mut rows = Rows {
         admission: &mut a,
         lookup: &lookup,
         opcodes: links.opcodes,
         work: DATA,
         viewport: DATA && viewport.is_some(),
+        terminal_surface: DATA && terminal_surface.is_some(),
+        terminal: links.style_column == Some(StyleColumn::Terminal),
     };
     let mut mapped = |key: String, n| rows.count(key, n);
     if (!DATA || links.data.is_none()) && needs_data(p) {
@@ -692,8 +721,10 @@ fn inspect_selected<const DATA: bool, const SELECT: u16>(
             } else {
                 p.type_(r.ty).elem
             };
-            let sampled = viewport.is_some() && p.str(r.source) == "exactViewport";
-            if sampled
+            let sampled_viewport = viewport.is_some() && p.str(r.source) == "exactViewport";
+            let sampled_surface = terminal_surface.is_some() && p.str(r.source) == "exactSurface";
+            let sampled = sampled_viewport || sampled_surface;
+            if sampled_viewport
                 && (r.args.len != 0
                     || r.each.len != 0
                     || viewport
@@ -701,6 +732,9 @@ fn inspect_selected<const DATA: bool, const SELECT: u16>(
                         .is_none())
             {
                 mapped("resources.viewport-fields".into(), 1);
+            }
+            if sampled_surface && !terminal::surface_fields_ok(p, r, terminal_surface) {
+                mapped("resources.terminal-surface-fields".into(), 1);
             }
             if signature
                 .is_some_and(|s| (!sampled && Some(s.ty) != answer) || s.params.len != r.args.len)
@@ -798,7 +832,11 @@ fn inspect_selected<const DATA: bool, const SELECT: u16>(
             }
         });
     });
-    if !matches!(p.surface.as_str(), "" | "gui") {
+    if p.surface == "terminal" {
+        if links.style_column != Some(StyleColumn::Terminal) {
+            mapped("surface.non-gui".into(), 1);
+        }
+    } else if !matches!(p.surface.as_str(), "" | "gui") {
         mapped("surface.non-gui".into(), 1);
     }
     // The eight required generic stacks have no effect without a font binding.
@@ -1177,9 +1215,12 @@ fn inspect_selected<const DATA: bool, const SELECT: u16>(
                 if b.kind == BindingKind::Prop
                     && b.id == crate::vocab::PropId::Type as u16
                     && direct(p.code(b.expr), Opcode::Str).is_some_and(|s| {
-                        !catalog::KEYBOARDS
-                            .iter()
-                            .any(|k| k.eq_ignore_ascii_case(p.str(exact_plan::StrId(s))))
+                        let word = p.str(exact_plan::StrId(s));
+                        !(links.style_column == Some(StyleColumn::Terminal)
+                            && word.eq_ignore_ascii_case("password"))
+                            && !catalog::KEYBOARDS
+                                .iter()
+                                .any(|k| k.eq_ignore_ascii_case(word))
                     })
                 {
                     if bindings[id.0 as usize].2.is_some() {
@@ -1365,40 +1406,6 @@ fn inspect_selected<const DATA: bool, const SELECT: u16>(
     Ok(state::delivered::admitted::<SELECT>(p, &links, a))
 }
 
-/// What admission counts a key against: the table's rows and the links' opcode names.
-struct Rows<'a, L> {
-    admission: &'a mut Admission,
-    lookup: &'a L,
-    opcodes: fn(&str) -> bool,
-    /// The mutation work book's keys have rows.
-    work: bool,
-    /// The viewport's resource and completion have rows.
-    viewport: bool,
-}
-
-impl<L: Fn(&str) -> Option<Lower>> Rows<'_, L> {
-    /// An instruction's opcode is admitted by the links' names, any other key by its
-    /// row. One call for each key, so that no call site holds a copy of the rule.
-    #[inline(never)]
-    fn count(&mut self, key: String, n: usize) {
-        let supported = match key.strip_prefix("opcode.") {
-            Some(name) => (self.opcodes)(name),
-            None => {
-                (self.lookup)(&key).is_some()
-                    || (self.work && support::MUTATION_WORK.contains(&key.as_str()))
-                    || (self.viewport
-                        && matches!(
-                            key.as_str(),
-                            "resource.exactViewport" | "completion.exactViewport"
-                        ))
-            }
-        };
-        self.admission.count(key, n, supported);
-    }
-}
-
-struct Sources<'a>(BTreeMap<&'a str, &'static str>);
-
 /// A refused boot's detail: a solver's refusal by its public name, which the host maps to
 /// its fix, and any other by its verdict.
 pub(crate) fn boot_refused(e: exact_core::CoreVerdict) -> String {
@@ -1419,28 +1426,6 @@ pub fn needs_data(plan: &Plan) -> bool {
 /// The work book is also needed when a decoded action sends to an app source.
 pub fn uses_data(plan: &Plan, used: &Counts) -> bool {
     needs_data(plan) || used.contains_key("opcode.Send")
-}
-
-impl<'a> Sources<'a> {
-    fn new(p: &'a Plan) -> Self {
-        let mut kinds = BTreeMap::new();
-        for f in &p.fetches {
-            kinds.insert(p.str(p.sources[f.source.0 as usize].name), "fetches");
-        }
-        for m in &p.modules {
-            let kind = if m.live { "modules.live" } else { "modules" };
-            kinds.insert(p.str(p.sources[m.source.0 as usize].name), kind);
-        }
-        Self(kinds)
-    }
-
-    fn kind<'b>(&self, source: &'b str) -> &'b str {
-        if exact_plan::runner_owned_source(source) {
-            source
-        } else {
-            self.0.get(source).copied().unwrap_or("sources")
-        }
-    }
 }
 
 /// Compile a complete admitted stateless plan to the core wire format with the

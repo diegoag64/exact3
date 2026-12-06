@@ -1,0 +1,35 @@
+# Native terminal host over `CoreEngine` + `exact-scene` + `TerminalCompanion`
+# (LLP 1211). Linked only by terminal binaries and tests; zero bytes in non-terminal
+# web, iOS, and Android builds (P9).
+[package]
+name = "exact-terminal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Terminal host: CoreEngine + exact-scene painted into character cells, headless or in a terminal"
+publish = false
+
+[dependencies]
+exact-core-engine = { path = "../../engine/core-engine" }
+exact-core-link = { path = "../../engine/core-link" }
+exact-core-plan = { path = "../../engine/core-plan" }
+exact-engine-api = { path = "../../engine/api" }
+exact-markdown = { path = "../../markdown" }
+exact-plan = { path = "../../plan" }
+exact-scene = { path = "../../scene" }
+exact-style-api = { path = "../../engine/style/api" }
+base64 = "0.22"
+png = "0.17"
+smol_str = "0.2.2"
+unicode-segmentation = "1.13"
+unicode-width = "0.2"
+vte = "0.15"
+vt100 = "0.15"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+rustix = { version = "1.1", features = ["termios", "event", "stdio"] }
+signal-hook = { version = "0.3", default-features = false }
+
+[dev-dependencies]
+contract = { path = "../../contract/cli" }

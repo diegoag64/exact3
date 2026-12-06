@@ -89,7 +89,8 @@ pub struct FontSize {
     pub weight: u16,
     pub direction: Direction,
     pub alignment: u8,
-    pub field: bool,
+    /// Bit 0: field, bits 1..=3: white_space (0..=4), bit 4: text_overflow (0=clip, 1=ellipsis).
+    flags: u8,
     /// A named style's leading times the size; `None` is normal.
     leading_bits: u32,
     pub face: crate::style_ir::TextFace,
@@ -101,18 +102,30 @@ impl FontSize {
     pub fn leading(self) -> Option<f32> {
         (self.leading_bits != u32::MAX).then(|| f32::from_bits(self.leading_bits))
     }
+    pub fn field(self) -> bool {
+        self.flags & 1 != 0
+    }
+    pub fn white_space(self) -> u8 {
+        (self.flags >> 1) & 0x7
+    }
+    pub fn text_overflow(self) -> u8 {
+        (self.flags >> 4) & 0x1
+    }
 }
 const _: () = assert!(core::mem::size_of::<FontSize>() == 24);
 /// Resolve a node's host text measurement inputs from its kind and computed style.
 pub fn font_size(kind: LayoutKind, style: &ComputedStyle) -> FontSize {
     let points = style.text.size(style.font_size);
     let start = style.text.start;
+    let field = matches!(kind, LayoutKind::Field | LayoutKind::TextArea);
+    let ws = style.white_space().min(4);
+    let to = style.text_overflow().min(1);
     FontSize {
         units: style.font_size,
         point_bits: points.to_bits(),
         direction: style.direction,
         alignment: style.text.alignment,
-        field: matches!(kind, LayoutKind::Field | LayoutKind::TextArea),
+        flags: u8::from(field) | (ws << 1) | (to << 4),
         weight: match (style.text.weight, start.weight) {
             (0, 0) => 400,
             (0, start) => start,

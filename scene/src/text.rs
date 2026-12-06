@@ -1,6 +1,8 @@
 //! Resolved measurement facts, shared by the scene and the engine interface.
 #[cfg(not(exact_core_no_std))]
-pub use exact_kernel::{AxisOffer, TextMeasureRequest as Measurement, TextStyle as ResolvedStyle};
+pub use exact_kernel::{
+    AxisOffer, TextMeasureRequest as Measurement, TextStyle as ResolvedStyle, WhiteSpace,
+};
 
 #[cfg(exact_core_no_std)]
 #[derive(Clone, Copy, Debug, PartialEq)]

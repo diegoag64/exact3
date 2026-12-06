@@ -158,6 +158,7 @@ grow = [
   [275, "Merge main: both sides spent the 275 lines the row held below its base."],
   [170, "Add interactive list window slicing and quiet-interval caching in engine/interim."],
   [370, "Wire keyed modal Entry projection, responsive resize, reset, static redirects, dynamic backGuarded, and declarative scene tests (LLP 1212 D3)."],
+  [1018, "Add terminal surface sample, companion snapshot, cell-quantized layout, and terminal admission helpers (LLP 1211)."],
 ]
 
 [[piece]]
@@ -817,3 +818,10 @@ check = "cargo test -p exact-android-shell"
 seeded = "cargo test -p exact-android-shell seeded_"
 interface = "android/shell/src/lib.rs"
 ceiling = 3496
+
+[[piece]]
+path = "host/terminal"
+check = "cargo test -p exact-terminal"
+seeded = "cargo test -p exact-terminal --test zero_cost seeded_"
+interface = "host/terminal/src/lib.rs"
+ceiling = 4050

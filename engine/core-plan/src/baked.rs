@@ -106,8 +106,12 @@ pub(crate) fn region_value(
         return Some(());
     }
     let unit = unit?;
+    let decl = (unit.parse)(p, b, v)?;
+    if p.surface == "terminal" && matches!(decl, crate::Declaration::Clear) {
+        return Some(());
+    }
     unit.baked?;
-    selected_in(prop, v, &(unit.parse)(p, b, v)?, names).map(drop)
+    selected_in(prop, v, &decl, names).map(drop)
 }
 
 impl Values {
@@ -158,8 +162,10 @@ fn prepare_with<const SELECT: u16>(
             .map(|id| p.binding(id))
             .filter(|b| b.kind == BindingKind::Style)
         {
-            let Some(prop) =
-                crate::support::lookup(&crate::binding_name(&b)).and_then(|r| r.style())
+            let key = crate::binding_name(&b);
+            let Some(prop) = crate::support::lookup(&key)
+                .or_else(|| crate::terminal_style(&key))
+                .and_then(|r| r.style())
             else {
                 continue;
             };

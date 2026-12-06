@@ -222,6 +222,7 @@ pub struct PaintRows {
     /// A clear bit proves that the declaration has no paint. Collisions use the map.
     declarations: u64,
     entries: HashMap<u32, Box<[Source]>>,
+    choices: BTreeMap<(u32, u16), Choices>,
     read: for<'a> fn(
         &'a PaintRows,
         u32,
@@ -229,6 +230,20 @@ pub struct PaintRows {
         [f32; 2],
         &TableWork,
     ) -> Option<PaintInputs<'a>>,
+}
+impl PaintRows {
+    pub(crate) fn choice_index(
+        &self,
+        declaration: u32,
+        field: u16,
+        value: &exact_plan::Value,
+    ) -> Option<u32> {
+        let map = self.choices.get(&(declaration, field))?;
+        match value {
+            exact_plan::Value::Number(n) => map.numbers.get(&n.to_bits()).copied(),
+            s => s.as_str().and_then(|s| map.strings.get(s).copied()),
+        }
+    }
 }
 
 pub struct PaintUnit {
@@ -371,6 +386,7 @@ fn bind(
 /// [`crate::UNREAD_ROWS`] its product selects.
 fn prepare<const BOUND: bool, const ROWS: u16>(p: &Plan, parse: StyleLink) -> Option<PaintRows> {
     let mut rows = HashMap::new();
+    let mut choice_maps = BTreeMap::new();
     for (i, node) in p.nodes.iter().enumerate() {
         let mut winners = BTreeMap::new();
         for id in node.bindings.iter() {
@@ -383,7 +399,10 @@ fn prepare<const BOUND: bool, const ROWS: u16>(p: &Plan, parse: StyleLink) -> Op
             let source = if let Some(v) = crate::literal_value(p, &b) {
                 parse(p, &b, &v).and_then(Op::from).map(Source::Fixed)
             } else if BOUND {
-                choices(p, &b, parse).map(|(_, ops)| Source::Choice(b.id, ops))
+                choices(p, &b, parse).map(|(keys, ops)| {
+                    choice_maps.insert((i as u32, b.id), keys);
+                    Source::Choice(b.id, ops)
+                })
             } else {
                 None
             };
@@ -399,6 +418,7 @@ fn prepare<const BOUND: bool, const ROWS: u16>(p: &Plan, parse: StyleLink) -> Op
     (!rows.is_empty()).then(|| PaintRows {
         declarations: rows.keys().fold(0, |bits, &id| bits | declaration_bit(id)),
         entries: rows,
+        choices: choice_maps,
         read: read::<BOUND>,
     })
 }

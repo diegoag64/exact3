@@ -81,7 +81,10 @@ fn landing_one_source_visits_its_value_reader_only() {
                         assert_eq!(s.resource_value(i), Some(&Value::Number(0.)));
                     }
                     assert_eq!(admissions, 1);
-                    println!("{n} resources, http={http}, answer={answer}, seed={seed}: {admissions} indexed admission, {runs} binding runs, publication={}, {elapsed:?}", publication.is_some());
+                    println!(
+                        "{n} resources, http={http}, answer={answer}, seed={seed}: {admissions} indexed admission, {runs} binding runs, publication={}, {elapsed:?}",
+                        publication.is_some()
+                    );
                     let bound = |runs| (runs == expected).then_some(()).ok_or((runs, expected));
                     assert_eq!(bound(runs), if seed { Err((n, expected)) } else { Ok(()) });
                 }
@@ -207,7 +210,9 @@ fn one_member_reply_renders_only_its_indexed_row() {
             } else {
                 "answers"
             };
-            let source = format!("component App\n  state keys = range({size})\n  resource answers = read(id) for id in keys as shape number\n  view\n    column\n      for answer, i in {subject} key=i\n        text answer.toString() height=24\n");
+            let source = format!(
+                "component App\n  state keys = range({size})\n  resource answers = read(id) for id in keys as shape number\n  view\n    column\n      for answer, i in {subject} key=i\n        text answer.toString() height=24\n"
+            );
             let plan = contract::compile(&source).unwrap();
             let mut session = boot_selected(
                 &plan,
@@ -238,7 +243,9 @@ fn one_member_reply_renders_only_its_indexed_row() {
                 let rows = after.rows_rendered - before.rows_rendered;
                 let keys = after.keys_compared - before.keys_compared;
                 let edits = after.rows_reconciled - before.rows_reconciled;
-                println!("{size} members, computed={seed}, changed={changed}: {rows} rendered, {edits} reconciled, {keys} keys");
+                println!(
+                    "{size} members, computed={seed}, changed={changed}: {rows} rendered, {edits} reconciled, {keys} keys"
+                );
                 assert_eq!((rows, edits), (u64::from(changed), u64::from(changed)));
                 assert_eq!(keys, u64::from(changed && seed));
                 let publication = session.take_revision();

@@ -228,7 +228,7 @@ impl Family {
                 _ => {
                     return Err(Trap::NonFiniteKey {
                         pc: self.key.last().map_or(0, |step| step.pc),
-                    })
+                    });
                 }
             };
             let id = match live.keys.get(&key) {
@@ -594,7 +594,10 @@ mod tests {
                         (if eager { size } else { 1 }, 1)
                     );
                     assert_eq!(live.failed(), fail);
-                    println!("{size} members, failure={fail}, eager={eager}, {touched} records touched, {} updated", live.writes.get());
+                    println!(
+                        "{size} members, failure={fail}, eager={eager}, {touched} records touched, {} updated",
+                        live.writes.get()
+                    );
                 }
             }
         }

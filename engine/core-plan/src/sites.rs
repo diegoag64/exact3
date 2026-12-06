@@ -227,13 +227,21 @@ pub(super) fn selected_layout_kind<const LISTS: bool>(
         return Some(LayoutKind::ButtonBox);
     }
     let key = super::ordinal("node", catalog::NODES, n.node_type.into());
-    let rule = crate::support::lookup(&key).or_else(|| {
-        if LISTS {
-            crate::lists::lookup(&key)
-        } else {
-            None
-        }
-    });
+    let rule = crate::support::lookup(&key)
+        .or_else(|| {
+            if p.surface == "terminal" && key == "node.Image" {
+                Some(crate::support::Lower::Node(LayoutKind::Container))
+            } else {
+                None
+            }
+        })
+        .or_else(|| {
+            if LISTS {
+                crate::lists::lookup(&key)
+            } else {
+                None
+            }
+        });
     match rule {
         Some(crate::support::Lower::Node(kind)) => Some(kind),
         _ => None,

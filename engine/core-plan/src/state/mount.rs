@@ -76,6 +76,7 @@ pub(super) fn stateful<const DATA: bool, const SELECT: u16>(
                 failure_readers,
                 &dependent_joins,
                 links.data.and_then(|d| d.viewport).map(|p| (p, points)),
+                links.data.and_then(|d| d.terminal_surface),
             )?)
         },
         ..State::default()
@@ -184,7 +185,10 @@ pub(super) fn stateful<const DATA: bool, const SELECT: u16>(
             links.regions = Some(list::select(p, parent, link));
         }
     }
-    let publish_row = crate::field::repeated::<SELECT>(links.selected_columns::<SELECT>());
+    let publish_row = crate::field::repeated::<SELECT>(
+        links.selected_columns::<SELECT>(),
+        session.styles.as_ref().and_then(|s| s.paint()),
+    );
     let mut region = if let Some((parent, cut)) = marker {
         let link = links.regions.ok_or("link the declared region")?;
         let program = (link.lower)(p, lower, links.styles, links.selected_columns::<SELECT>())?;

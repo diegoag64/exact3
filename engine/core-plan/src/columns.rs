@@ -159,7 +159,10 @@ pub(crate) fn column(b: &BindingsRow, columns: Option<&'static ColumnLink>) -> O
 /// A binding's lowering: its row in the admission table, else its column.
 #[inline(always)]
 pub(crate) fn rule_of(b: &BindingsRow, columns: Option<&'static ColumnLink>) -> Option<Lower> {
-    support::lookup(&binding_name(b)).or_else(|| column(b, columns))
+    let key = binding_name(b);
+    support::lookup(&key)
+        .or_else(|| crate::terminal_style(&key))
+        .or_else(|| column(b, columns))
 }
 
 fn admit(p: &Plan, a: &mut Admission) {

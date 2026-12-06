@@ -121,7 +121,7 @@ fn resume<const FILTER: bool>(f: &mut Frame<'_>, pc: usize) -> Result<(), Trap> 
                 return Err(Trap::TypeMismatch {
                     pc: c.pc,
                     op: Opcode::Filter,
-                })
+                });
             }
         }
     } else {

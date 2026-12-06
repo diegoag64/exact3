@@ -320,7 +320,7 @@ impl<const SENDS: bool, const CALLS: bool, const MEMBERS: bool> Data<SENDS, CALL
                     continue;
                 }
                 MutationMode::Parallel if candidate.active.len() + staged >= OUTSTANDING => {
-                    return Err(CoreFault::BudgetExceeded)
+                    return Err(CoreFault::BudgetExceeded);
                 }
                 MutationMode::Newest => {
                     if !candidate.active.is_empty() || staged > 0 {

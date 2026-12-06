@@ -108,6 +108,10 @@ path = "host/svg-file"
 owner = "contract"
 
 [[owner]]
+path = "host/terminal"
+owner = "runner"
+
+[[owner]]
 path = "data"
 owner = "contract"
 

@@ -101,6 +101,52 @@ impl<const DATA: bool, const SELECT: u16> Session<DATA, SELECT> {
         }
         result.map(drop)
     }
+
+    /// Update the synchronous `exactSurface("terminal")` sample without triggering a layout
+    /// resize (LLP 1211 D6).
+    pub fn update_terminal_surface(
+        &mut self,
+        next: exact_core_data::terminal_surface::Sample,
+    ) -> Result<bool, super::ActionError> {
+        let previous = if DATA {
+            self.state
+                .as_mut()
+                .and_then(|s| s.data.as_mut())
+                .and_then(|d| d.replace_terminal_surface(next))
+        } else {
+            None
+        };
+        let Some(previous) = previous else {
+            return Ok(false);
+        };
+        let result = self.settle(
+            &Default::default(),
+            |_, state| {
+                Ok(super::ActionIntents {
+                    refresh: state
+                        .data
+                        .as_ref()
+                        .expect("terminal surface source")
+                        .surface_rows()
+                        .iter()
+                        .copied()
+                        .collect(),
+                    ..Default::default()
+                })
+            },
+            |_, _| Ok(()),
+        );
+        if result.is_err() {
+            self.state
+                .as_mut()
+                .expect("terminal surface")
+                .data
+                .as_mut()
+                .expect("terminal surface source")
+                .replace_terminal_surface(previous);
+        }
+        result.map(|_| true)
+    }
     /// Freeze the reader for a host revision just taken.
     pub fn taken(
         &mut self,

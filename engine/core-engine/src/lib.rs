@@ -40,6 +40,10 @@ pub use routing::checked as session_routes;
 mod sites;
 #[cfg(not(exact_core_no_std))]
 mod submit;
+#[cfg(not(exact_core_no_std))]
+mod terminal_companion;
+#[cfg(not(exact_core_no_std))]
+pub use terminal_companion::{TerminalCompanion, TerminalNodeMeta, TerminalSurfaceSample};
 
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
@@ -297,7 +301,18 @@ fn measure_points(
                 white_space: if r.field {
                     exact_kernel::WhiteSpace::PreWrap
                 } else {
-                    plain.white_space
+                    match r.white_space {
+                        1 => exact_kernel::WhiteSpace::Nowrap,
+                        2 => exact_kernel::WhiteSpace::Pre,
+                        3 => exact_kernel::WhiteSpace::PreWrap,
+                        4 => exact_kernel::WhiteSpace::PreLine,
+                        _ => plain.white_space,
+                    }
+                },
+                text_overflow: if r.text_overflow == 1 {
+                    exact_kernel::TextOverflow::Ellipsis
+                } else {
+                    plain.text_overflow
                 },
                 ..plain
             },

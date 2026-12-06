@@ -85,9 +85,10 @@ fn binding_in<const SELECT: u16>(
         {
             None
         }
-        (Lower::ControlType, Value::Str(s)) => {
-            (!plan.str(s).eq_ignore_ascii_case("password")).then_some(Binding::NoLayout)
-        }
+        (Lower::ControlType, Value::Str(s)) => (links.style_column
+            == Some(crate::StyleColumn::Terminal)
+            || !plan.str(s).eq_ignore_ascii_case("password"))
+        .then_some(Binding::NoLayout),
         (Lower::Property(Field::Role | Field::String(_)), Value::Str(_)) => Some(Binding::NoLayout),
         (Lower::Metadata, _) if SELECT & crate::LISTS != 0 => Some(Binding::NoLayout),
         // A style row another host honours: its literal is held by the plan and read by
@@ -173,7 +174,10 @@ pub fn linked_literal(
     if b.kind != exact_plan::BindingKind::Style {
         return None;
     }
-    let rule @ Lower::Style(_) = crate::support::lookup(&binding_name(b))? else {
+    let key = binding_name(b);
+    let rule @ Lower::Style(_) =
+        crate::support::lookup(&key).or_else(|| crate::terminal_style(&key))?
+    else {
         return None;
     };
     let v = code::Scan::default().literal(p.code(b.expr)).ok()?;
@@ -191,7 +195,10 @@ pub fn names_text_style(p: &Plan, b: &exact_plan::BindingsRow, links: crate::Lin
     if b.kind != exact_plan::BindingKind::Style {
         return false;
     }
-    let Some(rule @ Lower::Style(_)) = crate::support::lookup(&binding_name(b)) else {
+    let key = binding_name(b);
+    let Some(rule @ Lower::Style(_)) =
+        crate::support::lookup(&key).or_else(|| crate::terminal_style(&key))
+    else {
         return false;
     };
     match code::Scan::default().literal(p.code(b.expr)) {

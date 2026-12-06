@@ -29,7 +29,9 @@ mod tests {
     /// same action writes is held, and a whole number is held again.
     #[test]
     fn a_fraction_unsets_an_integer_column_and_the_turn_stands() {
-        let plan = compile("component App\n  state n = 3\n  state label = \"old\"\n  action change\n    n = 3.5\n    label = \"new\"\n  action back\n    n = 4\n  view\n    view\n      text label testId=\"label\"\n      text \"row\" tabindex=n testId=\"row\"\n");
+        let plan = compile(
+            "component App\n  state n = 3\n  state label = \"old\"\n  action change\n    n = 3.5\n    label = \"new\"\n  action back\n    n = 4\n  view\n    view\n      text label testId=\"label\"\n      text \"row\" tabindex=n testId=\"row\"\n",
+        );
         let missing = crate::admit(&plan).unwrap().missing;
         assert!(missing.is_empty(), "{missing:?}");
         let mut session = crate::boot(&plan, 1, Default::default()).unwrap();
@@ -63,7 +65,9 @@ mod tests {
         let keyed = "      for row in rows key=row\n        text row tabindex=n\n";
         let arm = "      if on\n        text \"row\" tabindex=n\n";
         for (shape, name) in [(keyed, "keyed row"), (arm, "arm")] {
-            let source = format!("component App\n  state n = 3\n  state on = true\n  state rows = [\"a\"]\n  state label = \"old\"\n  action change\n    n = 3.5\n    label = \"new\"\n  view\n    view\n      text label\n{shape}");
+            let source = format!(
+                "component App\n  state n = 3\n  state on = true\n  state rows = [\"a\"]\n  state label = \"old\"\n  action change\n    n = 3.5\n    label = \"new\"\n  view\n    view\n      text label\n{shape}"
+            );
             let plan = compile(&source);
             let missing = crate::admit(&plan).unwrap().missing;
             assert!(missing.is_empty(), "{name}: {missing:?}");

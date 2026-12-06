@@ -22,6 +22,11 @@ pub trait Book {
     fn resources(&self) -> usize;
     fn sampled_rows(&self) -> &[usize];
     fn replace_viewport(&mut self, points: [f32; 2]) -> Option<[f32; 2]>;
+    fn surface_rows(&self) -> &[usize];
+    fn replace_terminal_surface(
+        &mut self,
+        sample: terminal_surface::Sample,
+    ) -> Option<terminal_surface::Sample>;
     fn due(&self) -> Option<(f64, Due)>;
     fn set_follow(&mut self, index: usize, armed: bool, now: f64);
     fn defer(&mut self, index: usize, deferred: bool) -> bool;
@@ -110,8 +115,16 @@ impl<const SENDS: bool, const CALLS: bool, const MEMBERS: bool> Book
     #[cfg(debug_assertions)]
     fn retained_work(&self) -> String {
         let live: BTreeMap<_, _> = self.live.iter().collect();
-        format!("tickets {} {live:?} retired {:?} pending {:?} sent {} mutations {:?} due {:?} writers {:?}",
-            self.next,self.retired.iter().collect::<Vec<_>>(),self.pending_failures,self.sent,self.mutations,self.due(),self.refresh_writers)
+        format!(
+            "tickets {} {live:?} retired {:?} pending {:?} sent {} mutations {:?} due {:?} writers {:?}",
+            self.next,
+            self.retired.iter().collect::<Vec<_>>(),
+            self.pending_failures,
+            self.sent,
+            self.mutations,
+            self.due(),
+            self.refresh_writers
+        )
     }
 
     fn due(&self) -> Option<(f64, Due)> {
@@ -146,6 +159,18 @@ impl<const SENDS: bool, const CALLS: bool, const MEMBERS: bool> Book
     fn replace_viewport(&mut self, points: [f32; 2]) -> Option<[f32; 2]> {
         let view = self.viewport.as_mut()?;
         (view.points != points).then(|| core::mem::replace(&mut view.points, points))
+    }
+    fn surface_rows(&self) -> &[usize] {
+        self.terminal_surface
+            .as_ref()
+            .map_or(&[], |surf| &surf.rows)
+    }
+    fn replace_terminal_surface(
+        &mut self,
+        sample: terminal_surface::Sample,
+    ) -> Option<terminal_surface::Sample> {
+        let surf = self.terminal_surface.as_mut()?;
+        (surf.sample != sample).then(|| core::mem::replace(&mut surf.sample, sample))
     }
 
     fn stand_in(&self, index: usize) -> &Value {
@@ -196,7 +221,13 @@ impl<const SENDS: bool, const CALLS: bool, const MEMBERS: bool> Book
             .viewport
             .as_ref()
             .filter(|v| v.rows.binary_search(&index).is_ok())
-            .and_then(|v| (v.project)(plan, self.resources[index].ty, v.points));
+            .and_then(|v| (v.project)(plan, self.resources[index].ty, v.points))
+            .or_else(|| {
+                self.terminal_surface
+                    .as_ref()
+                    .filter(|s| s.rows.binary_search(&index).is_ok())
+                    .and_then(|s| (s.project)(plan, self.resources[index].ty, &s.sample))
+            });
         self.resources[index].ask::<MEMBERS>(plan, run, scope, force, prior, sample)
     }
 

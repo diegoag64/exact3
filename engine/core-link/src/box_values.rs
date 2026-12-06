@@ -30,6 +30,10 @@ pub(super) fn supports(p: P) -> bool {
                 | P::ALIGN_CONTENT
                 | P::JUSTIFY
                 | P::DISPLAY
+                | P::WHITE_SPACE
+                | P::TEXT_OVERFLOW
+                | P::TEXT_DECORATION_LINE
+                | P::OPACITY
         )
 }
 
@@ -80,6 +84,7 @@ pub(super) fn lower(
         RowValue::Number(n)
             if p == P::SHRINK
                 || p == P::FLEX_GROW
+                || p == P::OPACITY
                 || (p.border_width_side().is_some() && units(n as f32, 64.).is_some()) =>
         {
             literal::value(p, literal::Literal::Number(n))?
