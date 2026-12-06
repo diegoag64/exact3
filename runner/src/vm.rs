@@ -107,7 +107,27 @@ pub trait Demand {
     fn derive(&self, index: u32, env: &Env<'_>, pc: usize) -> Result<Outcome, Trap>;
     /// Observe an executed load, including loads before a trap.
     fn read(&self, read: Read, env: &Env<'_>);
+    /// The read-logging interpreter. Only a demand object's table names it, so a product
+    /// that builds no demand object links none of it (P9).
+    #[doc(hidden)]
+    fn logged(&self) -> &'static Logged {
+        &LOGGED
+    }
 }
+
+/// The interpreter's read-logging instances, reached through [`Demand::logged`].
+#[doc(hidden)]
+pub struct Logged {
+    machine: fn(&[u8], &Env<'_>, &[u32], &mut Scratch) -> Result<Outcome, Trap>,
+    marked: marked::Logged,
+}
+
+static LOGGED: Logged = Logged {
+    machine: |code, env, allowed, scratch| {
+        eval_logged(code, env, allowed, scratch, RefCell::<Vec<Read>>::default())
+    },
+    marked: marked::run_logged,
+};
 
 /// A resource's value and status become readable together during settlement.
 pub fn resource_hidden(env: &Env<'_>, resource: usize) -> bool {
@@ -603,16 +623,9 @@ fn eval_machine(
     allowed_writes: &[u32],
     scratch: &mut Scratch,
 ) -> Result<Outcome, Trap> {
-    if env.demand.is_some() {
-        eval_logged(
-            code,
-            env,
-            allowed_writes,
-            scratch,
-            RefCell::<Vec<Read>>::default(),
-        )
-    } else {
-        eval_logged(code, env, allowed_writes, scratch, ())
+    match env.demand {
+        Some(demand) => (demand.logged().machine)(code, env, allowed_writes, scratch),
+        None => eval_logged(code, env, allowed_writes, scratch, ()),
     }
 }
 

@@ -507,7 +507,7 @@ impl<'a> Decoded<'a> {
     }
 }
 
-impl Collecting {
+impl<A: Application> Collecting<A> {
     /// Development counts of the served collection's work.
     pub fn served_counts(&self) -> Option<ServedCounts> {
         self.served.as_ref().map(|served| served.counts)
@@ -654,11 +654,7 @@ impl Collecting {
                 Err(why) => OriginAnswer::Served(Err(why)),
             },
         };
-        if let Some(runner) = self.engine.selected_runner() {
-            runner.data().owed_by = capability.ticket;
-        }
-        let verdict = (self.engine)
-            .selected_delivery(capability.ticket, |runner| runner.origin_answer(answer));
+        let verdict = self.deliver_origin(capability.ticket, answer);
         match http {
             true => verdict,
             false => Verdict::ReplyRefused,

@@ -32,17 +32,20 @@ use super::*;
 use exact_collection_api::Descriptor;
 use exact_collection_door::{CollectionReply, CollectionWork, Collections};
 use exact_engine_api::{
-    Acknowledgement, Answered, CapabilityInfo, Question, Refusal, Revision, Ticket, Turn, Viewport,
-    Work,
+    Acknowledgement, Answered, Calls, CapabilityInfo, Question, Refusal, Revision, Ticket, Turn,
+    Viewport, Work,
 };
-use exact_engine_origin::{Collecting, CollectionCapability, CollectionLinks, Origin};
-use exact_engine_origin_development::Development;
+use exact_engine_interim::Declared;
+use exact_engine_origin::{Application, Collecting, CollectionCapability, CollectionLinks, Origin};
+use exact_engine_origin_development::{application_style_trace, compiled_with_application};
 use exact_origin_start::{Launched, Progress, StartRefused, Started, Why};
 use exact_partition_writer::{NotPosted, Posted, ProjectedOrigin, Worker};
 use exact_plan::collection::CollectionPlan;
 use exact_runner::runner::Draws;
 use exact_store_api::Refusal as ByteRefusal;
 use exact_store_file_host::{collection_partition, NativeDirectory};
+
+pub(crate) mod observed;
 
 /// What a remake of an origin session, and every journal replay on one, answers.
 pub(crate) const NO_REMAKE: &str =
@@ -55,9 +58,6 @@ const LAUNCH: Duration = Duration::from_secs(120);
 /// How long the session's end waits for the writer to answer what was posted.
 pub(crate) const END: Duration = Duration::from_secs(10);
 
-/// The ordinary compile's refusal of an app that declares a collection.
-const PORT: &str = "lower-collection-port";
-
 /// Where an origin session's work goes: the partition's writer, or a test's wrapper of it.
 pub(crate) trait Door {
     fn post(
@@ -68,6 +68,9 @@ pub(crate) trait Door {
     /// The writer's orderly close, after the end: its store closes on its own thread, so
     /// the next launch does no recovery ([`Worker::close`]).
     fn close(&self) -> Result<usize, exact_partition_writer::Refused>;
+    /// Optional observation on the owning thread after the writer and its follow-ups drain.
+    #[inline(always)]
+    fn observe_end(&self, _read: impl FnOnce() -> Result<usize, String>) {}
     /// The writer's answers, and the session's wake for them, for a check's door that
     /// answers a post itself.
     #[cfg(test)]
@@ -143,22 +146,22 @@ impl<D: exact_origin_start::AsyncClose> exact_origin_start::AsyncClose for Posts
 }
 
 /// The origin engine as the start drives it; it reads as the engine itself.
-pub(crate) struct Opened(Collecting);
+pub(crate) struct Opened<A: Application = Declared>(Collecting<A>);
 
-impl std::ops::Deref for Opened {
-    type Target = Collecting;
-    fn deref(&self) -> &Collecting {
+impl<A: Application> std::ops::Deref for Opened<A> {
+    type Target = Collecting<A>;
+    fn deref(&self) -> &Collecting<A> {
         &self.0
     }
 }
 
-impl std::ops::DerefMut for Opened {
-    fn deref_mut(&mut self) -> &mut Collecting {
+impl<A: Application> std::ops::DerefMut for Opened<A> {
+    fn deref_mut(&mut self) -> &mut Collecting<A> {
         &mut self.0
     }
 }
 
-impl exact_origin_start::Collection for Opened {
+impl<A: Application> exact_origin_start::Collection for Opened<A> {
     type Capability = CollectionCapability;
     fn opening(&mut self) -> Option<CollectionWork<CollectionCapability>> {
         self.0.opening()
@@ -193,28 +196,124 @@ impl exact_origin_start::Collection for Opened {
     }
 }
 
-/// The app's engine without the collection port, or why not: `None` when the ordinary
-/// compile refuses only for want of the port.
-pub(super) fn plain(app: &Path) -> Result<Option<Interim>, String> {
-    let mut port = false;
-    let compiled = exact_engine_interim::Compiled::with_refusal(&app.join("app.contract"), |e| {
-        port = e.id == PORT;
-        e.to_string()
-    });
-    match compiled {
-        Ok(compiled) => Interim::compiled(&compiled, identity(app)).map(Some),
-        Err(_) if port => Ok(None),
-        Err(why) => Err(why),
+pub(super) struct PreparedCollection {
+    compiled: contract::CompiledCollection,
+    app_id: String,
+    path: PathBuf,
+    default_path: bool,
+}
+
+impl PreparedCollection {
+    pub(super) fn compile(app: &Path, data: Option<PathBuf>) -> Result<Self, String> {
+        let compiled = contract::compile_path_collection_mapped(&app.join("app.contract"))
+            .map_err(|why| why.to_string())?;
+        Self::validate(app, compiled, data)
+    }
+
+    pub(super) fn validate(
+        app: &Path,
+        compiled: contract::CompiledCollection,
+        data: Option<PathBuf>,
+    ) -> Result<Self, String> {
+        let app_id = checked_app_id(app, &compiled)?.to_owned();
+        let default_path = data.is_none();
+        let path = data.unwrap_or_else(|| app.join(".exact/data"));
+        let cannot_open = |reason: &str| {
+            format!(
+                "the collection `{}` cannot open {}: {reason}",
+                compiled.plan.declaration().name,
+                path.display()
+            )
+        };
+        if !path.is_absolute() {
+            let (name, path) = (compiled.plan.declaration().name.clone(), path.clone());
+            let why = Why::Relative;
+            return Err(rendered(app, &app_id, StartRefused { name, path, why }));
+        }
+        match path.metadata() {
+            Ok(metadata) if metadata.is_file() => {
+                return Err(cannot_open("the data path is a file. Provide a directory."));
+            }
+            Ok(metadata) if !metadata.is_dir() => {
+                return Err(cannot_open(
+                    "the data path is not a directory. Provide a directory.",
+                ));
+            }
+            Ok(_) => {}
+            // A symbolic link to nothing, the path or a missing ancestor, would be followed
+            // by the directory's creation.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if let Some(link) = dangling_link(&path).map_err(|e| cannot_open(&e))? {
+                    return Err(cannot_open(&match link == path {
+                        true => "the data path is a symbolic link to nothing".into(),
+                        false => format!("{} is a symbolic link to nothing", link.display()),
+                    }) + ". Provide a directory.");
+                }
+            }
+            Err(error) => return Err(cannot_open(&error.to_string())),
+        }
+        Ok(Self {
+            compiled,
+            app_id,
+            path,
+            default_path,
+        })
+    }
+
+    fn has_app_sources(&self) -> bool {
+        Interim::has_app_sources(self.compiled.plan.plan())
     }
 }
 
-/// Launch the writer over `data`, wait for its launch, build the engine at its epoch and
-/// run the session; or answer the start with why not, having built no engine.
-pub(super) fn start(begun: Begun, ready: Ready, app: &Path, data: Option<PathBuf>) {
-    start_with(begun, ready, app, data, |worker| worker)
+/// The symbolic link to nothing among `path`, which does not resolve, and its ancestors up
+/// to the first that exists. A trailing separator or `.` would have the lookup follow the
+/// final link, so the path is read by its components, which drop both and keep `..`.
+fn dangling_link(path: &Path) -> Result<Option<PathBuf>, String> {
+    for at in path.components().collect::<PathBuf>().ancestors() {
+        match at.symlink_metadata() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.to_string()),
+            Ok(entry) if entry.is_symlink() && !at.exists() => return Ok(Some(at.into())),
+            Ok(_) => return Ok(None),
+        }
+    }
+    Ok(None)
+}
+
+pub(super) type PrepareLink = fn(&Path, Option<PathBuf>) -> Result<PreparedCollection, String>;
+
+pub(super) type ProcessLink = fn(Begun, Ready, &Path, PreparedCollection, Carrying);
+
+pub(super) fn start(
+    begun: Begun,
+    ready: Ready,
+    app: &Path,
+    prepared: PreparedCollection,
+    process: Carrying,
+) {
+    let open = || {
+        if prepared.has_app_sources() {
+            let starts = process(app)?;
+            let carrier = carried::Hostless::new(Ok(starts), CarrierStarts::default());
+            start_carried(
+                begun,
+                &ready,
+                app,
+                prepared,
+                carrier,
+                std::convert::identity,
+            )
+        } else {
+            start_declared(begun, &ready, app, prepared)
+        }
+    };
+    if let Err(why) = open() {
+        let _ = ready.send(Err(why));
+    }
 }
 
 /// [`start`], the writer behind `door`.
+#[cfg(test)]
 pub(crate) fn start_with<D: Door>(
     begun: Begun,
     ready: Ready,
@@ -238,24 +337,96 @@ pub(crate) fn start_with<D: Door>(
     }
 }
 
+fn start_declared(
+    begun: Begun,
+    ready: &Ready,
+    app: &Path,
+    prepared: PreparedCollection,
+) -> Result<(), String> {
+    let engine = launch_prepared::<_, Declared>(
+        &begun.inbox,
+        begun.tell.clone(),
+        app,
+        prepared,
+        || begun.prepare_dir(),
+        std::convert::identity,
+    )?;
+    let _ = ready.send(Ok(()));
+    begun.run(engine, Box::new(|| Err(NO_REMAKE.into())), None);
+    Ok(())
+}
+
+/// The collection host's link when the app has a TypeScript implementation.
+pub(super) type ModuleLink =
+    fn(Begun, &Ready, &Path, PreparedCollection, carried::ModuleFactory) -> Result<(), String>;
+
+pub(super) fn start_module(
+    begun: Begun,
+    ready: &Ready,
+    app: &Path,
+    prepared: PreparedCollection,
+    module: carried::ModuleFactory,
+) -> Result<(), String> {
+    if !prepared.has_app_sources() {
+        drop(module);
+        return start_declared(begun, ready, app, prepared);
+    }
+    start_module_carried(begun, ready, app, prepared, module, std::convert::identity)
+}
+
+fn start_module_carried<D: Door>(
+    begun: Begun,
+    ready: &Ready,
+    app: &Path,
+    prepared: PreparedCollection,
+    module: carried::ModuleFactory,
+    door: impl FnOnce(Worker<CollectionCapability>) -> D,
+) -> Result<(), String> {
+    let carrier = carried::module_carrier(app, prepared.compiled.plan.plan().encode(), module)?;
+    start_carried(begun, ready, app, prepared, carrier, door)
+}
+
+fn start_carried<D: Door>(
+    begun: Begun,
+    ready: &Ready,
+    app: &Path,
+    prepared: PreparedCollection,
+    carrier: carried::Hostless,
+    door: impl FnOnce(Worker<CollectionCapability>) -> D,
+) -> Result<(), String> {
+    let engine = launch_prepared::<_, AppSources>(
+        &begun.inbox,
+        begun.tell.clone(),
+        app,
+        prepared,
+        || begun.prepare_dir(),
+        door,
+    )?;
+    // The writer's startup owns the inbox until it has opened the engine.
+    carried::arm_session(&carrier, begun.tell.clone());
+    let _ = ready.send(Ok(()));
+    begun.run(engine, Box::new(|| Err(NO_REMAKE.into())), Some(carrier));
+    Ok(())
+}
+
 /// The engine of an origin session: the started collection, which it dereferences to (the
 /// engine, the door its work is posted to and the answers the writer queued), and the end's
 /// wait. The engine drops first, then the door: a writer is dropped only together with the
 /// engine whose capabilities it holds.
-pub(crate) struct Collected<D: Door = Worker<CollectionCapability>> {
-    started: Started<Opened, Posts<D>>,
+pub(crate) struct Collected<D: Door = Worker<CollectionCapability>, A: Application = Declared> {
+    started: Started<Opened<A>, Posts<D>>,
     /// How long the end waits for the writer: [`END`]; a check's door may shorten it.
     wait: Duration,
 }
 
-impl<D: Door> std::ops::Deref for Collected<D> {
-    type Target = Started<Opened, Posts<D>>;
+impl<D: Door, A: Application> std::ops::Deref for Collected<D, A> {
+    type Target = Started<Opened<A>, Posts<D>>;
     fn deref(&self) -> &Self::Target {
         &self.started
     }
 }
 
-impl<D: Door> std::ops::DerefMut for Collected<D> {
+impl<D: Door, A: Application> std::ops::DerefMut for Collected<D, A> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.started
     }
@@ -265,6 +436,7 @@ impl<D: Door> std::ops::DerefMut for Collected<D> {
 /// runs only once it has an engine, and the start's caller waits for the launch's outcome,
 /// so the launch is awaited here with a bound; nothing else reaches the inbox before the
 /// start answers.
+#[cfg(test)]
 pub(crate) fn launch<D: Door>(
     inbox: &mpsc::Receiver<Msg>,
     tell: mpsc::Sender<Msg>,
@@ -273,9 +445,8 @@ pub(crate) fn launch<D: Door>(
     prepare_session: impl FnOnce() -> Result<(), String>,
     door: impl FnOnce(Worker<CollectionCapability>) -> D,
 ) -> Result<Collected<D>, String> {
-    let compiled = contract::compile_path_collection_mapped(&app.join("app.contract"))
-        .map_err(|e| e.to_string())?;
-    launch_compiled(inbox, tell, app, compiled, data, prepare_session, door)
+    let prepared = PreparedCollection::compile(app, data)?;
+    launch_prepared(inbox, tell, app, prepared, prepare_session, door)
 }
 
 pub(super) fn collection_directory(app_id: &str, name: &str) -> impl FnOnce() -> NativeDirectory {
@@ -283,56 +454,59 @@ pub(super) fn collection_directory(app_id: &str, name: &str) -> impl FnOnce() ->
     move || NativeDirectory::new(partition, Default::default())
 }
 
-/// [`launch`] of the app as `compiled`: the shared start, pumped on each of the writer's
-/// wakes until it answers, its writer joined on this thread when it is dropped.
-pub(crate) fn launch_compiled<D: Door>(
-    inbox: &mpsc::Receiver<Msg>,
-    tell: mpsc::Sender<Msg>,
+/// The identity the compile read. The authored manifest must still state it.
+fn checked_app_id<'a>(
     app: &Path,
-    compiled: contract::CompiledCollection,
-    data: Option<PathBuf>,
-    prepare_session: impl FnOnce() -> Result<(), String>,
-    door: impl FnOnce(Worker<CollectionCapability>) -> D,
-) -> Result<Collected<D>, String> {
-    let name = compiled.plan.declaration().name.clone();
-    let root = app.join(".exact");
-    let default_data = data.is_none();
-    let path = data.unwrap_or_else(|| root.join("data"));
-    // The identity the compile read; the authored manifest must state it.
-    let app_id = compiled.plan.plan().app_id.clone();
+    compiled: &'a contract::CompiledCollection,
+) -> Result<&'a str, String> {
+    let name = &compiled.plan.declaration().name;
+    let app_id = &compiled.plan.plan().app_id;
     match authored_id(app)? {
-        Some(id) if id == app_id => {}
+        Some(id) if id == *app_id => Ok(app_id),
         Some(id) if !app_id.is_empty() => {
             let generated = app.join(".shells/app.json");
             let read = match generated.is_file() {
                 true => generated,
                 false => app.join("app.json"),
             };
-            return Err(format!(
+            Err(format!(
                 "the collection `{name}` is kept under the app's id, and app.json states \
                  `{id}` where the compile read `{app_id}` from `{}`: make both state one id",
                 read.display()
-            ));
-        }
-        _ => {
-            return Err(format!(
-                "the collection `{name}` is kept under the app's id; state `id` in app.json"
             ))
         }
+        _ => Err(format!(
+            "the collection `{name}` is kept under the app's id; state `id` in app.json"
+        )),
     }
+}
+
+/// Pump the writer until it answers, then join it when the session is dropped.
+pub(crate) fn launch_prepared<D: Door, A: Application>(
+    inbox: &mpsc::Receiver<Msg>,
+    tell: mpsc::Sender<Msg>,
+    app: &Path,
+    prepared: PreparedCollection,
+    prepare_session: impl FnOnce() -> Result<(), String>,
+    door: impl FnOnce(Worker<CollectionCapability>) -> D,
+) -> Result<Collected<D, A>, String> {
+    let PreparedCollection {
+        compiled,
+        app_id,
+        path,
+        default_path,
+    } = prepared;
+    let name = compiled.plan.declaration().name.clone();
     let cannot_open = |reason: &str| {
         format!(
             "the collection `{name}` cannot open {}: {reason}",
             path.display()
         )
     };
-    if path.is_file() {
-        return Err(cannot_open("the data path is a file. Provide a directory."));
-    }
-    if default_data
-        || path.is_absolute()
-            && crate::canonical_destination(&path)
-                .is_ok_and(|path| crate::under_session_root(app, &path))
+    let root = app.join(".exact");
+    if default_path
+        || crate::canonical_destination(&path)
+            .is_ok_and(|path| crate::under_session_root(app, &path))
     {
         NativeDirectory::new(0, Default::default())
             .prepare_parent(&root.join(".gitignore"))
@@ -353,7 +527,7 @@ pub(crate) fn launch_compiled<D: Door>(
             epoch: launched.epoch,
             draws: Draws::Live(Box::new(draw)),
         };
-        Collecting::compiled_selected(&compiled, identity, origin, selection).map(Opened)
+        compiled_with_application::<A>(&compiled, identity, origin, selection).map(Opened)
     };
     let refused = |why| rendered(app, &app_id, why);
     let directory = collection_directory(&app_id, &name);
@@ -543,7 +717,7 @@ fn writes(op: &Op) -> bool {
     }
 }
 
-impl<D: Door> Collected<D> {
+impl<D: Door, A: Application> Collected<D, A> {
     /// The session's end, once: the started collection's, waiting up to the door's wait,
     /// as the close's answer.
     fn close(&mut self) -> api::Ended {
@@ -552,6 +726,17 @@ impl<D: Door> Collected<D> {
         let unshown = self.started.engine.unshown_refusals();
         #[allow(unused_mut)]
         let mut ended = self.started.end(wait);
+        self.started.door().0.observe_end(|| {
+            if self.started.outstanding == 0
+                && ended.unsaved == 0
+                && ended.unstored_replies == 0
+                && ended.store_close.is_none()
+            {
+                Ok(self.engine.counts().publications)
+            } else {
+                Err("the collection writer did not drain and close".into())
+            }
+        });
         // The seed: the end counts no replace the writer refused while it ran.
         #[cfg(test)]
         if std::env::var_os(super::origin_tests::closed::REFUSAL_UNCOUNTED).is_some() {
@@ -578,24 +763,24 @@ impl<D: Door> Collected<D> {
     }
 
     #[cfg(test)]
-    pub(crate) fn collecting(&self) -> &Collecting {
+    pub(crate) fn collecting(&self) -> &Collecting<A> {
         &self.started.engine
     }
 }
 
 /// An engine the session's loop did not end (a check's own, or one dropped by unwinding)
 /// ends here; after [`Carries::end`] nothing is left to wait for.
-impl<D: Door> Drop for Collected<D> {
+impl<D: Door, A: Application> Drop for Collected<D, A> {
     fn drop(&mut self) {
         self.close();
     }
 }
 
-impl<D: Door> Engine for Collected<D> {
+impl<D: Door, A: Application> Engine for Collected<D, A> {
     /// The inner engine's capabilities, and a served collection's request's.
     type Capability = exact_engine_origin::Capability;
     fn info(capability: &Self::Capability) -> CapabilityInfo {
-        <Collecting as Engine>::info(capability)
+        <Collecting<A> as Engine>::info(capability)
     }
     fn post(&mut self, event: Event) -> Verdict {
         self.engine.post(event)
@@ -660,11 +845,9 @@ impl<D: Door> Engine for Collected<D> {
 
 /// Journal replay rebuilds an engine, which an origin session refuses ([`NO_REMAKE`]): its
 /// replay entries are reached only past that refusal, and refuse.
-impl<D: Door> Carries for Collected<D> {
-    /// None: an app call is answered by an app source, and the origin engine's data source
-    /// answers no source call, so it releases none.
+impl<D: Door, A: Application> Carries for Collected<D, A> {
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>> {
-        vec![]
+        self.engine.take_calls()
     }
     fn dispatch_type(&mut self, test_id: &str, text: String) -> Result<Option<bool>, Verdict> {
         let typed = self.engine.type_from_host(test_id, text);
@@ -708,7 +891,7 @@ impl<D: Door> Carries for Collected<D> {
     }
 }
 
-impl<D: Door> Resolved for Collected<D> {
+impl<D: Door, A: Application> Resolved for Collected<D, A> {
     fn state(&self, paths: &[String]) -> Result<Vec<String>, String> {
         self.engine.interim().state(paths)
     }
@@ -726,13 +909,13 @@ impl<D: Door> Resolved for Collected<D> {
         node: u32,
         property: &str,
     ) -> Result<exact_style_api::StyleTrace, String> {
-        let trace = self.engine.style_trace(node, property);
+        let trace = application_style_trace(&mut self.engine, node, property);
         self.post_released();
         trace
     }
 }
 
-impl<D: Door> Provenance for Collected<D> {
+impl<D: Door, A: Application> Provenance for Collected<D, A> {
     fn detail(&self, turn: u64) -> Option<exact_engine_interim::Detail> {
         self.engine.interim().detail(turn).cloned()
     }

@@ -3,7 +3,7 @@
 use super::{DataError, DataSource, ResourceState, Runner, RunnerError, Target};
 use crate::held::Held;
 use crate::request::{Answer, Request};
-use crate::vm::{self, Env, Trap};
+use crate::vm::{Env, Trap};
 use exact_plan::{ResourcesRow, TypeKind, Value};
 
 /// What the published derives were computed against: an input equal to
@@ -334,20 +334,14 @@ impl<D: DataSource> Runner<D> {
                                 |row| &row.store_reader,
                             ),
                         };
-                        vm::eval(self.plan.code(code), &env, &[])
+                        let result = self.eval_projection_body(code, &env);
+                        if let Ok(out) = &result {
+                            self.check_derive(i, &env, &out.value)?;
+                        }
+                        result
                     };
                     match result {
                         Ok(o) => {
-                            if !self.conforms(&o.value, self.plan.derives[i].ty) {
-                                if o.value.typed(&self.plan, self.plan.derives[i].ty) {
-                                    return Err(RunnerError::NonFiniteValue {
-                                        name: self.plan.str(self.plan.derives[i].name).to_string(),
-                                    });
-                                }
-                                return Err(RunnerError::DeriveType {
-                                    derive: self.plan.str(self.plan.derives[i].name).to_string(),
-                                });
-                            }
                             // Provenance is part of what a reader inherits.
                             derive_changed[i] =
                                 self.derive_store_dependent.get(i) != Some(&o.store_dependent);
@@ -568,7 +562,7 @@ impl<D: DataSource> Runner<D> {
                                         |row| &row.store_reader,
                                     ),
                                 };
-                                vm::eval(self.plan.code(code), &env, &[])
+                                self.eval_projection_body(code, &env)
                             };
                             match result {
                                 Ok(o) => o.value == Value::Bool(true),
@@ -704,7 +698,9 @@ impl<D: DataSource> Runner<D> {
                                     |row| &row.store_reader,
                                 ),
                             };
-                            vm::eval(self.plan.code(code), &env, &[])
+                            let result = self.eval_projection_body(code, &env);
+                            self.observe_argument(i, &row, &env, &result);
+                            result
                         };
                         match result {
                             Ok(o) => {

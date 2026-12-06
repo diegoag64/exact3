@@ -32,22 +32,24 @@ use exact_collection_door::{
 use exact_engine_api::reply_authority::{ReplyEpoch, ReplyStamp};
 use exact_engine_api::*;
 use exact_engine_interim::{
-    http, Answering, Calling, Capability as InterimCapability, Clockless, Interim, Linked,
-    TicketHistory,
+    http, Answering, Calling, Capability as InterimCapability, CapturesShown, Declared, Interim,
+    Linked, ReplyStatus, TicketHistory,
 };
 use exact_plan::collection::{Admission, CollectionPlan, Declaration, SERVED};
 use exact_plan::{Code, Opcode, Plan, SlotsId, SlotsRow, TypeKind, TypesId, TypesRow, Value};
 use exact_runner::runner::{
-    DrawRefusal, Draws, Field, Head, Op, OriginAnswer, OriginCounts, OriginHooks, OriginState,
-    OriginWork, Point, PortRefusal, ProjectedOrderLinks, RecordedDraw, WindowLinks, RECOVERY,
+    DrawRefusal, Draws, Field, Head, Op, OriginAnswer, OriginCounts, OriginState, OriginWork,
+    Point, PortRefusal, ProjectedOrderLinks, RecordedDraw, WindowLinks, RECOVERY,
 };
-use exact_runner::{DataError, DataSource, InFlight, Outcome, RequestOut, Runner, Store};
+use exact_runner::{Outcome, RequestOut, Runner};
 use std::collections::BTreeMap;
 
 pub use catalog::{catalog, descriptor, shape_id};
+pub use exact_engine_interim::Application;
 pub use links::{CollectionLinks, SelectedCollection};
 pub use served::{ServedCounts, SourceCapability};
 
+mod application;
 mod catalog;
 mod development;
 #[cfg(test)]
@@ -83,10 +85,9 @@ fn set_places(
     places
 }
 
-/// The data source of a runner whose plan has an origin collection. It answers no source
-/// call; it holds the collection's state once the session opens.
-#[derive(Default)]
-pub struct OriginSource {
+/// The runner's two independent sources of effects.
+pub struct OriginSource<A: Application = Declared> {
+    application: A,
     state: Option<Box<OriginState>>,
     /// The latest delivery, whose projection an owed publication carries.
     owed_by: Ticket,
@@ -94,61 +95,86 @@ pub struct OriginSource {
     due: bool,
 }
 
-impl DataSource for OriginSource {
-    fn query(&mut self, name: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(name.into()))
-    }
-
-    /// Every runner commit ends here: one that stood keeps its staged points for the
-    /// public turn, a refused one drops them.
-    fn keep_sent(&mut self, _: &Store, let_go: &[InFlight<'_>], refused: bool) -> Vec<Option<u64>> {
-        if let Some(state) = self.state.as_deref_mut() {
-            state.concluded(refused);
-        }
-        vec![None; let_go.len()]
-    }
-
-    fn origin_hooks() -> Option<OriginHooks<Self>> {
-        Some(OriginHooks::new(
-            |source| source.state.as_deref(),
-            |source| source.state.as_deref_mut(),
-        ))
+impl<A: Application> Default for OriginSource<A> {
+    fn default() -> Self {
+        Self::fresh()
     }
 }
 
-impl TicketHistory for OriginSource {
-    fn finished_ticket(&mut self, _: Ticket, _: Verdict) {}
-    fn ticket_verdict(&self, _: Ticket) -> Option<Verdict> {
-        None
+impl<A: Application> TicketHistory for OriginSource<A> {
+    fn finished_ticket(&mut self, ticket: Ticket, verdict: Verdict) {
+        self.application.finished_ticket(ticket, verdict);
+    }
+    fn ticket_verdict(&self, ticket: Ticket) -> Option<Verdict> {
+        self.application.ticket_verdict(ticket)
+    }
+    #[cfg(exact_app_calls)]
+    fn keep_finished_tickets(&self) -> bool {
+        self.application.keep_finished_tickets()
+    }
+    #[cfg(exact_app_calls)]
+    fn visit_ticket(&self) {
+        self.application.visit_ticket();
     }
 }
 
-impl Answering for OriginSource {
-    const CALLS: bool = false;
-    type Clock = Clockless;
+impl<A: Application> Answering for OriginSource<A> {
+    const CALLS: bool = A::CALLS;
+    const SETTLES_ABORTS: bool = true;
+    type Clock = A::Clock;
+    const LEGACY_CLOCK: bool = A::LEGACY_CLOCK;
+    const CAPTURES_SHOWN: bool = A::CAPTURES_SHOWN;
     fn fresh() -> Self {
-        Self::default()
+        Self {
+            application: A::fresh(),
+            state: None,
+            owed_by: 0,
+            due: false,
+        }
     }
-    fn issued(&mut self, _: &RequestOut, _: &InterimCapability) -> bool {
-        false
+    fn issued(&mut self, out: &RequestOut, capability: &InterimCapability) -> bool {
+        self.application.issued(out, capability)
     }
     fn released(&mut self) -> Vec<Call<InterimCapability>> {
-        Vec::new()
+        self.application.released()
     }
-    fn land(&mut self, _: &Plan, _: Ticket, reply: Reply) -> Result<Outcome, String> {
-        http(reply)
+    fn land(&mut self, plan: &Plan, ticket: Ticket, reply: Reply) -> Result<Outcome, String> {
+        self.application.land(plan, ticket, reply)
     }
-    fn wrote(_: &mut Runner<Self>, _: Verdict, _: &mut Vec<exact_engine_api::Write>) {}
+    fn wrote(
+        runner: &mut Runner<Self>,
+        verdict: Verdict,
+        writes: &mut Vec<exact_engine_api::Write>,
+    ) {
+        A::wrote_from(runner, |source| &mut source.application, verdict, writes);
+    }
 
-    fn turn_recorded(engine: &mut Interim<Self>, verdict: Verdict) {
-        let accepted = verdict == Verdict::Accepted;
-        let wrote = accepted && engine.selected_wrote();
+    fn reply_status(runner: &Runner<Self>) -> Option<&ReplyStatus> {
+        runner.origin_reply_status()
+    }
+
+    fn reply_status_changed(runner: &Runner<Self>) -> bool {
+        runner.origin_reply_status_changed()
+    }
+
+    fn turn_recorded(
+        engine: &mut Interim<Self>,
+        verdict: Verdict,
+        wrote_slot: bool,
+        changed_reply: bool,
+    ) {
         if let Some(runner) = engine.selected_runner() {
-            let due = runner.origin_turn_ended(accepted, wrote);
+            let accepted = verdict == Verdict::Accepted;
+            let mut due = runner.origin_turn_ended(accepted, wrote_slot || changed_reply);
+            if !accepted && changed_reply {
+                due |= runner.origin_reply_changed();
+            }
             runner.data().due |= due;
         }
     }
 }
+
+impl<A: Application + CapturesShown> CapturesShown for OriginSource<A> {}
 
 /// What the session needs to reach its origin: the app's ID, the writer epoch and the
 /// source of the 16-byte draws for made keys.
@@ -217,8 +243,8 @@ struct Pending {
 }
 
 /// The interim engine over a collection plan.
-pub struct Collecting {
-    engine: Calling<OriginSource>,
+pub struct Collecting<A: Application = Declared> {
+    engine: Calling<OriginSource<A>>,
     session: u64,
     door: Door,
     app_id: String,
@@ -341,6 +367,19 @@ impl Collecting {
         origin: Origin,
         inner: impl FnOnce(Plan, &CollectionPlan) -> Result<Calling<OriginSource>, String>,
     ) -> Result<Self, String> {
+        Self::opened_with_application(selection, session, viewport, origin, inner)
+    }
+}
+
+impl<A: Application> Collecting<A> {
+    /// Open a checked collection with its application source selected by the caller.
+    pub fn opened_with_application(
+        selection: SelectedCollection,
+        session: u64,
+        viewport: Viewport,
+        origin: Origin,
+        inner: impl FnOnce(Plan, &CollectionPlan) -> Result<Calling<OriginSource<A>>, String>,
+    ) -> Result<Self, String> {
         Self::open_checked(
             selection.plan(),
             selection.links,
@@ -357,8 +396,13 @@ impl Collecting {
         session: u64,
         viewport: Viewport,
         origin: Origin,
-        inner: impl FnOnce(Plan, &CollectionPlan) -> Result<Calling<OriginSource>, String>,
+        inner: impl FnOnce(Plan, &CollectionPlan) -> Result<Calling<OriginSource<A>>, String>,
     ) -> Result<Self, String> {
+        if A::origin_hooks().is_some() || A::kept_entry().is_some() {
+            return Err(
+                "The collection owns its launch state. Use an app source without a nested origin or a kept-image entry.".into(),
+            );
+        }
         let declaration = opened.declaration().clone();
         let mut plan = opened.plan().clone();
         let fields = row_fields(&plan, &declaration)?;
@@ -473,7 +517,7 @@ impl Collecting {
     }
 
     /// The runner, for a check that reads its slots and journal.
-    pub fn runner(&self) -> Option<&Runner<OriginSource>> {
+    pub fn runner(&self) -> Option<&Runner<OriginSource<A>>> {
         self.engine.selected_runner_ref()
     }
 
@@ -579,15 +623,36 @@ impl Collecting {
     /// latest delivery, with no recorded input: a session journal cannot replay it from the
     /// record, and re-derives it from the turn before it.
     fn publish_due(&mut self, verdict: Verdict) -> Verdict {
-        let Some(runner) = self.engine.selected_runner() else {
-            return verdict;
+        Self::publish_owed(&mut self.engine);
+        verdict
+    }
+
+    fn publish_owed(engine: &mut Interim<OriginSource<A>>) {
+        let Some(runner) = engine.selected_runner() else {
+            return;
         };
         let source = runner.data();
         if std::mem::take(&mut source.due) {
             let cause = source.owed_by;
-            self.engine.selected_delivery(cause, Runner::origin_publish);
+            engine.selected_delivery(cause, Runner::origin_publish);
         }
-        verdict
+    }
+
+    /// Whether a reply under `capability` is admitted, checked as its delivery checks it.
+    fn admit(&self, capability: &Capability) -> Result<(), Verdict> {
+        match capability {
+            Capability::Engine(capability) => self.engine.admits_reply(capability),
+            Capability::Source(capability) => self.admit_served(capability),
+        }
+    }
+
+    fn deliver_origin(&mut self, ticket: Ticket, answer: OriginAnswer) -> Verdict {
+        self.engine.selected_delivery(ticket, |runner| {
+            let source = runner.data();
+            source.owed_by = ticket;
+            source.due = false;
+            runner.origin_answer(answer)
+        })
     }
 
     fn port_op(&self, work: OriginWork) -> CollectionOp {
@@ -856,11 +921,13 @@ fn feed_window(plan: &mut Plan, declaration: &Declaration) -> Result<SlotsId, St
     Ok(slot)
 }
 
-impl Engine for Collecting {
+impl<A: Application> Engine for Collecting<A> {
     type Capability = Capability;
     fn info(capability: &Capability) -> CapabilityInfo {
         match capability {
-            Capability::Engine(capability) => <Calling<OriginSource> as Engine>::info(capability),
+            Capability::Engine(capability) => {
+                <Calling<OriginSource<A>> as Engine>::info(capability)
+            }
             Capability::Source(capability) => capability.info(),
         }
     }
@@ -879,21 +946,41 @@ impl Engine for Collecting {
     }
     fn run(&mut self) -> Verdict {
         let verdict = self.engine.run();
-        self.publish_due(verdict)
+        let settled = self.engine.selected_aborts();
+        self.publish_due(match verdict {
+            Verdict::Idle => settled.unwrap_or(verdict),
+            _ => verdict,
+        })
     }
     fn sync(&mut self, question: Question) -> Result<Answered, Verdict> {
-        let answered = self.engine.sync(question);
-        self.publish_due(Verdict::Accepted);
+        let answered = self.engine.sync_after_inputs(question, |engine| {
+            engine.selected_aborts();
+            Self::publish_owed(engine);
+        });
+        Self::publish_owed(&mut self.engine);
         answered
     }
+    /// A refused reply settles no abort and publishes nothing; the inner engine still
+    /// records an ordinary reply's refusal.
     fn deliver(&mut self, capability: &Capability, reply: Reply) -> Verdict {
+        if let Err(refused) = self.admit(capability) {
+            return match capability {
+                Capability::Engine(capability) => self.engine.deliver(capability, reply),
+                Capability::Source(_) => refused,
+            };
+        }
+        self.engine.selected_aborts();
         let verdict = match capability {
             Capability::Engine(capability) => self.engine.deliver(capability, reply),
             Capability::Source(capability) => self.deliver_served(capability, reply),
         };
+        self.engine.selected_aborts();
         self.publish_due(verdict)
     }
     fn take_work(&mut self) -> Vec<Work<Capability>> {
+        if let Some(settled) = self.engine.selected_aborts() {
+            self.publish_due(settled);
+        }
         let work = self.engine.take_work().into_iter();
         work.map(|work| {
             let Work {
@@ -945,7 +1032,8 @@ impl Engine for Collecting {
         cancelled
     }
     /// An accepted resize sets the window limit; when the rows the list presents change
-    /// with it, the window is published at the new limit after the resize's turn.
+    /// with it, the window is published at the new limit after the resize's turn. Aborts the
+    /// app queued settle before that publication; a refused resize settles none.
     fn resize(&mut self, viewport: Viewport) -> Verdict {
         let verdict = self.engine.resize(viewport);
         if verdict == Verdict::Accepted {
@@ -956,6 +1044,7 @@ impl Engine for Collecting {
                     source.due |= due;
                 }
             }
+            self.engine.selected_aborts();
         }
         self.publish_due(verdict)
     }
@@ -1012,7 +1101,49 @@ impl Engine for Collecting {
     }
 }
 
-impl Collections for Collecting {
+impl<A: Application + CapturesShown> ShownInputs for Collecting<A> {
+    fn shown_identity(&mut self) -> ShownIdentity {
+        self.engine.shown_identity()
+    }
+
+    fn post_shown(
+        &mut self,
+        identity: ShownIdentity,
+        revision: u64,
+        generation: u32,
+        input: impl Into<ShownInput>,
+    ) -> Verdict {
+        self.engine
+            .post_shown(identity, revision, generation, input)
+    }
+}
+
+impl<A: Application> Calls for Collecting<A> {
+    fn take_calls(&mut self) -> Vec<Call<Capability>> {
+        if !A::CALLS {
+            return Vec::new();
+        }
+        self.engine
+            .take_calls()
+            .into_iter()
+            .map(
+                |Call {
+                     capability,
+                     target,
+                     source,
+                     args,
+                 }| Call {
+                    capability: Capability::Engine(capability),
+                    target,
+                    source,
+                    args,
+                },
+            )
+            .collect()
+    }
+}
+
+impl<A: Application> Collections for Collecting<A> {
     type CollectionCapability = CollectionCapability;
 
     fn collection_info(capability: &CollectionCapability) -> CapabilityInfo {
@@ -1112,6 +1243,7 @@ impl Collections for Collecting {
         {
             return Verdict::ReplyRefused;
         }
+        self.engine.selected_aborts();
         self.door
             .issued
             .get_mut(&capability.ticket)
@@ -1120,11 +1252,7 @@ impl Collections for Collecting {
         if kind == CollectionKind::Replace {
             self.replace_answered();
         }
-        if let Some(runner) = self.engine.selected_runner() {
-            runner.data().owed_by = capability.ticket;
-        }
-        self.engine
-            .selected_delivery(capability.ticket, |runner| runner.origin_answer(answer))
+        self.deliver_origin(capability.ticket, answer)
     }
 }
 

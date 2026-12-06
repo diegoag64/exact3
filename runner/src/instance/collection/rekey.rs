@@ -93,6 +93,7 @@ impl Collection {
             }
             text.clear();
             if !super::key_text_into(&key, &mut text) {
+                u.projection_body(key_code, &inner);
                 return Err(InstanceError::KeyKind {
                     region: self.region,
                 });
@@ -199,9 +200,12 @@ impl Collection {
                                     .expect("collection parent"),
                             )
                         })?;
-                    let text = key_text(&value).ok_or(InstanceError::KeyKind {
-                        region: self.region,
-                    })?;
+                    let Some(text) = key_text(&value) else {
+                        u.projection_body(key, &inner);
+                        return Err(InstanceError::KeyKind {
+                            region: self.region,
+                        });
+                    };
                     fresh.push(k);
                     keys.push(value);
                     idents.push((Rc::from(text), None));

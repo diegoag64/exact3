@@ -606,7 +606,7 @@ pub struct Runner<D: DataSource> {
     links: RunnerLinks,
     seek: Option<into_view::SeekDriver<D>>,
     reply: Option<reply::ReplyDriver<D>>,
-    request_entry: Option<request_links::AppendRequest<D>>,
+    request_entry: Option<request_links::RequestEntry<D>>,
     list_feedback: Option<collection::ListEntries<D>>,
     router: Option<Box<dyn router::Routing>>,
     /// What happened, one line each, for the agent API's `logs`: the last
@@ -1489,10 +1489,11 @@ mod stream_tests;
 #[cfg(test)]
 #[path = "../tests/txn_refusal/check.rs"]
 mod txn_refusal;
+pub(crate) use origin::ProjectionReads;
 pub use origin::{
     DrawRefusal, Draws, Field, Head, Op, OriginAnswer, OriginCounts, OriginHooks, OriginState,
-    OriginWork, Point, PortRefusal, ProjectedOrderLinks, RecordedDraw, WindowLinks, MAX_POINTS,
-    MAX_WINDOW, RECOVERY, WINDOW_LEAD,
+    OriginWork, Point, PortRefusal, ProjectedOrderLinks, RecordedDraw, ReplyStatus, WindowLinks,
+    MAX_POINTS, MAX_WINDOW, RECOVERY, WINDOW_LEAD,
 };
 
 pub(crate) mod kept_declared;

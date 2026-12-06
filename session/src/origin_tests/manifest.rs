@@ -3,8 +3,9 @@
 //! or a generated `.shells/app.json` (which the compile prefers) naming another id, refuses
 //! the start by name. A generated manifest alone does not state the app's id.
 
-use super::super::origin::launch_compiled;
+use super::super::origin::{launch_prepared, PreparedCollection};
 use super::*;
+use exact_engine_interim::Declared;
 
 /// The fixture's manifest with `id` as its app's id.
 fn manifest(id: &str) -> String {
@@ -29,15 +30,11 @@ fn a_manifest_changed_after_the_compile_is_refused() {
     let (tell, inbox) = mpsc::channel();
     let shared = Shared::default();
     let door = |w| Counting(w, shared);
-    let started = launch_compiled(
-        &inbox,
-        tell,
-        app,
-        compiled,
-        Some(data.clone()),
-        || Ok(()),
-        door,
-    );
+    let started =
+        PreparedCollection::validate(app, compiled, Some(data.clone())).and_then(|prepared| {
+            let prepare = || Ok(());
+            launch_prepared::<_, Declared>(&inbox, tell, app, prepared, prepare, door)
+        });
     let refusal = format!(
         "the collection `notes` is kept under the app's id, and app.json states \
          `dev.exact.b` where the compile read `dev.exact.a` from `{}`: make both state \

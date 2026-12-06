@@ -537,6 +537,7 @@ pub struct Update<'a> {
     pub bootstrap_extent: Option<[f64; 2]>,
     /// Reuse operand and local storage while visiting this update's bindings.
     scratch: vm::Scratch,
+    pub(crate) projection_reads: Option<&'a crate::runner::ProjectionReads>,
     /// Empty lexical-frame buffers, reused within this update only.
     frame_buffers: Vec<Vec<Frame>>,
     /// Resolved CSS alignment insets, top/right/bottom/left (LLP 1010 §6.9).
@@ -586,6 +587,7 @@ impl<'a> Update<'a> {
             reuse: collection::pair::RowPolicy::NONE,
             bootstrap_extent: None,
             scratch,
+            projection_reads: None,
             frame_buffers: Vec::new(),
             scroll_padding: None,
             scroll_margin: None,
@@ -629,6 +631,13 @@ impl<'a> Update<'a> {
     fn eval(&mut self, code: exact_plan::Code, frames: &[Frame]) -> Result<Value, Trap> {
         let env = Env { frames, ..self.env };
         vm::eval_value_reusing(self.env.plan.code(code), &env, &mut self.scratch)
+            .inspect_err(|_| self.projection_body(code, frames))
+    }
+
+    fn projection_body(&self, code: exact_plan::Code, frames: &[Frame]) {
+        if let Some(reads) = self.projection_reads {
+            reads.body(code, &Env { frames, ..self.env }, self.scratch.components);
+        }
     }
 
     fn eval_binding(

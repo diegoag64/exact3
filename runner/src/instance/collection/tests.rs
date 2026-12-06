@@ -18,6 +18,8 @@ mod sizing;
 mod smooth;
 #[path = "snap_tests.rs"]
 mod snap;
+#[path = "status_reads_tests.rs"]
+mod status_reads;
 #[path = "text_tests.rs"]
 mod text;
 

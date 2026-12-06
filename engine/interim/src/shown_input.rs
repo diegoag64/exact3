@@ -221,7 +221,7 @@ impl<S: Answering> Interim<S> {
     ) -> Verdict {
         let (target, handler) = self.begin_posted_turn(&cause);
         let verdict = act(self);
-        self.finish_turn(cause, verdict, target, handler)
+        self.finish_turn(cause, verdict, target, handler, false)
     }
 
     // The ordinary and image queues share the record preparation.

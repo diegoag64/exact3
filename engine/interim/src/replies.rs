@@ -8,6 +8,7 @@ pub(super) type LandReply<S> = fn(&mut Interim<S>, Ticket, Reply, Option<Arrival
 pub(super) struct ReplyTable<S: Answering> {
     pub(super) collect: fn(&mut Interim<S>, Option<Ticket>) -> (Vec<Ticket>, Vec<Ticket>),
     pub(super) land: LandReply<S>,
+    settle_aborts: Option<fn(&mut Interim<S>) -> Option<Verdict>>,
     /// The runner's fulfilment, which a lent clock installs for a wake that expires under it.
     pub(super) driver: exact_runner::runner::ReplyDriver<S>,
 }
@@ -20,8 +21,18 @@ impl<S: Answering> ReplyLinks<S> {
     pub(super) const LINKED: Self = Self(&ReplyTable {
         collect: Interim::collect_replies,
         land: Interim::land_observed_reply,
+        settle_aborts: None,
         driver: Runner::reply_driver(),
     });
+
+    pub(super) const FOR_REQUESTS: Self = if S::SETTLES_ABORTS {
+        Self(&ReplyTable {
+            settle_aborts: Some(Interim::land_aborts),
+            ..*Self::LINKED.0
+        })
+    } else {
+        Self::LINKED
+    };
 }
 
 impl<S: Answering> std::ops::Deref for ReplyLinks<S> {
@@ -283,6 +294,16 @@ impl<S: Answering> Interim<S> {
         Ok((links.land)(self, capability.ticket, reply, recorded))
     }
 
+    /// Whether a reply under `capability` would be admitted, checked as a delivery checks it,
+    /// for an engine that must settle nothing before a refused reply.
+    #[doc(hidden)]
+    pub fn admits_reply(&self, capability: &Capability) -> Result<(), Verdict> {
+        match self.reply_links {
+            Some(_) => self.admit_reply(capability),
+            None => Err(self.unknown_reply(capability)),
+        }
+    }
+
     fn unknown_reply(&self, capability: &Capability) -> Verdict {
         let session = self.scene.session();
         if capability.session != session {
@@ -329,10 +350,52 @@ impl<S: Answering> Interim<S> {
 
     #[inline(never)]
     fn land_reply(&mut self, ticket: Ticket, reply: Reply) -> Verdict {
-        self.turn(Cause::Deliver(ticket), |me| {
-            *me.at.issued.get_mut(&ticket).unwrap() = Verdict::Consumed;
+        self.land_outcome(ticket, false, |source, plan| {
+            source.land(plan, ticket, reply)
+        })
+    }
+
+    /// Settle aborted requests through the selected requests entry.
+    #[doc(hidden)]
+    pub fn selected_aborts(&mut self) -> Option<Verdict> {
+        (self.reply_links?.settle_aborts?)(self)
+    }
+
+    fn land_aborts(&mut self) -> Option<Verdict> {
+        self.runner.as_mut()?.collect_aborts();
+        let mut settled = None;
+        while let Some((ticket, outcome)) = self.runner.as_mut().unwrap().take_aborted_answer() {
+            let verdict = self.land_outcome(ticket, true, |_, _| Ok(outcome));
+            if settled.is_none() || settled == Some(Verdict::Accepted) {
+                settled = Some(verdict);
+            }
+        }
+        let mut aborted = self.runner.as_mut().unwrap().take_explicit_aborts();
+        if !aborted.is_empty() {
+            aborted.sort_unstable();
+            self.at
+                .work
+                .retain(|work| aborted.binary_search(&work.capability.ticket).is_err());
+        }
+        settled
+    }
+
+    fn land_outcome(
+        &mut self,
+        ticket: Ticket,
+        internal_abort: bool,
+        resolve: impl FnOnce(&mut S, &Plan) -> Result<Outcome, String>,
+    ) -> Verdict {
+        self.turn_with_resource(Cause::Deliver(ticket), |me| {
             let runner = me.runner.as_mut().expect("issued work has a runner");
-            let (outcome, invalid) = match runner.data().land(&me.plan, ticket, reply) {
+            // While a refused projection is owed, what a reply can change of its inputs: the
+            // target's retained answer and the store, beside the statuses it read.
+            let before = S::reply_status(runner).map(|_| {
+                let target = runner.reply_target(ticket);
+                let value = target.map(|target| (target, runner.reply_value(target).cloned()));
+                (value, runner.reply_store_revision())
+            });
+            let (outcome, invalid) = match resolve(runner.data(), &me.plan) {
                 Ok(outcome) => (outcome, None),
                 Err(why) => {
                     // Spent, as a refused commit's completion is (LLP 1172.005 E12): the target
@@ -344,22 +407,47 @@ impl<S: Answering> Interim<S> {
                     (failed, Some(why))
                 }
             };
+            // Work collection retires an aborted ticket as cancelled once it no longer holds.
+            if !internal_abort
+                && !matches!(
+                    outcome,
+                    Outcome::Failed {
+                        kind: RunnerFailure::Aborted,
+                        ..
+                    }
+                )
+            {
+                *me.at.issued.get_mut(&ticket).unwrap() = Verdict::Consumed;
+            }
             let mut refusal = None;
-            let (landed, error, settled) =
-                match runner.fulfill_reporting_refusal(ticket, outcome, &mut refusal) {
-                    Ok(landed) => (
-                        landed.is_some(),
-                        runner.land_then_for_reply().error,
-                        refusal.is_some(),
-                    ),
-                    Err(error) => (false, Some(error), false),
-                };
+            let fulfilled = runner.fulfill_reporting_refusal(ticket, outcome, &mut refusal);
+            // A refused reply can still settle its target's statuses through the rollback.
+            let attempted = fulfilled.as_ref().map_or(true, Option::is_some) || refusal.is_some();
+            let (landed, error, settled) = match fulfilled {
+                Ok(landed) => (
+                    landed.is_some(),
+                    runner.land_then_for_reply().error,
+                    refusal.is_some(),
+                ),
+                Err(error) => (false, Some(error), false),
+            };
+            let changed = attempted
+                && before.is_some_and(|(value, store)| {
+                    S::reply_status_changed(runner)
+                        || runner.reply_store_revision() != store
+                        || value.is_some_and(|(target, value)| {
+                            !exact_runner::compare::equivalent_opt(
+                                &value,
+                                &runner.reply_value(target).cloned(),
+                            )
+                        })
+                });
             if let Some(why) = invalid {
                 me.at.refusal = Some(why);
-                me.retire_after_commit(landed);
-                return Verdict::ReplyRefused;
+                me.retire_after_commit(landed || settled);
+                return (Verdict::ReplyRefused, changed);
             }
-            match (refusal.or(error), landed) {
+            let verdict = match (refusal.or(error), landed) {
                 (Some(e), _) => {
                     me.at.refusal = Some(format!("{e:?}"));
                     // The failure settlement committed, so an arm from before it is stale.
@@ -368,7 +456,8 @@ impl<S: Answering> Interim<S> {
                 }
                 (None, false) => Verdict::Cancelled,
                 (None, true) => Verdict::Accepted,
-            }
+            };
+            (verdict, changed)
         })
     }
 }

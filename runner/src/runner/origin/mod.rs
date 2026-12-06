@@ -50,7 +50,11 @@ use std::collections::{BTreeMap, VecDeque};
 mod answers;
 mod capture;
 mod fold;
+mod projection;
 use fold::{Moved, Order, Run, Shape, Step};
+#[doc(hidden)]
+pub use projection::ReplyStatus;
+pub(crate) use projection::{ProjectionReads, ReplyInputs};
 
 type ActionEntry<D> = fn(&Runner<D>, ActionsId, &[u8], &Env<'_>, &[u32]) -> Result<Outcome, Trap>;
 
@@ -479,6 +483,8 @@ pub struct OriginState {
     /// A publication of what is owed was refused, and no turn since owed anything new or
     /// wrote a slot: the same refusal is certain, so none is attempted.
     refused_publication: bool,
+    projection_reads: Option<Box<ProjectionReads>>,
+    reply_status: Option<Box<ReplyStatus>>,
     /// Edits the port refused whose rollback is still owed: no accepted turn has left
     /// nothing owed since, so the screen may still show each as made.
     rollbacks_owed: usize,
@@ -567,6 +573,8 @@ impl OriginState {
             reading: None,
             reads: 0,
             refused_publication: false,
+            projection_reads: None,
+            reply_status: None,
             rollbacks_owed: 0,
             ask: Ask::None,
             fence: 0,
@@ -963,6 +971,12 @@ impl<D: DataSource> Runner<D> {
         D::origin_hooks().and_then(|hooks| (hooks.state_mut)(&mut self.data))
     }
 
+    /// Status fields a refused collection projection waits on.
+    #[doc(hidden)]
+    pub fn origin_reply_status(&self) -> Option<&ReplyStatus> {
+        self.origin()?.reply_status.as_deref()
+    }
+
     /// The end of a public turn, called by the selected engine once the turn's record is
     /// written. An accepted turn admits one edit holding every point its commits kept, in
     /// execution order, and posts it if no posted edit waits for its outcome (or journals
@@ -1057,6 +1071,9 @@ impl<D: DataSource> Runner<D> {
             state.rollbacks_owed = 0;
         }
         let due = !state.owed.is_empty() && !state.refused_publication;
+        if state.owed.is_empty() {
+            state.reply_status = None;
+        }
         if let Some(line) = line {
             self.log(line);
         }

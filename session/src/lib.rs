@@ -42,14 +42,19 @@ mod origin;
 #[cfg(test)]
 mod origin_tests;
 mod paint_requests;
+mod startup;
 mod state;
 pub mod test_driver;
 mod test_faults;
 
-pub use carried::{built as built_carrier, CarrierChannel, CarrierStarts, Carrying, Starts};
+pub use carried::{
+    built as built_carrier, AppCarriers, CarrierChannel, CarrierStarts, Carrying, Starts,
+};
 use directories::{canonical_destination, ignore_session_root, socket_at, under_session_root};
 pub use directories::{default_dir, id, socket};
 pub use hosts::Hosts;
+use startup::start_chosen;
+pub use startup::{start_app, start_app_verifying, start_app_with_data};
 /// What serves `verify` (LLP 1172.025 A8): given the app's directory and the walk's depth and
 /// states, the receipt as a handle's verdict. It
 /// is given nothing of the session's own state, so a walk cannot move its checkpoint.
@@ -504,94 +509,6 @@ where
     })
 }
 
-/// The session for the app directory `app`, keeping its state under `dir`, as
-/// `exact-session` starts it, or the one already there. Its engine issues app calls only
-/// when the app's plan has an app source, and only then is `carrying` asked for the carrier
-/// that answers them (LLP 1172.005 E20), before the session answers: building it is long.
-pub fn start_app(
-    dir: &Path,
-    app: &Path,
-    hosts: Hosts,
-    carrying: Carrying,
-) -> Result<Started, String> {
-    start_app_verifying(dir, app, hosts, carrying, None)
-}
-
-/// [`start_app`] with a data directory, absolute, for an app whose plan has an origin
-/// collection: the partition's writer keeps its rows there while the session runs. With
-/// none, they are kept in `<app>/.exact/data`, as [`start_app`] keeps them; an app with no
-/// origin collection reads neither and creates nothing there.
-pub fn start_app_with_data(
-    dir: &Path,
-    app: &Path,
-    hosts: Hosts,
-    carrying: Carrying,
-    data: Option<PathBuf>,
-) -> Result<Started, String> {
-    let calls = |plain: &Interim, _: &Path| !plain.own_app_sources().is_empty();
-    start_chosen(dir, app, (hosts, None, None, data), carrying, calls)
-}
-
-/// [`start_app`], serving `verify` with `verifier`.
-pub fn start_app_verifying(
-    dir: &Path,
-    app: &Path,
-    hosts: Hosts,
-    carrying: Carrying,
-    verifier: Option<Verifier>,
-) -> Result<Started, String> {
-    let calls = |plain: &Interim, _: &Path| !plain.own_app_sources().is_empty();
-    start_chosen(dir, app, (hosts, verifier, None, None), carrying, calls)
-}
-
-/// [`start_app`], building the calling engine where `calls` says.
-fn start_chosen(
-    dir: &Path,
-    app: &Path,
-    (hosts, verifier, faults, data): Chosen,
-    carrying: Carrying,
-    calls: fn(&Interim, &Path) -> bool,
-) -> Result<Started, String> {
-    begin(Some(app), dir, hosts, move |mut begun, ready| {
-        let app = begun
-            .app
-            .clone()
-            .expect("an app session has an app directory");
-        begun.verifier = verifier;
-        begun.test_faults = faults;
-        let plain = match origin::plain(&app) {
-            Ok(Some(engine)) => engine,
-            Ok(None) => return origin::start(begun, ready, &app, data),
-            Err(e) => return ready.send(Err(e)).unwrap_or(()),
-        };
-        if let Err(why) = begun.prepare_dir() {
-            return drop(ready.send(Err(why)));
-        }
-        if !calls(&plain, &app) {
-            let _ = ready.send(Ok(()));
-            return begun.run(plain, Box::new(move || interim(&app)), None);
-        }
-        drop(plain);
-        let from = app.clone();
-        let make = move || calling(&app);
-        let engine = match make() {
-            Ok(engine) => engine,
-            Err(e) => return ready.send(Err(e)).unwrap_or(()),
-        };
-        let carried = carry(carrying(&from), begun.tell.clone());
-        let _ = ready.send(Ok(()));
-        begun.run(engine, Box::new(make), Some(carried))
-    })
-}
-
-/// What a session starts with besides its app: hosts, verifier, test faults, data directory.
-type Chosen = (
-    Hosts,
-    Option<Verifier>,
-    Option<test_faults::Faults>,
-    Option<PathBuf>,
-);
-
 /// What a session's thread starts with, before it has an engine.
 struct Begun {
     app: Option<PathBuf>,
@@ -666,7 +583,28 @@ fn begin(
     hosts: Hosts,
     body: impl FnOnce(Begun, Ready) + Send + 'static,
 ) -> Result<Started, String> {
-    let dir = canonical_destination(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    begin_prepared(app, dir, hosts, |_| Ok(body))
+}
+
+/// [`begin`], with `prepare` checking the app before anything is created or claimed.
+fn begin_prepared<F>(
+    app: Option<&Path>,
+    dir: &Path,
+    hosts: Hosts,
+    prepare: impl FnOnce(Option<&Path>) -> Result<F, String>,
+) -> Result<Started, String>
+where
+    F: FnOnce(Begun, Ready) + Send + 'static,
+{
+    let at = |e| format!("{}: {e}", dir.display());
+    let dir = canonical_destination(dir).map_err(at)?;
+    match dir.metadata() {
+        Ok(metadata) if !metadata.is_dir() => {
+            return Err(at(io::Error::other("pass a directory for the session")))
+        }
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(at(e)),
+        _ => {}
+    }
     let path = socket_at(&dir);
     if UnixStream::connect(&path).is_ok() {
         return Ok(Started::Attached);
@@ -681,6 +619,7 @@ fn begin(
             })
         })
         .transpose()?;
+    let body = prepare(app.as_deref())?;
     let Some(listener) = claim(&path).map_err(|e| format!("{}: {e}", path.display()))? else {
         return Ok(Started::Attached);
     };
@@ -1276,10 +1215,7 @@ fn serve<E: Carries + Resolved + Provenance>(
 
 fn carry(starts: Result<Starts, String>, tell: mpsc::Sender<Msg>) -> carried::Hostless {
     let carrier = carried::Hostless::new(starts, CarrierStarts::default());
-    carrier.set_wake(Some(Arc::new(move || {
-        let _ = tell.send(Msg::Carried);
-    })));
-    carrier.arm(false);
+    carried::arm_session(&carrier, tell);
     carrier
 }
 

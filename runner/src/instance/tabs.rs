@@ -486,6 +486,7 @@ fn open_panel(
                 })?,
             };
             if !v.conforms(plan, s.ty) {
+                u.projection_body(s.init, &inner);
                 return Err(InstanceError::slot_type(plan, &v, s.ty, name));
             }
             slots.borrow_mut().insert(i as u32, v);

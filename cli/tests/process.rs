@@ -4,6 +4,53 @@
 
 use std::process::Command;
 
+#[test]
+#[cfg(all(debug_assertions, unix))]
+fn the_process_cli_does_not_link_module_startup() {
+    let mut nm = if cfg!(target_os = "macos") {
+        let mut command = Command::new("xcrun");
+        command.arg("llvm-nm");
+        command
+    } else {
+        Command::new("nm")
+    };
+    let symbols = nm
+        .args(["--demangle", "--defined-only", env!("CARGO_BIN_EXE_exact")])
+        .output()
+        .unwrap();
+    assert!(symbols.status.success(), "{:?}", symbols.stderr);
+    let symbols = String::from_utf8_lossy(&symbols.stdout);
+    assert!(
+        symbols.contains("exact_session::startup::start_process"),
+        "the binary's process startup should be visible in the symbol table"
+    );
+    let linked: Vec<_> = symbols
+        .lines()
+        .filter(|symbol| is_module_startup(symbol))
+        .collect();
+    assert!(linked.is_empty(), "module startup symbols: {linked:?}");
+}
+
+#[cfg(all(debug_assertions, unix))]
+fn is_module_startup(symbol: &str) -> bool {
+    symbol.contains("exact_session::carried::start_module")
+        || symbol.contains("exact_session::origin::start_module")
+}
+
+#[test]
+#[cfg(all(debug_assertions, unix))]
+fn the_link_check_detects_both_module_starters_and_their_closures() {
+    for starter in [
+        "exact_session::carried::start_module",
+        "exact_session::origin::start_module",
+    ] {
+        assert!(is_module_startup(starter));
+        assert!(is_module_startup(&format!("{starter}::{{closure}}")));
+        assert!(is_module_startup(&format!("{starter}::<Fixture>")));
+    }
+    assert!(!is_module_startup("exact_session::origin::start"));
+}
+
 fn exact(args: &[&str]) -> (i32, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_exact"))
         .args(args)

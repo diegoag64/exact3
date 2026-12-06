@@ -339,6 +339,7 @@ impl Collection {
                         )
                     })?;
                 if !value.conforms(plan, s.ty) {
+                    u.projection_body(s.init, &inner);
                     return Err(InstanceError::slot_type(
                         plan,
                         &value,

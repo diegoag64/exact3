@@ -7,6 +7,7 @@ use contract_syntax::{Step, TapForm, TestDecl};
 use exact_engine_api::{Answered, Event, Question, Verdict};
 use std::path::{Path, PathBuf};
 
+pub use crate::origin::observed::start_observed_module_collection;
 pub use crate::test_faults::{Failure, Hit};
 
 pub fn parse(app: &Path, source: &str) -> Result<Vec<TestDecl>, String> {

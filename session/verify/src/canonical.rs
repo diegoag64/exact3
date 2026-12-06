@@ -128,6 +128,7 @@ pub const CLOSED_STATICS: &[(&str, &str, StaticClass)] = &[
     ("runner/src/stream_timing.rs", "ON", StaticClass::Diagnostic),
     ("runner/src/stream_timing.rs", "TABLE", StaticClass::Diagnostic),
     ("runner/src/time.rs", "LAUNCH", StaticClass::Fixed),
+    ("runner/src/vm.rs", "LOGGED", StaticClass::Fixed),
     ("runner/src/vm.rs", "MEASURED", StaticClass::Diagnostic),
     // kernel/src
     ("kernel/src/arena/alert.rs", "ACTIONS", StaticClass::Fixed),

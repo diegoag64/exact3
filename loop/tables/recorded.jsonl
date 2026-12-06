@@ -1254,6 +1254,7 @@
 {"command":"cargo test --locked --manifest-path game/Cargo.toml -p exact-game-android --test vulkan_executor","seconds":0.96,"build_seconds":0.74}
 {"command":"cargo test -p exact-js-ibex","seconds":0.2,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-js-ibex-compile","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
+{"command":"cargo test --locked -p exact-engine-js-carrier --test hostless_ibex --test module_only && {\n  release=$(cargo test --locked --release -p exact-engine-js-carrier --test hostless_ibex -- --exact app_ts_answers_can_be_saved_in_an_origin_collection seeded_reopen_republishes_retained_rows --test-threads=1)\n  status=$?\n  printf '%s\\n' \"$release\"\n  test \"$status\" -eq 0 && {\n    printf '%s\\n' \"$release\" | grep -Fq 'test result: ok. 2 passed; 0 failed; 0 ignored;' ||\n      { printf '%s\\n' 'Both release reopen tests must run and pass.' >&2; exit 1; }\n  }\n}","seconds":173.44310093671083,"build_seconds":0.0}
 {"command":"cargo test -p exact-android-shell -- --skip jni --skip jvm::","seconds":0.82,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo test -p exact-android-shell -- jni jvm::","seconds":0.0,"build_seconds":0.0,"evidence":"apportioned"}
 {"command":"cargo run --offline --quiet -p exact-loop --bin exact-loop -- defects --platform web-chrome","seconds":1137.0,"build_seconds":0.0,"evidence":"apportioned"}

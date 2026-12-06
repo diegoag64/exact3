@@ -21,12 +21,31 @@ where
     F: FnMut(usize, &[Value], bool) -> Result<Option<Value>, Trap>,
 {
     let mut scratch = Scratch::default();
-    if env.demand.is_some() {
-        let reads = RefCell::<Vec<Read>>::default();
-        run_marked(code, env, allowed, &mut scratch, reads, markers, &mut at)
-    } else {
-        run_marked(code, env, allowed, &mut scratch, (), markers, &mut at)
+    match env.demand {
+        Some(demand) => {
+            (demand.logged().marked)(code, env, allowed, &mut scratch, markers, &mut at)
+        }
+        None => run_marked(code, env, allowed, &mut scratch, (), markers, &mut at),
     }
+}
+
+/// What a marker's callback is given, and answers, once its closure's type is erased.
+type Marker<'m> = dyn FnMut(usize, &[Value], bool) -> Result<Option<Value>, Trap> + 'm;
+
+/// [`eval_marked`] with its reads logged, as a demand object's table names it.
+pub(super) type Logged =
+    fn(&[u8], &Env<'_>, &[u32], &mut Scratch, &[u32], &mut Marker<'_>) -> Result<Outcome, Trap>;
+
+pub(super) fn run_logged(
+    code: &[u8],
+    env: &Env<'_>,
+    allowed: &[u32],
+    scratch: &mut Scratch,
+    markers: &[u32],
+    at: &mut Marker<'_>,
+) -> Result<Outcome, Trap> {
+    let reads = RefCell::<Vec<Read>>::default();
+    run_marked(code, env, allowed, scratch, reads, markers, at)
 }
 
 /// Evaluate a write's argument unit with an empty operand stack, the enclosing action's
@@ -75,7 +94,10 @@ fn start<'e, 'a, R: ReadLog>(
     }
 }
 
-fn run_marked<R: ReadLog, F: FnMut(usize, &[Value], bool) -> Result<Option<Value>, Trap>>(
+fn run_marked<
+    R: ReadLog,
+    F: FnMut(usize, &[Value], bool) -> Result<Option<Value>, Trap> + ?Sized,
+>(
     code: &[u8],
     env: &Env<'_>,
     allowed: &[u32],

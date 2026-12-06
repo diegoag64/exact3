@@ -34,6 +34,17 @@ impl RegionInst {
         frames: &[Frame],
         fresh: bool,
     ) -> Result<bool, InstanceError> {
+        self.update_subject(u, frames, fresh).inspect_err(|_| {
+            u.projection_body(u.env.plan.region(self.region).subject, frames);
+        })
+    }
+
+    fn update_subject(
+        &mut self,
+        u: &mut Update<'_>,
+        frames: &[Frame],
+        fresh: bool,
+    ) -> Result<bool, InstanceError> {
         let plan = u.env.plan;
         let deps = &u.sites.data.deps;
         let index = self.region.0 as usize;
@@ -225,8 +236,11 @@ impl RegionInst {
                     let key_text = if same {
                         String::new()
                     } else {
-                        key_text(&key).ok_or(InstanceError::KeyKind {
-                            region: self.region,
+                        key_text(&key).ok_or_else(|| {
+                            u.projection_body(row.key, &inner);
+                            InstanceError::KeyKind {
+                                region: self.region,
+                            }
                         })?
                     };
                     keyed.push((key_text, key, 0, frame));
@@ -605,6 +619,7 @@ pub(super) fn init_owned(
                 format!("state {:?} initializer", plan.str(s.name))
             })?;
             if !v.conforms(plan, s.ty) {
+                u.projection_body(s.init, frames);
                 return Err(InstanceError::slot_type(plan, &v, s.ty, plan.str(s.name)));
             }
             slots.borrow_mut().insert(i as u32, v);

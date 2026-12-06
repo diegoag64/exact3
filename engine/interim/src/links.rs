@@ -31,6 +31,7 @@ impl SelectedRequests {
 #[doc(hidden)]
 pub struct ReplyEntry<S: Answering> {
     collect: ReplyLinks<S>,
+    request_collect: ReplyLinks<S>,
     settlement: RequestEntry<S>,
     driver: exact_runner::runner::ReplyDriver<S>,
 }
@@ -38,6 +39,7 @@ pub struct ReplyEntry<S: Answering> {
 impl<S: Answering> ReplyEntry<S> {
     pub const LINKED: Self = Self {
         collect: ReplyLinks::LINKED,
+        request_collect: ReplyLinks::FOR_REQUESTS,
         settlement: RequestEntry::LINKED,
         driver: Runner::reply_driver(),
     };
@@ -63,7 +65,11 @@ impl<S: Answering> SelectedLinks<S> {
         let (requests, replies, driver) = match reply {
             Some(entry) => (
                 links.requests.map(|link| (link.protocol, entry.settlement)),
-                Some(entry.collect),
+                Some(if links.requests.is_some() {
+                    entry.request_collect
+                } else {
+                    entry.collect
+                }),
                 Some(entry.driver),
             ),
             None => (None, None, None),

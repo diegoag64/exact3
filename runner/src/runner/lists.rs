@@ -365,6 +365,7 @@ impl<D: DataSource> Runner<D> {
             let scroll_margin = |view| super::collection::scroll_margin(&self.kernel, view);
             let scroll_padding = |view| super::collection::scroll_padding(&self.kernel, view);
             let mut u = Update::new(self.env(&[], &[]), &self.sites, &mut ids);
+            u.projection_reads = self.projection_reads();
             u.fonts = Some(self.fonts.clone());
             u.bootstrap_extent = self
                 .reuse

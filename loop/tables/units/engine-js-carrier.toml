@@ -1,4 +1,15 @@
-check = "cargo test -p exact-engine-js-carrier --test hostless_ibex"
+check = '''cargo test --locked -p exact-engine-js-carrier --test hostless_ibex --test module_only && {
+  release=$(cargo test --locked --release -p exact-engine-js-carrier --test hostless_ibex -- --exact app_ts_answers_can_be_saved_in_an_origin_collection seeded_reopen_republishes_retained_rows --test-threads=1)
+  status=$?
+  printf '%s\n' "$release"
+  test "$status" -eq 0 && {
+    printf '%s\n' "$release" | grep -Fq 'test result: ok. 2 passed; 0 failed; 0 ignored;' ||
+      { printf '%s\n' 'Both release reopen tests must run and pass.' >&2; exit 1; }
+  }
+}'''
+
+builds = "The compound check builds the carrier tests in development and release profiles."
+exclusive = ["build-directory"]
 
 gate = false
 platform = "linux"

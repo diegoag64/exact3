@@ -650,8 +650,12 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         work
     }
 
-    /// Journal the turns the last request caused, and take the work they released.
-    fn absorb(&mut self, mut reply: Option<Reply>) {
+    fn absorb(&mut self, mut admitted: Option<(Ticket, Reply)>) {
+        #[cfg(test)]
+        let generation = self.restore_generation;
+        #[cfg(not(test))]
+        let generation = None;
+        let (released, cancelled, calls) = self.books.take(&mut self.engine, generation);
         let turns = self.engine.turns(self.turns());
         let moved = !turns.is_empty();
         for turn in turns {
@@ -662,7 +666,10 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 Cause::Open(url) => Entry::Open(url),
                 Cause::Event(event) => Entry::Event(event, turn.arrival),
                 Cause::ClockFired(firing) => Entry::Clock(firing),
-                Cause::Deliver(ticket) => Entry::Deliver(ticket, reply.take()),
+                Cause::Deliver(ticket) => {
+                    let reply = admitted.take_if(|(t, _)| *t == ticket);
+                    Entry::Deliver(ticket, reply.map(|(_, reply)| reply))
+                }
                 Cause::Edit(_) => Entry::Edit,
             };
             let (moved, at) = self.digests[self.journal.len()];
@@ -683,11 +690,6 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 last.1 = before.difference(&self.shown).cloned().collect();
             }
         }
-        #[cfg(test)]
-        let generation = self.restore_generation;
-        #[cfg(not(test))]
-        let generation = None;
-        let (released, cancelled, calls) = self.books.take(&mut self.engine, generation);
         self.test_work
             .as_mut()
             .unwrap_or(&mut self.work)

@@ -37,14 +37,18 @@ impl<D: DataSource> Runner<D> {
                 == Value::Bool(true);
             let key = if row.keyed && on {
                 let value = self.eval(row.key, &[], &[]).map_err(|e| {
+                    self.record_projection(row.gate, &self.env(&[], &[]));
                     e.evaluated(|| format!("task {:?} key", self.plan.str(row.name)))
                 })?;
                 match crate::instance::key_text(&value) {
                     Some(k) => Some(k),
                     None => {
+                        let env = self.env(&[], &[]);
+                        self.record_projection(row.gate, &env);
+                        self.record_projection(row.key, &env);
                         return Err(RunnerError::TaskKey {
                             task: self.plan.str(row.name).to_string(),
-                        })
+                        });
                     }
                 }
             } else {

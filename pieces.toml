@@ -128,7 +128,13 @@ seeded = "cargo test -p exact-session seeded_ -- --include-ignored"
 interface = "session/api/src/lib.rs"
 interim = "session/host/interim"
 ceiling = 31500
-grow = [[82, "Resolve session paths without storage work and prepare shared storage only at origin startup."]]
+grow = [
+    [82, "Resolve session paths without storage work and prepare shared storage only at origin startup."],
+    [136, "Resolve the session socket, select the carrier from plan rows, check the collection identity before building the carrier, and observe publication after the writer drains."],
+    [28, "Check the session directory before attaching and keep each recorded reply with its ticket."],
+    [15, "Refuse relative data paths, special files and dangling links before startup creates anything."],
+    [170, "Merge main: both sides spent the 246 lines the row held below its base, 157 over; 12 refuse a symbolic link to nothing among a data path's missing ancestors, and 1 lists the VM's logging table among the runtime's statics."],
+]
 
 [[piece]]
 path = "engine"
@@ -145,6 +151,11 @@ grow = [
   [47, "Defer native caption summaries until the text becomes a measured leaf."],
   [258, "Integrate Core 1190 stepped turns with staged text-write cleanup and 2D windowing after merging main."],
   [5, "Verify raw block text scan selection in engine/core-link link-map checks."],
+  [204, "Forward application hooks and input policy through the origin source, retire aborted work, compare replies while a refused publication waits, and separate the public carrier entries."],
+  [82, "Settle aborts at the collection reply door, forward captured shown input, and retain resource flags for refused projections."],
+  [-57, "Use the runner's typed reply target and projection inputs, and select abort settlement separately from background replies."],
+  [12, "Admit a reply before settling aborts, settle aborts before a resize publishes, and compare refused replies' statuses and the store revision."],
+  [275, "Merge main: both sides spent the 275 lines the row held below its base."],
   [170, "Add interactive list window slicing and quiet-interval caching in engine/interim."],
   [370, "Wire keyed modal Entry projection, responsive resize, reset, static redirects, dynamic backGuarded, and declarative scene tests (LLP 1212 D3)."],
 ]

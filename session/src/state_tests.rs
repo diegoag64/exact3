@@ -1430,3 +1430,6 @@ fn first_turns_request_reads_and_absorbs_the_factory_open() {
 
 #[path = "state_tests/reader_tests.rs"]
 mod reader;
+
+#[path = "state/abort_tests.rs"]
+mod abort_tests;

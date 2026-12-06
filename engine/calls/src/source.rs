@@ -2,7 +2,7 @@
 //! as work for the host's carrier, and its value lands through the door, checked against the
 //! source row's type.
 use exact_engine_api::{Call, CallFailure, CallFailureKind, Reply, Ticket, Verdict, Write};
-use exact_engine_interim::{http, Answering, Capability, TicketHistory};
+use exact_engine_interim::{http, Answering, Application, Capability, TicketHistory};
 use exact_plan::{Plan, Value};
 use exact_runner::{
     agent, Answer, DataError, DataSource, FailureKind, Outcome, Request, RequestOut, Response,
@@ -48,6 +48,20 @@ impl TicketHistory for AppSources {
     #[cfg(exact_app_calls)]
     fn visit_ticket(&self) {
         self.ticket_visits.set(self.ticket_visits.get() + 1);
+    }
+}
+
+impl Application for AppSources {
+    fn wrote_from<S: DataSource>(
+        runner: &mut Runner<S>,
+        application: fn(&mut S) -> &mut Self,
+        verdict: Verdict,
+        writes: &mut Vec<Write>,
+    ) {
+        let source = application(runner.data());
+        source.landing = None;
+        let targets = std::mem::take(&mut source.landed);
+        write_landed(runner, verdict, targets, writes);
     }
 }
 
@@ -241,9 +255,7 @@ impl Answering for AppSources {
         Ok(outcome)
     }
     fn wrote(runner: &mut Runner<Self>, verdict: Verdict, writes: &mut Vec<Write>) {
-        runner.data().landing = None;
-        let targets = std::mem::take(&mut runner.data().landed);
-        write_landed(runner, verdict, targets, writes);
+        Self::wrote_from(runner, |source| source, verdict, writes);
     }
 }
 
@@ -279,5 +291,23 @@ fn write_landed<S: DataSource>(
     }
 }
 
-#[path = "captured.rs"]
-pub(super) mod captured;
+pub(super) mod captured {
+    include!("captured.rs");
+
+    impl<const CLOCK: bool, const SHOWN: bool> Application for CapturedAppSources<CLOCK, SHOWN>
+    where
+        CapturedInputs<CLOCK, SHOWN>: Answering,
+    {
+        fn wrote_from<S: DataSource>(
+            runner: &mut Runner<S>,
+            application: fn(&mut S) -> &mut Self,
+            verdict: Verdict,
+            writes: &mut Vec<Write>,
+        ) {
+            let source = &mut application(runner.data()).0;
+            source.landing = None;
+            let targets = std::mem::take(&mut source.landed);
+            write_landed(runner, verdict, targets, writes);
+        }
+    }
+}

@@ -5,7 +5,6 @@ use super::{
     collection::{ListEntries, ListFeedbackEntry},
     into_view::SeekDriver,
     reply::ReplyDriver,
-    request_links::AppendRequest,
     router, DataSource, RequestEntry, RequestLinks, Runner, RunnerError, TransportLinks,
 };
 use crate::{instance::collection::IntoView, DataError, ListLinks};
@@ -57,7 +56,7 @@ pub struct RunnerSelection<D: DataSource> {
     pub(super) links: RunnerLinks,
     pub(super) seek: Option<SeekDriver<D>>,
     pub(super) reply: Option<ReplyDriver<D>>,
-    pub(super) request_entry: Option<AppendRequest<D>>,
+    pub(super) request_entry: Option<RequestEntry<D>>,
     pub(super) list_feedback: Option<ListEntries<D>>,
     /// The host's check of each commit's tree, the boot's first included.
     pub(super) tree_check: Option<super::TreeCheck>,
@@ -126,7 +125,7 @@ impl<D: DataSource> RunnerSelection<D> {
         reply: Option<ReplyDriver<D>>,
         seek: Option<SeekDriver<D>>,
     ) -> Self {
-        let (protocol, request_entry) = requests.map(|(link, entry)| (link, entry.0)).unzip();
+        let (protocol, request_entry) = requests.unzip();
         let (list_link, list_feedback) = lists.map(|(link, entry)| (link, entry.0)).unzip();
         links.requests = protocol;
         links.lists = list_link;

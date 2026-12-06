@@ -2,7 +2,7 @@ use exact_engine_api::{
     Answered, Call, CallFailureKind, Calls, Cause, Engine, Event, Question, Reply, Verdict,
 };
 use exact_engine_carrier::{Asked, Heard};
-use exact_engine_js_carrier::{start_app, Carrier, Counts, Options};
+use exact_engine_js_carrier::{start_app, start_collection_app, Carrier, Counts, Options};
 use exact_js_api::{EngineConfig, JsEngine};
 use exact_js_ibex::IbexEngine;
 use exact_js_ibex_compile::{compile_bundle, BundleInput};
@@ -139,6 +139,13 @@ impl Live {
         Self::from_started(
             fixture,
             start_app(&fixture.session, &fixture.app, Hosts::default(), options)?,
+        )
+    }
+
+    fn with_collection(fixture: &Fixture, options: Options) -> Result<Self, String> {
+        Self::from_started(
+            fixture,
+            start_collection_app(&fixture.session, &fixture.app, Hosts::default(), options)?,
         )
     }
 
@@ -1094,46 +1101,278 @@ fn selection_refuses_both_and_opens_neither() {
 }
 
 #[test]
-fn origin_collection_with_app_ts_is_refused_at_open() {
-    let fixture = Fixture::new("first");
-    let path = fixture.app.join("app.contract");
-    let source = r#"shape Note
+fn the_app_launcher_opens_a_collection_without_an_app_module() {
+    let fixture = process_collection(r#"      text "Ready" testId="heading""#, "");
+    let _live = Live::new(&fixture, options(MODES[0])).unwrap();
+    let mut client = Client::connect(&fixture.session).unwrap();
+    client.open("/").unwrap();
+    shows(&client, "heading", "Ready");
+    shows(&client, "collection", "Collection open");
+    assert!(calls(&client).is_empty());
+}
+
+#[test]
+fn the_collection_launcher_uses_the_rust_data_crate() {
+    let fixture = process_collection(
+        r#"      text title testId="heading""#,
+        "  resource title = heading() as shape string else empty()\n",
+    );
+    let data = fixture.app.join("data");
+    fs::create_dir_all(data.join("src")).unwrap();
+    let runner = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runner");
+    fs::write(
+        data.join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"heading\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[dependencies]\nexact-runner = {{ path = {runner:?} }}\n\n[workspace]\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        data.join("src/lib.rs"),
+        r#"use exact_runner::{DataError, DataSource, Value};
+pub struct Heading;
+impl DataSource for Heading {
+    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
+        assert_eq!(source, "heading");
+        Ok(Value::str("Process title"))
+    }
+}
+"#,
+    )
+    .unwrap();
+    let _live = Live::with_collection(&fixture, options(MODES[0])).unwrap();
+    let mut client = Client::connect(&fixture.session).unwrap();
+    client.open("/").unwrap();
+    shows(&client, "collection", "Collection open");
+    await_calls(&client, |calls| {
+        calls.len() == 1 && calls[0].source == "heading" && calls[0].settled == "answered"
+    });
+    shows(&client, "heading", "Process title");
+}
+
+fn process_collection(heading: &str, resource: &str) -> Fixture {
+    let scratch = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let app = scratch.path().join("app");
+    fs::create_dir(&app).unwrap();
+    fs::write(
+        app.join("app.json"),
+        r#"{"app":{"id":"test.hostless.process","name":"Calls"}}"#,
+    )
+    .unwrap();
+    fs::write(
+        app.join("app.contract"),
+        format!(
+            r#"shape Note
   id: string
   title: string
 collection notes: Note key id origin
   order (id)
 component Calls
-  resource score = compute("first") as shape number else empty()
-  view
+{resource}  view
     column
-      text `Score: ${score}`
+{heading}
+      if current(notes)
+        text "Collection open" testId="collection"
+      list virtualized=true height=192 estimated-item-height=48
+        for note in notes
+          text note.title height=48
+"#
+        ),
+    )
+    .unwrap();
+    Fixture {
+        session: scratch.path().join("session"),
+        _scratch: scratch,
+        app,
+    }
+}
+
+#[test]
+fn app_ts_answers_can_be_saved_in_an_origin_collection() {
+    for mode in MODES {
+        for size in [1, 8] {
+            save_and_reopen(mode, size, false).unwrap();
+        }
+    }
+}
+
+fn save_and_reopen(mode: BuildMode, size: usize, repeated: bool) -> Result<(), String> {
+    const ACTIONS: &str = r#"shape Note
+  id: string
+  title: string
+collection notes: Note key id origin
+  order (id)
+component Calls
+  state key = "0"
+  resource title = heading() as shape string else empty()
+  action typeKey(v: string)
+    key = v
+  action save
+    write saved = notes.put(Note(id=key, title=title))
+"#;
+    const VIEW: &str = r#"  view
+    column
+      text title testId="heading"
+      if current(notes)
+        input value=key input=typeKey aria-label="Note key" testId="key"
+        button "Save" press=save testId="save"
       list virtualized=true height=384 estimated-item-height=48 testId="notes"
         for note in notes
           row height=48
-            text note.title
+            text note.title testId=note.id
 "#;
-    fs::write(&path, source).unwrap();
+    let fixture = Fixture::new("first");
+    let contract = fixture.app.join("app.contract");
+    fs::write(&contract, [ACTIONS, VIEW].concat()).unwrap();
+    fs::write(
+        fixture.app.join("app.ts"),
+        "export function heading(): string { return 'Module title'; }",
+    )
+    .unwrap();
     fs::write(
         fixture.app.join("app.json"),
         r#"{"name":"Calls","app":{"id":"test.hostless.origincalls","name":"Calls"}}"#,
     )
     .unwrap();
-    let compiled = contract::compile_path_collection_mapped(&path).unwrap();
-    let plan = compiled.plan.plan();
-    assert!(plan
-        .sources
-        .iter()
-        .any(|source| plan.str(source.name) == "compute"));
-    let why = match Live::new(&fixture, options(MODES[0])) {
-        Ok(_) => panic!("the session opened with both an origin collection and app.ts"),
-        Err(why) => why,
-    };
-    assert!(
-        why.contains("app.ts") && why.contains("origin collection"),
-        "{why}"
+    {
+        let _live = Live::with_collection(&fixture, options(mode)).unwrap();
+        let mut client = Client::connect(&fixture.session).unwrap();
+        client.open("/").unwrap();
+        await_heading(&client);
+        shows(&client, "save", "Save");
+        let input = |event| {
+            let answer = client.call(Op::Input(event)).unwrap();
+            assert!(
+                matches!(answer, Answer::Verdict(Verdict::Accepted)),
+                "{answer:?}"
+            );
+        };
+        let find = |test_id: &str| {
+            let question = Question::Find {
+                test_id: test_id.into(),
+            };
+            let answer = client.call(Op::Sync(question)).unwrap();
+            match answer {
+                Answer::Answered(Answered::Node(Some(node))) => node,
+                _ => panic!("{test_id}: {answer:?}"),
+            }
+        };
+        let key = find("key");
+        let save = find("save");
+        for i in 0..size {
+            let id = i.to_string();
+            input(Event::Text {
+                node: key,
+                text: id.clone(),
+            });
+            input(Event::Press { node: save });
+            shows(&client, &id, "Module title");
+        }
+    }
+    // Both reopens run the same timers. The seed also writes each retained row back unchanged.
+    let reopen = format!(
+        r#"  state ticks = 0
+  action tick
+    if {repeated}
+      write repeated = notes.put(Note(id=ticks.toString(), title="Module title"))
+    ticks = ticks + 1
+  task replayRows when current(notes) && not pending(repeated) && ticks < {size} key=ticks
+    after(1, tick)
+"#
     );
-    assert!(!fixture.app.join(".exact/data").exists());
-    assert!(Client::connect(&fixture.session).is_err());
+    let progress = r#"      if current(notes) && not pending(repeated)
+        text ticks.toString() testId="reopen-ticks"
+"#;
+    fs::write(&contract, [ACTIONS, &reopen, VIEW, progress].concat()).unwrap();
+    let opts = options(mode);
+    #[cfg(debug_assertions)]
+    let counts = opts.counts.clone();
+    let began = Instant::now();
+    let (observed, publications) = mpsc::channel();
+    let started = exact_session::test_driver::start_observed_module_collection(
+        &fixture.session,
+        &fixture.app,
+        Hosts::default(),
+        exact_engine_js_carrier::app_carriers(opts),
+        move |attempts| {
+            let _ = observed.send(attempts);
+        },
+    )
+    .unwrap();
+    let live = Live::from_started(&fixture, started).unwrap();
+    let mut client = Client::connect(&fixture.session).unwrap();
+    client.open("/").unwrap();
+    await_heading(&client);
+    shows(&client, "reopen-ticks", "0");
+    for done in 1..=size {
+        let clock = Event::Clock { by_ms: Some(1.0) };
+        let answer = client.call(Op::Input(clock)).unwrap();
+        assert!(
+            matches!(answer, Answer::Verdict(Verdict::Accepted)),
+            "{answer:?}"
+        );
+        shows(&client, "reopen-ticks", &done.to_string());
+    }
+    for i in 0..size {
+        shows(&client, &i.to_string(), "Module title");
+    }
+    await_heading(&client);
+    drop(live);
+    let publications = publications.recv_timeout(Duration::from_secs(5)).unwrap()?;
+    println!(
+        "{mode:?}, {size} stored rows: {publications} origin publication attempts, {:?}",
+        began.elapsed()
+    );
+    #[cfg(debug_assertions)]
+    {
+        let work = counts.read();
+        assert_eq!((work.asked, work.invoked, work.answered), (1, 1, 1));
+    }
+    // One publication each for the open and window replies at either retained size.
+    if publications != 2 {
+        return Err(format!(
+            "reopen needs two origin publication attempts, saw {publications}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn seeded_reopen_republishes_retained_rows() {
+    for mode in MODES {
+        for size in [1, 8] {
+            let why = save_and_reopen(mode, size, true).unwrap_err();
+            let attempts: usize = why
+                .strip_prefix("reopen needs two origin publication attempts, saw ")
+                .expect(&why)
+                .parse()
+                .unwrap();
+            assert_eq!(attempts, 2 + 2 * size, "{why}");
+            println!("{why}");
+        }
+    }
+}
+
+fn await_heading(client: &Client) {
+    await_calls(client, |calls| {
+        calls.len() == 1 && calls[0].source == "heading" && calls[0].settled == "answered"
+    });
+    shows(client, "heading", "Module title");
+}
+
+fn shows(client: &Client, test_id: &str, text: &str) {
+    use exact_session::api::Until;
+    let answer = client
+        .call(Op::Wait {
+            until: Until::Shows {
+                test_id: test_id.into(),
+                text: text.into(),
+            },
+            within_ms: 5000,
+            host: None,
+        })
+        .unwrap();
+    assert!(matches!(answer, Answer::Held(_)), "{test_id}: {answer:?}");
 }
 
 #[test]

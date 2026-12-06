@@ -6,12 +6,27 @@ use std::sync::{Arc, Mutex};
 
 pub(super) type AppendRequest<D> = fn(&mut Runner<D>, Target, String, Vec<Value>, Request, bool);
 
-/// The settlement entry selected by the requests row for this data source.
+/// The settlement entry selected by the requests row for this data source, with the
+/// reply inputs a refused publication traces: only a product that selects requests links
+/// either.
 #[doc(hidden)]
-pub struct RequestEntry<D: DataSource>(pub(super) AppendRequest<D>);
+pub struct RequestEntry<D: DataSource> {
+    pub(super) append: AppendRequest<D>,
+    pub(super) replies: super::origin::ReplyInputs<D>,
+}
+
+impl<D: DataSource> Copy for RequestEntry<D> {}
+impl<D: DataSource> Clone for RequestEntry<D> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
 
 impl<D: DataSource> RequestEntry<D> {
-    pub const LINKED: Self = Self(Runner::append_request);
+    pub const LINKED: Self = Self {
+        append: Runner::append_request,
+        replies: super::origin::ReplyInputs::LINKED,
+    };
 }
 
 pub(super) trait PendingReply: Send + Sync {

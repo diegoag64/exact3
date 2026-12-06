@@ -25,6 +25,76 @@ pub fn built() -> Carrying {
     })
 }
 
+/// The app-source carriers a session host links. A host that serves only ordinary
+/// plans can link a module factory without the collection engine that uses one.
+pub struct AppCarriers {
+    pub(crate) process: Carrying,
+    pub(crate) select_startup: fn(&Path) -> Result<AppStartup, String>,
+    pub(crate) origin: Option<crate::origin::ProcessLink>,
+    pub(crate) prepare_collection: Option<crate::origin::PrepareLink>,
+    pub(crate) module: Option<ModuleFactory>,
+    collection: Option<crate::origin::ModuleLink>,
+}
+
+pub(crate) type AppStartup =
+    fn(crate::Begun, crate::Ready, Option<crate::Verifier>, AppCarriers, crate::startup::AppPlan);
+
+impl From<Carrying> for AppCarriers {
+    fn from(process: Carrying) -> Self {
+        Self {
+            process,
+            select_startup: |_| Ok(crate::startup::start_process_app),
+            origin: Some(crate::origin::start),
+            prepare_collection: Some(crate::origin::PreparedCollection::compile),
+            module: None,
+            collection: None,
+        }
+    }
+}
+
+impl<F> From<Arc<F>> for AppCarriers
+where
+    F: Fn(&Path) -> Result<Starts, String> + Send + Sync + 'static,
+{
+    fn from(process: Arc<F>) -> Self {
+        let process: Carrying = process;
+        Self::from(process)
+    }
+}
+
+impl AppCarriers {
+    /// A process carrier for a Rust data crate and a module factory for app.ts.
+    pub fn with_module<F, M>(process: Carrying, module: F) -> Self
+    where
+        F: FnOnce(&Path, Vec<u8>, ModuleNotice) -> Result<M, String> + Send + 'static,
+        M: FnMut(Asked) + Send + 'static,
+    {
+        let module = Box::new(move |app: &Path, plan, hear| {
+            module(app, plan, hear).map(|ask| Box::new(ask) as ModuleAsk)
+        });
+        Self {
+            process,
+            select_startup,
+            origin: None,
+            prepare_collection: None,
+            module: Some(module),
+            collection: None,
+        }
+    }
+
+    /// Link the writer-backed engine for a development host serving collection plans.
+    pub fn with_collection_module(mut self) -> Self {
+        self.origin = Some(crate::origin::start);
+        self.prepare_collection = Some(crate::origin::PreparedCollection::compile);
+        self.collection = Some(crate::origin::start_module);
+        self
+    }
+}
+
+pub(crate) type ModuleFactory =
+    Box<dyn FnOnce(&Path, Vec<u8>, ModuleNotice) -> Result<ModuleAsk, String> + Send>;
+type ModuleAsk = Box<dyn FnMut(Asked) + Send>;
+
 /// Development observation of successful starts by a session's carrier launcher.
 #[derive(Clone, Default)]
 pub struct CarrierStarts {
@@ -53,7 +123,7 @@ type ModuleNotice = Arc<dyn Fn(Heard) + Send + Sync>;
 
 enum Running {
     Process(Carrier),
-    Module(Box<dyn FnMut(Asked) + Send>),
+    Module(ModuleAsk),
 }
 
 #[inline(never)]
@@ -415,6 +485,7 @@ impl CarrierChannel {
     }
 
     /// Open a hostless session with a caller-provided TypeScript carrier.
+    /// With no app.ts the process launcher opens the app.
     pub fn start_app_with<F, M>(
         dir: &Path,
         app: &Path,
@@ -425,63 +496,102 @@ impl CarrierChannel {
         F: FnOnce(&Path, Vec<u8>, ModuleNotice) -> Result<M, String> + Send + 'static,
         M: FnMut(Asked) + Send + 'static,
     {
-        let exists = |name| {
-            app.join(name)
-                .try_exists()
-                .map_err(|why| format!("{name}: {why}"))
-        };
-        if !exists("app.ts")? {
-            return crate::start_app(dir, app, hosts, built());
-        }
-        if exists("data/Cargo.toml")? {
-            return Err(
-                "Both app.ts and data/Cargo.toml exist. Keep one app source implementation.".into(),
-            );
-        }
-        crate::begin(Some(app), dir, hosts, move |begun, ready| {
-            let open = || -> Result<(), String> {
-                use exact_engine_interim::{Calling, Compiled, Interim};
+        let carriers = AppCarriers::with_module(built(), module).with_collection_module();
+        crate::start_app_verifying(dir, app, hosts, carriers, None)
+    }
+}
+
+pub(super) const COLLECTION_LINK: &str =
+    "An origin collection requires the collection host. Open it with the collection host entry point.";
+
+fn select_startup(app: &Path) -> Result<AppStartup, String> {
+    let exists = |name| {
+        app.join(name)
+            .try_exists()
+            .map_err(|why| format!("{name}: {why}"))
+    };
+    if !exists("app.ts")? {
+        return Ok(crate::startup::start_process_app);
+    }
+    if exists("data/Cargo.toml")? {
+        return Err(
+            "Both app.ts and data/Cargo.toml exist. Keep one app source implementation.".into(),
+        );
+    }
+    Ok(start_module)
+}
+
+fn start_module(
+    mut begun: crate::Begun,
+    ready: crate::Ready,
+    verifier: Option<crate::Verifier>,
+    mut carriers: AppCarriers,
+    plan: crate::startup::AppPlan,
+) {
+    use crate::startup::AppPlan;
+    use exact_engine_interim::{Calling, Compiled, Interim};
+
+    begun.verifier = verifier;
+    let app = begun.app.clone().expect("app session");
+    let start = || -> Result<(), String> {
+        let module = carriers
+            .module
+            .take()
+            .ok_or("Register an app.ts module carrier.")?;
+        match plan {
+            AppPlan::Ordinary(plan, map) => {
+                let compiled = Compiled::mapped(plan, &map, app.clone())?;
+                drop(map);
                 begun.prepare_dir()?;
-                let app = begun.app.clone().expect("app session");
-                let compiled = match Compiled::new(&app.join("app.contract")) {
-                    Ok(compiled) => compiled,
-                    Err(why) => {
-                        if crate::origin::plain(&app)?.is_none() {
-                            return Err("An origin collection cannot run alongside app.ts here. Use one of them in this app.".into());
-                        }
-                        return Err(why);
-                    }
-                };
-                let plan = compiled.plan().encode();
                 let session = crate::identity(&app);
-                if Interim::app_sources(&plan)?.is_empty() {
+                if Interim::has_app_sources(compiled.plan()) {
+                    let engine =
+                        Calling::<exact_engine_calls::AppSources>::compiled(&compiled, session)?;
+                    let carried = module_carrier(&app, compiled.plan().encode(), module)?;
+                    arm_session(&carried, begun.tell.clone());
+                    let _ = ready.send(Ok(()));
+                    begun.run(
+                        engine,
+                        Box::new(move || crate::calling(&app)),
+                        Some(carried),
+                    );
+                } else {
                     let engine = Interim::compiled(&compiled, session)?;
                     let _ = ready.send(Ok(()));
                     begun.run(engine, Box::new(move || crate::interim(&app)), None);
-                    return Ok(());
                 }
-                let engine =
-                    Calling::<exact_engine_calls::AppSources>::compiled(&compiled, session)?;
-                let mut carried = crate::carry(
-                    Err("The app.ts module thread closed. Reopen the session.".into()),
-                    begun.tell.clone(),
-                );
-                let inbox = carried.inbox.clone();
-                let ask = module(&app, plan, Arc::new(move |heard| inbox.put(0, heard)))?;
-                carried.running = Some(Running::Module(Box::new(ask)));
-                let _ = ready.send(Ok(()));
-                begun.run(
-                    engine,
-                    Box::new(move || crate::calling(&app)),
-                    Some(carried),
-                );
-                Ok(())
-            };
-            if let Err(why) = open() {
-                let _ = ready.send(Err(why));
             }
-        })
+            AppPlan::Collection(prepared) => {
+                carriers.collection.ok_or(COLLECTION_LINK)?(begun, &ready, &app, prepared, module)?;
+            }
+        }
+        Ok(())
+    };
+    if let Err(why) = start() {
+        let _ = ready.send(Err(why));
     }
+}
+
+pub(crate) fn module_carrier(
+    app: &Path,
+    plan: Vec<u8>,
+    module: ModuleFactory,
+) -> Result<Hostless, String> {
+    let mut carried = Hostless::new(
+        Err("The app.ts module thread closed. Reopen the session.".into()),
+        CarrierStarts::default(),
+    );
+    let inbox = carried.inbox.clone();
+    let ask = module(app, plan, Arc::new(move |heard| inbox.put(0, heard)))?;
+    carried.running = Some(Running::Module(ask));
+    Ok(carried)
+}
+
+pub(crate) fn arm_session(carrier: &Hostless, tell: std::sync::mpsc::Sender<crate::Msg>) {
+    carrier.set_wake(Some(Arc::new(move || {
+        let _ = tell.send(crate::Msg::Carried);
+    })));
+    carrier.arm(false);
 }
 
 pub(crate) type Hostless = Carried<(u64, Ticket)>;

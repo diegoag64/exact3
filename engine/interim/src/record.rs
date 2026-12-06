@@ -336,6 +336,7 @@ impl<S: Answering> Interim<S> {
         verdict: Verdict,
         target: Option<String>,
         handler: Option<String>,
+        changed_resource: bool,
     ) -> Verdict {
         let delivered = match &cause {
             Cause::Deliver(ticket) if S::CALLS => Some(*ticket),
@@ -347,6 +348,7 @@ impl<S: Answering> Interim<S> {
         }
         let mut old = Vec::new();
         let mut writes = self.slot_writes(&mut old);
+        let wrote_slot = !writes.is_empty();
         if S::CALLS {
             if let Some(runner) = self.runner.as_mut() {
                 let mut resources = Vec::new();
@@ -388,7 +390,7 @@ impl<S: Answering> Interim<S> {
             arrival: Default::default(),
             detail,
         });
-        S::turn_recorded(self, verdict);
+        S::turn_recorded(self, verdict, wrote_slot, changed_resource);
         verdict
     }
 

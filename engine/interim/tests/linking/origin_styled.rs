@@ -1,15 +1,125 @@
 //! Notebook over its origin collection measured by a styled platform, constructed through
-//! `Collecting::from_styled_selected` over Notebook's registry selection, against the same
-//! host through `Collecting::new`. Notebook's registry selects a list without seek and no
-//! request, so the styled product links neither the seek driver nor request settlement; the
-//! seed, given a constant full link set, links both and is refused.
-use super::super::kept::{added_symbols, release_examples};
-use super::super::{demangled_symbols, stripped_bytes};
+//! `Collecting::from_styled_selected` over Notebook's registry selection, against an unstyled
+//! host over the same registry. Notebook's registry selects a list without seek and no
+//! request, so the styled product links neither the seek driver, nor request settlement, nor
+//! the reply-input observer the requests entry carries; the seed, given a constant full link
+//! set, links all three and is refused.
+use super::super::kept::added_symbols;
+use super::super::{
+    cargo_at, demangled_symbols, scratch_parent, stripped_bytes, symbol_output, tools,
+};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// Each audited entry an optimized product can inline, by the name its DWARF records give it.
+const INLINABLE: [&str; 4] = [
+    "append_request",
+    "land_aborts",
+    "collect_aborts",
+    "take_aborted_answer",
+];
 
 /// What only a selection of seek or of requests links: the seek driver's entry and request
 /// settlement.
-const UNSELECTED: &[&str] = &["::drive_seek", "::append_request"];
+const UNSELECTED: &[&str] = &[
+    "::drive_seek",
+    "::append_request",
+    "::land_aborts",
+    "::collect_aborts",
+    "::take_aborted_answer",
+    "::fulfill_reported",
+];
+
+/// The reply-input observer only the requests entry links: its trace and the statuses it
+/// keeps and compares, by the names their DWARF records give them.
+const OBSERVER: [&str; 3] = [
+    "trace_projection_reads",
+    "capture_reply_status",
+    "compare_reply_status",
+];
+
+/// The observer's module: a symbol naming it is its code, unless it only drops one of its
+/// types, as every origin product's state does for its empty fields.
+const OBSERVER_MODULE: &str = "exact_runner::runner::origin::projection::";
+
+/// The lines of `demangled` that are code of the observer's module.
+fn observer_code(demangled: &str) -> Vec<&str> {
+    let code = |line: &&str| {
+        let name = line.splitn(3, ' ').nth(2).unwrap_or("");
+        !name.starts_with("core::ptr::drop_in_place")
+            && !name.starts_with("core::ptr::drop_glue")
+            && !name.ends_with(" as core::ops::drop::Drop>::drop")
+            && name.contains(OBSERVER_MODULE)
+    };
+    demangled.lines().filter(code).collect()
+}
+
+/// The VM's read-logging instances, which only a demand object's table names, as their
+/// symbols name them: the interpreter and its host over a logging read record, the
+/// evaluation entries and the table.
+const LOGGED: [&str; 4] = [
+    "exact_runner::vm::Run<core::cell::RefCell<",
+    "exact_runner::vm::eval_logged::<core::cell::RefCell<",
+    "exact_runner::vm::LOGGED",
+    "exact_runner::vm::marked::run_logged",
+];
+
+/// The same instances as DWARF names an inlined body: an interpreter entry over a logging
+/// read record (`machine::run`'s included), and the marked entry.
+const LOGGED_INLINED: [&str; 2] = [
+    "^(eval_logged|run|step|run_marked)<.*core::cell::RefCell<",
+    "^run_logged$",
+];
+
+/// The lines of `demangled` that are a read-logging instance.
+fn logged_code(demangled: &str) -> Vec<&str> {
+    let named = |line: &&str| LOGGED.iter().any(|name| line.contains(name));
+    demangled.lines().filter(named).collect()
+}
+
+#[test]
+fn the_logging_check_names_the_logging_interpreter_and_not_the_plain_one() {
+    let run = "1000 t exact_runner::machine::run::<exact_plan::value::Value, exact_runner::vm::Run<core::cell::RefCell<alloc::vec::Vec<(exact_plan::generated::Opcode, u64)>>>>";
+    let host = "1001 t <exact_runner::vm::Run<core::cell::RefCell<alloc::vec::Vec<(exact_plan::generated::Opcode, u64)>>> as exact_runner::machine::Host<exact_plan::value::Value>>::load_derive";
+    let entry = "1002 t exact_runner::vm::eval_logged::<core::cell::RefCell<alloc::vec::Vec<(exact_plan::generated::Opcode, u64)>>>";
+    let table = "1003 r exact_runner::vm::LOGGED";
+    let plain =
+        "1004 t exact_runner::machine::run::<exact_plan::value::Value, exact_runner::vm::Run<()>>";
+    let unit = "1005 t exact_runner::vm::eval_logged::<()>";
+    let symbols = [run, host, entry, table, plain, unit].join("\n");
+    assert_eq!(logged_code(&symbols), [run, host, entry, table]);
+}
+
+/// What of the reply-input observer `binary` links, its symbols `demangled`: code of its
+/// types, each named entry as code or as an inlined body, and the read-logging interpreter
+/// its trace evaluates with.
+fn observer(binary: &Path, demangled: &str) -> Vec<String> {
+    let named = |line: &&str| OBSERVER.iter().any(|name| line.contains(name));
+    let mut linked: Vec<String> = observer_code(demangled)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    linked.extend(demangled.lines().filter(named).map(str::to_owned));
+    linked.extend(inlined(binary, &OBSERVER));
+    linked.extend(logged_code(demangled).into_iter().map(str::to_owned));
+    let logged = LOGGED_INLINED.iter().filter(|p| inlined_as(binary, p));
+    linked.extend(logged.map(|pattern| format!("inlined {pattern}")));
+    linked
+}
+
+#[test]
+fn the_observer_check_counts_code_and_not_drop_glue() {
+    let body = "1000 t <exact_runner::runner::origin::projection::ProjectionReads>::body";
+    let kept = "1001 t <hashbrown::raw::RawTable<((exact_runner::runner::source::Target, exact_plan::generated::Opcode), exact_runner::runner::origin::projection::KeptStatus)>>::reserve_rehash";
+    let glue =
+        "1002 t core::ptr::drop_glue::<exact_runner::runner::origin::projection::ReplyStatus>";
+    let drop = "1003 t <hashbrown::raw::RawTable<((exact_runner::runner::source::Target, exact_plan::generated::Opcode), exact_runner::runner::origin::projection::KeptStatus)> as core::ops::drop::Drop>::drop";
+    let other =
+        "1004 t <exact_runner::runner::Runner<_>>::observe_projection::<exact_runner::vm::Outcome>";
+    let symbols = [body, kept, glue, drop, other].join("\n");
+    assert_eq!(observer_code(&symbols), [body, kept]);
+}
 
 /// The lines of `demangled` that name an entry Notebook's registry does not select.
 fn unselected(demangled: &str) -> Vec<&str> {
@@ -23,9 +133,110 @@ fn the_unselected_check_names_the_seek_driver_and_request_settlement() {
         "1000 t <exact_runner::runner::Runner<exact_engine_origin::OriginSource>>::drive_seek";
     let request = "1001 t <exact_runner::runner::Runner<_>>::append_request";
     let list = "1002 t <exact_runner::runner::Runner<_>>::apply_list_feedback";
-    let symbols = format!("{seek}\n{request}\n{list}");
-    assert_eq!(unselected(&symbols), [seek, request]);
+    let abort = "1003 t <exact_engine_interim::Interim<_>>::land_aborts";
+    let land = "1004 t <exact_runner::runner::Runner<_>>::fulfill_reported";
+    let collect = "1005 t <exact_runner::runner::Runner<_>>::collect_aborts";
+    let take = "1006 t <exact_runner::runner::Runner<_>>::take_aborted_answer";
+    let symbols = [seek, request, list, abort, land, collect, take].join("\n");
+    assert_eq!(
+        unselected(&symbols),
+        [seek, request, abort, land, collect, take]
+    );
     assert_eq!(unselected(list), Vec::<&str>::new());
+}
+
+/// The release products retain line tables, the runner's too, so an inlined body is visible;
+/// on macOS they are packed into each product's dSYM.
+fn notebook_products(products: &[&str]) -> (PathBuf, BTreeMap<String, PathBuf>) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let mut build = cargo_at(&root, &scratch_parent(&root), false);
+    build.args([
+        "build",
+        "--locked",
+        "-p",
+        "exact-engine-origin",
+        "--release",
+        "--config",
+        "profile.release.lto=\"fat\"",
+        "--config",
+        "profile.release.opt-level=\"z\"",
+        "--config",
+        "profile.release.strip=false",
+    ]);
+    for package in ["exact-kernel", "exact-runner", "taffy"] {
+        build.args([
+            "--config",
+            &format!("profile.release.package.{package}.opt-level=3"),
+        ]);
+    }
+    for package in ["exact-engine-origin", "exact-runner"] {
+        build.args([
+            "--config",
+            &format!("profile.release.package.{package}.debug=\"line-tables-only\""),
+        ]);
+    }
+    if cfg!(target_os = "macos") {
+        build.args(["--config", "profile.release.split-debuginfo=\"packed\""]);
+    }
+    let binaries = tools::artifacts(build.args(products.iter().flat_map(|p| ["--example", p])));
+    (root, binaries)
+}
+
+/// The names of `names` that `binary`'s DWARF records as an inlined body.
+fn inlined(binary: &Path, names: &[&str]) -> Vec<String> {
+    names
+        .iter()
+        .filter_map(|name| {
+            let name = name.trim_start_matches("::");
+            let pattern = format!("^{}(<|$)", regex_escaped(name));
+            inlined_as(binary, &pattern).then(|| format!("inlined ::{name}"))
+        })
+        .collect()
+}
+
+/// Whether `binary`'s DWARF records an inlined body whose name matches `pattern`.
+fn inlined_as(binary: &Path, pattern: &str) -> bool {
+    let debug = if cfg!(target_os = "macos") {
+        binary.with_extension("dSYM")
+    } else {
+        binary.to_path_buf()
+    };
+    let mut dwarf = if cfg!(target_os = "macos") {
+        let mut command = Command::new("xcrun");
+        command.arg("dwarfdump");
+        command
+    } else {
+        Command::new("llvm-dwarfdump")
+    };
+    let name = format!("--name={pattern}");
+    let entries = symbol_output(dwarf.args(["--debug-info", "--regex", &name]).arg(&debug));
+    entries
+        .lines()
+        .any(|line| line.ends_with("DW_TAG_inlined_subroutine"))
+}
+
+/// `name` with each character a regular expression gives a meaning escaped.
+fn regex_escaped(name: &str) -> String {
+    name.chars().fold(String::new(), |mut out, c| {
+        if "\\.^$|?*+()[]{}".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+        out
+    })
+}
+
+#[test]
+fn the_dwarf_pattern_escapes_generic_arguments_only_where_needed() {
+    assert_eq!(regex_escaped("land_aborts"), "land_aborts");
+    assert_eq!(
+        regex_escaped("eval_logged<core::cell::RefCell"),
+        "eval_logged<core::cell::RefCell"
+    );
+    assert_eq!(regex_escaped("a.b(c)"), "a\\.b\\(c\\)");
 }
 
 /// Each product opens Notebook's list, adds a note, opens it and prints the title it opened
@@ -39,7 +250,7 @@ fn notebook_over_the_styled_origin_engine_links_no_unselected_entry() {
         "notebook-origin-styled-host",
         "notebook-origin-styled-seed",
     ];
-    let (root, binaries) = release_examples("exact-engine-origin", &products);
+    let (root, binaries) = notebook_products(&products);
     let output = tempfile::tempdir().unwrap();
     let out = output.path();
     let notebook = root.join("apps/notebook/app.contract");
@@ -62,7 +273,7 @@ fn notebook_over_the_styled_origin_engine_links_no_unselected_entry() {
     let added = added_symbols(&unstyled.1, &styled.1);
     let seeded = added_symbols(&styled.1, &seed.1);
     println!(
-        "Notebook origin stripped: new {} B, styled selected {} B ({:+}), seed {} B ({:+} over styled); the styled adds {} symbols, the seed {}:\n{}",
+        "Notebook origin stripped: unstyled {} B, styled selected {} B ({:+}), seed {} B ({:+} over styled); the styled adds {} symbols, the seed {}:\n{}",
         unstyled.0,
         styled.0,
         styled.0 as i64 - unstyled.0 as i64,
@@ -74,9 +285,34 @@ fn notebook_over_the_styled_origin_engine_links_no_unselected_entry() {
     );
     assert_eq!(unselected(&unstyled.1), Vec::<&str>::new());
     assert_eq!(unselected(&styled.1), Vec::<&str>::new());
-    let refused = unselected(&seed.1);
-    assert!(!refused.is_empty(), "the seed links no unselected entry");
+    let [unstyled_inline, styled_inline, seed_inline] =
+        products.map(|name| inlined(&binaries[name], &INLINABLE));
+    assert!(unstyled_inline.is_empty(), "{unstyled_inline:?}");
+    assert!(styled_inline.is_empty(), "{styled_inline:?}");
+    let mut refused = unselected(&seed.1);
+    refused.extend(seed_inline.iter().map(String::as_str));
+    for required in UNSELECTED {
+        assert!(
+            refused.iter().any(|line| line.contains(required)),
+            "the seed must link {required}"
+        );
+    }
     println!("the seed is refused by:\n{}", refused.join("\n"));
+    for (name, symbols) in [
+        ("notebook-origin-host", &unstyled.1),
+        ("notebook-origin-styled-host", &styled.1),
+    ] {
+        let linked = observer(&binaries[name], symbols);
+        assert!(linked.is_empty(), "{name} links {linked:#?}");
+    }
+    let seeded = observer(&binaries["notebook-origin-styled-seed"], &seed.1);
+    for required in OBSERVER.iter().chain(&["RefCell<"]) {
+        assert!(
+            seeded.iter().any(|line| line.contains(required)),
+            "the seed must link {required}: {seeded:#?}"
+        );
+    }
+    println!("the seed's observer:\n{}", seeded.join("\n"));
 }
 
 /// The runner's router, which only a selected router row links: code its module defines,
@@ -142,8 +378,9 @@ component Notebook
 
 /// Notebook over its origin collection and Notebook with its notes in state, each over a
 /// registry filled at run time with the same rows (a list without seek) and each linking the
-/// session surface, drive alike; the origin session links no router, and the seed, whose
-/// registry selects the router row, does and is refused.
+/// session surface, drive alike; the origin session links no router, and neither selects a
+/// request nor links the reply-input observer. The seed, whose registry selects the router
+/// row, links the router and is refused.
 #[test]
 #[ignore = "builds Notebook in memory and over its origin collection, optimized"]
 fn the_origin_notebook_session_links_no_router_its_registry_does_not_select() {
@@ -152,7 +389,7 @@ fn the_origin_notebook_session_links_no_router_its_registry_does_not_select() {
         "notebook-origin-session",
         "notebook-origin-session-seed",
     ];
-    let (root, binaries) = release_examples("exact-engine-origin", &products);
+    let (root, binaries) = notebook_products(&products);
     let output = tempfile::tempdir().unwrap();
     let out = output.path();
     let notebook = root.join("apps/notebook/app.contract");
@@ -197,6 +434,13 @@ fn the_origin_notebook_session_links_no_router_its_registry_does_not_select() {
     assert_eq!(routed(&origin.1), 0, "the origin session links the router");
     assert!(routed(&seed.1) > 0, "the seed links no router");
     println!("the seed is refused by {} router symbols", routed(&seed.1));
+    for (name, symbols) in [
+        ("notebook-memory-styled-host", &memory.1),
+        ("notebook-origin-session", &origin.1),
+    ] {
+        let linked = observer(&binaries[name], symbols);
+        assert!(linked.is_empty(), "{name} links {linked:#?}");
+    }
 }
 
 /// The code only a delivered request's reply runs: the interim's landing and the runner's
@@ -271,9 +515,10 @@ fn the_fulfilment_check_counts_code_and_not_drop_glue_or_closures() {
 
 /// Hello's session and Notebook with its notes in state, each over a run-time registry that
 /// selects no reply entry and each linking the session surface (whose `deliver` is the door
-/// a device host calls), link none of the fulfilment; Hello's also lends a live clock, as a
-/// device session exports one. The seed, Hello over a registry that selects the requests row
-/// and its reply entry, links every member and is refused.
+/// a device host calls), link none of the fulfilment, nor the reply-input observer and the
+/// read-logging interpreter it evaluates with; Hello's also lends a live clock, as a device
+/// session exports one. The seed, Hello over a registry that selects the requests row and its
+/// reply entry, links every member and the read-logging interpreter, and is refused.
 #[test]
 #[ignore = "builds Hello's and Notebook's sessions, optimized"]
 fn a_session_whose_registry_selects_no_reply_entry_links_no_fulfilment() {
@@ -282,7 +527,7 @@ fn a_session_whose_registry_selects_no_reply_entry_links_no_fulfilment() {
         "notebook-memory-styled-host",
         "hello-session-reply-seed",
     ];
-    let (root, binaries) = release_examples("exact-engine-origin", &products);
+    let (root, binaries) = notebook_products(&products);
     let output = tempfile::tempdir().unwrap();
     let out = output.path();
     let hello = root.join("apps/hello/app.contract");
@@ -323,6 +568,19 @@ fn a_session_whose_registry_selects_no_reply_entry_links_no_fulfilment() {
         fulfilment(&seed.1),
         FULFILMENT,
         "the seed links each member"
+    );
+    for (name, symbols) in [
+        ("hello-session-host", &hello.1),
+        ("notebook-memory-styled-host", &memory.1),
+    ] {
+        let linked = observer(&binaries[name], symbols);
+        assert!(linked.is_empty(), "{name} links {linked:#?}");
+    }
+    let seeded = observer(&binaries["hello-session-reply-seed"], &seed.1);
+    let logging = seeded.iter().filter(|line| line.contains("RefCell<"));
+    assert!(
+        logging.count() > 0,
+        "the seed links no logging: {seeded:#?}"
     );
     let members = FULFILMENT
         .iter()

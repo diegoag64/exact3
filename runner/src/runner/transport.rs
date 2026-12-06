@@ -79,15 +79,21 @@ impl<D: DataSource> Runner<D> {
             let on = self.eval(row.gate, &[], &[]).map_err(|e| {
                 e.evaluated(|| format!("sequence {:?} gate", self.plan.str(row.name)))
             })? == Value::Bool(true);
+            // The open gate let the key and arguments run: its reads are their refusal's too.
+            let gated = |e: RunnerError| {
+                self.record_projection(row.gate, &self.env(&[], &[]));
+                e
+            };
             let key = if row.keyed && on {
-                let value = self.eval(row.key, &[], &[]).map_err(|e| {
+                let value = self.eval(row.key, &[], &[]).map_err(gated).map_err(|e| {
                     e.evaluated(|| format!("sequence {:?} key", self.plan.str(row.name)))
                 })?;
-                Some(
-                    crate::instance::key_text(&value).ok_or_else(|| RunnerError::TaskKey {
+                Some(crate::instance::key_text(&value).ok_or_else(|| {
+                    self.record_projection(row.key, &self.env(&[], &[]));
+                    gated(RunnerError::TaskKey {
                         task: self.plan.str(row.name).to_string(),
-                    })?,
-                )
+                    })
+                })?)
             } else {
                 None
             };
@@ -104,7 +110,7 @@ impl<D: DataSource> Runner<D> {
                 .into_iter()
                 .enumerate()
                 {
-                    args.push(self.eval(code, &[], &[]).map_err(|e| {
+                    args.push(self.eval(code, &[], &[]).map_err(gated).map_err(|e| {
                         e.evaluated(|| {
                             format!("sequence {:?} argument {}", self.plan.str(row.name), k + 1)
                         })

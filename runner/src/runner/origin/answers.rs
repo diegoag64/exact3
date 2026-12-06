@@ -649,7 +649,9 @@ impl<D: DataSource> Runner<D> {
         what: &str,
         journal: Option<String>,
     ) -> Result<CommitReceipt, RunnerError> {
+        let reads = self.begin_projection_reads();
         let state = self.origin_mut().expect("present");
+        state.projection_reads = reads;
         state.count(|c| c.publications += 1);
         let owed = std::mem::take(&mut state.owed);
         let checkpoint = self.checkpoint();
@@ -665,7 +667,13 @@ impl<D: DataSource> Runner<D> {
             .and_then(|_| self.update());
         let stood = self.conclude(checkpoint, &result);
         self.log_outcome(what, &result);
+        let reads = self.origin_mut().expect("present").projection_reads.take();
+        let status = reads
+            .filter(|_| !stood)
+            .and_then(|reads| self.kept_reply_status(*reads))
+            .map(Box::new);
         let state = self.origin_mut().expect("present");
+        state.reply_status = status;
         if !stood {
             // What the port settled is a fact of the request, not of the view, as a one-shot
             // reply whose commit is refused is let go (`Runner::fulfill`): `pending` and

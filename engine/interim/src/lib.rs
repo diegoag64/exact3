@@ -99,7 +99,7 @@ impl<S: Answering> SelectedLinks<S> {
     #[inline(always)]
     fn with_replies(Linked(links, publish): Linked, clock_inputs: bool) -> Self {
         let (requests, replies) = match links.requests {
-            Some(link) => (Some(link.protocol), Some(ReplyLinks::LINKED)),
+            Some(link) => (Some(link.protocol), Some(ReplyLinks::FOR_REQUESTS)),
             None => (None, None),
         };
         Self {
@@ -126,6 +126,8 @@ pub trait Answering: DataSource + Sized + TicketHistory + 'static {
     #[doc = "Whether this source issues calls; the hooks below run only where it does, so the engine\nover [`Declared`] compiles to what it was before them."]
     const CALLS: bool;
     #[doc(hidden)]
+    const SETTLES_ABORTS: bool = false;
+    #[doc(hidden)]
     type Clock: ClockStorage;
     #[doc(hidden)]
     const CAPTURES_SHOWN: bool = false;
@@ -140,8 +142,16 @@ pub trait Answering: DataSource + Sized + TicketHistory + 'static {
     fn land(&mut self, plan: &Plan, ticket: Ticket, reply: Reply) -> Result<Outcome, String>;
     #[doc = "Append resource writes to an empty vector. They follow the plan's slot writes in the record.\nA turn that was not accepted records none."]
     fn wrote(runner: &mut Runner<Self>, verdict: Verdict, writes: &mut Vec<Write>);
-    #[doc = "The end of every committing public turn, after its record is written: a selected\nengine's turn decisions (`engine/interim/origin`). Every other source does nothing."]
-    fn turn_recorded(_: &mut Interim<Self>, _: Verdict) {}
+    /// Whether to compare reply inputs while this engine owes a refused projection.
+    fn reply_status(_: &Runner<Self>) -> Option<&ReplyStatus> {
+        None
+    }
+    /// Whether settlement changed a status the refused projection read.
+    fn reply_status_changed(_: &Runner<Self>) -> bool {
+        false
+    }
+    /// Give the selected engine the verdict and input changes after writing the turn record.
+    fn turn_recorded(_: &mut Interim<Self>, _: Verdict, _wrote_slot: bool, _changed_reply: bool) {}
     /// Bit-exact projection of data-source state (LLP 1196 D1a); fail-closed by default.
     #[doc(hidden)]
     fn canonical_source(
@@ -478,6 +488,10 @@ impl Interim<Declared> {
     pub fn own_app_sources(&self) -> Vec<String> {
         app_sources(&self.plan)
     }
+    /// Whether this plan needs a carrier for the app's own source rows.
+    pub fn has_app_sources(plan: &Plan) -> bool {
+        app_source_names(plan).next().is_some()
+    }
 }
 fn has_scroll(plan: &Plan) -> bool {
     plan.nodes.iter().any(|node| {
@@ -489,13 +503,15 @@ fn has_scroll(plan: &Plan) -> bool {
 }
 
 fn app_sources(plan: &Plan) -> Vec<String> {
-    let names = plan.sources.iter().map(|s| plan.str(s.name));
-    let app = |n: &&str| {
+    app_source_names(plan).map(String::from).collect()
+}
+
+fn app_source_names(plan: &Plan) -> impl Iterator<Item = &str> {
+    plan.sources.iter().map(|s| plan.str(s.name)).filter(|n| {
         plan.fetch_named(n).is_none()
             && plan.module_named(n).is_none()
             && !exact_plan::runner_owned_source(n)
-    };
-    names.filter(app).map(String::from).collect()
+    })
 }
 impl<S: Answering> Interim<S> {
     fn input_event(&mut self, event: Event, within: bool) -> Verdict {
@@ -692,11 +708,20 @@ impl<S: Answering> Interim<S> {
     }
     #[inline(always)]
     fn turn(&mut self, cause: Cause<Firing<S>>, act: impl FnOnce(&mut Self) -> Verdict) -> Verdict {
+        self.turn_with_resource(cause, |me| (act(me), false))
+    }
+
+    #[inline(always)]
+    fn turn_with_resource(
+        &mut self,
+        cause: Cause<Firing<S>>,
+        act: impl FnOnce(&mut Self) -> (Verdict, bool),
+    ) -> Verdict {
         self.refresh_slots(true);
         let (target, handler) = self.aimed(&cause);
         self.at.refusal = None;
-        let verdict = act(self);
-        self.finish_turn(cause, verdict, target, handler)
+        let (verdict, changed_resource) = act(self);
+        self.finish_turn(cause, verdict, target, handler, changed_resource)
     }
 
     #[doc = "Collect the runner's committed effects. The route and its presentation are\npublished from the same accepted change."]
@@ -1220,23 +1245,7 @@ macro_rules! engine {
     }
     fn sync(&mut self, question: Question) -> Result<Answered, Verdict> {
         self.drain_posted($input)?;
-        let kernel = self.runner.as_ref().ok_or(Verdict::Ended)?.kernel();
-        Ok(match question {
-            Question::Find { test_id } => {
-                let key = kernel.find_first_by_test_id(&test_id);
-                Answered::Node(key.and_then(|k| kernel.node_by_key(k)).map(|n| n.id))
-            }
-            Question::Text { node } => Answered::Texts(self.texts(node)?),
-            Question::Site { node } => Answered::Site(self.site(node).ok_or(Verdict::AppRefused)?),
-            Question::Sources => {
-                let name =
-                    |f: &PathBuf| f.strip_prefix(&self.app).unwrap_or(f).display().to_string();
-                Answered::Texts(self.at.files.iter().map(name).collect())
-            }
-            Question::SetToken { name, value } => {
-                return self.edit.ok_or(Verdict::AppRefused)?(self, name, value)
-            }
-        })
+        self.answer_sync(question)
     }
     fn deliver(&mut self, capability: &Capability, reply: Reply) -> Verdict {
         self.deliver_recorded(capability, reply, |_| {})
@@ -1480,6 +1489,7 @@ pub use lifecycle::{LifecycleCore, LifecycleDialogs, LifecyclePublisher};
 #[cfg(test)]
 mod row_pairs_tests;
 mod selected;
+pub use selected::{Application, ReplyStatus};
 
 mod kept;
 pub use kept::KeptDeclared;

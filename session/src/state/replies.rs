@@ -8,9 +8,15 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         reply: Reply,
     ) -> api::DeliveryReport {
         let turn = self.turns();
+        let ticket = capability.ticket;
         let verdict = self.answer(capability, reply);
         let refusal = if matches!(verdict, Verdict::CommitRefused | Verdict::ReplyRefused) {
-            self.engine.detail(turn).and_then(|detail| detail.refusal)
+            self.engine
+                .turns(turn)
+                .into_iter()
+                .find(|turn| turn.cause == Cause::Deliver(ticket))
+                .and_then(|turn| self.engine.detail(turn.index))
+                .and_then(|detail| detail.refusal)
         } else {
             None
         };
@@ -35,10 +41,18 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             .engine
             .deliver_recorded(&held, reply, |reply| saved = Some(reply.clone()));
         match landed {
-            Err(refused) => refused,
+            Err(refused) => {
+                if self.engine.next_turn_index() > self.turns() {
+                    self.absorb(None);
+                }
+                refused
+            }
             Ok(verdict) => {
                 self.books.outstanding.remove(&ticket);
-                self.absorb(Some(saved.expect("admitted reply has no journal record")));
+                self.absorb(Some((
+                    ticket,
+                    saved.expect("admitted reply has no journal record"),
+                )));
                 verdict
             }
         }

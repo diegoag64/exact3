@@ -156,7 +156,9 @@ impl<D: DataSource> Runner<D> {
         i: usize,
         env: &Env<'_>,
     ) -> Result<Vec<(String, Value)>, RunnerError> {
-        resource_elements(&self.plan, self.resource_row(i), env)
+        // A refused list or key reads what a reply can change before the family settles.
+        let observe = |code, env: &Env<'_>| self.record_projection(code, env);
+        elements_observed(&self.plan, self.resource_row(i), env, observe)
     }
 
     /// The members of family `i` for `elements`, in their order (an element
@@ -308,14 +310,36 @@ pub fn resource_elements(
     row: &exact_plan::ResourcesRow,
     env: &Env<'_>,
 ) -> Result<Vec<(String, Value)>, RunnerError> {
+    elements_observed(plan, row, env, |_, _| {})
+}
+
+/// [`resource_elements`], telling `refused` each code, and its scope, whose inputs a
+/// refusal other than a pending read depends on: the list, and the key that refused.
+fn elements_observed(
+    plan: &exact_plan::Plan,
+    row: &exact_plan::ResourcesRow,
+    env: &Env<'_>,
+    refused: impl Fn(exact_plan::Code, &Env<'_>),
+) -> Result<Vec<(String, Value)>, RunnerError> {
     let (list, key) = plan.resource_each(row).expect("a family");
-    let Value::List(items) = vm::eval(plan.code(list), env, &[])
+    // The list in its own scope, and a refused key in its element's.
+    let observe = |code, scope: &Env<'_>, trap: Option<&Trap>| {
+        if !matches!(trap, Some(Trap::Pending { .. })) {
+            refused(list, env);
+            if code != list {
+                refused(code, scope);
+            }
+        }
+    };
+    let listed = vm::eval(plan.code(list), env, &[]).inspect_err(|t| observe(list, env, Some(t)));
+    let Value::List(items) = listed
         .map_err(|t| {
             RunnerError::from(t)
                 .evaluated(|| format!("resource {:?} each subject", plan.str(row.name)))
         })?
         .value
     else {
+        observe(list, env, None);
         return Err(RunnerError::from(Trap::TypeMismatch {
             pc: 0,
             op: exact_plan::Opcode::LoadResource,
@@ -325,17 +349,20 @@ pub fn resource_elements(
     let mut out = Vec::with_capacity(items.len());
     for item in items.iter() {
         let params = std::slice::from_ref(item);
-        let key = vm::eval(plan.code(key), &Env { params, ..*env }, &[])
+        let keyed = Env { params, ..*env };
+        let value = vm::eval(plan.code(key), &keyed, &[])
+            .inspect_err(|t| observe(key, &keyed, Some(t)))
             .map_err(|t| {
                 RunnerError::from(t)
                     .evaluated(|| format!("resource {:?} each key", plan.str(row.name)))
             })?
             .value;
-        let Some(key) = crate::instance::key_text(&key) else {
+        let Some(text) = crate::instance::key_text(&value) else {
+            observe(key, &keyed, None);
             let resource = plan.str(row.name).to_string();
             return Err(RunnerError::ResourceKey { resource });
         };
-        out.push((key, item.clone()));
+        out.push((text, item.clone()));
     }
     Ok(out)
 }

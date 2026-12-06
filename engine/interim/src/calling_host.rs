@@ -1,6 +1,19 @@
 use super::*;
 
 impl<S: Answering> Calling<S> {
+    /// Finish the selected engine's due work before reading a synchronous answer.
+    #[doc(hidden)]
+    pub fn sync_after_inputs(
+        &mut self,
+        question: Question,
+        settle: impl FnOnce(&mut Interim<S>),
+    ) -> Result<Answered, Verdict> {
+        let drained = self.drain_posted(Interim::input_event);
+        settle(self);
+        drained?;
+        self.answer_sync(question)
+    }
+
     /// The newest record. Forgetting keeps it available.
     pub fn latest_turn(&self) -> Option<posted::RecordedTurn<S>> {
         self.last_record().map(|turn| self.export_turn(turn))

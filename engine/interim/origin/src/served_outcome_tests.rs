@@ -10,6 +10,7 @@ use super::served::Seed;
 use super::served_tests::PRODUCTS;
 use super::*;
 use exact_runner::failure::FailureCode;
+use exact_runner::DataError;
 
 fn origin() -> Origin {
     Origin {
@@ -361,6 +362,32 @@ fn a_successful_reply_is_a_turn_of_the_sources_ticket() {
         (turns.iter()).any(|turn| turn.cause == Cause::Deliver(ticket)),
         "{turns:?}"
     );
+}
+
+#[test]
+fn an_admitted_served_reply_publishes_already_due_work_once() {
+    for recorded in [false, true] {
+        let (_dir, mut engine) = opened(PRODUCTS);
+        let work = source_work(&mut engine);
+        let ticket = Collecting::<Declared>::info(&work.capability).ticket;
+        let from = engine.next_turn_index();
+        let publications = engine.counts().publications;
+        engine.engine.selected_runner().unwrap().data().due = true;
+        let body = br#"[{"id":1,"title":"a","sale":false}]"#;
+        let verdict = if recorded {
+            engine
+                .deliver_recorded(&work.capability, ok(body), |_| {})
+                .unwrap()
+        } else {
+            engine.deliver(&work.capability, ok(body))
+        };
+        assert_eq!(verdict, Verdict::Accepted);
+        let turns = engine.turns(from);
+        assert_eq!(turns.len(), 1, "{turns:?}");
+        assert_eq!(turns[0].cause, Cause::Deliver(ticket));
+        assert_eq!(engine.counts().publications - publications, 1);
+        assert_eq!(replaces(&mut engine).len(), 1);
+    }
 }
 
 /// A bounded list beside the served collection: the app opens, and its rows show.

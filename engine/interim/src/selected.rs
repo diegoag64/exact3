@@ -3,6 +3,52 @@
 //! engine compiles none of them.
 use super::*;
 
+/// An application data source embedded in another engine's data source.
+pub trait Application: Answering {
+    /// Record the values this source settled in an accepted turn.
+    fn wrote_from<S: DataSource>(
+        runner: &mut Runner<S>,
+        application: fn(&mut S) -> &mut Self,
+        verdict: Verdict,
+        writes: &mut Vec<Write>,
+    );
+}
+
+impl Application for Declared {
+    fn wrote_from<S: DataSource>(
+        _: &mut Runner<S>,
+        _: fn(&mut S) -> &mut Self,
+        _: Verdict,
+        _: &mut Vec<Write>,
+    ) {
+    }
+}
+
+#[doc(hidden)]
+pub use exact_runner::runner::ReplyStatus;
+
+impl<S: Answering> Interim<S> {
+    pub(super) fn answer_sync(&mut self, question: Question) -> Result<Answered, Verdict> {
+        let kernel = self.runner.as_ref().ok_or(Verdict::Ended)?.kernel();
+        Ok(match question {
+            Question::Find { test_id } => {
+                let key = kernel.find_first_by_test_id(&test_id);
+                Answered::Node(key.and_then(|k| kernel.node_by_key(k)).map(|n| n.id))
+            }
+            Question::Text { node } => Answered::Texts(self.texts(node)?),
+            Question::Site { node } => Answered::Site(self.site(node).ok_or(Verdict::AppRefused)?),
+            Question::Sources => {
+                let name =
+                    |f: &PathBuf| f.strip_prefix(&self.app).unwrap_or(f).display().to_string();
+                Answered::Texts(self.at.files.iter().map(name).collect())
+            }
+            Question::SetToken { name, value } => {
+                return self.edit.ok_or(Verdict::AppRefused)?(self, name, value)
+            }
+        })
+    }
+}
+
 impl<S: Answering> Interim<S> {
     /// The runner, once the app is open, for the selected engine's own state.
     #[doc(hidden)]
@@ -14,13 +60,6 @@ impl<S: Answering> Interim<S> {
     #[doc(hidden)]
     pub fn selected_runner_ref(&self) -> Option<&Runner<S>> {
         self.runner.as_ref()
-    }
-
-    /// Whether the latest recorded turn wrote a slot, for the selected engine's retry rule.
-    #[doc(hidden)]
-    pub fn selected_wrote(&self) -> bool {
-        self.last_record()
-            .is_some_and(|turn| !turn.writes.is_empty())
     }
 
     /// Run `act` as one recorded turn caused by delivering `ticket`, after the selected

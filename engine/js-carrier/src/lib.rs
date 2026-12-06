@@ -8,7 +8,7 @@ use exact_js_ibex::IbexAppCarrier;
 use exact_js_ibex_compile::{compile_bundle, BundleInput};
 use exact_js_ts_build::{build_with_output, BuildMode, BuildRequest, Tools};
 use exact_plan::Plan;
-use exact_session::{CarrierChannel, Hosts, Started};
+use exact_session::{AppCarriers, Hosts, Started};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -77,7 +77,33 @@ pub fn start_app(
     hosts: Hosts,
     options: Options,
 ) -> Result<Started, String> {
-    CarrierChannel::start_app_with(dir, app, hosts, move |app, plan, hear| {
+    start_collection_app(dir, app, hosts, options)
+}
+
+/// Open an ordinary app on a host that links no collection writer.
+pub fn start_module_app(
+    dir: &Path,
+    app: &Path,
+    hosts: Hosts,
+    options: Options,
+) -> Result<Started, String> {
+    exact_session::start_app_verifying(dir, app, hosts, app_carriers(options), None)
+}
+
+/// Open an app on the collection host, which can run app sources alongside the writer.
+pub fn start_collection_app(
+    dir: &Path,
+    app: &Path,
+    hosts: Hosts,
+    options: Options,
+) -> Result<Started, String> {
+    let carriers = app_carriers(options).with_collection_module();
+    exact_session::start_app_verifying(dir, app, hosts, carriers, None)
+}
+
+/// A development host's Rust and TypeScript carriers.
+pub fn app_carriers(options: Options) -> AppCarriers {
+    AppCarriers::with_module(exact_session::built_carrier(), move |app, plan, hear| {
         let terminal = hear.clone();
         let mut carrier = Carrier::start(app, plan, options, hear.clone(), move |why| {
             terminal(Heard::Ended(why));

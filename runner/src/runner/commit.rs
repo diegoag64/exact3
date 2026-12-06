@@ -109,14 +109,19 @@ impl<D: DataSource> Runner<D> {
         frames: &[Frame],
     ) -> Result<Value, RunnerError> {
         let env = self.env(params, frames);
-        Ok(vm::eval_with(
-            self.plan.code(code),
-            &env,
-            &[],
-            self.links.components,
-            false,
-        )?
-        .value)
+        Ok(self
+            .observe_projection(
+                code,
+                &env,
+                vm::eval_with(
+                    self.plan.code(code),
+                    &env,
+                    &[],
+                    self.links.components,
+                    false,
+                ),
+            )?
+            .value)
     }
 
     /// The presenter's on-demand geometry for shaped inline runs.
@@ -1122,7 +1127,8 @@ impl<D: DataSource> Runner<D> {
         let refresh = forced && !launch;
         let append = self
             .request_entry
-            .expect("request link admitted before loading the plan");
+            .expect("request link admitted before loading the plan")
+            .append;
         for request in requests {
             append(self, target, source.clone(), args.clone(), request, refresh);
         }

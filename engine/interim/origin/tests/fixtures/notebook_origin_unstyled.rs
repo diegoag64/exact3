@@ -1,4 +1,5 @@
 include!("notebook_host.rs");
+use exact_engine_interim::{Calling, SelectedLinks};
 
 struct Fixed;
 impl Platform for Fixed {
@@ -13,14 +14,24 @@ impl Platform for Fixed {
 
 fn run(collection: CollectionLinks) {
     let envelope = input(1);
-    let engine = Collecting::new_selected(
-        &envelope,
-        7,
-        Box::new(Fixed),
-        DEFAULT_VIEWPORT,
+    let plan = collection.decode(&envelope, Admission::Open).unwrap();
+    let selection = collection.select(plan).unwrap();
+    let links = SelectedLinks::from_registry(
         links().into(),
-        collection,
-        origin(),
+        None,
+        None,
+        Some(SelectedLinks::LIST_FEEDBACK),
     );
+    let engine =
+        Collecting::opened_selected(selection, 7, DEFAULT_VIEWPORT, origin(), |plan, opened| {
+            links.check(opened)?;
+            Calling::from_plan_selected::<true>(
+                &plan.encode(),
+                7,
+                Box::new(Fixed),
+                DEFAULT_VIEWPORT,
+                links,
+            )
+        });
     drive(engine, &envelope, collection);
 }

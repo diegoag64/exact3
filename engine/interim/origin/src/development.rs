@@ -8,10 +8,10 @@ use super::*;
 use exact_engine_interim::Place;
 use exact_style_api::StyleTrace;
 
-impl Collecting {
+impl<A: Application> Collecting<A> {
     /// The interim engine this one runs, for a development host's reads; reading it moves
     /// nothing.
-    pub fn interim(&self) -> &Interim<OriginSource> {
+    pub fn interim(&self) -> &Interim<OriginSource<A>> {
         &self.engine
     }
 
@@ -25,13 +25,15 @@ impl Collecting {
 
     /// Deliver an ordinary reply as `Interim::deliver_recorded` does, `admitted` seeing it
     /// at admission so the session's journal records it as an ordinary session's does,
-    /// then publish what its turn left owed.
+    /// then publish what its turn left owed. A refused reply settles and publishes nothing.
     pub fn deliver_recorded(
         &mut self,
         capability: &Capability,
         reply: Reply,
         admitted: impl FnOnce(&Reply),
     ) -> Result<Verdict, Verdict> {
+        self.admit(capability)?;
+        self.engine.selected_aborts();
         let delivered = match capability {
             Capability::Engine(capability) => {
                 self.engine.deliver_recorded(capability, reply, admitted)
@@ -41,7 +43,9 @@ impl Collecting {
                 self.deliver_served(capability, reply)
             }),
         };
-        delivered.map(|verdict| self.publish_due(verdict))
+        self.engine.selected_aborts();
+        Self::publish_owed(&mut self.engine);
+        delivered
     }
 
     /// The style trace `trace` reads on the interim engine this one runs, of `property` on
@@ -62,7 +66,7 @@ impl Collecting {
     /// ```
     pub fn style_traced(
         &mut self,
-        trace: fn(&mut Interim<OriginSource>, Node, &str, &[u8]) -> Result<StyleTrace, String>,
+        trace: fn(&mut Interim<OriginSource<A>>, Node, &str, &[u8]) -> Result<StyleTrace, String>,
         (node, property, table): (Node, &str, &[u8]),
     ) -> Result<StyleTrace, String> {
         let traced = trace(&mut self.engine, node, property, table);
@@ -77,7 +81,9 @@ impl Collecting {
         self.publish_due(Verdict::Accepted);
         place
     }
+}
 
+impl Collecting {
     /// The plan an engine opened on `envelope` runs: the envelope's plan with the root slot
     /// that holds the presented window.
     pub fn running_plan(envelope: &[u8]) -> Result<Plan, String> {
