@@ -128,3 +128,161 @@ fn find_scroll(snap: &exact_scene::Snapshot, id: u32) -> Option<u32> {
     }
     None
 }
+
+const DECLARATIVE_MODAL_APP: &str = r##"
+routes nav
+  notes "/" NotesList
+    compose "/notes/new" modal Compose
+    note "/notes/:id: uint" NoteDetail
+  redirect "/n/:id: uint" -> note status=301
+  notfound NotFound
+
+component App
+  action openCompose
+    nav = push(nav, "/notes/new")
+  action openNote
+    nav = push(nav, path("note", 7))
+  action resetHome
+    nav = reset(nav, "/")
+  view
+    column width="100%" height="100%" background-color="#ffffff"
+      button press=openCompose testId="open-compose"
+        text "Compose"
+      button press=openNote testId="open-note"
+        text "Open 7"
+      button press=resetHome testId="reset-home"
+        text "Reset"
+      outlet
+
+component NotesList
+  view
+    text "Notes Home" testId="notes-home"
+
+component Compose
+  view
+    text "Compose Modal" testId="compose-modal"
+
+component NoteDetail
+  props
+    id: number
+  view
+    text `Note ${id}` testId="note-detail"
+
+component NotFound
+  view
+    text "404"
+"##;
+
+fn find_text_in(snap: &exact_scene::Snapshot, id: u32, needle: &str) -> Option<u32> {
+    if let Some((_, text)) = snap.row::<exact_scene::Text>(id) {
+        if text.as_str() == needle {
+            return Some(id);
+        }
+    }
+    let item = snap.item(id)?;
+    for &c in &item.children {
+        if let Some(found) = find_text_in(snap, c, needle) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_text_node(session: &Session, needle: &str) -> Option<u32> {
+    session
+        .roots()
+        .iter()
+        .copied()
+        .find_map(|root| find_text_in(session.snapshot(), root, needle))
+}
+
+#[test]
+fn declarative_modal_and_reset_routes_publish_and_toggle_inert_entries() {
+    let plan = compile_plan(DECLARATIVE_MODAL_APP);
+    let viewport = Viewport {
+        width: 390.0,
+        height: 844.0,
+        font: 16.0,
+    };
+    let mut session =
+        Session::boot(&plan, 1, viewport, SafeAreaInsets::default(), FixedMeasure).unwrap();
+
+    let whole = session
+        .take_delta()
+        .expect("initial whole snapshot")
+        .to_vec();
+    let mut off = 0;
+    let rev = read_u64(&whole, &mut off);
+    assert_eq!(whole[12], 1, "first revision is whole");
+    assert!(
+        find_text_node(&session, "Notes Home").is_some(),
+        "initial home route mounts"
+    );
+
+    let compose_text = find_text_node(&session, "Compose").expect("compose button text");
+    let compose_btn = session
+        .snapshot()
+        .parent(compose_text)
+        .expect("compose button parent");
+    let compose_gen = session
+        .snapshot()
+        .item(compose_btn)
+        .unwrap()
+        .node
+        .generation;
+    assert!(session.press(rev, compose_btn, compose_gen, 10));
+    let modal_delta = session.take_delta().expect("modal push delta").to_vec();
+    assert_eq!(modal_delta[12], 0, "modal push publishes incremental delta");
+    assert!(
+        find_text_node(&session, "Compose Modal").is_some(),
+        "modal route mounts"
+    );
+
+    // Back dismisses the modal back to Notes Home.
+    assert!(session.back(20), "back failed: {:?}", session.last_error());
+    let back_delta = session.take_delta().expect("modal back delta").to_vec();
+    let mut off = 0;
+    let rev = read_u64(&back_delta, &mut off);
+    assert_eq!(back_delta[12], 0, "back publishes incremental delta");
+    assert!(
+        find_text_node(&session, "Compose Modal").is_none(),
+        "back removes modal route"
+    );
+    assert!(
+        find_text_node(&session, "Notes Home").is_some(),
+        "home route remains mounted after modal dismiss"
+    );
+
+    // Push typed uint detail route `/notes/7`, then reset back to `/`.
+    let open_text = find_text_node(&session, "Open 7").expect("open button text");
+    let open_btn = session
+        .snapshot()
+        .parent(open_text)
+        .expect("open button parent");
+    let open_gen = session.snapshot().item(open_btn).unwrap().node.generation;
+    assert!(session.press(rev, open_btn, open_gen, 30));
+    let detail_delta = session.take_delta().expect("detail push delta").to_vec();
+    let mut off = 0;
+    let rev = read_u64(&detail_delta, &mut off);
+    assert!(
+        find_text_node(&session, "Note 7").is_some(),
+        "typed uint detail route renders parsed id"
+    );
+
+    let reset_text = find_text_node(&session, "Reset").expect("reset button text");
+    let reset_btn = session
+        .snapshot()
+        .parent(reset_text)
+        .expect("reset button parent");
+    let reset_gen = session.snapshot().item(reset_btn).unwrap().node.generation;
+    assert!(session.press(rev, reset_btn, reset_gen, 40));
+    let _ = session.take_delta().expect("reset delta");
+    assert!(
+        find_text_node(&session, "Note 7").is_none(),
+        "reset removes detail route"
+    );
+    assert!(
+        find_text_node(&session, "Notes Home").is_some(),
+        "reset restores home route"
+    );
+}

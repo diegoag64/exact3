@@ -879,6 +879,15 @@ impl<S: Answering> Imaged<S> {
             .sizes::<S, SEED_KEEP_CLEARED>(&mut self.engine, sizes)
     }
 }
+#[cfg(not(exact_native))]
+impl<S: Answering> Imaged<S>
+where
+    Interim<S>: Engine,
+{
+    pub fn run(&mut self) -> Verdict {
+        self.engine.run_published_image_input(1)
+    }
+}
 #[cfg(exact_native)]
 impl<S: Answering> Imaged<S>
 where

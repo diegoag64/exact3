@@ -359,7 +359,7 @@ impl Session {
         if self.imaged.engine.post(Event::Press { node }) != Verdict::Queued {
             return false;
         }
-        let v = self.imaged.engine.run();
+        let v = self.imaged.run();
         self.pump_loader(now_ms);
         matches!(v, Verdict::Accepted | Verdict::Idle | Verdict::Dropped)
     }
@@ -382,7 +382,7 @@ impl Session {
         if self.imaged.engine.post(Event::Text { node, text: value }) != Verdict::Queued {
             return false;
         }
-        let v = self.imaged.engine.run();
+        let v = self.imaged.run();
         self.pump_loader(now_ms);
         matches!(v, Verdict::Accepted | Verdict::Idle | Verdict::Dropped)
     }
@@ -397,7 +397,7 @@ impl Session {
         if self.imaged.engine.post(event) != Verdict::Queued {
             return false;
         }
-        let v = self.imaged.engine.run();
+        let v = self.imaged.run();
         self.pump_loader(now_ms);
         matches!(v, Verdict::Accepted | Verdict::Idle | Verdict::Dropped)
     }
@@ -407,7 +407,7 @@ impl Session {
         if self.imaged.engine.post(Event::Back) != Verdict::Queued {
             return false;
         }
-        let v = self.imaged.engine.run();
+        let v = self.imaged.run();
         self.pump_loader(now_ms);
         matches!(v, Verdict::Accepted | Verdict::Idle | Verdict::Dropped)
     }

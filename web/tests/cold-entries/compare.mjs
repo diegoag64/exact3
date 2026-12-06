@@ -266,10 +266,11 @@ try {
   if (!process.env.EXACT_COLD_ENTRY_OBSERVE) {
     const focusWalk = [['link/back', scripts['link/back']]];
     const continuation = shallowPair.cold.regions.continuation;
+    const departAnchor = 'if(regionState.depart?.key)regionDepart.set(regionState.depart.key,{scope:routeScope,router:nav,focus:regionState.depart.focus,focusVisit:routeTop()[0],focusFrame:null,scroll:{visit:routeTop()[0],window:regionState.depart.window,nodes:[]}});';
     const parts = readFileSync(join(shallowPair.cold.site, continuation), 'utf8')
-      .split('published=nav;routeCapture();');
+      .split(departAnchor);
     assert.equal(parts.length, 2, 'One continuation captures the departing entry');
-    const losingFocus = (path, bytes) => path === continuation ? parts.join('published=nav;') : bytes;
+    const losingFocus = (path, bytes) => path === continuation ? parts.join('') : bytes;
     const focus = await compare(browser, shallowPair.cold, shallowPair.full, '/', focusWalk, losingFocus);
     assert.deepEqual(focus.find(row => row.step === 'back')?.fields, [
       {field:'focus', cold:'body', full:'link'},

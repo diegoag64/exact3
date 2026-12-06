@@ -11,10 +11,11 @@
 
 # Static <meta http-equiv="Content-Security-Policy"> and O(1) tab lookup update ceilings (LLP 1212 D4).
 # Compiled route codec #fragment support (LLP 1212 D4): +25 B raw, ~+10-40 B Brotli.
+# Non-precommit chunk failure recovery and compiled route codec development ceilings (LLP 1212 D4).
 [route_requests.control.development]
-"index.html" = [51167, 14659]
-"protected/index.html" = [50882, 14627]
-"routes/1.html" = [51100, 14661]
+"index.html" = [51231, 14659]
+"protected/index.html" = [50946, 14627]
+"routes/1.html" = [51164, 14661]
 
 # A sensitive publication carries the saved-path rule version in its scope key. The new digits change Brotli size.
 # The fixture's password field is bound and turns run, so each document links the single control writer in
@@ -29,7 +30,7 @@
 "filler-6/index.html" = [67250, 18012]
 "filler-7/index.html" = [67250, 18012]
 "index.html" = [67250, 18012]
-"routes/1.html" = [70910, 18969]
+"routes/1.html" = [70920, 18969]
 
 [route_requests.legacy.development]
 "filler-2/index.html" = [58372, 15942]
@@ -39,7 +40,7 @@
 "filler-6/index.html" = [58372, 15942]
 "filler-7/index.html" = [58372, 15942]
 "index.html" = [58372, 15942]
-"routes/1.html" = [61537, 16778]
+"routes/1.html" = [61547, 16778]
 
 [route_requests.owners64.development]
 "filler-10/index.html" = [62301, 16132]
@@ -105,7 +106,7 @@
 "filler-8/index.html" = [62301, 16132]
 "filler-9/index.html" = [62301, 16132]
 "index.html" = [62301, 16132]
-"routes/1.html" = [65466, 16941]
+"routes/1.html" = [65476, 16941]
 
 [route_requests.owners8.development]
 "filler-2/index.html" = [58372, 15929]
@@ -115,17 +116,17 @@
 "filler-6/index.html" = [58372, 15929]
 "filler-7/index.html" = [58372, 15929]
 "index.html" = [58372, 15929]
-"routes/1.html" = [61537, 16785]
+"routes/1.html" = [61547, 16785]
 
 [route_requests.preparation.development]
-"filler-2/index.html" = [58430, 15955]
-"filler-3/index.html" = [58430, 15955]
-"filler-4/index.html" = [58430, 15955]
-"filler-5/index.html" = [58430, 15955]
-"filler-6/index.html" = [58430, 15955]
-"filler-7/index.html" = [58430, 15955]
-"index.html" = [58430, 15955]
-"routes/1.html" = [61306, 16766]
+"filler-2/index.html" = [58494, 15955]
+"filler-3/index.html" = [58494, 15955]
+"filler-4/index.html" = [58494, 15955]
+"filler-5/index.html" = [58494, 15955]
+"filler-6/index.html" = [58494, 15955]
+"filler-7/index.html" = [58494, 15955]
+"index.html" = [58494, 15955]
+"routes/1.html" = [61316, 16766]
 
 # `/protected` has no path parameter and sends its launch row from its document.
 [route_requests.requests.release]
@@ -135,7 +136,7 @@
 
 [route_requests.requests.development]
 "index.html" = [59802, 16188]
-"protected/index.html" = [61457, 16825]
+"protected/index.html" = [61467, 16825]
 "routes/1.html" = [62246, 16937]
 
 [route_requests.route-gate.development]
@@ -149,23 +150,23 @@
 "routes/2.html" = [52236, 15152]
 
 [route_requests.router-visit.development]
-"filler-2/index.html" = [63544, 17436]
-"filler-3/index.html" = [63544, 17436]
-"filler-4/index.html" = [63544, 17436]
-"filler-5/index.html" = [63544, 17436]
-"filler-6/index.html" = [63544, 17436]
-"filler-7/index.html" = [63544, 17436]
-"index.html" = [63544, 17436]
-"other/index.html" = [63544, 17436]
-"routes/1.html" = [63927, 17470]
+"filler-2/index.html" = [63667, 17436]
+"filler-3/index.html" = [63667, 17436]
+"filler-4/index.html" = [63667, 17436]
+"filler-5/index.html" = [63667, 17436]
+"filler-6/index.html" = [63667, 17436]
+"filler-7/index.html" = [63667, 17436]
+"index.html" = [63667, 17436]
+"other/index.html" = [63667, 17436]
+"routes/1.html" = [64050, 17477]
 
 [route_requests.shared16.development]
-"index.html" = [63445, 15737]
-"routes/1.html" = [64026, 15792]
+"index.html" = [63509, 15737]
+"routes/1.html" = [64090, 15792]
 
 [route_requests.shared2.development]
-"index.html" = [52340, 15144]
-"routes/1.html" = [52266, 15159]
+"index.html" = [52404, 15144]
+"routes/1.html" = [52330, 15159]
 
 [route_requests.state-preparation.development]
 "filler-2/index.html" = [58522, 15971]
@@ -175,7 +176,7 @@
 "filler-6/index.html" = [58522, 15971]
 "filler-7/index.html" = [58522, 15971]
 "index.html" = [58522, 15971]
-"routes/1.html" = [61309, 16796]
+"routes/1.html" = [61319, 16796]
 
 [route_requests.visit.development]
 "filler-2/index.html" = [58400, 15947]

@@ -152,4 +152,10 @@ impl<S: Answering> Interim<S> {
             None => publisher == Publisher::Ordinary || self.dialog_publisher_seeded(check),
         }
     }
+
+    #[cfg(not(exact_native))]
+    #[doc(hidden)]
+    pub fn run_published_image_input(&mut self, generation: u32) -> Verdict {
+        self.run_posted(Self::input_event, Publisher::Image(generation))
+    }
 }
