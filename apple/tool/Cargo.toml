@@ -24,6 +24,7 @@ contract = { path = "../../contract/cli" }
 exact-op = { path = "../../cli/op" }
 exact-session-host = { path = "../../session/host" }
 exact-diag = { path = "../../diag" }
+exact-delivery = { path = "../../delivery" }
 exact-scene = { path = "../../scene", features = ["native_headers"] }
 exact-plan = { path = "../../plan" }
 serde = { version = "1", features = ["derive"] }
@@ -41,6 +42,8 @@ exact-apple-session = { path = ".." }
 exact-apple-images = { path = "../images" }
 exact-apple-images-shown = { path = "../images-shown" }
 png = "0.17"
+ring = "0.17"
+tempfile = "3"
 exact-engine-slice = { path = "../../engine/slice" }
 exact-loader = { path = "../../loader" }
 

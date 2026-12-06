@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(feature = "delivery")]
+use crate::handles::SharedShell;
 use crate::{session_create, Loan};
 use exact_engine_interim::Links;
 use exact_engine_worker::Notification;
@@ -228,6 +230,170 @@ fn ibex_carrier_shell_enforces_kind_and_close_isolation() {
     assert!(shell.open().is_err());
     assert!(shell.close().is_err());
     unsafe { drop(Box::from_raw(carrier)) };
+}
+
+#[cfg(feature = "delivery")]
+#[test]
+fn delivery_shell_enforces_kind_and_close_isolation() {
+    let _ = (
+        Java_dev_exact_core_ExactDelivery_nativeOpen as *const () as usize,
+        Java_dev_exact_core_ExactDelivery_nativeOpenBootstrap as *const () as usize,
+        Java_dev_exact_core_ExactDelivery_nativeStatus as *const () as usize,
+        Java_dev_exact_core_ExactDelivery_nativeOpenAsset as *const () as usize,
+        Java_dev_exact_core_ExactDelivery_nativeOpenApp as *const () as usize,
+        Java_dev_exact_core_ExactDelivery_nativeMarkFirstPixel as *const () as usize,
+        Java_dev_exact_core_ExactDelivery_nativeMarkHealthy as *const () as usize,
+        Java_dev_exact_core_ExactDelivery_nativeMarkAbnormalExit as *const () as usize,
+        Java_dev_exact_core_ExactDelivery_nativeMarkCleanExit as *const () as usize,
+        Java_dev_exact_core_ExactDelivery_nativeMarkCrashMarker as *const () as usize,
+        Java_dev_exact_core_ExactDelivery_nativeReportUnhealthy as *const () as usize,
+        Java_dev_exact_core_ExactDelivery_nativeSuspend as *const () as usize,
+        Java_dev_exact_core_ExactDelivery_nativeResume as *const () as usize,
+        Java_dev_exact_core_ExactDelivery_nativeAbandon as *const () as usize,
+        Java_dev_exact_core_ExactDelivery_nativeStageMetadata as *const () as usize,
+        Java_dev_exact_core_ExactDelivery_nativeStageBlobFile as *const () as usize,
+        Java_dev_exact_core_ExactDelivery_nativeActivate as *const () as usize,
+        Java_dev_exact_core_ExactDelivery_nativeApplyUpdate as *const () as usize,
+        Java_dev_exact_core_ExactDelivery_nativeDestroy as *const () as usize,
+    );
+    let java: std::collections::BTreeSet<_> =
+        include_str!("../../java/dev/exact/core/ExactDelivery.java")
+            .split("static native ")
+            .skip(1)
+            .map(|rest| {
+                rest.split('(')
+                    .next()
+                    .unwrap()
+                    .split_whitespace()
+                    .last()
+                    .unwrap()
+            })
+            .collect();
+    let exported: std::collections::BTreeSet<_> = include_str!("delivery_entries.rs")
+        .split("Java_dev_exact_core_ExactDelivery_")
+        .skip(1)
+        .map(|rest| rest.split('(').next().unwrap())
+        .collect();
+    assert_eq!(java.len(), 19);
+    assert_eq!(java, exported, "every Java native has its JNI export");
+    assert!(parse_nonneg_u64(-1, "nowMs").is_err());
+    assert_eq!(parse_nonneg_u64(0, "nowMs").unwrap(), 0);
+    assert!(parse_positive_u64(0, "nowSecs").is_err());
+    assert!(parse_positive_u64(-5, "nowSecs").is_err());
+    assert_eq!(parse_positive_u64(10, "nowSecs").unwrap(), 10);
+    let raw = Box::into_raw(SharedShell::new(Kind::Delivery, 9_u32));
+    let app_raw = Box::into_raw(Shell::new(Kind::App, 1_u32));
+    assert!(unsafe { Shell::<u32>::at(raw as i64, Kind::App) }.is_err());
+    assert!(unsafe { Shell::<u32>::at(raw as i64, Kind::Session) }.is_err());
+    assert!(unsafe { SharedShell::<u32>::at(app_raw as i64, Kind::Delivery) }.is_err());
+    let address = raw as i64;
+    let opened = std::thread::spawn(move || {
+        let shell = unsafe { SharedShell::<u32>::at(address, Kind::Delivery) }.unwrap();
+        *shell.open().unwrap()
+    });
+    assert_eq!(opened.join().unwrap(), 9, "another thread opens the handle");
+    let shell = unsafe { SharedShell::<u32>::at(raw as i64, Kind::Delivery) }.unwrap();
+    assert_eq!(shell.try_with(|value| *value), Some(9));
+    let closer = std::thread::spawn(move || {
+        unsafe { SharedShell::<u32>::at(address, Kind::Delivery) }
+            .unwrap()
+            .close()
+    });
+    closer.join().unwrap().unwrap();
+    assert!(shell.open().is_err());
+    assert_eq!(shell.try_with(|value| *value), None);
+    assert!(shell.close().is_err());
+    unsafe {
+        drop(Box::from_raw(raw));
+        drop(Box::from_raw(app_raw));
+    }
+}
+
+#[cfg(feature = "delivery")]
+#[test]
+fn delivery_handle_serves_background_threads_and_reports_closed_after_destroy() {
+    use crate::delivery::{BootstrapTrust, HostConfig};
+    use exact_delivery::{BinaryEnvelope, Blob, Schema};
+    use sha2::Digest;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let plan = static_text_plan();
+    let app = app_create(&plan, tmp.path().join("files"), tmp.path().join("cache")).unwrap();
+    let embedded = tmp.path().join("embedded");
+    std::fs::create_dir_all(&embedded).unwrap();
+    std::fs::write(embedded.join("app.plan"), &plan).unwrap();
+    let schema = Schema {
+        min_read: 1,
+        max_read: 1,
+        writes: 1,
+    };
+    let config = HostConfig {
+        store_root: "delivery-store".into(),
+        embedded_dir: embedded,
+        envelope: BinaryEnvelope {
+            target: "android-arm64".into(),
+            runtime_abi: 1,
+            plan_format: 1,
+            grants: Default::default(),
+            linked_capabilities: Default::default(),
+            min_schema_version: 1,
+            embedded_bundle_id: "android-v1".into(),
+        },
+        embedded_schema: schema,
+        embedded_assets: [(
+            "app.plan".to_string(),
+            Blob {
+                sha256: sha2::Sha256::digest(&plan).into(),
+                bytes: plan.len() as u64,
+            },
+        )]
+        .into(),
+        bootstrap: BootstrapTrust {
+            domain: "app.exact.android".into(),
+            channel: "prod".into(),
+            root_version: 1,
+            root_text: "exact-trust-v1:root".into(),
+            targets_seq_floor: 0,
+            time_floor: 0,
+        },
+        schema_version: 1,
+    };
+    let host = app
+        .open_delivery(&serde_json::to_vec(&config).unwrap())
+        .unwrap();
+    let raw = delivery_shell(host);
+    let creator = std::thread::current().id();
+
+    let background = std::thread::spawn(move || {
+        let shell = unsafe { delivery(raw) }.expect("a background thread uses the handle");
+        let host = shell.open().unwrap();
+        assert!(host.status_json().contains("\"embedded\""));
+        assert_eq!(host.open_asset("app.plan").unwrap(), static_text_plan());
+        let worker = host.worker_thread_id().unwrap();
+        let staged = host.stage_metadata_json(b"{}", 10).unwrap_err();
+        let activated = host.activate(1, &"00".repeat(32)).unwrap_err();
+        for refusal in [&staged, &activated] {
+            assert!(!refusal.contains("thread"), "{refusal}");
+        }
+        (std::thread::current().id(), worker)
+    });
+    let (caller, worker) = background.join().unwrap();
+    assert!(caller != creator && worker != creator && worker != caller);
+
+    let marker =
+        std::thread::spawn(move || delivery_mark_crash(unsafe { delivery(raw) }.unwrap(), 5));
+    assert!(
+        !marker.join().unwrap(),
+        "an embedded launch arms no marker, and the call returns on any thread"
+    );
+
+    let closer = std::thread::spawn(move || unsafe { delivery(raw) }.unwrap().close());
+    closer.join().unwrap().unwrap();
+    let shell = unsafe { delivery(raw) }.unwrap();
+    assert!(shell.open().err().unwrap().contains("closed"));
+    assert!(!delivery_mark_crash(shell, 5));
+    assert!(shell.close().is_err());
+    unsafe { drop(Box::from_raw(raw as *mut SharedShell<AndroidDeliveryHost>)) };
 }
 
 #[cfg(feature = "gestures")]

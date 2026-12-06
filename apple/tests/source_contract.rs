@@ -301,7 +301,7 @@ fn origin_startup_has_the_next_swift_ceiling_without_applier_credit() {
     let table = include_str!("../ratchets.toml");
     let limits: toml::Value = toml::from_str(table).unwrap();
     assert!(limits["swift_lines"].as_integer().unwrap() >= 9500);
-    assert_eq!(limits["applier_lines"].as_integer(), Some(7500));
+    assert_eq!(limits["applier_lines"].as_integer(), Some(8000));
     assert!(NON_APPLIER.contains(&"OriginStartup.swift"));
 }
 

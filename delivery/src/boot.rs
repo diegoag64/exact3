@@ -454,6 +454,19 @@ impl Delivery {
         schema_version: u32,
         now_ms: u64,
     ) -> Result<ActiveRelease> {
+        self.report_unhealthy_launch(id, reason, schema_version, now_ms)
+            .map(|launch| launch.active)
+    }
+
+    /// Demotes as [`Self::report_unhealthy`] does and returns the recovered launch with the
+    /// boot record's new activation epoch, so a later suspension resumes against it.
+    pub(crate) fn report_unhealthy_launch(
+        &mut self,
+        id: BootId,
+        reason: &str,
+        schema_version: u32,
+        now_ms: u64,
+    ) -> Result<Launch> {
         let (_lock, mut boot, _) = self.lock_boot(None)?;
         let BootStage::PostFirstPixel { first_pixel_ms, .. } =
             self.owned_attempt(&mut boot, id)?.stage
@@ -469,7 +482,11 @@ impl Delivery {
         record::write(&self.quarantine_path(boot.quarantine), &quarantine)?;
         self.write_boot(&boot)?;
         self.launch_owner = None;
-        Ok(boot.selection())
+        Ok(Launch {
+            active: boot.selection(),
+            boot_id: None,
+            activation_epoch: boot.activation,
+        })
     }
 
     fn change_boot(

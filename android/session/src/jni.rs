@@ -350,6 +350,7 @@ macro_rules! android_jni {
             });
 
             $crate::__android_ibex_jni_entries!();
+            $crate::__android_delivery_jni_entries!();
             $crate::__android_gesture_jni_entries!();
         }
     };
@@ -414,6 +415,18 @@ macro_rules! __android_ibex_jni_entries {
 #[macro_export]
 #[doc(hidden)]
 macro_rules! __android_ibex_jni_entries {
+    () => {};
+}
+
+#[cfg(feature = "delivery")]
+mod delivery_entries;
+#[cfg(feature = "delivery")]
+pub use delivery_entries::*;
+
+#[cfg(not(feature = "delivery"))]
+#[macro_export]
+#[doc(hidden)]
+macro_rules! __android_delivery_jni_entries {
     () => {};
 }
 

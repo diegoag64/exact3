@@ -1,6 +1,6 @@
 --- a/delivery/src/boot.rs
 +++ b/delivery/src/boot.rs
-@@ -502,7 +502,7 @@
+@@ -519,7 +519,7 @@
              }
          });
          if fallback.is_none() && !self.embedded.reads(schema_version) {

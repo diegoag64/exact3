@@ -187,6 +187,7 @@ extension SessionView {
       return
     }
     observeLaunchCommit(self, revision.header.revision)
+    markDeliveryFirstPixel(self)
     syncTestIdentifiers(session)
     captureViewportFrame(revision.header.revision)
     #if DIALOG_COMMANDS && DEVELOPMENT
@@ -434,3 +435,7 @@ extension SessionView {
     }
   }
 }
+
+// Without `delivery.json` there is no first-pixel hook; `Links.swift`'s outranks this one.
+@inline(__always)
+private func markDeliveryFirstPixel<T: UIView>(_: T) {}

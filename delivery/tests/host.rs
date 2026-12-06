@@ -1,0 +1,331 @@
+//! The host session's launch, staging, demotion and crash-marker contract
+//! (LLP 1172.014 E1, E3, E5; LLP 1193 D1).
+#[allow(dead_code)]
+mod common;
+
+mod host_session {
+    use super::common::{self, Fixture, Signed, NOW, SCHEMA};
+    use exact_delivery::host::{HostSession, METADATA_JSON_LIMIT};
+    use exact_delivery::{
+        validate_origin_url, ActiveRelease, DeliveryBootstrap, Error, PriorTermination, ReleaseId,
+    };
+    use exact_trust::{serialize_root, TrustError};
+    use std::collections::BTreeMap;
+
+    const PLAN: &[u8] = b"embedded plan";
+    const ORIGIN: &str = "https://updates.example/app";
+
+    fn bootstrap_value(fixture: &Fixture) -> serde_json::Value {
+        serde_json::json!({
+            "domain": fixture.root.domain,
+            "channel": fixture.root.channel,
+            "origin": ORIGIN,
+            "root_version": fixture.root.version,
+            "root_text": String::from_utf8(fixture.bootstrap().root_bytes).unwrap(),
+            "target": fixture.envelope.target,
+            "runtime_abi": fixture.envelope.runtime_abi,
+            "plan_format": fixture.envelope.plan_format,
+            "schema_version": SCHEMA,
+            "grants": fixture.envelope.grants,
+            "linked_capabilities": fixture.envelope.linked_capabilities,
+            "embedded_bundle_id": fixture.envelope.embedded_bundle_id,
+        })
+    }
+
+    fn try_launch(
+        fixture: &Fixture,
+        prior: PriorTermination,
+    ) -> exact_delivery::Result<HostSession> {
+        std::fs::write(fixture.embedded.directory.join("main.plan"), PLAN).unwrap();
+        let assets = serde_json::to_vec(&BTreeMap::from([("main.plan", common::blob(PLAN))]));
+        HostSession::launch_bootstrap_assets_json(
+            &serde_json::to_vec(&bootstrap_value(fixture)).unwrap(),
+            fixture.dir.path().into(),
+            fixture.embedded.directory.clone(),
+            &assets.unwrap(),
+            prior,
+        )
+    }
+
+    fn launch(fixture: &Fixture) -> HostSession {
+        try_launch(fixture, PriorTermination::Unknown).unwrap()
+    }
+
+    fn metadata(signed: &Signed) -> Vec<u8> {
+        let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+        serde_json::to_vec(&serde_json::json!({
+            "timestamp": text(&signed.timestamp),
+            "targets": text(&signed.targets),
+            "manifest": text(&signed.manifest),
+        }))
+        .unwrap()
+    }
+
+    /// Verifies the metadata of release `sequence` and streams its missing blobs.
+    fn stage(
+        session: &mut HostSession,
+        fixture: &Fixture,
+        sequence: u64,
+        plan: &[u8],
+    ) -> ReleaseId {
+        let signed = fixture.signed(sequence, &fixture.manifest(&[("main.plan", plan)]));
+        let (id, missing) = session
+            .stage_metadata_json(&metadata(&signed), NOW)
+            .unwrap();
+        assert_eq!(missing, vec![common::blob(plan)]);
+        session
+            .stage_blob_reader(id, missing[0].sha256, plan)
+            .unwrap();
+        id
+    }
+
+    fn asset(session: &HostSession) -> Vec<u8> {
+        session.open_asset("main.plan").unwrap()
+    }
+
+    #[test]
+    fn launch_accepts_an_expired_embedded_root_offline() {
+        let fixture = Fixture::new();
+        let json = serde_json::to_vec(&bootstrap_value(&fixture)).unwrap();
+        // The fixture's root expired long before the device clock reads now.
+        assert!(matches!(
+            DeliveryBootstrap::parse_and_validate(&json),
+            Err(Error::Trust(TrustError::RootExpired { .. }))
+        ));
+        assert!(matches!(
+            DeliveryBootstrap::parse_and_validate_at(&json, 1),
+            Err(Error::Trust(TrustError::FutureTimestamp { .. }))
+        ));
+        let (parsed, root) = DeliveryBootstrap::parse_for_launch(&json)
+            .expect("an expired embedded root must still launch");
+        assert_eq!((parsed.root_version, root.version), (1, 1));
+
+        let session = try_launch(&fixture, PriorTermination::Unknown)
+            .expect("an expired embedded root must still launch");
+        assert_eq!(session.active_release(), ActiveRelease::Embedded);
+        assert_eq!(session.boot_id(), None);
+        assert_eq!(asset(&session), PLAN);
+    }
+
+    #[test]
+    fn launch_refuses_a_forged_misaligned_unsafe_or_oversized_bootstrap() {
+        let fixture = Fixture::new();
+        let refuse = |change: &dyn Fn(&mut serde_json::Value)| {
+            let mut value = bootstrap_value(&fixture);
+            change(&mut value);
+            DeliveryBootstrap::parse_for_launch(&serde_json::to_vec(&value).unwrap()).unwrap_err()
+        };
+        let forged = refuse(&|value| {
+            let text = value["root_text"].as_str().unwrap().to_string();
+            let sig = text.rfind(' ').unwrap() + 1;
+            let flipped = if &text[sig..sig + 1] == "0" { "1" } else { "0" };
+            value["root_text"] = format!("{}{flipped}{}", &text[..sig], &text[sig + 1..]).into();
+        });
+        assert!(
+            matches!(
+                forged,
+                Error::Trust(TrustError::InsufficientSignatures { .. })
+            ),
+            "a forged root signature must be refused, got {forged}"
+        );
+        for field in ["domain", "channel"] {
+            let error = refuse(&|value| value[field] = "other.app".into());
+            assert!(matches!(error, Error::Bootstrap(_)), "{field}: {error}");
+        }
+        let error = refuse(&|value| value["root_version"] = 2.into());
+        assert!(matches!(error, Error::Bootstrap(_)), "{error}");
+        let error = refuse(&|value| value["origin"] = "http://updates.example/app".into());
+        assert!(matches!(error, Error::Bootstrap(_)), "{error}");
+        let error = refuse(&|value| value["unknown"] = 1.into());
+        assert!(matches!(error, Error::Json(_)), "{error}");
+        let error = refuse(&|value| value["embedded_bundle_id"] = "x".repeat(33 * 1024).into());
+        assert!(error.to_string().contains("exceeds"), "{error}");
+
+        let mut never_valid = fixture.root.clone();
+        never_valid.expires_at = never_valid.issued_at;
+        let error = refuse(&|value| {
+            value["root_text"] = String::from_utf8(fixture.sign(&serialize_root(&never_valid)))
+                .unwrap()
+                .into();
+        });
+        assert!(
+            matches!(
+                error,
+                Error::Trust(TrustError::Malformed { .. } | TrustError::RootExpired { .. })
+            ),
+            "a root that expires when it is issued must be refused, got {error}"
+        );
+    }
+
+    #[test]
+    fn origin_urls_are_https_or_literal_loopback_http() {
+        for good in [
+            "https://updates.example",
+            "https://updates.example/app/v1",
+            "http://127.0.0.1:8080/app",
+            "http://[::1]:9000/app",
+            "http://127.0.0.1/app",
+        ] {
+            assert!(validate_origin_url(good), "{good}");
+        }
+        for bad in [
+            "",
+            "updates.example",
+            "http://updates.example/app",
+            "http://localhost/app",
+            "ftp://updates.example",
+            "https://user@updates.example",
+            "https://updates.example/app?x=1",
+            "https://updates.example/app#top",
+            "https://updates.example/a b",
+            "https:///app",
+            "https://updates.example\\app",
+        ] {
+            assert!(!validate_origin_url(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn metadata_over_the_limit_or_without_a_clock_is_refused_before_parsing() {
+        let fixture = Fixture::new();
+        let mut session = launch(&fixture);
+        let over = vec![b' '; METADATA_JSON_LIMIT + 1];
+        assert!(matches!(
+            session.stage_metadata_json(&over, NOW),
+            Err(Error::OversizedMetadata { bytes, limit })
+                if bytes == METADATA_JSON_LIMIT + 1 && limit == METADATA_JSON_LIMIT
+        ));
+        let at_limit = vec![b' '; METADATA_JSON_LIMIT];
+        assert!(matches!(
+            session.stage_metadata_json(&at_limit, NOW),
+            Err(Error::Json(_))
+        ));
+        let signed = fixture.signed(1, &fixture.manifest(&[("main.plan", b"v1")]));
+        assert!(matches!(
+            session.stage_metadata_json(&metadata(&signed), 0),
+            Err(Error::Trust(TrustError::ClockUnavailable))
+        ));
+        let mut with_now: serde_json::Value = serde_json::from_slice(&metadata(&signed)).unwrap();
+        with_now["now"] = NOW.into();
+        assert!(matches!(
+            session.stage_metadata_json(&serde_json::to_vec(&with_now).unwrap(), NOW),
+            Err(Error::Json(_))
+        ));
+    }
+
+    #[test]
+    fn activation_verifies_at_the_host_clock_it_samples() {
+        let fixture = Fixture::new();
+        let mut session = launch(&fixture);
+        let id = stage(&mut session, &fixture, 1, b"v1");
+        let mut samples = 0;
+        for clock in [None, Some(0), Some(NOW + 1_000)] {
+            let refused = session.activate(id, || {
+                samples += 1;
+                clock
+            });
+            assert!(refused.is_err(), "activation at {clock:?} must be refused");
+        }
+        assert_eq!(
+            samples, 3,
+            "activation samples the host clock once per attempt"
+        );
+        drop(session);
+        let mut session = launch(&fixture);
+        assert_eq!(
+            session.active_release(),
+            ActiveRelease::Embedded,
+            "expired or clockless activation must leave the embedded release active"
+        );
+        session.activate(id, || Some(NOW)).unwrap();
+        drop(session);
+        assert_eq!(launch(&fixture).active_release(), ActiveRelease::Staged(id));
+    }
+
+    #[test]
+    fn report_unhealthy_then_suspend_and_resume_keep_the_recovered_release() {
+        let fixture = Fixture::new();
+        let mut session = launch(&fixture);
+        let id = stage(&mut session, &fixture, 1, b"v1");
+        session.activate(id, || Some(NOW)).unwrap();
+        drop(session);
+
+        let mut session = launch(&fixture);
+        assert_eq!(session.active_release(), ActiveRelease::Staged(id));
+        assert_eq!(asset(&session), b"v1");
+        session.mark_first_pixel(1_000).unwrap();
+        let next = session.report_unhealthy("broken route", 2_000).unwrap();
+        assert_eq!(next, ActiveRelease::Embedded);
+        assert_eq!(session.active_release(), ActiveRelease::Embedded);
+        assert_eq!(asset(&session), PLAN);
+        assert!(!session.crash_marker_slot().is_armed());
+
+        session.suspend().unwrap();
+        session
+            .resume()
+            .expect("resume must accept the recovered launch's activation epoch");
+        assert_eq!(asset(&session), PLAN);
+        session.mark_clean_exit().unwrap();
+        drop(session);
+        assert_eq!(launch(&fixture).active_release(), ActiveRelease::Embedded);
+    }
+
+    #[test]
+    fn crash_marker_slot_outlives_its_session_and_follows_its_arming() {
+        let fixture = Fixture::new();
+        let mut session = launch(&fixture);
+        let id = stage(&mut session, &fixture, 1, b"v1");
+        session.activate(id, || Some(NOW)).unwrap();
+        drop(session);
+
+        // Two sessions crash inside the stability window through a slot each one outlived.
+        for _ in 0..2 {
+            let mut session = launch(&fixture);
+            assert_eq!(session.active_release(), ActiveRelease::Staged(id));
+            let slot = session.crash_marker_slot();
+            assert!(slot.is_armed(), "a staged boot arms its marker at launch");
+            session.mark_first_pixel(1_000).unwrap();
+            drop(session);
+            assert!(
+                slot.mark(1_500),
+                "a retained slot writes after its session is gone"
+            );
+        }
+        let mut session = launch(&fixture);
+        assert_eq!(
+            session.active_release(),
+            ActiveRelease::Embedded,
+            "two marks through retained slots must demote the staged release"
+        );
+        let slot = session.crash_marker_slot();
+        assert!(!slot.mark(1_500), "the embedded release arms no marker");
+        session.mark_clean_exit().unwrap();
+        assert!(!slot.is_armed());
+    }
+
+    #[test]
+    fn clean_exit_and_health_disarm_the_shared_slot() {
+        let fixture = Fixture::new();
+        let mut session = launch(&fixture);
+        let id = stage(&mut session, &fixture, 1, b"v1");
+        session.activate(id, || Some(NOW)).unwrap();
+        drop(session);
+
+        let mut session = launch(&fixture);
+        let slot = session.crash_marker_slot();
+        session.mark_first_pixel(1_000).unwrap();
+        session.mark_healthy(31_000).unwrap();
+        assert!(!slot.is_armed() && !slot.mark(31_500));
+        drop(session);
+
+        let mut session = launch(&fixture);
+        assert_eq!(session.active_release(), ActiveRelease::Staged(id));
+        let slot = session.crash_marker_slot();
+        assert!(slot.is_armed());
+        session.mark_clean_exit().unwrap();
+        assert!(
+            !slot.mark(1_500),
+            "a clean exit must disarm every clone of the slot"
+        );
+    }
+}

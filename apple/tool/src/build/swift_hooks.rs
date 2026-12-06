@@ -7,6 +7,23 @@ bool exact_ibex_carrier_call(void *, const uint8_t *, size_t, const uint8_t *, s
 const uint8_t *exact_ibex_carrier_error(void *, size_t *);\n\
 void exact_ibex_carrier_free(void *);\n";
 
+/// Delivery hooks for an app with `delivery.json`. They outrank the session view's private
+/// generic fallbacks: a launch the host refuses runs the embedded plan (LLP 1172.014 E5).
+const DELIVERY_HOOKS: &str = "\
+func prepareDeliveryHost(_ view: SessionView) { DeliveryHost.attach(DeliveryHost.launchBundled(), to: view) }
+func loadDeliveryPlan(_ view: SessionView) -> Data? { DeliveryHost.loadPlan(attachedTo: view) }
+func markDeliveryFirstPixel(_ view: SessionView) { DeliveryHost.attached(to: view)?.notifyFirstPixelAndScheduleHealth() }
+func closeDeliveryHost(_ view: SessionView) { DeliveryHost.detach(from: view) }
+";
+
+/// Delivery hooks for an origin product with `delivery.json`: the start reads the active
+/// release's envelope, and the mounted view takes the host for first pixel and the update check.
+const ORIGIN_DELIVERY_HOOKS: &str = "\
+func originDeliveryPlan(_ startup: OriginStartup) -> String? { DeliveryHost.originPlanPath(attachedTo: startup) }
+func transferOriginDelivery(_ startup: OriginStartup, to view: SessionView) { DeliveryHost.transfer(from: startup, to: view) }
+func closeOriginDelivery(_ startup: OriginStartup) { DeliveryHost.detach(from: startup) }
+";
+
 /// C header declarations for the opt-in hybrid gesture bridge (`exact-apple-session --features gestures`).
 pub const GESTURE_BRIDGE_C_HEADER: &str = "\
 void *exact_gesture_session_create(void);\n\
@@ -135,6 +152,16 @@ pub(super) fn gesture_session_archive(
         .join(format!("release/libexact_apple_{piece}.a")))
 }
 
+/// The delivery hooks of an app with `delivery.json` (LLP 1172.014): the session view's, and
+/// for an origin product (`defersAppSession`) also its start's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum DeliveryHooks {
+    #[default]
+    None,
+    View,
+    Origin,
+}
+
 /// Optional Swift host hooks emitted into generated `Links.swift`.
 ///
 /// Unselected features and acceptance suites compile to `@inline(__always)` empty
@@ -193,6 +220,7 @@ pub(super) struct SwiftHooks {
     pub nav_pop_acceptance: bool,
     pub native_callback_acceptance: bool,
     pub ibex_carrier: bool,
+    pub delivery: DeliveryHooks,
     pub gestures: bool,
 }
 
@@ -666,6 +694,13 @@ impl SwiftHooks {
                 owners.join(" || ")
             );
         }
+        // Without delivery the session view's private generic fallbacks compile to nothing.
+        if self.delivery != DeliveryHooks::None {
+            out.push_str(DELIVERY_HOOKS);
+        }
+        if self.delivery == DeliveryHooks::Origin {
+            out.push_str(ORIGIN_DELIVERY_HOOKS);
+        }
         out.push_str("extension ScreenController {\n");
         if self.ibex_carrier {
             out.push_str("  func prepareIbexCarrier() -> AnyObject? { (try? loadBundledPlan()).flatMap { IbexCarrierHost.loadBundled(plan: $0) } }\n");
@@ -983,7 +1018,7 @@ pub(super) fn scene_headers(
 
 #[cfg(test)]
 mod tests {
-    use super::SwiftHooks;
+    use super::{DeliveryHooks, SwiftHooks, DELIVERY_HOOKS, ORIGIN_DELIVERY_HOOKS};
 
     fn keeps(hooks: SwiftHooks) -> bool {
         let mut out = String::new();
@@ -1087,6 +1122,54 @@ mod tests {
         .emit(&mut wired);
         assert!(wired.contains("IbexCarrierHost.loadBundled(plan: $0)"));
         assert!(wired.contains("(carrier as? IbexCarrierHost)?.close()"));
+    }
+
+    #[test]
+    fn delivery_hooks_are_emitted_only_when_opted_in() {
+        let mut plain = String::new();
+        SwiftHooks::default().emit(&mut plain);
+        assert!(
+            !plain.contains("Delivery"),
+            "an app without delivery.json names no hook"
+        );
+
+        let mut wired = String::new();
+        SwiftHooks {
+            delivery: DeliveryHooks::View,
+            ..SwiftHooks::default()
+        }
+        .emit(&mut wired);
+        assert_eq!(wired.matches(DELIVERY_HOOKS).count(), 1);
+        assert!(
+            !DELIVERY_HOOKS.contains("try"),
+            "a refused launch must fall back, not throw"
+        );
+        assert!(!wired.contains("OriginStartup"));
+
+        let mut origin = String::new();
+        SwiftHooks {
+            delivery: DeliveryHooks::Origin,
+            ..SwiftHooks::default()
+        }
+        .emit(&mut origin);
+        assert_eq!(origin.matches(ORIGIN_DELIVERY_HOOKS).count(), 1);
+        assert!(origin.contains("DeliveryHost.originPlanPath(attachedTo: startup)"));
+        assert!(origin.contains("DeliveryHost.transfer(from: startup, to: view)"));
+    }
+
+    /// The origin start reads the delivered envelope, so the plan is resolved before
+    /// `exact_origin_begin`, and the host reaches the mounted view before it opens.
+    #[test]
+    fn origin_startup_resolves_delivery_before_its_start_and_hands_the_host_to_its_view() {
+        let source = include_str!("../../../swift/OriginStartup.swift");
+        let at = |needle: &str| {
+            source
+                .find(needle)
+                .unwrap_or_else(|| panic!("OriginStartup.swift names {needle}"))
+        };
+        assert!(at("originDeliveryPlan(self)") < at("start = exact_origin_begin("));
+        assert!(at("transferOriginDelivery(self, to: host)") < at("host.open(\"exact3:///\""));
+        assert!(at("closeOriginDelivery(self)") > at("func sceneDidDisconnect"));
     }
 
     #[test]

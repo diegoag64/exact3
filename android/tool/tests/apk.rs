@@ -1,5 +1,7 @@
 // Share the private build and verification paths with the library.
 include!("../src/tool.rs");
+#[path = "../src/delivery_fixture.rs"]
+mod delivery_fixture;
 
 use std::{collections::BTreeMap, fs, path::PathBuf, time::Instant};
 
@@ -402,6 +404,7 @@ fn optional_hello_plans(
             let inputs = build::Inputs {
                 app: &source,
                 ceiling,
+                delivery: None,
             };
             build::build_with(Product::Hello, &directory, inputs, link)
         };
@@ -527,6 +530,44 @@ const OPACITY_TRANSITION: &str = "component App\n  state faded = false\n  action
 /// A plan whose transition moves `font-weight`, which only the runner's font-axis engine plays.
 const TEXT_AXES: &str = "component App\n  state bold = false\n  action toggle\n    bold = !bold\n  view\n    button press=toggle\n      text \"hello\" font-weight=(bold ? 700 : 300) transition=\"font-weight 300ms\"\n";
 
+/// Hello built from an app with `delivery.json` links the delivery entry points, stores the
+/// bootstrap, and is measured against its own ledger row, which plain Hello's row would refuse.
+#[test]
+#[ignore = "requires the Android SDK, NDK, and JDK"]
+fn hourly_builds_an_opted_in_hello_against_its_delivery_row() {
+    use delivery_fixture::{app_with, key, now, signed_root, DAY};
+    let workspace = workspace().unwrap();
+    let ledger = ledger::Ledger::read(include_str!("../../ledger.toml")).unwrap();
+    let output = std::env::var_os("CARGO_TARGET_DIR")
+        .map(|target| workspace.join(target))
+        .unwrap_or_else(std::env::temp_dir);
+    let scratch = tempfile::tempdir_in(output).unwrap();
+    let app = app_with(&signed_root(&key(), now() - DAY));
+    let source = app.path().join("app.contract");
+    fs::copy(workspace.join("apps/hello/app.contract"), &source).unwrap();
+    let delivery = delivery::inputs(&workspace, Product::Hello, app.path()).unwrap();
+    let bootstrap = delivery.as_ref().unwrap().bootstrap.len() as u64;
+    let inputs = build::Inputs {
+        app: &source,
+        ceiling: ledger.delivery_ceiling(),
+        delivery,
+    };
+    let sizes = build::build_with(
+        Product::Hello,
+        scratch.path(),
+        inputs,
+        |workspace, sdk, plan| build::link_hello_with(workspace, sdk, plan, true),
+    )
+    .unwrap();
+    println!("opted-in Hello {sizes:?}, bootstrap {bootstrap} B");
+    check_measured(sizes, ledger.delivery_measured()).unwrap();
+    assert!(sizes.check(ledger.ceiling(Product::Hello)).is_err());
+    assert!(
+        sizes.plan > bootstrap,
+        "the bootstrap is counted with the plan"
+    );
+}
+
 #[test]
 #[ignore = "requires the Android SDK, NDK, and JDK"]
 fn hourly_builds_and_verifies_both_apks() {
@@ -614,7 +655,8 @@ fn hourly_builds_and_verifies_both_apks() {
                 "the forced-table Cargo setting changed the signed plan"
             );
         }
-        let sizes = verify::verify_apk(&sdk, &artifact, product, ledger.ceiling(product)).unwrap();
+        let sizes =
+            verify::verify_apk(&sdk, &artifact, product, ledger.ceiling(product), false).unwrap();
         assert!(
             output.trim_end().ends_with(&format!("{sizes:?}")),
             "{output}"
@@ -695,7 +737,7 @@ fn hourly_builds_and_verifies_both_apks() {
             bytes[offset + 8] ^= 1;
             let damaged = scratch.path().join("damaged.apk");
             fs::write(&damaged, bytes).unwrap();
-            let error = verify::verify_apk(&sdk, &damaged, product, ceiling).unwrap_err();
+            let error = verify::verify_apk(&sdk, &damaged, product, ceiling, false).unwrap_err();
             assert!(error.starts_with("verify APK signature failed"), "{error}");
             println!("signed payload seed refused: {error}");
         }
@@ -706,6 +748,7 @@ fn hourly_builds_and_verifies_both_apks() {
     let shipped = || build::Inputs {
         app: Path::new("apps/hello/app.contract"),
         ceiling: ledger.ceiling(Product::Hello),
+        delivery: None,
     };
     let error =
         build::build_with(Product::Hello, scratch.path(), shipped(), old_hello_recipe).unwrap_err();

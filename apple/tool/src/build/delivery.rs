@@ -1,0 +1,261 @@
+use super::*;
+use sha2::{Digest, Sha256};
+use std::process::Command;
+
+/// The C declarations of the delivery link unit, kept beside its source.
+pub(super) const C_HEADER: &str = include_str!("../../../delivery/include/exact_delivery.h");
+
+/// Validates `app_dir/delivery.json` when present (a build keeps the wall-clock root expiry
+/// check that launch omits), appends the delivery header and Swift host source, and returns
+/// the canonical JSON bytes to embed in the app bundle. An app without it gets nothing.
+pub(super) fn prepare(
+    app_dir: &Path,
+    header: &mut String,
+    sources: &mut Vec<PathBuf>,
+) -> Result<Option<Vec<u8>>> {
+    let path = app_dir.join("delivery.json");
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let raw = fs::read(&path).map_err(|e| {
+        format!(
+            "read {}: {e}; supply a readable delivery.json",
+            path.display()
+        )
+    })?;
+    let (cfg, _) = exact_delivery::DeliveryBootstrap::parse_and_validate(&raw).map_err(|e| {
+        format!(
+            "invalid {}: {e}; fix the signed root or delivery.json fields",
+            path.display()
+        )
+    })?;
+    header.push_str(C_HEADER);
+    sources.push(root().join("apple/delivery/swift/DeliveryHost.swift"));
+    serde_json::to_vec(&cfg)
+        .map(Some)
+        .map_err(|e| format!("serialize delivery.json: {e}").into())
+}
+
+/// The delivery hooks a build's `Links.swift` carries: none without `delivery.json`, the
+/// session view's, or with them an origin product's start (not its probes).
+pub(super) fn hooks(
+    json: &Option<Vec<u8>>,
+    origin: &Option<origin::Origin>,
+    probe: Option<origin_product::Probe<'_>>,
+) -> swift_hooks::DeliveryHooks {
+    match (json, origin, probe) {
+        (None, _, _) => swift_hooks::DeliveryHooks::None,
+        (Some(_), Some(_), None) => swift_hooks::DeliveryHooks::Origin,
+        (Some(_), _, _) => swift_hooks::DeliveryHooks::View,
+    }
+}
+
+/// Writes `delivery.json` and the digest of the plan the app launches from
+/// (`delivery-assets.json`): `hello.plan`, or an origin product's envelope, `origin.plan`. The
+/// host opens its store at launch without reading the plan to hash it.
+pub(super) fn write_bundle(
+    bundle: &Path,
+    canonical: Option<&[u8]>,
+    origin: Option<&origin::Origin>,
+    plan: &[u8],
+) -> Result<()> {
+    match origin {
+        Some(origin) => record(
+            bundle,
+            canonical,
+            origin_product::RESOURCE,
+            &origin.envelope,
+        ),
+        None => record(bundle, canonical, "hello.plan", plan),
+    }
+}
+
+fn record(bundle: &Path, canonical: Option<&[u8]>, name: &str, plan: &[u8]) -> Result<()> {
+    let Some(canonical) = canonical else {
+        return Ok(());
+    };
+    fs::write(bundle.join("delivery.json"), canonical).map_err(|e| e.to_string())?;
+    let plan = exact_delivery::Blob {
+        sha256: Sha256::digest(plan).into(),
+        bytes: plan.len() as u64,
+    };
+    let assets = serde_json::to_vec(&BTreeMap::from([(name, plan)]))
+        .map_err(|e| format!("serialize delivery-assets.json: {e}"))?;
+    fs::write(bundle.join("delivery-assets.json"), assets).map_err(|e| e.to_string().into())
+}
+
+/// Appends the delivery link unit beside the archive the app already selected, so delivery
+/// adds only its own code and replaces nothing the app links (P9).
+pub(super) fn link(args: &mut Vec<String>, delivery: bool, simulator: bool) -> Result<()> {
+    if delivery {
+        let archive = build_archive(&root(), catalogue::target(simulator))?;
+        args.push(archive.display().to_string());
+    }
+    Ok(())
+}
+
+/// Builds `libexact_apple_delivery.a` for `target` with the catalogue's release profile.
+fn build_archive(root: &Path, target: &str) -> Result<PathBuf> {
+    let target_dir = root.join("target/skelios/rust-delivery");
+    let output = Command::new("cargo")
+        .current_dir(root)
+        .args([
+            "rustc",
+            "--locked",
+            "-p",
+            "exact-apple-delivery",
+            "--release",
+            "--lib",
+            "--target",
+            target,
+            "--crate-type",
+            "staticlib",
+            "--target-dir",
+            &target_dir.display().to_string(),
+            "--config",
+            "apple/tool/release.toml",
+            "--message-format=json",
+        ])
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .map_err(|e| format!("failed to spawn cargo for exact-apple-delivery: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("exact-apple-delivery build failed for {target}").into());
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|row| {
+            row["reason"] == "compiler-artifact" && row["target"]["name"] == "exact_apple_delivery"
+        })
+        .filter_map(|row| {
+            row["filenames"]
+                .as_array()?
+                .iter()
+                .filter_map(|path| path.as_str())
+                .map(PathBuf::from)
+                .find(|path| path.extension().is_some_and(|ext| ext == "a"))
+        })
+        .next()
+        .ok_or_else(|| "Cargo did not report the exact-apple-delivery archive".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// A self-signed root for `app.exact.apple`/`prod`, valid for the next 90 days.
+    fn signed_root() -> String {
+        let key = Ed25519KeyPair::from_seed_unchecked(&[9; 32]).unwrap();
+        let public = key.public_key().as_ref();
+        let entry = format!("{} {}", hex(&Sha256::digest(public)), hex(public));
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let payload = format!(
+            "exact-trust-v1:root\ndomain app.exact.apple\nchannel prod\nversion 1\n\
+             issued_at {}\nexpires_at {}\nfreshness automated:86400\n\
+             max_targets_validity 86400\nroot_threshold 1\nroot_keys 1\n{entry}\n\
+             targets_threshold 1\ntargets_keys 1\n{entry}\ntimestamp_threshold 1\n\
+             timestamp_keys 1\n{entry}",
+            now - 60,
+            now + 86_400 * 90
+        );
+        let sig = key.sign(payload.as_bytes());
+        let key_id = hex(&Sha256::digest(public));
+        format!("{payload}\n---\nsig {key_id} {}\n", hex(sig.as_ref()))
+    }
+
+    fn bootstrap(root_text: &str) -> serde_json::Value {
+        serde_json::json!({
+            "domain": "app.exact.apple",
+            "channel": "prod",
+            "origin": "https://updates.exact.example/app/metadata.json",
+            "root_version": 1,
+            "root_text": root_text,
+            "target": "ios-arm64",
+            "runtime_abi": 1,
+            "plan_format": 1,
+            "schema_version": 1
+        })
+    }
+
+    #[test]
+    fn prepare_selects_delivery_only_for_a_valid_signed_bootstrap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut header, mut sources) = (String::new(), Vec::new());
+        assert!(prepare(tmp.path(), &mut header, &mut sources)
+            .unwrap()
+            .is_none());
+        assert!(header.is_empty() && sources.is_empty());
+
+        // Only the signature differs from a valid bootstrap, so the refusal is the signature's.
+        let root = signed_root();
+        let sig = root.rfind(' ').unwrap() + 1;
+        let flipped = if &root[sig..sig + 1] == "0" { "1" } else { "0" };
+        let forged = format!("{}{flipped}{}", &root[..sig], &root[sig + 1..]);
+        let path = tmp.path().join("delivery.json");
+        fs::write(&path, bootstrap(&forged).to_string()).unwrap();
+        let err = prepare(tmp.path(), &mut header, &mut sources).unwrap_err();
+        assert!(
+            err.to_string().contains("InsufficientSignatures"),
+            "a forged root must be refused by its signature, got: {err}"
+        );
+        assert!(header.is_empty() && sources.is_empty());
+
+        fs::write(&path, bootstrap(&root).to_string()).unwrap();
+        let canonical = prepare(tmp.path(), &mut header, &mut sources)
+            .unwrap()
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&canonical).unwrap();
+        assert_eq!(parsed["origin"], bootstrap(&root)["origin"]);
+        assert_eq!(header, C_HEADER);
+        assert!(header.contains("exact_delivery_crash_marker_retain"));
+        assert!(sources[0].ends_with("apple/delivery/swift/DeliveryHost.swift"));
+    }
+
+    #[test]
+    fn bundle_records_the_plan_digest_only_for_delivery_apps() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_bundle(tmp.path(), None, None, b"plan").unwrap();
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+
+        write_bundle(tmp.path(), Some(b"{}"), None, b"plan").unwrap();
+        let assets: BTreeMap<String, exact_delivery::Blob> =
+            serde_json::from_slice(&fs::read(tmp.path().join("delivery-assets.json")).unwrap())
+                .unwrap();
+        let plan = assets["hello.plan"];
+        assert_eq!(plan.bytes, 4);
+        assert_eq!(plan.sha256, <[u8; 32]>::from(Sha256::digest(b"plan")));
+        assert_eq!(fs::read(tmp.path().join("delivery.json")).unwrap(), b"{}");
+
+        // An origin product launches from its envelope, so that is the asset recorded.
+        let origin = tempfile::tempdir().unwrap();
+        record(
+            origin.path(),
+            Some(b"{}"),
+            origin_product::RESOURCE,
+            b"envelope",
+        )
+        .unwrap();
+        let assets: BTreeMap<String, exact_delivery::Blob> =
+            serde_json::from_slice(&fs::read(origin.path().join("delivery-assets.json")).unwrap())
+                .unwrap();
+        assert_eq!(assets.keys().collect::<Vec<_>>(), ["origin.plan"]);
+        assert_eq!(assets["origin.plan"].bytes, 8);
+
+        let mut args = vec!["libexact_apple_session.a".to_string()];
+        link(&mut args, false, true).unwrap();
+        assert_eq!(
+            args,
+            ["libexact_apple_session.a"],
+            "no delivery, no link unit"
+        );
+    }
+}

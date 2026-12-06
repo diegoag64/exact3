@@ -223,7 +223,8 @@ final class SessionView: UIView {
           }
           dialogFeatures = seeded("runs-unselected-dialog-features") ? features | 3 : features
         #endif
-        let bytes = try loadBundledPlan()
+        prepareDeliveryHost(self)
+        let bytes = try loadDeliveryPlan(self) ?? loadBundledPlan()
         #if RESIDENT
           let identity = UInt64.random(in: 1...UInt64.max)
         #endif
@@ -288,6 +289,7 @@ final class SessionView: UIView {
       #if CANVAS
         if window != nil, session == nil, failure == nil {
           do {
+            prepareDeliveryHost(self)
             let raw = try makeMountedCanvasSession()
             var committed = false
             defer { if !committed { exact_session_free(raw) } }
@@ -532,6 +534,7 @@ final class SessionView: UIView {
     #endif
     if let session { exact_session_free(session) }
     session = nil
+    closeDeliveryHost(self)
     #if FIELD
       for (id, view) in views { if let field = view as? UITextField { retireField(id, field) } }
       postedRuns = 0
@@ -562,3 +565,15 @@ final class SessionView: UIView {
 }
 @inline(__always)
 private func defersAppSession<T: UIView>(_: T.Type) -> Bool { false }
+
+// Delivery hooks for an app without `delivery.json`; an app with it gets non-generic hooks in
+// `Links.swift`, which outrank these. The host hangs off the view, so an app without it keeps
+// no stored property for one.
+@inline(__always)
+private func prepareDeliveryHost<T: UIView>(_: T) {}
+
+@inline(__always)
+private func loadDeliveryPlan<T: UIView>(_: T) -> Data? { nil }
+
+@inline(__always)
+private func closeDeliveryHost<T: UIView>(_: T) {}

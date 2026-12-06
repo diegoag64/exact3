@@ -1,0 +1,12 @@
+--- a/delivery/src/host.rs
++++ b/delivery/src/host.rs
+@@ -344,7 +344,8 @@
+             .store
+             .report_unhealthy_launch(id, reason, self.schema_version, now_ms)?;
+         let active = next.active;
+-        self.launch = next;
++        self.launch.active = active;
++        self.launch.boot_id = None;
+         self.marker.set(None);
+         self.healthy = false;
+         // The demoted generation is released first: if the recovered one cannot be opened,

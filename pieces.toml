@@ -60,7 +60,7 @@ grow = [
 
 [[piece]]
 path = "web"
-check = "cargo test -p exact-static-web --lib"
+check = "cargo test -p exact-static-web --lib --test delivery"
 seeded = "cargo test -p exact-static-web seeded_"
 interface = "web/src/lib.rs"
 ceiling = 46250
@@ -82,6 +82,10 @@ grow = [
   [64, "Reconcile web ceiling after merging main and adding lazy composite virtualized list windows, slot scope retirement, and shape-matched DOM slot reuse."],
   [162, "Add E5 _context codec/session handling, static redirects in routes.json, standalone routeAdmit/routeGuardEnforce, auth-fence, Navigation API fallback, and cross-host difftests (LLP 1212 D4)."],
   [50, "Admit selected package web providers, classify web account refusals, and publish atomic stages in web builds (LLP 1172.008)."],
+  [840, "Add opt-in WebCrypto signed delivery attachment, full TUF parity verifier, build pipeline integration, multi-tab lease, and rollback tests per LLP 1172.014 and LLP 1193."],
+  [399, "Bring Web delivery to native trust parity, read each blob into one buffer of its signed length, advance a persisted activation epoch, and arm a boot attempt only where a staged generation runs, per LLP 1172.014."],
+  [206, "Serialize Web delivery writers under the origin's lock, verify a recovery's manifest and blobs before a migration or demotion, bound decoded response bodies, compare timestamp keys on a binary upgrade, and tie pins to tab sessions, per LLP 1172.014."],
+  [5, "Read the Web activation clock after the recovery is verified, persist the manifest text verified, and bound a cross-origin body by its decoded bytes, per LLP 1172.014."],
 ]
 
 [[piece]]
@@ -173,6 +177,10 @@ grow = [
   [104, "Build image-capable core Apple products without companion archives, expose core snapshot image lookups, and wire core viewport/native/back-guard entries."],
   [1, "Emit exact_session_dismiss_modal link alias in captured_inputs.rs."],
   [17, "Apple builds admit the selected package declarations and the whole entry graph before publication."],
+  [1146, "Add opt-in Apple signed OTA delivery C ABI, bounded URLSession Swift DeliveryHost, apple-tool archive linkage, startup Links.swift hooks, and rollback tests per LLP 1172.014 and LLP 1193."],
+  [278, "Link Apple delivery as its own archive with build-time plan digests, file-streamed blobs, crash-marker handles that outlive the session, and a host attached to its view, per LLP 1172.014."],
+  [134, "Resolve an origin product's delivered envelope before its start and hand the host to the mounted view, and read the host clock inside activation, per LLP 1172.014."],
+  [18, "Take the activation clock as a callback in both Apple delivery bridges, so a test can move it while the recovery is verified, per LLP 1172.014."],
 ]
 
 [[piece]]
@@ -948,6 +956,9 @@ grow = [
   [381, "Add opt-in Android hybrid gesture session and Java 8 ExactGestureBridge (LLP 1215.002)."],
   [268, "Expose feature-gated JNI gesture session entries and Java 8 ExactGestureBridge native bindings (LLP 1215.002)."],
   [148, "Seed Android spring/transform defaults, return primary GestureId, and expose sampleTransform and handoffBounds across JNI and Java 8 (LLP 1215.002)."],
+  [568, "Add opt-in Android off-UI delivery worker, ExactDelivery JNI split, active generation plan boot, and crash-marker rollback tests per LLP 1172.014 and LLP 1193."],
+  [225, "Read the host clock inside activation on the delivery worker, beside main's gesture session, per LLP 1172.014."],
+  [18, "Carry the activation clock to the Android delivery worker as a callback, so a test can move it while the recovery is verified, per LLP 1172.014."],
 ]
 
 [[piece]]
@@ -969,7 +980,7 @@ check = "cargo test -p exact-android-tool --lib"
 seeded = "cargo test -p exact-android-tool --lib seeded_"
 interface = "android/tool/src/lib.rs"
 ceiling = 1250
-grow = [[13, "Give the release wrapper and staged plan precedence in Cargo."], [42, "Bind the wrapper and handle both Cargo plan settings in 41 lines, with one line from the integrated catalogue check."], [14, "Read the Cargo plan setting from the resolved env table as JSON."], [2, "Take the app and ceiling an APK is built from, and the manifest its library is exported for."], [30, "Sign an APK only when Hello's build script admitted the plan it stages."], [2, "Enable android+relr dynamic relocation packing in android/tool/src/build.rs."]]
+grow = [[13, "Give the release wrapper and staged plan precedence in Cargo."], [42, "Bind the wrapper and handle both Cargo plan settings in 41 lines, with one line from the integrated catalogue check."], [14, "Read the Cargo plan setting from the resolved env table as JSON."], [2, "Take the app and ceiling an APK is built from, and the manifest its library is exported for."], [30, "Sign an APK only when Hello's build script admitted the plan it stages."], [2, "Enable android+relr dynamic relocation packing in android/tool/src/build.rs."], [215, "Link opt-in delivery through exact-android-hello, measure it against its own ledger row, and build it hourly, per LLP 1172.014."]]
 
 [[piece]]
 path = "android/hello"
@@ -987,6 +998,8 @@ ceiling = 2705
 grow = [
   [234, "Add directional EvolutionManifest admission, Beta sourced-collection OTA refusal, RollbackEvent, and SafeModeRefusal (LLP 1209.000 D3, LLP 1209.004 D2)."],
   [243, "Add opt-in release fault capture, offline sidecar symbolication, and bounded RUM/game field telemetry (LLP 1209.004 D1, D3)."],
+  [558, "Add shared session-scoped HostSession controller, unified DeliveryBootstrap schema, and streaming metadata/blob staging per LLP 1172.014 and LLP 1193."],
+  [38, "Parse the embedded bootstrap at launch without the wall clock, share the crash marker through a slot the session does not own, and sample the activation clock after verification, per LLP 1172.014."],
 ]
 
 [[piece]]

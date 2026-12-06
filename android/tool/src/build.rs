@@ -1,4 +1,5 @@
 use crate::activity::compile_activity;
+use crate::delivery::{self, Delivery};
 use crate::ledger::Ledger;
 use crate::sdk::{run, Sdk, RUST_TARGET};
 use crate::{verify, Product, Result, Sizes, LIBRARY, PAGE, PLAN};
@@ -17,16 +18,43 @@ const DEVICE_RECIPE: &str = "toolchain/device/release.toml";
 const REMAP_WRAPPER: &str = "toolchain/device/remap-rustc";
 
 pub(crate) fn build(product: Product, directory: &Path) -> Result<Sizes> {
-    let ceiling = Ledger::read(include_str!("../../ledger.toml"))?.ceiling(product);
     let app = Path::new("apps/hello/app.contract");
-    build_with(product, directory, Inputs { app, ceiling }, link_hello)
+    let workspace = crate::workspace()?;
+    let delivery = delivery::inputs(&workspace, product, &app_directory(&workspace, app))?;
+    let opted = delivery.is_some();
+    let ledger = Ledger::read(include_str!("../../ledger.toml"))?;
+    let ceiling = if opted {
+        ledger.delivery_ceiling()
+    } else {
+        ledger.ceiling(product)
+    };
+    let inputs = Inputs {
+        app,
+        ceiling,
+        delivery,
+    };
+    build_with(product, directory, inputs, move |workspace, sdk, plan| {
+        if opted {
+            link_hello_with(workspace, sdk, plan, true)
+        } else {
+            link_hello(workspace, sdk, plan)
+        }
+    })
 }
 
 /// What an APK is built from: Hello's app, compiled into the plan that is both linked and
-/// signed, and the ceiling the signed bytes stay under.
+/// signed, the ceiling the signed bytes stay under, and what the app's `delivery.json` adds.
 pub(crate) struct Inputs<'a> {
     pub(crate) app: &'a Path,
     pub(crate) ceiling: Sizes,
+    pub(crate) delivery: Option<Delivery>,
+}
+
+fn app_directory(workspace: &Path, app: &Path) -> PathBuf {
+    workspace
+        .join(app)
+        .parent()
+        .map_or_else(|| workspace.into(), Path::to_path_buf)
 }
 
 /// `link` builds the library for the staged plan it is handed, and returns it with Cargo's
@@ -34,7 +62,11 @@ pub(crate) struct Inputs<'a> {
 pub(crate) fn build_with(
     product: Product,
     directory: &Path,
-    Inputs { app, ceiling }: Inputs,
+    Inputs {
+        app,
+        ceiling,
+        delivery,
+    }: Inputs,
     link: impl FnOnce(&Path, &Sdk, &Path) -> Result<(PathBuf, String)>,
 ) -> Result<Sizes> {
     let workspace = crate::workspace()?;
@@ -46,11 +78,19 @@ pub(crate) fn build_with(
         "create APK staging directory",
     )?;
     let stage = stage.path();
-    compile_activity(&sdk, stage, product)?;
+    let java: Vec<_> = delivery.iter().map(|opted| opted.java.clone()).collect();
+    compile_activity(&sdk, stage, product, &java)?;
     let mut files = vec!["classes.dex"];
     if matches!(product, Product::Hello) {
-        prepare_hello(&workspace, &sdk, stage, app, link)?;
+        prepare_hello(&workspace, &sdk, stage, app, delivery.is_some(), link)?;
         files.extend([LIBRARY, PLAN]);
+    }
+    if let Some(opted) = &delivery {
+        io(
+            fs::write(stage.join(delivery::ASSET), &opted.bootstrap),
+            "store the validated delivery bootstrap",
+        )?;
+        files.push(delivery::ASSET);
     }
     let unsigned = stage.join("unsigned.apk");
     let aligned = stage.join("aligned.apk");
@@ -61,7 +101,7 @@ pub(crate) fn build_with(
             .args(["-q", "-0", "-X"])
             .arg(&unsigned)
             .args(files),
-        "store dex, native library and plan in the APK",
+        "store dex, native library, plan and delivery bootstrap in the APK",
     )?;
     run(
         sdk.command(&sdk.zipalign)
@@ -89,7 +129,7 @@ pub(crate) fn build_with(
             .arg(&aligned),
         "sign APK with the local development key",
     )?;
-    let sizes = verify::verify_apk(&sdk, &signed, product, ceiling)?;
+    let sizes = verify::verify_apk(&sdk, &signed, product, ceiling, delivery.is_some())?;
     io(
         fs::rename(signed, directory.join(product.apk_name())),
         "publish verified APK",
@@ -135,6 +175,7 @@ fn prepare_hello(
     sdk: &Sdk,
     stage: &Path,
     app: &Path,
+    delivery: bool,
     link: impl FnOnce(&Path, &Sdk, &Path) -> Result<(PathBuf, String)>,
 ) -> Result<()> {
     let plan = stage.join(PLAN);
@@ -173,7 +214,7 @@ fn prepare_hello(
             .arg(&library),
         "read stripped release exports",
     )?;
-    verify::exports(&exports)?;
+    verify::exports(&exports, delivery)?;
     Ok(())
 }
 
@@ -200,7 +241,23 @@ pub(crate) fn cargo(workspace: &Path, sdk: &Sdk) -> Command {
 }
 
 pub(crate) fn link_hello(workspace: &Path, sdk: &Sdk, plan: &Path) -> Result<(PathBuf, String)> {
-    let command = staged_hello_command(|| cargo(workspace, sdk), workspace, &sdk.clang, plan)?;
+    link_hello_with(workspace, sdk, plan, false)
+}
+
+/// `delivery` links the delivery entry points; their verifier's C sources compile with the NDK.
+pub(crate) fn link_hello_with(
+    workspace: &Path,
+    sdk: &Sdk,
+    plan: &Path,
+    delivery: bool,
+) -> Result<(PathBuf, String)> {
+    let mut command = staged_hello_command(|| cargo(workspace, sdk), workspace, &sdk.clang, plan)?;
+    if delivery {
+        command
+            .env("CC_aarch64_linux_android", &sdk.clang)
+            .env("AR_aarch64_linux_android", &sdk.ar)
+            .args(["--features", delivery::FEATURE]);
+    }
     export_hello(workspace, Path::new(HELLO_MANIFEST), plan, command)
 }
 

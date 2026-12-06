@@ -438,6 +438,21 @@ const SEEDS: &[(&str, &str, &str)] = &[
         "clock_floor_raise_launches_without_reading_trust",
         "launch must read the boot record once",
     ),
+    (
+        "seeded_host_keeps_stale_activation_epoch",
+        "host_session::report_unhealthy_then_suspend_and_resume_keep_the_recovered_release",
+        "resume must accept the recovered launch's activation epoch",
+    ),
+    (
+        "seeded_host_launch_reads_device_clock",
+        "host_session::launch_accepts_an_expired_embedded_root_offline",
+        "an expired embedded root must still launch",
+    ),
+    (
+        "seeded_host_session_closes_shared_marker",
+        "host_session::crash_marker_slot_outlives_its_session_and_follows_its_arming",
+        "a retained slot writes after its session is gone",
+    ),
 ];
 
 #[test]
@@ -476,12 +491,21 @@ fn seeded_delivery_behavior() {
             .args(["test", "--offline", "-p", "exact-delivery"]);
         match filter {
             Some(case) if case.starts_with("store::") => cargo.arg("--lib"),
+            Some(case) if case.starts_with("host_session::") => cargo.args(["--test", "host"]),
             Some(
                 "blob_checkpoint_reads_large_multikey_trust_once"
                 | "clock_floor_raise_launches_without_reading_trust",
             ) => cargo.args(["--test", "launch_work"]),
             Some(_) => cargo.args(["--test", "acceptance"]),
-            None => cargo.args(["--lib", "--test", "acceptance", "--test", "launch_work"]),
+            None => cargo.args([
+                "--lib",
+                "--test",
+                "acceptance",
+                "--test",
+                "launch_work",
+                "--test",
+                "host",
+            ]),
         };
         cargo
             .args(filter)

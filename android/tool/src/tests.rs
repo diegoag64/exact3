@@ -1,4 +1,5 @@
 use super::*;
+use crate::delivery::ASSET;
 use crate::verify::verify;
 
 fn elf(alignment: u64) -> Vec<u8> {
@@ -29,16 +30,28 @@ fn archive(method: u16, alignment: u64, signed: bool) -> Vec<u8> {
 }
 
 fn archive_with_descriptor(method: u16, alignment: u64, signed: bool, descriptor: bool) -> Vec<u8> {
+    archive_with_entries(method, alignment, signed, descriptor, &[])
+}
+
+fn archive_with_entries(
+    method: u16,
+    alignment: u64,
+    signed: bool,
+    descriptor: bool,
+    extra: &[(&str, &[u8])],
+) -> Vec<u8> {
     let elf = elf(alignment);
     let mut bytes = Vec::new();
     let mut directory = Vec::new();
-    let stored = [
+    let mut stored = vec![
         ("AndroidManifest.xml", &b"manifest"[..], 0),
         ("resources.arsc", &b"resource table"[..], 0),
         ("classes.dex", &b"dex"[..], 0),
         ("assets/hello.plan", &b"plan"[..], 0),
         ("lib/arm64-v8a/libhello_android.so", &elf[..], method),
     ];
+    stored.extend(extra.iter().map(|&(name, payload)| (name, payload, 0)));
+    let count = stored.len() as u16;
     for (name, payload, method) in stored {
         let compressed = if method == 8 {
             let size = payload.len() as u16;
@@ -94,7 +107,9 @@ fn archive_with_descriptor(method: u16, alignment: u64, signed: bool, descriptor
     }
     let offset = bytes.len() as u32;
     bytes.extend_from_slice(&directory);
-    bytes.extend_from_slice(b"PK\x05\x06\0\0\0\0\x05\0\x05\0");
+    bytes.extend_from_slice(b"PK\x05\x06\0\0\0\0");
+    bytes.extend_from_slice(&count.to_le_bytes());
+    bytes.extend_from_slice(&count.to_le_bytes());
     bytes.extend_from_slice(&(directory.len() as u32).to_le_bytes());
     bytes.extend_from_slice(&offset.to_le_bytes());
     bytes.extend_from_slice(&0u16.to_le_bytes());
@@ -135,7 +150,7 @@ fn manifest_tree(extraction: &str) -> String {
 #[test]
 fn verifies_the_control_and_accounts_for_all_bytes() {
     let bytes = archive(0, 16384, true);
-    let sizes = verify(&bytes, Product::Hello, LIMIT, || badging(31)).unwrap();
+    let sizes = verify(&bytes, Product::Hello, LIMIT, false, || badging(31)).unwrap();
     assert_eq!(sizes.apk, bytes.len() as u64);
     assert_eq!(sizes.library, 177);
     assert_eq!(sizes.dex, 3);
@@ -154,7 +169,7 @@ fn verifies_the_control_and_accounts_for_all_bytes() {
 }
 
 fn refusal(bytes: &[u8], ceiling: Sizes, min: u32, reason: &str) {
-    let error = verify(bytes, Product::Hello, ceiling, || badging(min)).unwrap_err();
+    let error = verify(bytes, Product::Hello, ceiling, false, || badging(min)).unwrap_err();
     assert!(error.contains(reason), "expected {reason:?}, got {error:?}");
     println!("seed refused: {error}");
 }
@@ -218,8 +233,9 @@ fn android_piece_ceilings_are_independent() {
     let table: toml::Value = toml::from_str(include_str!("../../../pieces.toml")).unwrap();
     let pieces = table["piece"].as_array().unwrap();
     for (path, bound, un_grown) in [
-        ("android", 1735, false),
-        ("android/tool", 1353, false),
+        // Opt-in delivery grows both rows (LLP 1172.014).
+        ("android", 2546, false),
+        ("android/tool", 1568, false),
         ("android/hello", 85, true),
         ("android/shell", 3496, true),
     ] {
@@ -247,9 +263,13 @@ fn android_piece_ceilings_are_independent() {
 
 #[test]
 fn seeded_sdk_signature_failure_refuses_an_apk_with_signature_framing() {
-    let error = verify(&archive(0, 16384, true), Product::Hello, LIMIT, || {
-        Err("APK signature: digest does not verify".into())
-    })
+    let error = verify(
+        &archive(0, 16384, true),
+        Product::Hello,
+        LIMIT,
+        false,
+        || Err("APK signature: digest does not verify".into()),
+    )
     .unwrap_err();
     assert_eq!(error, "APK signature: digest does not verify");
 }
@@ -278,8 +298,10 @@ fn seeded_native_library_extraction_is_refused() {
 "#
         .into(),
     ] {
-        let error =
-            verify(&bytes, Product::Hello, LIMIT, || Ok((badge.clone(), tree))).unwrap_err();
+        let error = verify(&bytes, Product::Hello, LIMIT, false, || {
+            Ok((badge.clone(), tree))
+        })
+        .unwrap_err();
         assert!(
             error.contains("extractNativeLibs must be explicitly false"),
             "{error}"
@@ -358,4 +380,58 @@ fn activity_templates_use_physical_newlines() {
         !source.contains(r"\n"),
         "use physical newlines in Activity templates"
     );
+}
+
+#[test]
+fn seeded_delivery_asset_and_exports_are_admitted_only_when_selected() {
+    let bootstrap = br#"{"domain":"app"}"#;
+    let plain = archive(0, 16384, true);
+    let opted = archive_with_entries(0, 16384, true, false, &[(ASSET, bootstrap)]);
+    let with = verify(&opted, Product::Hello, LIMIT, true, || badging(31)).unwrap();
+    let without = verify(&plain, Product::Hello, LIMIT, false, || badging(31)).unwrap();
+    assert_eq!(with.plan, without.plan + bootstrap.len() as u64);
+    let error = verify(&opted, Product::Hello, LIMIT, false, || badging(31)).unwrap_err();
+    assert!(
+        error.contains("unexpected APK entry assets/delivery.json"),
+        "{error}"
+    );
+    println!("seed refused: {error}");
+    let error = verify(&plain, Product::Hello, LIMIT, true, || badging(31)).unwrap_err();
+    assert!(error.contains("APK entries are missing"), "{error}");
+    println!("seed refused: {error}");
+
+    let core = [
+        "Java_dev_exact_core_ExactJni_appCreate",
+        "Java_dev_exact_core_ExactJni_appDestroy",
+        "Java_dev_exact_core_ExactJni_sessionAcknowledge",
+        "Java_dev_exact_core_ExactJni_sessionCreate",
+        "Java_dev_exact_core_ExactJni_sessionDestroy",
+        "Java_dev_exact_core_ExactJni_sessionDrain",
+        "Java_dev_exact_core_ExactJni_sessionPostInput",
+        "Java_dev_exact_core_ExactJni_sessionRevisionRange",
+        "Java_dev_exact_core_SceneCatalogueJni_fingerprint",
+    ];
+    let java = include_str!("../../session/java/dev/exact/core/ExactDelivery.java");
+    let delivery: Vec<_> = java
+        .split("static native ")
+        .skip(1)
+        .map(|rest| {
+            rest.split('(')
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .last()
+                .unwrap()
+        })
+        .map(|name| format!("Java_dev_exact_core_ExactDelivery_{name} T 0 0"))
+        .collect();
+    assert_eq!(delivery.len(), 19);
+    let plain_exports = core.map(|name| format!("{name} T 0 0")).join("\n");
+    let opted_exports = format!("{plain_exports}\n{}", delivery.join("\n"));
+    crate::verify::exports(&plain_exports, false).unwrap();
+    crate::verify::exports(&opted_exports, true).unwrap();
+    let error = crate::verify::exports(&opted_exports, false).unwrap_err();
+    assert!(error.contains("ExactDelivery_nativeOpen"), "{error}");
+    println!("seed refused: {error}");
+    assert!(crate::verify::exports(&plain_exports, true).is_err());
 }

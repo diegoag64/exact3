@@ -1,6 +1,6 @@
 --- a/delivery/src/boot.rs
 +++ b/delivery/src/boot.rs
-@@ -460,9 +460,7 @@
+@@ -473,9 +473,7 @@
          else {
              return Err(Error::BootStage);
          };

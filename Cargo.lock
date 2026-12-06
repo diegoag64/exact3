@@ -833,6 +833,7 @@ name = "exact-android-session"
 version = "0.1.0"
 dependencies = [
  "contract",
+ "exact-delivery",
  "exact-engine-api",
  "exact-engine-interim",
  "exact-engine-worker",
@@ -845,6 +846,10 @@ dependencies = [
  "exact-scene",
  "getrandom 0.3.4",
  "jni",
+ "ring",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]
@@ -864,13 +869,26 @@ dependencies = [
 name = "exact-android-tool"
 version = "0.1.0"
 dependencies = [
+ "exact-delivery",
  "exact-piece-table",
  "libc",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "toml 0.8.23",
+]
+
+[[package]]
+name = "exact-apple-delivery"
+version = "0.1.0"
+dependencies = [
+ "exact-delivery",
+ "ring",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]
@@ -1025,6 +1043,7 @@ dependencies = [
  "exact-collection-api",
  "exact-collection-door",
  "exact-core-link",
+ "exact-delivery",
  "exact-diag",
  "exact-engine-api",
  "exact-engine-carrier",
@@ -1045,9 +1064,11 @@ dependencies = [
  "exact-vector",
  "libc",
  "png",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "toml 0.8.23",
 ]
 
@@ -3489,6 +3510,7 @@ dependencies = [
  "contract-syntax",
  "contract-types",
  "cssparser 0.37.0",
+ "exact-delivery",
  "exact-diag",
  "exact-engine-api",
  "exact-engine-interim",
@@ -3512,6 +3534,7 @@ dependencies = [
  "oxc_parser 0.154.0",
  "oxc_semantic 0.154.0",
  "oxc_span 0.154.0",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.10.9",

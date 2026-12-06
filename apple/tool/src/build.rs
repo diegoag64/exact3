@@ -56,6 +56,7 @@ pub fn catalogue_archive(simulator: bool, directory: &str, piece: &str) -> Resul
 include!("build/archive_recipes.rs");
 
 mod canvas;
+mod delivery;
 mod world;
 pub use canvas::typecheck_caltrain_canvas_inputs;
 mod captured_inputs;
@@ -361,7 +362,7 @@ fn build_at(
         false, false, false, false, false, false, false, false, false, false, false,
     );
     let (mut test_identifiers, mut accessibility_hidden, mut prompt_fields) = (false, false, false);
-    let mut vectors = false;
+    let (mut vectors, mut delivery_json) = (false, None);
     let (mut field_policy, mut field_input, mut field_keys, mut hover) =
         (false, false, false, false);
     let mut field_change = false;
@@ -815,6 +816,7 @@ fn build_at(
             &mut header,
             &mut sources,
         );
+        delivery_json = delivery::prepare(app_dir, &mut header, &mut sources)?;
         if test_identifiers {
             sources.push(root().join("apple/swift/TestIdentifiers.swift"));
         }
@@ -880,6 +882,7 @@ fn build_at(
             native_callback_acceptance,
             ibex_carrier,
             gestures,
+            delivery: delivery::hooks(&delivery_json, &origin, probe),
         };
         has_acceptance = hooks.has_acceptance();
         hooks.emit(&mut registry);
@@ -916,6 +919,7 @@ fn build_at(
         if (images || canvas) && app_dir.join("assets").is_dir() {
             images::copy_assets(&app_dir.join("assets"), &bundle.join("assets"))?;
         }
+        delivery::write_bundle(&bundle, delivery_json.as_deref(), origin.as_ref(), &bytes)?;
         fs::write(bundle.join("hello.plan"), bytes).map_err(|e| e.to_string())?;
         if ibex_carrier {
             fs::copy(app_dir.join("app.ibc"), bundle.join("app.ibc")).map_err(|e| e.to_string())?;
@@ -1333,6 +1337,7 @@ fn build_at(
         }
     }
     args.extend(strings(SWIFT_FRAMEWORKS));
+    delivery::link(&mut args, delivery_json.is_some(), simulator)?;
     if !app_worlds.is_empty() {
         let rust_target = if simulator {
             "aarch64-apple-ios-sim"

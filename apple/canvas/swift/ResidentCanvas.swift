@@ -29,7 +29,7 @@ extension SessionView {
     guard let plan = Bundle.main.url(forResource: "hello", withExtension: "plan") else {
       throw NSError(domain: "embed a compiled plan; rebuild the bundle", code: 1)
     }
-    let bytes = try Data(contentsOf: plan)
+    let bytes = try loadDeliveryPlan(self) ?? Data(contentsOf: plan)
     // Use the attached view's display. The backing scale stays fixed for this session.
     let scale = traitCollection.displayScale
     #if RESIDENT
@@ -179,3 +179,7 @@ private func runtimeCommand(_ command: ExactCanvasCommand) -> CanvasCommand {
     default: preconditionFailure("replay only validated Canvas 2D commands")
     }
 }
+
+// Without `delivery.json` the canvas reads its bundled plan; `Links.swift`'s hook outranks this.
+@inline(__always)
+private func loadDeliveryPlan<T: UIView>(_: T) -> Data? { nil }

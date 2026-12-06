@@ -60,7 +60,8 @@ final class OriginStartup: UIViewController, UIWindowSceneDelegate {
     refusal?.removeFromSuperview()
     refusal = nil
     do {
-      let plan = Bundle.main.path(forResource: "origin", ofType: "plan") ?? ""
+      let plan =
+        originDeliveryPlan(self) ?? Bundle.main.path(forResource: "origin", ofType: "plan") ?? ""
       // https://developer.apple.com/documentation/foundation/filemanager/url(for:in:appropriatefor:create:)
       let support = try FileManager.default.url(
         for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
@@ -112,6 +113,7 @@ final class OriginStartup: UIViewController, UIWindowSceneDelegate {
         let area = view.safeAreaLayoutGuide.layoutFrame
         let font = bodyFont
         let host = SessionView(frame: area, identity: 1, openAtCreation: false)
+        transferOriginDelivery(self, to: host)
         host.session = session
         let changed = area.size != openingViewport.size || font != openingViewport.font
         if changed
@@ -223,6 +225,18 @@ final class OriginStartup: UIViewController, UIWindowSceneDelegate {
     dropStart()
     mounted?.dispose()
     mounted = nil
+    closeOriginDelivery(self)
     window = nil
   }
 }
+
+// Delivery hooks for an origin product without `delivery.json`; one with it gets non-generic
+// hooks in `Links.swift`, which outrank these and resolve the delivered plan before the start.
+@inline(__always)
+private func originDeliveryPlan<T: UIViewController>(_: T) -> String? { nil }
+
+@inline(__always)
+private func transferOriginDelivery<T: UIViewController>(_: T, to _: SessionView) {}
+
+@inline(__always)
+private func closeOriginDelivery<T: UIViewController>(_: T) {}

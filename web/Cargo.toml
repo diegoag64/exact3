@@ -37,6 +37,7 @@ oxc_span = "=0.154.0"
 brotlic = "0.8.4"
 cssparser = { version = "0.37.0", default-features = false }
 exact-session-host = { path = "../session/host" }
+exact-delivery = { path = "../delivery" }
 tempfile = "3"
 wasmparser = { version = "=0.228.0", default-features = false, features = ["std", "validate"] }
 
@@ -67,6 +68,7 @@ brotli = "8"
 exact-engine-api = { path = "../engine/api" }
 exact-engine-interim = { path = "../engine/interim" }
 exact-engine-slice = { path = "../engine/slice" }
+ring = "0.17"
 toml = "1"
 wat = "1"
 

@@ -20,6 +20,7 @@ pub(crate) mod commands;
 mod control;
 #[path = "control/emission.rs"]
 mod control_emission;
+mod delivery;
 pub(crate) mod derive;
 pub(crate) mod diagnostic;
 mod drawing;
@@ -742,6 +743,8 @@ fn prepare_inner(
     if census.session_selection {
         digest.update(b"exact-session-selection\0");
     }
+    let delivery_canonical =
+        delivery::prepare_for_build(&options.app, options.fragment.is_some(), &mut digest)?;
     if census.agent_manifest && options.fragment.is_none() {
         digest.update(b"exact-agent-manifest\0");
     }
@@ -1415,6 +1418,9 @@ fn prepare_inner(
         .collect();
     if census.emitted_live && (options.development || routes::enabled(&plan)) {
         warnings.extend(routes::kept_values_note(&plan, map, &app));
+    }
+    if let Some(canonical) = delivery_canonical {
+        delivery::attach_prepared(canonical, &mut files);
     }
     let lowering_witness = Some(witness::build_witness(
         &compiled,

@@ -1,8 +1,8 @@
 --- a/delivery/src/boot.rs
 +++ b/delivery/src/boot.rs
-@@ -455,10 +455,9 @@
+@@ -468,10 +468,9 @@
          now_ms: u64,
-     ) -> Result<ActiveRelease> {
+     ) -> Result<Launch> {
          let (_lock, mut boot, _) = self.lock_boot(None)?;
 -        let BootStage::PostFirstPixel { first_pixel_ms, .. } =
 -            self.owned_attempt(&mut boot, id)?.stage

@@ -9,6 +9,10 @@ publish = false
 name = "hello_android"
 crate-type = ["cdylib"]
 
+[features]
+# Set by exact-android-tool for an app with delivery.json (LLP 1172.014).
+delivery = ["exact-android-session/delivery"]
+
 [target.'cfg(target_os = "android")'.dependencies]
 exact-android-session = { path = "../session" }
 exact-engine-interim = { path = "../../engine/interim" }

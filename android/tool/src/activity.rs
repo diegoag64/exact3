@@ -1,9 +1,18 @@
 use crate::build::io;
 use crate::sdk::{run, Sdk};
 use crate::{Product, Result, MIN_SDK, TARGET_SDK};
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
-pub(crate) fn compile_activity(sdk: &Sdk, stage: &Path, product: Product) -> Result<()> {
+/// Compiles the Activity and `java`, copied beside it, into `classes.dex`.
+pub(crate) fn compile_activity(
+    sdk: &Sdk,
+    stage: &Path,
+    product: Product,
+    java: &[PathBuf],
+) -> Result<()> {
     let package = product.package();
     let (label, body) = match product {
         Product::Hello => ("Hello", r#"System.loadLibrary("hello_android");"#),
@@ -84,12 +93,26 @@ public final class MainActivity extends android.app.Activity {{
             ]),
         "link Android resources and manifest",
     )?;
+    let mut sources = vec!["MainActivity.java".to_string()];
+    for source in java {
+        let name = source
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| format!("name the Java source {}", source.display()))?;
+        io(fs::copy(source, stage.join(name)), "copy a Java source")?;
+        sources.push(name.into());
+    }
+    // Without -d each class lands beside its source in the stage.
+    let classes: Vec<_> = sources
+        .iter()
+        .map(|source| source.replace(".java", ".class"))
+        .collect();
     run(
         sdk.command(&sdk.javac)
             .current_dir(stage)
             .args(["--release", "8", "-classpath"])
             .arg(&sdk.jar)
-            .arg("MainActivity.java"),
+            .args(&sources),
         "compile the Java Activity",
     )?;
     run(
@@ -97,7 +120,8 @@ public final class MainActivity extends android.app.Activity {{
             .current_dir(stage)
             .args(["--release", "--min-api", &MIN_SDK.to_string(), "--lib"])
             .arg(&sdk.jar)
-            .args(["--output", ".", "MainActivity.class"]),
+            .args(["--output", "."])
+            .args(&classes),
         "compile classes.dex",
     )?;
     Ok(())

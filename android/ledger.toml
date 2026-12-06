@@ -39,3 +39,27 @@ resources = 4096
 plan = 0
 signature = 4096
 zip_overhead = 4096
+
+# Hello built from an app with delivery.json links the delivery verifier and its JNI entries,
+# compiles ExactDelivery.java into the dex, and counts the stored bootstrap with the plan.
+# Plain Hello keeps the row above. The measured bootstrap is 1198 bytes; its plan and APK
+# ceilings leave room for a signed root at its 8192-byte cap, and its alignment overhead keeps
+# plain Hello's ceiling.
+
+[hello_delivery.measured]
+apk = 4161948
+library = 4136344
+dex = 5236
+resources = 1231
+plan = 1625
+signature = 4096
+zip_overhead = 13416
+
+[hello_delivery.ceiling]
+apk = 4182016
+library = 4136960
+dex = 8192
+resources = 4096
+plan = 12288
+signature = 4096
+zip_overhead = 20480

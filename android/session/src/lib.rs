@@ -61,6 +61,8 @@ pub use session::*;
 
 #[cfg(target_os = "android")]
 mod catalogue;
+#[cfg(feature = "delivery")]
+pub mod delivery;
 #[cfg(feature = "gestures")]
 pub mod gestures;
 #[cfg(feature = "ibex-carrier")]

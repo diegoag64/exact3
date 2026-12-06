@@ -29,6 +29,8 @@ mod boot;
 #[cfg(not(target_arch = "wasm32"))]
 mod directory;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod host;
+#[cfg(not(target_arch = "wasm32"))]
 mod record;
 #[cfg(not(target_arch = "wasm32"))]
 mod store;
@@ -45,7 +47,7 @@ mod assets;
 pub type BlobDigest = [u8; 32];
 pub type Result<T> = std::result::Result<T, Error>;
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct BinaryEnvelope {
     pub target: String,
     pub runtime_abi: u32,
@@ -117,6 +119,14 @@ pub struct ReleaseId {
     pub sequence: u64,
     #[serde(with = "digest_hex")]
     pub manifest_sha256: BlobDigest,
+}
+
+pub fn encode_hex(digest: BlobDigest) -> String {
+    digest_hex::encode(digest)
+}
+
+pub fn decode_hex(text: &str) -> Option<BlobDigest> {
+    digest_hex::decode(text)
 }
 
 mod digest_hex {
@@ -232,6 +242,177 @@ pub enum Error {
     BootIdExhausted,
     #[error("asset {0:?} is absent from the opened generation")]
     MissingAsset(String),
+    #[error("invalid delivery bootstrap: {0}")]
+    Bootstrap(String),
+    #[error("signed update metadata ({bytes} bytes) exceeds limit ({limit} bytes)")]
+    OversizedMetadata { bytes: usize, limit: usize },
+}
+
+/// Unified author-facing opt-in bootstrap configuration carried in `delivery.json`
+/// across Web, Apple, and Android builds (LLP 1172.014; LLP 1193 D1).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeliveryBootstrap {
+    pub domain: String,
+    pub channel: String,
+    pub origin: String,
+    pub root_version: u64,
+    pub root_text: String,
+    #[serde(default)]
+    pub targets_seq_floor: u64,
+    #[serde(default)]
+    pub time_floor: u64,
+    pub target: String,
+    pub runtime_abi: u32,
+    pub plan_format: u32,
+    pub schema_version: u32,
+    #[serde(default)]
+    pub grants: BTreeSet<String>,
+    #[serde(default)]
+    pub linked_capabilities: BTreeSet<String>,
+    #[serde(default)]
+    pub min_schema_version: Option<u32>,
+    #[serde(default)]
+    pub embedded_bundle_id: Option<String>,
+}
+
+const BOOTSTRAP_LIMIT: usize = 32 * 1024;
+
+/// Validates an update origin URL: HTTPS-only by default, with plaintext `http://`
+/// permitted only on literal loopback IP addresses (`127.0.0.1` / `[::1]`).
+pub fn validate_origin_url(origin: &str) -> bool {
+    let Some((scheme, rest)) = origin.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or_default();
+    if authority.is_empty()
+        || authority.contains('@')
+        || origin.contains(['?', '#', '\\'])
+        || origin.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return false;
+    }
+    match scheme {
+        "https" => true,
+        "http" => {
+            if let Ok(addr) = authority.parse::<std::net::SocketAddr>() {
+                addr.ip().is_loopback()
+            } else {
+                authority == "127.0.0.1" || authority == "[::1]"
+            }
+        }
+        _ => false,
+    }
+}
+
+impl DeliveryBootstrap {
+    /// Parses `delivery.json` and verifies its origin URL, root self-signature,
+    /// expiry/clock bounds at `now_secs`, and domain/channel/version alignment.
+    pub fn parse_and_validate_at(
+        bytes: &[u8],
+        now_secs: u64,
+    ) -> Result<(Self, exact_trust::RootMetadata)> {
+        Self::parse_checked(bytes, Some(now_secs))
+    }
+
+    /// Parses `delivery.json` for a launch: every check of [`Self::parse_and_validate_at`]
+    /// except the device clock. A launch never refuses an embedded root for having expired,
+    /// or for a device clock behind its `issued_at`: the embedded release runs offline, and
+    /// an online read rotates past an expired root (LLP 1172.014 E5; LLP 1193 D1).
+    pub fn parse_for_launch(bytes: &[u8]) -> Result<(Self, exact_trust::RootMetadata)> {
+        Self::parse_checked(bytes, None)
+    }
+
+    fn parse_checked(
+        bytes: &[u8],
+        now_secs: Option<u64>,
+    ) -> Result<(Self, exact_trust::RootMetadata)> {
+        if bytes.len() > BOOTSTRAP_LIMIT {
+            return Err(Error::Bootstrap(format!(
+                "delivery.json ({} bytes) exceeds {BOOTSTRAP_LIMIT} bytes",
+                bytes.len()
+            )));
+        }
+        let cfg: Self = serde_json::from_slice(bytes)?;
+        if !validate_origin_url(&cfg.origin) {
+            return Err(Error::Bootstrap(
+                "origin must be an HTTPS URL (or literal loopback HTTP for local testing) without credentials, query, or fragment".into(),
+            ));
+        }
+        // Without a device clock the root is judged at its own issue time: that checks the
+        // self-signature threshold and that the root was issued before it expires.
+        let at = match now_secs {
+            Some(now) => (now > 0).then_some(now),
+            None => Some(
+                exact_trust::parse_root(cfg.root_text.as_bytes())
+                    .map_err(Error::Trust)?
+                    .1
+                    .issued_at,
+            ),
+        };
+        let root = exact_trust::verify_root_self_signature(
+            cfg.root_text.as_bytes(),
+            at,
+            &exact_trust::RingEd25519Verifier,
+            exact_trust::VerifierPolicy::default(),
+        )
+        .map_err(Error::Trust)?;
+        if root.domain != cfg.domain
+            || root.channel != cfg.channel
+            || root.version != cfg.root_version
+        {
+            return Err(Error::Bootstrap(
+                "domain, channel, or root_version disagrees with signed root_text".into(),
+            ));
+        }
+        Ok((cfg, root))
+    }
+
+    /// Parses and validates `delivery.json` against the current wall clock.
+    pub fn parse_and_validate(bytes: &[u8]) -> Result<(Self, exact_trust::RootMetadata)> {
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        Self::parse_and_validate_at(bytes, now_secs)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn into_host_config(
+        &self,
+        store_root: std::path::PathBuf,
+        embedded_dir: std::path::PathBuf,
+        embedded_schema: Schema,
+        embedded_assets: BTreeMap<String, Blob>,
+    ) -> host::HostConfig {
+        host::HostConfig {
+            store_root,
+            embedded_dir,
+            envelope: BinaryEnvelope {
+                target: self.target.clone(),
+                runtime_abi: self.runtime_abi,
+                plan_format: self.plan_format,
+                grants: self.grants.clone(),
+                linked_capabilities: self.linked_capabilities.clone(),
+                min_schema_version: self.min_schema_version.unwrap_or(self.schema_version),
+                embedded_bundle_id: self
+                    .embedded_bundle_id
+                    .clone()
+                    .unwrap_or_else(|| format!("{}:{}", self.domain, self.channel)),
+            },
+            embedded_schema,
+            embedded_assets,
+            bootstrap: host::BootstrapTrust {
+                domain: self.domain.clone(),
+                channel: self.channel.clone(),
+                root_version: self.root_version,
+                root_text: self.root_text.clone(),
+                targets_seq_floor: self.targets_seq_floor,
+                time_floor: self.time_floor,
+            },
+            schema_version: self.schema_version,
+        }
+    }
 }
 
 /// Verifies content after the caller has persisted the root and release results.

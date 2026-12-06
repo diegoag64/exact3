@@ -2,6 +2,7 @@ use std::path::Path;
 
 mod activity;
 mod build;
+mod delivery;
 mod ledger;
 mod sdk;
 mod verify;

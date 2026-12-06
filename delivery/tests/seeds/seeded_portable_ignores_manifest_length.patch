@@ -1,6 +1,6 @@
 --- a/delivery/src/lib.rs
 +++ b/delivery/src/lib.rs
-@@ -235,7 +235,7 @@
+@@ -429,7 +429,7 @@
      bytes: &[u8],
      envelope: &BinaryEnvelope,
  ) -> Result<(ReleaseId, BundleManifest)> {
