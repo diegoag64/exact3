@@ -10,7 +10,8 @@ use crate::gesture::program::{
 };
 use crate::gesture::types::{
     GestureError, GestureEvent, GestureEventKind, GestureId, GesturePayload, GestureSpec, PanAxes,
-    PointerSample, ProgramId, Relation, TouchAction, MAX_RELEASE_VELOCITY,
+    PlatformFeel, PointerSample, ProgramId, Relation, ScrollPolicy, TouchAction,
+    MAX_RELEASE_VELOCITY,
 };
 use crate::property::{Property, Value};
 use std::collections::BTreeMap;
@@ -158,12 +159,51 @@ pub struct GestureRuntime {
     next_program_id: u32,
     programs: BTreeMap<ProgramId, RegisteredProgram>,
     by_gesture: BTreeMap<GestureId, ProgramId>,
+    feel: Option<PlatformFeel>,
 }
 
 impl GestureRuntime {
     /// Creates an empty session-scoped gesture runtime.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Configures per-platform default touch feel (slop, spring, deceleration horizon).
+    pub fn set_platform_feel(&mut self, feel: PlatformFeel) {
+        self.feel = Some(feel);
+    }
+
+    /// Returns the active platform feel profile, if configured.
+    pub fn platform_feel(&self) -> Option<PlatformFeel> {
+        self.feel
+    }
+
+    /// Returns the primary [`GestureId`] backing `pid`, if registered.
+    pub fn primary_gesture_id(&self, pid: ProgramId) -> Option<GestureId> {
+        match self.programs.get(&pid)? {
+            RegisteredProgram::Single { gesture_id, .. } => Some(*gesture_id),
+            RegisteredProgram::TransformPair { pan_id, .. } => Some(*pan_id),
+        }
+    }
+
+    /// Returns `(min_detent, max_detent)` when `node` declares a vertical detent sheet with
+    /// `ScrollPolicy::HandoffScroll` (`LLP 1215.002` D2).
+    pub fn handoff_detent_bounds(&self, node: u64) -> Option<(f64, f64)> {
+        self.programs.values().find_map(|reg| match reg {
+            RegisteredProgram::Single { program, .. }
+                if program.node == node
+                    && program.channel == InputChannel::PanY
+                    && program.scroll == ScrollPolicy::HandoffScroll =>
+            {
+                match &program.release {
+                    ReleaseRule::SnapDetents { detents, .. } if !detents.is_empty() => {
+                        Some((detents[0], *detents.last().unwrap()))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
     }
 
     /// Borrows the underlying [`GestureArena`].
@@ -267,14 +307,28 @@ impl GestureRuntime {
             .ok_or(GestureError::RecognizerLimitExceeded)?;
         let pid = ProgramId(next);
         match program {
-            GestureProgram::Single(p) => {
-                let spec = match p.channel {
+            GestureProgram::Single(mut p) => {
+                let mut spec = match p.channel {
                     InputChannel::PanX => GestureSpec::pan(PanAxes::Horizontal),
                     InputChannel::PanY => GestureSpec::pan(PanAxes::Vertical),
                     InputChannel::PanXY => GestureSpec::pan(PanAxes::Any),
                     InputChannel::PinchScale => GestureSpec::pinch(),
                     InputChannel::RotateRadians => GestureSpec::rotate(),
                 };
+                if let Some(feel) = self.feel {
+                    if let GestureSpec::Pan { min_distance, .. } = &mut spec {
+                        *min_distance = feel.slop;
+                    }
+                    if p.spring.is_none() {
+                        p.spring = Some(feel.spring);
+                    }
+                    if let ReleaseRule::SnapDetents {
+                        projection_tau_s, ..
+                    } = &mut p.release
+                    {
+                        *projection_tau_s = feel.deceleration_tau_s;
+                    }
+                }
                 let gid = self.arena.register(p.node, spec, p.scroll)?;
                 self.next_program_id = next;
                 self.by_gesture.insert(gid, pid);
@@ -288,10 +342,23 @@ impl GestureRuntime {
                     },
                 );
             }
-            GestureProgram::TransformPair(p) => {
+            GestureProgram::TransformPair(mut p) => {
                 let mut pan_spec = GestureSpec::pan(PanAxes::Any);
-                if let GestureSpec::Pan { max_pointers, .. } = &mut pan_spec {
+                if let GestureSpec::Pan {
+                    min_distance,
+                    max_pointers,
+                    ..
+                } = &mut pan_spec
+                {
                     *max_pointers = 2;
+                    if let Some(feel) = self.feel {
+                        *min_distance = feel.slop;
+                    }
+                }
+                if let Some(feel) = self.feel {
+                    if p.spring.is_none() {
+                        p.spring = Some(feel.spring);
+                    }
                 }
                 let pan_id = self.arena.register(p.node, pan_spec, p.scroll)?;
                 let pinch_id = match self.arena.register(p.node, GestureSpec::pinch(), p.scroll) {

@@ -158,6 +158,7 @@ grow = [
   [8, "Feed view-center-relative coordinates and guard multitouch lift transitions in GestureBridge (LLP 1215.002)."],
   [10, "Guard transform/haptics until UIKit grants recognition and cancel speculative holds on reset in GestureBridge (LLP 1215.002)."],
   [31, "Add atomic modal-group dismissal FFI, visit-keyed changesNavigation, webpageOrigin resolution, and per-route detents (LLP 1212 D3)."],
+  [239, "Share one AppleGestureSession + 120Hz CADisplayLink per SessionView, add continuous scroll=handoff detent coordination, and configure PlatformFeel::ios (LLP 1215.002)."],
 ]
 
 [[piece]]
