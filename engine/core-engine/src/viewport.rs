@@ -1,7 +1,7 @@
 use super::*;
 use exact_engine_api::{InsetViewport, SafeAreaInsets};
 
-impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u16>
+impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
 where
     Self: DataPath,
@@ -99,7 +99,7 @@ where
     }
 }
 
-impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u16> InsetViewport
+impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32> InsetViewport
     for CoreEngine<DATA, EDITS, ROUTES, SELECT>
 where
     Self: DataPath,

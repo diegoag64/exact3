@@ -115,7 +115,7 @@ pub fn bind_guarded_style(
 /// [`crate::GUARD_CALLS`] where a style binding of the plan chooses between two closed
 /// values by a guard that makes a call of the table's `guards` block, and nothing
 /// otherwise: what the product generator selects the block by.
-pub fn guard_calls(p: &Plan) -> u16 {
+pub fn guard_calls(p: &Plan) -> u32 {
     let guarded = |b: &BindingsRow| {
         b.kind == exact_plan::BindingKind::Style
             && crate::code::closed_values(p, b, |_| Some(())).is_none()
@@ -250,7 +250,7 @@ impl Declaration {
     }
 }
 
-pub(crate) fn alternatives<const SELECT: u16>(
+pub(crate) fn alternatives<const SELECT: u32>(
     p: &Plan,
     b: &BindingsRow,
     parse: StyleLink,
@@ -288,7 +288,7 @@ pub fn forms(p: &Plan, b: &BindingsRow, parse: StyleLink) -> Option<Vec<(Value, 
 }
 
 /// [`forms`], where a guard may make the calls `SELECT` holds [`crate::GUARD_CALLS`] for.
-pub fn guarded_forms<const SELECT: u16>(
+pub fn guarded_forms<const SELECT: u32>(
     p: &Plan,
     b: &BindingsRow,
     parse: StyleLink,
@@ -319,12 +319,12 @@ pub fn display_forms(p: &Plan) -> Option<alloc::collections::BTreeSet<String>> {
 }
 
 /// Flex and grid roots used by a generated layout driver and required at admission.
-pub fn solvers<const SELECT: u16>(p: &Plan) -> (bool, bool) {
+pub fn solvers<const SELECT: u32>(p: &Plan) -> (bool, bool) {
     let (flex, grid) = declared_solvers::<SELECT>(p);
     (flex || crate::lists::uses_window(p), grid)
 }
 
-pub(super) fn declared_solvers<const SELECT: u16>(p: &Plan) -> (bool, bool) {
+pub(super) fn declared_solvers<const SELECT: u32>(p: &Plan) -> (bool, bool) {
     let (mut flex, mut grid) = (false, false);
     let known = each_display::<SELECT>(p, |word| match word {
         "grid" => grid = true,
@@ -369,13 +369,13 @@ fn guarded_display(
     node_display::<{ crate::GUARD_CALLS }>(p, node, word)
 }
 
-fn each_display<const SELECT: u16>(p: &Plan, mut word: impl FnMut(&str)) -> Option<()> {
+fn each_display<const SELECT: u32>(p: &Plan, mut word: impl FnMut(&str)) -> Option<()> {
     (p.nodes.iter()).try_for_each(|node| node_display::<SELECT>(p, &node, &mut word))
 }
 
 /// The display keywords one node may take, or `None` where its domain is open. A measured
 /// leaf has none.
-fn node_display<const SELECT: u16>(
+fn node_display<const SELECT: u32>(
     p: &Plan,
     node: &exact_plan::NodesRow,
     word: &mut impl FnMut(&str),

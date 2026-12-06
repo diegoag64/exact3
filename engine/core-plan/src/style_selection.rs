@@ -22,7 +22,7 @@ pub fn unread_style(id: crate::vocab::StyleId) -> bool {
 /// plan's product selects of them. A product's links are made from its own plan, so a
 /// plan that declares a row its product did not select is another plan than the
 /// product's, and admission refuses it by the row's key.
-pub fn unread_rows(p: &Plan) -> u16 {
+pub fn unread_rows(p: &Plan) -> u32 {
     let styles = p.bindings.iter().filter(|b| b.kind == BindingKind::Style);
     styles.fold(0, |rows, b| rows | support::unread_row(b.id).unwrap_or(0))
 }
@@ -115,7 +115,7 @@ pub(super) fn plain_button_colour(p: &Plan, id: u32, node: &exact_plan::NodesRow
         })
 }
 
-pub(super) fn percent_block_offset<const SELECT: u16>(
+pub(super) fn percent_block_offset<const SELECT: u32>(
     p: &Plan,
     b: &BindingsRow,
     style: Option<&crate::StyleUnit>,
@@ -142,7 +142,7 @@ pub(super) fn percent_block_offset<const SELECT: u16>(
     proven.is_some() && percent
 }
 
-pub(super) fn paint_order_key<const SELECT: u16>(links: crate::Links) -> &'static str {
+pub(super) fn paint_order_key<const SELECT: u32>(links: crate::Links) -> &'static str {
     if SELECT & links.property_mask & crate::PAINT_ORDER != 0 {
         "layout.positioned-paint-order"
     } else {
@@ -188,7 +188,7 @@ fn is_terminal_dialog(p: &Plan, links: crate::Links, declaration: exact_plan::No
         })
 }
 
-pub(super) fn positioned_gaps<const SELECT: u16>(
+pub(super) fn positioned_gaps<const SELECT: u32>(
     p: &Plan,
     links: crate::Links,
     boxes: &[exact_core::layout_seam::eligibility::BoxStyle],

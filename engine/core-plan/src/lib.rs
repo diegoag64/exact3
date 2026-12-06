@@ -173,9 +173,9 @@ pub struct Links {
     /// The plan sets a property whose words select layout, publication or secure input, has a
     /// list, a region at a delivered list's places ([`delivers`]) or a row of the admission
     /// table with no unit, has a guard that calls, sets a native bar, or declares a tab: the
-    /// bits [`PROPERTY_WORDS`], [`LISTS`], [`DELIVERED`], [`UNREAD_ROWS`], [`GUARD_CALLS`],
+    /// bits [`PROPERTY_WORDS`], [`LISTS`], [`WINDOWS`], [`DELIVERED`], [`UNREAD_ROWS`], [`GUARD_CALLS`],
     /// [`NATIVE_BAR`] and [`TABS`].
-    pub property_mask: u16,
+    pub property_mask: u32,
     pub body: BodyLink,
     /// The opcode names admission accepts: the evaluator's own table where admission is
     /// dynamic. A product passes every name and links no table: its bodies are selected
@@ -279,35 +279,7 @@ pub type RunLink = fn(
 ) -> Result<exact_plan::Value, exact_core_eval::Trap>;
 pub type RegionShape =
     fn(&Plan, Option<&'static StyleUnit>, Option<&'static ColumnLink>) -> Result<(), &'static str>;
-/// The keyed region operations; a product without a region names none.
-#[derive(Clone, Copy)]
-pub struct RegionLinks {
-    pub shape: RegionShape,
-    /// The child interval the plan's outer regions share, which places the marker.
-    pub interval: fn(&Plan) -> Option<exact_core::keyed::schedule::Interval<exact_plan::NodesId>>,
-    /// The lowered program, erased so that a product without a region instantiates
-    /// none of its drop or render code.
-    pub lower: fn(
-        &Plan,
-        BodyLink,
-        Option<&'static StyleUnit>,
-        Option<&'static ColumnLink>,
-    ) -> Result<Box<dyn core::any::Any>, String>,
-    pub attach:
-        fn(&mut exact_core::Turn<'_>, exact_core::SlotId) -> Result<(), exact_core::CoreFault>,
-    pub reconcile: fn(
-        &mut exact_core::Turn<'_>,
-        exact_core::SlotId,
-        Vec<exact_core::keyed::tree::Node<exact_plan::Value>>,
-        &exact_core::keyed::instances::Instances<exact_plan::Value>,
-        &mut exact_core::keyed::instances::Instances<exact_plan::Value>,
-        &Repeated<'_>,
-    ) -> Result<(), exact_core::CoreFault>,
-    pub render: RegionRender,
-    /// Kept rows, selected for a plan with a keyed region only: a product whose regions
-    /// are all conditional links and runs none of their code.
-    pub kept: Option<KeptLinks>,
-}
+pub use regions::RegionLinks;
 /// The entries that keep a keyed region's rows one occurrence at a time.
 #[derive(Clone, Copy)]
 pub struct KeptLinks {
@@ -353,6 +325,7 @@ pub type RegionRender = fn(
     &mut dyn exact_core_eval::Scope,
     &exact_core::keyed::instances::Instances<exact_plan::Value>,
     &exact_core::keyed::instances::LocalWrites<exact_plan::Value>,
+    &mut exact_core_regions::template::Hook<'_>,
 ) -> Result<
     (
         Vec<exact_core::keyed::tree::Node<exact_plan::Value>>,
@@ -382,12 +355,12 @@ pub const REGIONS: RegionLinks = RegionLinks {
     },
     shape: regions::check::<false, { UNREAD_ROWS | GUARD_CALLS }>,
     interval: exact_core_regions::template::interval,
-    lower: regions::lower::<false, { UNREAD_ROWS | GUARD_CALLS }>,
-    render: |program, p, scope, live, locals| {
+    lower: regions::lower::<{ UNREAD_ROWS | GUARD_CALLS }>,
+    render: |program, p, scope, live, locals, hook| {
         let forest: &exact_core_regions::template::Forest = program
             .downcast_ref()
             .ok_or(exact_core_eval::Trap::Malformed { pc: 0 })?;
-        forest.render(p, scope, live, locals)
+        forest.render(p, scope, live, locals, hook)
     },
     kept: None,
 };
@@ -422,44 +395,46 @@ pub const KEYED_REGIONS: RegionLinks = RegionLinks {
 /// ([`unread_rows`]): an arm that holds one is shaped, and publishes nothing of it.
 /// [`REGIONS`] itself, [`KEYED_REGIONS`] and [`TAB_REGIONS`] shape an arm with any row of
 /// the table; the product generator names these, with the rows of its plan.
-pub const fn regions_with<const ROWS: u16>() -> RegionLinks {
+pub const fn regions_with<const ROWS: u32>() -> RegionLinks {
     REGIONS.with_rows::<ROWS>()
 }
 /// [`KEYED_REGIONS`] for a plan that declares the rows with no unit `ROWS` names.
-pub const fn keyed_regions_with<const ROWS: u16>() -> RegionLinks {
+pub const fn keyed_regions_with<const ROWS: u32>() -> RegionLinks {
     KEYED_REGIONS.with_rows::<ROWS>()
 }
 
 /// Bits of the generated product's entry, shared by admission, mount and settlement.
-pub const CARRIED: u16 = 1;
-pub const SCHEDULED: u16 = 2;
-pub const STATEFUL: u16 = 4;
+pub const CARRIED: u32 = 1;
+pub const SCHEDULED: u32 = 2;
+pub const STATEFUL: u32 = 4;
 
-pub const STYLED: u16 = 8;
-pub const BOUND_STYLE: u16 = 16;
-pub const MOUNTED_STYLE: u16 = 32;
-pub const BORDERS: u16 = 64;
-pub const PROPERTY_WORDS: u16 = 128;
-pub const LISTS: u16 = 256;
+pub const STYLED: u32 = 8;
+pub const BOUND_STYLE: u32 = 16;
+pub const MOUNTED_STYLE: u32 = 32;
+pub const BORDERS: u32 = 64;
+pub const PROPERTY_WORDS: u32 = 128;
+pub const LISTS: u32 = 256;
+/// A list whose plan declares a virtual window.
+pub const WINDOWS: u32 = 1 << 16;
 /// The bits of the admission table's rows with no unit, one a row. A product's links hold
 /// the bit of each row its plan declares ([`unread_rows`]), and the dynamic loader's hold
 /// them all; an entry compiled without a row's bit holds nothing of the row.
-pub const UNREAD_ROWS: u16 = support::UNREAD_ROWS;
+pub const UNREAD_ROWS: u32 = support::UNREAD_ROWS;
 /// The bit of the admission table's `guards` block: a guard that chooses between a style's
 /// two closed values may make the calls the block names. A product's links hold it where
 /// its plan has such a guard ([`guard_calls`]), and the dynamic loader's hold it; an entry
 /// compiled without it refuses the guard and holds nothing that reads one.
-pub const GUARD_CALLS: u16 = 1 << 15;
+pub const GUARD_CALLS: u32 = 1 << 15;
 /// The bit of a plan that sets a navigation key, bar mode or bar scroller, from which a
 /// native host draws a bar. An entry compiled without it never asks what a bar covers.
-pub const NATIVE_BAR: u16 = 1 << 14;
+pub const NATIVE_BAR: u32 = 1 << 14;
 /// The bit of a plan that declares a tab among its routes. An entry compiled without it reads
 /// no route declaration to learn which entries its scrollers are under.
-pub const TABS: u16 = 1 << 13;
+pub const TABS: u32 = 1 << 13;
 /// The plan needs subtree stacking ranks in the scene.
-pub const PAINT_ORDER: u16 = 1 << 12;
+pub const PAINT_ORDER: u32 = 1 << 12;
 const _: () = assert!(
-    (UNREAD_ROWS | GUARD_CALLS | NATIVE_BAR | TABS | PAINT_ORDER)
+    (UNREAD_ROWS | GUARD_CALLS | NATIVE_BAR | TABS | PAINT_ORDER | WINDOWS)
         & (CARRIED
             | SCHEDULED
             | STATEFUL
@@ -470,7 +445,8 @@ const _: () = assert!(
             | PROPERTY_WORDS
             | LISTS)
         == 0
-        && (UNREAD_ROWS | DELIVERED) & (GUARD_CALLS | NATIVE_BAR | TABS | PAINT_ORDER) == 0
+        && (UNREAD_ROWS | DELIVERED) & (GUARD_CALLS | NATIVE_BAR | TABS | PAINT_ORDER | WINDOWS)
+            == 0
 );
 
 fn word_property(b: &exact_plan::BindingsRow) -> bool {
@@ -486,7 +462,7 @@ pub fn needs_property_words(p: &Plan) -> bool {
 }
 
 impl Links {
-    pub const fn selection(&self) -> u16 {
+    pub const fn selection(&self) -> u32 {
         (match self.styles {
             None => 0,
             Some(s) => {
@@ -508,6 +484,7 @@ impl Links {
             | (self.property_mask
                 & (PROPERTY_WORDS
                     | LISTS
+                    | WINDOWS
                     | UNREAD_ROWS
                     | DELIVERED
                     | GUARD_CALLS
@@ -522,7 +499,7 @@ impl Links {
     }
 
     #[inline]
-    fn selected_columns<const SELECT: u16>(&self) -> Option<&'static ColumnLink> {
+    fn selected_columns<const SELECT: u32>(&self) -> Option<&'static ColumnLink> {
         if SELECT & CARRIED != 0 {
             self.columns
         } else {
@@ -536,7 +513,7 @@ impl Links {
         }
     }
 
-    fn lookup<const SELECT: u16>(self) -> impl Fn(&str) -> Option<Lower> {
+    fn lookup<const SELECT: u32>(self) -> impl Fn(&str) -> Option<Lower> {
         move |key| {
             support::lookup(key)
                 .or_else(|| {
@@ -562,7 +539,7 @@ impl Links {
     pub fn admit(self, p: &Plan) -> Result<Admission, String> {
         inspect(
             p,
-            self.lookup::<{ u16::MAX }>(),
+            self.lookup::<{ u32::MAX }>(),
             &mut code::Scan::default(),
             self,
         )
@@ -570,10 +547,10 @@ impl Links {
 
     /// Admission as a product with this source selection inspects it.
     pub fn admit_selected<const DATA: bool>(self, p: &Plan) -> Result<Admission, String> {
-        self.admit_linked::<DATA, { u16::MAX }>(p)
+        self.admit_linked::<DATA, { u32::MAX }>(p)
     }
 
-    pub fn admit_linked<const DATA: bool, const SELECT: u16>(
+    pub fn admit_linked<const DATA: bool, const SELECT: u32>(
         self,
         p: &Plan,
     ) -> Result<Admission, String> {
@@ -601,7 +578,7 @@ use support::Lower;
 pub use exact_core::vm::{Admission, Counts};
 
 /// The unsupported keys, with the repair for a product's list selection.
-pub fn require_supported<const SELECT: u16>(admission: &Admission) -> Result<(), String> {
+pub fn require_supported<const SELECT: u32>(admission: &Admission) -> Result<(), String> {
     admission.require_supported().map_err(|mut reason| {
         let gaps = &admission.missing;
         if SELECT & LISTS == 0 && gaps.contains_key("node.List") {
@@ -630,10 +607,10 @@ fn inspect(
     scan: &mut code::Scan,
     links: Links,
 ) -> Result<Admission, String> {
-    inspect_selected::<true, { u16::MAX }>(p, lookup, scan, links)
+    inspect_selected::<true, { u32::MAX }>(p, lookup, scan, links)
 }
 
-fn inspect_selected<const DATA: bool, const SELECT: u16>(
+fn inspect_selected<const DATA: bool, const SELECT: u32>(
     p: &Plan,
     lookup: impl Fn(&str) -> Option<Lower>,
     scan: &mut code::Scan,
@@ -1161,7 +1138,7 @@ fn inspect_selected<const DATA: bool, const SELECT: u16>(
     let mut children = vec![0usize; p.nodes.len()];
     for (index, n) in p.nodes.iter().enumerate() {
         if SELECT & LISTS != 0 && links.property_mask & LISTS != 0 {
-            lists::inspect(p, exact_plan::NodesId(index as u32), links, &mut mapped);
+            lists::inspect::<SELECT>(p, exact_plan::NodesId(index as u32), links, &mut mapped);
         }
         if let Some(parent) = n.parent {
             children[parent.0 as usize] += 1;
@@ -1428,6 +1405,6 @@ pub use state::{
     delivered_interval, delivered_regions, delivered_rows, delivered_tabs, delivering, delivers,
     DeliveredRegion, DELIVERED,
 };
-pub use tabs::{tab_panels, tab_regions_with, TAB_REGIONS};
+pub use tabs::{tab_panels, tab_regions_with, tab_regions_without_windows, TAB_REGIONS};
 #[cfg(test)]
 use tests::{admit, boot, DYNAMIC};

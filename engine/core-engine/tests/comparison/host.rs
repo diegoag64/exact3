@@ -124,7 +124,7 @@ trait Placed {
     }
 }
 
-impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u16> Placed
+impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32> Placed
     for CoreEngine<DATA, EDITS, ROUTES, SELECT>
 {
     fn places(&self, nodes: &[u32]) -> Vec<(u32, scene::Place)> {
@@ -617,6 +617,16 @@ impl Run {
         core: &mut Host<A>,
         interim: &mut Host<B>,
     ) {
+        self.checkpoint_projected(step, core, interim, |_| None);
+    }
+
+    fn checkpoint_projected<A: Engine + Deadlines, B: Engine + Deadlines>(
+        &mut self,
+        step: &str,
+        core: &mut Host<A>,
+        interim: &mut Host<B>,
+        project: impl FnOnce(&mut Host<A>) -> Option<Snapshot>,
+    ) {
         let receipts = [core.receive(), interim.receive()];
         let published = receipts.each_ref().map(|r| matches!(r, Ok(Some(_))));
         // A bad committed word refuses publication on both readers. Compare the exact
@@ -636,7 +646,11 @@ impl Run {
                 ),
             );
         }
+        let actual = project(core).map(|scene| std::mem::replace(&mut core.scene, scene));
         let a = observe(core, published[0]);
+        if let Some(actual) = actual {
+            core.scene = actual;
+        }
         let b = observe(interim, published[1]);
         self.given.push([given(&a), given(&b)]);
         let mut found = classify::classify(&a, &b);

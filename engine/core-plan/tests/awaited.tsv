@@ -67,7 +67,6 @@ prop.popover	A node sets `popover`: the current engine lays it out as hidden unt
 prop.virtualized	The selection admits literal true and false on a list. A binding on another node or an open computed flag is refused as value.prop.virtualized.	Put a literal flag on the list and move changing contents into the keyed row.
 prop.reachMargin	A threshold on an eager list or another node has no virtual window. Admission names value.prop.reachMargin.	Attach a literal margin to a virtualized list.
 prop.initialItemCount	A bootstrap count on an eager list or another node has no virtual window. Admission names value.prop.initialItemCount.	Attach the count to a virtualized list.
-list.window-template	Six plans put the virtualized list in an arm or beside another outer region. The core retains one independent window.	Give the list one outer keyed loop as its only content, or use the engine with independent nested windows.
 list.row-percentage-inset	Rounding percentage padding or margins on each row accumulates in the scroll range.	Give vertical padding and margins inside the row fixed point lengths.
 list.window-flex-percentage-height	A percentage height bound beneath an automatic-height flex row can resolve against different cross sizes.	Give the flex row a fixed height or its descendants fixed height bounds.
 list.row-percentage-height	An eager row or its content can resolve a percentage height bound to a fraction between grid points.	Use fixed minimum, preferred and maximum row heights.
@@ -78,7 +77,6 @@ list.row-position	Positioning a windowed row changes its placement relative to t
 list.root-inset	The two hosts place a list with root insets in different containing boxes.	Put the list in a positioned container and move the container.
 list.root-direction	A right-to-left root list takes its origin from different containing boxes.	Place the list inside a full-width container.
 list.intrinsic-row-height	Host text or control metrics can fall between layout units and change an intrinsic row’s end band.	Give the measured text or one of its enclosing row boxes a definite height. Rows sized by on-grid children still measure in the window.
-list.row-regions	A windowed occurrence has several root nodes or contains another conditional or keyed region.	Give each row one stable flow root and move the nested region out of its window.
 list.eager-cross-size	An eager list in a horizontal flex parent, or with a zero width, can collapse its rows to zero area. The two scroll engines give zero-area content a different vertical extent.	Give the list a positive fixed width or minimum width, or give all its direct children positive widths.
 list.scroll-overflow	Visible or clipped vertical overflow on an eager list leaves its programmatic scroll range unreported by the core layout.	Use auto, scroll or hidden vertical overflow.
 list.content-alignment	Aligning overflowing list content at the center or end can change the origin of its rows.	Start the rows at the block start.

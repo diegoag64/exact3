@@ -165,7 +165,7 @@ pub fn prepare_guarded(
     prepare_with::<{ crate::GUARD_CALLS }>(p, links)
 }
 
-fn prepare_with<const SELECT: u16>(
+fn prepare_with<const SELECT: u32>(
     p: &Plan,
     links: Links,
 ) -> Option<Box<dyn exact_core::style_ir::literal::Baked>> {

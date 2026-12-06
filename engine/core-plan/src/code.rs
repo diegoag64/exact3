@@ -141,7 +141,7 @@ mod domain {
 
     type Step = (u64, Opcode, u64);
 
-    fn branch<const SELECT: u16>(
+    fn branch<const SELECT: u32>(
         p: &Plan,
         row: &BindingsRow,
         steps: &[Step],
@@ -273,7 +273,7 @@ mod domain {
         branch::<SELECT>(p, row, no, join, values, depth + 1)
     }
 
-    pub(super) fn values<const SELECT: u16>(
+    pub(super) fn values<const SELECT: u32>(
         p: &Plan,
         b: &BindingsRow,
         allow_identical_arms: bool,
@@ -340,7 +340,7 @@ pub(crate) fn closed_values(
 
 /// [`closed_values`], where a guard may also make a call the admission table's `guards`
 /// block names when `SELECT` holds [`crate::GUARD_CALLS`].
-pub(crate) fn guarded_values<const SELECT: u16>(
+pub(crate) fn guarded_values<const SELECT: u32>(
     p: &exact_plan::Plan,
     b: &exact_plan::BindingsRow,
     add: impl FnMut(exact_plan::Value) -> Option<()>,

@@ -50,7 +50,7 @@ pub(super) fn first_word(rule: Lower, word: &str) -> bool {
     }
 }
 
-pub(super) fn binding<const SELECT: u16>(
+pub(super) fn binding<const SELECT: u32>(
     plan: &Plan,
     binding: &exact_plan::BindingsRow,
     rule: Lower,
@@ -63,7 +63,7 @@ pub(super) fn binding<const SELECT: u16>(
 
 /// A literal's binding where the literal parser holds `names`: a product's own named
 /// styles' link, or every link where a plan is read to generate one.
-fn binding_in<const SELECT: u16>(
+fn binding_in<const SELECT: u32>(
     plan: &Plan,
     binding: &exact_plan::BindingsRow,
     rule: Lower,
@@ -243,7 +243,7 @@ pub(super) fn with_support(
     links: crate::Links,
 ) -> Result<Vec<u8>, String> {
     let report = inspect(p, &lookup, scan, links)?;
-    crate::require_supported::<{ u16::MAX }>(&report)?;
+    crate::require_supported::<{ u32::MAX }>(&report)?;
     if links
         .styles
         .and_then(|s| (s.paint?.prepare)(p, s.parse))
@@ -266,7 +266,7 @@ pub(super) fn with_support(
         };
         return Err(format!("{resource} requires a Contract session; use boot"));
     }
-    scene::<{ u16::MAX }>(
+    scene::<{ u32::MAX }>(
         p,
         space,
         lookup,
@@ -277,7 +277,7 @@ pub(super) fn with_support(
     )
 }
 
-pub(super) fn scene<const SELECT: u16>(
+pub(super) fn scene<const SELECT: u32>(
     p: &Plan,
     space: Constraints,
     lookup: impl Fn(&str) -> Option<Lower>,

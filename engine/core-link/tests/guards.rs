@@ -144,7 +144,7 @@ fn the_generator_selects_the_block_only_for_a_plan_whose_guard_calls() {
         let mask = links
             .lines()
             .find_map(|line| line.trim().strip_prefix("property_mask: "))
-            .and_then(|mask| mask.trim_end_matches(',').parse::<u16>().ok());
+            .and_then(|mask| mask.trim_end_matches(',').parse::<u32>().ok());
         mask.unwrap_or_else(|| panic!("{links}"))
     };
     let block = exact_core_plan::GUARD_CALLS;
@@ -176,7 +176,7 @@ fn the_generator_selects_the_block_only_for_a_plan_whose_guard_calls() {
 #[test]
 fn a_product_shows_the_panel_its_route_selects() {
     const LINKS: Links = include!("fixtures/products/panel.expr");
-    const SELECT: u16 = LINKS.selection();
+    const SELECT: u32 = LINKS.selection();
     let plan = page(PANEL);
     let emitted = exact_core_link::emit(&plan).unwrap();
     if let Some(dir) = std::env::var_os("EXACT_CORE_LINK_OUTPUT") {

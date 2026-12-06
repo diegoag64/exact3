@@ -388,7 +388,7 @@ impl Built {
     }
 }
 
-impl<const SELECT: u16> Sites<SELECT> {
+impl<const SELECT: u32> Sites<SELECT> {
     /// The revision `change` makes against `last`, or `None` for a change only a walk can
     /// publish, which the take then builds from the whole projection and counts: a node
     /// moved to another parent; a changed parent inside another parent's run (moved or

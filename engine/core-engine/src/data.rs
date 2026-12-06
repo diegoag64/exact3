@@ -31,7 +31,7 @@ pub trait DataPath {
     fn work_events(&mut self) -> exact_core_plan::WorkEvents;
 }
 
-impl<const EDITS: bool, const ROUTES: bool, const SELECT: u16> DataPath
+impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32> DataPath
     for CoreEngine<false, EDITS, ROUTES, SELECT>
 {
     fn deliver_reply(&mut self, _: &Capability, _: Reply) -> Verdict {
@@ -55,7 +55,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u16> DataPath
     }
 }
 
-impl<const EDITS: bool, const ROUTES: bool, const SELECT: u16> DataPath
+impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32> DataPath
     for CoreEngine<true, EDITS, ROUTES, SELECT>
 {
     fn deliver_reply(&mut self, cap: &Capability, reply: Reply) -> Verdict {
@@ -132,7 +132,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u16> DataPath
     }
 }
 
-impl<const EDITS: bool, const ROUTES: bool, const SELECT: u16>
+impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<true, EDITS, ROUTES, SELECT>
 {
     fn drive_due(&mut self, end: f64) -> Verdict {
@@ -419,7 +419,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u16>
     }
 }
 
-impl<const EDITS: bool, const ROUTES: bool, const SELECT: u16> Calls
+impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32> Calls
     for CoreEngine<true, EDITS, ROUTES, SELECT>
 {
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>> {

@@ -7,7 +7,7 @@ use crate::vocab::no_std_prelude::*;
 use exact_core::layout_seam::Constraints;
 use exact_core::{CoreSession, SlotId};
 
-impl<const DATA: bool, const SELECT: u16> Session<DATA, SELECT> {
+impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     /// Take the layout release queue at shutdown, leaving the session ready to drop.
     pub fn take_layout_retirement(&mut self) -> Option<exact_core::layout_seam::LayoutRetirement> {
         self.core.take_layout_retirement()

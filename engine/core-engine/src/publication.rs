@@ -15,7 +15,7 @@ use exact_scene::{ClipRect, Font, Item, Kind, Node, Tables, Text, TextColour, Te
 
 mod structure;
 
-pub(super) struct Sites<const SELECT: u16> {
+pub(super) struct Sites<const SELECT: u32> {
     authored: Vec<(Kind, Site)>,
     clips: Option<exact_core_plan::ClipUnit>,
     columns: Option<&'static exact_core_plan::ColumnLink>,
@@ -99,7 +99,7 @@ pub(super) fn properties(
     Ok(props)
 }
 
-impl<const SELECT: u16> Sites<SELECT> {
+impl<const SELECT: u32> Sites<SELECT> {
     pub fn new(
         shared: alloc::rc::Rc<Plan>,
         _uses: &exact_core_plan::Counts,
@@ -253,7 +253,9 @@ impl<const SELECT: u16> Sites<SELECT> {
     pub(super) fn site(&self, core: &exact_core::CoreSession, id: SlotId) -> Option<(Kind, Site)> {
         self.authored.get(id.slot as usize).copied().or_else(|| {
             let declared = exact_plan::NodesId(core.declaration(id)?);
-            if SELECT & exact_core_plan::LISTS != 0 && declared.0 == exact_core_plan::lists::VIEW {
+            if const { SELECT & exact_core_plan::WINDOWS != 0 }
+                && declared.0 == exact_core_plan::lists::VIEW
+            {
                 return Some((
                     Kind::Box,
                     Site {
@@ -764,7 +766,7 @@ impl<const SELECT: u16> Sites<SELECT> {
         }
         let item = Node::new(
             node,
-            if SELECT & exact_core_plan::LISTS != 0 {
+            if const { SELECT & exact_core_plan::WINDOWS != 0 } {
                 core.list_generation(row.id).unwrap_or(host.generation)
             } else {
                 host.generation
@@ -1143,7 +1145,7 @@ fn remove_rows(sides: &mut exact_scene::Sides, node: u32) {
     exact_scene::each_side(&mut Remove(sides, u64::from(node)));
 }
 
-impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u16>
+impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
 where
     Self: DataPath,

@@ -285,14 +285,14 @@ pub const FIXED: PaintUnit = fixed_with::<0>();
 pub const BOUND: PaintUnit = bound_with::<0>();
 /// [`FIXED`] for a plan that declares the rows with no unit `ROWS` names
 /// ([`crate::unread_rows`]): the walk passes each by.
-pub const fn fixed_with<const ROWS: u16>() -> PaintUnit {
+pub const fn fixed_with<const ROWS: u32>() -> PaintUnit {
     PaintUnit {
         prepare: prepare::<false, ROWS>,
         bind: None,
     }
 }
 /// [`BOUND`] for a plan that declares the rows with no unit `ROWS` names.
-pub const fn bound_with<const ROWS: u16>() -> PaintUnit {
+pub const fn bound_with<const ROWS: u32>() -> PaintUnit {
     PaintUnit {
         prepare: prepare::<true, ROWS>,
         bind: Some(bind::<ROWS>),
@@ -425,7 +425,7 @@ impl crate::BoundStyle for Choices {
         turn.set_style_choice(site, field, *index)
     }
 }
-fn choices<const ROWS: u16>(
+fn choices<const ROWS: u32>(
     p: &Plan,
     b: &exact_plan::BindingsRow,
     parse: StyleLink,
@@ -470,7 +470,7 @@ fn choices<const ROWS: u16>(
             .collect::<Option<_>>()?,
     ))
 }
-fn bind<const ROWS: u16>(
+fn bind<const ROWS: u32>(
     p: &Plan,
     b: &exact_plan::BindingsRow,
     parse: StyleLink,
@@ -482,7 +482,7 @@ fn bind<const ROWS: u16>(
 /// the constants. A bound row holds its selected alternative in the committed reader.
 /// `ROWS` are the rows with no unit the plan may declare, the bits of
 /// [`crate::UNREAD_ROWS`] its product selects.
-fn prepare<const BOUND: bool, const ROWS: u16>(p: &Plan, parse: StyleLink) -> Option<PaintRows> {
+fn prepare<const BOUND: bool, const ROWS: u32>(p: &Plan, parse: StyleLink) -> Option<PaintRows> {
     let mut rows = HashMap::new();
     let mut regional = None::<Box<Regional>>;
     for (i, node) in p.nodes.iter().enumerate() {
@@ -530,6 +530,7 @@ fn prepare<const BOUND: bool, const ROWS: u16>(p: &Plan, parse: StyleLink) -> Op
 /// own bound choices, so reading it can never observe a later edit's operand.
 pub struct Reader<'a> {
     pub(crate) list_generations: Option<&'a alloc::collections::BTreeMap<exact_core::SlotId, u32>>,
+    pub(crate) windows: Option<&'a crate::state::Windows>,
     pub(crate) core: &'a exact_core::CoreSession,
     pub(crate) paint: Option<&'a PaintRows>,
 }
@@ -541,6 +542,9 @@ impl core::ops::Deref for Reader<'_> {
 }
 impl<'a> Reader<'a> {
     pub fn list_generation(&self, id: exact_core::SlotId) -> Option<u32> {
+        if let Some(windows) = self.windows {
+            return windows.generation(self.core, id);
+        }
         self.list_generations?.get(&id).copied()
     }
     pub fn paint(

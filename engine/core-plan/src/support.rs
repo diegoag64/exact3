@@ -63,7 +63,7 @@ pub(crate) fn keys() -> impl Iterator<Item = &'static str> {
 }
 
 /// The selection bit of a style's row with no unit, of the whole table.
-pub(crate) fn unread_row(style: u16) -> Option<u16> {
+pub(crate) fn unread_row(style: u16) -> Option<u32> {
     let row = UNREAD.iter().find(|row| row.1 == style)?;
     Some(row.2)
 }

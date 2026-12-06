@@ -180,6 +180,16 @@ grow = [
   [2, "Main's bounded layout meeting the lane at merge: the line-length summary answers only for a leaf without typography rows, and main's text-edit tests ask the grid with plain measurement fonts."],
   [21, "A styled hostless leaf measures from the retained summary with its collapsed length, and a timed progress is refused by name."],
   [242, "Terminal layout wrappers for typography and grid templates, terminal dialog viewport-geometry scoping, O(changed) paint-opacity empty-delta check in TerminalCompanion, and unit tests."],
+  [500, "Keep independently mounted virtual list windows and retire partial row subtrees transactionally."],
+  [508, "Prepare nested windows in authored order and index mounted ports for transactional, selective updates."],
+  [621, "Stage row readers and window edits before commit, retain render charges, and select panels as window rows remount."],
+  [326, "Charge retained windows together and use retained panel facts for their selection."],
+  [43, "Cover the remaining source for ordered window charges, measurement readers, and transactional cross-window panel selection."],
+  [539, "Validate shared window charges during traversal and stage panel and tab fact replacements before commit."],
+  [65, "Charge enclosing bytes in document order and settle scroll-opened panels, subscribers, and diagnostics in one transaction."],
+  [131, "Attribute shared-budget crossings to their site, release superseded window charges first, stage subscriptions from deltas, and prepare grown window instances before commit."],
+  [135, "Merge main's core program with the retained windows in shared core-plan files (127 lines), and measure a re-rendered row before a scroll that would be clamped (8 lines); the pass's persistent indexes shrink the piece by about 250 lines of that."],
+  [97, "A tab whole render reads untouched windows' panel facts through the hook instead of previewing their rows (84 lines, with the window selection split into its own module), the selection-cells seed (11), and the 32-bit product selection at the merge (2)."],
 ]
 
 [[piece]]
@@ -741,6 +751,7 @@ ceiling = 28000
 grow = [
   [24, "Check current turn text before allocating an equal replacement."],
   [49, "Safe-area visibility subscriptions, per-axis grid limits and compact text measurement."],
+  [45, "Read candidate document order and prepare instance retirements before commit."],
 ]
 
 [[piece]]

@@ -45,6 +45,7 @@ pub const DYNAMIC: Links = Links {
     opcodes: exact_core_eval::supports,
     property_mask: exact_core_plan::PROPERTY_WORDS
         | exact_core_plan::LISTS
+        | exact_core_plan::WINDOWS
         | exact_core_plan::DELIVERED
         | exact_core_plan::UNREAD_ROWS
         | exact_core_plan::GUARD_CALLS
@@ -322,6 +323,7 @@ pub fn emit(p: &Plan) -> Result<String, String> {
     // Kept rows serve a keyed region; a plan whose regions are all conditional links none.
     // A navigation tab's panel beside a carried property is made by the panel link.
     let panels = exact_core_plan::needs_columns(p) && exact_core_plan::tab_panels(p) > 0;
+    let windows = exact_core_plan::lists::uses_window(p);
     // The rows of the admission table with no unit that the plan declares: the product
     // selects those, in its table and in each link that walks a node's style bindings.
     let unread = exact_core_plan::unread_rows(p);
@@ -336,7 +338,11 @@ pub fn emit(p: &Plan) -> Result<String, String> {
     let regions = if p.regions.is_empty() {
         None
     } else if panels {
-        Some("tab_regions_with")
+        Some(if windows {
+            "tab_regions_with"
+        } else {
+            "tab_regions_without_windows"
+        })
     } else if p
         .regions
         .iter()
@@ -442,6 +448,9 @@ pub fn emit(p: &Plan) -> Result<String, String> {
     if admission.used.contains_key("node.List") {
         property_mask |= exact_core_plan::LISTS;
     }
+    if windows {
+        property_mask |= exact_core_plan::WINDOWS;
+    }
     if delivers {
         property_mask |= exact_core_plan::DELIVERED;
     }
@@ -463,7 +472,7 @@ pub fn linked_styles(p: &Plan) -> Option<String> {
     style_entries(p, &mut BTreeSet::new(), exact_core_plan::unread_rows(p))
 }
 
-fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>, unread: u16) -> Option<String> {
+fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>, unread: u32) -> Option<String> {
     use std::fmt::Write;
     let mut arms = std::collections::BTreeSet::new();
     let mut templates = BTreeSet::new();

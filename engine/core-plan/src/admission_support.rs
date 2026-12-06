@@ -28,7 +28,7 @@ pub fn translate(plan: &Plan, space: Constraints, links: Links) -> Result<Vec<u8
     translate::with_support(
         plan,
         space,
-        links.lookup::<{ u16::MAX }>(),
+        links.lookup::<{ u32::MAX }>(),
         &mut code::Scan::default(),
         links,
     )
