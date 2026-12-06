@@ -484,6 +484,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-apple-world"
+version = "0.1.0"
+dependencies = [
+ "dispatch2",
+ "exact-game-core",
+ "exact-game-data",
+ "exact-game-host",
+ "exact-game-input",
+ "exact-game-mount",
+ "exact-gpu-device",
+ "exact-gpu-metal",
+ "objc2 0.6.5",
+ "objc2-quartz-core 0.3.2",
+]
+
+[[package]]
 name = "exact-game-2d"
 version = "0.1.0"
 dependencies = [
@@ -1208,6 +1224,7 @@ dependencies = [
 name = "exact-game-plant-life"
 version = "0.1.0"
 dependencies = [
+ "exact-apple-world",
  "exact-game-2d",
  "exact-game-3d",
  "exact-game-asset",

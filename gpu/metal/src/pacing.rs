@@ -50,15 +50,27 @@ pub enum Pacing {
     Undetached,
 }
 
+/// Validates `CAMetalDisplayLink.preferredFrameLatency` (1.0..=2.0).
+pub(super) fn validate_latency(latency: f32) -> Result<f32, String> {
+    if latency.is_finite() && (1.0..=2.0).contains(&latency) {
+        Ok(latency)
+    } else {
+        Err("preferredFrameLatency must be between 1.0 and 2.0; fix: pass a finite value in 1.0..=2.0".into())
+    }
+}
+
 pub(super) struct Pending {
-    pub drawable: ffi::SendDrawable,
+    pub drawable: Option<ffi::SendDrawable>,
     pub update: DisplayUpdate,
 }
 
 impl Pending {
     pub(super) fn matches(&self, [w, h]: [u32; 2]) -> Result<bool, String> {
+        let Some(drawable) = &self.drawable else {
+            return Ok(true);
+        };
         ffi::native("read the pending drawable extent", || {
-            ffi::drawable_texture(&self.drawable.0)
+            ffi::drawable_texture(&drawable.0)
                 .is_some_and(|t| (t.width(), t.height()) == (w as usize, h as usize))
         })
     }
@@ -70,11 +82,17 @@ pub(super) use ffi::Claim;
 pub(super) struct Slot {
     pub pending: Option<Pending>,
     /// The frame returned this update because its extent is still ahead of layout.
-    awaiting_resize: bool,
+    pub awaiting_resize: bool,
     pub idle: u32,
     pub paused: bool,
     pub delivered: u64,
     pub fault: Option<String>,
+    /// Monotonic host timestamp (ns) of the latest delivered update.
+    pub last_update_ns: u64,
+    /// Monotonic host timestamp (ns) of when updates were last enabled/resumed.
+    pub last_resumed_ns: u64,
+    /// Frame thread parked in `MetalFrameExecutor::wait`, unparked on delivery or fault.
+    pub frame_thread: Option<std::thread::Thread>,
     /// Callbacks begun, including retired ones.
     begun: u64,
     /// Raised by each resize: a callback begun before it is retired.
@@ -100,6 +118,13 @@ pub(super) struct Shared {
 }
 
 impl Shared {
+    #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
+    pub(super) fn seeded(seed: pacing_tests::PacingSeed) -> Self {
+        Self {
+            seed,
+            ..Default::default()
+        }
+    }
     pub fn slot(&self) -> MutexGuard<'_, Slot> {
         self.slot
             .lock()
@@ -116,22 +141,34 @@ impl Shared {
     }
     /// On the pacing thread: an update of the current generation replaces the
     /// one no frame took. Whatever it replaces or retires is released after
-    /// the slot is unlocked. Returns whether the link should pause.
+    /// the slot is unlocked. An update that arrives while the executor has
+    /// paused the source is dropped, stores nothing and wakes no frame.
+    /// Returns whether the link should pause.
     pub fn deliver(
         &self,
-        drawable: ffi::SendDrawable,
+        drawable: Option<ffi::SendDrawable>,
         mut update: DisplayUpdate,
         generation: u64,
     ) -> bool {
+        let now_ns = ffi::host_time_ns();
         let mut slot = self.slot();
         let fresh = Pending { drawable, update };
         let mut released = Vec::with_capacity(2);
         let mut pause = false;
-        if slot.stopping || slot.generation != generation {
+        let mut stored = false;
+        #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
+        let drops_paused = self.seed != pacing_tests::PacingSeed::DeliverWhilePaused;
+        #[cfg(not(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions)))]
+        let drops_paused = true;
+        if slot.paused && drops_paused {
+            released.push(fresh);
+            pause = true;
+        } else if slot.stopping || slot.generation != generation {
             released.push(fresh);
         } else {
             slot.awaiting_resize = false;
             slot.delivered += 1;
+            slot.last_update_ns = now_ns;
             update.serial = slot.delivered;
             slot.idle = if slot.pending.is_some() {
                 slot.idle + 1
@@ -143,10 +180,18 @@ impl Shared {
             if pause {
                 released.extend(slot.pending.take());
                 slot.paused = true;
+            } else {
+                stored = true;
             }
         }
+        let frame_thread = stored.then(|| slot.frame_thread.clone()).flatten();
         drop(slot);
-        self.arrived.notify_all();
+        if stored {
+            self.arrived.notify_all();
+        }
+        if let Some(thread) = frame_thread {
+            thread.unpark();
+        }
         #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
         if self.seed == pacing_tests::PacingSeed::HoldMissed {
             std::mem::forget(released);
@@ -156,8 +201,15 @@ impl Shared {
         pause
     }
     pub fn fault(&self, reason: String) {
-        self.slot().fault.get_or_insert(reason);
+        let frame_thread = {
+            let mut slot = self.slot();
+            slot.fault.get_or_insert(reason);
+            slot.frame_thread.clone()
+        };
         self.arrived.notify_all();
+        if let Some(thread) = frame_thread {
+            thread.unpark();
+        }
     }
     /// Only return the update if no newer callback has replaced it, even if
     /// the link has since discarded that callback's drawable to go idle.
@@ -167,6 +219,31 @@ impl Shared {
             slot.awaiting_resize = awaiting_resize;
             slot.pending = Some(pending);
         }
+    }
+    /// The executor disables updates: callbacks already begun are retired and
+    /// the update no frame took is returned, for release off the lock.
+    pub fn pause(&self) -> Option<Pending> {
+        let mut slot = self.slot();
+        slot.paused = true;
+        slot.generation += 1;
+        slot.pending.take()
+    }
+    /// The executor enables updates at `now_ns`: callbacks begun while paused,
+    /// before the link heard of the pause, are retired, and an update held from
+    /// before is stale and returned, for release off the lock.
+    pub fn resume(&self, now_ns: u64) -> Option<Pending> {
+        let mut slot = self.slot();
+        slot.idle = 0;
+        slot.paused = false;
+        slot.last_resumed_ns = now_ns;
+        #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
+        let retires = self.seed != pacing_tests::PacingSeed::ResumeKeepsGeneration;
+        #[cfg(not(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions)))]
+        let retires = true;
+        if retires {
+            slot.generation += 1;
+        }
+        slot.pending.take()
     }
     /// Retire callbacks already begun. Main may have resized a hosted layer
     /// before the pending callback arrived, so inspect its texture off the lock.
@@ -183,15 +260,39 @@ impl Shared {
         }
         Ok(())
     }
-    /// On the pacing thread, last: records whether the link let go, and
-    /// returns the claim of a surface already dropped, to release.
-    pub fn detached(&self, result: Result<(), String>) -> Option<Claim> {
+    /// On the pacing thread, last: releases the claim of a surface already
+    /// dropped once the link let go, then records whether it did. Both happen
+    /// under the lock, so whoever reads the outcome finds the layer free.
+    pub fn detached(&self, result: Result<(), String>, release: impl FnOnce(Claim)) {
         let mut slot = self.slot();
-        let orphan = slot.orphan.take().filter(|_| result.is_ok());
+        if result.is_ok()
+            && let Some(claim) = slot.orphan.take()
+        {
+            release(claim);
+        }
         slot.detached = Some(result);
         drop(slot);
         self.arrived.notify_all();
-        orphan
+    }
+    /// Waits at most `bound` for the pacing thread's report that its link let
+    /// go of the layer, and returns it, or `None` at the bound.
+    pub fn await_detached(&self, bound: Duration) -> Option<Result<(), String>> {
+        let deadline = Instant::now() + bound;
+        let mut slot = self.slot();
+        loop {
+            if let Some(result) = &slot.detached {
+                return Some(result.clone());
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            slot = self
+                .arrived
+                .wait_timeout(slot, left.min(Duration::from_millis(5)))
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .0;
+        }
     }
 }
 
@@ -203,14 +304,22 @@ pub(super) struct Pacer {
 }
 
 impl Pacer {
-    fn start(layer: &ffi::Layer, rate: Option<f32>, shared: Shared) -> Result<Self, String> {
+    fn start(layer: &ffi::Layer, link: ffi::LinkConfig, shared: Shared) -> Result<Self, String> {
         let shared = Arc::new(shared);
-        let link = ffi::LinkThread::start(layer.clone(), shared.clone(), rate)?;
+        {
+            let mut slot = shared.slot();
+            slot.last_resumed_ns = ffi::host_time_ns();
+            slot.paused = link.paused;
+        }
+        let link = ffi::LinkThread::start(layer.clone(), shared.clone(), link)?;
         Ok(Self {
             shared,
             link,
             outcome: None,
         })
+    }
+    pub fn control(&self) -> Arc<ffi::LinkControl> {
+        self.link.control()
     }
     /// Waits for the next update no frame has taken, resuming a paused link.
     fn next(&self, timeout: Duration) -> Result<Option<Pending>, String> {
@@ -218,6 +327,7 @@ impl Pacer {
         let mut slot = self.shared.slot();
         slot.idle = 0;
         if std::mem::take(&mut slot.paused) {
+            slot.last_resumed_ns = ffi::host_time_ns();
             self.link.resume()?;
         }
         loop {
@@ -350,12 +460,37 @@ impl Paced {
 
 impl MetalDevice {
     /// Paces the attached layer by `CAMetalDisplayLink` where the system has it,
-    /// at `rate` frames a second or the display's own. Elsewhere the layer's
-    /// `nextDrawable` stays, with its timeout enabled, and the reason is returned.
+    /// at `rate` frames a second or the display's own. Elsewhere falls back to
+    /// `CADisplayLink` on iOS 16 / tvOS 16, or leaves `nextDrawable` with its
+    /// timeout enabled and returns the reason.
     pub fn pace_metal_layer(
         &mut self,
         surface: SurfaceId,
         rate: Option<f32>,
+    ) -> Result<Pacing, String> {
+        self.pace_metal_layer_inner(surface, rate, None, false)
+    }
+
+    /// Paces the attached layer with an explicit `CAMetalDisplayLink.preferredFrameLatency`
+    /// in `1.0..=2.0`.
+    pub fn pace_metal_layer_with_latency(
+        &mut self,
+        surface: SurfaceId,
+        rate: Option<f32>,
+        latency: f32,
+    ) -> Result<Pacing, String> {
+        let latency = validate_latency(latency)?;
+        self.pace_metal_layer_inner(surface, rate, Some(latency), false)
+    }
+
+    /// Paces the layer for an executor whose updates may be disabled: a link
+    /// started `paused` delivers nothing until the executor resumes it.
+    pub(super) fn pace_metal_layer_inner(
+        &mut self,
+        surface: SurfaceId,
+        rate: Option<f32>,
+        latency: Option<f32>,
+        paused: bool,
     ) -> Result<Pacing, String> {
         #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
         let seed = self.pacing_seed;
@@ -379,9 +514,15 @@ impl MetalDevice {
             _ => {}
         }
         let available = link_class_available();
+        let ca_available = ffi::ca_display_link_class_available();
         #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
-        let available = available && seed != pacing_tests::PacingSeed::LinkAbsent;
-        if !available {
+        let (available, ca_available) = match seed {
+            pacing_tests::PacingSeed::LinkAbsent => (false, false),
+            pacing_tests::PacingSeed::MetalLinkAbsent => (false, ca_available),
+            _ => (available, ca_available),
+        };
+        let use_ca_link = !available && ca_available;
+        if !available && !use_ca_link {
             s.fall_back(LINK_ABSENT)?;
             s.source = surface::NextDrawable::NextFromLayer;
             return Ok(Pacing::NextDrawable(LINK_ABSENT));
@@ -391,7 +532,13 @@ impl MetalDevice {
             seed,
             ..Default::default()
         };
-        match Pacer::start(&s.layer, rate, shared) {
+        let config = ffi::LinkConfig {
+            rate,
+            latency,
+            use_ca_link,
+            paused,
+        };
+        match Pacer::start(&s.layer, config, shared) {
             Ok(pacer) => {
                 s.pacing = Paced::Link(pacer);
                 s.source = surface::NextDrawable::DisplayLink(None);
@@ -420,6 +567,15 @@ impl MetalDevice {
         rate: Option<f32>,
     ) -> Result<(), String> {
         self.pacer(surface)?.link.retarget(rate)
+    }
+    /// Updates `CAMetalDisplayLink.preferredFrameLatency` (`1.0..=2.0`) on a paced layer.
+    pub fn set_metal_frame_latency(
+        &mut self,
+        surface: SurfaceId,
+        latency: f32,
+    ) -> Result<(), String> {
+        let latency = validate_latency(latency)?;
+        self.pacer(surface)?.link.set_latency(latency)
     }
     pub(super) fn pacer(&self, surface: SurfaceId) -> Result<&Pacer, String> {
         match &self
@@ -519,7 +675,7 @@ impl MetalDevice {
 pub struct PacingProbe {
     pacing_thread: Option<std::thread::ThreadId>,
     shared: std::sync::Weak<Shared>,
-    link: objc2::rc::Weak<objc2_quartz_core::CAMetalDisplayLink>,
+    link: Option<objc2::rc::Weak<objc2_quartz_core::CAMetalDisplayLink>>,
 }
 
 #[cfg(debug_assertions)]
@@ -537,8 +693,7 @@ impl PacingProbe {
     pub fn alive(&self) -> usize {
         let shared = self.shared.upgrade();
         let pending = shared.as_ref().is_some_and(|s| s.slot().pending.is_some());
-        usize::from(shared.is_some())
-            + usize::from(pending)
-            + usize::from(self.link.load().is_some())
+        let link_alive = self.link.as_ref().is_some_and(|weak| weak.load().is_some());
+        usize::from(shared.is_some()) + usize::from(pending) + usize::from(link_alive)
     }
 }

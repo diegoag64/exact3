@@ -5,6 +5,8 @@
 mod archive;
 mod feedback;
 mod ffi;
+mod frame_executor;
+pub use frame_executor::{MetalFrameBinding, MetalFrameExecutor};
 mod host;
 pub use host::HostLayer;
 #[cfg(debug_assertions)]
@@ -164,6 +166,10 @@ pub struct MetalDevice {
     // Drop command buffers and encoders before posting the surfaces' layer retains to main.
     layers: BTreeMap<SurfaceId, MetalSurface>,
     replies: Vec<Reply>,
+    /// The host time by which the frame thread next polls work that announces
+    /// nothing. An executor's first reading while work is pending makes it and
+    /// a poll clears it, so a client that never reads it reads no clock for it.
+    next_poll: std::cell::Cell<Option<u64>>,
     count: MetalCounters,
     /// Textures, by object, whose contents a discarding store left
     /// undefined; each is zeroed before anything reads it, as the reference
@@ -180,6 +186,9 @@ pub struct MetalDevice {
     /// A check's command buffer that is read as failed when it is reaped.
     #[cfg(debug_assertions)]
     fail_commit: bool,
+    /// A check's command buffer that is read as background `NotPermitted` when reaped (M4).
+    #[cfg(debug_assertions)]
+    fail_background_commit: bool,
     #[cfg(debug_assertions)]
     staged_probe: Option<objc2::rc::Weak<ProtocolObject<dyn MTLBuffer>>>,
     #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
@@ -282,6 +291,7 @@ impl MetalDevice {
                 lost: false,
                 failed_encoding: None,
                 replies: vec![],
+                next_poll: std::cell::Cell::new(None),
                 count: MetalCounters::default(),
                 discarded: Default::default(),
                 #[cfg(debug_assertions)]
@@ -292,6 +302,8 @@ impl MetalDevice {
                 fail_allocation: None,
                 #[cfg(debug_assertions)]
                 fail_commit: false,
+                #[cfg(debug_assertions)]
+                fail_background_commit: false,
                 #[cfg(debug_assertions)]
                 staged_probe: None,
                 #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
@@ -427,6 +439,50 @@ impl MetalDevice {
     #[cfg(debug_assertions)]
     pub fn fail_next_command_buffer(&mut self) {
         self.fail_commit = true;
+    }
+    /// Reads the oldest command buffer in flight as refused for background execution
+    /// (`MTLCommandBufferError.notPermitted`, code 7) when next reaped (LLP 1187.000 §5 M4).
+    #[cfg(debug_assertions)]
+    pub fn fail_next_background_command_buffer(&mut self) {
+        self.fail_background_commit = true;
+    }
+    /// Current host monotonic clock in nanoseconds (`CACurrentMediaTime`).
+    pub fn host_time_ns() -> u64 {
+        ffi::host_time_ns()
+    }
+    /// Whether this device has in-flight command buffers, pending retirements, queued replies,
+    /// or unanswered presentation feedback that a future `poll()` can observe.
+    pub fn has_pending_work(&self) -> bool {
+        !self.flight.is_empty()
+            || !self.retired.is_empty()
+            || !self.replies.is_empty()
+            || self.feedback.has_pending()
+    }
+    /// Command buffers committed and not yet reaped: at most the three of the
+    /// ring, as a submission past them waits for the oldest.
+    pub fn commands_in_flight(&self) -> usize {
+        self.flight.len()
+    }
+    /// The absolute host time by which pending work is polled: one cadence
+    /// after the first reading while work is pending, and unmoved until the
+    /// device is polled. Only an executor reads it.
+    pub(crate) fn poll_deadline(&self) -> Option<u64> {
+        if !self.has_pending_work() {
+            self.next_poll.set(None);
+            return None;
+        }
+        let due = self
+            .next_poll
+            .get()
+            .unwrap_or_else(|| ffi::host_time_ns().saturating_add(frame_executor::POLL_CADENCE_NS));
+        self.next_poll.set(Some(due));
+        Some(due)
+    }
+    pub(crate) fn has_pending_presentation(&self, id: SubmissionId) -> bool {
+        self.feedback.has_pending_submission(id)
+    }
+    pub(crate) fn set_initial_generation(&mut self, generation: u32) {
+        self.table.reset(generation);
     }
     /// Observes the staged buffer from an injected allocation failure without retaining it.
     #[cfg(debug_assertions)]
@@ -916,15 +972,38 @@ impl MetalDevice {
             let id = f.submission;
             *inspection = Some(id);
             #[cfg(debug_assertions)]
+            let forced_background = std::mem::take(&mut self.fail_background_commit);
+            #[cfg(not(debug_assertions))]
+            let forced_background = false;
+            #[cfg(debug_assertions)]
             let forced = std::mem::take(&mut self.fail_commit);
             #[cfg(not(debug_assertions))]
             let forced = false;
-            if forced || f.cmd.status() == MTLCommandBufferStatus::Error {
-                let reason = ffi::native("describe command buffer failure", || {
-                    ffi::error_text(f.cmd.error().as_deref())
-                })
-                .unwrap_or_else(|reason| reason);
-                self.fault(id, format!("Metal command buffer failed: {reason}"));
+            if forced_background || forced || f.cmd.status() == MTLCommandBufferStatus::Error {
+                // A seeded background refusal is the error Metal gives, read by the same classifier.
+                let failure = ffi::native("describe command buffer failure", || {
+                    #[cfg(debug_assertions)]
+                    if forced_background {
+                        return ffi::command_buffer_error(Some(&ffi::background_refusal()));
+                    }
+                    ffi::command_buffer_error(f.cmd.error().as_deref())
+                });
+                match failure {
+                    Ok(ffi::CommandBufferFailure::BackgroundNotPermitted(detail)) => {
+                        self.fault(
+                            id,
+                            format!(
+                                "Metal command buffer refused in background (MTLCommandBufferError.notPermitted: {detail}); fix: suspend submission before background and recover on foreground"
+                            ),
+                        );
+                    }
+                    Ok(ffi::CommandBufferFailure::Other(reason)) => {
+                        self.fault(id, format!("Metal command buffer failed: {reason}"));
+                    }
+                    Err(reason) => {
+                        self.fault(id, format!("Metal command buffer failed: {reason}"));
+                    }
+                }
                 self.lose_device();
                 break;
             }
@@ -999,6 +1078,10 @@ impl Device for MetalDevice {
             self.fault(inspected, refusal.reason.clone());
         }
         self.submit_outcome(id, cleanup.into_inner(), outcome);
+        #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
+        if self.seed == tests::Seed::EagerPollDeadline && self.has_pending_work() {
+            let _ = self.poll_deadline();
+        }
         #[cfg(debug_assertions)]
         {
             self.frame_record.calls = self.count.since(before);
@@ -1010,6 +1093,7 @@ impl Device for MetalDevice {
             self.fault(inspection.unwrap_or(SubmissionId(0)), reason);
         }
         self.feedback.collect(&mut self.replies, false);
+        self.next_poll.set(None);
         std::mem::take(&mut self.replies)
     }
 }

@@ -13,7 +13,7 @@ pub(super) fn native<T>(operation: &str, run: impl FnOnce() -> T) -> Result<T, S
 }
 
 mod link;
-pub(super) use link::{LinkThread, SendDrawable};
+pub(super) use link::{LinkConfig, LinkControl, LinkThread, SendDrawable};
 
 #[derive(Clone)]
 struct SendLayer(Retained<CAMetalLayer>);
@@ -84,11 +84,27 @@ impl Drop for Layer {
 unsafe extern "C" {
     /// The shim's weak import of `CAMetalDisplayLink` (`availability.c`).
     safe fn exact_gpu_metal_display_link_class() -> bool;
+    /// The shim's weak import of `CADisplayLink` (`availability.c`).
+    safe fn exact_gpu_metal_ca_display_link_class() -> bool;
 }
 /// Whether `CAMetalDisplayLink` exists here: the weak import is bound only
 /// on a system that has the class, with no version lookup.
 pub(super) fn display_link_class_available() -> bool {
     exact_gpu_metal_display_link_class()
+}
+/// Whether `CADisplayLink` exists here (iOS 16 / tvOS 16 fallback when
+/// `CAMetalDisplayLink` is absent; on macOS `CADisplayLink` has no class constructor).
+pub(super) fn ca_display_link_class_available() -> bool {
+    cfg!(any(target_os = "ios", target_os = "tvos")) && exact_gpu_metal_ca_display_link_class()
+}
+/// Current host monotonic time in nanoseconds on `CACurrentMediaTime`'s clock
+/// (the clock of `CAMetalDisplayLinkUpdate`, `CADisplayLink`, `UITouch`, and `MTLDrawable`).
+pub(super) fn host_time_ns() -> u64 {
+    let secs = objc2_quartz_core::CACurrentMediaTime();
+    std::time::Duration::try_from_secs_f64(secs)
+        .ok()
+        .and_then(|d| u64::try_from(d.as_nanos()).ok())
+        .unwrap_or(0)
 }
 
 /// A private address identifies the association. It bypasses layer setters, so
@@ -202,6 +218,49 @@ pub(super) fn error_text(error: Option<&NSError>) -> String {
         || "Metal returned neither a result nor an error description".into(),
         |d| d.to_string(),
     )
+}
+
+/// Classification of a failed `MTLCommandBuffer` completion error (LLP 1187.000 A9 / M4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum CommandBufferFailure {
+    /// Command buffer submitted after the app left the foreground
+    /// (`MTLCommandBufferErrorDomain`, `MTLCommandBufferError::NotPermitted`).
+    BackgroundNotPermitted(String),
+    Other(String),
+}
+
+pub(super) fn command_buffer_error(error: Option<&NSError>) -> CommandBufferFailure {
+    let text = error_text(error);
+    if let Some(err) = error {
+        // SAFETY: `MTLCommandBufferErrorDomain` is a process-lifetime SDK constant.
+        let domain = unsafe { MTLCommandBufferErrorDomain };
+        if err.domain().isEqualToString(domain)
+            && err.code() as usize == MTLCommandBufferError::NotPermitted.0
+        {
+            return CommandBufferFailure::BackgroundNotPermitted(text);
+        }
+    }
+    CommandBufferFailure::Other(text)
+}
+
+/// An `NSError` as a command buffer's completion carries it, with no user info.
+#[cfg(debug_assertions)]
+pub(super) fn completion_error(domain: &NSString, code: isize) -> Retained<NSError> {
+    NSError::new(code, domain)
+}
+
+/// Metal's domain of command buffer errors.
+#[cfg(debug_assertions)]
+pub(super) fn command_buffer_domain() -> &'static NSString {
+    // SAFETY: `MTLCommandBufferErrorDomain` is a process-lifetime SDK constant.
+    unsafe { MTLCommandBufferErrorDomain }
+}
+
+/// The error Metal gives a buffer submitted after the app left the foreground.
+#[cfg(debug_assertions)]
+pub(super) fn background_refusal() -> Retained<NSError> {
+    let code = MTLCommandBufferError::NotPermitted.0 as isize;
+    completion_error(command_buffer_domain(), code)
 }
 
 pub(super) fn device_name(device: &ProtocolObject<dyn MTLDevice>) -> Result<String, &'static str> {

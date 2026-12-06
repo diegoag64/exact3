@@ -5,19 +5,29 @@ name = "exact-apple-world"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "iOS UIKit World Host link unit (LLP 1187.000): frame-thread game bridge over CAMetalLayer"
+description = "Apple World Host link unit (LLP 1187.000): exact-game-mount over HostLayer and MetalFrameExecutor"
 publish = false
 
 [lib]
-crate-type = ["rlib", "staticlib"]
+crate-type = ["rlib"]
+
+[features]
+# The headless host and the counter world, for tests: a shipping Apple archive has neither.
+fixture = []
 
 [dependencies]
 exact-game-core = { path = "../../game/core" }
 exact-game-data = { path = "../../game/data" }
+exact-game-host = { path = "../../game/host" }
 exact-game-input = { path = "../../game/input" }
+exact-game-mount = { path = "../../game/mount" }
+exact-gpu-device = { path = "../../gpu/device" }
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
-exact-gpu-device = { path = "../../gpu/device" }
 exact-gpu-metal = { path = "../../gpu/metal" }
 objc2 = "0.6.5"
+dispatch2 = "0.3.1"
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["CALayer", "CAMetalLayer"] }
+
+[dev-dependencies]
+exact-apple-world = { path = ".", features = ["fixture"] }

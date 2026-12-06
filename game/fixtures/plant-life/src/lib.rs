@@ -37,6 +37,8 @@ use exact_game_core::math::Vec3;
 use exact_game_core::*;
 use exact_game_input::{AxisConfig, Bindings, Composite};
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use contract_hud::apple_world;
 pub use drawn::{Drawn, Shown, PAGE};
 pub use farm::{Farm, Plots, Shop, MAX_AWAY};
 pub use garden::{Bagged, Census, Fruit, Plant, Sky, Weather};

@@ -1319,7 +1319,7 @@ fn build_at(
         } else {
             "aarch64-apple-ios"
         };
-        let world_archive = world::build_archive(&root(), rust_target, &out)?;
+        let world_archive = world::build_archive(&root(), app_dir, &app_worlds, rust_target, &out)?;
         args.push(world_archive.display().to_string());
         args.extend(strings(&["-framework", "Metal"]));
     }

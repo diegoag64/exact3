@@ -670,6 +670,52 @@ pub fn contract_window() -> Result<exact_game_native::Options<ContractWindowed>,
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct ApplePlantLifeSurface {
+    last_json: String,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl exact_apple_world::WorldSurface for ApplePlantLifeSurface {
+    fn command_topic(&self) -> &str {
+        SAY
+    }
+
+    fn record(&mut self, sim: &Sim) -> Option<String> {
+        let json = hud_json_from_sim(sim, "");
+        if json != self.last_json {
+            self.last_json = json.clone();
+            Some(json)
+        } else {
+            None
+        }
+    }
+
+    fn absence_topic(&self) -> Option<&str> {
+        Some(crate::AWAY)
+    }
+}
+
+/// Entry point exported for `exact-apple-world`'s generated world table.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn apple_world(
+    _args: &str,
+    kept: Option<&[u8]>,
+    at: exact_game_host::WallTime,
+    sides: exact_apple_world::Sides,
+) -> Result<exact_game_host::Made<exact_apple_world::AppleDeviceEvent>, exact_game_host::Refusal> {
+    exact_apple_world::HostedWorld::make::<ContractWindowed>(
+        Args::default(),
+        crate::SEED,
+        crate::IDENTITY,
+        ApplePlantLifeSurface::default(),
+        sides,
+        kept,
+        at,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -748,5 +794,14 @@ mod tests {
         let after_look = hud_json_from_sim(&sim, "");
         assert!(after_look.contains("\"look\":1"));
         assert!(after_look.contains("\"lookName\":\"Golden hour\""));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn apple_world_entry_matches_world_make_and_constructs_plant_life() {
+        let make: exact_apple_world::WorldMake = apple_world;
+        let sides = exact_apple_world::Sides::new(std::sync::Arc::new(|| {}));
+        let made = make("", None, exact_game_host::WallTime(1), sides).expect("apple_world boots");
+        assert!(matches!(made, exact_game_host::Made::Ready { .. }));
     }
 }

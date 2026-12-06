@@ -13,8 +13,11 @@ pub(super) enum PacingSeed {
     ThrowInUpdate,
     /// Let the pacing thread run on after the link is dropped.
     Unjoined,
-    /// Run as on a system without CAMetalDisplayLink.
+    /// Run as on a system with neither CAMetalDisplayLink nor CADisplayLink.
     LinkAbsent,
+    /// Run as on a system without CAMetalDisplayLink, so a system with
+    /// CADisplayLink (iOS and tvOS 16) paces by it.
+    MetalLinkAbsent,
     /// Raise an Objective-C exception while the link is scheduled.
     ThrowOnStart,
     /// Raise an Objective-C exception in the update outside its own boundary.
@@ -34,6 +37,12 @@ pub(super) enum PacingSeed {
     /// Start the link paused, and hold the pacing thread between its first
     /// two runs of the loop until the test opens it.
     HoldBetweenRuns,
+    /// Store an update delivered while the executor has paused the source.
+    DeliverWhilePaused,
+    /// Make the executor's drawable slot when the layer is attached.
+    EagerSlot,
+    /// Keep the generation at a resume, so a callback begun while paused is taken.
+    ResumeKeepsGeneration,
 }
 
 /// Where the seed `HoldUpdate` holds a callback: the held update's drawable,
@@ -117,15 +126,21 @@ pub(super) fn attached(seed: PacingSeed) -> MetalDevice {
     d
 }
 
-/// A device pacing the layer by the link, or, on a system without the link's
-/// class (or the seed standing for one), `None` once the layer is shown to
-/// present through `nextDrawable` instead.
+/// A device pacing the layer by `CAMetalDisplayLink`, or `None` where that
+/// class is absent (or a seed stands for its absence): then the layer is shown
+/// to be paced by `CADisplayLink` where the system has it, or to present
+/// through `nextDrawable`.
 pub(super) fn paced(seed: PacingSeed) -> Option<MetalDevice> {
     let mut d = attached(seed);
     let pacing = d.pace_metal_layer(SURFACE, Some(60.0)).unwrap();
-    if pacing::link_class_available() && seed != PacingSeed::LinkAbsent {
+    let absent = matches!(seed, PacingSeed::LinkAbsent | PacingSeed::MetalLinkAbsent);
+    if pacing::link_class_available() && !absent {
         assert_eq!(pacing, Pacing::DisplayLink);
         return Some(d);
+    }
+    if seed != PacingSeed::LinkAbsent && ffi::ca_display_link_class_available() {
+        assert_eq!(pacing, Pacing::DisplayLink);
+        return None;
     }
     assert_eq!(pacing, Pacing::NextDrawable(pacing::LINK_ABSENT));
     presents_through_next_drawable(&mut d);
@@ -414,7 +429,13 @@ fn an_abandoned_handoff_is_released_before_the_next_wait() {
         .unwrap()
         .expect("an update");
     let handed = match &d.layers[&SURFACE].source {
-        surface::NextDrawable::Paced(pending) => ffi::WatchDrawable::new(&pending.drawable.0),
+        surface::NextDrawable::Paced(pending) => ffi::WatchDrawable::new(
+            &pending
+                .drawable
+                .as_ref()
+                .expect("CAMetalDisplayLink drawable")
+                .0,
+        ),
         _ => panic!("no drawable handed"),
     };
     let shared = d.pacer(SURFACE).unwrap().shared.clone();

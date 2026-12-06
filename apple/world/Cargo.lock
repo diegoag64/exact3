@@ -43,9 +43,13 @@ dependencies = [
 name = "exact-apple-world"
 version = "0.1.0"
 dependencies = [
+ "dispatch2",
+ "exact-apple-world",
  "exact-game-core",
  "exact-game-data",
+ "exact-game-host",
  "exact-game-input",
+ "exact-game-mount",
  "exact-gpu-device",
  "exact-gpu-metal",
  "objc2",
@@ -81,6 +85,13 @@ name = "exact-game-durable"
 version = "0.1.0"
 
 [[package]]
+name = "exact-game-host"
+version = "0.1.0"
+dependencies = [
+ "exact-gpu-device",
+]
+
+[[package]]
 name = "exact-game-input"
 version = "0.1.0"
 dependencies = [
@@ -94,6 +105,14 @@ version = "0.1.0"
 dependencies = [
  "exact-game-data",
  "libm",
+]
+
+[[package]]
+name = "exact-game-mount"
+version = "0.1.0"
+dependencies = [
+ "exact-game-host",
+ "exact-gpu-device",
 ]
 
 [[package]]

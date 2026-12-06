@@ -4,7 +4,12 @@
 #include <stdbool.h>
 
 extern char OBJC_CLASS_$_CAMetalDisplayLink __attribute__((weak_import));
+extern char OBJC_CLASS_$_CADisplayLink __attribute__((weak_import));
 
 bool exact_gpu_metal_display_link_class(void) {
     return &OBJC_CLASS_$_CAMetalDisplayLink != 0;
+}
+
+bool exact_gpu_metal_ca_display_link_class(void) {
+    return &OBJC_CLASS_$_CADisplayLink != 0;
 }

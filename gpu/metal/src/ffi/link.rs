@@ -5,6 +5,8 @@ use crate::*;
 use objc2::{AllocAnyThread, DefinedClass, define_class, msg_send, runtime::NSObject};
 use objc2_core_foundation::{CFRetained, CFRunLoop, kCFRunLoopDefaultMode};
 use objc2_foundation::{NSDefaultRunLoopMode, NSObjectProtocol, NSRunLoop};
+#[cfg(any(target_os = "ios", target_os = "tvos"))]
+use objc2_quartz_core::CADisplayLink;
 use objc2_quartz_core::{
     CACurrentMediaTime, CAFrameRateRange, CAMetalDisplayLink, CAMetalDisplayLinkDelegate,
     CAMetalDisplayLinkUpdate, CAMetalDrawable, CAMetalLayer,
@@ -22,6 +24,62 @@ unsafe impl Send for SendDrawable {}
 struct SendRunLoop(CFRetained<CFRunLoop>);
 // SAFETY: A block may be scheduled on a run loop and the loop woken from another thread.
 unsafe impl Send for SendRunLoop {}
+// SAFETY: CoreFoundation documents CFRunLoopPerformBlock and CFRunLoopWakeUp as thread-safe.
+unsafe impl Sync for SendRunLoop {}
+
+/// Shared command handle for pausing, resuming, and configuring a live pacing thread.
+pub(crate) struct LinkControl {
+    run_loop: SendRunLoop,
+    jobs: std::sync::Mutex<mpsc::Sender<Job>>,
+}
+
+impl LinkControl {
+    fn send(&self, job: Job) -> Result<(), String> {
+        self.jobs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(job)
+            .map_err(|_| "Metal pacing thread has ended".to_string())?;
+        // A queued block also runs if the job arrived between runs, when there was no run to stop.
+        let stop = block2::RcBlock::new(|| {
+            if let Some(current) = CFRunLoop::current() {
+                current.stop();
+            }
+        });
+        // SAFETY: The default mode is permanent and the run loop copies the capture-free block.
+        unsafe {
+            self.run_loop
+                .0
+                .perform_block(kCFRunLoopDefaultMode.map(AsRef::as_ref), Some(&stop))
+        };
+        self.run_loop.0.wake_up();
+        Ok(())
+    }
+    /// A link whose thread has ended delivers nothing more: it is already paused.
+    pub fn pause(&self) -> Result<(), String> {
+        self.send(Job::Pause).or(Ok(()))
+    }
+    pub fn resume(&self) -> Result<(), String> {
+        self.send(Job::Resume)
+    }
+    pub fn retarget(&self, rate: Option<f32>) -> Result<(), String> {
+        let (reply, answer) = mpsc::sync_channel(1);
+        self.send(Job::Rate(rate, reply))?;
+        answer
+            .recv_timeout(Duration::from_secs(1))
+            .map_err(|_| "Metal pacing thread did not set the frame rate".to_string())?
+    }
+    pub fn set_latency(&self, latency: f32) -> Result<(), String> {
+        let (reply, answer) = mpsc::sync_channel(1);
+        self.send(Job::Latency(latency, reply))?;
+        answer
+            .recv_timeout(Duration::from_secs(1))
+            .map_err(|_| "Metal pacing thread did not set preferredFrameLatency".to_string())?
+    }
+    pub fn stop(&self) {
+        let _ = self.send(Job::Stop);
+    }
+}
 
 /// A weak reference to the link, which the GPU thread only loads.
 #[cfg(debug_assertions)]
@@ -30,11 +88,24 @@ struct SendWeakLink(objc2::rc::Weak<CAMetalDisplayLink>);
 // SAFETY: loading a weak reference is atomic in the Objective-C runtime.
 unsafe impl Send for SendWeakLink {}
 
+/// How the pacing thread makes its link.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LinkConfig {
+    pub rate: Option<f32>,
+    pub latency: Option<f32>,
+    /// `CADisplayLink`, where `CAMetalDisplayLink` is absent.
+    pub use_ca_link: bool,
+    /// Scheduled paused: no callback runs until the executor resumes it.
+    pub paused: bool,
+}
+
 /// What the GPU thread asks of the link. The pacing thread takes each job
 /// from its channel after its run loop is stopped, so only it touches the link.
 enum Job {
+    Pause,
     Resume,
     Rate(Option<f32>, mpsc::SyncSender<Result<(), String>>),
+    Latency(f32, mpsc::SyncSender<Result<(), String>>),
     Stop,
 }
 
@@ -73,7 +144,7 @@ define_class!(
                     };
                     #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
                     shared.hold.wait(shared.seed, timing.drawable_id);
-                    if shared.deliver(SendDrawable(drawable), timing, generation) {
+                    if shared.deliver(Some(SendDrawable(drawable)), timing, generation) {
                         link.setPaused(true);
                     }
                 })
@@ -100,21 +171,120 @@ fn frame_rate(rate: Option<f32>) -> CAFrameRateRange {
     }
 }
 
+#[cfg(any(target_os = "ios", target_os = "tvos"))]
+define_class!(
+    // SAFETY: NSObject subclass with no Drop of its own; its `step:` method matches
+    // CADisplayLink's target-action signature. Only the pacing thread's run loop calls it.
+    #[unsafe(super = NSObject)]
+    #[ivars = Arc<Shared>]
+    struct CaLinkTarget;
+
+    unsafe impl NSObjectProtocol for CaLinkTarget {}
+
+    impl CaLinkTarget {
+        #[unsafe(method(step:))]
+        fn step(&self, link: &CADisplayLink) {
+            let shared = self.ivars();
+            let generation = shared.begin_update();
+            let delivered = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                native("CADisplayLink update", || {
+                    let target = link.targetTimestamp();
+                    let timing = DisplayUpdate {
+                        serial: 0,
+                        arrived: CACurrentMediaTime(),
+                        target,
+                        target_presentation: target,
+                        drawable_id: 0,
+                    };
+                    if shared.deliver(None, timing, generation) {
+                        link.setPaused(true);
+                    }
+                })
+            }));
+            match delivered {
+                Ok(Ok(())) => {}
+                Ok(Err(reason)) => shared.fault(reason),
+                Err(_) => shared.fault("CADisplayLink update panicked".into()),
+            }
+            if shared.slot().fault.is_some() {
+                let _ = native("pause faulted CADisplayLink", || link.setPaused(true));
+            }
+        }
+    }
+);
+
+enum ActiveLink {
+    Metal(
+        Retained<CAMetalDisplayLink>,
+        #[allow(dead_code)] Retained<LinkDelegate>,
+    ),
+    #[cfg(any(target_os = "ios", target_os = "tvos"))]
+    DisplayLink(
+        Retained<CADisplayLink>,
+        #[allow(dead_code)] Retained<CaLinkTarget>,
+    ),
+}
+
+impl ActiveLink {
+    fn set_paused(&self, paused: bool) {
+        match self {
+            Self::Metal(link, _) => link.setPaused(paused),
+            #[cfg(any(target_os = "ios", target_os = "tvos"))]
+            Self::DisplayLink(link, _) => link.setPaused(paused),
+        }
+    }
+
+    fn set_rate(&self, rate: Option<f32>) {
+        match self {
+            Self::Metal(link, _) => link.setPreferredFrameRateRange(frame_rate(rate)),
+            #[cfg(any(target_os = "ios", target_os = "tvos"))]
+            Self::DisplayLink(link, _) => link.setPreferredFrameRateRange(frame_rate(rate)),
+        }
+    }
+
+    fn set_latency(&self, latency: f32) -> Result<(), String> {
+        match self {
+            Self::Metal(link, _) => {
+                link.setPreferredFrameLatency(latency);
+                Ok(())
+            }
+            #[cfg(any(target_os = "ios", target_os = "tvos"))]
+            Self::DisplayLink(_, _) => Ok(()),
+        }
+    }
+
+    fn invalidate(&self) {
+        match self {
+            Self::Metal(link, _) => link.invalidate(),
+            #[cfg(any(target_os = "ios", target_os = "tvos"))]
+            Self::DisplayLink(link, _) => link.invalidate(),
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    fn weak_metal(&self) -> Option<SendWeakLink> {
+        match self {
+            Self::Metal(link, _) => Some(SendWeakLink(objc2::rc::Weak::from_retained(link))),
+            #[cfg(any(target_os = "ios", target_os = "tvos"))]
+            Self::DisplayLink(_, _) => None,
+        }
+    }
+}
+
 /// What the pacing thread reports once its link is scheduled.
 struct Started {
     run_loop: SendRunLoop,
     #[cfg(debug_assertions)]
-    link: SendWeakLink,
+    link: Option<SendWeakLink>,
 }
 
 /// The pacing thread, seen from the GPU thread. Dropping it lets the thread
 /// end itself; [`LinkThread::stop`] asks it to.
 pub(crate) struct LinkThread {
-    run_loop: CFRetained<CFRunLoop>,
-    jobs: mpsc::Sender<Job>,
+    control: Arc<LinkControl>,
     thread: Option<std::thread::JoinHandle<()>>,
     #[cfg(debug_assertions)]
-    link: objc2::rc::Weak<CAMetalDisplayLink>,
+    link: Option<objc2::rc::Weak<CAMetalDisplayLink>>,
 }
 
 /// Runs the pacing thread's run loop once, inside its exception boundary.
@@ -139,8 +309,42 @@ fn run_once(shared: &Shared, seconds: f64) {
 fn schedule(
     layer: &CAMetalLayer,
     shared: &Arc<Shared>,
-    rate: Option<f32>,
-) -> Result<(Retained<CAMetalDisplayLink>, Retained<LinkDelegate>), String> {
+    config: LinkConfig,
+) -> Result<ActiveLink, String> {
+    let LinkConfig {
+        rate,
+        latency,
+        use_ca_link,
+        paused,
+    } = config;
+    #[cfg(any(target_os = "ios", target_os = "tvos"))]
+    if use_ca_link {
+        let delegate = CaLinkTarget::alloc().set_ivars(shared.clone());
+        // SAFETY: NSObject's initializer for the allocated subclass.
+        let delegate: Retained<CaLinkTarget> = unsafe { msg_send![super(delegate), init] };
+        let link = native("create CADisplayLink", || {
+            #[cfg(debug_assertions)]
+            let _ = shared.link_created_on.set(std::thread::current().id());
+            // SAFETY: `delegate` implements `step:` with `CADisplayLink`'s target-action ABI.
+            unsafe { CADisplayLink::displayLinkWithTarget_selector(&delegate, objc2::sel!(step:)) }
+        })?;
+        let scheduled = native("schedule CADisplayLink", || {
+            link.setPreferredFrameRateRange(frame_rate(rate));
+            link.setPaused(paused);
+            // SAFETY: the run loop is this thread's own, in its default mode.
+            unsafe {
+                link.addToRunLoop_forMode(&NSRunLoop::currentRunLoop(), NSDefaultRunLoopMode)
+            };
+        });
+        return match scheduled {
+            Ok(()) => Ok(ActiveLink::DisplayLink(link, delegate)),
+            Err(reason) => match native("invalidate CADisplayLink", || link.invalidate()) {
+                Ok(()) => Err(reason),
+                Err(invalidate) => Err(format!("{reason}; {invalidate}; fix: replace the layer")),
+            },
+        };
+    }
+    let _ = use_ca_link;
     let link = native("create display link", || {
         #[cfg(debug_assertions)]
         let _ = shared.link_created_on.set(std::thread::current().id());
@@ -156,16 +360,18 @@ fn schedule(
         let delegate: Retained<LinkDelegate> = unsafe { msg_send![super(delegate), init] };
         link.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         link.setPreferredFrameRateRange(frame_rate(rate));
-        #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
-        if shared.seed == crate::pacing_tests::PacingSeed::HoldBetweenRuns {
-            link.setPaused(true);
+        if let Some(latency) = latency {
+            link.setPreferredFrameLatency(latency);
         }
+        #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
+        let paused = paused || shared.seed == crate::pacing_tests::PacingSeed::HoldBetweenRuns;
+        link.setPaused(paused);
         // SAFETY: the run loop is this thread's own, in its default mode.
         unsafe { link.addToRunLoop_forMode(&NSRunLoop::currentRunLoop(), NSDefaultRunLoopMode) };
         delegate
     });
     match scheduled {
-        Ok(delegate) => Ok((link, delegate)),
+        Ok(delegate) => Ok(ActiveLink::Metal(link, delegate)),
         Err(reason) => match native("invalidate display link", || link.invalidate()) {
             Ok(()) => Err(reason),
             Err(invalidate) => Err(format!("{reason}; {invalidate}; fix: replace the layer")),
@@ -178,22 +384,22 @@ fn schedule(
 fn pacing_thread(
     layer: super::Layer,
     shared: Arc<Shared>,
-    rate: Option<f32>,
+    config: LinkConfig,
     jobs: mpsc::Receiver<Job>,
     started: mpsc::SyncSender<Result<Started, String>>,
 ) {
     let made = native("pacing thread run loop", CFRunLoop::current)
         .and_then(|r| r.ok_or_else(|| "no run loop for the pacing thread".to_string()))
-        .and_then(|run_loop| Ok((run_loop, schedule(layer.native(), &shared, rate)?)));
-    let (link, delegate) = match made {
-        Ok((run_loop, (link, delegate))) => {
+        .and_then(|run_loop| Ok((run_loop, schedule(layer.native(), &shared, config)?)));
+    let link = match made {
+        Ok((run_loop, link)) => {
             let report = Started {
                 run_loop: SendRunLoop(run_loop),
                 #[cfg(debug_assertions)]
-                link: SendWeakLink(objc2::rc::Weak::from_retained(&link)),
+                link: link.weak_metal(),
             };
             let _ = started.send(Ok(report));
-            (link, delegate)
+            link
         }
         Err(reason) => {
             let _ = started.send(Err(reason));
@@ -203,6 +409,11 @@ fn pacing_thread(
     'run: loop {
         while let Ok(job) = jobs.try_recv() {
             match job {
+                Job::Pause => {
+                    if let Err(reason) = native("pause display link", || link.set_paused(true)) {
+                        shared.fault(reason);
+                    }
+                }
                 Job::Resume => {
                     if let Err(reason) = native("resume display link", || {
                         #[cfg(all(
@@ -213,7 +424,7 @@ fn pacing_thread(
                         if shared.seed == crate::pacing_tests::PacingSeed::ResumeRefused {
                             CAMetalLayer::new().setMaximumDrawableCount(1);
                         }
-                        link.setPaused(false)
+                        link.set_paused(false)
                     }) {
                         shared.fault(reason);
                     }
@@ -228,8 +439,16 @@ fn pacing_thread(
                         if shared.seed == crate::pacing_tests::PacingSeed::RateRejected {
                             CAMetalLayer::new().setMaximumDrawableCount(1);
                         }
-                        link.setPreferredFrameRateRange(frame_rate(rate))
+                        link.set_rate(rate)
                     }));
+                }
+                Job::Latency(latency, reply) => {
+                    let _ = reply.send(
+                        native("set display link preferred frame latency", || {
+                            link.set_latency(latency)
+                        })
+                        .and_then(|r| r),
+                    );
                 }
                 Job::Stop => break 'run,
             }
@@ -259,31 +478,32 @@ fn pacing_thread(
         }
         link.invalidate()
     });
-    drop((link, delegate));
+    drop(link);
     #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
     if shared.seed == crate::pacing_tests::PacingSeed::Unjoined {
         std::thread::sleep(Duration::from_millis(50));
     }
-    if let Some(claim) = shared.detached(invalidated) {
-        // The surface is gone: the layer is free for another attachment.
+    // A surface already gone left its claim here: the layer is free for
+    // another attachment before anyone can read that the link let go.
+    shared.detached(invalidated, |claim| {
         let _ = native("release layer", || {
             super::release_layer(layer.native(), &claim)
         });
-    }
+    });
 }
 
 impl LinkThread {
     pub fn start(
         layer: super::Layer,
         shared: Arc<Shared>,
-        rate: Option<f32>,
+        config: LinkConfig,
     ) -> Result<Self, String> {
         let (started, receive) = mpsc::sync_channel(1);
         let (jobs, take) = mpsc::channel();
 
         let thread = std::thread::Builder::new()
             .name("exact-gpu-pacing".into())
-            .spawn(move || pacing_thread(layer, shared, rate, take, started))
+            .spawn(move || pacing_thread(layer, shared, config, take, started))
             .map_err(|e| format!("start the Metal pacing thread: {e}"))?;
         let report = receive.recv();
         let Ok(Ok(report)) = report else {
@@ -294,48 +514,33 @@ impl LinkThread {
             });
         };
         Ok(Self {
-            run_loop: report.run_loop.0,
-            jobs,
+            control: Arc::new(LinkControl {
+                run_loop: report.run_loop,
+                jobs: std::sync::Mutex::new(jobs),
+            }),
             thread: Some(thread),
             #[cfg(debug_assertions)]
-            link: report.link.0,
+            link: report.link.map(|w| w.0),
         })
     }
-    /// Queues `job` and stops the thread's run loop so that it takes it; a
-    /// stop issued between two runs ends the next at once.
-    fn send(&self, job: Job) -> Result<(), String> {
-        self.jobs
-            .send(job)
-            .map_err(|_| "Metal pacing thread has ended".to_string())?;
-        // A queued block also runs if the job arrived between runs, when there was no run to stop.
-        let stop = block2::RcBlock::new(|| {
-            if let Some(current) = CFRunLoop::current() {
-                current.stop();
-            }
-        });
-        // SAFETY: The default mode is permanent and the run loop copies the capture-free block.
-        unsafe {
-            self.run_loop
-                .perform_block(kCFRunLoopDefaultMode.map(AsRef::as_ref), Some(&stop))
-        };
-        self.run_loop.wake_up();
-        Ok(())
+    pub fn control(&self) -> Arc<LinkControl> {
+        self.control.clone()
     }
     /// Resumes a paused link; a refusal reaches the waiting frame as a fault.
     pub fn resume(&self) -> Result<(), String> {
-        self.send(Job::Resume)
+        self.control.resume()
     }
     /// Retargets the link and returns whether it accepted the rate.
     pub fn retarget(&self, rate: Option<f32>) -> Result<(), String> {
-        let (reply, answer) = mpsc::sync_channel(1);
-        self.send(Job::Rate(rate, reply))?;
-        answer
-            .recv_timeout(Duration::from_secs(1))
-            .map_err(|_| "Metal pacing thread did not set the frame rate".to_string())?
+        self.control.retarget(rate)
+    }
+    /// Updates `CAMetalDisplayLink.preferredFrameLatency` on the pacing thread.
+    pub fn set_latency(&self, latency: f32) -> Result<(), String> {
+        self.control.set_latency(latency)
     }
     /// Asks the thread to invalidate the link and end, even without an update.
     pub fn stop(&self) {
-        let _ = self.send(Job::Stop);
+        self.control.stop();
     }
     pub fn finished(&self) -> bool {
         self.thread.as_ref().is_none_or(|t| t.is_finished())
@@ -354,7 +559,7 @@ impl LinkThread {
         self.thread.as_ref().map(|handle| handle.thread().id())
     }
     #[cfg(debug_assertions)]
-    pub fn probe(&self) -> objc2::rc::Weak<CAMetalDisplayLink> {
+    pub fn probe(&self) -> Option<objc2::rc::Weak<CAMetalDisplayLink>> {
         self.link.clone()
     }
 }

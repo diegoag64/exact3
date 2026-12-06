@@ -120,6 +120,11 @@ grow = [
   [371, "Add interactive scroll slicing, view-apply, typography, and image cache fast paths in the Apple host."],
   [200, "Present modal/sheet stacks with UIAdaptivePresentationControllerDelegate and NSUserActivity.webpageURL (LLP 1212 D3)."],
   [576, "Add opt-in Apple hybrid GestureBridge Swift/Rust FFI and Links.swift stubs (LLP 1215.002)."],
+  [600, "Consolidate apple/world onto exact-game-mount, exact-game-host, HostLayer, and MetalFrameExecutor with A12 dual clocks and live Metal mount tests per LLP 1187.000."],
+  [631, "Mount and close apple/world without waiting, resolve surfaces in its world table, store and restore the A14 envelope, keep the least privileged origin, tick at the game's rate, and pace a test-only headless host on the session's clock per LLP 1187.000."],
+  [586, "Keep the Apple world's save whole on disk in a directory the app gives, set aside a save of another logic, release holds before a save, place samples by the frame's target, tell absence once, end with a refusal over the C ABI, and generate the world table from the app's worlds per LLP 1187.000."],
+  [334, "Forward UIKit scene suspension to exact_world_set_suspended, drain refusals reentrancy-safely before closing, preserve each distinct refused save aside with nonblocking lock acquisition, resolve self-packaged worlds, and compile-link-mount Plant Life's generated world table per LLP 1187.000."],
+  [6, "Implement FrameExecutor generation-end hooks on HeadlessPacer after merging surface-scoped FrameExecutor trait updates."],
 ]
 
 [[piece]]
@@ -477,6 +482,11 @@ grow = [
     [31, "Main's GPU growth meets this lane's qualified Vulkan pacing work at the merge"],
     [26, "Share one Vulkan window-end closure deadline with the drop and retry transient closure failures"],
     [114, "Cover animated and socketed effects in shader qualification ledgers, multisampled depth readback, and pinned Vulkan manifest admission"],
+    [600, "Add MetalFrameExecutor (FrameExecutor<MetalDevice>), preferredFrameLatency, iOS/tvOS 16 CADisplayLink fallback, M4 background NotPermitted handling, and M3/M4 tests per LLP 1187.000."],
+    [372, "Poll the Metal executor at a fixed deadline, drop updates while paused, recover only once the lost link lets go of its layer, and make the executor's drawable slot only when it binds per LLP 1187.000."],
+    [179, "Keep a link whose invalidation failed for recovery to refuse, retire a callback begun while paused, hold the forecast target across poll deadlines, make the poll deadline only for an executor that reads it, and count in-flight uploads per LLP 1187.000."],
+    [31, "Honor shorter silence bounds in forecast pacing while keeping the forecast target, and deterministically test three-buffer ring saturation per LLP 1187.000."],
+    [242, "Implement surface-scoped rate and generation-end FrameExecutor hooks on MetalFrameExecutor and reconcile gpu ceiling after merging Vulkan pacing work."],
 ]
 
 [[piece]]
@@ -516,6 +526,7 @@ grow = [
     [6, "Grey Box's examples that need the page's crates or the scenario drive have no main on Android (LLP 1183.014 N15)"],
     [20, "Grey Box's three examples have a main on Android that says it is unsupported there and fails, with their native items gated off Android (LLP 1183.014 N15)"],
     [6, "The mount names its earliest unsettled picture, so a host reports the first picture only once every picture before it has settled (LLP 1183.014 N6)"],
+    [50, "Export exact_game_plant_life::apple_world and reconcile game ceiling after merging mount presentation work."],
 ]
 
 [[piece]]

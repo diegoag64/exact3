@@ -19,6 +19,8 @@ pub(super) enum Seed {
     PresentsStale,
     /// A snapshot made for one source format serves a source of another.
     SnapshotAnyFormat,
+    /// Every submission that leaves work makes the poll deadline, read or not.
+    EagerPollDeadline,
 }
 
 pub(super) fn extra_buffer(d: &mut MetalDevice) {

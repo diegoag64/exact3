@@ -30,6 +30,9 @@ pub struct MetalSurface {
     pub(super) window_size: Option<window::WindowSize>,
     pub(super) last_present: Option<u64>,
     pub(super) source: NextDrawable,
+    /// Display update held by an active `MetalFrameBinding`, made when an
+    /// executor first binds: a surface presented directly takes no lock.
+    pub(super) executor_pending: std::sync::OnceLock<ExecutorSlot>,
     pub(super) snapshot: Option<Obj<dyn MTLTexture>>,
     first_picture_presented: Arc<AtomicBool>,
     pub(super) pacing: pacing::Paced,
@@ -45,29 +48,74 @@ pub struct MetalSurface {
     pub(super) layer: ffi::Layer,
 }
 pub(super) type Presentations = Arc<std::sync::Mutex<VecDeque<pacing::Presented>>>;
+pub(super) type ExecutorSlot = Arc<std::sync::Mutex<Option<pacing::Pending>>>;
 
 type SurfaceDrawable = (Obj<dyn CAMetalDrawable>, Obj<dyn MTLTexture>);
 
 impl MetalSurface {
-    /// The layer's own `nextDrawable` is called only when no link holds the layer.
+    /// The slot an executor's binding holds its update in, made on first use.
+    pub(super) fn executor_slot(&self) -> ExecutorSlot {
+        self.executor_pending.get_or_init(Default::default).clone()
+    }
+    /// Runs `f` on the update an executor's binding holds, if an executor bound.
+    fn held<R>(&self, f: impl FnOnce(&mut Option<pacing::Pending>) -> R) -> Option<R> {
+        let slot = self.executor_pending.get()?;
+        Some(f(&mut slot.lock().unwrap_or_else(|e| e.into_inner())))
+    }
+    /// The layer's own `nextDrawable` is called only when no link holds the layer,
+    /// or when a `CADisplayLink` update carries no pre-acquired drawable.
     fn next_drawable(&self) -> Option<Obj<dyn CAMetalDrawable>> {
+        if let Some(drawable) = self
+            .held(|held| {
+                held.as_ref()
+                    .map(|pending| pending.drawable.as_ref().map(|d| d.0.clone()))
+            })
+            .flatten()
+        {
+            return drawable.or_else(|| self.layer.next_drawable());
+        }
         match &self.source {
             NextDrawable::NextFromLayer if self.pacing.layer_free() => self.layer.next_drawable(),
             NextDrawable::NextFromLayer => None,
             NextDrawable::DisplayLink(update) => update.clone(),
-            NextDrawable::Paced(pending) => Some(pending.drawable.0.clone()),
+            NextDrawable::Paced(pending) => pending
+                .drawable
+                .as_ref()
+                .map(|d| d.0.clone())
+                .or_else(|| self.layer.next_drawable()),
         }
     }
     pub(super) fn visible(&self) -> bool {
         self.visible && self.config.width.min(self.config.height) != 0
     }
     pub(super) fn drawable_known_missing(&self) -> bool {
-        !self.visible()
-            || match self.source {
-                NextDrawable::NextFromLayer => !self.pacing.layer_free(),
-                NextDrawable::DisplayLink(ref update) => update.is_none(),
-                NextDrawable::Paced(_) => false,
-            }
+        if !self.visible() {
+            return true;
+        }
+        if self.held(|held| held.is_some()) == Some(true) {
+            return false;
+        }
+        match self.source {
+            NextDrawable::NextFromLayer => !self.pacing.layer_free(),
+            NextDrawable::DisplayLink(ref update) => update.is_none(),
+            NextDrawable::Paced(_) => false,
+        }
+    }
+    /// Whether the currently staged update (if any) fits `pixels` without stretching.
+    pub fn fits_pending(&self, pixels: [u32; 2]) -> bool {
+        if !self.visible() || pixels.contains(&0) {
+            return false;
+        }
+        if let Some(fits) = self
+            .held(|held| {
+                held.as_ref()
+                    .map(|pending| pending.matches(pixels).unwrap_or(false))
+            })
+            .flatten()
+        {
+            return fits;
+        }
+        self.config.width == pixels[0] && self.config.height == pixels[1]
     }
     pub(super) fn check_size(&self) -> Result<(), String> {
         if let Some(request) = &self.window_size {
@@ -86,6 +134,7 @@ impl MetalSurface {
     pub(super) fn submitted(&mut self) {
         let _ = self.settle();
         self.read = None;
+        drop(self.held(Option::take).flatten());
         self.source = match self.pacing {
             pacing::Paced::Link(_) => NextDrawable::DisplayLink(None),
             _ => NextDrawable::NextFromLayer,
@@ -176,11 +225,14 @@ impl MetalSurface {
             && (width, height) != (self.config.width as usize, self.config.height as usize)
         {
             if self.layer.hosted() {
-                if let pacing::Paced::Link(pacer) = &self.pacing
-                    && let NextDrawable::Paced(pending) =
+                if let pacing::Paced::Link(pacer) = &self.pacing {
+                    if let Some(pending) = self.held(Option::take).flatten() {
+                        pacer.shared.put_back(pending, true);
+                    } else if let NextDrawable::Paced(pending) =
                         std::mem::replace(&mut self.source, NextDrawable::DisplayLink(None))
-                {
-                    pacer.shared.put_back(pending, true);
+                    {
+                        pacer.shared.put_back(pending, true);
+                    }
                 }
                 self.mismatches = self.mismatches.saturating_add(1);
                 // Allow the three-drawable pool and one handoff to catch up.
@@ -453,6 +505,7 @@ impl MetalDevice {
                 window_size: None,
                 last_present: None,
                 source: Default::default(),
+                executor_pending: std::sync::OnceLock::new(),
                 snapshot: None,
                 first_picture_presented: Default::default(),
                 pacing: pacing::Paced::Off("not paced; fix: call pace_metal_layer"),
@@ -463,6 +516,10 @@ impl MetalDevice {
                 stale: false,
             },
         );
+        #[cfg(all(test, any(target_os = "macos", target_env = "sim"), debug_assertions))]
+        if self.pacing_seed == crate::pacing_tests::PacingSeed::EagerSlot {
+            self.layers[&surface].executor_slot();
+        }
         self.table.attach(surface);
         Ok(())
     }

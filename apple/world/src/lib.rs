@@ -1,34 +1,42 @@
-//! iOS UIKit World Host link unit (LLP 1187.000 U1–U3 & C1).
+//! Apple World Host link unit (LLP 1187.000): consolidates UIKit/AppKit world
+//! hosting onto `exact-game-mount`, `exact-game-host`, `exact-gpu-metal::HostLayer`,
+//! and `exact-gpu-metal::MetalFrameExecutor`.
 //!
-//! Runs an [`exact_game_core::Game`] simulation on a dedicated world thread
-//! bound to one UIKit `WorldView` (`CAMetalLayer`), coalesces plain JSON
-//! surface records (`<= 65,536` bytes) into a single main-thread slot for
-//! `exactSurface(<name>)`, and forwards bounded `postMessage(text, <name>)`
-//! commands and monotonic-timestamp touch/action inputs without blocking UIKit.
-//!
-//! Holds zero process-global state; every resource is owned by [`WorldSession`].
+//! Holds zero process-global mutable state (P12); every resource is owned by
+//! [`WorldSession`].
 
+pub mod clocks;
 #[allow(unsafe_code)]
 pub mod ffi;
-#[cfg(target_vendor = "apple")]
-pub mod metal;
+pub mod host;
+pub mod hosted;
+pub mod store;
 
-use exact_game_core::{
-    data, Game, Identity, Inbound, InputEvent, InputKind, Player, Pointer, PointerPhase, Sim,
-};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+pub use clocks::AppleClocks;
+#[cfg(target_vendor = "apple")]
+pub use host::AppleMetalHost;
+pub use host::AppleWindow;
+#[cfg(any(feature = "fixture", not(target_vendor = "apple")))]
+pub use host::{HeadlessHost, NullDevice};
+pub use hosted::{AppleDeviceEvent, HostedWorld};
+pub use store::SaveStore;
+
+use exact_game_core::{Game, Identity, PointerPhase, Sim};
+use exact_game_host::{Level, Made, Refusal, Registered, ViewFacts, WallTime};
+use exact_game_mount::{channel, FrameHost, Handle, Launch, Mount, Notices, Posted, WindowId};
+use host::Status;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 /// Maximum UTF-8 byte length of a single `exactSurface` JSON record or
 /// `postMessage` text command across the world host boundary.
-pub const MAX_RECORD_BYTES: usize = 65_536;
+pub const MAX_RECORD_BYTES: usize = exact_game_host::MAX_RECORD_BYTES;
 
-/// Maximum number of queued `postMessage` commands buffered before the world
-/// thread drains them (matches `host/web-js/commands.js`).
-pub const MAX_PENDING_POSTS: usize = 64;
+/// Maximum number of queued inputs/posts buffered before the frame thread drains them.
+pub const MAX_PENDING_POSTS: usize = exact_game_host::MAX_INPUTS;
 
 /// Maximum projected 3D-to-2D world anchors carried across one frame hand-off.
 pub const MAX_ANCHORS: usize = 128;
@@ -44,6 +52,8 @@ pub const HAPTIC_SELECTION: u8 = 3;
 pub const HAPTIC_NOTIFY_SUCCESS: u8 = 4;
 pub const HAPTIC_NOTIFY_WARNING: u8 = 5;
 pub const HAPTIC_NOTIFY_ERROR: u8 = 6;
+
+const REST_BOUND: Duration = Duration::from_millis(250);
 
 /// Projected 3D world-space anchor in logical UIKit view points, carried across
 /// the frame-thread boundary without triggering a Contract HUD commit.
@@ -68,60 +78,6 @@ pub struct WorldHaptic {
     pub sharpness: f32,
 }
 
-/// Pluggable renderer seam owned by the dedicated world frame thread.
-/// Constructed on the frame thread via [`WorldSession::start_with_renderer_factory`]
-/// so `!Send` GPU executors (such as `MetalDevice::for_host`) never cross threads
-/// or touch the UIKit main thread (LLP 1187.000 A1).
-pub trait WorldRenderer: 'static {
-    /// Updates backing pixel dimensions and display scale after `layoutSubviews`.
-    fn resize(&mut self, _pixels: [u32; 2], _scale: f32) {}
-
-    /// Updates surface visibility (`didMoveToWindow`).
-    fn set_visible(&mut self, _visible: bool) {}
-
-    /// Presents one frame for `sim`; returns `true` when a frame was presented.
-    fn render(&mut self, _sim: &Sim) -> bool {
-        true
-    }
-}
-
-/// Default headless/pacing renderer used when no GPU backend is attached.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct NullRenderer;
-
-impl WorldRenderer for NullRenderer {}
-
-/// Touch/pointer/action/lifecycle event delivered from the UIKit main thread to
-/// the dedicated world frame thread.
-#[derive(Clone, Debug, PartialEq)]
-pub enum WorldInput {
-    /// Touch or pointer contact phase at logical points `(x, y)` with UIKit
-    /// monotonic event timestamp in seconds.
-    Pointer {
-        phase: PointerPhase,
-        at: [f64; 2],
-        timestamp_s: f64,
-    },
-    /// Logical action pressed or released with monotonic timestamp.
-    Action {
-        name: String,
-        down: bool,
-        timestamp_s: f64,
-    },
-    /// Text command released from Contract UI via `postMessage(text, surface)`.
-    Message(String),
-    /// Drawable pixel dimensions and backing scale updated by `layoutSubviews`.
-    Resize { pixels: [u32; 2], scale: f32 },
-    /// View visibility changed (`didMoveToWindow`).
-    Visible(bool),
-    /// App lifecycle suspension (`willResignActive` / `didBecomeActive`).
-    Suspend(bool),
-    /// Advance `n` simulation ticks immediately (used by display-link pacing or tests).
-    Step(u64),
-    /// Shut down the world thread cleanly.
-    Close,
-}
-
 /// Producer implemented by a mounted game world to supply plain JSON surface
 /// records for `exactSurface(<name>)`, optional projected 3D world anchors,
 /// optional haptic cues, and its inbound message topic.
@@ -143,36 +99,191 @@ pub trait WorldSurface: Send + 'static {
     fn take_haptics(&mut self, _sim: &Sim) -> Vec<WorldHaptic> {
         Vec::new()
     }
+
+    /// The topic on which the game is told, once, how long it was away: a
+    /// `u64` of whole milliseconds on the first tick after an absence ends,
+    /// or after a mount restores a save taken while it was away. None tells
+    /// nothing.
+    fn absence_topic(&self) -> Option<&str> {
+        None
+    }
 }
 
-/// Single-slot coalescing record mailbox shared between the world thread and
-/// the UIKit main thread.
-pub type SurfaceSlot = Arc<Mutex<Option<String>>>;
-
-/// Single-slot coalescing anchor mailbox shared between the world thread and
-/// the UIKit main thread.
+/// Single-slot coalescing anchor mailbox shared between the world thread and main.
 pub type AnchorSlot = Arc<Mutex<Option<Vec<WorldAnchor>>>>;
 
-/// Bounded FIFO haptic queue drained by the UIKit main thread on wakeup.
+/// Bounded FIFO haptic queue drained by the main thread on wakeup.
 pub type HapticQueue = Arc<Mutex<Vec<WorldHaptic>>>;
 
-/// Session-owned handle to one running UIKit world on its dedicated thread.
-/// Dropping [`WorldSession`] asks the world thread to exit and joins it.
+/// A session's side channels, handed to a registered world's constructor.
+#[derive(Clone)]
+pub struct Sides {
+    pub anchors: AnchorSlot,
+    pub haptics: HapticQueue,
+    pub wake: Arc<dyn Fn() + Send + Sync>,
+    /// A behaviour broken on purpose in the world these sides are handed to.
+    #[cfg(test)]
+    pub(crate) seed: hosted::Seed,
+}
+
+impl Sides {
+    pub fn new(wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        Self {
+            anchors: Arc::default(),
+            haptics: Arc::default(),
+            wake,
+            #[cfg(test)]
+            seed: hosted::Seed::None,
+        }
+    }
+}
+
+/// Constructs a registered world from the mount's JSON arguments, the stored
+/// envelope verbatim (A14), the mount's wall time and the session's side channels.
+pub type WorldMake =
+    fn(&str, Option<&[u8]>, WallTime, Sides) -> Result<Made<AppleDeviceEvent>, Refusal>;
+
+/// One surface of the app's world table.
+pub struct WorldRow {
+    pub surface: &'static str,
+    pub make: WorldMake,
+}
+
+/// Defines `exact_world_mount` (`exact_world.h`) over an app's world table,
+/// one row a `worlds` entry of its manifest: `"surface" => make`, where `make`
+/// is a [`WorldMake`]. The Apple build writes the one invocation an app's
+/// archive holds, in a crate of its own that links only the worlds its
+/// manifest names (A8); this crate defines no `exact_world_mount` itself, so an
+/// app with no world links none of this.
+#[macro_export]
+macro_rules! world_table {
+    ($($surface:literal => $make:path),* $(,)?) => {
+        /// Mounts the world a surface of the app's world table names; see
+        /// `exact_world.h`.
+        ///
+        /// # Safety
+        /// As [`exact_apple_world::ffi::mount_c`].
+        #[no_mangle]
+        #[allow(clippy::too_many_arguments)]
+        pub unsafe extern "C" fn exact_world_mount(
+            surface_name: *const u8,
+            surface_name_len: usize,
+            save_dir: *const u8,
+            save_dir_len: usize,
+            metal_layer: *mut ::std::ffi::c_void,
+            width_px: u32,
+            height_px: u32,
+            scale: f32,
+            wake_context: usize,
+            wake_signal: ::std::option::Option<extern "C" fn(usize)>,
+            wake_release: ::std::option::Option<extern "C" fn(usize)>,
+        ) -> *mut $crate::ffi::ExactWorldHandle {
+            const SURFACES: &[$crate::WorldRow] = &[
+                $($crate::WorldRow { surface: $surface, make: $make }),*
+            ];
+            // SAFETY: The caller's guarantees are passed on unchanged.
+            unsafe {
+                $crate::ffi::mount_c(
+                    SURFACES,
+                    surface_name,
+                    surface_name_len,
+                    save_dir,
+                    save_dir_len,
+                    metal_layer,
+                    [width_px, height_px],
+                    scale,
+                    wake_context,
+                    wake_signal,
+                    wake_release,
+                )
+            }
+        }
+    };
+}
+
+/// Session-owned handle to one mounted world running on `exact-game-mount`.
+/// Dropping [`WorldSession`] unmounts the world and joins its frame thread.
 pub struct WorldSession {
     surface_name: String,
-    tx: Sender<WorldInput>,
-    slot: SurfaceSlot,
+    handle: Mutex<Handle<AppleDeviceEvent, AppleWindow>>,
+    window_id: WindowId,
+    clocks: AppleClocks,
     anchors: AnchorSlot,
     haptics: HapticQueue,
-    frames_presented: Arc<AtomicU64>,
-    queued_posts: Arc<AtomicUsize>,
+    status: Arc<Status>,
     thread: Option<JoinHandle<()>>,
 }
 
+pub(crate) fn view_facts(pixels: [u32; 2], scale: f32) -> ViewFacts {
+    let s = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let w = pixels[0].clamp(1, 8_192) as f32;
+    let h = pixels[1].clamp(1, 8_192) as f32;
+    ViewFacts {
+        points: [w / s, h / s],
+        scale: s,
+        safe: [0.0; 4],
+    }
+}
+
+/// Where a mount's save comes from and where its saves go (A14).
+enum Kept {
+    /// A save handed in, or none; saves stay with the session.
+    Given(Option<Vec<u8>>),
+    /// A directory of the app's for the world's files, or none.
+    Store(Option<PathBuf>),
+}
+
+impl Kept {
+    /// On the frame thread: the store, locked, and the save to mount.
+    fn open(self, surface: &str) -> Result<(Option<SaveStore>, Option<Vec<u8>>), Refusal> {
+        match self {
+            Kept::Given(kept) => Ok((None, kept)),
+            Kept::Store(None) => Ok((None, None)),
+            Kept::Store(Some(dir)) => {
+                let store = SaveStore::open(&dir, surface)?;
+                let kept = store.load()?;
+                Ok((Some(store), kept))
+            }
+        }
+    }
+}
+
+/// Opens the mount on the frame thread and runs it until it retires. A
+/// construction refusal is stored and announced through the wake.
+fn run<D, H, M>(
+    host: H,
+    device: D,
+    notices: Notices<AppleDeviceEvent, AppleWindow>,
+    launch: Launch<'_, M, AppleWindow>,
+    status: &Status,
+    wake: &(dyn Fn() + Send + Sync),
+) where
+    D: exact_gpu_device::Device,
+    H: FrameHost<D, Window = AppleWindow>,
+    M: FnOnce(&str, Option<&[u8]>, WallTime) -> Result<Made<AppleDeviceEvent>, Refusal>,
+{
+    match Mount::open(host, device, notices, launch) {
+        Ok(Some(mut mount)) => {
+            status.ready.store(true, Ordering::SeqCst);
+            // A failed turn reaches the host as a refusal before the mount closes.
+            let _ = mount.run(REST_BOUND);
+        }
+        Ok(None) => {}
+        Err(why) => {
+            status.refuse(why);
+            wake();
+        }
+    }
+}
+
 impl WorldSession {
-    /// Spawns a dedicated frame thread owning `Sim` and `surface` with the
-    /// default [`NullRenderer`], invoking `wake` whenever a fresher record,
-    /// projected anchor set, or haptic cue is ready.
+    /// Mounts `HostedWorld<S>` on a frame thread with the headless host. Returns
+    /// at once; the first record arrives through the wake.
+    #[cfg(any(feature = "fixture", not(target_vendor = "apple")))]
     pub fn start<G, S>(
         surface_name: impl Into<String>,
         args: G::Args,
@@ -180,159 +291,245 @@ impl WorldSession {
         identity: Identity,
         surface: S,
         wake: Arc<dyn Fn() + Send + Sync>,
+        kept: Option<Vec<u8>>,
     ) -> Result<Self, String>
     where
         G: Game,
         G::Args: Send + 'static,
         S: WorldSurface,
     {
-        Self::start_with_renderer::<G, S, NullRenderer>(
-            surface_name,
-            args,
-            seed,
-            identity,
-            surface,
-            NullRenderer,
-            wake,
+        let sides = Sides::new(wake);
+        let given = sides.clone();
+        Self::open(
+            surface_name.into(),
+            AppleWindow::Headless,
+            view_facts([390, 844], 1.0),
+            sides,
+            Kept::Given(kept),
+            move |_args, kept, at| {
+                HostedWorld::make::<G>(args, seed, identity, surface, given, kept, at)
+            },
         )
     }
 
-    /// Spawns a dedicated frame thread owning `Sim`, `surface`, and `renderer`.
-    pub fn start_with_renderer<G, S, R>(
+    /// Mounts `HostedWorld<S>` over Apple Metal (`AppleMetalHost` +
+    /// `MetalFrameExecutor` + `HostLayer` or a standalone offscreen `CAMetalLayer`,
+    /// LLP 1187.000 A1, A2, A15). Returns at once.
+    #[cfg(target_vendor = "apple")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_metal<G, S>(
         surface_name: impl Into<String>,
         args: G::Args,
         seed: u64,
         identity: Identity,
         surface: S,
-        renderer: R,
+        window: AppleWindow,
+        pixels: [u32; 2],
+        scale: f32,
         wake: Arc<dyn Fn() + Send + Sync>,
+        kept: Option<Vec<u8>>,
     ) -> Result<Self, String>
     where
         G: Game,
         G::Args: Send + 'static,
         S: WorldSurface,
-        R: WorldRenderer + Send,
     {
-        Self::start_with_renderer_factory::<G, S, R, _>(
-            surface_name,
-            args,
-            seed,
-            identity,
-            surface,
-            move || Ok(renderer),
-            wake,
+        let sides = Sides::new(wake);
+        let given = sides.clone();
+        Self::open(
+            surface_name.into(),
+            window,
+            view_facts(pixels, scale),
+            sides,
+            Kept::Given(kept),
+            move |_args, kept, at| {
+                HostedWorld::make::<G>(args, seed, identity, surface, given, kept, at)
+            },
         )
     }
 
-    /// Spawns a dedicated frame thread that constructs its (`!Send`) renderer
-    /// via `make_renderer` on the frame thread itself (LLP 1187.000 A1).
-    pub fn start_with_renderer_factory<G, S, R, F>(
-        surface_name: impl Into<String>,
-        args: G::Args,
-        seed: u64,
-        identity: Identity,
-        mut surface: S,
-        make_renderer: F,
+    /// Mounts a [`Registered`] world, handing it `kept` verbatim. Its constructor
+    /// has no side channels, so it publishes records only.
+    pub fn start_registered(
+        registered: &Registered<AppleDeviceEvent>,
+        window: AppleWindow,
+        pixels: [u32; 2],
+        scale: f32,
         wake: Arc<dyn Fn() + Send + Sync>,
+        kept: Option<Vec<u8>>,
+    ) -> Result<Self, String> {
+        Self::open(
+            registered.surface.into(),
+            window,
+            view_facts(pixels, scale),
+            Sides::new(wake),
+            Kept::Given(kept),
+            registered.make,
+        )
+    }
+
+    /// Mounts a row of a world table, handing it the session's side channels.
+    /// With a directory of the app's, the frame thread reads the world's save
+    /// from it and writes each new save there whole (A14); without one, saves
+    /// stay with the session.
+    pub fn start_row(
+        row: &WorldRow,
+        window: AppleWindow,
+        facts: ViewFacts,
+        wake: Arc<dyn Fn() + Send + Sync>,
+        store: Option<PathBuf>,
+    ) -> Result<Self, String> {
+        Self::start_row_with(row, window, facts, Sides::new(wake), store)
+    }
+
+    fn start_row_with(
+        row: &WorldRow,
+        window: AppleWindow,
+        facts: ViewFacts,
+        sides: Sides,
+        store: Option<PathBuf>,
+    ) -> Result<Self, String> {
+        let make = row.make;
+        let given = sides.clone();
+        Self::open(
+            row.surface.into(),
+            window,
+            facts,
+            sides,
+            Kept::Store(store),
+            move |args, kept, at| make(args, kept, at, given),
+        )
+    }
+
+    /// Spawns the frame thread and returns without waiting for it: the mount is
+    /// ready once [`Self::ready`] holds, and a refusal is [`Self::refusal`].
+    fn open<M>(
+        surface_name: String,
+        window: AppleWindow,
+        facts: ViewFacts,
+        sides: Sides,
+        kept: Kept,
+        make: M,
     ) -> Result<Self, String>
     where
-        G: Game,
-        G::Args: Send + 'static,
-        S: WorldSurface,
-        R: WorldRenderer,
-        F: FnOnce() -> Result<R, String> + Send + 'static,
+        M: FnOnce(&str, Option<&[u8]>, WallTime) -> Result<Made<AppleDeviceEvent>, Refusal>
+            + Send
+            + 'static,
     {
-        let surface_name = surface_name.into();
         if surface_name.trim().is_empty() {
             return Err("world surface name must not be empty".into());
         }
-        let (tx, rx) = mpsc::channel();
-        let slot: SurfaceSlot = Arc::new(Mutex::new(None));
-        let anchors: AnchorSlot = Arc::new(Mutex::new(None));
-        let haptics: HapticQueue = Arc::new(Mutex::new(Vec::new()));
-        let frames_presented = Arc::new(AtomicU64::new(0));
-        let queued_posts = Arc::new(AtomicUsize::new(0));
-        let (boot_tx, boot_rx) = mpsc::sync_channel::<Result<(), String>>(1);
-
-        let thread_slot = slot.clone();
-        let thread_anchors = anchors.clone();
-        let thread_haptics = haptics.clone();
-        let thread_frames = frames_presented.clone();
-        let thread_posts = queued_posts.clone();
-        let thread_name = format!("exact-world-{surface_name}");
-        let handle = thread::Builder::new()
-            .name(thread_name)
-            .spawn(move || {
-                let mut renderer = match make_renderer() {
-                    Ok(renderer) => renderer,
-                    Err(err) => {
-                        let _ = boot_tx.send(Err(format!("world renderer refused: {err}")));
-                        return;
-                    }
-                };
-                let mut sim = match Sim::new::<G>(args, seed, identity) {
-                    Ok(sim) => sim,
-                    Err(err) => {
-                        let _ = boot_tx.send(Err(format!("world boot refused: {err:?}")));
-                        return;
-                    }
-                };
-                let mut last_anchors = Vec::new();
-                let initial_view = [390.0_f64, 844.0_f64];
-                // Publish initial frame outputs before signaling boot ready so callers
-                // observe deterministic first state immediately after `start`.
-                sim.step(1);
-                if renderer.render(&sim) {
-                    thread_frames.fetch_add(1, Ordering::Relaxed);
-                }
-                publish_outputs(
-                    &mut surface,
-                    &sim,
-                    initial_view,
-                    &mut last_anchors,
-                    &thread_slot,
-                    &thread_anchors,
-                    &thread_haptics,
-                    &wake,
+        facts.pixels().map_err(|why| why.0)?;
+        let clocks = AppleClocks::new();
+        let status = Arc::new(Status::default());
+        let (handle, notices) = channel::<AppleDeviceEvent, AppleWindow>();
+        let shared = status.clone();
+        let wake = sides.wake.clone();
+        let surface = surface_name.clone();
+        #[cfg(test)]
+        let seed = sides.seed;
+        // On the frame thread: the store is locked and read there, so neither
+        // a mount nor a close waits for the disk.
+        let opened = move || {
+            #[cfg(test)]
+            let kept = match kept {
+                Kept::Store(_) if seed == hosted::Seed::IgnoreStore => Kept::Given(None),
+                kept => kept,
+            };
+            kept.open(&surface)
+        };
+        let body: Box<dyn FnOnce() + Send> = match window {
+            #[cfg(any(feature = "fixture", not(target_vendor = "apple")))]
+            AppleWindow::Headless => {
+                let (shared, wake) = (shared.clone(), wake.clone());
+                Box::new(move || {
+                    let (store, kept) = match opened() {
+                        Ok(opened) => opened,
+                        Err(why) => return shared.refuse(why),
+                    };
+                    let host = HeadlessHost::new(clocks, shared.clone(), wake.clone(), store);
+                    let launch = Launch {
+                        make,
+                        args: "",
+                        at: clocks.wall(),
+                        kept: kept.as_deref(),
+                        window: AppleWindow::Headless,
+                        facts,
+                    };
+                    run(host, NullDevice::new(1), notices, launch, &shared, &*wake);
+                })
+            }
+            #[cfg(not(any(feature = "fixture", not(target_vendor = "apple"))))]
+            AppleWindow::Headless => {
+                return Err(
+                    "this build has no headless host; fix: mount the world on a CAMetalLayer"
+                        .into(),
                 );
-                let _ = boot_tx.send(Ok(()));
-                run_world_loop(
-                    sim,
-                    surface,
-                    renderer,
-                    rx,
-                    initial_view,
-                    last_anchors,
-                    thread_slot,
-                    thread_anchors,
-                    thread_haptics,
-                    thread_frames,
-                    thread_posts,
-                    wake,
-                );
-            })
+            }
+            #[cfg(target_vendor = "apple")]
+            window => {
+                let (shared, wake) = (shared.clone(), wake.clone());
+                Box::new(move || {
+                    let caps = exact_gpu_device::Capabilities::default();
+                    let (device, host_layer) = match &window {
+                        AppleWindow::Host(layer) => (
+                            exact_gpu_metal::MetalDevice::for_host(layer, caps),
+                            Some(layer.clone()),
+                        ),
+                        _ => (exact_gpu_metal::MetalDevice::new(caps), None),
+                    };
+                    let device = match device {
+                        Ok(d) => d,
+                        Err(why) => return shared.refuse(Refusal(why)),
+                    };
+                    let (store, kept) = match opened() {
+                        Ok(opened) => opened,
+                        Err(why) => return shared.refuse(why),
+                    };
+                    let host = AppleMetalHost::new(
+                        clocks,
+                        host_layer,
+                        shared.clone(),
+                        wake.clone(),
+                        store,
+                    );
+                    let launch = Launch {
+                        make,
+                        args: "",
+                        at: clocks.wall(),
+                        kept: kept.as_deref(),
+                        window,
+                        facts,
+                    };
+                    run(host, device, notices, launch, &shared, &*wake);
+                })
+            }
+        };
+        // Whatever ended the frame thread, the view is told once it has.
+        let ending = (shared, wake);
+        #[cfg(test)]
+        let marks = seed != hosted::Seed::SilentEnd;
+        #[cfg(not(test))]
+        let marks = true;
+        let body = move || {
+            body();
+            ending.0.ended.store(marks, Ordering::SeqCst);
+            (ending.1)();
+        };
+        let thread = thread::Builder::new()
+            .name(format!("exact-world-{surface_name}"))
+            .spawn(body)
             .map_err(|e| format!("failed to spawn world thread: {e}"))?;
-
-        match boot_rx.recv() {
-            Ok(Ok(())) => Ok(Self {
-                surface_name,
-                tx,
-                slot,
-                anchors,
-                haptics,
-                frames_presented,
-                queued_posts,
-                thread: Some(handle),
-            }),
-            Ok(Err(err)) => {
-                let _ = handle.join();
-                Err(err)
-            }
-            Err(_) => {
-                let _ = handle.join();
-                Err("world thread exited before boot completed".into())
-            }
-        }
+        Ok(Self {
+            surface_name,
+            handle: Mutex::new(handle),
+            window_id: WindowId::INITIAL,
+            clocks,
+            anchors: sides.anchors,
+            haptics: sides.haptics,
+            status,
+            thread: Some(thread),
+        })
     }
 
     /// Surface name bound to `exactSurface(<name>)`.
@@ -340,50 +537,117 @@ impl WorldSession {
         &self.surface_name
     }
 
+    /// Whether the mount has been constructed and attached and takes input.
+    pub fn ready(&self) -> bool {
+        self.status.ready.load(Ordering::SeqCst)
+    }
+
+    /// The latest refusal the frame thread reported: a refused construction,
+    /// a failed turn, a save that could not be written, or a refused input or
+    /// record field.
+    pub fn refusal(&self) -> Option<Refusal> {
+        self.status.refusal()
+    }
+
+    /// The oldest refusal the view has not yet taken.
+    pub fn take_refusal(&self) -> Option<Refusal> {
+        self.status.take_refusal()
+    }
+
+    /// Whether the frame thread has ended: the mount was refused or retired,
+    /// so the session only closes. The wake announces it.
+    pub fn ended(&self) -> bool {
+        self.status.ended.load(Ordering::SeqCst)
+    }
+
+    /// The newest whole save the world handed its host (A14), kept by the session.
+    pub fn saved(&self) -> Option<Vec<u8>> {
+        self.status.saved()
+    }
+
+    /// The envelope a constructor refused, kept aside and never overwritten.
+    pub fn aside(&self) -> Option<Vec<u8>> {
+        self.status.aside()
+    }
+
+    fn handle(&self) -> std::sync::MutexGuard<'_, Handle<AppleDeviceEvent, AppleWindow>> {
+        self.handle.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Enqueues a touch/pointer event with its monotonic UIKit timestamp.
     pub fn pointer(&self, phase: PointerPhase, at: [f64; 2], timestamp_s: f64) -> bool {
-        self.tx
-            .send(WorldInput::Pointer {
-                phase,
-                at,
-                timestamp_s,
+        let time = self.clocks.event_time(timestamp_s);
+        self.handle()
+            .input(Posted::Device {
+                at: time,
+                event: AppleDeviceEvent::Pointer { phase, at },
             })
             .is_ok()
     }
 
     /// Enqueues a logical action press/release with its monotonic UIKit timestamp.
     pub fn action(&self, name: impl Into<String>, down: bool, timestamp_s: f64) -> bool {
-        self.tx
-            .send(WorldInput::Action {
-                name: name.into(),
-                down,
-                timestamp_s,
+        let time = self.clocks.event_time(timestamp_s);
+        self.handle()
+            .input(Posted::Device {
+                at: time,
+                event: AppleDeviceEvent::Action {
+                    name: name.into(),
+                    down,
+                },
             })
             .is_ok()
     }
 
     /// Updates drawable pixel size and display scale from `layoutSubviews`.
     pub fn resize(&self, pixels: [u32; 2], scale: f32) -> bool {
-        self.tx.send(WorldInput::Resize { pixels, scale }).is_ok()
+        self.resize_facts(view_facts(pixels, scale))
+    }
+
+    /// Sends view facts whose pixels the host layer was already given.
+    pub fn resize_facts(&self, facts: ViewFacts) -> bool {
+        self.handle().size(self.window_id, facts).is_ok()
     }
 
     /// Updates visibility from `didMoveToWindow`.
     pub fn set_visible(&self, visible: bool) -> bool {
-        self.tx.send(WorldInput::Visible(visible)).is_ok()
+        let at = self.clocks.wall();
+        self.handle().visible(visible, at).is_ok()
     }
 
-    /// Suspends or resumes simulation stepping on app lifecycle edges.
+    /// Suspends or resumes simulation stepping on app lifecycle edges. A
+    /// suspension saves (A14).
     pub fn set_suspended(&self, suspended: bool) -> bool {
-        self.tx.send(WorldInput::Suspend(suspended)).is_ok()
+        let at = self.clocks.wall();
+        let mut h = self.handle();
+        if suspended {
+            h.stop(at).is_ok()
+        } else {
+            h.start(at).is_ok()
+        }
+    }
+
+    /// Reports host memory and thermal pressure to the world's rate governor (A9).
+    pub fn set_pressure(&self, memory: Level, thermal: Level) -> bool {
+        self.handle().pressure(memory, thermal).is_ok()
     }
 
     /// Requests `ticks` simulation steps immediately.
     pub fn step(&self, ticks: u64) -> bool {
-        self.tx.send(WorldInput::Step(ticks)).is_ok()
+        if ticks == 0 {
+            return true;
+        }
+        let at = self.clocks.monotonic();
+        self.handle()
+            .input(Posted::Device {
+                at,
+                event: AppleDeviceEvent::Step(ticks),
+            })
+            .is_ok()
     }
 
     /// Releases a `postMessage(text, surface)` command to the world thread in
-    /// FIFO order, enforcing the 65,536-byte limit and 64-command queue cap.
+    /// FIFO order, unchanged, enforcing the 65,536-byte limit and 64-entry cap.
     pub fn post_message(&self, text: impl Into<String>) -> Result<(), String> {
         let text = text.into();
         if text.len() > MAX_RECORD_BYTES {
@@ -392,25 +656,19 @@ impl WorldSession {
                 text.len()
             ));
         }
-        let prev = self.queued_posts.fetch_add(1, Ordering::AcqRel);
-        if prev >= MAX_PENDING_POSTS {
-            self.queued_posts.fetch_sub(1, Ordering::AcqRel);
-            return Err(format!(
-                "postMessage dropped: {MAX_PENDING_POSTS} posts already wait for surface \"{}\"",
-                self.surface_name
-            ));
-        }
-        if self.tx.send(WorldInput::Message(text)).is_err() {
-            self.queued_posts.fetch_sub(1, Ordering::AcqRel);
-            return Err("world thread is closed".into());
-        }
-        Ok(())
+        let at = self.clocks.monotonic();
+        self.handle()
+            .input(Posted::Post {
+                at,
+                text: text.into_boxed_str(),
+            })
+            .map_err(|unsent| unsent.why.0)
     }
 
     /// Takes the newest coalesced `exactSurface` JSON record published by the
-    /// world thread, if one arrived since the previous take.
+    /// frame thread, if one arrived since the previous take.
     pub fn take_record(&self) -> Option<String> {
-        self.slot.lock().unwrap_or_else(|e| e.into_inner()).take()
+        self.handle().take_record().map(|snap| snap.text)
     }
 
     /// Takes the newest coalesced projected 3D anchor list, if updated since
@@ -428,18 +686,49 @@ impl WorldSession {
         std::mem::take(&mut *queue)
     }
 
-    /// Total frames presented by the world's [`WorldRenderer`] while visible.
+    /// Total frames presented while visible (answered by `exact-game-mount`'s ledger).
     pub fn frame_count(&self) -> u64 {
-        self.frames_presented.load(Ordering::Relaxed)
+        self.status.frames.load(Ordering::Relaxed)
     }
 
-    /// Stops and joins the world thread cleanly.
-    pub fn close(mut self) {
+    /// Pictures the executor answered, shown or withheld. A layer on no display
+    /// has its pictures withheld (`MTLDrawable.presentedTime` reads zero), so
+    /// they count here and not in [`Self::frame_count`].
+    pub fn pictures(&self) -> u64 {
+        self.status.pictures.load(Ordering::Relaxed)
+    }
+
+    /// Unmounts with a final save, joins the frame thread and returns the save.
+    pub fn close(mut self) -> Option<Vec<u8>> {
         self.shutdown();
+        self.status.saved()
+    }
+
+    /// Unmounts with a final save and returns at once. A thread of its own
+    /// joins the frame thread and then runs `then`.
+    pub fn close_detached(mut self, then: impl FnOnce() + Send + 'static) {
+        self.unmount();
+        let thread = self.thread.take();
+        let reap = move || {
+            if let Some(thread) = thread {
+                let _ = thread.join();
+            }
+            then();
+        };
+        // Without a reaper the frame thread still ends on the unmount, detached,
+        // and `then`'s captures drop here.
+        let _ = thread::Builder::new()
+            .name("exact-world-close".into())
+            .spawn(reap);
+    }
+
+    fn unmount(&self) {
+        let at = self.clocks.wall();
+        let _ = self.handle().unmount(at, true);
     }
 
     fn shutdown(&mut self) {
-        let _ = self.tx.send(WorldInput::Close);
+        self.unmount();
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
@@ -449,198 +738,5 @@ impl WorldSession {
 impl Drop for WorldSession {
     fn drop(&mut self) {
         self.shutdown();
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn publish_outputs<S: WorldSurface>(
-    surface: &mut S,
-    sim: &Sim,
-    view_points: [f64; 2],
-    last_anchors: &mut Vec<WorldAnchor>,
-    slot: &SurfaceSlot,
-    anchors_slot: &AnchorSlot,
-    haptics_queue: &HapticQueue,
-    wake: &Arc<dyn Fn() + Send + Sync>,
-) {
-    let mut woke = false;
-
-    if let Some(json) = surface.record(sim) {
-        let trimmed = json.trim();
-        if json.len() <= MAX_RECORD_BYTES && trimmed.starts_with('{') && trimmed.ends_with('}') {
-            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(json);
-            woke = true;
-        }
-    }
-
-    let mut next_anchors = surface.anchors(sim, view_points);
-    if next_anchors.len() > MAX_ANCHORS {
-        next_anchors.truncate(MAX_ANCHORS);
-    }
-    if next_anchors != *last_anchors {
-        *last_anchors = next_anchors.clone();
-        *anchors_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(next_anchors);
-        woke = true;
-    }
-
-    let cues = surface.take_haptics(sim);
-    if !cues.is_empty() {
-        let mut queue = haptics_queue.lock().unwrap_or_else(|e| e.into_inner());
-        for mut cue in cues {
-            if queue.len() >= MAX_PENDING_HAPTICS {
-                break;
-            }
-            cue.intensity = if cue.intensity.is_finite() {
-                cue.intensity.clamp(0.0, 1.0)
-            } else {
-                0.5
-            };
-            cue.sharpness = if cue.sharpness.is_finite() {
-                cue.sharpness.clamp(0.0, 1.0)
-            } else {
-                0.5
-            };
-            queue.push(cue);
-        }
-        woke = true;
-    }
-
-    if woke {
-        wake();
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn run_world_loop<S: WorldSurface, R: WorldRenderer>(
-    mut sim: Sim,
-    mut surface: S,
-    mut renderer: R,
-    rx: Receiver<WorldInput>,
-    mut view_points: [f64; 2],
-    mut last_anchors: Vec<WorldAnchor>,
-    slot: SurfaceSlot,
-    anchors_slot: AnchorSlot,
-    haptics_queue: HapticQueue,
-    frames_presented: Arc<AtomicU64>,
-    queued_posts: Arc<AtomicUsize>,
-    wake: Arc<dyn Fn() + Send + Sync>,
-) {
-    let mut visible = true;
-    let mut suspended = false;
-    let mut last_timestamp_s = 0.0_f64;
-
-    loop {
-        let first = match rx.recv_timeout(Duration::from_millis(16)) {
-            Ok(ev) => Some(ev),
-            Err(mpsc::RecvTimeoutError::Timeout) => None,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-        };
-
-        let mut dirty = false;
-        let mut requested_steps = 0u64;
-        let mut iter_events = Vec::new();
-        if let Some(ev) = first {
-            iter_events.push(ev);
-        }
-        while let Ok(ev) = rx.try_recv() {
-            iter_events.push(ev);
-        }
-
-        for ev in iter_events {
-            match ev {
-                WorldInput::Close => return,
-                WorldInput::Visible(v) => {
-                    visible = v;
-                    renderer.set_visible(v);
-                }
-                WorldInput::Suspend(s) => suspended = s,
-                WorldInput::Resize { pixels, scale } => {
-                    let s = f64::from(scale.max(1.0));
-                    view_points = [f64::from(pixels[0]) / s, f64::from(pixels[1]) / s];
-                    renderer.resize(pixels, scale.max(1.0));
-                    dirty = true;
-                }
-                WorldInput::Step(n) => {
-                    requested_steps = requested_steps.saturating_add(n);
-                }
-                WorldInput::Pointer {
-                    phase,
-                    at,
-                    timestamp_s,
-                } => {
-                    if timestamp_s.is_finite() && timestamp_s >= last_timestamp_s {
-                        last_timestamp_s = timestamp_s;
-                    }
-                    let pointer = Pointer {
-                        position: [(at[0] * 64.0).round() as i32, (at[1] * 64.0).round() as i32],
-                        view_size: [
-                            (view_points[0] * 64.0).round().max(1.0) as u32,
-                            (view_points[1] * 64.0).round().max(1.0) as u32,
-                        ],
-                        view: 0,
-                        phase,
-                        ray: None,
-                    };
-                    let _ = sim.input(InputEvent {
-                        at: sim.tick(),
-                        player: Player(0),
-                        kind: InputKind::Pointer(pointer),
-                    });
-                    dirty = true;
-                }
-                WorldInput::Action {
-                    name,
-                    down,
-                    timestamp_s,
-                } => {
-                    if timestamp_s.is_finite() && timestamp_s >= last_timestamp_s {
-                        last_timestamp_s = timestamp_s;
-                    }
-                    let kind = if down {
-                        InputKind::Pressed(name)
-                    } else {
-                        InputKind::Released(name)
-                    };
-                    let _ = sim.input(InputEvent {
-                        at: sim.tick(),
-                        player: Player(0),
-                        kind,
-                    });
-                    dirty = true;
-                }
-                WorldInput::Message(text) => {
-                    queued_posts.fetch_sub(1, Ordering::AcqRel);
-                    let _ = sim.input(InputEvent {
-                        at: sim.tick(),
-                        player: Player(0),
-                        kind: InputKind::Message(Inbound {
-                            topic: surface.command_topic().into(),
-                            payload: data::encode(&text),
-                        }),
-                    });
-                    dirty = true;
-                }
-            }
-        }
-
-        if !suspended && (visible || requested_steps > 0) {
-            let steps = requested_steps.max(u64::from(dirty));
-            if steps > 0 {
-                sim.step(steps);
-                if visible && renderer.render(&sim) {
-                    frames_presented.fetch_add(1, Ordering::Relaxed);
-                }
-                publish_outputs(
-                    &mut surface,
-                    &sim,
-                    view_points,
-                    &mut last_anchors,
-                    &slot,
-                    &anchors_slot,
-                    &haptics_queue,
-                    &wake,
-                );
-            }
-        }
     }
 }

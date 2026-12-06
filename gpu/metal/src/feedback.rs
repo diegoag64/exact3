@@ -129,6 +129,23 @@ impl Feedback {
             .as_ref()
             .map_or(0, |s| s.lock().unwrap_or_else(|e| e.into_inner()).evictions)
     }
+    pub fn has_pending(&self) -> bool {
+        self.0.as_ref().is_some_and(|s| {
+            !s.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entries
+                .is_empty()
+        })
+    }
+    pub fn has_pending_submission(&self, id: SubmissionId) -> bool {
+        self.0.as_ref().is_some_and(|s| {
+            s.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entries
+                .iter()
+                .any(|e| e.submission.is_some_and(|(sub, _)| sub == id))
+        })
+    }
     #[cfg(test)]
     pub fn capacity(&self) -> usize {
         self.0.as_ref().unwrap().lock().unwrap().entries.capacity()
