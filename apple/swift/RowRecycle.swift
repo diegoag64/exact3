@@ -71,6 +71,7 @@ extension SessionView {
         resetRecycledScroll(old, view)
         resetRecycledColourScope(old, view)
         resetRecycledButton(view)
+        resetRecycledGesture(view)
         keptView = view
       }
       let keptLayer = detachRecycledLayer(old)

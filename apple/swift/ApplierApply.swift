@@ -800,6 +800,7 @@ extension SessionView {
     controlFace(id)
     vectorFace(id)
     hrefFace(id)
+    gestureFace(id)
     imageFace(id)
     #if APPEARANCE
       if let layer = layers[id], views[id] == nil && layer.superlayer == nil { mount(id) }

@@ -528,6 +528,7 @@ fn build_at(
         if alerts || hrefs || canvas_field_events || field_keys || hover {
             sources.push(root().join("apple/swift/NativeInput.swift"));
         }
+        let gestures = swift_hooks::plan_uses_gestures(&plan);
         native_hints |= crate::selection::native_hints(&plan)
             || scene_admission
             || alerts
@@ -537,7 +538,8 @@ fn build_at(
             || hrefs
             || viewport
             || field_policy
-            || hover;
+            || hover
+            || gestures;
         if alerts {
             sources.push(root().join("apple/swift/Dialogs.swift"));
         }
@@ -787,15 +789,13 @@ fn build_at(
             sources.push(root().join("apple/tool/tests/images/MixedChecks.swift"));
         }
         let ibex_carrier = app_dir.join("app.ibc").is_file();
-        if ibex_carrier {
-            header.push_str(swift_hooks::IBEX_CARRIER_C_HEADER);
-            sources.push(root().join("apple/swift/IbexCarrier.swift"));
-        }
-        let gestures = swift_hooks::plan_uses_gestures(&plan);
-        if gestures {
-            header.push_str(swift_hooks::GESTURE_BRIDGE_C_HEADER);
-            sources.push(root().join("apple/swift/GestureBridge.swift"));
-        }
+        swift_hooks::attach_optional_bridges(
+            ibex_carrier,
+            gestures,
+            &root(),
+            &mut header,
+            &mut sources,
+        );
         if test_identifiers {
             sources.push(root().join("apple/swift/TestIdentifiers.swift"));
         }

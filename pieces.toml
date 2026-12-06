@@ -139,6 +139,7 @@ grow = [
   [42, "Track symlink components using symlink-only metadata and read_link targets so sibling file churn in symlinked target directories never causes false refusals."],
   [3, "Watch toolchain/device/release.toml directory and symlink chain in ReadFiles::read."],
   [44, "Reconcile apple headroom shared with main and move app_product to products.rs to keep build.rs under 1,500 lines."],
+  [30, "Wire Table::Gesture side-table text lookup, SessionView gestureFace, RowRecycle reset, and optional bridge attachment helper (LLP 1215.002)."],
 ]
 
 [[piece]]

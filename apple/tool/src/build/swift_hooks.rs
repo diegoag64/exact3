@@ -24,6 +24,24 @@ pub(super) fn plan_uses_gestures(plan: &exact_plan::Plan) -> bool {
     (0..plan.strings.len()).any(|i| plan.str(exact_plan::StrId(i as u32)) == "exact-gesture")
 }
 
+/// Appends optional Swift bridge headers and sources for selected capabilities (`P9`).
+pub(super) fn attach_optional_bridges(
+    ibex_carrier: bool,
+    gestures: bool,
+    root: &std::path::Path,
+    header: &mut String,
+    sources: &mut Vec<std::path::PathBuf>,
+) {
+    if ibex_carrier {
+        header.push_str(IBEX_CARRIER_C_HEADER);
+        sources.push(root.join("apple/swift/IbexCarrier.swift"));
+    }
+    if gestures {
+        header.push_str(GESTURE_BRIDGE_C_HEADER);
+        sources.push(root.join("apple/swift/GestureBridge.swift"));
+    }
+}
+
 /// Optional Swift host hooks emitted into generated `Links.swift`.
 ///
 /// Unselected features and acceptance suites compile to `@inline(__always)` empty
@@ -252,10 +270,14 @@ impl SwiftHooks {
             out.push_str("  @inline(__always) func headingFont(_ id: UInt32) -> UIFont? { nil }\n");
         }
         if self.gestures {
+            out.push_str("  @MainActor func gestureFace(_ id: UInt32) { guard let view = views[id], let s = snapshot else { return }; let dsl: String? = (s.row(id, .gesture) as ExactSceneGesture?).map { _ in stringBytes { exact_snapshot_side_text(s.raw, SceneTable.gesture.rawValue, UInt64(id), $0) } }; ExactGestureBridge.sync(view, nodeId: UInt64(id), dsl: dsl) }\n");
+            out.push_str("  @MainActor func resetRecycledGesture(_ view: UIView) { ExactGestureBridge.detach(view) }\n");
             out.push_str("  @MainActor func syncGestureBridge(_ id: UInt32, dsl: String?) { if let view = views[id] { ExactGestureBridge.sync(view, nodeId: UInt64(id), dsl: dsl) } }\n");
             out.push_str("  @MainActor func detachGestureBridge(_ id: UInt32) { if let view = views[id] { ExactGestureBridge.detach(view) } }\n");
             out.push_str("  @MainActor func detachAllGestureBridges() { views.values.forEach { ExactGestureBridge.detach($0) } }\n");
         } else {
+            out.push_str("  @inline(__always) func gestureFace(_ id: UInt32) {}\n");
+            out.push_str("  @inline(__always) func resetRecycledGesture(_ view: UIView) {}\n");
             out.push_str(
                 "  @inline(__always) func syncGestureBridge(_ id: UInt32, dsl: String?) {}\n",
             );
@@ -943,6 +965,8 @@ mod tests {
         let mut plain = String::new();
         SwiftHooks::default().emit(&mut plain);
         assert!(plain.contains("@inline(__always) func attachGestureBridge("));
+        assert!(plain.contains("@inline(__always) func gestureFace(_ id: UInt32) {}"));
+        assert!(plain.contains("@inline(__always) func resetRecycledGesture(_ view: UIView) {}"));
         assert!(plain.contains("@inline(__always) func syncGestureBridge("));
         assert!(plain.contains("@inline(__always) func detachAllGestureBridges() {}"));
         assert!(!plain.contains("ExactGestureBridge"));
@@ -954,6 +978,8 @@ mod tests {
         }
         .emit(&mut wired);
         assert!(wired.contains("ExactGestureBridge(nodeId: nodeId, dsl: dsl)"));
+        assert!(wired.contains("ExactSceneGesture?"));
+        assert!(wired.contains("SceneTable.gesture.rawValue"));
         assert!(wired.contains("ExactGestureBridge.sync(view, nodeId: UInt64(id), dsl: dsl)"));
         assert!(wired.contains("ExactGestureBridge.detach(view)"));
         assert!(wired.contains("(bridge as? ExactGestureBridge)?.close()"));
