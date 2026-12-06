@@ -53,6 +53,9 @@ check = "cargo test -p exact-agent-mcp"
 seeded = "cargo test -p exact-agent-mcp seeded_"
 interface = "agent/mcp/src/lib.rs"
 ceiling = 1600
+grow = [
+  [1070, "Add verified approval diffs, isolated commit audits, session budgets, cursor-safe queries, exact://context validation, field redaction, and standalone manifest runner (LLP 1216.000/001/002)."],
+]
 
 [[piece]]
 path = "web"
@@ -86,6 +89,7 @@ ceiling = 7750
 grow = [
   [14, "Add exact fmt and exact check CLI verbs for Beta table-generated editor basics (LLP 1209.009 D3)."],
   [226, "Add exact setup, build, push, symbolicate, and migrate verbs for LLP 1209.002/004/008."],
+  [14, "Wire opt-in --agent-manifest flag into exact --static-web build (LLP 1216.002 D1)."],
 ]
 
 [[piece]]
@@ -513,6 +517,7 @@ grow = [
   [-4, "Use partition leases for SQLite creation and identify paged source refusals"],
   [143, "Validate checked opens before admission, admit recovered numbered stores, answer unknown outcomes once a store may be published and release the memory registry during empty admission"],
   [80, "Merge of main: this lane's store admission took the base's 80 spare lines, which main's rows also took"],
+  [65, "Add optional 64-bit snapshot-nonce receipt binding entry points in store/operation (LLP 1216.000 D1)."],
 ]
 
 [[piece]]

@@ -6,7 +6,7 @@ pub(crate) use active::events;
 mod address_check;
 pub(crate) mod admission;
 mod agent_manifest;
-pub use agent_manifest::build_with_agent_manifest;
+pub use agent_manifest::{build_recorded_with_agent_manifest, build_with_agent_manifest};
 mod app_data;
 mod baked_arms;
 #[doc(hidden)]
@@ -80,27 +80,9 @@ use exact_op::{Envelope, Outcome, Receipt};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
+pub use diagnostic::usage;
 pub use provenance::why;
 pub use tokens::{Design, SourceEdit, TokenEdit};
-
-pub fn usage(message: impl Into<String>) -> Envelope {
-    Envelope::new(
-        None,
-        Outcome::refused(vec![diagnostic::refusal(
-            diagnostic::USAGE,
-            message,
-            "Use build APP --out NEW_DIRECTORY [--dev] [--fragment ID] [--previous DIRECTORY] [--json]",
-        )]),
-        Receipt {
-            tool: "exact-static-web".into(),
-            version: env!("CARGO_PKG_VERSION").into(),
-            argv: Vec::new(),
-            input: serde_json::Value::Null,
-            elapsed_ms: 0,
-        },
-        false,
-    )
-}
 
 #[derive(Clone, Debug)]
 pub struct Build {
