@@ -13,10 +13,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::marker::PhantomData;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct ActivePointer {
-    pos_px: [f32; 2],
-    view_size_px: [u32; 2],
-    scale: f32,
+pub(crate) struct ActivePointer {
+    pub(crate) pos_px: [f32; 2],
+    pub(crate) view_size_px: [u32; 2],
+    pub(crate) scale: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,14 +39,14 @@ struct CheckpointSlot<A> {
 
 /// Interactive frozen-by-default agent playtest session (LLP 1183.027, LLP 1214.000).
 pub struct PlaytestSession<G: Game, A: PlaytestAdapter<G>> {
-    sim: Sim,
+    pub(crate) sim: Sim,
     args_bytes: Vec<u8>,
     seed: u64,
     identity: Identity,
     delivery: Delivery,
     settings: Settings,
     adapter: A,
-    max_step_budget: u64,
+    pub(crate) max_step_budget: u64,
     max_checkpoints: usize,
     input_log: Vec<RecordedInput>,
     total_ticks_run: u64,
@@ -54,7 +54,7 @@ pub struct PlaytestSession<G: Game, A: PlaytestAdapter<G>> {
     dropped_events: u64,
     last_observed_facts: Option<(Tick, OrderedMap<String, FactValue>)>,
     checkpoints: OrderedMap<String, CheckpointSlot<A>>,
-    active_pointers: BTreeMap<(u8, u32), ActivePointer>,
+    pub(crate) active_pointers: BTreeMap<(u8, u32), ActivePointer>,
     active_gestures: BTreeMap<u8, GestureLease>,
     retired_gestures: Vec<String>,
     look_provider: Option<Box<dyn LookProvider>>,
@@ -330,7 +330,7 @@ impl<G: Game, A: PlaytestAdapter<G>> PlaytestSession<G, A> {
         tick_events
     }
 
-    fn admit_events(&mut self, events: Vec<InputEvent>) -> Result<(), PlaytestError> {
+    pub(crate) fn admit_events(&mut self, events: Vec<InputEvent>) -> Result<(), PlaytestError> {
         if events.is_empty() {
             return Ok(());
         }
@@ -376,7 +376,7 @@ impl<G: Game, A: PlaytestAdapter<G>> PlaytestSession<G, A> {
         }
     }
 
-    fn authorize_gesture<'a>(
+    pub(crate) fn authorize_gesture<'a>(
         &self,
         player: Player,
         gesture_id: Option<&'a str>,
@@ -408,7 +408,7 @@ impl<G: Game, A: PlaytestAdapter<G>> PlaytestSession<G, A> {
         self.retired_gestures.push(id);
     }
 
-    fn finish_self_completing_gesture(&mut self, player: Player, gid: Option<&str>) {
+    pub(crate) fn finish_self_completing_gesture(&mut self, player: Player, gid: Option<&str>) {
         if let Some(id) = gid {
             if !self.active_gestures.contains_key(&player.0) {
                 self.retire_gesture_id(id.to_string());
@@ -454,7 +454,7 @@ impl<G: Game, A: PlaytestAdapter<G>> PlaytestSession<G, A> {
         self.settle_gesture_if_empty(player);
     }
 
-    fn record_pointer_hold(&mut self, player: Player, gid: Option<&str>, view: ViewId) {
+    pub(crate) fn record_pointer_hold(&mut self, player: Player, gid: Option<&str>, view: ViewId) {
         if let Some(id) = gid {
             if let Some(lease) = self.active_gestures.get_mut(&player.0) {
                 lease.held_views.insert(view.0);
@@ -1060,7 +1060,7 @@ impl<G: Game, A: PlaytestAdapter<G>> PlaytestSession<G, A> {
         Ok(data::encode(&drive))
     }
 
-    fn snapshot_looks(&mut self, view: ViewId) -> Result<LookSnapshot, PlaytestError> {
+    pub(crate) fn snapshot_looks(&mut self, view: ViewId) -> Result<LookSnapshot, PlaytestError> {
         let Some(provider) = self.look_provider.as_mut() else {
             return Err(PlaytestError::NoLookProvider);
         };
@@ -1183,7 +1183,7 @@ impl<G: Game, A: PlaytestAdapter<G>> PlaytestSession<G, A> {
     }
 }
 
-fn make_pointer(
+pub(crate) fn make_pointer(
     view: ViewId,
     phase: PointerPhase,
     x_px: f32,

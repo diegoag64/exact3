@@ -696,7 +696,7 @@ fn lint_components(file: &File, checked: impl Fn(usize) -> bool) -> Vec<LowerErr
                                 errors.push(e);
                                 continue;
                             }
-                            if dataset::word(&a.name).is_some() {
+                            if a.name == "gesture" || dataset::word(&a.name).is_some() {
                                 errors.extend(dataset::refused(a));
                                 continue;
                             }

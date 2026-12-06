@@ -618,6 +618,133 @@ fn dispatch_input<G: Game, A: PlaytestAdapter<G>>(
             *mutated = true;
             Ok("{\"accepted\":true}".into())
         }
+        "flick" => {
+            let from = parse_point(req(obj, "from")?, "from")?;
+            let to_opt = obj
+                .get(&"to".to_string())
+                .map(|v| parse_point(v, "to"))
+                .transpose()?;
+            let vel_opt = obj
+                .get(&"velocity_px_s".to_string())
+                .map(|v| parse_point(v, "velocity_px_s"))
+                .transpose()?;
+            let steps_opt = obj
+                .get(&"steps".to_string())
+                .map(|v| v.as_u64("steps"))
+                .transpose()?;
+            let dur_opt = obj
+                .get(&"duration_ms".to_string())
+                .map(|v| v.as_f32("duration_ms").map(f64::from))
+                .transpose()?;
+            let tick_hz = obj
+                .get(&"tick_hz".to_string())
+                .map(|v| v.as_f32("tick_hz").map(f64::from))
+                .transpose()?
+                .unwrap_or(60.0);
+            let release = obj
+                .get(&"release".to_string())
+                .map(|v| v.as_bool("release"))
+                .transpose()?
+                .unwrap_or(true);
+            let (to, steps) = crate::gestures::resolve_flick_params(
+                from, to_opt, vel_opt, steps_opt, dur_opt, tick_hz,
+            )?;
+            let view = ViewId(opt_u64(obj, "view", 0)? as u32);
+            let w = opt_u64(obj, "view_width", 1280)? as u32;
+            let h = opt_u64(obj, "view_height", 720)? as u32;
+            let scale = obj
+                .get(&"scale".to_string())
+                .map(|v| v.as_f32("scale"))
+                .transpose()?
+                .unwrap_or(1.0);
+            session.flick_leased(
+                player,
+                view,
+                from,
+                to,
+                steps,
+                release,
+                [w, h],
+                scale,
+                gesture_id,
+            )?;
+            *mutated = true;
+            Ok(format!(
+                "{{\"accepted\":true,\"steps\":{steps},\"to\":[{:.3},{:.3}]}}",
+                to[0], to[1]
+            ))
+        }
+        "detent_drag" => {
+            let from = parse_point(req(obj, "from")?, "from")?;
+            let to = parse_point(req(obj, "to")?, "to")?;
+            let steps = opt_u64(obj, "steps", 4)?;
+            let hold_ticks = opt_u64(obj, "hold_ticks", 0)?;
+            let release = obj
+                .get(&"release".to_string())
+                .map(|v| v.as_bool("release"))
+                .transpose()?
+                .unwrap_or(true);
+            let view = ViewId(opt_u64(obj, "view", 0)? as u32);
+            let w = opt_u64(obj, "view_width", 1280)? as u32;
+            let h = opt_u64(obj, "view_height", 720)? as u32;
+            let scale = obj
+                .get(&"scale".to_string())
+                .map(|v| v.as_f32("scale"))
+                .transpose()?
+                .unwrap_or(1.0);
+            session.detent_drag_leased(
+                player,
+                view,
+                from,
+                to,
+                steps,
+                hold_ticks,
+                release,
+                [w, h],
+                scale,
+                gesture_id,
+            )?;
+            *mutated = true;
+            Ok("{\"accepted\":true}".into())
+        }
+        "longpress" => {
+            let hold_ticks = opt_u64(obj, "hold_ticks", 24)?;
+            let release = obj
+                .get(&"release".to_string())
+                .map(|v| v.as_bool("release"))
+                .transpose()?
+                .unwrap_or(true);
+            let view = ViewId(opt_u64(obj, "view", 0)? as u32);
+            if let Some(ent) = obj.get(&"entity".to_string()) {
+                let owner = parse_owner(ent)?;
+                let pt = session.longpress_owner_leased(
+                    player, &owner, view, hold_ticks, release, gesture_id,
+                )?;
+                *mutated = true;
+                Ok(format!("{{\"at\":[{:.3},{:.3}]}}", pt[0], pt[1]))
+            } else {
+                let at = parse_point(req(obj, "at")?, "at")?;
+                let w = opt_u64(obj, "view_width", 1280)? as u32;
+                let h = opt_u64(obj, "view_height", 720)? as u32;
+                let scale = obj
+                    .get(&"scale".to_string())
+                    .map(|v| v.as_f32("scale"))
+                    .transpose()?
+                    .unwrap_or(1.0);
+                session.longpress_leased(
+                    player,
+                    view,
+                    at,
+                    hold_ticks,
+                    release,
+                    [w, h],
+                    scale,
+                    gesture_id,
+                )?;
+                *mutated = true;
+                Ok(format!("{{\"at\":[{:.3},{:.3}]}}", at[0], at[1]))
+            }
+        }
         "click_owner" => {
             let owner = parse_owner(req(obj, "entity")?)?;
             let view = ViewId(opt_u64(obj, "view", 0)? as u32);

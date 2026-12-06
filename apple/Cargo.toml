@@ -13,6 +13,7 @@ crate-type = ["staticlib", "rlib"]
 captured-archive = []
 canvas-draw = ["dep:exact-engine-carrier", "dep:exact-canvas", "dep:exact-plan", "dep:exact-runner", "dep:exact-textflow"]
 ibex-carrier = ["dep:exact-js-ibex", "dep:exact-js-api"]
+gestures = ["dep:exact-motion"]
 
 [dependencies]
 exact-runner = { path = "../runner", optional = true }
@@ -23,6 +24,7 @@ exact-engine-carrier = { path = "../engine/carrier", optional = true }
 exact-engine-api = { path = "../engine/api" }
 exact-js-api = { path = "../js/api", optional = true }
 exact-js-ibex = { path = "../js/ibex", optional = true }
+exact-motion = { path = "../motion", optional = true }
 exact-loader = { path = "../loader" }
 exact-scene = { path = "../scene" }
 

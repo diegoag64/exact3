@@ -8,11 +8,13 @@ publish = false
 [features]
 default = []
 ibex-carrier = ["dep:exact-js-ibex", "dep:exact-js-api"]
+gestures = ["dep:exact-motion"]
 
 [dependencies]
 getrandom = "0.3"
 exact-js-api = { path = "../../js/api", optional = true }
 exact-js-ibex = { path = "../../js/ibex", optional = true }
+exact-motion = { path = "../../motion", optional = true }
 exact-plan = { path = "../../plan" }
 exact-location = { path = "../../location" }
 exact-engine-api = { path = "../../engine/api" }

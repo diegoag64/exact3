@@ -203,6 +203,15 @@ impl Motion {
         self.gestures.register(program)
     }
 
+    /// Parses and registers a Contract `gesture="..."` DSL declaration on `node` (`LLP 1215.002` D3).
+    pub fn register_gesture_dsl(
+        &mut self,
+        node: u64,
+        dsl: &str,
+    ) -> Result<Vec<ProgramId>, GestureError> {
+        self.gestures.register_dsl(node, dsl)
+    }
+
     /// Unregisters a [`GestureProgram`], cancelling any active hold cleanly.
     pub fn remove_gesture_program(&mut self, id: ProgramId) -> Vec<GestureProgramEvent> {
         self.gestures.unregister(id, &mut self.engine)

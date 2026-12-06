@@ -11,4 +11,5 @@ const NON_APPLIER: &[&str] = &[
     "TestIdentifiers.swift",
     "Reports.swift",
     "Wake.swift",
+    "GestureBridge.swift",
 ];

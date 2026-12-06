@@ -119,6 +119,7 @@ grow = [
   [449, "Enable core-admitted Apple apps and no_std core Hello runtime (LLP 1190 C8)."],
   [371, "Add interactive scroll slicing, view-apply, typography, and image cache fast paths in the Apple host."],
   [200, "Present modal/sheet stacks with UIAdaptivePresentationControllerDelegate and NSUserActivity.webpageURL (LLP 1212 D3)."],
+  [576, "Add opt-in Apple hybrid GestureBridge Swift/Rust FFI and Links.swift stubs (LLP 1215.002)."],
 ]
 
 [[piece]]
@@ -492,6 +493,7 @@ grow = [
     [500, "Mount Drift and Grey Box on a host-owned surface: the session's native surface parts, the renderer's stated target format, the queue's pausing reading, timestamp-ordered partial ledger admission, and the outbox's in-place drain (LLP 1187.000)."],
     [5, "Expose reset_input, drag, and --gesture-id in game/dev/playtest.mjs (LLP 1214.000)."],
     [2, "Add phase and may_have_applied to live playtest refusal envelope (LLP 1214.000)."],
+    [1, "Add detent-drag CLI shorthand to game/dev/playtest.mjs (LLP 1215.002)."],
 ]
 
 [[piece]]
@@ -550,7 +552,10 @@ check = "cargo test --manifest-path game/Cargo.toml -p exact-game-playtest"
 seeded = "cargo test --manifest-path game/Cargo.toml -p exact-game-playtest seeded_"
 interface = "game/playtest/src/lib.rs"
 ceiling = 2200
-grow = [[620, "Add per-player gesture leases, CoW-atomic multi-event enqueue, failure-honesty envelopes, and grouped owner actionability (LLP 1214.000)."]]
+grow = [
+  [620, "Add per-player gesture leases, CoW-atomic multi-event enqueue, failure-honesty envelopes, and grouped owner actionability (LLP 1214.000)."],
+  [459, "Add deterministic timed flick, detent_drag, and longpress gesture verbs and W1 tests (LLP 1215.002)."],
+]
 
 [[piece]]
 path = "game/upscale"
@@ -761,7 +766,10 @@ check = "cargo test -p exact-android-session"
 seeded = "cargo test -p exact-android-session seeded_"
 interface = "android/session/src/lib.rs"
 ceiling = 900
-grow = [[38, "Count production Java sources in android/session under the piece-table Java extension rule."]]
+grow = [
+  [38, "Count production Java sources in android/session under the piece-table Java extension rule."],
+  [381, "Add opt-in Android hybrid gesture session and Java 8 ExactGestureBridge (LLP 1215.002)."],
+]
 
 [[piece]]
 path = "android/hybrid"

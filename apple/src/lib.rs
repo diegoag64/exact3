@@ -590,6 +590,8 @@ pub fn core_styled_engine(
 #[cfg(not(exact_core_no_std))]
 #[doc(hidden)]
 pub mod captured_session;
+#[cfg(feature = "gestures")]
+pub mod gestures;
 #[cfg(feature = "ibex-carrier")]
 pub mod ibex_carrier;
 

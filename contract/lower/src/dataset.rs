@@ -268,9 +268,29 @@ fn hatch_refusal(tag: &str, a: &Attr) -> Option<LowerError> {
     }
 }
 
+fn gesture_refusal(tag: &str, a: &Attr) -> Option<LowerError> {
+    if tag == "head" {
+        return Some(LowerError {
+            id: "lower-attr-tag",
+            message: "`head` takes no `gesture` declaration".into(),
+            span: a.span,
+        });
+    }
+    if let Expr::Str(text, _) = &a.value {
+        if let Err(e) = exact_motion::gesture::parse_gesture_dsl(text) {
+            return Some(LowerError {
+                id: "lower-gesture-spec",
+                message: format!("`gesture` declaration refused: {e}"),
+                span: a.span,
+            });
+        }
+    }
+    None
+}
+
 impl Lowerer<'_> {
-    /// An element's `data-` words, lowered beside its other bindings (a
-    /// refusal joins the run's errors); `head` takes none.
+    /// An element's `data-` words (and declarative `gesture` attribute, `LLP 1215.002` D1),
+    /// lowered beside its other bindings (a refusal joins the run's errors); `head` takes none.
     pub(crate) fn data_row(
         &mut self,
         tag: &str,
@@ -287,7 +307,21 @@ impl Lowerer<'_> {
         {
             self.errors.push(e);
         }
-        let words: Vec<&Attr> = attrs.iter().filter(|a| word(&a.name).is_some()).collect();
+        let gesture_attr = attrs.iter().find(|a| a.name == "gesture");
+        let mut gesture_ok = false;
+        if let Some(g) = gesture_attr {
+            if let Some(e) = gesture_refusal(tag, g) {
+                self.errors.push(e);
+            } else {
+                gesture_ok = true;
+            }
+        }
+        let mut words: Vec<&Attr> = attrs.iter().filter(|a| word(&a.name).is_some()).collect();
+        if gesture_ok {
+            if let Some(g) = gesture_attr {
+                words.push(g);
+            }
+        }
         if words.is_empty() {
             return;
         }
@@ -325,6 +359,10 @@ impl Lowerer<'_> {
     ) -> Result<(), LowerError> {
         let mut keyed: std::collections::BTreeMap<&str, &Attr> = Default::default();
         for a in attrs {
+            if a.name == "gesture" {
+                keyed.insert("exact-gesture", a);
+                continue;
+            }
             if let Some(e) = refused(a) {
                 return Err(e);
             }
@@ -408,5 +446,54 @@ mod tests {
         ] {
             assert!(!reserved(free), "{free}");
         }
+    }
+
+    #[test]
+    fn gesture_attr_lowers_to_exact_gesture_dataset_and_refuses_invalid_dsl() {
+        let lower_src = |src: &str| {
+            let file = contract_syntax::parse(src).expect("parse");
+            let checked = contract_types::check(&file, crate::tags::style).expect("type check");
+            let analysis = contract_analyze::check(&checked).expect("analyze");
+            crate::lower(&checked, &analysis, None)
+        };
+
+        let ok_src = r#"component App
+  view
+    column gesture="detents(translate, 0, 300, 600, resistance=0.2, scroll=yield)"
+      text "Sheet"
+"#;
+        let plan = lower_src(ok_src).expect("valid gesture DSL must lower");
+        let has_dataset = (0..plan.bindings.len()).any(|i| {
+            let b = plan.binding(exact_plan::BindingsId(i as u32));
+            b.kind == exact_plan::BindingKind::Prop && b.id == exact_kernel::PropId::Dataset as u16
+        });
+        assert!(
+            has_dataset,
+            "gesture attr must emit PropId::Dataset binding"
+        );
+        let has_key = (0..plan.strings.len())
+            .any(|i| plan.str(exact_plan::StrId(i as u32)) == "exact-gesture");
+        assert!(
+            has_key,
+            "dataset binding must carry reserved key exact-gesture"
+        );
+
+        // Unsorted detents must fail closed at compile time with lower-gesture-spec.
+        let bad_detents = r#"component App
+  view
+    column gesture="detents(translate, 300, 100)"
+      text "Broken"
+"#;
+        let err = lower_src(bad_detents).expect_err("unsorted detents must fail closed");
+        assert_eq!(err.id, "lower-gesture-spec", "got {err:?}");
+
+        // Combinator cycle must fail closed at compile time.
+        let bad_cycle = r#"component App
+  view
+    column gesture="tap(); pan(); sequence(0, 1); require-failure(0, 1)"
+      text "Cycle"
+"#;
+        let cyc_err = lower_src(bad_cycle).expect_err("combinator cycle must fail closed");
+        assert_eq!(cyc_err.id, "lower-gesture-spec", "got {cyc_err:?}");
     }
 }

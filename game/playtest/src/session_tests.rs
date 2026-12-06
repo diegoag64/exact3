@@ -425,3 +425,84 @@ fn seeded_looks_actionability_matches_click_owner_and_rejects_nan() {
         .expect_err("e_nan has no valid action point");
     assert!(matches!(nan_err, PlaytestError::OwnerNotVisible(_)));
 }
+
+#[test]
+fn seeded_timed_gesture_flick_detent_longpress_leases_and_rollback() {
+    let mut s = new_session();
+
+    // 1. Velocity-specified flick (`velocity_px_s` + `duration_ms` + `tick_hz`) succeeds and retires its gesture_id.
+    let flick_ok = handle_json_line(
+        &mut s,
+        r#"{"op":"input","kind":"flick","from":[100,100],"velocity_px_s":[600,0],"duration_ms":100,"tick_hz":60,"gesture_id":"flick-1"}"#,
+    );
+    assert!(flick_ok.contains(r#""ok":true"#), "{flick_ok}");
+    assert!(flick_ok.contains(r#""steps":6"#), "{flick_ok}");
+    assert!(flick_ok.contains(r#""to":[160.000,100.000]"#), "{flick_ok}");
+    let replay = handle_json_line(
+        &mut s,
+        r#"{"op":"input","kind":"flick","from":[100,100],"to":[200,100],"steps":4,"gesture_id":"flick-1"}"#,
+    );
+    assert!(
+        replay.contains(r#""refused":"gesture_retired""#),
+        "replaying retired flick gesture_id must fail: {replay}"
+    );
+
+    // 2. Validation-phase refusals return `may_have_applied: false` without mutating state.
+    let bad_hz = handle_json_line(
+        &mut s,
+        r#"{"op":"input","kind":"flick","from":[0,0],"velocity_px_s":[100,0],"duration_ms":50,"tick_hz":0}"#,
+    );
+    assert!(bad_hz.contains(r#""phase":"validate""#), "{bad_hz}");
+    assert!(bad_hz.contains(r#""may_have_applied":false"#), "{bad_hz}");
+
+    // 3. `detent_drag` with `release: false` holds the pointer under `det-1`, rejects competing inputs,
+    //    and cancels cleanly via `reset_input`.
+    let hold_drag = handle_json_line(
+        &mut s,
+        r#"{"op":"input","kind":"detent_drag","from":[50,0],"to":[50,240],"steps":4,"hold_ticks":2,"release":false,"gesture_id":"det-1"}"#,
+    );
+    assert!(hold_drag.contains(r#""ok":true"#), "{hold_drag}");
+    assert_eq!(s.active_gesture(Player(0)), Some("det-1"));
+    let conflict = handle_json_line(
+        &mut s,
+        r#"{"op":"input","kind":"longpress","at":[10,10],"hold_ticks":10,"gesture_id":"other"}"#,
+    );
+    assert!(
+        conflict.contains(r#""refused":"gesture_owned""#),
+        "{conflict}"
+    );
+    let reset = handle_json_line(&mut s, r#"{"op":"input","kind":"reset_input"}"#);
+    assert!(reset.contains(r#""ok":true"#), "{reset}");
+    assert_eq!(s.active_gesture(Player(0)), None);
+
+    // 4. `longpress` with `release: true` succeeds and steps cleanly.
+    let lp = handle_json_line(
+        &mut s,
+        r#"{"op":"input","kind":"longpress","at":[80,80],"hold_ticks":6,"release":true,"gesture_id":"lp-1"}"#,
+    );
+    assert!(lp.contains(r#""ok":true"#), "{lp}");
+    assert!(lp.contains(r#""at":[80.000,80.000]"#), "{lp}");
+
+    // 5. W1 seeded failure: injected mid-enqueue failure rolls back `detent_drag` atomically via Sim::restore!
+    let hash_before = s
+        .observe(ObserveMask::STATE, &LookFilter::default(), ViewId(0))
+        .world_hash;
+    s.seed_fail_admit_at(Some(2));
+    let failed = handle_json_line(
+        &mut s,
+        r#"{"op":"input","kind":"detent_drag","from":[0,0],"to":[100,100],"steps":4,"hold_ticks":1,"release":false,"gesture_id":"atomic-1"}"#,
+    );
+    assert!(failed.contains(r#""ok":false"#), "{failed}");
+    assert_eq!(
+        s.active_gesture(Player(0)),
+        None,
+        "failed multi-event enqueue must leave lease clean"
+    );
+    let hash_after = s
+        .observe(ObserveMask::STATE, &LookFilter::default(), ViewId(0))
+        .world_hash;
+    assert_eq!(
+        hash_before, hash_after,
+        "Sim::restore must roll back atomically"
+    );
+}

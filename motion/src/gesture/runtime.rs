@@ -2,6 +2,7 @@
 
 use crate::engine::{Change, Engine, HoldEnd, HoldToken, TransformHold};
 use crate::gesture::arena::GestureArena;
+use crate::gesture::dsl::{parse_gesture_dsl, DslRelation, GestureClause};
 use crate::gesture::program::{
     domain_floors, rubber_band, rubber_band_inv, scale_rubber_band, scale_rubber_band_inv,
     CommitDirection, CrossingDirection, GestureProgram, GestureProgramEvent, HapticCue,
@@ -168,6 +169,88 @@ impl GestureRuntime {
     /// Mutably borrows the underlying [`GestureArena`].
     pub fn arena_mut(&mut self) -> &mut GestureArena {
         &mut self.arena
+    }
+
+    /// Parses a declarative `gesture="..."` DSL string (`LLP 1215.002` D1) and registers
+    /// all contained programs, standalone recognizers, and combinators on `node`.
+    ///
+    /// Returns the registered [`ProgramId`]s in declaration order. Fails closed without
+    /// mutating the runtime if parsing or validation fails.
+    pub fn register_dsl(&mut self, node: u64, dsl: &str) -> Result<Vec<ProgramId>, GestureError> {
+        let parsed = parse_gesture_dsl(dsl)?;
+        let mut program_ids = Vec::new();
+        let mut clause_gids: Vec<GestureId> = Vec::with_capacity(parsed.clauses.len());
+        let mut rollback_gids: Vec<GestureId> = Vec::new();
+
+        for clause in parsed.clauses {
+            match clause {
+                GestureClause::Program(prog) => {
+                    let mapped = prog.with_node(node);
+                    match self.register(mapped) {
+                        Ok(pid) => {
+                            let primary_gid = match self.programs.get(&pid) {
+                                Some(RegisteredProgram::Single { gesture_id, .. }) => *gesture_id,
+                                Some(RegisteredProgram::TransformPair { pan_id, .. }) => *pan_id,
+                                None => unreachable!(),
+                            };
+                            program_ids.push(pid);
+                            clause_gids.push(primary_gid);
+                        }
+                        Err(e) => {
+                            for pid in program_ids {
+                                self.programs.remove(&pid);
+                            }
+                            for g in rollback_gids {
+                                let _ = self.arena.unregister(g, self.arena.now());
+                            }
+                            return Err(e);
+                        }
+                    }
+                }
+                GestureClause::Recognizer { spec, scroll } => {
+                    match self.arena.register(node, spec, scroll) {
+                        Ok(gid) => {
+                            rollback_gids.push(gid);
+                            clause_gids.push(gid);
+                        }
+                        Err(e) => {
+                            for g in rollback_gids {
+                                let _ = self.arena.unregister(g, self.arena.now());
+                            }
+                            return Err(e);
+                        }
+                    }
+                }
+            }
+        }
+
+        for rel in parsed.relations {
+            let arena_rel = match rel {
+                DslRelation::Simultaneous(a, b) => {
+                    Relation::Simultaneous(clause_gids[a], clause_gids[b])
+                }
+                DslRelation::Exclusive { winner, loser } => Relation::Exclusive {
+                    winner: clause_gids[winner],
+                    loser: clause_gids[loser],
+                },
+                DslRelation::Sequence {
+                    first,
+                    second,
+                    mode,
+                } => Relation::Sequence {
+                    first: clause_gids[first],
+                    second: clause_gids[second],
+                    mode,
+                },
+                DslRelation::RequireFailure { waiter, dependency } => Relation::RequireFailure {
+                    waiter: clause_gids[waiter],
+                    dependency: clause_gids[dependency],
+                },
+            };
+            self.arena.add_relation(arena_rel)?;
+        }
+
+        Ok(program_ids)
     }
 
     /// Registers a validated [`GestureProgram`] and creates its backing recognizer(s) in `GestureArena`.

@@ -26,11 +26,12 @@ export function buildRequest(rest) {
   }
   if (op === 'observe') return { op: 'observe', ...(a ? { mask: a.split(',').filter(Boolean) } : {}) };
   if (op === 'input') {
-    if (!a) throw new Error('input requires kind (press|release|release_all|reset_input|tap|axis|pointer|drag|click_owner|message)');
+    if (!a) throw new Error('input requires kind (press|release|release_all|reset_input|tap|axis|pointer|drag|flick|detent_drag|longpress|click_owner|message)');
     if (a === 'press' || a === 'release') return { op: 'input', kind: a, action: b, ...(c !== undefined ? { player: Number(c) } : {}) };
     if (a === 'tap') return { op: 'input', kind: 'tap', action: b, hold_ticks: c !== undefined ? Number(c) : 1 };
     if (a === 'release_all' || a === 'release-all') return { op: 'input', kind: 'release_all', ...(b !== undefined ? { player: Number(b) } : {}) };
     if (a === 'reset_input' || a === 'reset-input') return { op: 'input', kind: 'reset_input', ...(b !== undefined ? { player: Number(b) } : {}) };
+    if (a === 'detent-drag') return { op: 'input', kind: 'detent_drag', ...(b ? JSON.parse(b) : {}) };
     if (a === 'axis') return { op: 'input', kind: 'axis', name: b, value: JSON.parse(c ?? '[0,0]') };
     return { op: 'input', kind: a, ...(b ? JSON.parse(b) : {}) };
   }

@@ -196,4 +196,107 @@ describe('host/web-js/motion.js GestureProgram attachProgram wiring (LLP 1215.00
       globalThis.exact = prevExact;
     }
   });
+
+  test('wires m.gesture(el, dsl) via m_gp_register_dsl and migrates m.swipe(el) onto GestureProgram (LLP 1215.002)', async () => {
+    const mem = new WebAssembly.Memory({ initial: 2 });
+    const textPtr = 64;
+    const f64InPtr = 256;
+    const gpOutPtr = 1024;
+    const opsOutPtr = 2048;
+    let gpOutLen = 0;
+    const registeredDsls = [];
+    const registeredSwipes = [];
+    const writeGp = arr => {
+      new Float64Array(mem.buffer, gpOutPtr, arr.length).set(arr);
+      gpOutLen = arr.length;
+    };
+
+    const swipeEl = {
+      id: 'row-9',
+      style: { cssText: '', touchAction: '', translate: '0px 0px' },
+      isConnected: true,
+      listeners: new Map(),
+      addEventListener(t, fn) { this.listeners.set(t, fn); },
+      removeEventListener(t, fn) { if (this.listeners.get(t) === fn) this.listeners.delete(t); },
+      dispatch(e) { this.listeners.get(e.type)?.(e); },
+    };
+    let swipeFired = 0;
+    swipeEl.$swipe = () => { swipeFired += 1; };
+
+    const mockExports = {
+      memory: mem,
+      m_in: () => textPtr,
+      m_in_f64: len => (len <= 64 ? f64InPtr : 0),
+      m_out: () => opsOutPtr,
+      m_scratch: () => 0,
+      m_transitions: () => 1,
+      m_observe: () => 1,
+      m_remove: () => {},
+      m_lower: () => 0,
+      m_settle: () => -1,
+      m_gesture: i => (i === 0 ? 64 : i === 1 ? 0.2 : 0),
+      m_gp_events: () => gpOutLen,
+      m_gp_events_out: () => gpOutPtr,
+      m_gp_register_dsl: (node, len) => {
+        const text = new TextDecoder().decode(new Uint8Array(mem.buffer, textPtr, len));
+        registeredDsls.push({ node, text });
+        return 77;
+      },
+      m_gp_register_swipe: (node, dir, knee, res) => {
+        registeredSwipes.push({ node, dir, knee, res });
+        return 88;
+      },
+      m_gp_remove: () => 1,
+      m_gp_touch_action: () => 0x1c, // pan-y pinch-zoom
+      m_gp_pointer: (_pid, phase, x) => {
+        if (phase === 1) {
+          writeGp([1, 88, 9, 0, 0, 0, 0, 0, 0, 0, 2, 88, 9, 0, x, 0]);
+          return 1 | 2;
+        }
+        if (phase === 2) {
+          writeGp([1, 88, 9, 0, 2, 0, 0, 0, 200, 0]);
+          return 1 | 2 | 4;
+        }
+        gpOutLen = 0;
+        return 1;
+      },
+    };
+
+    const prevFiles = globalThis.__files;
+    const prevInstantiate = WebAssembly.instantiate;
+    const prevExact = globalThis.exact;
+    try {
+      globalThis.__files = () => new Uint8Array([0]);
+      WebAssembly.instantiate = async () => ({ instance: { exports: mockExports } });
+      globalThis.exact = { After: [] };
+
+      const views = new Map([[9, swipeEl]]);
+      const m = await engine({
+        clock: { agent: true, now: 0 },
+        wall: () => 0,
+        views,
+        viewId: e => (e === swipeEl ? 9 : null),
+        hooks: {},
+        say: () => {},
+        inflight: { n: 0 },
+      });
+
+      // 1. Contract DSL registration via m.gesture(el, dsl)
+      m.gesture(swipeEl, 'detents(translate, 0, 300)');
+      expect(registeredDsls).toEqual([{ node: 9, text: 'detents(translate, 0, 300)' }]);
+
+      // 2. Unified m.swipe(el) routes through GestureProgram and triggers el.$swipe past knee!
+      m.swipe(swipeEl);
+      expect(registeredSwipes).toEqual([{ node: 9, dir: 0, knee: 64, res: 0.2 }]);
+      expect(swipeEl.style.touchAction).toBe('pan-y pinch-zoom');
+      swipeEl.dispatch({ type: 'pointerdown', target: swipeEl, pointerId: 1, clientX: 0, clientY: 0, timeStamp: 0 });
+      swipeEl.dispatch({ type: 'pointermove', target: swipeEl, pointerId: 1, clientX: 80, clientY: 0, timeStamp: 16 });
+      swipeEl.dispatch({ type: 'pointerup', target: swipeEl, pointerId: 1, clientX: 80, clientY: 0, timeStamp: 32 });
+      expect(swipeFired).toBe(1);
+    } finally {
+      globalThis.__files = prevFiles;
+      WebAssembly.instantiate = prevInstantiate;
+      globalThis.exact = prevExact;
+    }
+  });
 });

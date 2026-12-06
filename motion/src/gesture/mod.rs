@@ -7,12 +7,14 @@
 //! `EngineLinks` so apps that do not link gestures pay zero bytes (`P9`).
 
 pub mod arena;
+pub mod dsl;
 pub mod program;
 pub mod runtime;
 pub mod script;
 pub mod types;
 
 pub use arena::GestureArena;
+pub use dsl::{parse_gesture_dsl, DslRelation, GestureClause, GestureDsl};
 pub use program::{
     rubber_band, rubber_band_inv, scale_rubber_band, scale_rubber_band_inv, CommitDirection,
     CompanionBinding, CrossingDirection, GestureProgram, GestureProgramEvent, HapticCue,

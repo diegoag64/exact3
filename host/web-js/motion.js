@@ -280,6 +280,9 @@ export async function engine({ clock, wall, views, viewId, hooks, say, inflight 
     else if (prop === 'height') el.style.height = `${val[0]}px`;
   };
   const gestureProgram = {
+    registerDsl(node, dsl) {
+      return w.m_gp_register_dsl?.(node, put(dsl ?? '')) ?? 0;
+    },
     registerSwipe(node, direction = 0, knee = 64, resistance = 0.2, committedTarget = null) {
       return w.m_gp_register_swipe?.(node, direction, knee, resistance, committedTarget != null ? 1 : 0, committedTarget ?? 0) ?? 0;
     },
@@ -407,7 +410,37 @@ export async function engine({ clock, wall, views, viewId, hooks, say, inflight 
       reconcileHeights();
     },
     gone(id) { unwatchVis(id); const ds = gpDetachers.get(id); if (ds) for (const d of [...ds]) d(); T.gone(id); A.gone(id); if (handles.delete(id) | heights.delete(id)) reconcileHeights(); nodes.delete(id); authored.delete(id); for (const [k, v] of holds) if (v === id) holds.delete(k); w.m_remove(id); api.destroy(id); },
-    swipe(el) { if (el.$swiping) return; el.$swiping = true; const id = viewId(el); api.attachSwipe(el, id, (t, g) => el.addEventListener(t, g)); }, // once for `swiperight` and `swipeleft` both
+    gesture(el, dsl) {
+      if (!dsl || !w.m_gp_register_dsl) return;
+      const id = viewId(el);
+      if (id == null) return;
+      const pid = gestureProgram.registerDsl(id, dsl);
+      if (pid) gestureProgram.attachProgram(el, pid);
+    },
+    swipe(el) {
+      if (el.$swiping) return;
+      el.$swiping = true;
+      const id = viewId(el);
+      if (w.m_gp_register_swipe && id != null) {
+        const dir = el.$swipe && el.$swipeleft ? 2 : el.$swipeleft ? 1 : 0;
+        const pid = gestureProgram.registerSwipe(id, dir, w.m_gesture(0) || 64, w.m_gesture(1) || 0.2, null);
+        if (pid) {
+          let lastX = 0;
+          gestureProgram.attachProgram(el, pid, {
+            onPresent: ev => { if (ev.property === 'translate') lastX = ev.value[0]; },
+            onEvent: ev => {
+              if (ev.kind === 'ended') {
+                const knee = w.m_gesture(0) || 64;
+                if (lastX >= knee && el.$swipe) el.$swipe();
+                else if (lastX <= -knee && el.$swipeleft) el.$swipeleft();
+              }
+            },
+          });
+          return;
+        }
+      }
+      api.attachSwipe(el, id, (t, g) => el.addEventListener(t, g));
+    },
     pan: { sample: (id, x, y, t, first) => w.m_pan_sample(id, first ? 1 : 0, x, y, t), velocity: (id, t) => (w.m_pan_release(id, t), [w.m_scratch(0), w.m_scratch(1)]) },
   };
 }

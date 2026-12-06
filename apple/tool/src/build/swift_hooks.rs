@@ -7,6 +7,23 @@ bool exact_ibex_carrier_call(void *, const uint8_t *, size_t, const uint8_t *, s
 const uint8_t *exact_ibex_carrier_error(void *, size_t *);\n\
 void exact_ibex_carrier_free(void *);\n";
 
+/// C header declarations for the opt-in hybrid gesture bridge (`exact-apple-session --features gestures`).
+pub const GESTURE_BRIDGE_C_HEADER: &str = "\
+void *exact_gesture_session_create(void);\n\
+void exact_gesture_session_free(void *);\n\
+uint32_t exact_gesture_register_dsl(void *, uint64_t, const uint8_t *, size_t);\n\
+uint32_t exact_gesture_scroll_arbitration(void *, uint32_t, uint32_t);\n\
+uint32_t exact_gesture_step_pointer(void *, uint32_t, uint32_t, double, double, double, double, double, const uint64_t *, size_t);\n\
+uint32_t exact_gesture_advance(void *, double);\n\
+double exact_gesture_next_deadline(void *);\n\
+void exact_gesture_detach_node(void *, uint64_t);\n\
+size_t exact_gesture_take_haptics(void *, uint32_t *, size_t);\n";
+
+/// Returns `true` when `plan` declares a `gesture="..."` DSL (`exact-gesture` dataset key).
+pub(super) fn plan_uses_gestures(plan: &exact_plan::Plan) -> bool {
+    (0..plan.strings.len()).any(|i| plan.str(exact_plan::StrId(i as u32)) == "exact-gesture")
+}
+
 /// Optional Swift host hooks emitted into generated `Links.swift`.
 ///
 /// Unselected features and acceptance suites compile to `@inline(__always)` empty
@@ -65,6 +82,7 @@ pub(super) struct SwiftHooks {
     pub nav_pop_acceptance: bool,
     pub native_callback_acceptance: bool,
     pub ibex_carrier: bool,
+    pub gestures: bool,
 }
 
 /// The Swift function a host calls to create its session. A session keeps its turn
@@ -514,6 +532,13 @@ impl SwiftHooks {
             out.push_str("  @inline(__always) func prepareIbexCarrier() -> AnyObject? { nil }\n");
             out.push_str("  @inline(__always) func closeIbexCarrier(_ carrier: AnyObject?) {}\n");
         }
+        if self.gestures {
+            out.push_str("  @MainActor func attachGestureBridge(_ view: UIView, nodeId: UInt64, dsl: String) -> AnyObject { let g = ExactGestureBridge(nodeId: nodeId, dsl: dsl); view.addGestureRecognizer(g); return g }\n");
+            out.push_str("  @MainActor func detachGestureBridge(_ bridge: AnyObject?) { (bridge as? ExactGestureBridge)?.close() }\n");
+        } else {
+            out.push_str("  @inline(__always) func attachGestureBridge(_ view: UIView, nodeId: UInt64, dsl: String) -> AnyObject? { nil }\n");
+            out.push_str("  @inline(__always) func detachGestureBridge(_ bridge: AnyObject?) {}\n");
+        }
         if self.tabs_acceptance {
             out.push_str("  @inline(__always) func shouldAttachTransport() -> Bool { false }\n");
         } else {
@@ -900,5 +925,22 @@ mod tests {
         .emit(&mut wired);
         assert!(wired.contains("IbexCarrierHost.loadBundled(plan: $0)"));
         assert!(wired.contains("(carrier as? IbexCarrierHost)?.close()"));
+    }
+
+    #[test]
+    fn gesture_bridge_hooks_are_empty_stubs_until_opted_in() {
+        let mut plain = String::new();
+        SwiftHooks::default().emit(&mut plain);
+        assert!(plain.contains("@inline(__always) func attachGestureBridge("));
+        assert!(!plain.contains("ExactGestureBridge"));
+
+        let mut wired = String::new();
+        SwiftHooks {
+            gestures: true,
+            ..SwiftHooks::default()
+        }
+        .emit(&mut wired);
+        assert!(wired.contains("ExactGestureBridge(nodeId: nodeId, dsl: dsl)"));
+        assert!(wired.contains("(bridge as? ExactGestureBridge)?.close()"));
     }
 }

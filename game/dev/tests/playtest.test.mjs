@@ -30,6 +30,28 @@ describe('playtest CLI & live dev-host hook (LLP 1183.027)', () => {
       to: [50, 60],
       steps: 3,
     });
+    expect(buildRequest(['input', 'flick', '{"from":[0,0],"velocity_px_s":[600,0],"duration_ms":100}'])).toEqual({
+      op: 'input',
+      kind: 'flick',
+      from: [0, 0],
+      velocity_px_s: [600, 0],
+      duration_ms: 100,
+    });
+    expect(buildRequest(['input', 'detent-drag', '{"from":[50,0],"to":[50,300],"steps":4,"hold_ticks":2}'])).toEqual({
+      op: 'input',
+      kind: 'detent_drag',
+      from: [50, 0],
+      to: [50, 300],
+      steps: 4,
+      hold_ticks: 2,
+    });
+    expect(parsePlaytestArgs(['--bin', 'game', '--gesture-id', 'lp-1', 'input', 'longpress', '{"at":[40,40],"hold_ticks":12}']).request).toEqual({
+      op: 'input',
+      kind: 'longpress',
+      at: [40, 40],
+      hold_ticks: 12,
+      gesture_id: 'lp-1',
+    });
     expect(parsePlaytestArgs(['--bin', 'game', '--gesture-id', 'g-1', 'input', 'press', 'jump', '0']).request).toEqual({
       op: 'input',
       kind: 'press',

@@ -1331,4 +1331,5 @@ fn seeded_timed_multipoint_flick_velocity_and_pinch() {
     }
 }
 
+mod dsl;
 mod program;

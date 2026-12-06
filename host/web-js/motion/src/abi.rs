@@ -303,6 +303,26 @@ pub extern "C" fn m_gp_events_out() -> *const f64 {
     unsafe { GP_EVENTS.as_ptr() }
 }
 
+/// Registers a UTF-8 `gesture="..."` DSL declaration from `IO[..len]` on `node` (`LLP 1215.002` D3).
+#[no_mangle]
+pub extern "C" fn m_gp_register_dsl(node: f64, len: u32) -> u32 {
+    let Some(node_id) = codec::node_from_f64(node) else {
+        return 0;
+    };
+    let n = len as usize;
+    let text = unsafe {
+        if n > IO.len() {
+            return 0;
+        }
+        String::from_utf8_lossy(&IO[..n]).into_owned()
+    };
+    state()
+        .register_gesture_dsl(node_id, &text)
+        .ok()
+        .and_then(|ids| ids.first().map(|p| p.0))
+        .unwrap_or(0)
+}
+
 /// Registers a horizontal swipe Gesture Program on `node`; returns `ProgramId` (`0` on refusal).
 #[no_mangle]
 pub extern "C" fn m_gp_register_swipe(

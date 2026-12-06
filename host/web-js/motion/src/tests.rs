@@ -481,3 +481,52 @@ fn gesture_program_live_present_same_clock_catch_and_remove_detach() {
         .unwrap();
     assert!(post.is_empty());
 }
+
+#[test]
+fn gesture_dsl_registers_and_runs_detent_sheet() {
+    use exact_motion::gesture::{
+        GestureEventKind, GestureProgramEvent, PointerPhase, PointerSample,
+    };
+
+    let mut m = Motion::new();
+    m.observe(11, [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0], None, 0.0)
+        .unwrap();
+    let pids = m
+        .register_gesture_dsl(11, "detents(translate, 0, 300, 600, resistance=0.2)")
+        .expect("register DSL");
+    assert_eq!(pids.len(), 1);
+    assert_eq!(m.gesture_touch_action(11).as_css(), "pan-x pinch-zoom");
+
+    m.gesture_pointer(
+        PointerSample::new(1, PointerPhase::Down, 50.0, 0.0, 0.0),
+        &[11],
+    )
+    .unwrap();
+    m.gesture_pointer(
+        PointerSample::new(1, PointerPhase::Move, 50.0, 10.0, 0.01),
+        &[],
+    )
+    .unwrap();
+    m.gesture_pointer(
+        PointerSample::new(1, PointerPhase::Move, 50.0, 110.0, 0.04),
+        &[],
+    )
+    .unwrap();
+    let ended = m
+        .gesture_pointer(
+            PointerSample::new(1, PointerPhase::Up, 50.0, 110.0, 0.05),
+            &[],
+        )
+        .unwrap();
+    assert!(ended.iter().any(|e| matches!(
+        e,
+        GestureProgramEvent::Lifecycle {
+            kind: GestureEventKind::Ended,
+            committed_target: Some(v),
+            ..
+        } if v.y >= 300.0
+    )));
+    assert!(m
+        .register_gesture_dsl(11, "detents(translate, 300, 100)")
+        .is_err());
+}

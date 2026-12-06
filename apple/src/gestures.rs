@@ -1,0 +1,452 @@
+//! Opt-in session-scoped Apple gesture bridge (`LLP 1215.002` D2, P9, P12).
+//!
+//! Compiled only when `exact-apple-session` enables feature `gestures`; default
+//! builds (including `Hello`) never link `exact-motion` and add 0 bytes.
+
+use core::ffi::c_void;
+use exact_motion::gesture::{
+    EdgeDistances, GestureEventKind, GestureId, GestureProgramEvent, GestureRuntime, HapticCue,
+    HapticKind, PointerPhase, PointerSample, ProgramId, ScrollAxes,
+};
+use exact_motion::{Change, Engine, Property, Value};
+
+/// Scroll arbitration bitmask returned to UIKit's `UIGestureRecognizerDelegate`.
+pub const SCROLL_ALLOW_SIMULTANEOUS: u32 = 1 << 0;
+/// Bit indicating the recognizer should require the ancestor `UIScrollView`'s pan to fail.
+pub const SCROLL_REQUIRE_FAILURE: u32 = 1 << 1;
+/// Bit indicating the recognizer should block ancestor scroll interception.
+pub const SCROLL_BLOCK_INTERCEPT: u32 = 1 << 2;
+
+/// State code returned to `ExactGestureBridge` (`UIGestureRecognizer.state`).
+pub const BRIDGE_STATE_POSSIBLE: u32 = 0;
+/// Recognizer entered `Began`.
+pub const BRIDGE_STATE_BEGAN: u32 = 1;
+/// Recognizer emitted `Changed`.
+pub const BRIDGE_STATE_CHANGED: u32 = 2;
+/// Recognizer terminated cleanly (`Ended`).
+pub const BRIDGE_STATE_ENDED: u32 = 3;
+/// Recognizer terminated via `Cancelled`.
+pub const BRIDGE_STATE_CANCELLED: u32 = 4;
+
+/// Session-owned Apple gesture runtime and motion engine (zero global mutable state, `P12`).
+pub struct AppleGestureSession {
+    engine: Engine,
+    runtime: GestureRuntime,
+    last_events: Vec<GestureProgramEvent>,
+    pending_haptics: Vec<HapticCue>,
+}
+
+impl Default for AppleGestureSession {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AppleGestureSession {
+    /// Creates an empty session-scoped gesture bridge.
+    pub fn new() -> Self {
+        Self {
+            engine: Engine::new(),
+            runtime: GestureRuntime::new(),
+            last_events: Vec::new(),
+            pending_haptics: Vec::new(),
+        }
+    }
+
+    /// Seeds or updates a node's observed property value in this session's `Engine`.
+    pub fn observe(&mut self, node: u64, property: Property, value: Value, time_s: f64) -> bool {
+        let t = time_s.max(self.engine.now());
+        if self.engine.advance(t).is_err() {
+            return false;
+        }
+        let ok = self
+            .engine
+            .observe(Change {
+                node,
+                property,
+                value,
+                velocity: None,
+            })
+            .is_ok();
+        if ok {
+            let _ = self.engine.frame();
+        }
+        ok
+    }
+
+    /// Registers a validated Contract `gesture="..."` DSL declaration on `node`.
+    pub fn register_dsl(&mut self, node: u64, dsl: &str) -> Result<Vec<ProgramId>, String> {
+        self.runtime
+            .register_dsl(node, dsl)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Unregisters a gesture program, cancelling any active hold cleanly.
+    pub fn remove(&mut self, id: ProgramId) {
+        let evs = self.runtime.unregister(id, &mut self.engine);
+        self.record_events(evs);
+    }
+
+    /// Queries native `UIGestureRecognizerDelegate` scroll arbitration bitmask for `(gesture_id, scroller_axes)`.
+    pub fn scroll_arbitration(&self, gesture_id: GestureId, scroller_axes: ScrollAxes) -> u32 {
+        let Some(d) = self
+            .runtime
+            .arena()
+            .scroll_arbitration(gesture_id, scroller_axes)
+        else {
+            return 0;
+        };
+        let mut bits = 0u32;
+        if d.allow_simultaneous {
+            bits |= SCROLL_ALLOW_SIMULTANEOUS;
+        }
+        if d.require_scroll_failure {
+            bits |= SCROLL_REQUIRE_FAILURE;
+        }
+        if d.block_scroll_intercept {
+            bits |= SCROLL_BLOCK_INTERCEPT;
+        }
+        bits
+    }
+
+    /// Steps one UIKit touch sample through `GestureRuntime` and returns the highest lifecycle state code.
+    pub fn step_pointer(
+        &mut self,
+        sample: PointerSample,
+        hit_chain: &[u64],
+    ) -> Result<u32, String> {
+        let evs = if sample.phase == PointerPhase::Down {
+            self.runtime
+                .step_down(sample, hit_chain, &mut self.engine)
+                .map_err(|e| e.to_string())?
+        } else {
+            self.runtime
+                .step(sample, &mut self.engine)
+                .map_err(|e| e.to_string())?
+        };
+        Ok(self.record_events(evs))
+    }
+
+    /// Advances active recognizer deadlines to `now_s`.
+    pub fn advance(&mut self, now_s: f64) -> Result<u32, String> {
+        let evs = self
+            .runtime
+            .advance(now_s, &mut self.engine)
+            .map_err(|e| e.to_string())?;
+        Ok(self.record_events(evs))
+    }
+
+    /// Earliest active deadline in seconds (`None` when idle).
+    pub fn next_deadline(&self) -> Option<f64> {
+        self.runtime.next_deadline()
+    }
+
+    /// Detaches all gesture programs on `node`.
+    pub fn detach_node(&mut self, node: u64) {
+        let evs = self.runtime.detach_node(node, &mut self.engine);
+        self.record_events(evs);
+    }
+
+    /// Drains queued haptic cues into `out` and clears the internal haptic queue.
+    pub fn take_haptics(&mut self) -> Vec<HapticCue> {
+        core::mem::take(&mut self.pending_haptics)
+    }
+
+    /// Borrows the last stepped [`GestureProgramEvent`] batch.
+    pub fn last_events(&self) -> &[GestureProgramEvent] {
+        &self.last_events
+    }
+
+    fn record_events(&mut self, evs: Vec<GestureProgramEvent>) -> u32 {
+        let mut state = BRIDGE_STATE_POSSIBLE;
+        for ev in &evs {
+            match ev {
+                GestureProgramEvent::Lifecycle { kind, .. } => {
+                    state = match kind {
+                        GestureEventKind::Began => BRIDGE_STATE_BEGAN,
+                        GestureEventKind::Changed => BRIDGE_STATE_CHANGED,
+                        GestureEventKind::Ended => BRIDGE_STATE_ENDED,
+                        GestureEventKind::Cancelled => BRIDGE_STATE_CANCELLED,
+                    };
+                }
+                GestureProgramEvent::Haptic(cue) => {
+                    self.pending_haptics.push(*cue);
+                }
+                GestureProgramEvent::Present { .. } => {}
+            }
+        }
+        self.last_events = evs;
+        state
+    }
+}
+
+/// Allocates a new session-owned [`AppleGestureSession`].
+#[no_mangle]
+pub extern "C" fn exact_gesture_session_create() -> *mut c_void {
+    Box::into_raw(Box::new(AppleGestureSession::new())).cast()
+}
+
+/// Frees a handle returned by [`exact_gesture_session_create`].
+///
+/// # Safety
+/// `raw` must be null or an unfreed handle returned by [`exact_gesture_session_create`].
+#[no_mangle]
+pub unsafe extern "C" fn exact_gesture_session_free(raw: *mut c_void) {
+    if !raw.is_null() {
+        drop(Box::from_raw(raw.cast::<AppleGestureSession>()));
+    }
+}
+
+/// Registers a UTF-8 `gesture="..."` DSL string on `node`; returns the first `ProgramId` (`0` on error).
+///
+/// # Safety
+/// `raw` must be a live handle and `dsl_ptr` valid for `dsl_len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn exact_gesture_register_dsl(
+    raw: *mut c_void,
+    node: u64,
+    dsl_ptr: *const u8,
+    dsl_len: usize,
+) -> u32 {
+    if raw.is_null() || (dsl_len > 0 && dsl_ptr.is_null()) {
+        return 0;
+    }
+    let session = &mut *raw.cast::<AppleGestureSession>();
+    let bytes = if dsl_len == 0 {
+        &[][..]
+    } else {
+        core::slice::from_raw_parts(dsl_ptr, dsl_len)
+    };
+    let Ok(dsl) = core::str::from_utf8(bytes) else {
+        return 0;
+    };
+    session
+        .register_dsl(node, dsl)
+        .ok()
+        .and_then(|ids| ids.first().map(|p| p.0))
+        .unwrap_or(0)
+}
+
+/// Queries the `ScrollDecision` bitmask for `(gesture_id, scroller_axes)` (`0=None,1=H,2=V,3=Both`).
+///
+/// # Safety
+/// `raw` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn exact_gesture_scroll_arbitration(
+    raw: *mut c_void,
+    gesture_id: u32,
+    scroller_axes: u32,
+) -> u32 {
+    if raw.is_null() {
+        return 0;
+    }
+    let session = &*raw.cast::<AppleGestureSession>();
+    let axes = match scroller_axes {
+        1 => ScrollAxes::Horizontal,
+        2 => ScrollAxes::Vertical,
+        3 => ScrollAxes::Both,
+        _ => ScrollAxes::None,
+    };
+    session.scroll_arbitration(GestureId(gesture_id), axes)
+}
+
+/// Steps one pointer sample; returns `BRIDGE_STATE_*` (`0..=4`).
+///
+/// # Safety
+/// `raw` must be a live handle; if `hit_len > 0`, `hit_ptr` must be valid for `hit_len` `u64`s.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn exact_gesture_step_pointer(
+    raw: *mut c_void,
+    pointer_id: u32,
+    phase: u32,
+    x: f64,
+    y: f64,
+    time_s: f64,
+    edge_leading: f64,
+    edge_trailing: f64,
+    hit_ptr: *const u64,
+    hit_len: usize,
+) -> u32 {
+    if raw.is_null() || (hit_len > 0 && hit_ptr.is_null()) {
+        return BRIDGE_STATE_POSSIBLE;
+    }
+    let Some(phase) = (match phase {
+        0 => Some(PointerPhase::Down),
+        1 => Some(PointerPhase::Move),
+        2 => Some(PointerPhase::Up),
+        3 => Some(PointerPhase::Cancel),
+        4 => Some(PointerPhase::LostCapture),
+        _ => None,
+    }) else {
+        return BRIDGE_STATE_POSSIBLE;
+    };
+    let session = &mut *raw.cast::<AppleGestureSession>();
+    let hit = if hit_len == 0 {
+        &[][..]
+    } else {
+        core::slice::from_raw_parts(hit_ptr, hit_len)
+    };
+    let sample = PointerSample {
+        pointer_id,
+        phase,
+        x,
+        y,
+        time_s,
+        edge: EdgeDistances {
+            leading: edge_leading,
+            trailing: edge_trailing,
+        },
+    };
+    session
+        .step_pointer(sample, hit)
+        .unwrap_or(BRIDGE_STATE_POSSIBLE)
+}
+
+/// Advances deadlines to `now_s`; returns `BRIDGE_STATE_*`.
+///
+/// # Safety
+/// `raw` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn exact_gesture_advance(raw: *mut c_void, now_s: f64) -> u32 {
+    if raw.is_null() {
+        return BRIDGE_STATE_POSSIBLE;
+    }
+    let session = &mut *raw.cast::<AppleGestureSession>();
+    session.advance(now_s).unwrap_or(BRIDGE_STATE_POSSIBLE)
+}
+
+/// Returns the next deadline in seconds, or `-1.0` when idle.
+///
+/// # Safety
+/// `raw` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn exact_gesture_next_deadline(raw: *mut c_void) -> f64 {
+    if raw.is_null() {
+        return -1.0;
+    }
+    let session = &*raw.cast::<AppleGestureSession>();
+    session.next_deadline().unwrap_or(-1.0)
+}
+
+/// Detaches all gestures on `node`.
+///
+/// # Safety
+/// `raw` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn exact_gesture_detach_node(raw: *mut c_void, node: u64) {
+    if !raw.is_null() {
+        let session = &mut *raw.cast::<AppleGestureSession>();
+        session.detach_node(node);
+    }
+}
+
+/// Drains up to `cap` queued haptic kinds (`0=Selection,1=Light,2=Medium,3=Commit`) into `out_kinds`.
+///
+/// # Safety
+/// `raw` must be a live handle and `out_kinds` valid for `cap` `u32`s when `cap > 0`.
+#[no_mangle]
+pub unsafe extern "C" fn exact_gesture_take_haptics(
+    raw: *mut c_void,
+    out_kinds: *mut u32,
+    cap: usize,
+) -> usize {
+    if raw.is_null() {
+        return 0;
+    }
+    let session = &mut *raw.cast::<AppleGestureSession>();
+    let haptics = session.take_haptics();
+    if cap == 0 || out_kinds.is_null() {
+        return 0;
+    }
+    let slice = core::slice::from_raw_parts_mut(out_kinds, cap);
+    let n = haptics.len().min(cap);
+    for (i, cue) in haptics.into_iter().take(n).enumerate() {
+        slice[i] = match cue.kind {
+            HapticKind::Selection => 0,
+            HapticKind::ImpactLight => 1,
+            HapticKind::ImpactMedium => 2,
+            HapticKind::Commit => 3,
+        };
+    }
+    n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seeded_apple_hybrid_scroll_arbitration_and_haptics() {
+        // 1. Session-scoped isolation + DSL registration + UIKit scroll delegate bitmask.
+        let mut s = AppleGestureSession::new();
+        assert!(s.observe(10, Property::Translate, Value::new(0.0, 0.0), 0.0));
+        let pids = s
+            .register_dsl(
+                10,
+                "detents(translate, 0, 300, 600, resistance=0.2, scroll=yield)",
+            )
+            .expect("register detent DSL");
+        assert_eq!(pids.len(), 1);
+        // GestureId(1) is a vertical pan with ScrollPolicy::YieldToScroll:
+        // overlapping vertical UIScrollView -> require_scroll_failure; orthogonal horizontal -> 0.
+        assert_eq!(
+            s.scroll_arbitration(GestureId(1), ScrollAxes::Vertical),
+            SCROLL_REQUIRE_FAILURE
+        );
+        assert_eq!(
+            s.scroll_arbitration(GestureId(1), ScrollAxes::Horizontal),
+            0
+        );
+
+        // 2. Drive through Began -> Changed crossing detent 300 -> Ended with detent commit + haptic!
+        let st_down = s
+            .step_pointer(
+                PointerSample::new(1, PointerPhase::Down, 50.0, 0.0, 0.0),
+                &[10],
+            )
+            .unwrap();
+        assert_eq!(st_down, BRIDGE_STATE_POSSIBLE);
+        let st_began = s
+            .step_pointer(
+                PointerSample::new(1, PointerPhase::Move, 50.0, 10.0, 0.01),
+                &[],
+            )
+            .unwrap();
+        assert_eq!(st_began, BRIDGE_STATE_BEGAN);
+        let st_ch = s
+            .step_pointer(
+                PointerSample::new(1, PointerPhase::Move, 50.0, 320.0, 0.05),
+                &[],
+            )
+            .unwrap();
+        assert_eq!(st_ch, BRIDGE_STATE_CHANGED);
+        let haptics = s.take_haptics();
+        assert_eq!(haptics.len(), 1);
+        assert_eq!(haptics[0].kind, HapticKind::Selection);
+        assert!(s.take_haptics().is_empty(), "take_haptics drains once");
+        let st_end = s
+            .step_pointer(
+                PointerSample::new(1, PointerPhase::Up, 50.0, 320.0, 0.08),
+                &[],
+            )
+            .unwrap();
+        assert_eq!(st_end, BRIDGE_STATE_ENDED);
+
+        // 3. C-ABI round-trip smoke test (create -> register_dsl -> scroll_arbitration -> free).
+        unsafe {
+            let raw = exact_gesture_session_create();
+            assert!(!raw.is_null());
+            let dsl = b"swipe(right, knee=64, scroll=block)";
+            let pid = exact_gesture_register_dsl(raw, 20, dsl.as_ptr(), dsl.len());
+            assert!(pid > 0);
+            assert_eq!(
+                exact_gesture_scroll_arbitration(raw, 1, 2),
+                SCROLL_BLOCK_INTERCEPT
+            );
+            assert_eq!(exact_gesture_next_deadline(raw), -1.0);
+            exact_gesture_detach_node(raw, 20);
+            exact_gesture_session_free(raw);
+        }
+    }
+}

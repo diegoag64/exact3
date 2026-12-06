@@ -62,6 +62,7 @@ pub(crate) fn tag(name: &str) -> Option<Tag> {
 pub(crate) fn leftover(tag: &str, a: &Attr) -> bool {
     is_module_tag(tag)
         && a.name != "class"
+        && a.name != "gesture"
         && crate::dataset::word(&a.name).is_none()
         && (tags::attr(&a.name).is_none() || crate::svg::svg_only_prop(&a.name))
         && tags::renamed(&a.name).is_none()
@@ -75,6 +76,7 @@ pub(crate) fn leftover(tag: &str, a: &Attr) -> bool {
 pub(crate) fn declared(tag: &str, a: &Attr) -> bool {
     is_module_tag(tag)
         && a.name != "class"
+        && a.name != "gesture"
         && crate::dataset::word(&a.name).is_none()
         && tags::renamed(&a.name).is_none()
         && crate::native_typed::declares_prop(tag, &a.name)

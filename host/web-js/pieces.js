@@ -286,6 +286,11 @@ export function onSwipeLeft(e, f) {
   e.$swipeleft = f;
   motion(m => m.swipe(e));
 }
+/** Declarative `gesture="..."` DSL binding (`LLP 1215.002` D3). */
+export function onGesture(e, spec) {
+  onEnd(() => motion(m => m.gone(viewId(e))));
+  motion(m => m.gesture(e, spec));
+}
 /** A height drag's owner (the node a handle's `heightDragFor` names): its
  * numeric height and `transition`, told the motion engine as they change. */
 export function mh(e, f) {

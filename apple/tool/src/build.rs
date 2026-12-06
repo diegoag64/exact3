@@ -793,6 +793,11 @@ fn build_at(
             header.push_str(swift_hooks::IBEX_CARRIER_C_HEADER);
             sources.push(root().join("apple/swift/IbexCarrier.swift"));
         }
+        let gestures = swift_hooks::plan_uses_gestures(&plan);
+        if gestures {
+            header.push_str(swift_hooks::GESTURE_BRIDGE_C_HEADER);
+            sources.push(root().join("apple/swift/GestureBridge.swift"));
+        }
         if test_identifiers {
             sources.push(root().join("apple/swift/TestIdentifiers.swift"));
         }
@@ -857,6 +862,7 @@ fn build_at(
             nav_pop_acceptance,
             native_callback_acceptance,
             ibex_carrier,
+            gestures,
         };
         has_acceptance = hooks.has_acceptance();
         hooks.emit(&mut registry);

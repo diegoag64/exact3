@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 mod actionability;
+mod gestures;
 mod json;
 mod session;
 #[cfg(test)]
