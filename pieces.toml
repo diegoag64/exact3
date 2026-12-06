@@ -268,6 +268,7 @@ grow = [
   [34, "Account for engine/core-link CLI binary source lines in engine piece ceiling."],
   [149, "Admit scroll-snap styles with native SnapPort/SnapArea projection and dynamic href LayoutKind::Link switching in engine/core."],
   [123, "Implement transactional Core interval timers (after/every, gated, keyed) and clock scheduling across engine/core-plan and engine/core-engine."],
+  [207, "Reconcile engine piece ceiling after Core interval timer and scroll-snap merges onto main."],
 ]
 
 [[piece]]
