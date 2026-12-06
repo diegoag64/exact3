@@ -274,13 +274,65 @@ fn driver(p: &Plan, flex: bool, grid: bool, buttons: bool) -> &'static str {
 /// A Rust expression for the plan's runtime links. Matching the complete
 /// wire body prevents a different plan's operand from selecting stale code.
 pub fn emit(p: &Plan) -> Result<String, String> {
+    emit_for(p, false).map(|(src, _)| src)
+}
+
+/// Emit product-scoped terminal [`Links`] for `p` (LLP 1211): selects
+/// `StyleColumn::Terminal`, `exact_core_layout::driver_terminal`, and only the
+/// evaluators, styles, regions, clips, and sources `p` actually uses so shipped TUI
+/// binaries omit `exact-core-link` and the runtime style parser (P9).
+pub fn emit_terminal(p: &Plan) -> Result<String, String> {
+    emit_for(p, true).map(|(src, _)| src)
+}
+
+/// Emit a self-contained Rust module defining `LINKS`, `DATA`, `EDITS`, `ROUTES`,
+/// `SELECT`, `TerminalHost`, and `boot` for a product-linked terminal binary.
+pub fn emit_terminal_module(p: &Plan) -> Result<String, String> {
+    let (links, uses_data) = emit_for(p, true)?;
+    let mut out = String::new();
+    writeln!(
+        out,
+        "// Generated at build time by exact_core_link::emit_terminal_module.\n\
+         #[allow(unused_imports)]\n\
+         use exact_terminal::__links::{{\n\
+             exact_core, exact_core_engine, exact_core_eval, exact_core_fetch,\n\
+             exact_core_layout, exact_core_plan, exact_plan,\n\
+         }};\n\n\
+         pub const LINKS: exact_core_plan::Links = {links};\n\
+         pub const DATA: bool = {uses_data};\n\
+         pub const EDITS: bool = exact_core_engine::edits(&LINKS);\n\
+         pub const ROUTES: bool = exact_core_engine::routes(&LINKS);\n\
+         pub const SELECT: u32 = LINKS.selection();\n\n\
+         pub type TerminalHost<C, H = ()> =\n\
+             exact_terminal::Host<C, H, DATA, EDITS, ROUTES, SELECT>;\n\n\
+         pub fn boot<C: exact_terminal::CallHandler, H: exact_terminal::HttpHandler>(\n\
+             plan: exact_plan::Plan,\n\
+             url: &str,\n\
+             calls: C,\n\
+             http: H,\n\
+             mode: exact_terminal::Mode,\n\
+             cols: usize,\n\
+             rows: usize,\n\
+         ) -> Result<TerminalHost<C, H>, String> {{\n\
+             exact_terminal::Host::boot_product(plan, url, calls, http, mode, cols, rows, LINKS)\n\
+         }}"
+    )
+    .unwrap();
+    Ok(out)
+}
+
+fn emit_for(p: &Plan, terminal_surface: bool) -> Result<(String, bool), String> {
     // Admitted as a product carries it: a literal a column decides by its answer for each
-    // column, and no other value a column decides. The column is the building process's.
-    let admission = DYNAMIC
-        .in_column(exact_kernel::style::metrics::column())
-        .admit(p)?;
+    // column, and no other value a column decides. The column is the building process's
+    // (or `StyleColumn::Terminal` for terminal products).
+    let base_links = if terminal_surface {
+        terminal()
+    } else {
+        DYNAMIC.in_column(exact_kernel::style::metrics::column())
+    };
+    let admission = base_links.admit(p)?;
     admission.require_supported()?;
-    let session = exact_core_plan::needs_session(p, &admission.used, DYNAMIC.opcodes);
+    let session = exact_core_plan::needs_session(p, &admission.used, base_links.opcodes);
     let mut out = String::from("exact_core_plan::Links {\n    body: |wire| match wire {\n");
     if session {
         let mut bodies = BTreeSet::new();
@@ -304,7 +356,11 @@ pub fn emit(p: &Plan) -> Result<String, String> {
     out.push_str("    opcodes: |_| true,\n");
     let (flex, grid) = exact_core_plan::solvers::<{ exact_core_plan::GUARD_CALLS }>(p);
     let buttons = p.nodes.iter().any(|n| exact_core_plan::button_box(p, &n));
-    let layout = driver(p, flex, grid, buttons);
+    let layout = if terminal_surface {
+        "Some(exact_core_layout::driver_terminal)"
+    } else {
+        driver(p, flex, grid, buttons)
+    };
     let routes = if p.router.is_some() {
         "Some(exact_core_plan::ROUTES)"
     } else {
@@ -374,9 +430,11 @@ pub fn emit(p: &Plan) -> Result<String, String> {
         Some(with) => format!("Some(exact_core_plan::{with}::<{rows}>())"),
     };
     let mut edges = BTreeSet::new();
-    let styles = style_entries(p, &mut edges, unread).unwrap_or_else(|| "None".into());
+    let styles =
+        style_entries(p, &mut edges, unread, terminal_surface).unwrap_or_else(|| "None".into());
+    let uses_data = exact_core_plan::uses_data(p, &admission.used);
     let mut data = "None".to_owned();
-    if exact_core_plan::uses_data(p, &admission.used) {
+    if uses_data {
         let link = if !admission.used.contains_key("opcode.Send") {
             "READS"
         } else {
@@ -396,6 +454,9 @@ pub fn emit(p: &Plan) -> Result<String, String> {
         }
         if admission.used.contains_key("resource.exactViewport") {
             selectors.push_str(".with_viewport()");
+        }
+        if terminal_surface && admission.used.contains_key("resource.exactSurface") {
+            selectors.push_str(".with_terminal_surface()");
         }
         data = if !selectors.is_empty() {
             format!("Some(const {{ &exact_core_plan::{link}{selectors} }})")
@@ -440,6 +501,11 @@ pub fn emit(p: &Plan) -> Result<String, String> {
     } else {
         "None".into()
     };
+    let style_column = if terminal_surface {
+        "Some(exact_core_plan::StyleColumn::Terminal)"
+    } else {
+        "None"
+    };
     let edges: Vec<_> = edges.into_iter().collect();
     let mut property_mask = 0;
     if exact_core_plan::needs_property_words(p) {
@@ -461,19 +527,45 @@ pub fn emit(p: &Plan) -> Result<String, String> {
     }
     writeln!(
         out,
-        "    product: Some(&exact_core_plan::Product {{ flex: {flex}, grid: {grid}, buttons: {buttons}, bound_edges: &{edges:?} }}),\n    property_mask: {property_mask},\n    style_column: None,\n    run: {run},\n    layout: {layout},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n    data: {data},\n    fetches: {fetches},\n    theme: {theme},\n    columns: {columns},\n    native: {native},\n}}"
+        "    product: Some(&exact_core_plan::Product {{ flex: {flex}, grid: {grid}, buttons: {buttons}, bound_edges: &{edges:?} }}),\n    property_mask: {property_mask},\n    style_column: {style_column},\n    run: {run},\n    layout: {layout},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n    data: {data},\n    fetches: {fetches},\n    theme: {theme},\n    columns: {columns},\n    native: {native},\n}}"
     )
     .unwrap();
-    Ok(out)
+    Ok((out, uses_data))
 }
 
 /// The styles reached by the plan's computed bindings, lowered before product link.
 pub fn linked_styles(p: &Plan) -> Option<String> {
-    style_entries(p, &mut BTreeSet::new(), exact_core_plan::unread_rows(p))
+    style_entries(
+        p,
+        &mut BTreeSet::new(),
+        exact_core_plan::unread_rows(p),
+        false,
+    )
 }
 
-fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>, unread: u32) -> Option<String> {
+fn style_entries(
+    p: &Plan,
+    painted_edges: &mut BTreeSet<u16>,
+    unread: u32,
+    terminal_surface: bool,
+) -> Option<String> {
     use std::fmt::Write;
+    let base_links = if terminal_surface {
+        terminal()
+    } else {
+        DYNAMIC
+    };
+    let parse_fn: fn(&Plan, &exact_plan::BindingsRow, &Value) -> Option<Declaration> =
+        if terminal_surface {
+            parse_in::<5>
+        } else {
+            parse_style
+        };
+    let metric_cols: &[StyleColumn] = if terminal_surface {
+        &[StyleColumn::Terminal]
+    } else {
+        &METRIC_COLUMNS
+    };
     let mut arms = std::collections::BTreeSet::new();
     let mut templates = BTreeSet::new();
     let mut insets = false;
@@ -490,7 +582,7 @@ fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>, unread: u32) -> Op
     // bakes them, by the links that admit the call.
     let guarded = exact_core_plan::guard_calls(p) != 0;
     for b in p.bindings.iter() {
-        named |= exact_core_plan::names_text_style(p, &b, DYNAMIC);
+        named |= exact_core_plan::names_text_style(p, &b, base_links);
         if b.kind != exact_plan::BindingKind::Style {
             styled |= b.kind == exact_plan::BindingKind::Prop
                 && b.id == exact_kernel::PropId::FontShorthand as u16;
@@ -580,7 +672,7 @@ fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>, unread: u32) -> Op
         // one, and none from the column this process shows.
         if let Some(v) = exact_core_plan::literal_value(p, &b) {
             let mut decided = false;
-            for col in METRIC_COLUMNS {
+            for &col in metric_cols {
                 if let Some(value) = style::metric(p, &b, &v, col) {
                     named |= matches!(value, StyleValue::NamedFont(_));
                     let (guard, not) = (style_guard(&v)?, if b.written { "" } else { "!" });
@@ -593,7 +685,7 @@ fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>, unread: u32) -> Op
                 continue;
             }
         }
-        if let Some(value) = exact_core_plan::linked_literal(p, &b, DYNAMIC) {
+        if let Some(value) = exact_core_plan::linked_literal(p, &b, base_links) {
             let v = exact_core_plan::literal_value(p, &b)?;
             arm(style_guard(&v)?, Declaration::Set(value));
             baked = true;
@@ -601,7 +693,7 @@ fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>, unread: u32) -> Op
         }
         if paint || id == exact_kernel::StyleId::BoxShadow {
             if let Some(v) = exact_core_plan::literal_value(p, &b) {
-                let declaration = parse_style(p, &b, &v)?;
+                let declaration = parse_fn(p, &b, &v)?;
                 paints |= paint && !matches!(declaration, Declaration::EmptyShadow);
                 arm(style_guard(&v)?, declaration);
                 continue;
@@ -611,7 +703,7 @@ fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>, unread: u32) -> Op
             }
         }
         let forms = exact_core_plan::guarded_forms::<{ exact_core_plan::GUARD_CALLS }>;
-        let Some(forms) = forms(p, &b, parse_style) else {
+        let Some(forms) = forms(p, &b, parse_fn) else {
             continue;
         };
         computed |= !paint;
@@ -723,11 +815,20 @@ fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>, unread: u32) -> Op
     if templates.is_empty() {
         out.push_str("None");
     } else {
+        let install = if terminal_surface {
+            "exact_core_layout::terminal::install_grid_templates"
+        } else {
+            "exact_core_layout::templates::install"
+        };
         out.push_str("Some({ const TRACKS: fn(&str) -> Option<&'static [exact_core_layout::templates::Track]> = |word| { use exact_core_layout::templates::{Breadth::*, Track::*}; match word {");
         for template in templates {
             out.push_str(&template);
         }
-        out.push_str("_ => None, } }; exact_core_plan::GridLink { columns: |word| TRACKS(word).map(|t| t.len()), configure: |p, factory| { let rows = exact_core_plan::grid_literals(p).map(|(id, word)| Ok((id, TRACKS(word).ok_or(\"unlinked grid-template-columns value\")?.to_vec()))).collect::<Result<_, String>>()?; exact_core_layout::templates::install(factory, rows) } } })");
+        write!(
+            out,
+            "_ => None, }} }}; exact_core_plan::GridLink {{ columns: |word| TRACKS(word).map(|t| t.len()), configure: |p, factory| {{ let rows = exact_core_plan::grid_literals(p).map(|(id, word)| Ok((id, TRACKS(word).ok_or(\"unlinked grid-template-columns value\")?.to_vec()))).collect::<Result<_, String>>()?; {install}(factory, rows) }} }} }})"
+        )
+        .unwrap();
     }
     let insets = if insets {
         "Some(exact_core::layout_seam::enable_insets)"
@@ -735,7 +836,11 @@ fn style_entries(p: &Plan, painted_edges: &mut BTreeSet<u16>, unread: u32) -> Op
         "None"
     };
     let typography = if exact_core_plan::measures_typography(p) {
-        "Some(exact_core_layout::with_typography)"
+        if terminal_surface {
+            "Some(exact_core_layout::terminal::with_typography)"
+        } else {
+            "Some(exact_core_layout::with_typography)"
+        }
     } else {
         "None"
     };

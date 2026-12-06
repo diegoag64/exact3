@@ -27,6 +27,7 @@ pub trait DataPath {
     fn clock_due(&mut self, by_ms: Option<f64>) -> Option<Verdict>;
     fn live_due(&mut self, arrival_ms: f64);
     fn released_http(&mut self) -> Vec<Work<Capability>>;
+    fn released_calls(&mut self) -> Vec<Call<Capability>>;
     fn cancelled_work(&mut self) -> Vec<Ticket>;
     fn work_events(&mut self) -> exact_core_plan::WorkEvents;
 }
@@ -45,6 +46,9 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32> DataPath
     }
     fn live_due(&mut self, _: f64) {}
     fn released_http(&mut self) -> Vec<Work<Capability>> {
+        Vec::new()
+    }
+    fn released_calls(&mut self) -> Vec<Call<Capability>> {
         Vec::new()
     }
     fn cancelled_work(&mut self) -> Vec<Ticket> {
@@ -119,6 +123,9 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32> DataPath
     }
     fn released_http(&mut self) -> Vec<Work<Capability>> {
         CoreEngine::released_http(self)
+    }
+    fn released_calls(&mut self) -> Vec<Call<Capability>> {
+        Calls::take_calls(self)
     }
     fn cancelled_work(&mut self) -> Vec<Ticket> {
         self.session

@@ -24,6 +24,7 @@ members = [
     "apps/harness",
     "apps/hello/data",
     "apps/llp",
+    "apps/tui-fire",
     "apps/tui-git",
     "apps/tui-kanban",
     "apps/tui-log",

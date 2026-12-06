@@ -190,6 +190,7 @@ grow = [
   [131, "Attribute shared-budget crossings to their site, release superseded window charges first, stage subscriptions from deltas, and prepare grown window instances before commit."],
   [135, "Merge main's core program with the retained windows in shared core-plan files (127 lines), and measure a re-rendered row before a scroll that would be clamped (8 lines); the pass's persistent indexes shrink the piece by about 250 lines of that."],
   [97, "A tab whole render reads untouched windows' panel facts through the hook instead of previewing their rows (84 lines, with the window selection split into its own module), the selection-cells seed (11), and the 32-bit product selection at the merge (2)."],
+  [112, "Add product-scoped terminal Links emitter (emit_terminal / emit_terminal_module), terminal image intrinsics/publication admission, and DataPath::released_calls (LLP 1211)."],
 ]
 
 [[piece]]
@@ -912,3 +913,6 @@ check = "cargo test -p exact-terminal"
 seeded = "cargo test -p exact-terminal --test zero_cost seeded_"
 interface = "host/terminal/src/lib.rs"
 ceiling = 4050
+grow = [
+  [220, "Add deadline-paced frame loop, live RGBA image refresh, product-scoped Host::boot_product const generics, P9 optional feature gates, and shared IbexModule helper (LLP 1211)."],
+]

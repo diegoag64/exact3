@@ -310,6 +310,11 @@ pub(super) fn stateful<const DATA: bool, const SELECT: u32>(
         for index in p.node(id).bindings.iter() {
             let b = p.binding(index);
             let Some(field) = crate::rule_of(&b, links.selected_columns::<SELECT>())
+                .or_else(|| {
+                    (p.surface == "terminal")
+                        .then(|| crate::terminal::lookup(&crate::binding_name(&b)))
+                        .flatten()
+                })
                 .and_then(|r| r.field(b.written))
             else {
                 continue;

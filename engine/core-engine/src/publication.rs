@@ -199,7 +199,11 @@ impl<const SELECT: u32> Sites<SELECT> {
             } else {
                 (ty == NodeType::Control).then_some(UNNAMED_CONTROL)
             };
-            exact_scene::kind_of(ty, control).ok_or(missing)?
+            exact_scene::kind_of(ty, control)
+                .or_else(|| {
+                    (plan.surface == "terminal" && ty == NodeType::Image).then_some(Kind::Box)
+                })
+                .ok_or(missing)?
         };
         #[cfg(exact_core_no_std)]
         let kind = {
